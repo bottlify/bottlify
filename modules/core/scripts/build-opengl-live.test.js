@@ -2312,6 +2312,24 @@ test('early index uploads preserve the WebKit check before the draw is encoded',
     assert.deepEqual(writes, [[0, 12], [12, 12]]);
 });
 
+test('indices new since a draw are appended past what it reads, before their own is encoded', ()=>{
+    const { wasm, memory, events, writes } = context();
+    const plan = 20 << 20;
+    const packet = new Uint32Array(memory.buffer, 19 << 20, 48);
+    wasm.encoder_init(plan, false, true);
+    wasm.layout(plan, 1, 0, 64);
+    packet[0] = 1;
+    for (const [first, all] of [[0, 3], [3, 6], [6, 9]])
+    {
+        assert.equal(wasm.stage_indices(plan, all), 1);
+        [packet[3], packet[4]] = [first, 3];
+        assert.equal(wasm.encode(plan, packet.byteOffset, 1, first === 0), 1);
+    }
+    assert.deepEqual(writes, [[0, 12], [12, 12], [24, 12]]);
+    const order = events.filter((/** @type {number} */ op)=>op === 26 || op === 27);
+    assert.deepEqual(order, [27, 26, 27, 26, 27, 26], 'each before its own draw, in one pass');
+});
+
 test('Safari index validation sees data before encoding, even for later lists', ()=>{
     const { play, target, fake, state, indices } = sink(undefined, true);
     const ptr = record('glVertexPointer', 3, GL.FLOAT, 0, 0);

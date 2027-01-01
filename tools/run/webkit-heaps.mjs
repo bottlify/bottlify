@@ -37,7 +37,11 @@ const FIRST_ATOM = 18;
 const MOST_FULLS = 2 ** 20;
 const [MARKS, FRESH] = [5, 21];
 
-/** @typedef {{ words: Uint32Array, pages: number }} Block  `pages`: of its four, those there. */
+/**
+ * `pages`: of its four, those there.
+ *
+ * @typedef {{ words: Uint32Array, pages: number, address?: number }} Block
+ */
 
 const high = (/** @type {Uint32Array} */ words, /** @type {number} */ at)=>words[at * 2 + 1];
 const quad = (/** @type {Uint32Array} */ words, /** @type {number} */ at)=>
@@ -188,7 +192,7 @@ export function classesIn(symbols, base){
  *
  * @param {number} pid
  */
-function readProcess(pid){
+export function readProcess(pid){
     /** @type {Map<number, Uint32Array>} */
     const pages = new Map();
     let library = 0;
@@ -274,7 +278,7 @@ export function blocksIn(pages){
                 there++;
             }
         }
-        machines.set(machine, [...machines.get(machine) ?? [], { words, pages: there }]);
+        machines.set(machine, [...machines.get(machine) ?? [], { words, pages: there, address }]);
     }
     return machines;
 }

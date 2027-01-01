@@ -19,13 +19,15 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 /// A code's table: what the short codes say, a `u32` by their bits as they come (`entry`); then
-/// how many codes each length has, and the symbols in their codes' order, for the long ones.
+/// how many codes each length has, and the symbols in their codes' order, for the long ones; and
+/// what it is made by.
 const FAST_BITS: u32 = 11;
 const FAST: usize = 1 << FAST_BITS;
 const MOST_BITS: usize = 15;
 const SYMBOLS: usize = 288;
 const COUNTS: usize = FAST * 4;
-const TABLE: usize = COUNTS + (MOST_BITS + 1 + SYMBOLS) * 2;
+const NEXT: usize = COUNTS + (MOST_BITS + 1 + SYMBOLS) * 2;
+const TABLE: usize = NEXT + (MOST_BITS + 1) * 4;
 /// The room: a table of the literals and lengths, one of the distances, and a code's lengths.
 const LENGTHS: usize = TABLE * 2;
 const END: u32 = 256;
@@ -35,6 +37,9 @@ const BROKEN: usize = usize::MAX;
 /// What a code stands for: a byte, or a code's length; a length or a distance, its least and how
 /// many bits more it takes; the block's end; nothing there may be.
 const BYTE: u32 = 0x100;
+/// In a byte's count of bits more, which it has none of: another byte's code lies whole behind it
+/// in the short bits, so the value is both, and the code's length both codes'.
+const PAIR: u32 = 1 << 4;
 const BASE: u32 = 0x200;
 const STOP: u32 = 0x400;
 const NOTHING: u32 = 0x800;
@@ -88,6 +93,9 @@ impl Table {
     fn count_at(self, length: usize) -> *mut u16 {
         (self.0 + COUNTS + length * 2) as *mut u16
     }
+    fn next_at(self, length: usize) -> *mut u32 {
+        (self.0 + NEXT + length * 4) as *mut u32
+    }
     fn symbol_at(self, at: usize) -> *mut u16 {
         (self.0 + COUNTS + (MOST_BITS + 1 + at) * 2) as *mut u16
     }
@@ -109,9 +117,9 @@ impl Table {
         for at in 0..FAST {
             write_unaligned((self.0 + at * 4) as *mut u32, 0);
         }
-        // The first code of each length, and where its symbols begin, as they are passed.
+        // Of each length, its next code and where that code's symbol goes, a `u16` each.
         let mut code = 0u32;
-        let mut first = 0usize;
+        let mut first = 0u32;
         let mut left = 1i32;
         for length in 1..=MOST_BITS {
             let many = read_unaligned(self.count_at(length)) as u32;
@@ -119,24 +127,26 @@ impl Table {
             if left < 0 {
                 return Err(Broken);
             }
-            let mut found = 0;
-            for symbol in 0..count {
-                if byte(lengths + symbol) as usize != length {
-                    continue;
-                }
-                write_unaligned(self.symbol_at(first + found), symbol as u16);
-                if length <= FAST_BITS as usize {
-                    let mut at = ((code + found as u32).reverse_bits() >> (32 - length)) as usize;
-                    let said = entry(kind, symbol as u32) | length as u32;
-                    while at < FAST {
-                        write_unaligned((self.0 + at * 4) as *mut u32, said);
-                        at += 1 << length;
-                    }
-                }
-                found += 1;
-            }
-            first += found;
+            write_unaligned(self.next_at(length), first << 16 | code);
+            first += many;
             code = (code + many) << 1;
+        }
+        for symbol in 0..count {
+            let length = byte(lengths + symbol) as usize;
+            if length == 0 {
+                continue;
+            }
+            let next = read_unaligned(self.next_at(length));
+            write_unaligned(self.next_at(length), next + 0x1_0001);
+            write_unaligned(self.symbol_at((next >> 16) as usize), symbol as u16);
+            if length <= FAST_BITS as usize {
+                let said = entry(kind, symbol as u32) | length as u32;
+                let mut at = ((next & 0xffff).reverse_bits() >> (32 - length)) as usize;
+                while at < FAST {
+                    write_unaligned((self.0 + at * 4) as *mut u32, said);
+                    at += 1 << length;
+                }
+            }
         }
         // One code of one bit leaves the other unsaid; none at all, all of them.
         let alone = kind != Kind::Lengths && (first == 0 && kind == Kind::Distances
@@ -144,7 +154,24 @@ impl Table {
         if whole && left > 0 && !alone {
             return Err(Broken);
         }
+        if kind == Kind::Literals {
+            self.pair();
+        }
         Ok(())
+    }
+
+    /// Puts two bytes in an entry where both their codes are short. From the last to the first:
+    /// what follows a code is a lesser entry, or the same, which says one byte yet.
+    unsafe fn pair(self) {
+        for at in (0..FAST).rev() {
+            let one = self.fast(at as u64);
+            let next = self.fast((at >> (one & 15)) as u64);
+            let both = (one & 15) + (next & 15);
+            if one & next & BYTE != 0 && both <= FAST_BITS {
+                write_unaligned((self.0 + at * 4) as *mut u32,
+                    (next >> 16) << 24 | (one >> 16) << 16 | BYTE | PAIR | both);
+            }
+        }
     }
 }
 
@@ -204,6 +231,13 @@ impl Stream {
             0 => Err(Broken),
             said => Ok(said),
         }
+    }
+    /// The byte or the two `ahead` said, put at `to`, where there is room for two: where it ends.
+    #[inline(always)]
+    unsafe fn bytes(&mut self, said: u32, to: usize) -> Result<usize, Broken> {
+        write_unaligned(to as *mut u16, (said >> 16) as u16);
+        self.drop(said & 15)?;
+        Ok(to + 1 + (said >> 4 & 1) as usize)
     }
     /// The value of what `ahead` said, taken with its code.
     #[inline(always)]
@@ -342,25 +376,24 @@ const NEAR_LAST: usize = 16;
 #[inline(always)]
 unsafe fn codes(from: &mut Stream, start: usize, mut to: usize, end: usize, literals: Table,
     distances: Table) -> Result<usize, Broken> {
-    // Far from either end: 56 bits at each fill, three bytes' codes at least, or a length's.
+    // Far from either end: 56 bits at each fill, a long code's and three short ones' at least,
+    // the last a length's with what is said beside it.
     while end - to > NEAR_END && from.end - from.at > NEAR_LAST {
         from.fill();
         let mut said = from.ahead(literals, Kind::Literals)?;
         if said & BYTE != 0 {
-            write_unaligned(to as *mut u8, (said >> 16) as u8);
-            to += 1;
-            from.drop(said & 15)?;
+            to = from.bytes(said, to)?;
             said = literals.fast(from.bits);
             if said & BYTE != 0 {
-                write_unaligned(to as *mut u8, (said >> 16) as u8);
-                to += 1;
-                from.drop(said & 15)?;
+                to = from.bytes(said, to)?;
                 said = literals.fast(from.bits);
                 if said & BYTE != 0 {
-                    write_unaligned(to as *mut u8, (said >> 16) as u8);
-                    to += 1;
-                    from.drop(said & 15)?;
-                    continue;
+                    to = from.bytes(said, to)?;
+                    said = literals.fast(from.bits);
+                    if said & BYTE != 0 {
+                        to = from.bytes(said, to)?;
+                        continue;
+                    }
                 }
             }
             // One not among the short codes is looked at anew, its bits held.
@@ -387,7 +420,11 @@ unsafe fn codes(from: &mut Stream, start: usize, mut to: usize, end: usize, lite
     }
     loop {
         from.fill();
-        let said = from.ahead(literals, Kind::Literals)?;
+        let mut said = from.ahead(literals, Kind::Literals)?;
+        if said & (BYTE | PAIR) == BYTE | PAIR {
+            // One at a time: there may be room for one alone.
+            said = long(from.bits, literals, Kind::Literals);
+        }
         if said & BYTE != 0 {
             from.drop(said & 15)?;
             if to == end {

@@ -701,7 +701,7 @@ test('a peek that leaves the message alone does not count it as pumped', ()=>{
     assert.deepEqual(queue.diagnostics().byMessage, {});
 });
 
-test('a timer says how late its ticks were delivered', ()=>{
+test('a timer says how late its ticks were delivered, and whether its thread slept for them', ()=>{
     // A program that paces itself by a timer runs at the rate the timer is
     // actually delivered at, not the rate it asked for. Measured on a real
     // title, two fifths of every frame went into waiting for one of these, and
@@ -715,16 +715,30 @@ test('a timer says how late its ticks were delivered', ()=>{
     assert.equal(queue.peek(ALL)?.message, WM_TIMER, 'on time');
     let report = queue.diagnostics();
     assert.equal(report.timerTicks, 1);
-    assert.equal(report.timerLateTicks, 0, 'a tick taken the moment it came due is not late');
+    const none = { ticks: 0, averageMs: 0, worstMs: 0 };
+    assert.deepEqual([report.timerLateAsleep, report.timerLateAway], [none, none],
+        'a tick taken the moment it came due is not late');
 
     // Nobody looked until well past the next tick.
     clock = 52;
     assert.equal(queue.peek(ALL)?.message, WM_TIMER);
     report = queue.diagnostics();
     assert.equal(report.timerTicks, 2);
-    assert.equal(report.timerLateTicks, 1);
-    assert.equal(report.worstTimerLateMs, 20, 'due at 32, taken at 52');
+    assert.deepEqual(report.timerLateAway, { ticks: 1, averageMs: 20, worstMs: 20 },
+        'due at 32, taken at 52');
+    assert.deepEqual(report.timerLateAsleep, none);
     assert.deepEqual(report.timerIntervals, [16], 'and what it asked for is reported too');
+
+    // Asleep for messages as the next came due at 68, and woken for it 5 ms later.
+    clock = 73;
+    queue.slept(null);
+    assert.equal(queue.peek(ALL)?.message, WM_TIMER);
+    report = queue.diagnostics();
+    assert.deepEqual(report.timerLateAsleep, { ticks: 1, averageMs: 5, worstMs: 5 });
+    assert.equal(report.timerLateAway.ticks, 1);
+    clock += 100;
+    queue.peek(ALL);
+    assert.equal(queue.diagnostics().timerLateAway.ticks, 2, 'one sleep is of one look');
 });
 
 test('looking at a timer without taking it leaves the tick where it is', ()=>{

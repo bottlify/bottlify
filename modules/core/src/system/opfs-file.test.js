@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openSync, replaceWhole, writeAll, writeAt } from './opfs-file.js';
+import { fakeOpfs } from '../layers/filesystem/internal/opfs.fixture.js';
+import { dropDrafts, openSync, replaceWhole, writeAll, writeAt } from './opfs-file.js';
 
 /**
  * A file as the origin's file system has it inside a worker: a synchronous
@@ -103,7 +104,8 @@ function fakeFile({ sync = true, short = 0, failStream = Infinity } = {}){
  *
  * @param {ReturnType<typeof fakeFile>} file
  */
-const directoryOf = file=>({ getFileHandle: async()=>Object.create(file) });
+const directoryOf = file=>({ getFileHandle: async()=>Object.create(file),
+    removeEntry: async()=>{} });
 
 const text = (/** @type {string} */ s)=>new TextEncoder().encode(s);
 const read = (/** @type {Uint8Array} */ b)=>new TextDecoder().decode(b);
@@ -132,17 +134,92 @@ test('two writers of one file go one after the other, the last one\'s bytes kept
     assert.equal(read(file.bytes), 'second?.');
 });
 
-test('a replace that must not be lost goes through the stream, and one cut short for room '
-    + 'leaves the old file whole and its lock let go', async()=>{
-    const file = fakeFile({ failStream: 1 });
+/** A generator of parts, as a save's are: read once. @param {string[]} parts */
+async function* made(...parts){
+    for (const part of parts)
+    {
+        yield text(part);
+    }
+}
+
+test('a replace that must not be lost is the old file whole or the new one whole, wherever its'
+    + ' thread goes', async()=>{
+    for (const old of ['saved game', null])
+    {
+        let steps = 0;
+        let last = Infinity;
+        const disk = fakeOpfs({ step(){
+            if (++steps > last)
+            {
+                throw new Error('the thread is gone');
+            }
+        } });
+        const store = ()=>replaceWhole(disk.root, 'entry', made('new ', 'game'), { atomic: true });
+        const wrote = [];
+        for (last = 0; ; last++)
+        {
+            old === null ? await disk.root.removeEntry('entry').catch(()=>{})
+                : disk.put('entry', text(old));
+            steps = 0;
+            const done = await store().then(()=>true, ()=>false);
+            const now = disk.node('entry');
+            const found = now ? read(now.data) : null;
+            assert.ok(found === old || found === 'new game', `at step ${last}: ${found}`);
+            assert.equal(done, found === 'new game', `at step ${last}: what it answers is so`);
+            wrote.push(found);
+            if (done)
+            {
+                break;
+            }
+        }
+        assert.ok(last >= 5, 'made, written twice, flushed and moved');
+        assert.ok(wrote.slice(0, -1).every(found=>found === old));
+        // Those of the threads that went stay beside it, and no longer than the next look.
+        last = Infinity;
+        await dropDrafts(disk.root, 0);
+        assert.deepEqual(disk.names(), ['entry']);
+    }
+});
+
+test('one refused for room leaves the old file whole and nothing beside it', async()=>{
+    const disk = fakeOpfs({ quota: 14 });
+    disk.put('entry', text('saved game'));
+    await assert.rejects(replaceWhole(disk.root, 'entry', made('new ', 'game'),
+        { atomic: true }), { name: 'QuotaExceededError' });
+    assert.equal(read(/** @type {any} */ (disk.node('entry')).data), 'saved game');
+    assert.deepEqual(disk.names(), ['entry']);
+});
+
+test('a browser with no move, or a thread with no handle, has it through the stream', async()=>{
+    for (const without of [{ moves: false }, { sync: false }])
+    {
+        /** @type {string[]} */
+        const steps = [];
+        const disk = fakeOpfs({ ...without, step: what=>steps.push(what) });
+        await replaceWhole(disk.root, 'entry', made('new ', 'game'), { atomic: true });
+        assert.equal(read(/** @type {any} */ (disk.node('entry')).data), 'new game');
+        assert.deepEqual(disk.names(), ['entry']);
+        assert.ok(steps.includes('stream'));
+    }
+    const file = fakeFile({ sync: false, failStream: 1 });
     file.bytes = text('saved game');
-    const directory = directoryOf(file);
-    await assert.rejects(replaceWhole(directory, 'entry', [text('new '), text('game')],
+    await assert.rejects(replaceWhole(directoryOf(file), 'entry', [text('new '), text('game')],
         { atomic: true }), { name: 'QuotaExceededError' });
     assert.equal(read(file.bytes), 'saved game');
     assert.equal(file.locked, false, 'the stream was aborted');
-    await replaceWhole(directory, 'entry', [text('one')], { atomic: true });
-    assert.equal(read(file.bytes), 'one');
+});
+
+test('a draft is dropped once nobody can be writing it', async()=>{
+    const disk = fakeOpfs();
+    disk.put('entry', text('a'));
+    disk.put('entry.1a2b.draft', text('b'));
+    await dropDrafts(disk.root);
+    // The clock of these files is a count: each of them is old.
+    assert.deepEqual(disk.names(), ['entry']);
+    const young = { entries: async function* (){
+        yield ['entry.3c.draft', { getFile: async()=>({ lastModified: Date.now() - 1000 }) }];
+    }, removeEntry: ()=>assert.fail('dropped one being written') };
+    await dropDrafts(young);
 });
 
 test('parts may come from a generator, read as they are written', async()=>{

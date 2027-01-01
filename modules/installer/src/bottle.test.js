@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../../core/src/app.js';
 import { fileFetcher } from '../../../tools/lib/btl.mjs';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
-import { fakeDirectory } from './directory.fixture.js';
+import { fakeOpfs } from '../../core/src/layers/filesystem/internal/opfs.fixture.js';
 import { collectFrom, placementOf, prefixOptions, saveBottle } from './index.js';
 
 const HKEY_LOCAL_MACHINE = 0x80000002;
@@ -112,10 +112,10 @@ for (const [machine, folder] of /** @type {['x86' | 'amd64', string][]} */ (
             const prefix = collectFrom(/** @type {any} */ (installing), media);
             assert.equal(prefix.entry, `${folder}\\Made\\${PROGRAM}`);
 
-            const directory = fakeDirectory();
+            const disk = fakeOpfs();
             const { manifest } = await saveBottle({ prefix, id: 'made',
-                directory: /** @type {any} */ (directory) });
-            const container = directory.entries.get('made').entries.get('bundle.btl').bytes();
+                directory: disk.root });
+            const container = disk.node('made/bundle.btl')?.data ?? assert.fail();
             const placement = placementOf(/** @type {any} */ (manifest));
             const started = await createApp({ executable: program, machine, storage: null,
                 imagePath: placement.imagePath,

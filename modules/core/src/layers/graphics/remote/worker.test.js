@@ -1368,6 +1368,46 @@ test('as the page goes for good both devices are destroyed and the canvas lets g
         }
     });
 
+test('as the page goes, and as a run ends, the textures go before their device does', async()=>{
+    for (const pageGoes of [true, false])
+    {
+        /** @type {string[]} */
+        const gone = [];
+        /** @type {any} */
+        let given = null;
+        const linking = linked();
+        const served = serveGraphics(Object.assign(new EventTarget(), { postMessage(){} }), {
+            hold: roomyHold, run: linking.run, handlers: linking.handlers,
+            gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+                requestDevice: async()=>{
+                    const { device, queue } = createFakeDevice();
+                    const { createTexture } = device;
+                    given = Object.assign(device, { queue, lost: new Promise(()=>{}),
+                        createTexture: (/** @type {any} */ descriptor)=>Object.assign(
+                            createTexture(descriptor), { destroy: ()=>gone.push('texture') }),
+                        destroy: ()=>gone.push('device') });
+                    return given;
+                } }) } });
+        const { graphics } = linking.handlers;
+        await graphics.open({});
+        given.createTexture({ size: [256, 256], format: 'rgba8unorm', usage: 4 });
+        const leavingAt = placeLeaving(lent.run);
+        graphics.leaving(leavingAt);
+        if (pageGoes)
+        {
+            // Answered within the wait of the page: it was done by then.
+            sayLeaving(lent.run.memory, leavingAt, 0);
+            await settle();
+            assert.deepEqual(gone, ['texture', 'device']);
+            assert.equal(sayLeaving(lent.run.memory, leavingAt, 0), true, 'nobody is waited for');
+        }
+        await served.leave();
+        assert.deepEqual(gone.slice(0, 2), ['texture', 'device']);
+        lent.run.give(leavingAt);
+        await linking.close();
+    }
+});
+
 test('the screen\'s next device is of the adapter the run asked for', async()=>{
     /** @type {any[]} */
     const asked = [];

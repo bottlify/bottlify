@@ -29,7 +29,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
             wasmInterpreter ? 'wasm' : 'JavaScript'} interpreter`, async()=>{
             const h = createCorkHost({ memoryBudget: testAccount(), engine, memorySize: 16 << 20,
                 bits, trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x80000,
-                cork: { sliceMs: Infinity, worker: false, clock: 'virtual', wasmInterpreter } });
+                cork: { sliceMs: Infinity, worker: false, clock: 'virtual', wasmInterpreter,
+                    // The exits of translated code, of which it has none here.
+                    missThreshold: 1000 } });
             // L: mov eax, [esi]; test cl, 1; jnz past; add ebx, eax; past: xor edx, eax;
             // MIDDLE: add ebx, eax; dec ecx; jnz L; hlt
             const body = [0x8b, 0x06, 0xf6, 0xc1, 1, 0x75, 2, 0x01, 0xc3, 0x31, 0xc2];

@@ -11,6 +11,8 @@
  * its generation, another once the host has had the row: one exchange says that all read of it
  * still held. The generation is read by a locked instruction, which keeps the rest behind it; the
  * handle's word is read again after it, as the row may have become another file's in between.
+ * And what is said of the file is so while its change word stands as it stood when the window was
+ * filled (`filesystem/internal/change-words.js`): any process may change it, with no word to the row.
  */
 
 /** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
@@ -22,7 +24,8 @@
 /** Handles below four times this have a word, as `sync-guest.js` has it. */
 const HANDLE_SLOTS = 0x4000;
 /** A row, by byte: the file pointer less BASE; the generation, odd while the host has the row; the
- * window's first byte in the file, how many it has and where it lies; and the file's size. */
+ * window's first byte in the file, how many it has and where it lies; the file's size; and where
+ * its change word is, and what it said. */
 export const PLACE = 0;
 export const GENERATION = 4;
 export const BASE_LOW = 8;
@@ -31,6 +34,8 @@ export const LENGTH = 16;
 export const WINDOW = 20;
 export const SIZE_LOW = 24;
 export const SIZE_HIGH = 28;
+export const CHANGE_AT = 32;
+export const CHANGE_WAS = 36;
 export const HOST = 1;
 
 const PAGE = 4096;
@@ -68,7 +73,8 @@ export function ReadFile({ u8, u32, setU8, setU32, copyUp, compareExchange, exch
     const place = u32(row + PLACE);
     const length = u32(row + LENGTH);
     if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
-        || place > length || count > (length - place) >>> 0)
+        || place > length || count > (length - place) >>> 0
+        || u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS))
     {
         return host();
     }
@@ -131,6 +137,10 @@ export function SetFilePointer({ u32, setU32, compareExchange, exchangePair, teb
     }
     else
     {
+        if (method === FILE_END && u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS))
+        {
+            return host();
+        }
         const from = method === FILE_CURRENT ? place : (u32(row + SIZE_LOW) - base) >>> 0;
         next = (from + distance) >>> 0;
         // A sum that wrapped went the other way than the distance.
@@ -192,6 +202,10 @@ export function SetFilePointerEx({ u32, setU32, compareExchange, exchangePair, l
     }
     else
     {
+        if (method === FILE_END && u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS))
+        {
+            return host();
+        }
         const from = method === FILE_CURRENT ? place : (u32(row + SIZE_LOW) - base) >>> 0;
         next = (from + by) >>> 0;
         if ((by < 0 && next >= from) || (by >= 0 && next < from))
@@ -240,6 +254,7 @@ export function GetFileSize({ u32, setU32, compareExchange, teb, host, pointerBy
     const size = u32(row + SIZE_LOW);
     const sizeHigh = u32(row + SIZE_HIGH);
     if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
+        || u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS)
         || compareExchange(row + GENERATION, generation, generation) !== generation)
     {
         return host();
@@ -275,6 +290,7 @@ export function GetFileSizeEx({ u32, setU32, compareExchange, host }, handle, in
     const size = u32(row + SIZE_LOW);
     const sizeHigh = u32(row + SIZE_HIGH);
     if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
+        || u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS)
         || compareExchange(row + GENERATION, generation, generation) !== generation)
     {
         return host();

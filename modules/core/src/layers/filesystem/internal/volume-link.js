@@ -30,20 +30,26 @@ import { createSharing } from './handles.js';
 import { PIECE_SIZE } from './memory-store.js';
 import { openSharedSharing } from './shared-sharing.js';
 import { Walked } from '../../../system/walked.js';
+import { wordsAt } from '../../../system/placed-words.js';
+import { CHANGE_WORDS } from '../../../system/change-kinds.js';
 
 /** What a process may ask of a drive. */
 const OPERATIONS = new Set(['stat', 'list', 'size', 'read', 'write', 'truncate', 'createFile',
     'createDirectory', 'moveFile', 'removeFile', 'removeDirectory', 'setModified', 'link',
     'setReparse', 'reparseOf', 'setAttributes', 'namesOf', 'fileId', 'pathOfId',
-    'finalPath', 'placeOf', 'makeRoom', 'sayFull']);
+    'finalPath', 'placeOf', 'makeRoom', 'sayFull', 'copyWithin']);
 
 /**
  * What the system answers about the run's volume, as a link's handlers.
  *
  * @param {{ drives: Map<string, any>, volumes: Map<string, any>,
- *     sharing?: import('./handles.js').Sharing }} volume
+ *     sharing?: import('./handles.js').Sharing,
+ *     changes?: import('./change-words.js').ChangeWords,
+ *     memory?: WebAssembly.Memory }} volume
+ * @param {Set<number>} [lent]  where the processes that lent change words across this link are
+ *     kept: one that ends without a word has them raised no more before its memory goes
  */
-export function volumeHandlers(volume){
+export function volumeHandlers(volume, lent){
     if (!volume.sharing)
     {
         volume.sharing = createSharing();
@@ -78,6 +84,19 @@ export function volumeHandlers(volume){
             release: token=>sharing.release(token),
             /** @param {string} key */
             isOpen: key=>sharing.isOpen(key),
+            // The words lie in the run's memory, which both sides see: their place crosses.
+            /** @param {number} process @param {number} at */
+            lend(process, at){
+                lent?.add(process);
+                volume.changes?.lend(process, wordsAt({
+                    memory: /** @type {WebAssembly.Memory} */ (volume.memory), at,
+                    count: CHANGE_WORDS }));
+            },
+            /** @param {number} process */
+            leave(process){
+                lent?.delete(process); // cold: once, as a process goes
+                volume.changes?.leave(process);
+            },
         },
     };
 }
@@ -411,6 +430,12 @@ export function remoteVolume(ask, memory = null, tell = null){
         volumes,
         writables: new Map(),
         watchers: new Walked(),
+        // Raised on the system's side, where the changes are made.
+        changes: {
+            lend: (/** @type {number} */ process, /** @type {Int32Array} */ words)=>
+                void ask('lend', [process, words.byteOffset]),
+            leave: (/** @type {number} */ process)=>void ask('leave', [process]),
+        },
         sharing: memory?.sharing && memory.identity
             ? openSharedSharing(memory.sharing, memory.identity) : askedSharing,
     };

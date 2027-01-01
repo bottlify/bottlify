@@ -26,15 +26,30 @@ const looks = { of: 'the call', asked: 0, no: 0 };
     looks.no += is ? 0 : 1;
     return is;
 };
+/** What the scheduler saw, in its order: a thread held by a host call, answered, or run.
+ * @type {{ what: 'held' | 'answered' | 'ran', id: number }[]} */
+const turns = [];
+Object.assign(globalThis, {
+    hostHolds: (/** @type {any} */ thread, /** @type {boolean} */ held)=>
+        void turns.push({ what: held ? 'held' : 'answered', id: thread.id }),
+    hasRun: (/** @type {any} */ thread)=>void turns.push({ what: 'ran', id: thread.id }),
+});
+/** By file, a line of it and what is put there. @type {[string, string, string][]} */
+const WATCHED = [
+    ['/process/controller.js', 'bridge.answeredSoon(step.ran)',
+        'looksHere(bridge.answeredSoon(step.ran))'],
+    ['/kernel/internal/threads.js', "thread.queue.changed(thread, 'awaitingHost', value);",
+        "thread.queue.changed(thread, 'awaitingHost', value); hostHolds(thread, value);"],
+    ['/kernel/internal/threads.js', 'queue.resumed(next, false);',
+        'queue.resumed(next, false); hasRun(next);'],
+];
 registerHooks({ load(url, context, next){
     const got = next(url, context);
-    if (!url.endsWith('/process/controller.js'))
-    {
-        return got;
-    }
-    const parts = String(got.source).split('bridge.answeredSoon(step.ran)');
-    assert.equal(parts.length, 2, 'the loop asks in one place');
-    return { ...got, source: parts.join('looksHere(bridge.answeredSoon(step.ran))') };
+    return WATCHED.filter(([file])=>url.endsWith(file)).reduce((made, [, line, put])=>{
+        const parts = String(made.source).split(line);
+        assert.equal(parts.length, 2, `${line}: in one place`);
+        return { ...made, source: parts.join(put) };
+    }, got);
 } });
 // What brings the run loop with it, after the hook.
 const { createApp, pagePacing } = await import('./app.js');
@@ -134,19 +149,54 @@ const twoReaders = ()=>widthProgram(32, {
     w.exit();
 });
 
-test('what two threads wait for, answered in one turn, comes to each in the order it was answered,'
+/**
+ * How many answers threads that waited were given, and each thread that ran before one answered
+ * earlier. By the scheduler's own account: two reads let go together may be done the other way
+ * round, and what a thread does once it runs may be cut short.
+ *
+ * @param {typeof turns} events
+ */
+function turnsOf(events){
+    /** @type {Set<number>} */
+    const asking = new Set();
+    /** @type {number[]} */
+    let waiting = [];
+    /** @type {number[][]} */
+    const late = [];
+    let answers = 0;
+    for (const { what, id } of events)
+    {
+        if (what === 'held')
+        {
+            asking.add(id);
+        }
+        else if (what === 'answered' && asking.delete(id))
+        {
+            answers++;
+            waiting.push(id);
+        }
+        else if (what === 'ran' && waiting.includes(id))
+        {
+            waiting[0] !== id && late.push([waiting[0], id]);
+            waiting = waiting.filter(one=>one !== id);
+        }
+    }
+    return { answers, late };
+}
+
+test('two threads that wait for the host go on in the order they were answered,'
     + ' looked for or not',
 { timeout: 120_000 }, async()=>{
     const files = Object.fromEntries([1, 2].flatMap(who=>Array.from({ length: ROUNDS },
         (_, round)=>[nameOf(who, round), patterned(FILE)])));
-        /** How many reads were answered with both waiting, and the order the threads went on in.
-         * @param {string} of @param {(round: number) => number[]} how */
+    /** What the scheduler saw of a run whose reads are let go two at a time.
+     * @param {string} of @param {(round: number) => number[]} how */
     const run = async(of, how)=>{
         Object.assign(looks, { of, asked: 0, no: 0 });
+        turns.length = 0;
         const { bundle, cleanup } = await countedBundle(files, { local: false, store: false });
-        /** @type {(() => void)[]} */
+        /** @type {{ file: number, go: () => void }[]} */
         let waiting = [];
-        let answered = 0;
         let round = 0;
         /** @type {Set<number>} */
         const opened = new Set();
@@ -156,10 +206,8 @@ test('what two threads wait for, answered in one turn, comes to each in the orde
             const those = waiting;
             waiting = [];
             const order = how(round++);
-            (those.length === 2 ? order.map(which=>those[which]) : those).forEach(one=>{
-                answered += those.length === 2 ? 1 : 0;
-                one();
-            });
+            const inTurn = those.length === 2 ? order.map(which=>those[which]) : those;
+            inTurn.forEach(({ go })=>go());
         };
         const app = await createApp({ executable: twoReaders(), exitNotice: false,
             cpu: { cores: 1 }, bundle: { ...bundle, prefetch: false,
@@ -175,7 +223,7 @@ test('what two threads wait for, answered in one turn, comes to each in the orde
                     }
                     opened.add(file);
                     await new Promise(go=>{
-                        waiting.push(()=>go(undefined));
+                        waiting.push({ file, go: ()=>go(undefined) });
                         // One that waits alone: the other's file came with the one before it.
                         clearTimeout(alone);
                         alone = setTimeout(answer, waiting.length === 2 ? 0 : ALONE_MS);
@@ -184,7 +232,7 @@ test('what two threads wait for, answered in one turn, comes to each in the orde
         try
         {
             await app.run({ timeoutMs: 40_000 });
-            return { answered, went: [...await app.files.read('C:\\log.bin')],
+            return { events: turns.splice(0), wrote: (await app.files.read('C:\\log.bin')).length,
                 asked: looks.asked, no: looks.no };
         }
         finally
@@ -198,9 +246,11 @@ test('what two threads wait for, answered in one turn, comes to each in the orde
     const none = await run('no call', how);
     assert.equal(every.no, 0);
     assert.equal(none.no, none.asked);
-    assert.ok(none.answered >= ROUNDS / 2, `${none.answered} answers came with two that wait`);
-    assert.equal(none.went.length, 2 * ROUNDS);
-    assert.deepEqual(none.went, every.went);
-    const turned = await run('no call', round=>[...how(round)].reverse());
-    assert.notDeepEqual(turned.went, none.went, 'the order of the answers is what is seen');
+    for (const { events, wrote } of [every, none])
+    {
+        assert.equal(wrote, 2 * ROUNDS);
+        const { answers, late } = turnsOf(events);
+        assert.ok(answers >= 2 * ROUNDS, `${answers} answers`);
+        assert.deepEqual(late, [], `ran before one answered earlier, of ${answers} answers`);
+    }
 });

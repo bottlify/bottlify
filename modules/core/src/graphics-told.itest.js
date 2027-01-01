@@ -42,6 +42,7 @@ for (const rust of [false, true])
                     await setTimeout(20);
                 }
                 assert.equal(told().drawnBy, `opengl in ${rust ? 'Rust' : 'JavaScript'}: 1`);
+                assert.match(told().gpuWork, /^\d+ frames shown, \d+ passes, \d+ submits, .*frame's end: /);
                 assert.match(told().gpuHeld,
                     /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
             }

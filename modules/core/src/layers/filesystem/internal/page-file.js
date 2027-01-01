@@ -177,8 +177,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     let closed = false;
     /** Contents handed out and not yet released, which keep the page file past `close`. */
     let outstanding = 0;
-    const counts = { put: 0, putBytes: 0, readBytes: 0, loaded: 0, copied: 0, holds: 0,
-        diskFull: 0, unreadPieces: 0 };
+    const counts = { put: 0, putBytes: 0, readBytes: 0, loaded: 0, copied: 0,
+        copiedBytes: 0, shared: 0, sharedBytes: 0, holds: 0, diskFull: 0, unreadPieces: 0 };
 
     /** The cache's body of `piece` let go of, where it has one. @param {Piece} piece */
     const forget = piece=>{
@@ -775,6 +775,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             const copy = pageFile.make(length, piece);
             pageFile.release(piece);
             counts.copied++;
+            counts.copiedBytes += piece.length;
             return copy;
         },
 
@@ -828,6 +829,13 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         /** @param {Piece} piece */
         hold(piece){
             piece.refs++;
+        },
+
+        /** A file made of another's pieces, none of its bytes moved: said for a report.
+         * @param {number} bytes */
+        shared(bytes){
+            counts.shared++;
+            counts.sharedBytes += bytes;
         },
 
         /** @param {Piece} piece */
@@ -1374,6 +1382,28 @@ export function createPageFileStore(pageFile){
             }
             entry.size = size;
         },
+
+        /**
+         * A file's bytes another's too, by its pieces: one is copied as either is written there.
+         *
+         * @param {string} from @param {string} path
+         */
+        shareInto(from, path){
+            const { pieces, size } = existing(from);
+            const entry = file(path);
+            // Held before the others go: a file may be copied over itself.
+            for (let index = 0; index < pieces.length; index++)
+            {
+                const piece = pieces[index];
+                piece && pageFile.hold(piece);
+            }
+            dropPieces(entry);
+            entry.pieces = pieces.slice();
+            entry.size = size;
+        },
+
+        /** A file was copied with none of its bytes moved. @param {number} bytes */
+        shared: bytes=>pageFile.shared(bytes),
 
         /** @param {string} path */
         bringIn(path){

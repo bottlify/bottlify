@@ -3112,6 +3112,17 @@ export function createCorkHost(config){
     let trapHandler = null;
     let trapDepth = 0;
     let trapCrossings = 0;
+    /** While slices are timed (`slicePaced`): the milliseconds of host calls inside them, the guest
+     * code such a call runs apart, and since when one is under way. */
+    let paces = false;
+    const hostTime = new Float64Array(2);
+    const HOST_MS = 0, SINCE = 1;
+    const hostBegins = ()=>{
+        hostTime[SINCE] = performance.now();
+    };
+    const hostEnds = ()=>{
+        hostTime[HOST_MS] += performance.now() - hostTime[SINCE];
+    };
     /** The instructions met that neither tier carries, as they were answered. */
     /** @type {string[]} */
     const untiered = [];
@@ -3492,12 +3503,14 @@ export function createCorkHost(config){
         if (trapHandler)
         {
             trapDepth++;
+            paces && hostBegins();
             try
             {
                 trapHandler(value >>> 0);
             }
             finally
             {
+                paces && hostEnds();
                 trapDepth--;
             }
         }
@@ -4785,8 +4798,13 @@ export function createCorkHost(config){
     /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
-        const paced = import.meta.BOTTLIFY_DIAGNOSTICS !== false && runtime.slicePaced?.() === true;
+        const paced = runtime.slicePaced?.() === true;
         const pacedAt = paced ? performance.now() : 0;
+        // Guest code a host call runs: that call's own time stops meanwhile.
+        const inCall = trapDepth > 0;
+        paces && inCall && hostEnds();
+        paces = paced;
+        const hostBefore = paced ? hostTime[HOST_MS] : 0;
         const tierAt = paced ? wasmTier?.entered() ?? 0 : 0;
         if (sharedAt >= 0)
         {
@@ -5114,10 +5132,12 @@ export function createCorkHost(config){
             runtime.noteSlice?.(sliceAt, clock(), interpreted + tiered, ran,
                 sliceCells[depth + 1]);
         }
-        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && paced)
+        if (paced)
         {
             runtime.notePace?.(performance.now() - pacedAt, ran, interpreted
-                + ((wasmTier?.entered() ?? 0) - tierAt >>> 0), trapCrossings - trapsBefore);
+                + ((wasmTier?.entered() ?? 0) - tierAt >>> 0), trapCrossings - trapsBefore,
+            hostTime[HOST_MS] - hostBefore, inCall);
+            inCall && hostBegins();
         }
         totals[HOT] += ran;
         return ran;
@@ -5318,6 +5338,8 @@ export function createCorkHost(config){
         compiledInterpreter: ()=>wasmTier?.compiled?.(true) ?? null,
         /** @param {import('../engine.js').WasmInterpreterModule} seed */
         reuseInterpreter: seed=>wasmTier?.reuse?.(seed) === true,
+        /** What was run since the last asking, and where most of its time went. */
+        paceOver: ()=>runtime.paceOver?.() ?? null,
         /** What the translator and its host count, nothing they hold walked. */
         corkFigures: ()=>({
             ...(runtime.figures ?? runtime.diagnostics)(),

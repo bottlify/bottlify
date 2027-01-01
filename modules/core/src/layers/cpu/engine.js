@@ -948,6 +948,16 @@ export function engineContractProblem(engineModule, url){
  */
 
 /**
+ * What was run between two looks: the milliseconds of all of its slices, by what they went to
+ * (translated code, slices interpreted for a tenth or more, host calls in either); then of those
+ * with no call in them and hardly interpreted the instructions and the time, and the region most
+ * of that time went to (`entry`, -1 for none) with its own of both.
+ *
+ * @typedef {{ translatedMs: number, interpretedMs: number, hostMs: number, instructions: number,
+ *     ms: number, entry: number, own: number, ownMs: number }} PaceOver
+ */
+
+/**
  * What a runtime answers to the host that composes it.
  *
  * @typedef {Object} Runtime
@@ -1053,9 +1063,13 @@ export function engineContractProblem(engineModule, url){
  *     instructions no translation ran, all of them, and where it began.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
- * @property {(ms: number, ran: number, interpreted: number, crossings: number) => void} [notePace]
- *     How long such a slice took, its instructions, those no translation ran, and how often it
- *     crossed into the host.
+ * @property {(ms: number, ran: number, interpreted: number, crossings: number, hostMs: number,
+ *     inCall: boolean) => void} [notePace]
+ *     How long such a slice took, its instructions, those no translation ran, how often it
+ *     crossed into the host and how long those calls took, the guest code they ran apart, and
+ *     whether it was itself run by such a call.
+ * @property {() => PaceOver | null} [paceOver]  What was run since the last asking; from then on
+ *     slices are timed anew.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
  * @property {CheckStackStores} [checkStackStores]  Retire unchecked translations
  *     and test future stack stores, even when the lower block switched first.

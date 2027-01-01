@@ -1729,13 +1729,40 @@ export function createCpuModule(){
                  * (`app.debug.work`). Each executor's, but the waits, which are this one's.
                  */
                 worked: ()=>{
-                    const figures = state.host?.corkFigures?.() ?? null;
+                    if (!state.host || state.disposed)
+                    {
+                        throw new Error(state.disposed ? 'the process is over'
+                            : 'the process is only starting');
+                    }
+                    const figures = state.host.corkFigures?.() ?? null;
                     // cold: as frames stop.
-                    return { instructions: state.host ? retiredEverywhere(state) : 0,
+                    return { instructions: retiredEverywhere(state),
                         interpreted: (figures?.interpreted ?? 0)
                             + workBeside(state, Word.INTERPRETED),
                         waiting: figures?.waiting ?? 0,
-                        roomMs: state.host?.roomWaits?.()?.ms ?? 0 };
+                        roomMs: state.host.roomWaits?.()?.ms ?? 0 };
+                },
+                /**
+                 * What each executor ran since this was last asked, and the region most of its
+                 * time went to: of the slices that made no call and were hardly interpreted
+                 * (`region-pace.js`), timed from the first asking on.
+                 */
+                // cold: as frames stop.
+                paceOver: async()=>{
+                    const asked = [state.host?.paceOver?.() ?? null];
+                    for (const remote of state.remotes)
+                    {
+                        asked.push(remote.paceOver());
+                    }
+                    const told = [];
+                    // cold: as frames stop.
+                    for (const answer of await Promise.allSettled(asked))
+                    {
+                        // One that ended meanwhile has nothing to tell.
+                        answer.status === 'fulfilled' && answer.value !== null
+                            && told.push(answer.value);
+                    }
+                    return told;
                 },
                 /** A frame was presented: marked in a stretch being recorded. */
                 presented: ()=>state.host?.presented?.(),

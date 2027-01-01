@@ -135,6 +135,8 @@ export function processesBeside(deps){
                 /** @param {string | string[]} [wanted] */
                 figures: (wanted = '')=>figuresOf(wanted, facade),
                 accounts: ()=>own().accounts(),
+                /** @param {number} [limit] */
+                work: limit=>own().work(limit),
                 // `diagnostics` answers for this process alone, and an
                 // installer's work is often in a child its launcher started:
                 // the run's processes, and any one's tables by its id.
@@ -286,6 +288,8 @@ export function processesBeside(deps){
         const lentBeside = new Set();
         /** The processes whose windows it answers for, by id: detached as it goes. @type {Set<number>} */
         const windowsAcross = new Set();
+        /** Those whose memory the volume's changes are told in, by id. @type {Set<number>} */
+        const changesAcross = new Set();
         // Its owners of the run's cache, numbered here and let go of with it.
         const cacheAcross = runCache.across();
         /** What it holds of the run's memory, should it be killed. */
@@ -304,7 +308,7 @@ export function processesBeside(deps){
         const handlers = {
             ...systemHandlers(/** @type {any} */ (system),
                 (target, method, args)=>askSystem(link, options.run, target, method, args),
-                windowsAcross),
+                windowsAcross, changesAcross),
             ...objects,
             com: com.handlers,
             pipes,
@@ -478,6 +482,7 @@ export function processesBeside(deps){
                 diagnostics: async(/** @type {boolean} */ whole)=>
                     withLink(await report('diagnostics', [whole])),
                 ask: ()=>report('accounts', []),
+                work: ()=>report('work', []),
                 counters: ()=>(held.tables ? countersAt(held.tables, options.run.memory) : null),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     report('read', [address, length]),
@@ -663,6 +668,8 @@ export function processesBeside(deps){
                 ()=>built.settle(),
                 // No word of its memory is written from here on: its frames go with it.
                 ()=>windowsAcross.forEach(id=>system.windows?.unmirror(id)),
+                // cold: once, as the process goes
+                ()=>changesAcross.forEach(id=>system.volume.changes?.leave(id)),
                 // Ended and said gone in the run's memory, its link closed, where it was
                 // attached; its attach ended it otherwise.
                 async()=>{

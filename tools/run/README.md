@@ -72,7 +72,7 @@ too).
 | `--keep-images N,M` | off | the texels of those uncompressed OpenGL uploads (indices as the report's `imageDigests` count them) written as `game-<stamp>-image-<N>.png`, to see how two runs' images differ once their digests say they do |
 | `--no-hooks` | off | leave the bundle's `hooks.json`/`hooks.mjs` unbound, so two runs differ by the hooks and nothing else |
 | `--snap-from-start` | off | count `--snap-frame` from the first presented frame instead of the last stall: a program whose clock steps once per frame is then caught at the same moment in two runs whose stalls differ |
-| `--stalls` | off | two lines each time a game's frames stop for 300 ms, on the console and in the journal: each thread, asleep on which word of what and since when, with `which moved from A to B, unheard` where a wake was lost, or awake since when, and what lies unread in the rings; then who woke first and after how long. The thread that holds the others up is the one awake for as long as the stop. In any browser: `sleeps: true` in the options of a page's run is the same |
+| `--stalls` | off | two lines each time a game's frames stop for 300 ms, on the console and in the journal: each thread, asleep on which word of what and since when, with `which moved from A to B, unheard` where a wake was lost, or awake since when, and what lies unread in the rings; then who woke first and after how long, and what the program did in the stop: its instructions, those interpreted, its host calls, the milliseconds of its busiest executor in translated code, in slices interpreted for a tenth or more and in host calls, and the region it was in most with its nanoseconds an instruction beside the rest's (several times slower is code the engine has not compiled). The thread that holds the others up is the one awake for as long as the stop. In any browser: `sleeps: true` in the options of a page's run is the same |
 | `--steady-frames N` | off | the log's frame averages (frame, guest, host, over its last 240 frames) taken once N frames came after the last stall of 1.5 s or more, printed as `steady`. For a program that advances one step a frame and is given no input those are the same frames of play in every run, so the guest milliseconds of two builds compare; a load draws a few hundred frames of its own before the map, so N is taken past them |
 | `--series N` | off | a row every N presents: the log's frame, host and guest milliseconds averaged over those frames, and the draws the backend encoded, the host calls the bridge dispatched and the bytes uploaded, per frame (so per draw too), and the guest instructions retired on every executor (`M instr`). Below the table, the last window's frame by thread (M instructions each) and its host calls by function (calls and host ms a frame), where the report's table since the start is mostly a level's load. Printed as `frame series` and written as `game-<stamp>-series.json`. How a frame's cost moves with what it draws shows here and nowhere in a run's totals; each row reads every layer's diagnostics once, so a window of fewer than about thirty presents measures that as well |
 | `--cpu-profile N` | off | with `--worker`: the browser's own sampling profiler on the engine's workers for N seconds from the start (or until the run ends). The report gets self time by file and by function (a translated region is a function named by its address, `r004ea329`; the interpreter, the runtime and the layers are their own functions), each thread's first line says how much of its time was WORK, waiting in a spin and asleep, by who asked for the wait, and idle (a spin shows as busy in every system monitor), and the raw `.cpuprofile` lands beside the report for the browser's Performance panel. This is how "translated code is slow" is told apart from "the interpreter is slow" or "the runtime is". Translated regions are also folded by the module and offset they translate (`fmodex.dll+0x29214`), which a time profile across every executor gives where `--profile` (instructions of e0's turns, credited to where each turn ended) cannot |
@@ -424,6 +424,8 @@ Reading it:
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
 - Which renderer draws: `drawnBy` on the graphics line, `opengl in Rust: 1`, by the roots each was
   made for; `graphics.rust` asked for and not there means it did not reach the engine or did not load.
+- What the GPU is asked to do: `gpuWork`, frames, passes, submits and writes from the start (take two reports
+  and their difference), and why a frame's commands went before its end, each a pass more.
 - What the GPU holds for the run: `gpuHeld` on the graphics line, in a shipped bundle too - the
   textures and buffers alive, by who holds them, by format (what the program asked for `>` what it
   is kept in), by shape and by kind of buffer. The canvas's own textures are the browser's.
@@ -627,7 +629,8 @@ in a worker. The two rows named CHECK say whether it can answer. WebGPU allows e
 so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d and in e, a larger
 mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
 before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
-stop once Safari is right in e.
+stop once Safari is right in e. In f each draw's indices are written right before it in one pass, as
+the OpenGL in Rust gives them: Safari not measured yet.
 
 ## `../webkit-probe/stencil-reference.html`: does a long pass keep its stencil reference
 
@@ -674,6 +677,14 @@ their ages, and the Cache API's and IndexedDB's names; "Copy as text" puts the w
 clipboard. A file's size is its length, not what the disk holds: a bundle's `.blocks` file is as
 long as the bundle unpacked, written only where blocks arrived, so the files can sum to many times
 what the estimate says. A file a running engine holds open may not answer and is counted as locked.
+
+## `../webkit-probe/write-drafts.html`: what a file replaced leaves behind
+
+From the launcher or any local server, not as a file. Each button replaces one file 20 times with
+10 MB in a worker (`?n=`, `?mb=`; `?run=close` presses one): `close` and `abort` through
+`createWritable`, `move` as the engine does it. Count `FileSystemWritableStream*` in `$TMPDIR` before
+and after each. WebKitGTK 2.52.6, 20 x 2 MB: a stream closed left 20 files, 40 MB, and one aborted
+none. It has no synchronous handles, so `move` says so there; Safari has them.
 
 ## `../webkit-probe/simd-extmul.html`: has the browser's interpreter wasm's widening multiply
 

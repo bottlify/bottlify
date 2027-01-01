@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placeHooks, plain } from './serve.js';
+import { placeHooks, plain, serveEngine } from './serve.js';
 
 test('a diagnostics table holding an object that refers back to itself is posted without it', ()=>{
     /** @type {any} */
@@ -73,4 +73,34 @@ test('a hook goes into its module wherever and whenever the module was mapped', 
         'the image that replaces the process, and its libraries again in the new machine');
     assert.equal(emitted.length, 4);
     assert.ok(emitted.every(line=>line.type === 'hook' && !line.refused));
+});
+
+test('an engine asks for the thread\'s GPU when it opens a device, and not before', async()=>{
+    // Each thread that reads `navigator.gpu` has a thread and a queue of its own in Safari's
+    // graphics process, and the graphics worker is the one that draws.
+    let read = 0;
+    const had = /** @type {PropertyDescriptor} */ (
+        Object.getOwnPropertyDescriptor(globalThis, 'navigator'));
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+        get gpu(){
+            read++;
+            return { requestAdapter: async()=>null };
+        } } });
+    try
+    {
+        /** @type {any[]} */
+        const said = [];
+        const serving = serveEngine(null, { createApp: async()=>({}),
+            screenOf: ()=>null, deliver: message=>said.push(message) });
+        assert.equal(read, 0, 'none for an engine that has drawn nothing');
+        await serving.start({ data: { type: 'request', id: 1, method: 'start',
+            args: [{ device: { graphicsWorker: false } }, { width: 1, height: 1 }] } });
+        assert.equal(read, 1);
+        assert.match(said[0].error.message, /no adapter answered/);
+        serving.close();
+    }
+    finally
+    {
+        Object.defineProperty(globalThis, 'navigator', had);
+    }
 });

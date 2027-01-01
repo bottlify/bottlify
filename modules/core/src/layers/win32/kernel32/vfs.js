@@ -1200,6 +1200,9 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         sizeOf: sizeAt,
 
+        /** Which change word of the volume's an open file has. @param {any} node */
+        changeKind: node=>fs.changeKind(node),
+
         /** Whether the program may write a file through a view of it, with no call. */
         hasWritableView: (/** @type {any} */ node)=>viewsOf(node)?.writable(node) ?? false,
 
@@ -1482,6 +1485,25 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 // blocks, or a piece the program wrote, are here.
             }
             return readIntoInPieces(node, offset, length, put);
+        },
+
+        /**
+         * An open file's bytes made another's by the volume, none of them by way of this process:
+         * false where they are to be read and written instead.
+         *
+         * @param {any} from @param {any} to @param {number} size  how long the first is
+         */
+        copyWithin(from, to, size){
+            if (viewsOf(from)?.settle(from, 0, size) || !fs.copyWithin(from, to))
+            {
+                return false;
+            }
+            const path = watches.size > 0 ? openedAt.get(to) : undefined;
+            if (path !== undefined)
+            {
+                changed(path, CHANGE_SIZE | CHANGE_LAST_WRITE, FILE_ACTION_MODIFIED);
+            }
+            return true;
         },
 
         /**

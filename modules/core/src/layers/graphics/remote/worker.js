@@ -95,6 +95,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { deviceLoss } from '../webgpu/loss.js';
 import { trackDevice } from '../webgpu/ledger.js';
+import { countWork } from '../webgpu/internal/gpu-work.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
@@ -119,6 +120,10 @@ import { fittedShot } from './shot.js';
 import { bitmapMaker } from './pictures.js';
 import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
+
+/** What a worker that opened no device lets go of. */
+const NOTHING_OPENED = Object.freeze({ device: /** @type {any} */ (null) });
+const NO_DEVICE = Promise.resolve(NOTHING_OPENED);
 
 /** What OpenGL's texel digests are where no OpenGL root was ever played. */
 const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: FNV_OFFSET },
@@ -313,6 +318,8 @@ export function serveGraphics(scope, deps){
     let lostWith = null;
     /** What the device holds, weighed (`ledger.js`). @type {ReturnType<typeof trackDevice> | null} */
     let ledger = null;
+    /** What it was asked to do. @type {(() => string) | null} */
+    let workDone = null;
     /** What the backend's dynamic buffers hold (`dynamicHeld`). @type {(() => any) | null} */
     let heldBy = null;
     /** What the backend's bind-group cache holds (`bindGroups`). @type {(() => any) | null} */
@@ -798,6 +805,18 @@ export function serveGraphics(scope, deps){
         return buffer;
     };
 
+    /** The device and all that is on it, which a browser may keep past the device. @param {any} device */
+    const letGoOf = device=>{
+        try
+        {
+            ledger?.destroyAll();
+        }
+        finally
+        {
+            device?.destroy?.();
+        }
+    };
+
     /** The adapter the run asked for: `software` the browser's own (AppOptions.gpuAdapter). */
     const adapterFor = async(/** @type {boolean} */ software)=>{
         const adapter = await gpu.requestAdapter(software
@@ -822,6 +841,7 @@ export function serveGraphics(scope, deps){
         const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
+        workDone = countWork(device);
         const unwatched = watchDevice(device, name=>{
             for (let k = 0; k < watches.length; k++)
             {
@@ -1176,6 +1196,7 @@ export function serveGraphics(scope, deps){
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 // cold: for a report.
                 drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
+                work: workDone && `${screenOn.figures()?.shown ?? 0} frames shown, ${workDone()}`,
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 longPass: longPassesBy?.() ?? null,
@@ -1396,10 +1417,12 @@ export function serveGraphics(scope, deps){
          */
         leaving(at){
             deafToLeaving?.();
-            deafToLeaving = whenLeaving(/** @type {WebAssembly.Memory} */ (runMemory), at, ()=>{
+            deafToLeaving = whenLeaving(/** @type {WebAssembly.Memory} */ (runMemory), at, async()=>{
                 screenOn.destroy();
-                opened?.then(({ device })=>device.destroy(), ()=>{});
-            });
+                // One that did not open is none to let go of. cold: once a page.
+                const { device } = await (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
+                letGoOf(device);
+            }, true);
         },
         /** @param {number} id @param {number} at */
         async client(id, at){
@@ -1622,14 +1645,13 @@ export function serveGraphics(scope, deps){
             [...own.ends].forEach(end=>end());
             await Promise.all(own.pending);
             const canvasHere = await screenOn.leave();
-            const { device } = await (opened ?? Promise.resolve({ device: null }))
-                .catch(()=>({ device: null }));
+            const { device } = await (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
             close();
             letGoHeld();
             backendCache?.close();
             backendCache = null;
             deaf();
-            device?.destroy?.();
+            letGoOf(device);
             runOver();
             return canvasHere;
         },
