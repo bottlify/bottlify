@@ -23,6 +23,18 @@ export const keptChannels = wide=>(wide.luminance ? 4 : wide.channels);
 export const keepsFloat32 = backend=>backend?.hasFeature?.('float32-filterable') === true
     && backend.hasFeature('float32-blendable') === true;
 
+/** A format's name, as a report has it. @param {number} format */
+const nameOf = format=>{
+    for (const name in D3DFMT)
+    {
+        if (D3DFMT[/** @type {keyof typeof D3DFMT} */ (name)] === format)
+        {
+            return name;
+        }
+    }
+    return `format ${format}`;
+};
+
 /**
  * What a surface of `format` loses on the GPU, or null for nothing.
  *
@@ -39,7 +51,7 @@ export function lostOf(format, float32){
     {
         return null;
     }
-    const name = Object.entries(D3DFMT).find(([, value])=>value === format)?.[0];
+    const name = nameOf(format);
     const kept = HALF_FORMAT[keptChannels(wide)];
     return wide.stored === 'float' ? `a surface of ${name} is kept at half precision (${kept})`
         : `a surface of ${name} is kept as half floats (${kept}): eleven significant bits rather`

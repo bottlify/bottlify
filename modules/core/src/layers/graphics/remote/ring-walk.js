@@ -102,6 +102,7 @@ export function ringWalks(run){
     /** @param {number} word */
     const sum = word=>{
         let all = over[word];
+        // cold: for a report.
         for (const { words } of places)
         {
             all += words[word] >>> 0;
@@ -147,6 +148,7 @@ export function ringWalks(run){
          * the others. */
         // cold: for a report.
         told: ()=>`${sum(ROOM.TAKEN)} records taken, ${sum(ROOM.PASSED)} draws of them passed over;`
+            // cold: for a report.
             + ` draws made: ${TOLD.map(([word, why])=>`${sum(Number(word))} ${why}`).join(', ')}`,
     };
 }
