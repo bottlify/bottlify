@@ -14,7 +14,13 @@ import { WALK_32, WALK_64 } from './walk.bytes.js';
 /** The room's head, by word (`lib.rs`). */
 export const ROOM = Object.freeze({ FIT: 0, TAKEN: 1, PASSED: 2, OWING: 3, MARKS: 4, VALUES: 5,
     SLOTS: 6, TURN: 7, MASK: 8, RUN: 9, KEPT: 10, OBJECTS: 11, BOUND: 12, TABLE: 13, PLACES: 14,
-    BOUND_MORE: 15, WORDS: 16 });
+    BOUND_MORE: 15,
+    /** The draws that were made, by why (`walk-rust/lib.rs`). */
+    CHANGED: 16, READ: 17, UNKNOWN: 18, WAITING: 19, WORDS: 20 });
+/** What a report tells of the walks, by the word of a room it is in. */
+const TOLD = Object.freeze([[ROOM.CHANGED, 'after what changes one'], [ROOM.READ,
+    'of a kind or layout the processor may read'], [ROOM.UNKNOWN, 'over a buffer not known'],
+[ROOM.WAITING, 'with bytes to send']]);
 /** The places a program binds at, and the words of one. */
 export const PLACE = Object.freeze({ STREAMS: 16, INDICES: 16, DECLARATION: 17, VERTEX_SHADER: 18,
     PIXEL_SHADER: 19, TEXTURES: 20, COUNT: 36, OWED: 0, POINTER: 1, ONE: 2, TWO: 3, SIZE: 4,
@@ -85,19 +91,32 @@ function walkOf(memory){
  *     => number, give: (at: number) => void }} run
  */
 export function walkRooms(run){
-    /** @type {number[]} */
+    /** @type {{ at: number, words: Int32Array }[]} */
     const places = [];
+    /** What the rooms given back came to, by the word. */
+    const over = new Float64Array(ROOM.WORDS);
+    /** @param {number} word */
+    const sum = word=>places.reduce((all, { words })=>all + (words[word] >>> 0), over[word]);
     return {
         /** @param {number} words @returns {WalkRoom} */
         room(words){
             const at = run.place(words * 4, { name: 'calls' });
-            places.push(at);
             const room = new Int32Array(run.memory.buffer, at, words);
             room.fill(0);
+            places.push({ at, words: room });
             return { words: room, at: at / 4, next: walkOf(run.memory) };
         },
         close(){
-            places.splice(0).forEach(at=>run.give(at));
+            for (const { at, words } of places.splice(0))
+            {
+                over.forEach((was, word)=>{
+                    over[word] = was + (words[word] >>> 0);
+                });
+                run.give(at);
+            }
         },
+        /** The draws the engine's device was not asked for, and why it was for the others. */
+        told: ()=>`${sum(ROOM.PASSED)} draws passed over; made: ${TOLD.map(([word, why])=>
+            `${sum(Number(word))} ${why}`).join(', ')}`,
     };
 }

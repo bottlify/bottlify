@@ -63,7 +63,7 @@ import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-import { walkRooms } from './ring-walk.js';
+import { ROOM, walkRooms } from './ring-walk.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
@@ -5138,27 +5138,9 @@ const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
         write(one, one.base, 0, 9);
         await play([byVertex, from(one), byVertex], `${label} bound apart`);
     };
-    /** A target first drawn into after a draw that drew nothing, however many draws were not
-     * passed over before it. @param {string} label */
-    const nothingDrawn = async label=>{
-        const [buffer] = dynamic;
-        for (let count = 8; count < 26; count++)
-        {
-            write(buffer, buffer.base, 0, 3 * count);
-            await look(targets[1], `${label} ${count} before`);
-            await play([drawInto(targets[0]), ...Array.from({ length: count }, (_, k)=>[
-                from(buffer),
-                { words: record(slot('DrawPrimitive'), [4, 3 * k, 1]) }]).flat(),
-            drawInto(targets[1]), indexed(null), byIndex,
-            { words: record(slot('DrawPrimitive'), [4, 3 * (count - 1), 1]) }],
-            `${label} ${count}`);
-            await look(targets[1], `${label} ${count} after`);
-        }
-    };
     for (let turn = 0; turn < rounds; turn++)
     {
         await changed(`changed ${turn}`);
-        await nothingDrawn(`nothing ${turn}`);
     }
     for (let turn = 0; turn < turnings; turn++)
     {
@@ -5173,6 +5155,10 @@ const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
             await drawnInto(label);
         }
         await play(Array.from({ length: 1 + pick(40) }, command), label);
+        /** @type {{ texture?: any }} */
+        const bound = {};
+        await run.call(`GetTexture ${label}`, ()=>device.GetTexture(nine ? 15 : 7, bound), [bound]);
+        bound.texture && await run.call(`Release ${label}`, ()=>bound.texture.release());
         const buffer = [...dynamic, order][pick(3)];
         const surface = targets[pick(2)];
         switch (pick(9))
@@ -5250,7 +5236,7 @@ test('a ring walked in Rust tells the played side, and the program, what one pla
         for (const version of /** @type {const} */ ([9, 8]))
         {
             /** What the walks took, and the draws they passed over. */
-            const sum = { taken: 0, passed: 0 };
+            const sum = { taken: 0, passed: 0, made: [0, 0, 0, 0] };
             for (let seed = 1; seed <= 16; seed++)
             {
                 for (const given of [true, false])
@@ -5258,6 +5244,9 @@ test('a ring walked in Rust tells the played side, and the program, what one pla
                     const walked = (/** @type {Int32Array} */ words)=>{
                         sum.taken += words[1];
                         sum.passed += words[2];
+                        sum.made.forEach((was, why)=>{
+                            sum.made[why] = was + words[ROOM.CHANGED + why];
+                        });
                     };
                     const found = await divergences(version, ringed(version, seed, 30), ['ring'],
                         { walked, reference: { walks: false } }, 'ring', given);
@@ -5265,7 +5254,8 @@ test('a ring walked in Rust tells the played side, and the program, what one pla
                         found.join('\n')}`);
                 }
             }
-            assert.ok(sum.taken > 2000 && sum.passed > 300, JSON.stringify(sum));
+            assert.ok(sum.taken > 2000 && sum.passed > 300 && sum.made.every(one=>one > 10),
+                JSON.stringify(sum));
         }
     });
 

@@ -41,7 +41,16 @@ const BOUND: u32 = 12;
 const TABLE: u32 = 13;
 const PLACES: u32 = 14;
 const BOUND_MORE: u32 = 15;
-const HEAD: u32 = 16;
+/// Draws that were to be played, by why: something had changed since the last that drew, or that
+/// one was not asked about; of a kind, or with a layout, the processor may read; over a buffer
+/// nothing is known of; with bytes that wait to be sent.
+const CHANGED: u32 = 16;
+const READ: u32 = 17;
+const UNKNOWN: u32 = 18;
+const WAITING: u32 = 19;
+/// And one that is not.
+const NOTHING: u32 = 0;
+const HEAD: u32 = 20;
 
 /// A place a program binds at: OWED, the object's number in the run and 1, or FORMAT for a vertex
 /// format; its pointer; and the arguments beside. The streams are first, and then these.
@@ -219,14 +228,17 @@ unsafe fn sent(entry: u32, from: i64, to: i64) -> bool {
     (low == i32::MIN as i64 || from >= low) && (high == i32::MAX as i64 || to <= high)
 }
 
-/// Whether a draw tells the recording device nothing: every buffer it reads is known, with none of
-/// what it may read of it waiting to be sent. Its last argument is how many primitives, the one
+/// NOTHING where a draw tells the recording device nothing: every buffer it reads is known, with none of
+/// what it may read of it waiting to be sent; else why not. Its last argument is how many primitives, the one
 /// before its first vertex or index. A draw by indices may name any vertex, whatever it says.
 #[inline(always)]
-unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> bool {
+unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> u32 {
     let kind = word(args);
-    if word(room + FIT) == 0 || length < 3 || kind > 31 || (LISTS | STRIPS) >> kind & 1 == 0 {
-        return false;
+    if word(room + FIT) == 0 {
+        return CHANGED;
+    }
+    if length < 3 || kind > 31 || (LISTS | STRIPS) >> kind & 1 == 0 {
+        return READ;
     }
     let primitives = word(args + length - 1) as i64;
     let first = word(args + length - 2) as i64;
@@ -240,15 +252,16 @@ unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> bool {
     if how == INDEXED {
         let entry = known(room, word(places + INDICES_AT * PLACE + POINTER));
         if entry == 0 {
-            return false;
+            return UNKNOWN;
         }
         // Twice the size of an index and, in its lowest bit, whether strips may be.
         let may = word(entry + MAY);
         let size = (may >> 1) as i64;
-        if may & 1 == 0 && STRIPS >> kind & 1 == 1
-            || !sent(entry, first * size, (first + corners) * size)
-        {
-            return false;
+        if may & 1 == 0 && STRIPS >> kind & 1 == 1 {
+            return READ;
+        }
+        if !sent(entry, first * size, (first + corners) * size) {
+            return WAITING;
         }
     }
     let mut mask = word(room + MASK);
@@ -257,20 +270,23 @@ unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> bool {
         mask &= mask - 1;
         let entry = known(room, word(place + POINTER));
         let (offset, stride) = (word(place + BESIDE_1), word(place + BESIDE_2));
+        if entry == 0 {
+            return UNKNOWN;
+        }
         // A stride of whole words and an offset of them is one any draw can be folded into.
-        if entry == 0 || stride == 0 || (offset | stride) & 3 != 0 {
-            return false;
+        if stride == 0 || (offset | stride) & 3 != 0 {
+            return READ;
         }
         let whole = signed(entry + LOW_BYTE) == i32::MIN as i64
             && signed(entry + HIGH_BYTE) == i32::MAX as i64;
         if !whole {
             let from = offset as i64 + first * stride as i64;
             if how == INDEXED || !sent(entry, from, from + corners * stride as i64) {
-                return false;
+                return WAITING;
             }
         }
     }
-    true
+    NOTHING
 }
 
 /// Marks a place as owed.
@@ -370,7 +386,9 @@ pub unsafe extern "C" fn next(room: u32, mut at: u32, end: u32) -> u32 {
             BESIDE => return at,
             UNFIT => false,
             DRAW | INDEXED => {
-                if !nothing_new(room, how, args, rest) {
+                let why = nothing_new(room, how, args, rest);
+                if why != NOTHING {
+                    put(room + why, word(room + why).wrapping_add(1));
                     return at;
                 }
                 put(room + PASSED, word(room + PASSED).wrapping_add(1));
