@@ -1277,3 +1277,11 @@ test('what a geometry shader reads is cleared first, and what went is streamed i
         });
         assert.deepEqual(gpu.errors, []);
     });
+
+test('a view of what is not there stops with its kind and what it was to be of', ()=>{
+    const { drawing } = ready();
+    const none = drawing.name();
+    assert.throws(()=>drawing.make(OBJECT.TEXTURE_TARGET, OTHER, none, 28, 0, 0, 1, 0),
+        { message: `object ${OTHER}, a TEXTURE_TARGET, is of nothing the core has: [${none
+        },28,0,0,1,0]` });
+});

@@ -213,7 +213,11 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         make(kind, number, ...parts){
             if (!core.make(kind, number, described(parts)))
             {
-                throw new Error(`object ${number} of kind ${kind} is of no description`);
+                // cold: it stops here.
+                const name = Object.entries(OBJECT).find(([, one])=>one === kind)?.[0];
+                throw new Error(`object ${number}, a ${name}, is of nothing the core has: [${
+                    parts.map(part=>(typeof part === 'number' ? part
+                        : `${part.length} bytes`)).join()}]`);
             }
         },
         /** The bytes of the core's memory, which grows and never shrinks. */
