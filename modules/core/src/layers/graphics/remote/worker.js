@@ -97,6 +97,7 @@ import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { deviceLoss } from '../webgpu/loss.js';
 import { trackDevice } from '../webgpu/ledger.js';
 import { countWork } from '../webgpu/internal/gpu-work.js';
+import { divideDraws } from './divide-draws.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
@@ -226,6 +227,9 @@ export function serveGraphics(scope, deps){
     /** What plays each API's roots, loaded as one is first asked for. */
     const apis = createParts('graphics worker: the API', PLAYED_APIS);
     const inRust = createParts('graphics worker: the API in Rust', rustParts);
+    /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
+     * @type {ReturnType<typeof divideDraws> | null} */
+    let divide = null;
     /** What the run asked to have drawn in Rust, if it said.
      * @type {import('./apis.js').RustAsked | undefined} */
     let rust;
@@ -856,6 +860,7 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
+        divide = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? divideDraws(device) : null;
         const unwatched = watchDevice(device, name=>{
             for (let k = 0; k < watches.length; k++)
             {
@@ -1559,6 +1564,10 @@ export function serveGraphics(scope, deps){
             {
                 switched.srgb = data.srgb !== false;
                 setSwitches();
+            }
+            if ('divide' in data)
+            {
+                divide?.(String(data.divide ?? ''));
             }
             if ('skipShader' in data)
             {

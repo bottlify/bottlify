@@ -17,7 +17,10 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import {
     deviceOn, emptied, openedWorker, programMemory, rootOn, settle,
 } from './played-root.fixture.js';
+import { DIVISIONS } from './divide-draws.js';
 
+/** ps_2_0: oC0 = c0. */
+const PLAIN_PIXEL = Uint32Array.of(0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0xffff);
 const [WARM, FRAMES] = [14, 6];
 const DEPTH = { enableAutoDepthStencil: true, autoDepthStencilFormat: D3DFMT.D24S8 };
 const [DYNAMIC, DISCARD, NOOVERWRITE] = [0x208, 0x2000, 0x1000];
@@ -66,6 +69,7 @@ function toolsOf(d){
         depth: made('CreateDepthStencilSurface', SIDE, SIDE, D3DFMT.D24S8),
         queries: [0, 1, 2, 3].map(()=>made('CreateQuery', 9)),
         shader: (/** @type {Uint32Array} */ tokens)=>made('CreateVertexShader', tokens),
+        pixels: (/** @type {Uint32Array} */ tokens)=>made('CreatePixelShader', tokens),
         bytes: (/** @type {number} */ length)=>new Uint8Array(length).fill(++written & 63),
         /** @param {any} buffer @param {number} at @param {number} length */
         write(buffer, at, length, flags = 0){
@@ -260,7 +264,7 @@ function passWork(passes){
  *
  * @param {(r: Tools) => void} scene @param {boolean} rust @param {number} [flags]  the device's
  */
-async function askedBy(scene, rust, flags){
+async function askedBy(scene, rust, flags, divided = ''){
     const gpu = createFakeDevice();
     Object.assign(gpu.device, { createSampler: ()=>({}) });
     const { scope, linking, served } = await openedWorker(gpu);
@@ -268,6 +272,7 @@ async function askedBy(scene, rust, flags){
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     try
     {
+        await linking.handlers.graphics.debug({ divide: divided });
         const { device } = deviceOn(sender, {}, flags, DEPTH);
         const r = toolsOf(device);
         device.SetFVF(XYZ_TEX1);
@@ -314,6 +319,25 @@ async function askedBy(scene, rust, flags){
         emptied();
     }
 }
+
+test('either renderer has its draws divided, and asks the GPU for nothing it refuses', async()=>{
+    for (const rust of [false, true])
+    {
+        for (const how of Object.keys(DIVISIONS))
+        {
+            const { draws, passes } = await askedBy(r=>{
+                r.d.SetPixelShader(r.plain ??= r.pixels(PLAIN_PIXEL));
+                r.draw();
+                r.d.SetPixelShader(null);
+                r.textured(r.texture);
+                r.d.SetTexture(0, null);
+            }, rust, DEVICES.hardware, how);
+            // The whole target is a small one here.
+            assert.equal(draws, { 'no fixed': 1, 'no small': 0 }[how] ?? 2, `${how}, ${rust}`);
+            assert.equal(passes, 1, how);
+        }
+    }
+});
 
 /** D3DCREATE's: who processes vertices decides how many constants a shader has. */
 const DEVICES = { hardware: 0x40, software: 0x20, mixed: 0x80 };

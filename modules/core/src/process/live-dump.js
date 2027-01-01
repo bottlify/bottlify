@@ -279,6 +279,20 @@ export function liveDumpOf(worker, control){
             debug({ occlusion: mode });
             return mode;
         },
+        /**
+         * Leaves out a part of the GPU's work from now on, '' none of it: what the frame time
+         * loses is what that part costs (`remote/divide-draws.js` has the names).
+         *
+         * @param {string} [name]
+         */
+        divide: (name = '')=>{
+            if (!worker)
+            {
+                throw new Error('divide: this run draws without a graphics worker');
+            }
+            debug({ divide: name });
+            return name;
+        },
         dumped: ()=>last,
         /**
          * Shows the last frame again and again, the program paused, so a cut

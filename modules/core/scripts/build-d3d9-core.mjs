@@ -144,7 +144,8 @@ try
     for (const name of ['legacy.rs', 'lib.rs', 'process.rs', 'process-math.rs', 'buffers.rs',
         'declarations.rs',
         'stages.rs', 'audit.rs',
-        'textures.rs', 'regions.rs', 'targets.rs', 'bytecode.rs', 'combiner.rs', 'com.rs', 'translate.rs',
+        'textures.rs', 'regions.rs', 'targets.rs', 'bytecode.rs', 'combiner.rs', 'com.rs',
+        'translate.rs',
         'blit.wgsl', 'clip.wgsl', 'fixed.wgsl', 'fog.wgsl', 'srgb.wgsl', 'fixed.rs',
         'block.rs'])
     {
