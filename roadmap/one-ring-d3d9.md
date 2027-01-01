@@ -99,6 +99,8 @@ What is unlocked of a texture or a surface stays with the host.
 | `shipPending` in `remote/replay.js`, by `boundTextures` | which unlocked textures are lent before a run. Left with old bindings it breaks silently: the worker reads bytes nobody guarded |
 | `drawsFrom`, by `drawnStreams` | which bytes of dynamic buffers a draw reads |
 | `pictures.drew`, at draws, copies and fills | that a lock of a target has to read it back |
+| a lock given before its picture is there (`remote/given-locks.js`, to come), by that same count (`surface.pixelsAsked`) | whether the lock would have waited. Too low, and the program is given old pixels as the new |
+| the same lock, in `make()` of the recording | any call of Direct3D under it asks the GPU sooner: a record the worker reads past `make()` has to ask as well |
 | `noteUndrawable`, `streamBias` | what a draw left out is said of |
 | the references what is bound holds | Release, and a Reset refused while something of the default pool is held |
 
