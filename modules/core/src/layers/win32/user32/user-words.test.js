@@ -5,7 +5,7 @@
  */
 
 /**
- * Which of user32's calls are answered from words in the guest: three of them unless a run says
+ * Which of user32's calls are answered from words in the guest: all but one unless a run says
  * otherwise. Switched off, no word is placed or written in the guest's memory, nobody is asked to
  * tell of a change, and each call is bound as the host's alone.
  */
@@ -18,7 +18,8 @@ import { TEB } from '../kernel32/teb.js';
 import { createUserWords } from './user-words.js';
 
 const NAMES = /** @type {const} */ (['GetCursorPos', 'ShowCursor', 'GetForegroundWindow',
-    'PeekMessage']);
+    'GetWindowRect', 'GetClientRect', 'ClientToScreen', 'ScreenToClient', 'GetFocus',
+    'GetActiveWindow', 'PeekMessage']);
 
 /** Everything user32 tells the words, over memory of a pattern. @param {boolean | string[] | undefined} userWords */
 function told(userWords){
@@ -67,10 +68,10 @@ test('with them on, or one of them, those asked for are in the guest and no othe
     assert.ok(all.written > 0 && all.bound.every(({ guest })=>guest !== undefined));
     const given = told(undefined);
     assert.deepEqual(given.bound.map(({ guest })=>guest !== undefined),
-        [true, true, true, false], 'and with nothing said');
+        NAMES.map(name=>name !== 'PeekMessage'), 'and with nothing said');
     assert.equal(given.queue, 0xa5a5a5a5, 'a queue nobody asks of in the guest is not told of');
     assert.notEqual(all.queue, given.queue);
     const one = told(['ShowCursor']);
     assert.deepEqual(one.bound.map(({ guest })=>guest !== undefined),
-        [false, true, false, false]);
+        NAMES.map(name=>name === 'ShowCursor'));
 });

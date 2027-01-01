@@ -125,11 +125,12 @@ export function createWindowManager({ cells }){
     /** @param {number} at @param {number} hwnd */
     const put = (at, hwnd)=>{
         shared.store(at, hwnd | 0);
-        if (at === WINDOW_CELLS.foreground)
+        const word = at === WINDOW_CELLS.foreground ? 0 : at === WINDOW_CELLS.focus ? 1 : -1;
+        if (word >= 0)
         {
             for (const words of mirrors.values())
             {
-                Atomics.store(words, 0, hwnd | 0);
+                Atomics.store(words, word, hwnd | 0);
             }
         }
     };
@@ -328,13 +329,14 @@ export function createWindowManager({ cells }){
         },
 
         /**
-         * Keeps the foreground window in a process's word from now on.
+         * Keeps the foreground window and the focus in a process's two words from now on.
          *
          * @param {number} processId @param {Int32Array} words
          */
         mirror(processId, words){
             mirrors.set(processId, words);
             Atomics.store(words, 0, cell(WINDOW_CELLS.foreground) | 0);
+            Atomics.store(words, 1, cell(WINDOW_CELLS.focus) | 0);
         },
 
         /**

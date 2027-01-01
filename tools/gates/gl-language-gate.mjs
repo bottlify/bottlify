@@ -227,6 +227,28 @@ function rowCases(){
     })));
 }
 
+/**
+ * A comparison in a map of depths that is no flat one, or in none. One in an array of cubes has no
+ * reference: the JavaScript's text of it is no WGSL, and spoils its frame.
+ *
+ * @returns {Case[]}
+ */
+function depthCases(){
+    const way = 'vec3(at - 0.5, 0.4)';
+    return /** @type {[string, number, number, number, string, string][]} */ ([
+        ['a cube', 0x8dc5, 0x8513, 6, 'Cube', `vec4(${way}, at.x)`],
+        ['a cube, its other faces', 0x8dc5, 0x8513, 6, 'Cube', `vec4(-${way}.zyx, at.y)`],
+        ['a 2D array', 0x8dc4, 0x8c1a, 3, '2DArray', 'vec4(at, floor(at.x * 3.0), at.y)'],
+    ]).flatMap(([name, sampler, target, layers, kind, asked])=>[true, false].map(there=>({
+        name: `a comparison in ${name}${there ? '' : ' that is not there'}`, seed: 5,
+        vertex: PLAIN_VERTEX, ...there && { depths: { sampler, target, layers } },
+        fragment: `#version 400 compatibility
+            uniform sampler${kind}Shadow own; void main() {
+            vec2 at = gl_FragCoord.xy / 16.0;
+            gl_FragColor = vec4(texture(own, ${asked}), at, 1.0); }`,
+    })));
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
  *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
@@ -234,7 +256,8 @@ function rowCases(){
  *     signed: boolean }, samples?: { sampler: number, internal: number, layers: number,
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
- *     made?: boolean, tall?: number } }} Case */
+ *     made?: boolean, tall?: number },
+ *     depths?: { sampler: number, target: number, layers: number } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -409,7 +432,7 @@ async function main(){
     };
     const sets = { state: stateCases(),
         formats: [...formatCases(), ...targetCases(), ...sampleCases(),
-            ...storeCases(), ...rowCases()],
+            ...storeCases(), ...depthCases(), ...rowCases()],
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');

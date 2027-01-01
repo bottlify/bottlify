@@ -44,6 +44,7 @@
  */
 
 import { glslPrograms } from './context-glsl.js';
+import { lateLine } from './left-by-rust.js';
 import { keptLooks, localKeep } from './kept-ranges.js';
 import { PASSED, playRing } from './commands.js';
 import { ownBytes } from './objects.js';
@@ -3346,6 +3347,7 @@ export function createOpengl(services){
             doubts: doubts.report(),
             drawsLeft: drawsLeft.report(),
             glslPrograms: glslPrograms.linked,
+            glslLate: lateLine(),
             storesAsked: { ...storesFor },
             // Estimated from one call in TIMED_EVERY; a call that waits is
             // timed to the moment it hands back its promise.

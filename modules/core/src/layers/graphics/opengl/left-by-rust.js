@@ -23,11 +23,16 @@ const UNIFORM_BYTES = 65536 - 4 * 4 * 128;
 /** The textures a pipeline binds (`shader.rs` TEXTURES). */
 const TEXTURES = 16;
 
-/** @param {import('./glsl-types.js').SamplerType} type @returns {string | null} */
-function leftOfSampler({ dim, array, shadow }){
-    return shadow && (array || dim === 'Cube' || dim === '1D')
-        ? 'a comparison in a texture that is not a 2D one' : null;
-}
+/** What came too late: linked once Rust drew already, by what it is (`remote/opengl.js`).
+ * @type {Map<string, number>} */
+const late = new Map();
+
+/** A program Rust leaves, linked after who draws was settled for it. @param {string} what */
+export const leftTooLate = what=>void late.set(what, (late.get(what) ?? 0) + 1);
+
+/** Those, on a report's line: each is drawn in part or not at all. */
+// cold: for a report.
+export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
 
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
 const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
@@ -60,14 +65,6 @@ export function leftByRust(linked, spirv = false){
         if (index === 1)
         {
             return 'a second source of blending';
-        }
-    }
-    for (const { type } of linked.samplers)
-    {
-        const left = leftOfSampler(type);
-        if (left !== null)
-        {
-            return left;
         }
     }
     let bytes = 16 * linked.storeWords;

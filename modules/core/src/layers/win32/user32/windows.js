@@ -1054,7 +1054,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           guest's own GetCursorPos (`user-words.js`).
  * @property {boolean | string[]} [userWords]  Which calls answer from words in the guest.
  * @property {number} [timeStampMhz]  The rate the program's `rdtsc` counts at, in MHz.
- * @property {(bytes: number) => number} [allocateCode]  Pages for guest code.
+ * @property {import('./user-words.js').CodeBytes} [allocateCode]  Pages for guest code.
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  * @property {(address: number, bytes: number) => Int32Array | null} [wordsOver]
  * @property {(key: number) => number} [keyState]
@@ -1203,6 +1203,7 @@ export function createWindowFunctions(host){
     /** Such a change: a window hidden with a paint owed may show, and its thread find it. */
     const layoutMoved = ()=>{
         layoutRevision++;
+        userWords.moved();
         host.queue.stir?.(null);
     };
     for (const change of /** @type {const} */ (['set', 'delete', 'clear']))
@@ -2837,6 +2838,39 @@ export function createWindowFunctions(host){
         record=>menus?.barHeight(record) ?? MENU_HEIGHT);
 
     /**
+     * Has the guest answer where a window lies until any changes (`layoutMoved`). Not the
+     * desktop, whose size is the screen's, nor what lies in a window with a menu: DrawMenuBar may
+     * make its bar another height, which is no field of the window's.
+     *
+     * @param {any} record
+     */
+    const keepPlace = record=>{
+        for (let at = record; at; at = isChild(at) ? windows.get(at.parent >>> 0) : null)
+        {
+            if (at === desktop || (at.menu ?? 0) !== 0)
+            {
+                return;
+            }
+        }
+        userWords.placeKept(record.hwnd, geometry.windowRect(record),
+            geometry.clientOrigin(record), geometry.clientSize(record));
+    };
+    /**
+     * Has the guest answer a window of the caller's own to GetFocus or GetActiveWindow.
+     *
+     * @param {number} hwnd @param {(hwnd: number, thread: number) => void} keep
+     */
+    const keepOwn = (hwnd, keep)=>{
+        const record = hwnd === 0 ? null : windows.get(hwnd >>> 0);
+        const caller = threadIdOf(host.callerThread?.());
+        if (record && !record.destroyed && record !== desktop && caller !== null
+            && creatorOf(record) === caller)
+        {
+            keep(hwnd, caller);
+        }
+    };
+
+    /**
      * The window the program is active through.
      *
      * There is one process on this machine and its windows are the only ones
@@ -3009,6 +3043,7 @@ export function createWindowFunctions(host){
         const runBefore = directory.foreground?.() ?? 0;
         const focusBefore = focusWindow();
         active = record ? topLevelOf(record).hwnd : 0;
+        userWords.moved();
         if (record)
         {
             threadActive.delete(creatorOf(record) ?? -1);
@@ -3690,6 +3725,7 @@ export function createWindowFunctions(host){
         if (active === record.hwnd)
         {
             active = 0;
+            userWords.moved();
         }
         if ((directory.focus?.() ?? 0) === record.hwnd)
         {
@@ -8725,6 +8761,7 @@ export function createWindowFunctions(host){
         const had = live(hadFocus) ? hadFocus : 0;
         foreignForeground = true;
         active = 0;
+        userWords.moved();
         /** @param {number} hwnd @param {number} message @param {number} wParam @param {number} lParam */
         const notify = (hwnd, message, wParam, lParam)=>{
             if (live(hwnd))
@@ -9173,7 +9210,14 @@ export function createWindowFunctions(host){
         // carries them.
         ...createSystemFunctions({
             host: Object.assign(Object.create(host), {
-                words: userWords, focus: focusWindow, setFocus, active: activeWindow, activate,
+                words: userWords, keepPlace,
+                focusAnswered: (/** @type {number} */ hwnd)=>{
+                    hwnd === directory.focus?.() && keepOwn(hwnd, userWords.focusKept);
+                },
+                activeAnswered: (/** @type {number} */ hwnd)=>{
+                    hwnd === active && keepOwn(hwnd, userWords.activeKept);
+                },
+                focus: focusWindow, setFocus, active: activeWindow, activate,
                 activeOfThread, activateInThread,
                 capture: ()=>captured, setCapture, releaseCapture, colors: systemColors,
                 menuTracked: menuTracking.holder,
@@ -9576,7 +9620,7 @@ export function createWindowFunctions(host){
             handler: ([hwnd])=>(live(hwnd) || directory.describe(hwnd, processId) ? 1 : 0),
         },
 
-        GetClientRect: {
+        GetClientRect: userWords.inGuest('GetClientRect', {
             sig: 'BOOL GetClientRect(HWND hWnd, LPRECT lpRect)',
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
@@ -9587,11 +9631,12 @@ export function createWindowFunctions(host){
                 }
                 const size = geometry.clientSize(record);
                 writeSides(guest, out, 0, 0, size.width, size.height);
+                keepPlace(record);
                 return 1;
             },
-        },
+        }),
 
-        GetWindowRect: {
+        GetWindowRect: userWords.inGuest('GetWindowRect', {
             sig: 'BOOL GetWindowRect(HWND hWnd, LPRECT lpRect)',
             /** @param {number[]} args */
             handler: ([hwnd, out])=>{
@@ -9601,9 +9646,10 @@ export function createWindowFunctions(host){
                     return 0;
                 }
                 writeRect(guest, out, geometry.windowRect(record));
+                keepPlace(record);
                 return 1;
             },
-        },
+        }),
 
         /**
          * A window's own vertical or horizontal bar (OBJID_VSCROLL,

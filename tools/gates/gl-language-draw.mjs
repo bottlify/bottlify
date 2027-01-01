@@ -28,6 +28,8 @@ const TEXTURE_2D_ARRAY = 0x8c1a;
 const SAMPLER_2D_ARRAY = 0x8dc1;
 const SAMPLER_2D_RECT = 0x8b63;
 const RGBA_INTEGER = 0x8d99;
+const DEPTH_24 = 0x81a6;
+const [TEXTURE_COMPARE_MODE, COMPARE_REF_TO_TEXTURE] = [0x884c, 0x884e];
 
 /**
  * The unit each type of sampler reads, one of its own: two types on one are no program to draw.
@@ -347,6 +349,48 @@ function bindOwn({ gl, texels }, { sampler, internal, format, type, bytes }){
 }
 
 /**
+ * The same of a map of depths, drawn as a program draws one: each layer or face cleared a row at a
+ * time. @param {Side} side @param {{ sampler: number, target: number, layers: number }} of
+ */
+function bindDepths({ gl }, { sampler, target, layers }){
+    const [depth, cube] = [GL.DEPTH_COMPONENT, target === GL.TEXTURE_CUBE_MAP];
+    const [own] = gl.glGenTextures(1);
+    const [buffer] = gl.glGenFramebuffers(1);
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    gl.glBindTexture(target, own);
+    gl.glTexParameteri(target, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexParameteri(target, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    gl.glTexParameteri(target, TEXTURE_COMPARE_MODE, COMPARE_REF_TO_TEXTURE);
+    for (let face = 0; face < (cube ? 6 : 0); face++)
+    {
+        gl.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, DEPTH_24, 4, 4, 0, depth,
+            GL.UNSIGNED_INT, null);
+    }
+    cube || gl.glTexImage3D(target, 0, DEPTH_24, 4, 4, layers, 0, depth, GL.UNSIGNED_INT, null);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, buffer, false);
+    gl.glDrawBuffer(GL.NONE);
+    gl.glEnable(GL.SCISSOR_TEST);
+    for (let layer = 0; layer < layers; layer++)
+    {
+        cube ? gl.framebufferTexture(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT,
+            GL.TEXTURE_CUBE_MAP_POSITIVE_X + layer, own, 0)
+            : gl.glFramebufferTextureLayer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, own, 0, layer);
+        for (let y = 0; y < 4; y++)
+        {
+            gl.glScissor(0, y, 4, 1);
+            gl.glClearDepth((y + layer) % 5 / 5 + 0.1);
+            gl.glClear(GL.DEPTH_BUFFER_BIT);
+        }
+    }
+    gl.glDisable(GL.SCISSOR_TEST);
+    gl.glClearDepth(1);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+    gl.glDeleteFramebuffers([buffer]);
+    return ()=>gl.glDeleteTextures([own]);
+}
+
+/**
  * The same of a multisample texture, which only a framebuffer fills: a row of it at a time.
  *
  * @param {Side} side @param {{ sampler: number, internal: number, layers: number,
@@ -496,7 +540,8 @@ async function drawn(side, c){
     fill(gl, c, program);
     const unbind = c.texture ? bindOwn(side, c.texture)
         : c.samples ? bindSamples(side, c.samples)
-            : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows) : null;
+            : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows)
+                : c.depths ? bindDepths(side, c.depths) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
         (asked ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);

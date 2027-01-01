@@ -432,6 +432,8 @@ const HELD_ELSEWHERE = Object.freeze({
         + 'msvcrt/inguest-streams.test.js',
     // user32's words, read through a table its binding places (USER_WORDS).
     'layers/win32/user32/inguest.js': 'the words laid out: user32/inguest.test.js',
+    'layers/win32/user32/inguest-rects.js': 'against the host in a program: '
+        + 'user32/inguest-rects.itest.js',
     'layers/win32/d3dx9/inguest-matrix.js': 'matrices without NaN: d3dx9/inguest-matrix.test.js',
     'layers/win32/d3dx9/inguest-vector.js': 'vectors without NaN: d3dx9/inguest-vector.test.js',
     'layers/win32/d3dx9/inguest-quaternion.js': 'quaternions without NaN: '
