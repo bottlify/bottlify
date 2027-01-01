@@ -2189,6 +2189,7 @@ export function installArrayCalls(context, kernel){
             kernel.side.programs.attribArrays[bit].enabled = on;
         }
     };
+    kernel.side.arraysLocked = ()=>locked !== null;
     /**
      * The buffer bindings, the client unit and the arrays as a block has them (`takeBound`).
      *

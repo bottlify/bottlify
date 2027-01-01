@@ -1511,6 +1511,7 @@ mod lists {
             | glEnableVertexAttribArrayARB | glDisableVertexAttribArrayARB
             | glBindBufferARB | glBufferDataARB | glBufferSubDataARB | glBindProgramARB
             | glBindFramebuffer | glBindFramebufferEXT | 1002 | 1005..=1007
+            | glLockArraysEXT | glUnlockArraysEXT
             | 1025 | 1032 | 1036 | 1043) { return false; }
         if matches!(op, glDrawArrays | glDrawElements | glDrawRangeElements
             | glDrawRangeElementsEXT | 1035) { return save_draw(s, op, p, mode); }
@@ -1893,6 +1894,8 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         }
         glStencilMask | glStencilFunc | glStencilOp | glStencilFuncSeparate
         | glStencilMaskSeparate | glStencilOpSeparate => return raster::stencil(s,op,p),
+        glLockArraysEXT if p.len() >= 2 => vao::lock_arrays(s, p[0] as i32, p[1] as i32, false),
+        glUnlockArraysEXT => vao::lock_arrays(s, 0, 0, true),
         glActiveTexture | glClientActiveTexture | glActiveTextureARB | glClientActiveTextureARB => {
             let client = matches!(op, glClientActiveTexture | glClientActiveTextureARB);
             let unit = a.wrapping_sub(0x84c0);
@@ -2193,15 +2196,17 @@ pub unsafe extern "C" fn mirror(state: *mut State) {
     s[BOUND+2] = s[FP];
     s[BOUND+3] = s[MATRIX];
     // GL_BOUND counts saved matrices, unlike the one-based GL queries.
+    // The word after the modelview's and the projection's: whether arrays are locked.
+    s[BOUND + 6] = vao::locked(s) as u32;
     for stack in 0..18 {
-        s[BOUND + 4 + stack] = matrix::depth(s, stack) as u32;
+        s[BOUND + 4 + stack + (stack > 1) as usize] = matrix::depth(s, stack) as u32;
     }
     // Dense Rust texture slots -> seam/block.js GL_TEXTURE_SLOTS.
     // The block reserves slots 4 and 6 for rectangle and 1D array.
     const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10];
     for unit in 0..16 {
         for (slot, &word) in SLOTS.iter().enumerate() {
-            s[BOUND + 22 + 16 * unit + word] = texture::bound_name(s, unit, slot);
+            s[BOUND + 23 + 16 * unit + word] = texture::bound_name(s, unit, slot);
         }
     }
 }

@@ -218,8 +218,9 @@ pub unsafe extern "C" fn encode(
     for i in 0..count {
         let p = list.add(i * 48);
         let d = core::slice::from_raw_parts(p, 48);
-        // Long indexed passes lose nonzero stencil references on some Apple GPUs.
-        if e.draws >= 480 && d[5] != 0 {
+        // Safari loses a stencil reference at a pass's 511th draw by new indices
+        // (webgpu/internal/long-pass.js); Chrome, which batches them, keeps it.
+        if !e.batch_indices && e.draws >= 480 && d[5] != 0 {
             emit(20, p, 0, 0);
             e.reset();
         }

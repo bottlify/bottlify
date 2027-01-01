@@ -739,7 +739,7 @@ test('Rust publishes the guest mirror, allocates GL names and clears a query err
     assert.equal(state[5507] & 1, 1);
     assert.equal(state[5508] & 1, 0);
     assert.equal(state[5513], 2);
-    assert.equal(state[5513+22+32], 27);
+    assert.equal(state[5513+23+32], 27);
 });
 
 test('direct draws reuse only byte-identical indices and reset on wrap', ()=>{
@@ -17641,6 +17641,11 @@ test('guest GL command rings publish texture slots and stack depths in GL_BOUND 
     assert.equal(get(GL_BOUND.MODELVIEW_DEPTH), 2);
     assert.equal(get(GL_BOUND.PROJECTION_DEPTH), 1);
     assert.equal(get(GL_BOUND.TEXTURE_DEPTHS+unit*4), 1);
+    assert.equal(get(GL_BOUND.LOCKED), 0);
+    call('glLockArraysEXT', 0, 3);
+    assert.equal(get(GL_BOUND.LOCKED), 1);
+    call('glUnlockArraysEXT');
+    assert.equal(get(GL_BOUND.LOCKED), 0);
     call('glGenTextures', slots.length, 256);
     slots.forEach(([, target], i)=>call('glBindTexture', target, ram[64+i]));
     assert.equal(call('glGetError'), GL.NO_ERROR);
