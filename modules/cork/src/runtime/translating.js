@@ -183,6 +183,8 @@ export function connection(emitting, send, loan = null){
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
+    /** Holds the Rust to the JavaScript (`checkEmitter`). */
+    const check = emitting.check?.() ?? null;
     /** After an answer is posted. */
     let ring = ()=>{};
     /** The last batch's. @type {import('./batch-record.js').Answer} */
@@ -230,9 +232,15 @@ export function connection(emitting, send, loan = null){
                     forms?.former ?? null), forming);
             order = formed?.from ?? null;
             formed !== null && addFormed(relink, formed);
+            check?.made(relink, layout, features, options);
             // One with jobs of its own reads them anew.
             const batch = relinkBatchBy(emitting, relink, layout, features, options,
                 stored, named === 0 ? formed?.over : undefined, forms);
+            if (check !== null)
+            {
+                check.held(relink, batch, options);
+                send({ id, checked: check.take() }, []);
+            }
             // Before the answer, with which what was lent goes back.
             rust?.rust.narrow();
             // Its bytes alone go back: a module made here is this thread's too, whole with its
@@ -433,6 +441,7 @@ function scopeHandler(emitting, send){
  *     firstForming: import('./first-forming.js').FirstForming | null,
  *     load: () => Promise<Pick<typeof import('../emit-rust-told.js'), 'rustEmitter'>>,
  *     beginModule: import('./emit-jobs.js').BeginModule,
+ *     check?: typeof import('./emitter-check.js').emitterCheck,
  *     first: (rust: ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null,
  *         room: ReturnType<typeof piecesOf>) => void }} Emitting */
 

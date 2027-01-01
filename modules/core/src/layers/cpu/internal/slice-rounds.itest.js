@@ -139,11 +139,13 @@ async function run(bits, seed, wasmRuntime){
             h.readReg32(/** @type {'eax'} */ (name)) >>> 0), h.eflags?.() ?? 0].join(' '));
         await h.cork().translatePending();
     }
-    const { translatedShare, rounds } = h.corkDiagnostics();
+    const { translatedShare, rounds, turnsInWasm, exits,
+        exitsByTarget } = h.corkDiagnostics();
     const done = ended();
     await h.cork().flush();
     memory.close();
-    return { slices, ended: done, fault: h.fault(), translatedShare, rounds };
+    return { slices, ended: done, fault: h.fault(), translatedShare, rounds, turnsInWasm,
+        exits, left: exitsByTarget.map((/** @type {any} */ of)=>[of.address, of.count, of.held]) };
 }
 
 for (const bits of /** @type {const} */ ([32, 64]))
@@ -159,7 +161,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 `seed ${seed}, slice ${k}`));
             assert.equal(wasm.slices.length, host.slices.length);
             assert.equal(host.rounds.calls, 0);
-            regions += wasm.rounds.regions;
+            regions += wasm.turnsInWasm;
+            assert.deepEqual(wasm.exits, host.exits, `seed ${seed}`);
+            assert.deepEqual(wasm.left, host.left, `seed ${seed}`);
             shares += wasm.translatedShare;
         }
         assert.ok(regions > 1000 && shares > SEEDS / 4, `${regions} regions, ${shares / SEEDS}`);

@@ -785,6 +785,7 @@ export function createCpuModule(){
                 engineUrl: config?.engineUrl ?? null,
                 // The executors' worker script: the file beside this one by default.
                 executorWorker: config?.executorWorker ?? null,
+                knownAs: config?.knownAs ?? 'a program',
                 /** @type {import('./engine.js').EngineConfig} */
                 cork: config?.cork ?? {},
                 // Addresses below this are no-access; zero closes none.
@@ -1286,7 +1287,28 @@ export function createCpuModule(){
                         const here = ()=>readWaited(cache.space(space), key, ()=>true) === true;
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
+                    /** What each executor of the program translated in its last run, and in this
+                     * one for the next (cork's `known-code.js`): in the run's cache by the bottle,
+                     * the program and the executor. */
+                    const knownIn = `code/${hostConfig.cork?.bundleId}`;
+                    const knownBodies = cache.space(knownIn, { disk: 'kept' });
+                    const here = ()=>true;
+                    /** Where an executor's worker reads its own, brought back here; null for none.
+                     * @param {number} index */
+                    const knownAt = index=>(readWaited(knownBodies, `${settings.knownAs}/${index}`,
+                        here) === true
+                        // cold: once an executor
+                        ? { space: knownIn, key: `${settings.knownAs}/${index}` } : null);
+                    /** @param {number} index @param {Uint8Array} body */
+                    const keepKnown = (index, body)=>{
+                        if (knownBodies.put(`${settings.knownAs}/${index}`, body))
+                        {
+                            config?.kept?.();
+                        }
+                    };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
+                        // cold: once a process
+                        keepKnown: (/** @type {Uint8Array} */ body)=>keepKnown(0, body),
                         ...(trace ? { writer: ()=>trace.writer() } : {}),
                         startup: settings.startup,
                         // Cold bodies of the run's cache let go for a take that
@@ -1306,6 +1328,9 @@ export function createCpuModule(){
                         cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
                             cache.space(name, options), warmBody,
                         bringBody, needBodies: cache.need });
+                    // cold: once a process
+                    readWaited(knownBodies, `${settings.knownAs}/0`, body=>
+                        state.host.knownCode(body));
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {
                         // What a bare host is made as to play it (`playStretch`).
@@ -1363,7 +1388,10 @@ export function createCpuModule(){
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
                                 pageFile: cache.pageFile, lost: loss, warm: warmBody,
-                                thread: config?.outlived?.thread },
+                                thread: config?.outlived?.thread,
+                                known: knownAt(index),
+                                // cold: once an executor
+                                keepKnown: (/** @type {Uint8Array} */ body)=>keepKnown(index, body) },
                             storeFailed: loss,
                             config: { ...hostConfig, cork } }).then(remote=>{
                             if (lending === null)
