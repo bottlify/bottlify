@@ -31,19 +31,21 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
     BOOSTED: 4096, OFFERED: 8192 });
 
 /** @typedef {(head: number, place: number) => void} OfPlace */
+/** @typedef {(head: number, place: number, ms: number) => number} OfPlaceAndTime */
 /**
- * @typedef {{ join: OfPlace, to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
- *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
- *     pick: (head: number, at: number) => number,
- *     ran: (head: number, place: number, held: number) => void,
- *     outranked: (head: number, place: number, at: number) => number,
- *     changed: (head: number, place: number, field: number, value: number) => number,
+ * @typedef {{ changed: (head: number, place: number, field: number, value: number) => number,
  *     level: (head: number, place: number, to: number) => void,
  *     mask: (head: number, place: number, masked: number, mask: number) => void,
  *     flag: (head: number, place: number, which: number, on: number) => void,
  *     had_most: (head: number, place: number, level: number) => number,
  *     answered_before: (one: number, other: number) => number,
- *     continues_late: (head: number) => number }} SchedKernel
+ *     continues_late: (head: number) => number }} OfQueue
+ */
+/**
+ * @typedef {OfQueue & { join: OfPlace, to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
+ *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
+ *     pick: (head: number, at: number) => number, ran: OfPlaceAndTime,
+ *     outranked: OfPlaceAndTime }} SchedKernel
  */
 
 /** @type {WeakMap<object, SchedKernel>} */

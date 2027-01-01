@@ -14,6 +14,7 @@
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { CHOICE, FLAG, HEAD, NEXT, PLACE, ROW, schedKernelOf } from './sched-kernel.js';
 import assert from 'node:assert/strict';
+import { UPTIME_MS } from '../../../system/guest-time.js';
 import { KeptList } from '../../../system/kept-list.js';
 
 const STATES = [ThreadState.READY, ThreadState.RUNNING, ThreadState.BLOCKED,
@@ -199,7 +200,7 @@ export const rustQueueOver = run=>(rowOf, had)=>{
 };
 
 /** The choice over such a queue. @type {typeof import('./turn-choice.js').createTurnChoice} */
-export const rustChoice = ({ queue, columns, starvation, quantumMs, leadMs, boostMs })=>{
+export const rustChoice = ({ queue, clock, columns, starvation, quantumMs, leadMs, boostMs })=>{
     const { kernel, head, words, threads, told, release } = /** @type {any} */ (queue).rust;
     assert.deepEqual(columns, { had: ROW.HAD, used: ROW.USED, readySince: ROW.READY_SINCE });
     const numbers = ()=>new Float64Array(words().buffer);
@@ -216,9 +217,9 @@ export const rustChoice = ({ queue, columns, starvation, quantumMs, leadMs, boos
         told();
     };
     return {
-        pick(candidates, at){
+        pick(candidates){
             candidates.forEach(thread=>kernel.flag(head, thread.stood, FLAG.OFFERED, 1));
-            const next = threads.get(kernel.pick(head, at));
+            const next = threads.get(kernel.pick(head, clock[UPTIME_MS]));
             assert.ok(candidates.includes(next));
             candidates.forEach(thread=>kernel.flag(head, thread.stood, FLAG.OFFERED, 0));
             release();
@@ -231,7 +232,7 @@ export const rustChoice = ({ queue, columns, starvation, quantumMs, leadMs, boos
         },
         ran: (thread, held)=>kernel.ran(head, thread.stood, held),
         isRaised: thread=>words()[head + HEAD.RAISED] === thread.stood,
-        outranked: (thread, at)=>kernel.outranked(head, thread.stood, at) === 1,
+        outranked: thread=>kernel.outranked(head, thread.stood, clock[UPTIME_MS]) === 1,
         boosts: ()=>count('BOOSTS'),
         hostTurns: ()=>({ continued: count('CONTINUED'), outranked: count('OUTRANKED'),
             starved: count('STARVED'), late: count('LATE') }),

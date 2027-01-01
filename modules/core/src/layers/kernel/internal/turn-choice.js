@@ -10,6 +10,7 @@
  */
 
 import { ThreadState } from './thread-state.js';
+import { UPTIME_MS } from '../../../system/guest-time.js';
 
 /** Above anything a thread can ask for: what a starved thread is raised to for its next turn. */
 const STARVED = 16;
@@ -21,13 +22,14 @@ const [LEAST, BOOST_LEFT] = [0, 1];
 
 /**
  * @param {{ queue: import('./run-queue.js').RunQueue, numbers: (thread: any) => Float64Array,
- *     columns: { had: number, used: number, readySince: number }, starvation: number,
+ *     clock: Float64Array, columns: { had: number, used: number, readySince: number },
+ *     starvation: number,
  *     quantumMs: number, leadMs: number, boostMs: number }} how  the numbers of a thread's row
  *     and which are read: what it has had, what it used of its quantum, since when it is ready;
  *     the rest as the scheduler's options say
  */
-export function createTurnChoice({ queue, numbers, columns: { had, used, readySince }, starvation,
-    quantumMs, leadMs, boostMs })
+export function createTurnChoice({ queue, numbers, clock, columns: { had, used, readySince },
+    starvation, quantumMs, leadMs, boostMs })
 {
     const kept = new Float64Array(2);
     /** Turns given to a thread because it had been passed over too long. */
@@ -172,10 +174,9 @@ export function createTurnChoice({ queue, numbers, columns: { had, used, readySi
      * The thread to run of the ready `candidates`: the highest priority, the
      * queue's order among equals, one passed over too long first of all.
      *
-     * @param {any[]} candidates  in the queue's order @param {number} at  the guest's time, for
-     *     more than one
+     * @param {any[]} candidates  in the queue's order
      */
-    const pick = (candidates, at)=>{
+    const pick = candidates=>{
         // The highest priority runs; among equals the queue order decides,
         // and a thread that has just run goes behind the others by being
         // moved to the back. A thread passed over for longer than the
@@ -192,6 +193,7 @@ export function createTurnChoice({ queue, numbers, columns: { had, used, readySi
         }
         if (candidates.length > 1)
         {
+            const at = clock[UPTIME_MS];
             // A thread whose slice ended on a host call that has answered goes
             // on, as a call into the host and back is one call on Windows, not
             // a wait: a host call that runs guest code -- D3DX applying a pass
@@ -294,8 +296,9 @@ export function createTurnChoice({ queue, numbers, columns: { had, used, readySi
         /** Whether its boost lasts. @param {any} thread */
         isRaised: thread=>thread === raised,
         /** Whether a ready thread would be chosen before the one that runs.
-         * @param {any} thread @param {number} at */
-        outranked(thread, at){
+         * @param {any} thread */
+        outranked(thread){
+            const at = clock[UPTIME_MS];
             const mine = thread === raised ? RAISED : queue.level(thread);
             const { taking } = queue;
             for (let i = 0; i < taking.count; i++)
@@ -309,8 +312,9 @@ export function createTurnChoice({ queue, numbers, columns: { had, used, readySi
             return false;
         },
         boosts: ()=>boosts,
-        hostTurns: ()=>({ ...hostTurns }),
-        raises: ()=>({ ...raises }),
+        /** Read where they lie, by the report. */
+        hostTurns: ()=>hostTurns,
+        raises: ()=>raises,
     };
 }
 

@@ -1032,6 +1032,7 @@ export function createScheduler(options){
     const quantumMs = options.quantumMs ?? 0;
     const leadMs = options.leadMs ?? quantumMs;
     const choice = (options.turnChoice ?? createTurnChoice)({ queue, numbers: threadFields.numbers,
+        clock: guestMs,
         columns: { had: HAD, used: QUANTUM_USED, readySince: READY_SINCE },
         starvation, quantumMs, leadMs, boostMs: options.boostMs ?? 0 });
     /**
@@ -1044,7 +1045,7 @@ export function createScheduler(options){
         {
             readNow();
         }
-        return choice.pick(candidates, guestMs[UPTIME_MS]);
+        return choice.pick(candidates);
     };
 
     /** What `resumeOf` answers: one record, read by the switch it is handed to at once. */
@@ -2271,7 +2272,7 @@ export function createScheduler(options){
         {
             return true;
         }
-        return choice.outranked(current, at);
+        return choice.outranked(current);
     };
 
     let crossingsUnclocked = 0;
@@ -2716,7 +2717,11 @@ export function createScheduler(options){
                 : row[RATE] * 0.75 + did / held * 0.25;
             times[PER_MS] = row[RATE];
         }
-        choice.ran(next, held);
+        // A fraction handed over is a number made: for the one it is of.
+        if (choice.isRaised(next))
+        {
+            choice.ran(next, held);
+        }
         account(next, instructions, from, cpu.eip(), asked);
         onSlice = null;
         if (next.state === ThreadState.TERMINATED)
@@ -4461,7 +4466,7 @@ export function createScheduler(options){
                 boosts: choice.boosts(),
                 preemptions,
                 hostTurns: { ...choice.hostTurns(), ...hostTurns },
-                raises: choice.raises(),
+                raises: { ...choice.raises() },
                 // Slices given to the process's other executors, and the most
                 // that ran at once: zero and zero where it has one.
                 executorSlices,
