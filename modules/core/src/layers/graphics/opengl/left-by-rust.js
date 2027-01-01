@@ -37,7 +37,7 @@ export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).j
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
 const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
     ['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
-    ['feedback', 'transform feedback'], ['images', 'an image']]);
+    ['feedback', 'transform feedback']]);
 
 /**
  * The first thing of a program Rust leaves undrawn, in words, or null for one it draws whole.
@@ -72,6 +72,13 @@ export function leftByRust(linked, spirv = false){
         if (stages.vertex)
         {
             return 'a storage block in a vertex shader';
+        }
+    }
+    for (const { type } of linked.images ?? [])
+    {
+        if (type.dim === '1D')
+        {
+            return 'an image of one dimension';
         }
     }
     let bytes = 16 * linked.storeWords;

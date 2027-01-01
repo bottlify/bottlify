@@ -1127,6 +1127,16 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
     true
 }
 
+/// Has the device keep an image so that a shader may store into it, where it does not yet: then
+/// what was bound of it is another's.
+pub(super) unsafe fn store_into(s: &mut State, key: u32, level: u32) {
+    if emit(99, core::ptr::null(), key, level) != 0 {
+        framebuffer::invalidate(s);
+        s[GROUPS..texture::NAMES].fill(0);
+        emit(15, s.as_ptr(), 0, 0);
+    }
+}
+
 // A mutable image is made with room for its whole chain, as what it will have
 // is not known. A quarter of it is never used where only the first level came:
 // between frames such a one is cut to the levels it has, and made whole again
