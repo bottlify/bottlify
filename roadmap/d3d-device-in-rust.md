@@ -82,6 +82,14 @@ compare and exchange, as the routines do, and never by a store.
 that names the object. So the row and its storage are given back when the count is zero, `HELD` is zero and
 `READ` is past the last record that named it. Until then the pointer is not another's.
 
+**For Direct3D 10 and 11 as well** (gone through by reading, `d3d10/com.js`): no object there has an owner
+word, so every crossing of zero is the host's. Three things are theirs, and the form has room for them:
+
+- a swap chain's buffer begins at 0 and passes it at every GetBuffer and Release: the chain is in `HELD`;
+- a view holds its resource, and hands it out at a count of 0: a hold too;
+- Direct3D 10 keeps nothing alive by a binding but the rasterizer state, and unbinds what ends; 11 keeps
+  all that is bound. So whether a binding holds is the device's to say, not a rule for all.
+
 The pages with the counts are held in the RAM (`placedRun`), as a ring's are: 512 objects a page. What would
 refute it: a crossing of zero in the guest for an object with no owner, or a count the host stores rather
 than exchanges. Both are to be looked for by the gate, with a second executor taking references meanwhile.
