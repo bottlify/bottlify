@@ -16,6 +16,7 @@
 
 import { createSender, sharedNow } from './channel.js';
 import { placeRings } from './ring.js';
+import { walkRooms } from './ring-walk.js';
 import { bufferReaching, mayWait } from '@bottlify/cellar';
 import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
@@ -698,11 +699,19 @@ export function connectGraphicsWorker(options){
      * @type {Map<ReturnType<typeof createSender>, Promise<void>>}
      */
     const ending = new Map();
+    /** The rooms of the roots' walks. @type {Map<object, ReturnType<typeof walkRooms>>} */
+    const walked = new Map();
+    /** @param {ReturnType<typeof createSender>} sender */
+    const finish = async sender=>{
+        await sender.finish();
+        walked.get(sender)?.close();
+        walked.delete(sender);
+    };
     /** @param {ReturnType<typeof createSender>} sender */
     const end = async sender=>{
         // Not inside the call that let it go, whose record is not written yet.
         await Promise.resolve();
-        await sender.finish();
+        await finish(sender);
         ending.delete(sender);
         lentTo.delete(sender);
         // The last let go of stays in the reports: often the program's only one.
@@ -911,6 +920,9 @@ export function connectGraphicsWorker(options){
                 lentTo.add(sender);
             }
             senders.push(sender);
+            // Where the walk of a Direct3D 8 or 9 ring works, for as long as the root records.
+            const rooms = lending && (api === 'd3d8' || api === 'd3d9') ? walkRooms(run) : null;
+            rooms && walked.set(sender, rooms);
             const letGo = ()=>void ending.set(sender, end(sender));
             switch (api)
             {
@@ -946,6 +958,7 @@ export function connectGraphicsWorker(options){
                         { ...services,
                             ...api === 'd3d9' ? { sharing } : {},
                             gone: letGo,
+                            walkRoom: rooms?.room,
                             countsInGuest: Boolean(lending) && countsInGuest,
                             touches: lending ? touches : undefined,
                             holdPages: lending ? holdPages : undefined }, sender);
@@ -1099,7 +1112,7 @@ export function connectGraphicsWorker(options){
             const ends = [];
             for (const sender of senders)
             {
-                ends.push(ending.get(sender) ?? sender.finish());
+                ends.push(ending.get(sender) ?? finish(sender));
             }
             await Promise.all(ends);
             presentation.dispose();

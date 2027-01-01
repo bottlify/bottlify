@@ -1,0 +1,92 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * ring-walk - the walk of a command ring in Rust (`walk-rust/lib.rs`), linked to a run's memory,
+ * and a room there for what it works in.
+ */
+
+import { WALK_32, WALK_64 } from './walk.bytes.js';
+
+/** The room's head, by word (`lib.rs`). */
+export const ROOM = Object.freeze({ FIT: 0, TAKEN: 1, PASSED: 2, OWING: 3, MARKS: 4, VALUES: 5,
+    SLOTS: 6, TURN: 7, INDEXED: 8, LOW: 9, HIGH: 10, INDEX_LOW: 11, INDEX_HIGH: 12, WORDS: 16 });
+/** An area's words. */
+export const AREA = Object.freeze({ FIRST: 0, SECOND: 1, WORDS: 2, FROM: 3, UNIT: 4, LOW: 5,
+    HIGH: 6, SIZE: 8 });
+/** How a command is taken, in the low byte of its slot's word. */
+export const HOW = Object.freeze({ PLAYED: 0, STATE: 1, PAIR: 2, TRANSFORM: 3, CONSTANTS: 4,
+    BESIDE: 5, DRAW: 6, INDEXED: 7 });
+/** A mark of a state: owed, or one never laid. */
+export const MARK = Object.freeze({ OWED: 1, AT_ONCE: 2 });
+
+/** @typedef {(room: number, at: number, end: number) => number} Next */
+/**
+ * A device's room: its words, the number of its first in the run's memory, and the walk.
+ *
+ * @typedef {{ words: Int32Array, at: number, next: Next }} WalkRoom
+ */
+
+/** @type {WeakMap<WebAssembly.Memory, Next>} */
+const walks = new WeakMap();
+
+/** Null where the memory is of the other width: a module says which it takes.
+ * @param {Uint8Array} bytes @param {WebAssembly.Memory} memory @param {any} zero */
+function linked(bytes, memory, zero){
+    try
+    {
+        const { exports } = new WebAssembly.Instance(new WebAssembly.Module(
+            /** @type {BufferSource} */ (bytes)), { env: { memory, __memory_base: zero,
+            __table_base: zero } });
+        return /** @type {Next} */ (exports.next);
+    }
+    catch (e){
+        if (e instanceof WebAssembly.LinkError || e instanceof WebAssembly.CompileError)
+        {
+            return null;
+        }
+        throw e;
+    }
+}
+
+/** @param {WebAssembly.Memory} memory  shared, of either width */
+function walkOf(memory){
+    let next = walks.get(memory);
+    if (next === undefined)
+    {
+        const made = linked(WALK_32, memory, 0) ?? linked(WALK_64, memory, 0n);
+        if (made === null)
+        {
+            throw new Error('graphics: the ring\'s walk takes no memory of the run\'s kind');
+        }
+        walks.set(memory, next = made);
+    }
+    return next;
+}
+
+/**
+ * The rooms of a root's devices in the run's memory, given back together as the root ends.
+ *
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number, options?: { name?: string })
+ *     => number, give: (at: number) => void }} run
+ */
+export function walkRooms(run){
+    /** @type {number[]} */
+    const places = [];
+    return {
+        /** @param {number} words @returns {WalkRoom} */
+        room(words){
+            const at = run.place(words * 4, { name: 'calls' });
+            places.push(at);
+            const room = new Int32Array(run.memory.buffer, at, words);
+            room.fill(0);
+            return { words: room, at: at / 4, next: walkOf(run.memory) };
+        },
+        close(){
+            places.splice(0).forEach(at=>run.give(at));
+        },
+    };
+}

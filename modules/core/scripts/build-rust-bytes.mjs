@@ -34,6 +34,8 @@ export const PARTS = Object.freeze({
         name: 'INFLATE' },
     sched: { source: 'layers/kernel/internal/sched-rust/lib.rs',
         target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED' },
+    walk: { source: 'layers/graphics/remote/walk-rust/lib.rs',
+        target: 'layers/graphics/remote/walk.bytes.js', name: 'WALK' },
 });
 /** @typedef {typeof PARTS[keyof typeof PARTS]} Part */
 

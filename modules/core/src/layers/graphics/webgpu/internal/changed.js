@@ -553,6 +553,94 @@ const takeWritten = (tracked, page, place, bytes)=>{
 };
 
 /**
+ * The watch asked of the pages from `first` to `last` not in `asked`, which then are.
+ *
+ * @param {Parameters<typeof takeWritten>[0]} tracked
+ * @param {number} first @param {number} last @param {PageMarks} asked
+ */
+const askUnasked = (tracked, first, last, asked)=>{
+    for (let page = asked.find(first, last, false); page >= 0;
+        page = asked.find(page, last, false))
+    {
+        const known = asked.find(page, last, true);
+        const end = known < 0 ? last : known - 1;
+        takeWritten(tracked, page, 0, (end - page + 1) * 4096);
+        asked.mark(page, end);
+    }
+};
+
+/** How many pages on either side of a draw's first byte are looked at for what was sent. */
+const AROUND = 64;
+/** What `sentAround` found: of no more than one buffer, read before the next. */
+export const SENT = { low: 0, high: 0 };
+
+/**
+ * The bytes around `at` of which none was written and not sent, into `SENT`: from `low` up to
+ * `high`, the same where that byte waits; past the buffer's ends where they reach them, since a
+ * draw that names more is cut there.
+ *
+ * @param {Parameters<typeof takeWritten>[0]} tracked @param {number} length
+ * @param {number} at @param {PageMarks} asked  as `writtenSpans` has it
+ */
+export function sentAround(tracked, length, at, asked){
+    const { dirty, parts } = tracked;
+    const { first: home, place, count } = dirty;
+    /** @param {number} page  of the buffer's, by number in it */
+    const startOf = page=>(page << 12) - place;
+    const here = place + at >>> 12;
+    const first = Math.max(0, here - AROUND);
+    const last = Math.min(count - 1, here + AROUND);
+    SENT.low = SENT.high = at;
+    if (at < 0 || at >= length)
+    {
+        return;
+    }
+    askUnasked(tracked, home + first, home + last, asked);
+    let high = at;
+    for (let page = here; page <= last && high === Math.max(at, startOf(page)); page++)
+    {
+        high = dirty.has(home + page) ? partEnd(parts?.of(home + page), high)
+            : startOf(page + 1);
+    }
+    if (high === at)
+    {
+        return;
+    }
+    let low = at;
+    for (let page = here; page >= first && (page === here || low === startOf(page + 1)); page--)
+    {
+        low = dirty.has(home + page) ? partStart(parts?.of(home + page), low) : startOf(page);
+    }
+    SENT.low = low <= 0 ? -Infinity : low;
+    SENT.high = high >= length ? Infinity : high;
+}
+
+/** Where the part that holds byte `at` ends, or `at`. @param {PageParts | undefined} parts
+ * @param {number} at */
+const partEnd = (parts, at)=>{
+    for (let k = 0; parts !== undefined && k < parts.count; k += 2)
+    {
+        if (parts.ends[k] <= at && at < parts.ends[k + 1])
+        {
+            return parts.ends[k + 1];
+        }
+    }
+    return at;
+};
+/** Where the part that holds the bytes up to `at`, or `at` itself, begins, or `at`.
+ * @param {PageParts | undefined} parts @param {number} at */
+const partStart = (parts, at)=>{
+    for (let k = 0; parts !== undefined && k < parts.count; k += 2)
+    {
+        if (parts.ends[k] <= at && at <= parts.ends[k + 1])
+        {
+            return parts.ends[k];
+        }
+    }
+    return at;
+};
+
+/**
  * The parts of a buffer's `[from, to)` on pages its write watch says were
  * written since they were last taken: what is sent or uploaded of them as it
  * is, with no comparison, since a write the watch saw is all a comparison
@@ -595,14 +683,7 @@ export function writtenSpans(tracked, length, from, reach, asked = null){
     }
     else
     {
-        for (let page = asked.find(first, last, false); page >= 0;
-            page = asked.find(page, last, false))
-        {
-            const known = asked.find(page, last, true);
-            const end = known < 0 ? last : known - 1;
-            takeWritten(tracked, page, 0, (end - page + 1) * 4096);
-            asked.mark(page, end);
-        }
+        askUnasked(tracked, first, last, asked);
     }
     if (dirty.size === 0)
     {

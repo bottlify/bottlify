@@ -512,7 +512,9 @@ export function commandSet(slots, table){
      *     next with a 2 undoes, made only before a call that is made; null makes all
      * @param {{ take: (slot: number, words: Int32Array, at: number, length: number,
      *     run: { objects: readonly any[], next: number }) => boolean, settle: () => boolean,
-     *     endRun: () => void } | null} [owed]  takes the records of states of a device that
+     *     endRun: () => void, taken: () => number, drew: () => void,
+     *     walk: (words: Int32Array) => import('../remote/ring-walk.js').WalkRoom | null }
+     *     | null} [owed]  takes the records of states of a device that
      *     only records (`owed-states.js`): true for one whose call is not to be made
      * @returns {number} how many calls were made
      */
@@ -628,8 +630,22 @@ export function commandSet(slots, table){
         /** The last call marked 2 and not made, and where the walk goes on once it is. */
         let waiting = -1;
         let resume = -1;
+        // What a device that only records has to play of the run is told by the walk in Rust.
+        const walk = owed !== null && whole && passed === null && traced.limit === 0
+            ? owed.walk(placed) : null;
+        const before = walk === null ? 0 : /** @type {any} */ (owed).taken();
+        /** Where the run is in the memory the walk names by word. */
+        const lie = base + (placed.byteOffset >>> 2) | 0;
         for (let at = Math.floor(from / 4) | 0; at < last;)
         {
+            if (walk !== null)
+            {
+                at = (walk.next(walk.at, lie + at | 0, lie + last | 0) - lie) | 0;
+                if (at >= last)
+                {
+                    break;
+                }
+            }
             const slot = near === null ? placed[base + at] : near.at(at);
             const entry = bySlot[slot];
             const length = (near === null ? placed[base + at + 1] : near.at(at + 1)) >>> 2;
@@ -720,10 +736,14 @@ export function commandSet(slots, table){
             {
                 refused(/** @type {string} */ (names.get(entry)), /** @type {number} */ (hr) >>> 0);
             }
+            if (walk !== null && entry.draws === true)
+            {
+                /** @type {any} */ (owed).drew();
+            }
             at = (resume < 0 ? at + length : resume) | 0;
             resume = -1;
         }
-        return made;
+        return walk === null ? made : made + (/** @type {any} */ (owed).taken() - before | 0);
     };
 
     return { COMMANDS: table, commandSlot, commandObjects, runCommands, leftOut, appliesBlocks,
