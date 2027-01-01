@@ -11,6 +11,7 @@ import { PARTS, sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs
 import { rustModule } from '../../../../system/rust-module.js';
 import { GL } from '../constants.js';
 import { GL_CONTEXT_32, GL_CONTEXT_64, SOURCE_SHA256 } from './context.bytes.js';
+import { MATCH, MATRIX_INPUTS, OTHER, PROBE_ANGLES } from './context.fixture.js';
 import { checked, openGlContexts } from './context.js';
 
 test('both context builds come from this lib.rs and need only the shared memory and bases', ()=>{
@@ -44,7 +45,7 @@ for (const reserve of [0, HIGH])
         const calls = Object.keys(kernel).filter(name=>name.startsWith('gl')).length;
         t.diagnostic(`${width} wasm ${size} bytes, context ${bytes} bytes, ${calls} GL entries`);
         assert.equal(words[0], layout);
-        assert.equal(layout, 0x474c4302);
+        assert.equal(layout, 0x474c4303);
         assert.equal(kernel.attach(head, 13, 17, 1, 24), 0);
         const before = words.slice();
         const untouched = guard.slice();
@@ -137,6 +138,67 @@ for (const reserve of [0, HIGH])
         owner.close();
         run.close();
     });
+
+    test(`${width} each cold sample is required and the directory profile is immutable`,
+        async()=>{
+            const run = await createMemory({ memory: { hot: 32 << 20, reserve } });
+            const raw = /** @type {import('./context.js').Kernel} */ (/** @type {unknown} */ (
+                rustModule(run.memory, GL_CONTEXT_32, GL_CONTEXT_64)));
+            const bytes = raw.contextBytes();
+            const length = raw.directoryBytes();
+            const root = run.place(length) / 4;
+            const head = run.place(bytes) / 4;
+            const out = run.place(128);
+            const stored = new Float64Array(run.memory.buffer, out, 16);
+            const directory = new Uint8Array(run.memory.buffer, root * 4, length);
+            const state = new Uint8Array(run.memory.buffer, head * 4, bytes);
+            for (const mismatch of [-1, 0, 1, 2, 3])
+            {
+                assert.equal(raw.start(root, length), 0);
+                if (mismatch !== -1)
+                {
+                    const samples = MATCH.map((v, i)=>i === mismatch ? OTHER[i] : v);
+                    assert.equal(raw.probeRotation(root, ...samples), 0);
+                    assert.equal(raw.probeRotation(root, ...MATCH), -1);
+                }
+                const id = raw.init(root, head, bytes, 4, 6, 2, 0, 0, 0);
+                assert.ok(id > 0);
+                const opened = directory.slice();
+                const before = state.slice();
+                assert.equal(raw.probeRotation(root, ...MATCH), -1);
+                for (const name of MATRIX_INPUTS)
+                {
+                    const size = name.endsWith('f') ? 64 : 128;
+                    assert.equal(raw[name](root, id, root * 4, 0, size), -2);
+                    assert.equal(raw[name](root, id, root * 4 - size + 1, 0, size), -2);
+                }
+                assert.deepEqual(state, before);
+                for (const [i, angle] of PROBE_ANGLES.entries())
+                {
+                    const status = raw.glRotated(root, id, angle, 0, 0, 1);
+                    if (mismatch === 3)
+                    {
+                        assert.equal(status, 0);
+                        assert.equal(raw.glGetDoublev(root, id, GL.MODELVIEW_MATRIX, out, 0, 128),
+                            16);
+                        assert.equal(stored[i === 2 ? 1 : 0], MATCH[i]);
+                        assert.equal(raw.glLoadIdentity(root, id), 0);
+                    }
+                    else
+                    {
+                        assert.equal(status, -3);
+                        assert.deepEqual(state, before);
+                    }
+                }
+                assert.deepEqual(directory, opened);
+                assert.equal(raw.release(root, id), head);
+                assert.equal(raw.finish(root), 0);
+            }
+            run.give(out);
+            run.give(head * 4);
+            run.give(root * 4);
+            run.close();
+        });
 
     test(`${width} invalid placements and capacities cannot initialise a context`, async()=>{
         const run = await createMemory({ memory: { hot: 32 << 20, reserve } });

@@ -14,13 +14,16 @@ import { GL_CONTEXT_32, GL_CONTEXT_64 } from './context.bytes.js';
  *     number, give: (at: number) => void }} Run */
 
 /** @type {Record<number, string>} */
-const REASONS = { [-1]: 'invalid context', [-2]: 'invalid output', [-3]: 'unsupported call' };
+const REASONS = {
+    [-1]: 'invalid context', [-2]: 'invalid output or input span', [-3]: 'unsupported call',
+};
 
 /** @param {number} answer  negative for a host refusal, GL errors stay in the context */
 export function checked(answer){
     if (answer < 0)
     {
-        throw new Error(`OpenGL context ${REASONS[answer]} (${answer})`);
+        const reason = REASONS[answer] ?? `need ${-answer} input bytes`;
+        throw new Error(`OpenGL context ${reason} (${answer})`);
     }
     return answer;
 }
@@ -55,6 +58,11 @@ export function openGlContexts(run, report){
     const length = raw.directoryBytes();
     let root = place(run, length);
     checked(raw.start(root, length));
+    // These samples distinguish hosts that round ordinary and large angles differently.
+    checked(raw.probeRotation(root, Math.cos(55.43773247860372 * Math.PI / 180),
+        Math.cos(-420.7405660673976 * Math.PI / 180),
+        Math.sin(11311962.003819644 * Math.PI / 180)));
+    const rotation = raw.rotationOperation();
 
     /** @param {number} operation @param {number} status */
     function refused(operation, status){
@@ -68,7 +76,19 @@ export function openGlContexts(run, report){
     const kernel = {};
     for (const [name, entry] of Object.entries(raw))
     {
-        if (name.startsWith('glGet') && name !== 'glGetError')
+        if (/^gl(Get)?(Light|Material)[fi]v$/.test(name))
+        {
+            kernel[name] = (id, object, q, lo, hi, room)=>{
+                if (!count(id) || !root)
+                {
+                    return -1;
+                }
+                return isAddressWord(lo) && isAddressWord(hi) && count(room)
+                    ? entry(root, id, object, q, lo, hi, room) : -2;
+            };
+        }
+        else if ((name.startsWith('glGet') && name !== 'glGetError')
+            || /^gl(ClipPlane|(Fog|LightModel)[fi]v)$/.test(name))
         {
             kernel[name] = (id, q, lo, hi, room)=>{
                 if (!count(id) || !root)
@@ -83,12 +103,36 @@ export function openGlContexts(run, report){
                 return answer === -3 ? refused(q, answer) : answer;
             };
         }
+        else if (/^gl(Load|Mult)(Transpose)?Matrix[fd]$/.test(name)
+            || /^gl((Translate|Rotate|Scale)fv|Orthov|Frustumv)$/.test(name))
+        {
+            kernel[name] = (id, lo, hi, room)=>{
+                if (!count(id) || !root)
+                {
+                    return -1;
+                }
+                if (!isAddressWord(lo) || !isAddressWord(hi) || !count(room))
+                {
+                    return -2;
+                }
+                const answer = entry(root, id, lo, hi, room);
+                return answer === -3 ? refused(rotation, answer) : answer;
+            };
+        }
+        else if (name.startsWith('glRotate'))
+        {
+            kernel[name] = (id, angle, x, y, z)=>{
+                const status = count(id) && root ? entry(root, id, angle, x, y, z) : -1;
+                return status === -3 ? refused(rotation, status) : status;
+            };
+        }
         else if (name.startsWith('gl'))
         {
-            kernel[name] = (id, a, b, c, d)=>count(id) && root
-                ? entry(root, id, a, b, c, d) : -1;
+            kernel[name] = (id, a, b, c, d, e, f)=>count(id) && root
+                ? entry(root, id, a, b, c, d, e, f) : -1;
         }
     }
+    kernel.matrixVersion = id=>count(id) && root ? raw.matrixVersion(root, id) : -1;
     kernel.attach = (id, width, height, double, depth)=>
         root && count(id) && count(width) && count(height) && count(double) && count(depth)
             ? raw.attach(root, id, width, height, double, depth) : -1;

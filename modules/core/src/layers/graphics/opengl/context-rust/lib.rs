@@ -8,6 +8,7 @@
 //! a byte address in two words and a contiguous length. Only the caller places memory.
 
 #![no_std]
+#![feature(core_float_math)]
 #![allow(non_snake_case)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 
@@ -16,14 +17,14 @@ use core::arch::wasm32 as wasm;
 #[cfg(target_arch = "wasm64")]
 use core::arch::wasm64 as wasm;
 use core::mem::{align_of, size_of};
-use core::ptr::{write_bytes, write_unaligned};
+use core::ptr::{read_unaligned, write_bytes, write_unaligned};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     wasm::unreachable()
 }
 
-const LAYOUT: u32 = 0x474c_4302;
+const LAYOUT: u32 = 0x474c_4303;
 const BAD_CONTEXT: i32 = -1;
 const BAD_OUTPUT: i32 = -2;
 const UNSUPPORTED: i32 = -3;
@@ -116,12 +117,20 @@ attributes!(Server {
         factor: f64, units: f64, clamp: f64,
     }
     PIXEL => { read_buffer: u32, map_color: u32, map_stencil: u32 }
-    LIGHTING => { local_viewer: u32, light_two_side: u32, shade: u32 }
+    LIGHTING => {
+        local_viewer: u32, light_two_side: u32, shade: u32, control: u32,
+        material_face: u32, material_mode: u32, model_ambient: Vector,
+        sources: [Light; 8], materials: [Material; 2],
+    }
+    FOG => {
+        fog_index: f64, fog_mode: u32, fog_density: f64, fog_start: f64,
+        fog_end: f64, fog_color: Vector, fog_source: u32,
+    }
     DEPTH => { depth_mask: u32, depth_func: u32, clear_depth: f64 }
     ACCUM => { clear_accum: [f64; 4] }
     STENCIL => { clear_stencil: i32 }
     VIEWPORT => { viewport: [i32; 4], near: f64, far: f64 }
-    TRANSFORM => { origin: u32, depth_mode: u32 }
+    TRANSFORM => { origin: u32, depth_mode: u32, matrix_mode: u32, planes: [Vector; 6] }
     COLOR => {
         draw_buffer: u32, clear_color: [f64; 4], blend_color: [f64; 4],
         color_mask: [u32; 4], mask_count: u32, alpha_func: u32, alpha_ref: f64,
@@ -170,17 +179,19 @@ struct Context {
     client: Client,
     saved: [Server; LIMIT],
     saved_client: [Client; LIMIT],
+    matrices: Matrices,
 }
 
 // Context numbers live for one owner. A place can be returned and used again
 // immediately. Only the directory and its links ever supply a place to a GL call.
 const BUCKETS: usize = 64;
-const DIRECTORY: u32 = 0x474c_4401;
+const DIRECTORY: u32 = 0x474c_4402;
 
 #[repr(C)]
 struct Directory {
     layout: u32,
     issued: u32,
+    rotation: u32,
     first: [u32; BUCKETS],
 }
 
@@ -232,6 +243,23 @@ pub unsafe extern "C" fn start(root: u32, bytes: i32) -> i32 {
 unsafe fn directory<'a>(root: u32) -> Option<&'a mut Directory> {
     let dir = &mut *place::<Directory>(root)?;
     (dir.layout == DIRECTORY).then_some(dir)
+}
+
+// Only the cold owner supplies these samples. An unprobed directory cannot
+// rotate and a profile cannot be changed after the first context is issued.
+const MATCHED: u32 = 1;
+const UNMATCHED: u32 = 2;
+
+#[no_mangle]
+pub unsafe extern "C" fn probeRotation(root: u32, cos_a: f64, cos_b: f64, sin_c: f64) -> i32 {
+    let Some(dir) = directory(root) else { return BAD_CONTEXT };
+    if dir.issued != 0 || dir.rotation != 0 {
+        return BAD_CONTEXT;
+    }
+    let matches = cos_a == 0.5673015405732474 && cos_b == 0.4887648941196278
+        && sin_c == 0.66918014689982;
+    dir.rotation = if matches { MATCHED } else { UNMATCHED };
+    0
 }
 
 #[no_mangle]
@@ -290,6 +318,7 @@ unsafe fn open<'a>(root: u32, id: u32) -> Option<&'a mut Context> {
     let c = find(root, id, false)?;
     if c.server.active >= UNITS || c.client.active >= COORDS
         || c.depth > LIMIT as u32 || c.client_depth > LIMIT as u32
+        || !matches!(c.server.matrix_mode, MODELVIEW..=TEXTURE_MODE)
         || !matches!(c.server.mask_count, 1 | 4)
     {
         return None;
@@ -349,10 +378,15 @@ pub unsafe extern "C" fn init(
     s.front_mode = 0x1b02;
     s.back_mode = 0x1b02;
     s.shade = 0x1d01;
+    s.init_lighting();
     s.depth_mask = 1;
     s.depth_func = 0x201;
     s.clear_depth = 1.0;
     s.far = 1.0;
+    s.matrix_mode = MODELVIEW;
+    for matrix in &mut c.matrices.current {
+        identity(matrix);
+    }
     s.origin = 0x8ca1;
     s.depth_mode = 0x935e;
     s.alpha_func = 0x207;
@@ -458,7 +492,9 @@ call!(glPushAttrib(c, mask: u32), true, {
 call!(glPopAttrib(c), true, {
     let Some(index) = c.depth.checked_sub(1) else { return c.fail(UNDERFLOW) };
     let Some(slot) = c.saved.get(index as usize) else { return BAD_CONTEXT };
-    if slot.active >= UNITS || !matches!(slot.mask_count, 1 | 4) {
+    if slot.active >= UNITS || !matches!(slot.mask_count, 1 | 4)
+        || !matches!(slot.matrix_mode, MODELVIEW..=TEXTURE_MODE)
+    {
         return BAD_CONTEXT;
     }
     if slot.mask & COLOR != 0 {
@@ -695,8 +731,65 @@ fn integer(x: f64) -> u64 {
     if x < 0.0 { low.wrapping_neg() } else { low }
 }
 
-// Only absolute addresses inside the run reach here. The caller grants the
-// output span. Reject a short span or overlap with the context or directory.
+fn address(lo: u32, hi: u32) -> u64 {
+    (u64::from(hi) << 32) | u64::from(lo)
+}
+
+// The mapping owner grants only contiguous guest data. Also reject any overlap
+// with this directory or one of its live contexts, even by a single byte.
+unsafe fn span(c: &Context, at: u64, bytes: u32) -> bool {
+    let Some(end) = at.checked_add(bytes as u64) else { return false };
+    if at == 0 || end > memory_bytes()
+        || overlaps(at, end, c.root, directoryBytes())
+    {
+        return false;
+    }
+    let Some(dir) = place::<Directory>(c.root) else { return false };
+    for &first in &(*dir).first {
+        let mut head = first;
+        let mut newer = u32::MAX;
+        while head != 0 {
+            if overlaps(at, end, head, contextBytes()) {
+                return false;
+            }
+            let Some(ptr) = place::<Context>(head) else { return false };
+            let other = if head == word(c) { c } else { &*ptr };
+            if other.layout != LAYOUT || other.root != c.root || other.id >= newer {
+                return false;
+            }
+            newer = other.id;
+            head = other.next;
+        }
+    }
+    true
+}
+
+unsafe fn input(c: &Context, at: u64, room: u32, bytes: u32) -> i32 {
+    if room > i32::MAX as u32 || !span(c, at, bytes) {
+        BAD_OUTPUT
+    } else if room < bytes {
+        -(bytes as i32)
+    } else {
+        0
+    }
+}
+
+unsafe fn store(ptr: *mut u8, kind: u32, v: f64, normalised: bool) {
+    match kind {
+        BYTE => ptr.write((v != 0.0) as u8),
+        FLOAT => write_unaligned(ptr.cast(), v as f32),
+        DOUBLE => write_unaligned(ptr.cast(), v),
+        _ => {
+            let value = integer(if normalised { v * 2147483647.0 } else { v });
+            if kind == INT {
+                write_unaligned(ptr.cast(), value as u32);
+            } else {
+                write_unaligned(ptr.cast(), value);
+            }
+        }
+    }
+}
+
 #[inline(never)]
 unsafe fn output(
     context: &Context, kind: u32, address: u64, room: u32, count: u32,
@@ -707,40 +800,16 @@ unsafe fn output(
     }
     let stride = kind & 15;
     let Some(bytes) = count.checked_mul(stride) else { return BAD_OUTPUT };
-    let Some(end) = address.checked_add(bytes as u64) else { return BAD_OUTPUT };
-    if bytes > room || room > i32::MAX as u32 || end > memory_bytes()
-        || overlaps(address, end, word(context), contextBytes())
-        || overlaps(address, end, context.root, directoryBytes())
-    {
+    if bytes > room || room > i32::MAX as u32 || !span(context, address, bytes) {
         return BAD_OUTPUT;
     }
-    // BigInt rejects a nonfinite value. Check all lanes before the first store,
-    // including the last component of a normalised colour.
+    // BigInt rejects a nonfinite value. Check all lanes before the first store.
     if kind == LONG && (!a.is_finite() || !b.is_finite() || !c.is_finite() || !d.is_finite()) {
         return UNSUPPORTED;
     }
     for i in 0..count {
-        let v = if count == 16 {
-            // All three matrix stacks start at the identity.
-            (i % 5 == 0) as u32 as f64
-        } else {
-            match i { 0 => a, 1 => b, 2 => c, _ => d }
-        };
-        // Bounded by the checked end, even for an unaligned last element.
-        let ptr = (address + u64::from(i * stride)) as *mut u8;
-        match kind {
-            BYTE => ptr.write((v != 0.0) as u8),
-            FLOAT => write_unaligned(ptr.cast(), v as f32),
-            DOUBLE => write_unaligned(ptr.cast(), v),
-            _ => {
-                let value = integer(if normalised { v * 2147483647.0 } else { v });
-                if kind == INT {
-                    write_unaligned(ptr.cast(), value as u32);
-                } else {
-                    write_unaligned(ptr.cast(), value);
-                }
-            }
-        }
+        let v = match i { 0 => a, 1 => b, 2 => c, _ => d };
+        store((address + u64::from(i * stride)) as *mut u8, kind, v, normalised);
     }
     count as i32
 }
@@ -748,7 +817,7 @@ unsafe fn output(
 macro_rules! getter {
     ($name:ident, $kind:expr) => {
         call!($name(c, q: u32, lo: u32, hi: u32, room: u32), false, {
-            let at = (u64::from(hi) << 32) | u64::from(lo);
+            let at = address(lo, hi);
             query(c, q, $kind, at, room)
         });
     };
@@ -795,8 +864,33 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x9126 if (c.major, c.minor) >= (3, 2) => scalar!(c.profile),
         0x9111 if kind == LONG => scalar!(0), // MAX_SERVER_WAIT_TIMEOUT
         0x826d => scalar!(1), // DEBUG_GROUP_STACK_DEPTH
-        0x0ba3..=0x0ba5 => scalar!(1),
-        0x0ba6..=0x0ba8 => values!(16, false, 0, 0, 0, 0),
+        0x0ba0 => scalar!(s.matrix_mode),
+        0x0ba3..=0x0ba5 => {
+            let i = s.stack(MODELVIEW + q - 0x0ba3);
+            let Some(&depth) = c.matrices.depth.get(i) else { return BAD_CONTEXT };
+            if depth >= matrix_limit(i) {
+                return BAD_CONTEXT;
+            }
+            scalar!(depth + 1)
+        }
+        0x0ba6..=0x0ba8 => {
+            let i = s.stack(MODELVIEW + q - 0x0ba6);
+            let Some(m) = c.matrices.current.get(i) else { return BAD_CONTEXT };
+            if at == 0 {
+                return 0;
+            }
+            let stride = kind & 15;
+            if 16 * stride > room || room > i32::MAX as u32 || !span(c, at, 16 * stride) {
+                return BAD_OUTPUT;
+            }
+            if kind == LONG && m.iter().any(|v| !v.is_finite()) {
+                return UNSUPPORTED;
+            }
+            for (lane, &v) in m.iter().enumerate() {
+                store((at + lane as u64 * stride as u64) as *mut u8, kind, v, false);
+            }
+            16
+        }
         0x0bb0 => scalar!(c.depth),
         0x0bb1 => scalar!(c.client_depth),
         0x0d35 | 0x0d3b => scalar!(LIMIT),
@@ -833,6 +927,17 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x0b46 => scalar!(s.front_face),
         0x0b40 => values!(2, false, s.front_mode, s.back_mode, 0, 0),
         0x0b54 => scalar!(s.shade),
+        0x0b65 => scalar!(s.fog_mode),
+        0x0b62 => scalar!(s.fog_density),
+        0x0b63 => scalar!(s.fog_start),
+        0x0b64 => scalar!(s.fog_end),
+        0x0b61 => scalar!(s.fog_index),
+        0x0b66 => four!(s.fog_color, true),
+        0x0b53 => four!(s.model_ambient, true),
+        0x81f8 => scalar!(s.control),
+        0x0b55 => scalar!(s.material_face),
+        0x0b56 => scalar!(s.material_mode),
+        0x8450 => scalar!(s.fog_source),
         0x8038 => scalar!(s.factor),
         0x2a00 => scalar!(s.units),
         0x8e1b => scalar!(s.clamp),
@@ -892,18 +997,6 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x0c54 => scalar!(4352), // FOG_HINT
         0x8192 => scalar!(4352), // GENERATE_MIPMAP_HINT
         0x84ef => scalar!(4352), // TEXTURE_COMPRESSION_HINT
-        0x0b65 => scalar!(2048), // FOG_MODE
-        0x0b62 => scalar!(1), // FOG_DENSITY
-        0x0b63 => scalar!(0), // FOG_START
-        0x0b64 => scalar!(1), // FOG_END
-        0x0b61 => scalar!(0), // FOG_INDEX
-        0x0b66 => values!(4, true, 0, 0, 0, 0), // FOG_COLOR
-        0x0b53 => values!(4, true, 0.2, 0.2, 0.2, 1), // LIGHT_MODEL_AMBIENT
-        0x81f8 => scalar!(33273), // LIGHT_MODEL_COLOR_CONTROL
-        0x0b55 => scalar!(1032), // COLOR_MATERIAL_FACE
-        0x0b56 => scalar!(5634), // COLOR_MATERIAL_PARAMETER
-        0x8450 => scalar!(33874), // FOG_COORDINATE_SOURCE
-        0x0ba0 => scalar!(5888), // MATRIX_MODE
         0x0d16 => scalar!(1), // ZOOM_X
         0x0d17 => scalar!(1), // ZOOM_Y
         0x8068 => scalar!(0), // TEXTURE_BINDING_1D
@@ -986,9 +1079,9 @@ unsafe fn query(c: &mut Context, q: u32, kind: u32, at: u64, room: u32) -> i32 {
         0x846e => values!(2, false, 1, 1, 0, 0), // ALIASED_LINE_WIDTH_RANGE
         0x86a2 => scalar!(4), // NUM_COMPRESSED_TEXTURE_FORMATS
         0x86a3 => values!(4, false, 33776, 33777, 33778, 33779), // COMPRESSED_TEXTURE_FORMATS
-        0x0d36 => scalar!(32), // MAX_MODELVIEW_STACK_DEPTH
-        0x0d38 => scalar!(2), // MAX_PROJECTION_STACK_DEPTH
-        0x0d39 => scalar!(2), // MAX_TEXTURE_STACK_DEPTH
+        0x0d36 => scalar!(MODEL_LEVELS), // MAX_MODELVIEW_STACK_DEPTH
+        0x0d38 => scalar!(SHORT_LEVELS), // MAX_PROJECTION_STACK_DEPTH
+        0x0d39 => scalar!(SHORT_LEVELS), // MAX_TEXTURE_STACK_DEPTH
         0x8869 => scalar!(16), // MAX_VERTEX_ATTRIBS_ARB
         0x8872 => scalar!(16), // MAX_TEXTURE_IMAGE_UNITS_ARB
         0x862f => scalar!(8), // MAX_PROGRAM_MATRICES_ARB
@@ -1405,4 +1498,690 @@ call!(glSampleMaski(c, index: u32, mask: i32), false, {
     }
     c.server.samples = mask;
     0
+});
+
+// Matrix mode is a transform attribute. The stacks themselves survive PopAttrib.
+const MODELVIEW: u32 = 0x1700;
+const TEXTURE_MODE: u32 = 0x1702;
+const MODEL_LEVELS: usize = 32;
+const SHORT_LEVELS: usize = 2;
+const STACKS: usize = 2 + UNITS as usize;
+const SAVED: usize = MODEL_LEVELS - 1 + (STACKS - 1) * (SHORT_LEVELS - 1);
+type Matrix = [f64; 16];
+
+#[repr(C)]
+struct Matrices {
+    version: f64,
+    depth: [u32; STACKS],
+    current: [Matrix; STACKS],
+    saved: [Matrix; SAVED],
+    operand: Matrix,
+    product: Matrix,
+}
+
+impl Server {
+    fn stack(&self, mode: u32) -> usize {
+        match mode {
+            MODELVIEW => 0,
+            TEXTURE_MODE => 2 + self.active as usize,
+            _ => 1,
+        }
+    }
+}
+
+fn matrix_limit(i: usize) -> u32 {
+    (if i == 0 { MODEL_LEVELS } else { SHORT_LEVELS }) as u32
+}
+
+fn identity(m: &mut Matrix) {
+    m.fill(0.0);
+    m[0] = 1.0;
+    m[5] = 1.0;
+    m[10] = 1.0;
+    m[15] = 1.0;
+}
+
+// A changed zero sign is stored but compares equal. A NaN compares unequal even to itself.
+fn settle(version: &mut f64, current: &mut Matrix, next: &Matrix) {
+    if current != next {
+        *version += 1.0;
+    }
+    *current = *next;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn matrixVersion(root: u32, id: u32) -> f64 {
+    open(root, id).map_or(-1.0, |c| c.matrices.version)
+}
+
+enum_setter!(glMatrixMode, matrix_mode, true, MODELVIEW..=TEXTURE_MODE);
+
+fn change_depth(c: &mut Context, push: bool) -> i32 {
+    let i = c.server.stack(c.server.matrix_mode);
+    let m = &mut c.matrices;
+    let Some(depth) = m.depth.get_mut(i) else { return BAD_CONTEXT };
+    let limit = matrix_limit(i);
+    if *depth >= limit {
+        return BAD_CONTEXT;
+    }
+    if push && *depth + 1 == limit {
+        return c.fail(OVERFLOW);
+    }
+    if !push && *depth == 0 {
+        return c.fail(UNDERFLOW);
+    }
+    let base = if i == 0 { 0 } else { MODEL_LEVELS - 1 + (i - 1) * (SHORT_LEVELS - 1) };
+    let index = base + *depth as usize - (!push as usize);
+    let Some(saved) = m.saved.get_mut(index) else { return BAD_CONTEXT };
+    let Some(current) = m.current.get_mut(i) else { return BAD_CONTEXT };
+    if push {
+        *saved = *current;
+        *depth += 1;
+    } else {
+        settle(&mut m.version, current, saved);
+        *depth -= 1;
+    }
+    0
+}
+
+call!(glPushMatrix(c), true, { change_depth(c, true) });
+call!(glPopMatrix(c), true, { change_depth(c, false) });
+
+// Form a whole product before replacing the left operand. Sum from positive
+// zero in column order, including zero factors for infinities and signed zeros.
+fn multiply(left: &Matrix, right: &Matrix, out: &mut Matrix) {
+    for column in (0..16).step_by(4) {
+        for row in 0..4 {
+            out[column + row] = 0.0 + left[row] * right[column]
+                + left[row + 4] * right[column + 1]
+                + left[row + 8] * right[column + 2]
+                + left[row + 12] * right[column + 3];
+        }
+    }
+}
+
+impl Context {
+    fn apply_matrix(&mut self, mult: bool) -> i32 {
+        let i = self.server.stack(self.server.matrix_mode);
+        let m = &mut self.matrices;
+        let Some(current) = m.current.get_mut(i) else { return BAD_CONTEXT };
+        let next = if mult {
+            multiply(current, &m.operand, &mut m.product);
+            &m.product
+        } else {
+            &m.operand
+        };
+        settle(&mut m.version, current, next);
+        0
+    }
+}
+
+call!(glLoadIdentity(c), true, {
+    identity(&mut c.matrices.operand);
+    c.apply_matrix(false)
+});
+
+unsafe fn matrix_input(
+    c: &mut Context, at: u64, room: u32, double: bool, transpose: bool, mult: bool,
+) -> i32 {
+    let status = input(c, at, room, if double { 128 } else { 64 });
+    if status != 0 {
+        return status;
+    }
+    for (i, dst) in c.matrices.operand.iter_mut().enumerate() {
+        let index = if transpose { (i % 4) * 4 + i / 4 } else { i };
+        *dst = if double {
+            read_unaligned((at as *const f64).add(index))
+        } else {
+            read_unaligned((at as *const f32).add(index)) as f64
+        };
+    }
+    c.apply_matrix(mult)
+}
+
+macro_rules! matrix_pair {
+    ($float:ident, $double:ident, $transpose:expr, $mult:expr) => {
+        call!($float(c, lo: u32, hi: u32, room: u32), true, {
+            matrix_input(c, address(lo, hi), room, false, $transpose, $mult)
+        });
+        call!($double(c, lo: u32, hi: u32, room: u32), true, {
+            matrix_input(c, address(lo, hi), room, true, $transpose, $mult)
+        });
+    };
+}
+
+matrix_pair!(glLoadMatrixf, glLoadMatrixd, false, false);
+matrix_pair!(glMultMatrixf, glMultMatrixd, false, true);
+matrix_pair!(glLoadTransposeMatrixf, glLoadTransposeMatrixd, true, false);
+matrix_pair!(glMultTransposeMatrixf, glMultTransposeMatrixd, true, true);
+
+fn translate(c: &mut Context, x: f64, y: f64, z: f64) -> i32 {
+    let m = &mut c.matrices.operand;
+    identity(m);
+    m[12] = x;
+    m[13] = y;
+    m[14] = z;
+    c.apply_matrix(true)
+}
+
+fn scale(c: &mut Context, x: f64, y: f64, z: f64) -> i32 {
+    let m = &mut c.matrices.operand;
+    identity(m);
+    m[0] = x;
+    m[5] = y;
+    m[10] = z;
+    c.apply_matrix(true)
+}
+
+// commands.js passes a contiguous run of scalar arguments. Derive the grant
+// size and the reads from the same argument list as the scalar entry.
+macro_rules! transform_call {
+    ($name:ident, $ty:ty, $operation:ident($($arg:ident),+) $(, $vector:ident)?) => {
+        call!($name(c, $($arg: $ty),+), true, {
+            $operation(c, $($arg as f64),+)
+        });
+        transform_call!(@vector ($($vector)?) $ty, $operation, $($arg),+);
+    };
+    (@one $arg:ident) => { () };
+    (@vector () $ty:ty, $operation:ident, $($arg:ident),+) => {};
+    (@vector ($vector:ident) $ty:ty, $operation:ident, $($arg:ident),+) => {
+        call!($vector(c, lo: u32, hi: u32, room: u32), true, {
+            let at = address(lo, hi);
+            let count = [$(transform_call!(@one $arg)),+].len();
+            let status = input(c, at, room, (count * size_of::<$ty>()) as u32);
+            if status != 0 {
+                return status;
+            }
+            let mut cursor = at as *const $ty;
+            let mut read = || {
+                let v = read_unaligned(cursor);
+                cursor = cursor.wrapping_add(1);
+                v as f64
+            };
+            $(let $arg = read();)+
+            $operation(c, $($arg),+)
+        });
+    };
+}
+
+transform_call!(glTranslatef, f32, translate(x, y, z), glTranslatefv);
+transform_call!(glTranslated, f64, translate(x, y, z));
+transform_call!(glScalef, f32, scale(x, y, z), glScalefv);
+transform_call!(glScaled, f64, scale(x, y, z));
+transform_call!(glRotatef, f32, rotate(angle, x, y, z), glRotatefv);
+transform_call!(glRotated, f64, rotate(angle, x, y, z));
+transform_call!(glOrtho, f64, ortho(l, r, b, t, n, f), glOrthov);
+transform_call!(glFrustum, f64, frustum(l, r, b, t, n, f), glFrustumv);
+
+fn ortho(c: &mut Context, l: f64, r: f64, b: f64, t: f64, n: f64, f: f64) -> i32 {
+    if l == r || b == t || n == f {
+        return c.fail(INVALID_VALUE);
+    }
+    let m = &mut c.matrices.operand;
+    identity(m);
+    m[0] = 2.0 / (r - l);
+    m[5] = 2.0 / (t - b);
+    m[10] = -2.0 / (f - n);
+    m[12] = -(r + l) / (r - l);
+    m[13] = -(t + b) / (t - b);
+    m[14] = -(f + n) / (f - n);
+    c.apply_matrix(true)
+}
+
+fn frustum(c: &mut Context, l: f64, r: f64, b: f64, t: f64, n: f64, f: f64) -> i32 {
+    if n <= 0.0 || f <= 0.0 || l == r || b == t || n == f {
+        return c.fail(INVALID_VALUE);
+    }
+    let m = &mut c.matrices.operand;
+    m.fill(0.0);
+    m[0] = 2.0 * n / (r - l);
+    m[5] = 2.0 * n / (t - b);
+    m[8] = (r + l) / (r - l);
+    m[9] = (t + b) / (t - b);
+    m[10] = -(f + n) / (f - n);
+    m[11] = -1.0;
+    m[14] = -2.0 * f * n / (f - n);
+    c.apply_matrix(true)
+}
+
+// Reduce the *rounded radians*, preserving a low part near a quadrant boundary.
+// Products of a quadrant number and the leading 33-bit pieces are exact here.
+#[inline(always)]
+fn circular(radians: f64) -> (f64, f64) {
+    let a = radians.abs();
+    let q = if a.to_bits() >> 32 <= 0x3fe921fb {
+        0
+    } else {
+        (a * core::f64::consts::FRAC_2_PI + 0.5) as i32
+    };
+    let n = q as f64;
+    let mut high = a - n * 1.5707963267341256;
+    let mut low = n * 6.077100506506192e-11;
+    let exponent = a.to_bits() >> 52;
+    let cancelled = |v: f64| exponent.saturating_sub(v.abs().to_bits() >> 52);
+    if q != 0 && cancelled(high - low) > 16 {
+        let part = n * 6.077100506303966e-11;
+        let diff = high - part;
+        low = n * 2.0222662487959506e-21 - ((high - diff) - part);
+        high = diff;
+        if cancelled(high - low) > 49 {
+            let part = n * 2.0222662487111665e-21;
+            let diff = high - part;
+            low = n * 8.4784276603689e-32 - ((high - diff) - part);
+            high = diff;
+        }
+    }
+    let x = high - low;
+    let tail = (high - x) - low;
+    let z = x * x;
+    let cube = x * z;
+
+    // Odd and even minimax polynomials on [-pi/4, pi/4]. Keep the small
+    // corrections separate from x and 1 until the final rounding.
+    let s3 = -0.16666666666666632;
+    let s5 = 0.00833333333332249 + z * (-0.0001984126982985795
+        + z * (2.7557313707070068e-6 + z * (-2.5050760253406863e-8
+        + z * 1.58969099521155e-10)));
+    let sin = if q == 0 {
+        x + cube * (s3 + z * s5)
+    } else {
+        x - ((z * (0.5 * tail - cube * s5) - tail) - cube * s3)
+    };
+    let c4 = 0.0416666666666666 + z * (-0.001388888888887411
+        + z * (2.480158728947673e-5 + z * (-2.7557314351390663e-7
+        + z * (2.087572321298175e-9 - z * 1.1359647557788195e-11))));
+    let offset = if x.abs().to_bits() >> 32 < 0x3fd33333 {
+        0.0
+    } else if x.abs().to_bits() >> 32 > 0x3fe90000 {
+        0.28125
+    } else {
+        f64::from_bits((x.abs() * 0.25).to_bits() & 0xffff_ffff_0000_0000)
+    };
+    let cos = (1.0 - offset) - ((0.5 * z - offset) - (z * (z * c4) - x * tail));
+    let (s, c) = match q & 3 {
+        0 => (sin, cos),
+        1 => (cos, -sin),
+        2 => (-sin, -cos),
+        _ => (-cos, sin),
+    };
+    (if radians < 0.0 { -s } else { s }, c)
+}
+
+fn rotate(ctx: &mut Context, angle: f64, x: f64, y: f64, z: f64) -> i32 {
+    // open() has already checked the disjoint directory and context placements.
+    let Some(dir) = place::<Directory>(ctx.root) else { return BAD_CONTEXT };
+    if unsafe { (*dir).rotation } != MATCHED {
+        return UNSUPPORTED;
+    }
+    let length = core::f64::math::sqrt(x * x + y * y + z * z);
+    let radians = angle * core::f64::consts::PI / 180.0;
+    if length != 0.0 && (!radians.is_finite() || radians.abs() > 524288.0) {
+        return UNSUPPORTED;
+    }
+    let m = &mut ctx.matrices.operand;
+    identity(m);
+    if length != 0.0 {
+        let (x, y, z) = (x / length, y / length, z / length);
+        let (s, c) = circular(radians);
+        let t = 1.0 - c;
+        m[0] = t * x * x + c;
+        m[1] = t * x * y + s * z;
+        m[2] = t * x * z - s * y;
+        m[4] = t * x * y - s * z;
+        m[5] = t * y * y + c;
+        m[6] = t * y * z + s * x;
+        m[8] = t * x * z + s * y;
+        m[9] = t * y * z - s * x;
+        m[10] = t * z * z + c;
+    }
+    ctx.apply_matrix(true)
+}
+
+#[no_mangle]
+pub extern "C" fn rotationOperation() -> u32 {
+    0x524f_5441 // ROTA
+}
+
+// A light's position and direction are fixed in eye space when the program sets them.
+type Vector = [f64; 4];
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Light {
+    ambient: Vector,
+    diffuse: Vector,
+    specular: Vector,
+    position: Vector,
+    direction: Vector,
+    exponent: f64,
+    cutoff: f64,
+    constant: f64,
+    linear: f64,
+    quadratic: f64,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Material {
+    ambient: Vector,
+    diffuse: Vector,
+    specular: Vector,
+    emission: Vector,
+    shininess: f64,
+}
+
+impl Server {
+    fn init_lighting(&mut self) {
+        for (i, light) in self.sources.iter_mut().enumerate() {
+            let on = (i == 0) as u32 as f64;
+            light.ambient[3] = 1.0;
+            light.diffuse = [on, on, on, 1.0];
+            light.specular = light.diffuse;
+            light.position[2] = 1.0;
+            light.direction[2] = -1.0;
+            light.cutoff = 180.0;
+            light.constant = 1.0;
+        }
+        for face in &mut self.materials {
+            face.ambient = [0.2, 0.2, 0.2, 1.0];
+            face.diffuse = [0.8, 0.8, 0.8, 1.0];
+            face.specular[3] = 1.0;
+            face.emission[3] = 1.0;
+        }
+        self.model_ambient = [0.2, 0.2, 0.2, 1.0];
+        self.control = 0x81f9;
+        self.material_face = 0x408;
+        self.material_mode = 0x1602;
+        self.fog_mode = 0x800;
+        self.fog_density = 1.0;
+        self.fog_end = 1.0;
+        self.fog_source = 0x8452;
+    }
+}
+
+const SOURCE: u32 = 1;
+const MATERIAL: u32 = 2;
+const MODEL: u32 = 3;
+const FOG_PARAMETERS: u32 = 4;
+
+fn colour_parameter(group: u32, q: u32) -> bool {
+    match group {
+        SOURCE => matches!(q, 0x1200..=0x1202),
+        MATERIAL => matches!(q, 0x1200..=0x1202 | 0x1600 | 0x1602),
+        MODEL => q == 0x0b53,
+        _ => q == 0x0b66,
+    }
+}
+
+fn components(group: u32, q: u32) -> u32 {
+    if colour_parameter(group, q) || (group == SOURCE && q == 0x1203) {
+        4
+    } else if matches!((group, q), (SOURCE, 0x1204) | (MATERIAL, 0x1603)) {
+        3
+    } else {
+        1
+    }
+}
+
+call!(glColorMaterial(c, face: u32, mode: u32), true, {
+    if !matches!(face, 0x404 | 0x405 | 0x408) || !colour_parameter(MATERIAL, mode) {
+        return c.fail(INVALID_ENUM);
+    }
+    c.server.material_face = face;
+    c.server.material_mode = mode;
+    0
+});
+
+fn transform(m: &Matrix, out: &mut Vector, x: f64, y: f64, z: f64, w: f64, direction: bool) {
+    for row in 0..if direction { 3 } else { 4 } {
+        let v = m[row] * x + m[4 + row] * y + m[8 + row] * z;
+        out[row] = if direction { v } else { v + m[12 + row] * w };
+    }
+}
+
+fn set_parameter(
+    c: &mut Context, group: u32, object: u32, q: u32, a: f64, b: f64, d: f64, e: f64,
+) -> i32 {
+    let s = &mut c.server;
+    match group {
+        SOURCE => {
+            let Some(light) = s.sources.get_mut(object.wrapping_sub(0x4000) as usize) else {
+                return c.fail(INVALID_ENUM);
+            };
+            match q {
+                0x1200 => light.ambient = [a, b, d, e],
+                0x1201 => light.diffuse = [a, b, d, e],
+                0x1202 => light.specular = [a, b, d, e],
+                0x1203 => transform(&c.matrices.current[0], &mut light.position, a, b, d, e, false),
+                0x1204 => transform(&c.matrices.current[0], &mut light.direction, a, b, d, e, true),
+                0x1205 if a < 0.0 || a > 128.0 => return c.fail(INVALID_VALUE),
+                0x1205 => light.exponent = a,
+                0x1206 if a != 180.0 && (a < 0.0 || a > 90.0) => return c.fail(INVALID_VALUE),
+                0x1206 => light.cutoff = a,
+                0x1207..=0x1209 if a < 0.0 => return c.fail(INVALID_VALUE),
+                0x1207 => light.constant = a,
+                0x1208 => light.linear = a,
+                0x1209 => light.quadratic = a,
+                _ => return c.fail(INVALID_ENUM),
+            }
+        }
+        MATERIAL => {
+            if !matches!(object, 0x404 | 0x405 | 0x408)
+                || !matches!(q, 0x1200..=0x1202 | 0x1600..=0x1603)
+            {
+                return c.fail(INVALID_ENUM);
+            }
+            if q == 0x1601 && (a < 0.0 || a > 128.0) {
+                return c.fail(INVALID_VALUE);
+            }
+            for (index, face) in s.materials.iter_mut().enumerate() {
+                if object != 0x408 && object != 0x404 + index as u32 {
+                    continue;
+                }
+                match q {
+                    0x1200 => face.ambient = [a, b, d, e],
+                    0x1201 => face.diffuse = [a, b, d, e],
+                    0x1202 => face.specular = [a, b, d, e],
+                    0x1600 => face.emission = [a, b, d, e],
+                    0x1601 => face.shininess = a,
+                    0x1602 => {
+                        face.ambient = [a, b, d, e];
+                        face.diffuse = face.ambient;
+                    }
+                    _ => {} // Colour indices are accepted and always read back as 0, 1, 1.
+                }
+            }
+        }
+        MODEL => match q {
+            0x0b51 => s.local_viewer = (a != 0.0 && !a.is_nan()) as u32,
+            0x0b52 => s.light_two_side = (a != 0.0 && !a.is_nan()) as u32,
+            0x0b53 => s.model_ambient = [a, b, d, e],
+            0x81f8 if a == 33273.0 || a == 33274.0 => s.control = a as u32,
+            _ => return c.fail(INVALID_ENUM),
+        },
+        _ => match q {
+            0x0b61 => s.fog_index = a,
+            0x0b62 if a < 0.0 => return c.fail(INVALID_VALUE),
+            0x0b62 => s.fog_density = a,
+            0x0b63 => s.fog_start = a,
+            0x0b64 => s.fog_end = a,
+            0x0b65 if matches!(a, 2048.0 | 2049.0 | 9729.0) => s.fog_mode = a as u32,
+            0x0b66 => {
+                let clamp = |v| if v == 0.0 { 0.0 } else { unit(v) };
+                s.fog_color = [clamp(a), clamp(b), clamp(d), clamp(e)];
+            }
+            0x8450 if a == 33873.0 || a == 33874.0 => s.fog_source = a as u32,
+            _ => return c.fail(INVALID_ENUM),
+        },
+    }
+    0
+}
+
+// Material setters alone may run inside Begin. Check the arity before reading a vector.
+macro_rules! parameters {
+    ($group:expr, $scalar:ident, $vector:ident, $ty:ty, $int:expr $(, $object:ident)?) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $scalar(
+            root: u32, id: u32, $($object: u32,)? q: u32, value: $ty,
+        ) -> i32 {
+            let Some(c) = open(root, id) else { return BAD_CONTEXT };
+            if c.core() || (c.primitive != 0 && $group != MATERIAL) {
+                return c.fail(INVALID_OPERATION);
+            }
+            if components($group, q) != 1 {
+                return c.fail(INVALID_ENUM);
+            }
+            set_parameter(c, $group, 0 $(+ $object)?, q, value as f64, 0.0, 0.0, 0.0)
+        }
+
+        #[no_mangle]
+        pub unsafe extern "C" fn $vector(
+            root: u32, id: u32, $($object: u32,)? q: u32, lo: u32, hi: u32, room: u32,
+        ) -> i32 {
+            let Some(c) = open(root, id) else { return BAD_CONTEXT };
+            if c.core() || (c.primitive != 0 && $group != MATERIAL) {
+                return c.fail(INVALID_OPERATION);
+            }
+            let at = address(lo, hi);
+            let count = components($group, q);
+            let status = input(c, at, room, count * 4);
+            if status != 0 {
+                return status;
+            }
+            let read = |i: u32| {
+                if i >= count {
+                    return 0.0;
+                }
+                let v = read_unaligned((at as *const $ty).add(i as usize)) as f64;
+                if $int && colour_parameter($group, q) { (2.0 * v + 1.0) / 4294967295.0 }
+                else { v }
+            };
+            set_parameter(c, $group, 0 $(+ $object)?, q, read(0), read(1), read(2), read(3))
+        }
+    };
+}
+
+parameters!(SOURCE, glLightf, glLightfv, f32, false, light);
+parameters!(SOURCE, glLighti, glLightiv, i32, true, light);
+parameters!(MATERIAL, glMaterialf, glMaterialfv, f32, false, face);
+parameters!(MATERIAL, glMateriali, glMaterialiv, i32, true, face);
+parameters!(MODEL, glLightModelf, glLightModelfv, f32, false);
+parameters!(MODEL, glLightModeli, glLightModeliv, i32, true);
+parameters!(FOG_PARAMETERS, glFogf, glFogfv, f32, false);
+parameters!(FOG_PARAMETERS, glFogi, glFogiv, i32, true);
+
+unsafe fn get_parameter(
+    c: &mut Context, group: u32, object: u32, q: u32, at: u64, room: u32, kind: u32,
+) -> i32 {
+    let v = if group == SOURCE {
+        let Some(light) = c.server.sources.get(object.wrapping_sub(0x4000) as usize) else {
+            return c.fail(INVALID_ENUM);
+        };
+        match q {
+            0x1200 => &light.ambient,
+            0x1201 => &light.diffuse,
+            0x1202 => &light.specular,
+            0x1203 => &light.position,
+            0x1204 => &light.direction,
+            0x1205 => return single(c, kind, at, room, light.exponent),
+            0x1206 => return single(c, kind, at, room, light.cutoff),
+            0x1207 => return single(c, kind, at, room, light.constant),
+            0x1208 => return single(c, kind, at, room, light.linear),
+            0x1209 => return single(c, kind, at, room, light.quadratic),
+            _ => return c.fail(INVALID_ENUM),
+        }
+    } else {
+        let Some(face) = c.server.materials.get(object.wrapping_sub(0x404) as usize) else {
+            return c.fail(INVALID_ENUM);
+        };
+        match q {
+            0x1200 => &face.ambient,
+            0x1201 => &face.diffuse,
+            0x1202 => &face.specular,
+            0x1600 => &face.emission,
+            0x1601 => return single(c, kind, at, room, face.shininess),
+            0x1603 => return output(c, kind, at, room, 3, false, 0.0, 1.0, 1.0, 0.0),
+            _ => return c.fail(INVALID_ENUM),
+        }
+    };
+    let normal = kind == INT && colour_parameter(group, q);
+    let convert = |value| if normal { unit(value) } else { value };
+    output(c, kind, at, room, components(group, q), normal,
+        convert(v[0]), convert(v[1]), convert(v[2]), convert(v[3]))
+}
+
+macro_rules! parameter_query {
+    ($name:ident, $group:expr, $kind:expr) => {
+        call!($name(c, object: u32, q: u32, lo: u32, hi: u32, room: u32), true, {
+            get_parameter(c, $group, object, q, address(lo, hi), room, $kind)
+        });
+    };
+}
+
+parameter_query!(glGetLightfv, SOURCE, FLOAT);
+parameter_query!(glGetLightiv, SOURCE, INT);
+parameter_query!(glGetMaterialfv, MATERIAL, FLOAT);
+parameter_query!(glGetMaterialiv, MATERIAL, INT);
+
+// The two matrix work cells hold the halves of [modelview | identity] in row order.
+// The inverse in row order is its transpose in column order.
+fn plane_transform(m: &mut Matrices) {
+    let a = &mut m.operand;
+    let inv = &mut m.product;
+    identity(inv);
+    for (i, dst) in a.iter_mut().enumerate() {
+        *dst = m.current[0][(i % 4) * 4 + i / 4];
+    }
+    for col in 0..4 {
+        let mut pivot = col;
+        for row in col + 1..4 {
+            if a[row * 4 + col].abs() > a[pivot * 4 + col].abs() {
+                pivot = row;
+            }
+        }
+        let scale = a[pivot * 4 + col];
+        if scale == 0.0 {
+            identity(inv);
+            return;
+        }
+        for k in 0..4 {
+            let i = col * 4 + k;
+            let j = pivot * 4 + k;
+            a.swap(i, j);
+            inv.swap(i, j);
+            a[i] /= scale;
+            inv[i] /= scale;
+        }
+        for row in 0..4 {
+            if row != col {
+                let factor = a[row * 4 + col];
+                for k in 0..4 {
+                    a[row * 4 + k] -= factor * a[col * 4 + k];
+                    inv[row * 4 + k] -= factor * inv[col * 4 + k];
+                }
+            }
+        }
+    }
+}
+
+call!(glClipPlane(c, plane: u32, lo: u32, hi: u32, room: u32), true, {
+    let at = address(lo, hi);
+    let status = input(c, at, room, 32);
+    if status != 0 {
+        return status;
+    }
+    let Some(out) = c.server.planes.get_mut(plane.wrapping_sub(0x3000) as usize) else {
+        return c.fail(INVALID_ENUM);
+    };
+    plane_transform(&mut c.matrices);
+    let read = |i| read_unaligned((at as *const f64).add(i));
+    transform(&c.matrices.product, out, read(0), read(1), read(2), read(3), false);
+    0
+});
+
+call!(glGetClipPlane(c, plane: u32, lo: u32, hi: u32, room: u32), true, {
+    let Some(v) = c.server.planes.get(plane.wrapping_sub(0x3000) as usize) else {
+        return c.fail(INVALID_ENUM);
+    };
+    output(c, DOUBLE, address(lo, hi), room, 4, false, v[0], v[1], v[2], v[3])
 });

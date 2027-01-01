@@ -11,16 +11,15 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { CLIENT_BITS } from '../attributes.js';
 import { GL } from '../constants.js';
-import { createGlContext } from '../context.js';
 import { DEBUG } from '../context-debug.js';
 import { SAMPLER_BINDING } from '../context-samplers.js';
 import { SYNC } from '../context-sync.js';
 import {
     DEFAULT_CLIENT_ENABLES, DEFAULT_ENABLES, DEFAULT_STATE, TEXTURE_COORDS, TEXTURE_UNITS,
 } from '../state.js';
-import { checked, openGlContexts } from './context.js';
+import { openGlContexts } from './context.js';
+import { LIGHTING, TYPES, matrixCases, numbers, pair } from './context.fixture.js';
 
-const TYPES = ['glGetBooleanv', 'glGetIntegerv', 'glGetFloatv', 'glGetDoublev', 'glGetInteger64v'];
 const QUERIES = DEFAULT_STATE.map(entry=>entry.query);
 const BOOLEANS = DEFAULT_STATE.filter(entry=>entry.kind === 'bool').map(entry=>entry.query);
 const PIXELS = [...CLIENT_BITS].filter(([, bit])=>bit === GL.CLIENT_PIXEL_STORE_BIT)
@@ -31,92 +30,6 @@ const PROFILES = [
 const SEEDS = 24;
 const TURNS = 320;
 const INVALID = 0xdeadbeef;
-
-/** @param {number} seed */
-function numbers(seed){
-    return (/** @type {number} */ n)=>{
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        return Math.floor(seed / 2 ** 32 * n);
-    };
-}
-
-/** Encode the reference answers as exports.js and exports-later.js do at the guest ABI.
- * @param {Uint8Array} bytes @param {string} type @param {number[]} values */
-function encode(bytes, type, values){
-    const view = new DataView(bytes.buffer);
-    values.forEach((value, i)=>{
-        switch (type)
-        {
-            case 'glGetBooleanv': view.setUint8(3 + i, value); break;
-            case 'glGetIntegerv': view.setInt32(3 + i * 4, value, true); break;
-            case 'glGetFloatv': view.setFloat32(3 + i * 4, value, true); break;
-            case 'glGetDoublev': view.setFloat64(3 + i * 8, value, true); break;
-            case 'glGetInteger64v': view.setBigInt64(3 + i * 8, BigInt(value), true); break;
-            default: assert.fail(type);
-        }
-    });
-}
-
-/** @typedef {Awaited<ReturnType<typeof createMemory>>} Run */
-/** @typedef {ReturnType<typeof openGlContexts>} Owner */
-
-/**
- * @param {Run} run @param {Owner} owner @param {Set<string>} covered
- * @param {number[]} version
- */
-function pair(run, owner, covered, [major, minor, profile, flags]){
-    const extensions = ['GL_ARB_one', 'GL_ARB_compatibility', 'GL_ARB_two'];
-    const ref = createGlContext({ version: { major, minor, profile, flags },
-        extensions, run, raster: false });
-    // The installers add further calls after the base context has been constructed.
-    const calls = /** @type {Record<string, (...args: number[]) => number | void>} */ (
-        /** @type {unknown} */ (ref));
-    const queries = /** @type {Record<string, (q: number) => number[] | null>} */ (
-        /** @type {unknown} */ (ref));
-    const head = owner.create(major, minor, profile, flags, extensions.length, 1);
-    const { kernel } = owner;
-    const out = run.place(136);
-    const actual = new Uint8Array(run.memory.buffer, out, 136);
-    const expected = new Uint8Array(actual.length);
-    let where = `${major}.${minor} profile ${profile}, flags ${flags}`;
-    /** @param {string} name @param {...number} args */
-    function call(name, ...args){
-        covered.add(name);
-        const js = calls[name](...args);
-        const rust = checked(kernel[name](head, ...args));
-        assert.equal(rust, js ?? 0, `${where} ${name}(${args})`);
-    }
-    /** @param {string} type @param {number} q */
-    function get(type, q){
-        covered.add(type);
-        const values = queries[type === 'glGetDoublev' ? 'glGetFloatv' : type](q);
-        actual.fill(0xa5);
-        expected.fill(0xa5);
-        encode(expected, type, values ?? []);
-        const count = checked(kernel[type](head, q, out + 3, 0, 128));
-        const label = `${where} ${type}(0x${q.toString(16)})`;
-        assert.equal(count, values?.length ?? 0, label);
-        assert.deepEqual(actual, expected, label);
-    }
-    return {
-        call, get,
-        /** @param {string} label */
-        label(label){
-            where = label;
-        },
-        /** @param {number} width @param {number} height @param {boolean} doubleBuffered */
-        attach(width, height, doubleBuffered){
-            const depthBits = doubleBuffered ? 24 : 0;
-            ref.attach({ width, height, doubleBuffered, depthBits });
-            assert.equal(kernel.attach(head, width, height, +doubleBuffered, depthBits), 0);
-        },
-        close(){
-            ref.destroy();
-            run.give(out);
-            owner.give(head);
-        },
-    };
-}
 
 /** @typedef {ReturnType<typeof pair>} Pair */
 
@@ -461,10 +374,11 @@ for (const reserve of [0, 2 ** 32])
                 capabilities(side);
                 errors(side);
                 changed(side);
+                matrixCases(side);
                 side.close();
             }
             const names = Object.keys(owner.kernel).filter(name=>name.startsWith('gl'));
-            assert.deepEqual([...covered].sort(), names.sort());
+            assert.deepEqual([...covered, ...LIGHTING].sort(), names.sort());
             owner.close();
             run.close();
         });
