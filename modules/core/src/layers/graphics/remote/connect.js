@@ -1047,7 +1047,7 @@ export function connectGraphicsWorker(options){
                     out.fenceMs = Math.round(out.fenceMs);
                     return /** @type {typeof sum} */ (out);
                 }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
-                    openFlushes: 0,
+                    openFlushes: 0, aheadTextures: 0, aheadBytes: 0,
                     made: 0, grown: 0,
                     copied: 0, spilled: 0,
                     inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waitedMs: 0, waitedMost: 0,

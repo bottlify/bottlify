@@ -485,3 +485,53 @@ test('a texture preloaded is on the GPU before a draw, and its first draw sends 
         }
     }
 });
+
+test('a managed texture let be goes up by itself, and one written each frame does not', async()=>{
+    for (const rust of [false, true])
+    {
+        const gpu = createFakeDevice();
+        Object.assign(gpu.device, { createSampler: ()=>({}) });
+        const { scope, linking, served } = await openedWorker(gpu);
+        linking.handlers.graphics.rust(rust);
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+        try
+        {
+            const { device } = deviceOn(sender, {}, 0, DEPTH);
+            const r = toolsOf(device);
+            device.SetFVF(XYZ_TEX1);
+            r.draw();
+            /** @type {number[]} */
+            const sent = [];
+            for (let frame = 0; frame < 8; frame++)
+            {
+                frame === 1 && r.texels(r.texture, null);
+                frame === 1 && r.texels(r.system, null);
+                // Written again at each frame, its texels would go up for nothing.
+                r.texels(r.one, null, 1);
+                await device.Present();
+                sender.flush();
+                for (let turn = 0; turn < 500 && (turn < 3 || sender.behind() > 0); turn++)
+                {
+                    await settle();
+                }
+                sent.push(gpu.count('writeTexture') + gpu.count('copyBufferToTexture'));
+            }
+            assert.deepEqual(sent.map(count=>count - sent[0]), [0, 0, 0, 1, 1, 1, 1, 1], `${rust}`);
+            const { aheadTextures, aheadBytes } = sender.sent();
+            assert.deepEqual([aheadTextures, aheadBytes], [1, SIDE * SIDE * 4]);
+            r.textured(r.texture);
+            r.textured(r.one);
+            await device.Present();
+            sender.flush();
+            await settle(60);
+            assert.deepEqual(gpu.errors, []);
+        }
+        finally
+        {
+            sender.close();
+            served.close();
+            await linking.close();
+            emptied();
+        }
+    }
+});

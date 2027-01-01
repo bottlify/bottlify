@@ -1172,12 +1172,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         /** @type {Map<string, { count: number, bytes: number, lately: number, idle: number,
          *     surfaced: number }>} */
         const kinds = new Map();
-        for (const t of [...images.values(), ...surfaces.values()])
+        let unread = 0;
+        for (const t of [...images.values(), ...surfaces.values()].filter(one=>one.gpu
+            && !one.parent && one !== fallback.color && one !== fallback.depth))
         {
-            if (!t.gpu || t.parent || t === fallback.color || t === fallback.depth)
-            {
-                continue;
-            }
             const { width, height } = t.gpu, levels = t.gpuLevels - t.base;
             const kind = `${t.format} ${width}x${height}m${levels} of D3DFORMAT ${t.fmt}, pool ${
                 t.pool}, usage ${t.usage}`;
@@ -1185,8 +1183,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 ?? { count: 0, bytes: 0, lately: 0, idle: Infinity, surfaced: 0 };
             const idle = kept - t.read;
             one.count++;
-            one.bytes += textureBytes({ format: t.format, mipLevelCount: levels,
+            const bytes = textureBytes({ format: t.format, mipLevelCount: levels,
                 size: extent(t, t.base, 1), dimension: t.kind === 4 ? '3d' : '2d' });
+            one.bytes += bytes;
+            unread += t.read ? 0 : bytes;
             one.lately += Number(idle <= 60);
             one.idle = Math.min(one.idle, idle);
             one.surfaced += Number(t.refs > 1);
@@ -1196,7 +1196,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         return `a device holds ${heaviest.map(([kind, one])=>`${kind}: ${one.count} ${
             (one.bytes / 2 ** 20).toFixed(1)} MB, read lately ${one.lately}, the last ${one.idle
         } submits ago, by a surface ${one.surfaced}`).join('; ')
-            || 'no image'}`;
+            || 'no image'}, ${(unread / 2 ** 20).toFixed(1)} MB of them drawn from by nothing yet`;
     }
     function dispose(){
         submitted();
