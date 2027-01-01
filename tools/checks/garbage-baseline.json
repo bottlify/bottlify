@@ -605,7 +605,12 @@
     "sometimes": {
      "mark cellar/src/stamps.js": 3.77
     },
-    "numbers": 187
+    "numbers": 187,
+    "sleep": {
+     "bytes": 280,
+     "most": 4,
+     "owner": "Cellar's bell: Atomics.waitAsync answers with an object and a promise, and `then` makes one more"
+    }
    },
    "translator": {
     "sites": {},

@@ -24,6 +24,10 @@
  * it is passed to a function not inlined, kept in a field or handed to `Atomics.store`, and none
  * here: that is what `--chrome` is for, and a game's own run (`run/thread-heaps.mjs`).
  *
+ * A thread that sleeps several times a step by how fast it is has the price of one sleep and the
+ * most of them a step on the list (`sleep`): what it made is held to as many sleeps as a run of
+ * their own counts, which is told at every run, and the count to its ceiling. It is a debt too.
+ *
  * How often the engine's loop waits in a step is the machine's, and which part of a wait makes
  * its garbage is how it was woken: its sites are held as one sum, to twice the listed, and that
  * and the numbers of a thread's turns by as many waits as a step has more than the listed, each
@@ -134,6 +138,8 @@ const WAITED = new RegExp('^(.* cellar/src/(bell|wake|link)\\.js'
     + '|answered modules/core/src/layers/bridge/internal/callback\\.js)$');
 /** How far past the listed its waits may read, taken together and for as many of them. */
 const WAITS_GROWN = 2;
+/** How far past its price a sleep may read: the sleeps are counted in a run of their own. */
+const SLEEP_GROWN = 1.5;
 /**
  * What a sleep a step makes, in bytes (gl's graphics thread, 0.8 to 1.1 of them), allowed to a
  * thread whose waits are not counted: one that is behind sleeps in a step in twenty or in two, as
@@ -183,13 +189,16 @@ export const seesWhatItMade = (seen, made)=>made > 0 && Math.abs(seen / made - 1
  * @typedef {{ bytes: number, was: number, owner: string }} Debt
  * @typedef {{ sites: Record<string, number>, sometimes?: Record<string, number>,
  *     debts?: Record<string, Debt>, numbers: number, waits?: number,
- *     numbersWaits?: number }} Listed  bytes a step, and the engine's waits a step they were
- *     read at: the sites' in the one pass, the numbers' in the other
+ *     numbersWaits?: number, sleep?: { bytes: number, most: number, owner: string } }} Listed
+ *     bytes a step, and the engine's waits a step they were read at: the sites' in the one pass,
+ *     the numbers' in the other; `sleep`: what one of the thread's sleeps may make, and how many
+ *     a step may have
  * @typedef {{ bytes: number, line: number, steady: boolean, everywhere?: boolean,
  *     often?: boolean, samples?: number }} Made  `everywhere`: in every window, in however few
  *     samples, `often`: in most; `steady`: in enough of them; `samples`: of all the windows
  * @typedef {{ sites: Map<string, Made>, numbers: number, grain: number, waits?: number,
- *     numbersWaits?: number, boxes?: Map<string, Made> }} Measured  `boxes`: the numbers by
+ *     numbersWaits?: number, sleeps?: number, boxes?: Map<string, Made> }} Measured  `sleeps` a
+ *     step, where the list has their price; `boxes`: the numbers by
  *     site, named where their sum has grown; `grain`: the bytes a step one sample stands for over
  *     the whole run; `waits` a step, of the pass that names objects and of that of numbers
  * @typedef {{ steps: number, waits?: number,
@@ -262,13 +271,32 @@ const unlisted = (thread, site, { bytes, line })=>
 const more = (waits, listed)=>(waits && listed ? Math.max(1, waits / listed) : 1);
 
 /**
+ * What is wrong with a thread's sleeps by the price of one and their ceiling.
+ * @param {string} thread @param {number} bytes  a step, of them all
+ * @param {number | undefined} times  a step @param {{ bytes: number, most: number }} price
+ * @returns {string[]}
+ */
+function overSlept(thread, bytes, times, price){
+    if (times === undefined)
+    {
+        return [`${thread}: its sleeps were not counted, and their price is on the list`];
+    }
+    return [
+        ...times > price.most ? [`${thread}: sleeps ${shown(times)} times a step, ${
+            price.most} at most`] : [],
+        ...bytes > SLEEP_GROWN * price.bytes * times ? [`${thread}: a sleep allocates ${
+            shown(bytes / times)} bytes, ${price.bytes} listed`] : [],
+    ];
+}
+
+/**
  * What a scenario's threads made that its list does not allow, a line each.
  * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
  * @returns {string[]}
  */
 export function judge(measured, listed){
     const found = [];
-    for (const [thread, { sites, numbers, grain, waits, numbersWaits }] of
+    for (const [thread, { sites, numbers, grain, waits, numbersWaits, sleeps: times }] of
         Object.entries(measured))
     {
         const list = listed[thread];
@@ -303,7 +331,11 @@ export function judge(measured, listed){
                     + `${allowed} listed`);
             }
         }
-        if (sleeping > Math.max(WAITS_GROWN * slept, waits === undefined ? ONE_SLEEP : 0)
+        if (list.sleep)
+        {
+            found.push(...overSlept(thread, sleeping, times, list.sleep));
+        }
+        else if (sleeping > Math.max(WAITS_GROWN * slept, waits === undefined ? ONE_SLEEP : 0)
             && sleeping - slept > WEIGHS * whole)
         {
             found.push(`${thread}: its waits allocate ${shown(sleeping)} bytes a step, `
@@ -364,10 +396,12 @@ const least = (name, one, other)=>(one === undefined || other === undefined ? {}
  */
 export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
     .filter(([thread])=>other[thread])
-    .map(([thread, { sites, boxes, numbers, grain, waits, numbersWaits }])=>{
+    .map(([thread, { sites, boxes, numbers, grain, waits, numbersWaits, sleeps }])=>{
         const there = other[thread];
         return [thread, { ...least('waits', waits, there.waits),
             ...least('numbersWaits', numbersWaits, there.numbersWaits),
+            ...sleeps === undefined || there.sleeps === undefined ? {}
+                : { sleeps: Math.max(sleeps, there.sleeps) },
             numbers: Math.min(numbers, there.numbers), ...boxes ? { boxes } : {},
             // One sample of both together: a run more adds its own steps, no more.
             grain: 1 / (1 / grain + 1 / there.grain), sites: new Map([...there.sites, ...sites].map(([site, made])=>{
@@ -470,11 +504,11 @@ export function medianOf(runs){
         .map(thread=>{
             const of = runs.map(run=>run[thread]);
             const names = new Set(of.flatMap(({ sites })=>[...sites.keys()]));
-            const slept = (/** @type {'waits' | 'numbersWaits'} */ pass)=>{
+            const slept = (/** @type {'waits' | 'numbersWaits' | 'sleeps'} */ pass)=>{
                 const waits = of.flatMap(one=>one[pass] ?? []);
                 return waits.length > 0 ? { [pass]: middle(waits) } : {};
             };
-            return [thread, { ...slept('waits'), ...slept('numbersWaits'),
+            return [thread, { ...slept('waits'), ...slept('numbersWaits'), ...slept('sleeps'),
                 numbers: middle(of.map(({ numbers })=>numbers)),
                 grain: of.reduce((sum, { grain })=>sum + grain, 0) / of.length ** 2,
                 sites: new Map([...names].map(site=>{
@@ -571,8 +605,10 @@ const debtsApart = (sites, debts = {})=>{
 export function owed(listed){
     /** @type {Map<string, string[]>} */
     const by = new Map();
-    for (const [thread, { debts = {} }] of Object.entries(listed))
+    for (const [thread, { debts = {}, sleep }] of Object.entries(listed))
     {
+        sleep && by.set(sleep.owner, [...by.get(sleep.owner) ?? [],
+            `${thread}, a sleep ${sleep.bytes}, ${sleep.most} a step at most`]);
         for (const [site, { bytes, was, owner }] of Object.entries(debts))
         {
             by.set(owner, [...by.get(owner) ?? [],
@@ -606,7 +642,7 @@ export function shrink(measured, listed){
                 .filter(([site])=>now.sites.has(site))),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
                 : list.numbers,
-            ...waitsOf(list) }];
+            ...waitsOf(list), ...list.sleep ? { sleep: list.sleep } : {} }];
     }));
 }
 
@@ -640,7 +676,7 @@ export function anew(runs, listed = {}){
         ...sometimesOf(figures(all.filter(({ site, most, told })=>
             !most && told && !WAITED.test(site)))),
         numbers: Number(shown(Math.max(...runs.map(run=>run[thread].numbers)))),
-        ...waitsOf(made) }];
+        ...waitsOf(made), ...listed[thread]?.sleep ? { sleep: listed[thread].sleep } : {} }];
     }));
 }
 
@@ -710,26 +746,37 @@ export function sleepLines(windows){
     });
 }
 
-/** The sleeps of a scenario, compiled as the pass that names the objects is.
- * @param {string} scenario */
-const sleepsOf = async scenario=>sleepLines(JSON.parse((await promisify(execFile)(process.execPath,
+/** The sleeps of a scenario's windows, compiled as the pass that names the objects is.
+ * @param {string} scenario @returns {Promise<any[]>} */
+const sleepsOf = async scenario=>JSON.parse((await promisify(execFile)(process.execPath,
     [...SHIPPED, ...NAMED, '--import', new URL('../fixtures/count-sleeps.mjs', import.meta.url).href,
         fileURLToPath(new URL(PLACES.node.run, import.meta.url)), scenario, 'sleeps'],
-    { cwd: REPO_ROOT })).stdout));
+    { cwd: REPO_ROOT })).stdout);
+/** How many a thread has a step. @param {any[]} windows @param {string} thread */
+const timesSlept = (windows, thread)=>{
+    const sum = (/** @type {(one: any) => number} */ of)=>
+        windows.reduce((all, one)=>all + of(one), 0);
+    return sum(one=>one.threads[thread]?.slept ?? 0) / sum(one=>one.steps);
+};
 
 /**
  * A scenario measured, both passes, one after the other: they time nothing but would take
  * the processor from each other's executors.
  * @param {string} scenario @param {Place} [place] @param {string} [tree]
+ * @param {Record<string, Listed>} [listed]  whose threads' sleeps are counted, where it has a
+ *     price for them
  * @returns {Promise<Record<string, Measured>>}
  */
-export async function measure(scenario, place = 'node', tree = undefined){
+export async function measure(scenario, place = 'node', tree = undefined, listed = {}){
     const objects = await runOf(scenario, 'objects', place, 1, tree);
     const numbers = await runOf(scenario, 'numbers', place, 1, tree);
+    const sleeps = place === 'node' && Object.values(listed).some(({ sleep })=>sleep)
+        ? await sleepsOf(scenario) : null;
     const waits = (/** @type {Window[] | undefined} */ windows)=>windows?.[0]?.waits === undefined
         ? undefined : windows.map(one=>one.waits ?? 0).sort((a, b)=>a - b)[windows.length >> 1];
     return Object.fromEntries(Object.keys(objects).map(thread=>[thread, {
         waits: waits(objects[thread]), numbersWaits: waits(numbers[thread]),
+        ...sleeps && listed[thread]?.sleep ? { sleeps: timesSlept(sleeps, thread) } : {},
         sites: settled(objects[thread]), boxes: settled(numbers[thread] ?? []),
         grain: INTERVAL / objects[thread]
             .reduce((/** @type {number} */ sum, /** @type {Window} */ one)=>sum + one.steps, 0),
@@ -783,25 +830,26 @@ export function whose(found, measured, node){
 /** What two runs accuse a scenario of. @param {string} scenario
  * @param {Record<string, Listed>} listed @param {Place} place */
 async function accused(scenario, listed, place){
-    const measured = await measure(scenario, place);
+    const measured = await measure(scenario, place, undefined, listed);
     if (judge(measured, listed).length === 0)
     {
         return { measured, found: [] };
     }
-    let both = agreed(measured, await measure(scenario, place));
+    let both = agreed(measured, await measure(scenario, place, undefined, listed));
     let found = judge(both, listed);
     for (let runs = 2; runs < NUMBERS_AGREED && found.length > 0
         && found.every(line=>line.includes(NUMBERS) || line.includes(GONE_SAID)); runs++)
     {
-        both = agreed(both, await measure(scenario, place));
+        both = agreed(both, await measure(scenario, place, undefined, listed));
         found = judge(both, listed);
     }
     return { measured: both, found };
 }
 
 /** What `--write` goes by; of the tree before too, turn about, where one is named.
- * @param {string} scenario @param {Place} place @param {string | null} before */
-async function rewritten(scenario, place, before){
+ * @param {string} scenario @param {Place} place @param {string | null} before
+ * @param {Record<string, Listed>} listed */
+async function rewritten(scenario, place, before, listed){
     /** @type {Record<string, Measured>[]} */
     const runs = [];
     /** @type {Record<string, Measured>[]} */
@@ -812,7 +860,7 @@ async function rewritten(scenario, place, before){
         {
             former.push(await measure(scenario, place, before));
         }
-        runs.push(await measure(scenario, place));
+        runs.push(await measure(scenario, place, undefined, listed));
     }
     return { measured: medianOf(runs), runs, former, found: /** @type {string[]} */ ([]) };
 }
@@ -878,7 +926,7 @@ if (isMain(import.meta.url))
             throw new Error(`no scenario ${scenario}: one of ${Object.keys(listed).join(', ')}`);
         }
         const { measured, runs, former, found: held } = writes
-            ? await rewritten(scenario, place, before)
+            ? await rewritten(scenario, place, before, listed[scenario])
             : { runs: [], former: [], ...await check(scenario, listed[scenario], place) };
         // Against the list as it stood: of --anew's five runs, by their median.
         const higher = grownLines(measured, listed[scenario], writes ? undefined
@@ -900,11 +948,13 @@ if (isMain(import.meta.url))
         const sums = Object.entries(measured).map(([thread, { sites, numbers }])=>`${thread} ${
             shown([...sites.values()].reduce((sum, { bytes })=>sum + bytes, 0))} + ${
             shown(numbers)} in numbers`);
-        console.log([`${scenario}: bytes a step: ${sums.join('; ')}`, ...owed(listed[scenario])]
-            .join('\n  '));
+        const slept = Object.entries(measured).flatMap(([thread, { sleeps }])=>(sleeps === undefined
+            ? [] : [`${thread} sleeps ${shown(sleeps)} times a step`]));
+        console.log([`${scenario}: bytes a step: ${sums.join('; ')}`, ...slept,
+            ...owed(listed[scenario])].join('\n  '));
         if (argv.includes('--sleeps') && place === 'node')
         {
-            console.log(`  ${(await sleepsOf(scenario)).join('\n  ')}`);
+            console.log(`  ${sleepLines(await sleepsOf(scenario)).join('\n  ')}`);
         }
         if (argv.includes('--list'))
         {

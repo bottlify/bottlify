@@ -62,7 +62,8 @@ const STRUCTURES = {
  *
  * @typedef {{ of: number, desc: any, whole: any }} ViewSpec  `whole`: the texture's description
  * @typedef {ViewSpec & { depth: boolean }} TargetSpec
- * @typedef {{ bytes: Uint8Array, pitch: number }} Image  rows of a subresource, a pitch apart
+ * @typedef {{ bytes: Uint8Array, pitch: number, slice?: number }} Image  rows of a subresource, a
+ *     pitch apart, and a volume's slices
  * @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
  *     back: number }} Box
  * @typedef {{ of: number, format: number, first: number, count: number, bytes: number,
@@ -169,7 +170,7 @@ export function inJavaScript(can){
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>
             void said.push(detail) };
-    out.wantDevice = true;
+    out.wantDevice = out.wantContext = true;
     assert.equal(can.eleven ? D3D11CreateDevice(null, HARDWARE11, null, 0,
         [D3D_FEATURE_LEVEL.LEVEL_11_0], out, options) : D3D10CreateDevice(null,
         D3D10_DRIVER_TYPE.HARDWARE, null, 0, D3D10_SDK_VERSION, out, options), S_OK);
@@ -184,7 +185,7 @@ export function inJavaScript(can){
         return objects[number];
     };
     return {
-        gpu, said, drawn, store,
+        gpu, said, drawn, store, device, context: out.context,
         /**
          * A buffer the program maps: its storages, which both sides have at the same addresses, the
          * second told of them.
@@ -259,7 +260,8 @@ export function inJavaScript(can){
         texture(number, name, desc, images = null){
             const from = gpu.calls.length;
             made(number, desc.Depth ? 'CreateTexture3D' : 'CreateTexture2D', desc,
-                images?.map(({ bytes, pitch })=>({ pSysMem: bytes, SysMemPitch: pitch })) ?? null);
+                images?.map(({ bytes, pitch, slice })=>({ pSysMem: bytes, SysMemPitch: pitch,
+                    SysMemSlicePitch: slice })) ?? null);
             named(from, name);
         },
         /** @param {number} number @param {ViewSpec} spec */
@@ -332,8 +334,8 @@ export function inJavaScript(can){
         },
         /** @param {number} number @param {number} subresource @param {Box | null} box
          * @param {Image} image */
-        updateTexture(number, subresource, box, { bytes, pitch }){
-            device.UpdateSubresource(objects[number], subresource, box, bytes, pitch, 0);
+        updateTexture(number, subresource, box, { bytes, pitch, slice = 0 }){
+            device.UpdateSubresource(objects[number], subresource, box, bytes, pitch, slice);
         },
         /** @param {Uint32Array} records */
         play(records){
@@ -436,8 +438,8 @@ export function inRust(can){
             drawing.make(OBJECT.TEXTURE, number, desc.Depth ? 4 : 3, desc.Width, desc.Height,
                 desc.Depth ?? 1, desc.MipLevels, desc.ArraySize ?? 1, desc.Format,
                 desc.SampleDesc?.Count ?? 1, desc.BindFlags);
-            images?.forEach(({ bytes, pitch }, at)=>
-                drawing.updateTexture(number, at, null, bytes, pitch, 0));
+            images?.forEach(({ bytes, pitch, slice = 0 }, at)=>
+                drawing.updateTexture(number, at, null, bytes, pitch, slice));
             named(from, name);
         },
         /** @param {number} number @param {ViewSpec} spec */
@@ -483,8 +485,8 @@ export function inRust(can){
         update: (number, offset, bytes)=>drawing.update(number, offset, bytes),
         /** @param {number} number @param {number} subresource @param {Box | null} box
          * @param {Image} image */
-        updateTexture: (number, subresource, box, { bytes, pitch })=>
-            drawing.updateTexture(number, subresource, box, bytes, pitch, 0),
+        updateTexture: (number, subresource, box, { bytes, pitch, slice = 0 })=>
+            drawing.updateTexture(number, subresource, box, bytes, pitch, slice),
         /** @param {number} to @param {number} into @param {readonly number[]} at
          * @param {number} from @param {number} of @param {Box | null} box */
         copy: (to, into, at, from, of, box)=>drawing.copy(to, into, at, from, of, box),

@@ -246,7 +246,8 @@ export const FEEDBACK_LIMITS = Object.freeze({
  *     each a word's offset and its value; every other word is zero
  * @property {Varying[]} varyings  what the stages pass, by name
  * @property {{ leaf: UniformLeaf, element: number, dim: string, shadow: boolean,
- *     type: import('./glsl-types.js').SamplerType }[]} samplers  in binding order
+ *     type: import('./glsl-types.js').SamplerType, binding?: number | null }[]} samplers
+ *     in the order they are bound; `binding`: the unit its layout gives it
  * @property {boolean} writesData  the fragment stage writes gl_FragData
  * @property {number} fragmentOutputs  how many colour outputs it writes at most
  * @property {FragmentOutput[]} outputs  the fragment shader's own outputs
@@ -790,16 +791,16 @@ export function linkProgram(given){
                 size: leaf.size, location: nextLocation, offset: storeWords,
                 words: wordsOf(leaf.type),
             };
+            const layout = /** @type {Record<string, any>} */ (symbol.qualifiers?.layout ?? {});
+            const binding = typeof layout.binding === 'number' ? layout.binding : null;
             if (leaf.type.kind === 'image')
             {
-                const layout = /** @type {Record<string, any>} */ (
-                    symbol.qualifiers?.layout ?? {});
                 const memory = symbol.qualifiers?.memory ?? new Set();
                 for (let k = 0; k < leaf.size; k++)
                 {
                     images.push({ leaf: entry, element: k, type: leaf.type,
                         format: Object.keys(layout).find(key=>IMAGE_FORMAT_NAMES.has(key)) ?? '',
-                        binding: (typeof layout.binding === 'number' ? layout.binding : 0) + k,
+                        binding: (binding ?? 0) + k,
                         readonly: memory.has('readonly'), writeonly: memory.has('writeonly') });
                 }
             }
@@ -810,7 +811,8 @@ export function linkProgram(given){
                 {
                     entry.samplerBindings.push(samplers.length);
                     samplers.push({ leaf: entry, element: k, dim: leaf.type.dim,
-                        shadow: leaf.type.shadow, type: leaf.type });
+                        shadow: leaf.type.shadow, type: leaf.type,
+                        binding: binding === null ? null : binding + k });
                 }
             }
             for (let k = 0; k < leaf.size; k++)
@@ -875,10 +877,14 @@ export function linkProgram(given){
         fragment: fs, compute: cs };
     const storageBlocks = storageBlocksOf(linkedStages, error);
     const counters = atomicCountersOf(linkedStages, error);
-    // An image unit's default is its `layout(binding)` (4.20 section 4.4.5).
+    // An image's or a sampler's default is its `layout(binding)` (4.20 section 4.4.5).
     for (const image of images)
     {
         defaults.ints.push(image.leaf.offset + image.element, image.binding);
+    }
+    for (const { leaf, element, binding } of samplers)
+    {
+        typeof binding === 'number' && defaults.ints.push(leaf.offset + element, binding);
     }
     checkImageStages(linkedStages, images, error);
     // WebGPU's storage buffers a stage: the blocks and the counter buffers together.

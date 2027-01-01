@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { placeCompiled } from '../../../system/guest-code.js';
 import {
     EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, POSTED_AT, SEMAPHORE_SLOTS,
 } from './sync-guest.js';
@@ -50,4 +51,38 @@ export function createHandleTablePlace({ guest, kernel, allocate, handleWords })
         placed = words;
         return words;
     };
+}
+
+/**
+ * Exports whose guest code reads the handles' words, each placed once: its trap alone where the
+ * guest has no such words.
+ *
+ * @param {Record<string, { at: (bits: 32 | 64) => any }>} code  a module's `COMPILED`
+ * @param {() => Record<string, any>} table  the exports
+ * @param {{ guest: any, pointerSize?: number, allocateCode?: (bytes: number) => number,
+ *     handleTable?: () => number | null }} host
+ */
+export function createCodeOverHandles(code, table, { guest, pointerSize, allocateCode,
+    handleTable })
+{
+    /** @type {Map<string, number>} */
+    const placed = new Map();
+    return (/** @type {string} */ name)=>({ // cold: once an export
+        guestLong: true,
+        guest: (/** @type {import('./sync.js').GuestBuilder} */ builder)=>{
+            const already = placed.get(name);
+            if (already !== undefined)
+            {
+                return already;
+            }
+            const trap = builder.register(`KERNEL32.dll!${name}`, // cold: once an export
+                { ...table()[name], guest: undefined });
+            const words = allocateCode ? handleTable?.() ?? null : null;
+            const at = words === null || !allocateCode ? trap : placeCompiled(
+                code[name].at(pointerSize === 8 ? 64 : 32), trap, { allocateCode, guest },
+                { HANDLE_WORDS: words });
+            placed.set(name, at);
+            return at;
+        },
+    });
 }

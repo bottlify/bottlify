@@ -648,6 +648,19 @@ pub unsafe extern "C" fn bind_image_textures(
     }
 }
 
+/// What an image unit has a shader store into: the texture, its level, whether every layer of it or
+/// one, which, and as what format.
+pub fn image_unit(s: &State, unit: usize) -> Option<(usize, u32, bool, u32, u32)> {
+    let [name, level, layered, layer, _, format] = *s.get(image_at(unit)..image_at(unit + 1))
+        .filter(|_| unit < IMAGE_UNITS)? else { return None };
+    Some((live(s, name)?, level, layered != 0, layer, format))
+}
+
+/// The image a level of a texture is, by the key the device has it under, and the level in it.
+pub unsafe fn level_place(s: &State, id: usize, level: u32) -> (u32, u32) {
+    if layered(s, id) { (volume_key(id, level), 0) } else { physical(s, id, level) }
+}
+
 pub fn image_value(s: &mut State, unit: usize, key: u32) -> Option<u32> {
     if unit >= IMAGE_UNITS {
         fail(s, 0x501);
@@ -975,6 +988,11 @@ pub unsafe extern "C" fn set_texture_parameter(
     s: &mut State, target_id: u32, key: u32, named: bool, integer: bool, count: usize,
     x: f64, y: f64, z: f64, w: f64,
 ) -> bool {
+    if !named {
+        let [[a, b], [c, d], [e, f], [g, h]] = [x, y, z, w].map(listed::halves);
+        let words = [target_id, key, integer as u32, count as u32, a, b, c, d, e, f, g, h];
+        if listed::keep_words(s, Listed::TextureParameter, &words) { return true; }
+    }
     let Some((id, _)) = query_target(s, target_id, named, false) else {
         return true;
     };
@@ -1306,7 +1324,7 @@ pub(super) unsafe fn last_level(s: &State, id: usize, mips: bool) -> Option<usiz
     Some(level)
 }
 
-fn is_solid(s: &State, id: usize) -> bool {
+pub fn is_solid(s: &State, id: usize) -> bool {
     id == VOLUME || kind(s, id) == THREE
 }
 
@@ -2035,9 +2053,22 @@ unsafe fn transfer_blocks(base: u32, packed: u32, block: u32, cols: u32, rows: u
 #[no_mangle]
 pub unsafe extern "C" fn compressed_volume(s: &mut State, target: u32, level: u32, fmt: u32,
     w: u32, h: u32, d: u32, bytes: u32, data: u32, sub: bool, x: u32, y: u32, z: u32, native: bool) {
-    lists::not_kept(s, "glCompressedTexImage3D");
     if !checked(s) { return; }
     let proxy = !sub && target == 0x900b;
+    let here = s[framebuffer::IMAGE_HERE] != 0;
+    if s[lists::INDEX] != 0 && !lists::playing(s) && !proxy {
+        let unpack = s[buffer::pixels::UNPACK] as usize;
+        // Of a wrong length no blocks are read: it is refused when the list is called.
+        let right = bytes != 0 && block_size(w, h, d, block_bytes(fmt)) == Some(bytes);
+        let blocks = if !right || (unpack == 0 && data == 0) { 0 }
+            else if unpack != 0 { buffer::read_store(s, unpack, data, bytes) }
+            else { emit(38, [0, 0, 0, data].as_ptr(), bytes, 1) };
+        if blocks == 0 && right && (unpack != 0 || data != 0) { fail(s, 0x505); return; }
+        let head = [target, level, fmt, w, h, d, bytes, sub as u32, x, y, z, native as u32];
+        let done = listed::keep(s, Listed::Blocks, &head, blocks as *const u8, if blocks == 0 { 0 } else { bytes as usize });
+        if unpack == 0 { release_blocks(blocks); }
+        if done { return; }
+    }
     if !matches!(target, 0x8c1a | 0x9009) && !proxy {
         fail(s, if !sub && target == 0x806f { 0x502 } else { 0x500 });
         return;
@@ -2072,7 +2103,7 @@ pub unsafe extern "C" fn compressed_volume(s: &mut State, target: u32, level: u3
         if proxy { save(s, id, detail); return; }
         [w, h, d]
     };
-    let unpack = s[buffer::pixels::UNPACK] as usize;
+    let unpack = if here { 0 } else { s[buffer::pixels::UNPACK] as usize };
     let present = bytes != 0 && (unpack != 0 || data != 0);
     if sub && !present { return; }
     let source = if present && unpack != 0 {
@@ -2080,8 +2111,9 @@ pub unsafe extern "C" fn compressed_volume(s: &mut State, target: u32, level: u3
         if at == 0 { return; }
         at
     } else if present {
-        let at = emit(38, [0, 0, 0, data].as_ptr(), bytes, 1);
+        let at = if here { emit(38, core::ptr::null(), bytes, 0) } else { emit(38, [0, 0, 0, data].as_ptr(), bytes, 1) };
         if at == 0 { fail(s, 0x505); return; }
+        if here { core::ptr::copy_nonoverlapping(data as *const u8, at as *mut u8, bytes as usize); }
         at
     } else { 0 };
     let old = detail.blocks[l];
@@ -2273,14 +2305,10 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
     [w, h, d]: [u32; 3], fmt: u32, format: u32, ty: u32, pixels: u32, define: Option<Detail>) {
     if s[buffer::PLAN] == 0 { fail(s, 0x505); return; }
     let flat = rows(s, id);
-    let depth = depth_format(fmt);
-    if depth && (pixels != 0 || s[buffer::pixels::UNPACK] != 0) {
-        glsl::lose("depths given to an array of depth textures (glTexImage3D) are not taken");
-    }
-    let (source, rows, stride) = if depth { Default::default() } else { match buffer::pixels::volume_upload(s, w, h, d, flat, format, ty, pixels) {
+    let (source, rows, stride) = match buffer::pixels::volume_upload(s, w, h, d, flat, format, ty, pixels) {
         Ok(v) => v,
         Err(code) => { fail(s, code); return; }
-    } };
+    };
     let store = s[buffer::pixels::UNPACK] != 0 || s[framebuffer::IMAGE_HERE] != 0;
     // One layer's, of which a 1D array's is one row of them all.
     let bytes = rows.bytes - rows.first - if flat && source != 0 { stride * (d - 1) } else { 0 };
@@ -2298,6 +2326,16 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
         allocate_volume(key, fmt, w, h, d, kind(s, id) == THREE);
     }
     if source == 0 { return; }
+    if depth_format(fmt) {
+        let [cols, lines, ..] = volume_level(s, id, level);
+        for layer in 0..d {
+            let given = [source + layer * stride, bytes, 0, fmt, format, 0, 0, store as u32, rows.stride,
+                ty, rows.swap as u32, 0];
+            let into = [key, 0, z + layer, key | (z + layer) << 20];
+            encoder::draw_depth(s, into, [x, y, w, h], w == cols && h == lines, given);
+        }
+        return;
+    }
     let colour = buffer::pixels::Colour::capture(s, fmt);
     let kept = texels::stored(fmt);
     let (row, how, more) = if !texels::four_bytes(kept) { (w * texels::bytes(kept), encoder::AS_KEPT, kept) }
@@ -2352,7 +2390,7 @@ fn view_class(fmt: u32) -> u16 {
         .map_or(0, |i| COPY_FORMATS[i][1])
 }
 
-unsafe fn extent(s: &State, id: usize, level: u32) -> [u32; 4] {
+pub unsafe fn extent(s: &State, id: usize, level: u32) -> [u32; 4] {
     if layered(s, id) { return volume_level(s, id, level); }
     if is_buffer(s, id) {
         let [w, h, _, _] = volume_level(s, id, level);

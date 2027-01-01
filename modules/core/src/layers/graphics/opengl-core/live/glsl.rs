@@ -24,7 +24,11 @@ mod spirv;
 mod uniforms;
 #[path = "glsl_compute.rs"]
 mod compute;
-pub use uniforms::{bind_kept, command, fill, kept, lead, lose, Layout, MEMBERS};
+#[path = "glsl_kept.rs"]
+mod kept;
+pub use kept::{bind_kept, kept, ready_kept, MOST};
+pub use reflection::glsl_choose_subroutines;
+pub use uniforms::{command, fill, glsl_write, lead, lose, Layout, WRITTEN};
 
 const TABLE: usize = 5845;
 pub const CURRENT: usize = 5846;
@@ -117,7 +121,6 @@ pub struct Executable {
     choices: [Option<Vec<u32>>; 6],
     /// What a draw gives it, known once its text was written.
     pub layout: Option<Layout>,
-    kernel: Option<compute::Kernel>,
 }
 
 impl Executable {
@@ -134,7 +137,6 @@ impl Executable {
             storage: linked.storage_blocks.iter().map(|one| one.binding).collect(),
             choices: Default::default(),
             layout: None,
-            kernel: None,
             linked,
         })
     }
@@ -859,7 +861,7 @@ pub fn choice_key(s: &mut State, mut end: usize) -> usize {
     for k in 0..exe.linked.samplers.len() {
         put(exe.unit(k) as u32, 4);
     }
-    for stage in DRAWN {
+    for (stage, ..) in WRITTEN {
         for one in &exe.linked.subroutines[stage as usize].uniforms {
             put(exe.chosen(stage, one).unwrap_or(0), 8);
         }

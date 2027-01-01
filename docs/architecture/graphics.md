@@ -372,6 +372,8 @@ flowchart TB
   texture, a level read back after every step, and the run's cache holding nothing of a
   texture once it is gone. Texels written into a level are its own, held in
   the run's cache and let go of with it (`opengl/objects.js` `ownRgba`).
+  A list of OpenGL in Rust keeps a call that is no record by its own words (`listed.rs`), and a
+  draw with a shader's arrays, or of instances, by the rows it reads, as they were.
 - **A load's uploads go by the piece** (`webgpu/internal/uploads.js`). A browser keeps an upload's bytes until
   the GPU has done the submit they go with, and a program that loads shows no frame to submit. So
   uploads between frames are submitted 8 MB at a time, and the graphics thread plays no further

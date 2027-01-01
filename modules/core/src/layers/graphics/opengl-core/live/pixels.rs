@@ -58,7 +58,9 @@ pub extern "C" fn get_imaging_table(s: &mut State) {
 }
 
 #[no_mangle]
-pub extern "C" fn pixel_zoom(s: &mut State, x: f64, y: f64) {
+pub unsafe extern "C" fn pixel_zoom(s: &mut State, x: f64, y: f64) {
+    let [[a, b], [c, d]] = [x, y].map(listed::halves);
+    if listed::keep_words(s, Listed::PixelZoom, &[a, b, c, d]) { return; }
     if s[immediate::ACTIVE] != 0 || s[read_state::CORE] != 0 {
         fail(s, 0x502);
         return;
@@ -68,7 +70,9 @@ pub extern "C" fn pixel_zoom(s: &mut State, x: f64, y: f64) {
 }
 
 #[no_mangle]
-pub extern "C" fn pixel_transfer(s: &mut State, key: u32, v: f64) -> bool {
+pub unsafe extern "C" fn pixel_transfer(s: &mut State, key: u32, v: f64) -> bool {
+    let [low, high] = listed::halves(v);
+    if listed::keep_words(s, Listed::PixelTransfer, &[key, low, high]) { return false; }
     if s[immediate::ACTIVE] != 0 || s[read_state::CORE] != 0 {
         fail(s, 0x502);
         return false;
@@ -192,14 +196,13 @@ pub unsafe extern "C" fn pixel_map(
         fail(s, 0x501);
         return;
     }
-    let map = &mut (*(s[PLAN] as *mut Encoder)).pixels.maps[index];
-    map.len = count;
     let divisor = match ty {
         0x1403 if index >= 2 => u16::MAX as f64,
         0x1405 if index >= 2 => u32::MAX as f64,
         _ => 1.,
     };
-    for (i, entry) in map.entries[..count].iter_mut().enumerate() {
+    let mut entries = [0f64; MAP_LIMIT];
+    for (i, entry) in entries[..count].iter_mut().enumerate() {
         let p = (src as *const u8).add(i * width);
         let v = match ty {
             0x140a => p.cast::<f64>().read_unaligned(),
@@ -210,6 +213,10 @@ pub unsafe extern "C" fn pixel_map(
         // Math.max(0, -0) produces positive zero.
         *entry = if index < 2 { v } else { v.clamp(0., 1.) + 0. };
     }
+    if listed::keep(s, Listed::PixelMap, &[key, count as u32], entries.as_ptr().cast(), 8 * count) { return; }
+    let map = &mut (*(s[PLAN] as *mut Encoder)).pixels.maps[index];
+    map.len = count;
+    map.entries[..count].copy_from_slice(&entries[..count]);
 }
 
 #[no_mangle]
@@ -481,6 +488,11 @@ fn depth_texel(fmt: u32, ty: u32) -> Option<(u32, u32)> {
     }
 }
 
+/// A texel's bytes and its parts', a depth's or a colour's.
+fn given_texel(fmt: u32, ty: u32) -> Result<(u32, u32), u32> {
+    depth_texel(fmt, ty).map_or_else(|| texel_layout(colour_of(fmt).0, ty), Ok)
+}
+
 #[no_mangle]
 pub extern "C" fn clear_pixel_size(fmt: u32, ty: u32) -> u32 {
     texel_layout(fmt, ty).map_or(0, |(size, _)| size)
@@ -530,7 +542,7 @@ pub(crate) unsafe fn unpack(
 pub(crate) unsafe fn volume_upload(
     s: &mut State, w: u32, h: u32, d: u32, flat: bool, fmt: u32, ty: u32, offset: u32,
 ) -> Result<(u32, Rows, u32), u32> {
-    let (pixel, align) = texel_layout(colour_of(fmt).0, ty)?;
+    let (pixel, align) = given_texel(fmt, ty)?;
     if offset != 0 && s[framebuffer::IMAGE_HERE] != 0 {
         // A list's, kept with no room between its rows.
         let stride = w * pixel;
@@ -563,7 +575,7 @@ pub(crate) unsafe fn volume_upload(
 impl Rows {
     /// What a row of so many texels takes, with no room after it.
     pub(crate) fn bytes_of(&self, w: u32, format: u32, ty: u32) -> u32 {
-        texel_layout(colour_of(format).0, ty).map_or(0, |(pixel, _)| pixel * w)
+        given_texel(format, ty).map_or(0, |(pixel, _)| pixel * w)
     }
 }
 
@@ -1276,6 +1288,7 @@ fn set_row(s: &mut State, y: usize, bits: u32) {
 
 #[no_mangle]
 pub unsafe extern "C" fn stipple_words(s: &mut State, words: *const u32) {
+    if listed::keep(s, Listed::Stipple, &[], words.cast(), 128) { return; }
     if access(s).is_some() {
         for y in 0..32 {
             set_row(s, y, *words.add(y));
@@ -1326,6 +1339,7 @@ pub unsafe extern "C" fn stipple(s: &mut State, address: u32, pack: bool, size: 
     if tight && !pack {
         read_guest(s[FAR], first, 128, scratch);
     }
+    let mut pattern = [0; 32];
     for y in 0..32 {
         let start = rows.first + y as u32 * rows.stride;
         let at = base + start;
@@ -1360,7 +1374,7 @@ pub unsafe extern "C" fn stipple(s: &mut State, address: u32, pack: bool, size: 
             }
         }
         if !pack {
-            set_row(s, y, bits);
+            pattern[y] = bits;
         } else if id != 0 {
             let e = &*(s[PLAN] as *const Encoder);
             mapped::mirror_write(&e.stores[id], address + start, address + start + width);
@@ -1379,6 +1393,7 @@ pub unsafe extern "C" fn stipple(s: &mut State, address: u32, pack: bool, size: 
             (address + rows.bytes + 3) & !3,
         );
     }
+    if !pack { stipple_words(s, pattern.as_ptr()); }
 }
 
 // Bound face (0), named level (1), or named box (2). The copy extent
@@ -1733,6 +1748,9 @@ fn passes(func: u32, alpha: u8, reference: u8) -> bool {
 pub unsafe extern "C" fn draw_pixels(
     s: &mut State, w: i32, h: i32, format: u32, address: *const u8, bytes: usize,
 ) -> u32 {
+    if listed::keep(s, Listed::DrawPixels, &[w as u32, h as u32, format, bytes as u32], address, bytes) {
+        return 1;
+    }
     if !raster::pixel_args(s, w, h) {
         return 1;
     }
@@ -1879,6 +1897,7 @@ impl CopyAxis {
 pub unsafe extern "C" fn copy_pixels(
     s: &mut State, x: i32, y: i32, w: i32, h: i32, kind: u32,
 ) -> u32 {
+    if listed::keep_words(s, Listed::CopyPixels, &[x as u32, y as u32, w as u32, h as u32, kind]) { return 1; }
     if !raster::pixel_args(s, w, h) {
         return 1;
     }

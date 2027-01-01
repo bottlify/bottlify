@@ -10,20 +10,20 @@
 //! A draw's uniforms are one structure: each stage's own (`wgsl::Plan`), the uniform blocks,
 //! then the vec4s the renderer's own code reads. What is before those is filled here (`fill`).
 use super::*;
-use super::compute::{stored, COUNTER_TARGET, STORAGE_TARGET};
-use shader_language::wgsl_blocks::{COUNTER_BINDING, STORAGE_BINDING};
+use super::kept::Kept;
+use shader_language::wgsl_blocks::STORAGE_BINDING;
 use shader_language::types::{Base, Type};
 use shader_language::wgsl::{self, Memory, Options, Plan, StageText};
 
 /// Where a draw's uniforms lie, in words.
 pub struct Layout {
-    stages: [Option<Placed>; 2],
+    stages: [Option<Placed>; 3],
     blocks: Vec<Copied>,
     words: u32,
-    /// What the fragment stage has in its buffers, if it writes any: then no block of it is copied.
+    /// What the fragment stage has as it is, if it writes any: then no block of it is copied.
     pub kept: Vec<Kept>,
     /// What the first draw's text is made of.
-    pub texts: [Option<StageText>; 2],
+    pub texts: [Option<StageText>; 3],
 }
 
 /// A block a draw has a copy of: a uniform one, or a storage one nothing writes.
@@ -50,6 +50,11 @@ impl Layout {
         self.words / 4
     }
 
+    /// Whether a stage's text has its storage blocks in their buffers.
+    pub fn bound(&self, stage: Stage) -> bool {
+        stage == Stage::Compute || (stage == Stage::Fragment && !self.kept.is_empty())
+    }
+
     /// The blocks: what each is named with, its place and the vec4s it takes.
     pub fn blocks(&self) -> impl Iterator<Item = (&'static str, usize, u32)> + '_ {
         self.blocks.iter()
@@ -57,8 +62,9 @@ impl Layout {
     }
 }
 
-/// What a member of the draw's structure is called.
-pub const MEMBERS: [&str; 2] = ["u.v", "u.f"];
+/// The stages whose text a pipeline has, and what of the draw's structure is each one's.
+pub const WRITTEN: [(Stage, &str, &str); 3] = [(Stage::Vertex, "u.v", "VertexBlock"),
+    (Stage::Fragment, "u.f", "FragmentBlock"), (Stage::Compute, "u.c", "ComputeBlock")];
 
 impl Executable {
     /// Writes the program's text once, which says what it reads; what WGSL cannot say loses the
@@ -68,7 +74,8 @@ impl Executable {
             match deeply(|| self.laid()) {
                 Ok(layout) => self.layout = Some(layout),
                 Err(why) => {
-                    lose(&format!("a draw with a program of GLSL: {why}"));
+                    lose(&format!("{} with a program of GLSL: {why}",
+                        if self.has(Stage::Compute) { "a dispatch" } else { "a draw" }));
                     return false;
                 }
             }
@@ -87,35 +94,31 @@ impl Executable {
 
     fn laid(&self) -> Result<Layout, String> {
         let mut layout = Layout {
-            stages: [None, None],
+            stages: [None, None, None],
             blocks: Vec::new(),
             words: 0,
-            texts: [None, None],
+            texts: [None, None, None],
             kept: Vec::new(),
         };
         let mut blocks: Vec<(bool, usize)> = Vec::new();
         let mut samplers: Vec<usize> = Vec::new();
-        for (k, stage) in DRAWN.into_iter().enumerate() {
+        for (k, (stage, ..)) in WRITTEN.into_iter().enumerate() {
             if !self.has(stage) {
                 continue;
             }
-            let mut text = self.text(stage, &|_| None, false);
+            // A compute stage has its blocks as they are, a fragment stage where it must.
+            let mut bound = stage == Stage::Compute;
+            let mut text = self.text(stage, &|_| None, bound);
             if stage == Stage::Fragment && text.as_ref().map_or(true, |text| self.stores(text)) {
-                let bound = self.text(stage, &|_| None, true)?;
-                layout.kept = bound.storage.iter().map(|&k| Kept::Block(k))
-                    .chain(bound.counters.iter().map(|&point| Kept::Counters(point))).collect();
-                text = Ok(bound);
+                bound = true;
+                text = self.text(stage, &|_| None, bound);
             }
             let mut text = text?;
-            if !text.images.is_empty() {
-                return Err("it has an image".into());
+            if bound {
+                layout.kept = Kept::all(&self.linked, &text)?;
             }
             let read = text.blocks.iter().map(|&one| (false, one));
-            let copied: &[usize] = if layout.kept.is_empty() || stage == Stage::Vertex {
-                &text.storage
-            } else {
-                &[]
-            };
+            let copied: &[usize] = if bound { &[] } else { &text.storage };
             for one in read.chain(copied.iter().map(|&one| (true, one))) {
                 if !blocks.contains(&one) {
                     blocks.push(one);
@@ -162,7 +165,7 @@ impl Executable {
         &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
     ) -> Result<StageText, String> {
         wgsl::write(&self.linked, stage, &Options {
-            uniforms: MEMBERS[(stage != Stage::Vertex) as usize],
+            uniforms: WRITTEN.iter().find(|one| one.0 == stage).map_or("u.v", |one| one.1),
             blocks: "u.b",
             storage: if bound { Memory::Bound(STORAGE_BINDING) } else { Memory::Copied("u.s") },
             group: 1,
@@ -172,65 +175,12 @@ impl Executable {
         })
     }
 
-    /// Whether a text that writes no block needs its buffers all the same: for counters, or for a
-    /// block that ends where its buffer does.
+    /// Whether a text that writes no block has a second group all the same: for counters or images,
+    /// or for a block that ends where its buffer does.
     fn stores(&self, text: &StageText) -> bool {
-        !text.counters.is_empty()
+        !text.counters.is_empty() || !text.images.is_empty()
             || text.storage.iter().any(|&k| self.linked.storage_blocks[k].open_stride() != 0)
     }
-}
-
-/// A buffer the fragment stage has as it is: of a storage block by its place, of the counters at
-/// a binding.
-#[derive(Clone, Copy)]
-pub enum Kept {
-    Block(usize),
-    Counters(u32),
-}
-
-impl Kept {
-    /// Where it is bound in the second group.
-    pub fn binding(self) -> usize {
-        match self {
-            Kept::Block(k) => STORAGE_BINDING + k,
-            Kept::Counters(point) => COUNTER_BINDING + point as usize,
-        }
-    }
-}
-
-/// The buffers a draw of the program in use writes, none for most.
-pub fn kept(s: &State) -> &[Kept] {
-    active(s).and_then(|exe| exe.layout.as_ref()).map_or(&[], |layout| &layout.kept)
-}
-
-/// Has the adapter bind them for the one draw that waits, of a pipeline.
-pub unsafe fn bind_kept(s: &mut State, pipe: usize) {
-    let Some(exe) = active(s).map(|exe| &*(exe as *const Executable)) else { return };
-    let mut packet: Vec<[u32; 4]> = Vec::new();
-    for &one in exe.layout.iter().flat_map(|layout| &layout.kept) {
-        let mut entry = match one {
-            Kept::Block(k) => {
-                let least = exe.linked.storage_blocks[k].size;
-                stored(s, one.binding(), STORAGE_TARGET, exe.storage[k], least)
-            }
-            Kept::Counters(point) => {
-                let least = exe.linked.counters.iter().filter(|one| one.binding == point)
-                    .map(|one| one.offset + 4 * one.count).max().unwrap_or(0);
-                stored(s, one.binding(), COUNTER_TARGET, point, least)
-            }
-        };
-        let [_, id, from, size] = entry;
-        let met = |one: &&[u32; 4]| {
-            id != 0 && one[1] == id && from < one[2] + one[3] && one[2] < from + size
-        };
-        // WebGPU refuses the whole frame for it.
-        if packet.iter().find(met).is_some() {
-            lose("a shader writes the same bytes of a buffer through two bindings");
-            entry = [entry[0], 0, 0, size];
-        }
-        packet.push(entry);
-    }
-    emit(97, packet.as_ptr().cast(), packet.len() as u32, pipe as u32);
 }
 
 /// 64 KB, what every device binds, less the renderer's vec4s.
@@ -634,7 +584,8 @@ pub unsafe extern "C" fn glsl_write(
     s: &mut State, named: bool, id: u32, location: i32, count: i32, kind: u8, cols: u8, rows: u8,
     transposed: bool, at: *const u32, len: usize,
 ) {
-    if !named { lists::not_kept(s, "glUniform"); }
+    let shape = [location as u32, count as u32, kind as u32, cols as u32, rows as u32, transposed as u32];
+    if !named && listed::keep(s, Listed::Uniform, &shape, at.cast(), 4 * len) { return; }
     let kind = match kind {
         0 => Kind::Float,
         1 => Kind::Int,

@@ -1128,7 +1128,7 @@ test('host matrices and typed vector arguments preserve double precision', ()=>{
 });
 
 function library(t, directRoot, free, shared, attributes, deviceOptions, callGuest){
-    const { screen, recordDraws, onPlayedContext, onContext, rustModel, divergence,
+    const { screen, recordDraws, onPlayedContext, onContext, rustModel, divergence, onPlace,
         contextCount = 1, teb = 0, ...options } =
         deviceOptions ?? {};
     function observe(root, receive){
@@ -1175,6 +1175,7 @@ function library(t, directRoot, free, shared, attributes, deviceOptions, callGue
                 const address = cursor;
                 cursor += (size+15)&~15;
                 assert.ok(cursor <= memory.buffer.byteLength);
+                onPlace?.(memory, address, size);
                 return address;
             }, give(){} };
             fake = createFakeDevice(options);
@@ -6831,6 +6832,112 @@ function glslProgram(gl, vs, fs){
     return id;
 }
 
+test('a shader stores into an image its unit has, and what WebGPU does not show so is a loss',
+    async t=>{
+        const { gl, lost, fake } = await glslPair(t);
+        fake.device.createSampler ??= descriptor=>({ descriptor });
+        const [RGBA8, R32F] = [0x8058, 0x822e];
+        const draws = ()=>{
+            lost.length = 0;
+            gl.glRectf(-1, -1, 1, 1);
+            gl.glFinish();
+            assert.equal(gl.glGetError(), 0);
+            const { groups } = fake.of('drawIndexed').at(-1) ?? {};
+            return { lost: lost.slice(), view: groups?.[1]?.descriptor.entries[0].resource };
+        };
+        const textures = gl.glGenTextures(2);
+        for (const name of textures)
+        {
+            gl.glBindTexture(GL.TEXTURE_2D, name);
+            gl.glTexStorage2D(GL.TEXTURE_2D, 2, RGBA8, 8, 8);
+        }
+        const use = (/** @type {string} */ body, format = 'rgba8')=>gl.glUseProgram(glslProgram(gl,
+            'void main(){gl_Position=gl_Vertex;}', `#version 430
+            layout(${format}, binding = 2) uniform image2D own; uniform sampler2D of;
+            out vec4 c; void main(){ c = vec4(1.0); ${body} }`));
+        const bind = (/** @type {number} */ name, level = 0, format = RGBA8)=>
+            gl.glBindImageTexture(2, name, level, false, 0, GL.READ_WRITE, format);
+        const store = 'imageStore(own, ivec2(0), c);';
+        use(store);
+        assert.match(draws().lost.join(), /its unit has no texture/);
+        // Its storage is made for sampling: made anew for a store, once.
+        bind(textures[1], 1);
+        const made = ()=>fake.of('createTexture').length;
+        const before = made();
+        assert.deepEqual(draws().lost, []);
+        assert.equal(made(), before + 1);
+        assert.ok(fake.of('createTexture').at(-1).descriptor.usage & 8);
+        assert.equal(fake.of('copyTextureToTexture').length, 2, 'every level is carried');
+        assert.deepEqual(draws().lost, []);
+        assert.equal(made(), before + 1);
+        bind(textures[1], 5);
+        assert.match(draws().lost.join(), /lacks that level/);
+        bind(textures[1], 0, R32F);
+        assert.match(draws().lost.join(), /kept in another format/);
+        bind(textures[1]);
+        use(`${store} c = texture(of, vec2(0.5));`);
+        gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+        assert.match(draws().lost.join(), /drawn into or sampled by the same draw/);
+        bind(textures[0]);
+        assert.deepEqual(draws().lost, []);
+        use('imageStore(own, ivec2(0), imageLoad(own, ivec2(1)));');
+        assert.match(draws().lost.join(), /rgba8 is both read and written/);
+    });
+
+test('a sampler has the unit of its layout till it is given another, each of an array the next',
+    async t=>{
+        const { js, gl } = await glslPair(t);
+        for (const ctx of [js, gl])
+        {
+            const id = glslProgram(ctx, 'void main(){gl_Position=gl_Vertex;}', `#version 420
+                layout(binding = 3) uniform sampler2D own[2]; uniform sampler2D plain;
+                out vec4 c; void main(){ c = texture(own[0], vec2(0.5)) + texture(own[1],
+                vec2(0.5)) + texture(plain, vec2(0.5)); }`);
+            const unit = (/** @type {string} */ name)=>
+                ctx.getUniform(id, ctx.glGetUniformLocation(id, name)).values[0];
+            assert.deepEqual(['own[0]', 'own[1]', 'plain'].map(unit), [3, 4, 0]);
+            ctx.glUseProgram(id);
+            ctx.uniform(ctx.glGetUniformLocation(id, 'own[1]'), 1, [6], 'i', 1);
+            assert.deepEqual(['own[0]', 'own[1]', 'plain'].map(unit), [3, 6, 0]);
+            assert.equal(ctx.glGetError(), 0);
+        }
+    });
+
+test('a dispatch reads the texture of its sampler, the one drawn into before it too', async t=>{
+    const { gl, lost, fake } = await glslPair(t);
+    fake.device.createSampler ??= descriptor=>({ descriptor });
+    const [name] = gl.glGenTextures(1);
+    gl.glActiveTextureARB(GL.TEXTURE0 + 3);
+    gl.glBindTexture(GL.TEXTURE_2D, name);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexStorage2D(GL.TEXTURE_2D, 1, 0x8058, 8, 8);
+    const kept = fake.of('createTexture').at(-1).texture;
+    const [buffer] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(0x90d2, buffer);
+    gl.glBufferDataARB(0x90d2, 64, null, GL.STATIC_DRAW);
+    gl.glBindBufferBase(0x90d2, 0, buffer);
+    gl.glUseProgram(gl.glCreateShaderProgramv(GL.COMPUTE_SHADER, [`#version 430
+        layout(local_size_x = 1) in; layout(std430, binding = 0) buffer Kept { vec4 word[]; };
+        layout(binding = 3) uniform sampler2D own; uniform vec4 tint;
+        void main(){ word[0] = texelFetch(own, ivec2(1), 0) * tint; }`]));
+    const read = ()=>{
+        gl.glDispatchCompute(1, 1, 1);
+        assert.equal(gl.glGetError(), 0);
+        const { groups } = fake.of('dispatchWorkgroups').at(-1);
+        const views = groups[0].descriptor.entries.filter(one=>one.resource.texture);
+        assert.equal(views.length, 1);
+        assert.equal(groups[1].descriptor.entries.length, 1);
+        return views[0].resource.texture;
+    };
+    assert.equal(read(), kept);
+    const [into] = gl.glGenFramebuffers(1);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, into, false);
+    gl.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, name, 0);
+    gl.glClear(GL.COLOR_BUFFER_BIT);
+    assert.equal(read(), kept);
+    assert.deepEqual(lost, []);
+});
+
 test('pixels are copied as with no program where the one in use has uniforms and writes a buffer',
     async t=>{
         /** What its pipelines bind: each group's places, and the bytes of uniforms. */
@@ -6892,6 +6999,53 @@ test('a shader nested as deep as one compiles is drawn, in a pipeline too, and c
     written();
     assert.deepEqual(lost, []);
 });
+
+test('a blend takes the shader\'s second output on a device that has it, and is a loss elsewhere',
+    async t=>{
+        const factors = [[GL.SRC1_COLOR, 'src1'], [GL.ONE_MINUS_SRC1_COLOR, 'one-minus-src1'],
+            [GL.SRC1_ALPHA, 'src1-alpha'], [GL.ONE_MINUS_SRC1_ALPHA, 'one-minus-src1-alpha'],
+            [GL.ONE, 'one']];
+        for (const has of [true, false])
+        {
+            const { gl, lost, fake } = await glslPair(t,
+                has ? { features: ['dual-source-blending'] } : {});
+            const dual = glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}', `#version 330
+                layout(location = 0, index = 0) out vec4 colour;
+                layout(location = 0, index = 1) out vec3 weight;
+                void main(){ colour = vec4(1.0, 0.5, 0.25, 1.0); weight = vec3(0.5); }`);
+            const drawn = ()=>{
+                gl.glRectf(-1, -1, 1, 1);
+                gl.glFinish();
+                assert.equal(gl.glGetError(), 0);
+                return fake.of('createRenderPipeline').at(-1)?.descriptor.fragment;
+            };
+            gl.glEnable(GL.BLEND);
+            gl.glUseProgram(dual);
+            for (const [from, source] of has ? factors : [])
+            {
+                for (const [to, target] of factors)
+                {
+                    gl.glBlendFuncSeparate(from, to, to, from);
+                    const { targets, module: made } = drawn();
+                    assert.equal(targets.length, 1);
+                    assert.deepEqual([targets[0].blend.color, targets[0].blend.alpha].map(one=>
+                        [one.srcFactor, one.dstFactor]), [[source, target], [target, source]]);
+                    const { code } = made.descriptor;
+                    const second = from !== GL.ONE || to !== GL.ONE;
+                    assert.equal(code.startsWith('enable dual_source_blending;'), second);
+                    assert.equal(/@blend_src\(1\) c0s:vec4f/.test(code), second);
+                    second && assert.match(code, /return Colors\(col,vec4f\(\(fg_weight\),1\.\)\)/);
+                }
+            }
+            assert.deepEqual(lost, []);
+            gl.glBlendFunc(GL.ONE, GL.SRC1_COLOR);
+            has && gl.glUseProgram(0);
+            const before = fake.count('draw') + fake.count('drawIndexed');
+            drawn();
+            assert.equal(fake.count('draw') + fake.count('drawIndexed'), before, 'nothing drawn');
+            assert.match(lost.join(), /second output \(GL_SRC1_\*\)/);
+        }
+    });
 
 test('a shader reads a 1D texture with its smaller levels, and from another base', async t=>{
     const { gl, lost, fake } = await glslPair(t);
@@ -14331,8 +14485,8 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         await call('glFinish');
         assert.deepEqual(said, []);
         // An image it does not write in a draw, which JavaScript does.
-        const source = '#version 420\nlayout(rgba8) uniform writeonly image2D kept;'
-            + 'void main(){ imageStore(kept, ivec2(0), vec4(0.5)); }\0';
+        const source = '#version 420\nlayout(rgba8) uniform writeonly image1D kept;'
+            + 'void main(){ imageStore(kept, 0, vec4(0.5)); }\0';
         bytes.set(new TextEncoder().encode(source), text);
         bytes.set([text & 255, text >> 8, 0, 0], out);
         const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
@@ -14346,7 +14500,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.NO_ERROR);
         await call('glFinish');
         assert.equal(said.length, 1, said.join('\n'));
-        assert.match(said[0], /a draw with a program of GLSL: it has an image/);
+        assert.match(said[0], /a draw with a program of GLSL: it has an image of one dimension/);
     });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{
@@ -14527,8 +14681,7 @@ test('a 1D array is given by calls of two dimensions, its height its layers, in 
     assert.deepEqual(answers[2], answers[0], 'worker');
 });
 
-test('a list keeps the images of a 1D array and a volume with their texels, and a call it cannot'
-    + ' keep is said', async t=>{
+test('a list keeps the images of 1D arrays and volumes with their texels, and blocks', async t=>{
     const from = 0x2000, to = 0x3000;
     const rows = TEX.TEXTURE_1D_ARRAY, solid = GL.TEXTURE_3D;
     const answers = [];
@@ -14578,17 +14731,28 @@ test('a list keeps the images of a 1D array and a volume with their texels, and 
         call('glCallList', 8);
         say('called again');
         await held('solid', solid);
+        const array = TEX.TEXTURE_2D_ARRAY;
+        const blocks = async(/** @type {string} */ what)=>{
+            bytes.fill(0xcc, to, to + 32);
+            await call('glGetCompressedTexImage', array, 0, to);
+            say(what, ...bytes.subarray(to, to + 32));
+            assert.equal(bytes[to + 9], 153, 'the part over the whole');
+        };
+        call('glBindTexture', array, 7);
+        call('glCompressedTexImage3D', array, 0, 0x8dbb, 4, 4, 2, 0, 16, 0);
+        bytes.set(Array.from({ length: 24 }, (_, k)=>k * 9 & 255), from);
+        call('glNewList', 9, GL.COMPILE);
+        call('glCompressedTexImage3D', array, 0, 0x8dbb, 4, 4, 2, 0, 16, from);
+        call('glCompressedTexSubImage3D', array, 0, 0, 0, 1, 4, 4, 1, 0x8dbb, 8, from + 16);
+        call('glEndList');
+        say('blocks kept');
+        bytes.fill(0x55, from, from + 24);
+        call('glCallList', 9);
+        say('blocks given');
+        await blocks('blocks');
         answers.push(said);
         fake && assert.deepEqual(fake.errors, []);
-        if (fake)
-        {
-            lost.length = 0;
-            call('glNewList', 9, GL.COMPILE);
-            call('glDrawBuffers', 1, from);
-            call('glEndList');
-            await call('glFinish');
-            assert.match(lost.join(), /glDrawBuffers in a display list is done at once/);
-        }
+        assert.deepEqual(lost, []);
     }
     assert.deepEqual(answers[1], answers[0], 'direct');
     assert.deepEqual(answers[2], answers[0], 'worker');
@@ -15116,6 +15280,79 @@ test('glDrawPixels uses saved fog distance and leaves the next primitive viewpor
         }
     });
 
+/** The calls the JavaScript puts in a display list and Rust does at once, on purpose: what each
+ * changes is an object or how arrays lie, which the specification leaves out of lists (5.4). */
+const DONE_AT_ONCE = {
+    'of a buffer': ['glMapBufferRange', 'glMapNamedBufferRange', 'glClearBufferData',
+        'glClearBufferSubData', 'glCopyBufferSubData', 'glCopyNamedBufferSubData',
+        'glFlushMappedBufferRange', 'glFlushMappedNamedBufferRange'],
+    'of a framebuffer, a texture or a program': ['glFramebufferTextureLayer', 'glTextureView',
+        'glUniformBlockBinding'],
+    'of how arrays are read, which a kept draw has with it': ['glVertexAttribDivisor',
+        'glVertexAttribDivisorARB'],
+};
+
+test('every call the JavaScript keeps in a display list is kept in Rust', async t=>{
+    /** Of the first of the two in Rust, the direct one. @type {Uint32Array | undefined} */
+    let words;
+    let model;
+    const [js, rust] = await libraries(t, undefined, [], {
+        onPlace: (memory, at, size)=>{ words ??= new Uint32Array(memory.buffer, at, size >> 2); },
+        onContext: gl=>{ model ??= gl; } });
+    // Draws have a gate of their own (`cdp:language`): what they keep hangs on the arrays.
+    const names = [...js.names].filter(name=>/^gl[A-Z]/.test(name)
+        && !/List|^gl(Finish|Flush)$|Draw(Arrays|Elements|Range|Trans)/.test(name));
+    const image = [GL.TEXTURE_2D, 0, GL.RGBA8, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0];
+    // What is wrong with a call may be said as the list is made: of these some way is right.
+    const ways = name=>[0, 1, 2, 64].map(one=>Array(20).fill(one)).concat(
+        /^glTexParameter/.test(name) ? [[GL.TEXTURE_2D, GL.TEXTURE_WRAP_S,
+            name.endsWith('v') ? 512 : GL.REPEAT]]
+            : /^glPixelMap/.test(name) ? [[0xc76, 2, 512]]
+                : name === 'glTexImage2D' ? [image] : []);
+    rust.call('glNewList', 1, GL.COMPILE);
+    const before = words.slice();
+    rust.call('glShadeModel', GL.FLAT);
+    // Where the words of the list being made are counted: a call's three and one of its own.
+    const length = words.findIndex((value, k)=>value === 4 && before[k] === 0 && words[k - 1]
+        && !before[k - 1] && words[k + 1] > 4);
+    rust.call('glEndList');
+    assert.ok(length > 0);
+    // A call may have no answer for such words: what it kept by then is the question.
+    const tried = (/** @type {() => void} */ made)=>{
+        try
+        {
+            made();
+        }
+        catch {} // eslint-disable-line no-empty
+    };
+    const inRust = (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+        rust.call('glNewList', 1, GL.COMPILE);
+        tried(()=>rust.call(name, ...args));
+        const kept = words[length] > 0;
+        rust.call('glEndList');
+        return kept;
+    };
+    /** A list is played back by the context's own methods, here one that only says so. */
+    const inJavaScript = (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+        js.call('glNewList', 1, GL.COMPILE);
+        tried(()=>js.call(name, ...args));
+        js.call('glEndList');
+        let kept = false;
+        const own = Object.entries(model).filter(([key, value])=>typeof value === 'function'
+            && key !== 'glCallList' && key !== 'raised' && Object.getOwnPropertyDescriptor(model,
+            key)?.writable);
+        own.forEach(([key])=>{ model[key] = ()=>{ kept = true; }; });
+        tried(()=>js.call('glCallList', 1));
+        own.forEach(([key, value])=>{ model[key] = value; });
+        return kept;
+    };
+    const kept = names.filter(name=>ways(name).some(args=>inJavaScript(name, args)));
+    assert.ok(kept.length > 650, `${kept.length} kept`);
+    assert.ok(!inJavaScript('glGetError', []) && !inRust('glGetError', []));
+    assert.deepEqual(kept.filter(name=>!ways(name).some(args=>inRust(name, args))).sort(),
+        Object.values(DONE_AT_ONCE).flat().sort());
+});
+
 test('display list definitions, ranges, errors and queries match JS on both paths', async t=>{
     let played;
     const contexts = await libraries(t, undefined, [], { onPlayedContext(gl){ played = gl; } });
@@ -15164,6 +15401,86 @@ test('display list definitions, ranges, errors and queries match JS on both path
     assert.equal(played.glGetIntegerv(GL.LIST_BASE)[0], 33);
     assert.equal(played.listOpen, false);
 });
+
+test('a display list keeps the calls that are no records, each done as it is called', async t=>{
+    const contexts = await libraries(t);
+    const from = 512;
+    const out = 4096;
+    const call = compareGuests(contexts, out);
+    const write = (/** @type {number[]} */ words)=>contexts.forEach(({ bytes })=>
+        new Uint32Array(bytes.buffer, bytes.byteOffset + from, words.length).set(words));
+    const float = key=>()=>call('glGetFloatv', key, out);
+    const map = ()=>call('glGetPixelMapfv', 0xc76, out);
+    const pattern = ()=>call('glGetPolygonStipple', out);
+    /** @type {[string, any[], number[], () => number][]} */
+    const kept = [
+        ['glVertexAttrib4f', [3, ...floats(0.25, 0.5, 0.75, 1)], [],
+            ()=>call('glGetVertexAttribfv', 3, 0x8626, out)],
+        ['glVertexAttribI4ui', [9, 7, 8, 9, 10], [],
+            ()=>call('glGetVertexAttribIuiv', 9, 0x8626, out)],
+        ['glColorP4ui', [GL.UNSIGNED_INT_2_10_10_10_REV, 512], [], float(GL.CURRENT_COLOR)],
+        ['glPixelZoom', floats(2, 3), [], float(GL.ZOOM_X)],
+        ['glPixelTransferf', [0xd14, ...floats(0.5)], [], float(0xd14)],
+        ['glPixelMapfv', [0xc76, 2, from], floats(0.25, 0.75), map],
+        ['glPolygonStipple', [from], Array(32).fill(0x0f3355aa), pattern],
+        ['glTexParameteri', [GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP], [],
+            ()=>call('glGetTexParameteriv', GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, out)],
+        ['glTexParameterfv', [GL.TEXTURE_2D, 0x1004, from], floats(0.5, 0.25, 1, 1),
+            ()=>call('glGetTexParameterfv', GL.TEXTURE_2D, 0x1004, out)],
+        ['glDrawBuffers', [1, from], [GL.NONE], ()=>call('glGetIntegerv', GL.DRAW_BUFFER, out)],
+        ['glPrimitiveRestartIndex', [77], [],
+            ()=>call('glGetIntegerv', GL.PRIMITIVE_RESTART_INDEX, out)],
+    ];
+    for (const [name, args, words, asked] of kept)
+    {
+        const before = asked();
+        write(words);
+        call('glNewList', 3, GL.COMPILE);
+        call(name, ...args);
+        call('glEndList');
+        // What it was given lies there no more.
+        write(words.map(()=>9));
+        assert.notEqual(before, 0xcccccccc, `${name} is asked about`);
+        assert.equal(asked(), before, `${name} is not done as it is kept`);
+        call('glCallList', 3);
+        assert.notEqual(asked(), before, `${name} is done by the list`);
+    }
+});
+
+test('a list made as it is done keeps each call once, and a draw by a buffer of draws not at all',
+    async t=>{
+        for (const { call, bytes, fake, worker } of (await libraries(t)).slice(1))
+        {
+            const words = new Uint32Array(bytes.buffer, bytes.byteOffset, 1024);
+            const drawn = async()=>{
+                worker ? await call('glFinish') : call('glFlush');
+                const now = fake.count('draw') + fake.count('drawIndexed');
+                const made = now - seen;
+                seen = now;
+                return made;
+            };
+            let seen = 0;
+            words.set(floats(-1, -1, 1, -1, 0, 1), 128);
+            words.set([3, 2, 0, 0], 160);
+            call('glVertexPointer', 2, GL.FLOAT, 0, 512);
+            call('glEnableClientState', GL.VERTEX_ARRAY);
+            call('glNewList', 1, GL.COMPILE_AND_EXECUTE);
+            call('glDrawArraysInstanced', GL.TRIANGLES, 0, 3, 2);
+            call('glEndList');
+            assert.equal(await drawn(), 1, 'at once');
+            words.fill(0, 128, 134);
+            call('glCallList', 1);
+            assert.equal(await drawn(), 1, 'by the list');
+            call('glNewList', 2, GL.COMPILE);
+            call('glDrawArraysIndirect', GL.TRIANGLES, 640);
+            call('glEndList');
+            assert.equal(await drawn(), 1, 'whose words a buffer may hold');
+            call('glCallList', 2);
+            assert.equal(await drawn(), 0);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(fake.errors, []);
+        }
+    });
 
 test('display lists copy operands, resolve nested names at replay and limit recursion', async t=>{
     let played;

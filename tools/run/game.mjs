@@ -106,7 +106,8 @@ import {
     describeOnHomes, describeFootprint,
     describeMappings, describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeAccounts, describeAwaitedAnswers, describeReadSwitches, liveWriteWatch,
+    describeAccounts, describeAwaitedAnswers, describePageWaits, describeReadSwitches,
+    liveWriteWatch,
     parseWriteWatches,
 } from '../lib/run-report.mjs';
 import { describeMadeTwice } from '../lib/made-twice.mjs';
@@ -1129,6 +1130,7 @@ function describeHeld({ held, heldOver }){
 function describeCork(cork, say){
     say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
     say(`  ${describeReadSwitches(cork)}`);
+    say(`  ${describePageWaits(cork)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries`
         + (cork.entryLooks ? ` (${cork.entryLooks.mean.toFixed(2)} slots looked at for one,`
             + ` ${cork.entryLooks.most} at the most)` : '') + `, ${cork.modules} modules`

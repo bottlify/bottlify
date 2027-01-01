@@ -155,7 +155,7 @@ impl Depths {
         let level = Level { level: part.level, layer: part.corner[2], format,
             aspect: Aspect::All };
         let target = Target { image: blits.level(image, level, frame), from: 0, format, width, height,
-            samples: 1, mask: 0, read_only: 0, slice: None, of: Range { texture: image.serial,
+            samples: 1, mask: 0, read_only: 0, slice: None, of: Range { texture: image.serial, memory: image.serial,
                 volume: false, levels: (part.level, 1), layers: (part.corner[2], 1) } };
         let bits = if target.has_stencil() { 8 } else { 0 };
         if bits > 0 {

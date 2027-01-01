@@ -253,6 +253,32 @@ export const describeReadSwitches = ({ readSwitchesBy: by })=>
             `${why} ${switched}, came back ${returned}`).join('; ')}`;
 
 /**
+ * The waits for pages of the run's memory that took a second and more, on any thread, and what a
+ * take was last refused over; and the regions of code let go of as the way code reads changed.
+ *
+ * @param {{ frameBacking?: any, formChanges?: number }} cork
+ */
+export function describePageWaits({ frameBacking, formChanges }){
+    const pages = frameBacking?.pages;
+    const long = pages?.longWaits;
+    const last = pages?.refused;
+    const code = `code let go of as its way of reading changed: ${formChanges === undefined
+        ? 'not measured' : `${formChanges} regions`}`;
+    if (!long)
+    {
+        return `waits for pages past a second: not measured; ${code}`;
+    }
+    const { longest } = long;
+    return `waits for pages past a second: ${long.times}, ${Math.round(long.ms)} ms in all`
+        + (longest ? `, the longest ${Math.round(longest.ms)} ms for ${longest.wanted} by thread ${
+            longest.thread}${longest.heldBy === 0 ? '' : `, held up by ${longest.heldBy}`}` : '')
+        + `; pages kept for the cache's floor ${pages.floorStops} times`
+        + `; refused ${last ? `${last.times} times, last ${last.wanted} by ${last.by}: free ${
+            last.free}, the frames' ${last.frames}, the cache's ${last.cache}, of ${
+            last.taken + last.free}` : 'never'}; ${code}`;
+}
+
+/**
  * The calls the executors past the process's own waited for the process to answer, the longest in
  * all first. Past the handler's own time (`byFunction`) a wait is the way there and back, and the
  * process's thread busy meanwhile.
@@ -488,7 +514,9 @@ const describeSpent = spent=>{
     const seconds = (/** @type {number | undefined} */ ms)=>(ms === undefined ? 'not measured'
         : `${(ms / 1000).toFixed(1)} s`);
     return `of ${seconds(spent?.wallMs)}: in slices ${seconds(spent?.slicesMs)} (answers waited for`
-        + ` ${seconds(spent?.answerWaitMs)}, turns of its queue ${seconds(spent?.inChainYieldMs)}),`
+        + ` ${seconds(spent?.answerWaitMs)},`
+        + ` ${spent?.inChainYields ?? 'not measured'} turns of its queue`
+        + ` ${seconds(spent?.inChainYieldMs)}),`
         + ` between them ${seconds(spent?.idleMs)}, forming there ${seconds(spent?.feedMs)}`;
 };
 

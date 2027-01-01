@@ -1115,11 +1115,11 @@ test('the first thing linked that Rust leaves goes with its OpenGL root, and non
         root.Enable();
         given.linked(program({}), false);
         draws && given.keepsVertices();
-        given.linked(program({ images: [{}] }), false);
+        given.linked(program({ tessEvaluation: {} }), false);
         given.linked(program({ geometry: {} }), false);
         sendersOf(end)[0].flush();
         const told = worker.posted.filter(posted=>posted.type === 'root');
-        assert.deepEqual(told.map(one=>one.options.left), [draws ? null : 'an image']);
+        assert.deepEqual(told.map(one=>one.options.left), [draws ? null : 'a tessellation shader']);
         // No worker is here to end the root: both its ends are closed by hand.
         const { calls, replies } = ringsAt(testRun.run.memory, told[0].places);
         openRingOut(replies).close();
