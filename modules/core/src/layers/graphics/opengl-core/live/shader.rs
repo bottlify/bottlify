@@ -46,6 +46,9 @@ macro_rules! add {
 
 include!("glsl_wgsl.rs");
 
+// Of a sampled unit's word: what samples it takes a comparison, where the texture asks for one.
+pub(super) const COMPARES: u32 = 128;
+
 fn index(name: &str, prefix: &str, max: usize) -> Option<usize> {
     let n: usize = name.strip_prefix(prefix)?.strip_suffix(']')?.parse().ok()?;
     (n < max).then_some(n)
@@ -127,13 +130,21 @@ impl Shader<'_> {
         Some(())
     }
     fn texture(&mut self, k: usize, logical: usize, cube: bool) -> Option<()> {
+        self.unit(k, logical, cube, 0)
+    }
+    // A unit a depth may be compared in as it is read: whether it is now.
+    fn shadow(&mut self, k: usize, logical: usize) -> Option<bool> {
+        self.unit(k, logical, false, COMPARES)?;
+        Some(self.slots[640 + k] >> 8 & texture::COMPARE_KEY != 0)
+    }
+    fn unit(&mut self, k: usize, logical: usize, cube: bool, compares: u32) -> Option<()> {
         let kind = if cube { 2 } else { 1 };
-        if self.slots[640 + k] != 0 && self.slots[640 + k] & 3 != kind {
+        if self.slots[640 + k] != 0 && self.slots[640 + k] & (3 | COMPARES) != kind | compares {
             return None;
         }
-        let key = texture::sample_key(self.state, logical, cube);
+        let key = texture::sample_key(self.state, logical, cube, compares != 0);
         let high = if logical >= 8 { (logical as u32) << 2 } else { 0 };
-        self.slots[640 + k] = kind | high | (key << 8);
+        self.slots[640 + k] = kind | high | compares | (key << 8);
         if key != 0 {
             add!(self, "channels", k, "(");
         }
@@ -1051,14 +1062,16 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 }
                 let cube = self.state[t + 2] & 2 != 0;
                 add!(self, "let x", k, "=");
-                self.texture(k, k, cube)?;
-                add!(self, "textureSample(t", k, ",s", k, ",v.t", k);
                 if cube {
-                    add!(self, ".xyz");
+                    self.texture(k, k, true)?;
+                    add!(self, "textureSample(t", k, ",s", k, ",v.t", k, ".xyz)");
+                } else if self.shadow(k, k)? {
+                    // A depth of fixed point is compared with what it can hold.
+                    add!(self, "vec4f(textureSampleCompare(t", k, ",s", k, ",v.t", k, ".xy/v.t", k,
+                        ".w,clamp(v.t", k, ".z/v.t", k, ".w,0.,1.)))");
                 } else {
-                    add!(self, ".xy/v.t", k, ".w");
+                    add!(self, "textureSample(t", k, ",s", k, ",v.t", k, ".xy/v.t", k, ".w)");
                 }
-                add!(self, ")");
                 self.sampled(k)?;
                 add!(self, ";");
             }
@@ -1202,6 +1215,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         );
         for k in 0..8 {
             let kind = self.slots[640 + k] & 3;
+            let compared = self.slots[640 + k] >> 8 & texture::COMPARE_KEY != 0;
             if kind != 0 {
                 add!(
                     self,
@@ -1209,15 +1223,17 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                     1 + 2 * k,
                     ") var t",
                     k,
-                    ":texture_",
+                    if compared { ":texture_depth_" } else { ":texture_" },
                     if kind == 2 { "cube" } else { "2d" },
-                    "<f32>;\n@group(0) @binding(",
+                    if compared { "" } else { "<f32>" },
+                    ";\n@group(0) @binding(",
                     2 + 2 * k,
                     ") var s",
                     k,
-                    ":sampler;\n"
+                    if compared { ":sampler_comparison;\n" } else { ":sampler;\n" }
                 );
-                let key = (self.slots[640 + k] >> 8) & !texture::DEPTH_KEY;
+                let key = (self.slots[640 + k] >> 8) 
+                    & !(texture::DEPTH_KEY | texture::COMPARE_KEY);
                 if key != 0 {
                     let source = ["c.r", "c.g", "c.b", "c.a", "0.", "1."];
                     add!(self, "fn channels", k, "(c:vec4f)->vec4f{return vec4f(");

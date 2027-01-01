@@ -44,7 +44,7 @@ const [BLOCK, LIMIT, TOP] = [DATA + 0x1000, DATA + 0x80, DATA + 0x100];
  * One case at each width, `memory` as the program has it: where the state word and the thread's
  * stack are said differs by width.
  *
- * @param {'GetCurrentPosition' | 'Lock' | 'Unlock'} name @param {number[]} stack
+ * @param {'GetCurrentPosition' | 'GetStatus' | 'Lock' | 'Unlock'} name @param {number[]} stack
  * @param {Uint8Array} bytes @param {number} row @param {number} tsc
  */
 function atBoth(name, stack, bytes, row, tsc){
@@ -79,7 +79,7 @@ test('the places the guest code reads are the row\'s', async()=>{
     const text = await readFile(new URL('./inguest.js', import.meta.url), 'utf8');
     for (const name of ['TURN', 'ANSWERS', 'ASKED', 'AT', 'PLAY', 'WRITE', 'FLOOR', 'CARRIED',
         'CEILING', 'RATE', 'BYTES', 'FRAME', 'ADDRESS', 'STATE',
-        'PLACES'])
+        'PLACES', 'STATUS', 'POLLED'])
     {
         const literal = new RegExp(`^const ${name} = (\\d+);`, 'm').exec(text)?.[1];
         assert.equal(Number(literal), /** @type {any} */ (ROW)[name], name);
@@ -105,6 +105,26 @@ test('GetCurrentPosition in the guest answers and writes as its JavaScript at bo
             view.setUint32(0x20 + /** @type {any} */ (ROW)[name], value >>> 0, true);
         }
         atBoth('GetCurrentPosition', [SELF, outOf(next, 0), outOf(next, 4)], bytes, row, tsc);
+    }
+});
+
+test('GetStatus in the guest answers and writes as its JavaScript at both widths', ()=>{
+    const next = random(13);
+    const [SELF, AT] = [DATA, DATA + 0x20];
+    for (let round = 0; round < 300; round++)
+    {
+        const bytes = new Uint8Array(0x120).fill(0x5a);
+        const view = new DataView(bytes.buffer);
+        const row = next() % 10 === 0 ? 0 : AT;
+        const tsc = next() * 2 ** 12 + next();
+        const words = { TURN: next() % 6 === 0 ? 3 : 2 * (next() % 9), ANSWERS: next() % 16,
+            AT: tsc % 2 ** 32 - [0, 5000, 29_000_000, 31_000_000][next() % 4],
+            STATUS: next() % 64, POLLED: next() % 3 - 1 };
+        for (const [name, value] of Object.entries(words))
+        {
+            view.setUint32(0x20 + /** @type {any} */ (ROW)[name], value >>> 0, true);
+        }
+        atBoth('GetStatus', [SELF, outOf(next, 0)], bytes, row, tsc);
     }
 });
 
@@ -155,7 +175,7 @@ function played({ ahead = 0 } = {}){
         readClock });
     const rows = createBufferRows({ guest: /** @type {any} */ (guest), bits: 32, ticksPerMs: TICKS,
         now: ()=>time, allocateCode: ()=>0, compareExchangeU32: compareExchange,
-        locksInGuest: ()=>true,
+        locksInGuest: ()=>true, statusOf: each=>each.status(),
         allocate: size=>{
             next += size;
             return next - size;
@@ -240,6 +260,11 @@ function played({ ahead = 0 } = {}){
                 OUT + 4);
             return answer === HANDED ? null : [guest.u32(OUT), guest.u32(OUT + 4)];
         },
+        /** What the guest says the buffer does, `later` ms after the clock; null for the host's. */
+        statusInGuest(later = 0){
+            const answer = sources.GetStatus(helpers(()=>HANDED, later), 0x40, OUT);
+            return answer === HANDED ? null : guest.u32(OUT);
+        },
         cursors: ()=>[buffer.playCursor(), buffer.writeCursor(buffer.playCursor())],
     };
 }
@@ -287,6 +312,65 @@ test('the guest says the cursors the host says, however the buffer is played', (
         assert.ok(apart <= 4 || apart >= p.bytes - 4, `step ${step}: ${inGuest} for ${inHost}`);
     }
     assert.equal(asked, 3000);
+});
+
+test('the guest says the status the host says: what a call changes at once, an end at its pump',
+    ()=>{
+        const pick = random(21);
+        const p = played();
+        p.rows.answered(p.buffer);
+        /** Times each was said, and an end said late. */
+        const said = { 0: 0, 1: 0, 5: 0, late: 0, hosts: 0 };
+        for (let step = 0; step < 4000; step++)
+        {
+            const what = pick() % 12;
+            if (what < 4)
+            {
+                [()=>p.buffer.play(DSBPLAY_LOOPING), ()=>p.buffer.play(0), ()=>p.buffer.stop(),
+                    ()=>p.buffer.setCurrentPosition(pick() % p.bytes)][what]();
+                p.rows.answered(p.buffer);
+                assert.equal(p.statusInGuest(), p.buffer.status(), `step ${step}: after a call`);
+            }
+            const before = p.statusInGuest();
+            p.pass(pick() % 9, pick() % 70 / 10);
+            const unpumped = p.statusInGuest();
+            // Left alone for long, the row is let be, and says of a sound played once no more.
+            for (let pumps = pick() % 200 ? 1 : 100; pumps > 0; pumps--)
+            {
+                p.rows.pumped(p.buffer);
+            }
+            const inGuest = p.statusInGuest();
+            const inHost = p.buffer.status();
+            assert.ok(unpumped === null || unpumped === inHost
+                || unpumped === before && inHost === 0, `step ${step}: ${unpumped} for ${inHost}`);
+            said.late += unpumped !== null && unpumped !== inHost ? 1 : 0;
+            if (inGuest === null)
+            {
+                said.hosts++;
+                p.rows.answered(p.buffer);
+                continue;
+            }
+            assert.equal(inGuest, inHost, `step ${step}: after the pump`);
+            said[/** @type {0 | 1 | 5} */ (inGuest)]++;
+        }
+        for (const [which, count] of Object.entries(said))
+        {
+            assert.ok(count > 2, `${which}: ${count}`);
+        }
+    });
+
+test('a buffer with a place to tell has its status asked of the host', ()=>{
+    const p = played();
+    p.rows.answered(p.buffer);
+    assert.equal(p.statusInGuest(), 0);
+    p.buffer.setNotifications([{ offset: 0, event: 5 }]);
+    p.rows.answered(p.buffer);
+    assert.equal(p.statusInGuest(), null);
+    p.buffer.setNotifications([]);
+    p.buffer.play(0);
+    p.rows.answered(p.buffer);
+    assert.equal(p.statusInGuest(9), 1);
+    assert.equal(p.statusInGuest(11), null, 'no pump for 10 ms: it may have ended');
 });
 
 test('the write cursor never steps back, read by the clock between the pumps', ()=>{

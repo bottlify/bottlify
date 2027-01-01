@@ -95,11 +95,13 @@ flowchart TB
   it has not made yet), and the write
   cursor runs 30 ms ahead. So `GetCurrentPosition` and position notifications match what is actually
   heard.
-- **Three calls of a buffer are answered in the guest**: GetCurrentPosition, Lock and Unlock
-  (`dsound/inguest.js`), which a sound engine makes many times a frame. The host keeps a row of
+- **Four calls of a buffer are answered in the guest**: GetCurrentPosition, GetStatus, Lock and
+  Unlock (`dsound/inguest.js`), which a sound engine makes many times a frame. The host keeps a row of
   words for the buffer in the program's memory (`dsound/buffer-rows.js`), written at each pump: the
   cursors with the count of the time-stamp counter they were true at, which the guest carries on by
-  the clock. A range given back stays in the row until the host copies it to the device, at its
+  the clock. A status only a call changes - stopped, or going round - stands until the host
+  answers one; of a sound played once the row says what the last pump saw, so its end is told up to
+  a pump late, as its cursor is. A range given back stays in the row until the host copies it to the device, at its
   next look or before any call it answers itself. It answers what the row does not: a row
   older than 10 ms, a buffer that notifies or has effects, a second lock while one is out, and a
   pointer that is not into the caller's own stack, where alone a write cannot fault. The audio
