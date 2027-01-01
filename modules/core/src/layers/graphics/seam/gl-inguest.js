@@ -196,9 +196,8 @@ export function glDrawArrays({ u8, u32, setU32, copyUp, compareExchange, teb, ho
 
 /**
  * void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices): indices and
- * vertices both the program's, copied as they are at the call: its indices, then the runs of
- * memory the vertices they name lie in, arrays near each other in one (`glDrawElementsCopied`).
- * Warcraft 3 draws some 250 times a frame so, over arrays it writes again for the next.
+ * vertices both the program's, copied at the call, for it writes them again for the next draw:
+ * its indices, then the runs of memory their vertices lie in (`glDrawElementsCopied`).
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {u32} mode @param {u32} count @param {u32} type

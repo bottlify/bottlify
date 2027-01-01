@@ -79,6 +79,7 @@ for (const [name, shape] of Object.entries({
     'a texture of its own patched before each draw': { patches: 'each', draws: 15 },
     'buffers, a list of indices each': { buffered: true, lists: true },
     'lights, each in a scissor box of its own': { buffered: true, lights: true },
+    'lights, the stencil cleared before each': { buffered: true, lights: 'cleared' },
     'buffers and textures made and deleted': { makes: true },
     'stores of every size, four writes a frame aside': { stream: true },
 }))
@@ -92,9 +93,13 @@ for (const [name, shape] of Object.entries({
                 assert.ok(had[what] <= wanted[what] + ONCE, `${what}: ${had.said}; in JavaScript ${
                     wanted.said}`);
             }
+            // A clear among a frame's draws is one of them, where JavaScript begins a pass.
+            'lights' in shape && assert.ok(had.passes <= FRAMES + ONCE, had.said);
             // Its small stores between large ones go one by one still, where JavaScript has
             // them together: four writes a frame more.
-            const more = 'stream' in shape ? 4 * FRAMES : 0;
+            // And what is drawn before a clear is a list, whose indices Safari is given at once.
+            const more = 'stream' in shape ? 4 * FRAMES
+                : shape.lights === 'cleared' ? 40 * FRAMES : 0;
             assert.ok(had.writes <= wanted.writes + ONCE + more, `writes: ${had.said}; in`
                 + ` JavaScript ${wanted.said}`);
         });

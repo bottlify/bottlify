@@ -64,8 +64,8 @@ test('a program draws with GLSL into a framebuffer object and samples it in the 
         const pipelines = gpu.of('createRenderPipeline').map((/** @type {any} */ p)=>p.descriptor)
             .filter((/** @type {any} */ d)=>d.vertex.module.descriptor.code.includes('fn vmain'));
         assert.deepEqual(pipelines.map((/** @type {any} */ d)=>d.fragment.targets[0].format)
-            .sort(), ['bgra8unorm', 'rgba8unorm', 'rgba8unorm'],
-        'the program draws into the texture twice and into the window');
+            .sort(), ['bgra8unorm', 'bgra8unorm', 'rgba8unorm', 'rgba8unorm'],
+        'the program draws into the texture twice and into the window, before a clear and after');
         const reading = gpu.of('beginRenderPass').filter((/** @type {any} */ p)=>
             p.descriptor.depthStencilAttachment?.depthReadOnly);
         assert.equal(reading.length, 1, 'the draw reading the depth holds it read-only');
