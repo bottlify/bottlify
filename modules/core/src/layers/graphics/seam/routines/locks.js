@@ -711,37 +711,6 @@ const findLevel = (find, slow, width)=>[
  * block in ECX and the device's in EDX: where a stage has it, where one let go of it since the
  * ring was last played, and where either is not known. Otherwise no draw there can.
  *
- *     test dword [edx], FLAG_STALE
- *     jnz held
- *     mov eax, [edx+PLAYS]
- *     push ebx; push esi
- *     mov ebx, [ecx+TEXTURE]
- *     test ebx, ebx
- *     jz sampled
- *     cmp [ebx+UNBOUND_AT], eax
- *     je sampled
- *     xor esi, esi
- *   place:
- *     cmp byte [edx+esi+BOUND_VALID], 0
- *     je sampled
- *     mov eax, [edx+esi*4+BOUND]
- *     test eax, eax
- *     jz other
- *     mov eax, [eax+4]            ; the bound texture's block
- *     test eax, eax
- *     jz sampled
- *     cmp eax, ebx
- *     je sampled
- *   other:
- *     add esi, 1
- *     cmp esi, textures
- *     jb place
- *     pop esi; pop ebx
- *     jmp unsampled
- *   sampled:
- *     pop esi; pop ebx
- *     jmp held
- *
  * @param {number} textures  how many places the version binds textures at
  * @param {import('./assemble.js').Width} width @returns {import('./assemble.js').Part[]}
  */
