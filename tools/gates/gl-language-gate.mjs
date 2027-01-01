@@ -84,9 +84,52 @@ const STATE = [
     'vec4(gl_Fog.density, gl_Fog.start, gl_Fog.end, gl_Fog.scale) + gl_Fog.color',
 ];
 
+const HALF = [0x3400, 0x3c00, 0x4100, 0xb800];
+/** A 4x4 texture's bytes, of values over and under what 8 bits hold. */
+const BYTES = {
+    half: Array.from({ length: 64 }, (_, k)=>HALF[k * 7 % 4] + (k & 31))
+        .flatMap(v=>[v & 255, v >> 8]),
+    float: (/** @type {number} */ n)=>[...new Uint8Array(Float32Array.from({ length: 16 * n },
+        (_, k)=>(k * 5 % 13 - 4) / 7 + 2 ** -12).buffer)],
+    byte: Array.from({ length: 64 }, (_, k)=>k * 37 % 256),
+    short: Array.from({ length: 128 }, (_, k)=>(k & 1 ? k * 29 : k * 83) % 256),
+};
+const [SAMPLER_2D, INT_2D, UNSIGNED_2D] = [0x8b5e, 0x8dca, 0x8dd2];
+const [RGBA, RED, RGBA_INTEGER] = [0x1908, 0x1903, 0x8d99];
+
+/**
+ * A texture of each way a format is kept, read so that one kept in 8 bits would show. Those
+ * `awaited` the renderer in Rust does not keep so yet: the gate is red once it does.
+ *
+ * @returns {Case[]}
+ */
+function formatCases(){
+    const wide = 'fract(texel * 0.25 + 0.3)';
+    return /** @type {[string, number[], number[], string, boolean?][]} */ ([
+        ['RGBA8', [SAMPLER_2D, 0x8058, RGBA, 0x1401], BYTES.byte, 'texel'],
+        ['SRGB8_ALPHA8', [SAMPLER_2D, 0x8c43, RGBA, 0x1401], BYTES.byte, 'texel', true],
+        // Of eight bits in the JavaScript as well.
+        ['RGBA16', [SAMPLER_2D, 0x805b, RGBA, 0x1403], BYTES.short, 'texel'],
+        ['RGBA16F', [SAMPLER_2D, 0x881a, RGBA, 0x140b], BYTES.half, wide, true],
+        ['RGBA32F', [SAMPLER_2D, 0x8814, RGBA, 0x1406], BYTES.float(4), wide, true],
+        ['R32F', [SAMPLER_2D, 0x822e, RED, 0x1406], BYTES.float(1), wide, true],
+        ['RGBA8UI', [UNSIGNED_2D, 0x8d7c, RGBA_INTEGER, 0x1401], BYTES.byte, 'texel / 255.0', true],
+        ['RGBA8I', [INT_2D, 0x8d8e, RGBA_INTEGER, 0x1400], BYTES.byte,
+            'texel / 255.0 + 0.5', true],
+    ]).map(([name, [sampler, internal, format, type], bytes, value, awaited])=>({
+        name: `a texture of ${name}`, seed: 5, vertex: PLAIN_VERTEX, awaited,
+        texture: { sampler, internal, format, type, bytes },
+        fragment: `#version 130
+            uniform ${sampler === SAMPLER_2D ? '' : sampler === INT_2D ? 'i' : 'u'}sampler2D own;
+            void main() { vec4 texel = vec4(texture(own, gl_TexCoord[0].xy));
+            gl_FragColor = ${value}; }`,
+    }));
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
- * }} Case */
+ *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
+ *     type: number, bytes: number[] } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -259,7 +302,7 @@ async function main(){
         const at = process.argv.indexOf(name);
         return at < 0 ? fallback : Number(process.argv[at + 1]);
     };
-    const sets = { state: stateCases(),
+    const sets = { state: stateCases(), formats: formatCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
@@ -274,7 +317,8 @@ async function main(){
     await onGatePage([pageRunner], async call=>{
         for (const [set, cases] of Object.entries(sets))
         {
-            const counts = { same: 0, blank: 0, unlinked: 0, left: 0, unsure: 0, wrong: 0 };
+            const counts = { same: 0, blank: 0, unlinked: 0, left: 0, unsure: 0, wrong: 0,
+                awaited: 0 };
             /** @type {Map<string, number>} */
             const reasons = new Map();
             for (let first = 0; first < cases.length; first += 50)
@@ -283,6 +327,24 @@ async function main(){
                 const { results } = sound(await call('languageRun', some));
                 some.forEach((c, k)=>{
                     const [js, rust] = results[k];
+                    if (c.awaited)
+                    {
+                        const sure = js ? !js.refused && js.linked && js.said.length === 0 : true;
+                        const now = js && difference(js, rust);
+                        counts.awaited++;
+                        // One that is drawn right is no longer awaited, and is held from then on.
+                        if (!sure || js && !now)
+                        {
+                            failed++;
+                            console.log(`${c.name}: ${sure ? 'drawn alike, take its mark off'
+                                : `no reference: ${js.refused ?? js.said[0] ?? 'does not link'}`}`);
+                        }
+                        else if (process.argv.includes('--awaited'))
+                        {
+                            console.log(`${c.name}: ${now ?? rust.said[0]}`);
+                        }
+                        return;
+                    }
                     const why = rust.said.find((/** @type {string} */ one)=>
                         LEFT.some(re=>re.test(one)));
                     if (why)
@@ -316,7 +378,7 @@ async function main(){
                     const blank = js.pixels?.every((/** @type {number} */ v,
                         /** @type {number} */ at)=>v === js.pixels[at & 3]);
                     // A case written here that does not link shows nothing.
-                    if (!js.linked && set === 'state')
+                    if (!js.linked && (set === 'state' || set === 'formats'))
                     {
                         failed++;
                         console.log(`${c.name}: does not link`);
@@ -329,7 +391,8 @@ async function main(){
                 + ` ${counts.wrong} not; ${counts.blank} alike and of one colour,`
                 + ` ${counts.unlinked} linked by neither,`
                 + ` ${counts.left} Rust says it does not draw,`
-                + ` ${counts.unsure} JavaScript does not`);
+                + ` ${counts.unsure} JavaScript does not`
+                + (counts.awaited ? `, ${counts.awaited} known to differ` : ''));
             for (const [why, n] of reasons)
             {
                 console.log(`    ${n}: ${why}`);
