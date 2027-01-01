@@ -25,12 +25,13 @@ import { closure } from './loaded-source.mjs';
 
 const GRAPHICS = resolve(REPO_ROOT, 'modules/core/src/layers/graphics');
 const BASELINE = fileURLToPath(new URL('./core-glue-baseline.json', import.meta.url));
-/** Each core's folder, by the module that plays with it. */
-const CORES = Object.freeze({ 'd3d9-core': 'remote/plays-d3d9-rust.js',
-    'd3d10-core': 'remote/plays-d3d10-rust.js',
+/** Each core's folder, by the modules that play with it. */
+const CORES = Object.freeze({ 'd3d9-core': ['remote/plays-d3d9-rust.js'],
+    // No player reaches its drawing yet.
+    'd3d10-core': ['remote/plays-d3d10-rust.js', 'd3d10-core/drawing.mjs'],
     // The table under them: until a player reaches it, its own file does.
-    'gpu-core': 'gpu-core/player.mjs',
-    'opengl-core': 'remote/plays-opengl-rust.js' });
+    'gpu-core': ['gpu-core/player.mjs'],
+    'opengl-core': ['remote/plays-opengl-rust.js'] });
 
 /** The lines of a module that have code on them. @param {string} source */
 export function codeLines(source){
@@ -76,8 +77,8 @@ if (isMain(import.meta.url))
 {
     /** @type {Record<string, number>} */
     const allowed = JSON.parse(readFileSync(BASELINE, 'utf8'));
-    const now = Object.fromEntries(Object.entries(CORES).map(([core, player])=>[core,
-        closure([resolve(GRAPHICS, player)])
+    const now = Object.fromEntries(Object.entries(CORES).map(([core, players])=>[core,
+        closure(players.map(player=>resolve(GRAPHICS, player)))
             .filter(({ path })=>relative(GRAPHICS, path).replaceAll('\\', '/').startsWith(`${core}/`))
             .reduce((sum, { path })=>sum + codeLines(readFileSync(path, 'utf8')), 0)]));
     const { said, kept } = compare(now, allowed);

@@ -23,6 +23,18 @@ const hash = bytes=>{
     return end === 0 ? 'zeros' : createHash('sha1').update(Uint8Array.from(
         { length: end }, (_, at)=>bytes[at])).digest('hex').slice(0, 12);
 };
+/** What the levels and the layers a view has hold now, where the recording GPU keeps them.
+ * @param {any} view */
+const texelsOf = ({ texture, viewDescriptor: of = {} })=>{
+    const held = texture.blocks ?? texture.levels;
+    return !held ? 'not kept' : [...held.entries()].filter(([at])=>{
+        const [level, layer] = at.split(':').map(Number);
+        const [mip, first] = [of.baseMipLevel ?? 0, of.baseArrayLayer ?? 0];
+        return level >= mip && level < mip + (of.mipLevelCount ?? Infinity) && layer >= first
+            && layer < first + (of.arrayLayerCount ?? Infinity);
+    }).map(([at, bytes])=>`${at}=${hash(bytes)}`).filter(one=>!one.endsWith('=zeros')).sort()
+        .join(' ');
+};
 /** @param {any} module */
 const codeOf = module=>createHash('sha1').update(module.descriptor.code).digest('hex').slice(0, 12);
 
@@ -69,6 +81,9 @@ const samplerOf = given=>Object.entries(SAMPLER).map(([name, none])=>{
 export function watchDraws(gpu, nameOf){
     /** @type {any[]} */
     const said = [];
+    /** What is to be said of each pass's textures once what comes before it is done.
+     * @type {Map<any, (() => void)[]>} */
+    const sampled = new Map();
     /** Which encoder a pass is of: a submit runs its buffers in its own order. */
     const encoders = new Map();
     const createEncoder = gpu.device.createCommandEncoder;
@@ -78,6 +93,8 @@ export function watchDraws(gpu, nameOf){
         encoder.beginRenderPass = (/** @type {any} */ asked)=>{
             const pass = begin(asked);
             encoders.set(pass, encoder);
+            // What its draws sample is there as it begins: no copy is made within a pass.
+            encoder.deferred.push(()=>sampled.get(pass)?.forEach(fill=>fill()));
             return pass;
         };
         return encoder;
@@ -111,7 +128,7 @@ export function watchDraws(gpu, nameOf){
         for (const { encoder } of buffers)
         {
             said.push(...readCalls(pending.filter(call=>encoderOf(call) === encoder), bytesOf,
-                viewed));
+                viewed, sampled));
         }
         pending = pending.filter(call=>encoderOf(call)
             && !buffers.some(({ encoder })=>encoder === encoderOf(call)));
@@ -124,8 +141,9 @@ export function watchDraws(gpu, nameOf){
 /**
  * @param {any[]} calls  an encoder's, in order
  * @param {(buffer: any) => Uint8Array} bytesOf @param {(view: any) => string} viewed
+ * @param {Map<any, (() => void)[]>} sampled
  */
-function readCalls(calls, bytesOf, viewed){
+function readCalls(calls, bytesOf, viewed, sampled){
     /** @type {any[]} */
     const said = [];
     /** @type {any} */
@@ -152,14 +170,26 @@ function readCalls(calls, bytesOf, viewed){
                 range.offset + range.size)) : resource.kind === 'sampler'
                 ? samplerOf(resource.descriptor) : viewed(resource)];
         }));
+    /** The texels of what is bound, beside the names of it, as the pass begins. @param {any} one */
+    const withTexels = one=>{
+        const all = sampled.get(now.pass) ?? [];
+        sampled.set(now.pass, all);
+        now.groups.forEach((/** @type {any} */ { group }, /** @type {number} */ at)=>
+            group.entries.forEach((/** @type {any} */ { binding, resource })=>{
+                resource.texture && all.push(()=>{
+                    one.groups[at][binding] += ` ${texelsOf(resource)}`;
+                });
+            }));
+        return one;
+    };
     /** @param {number[]} args @param {readonly number[]} vertices @param {number} instances
      * @param {number} first */
-    const draw = (args, vertices, instances, first)=>said.push({ draw: args,
+    const draw = (args, vertices, instances, first)=>said.push(withTexels({ draw: args,
         pipeline: pipelineOf(now.pipeline.descriptor), targets: now.targets, depth: now.depth,
         viewport: now.viewport, scissor: now.scissor, stencil: now.stencil, blend: now.blend,
         streams: streams(vertices, instances, first), groups: now.pipeline.descriptor.layout
             .descriptor.bindGroupLayouts.map((/** @type {any} */ _, /** @type {number} */ at)=>
-                bound(now.groups[at])) });
+                bound(now.groups[at])) }));
     for (const call of calls)
     {
         switch (call.op)
@@ -179,7 +209,8 @@ function readCalls(calls, bytesOf, viewed){
                 }
                 now = { targets, depth: depth ? [viewed(depth.view), depth.depthReadOnly ?? false,
                     depth.stencilReadOnly ?? false] : null, viewport: null, scissor: null,
-                stencil: 0, blend: [0, 0, 0, 0], groups: [], vertices: [], pipeline: null };
+                stencil: 0, blend: [0, 0, 0, 0], groups: [], vertices: [], pipeline: null,
+                pass: call.pass };
                 colours.forEach((/** @type {any} */ one)=>{
                     one?.loadOp === 'clear' && said.push({ clear: viewed(one.view),
                         to: Object.values(one.clearValue).map(Math.fround) });

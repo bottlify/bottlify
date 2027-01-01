@@ -22,13 +22,14 @@ import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { NAMES } from '../gpu-core/names.mjs';
 import { OBJECT, createDrawing } from './drawing.mjs';
 
-const [VERTEX, PIXEL, LAYOUT, NEAR, FAR, INDICES, TINT, TEXTURE, COLOUR, DEPTH, SAMPLER] = [1, 2, 3,
-    4, 5, 6, 7, 8, 9, 10, 11];
-/** DXGI_FORMAT_R32G32B32A32_FLOAT and R16_UINT; D3D10_BIND_VERTEX_BUFFER and its like. */
-const FLOATS = 2, SHORTS = 57;
+const [VERTEX, PIXEL, LAYOUT, NEAR, FAR, INDICES, TINT, TEXTURE, COLOUR, DEPTH, SAMPLER,
+    IMAGE] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+/** DXGI_FORMAT_R32G32B32A32_FLOAT, R8G8B8A8_UNORM and R16_UINT; D3D10_BIND_VERTEX_BUFFER and its
+ * like. */
+const FLOATS = 2, RGBA = 28, SHORTS = 57;
 const BIND = { VERTEX: 1, INDEX: 2, CONSTANT: 4 };
 /** GPUTextureUsage's. */
-const COPY_SRC = 1, COPY_DST = 2, SAMPLED = 4, DRAWN = 16;
+const COPY_SRC = 1, DRAWN = 16;
 
 const bits = (/** @type {number} */ value)=>new Uint32Array(Float32Array.of(value).buffer)[0];
 const bytesOf = (/** @type {ArrayBufferView} */ of)=>new Uint8Array(of.buffer);
@@ -71,19 +72,19 @@ export async function drawTriangle(module, device, side){
         usage: DRAWN | COPY_SRC });
     const depth = device.createTexture({ format: 'depth24plus-stencil8', size: [side, side],
         usage: DRAWN });
-    const texture = device.createTexture({ format: 'rgba8unorm', size: [1, 1],
-        usage: SAMPLED | COPY_DST });
-    // Yellow: the constant leaves the green of it.
-    device.queue.writeTexture({ texture }, Uint8Array.of(255, 255, 0, 255), { bytesPerRow: 4 },
-        [1, 1]);
     /** @param {number} number @param {any} of @param {number} id */
     const target = (number, of, id)=>drawing.make(OBJECT.TARGET, number,
         drawing.adopt(number, of.createView()), NAMES.format.indexOf(of.format), side, side, 1, 15,
         id, 0, 1, 0, 1, 0);
     target(COLOUR, colour, 1);
     target(DEPTH, depth, 2);
-    drawing.make(OBJECT.VIEW, TEXTURE, drawing.adopt(TEXTURE, texture.createView()),
-        NAMES.sampled.indexOf('float'), NAMES.viewDimension.indexOf('2d'), 0, 0, 3, 0, 1, 0, 1);
+    // Two levels of yellow, the constant leaving the green of them: the first's rows apart.
+    drawing.make(OBJECT.TEXTURE, IMAGE, 3, 2, 2, 1, 2, 1, RGBA, 1, 8);
+    drawing.updateTexture(IMAGE, 0, null, Uint8Array.from({ length: 24 },
+        (_, at)=>(at % 12 < 8 ? [255, 255, 0, 255][at % 4] : 9)), 12, 0);
+    drawing.updateTexture(IMAGE, 1, null, Uint8Array.of(255, 255, 0, 255), 4, 0);
+    // D3D10_SRV_DIMENSION_TEXTURE2D, all its levels.
+    drawing.make(OBJECT.TEXTURE_VIEW, TEXTURE, IMAGE, RGBA, 4, 0, 0xffffffff, 0, 1);
     drawing.make(OBJECT.SHADER, VERTEX, colouredVertexShader());
     drawing.make(OBJECT.SHADER, PIXEL, pixelShader());
     drawing.make(OBJECT.LAYOUT, LAYOUT, 2, utf8.encode('POSITION'), 0, FLOATS, 0, 0, 0,
