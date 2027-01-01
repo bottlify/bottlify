@@ -68,7 +68,8 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `said.rs` | what is drawn otherwise, what is lost, and the stop at what it cannot draw |
 
 A frame goes to the GPU whole, once every pipeline it waits for is there (`finish`, then `done`);
-nothing is played meanwhile. A draw whose pipeline the GPU refused is taken out of it. What a frame
+what is called meanwhile is of the next, and frames go in their turn. A draw whose pipeline the GPU
+refused is taken out of it. What a frame
 makes is kept by the next: one drawn again makes nothing and takes no more memory.
 
 **It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
@@ -95,8 +96,8 @@ place is given to the buffer. A texture's unmap (`unmapTexture`) sends the rows 
 
 **What a program reads back** is kept nowhere but in its own memory: a copy into a staging resource
 lands there once the frame that makes it has gone, and a map waits for that (`landed`), having the
-frame sent first where it is still being made. A copy to the GPU of what has not landed yet is not made:
-the core changes nothing, and is asked again once it has.
+frame sent first where it is still being made. A copy to the GPU of what has not landed yet begins
+a frame, which waits for it.
 
 ## The gate
 

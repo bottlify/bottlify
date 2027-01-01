@@ -11,7 +11,7 @@ use crate::device::{Device, Held};
 use crate::objects::Object;
 use crate::returns::What;
 use crate::said::cannot;
-use crate::staged::{From, Landing, Staged};
+use crate::staged::{From, Landing, Lines, Staged};
 use crate::table::*;
 use crate::texels::Made;
 use crate::textures::{self, Kept, Part};
@@ -112,7 +112,7 @@ impl Device {
             cannot("a write into a buffer that begins inside a word");
         }
         let frame = &mut self.frame;
-        if ahead || buffer.touched != frame.number {
+        if ahead || !frame.holds(buffer.touched) {
             write_buffer(buffer.gpu, offset, whole);
             return;
         }
@@ -178,7 +178,7 @@ impl Device {
                 y: part.corner[1], z: part.corner[2] + z, aspect: Aspect::All };
             let size = [part.size[0], part.size[1], 1];
             let rows = Rows { offset: 0, bytes: pitch, rows: lines };
-            if image.touched == frame.number {
+            if frame.holds(image.touched) {
                 frame.write_texels_after(&to, size, (held, edge), &rows, from);
             } else {
                 let end = pitch as usize * (lines as usize - 1) + own as usize;
@@ -208,12 +208,6 @@ impl Device {
         }
     }
 
-    /// Whether a copy reads bytes that are still on their way to the program, which the GPU is not
-    /// given before they are there: then nothing is done, and the host asks again once they are.
-    pub fn is_early(&self, to: u32, from: u32) -> bool {
-        self.waiting(from).is_some()
-            && !matches!(self.objects[to as usize].object, Object::Staged(_))
-    }
     /// A part of a subresource into another, in its turn among the draws.
     pub fn copy(&mut self, from: (u32, u32, Option<[u32; 6]>), to: (u32, u32, [u32; 3])) {
         let (source, image) = match (&self.objects[from.0 as usize].object,
@@ -245,6 +239,10 @@ impl Device {
                     (image, to.1, to.2))
                 {
                     let lines = source.lines(&copied.from);
+                    if source.waits > 0 {
+                        self.fill_texels(from.0, lines, to.0, &copied.to);
+                        return;
+                    }
                     let bytes = lines.read();
                     self.put_texels(to.0, &copied.to, [lines.row, lines.row * lines.rows], &bytes);
                 }
@@ -301,6 +299,11 @@ impl Device {
         let (source, buffer) = match (source, buffer) {
             (Object::Staged(_), Object::Staged(_)) => {
                 self.stage_staged((from, &at(left)), (to, &at(offset)));
+                return;
+            }
+            (Object::Staged(source), _) if source.waits > 0 => {
+                let lines = source.lines(&at(left));
+                self.fill_bytes(from, lines, to, offset);
                 return;
             }
             (Object::Staged(source), _) => {
@@ -419,7 +422,7 @@ impl Device {
             return;
         }
         let landing = self.turn(number, part, From::Bytes { skip: 0, pitch: to.row, made: Made::AsTheyAre });
-        self.returns.behind(bytes, What::Landing(landing));
+        self.returns.behind(bytes, What::Landing(landing), self.frame.number);
     }
     fn stage_staged(&mut self, from: (u32, &Part), to: (u32, &Part)) {
         let Object::Staged(source) = &self.objects[from.0 as usize].object else { return };
@@ -430,7 +433,7 @@ impl Device {
         }
         // The program writes nothing there before what is on its way has come.
         let landing = self.turn(to.0, to.1, From::Memory(lines));
-        self.returns.behind(Vec::new(), What::Landing(landing));
+        self.returns.behind(Vec::new(), What::Landing(landing), self.frame.number);
     }
     /// A part of a texture into the program's memory, once the frame is drawn.
     fn bring(&mut self, from: (u32, &Part), to: (u32, &Part)) {
@@ -449,17 +452,57 @@ impl Device {
         self.frame.read_image(&place, buffer, &rows, size);
         self.touch(from.0);
     }
+    /// What is on its way into a staged resource is of the frames before this one from here on, and
+    /// this one reads it as it is then.
+    fn read_late(&mut self, number: u32) {
+        self.finish(NONE);
+        let frame = self.frame.number;
+        if let Object::Staged(staged) = &mut self.objects[number as usize].object {
+            staged.read = frame;
+        }
+    }
+    /// Bytes still on their way back to the program into a buffer.
+    fn fill_bytes(&mut self, from: u32, lines: Lines, to: u32, offset: u32) {
+        self.read_late(from);
+        self.rename_indices(to);
+        let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
+        if buffer.constant {
+            cannot("constants copied from what is on its way back from the GPU");
+        }
+        let ends = offset + lines.row == buffer.size;
+        if offset % 4 != 0 || (lines.row % 4 != 0 && !ends) {
+            cannot("a copy between buffers that begins or ends inside a word");
+        }
+        buffer.touched = self.frame.number;
+        self.frame.fill_buffer(lines, buffer.gpu, offset);
+    }
+    /// The same of texels into a part of a texture.
+    fn fill_texels(&mut self, from: u32, lines: Lines, to: u32, part: &Part) {
+        self.read_late(from);
+        let Object::Image(image) = &self.objects[to as usize].object else { return };
+        if image.kept.depth() {
+            cannot("bytes written into a depth texture");
+        }
+        let Kept { held, edge, made, .. } = image.kept;
+        let Part { level, corner: [x, y, z], size } = *part;
+        let place = Place { texture: image.gpu, level, x, y, z, aspect: Aspect::All };
+        self.frame.fill_image(lines, made, size[0] / edge * held, &place, size);
+        self.touch(to);
+    }
     fn waiting(&self, number: u32) -> Option<&Staged> {
         match &self.objects[number as usize].object {
-            Object::Staged(staged) if staged.waits > 0 => Some(staged),
+            Object::Staged(staged) if staged.waits > 0 || self.frame.holds(staged.read) => {
+                Some(staged)
+            }
             _ => None,
         }
     }
-    /// Whether bytes are on their way into a resource the program maps. Those the frame being made
-    /// is to bring are not before it goes.
+    /// Whether bytes are on their way into a resource the program maps, or a frame is yet to read
+    /// what is there. Those the frame being made is to bring are not before it goes.
     pub fn lands(&mut self, number: u32) -> bool {
-        let of_frame = self.waiting(number).is_some_and(|one| one.frame == self.frame.number);
-        if of_frame && !self.waits() {
+        let of_frame = self.waiting(number).is_some_and(|one| one.frame == self.frame.number
+            || one.read == self.frame.number);
+        if of_frame {
             self.finish(NONE);
         }
         self.waiting(number).is_some()
