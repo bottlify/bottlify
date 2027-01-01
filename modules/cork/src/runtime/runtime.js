@@ -567,6 +567,11 @@ export function createRuntimeBy(emitter, env){
         {
             counts.sliceEnds[rt.mapped || (endedIn.frameFallback ?? 0) & FrameFallback.TABLE
                 ? 'table' : 'flat']++;
+            if (endedIn.anyTop !== true)
+            {
+                counts.x87Ends[endedIn.floats ? 'floats' : endedIn.narrow ? 'single'
+                    : endedIn.wide ? 'wide' : 'tested']++;
+            }
         }
     };
     /** Rounds ended, whoever called for them. */

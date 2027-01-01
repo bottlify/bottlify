@@ -32,6 +32,7 @@ import { LEFT } from '../scripts/build-emit-rust.mjs';
 import { MMX_OPS, PLAIN_FORMS, TABLE_FORMS, VECTOR_OPS, integerProgram }
     from './testing/integer-programs.js';
 import { calls, copying, longProgram, pairs } from './testing/plan-limits.fixture.js';
+import { chainOf } from './testing/single-chains.js';
 import { CLASSES, PORT, portProgram, program } from './testing/vector-exits.fixture.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
@@ -42,6 +43,8 @@ const BATCH = 4;
 const SEEDS = 200;
 /** Programs with the x87's instructions among them. */
 const X87_SEEDS = 1500;
+/** Chains of arithmetic on singles (`testing/single-chains.js`). */
+const CHAIN_SEEDS = 1500;
 /** Programs with string instructions: enough that each form is met. */
 const STRING_SEEDS = 4000;
 /** Programs with SSE's: enough that each operation is met. */
@@ -449,6 +452,22 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
         sameByRust(asked, wanted);
         assert.ok(met.size >= 86, `${met.size} of the x87's operations met`);
     });
+
+test('seeded chains of singles in floats, on hosts of either NaN: every one taken, the same', ()=>{
+    const { layout, features, options, job } = batchOptions(SETS[0]);
+    const asked = Array.from({ length: CHAIN_SEEDS }, (_, seed)=>{
+        const code = [...chainOf(seed + 1).code, 0xf4];
+        const region = formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000);
+        return ()=>{
+            const { module, rows, bodies } = emitBatch([{ region, ...job, entryTop: seed % 8,
+                checked: false, precision: 'narrow', floats: true }], layout,
+            { ...features, defaultNaNNegative: seed % 2 === 0 }, options);
+            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+        };
+    });
+    emitFirstBy(null);
+    sameByRust(asked, asked.map(emit=>emit()));
+});
 
 test('seeded SSE programs, on hosts of either NaN and either kind: every one taken, the same', ()=>{
     // What a processor's own NaN and its loads of a lane decide (`owesLoads` in simd.js).

@@ -281,6 +281,9 @@ export function createDiagnostics(state){
         // how the region there finds memory: a sample of its time.
         flatAgain: 0,
         sliceEnds: { flat: 0, table: 0 },
+        // And of those in a region with x87 code, by the precision it is compiled for: single in
+        // floats, single rounded from doubles, double and extended, any of them tested for.
+        x87Ends: { floats: 0, single: 0, wide: 0, tested: 0 },
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
         // The milliseconds of translating, by the part of a batch they are:
@@ -956,6 +959,7 @@ export function createDiagnostics(state){
             /** Turns the interpreter's module made (`wasmRuntime`). */
             turnsInWasm: rt.turnsMade(),
             sliceEnds: counts.sliceEnds,
+            x87Ends: counts.x87Ends,
             // Translated x87 status-word reads that may see what `precise`
             // alone keeps: where a strange result is worth a run with it.
             x87RelaxedReads: counts.x87RelaxedReads,
