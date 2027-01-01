@@ -626,6 +626,15 @@ test('a malformed present advances neither the count nor any of the sample', ()=
     }
 });
 
+test('a turn of the run loop that meets an answer it cannot read goes on, this side stopped', ()=>{
+    const { back, made } = sender(0);
+    assert.equal(made.listen(), 0);
+    writePresent(back, 1, 8, []);
+    assert.equal(made.listen(), 0);
+    assert.match(String(made.stopped()), /could not be read: remote: a short frame clock/);
+    assert.equal(made.listen(), 0);
+});
+
 test('a present waits only once the played side owes more than its bound', async()=>{
     const rings = {
         calls: createRingMemory({ capacity: 1 << 16, align: 8 }),

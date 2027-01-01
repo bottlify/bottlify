@@ -719,7 +719,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 frameClock = createFrameClock(run);
                 return { ...deviceOptions ? { device: { ...deviceOptions, frameClock } } : {},
                     ...enginePacing({ run, link, turn, concurrency, threaded,
-                        hidden: ()=>hidden, now: clock, cork }) };
+                        hidden: ()=>hidden, now: clock, cork,
+                        networked: Boolean(transport ?? rest.win32?.network) }) };
             };
             /**
              * A layer read as the bundle is, its preload told as its own: the
