@@ -1212,7 +1212,11 @@
    "guest -> new host destination": 2,
    "host -> guest (writeMemory)": 2
   },
+  "src/layers/win32/kernel32/guest-heap-long.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/win32/kernel32/guest-heap.js": {
+   "block into block (.set)": 2,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/heap.js": {
