@@ -1970,7 +1970,7 @@ test('a run\'s GPU device goes though something of it never ends', async t=>{
 for (const how of /** @type {const} */ (['close', 'busy']))
 {
     test(`a run lets its GPU device go at once where its cache is ${how === 'close' ? 'closed'
-        : 'busy, as with waiting for it'}`, { timeout: 60_000 }, async()=>{
+        : 'busy, as with waiting for it'}`, { timeout: 60_000 }, async context=>{
         const { gpu, scope, served, linking } = await openedWorker();
         const gone = { times: 0 };
         Object.assign(gpu.device, { destroy: ()=>{
@@ -1991,7 +1991,7 @@ for (const how of /** @type {const} */ (['close', 'busy']))
             await settle();
         }
         await keeper[how]();
-        const from = performance.now();
+        const given = context.mock.method(console, 'error', ()=>{});
         sender.close();
         const left = served.leave();
         for (let turn = 0; turn < 500 && gone.times === 0; turn++)
@@ -1999,7 +1999,7 @@ for (const how of /** @type {const} */ (['close', 'busy']))
             await settle();
         }
         assert.equal(gone.times, 1);
-        assert.ok(performance.now() - from < 2000, 'with no wait for the cache');
+        assert.equal(given.mock.callCount(), 0, 'with no wait for the cache given up');
         how === 'busy' && await keeper.close();
         await left;
         await linking.close();
