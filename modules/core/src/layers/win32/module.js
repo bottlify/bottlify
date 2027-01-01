@@ -5459,6 +5459,17 @@ export function createWin32Module(){
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     callerThread: ()=>bridge.callerThread(),
                     allocate: bytes=>heap.allocate(bytes), release: at=>heap.free(at),
+                    dumps: { modulePath, asCaller: ()=>{
+                        const as = asCaller(bridge);
+                        return (name, args)=>kernel32Call(as, name, args);
+                    },
+                    threads: ()=>kernel.threads(),
+                    isOwn: process=>libraries['KERNEL32.dll'].GetProcessId.handler([process])
+                            === libraries['KERNEL32.dll'].GetCurrentProcessId.handler([]),
+                    now: ()=>kernel.clock.wallClock(),
+                    system: ()=>({ processors: processors.count(),
+                        version: libraries['KERNEL32.dll'].GetVersion.handler([]) }),
+                    divergence: config?.divergence },
                 }),
 
                 'CRYPT32.dll': ({ createCrypt32Functions, defaultTrustedRoots })=>
