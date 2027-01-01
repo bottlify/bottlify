@@ -173,7 +173,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'ijl15.dll': [[1, 0, 6], [1, 0, 6]],
     'COMCTL32.dll (assembly)': [[1, 0, 113], [1, 0, 113]],
     '<C runtime heap>': [[0, 4, 6], [0, 0, 0]],
-    'KERNELBASE.dll': [[1, 2, 866], [1, 0, 911]],
+    'KERNELBASE.dll': [[1, 2, 865], [1, 0, 910]],
     'mscoree.dll': [[1, 3, 245], [1, 5, 245]],
     'combase.dll': [[1, 0, 10], [1, 0, 10]],
     'SHCORE.dll': [[1, 0, 65], [1, 0, 65]],

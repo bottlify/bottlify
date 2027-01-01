@@ -1450,19 +1450,18 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
 
     /** What a word says of an image (`glsl_kept.rs`). @param {number} word */
     const shownAs = word=>({ format: NAMES.format[word >> 8 & 127],
-        dimension: NAMES.viewDimension[word >> 16 & 15] });
+        viewDimension: NAMES.viewDimension[word >> 16 & 15] });
     /** The layout of a group of what a stage writes. @param {number[]} words
      * @param {number} visibility */
     const storeLayout = (words, visibility)=>gpu.createBindGroupLayout({
         entries: words.map(word=>({ binding: word & 255, visibility, ...word >> 8 & 127
-            ? { storageTexture: { format: shownAs(word).format,
-                viewDimension: shownAs(word).dimension,
+            ? { storageTexture: { ...shownAs(word),
                 access: ['read-only', 'write-only', 'read-write'][word >> 20 & 3] } }
             : { buffer: { type: word >> 20 & 3 ? 'storage' : 'read-only-storage' } } })) });
     /** An image a shader may write, for no key a texel nothing keeps. @param {number} word
      * @param {number} key @param {number} mip @param {number} layers */
     function writableImage(word, key, mip, layers){
-        const { format, dimension } = shownAs(word);
+        const { format, viewDimension: dimension } = shownAs(word);
         if (!key)
         {
             const sink = gpu.createTexture({ size: [1, 1, 1], format, usage: 8,

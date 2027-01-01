@@ -20,7 +20,7 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
 - **Nor are vertex, fragment and compute shaders, since step 1.** Every GLSL source of our tests is
   taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
   (`opengl-core/shader-language`, its gate); before, Rust compiled 60 of 134. What it draws is the
-  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 562 programs alike and
+  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 566 programs alike and
   none not). What is left, each a loss that says so: geometry and tessellation shaders, an
   image of one dimension. A storage block in a vertex shader links in neither: `GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS`
   is 0, as GL lets it be.
@@ -30,7 +30,7 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
   samples or draws into. A texture is made one a shader may store into by the first draw that does.
 - A dispatch is a pipeline among the draws', with their textures, uniforms and second group, in a pass
   of its own (`glsl_compute.rs`).
-- The module grew from 761 to 1418 KB. A program of two short shaders compiles
+- The module grew from 761 to 1423 KB. A program of two short shaders compiles
   and links in 0.17 ms, one of skinning and four lights in 0.41; the JavaScript takes 0.23 and 0.60
   (medians of 299, three runs, Node 24, this cloud's machine).
 
