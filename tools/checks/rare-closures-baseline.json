@@ -1114,8 +1114,7 @@
   "vkGetPhysicalDeviceMemoryProperties"
  ],
  "modules/core/src/layers/graphics/webgpu/backend.js": [
-  "(anonymous)",
-  "an empty default of beginFrame"
+  "(anonymous)"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/changed.js": [
   "an empty default of changedSpans"
@@ -2098,7 +2097,6 @@
  "modules/core/src/process/bundle-mount.js": [
   "(anonymous)",
   "an empty default of (anonymous)",
-  "an empty default of send",
   "bring",
   "expectIndex"
  ],

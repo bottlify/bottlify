@@ -232,29 +232,6 @@ export function createMsvcr80Functions(crt, host){
             },
         },
 
-        /**
-         * fopen, the stream written through `file` (NULL on a failure) and
-         * errno answered.
-         */
-        fopen_s: {
-            sig: 'errno_t fopen_s(FILE **file, const char *name, const char *mode)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([file, name, mode])=>{
-                if (wholeAddress(file) === 0)
-                {
-                    return fail(EINVAL);
-                }
-                const stream = wholeAddress(crt.fopen.handler([name, mode]));
-                guest.setPtr(file, stream);
-                if (stream !== 0)
-                {
-                    return 0;
-                }
-                return guest.i32(errnoAt(crt));
-            },
-        },
-
         /** A failed assert() with wide text: the process ends, as abort ends it. */
         _wassert: {
             sig: 'void _wassert(const wchar_t *message, const wchar_t *file, unsigned line)',

@@ -347,6 +347,12 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
                 }
             }
         },
+        /** A view of the program's writes a file with no call from here on. @param {Node} node */
+        viewed(node){
+            this.written(node);
+            // And whoever else keeps bytes of it (`msvcrt/stream-rows.js`) is told.
+            changes && Atomics.add(changes.words, files().changeKind?.(node) ?? 0, 1);
+        },
         /** A file's length is about to be set: to what it is, no window of it is less so.
          * @param {Node} node @param {number} size */
         cut(node, size){
