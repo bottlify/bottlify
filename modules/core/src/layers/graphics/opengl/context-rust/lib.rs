@@ -237,7 +237,7 @@ struct Context {
 // immediately. Only the directory and its links ever supply a place to a GL call.
 const BUCKETS: usize = 64;
 // The prefix of a context stays at layout 3. Only this directory owns the longer places.
-const DIRECTORY: u32 = 0x474c_4409;
+const DIRECTORY: u32 = 0x474c_440a;
 
 // Only callers predating selectGuest keep the original build-specific defaults.
 // A process owner supplies its port width, independently of the Cellar build.
@@ -274,6 +274,7 @@ struct Directory {
     evaluators: [ControlNet; 32],
     trial_targets: u32,
     guest: u32,
+    distribution: Distribution,
 }
 
 #[no_mangle]
@@ -334,7 +335,7 @@ unsafe fn directory<'a>(root: u32) -> Option<&'a mut Directory> {
     (dir.layout == DIRECTORY && matches!(dir.guest, 0 | 4 | 8) && dir.names.high < SLOTS as u32
         && dir.pixel_check == !dir.pixel_bytes && dir.pixel_bytes <= i32::MAX as u32
         && root as u64 * 4 + directoryBytes() as u64 + dir.pixel_bytes as u64 <= memory_bytes()
-        && dir.names.book.count < IMAGES as u32
+        && dir.names.book.count < IMAGES as u32 && dir.distribution.valid()
         && dir.tape.free <= COMMANDS as u32).then_some(dir)
 }
 
@@ -412,7 +413,9 @@ pub unsafe extern "C" fn probeRotation(root: u32, cos_a: f64, cos_b: f64, sin_c:
 #[no_mangle]
 pub unsafe extern "C" fn finish(root: u32) -> i32 {
     let Some(dir) = directory(root) else { return BAD_CONTEXT };
-    if dir.first.iter().any(|&head| head != 0) || dir.names.book.count != 0 {
+    if dir.first.iter().any(|&head| head != 0) || dir.names.book.count != 0
+        || dir.distribution.issued != dir.distribution.played
+    {
         return BAD_CONTEXT;
     }
     dir.layout = 0;
@@ -1137,6 +1140,11 @@ unsafe fn available(
     let protected = directoryBytes() + dir.pixel_bytes;
     if at == 0 || end > memory_bytes() || overlaps(at, end, root, protected) {
         return false;
+    }
+    for record in &dir.distribution.records {
+        if record.length != 0 && at < record.at + record.length as u64 && end > record.at {
+            return false;
+        }
     }
     for (bucket, &first) in dir.first.iter().enumerate() {
         let mut head = first;
@@ -5226,7 +5234,7 @@ macro_rules! commands {
             $($name,)+
             Attribute, Parameter, End, Load, Multiply, Clip, translate, scale, rotate, ortho,
             frustum, Call, Offsets, DrawTargets, Packet, Uniform, Upload,
-            Environment, MapDefinition,
+            Environment, MapDefinition, Compressed,
             $($extra,)+
         }
 
@@ -5264,7 +5272,7 @@ commands!(
     glStencilOpSeparate(0,1,2,3), glStencilMaskSeparate(0,1), glWindowPos3f(0,1,2),
     glMapGrid1f(0,1,2), glMapGrid2f(0,1,2,3,4,5), glPatchParameteri(0,1),
     glUseProgram(0), glUniformBlockBinding(0,1,2),
-    glRasterPos4f(0,1,2,3),
+    glRasterPos4f(0,1,2,3), glBitmap(0,1,2,3,4,5), glAccum(0,1),
     glEnablei(0,1), glDisablei(0,1), glColorMaski(0,1,2,3,4),
     glBlendFuncSeparatei(0,1,2,3,4), glBlendEquationSeparatei(0,1,2),
 );
@@ -5283,6 +5291,11 @@ unsafe fn special_command(c: &mut Context, cmd: &Command) -> i32 {
     if matches_payload(op) {
         if c.primitive != 0 { return c.fail(INVALID_OPERATION); }
         let Some(src) = c.payload(cmd) else { return BAD_CONTEXT };
+        if op == Op::Compressed as u32 {
+            return block_upload(c, v[0] as u32, v[1] as u32, 0, v[2] as u32, v[3] as u32,
+                v[4] as u32, v[5] as u32, v[6] as u32, v[7] as u32, v[8] as u32,
+                v[9] as u32, 0, v[10] as u32, src, cmd.bytes, v[11] != 0.0);
+        }
         if op == Op::MapDefinition as u32 {
             return map_definition(c, v[0] != 0.0, v[1] as u32, v[2], v[3], v[4] as i32,
                 v[5] as i32, v[6], v[7], v[8] as i32, v[9] as i32, v[10] as u32,
@@ -5925,7 +5938,11 @@ impl Names {
         let serial = row.serial;
         let texture = matches!(row.kind, TEX | SAMPLER);
         row.kind = 0;
-        if texture { self.book.release(serial as u64); }
+        if texture {
+            let root = self.book.setting(serial as u64).root;
+            self.book.release(serial as u64);
+            if root != 0 { self.drop_ref(root); }
+        }
         if frame {
             for i in 1..=self.high {
                 let a = self.edit(i);
@@ -5965,6 +5982,8 @@ impl Names {
         let mut colour = false;
         let mut depth = 0;
         let mut stencil = 0;
+        let mut layered = false;
+        let mut single = false;
         for i in 1..=self.high {
             let a = self.row(i);
             if a.kind != ATTACHMENT || a.first != frame { continue; }
@@ -5972,11 +5991,22 @@ impl Names {
             let w = self.attachment_size(a, false);
             let h = self.attachment_size(a, true);
             let wanted = match a.name {
-                DEPTH_POINT => { depth = a.last; 2 }
-                STENCIL_POINT => { stencil = a.last; 4 }
+                DEPTH_POINT => { depth = i; 2 }
+                STENCIL_POINT => { stencil = i; 4 }
                 _ => { colour = true; 1 }
             };
             if bits & wanted == 0 || w == 0 || h == 0 { return 0x8cd6; }
+            if a.target != 0x8d41 {
+                let row = self.attachment_level(a);
+                let f = self.book.setting(a.last as u64).internal(row);
+                if f == 0x83f0 || (row.blocks != 0 && row.altered == 0 && f <= 0x83f3) {
+                    return 0x8cd6;
+                }
+                if row.blocks != 0 || matches!(f, 0x83f1..=0x83f3 | 0x8c3d)
+                    || a.target == VOLUME { return 0x8cdd; }
+            }
+            layered |= a.samples != 0;
+            single |= a.samples == 0;
             if width == 0 {
                 width = w;
                 height = h;
@@ -5991,7 +6021,13 @@ impl Names {
             if buffer != 0 && self.attached(frame, buffer) == 0 { return 0x8cdb; }
         }
         if colour && fbo.last != 0 && self.attached(frame, fbo.last) == 0 { return 0x8cdc; }
-        if differ || (depth != 0 && stencil != 0 && depth != stencil) { return 0x8cdd; }
+        if layered && single { return 0x8da8; }
+        if differ { return 0x8cdd; }
+        if depth != 0 && stencil != 0 {
+            let d = self.row(depth);
+            let s = self.row(stencil);
+            if d.last != s.last || d.detail != s.detail || d.aux != s.aux { return 0x8cdd; }
+        }
         0x8cd5
     }
 }
@@ -6157,9 +6193,11 @@ unsafe fn storage(c: &mut Context, target: u32, samples: i32, format: u32,
     let slot = names.by_serial(RBO, c.objects.render.serial);
     if slot == 0 { return c.fail(INVALID_OPERATION); }
     let row = names.edit(slot);
+    if row.layers == u32::MAX { return CAPACITY; }
     row.first = width as u32;
     row.last = height as u32;
     row.detail = format;
+    row.layers += 1;
     row.samples = samples as u32;
     0
 }
@@ -6669,6 +6707,9 @@ struct Image {
     token: u32,
     held: u32,
     device: u32,
+    blocks: u32,
+    queued: u32,
+    altered: u32,
 }
 
 #[repr(C)]
@@ -6681,6 +6722,15 @@ struct Sampling {
     internal: u32,
     offset: u32,
     size: u32,
+    root: u32,
+    view: u32,
+    format: u32,
+    first: u32,
+    levels: u32,
+    layer: u32,
+    layers: u32,
+    samples: u32,
+    variable: u32,
 }
 
 #[repr(C)]
@@ -6769,8 +6819,9 @@ impl ImageBook {
     fn valid(&self, capacity: u32) -> bool {
         let none = &self.images[0];
         let defaults = &self.settings[0];
-        if self.count >= IMAGES as u32 || self.issued > i32::MAX as u32
-            || none.owner != 0 || none.key != 0 || none.target != 0 || none.internal != 0
+        if none.queued | none.altered != 0 || self.count >= IMAGES as u32 || self.issued > i32::MAX as u32
+            || none.blocks != 0 || !defaults.plain() || none.owner != 0 || none.key != 0
+            || none.target != 0 || none.internal != 0 || defaults.samples | defaults.variable != 0
             || none.token != 0 || none.length != 0 || none.offset != 0 || none.device != 0
             || none.w != 0 || none.h != 0 || none.d != 0 || none.border != 0 || none.held != 0
             || defaults.owner != 0 || defaults.mask != 0 || defaults.immutable != 0
@@ -6779,17 +6830,27 @@ impl ImageBook {
         {
             return false;
         }
+        for s in &self.settings[1..] {
+            if s.owner == 0 { continue; }
+            if s.samples > 4 || s.variable > 1 || s.immutable > 14
+                || s.mask >> 24 != 0 || !self.valid_view(s)
+            {
+                return false;
+            }
+        }
         let mut end = 0;
         for row in self.active() {
             if row.token == 0 || row.token > self.issued || row.offset < end
                 || row.offset > capacity || row.length > capacity - row.offset
                 || row.device > 1 || (row.owner == 0 && row.held == 0)
-                || row.held > i32::MAX as u32 || (row.device != 0 && row.held != 0)
+                || row.queued > row.held || row.held > i32::MAX as u32
+                || row.altered > 1 || (row.altered != 0 && !matches!(row.internal, 0x83f0..=0x83f3))
+                || (row.device != 0 && row.held != 0)
             {
                 return false;
             }
             if row.key == BUFFER_KEY {
-                if row.target | row.internal | row.border | row.w | row.h | row.d != 0
+                if row.blocks | row.target | row.internal | row.border | row.w | row.h | row.d != 0
                     || row.owner >> 32 != 0
                 {
                     return false;
@@ -6797,14 +6858,19 @@ impl ImageBook {
             } else {
                 let target = texture_target(row.target);
                 let tag = row.owner >> 32;
-                if dimensions(target) == 0 || row.key >= 192 || row.key % 32 > 26
+                if (dimensions(target) == 0 && !multi(target)) || row.key >= 192 || row.key % 32 > 26
                     || (target != CUBE && row.key >= 32) || row.border > 1
-                    || (dimensions(target) < 3 && row.d != 1) || (target == 0xde0 && row.h != 1)
+                    || (dimensions(target) < 3 && target != MS_ARRAY && row.d != 1)
+                    || (target == 0xde0 && row.h != 1)
                     || (row.target != target && !proxy(row.target))
                     || (tag != 0 && tag != row.target as u64)
                     || (proxy(row.target) && tag == 0)
                     || !fits_image(target, row.w, row.h, row.d) || model_type(row.internal) == 0
-                    || row.length as u64 != image_size(row.target, row.internal, row.w, row.h, row.d)
+                    || (multi(target) && (row.key != 0 || row.border != 0))
+                    || (row.blocks != 0 && (block_bytes(row.internal) != row.blocks
+                        || row.border != 0 || (!block_target(target) && target != RECTANGLE)))
+                    || row.length as u64 != stored_bytes(row.target, row.internal,
+                        row.w, row.h, row.d, row.blocks)
                 {
                     return false;
                 }
@@ -6923,13 +6989,16 @@ impl ImageBook {
         row.token = self.issued;
         row.held = 0;
         row.device = 0;
+        row.blocks = 0;
+        row.queued = 0;
+        row.altered = 0;
     }
 }
 
 impl Names {
     fn attachment_level(&self, a: &Object) -> &Image {
         let key = if a.target == CUBE { (a.aux << 5) | a.detail } else { a.detail };
-        self.book.image(a.last as u64, key)
+        self.book.source(a.last as u64, key)
     }
 
     fn attachment_size(&self, a: &Object, height: bool) -> u32 {
@@ -6938,7 +7007,7 @@ impl Names {
             if height { rb.last } else { rb.first }
         } else {
             let level = self.attachment_level(a);
-            if height { level.h } else { level.w }
+            if height { self.book.setting(a.last as u64).height(level) } else { level.w }
         }
     }
 
@@ -6946,7 +7015,7 @@ impl Names {
         if a.target == 0x8d41 { return render_bits(self.row(self.by_serial(RBO, a.last)).detail); }
         let image = self.attachment_level(a);
         if image.token == 0 { return 0; }
-        match model_format(image.internal) {
+        match model_format(self.book.setting(a.last as u64).internal(image)) {
             Z_COMPONENT => 2, STENCIL_INDEX => 4, Z_STENCIL => 6, _ => 1,
         }
     }
@@ -7694,6 +7763,10 @@ impl Sampling {
             0x884d => 515.0,
             0x8e42..=0x8e45 => (RED + q - 0x8e42) as f64,
             0x912f => (self.immutable != 0) as u32 as f64,
+            0x82db => self.first as f64,
+            0x82dc => self.levels as f64,
+            0x82dd => self.layer as f64,
+            0x82de => self.layers as f64,
             0x82df => self.immutable as f64,
             _ => 0.0,
         }
@@ -7918,18 +7991,28 @@ unsafe fn level_answer(c: &mut Context, owner: u64, target: u32, level: u32, q: 
     }
     if level >= 14 { return c.fail(INVALID_VALUE); }
     if owner == 0 { return c.fail(INVALID_ENUM); }
-    let row = c.catalog().book.image(owner, image_key(target, level));
-    let f = row.internal;
+    let book = &c.catalog().book;
+    let s = book.setting(owner);
+    let row = book.source(owner, image_key(target, level));
+    let f = s.internal(row);
     let blocks = matches!(f, 0x83f0..=0x83f3) && legacy_level(target, f) && !proxy(target);
     let value = match q {
         0x1000 => row.w,
-        0x1001 => row.h,
-        0x8071 => row.d,
+        0x1001 => s.height(row),
+        0x8071 => s.depth(row),
         0x1003 => f.max(1),
         0x1005 => row.border,
-        0x9106 => 0,
-        0x9107 => 1,
-        0x86a1 => blocks as u32,
+        0x9106 => if row.token != 0 { s.samples } else { 0 },
+        0x9107 => (s.variable == 0) as u32,
+        0x86a1 => (blocks || row.blocks != 0) as u32,
+        0x805c..=0x805f if row.blocks != 0 && !blocks => 0,
+        0x8c10..=0x8c13 if row.blocks != 0 && !blocks => {
+            let lanes = if matches!(f, 0x8c4c | 0x8e8e | 0x8e8f) { 3 }
+                else { channels(model_format(f)) };
+            if q - 0x8c10 >= lanes { 0 }
+            else if matches!(f, 0x8dbc | 0x8dbe) { 0x8f9c }
+            else if matches!(f, 0x8e8e | 0x8e8f) { F32 } else { 0x8c17 }
+        }
         0x86a0 if blocks => row.w.div_ceil(4) * row.h.div_ceil(4) * if f < 0x83f2 { 8 } else { 16 },
         0x86a0 => return c.fail(INVALID_OPERATION),
         _ => match component_answer(f, legacy_level(target, f), model_type(f), q) {
@@ -7959,7 +8042,7 @@ texture_answers!(glGetTexParameterfv, glGetTexLevelParameterfv, FLOAT);
 fn fits_image(target: u32, w: u32, h: u32, d: u32) -> bool {
     if target == VOLUME { return w <= 2048 && h <= 2048 && d <= 2048; }
     w <= 8192 && h <= (if target == ROWS { 256 } else { 8192 })
-        && d <= (if dimensions(target) == 3 { 256 } else { 1 })
+        && d <= (if dimensions(target) == 3 || target == MS_ARRAY { 256 } else { 1 })
 }
 
 fn inside(offset: u32, length: u32, end: u32) -> bool {
@@ -8018,7 +8101,7 @@ unsafe fn blank_image(at: u64, f: u32, length: u32) {
 // Average from the base every time. Cascading rounded levels changes both
 // ties and the columns discarded at the far edge of an odd-sized image.
 unsafe fn downsample(src: u64, dst: u64, target: u32, f: u32, width: u32,
-    height: u32, depth: u32, step: u32)
+    height: u32, depth: u32, step: u32, blocks: u32)
 {
     let w = (width >> step).max(1);
     let h = mip_height(target, height, step);
@@ -8045,8 +8128,13 @@ unsafe fn downsample(src: u64, dst: u64, target: u32, f: u32, width: u32,
                     for k in z * sz..depth.min((z + 1) * sz) {
                         for j in y * sy..height.min((y + 1) * sy) {
                             for i in x * sx..width.min((x + 1) * sx) {
-                                let index = ((k * height + j) * width + i) * lanes + lane;
-                                sum += ((src + index as u64) as *const u8).read() as u64;
+                                if blocks == 0 {
+                                    let n = ((k * height + j) * width + i) * lanes + lane;
+                                    sum += ((src + n as u64) as *const u8).read() as u64;
+                                } else {
+                                    let p = decoded_at(src, width, height, blocks, f, i, j, k);
+                                    sum += ((p >> (lane * 8)) & 255) as u64;
+                                }
                                 count += 1;
                             }
                         }
@@ -8066,6 +8154,8 @@ unsafe fn downsample(src: u64, dst: u64, target: u32, f: u32, width: u32,
 unsafe fn make_chain(c: &Context, owner: u64, key: u32, target: u32, f: u32,
     w: u32, h: u32, d: u32, start: u32, steps: u32, src: u64, mut next: u32) -> u32
 {
+    if start > steps { return next; }
+    let blocks = c.catalog().book.image(owner, key).blocks;
     for step in start..=steps {
         let width = (w >> step).max(1);
         let height = mip_height(texture_target(target), h, step);
@@ -8074,9 +8164,10 @@ unsafe fn make_chain(c: &Context, owner: u64, key: u32, target: u32, f: u32,
         let dst = c.pixel_base() + next as u64;
         if c.phase != TRIAL {
             if src == 0 { blank_image(dst, f, bytes); }
-            else { downsample(src, dst, target, f, w, h, d, step); }
+            else { downsample(src, dst, target, f, w, h, d, step, blocks); }
         }
         c.names().book.define(owner, key + step, target, f, 0, width, height, depth, next, bytes);
+        if matches!(f, 0x83f0..=0x83f3) { c.names().book.alter(owner, key + step); }
         next += bytes;
     }
     next
@@ -8096,8 +8187,10 @@ unsafe fn generate_mips(c: &mut Context, owner: u64, target: u32) -> i32 {
     let first = s.get(target, 0x813c);
     if first != first as u32 as f64 || first >= 32.0 { return 0; }
     let level = first as u32;
-    let base = book.image(owner, level);
+    let base = book.source(owner, level);
     if base.token == 0 { return 0; }
+    if s.root != 0 || book.settings.iter().any(|v|
+        v.owner != 0 && v.root != 0 && v.root as u64 == owner) { return UNSUPPORTED; }
     if base.target != target { return BAD_CONTEXT; }
     let faces = if target == CUBE { 6 } else { 1 };
     let steps = chain_steps(target, base.w, base.h, base.d)
@@ -8110,6 +8203,7 @@ unsafe fn generate_mips(c: &mut Context, owner: u64, target: u32) -> i32 {
         if top.token == 0 || top.w != base.w || top.internal != base.internal {
             return c.fail(INVALID_OPERATION);
         }
+        if top.blocks != 0 && !legacy_level(target, top.internal) { return UNSUPPORTED; }
         if top.target != target { return BAD_CONTEXT; }
         if top.device != 0 && steps != 0 && base.border == 0 { return NEED_PIXELS; }
         total += chain_size(target, top.internal, top.w, top.h, top.d, 1, steps);
@@ -8140,12 +8234,13 @@ unsafe fn immutable_storage(c: &mut Context, dims: u32, target: u32, levels: u32
 unsafe fn texture_storage(c: &mut Context, owner: u64, dims: u32, target: u32, levels: u32,
     f: u32, w: u32, h: u32, d: u32) -> i32
 {
+    if texture_target(target) == RECTANGLE && levels != 1 { return c.fail(INVALID_VALUE); }
     if dimensions(target) != dims || (0x8515..=0x851a).contains(&target) {
         return c.fail(INVALID_ENUM);
     }
-    if compressed_internal(f) { return UNSUPPORTED; }
+    let blocks = block_bytes(f);
     if model_type(f) == 0 || matches!(f, 1..=4 | ALPHA | LUMINANCE | LA | RGB | RGBA
-        | INTENSITY | Z_COMPONENT | Z_STENCIL | 0x8225 | 0x8226 | 0x84e9..=0x84ec
+        | INTENSITY | Z_COMPONENT | Z_STENCIL | 0x8225 | 0x8226 | 0x84e9..=0x84ee
         | 0x8c40 | 0x8c42 | 0x8c44 | 0x8c46)
     {
         return c.fail(INVALID_ENUM);
@@ -8162,14 +8257,19 @@ unsafe fn texture_storage(c: &mut Context, owner: u64, dims: u32, target: u32, l
         c.names().book.erase(owner);
         return 0;
     }
-    if (real == VOLUME && (depth_width(f) > 0 || f == 0x8d48))
+    if (blocks != 0 && !block_target(real) && real != RECTANGLE)
+        || (real == VOLUME && (depth_width(f) > 0 || f == 0x8d48))
         || owner == 0 || (!proxy(target) && owner > u32::MAX as u64)
         || c.catalog().book.setting(owner).immutable != 0
     {
         return c.fail(INVALID_OPERATION);
     }
     let faces = if real == CUBE { 6 } else { 1 };
-    let bytes = if proxy(target) { 0 } else { chain_size(real, f, w, h, d, 0, levels - 1) };
+    let mut bytes = 0;
+    for step in 0..levels {
+        bytes += stored_bytes(target, f, (w >> step).max(1), mip_height(real, h, step),
+            mip_depth(real, d, step), blocks);
+    }
     let book = &mut c.names().book;
     let Some(mut offset) = book.reserve(c.capacity(), bytes * faces as u64, levels * faces)
         else { return CAPACITY };
@@ -8180,7 +8280,18 @@ unsafe fn texture_storage(c: &mut Context, owner: u64, dims: u32, target: u32, l
     }
     c.names().book.erase(owner);
     for face in 0..faces {
-        offset = make_chain(c, owner, face * 32, target, f, w, h, d, 0, levels - 1, 0, offset);
+        for step in 0..levels {
+            let width = (w >> step).max(1);
+            let height = mip_height(real, h, step);
+            let depth = mip_depth(real, d, step);
+            let n = stored_bytes(target, f, width, height, depth, blocks) as u32;
+            let at = c.pixel_base() + offset as u64;
+            if blocks == 0 { blank_image(at, f, n); }
+            else if n != 0 { write_bytes(at as *mut u8, 0, n as usize); }
+            c.names().book.define_storage(owner, face * 32 + step, target, f,
+                width, height, depth, offset, n, blocks);
+            offset += n;
+        }
     }
     0
 }
@@ -8260,23 +8371,37 @@ unsafe fn upload(c: &mut Context, dims: u32, target: u32, level: u32, internal: 
     x: u32, y: u32, z: u32, w: u32, h: u32, d: u32, border: u32, format: u32, ty: u32,
     at: u64, room: u32, sub: bool, copy: bool, fx: i32, fy: i32) -> i32
 {
+    let owner = c.texture_id(target);
+    upload_to(c, owner, dims, target, level, internal, x, y, z, w, h, d, border,
+        format, ty, at, room, sub, copy, fx, fy)
+}
+
+unsafe fn upload_to(c: &mut Context, owner: u64, dims: u32, target: u32, level: u32,
+    internal: u32, x: u32, y: u32, z: u32, w: u32, h: u32, d: u32, border: u32,
+    format: u32, ty: u32, at: u64, room: u32, sub: bool, copy: bool, fx: i32, fy: i32) -> i32
+{
     let real = texture_target(target);
     let test = proxy(target);
     if dimensions(target) != dims || target == CUBE || (test && (sub || copy)) {
         return c.fail(INVALID_ENUM);
     }
     if real == RECTANGLE && level != 0 { return c.fail(INVALID_VALUE); }
-    let owner = c.texture_id(target);
     if owner == 0 { return c.fail(INVALID_ENUM); }
     let key = image_key(target, level);
     let book = &c.catalog().book;
     let s = book.setting(owner);
     if !sub && s.immutable != 0 { return c.fail(INVALID_OPERATION); }
-    let old = book.image(owner, key);
-    if old.token != 0 && old.target != (if test { target } else { real }) {
+    let old = book.source(owner, key);
+    let expand = sub && old.blocks != 0;
+    if expand && (!matches!(old.internal, 0x83f0..=0x83f3) || s.root != 0
+        || !legacy_level(real, old.internal)) { return c.fail(INVALID_OPERATION); }
+    if s.root != 0 && (s.view != real || level >= s.levels) {
+        return c.fail(INVALID_OPERATION);
+    }
+    if old.token != 0 && s.root == 0 && old.target != (if test { target } else { real }) {
         return BAD_CONTEXT;
     }
-    let f = if sub { old.internal }
+    let f = if sub { s.internal(old) }
         else if !copy && border == 0 && matches!(real, 0xde1 | CUBE) {
             match internal { 0x84ed => 0x83f0, 0x84ee => 0x83f3, _ => internal }
         } else { internal };
@@ -8292,7 +8417,8 @@ unsafe fn upload(c: &mut Context, dims: u32, target: u32, level: u32, internal: 
     {
         return c.fail(INVALID_VALUE);
     }
-    if sub && (!inside(x, w, old.w) || !inside(y, h, old.h) || !inside(z, d, old.d)) {
+    if sub && (!inside(x, w, old.w) || !inside(y, h, s.height(old))
+        || !inside(z, d, s.depth(old))) {
         return c.fail(INVALID_VALUE);
     }
     let fits = fits_image(real, w, h, d);
@@ -8343,7 +8469,9 @@ unsafe fn upload(c: &mut Context, dims: u32, target: u32, level: u32, internal: 
     let auto = rim == 0 && s.get(real, 0x8191) != 0.0 && s.get(real, 0x813c) == level as f64;
     let steps = if auto { chain_steps(real, width, height, depth)
         .min((s.get(real, 0x813d) - level as f64) as u32) } else { 0 };
-    let reuse = old.token != 0 && old.held == 0 && old.length as u64 == size;
+    if (expand || steps != 0) && (s.root != 0 || book.settings.iter().any(|v|
+        v.owner != 0 && v.root != 0 && v.root as u64 == owner)) { return UNSUPPORTED; }
+    let reuse = !expand && old.token != 0 && old.held == 0 && old.length as u64 == size;
     let need = if reuse { 0 } else { size };
     let total = need + chain_size(real, f, width, height, depth, 1, steps);
     let space = if c.list.mode == COMPILE { 0 } else {
@@ -8351,6 +8479,12 @@ unsafe fn upload(c: &mut Context, dims: u32, target: u32, level: u32, internal: 
         space
     };
     let prior_offset = old.offset;
+    let root = s.storage(owner);
+    let root_key = if sub { old.key } else { key };
+    let root_target = if sub { old.target } else { real };
+    let root_format = if sub { old.internal } else { f };
+    let first_row = if root_target == ROWS { s.layer } else { 0 };
+    let first_slice = if root_target == CUBE { 0 } else { s.slice(face_of(target)) };
     let mut stored = src;
     if c.list.mode != 0 {
         let bytes = if src == 0 { 0 } else { image_size(real, f, w, h, d) };
@@ -8386,16 +8520,23 @@ unsafe fn upload(c: &mut Context, dims: u32, target: u32, level: u32, internal: 
     let dst = c.pixel_base() + offset as u64;
     if sub && !reuse && c.phase != TRIAL {
         let prior = c.pixel_base() + prior_offset as u64;
-        core::ptr::copy_nonoverlapping(prior as *const u8, dst as *mut u8, size as usize);
+        if expand {
+            expand_blocks(prior, dst, width, height, f);
+        } else {
+            duplicate(dst, prior, size as u32);
+        }
     }
     if c.phase != TRIAL && c.list.mode != COMPILE {
         if stored == 0 { blank_image(dst, f, size as u32); }
         else {
-            fill_upload(c, dst, width, height, x, y, z, w, h, d, f, format, ty, stored,
+            fill_upload(c, dst, width, height, x, y + first_row, z + first_slice,
+                w, h, d, f, format, ty, stored,
                 legacy, general, copy, fx, fy, c.phase != 0 || c.list.mode != 0);
         }
     }
-    c.names().book.define(owner, key, real, f, rim, width, height, depth, offset, size as u32);
+    c.names().book.define(root, root_key, root_target, root_format, rim, width, height,
+        depth, offset, size as u32);
+    if sub && matches!(f, 0x83f0..=0x83f3) { c.names().book.alter(root, root_key); }
     c.names().edit(c.group).first = 1;
     make_chain(c, owner, key, real, f, width, height, depth, 1, steps, dst, space + need as u32);
     0
@@ -8546,11 +8687,14 @@ unsafe fn get_image(c: &mut Context, mode: u32, object: u32, level: u32,
     let face = if named { z } else { face_of(target) };
     let first = if robust { level } else { image_key(target, level) };
     let book = &c.catalog().book;
-    let row = book.image(owner, first);
+    let s = book.setting(owner);
+    let row = book.source(owner, first);
     let absent = row.token == 0;
     if absent && robust { return 0; }
-    let f = row.internal;
-    let legacy = legacy_level(target, f);
+    if !absent && ((s.root != 0 && s.view != texture_target(target))
+        || (s.root == 0 && row.target != texture_target(target))) { return BAD_CONTEXT; }
+    let f = s.internal(row);
+    let legacy = legacy_level(target, f) && s.root == 0;
     let general = robust || !legacy || !legacy_layout(format, ty);
     if absent && !legacy_layout(format, ty) { return c.fail(INVALID_ENUM); }
     let error = transfer_error(f, format, ty, !robust && (absent || legacy));
@@ -8558,10 +8702,10 @@ unsafe fn get_image(c: &mut Context, mode: u32, object: u32, level: u32,
     if absent { return c.fail(INVALID_VALUE); }
     if format == 0x1900 { return UNSUPPORTED; }
     let w = if boxed { width } else { row.w };
-    let h = if boxed { height } else { row.h };
-    let d = if boxed { depth } else if cube && named { 6 } else { row.d };
-    if !inside(x, w, row.w) || !inside(y, h, row.h)
-        || !inside(z, d, if cube { 6 } else { row.d })
+    let h = if boxed { height } else { s.height(row) };
+    let d = if boxed { depth } else if cube && named { 6 } else { s.depth(row) };
+    if !inside(x, w, row.w) || !inside(y, h, s.height(row))
+        || !inside(z, d, if cube { 6 } else { s.depth(row) })
     {
         return c.fail(INVALID_VALUE);
     }
@@ -8575,8 +8719,10 @@ unsafe fn get_image(c: &mut Context, mode: u32, object: u32, level: u32,
     }
     if bytes == 0 { return 0; }
     for i in 0..if cube { d } else { 1 } {
-        let source = book.image(owner, if cube { (face + i) * 32 + level } else { level });
-        if source.token == 0 || source.internal != f || source.w != row.w || source.h != row.h
+        let source = book.source(owner, if cube { (face + i) * 32 + level } else { level });
+        if source.token == 0 || s.internal(source) != f || source.blocks != row.blocks
+            || source.w != row.w || source.h != row.h
+            || source.target != row.target || source.d != row.d
             || proxy(source.target) || source.d == 0
         {
             return c.fail(INVALID_OPERATION);
@@ -8592,15 +8738,32 @@ unsafe fn get_image(c: &mut Context, mode: u32, object: u32, level: u32,
     let swap = general && c.client.pack_swap != 0;
     for layer in 0..d {
         let key = if cube { (face + layer) * 32 + level } else { level };
-        let src = c.catalog().book.image(owner, key);
-        let slice = if cube { 0 } else { z + layer };
+        let book = &c.catalog().book;
+        let src = book.source(owner, key);
+        let s = book.setting(owner);
+        let slice = if src.target == CUBE { 0 } else if cube { s.slice(face + layer) }
+            else { s.slice(0) + z + layer };
+        let y = if src.target == ROWS { s.layer + y } else { y };
         let start = c.pixel_base() + src.offset as u64;
         for j in 0..h {
-            let from = start + (((slice * src.h + y + j) * src.w + x) * stride) as u64;
+            let from = start + ((slice * src.h + y + j) as u64 * src.w as u64 + x as u64)
+                * stride as u64;
             let to = out + c.client.row_start(true, general, w, h, pixel, j, layer);
             for i in 0..w {
-                pack_texel(c, from + (i * stride) as u64, to + (i * pixel) as u64,
-                    f, format, ty, swap, legacy && !robust, robust);
+                let dst = to + (i * pixel) as u64;
+                if src.blocks != 0 {
+                    // rgbaOf decodes an array as one tall image. The raw getter
+                    // still observes the padding to a full block in every slice.
+                    let first = if cube || src.target == CUBE { slice } else { s.slice(0) };
+                    let line = (slice - first) * src.h + y + j;
+                    let rgba = decode_block(start, src, f, x + i, line, first);
+                    encode(dst, format, ty, swap, block_lane(c, rgba, 0, robust),
+                        block_lane(c, rgba, 1, robust), block_lane(c, rgba, 2, robust),
+                        block_lane(c, rgba, 3, robust));
+                } else {
+                    pack_texel(c, from + (i * stride) as u64, dst,
+                        f, format, ty, swap, legacy && !robust, robust);
+                }
             }
         }
     }
@@ -8688,14 +8851,18 @@ pixels!(glReadnPixels(c, x: i32, y: i32, w: u32, h: u32, format: u32, ty: u32, s
 });
 
 pixels!(pixelComplete(c, target: u32), false, {
-    if texture_target(target) != target || dimensions(target) == 0 { return 0; }
-    let owner = c.texture_id(target);
-    let book = &c.catalog().book;
+    if texture_target(target) != target || (dimensions(target) == 0 && !multi(target)) {
+        return 0;
+    }
+    image_complete(&c.catalog().book, c.texture_id(target), target)
+});
+
+fn image_complete(book: &ImageBook, owner: u64, target: u32) -> i32 {
     let s = book.setting(owner);
     let first = s.get(target, 0x813c);
     if first != first as u32 as f64 || first >= 32.0 { return 0; }
     let level = first as u32;
-    let base = book.image(owner, level);
+    let base = book.source(owner, level);
     if base.w == 0 || base.h == 0 || (target == CUBE && base.w != base.h) { return 0; }
     let mip = matches!(s.get(target, 0x2801) as u32, 0x2700..=0x2703);
     let last = s.get(target, 0x813d);
@@ -8703,24 +8870,25 @@ pixels!(pixelComplete(c, target: u32), false, {
     let rim = base.border * 2;
     let flat = matches!(target, ROWS | 0xde0);
     let w = base.w.saturating_sub(rim);
-    let h = if flat { base.h } else { base.h.saturating_sub(rim) };
+    let h = if flat { s.height(base) } else { s.height(base).saturating_sub(rim) };
     let steps = if mip { chain_steps(target, w, h, base.d).min((last - first) as u32) }
         else { 0 };
     for face in 0..if target == CUBE { 6 } else { 1 } {
         for step in 0..=steps {
-            let row = book.image(owner, face * 32 + level + step);
+            let row = book.source(owner, face * 32 + level + step);
             let width = if step == 0 { base.w } else { (w >> step).max(1) + rim };
-            let height = if step == 0 || flat { base.h } else { (h >> step).max(1) + rim };
-            let depth = if step == 0 { base.d } else { mip_depth(target, base.d, step) };
+            let height = if step == 0 || flat { s.height(base) } else { (h >> step).max(1) + rim };
+            let depth = if step == 0 { s.depth(base) }
+                else { mip_depth(target, s.depth(base), step) };
             if row.internal != base.internal || row.border != base.border
-                || row.w != width || row.h != height || row.d != depth
+                || row.w != width || s.height(row) != height || s.depth(row) != depth
             {
                 return 0;
             }
         }
     }
     1
-});
+}
 
 // A texture buffer refers to the current store of its named buffer. The
 // record consumer holds that particular store before publishing its token.
@@ -8736,9 +8904,9 @@ pixels!(pixelToken(c, target: u32, level: u32), false, {
         let owner = c.buffer_id(target);
         return c.catalog().book.image(owner, BUFFER_KEY).token as i32;
     }
-    if dimensions(target) == 0 || proxy(target) { return 0; }
+    if (dimensions(target) == 0 && !multi(target)) || proxy(target) { return 0; }
     let owner = c.texture_id(target);
-    c.catalog().book.image(owner, image_key(target, level)).token as i32
+    c.catalog().book.source(owner, image_key(target, level)).token as i32
 });
 
 // Named reads and clears need a pending generation without disturbing unit bindings.
@@ -8746,7 +8914,7 @@ pixels!(pixelNamedToken(c, texture: u32, level: u32, face: u32), false, {
     let names = c.catalog();
     let row = names.row(names.find(TEX, c.group, texture));
     if level >= 32 || face >= 6 || (face != 0 && row.target != CUBE) { return 0; }
-    names.book.image(row.serial as u64, face * 32 + level).token as i32
+    names.book.source(row.serial as u64, face * 32 + level).token as i32
 });
 
 pixels!(pixelBufferImage(c, lo: u32, hi: u32, room: u32), false, {
@@ -8811,6 +8979,7 @@ pub unsafe extern "C" fn pixelInfo(root: u32, token: u32, field: u32) -> i32 {
         6 => row.w as i32,
         7 => row.h as i32,
         8 => row.d as i32,
+        9 => row.blocks as i32,
         _ => BAD_OUTPUT,
     }
 }
@@ -8836,7 +9005,7 @@ pub unsafe extern "C" fn pixelRelease(root: u32, token: u32) -> i32 {
     if !book.valid(dir.pixel_bytes) { return BAD_CONTEXT; }
     let i = book.token_index(token);
     let row = &mut book.images[i & (IMAGES - 1)];
-    if i == 0 || row.held == 0 { return 0; }
+    if i == 0 || row.held <= row.queued { return 0; }
     row.held -= 1;
     if row.owner == 0 && row.held == 0 { book.retire(i); }
     1
@@ -8889,19 +9058,22 @@ unsafe fn clear_image(c: &mut Context, texture: u32, level: u32, boxed: bool,
     let target = object.target;
     let cube = target == CUBE;
     let book = &names.book;
-    let top = book.image(owner, level);
-    let f = top.internal;
-    if top.token == 0 || (matches!(f, 0x83f0..=0x83f3) && legacy_level(target, f)) {
+    let s = book.setting(owner);
+    let top = book.source(owner, level);
+    if top.token != 0 && ((s.root != 0 && s.view != target)
+        || (s.root == 0 && top.target != target)) { return BAD_CONTEXT; }
+    let f = s.internal(top);
+    if top.token == 0 || top.blocks != 0 || (matches!(f, 0x83f0..=0x83f3) && legacy_level(target, f)) {
         return c.fail(INVALID_OPERATION);
     }
     let error = transfer_error(f, format, ty, false);
     if error != 0 { return c.fail(error); }
-    let layers = if cube { 6 } else { top.d };
+    let layers = if cube { 6 } else { s.depth(top) };
     let w = if boxed { width } else { top.w };
-    let h = if boxed { height } else { top.h };
+    let h = if boxed { height } else { s.height(top) };
     let d = if boxed { depth } else { layers };
     if (w | h | d) > i32::MAX as u32 { return c.fail(INVALID_VALUE); }
-    if !inside(x, w, top.w) || !inside(y, h, top.h) || !inside(z, d, layers) {
+    if !inside(x, w, top.w) || !inside(y, h, s.height(top)) || !inside(z, d, layers) {
         return c.fail(INVALID_OPERATION);
     }
     if w == 0 || h == 0 || d == 0 { return 0; }
@@ -8910,13 +9082,21 @@ unsafe fn clear_image(c: &mut Context, texture: u32, level: u32, boxed: bool,
     {
         return BAD_OUTPUT;
     }
+    let owner = s.storage(owner);
+    let level = top.key % 32;
+    let y = if top.target == ROWS { y + s.layer } else { y };
+    let cube = top.target == CUBE;
+    let z = z + if cube { s.layer } else { s.slice(0) };
+    if !inside(y, h, top.h) || !inside(z, d, if cube { 6 } else { top.d }) {
+        return BAD_CONTEXT;
+    }
     let faces = if cube { d } else { 1 };
     let first = if cube { z * 32 + level } else { level };
     let whole = w == top.w && h == top.h && (cube || d == top.d);
     let mut total = 0;
     for face in 0..faces {
         let row = book.image(owner, first + face * 32);
-        if row.token == 0 || row.internal != f || row.target != target
+        if row.token == 0 || row.blocks != 0 || row.internal != top.internal || row.target != top.target
             || row.w != top.w || row.h != top.h || row.d != top.d
         {
             return c.fail(INVALID_OPERATION);
@@ -8965,6 +9145,8 @@ unsafe fn clear_image(c: &mut Context, texture: u32, level: u32, boxed: bool,
         let rows = row.h;
         let slices = row.d;
         let bytes = row.length;
+        let target = row.target;
+        let f = row.internal;
         c.names().book.define(owner, key, target, f, border, columns, rows, slices, offset, bytes);
     }
     0
@@ -10989,8 +11171,14 @@ unsafe fn integer_texture(c: &mut Context, target: u32, q: u32, at: u64,
     if !get && c.list.mode != 0 {
         return packet(c, INTEGER_SAMPLE, target, q, kind, at, room);
     }
-    if texture_slot(target) == 11 { return c.fail(INVALID_ENUM); }
     let owner = c.texture_id(target);
+    integer_parameter(c, owner, target, q, at, room, kind, get)
+}
+
+unsafe fn integer_parameter(c: &mut Context, owner: u64, target: u32, q: u32,
+    at: u64, room: u32, kind: u32, get: bool) -> i32
+{
+    if texture_slot(target) == 11 { return c.fail(INVALID_ENUM); }
     if owner == 0 { return c.fail(INVALID_ENUM); }
     if q != 0x1004 && q != 0x8e46 && sampling_index(q) == 24
         && !matches!(q, 0x8067 | 0x912f | 0x82db..=0x82df)
@@ -11019,8 +11207,8 @@ unsafe fn integer_texture(c: &mut Context, target: u32, q: u32, at: u64,
         return 0;
     }
     let x = component(at, kind, false);
-    if n == 1 { return sampling(c, target, q, x, false, 0.0, 0.0, 0.0); }
-    sampling(c, target, q, x, true, component(at + 4, kind, false),
+    if n == 1 { return sample_set(c, owner, target, q, x, false, 0.0, 0.0, 0.0); }
+    sample_set(c, owner, target, q, x, true, component(at + 4, kind, false),
         component(at + 8, kind, false), component(at + 12, kind, false))
 }
 
@@ -11207,9 +11395,10 @@ unsafe fn capture_row(c: &Context, at: u64, i: u32, element: u32, first: u32,
             sampler = c.objects.samplers[unit].serial;
             if sampler != 0 && names.by_serial(SAMPLER, sampler) == 0 { return BAD_CONTEXT; }
         }
-        if matches!(target, 0x9100 | 0x9102) { return UNSUPPORTED; }
+        if multi(target) { return UNSUPPORTED; }
         let s = book.setting(owner);
-        let sz = size_of::<Sampling>() as u32;
+        if s.root != 0 { return UNSUPPORTED; }
+        let sz = core::mem::offset_of!(Sampling, root) as u32;
         settings = 2 * sz;
         if dst != 0 {
             put_word(dst, 10, target);
@@ -11237,6 +11426,7 @@ unsafe fn capture_row(c: &Context, at: u64, i: u32, element: u32, first: u32,
             if row.owner != owner || (level != NONE_INDEX && !buffer && row.key % 32 != level) {
                 continue;
             }
+            if row.blocks != 0 { return UNSUPPORTED; }
             if dst == 0 {
                 if image_type(ty) && !buffer {
                     let Some(u) = c.image_units.get(slot as usize) else { return BAD_CONTEXT };
@@ -11683,7 +11873,7 @@ const LIST_BYTES: usize = BLOCKS * QUANTUM as usize;
 
 fn matches_payload(op: u32) -> bool {
     op == Op::Packet as u32 || op == Op::Uniform as u32 || op == Op::Upload as u32
-        || op == Op::MapDefinition as u32
+        || op == Op::MapDefinition as u32 || op == Op::Compressed as u32
 }
 
 impl Context {
@@ -12690,7 +12880,13 @@ env_scalar!(glTexGenf, f32, true);
 env_scalar!(glTexGend, f64, true);
 
 listed!(glRasterPos4f(c, x: f64, y: f64, z: f64, w: f64), true, {
-    if c.server.lighting != 0 { return UNSUPPORTED; }
+    let profile = (*((c.root as usize * 4) as *const Directory)).rotation;
+    if c.server.lighting != 0 && !matches!(profile, MATCHED | PRECISE)
+        && c.server.sources.iter().enumerate().any(|(i, v)|
+            c.server.lights & (1 << i) != 0 && v.cutoff != 180.0)
+    {
+        return UNSUPPORTED;
+    }
     transform(&c.matrices.current[0], &mut c.eye, x, y, z, w, false);
     let e = &c.eye;
     transform(&c.matrices.current[1], &mut c.clip, e[0], e[1], e[2], e[3], false);
@@ -12704,7 +12900,10 @@ listed!(glRasterPos4f(c, x: f64, y: f64, z: f64, w: f64), true, {
         s.raster[1] = (p[1] / w * 0.5 + 0.5) * v[3] + v[1];
         s.raster[2] = (s.far + s.near) / 2.0 + (s.far - s.near) / 2.0 * (p[2] / w);
         s.raster[3] = w;
-        s.raster_color = c.immediate.live.attributes.color;
+        if s.lighting != 0 {
+            raster_light(s, &c.immediate.live.attributes, &c.matrices.current[0], e,
+                profile == PRECISE);
+        } else { s.raster_color = c.immediate.live.attributes.color; }
         s.raster_coord = c.immediate.live.attributes.coords[0];
         s.raster_distance = (e[2] / if e[3] == 0.0 { 1.0 } else { e[3] }).abs();
     }
@@ -12819,12 +13018,12 @@ pixels!(glBindImageTextures(c, first: u32, count: u32, lo: u32, hi: u32, room: u
         } else {
             let names = c.catalog();
             let row = names.row(names.find(TEX, c.group, name));
-            let base = names.book.image(row.serial as u64, 0);
-            if row.target == 0 || base.w == 0 || base.h == 0 || !image_format(base.internal) {
+            let base = names.book.source(row.serial as u64, 0);
+            let format = names.book.setting(row.serial as u64).internal(base);
+            if row.target == 0 || base.w == 0 || base.h == 0 || !image_format(format) {
                 c.fail(INVALID_OPERATION);
                 continue;
             }
-            let format = base.internal;
             bind_image(c, first + i, name, 0, 1, 0, 0x88ba, format);
         }
     }
@@ -13172,3 +13371,2361 @@ macro_rules! named_answers {
 
 named_answers!(glGetTextureParameteriv, glGetTextureLevelParameteriv, INT);
 named_answers!(glGetTextureParameterfv, glGetTextureLevelParameterfv, FLOAT);
+
+// A view owns parameters and one reference to the original object. Resolve
+// the range again on every call so a renamed store is visible to every peer.
+const MS_PLANE: u32 = 0x9100;
+const MS_ARRAY: u32 = 0x9102;
+const PLANES: u32 = 0x8c1a;
+
+fn multi(t: u32) -> bool { matches!(t, MS_PLANE | MS_ARRAY) }
+
+fn block_target(t: u32) -> bool { matches!(t, 0xde1 | CUBE | PLANES | CUBES) }
+
+fn block_bytes(f: u32) -> u32 {
+    match f {
+        0x83f0 | 0x83f1 | 0x8c4c | 0x8c4d | 0x8dbb | 0x8dbc => 8,
+        0x83f2 | 0x83f3 | 0x8c4e | 0x8c4f | 0x8dbd | 0x8dbe | 0x8e8c..=0x8e8f => 16,
+        _ => 0,
+    }
+}
+
+fn stored_bytes(t: u32, f: u32, w: u32, h: u32, d: u32, blocks: u32) -> u64 {
+    if proxy(t) { return 0; }
+    if blocks == 0 { return image_size(t, f, w, h, d); }
+    w.div_ceil(4) as u64 * h.div_ceil(4) as u64 * d as u64 * blocks as u64
+}
+
+fn view_class(f: u32) -> u32 {
+    match f {
+        0x83f0..=0x83f3 => f,
+        0x8c4c..=0x8c4f => f - 0x8c4c + 0x83f0,
+        0x8dbb..=0x8dbe => (f - 0x8dbb) / 2 + 0x10000,
+        0x8e8c..=0x8e8f => (f - 0x8e8c) / 2 + 0x10002,
+        0x8814 | 0x8d70 | 0x8d82 => 128,
+        0x8815 | 0x8d71 | 0x8d83 => 96,
+        0x881a | 0x8230 | 0x8d76 | 0x823c | 0x8d88 | 0x823b | 0x805b | 0x8f9b => 64,
+        0x8054 | 0x8f9a | 0x881b | 0x8d77 | 0x8d89 => 48,
+        0x822f | 0x8c3a | 0x822e | 0x906f | 0x8d7c | 0x823a | 0x8236 | 0x8d8e | 0x8239
+            | 0x8235 | 0x8059 | 0x8058 | 0x822c | 0x8f97 | 0x8f99 | 0x8c43 | 0x8c3d => 32,
+        0x8051 | 0x8f96 | 0x8c41 | 0x8d7d | 0x8d8f => 24,
+        0x822d | 0x8238 | 0x8234 | 0x8237 | 0x8233 | 0x822b | 0x822a | 0x8f95 | 0x8f98 => 16,
+        0x8232 | 0x8231 | 0x8229 | 0x8f94 => 8,
+        _ => 0,
+    }
+}
+
+fn view_target(from: u32, to: u32) -> bool {
+    match from {
+        0xde0 | ROWS => matches!(to, 0xde0 | ROWS),
+        0xde1 => matches!(to, 0xde1 | PLANES),
+        PLANES | CUBES | CUBE => block_target(to),
+        MS_PLANE | MS_ARRAY => multi(to),
+        _ => from == to && matches!(from, VOLUME | RECTANGLE),
+    }
+}
+
+impl Image {
+    fn layers(&self) -> u32 {
+        match self.target {
+            ROWS => self.h,
+            CUBE => 6,
+            PLANES | CUBES | MS_ARRAY => self.d,
+            _ => 1,
+        }
+    }
+}
+
+impl Sampling {
+    fn plain(&self) -> bool {
+        self.root | self.view | self.format | self.first | self.levels | self.layer | self.layers == 0
+    }
+
+    fn storage(&self, owner: u64) -> u64 {
+        if self.root == 0 { owner } else { self.root as u64 }
+    }
+
+    fn height(&self, row: &Image) -> u32 {
+        if self.root != 0 && row.target == ROWS && row.token != 0 { self.layers } else { row.h }
+    }
+
+    fn depth(&self, row: &Image) -> u32 {
+        if self.root == 0 || row.target == VOLUME || row.token == 0 { row.d }
+        else if matches!(self.view, PLANES | CUBES | MS_ARRAY) { self.layers }
+        else { 1 }
+    }
+
+    fn internal(&self, row: &Image) -> u32 {
+        if self.root == 0 || row.token == 0 { row.internal } else { self.format }
+    }
+
+    fn slice(&self, face: u32) -> u32 {
+        if self.root == 0 || !matches!(self.view, CUBE | PLANES | CUBES | MS_ARRAY | 0xde1
+            | MS_PLANE) { return 0; }
+        self.layer + if self.view == CUBE { face } else { 0 }
+    }
+}
+
+impl ImageBook {
+    fn alter(&mut self, owner: u64, key: u32) {
+        let i = self.index(owner, key);
+        self.images[i & (IMAGES - 1)].altered = 1;
+    }
+
+    fn define_storage(&mut self, owner: u64, key: u32, target: u32, f: u32, w: u32,
+        h: u32, d: u32, offset: u32, bytes: u32, blocks: u32)
+    {
+        self.define(owner, key, target, f, 0, w, h, d, offset, bytes);
+        let i = self.index(owner, key);
+        self.images[i & (IMAGES - 1)].blocks = blocks;
+    }
+
+    fn source(&self, owner: u64, key: u32) -> &Image {
+        let s = self.setting(owner);
+        if s.root == 0 { return self.image(owner, key); }
+        if key % 32 >= s.levels || key / 32 >= if s.view == CUBE { 6 } else { 1 } {
+            return &self.images[0];
+        }
+        let base = self.image(s.root as u64, 0);
+        let face = if base.target == CUBE { s.layer + key / 32 } else { 0 };
+        self.image(s.root as u64, face * 32 + s.first + key % 32)
+    }
+
+    fn valid_view(&self, s: &Sampling) -> bool {
+        if s.root == 0 { return s.plain(); }
+        let root = self.setting(s.root as u64);
+        let base = self.image(s.root as u64, 0);
+        if root.root != 0 || root.immutable > 14 || s.owner == s.root as u64 || s.immutable != root.immutable
+            || s.owner > u32::MAX as u64 || s.layer >= 256 || s.layers > 256
+            || s.samples != 0 || s.variable != 0 || !core::ptr::eq(self.setting(s.owner), s)
+            || (s.view == CUBES && s.layers % 6 != 0)
+            || (!matches!(s.view, CUBE | CUBES | ROWS | PLANES | MS_ARRAY) && s.layers != 1)
+            || !inside(s.first, s.levels, root.immutable) || s.levels == 0
+            || !inside(s.layer, s.layers, base.layers()) || s.layers == 0
+            || !view_target(base.target, s.view) || !can_reinterpret(base, s.format)
+            || (s.view == CUBE && s.layers != 6)
+            || (base.target == CUBE && !matches!(s.view, CUBE | 0xde1))
+        {
+            return false;
+        }
+        for i in 0..s.levels {
+            for face in 0..if s.view == CUBE { 6 } else { 1 } {
+                let row = self.source(s.owner, face * 32 + i);
+                if row.token == 0 || row.target != base.target || row.internal != base.internal
+                    || row.blocks != base.blocks || !inside(s.layer, s.layers, row.layers())
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+fn can_reinterpret(row: &Image, f: u32) -> bool {
+    if f == row.internal { return true; }
+    if matches!(f, 0x83f0..=0x83f3) || matches!(row.internal, 0x83f0..=0x83f3) {
+        return false;
+    }
+    let class = view_class(f);
+    class != 0 && class == view_class(row.internal)
+        && ((row.blocks != 0 && block_bytes(f) == row.blocks)
+            || (block_bytes(f) == 0 && model_width(f) == model_width(row.internal)
+                && (legacy_base(row.internal) == 0 || row.internal == 0x8058)))
+}
+
+pixels!(glTextureView(c, name: u32, target: u32, original: u32, f: u32,
+    first: u32, levels: u32, layer: u32, layers: u32), false, {
+    if name == 0 { return c.fail(INVALID_VALUE); }
+    let names = c.names();
+    let slot = names.find(TEX, c.group, name);
+    if slot == 0 || names.row(slot).target != 0 { return c.fail(INVALID_OPERATION); }
+    let src = names.row(names.find(TEX, c.group, original));
+    if src.target == 0 { return c.fail(INVALID_VALUE); }
+    let owner = src.serial as u64;
+    let s = names.book.setting(owner);
+    let base = names.book.source(owner, 0);
+    if s.immutable == 0 || base.token == 0 || !view_target(src.target, target)
+        || (s.internal(base) != f && (view_class(f) == 0
+            || view_class(f) != view_class(s.internal(base))))
+    {
+        return c.fail(INVALID_OPERATION);
+    }
+    let n = if s.root == 0 { s.immutable } else { s.levels };
+    let m = if s.root == 0 { base.layers() } else { s.layers };
+    if first >= n || layer >= m || (levels | layers) > i32::MAX as u32 {
+        return c.fail(INVALID_VALUE);
+    }
+    let count = levels.min(n - first);
+    let range = layers.min(m - layer);
+    if (target == CUBE && range != 6) || (target == CUBES && range % 6 != 0)
+        || (!matches!(target, CUBE | CUBES | ROWS | PLANES | MS_ARRAY) && range != 1)
+    {
+        return c.fail(INVALID_VALUE);
+    }
+    if matches!(target, CUBE | CUBES) && base.w != s.height(base) {
+        return c.fail(INVALID_OPERATION);
+    }
+    if count == 0 || range == 0 || !can_reinterpret(base, f)
+        || (base.target == CUBE && !matches!(target, CUBE | 0xde1))
+    {
+        return UNSUPPORTED;
+    }
+    let root = s.storage(owner) as u32;
+    let home = names.by_serial(TEX, root);
+    if home == 0 || names.row(home).refs >= SLOTS as u32 * 3 { return BAD_CONTEXT; }
+    let first = first + s.first;
+    let layer = layer + s.layer;
+    for i in 0..count {
+        for face in 0..if target == CUBE { 6 } else { 1 } {
+            let at = if base.target == CUBE { (layer + face) * 32 } else { 0 };
+            let row = names.book.image(root as u64, at + first + i);
+            if row.target != base.target || row.internal != base.internal
+                || row.blocks != base.blocks || !inside(layer, range, row.layers())
+            {
+                return BAD_CONTEXT;
+            }
+        }
+    }
+    let serial = names.row(slot).serial as u64;
+    if names.book.setting(serial).owner != 0 { return BAD_CONTEXT; }
+    let settings = &mut names.book.settings;
+    let Some(prior) = settings.iter().position(|v| v.owner == owner) else { return BAD_CONTEXT };
+    // Slot zero holds the defaults. Keep the free index relative to the whole table.
+    let mut free = 1;
+    while free < settings.len() && settings[free].owner != 0 { free += 1; }
+    if free == settings.len() { return CAPACITY; }
+    let pointer = settings.as_mut_ptr();
+    core::ptr::copy_nonoverlapping(pointer.add(prior), pointer.add(free), 1);
+    let dst = &mut *pointer.add(free);
+    dst.owner = serial;
+    dst.root = root;
+    dst.format = f;
+    dst.view = target;
+    dst.first = first;
+    dst.levels = count;
+    dst.layer = layer;
+    dst.layers = range;
+    dst.samples = 0;
+    dst.variable = 0;
+    names.edit(home).refs += 1;
+    names.edit(slot).target = target;
+    0
+});
+
+unsafe fn sample_storage(c: &mut Context, owner: u64, target: u32, samples: i32,
+    f: u32, w: u32, h: u32, d: u32, fixed: u32, immutable: bool) -> i32
+{
+    let proxy = matches!(target, 0x9101 | 0x9103);
+    let real = target & !1;
+    if !multi(real) || (proxy && immutable) || (real == MS_PLANE && d > 1 && d <= i32::MAX as u32)
+        || model_type(f) == 0 || compressed_internal(f)
+    {
+        return c.fail(INVALID_ENUM);
+    }
+    if samples <= 0 || w == 0 || h == 0 || d == 0 || !fits_image(real, w, h, d) {
+        return c.fail(INVALID_VALUE);
+    }
+    if samples > 4 { return c.fail(INVALID_OPERATION); }
+    if proxy { return 0; }
+    let book = &mut c.names().book;
+    if owner == 0 || book.setting(owner).immutable != 0 { return c.fail(INVALID_OPERATION); }
+    let bytes = image_size(real, f, w, h, d);
+    let Some(offset) = book.reserve(c.capacity(), bytes, 1) else { return CAPACITY };
+    let Some(s) = book.configure(owner) else { return CAPACITY };
+    s.immutable = immutable as u32;
+    s.samples = samples as u32;
+    s.variable = (fixed == 0) as u32;
+    blank_image(c.pixel_base() + offset as u64, f, bytes as u32);
+    book.erase(owner);
+    book.define(owner, 0, real, f, 0, w, h, d, offset, bytes as u32);
+    c.names().edit(c.group).first = 1;
+    0
+}
+
+macro_rules! multisampled {
+    ($entry:ident, $immutable:expr) => {
+        pixels!($entry(c, target: u32, samples: i32, f: u32, w: u32, h: u32, d: u32,
+            fixed: u32), false, {
+            let owner = c.texture_id(target);
+            sample_storage(c, owner, target, samples, f, w, h, d, fixed, $immutable)
+        });
+    };
+}
+
+multisampled!(glTexImageMultisample, false);
+multisampled!(glTexStorageMultisample, true);
+
+pixels!(glTextureStorageMultisample(c, name: u32, samples: i32, f: u32, w: u32,
+    h: u32, d: u32, fixed: u32), false, {
+    let Some((owner, target)) = c.named_texture(name) else { return c.fail(INVALID_OPERATION) };
+    if !multi(target) { return c.fail(INVALID_OPERATION); }
+    sample_storage(c, owner, target, samples, f, w, h, d, fixed, true)
+});
+
+fn on_blocks(at: u32, length: u32, bound: u32) -> bool {
+    at & 3 == 0 && (length & 3 == 0 || at + length == bound)
+}
+
+fn block_index(width: u32, height: u32, x: u32, y: u32, z: u32) -> u64 {
+    ((z as u64 * height.div_ceil(4) as u64 + (y / 4) as u64) * width.div_ceil(4) as u64)
+        + (x / 4) as u64
+}
+
+unsafe fn block_rows(base: u64, row: &Image, x: u32, y: u32, z: u32,
+    w: u32, h: u32, d: u32, mut packed: u64, read: bool)
+{
+    let bytes = w.div_ceil(4) * row.blocks;
+    for layer in z..z + d {
+        for j in 0..h.div_ceil(4) {
+            let at = base + block_index(row.w, row.h, x, y + j * 4, layer) * row.blocks as u64;
+            if read { duplicate(packed, at, bytes); } else { duplicate(at, packed, bytes); }
+            packed += bytes as u64;
+        }
+    }
+}
+
+unsafe fn block_upload(c: &mut Context, dims: u32, target: u32, named: u64, level: u32,
+    f: u32, x: u32, y: u32, z: u32, w: u32, h: u32, d: u32, border: u32, size: u32,
+    at: u64, room: u32, sub: bool) -> i32
+{
+    let real = texture_target(target);
+    let test = proxy(target);
+    let blocks = block_bytes(f);
+    let legacy = matches!(f, 0x83f0..=0x83f3);
+    if dims == 3 && test && target != 0x900b { return c.fail(INVALID_ENUM); }
+    if dims == 3 && !sub && (real == VOLUME || (matches!(real, PLANES | CUBES)
+        && (legacy || blocks == 0))) { return c.fail(INVALID_OPERATION); }
+    if !block_target(real) || dimensions(real) != dims || target == CUBE || (test && sub)
+        || (blocks == 0 && !(sub && dims == 3)) { return c.fail(INVALID_ENUM); }
+    let owner = if named != 0 { named } else { c.texture_id(target) };
+    if owner == 0 { return c.fail(INVALID_ENUM); }
+    let book = &c.catalog().book;
+    let key = image_key(target, level);
+    let s = book.setting(owner);
+    let old = book.source(owner, key);
+    if (s.root != 0 && s.view != real) || (s.root == 0 && old.token != 0
+        && old.target != if test { target } else { real }) { return BAD_CONTEXT; }
+    if sub && (old.token == 0 || s.internal(old) != f || blocks == 0) {
+        return c.fail(INVALID_OPERATION);
+    }
+    let fits = fits_image(real, w, h, d);
+    if level >= 14 || border != 0 || (w | h | d | size) > i32::MAX as u32
+        || (!fits && !test) || (sub && (!inside(x, w, old.w)
+            || !inside(y, h, old.h) || !inside(z, d, s.depth(old))))
+    {
+        return c.fail(INVALID_VALUE);
+    }
+    if !fits {
+        let slot = book.index(owner, key);
+        c.names().book.retire(slot);
+        return 0;
+    }
+    let bytes = stored_bytes(real, f, w, h, d, blocks);
+    let whole = on_blocks(x, w, old.w) && on_blocks(y, h, old.h);
+    if bytes != size as u64 || (sub && !whole && (!legacy || (x | y) & 3 != 0)) {
+        return c.fail(if sub && !legacy { INVALID_OPERATION } else { INVALID_VALUE });
+    }
+    if !sub && s.immutable != 0 { return c.fail(INVALID_OPERATION); }
+    if sub && !legacy && old.blocks == 0 { return c.fail(INVALID_OPERATION); }
+    let partial = sub && legacy && (!whole || old.blocks == 0);
+    if partial && (s.root != 0 || !legacy_level(real, f) || old.border != 0
+        || (old.blocks != 0 && book.settings.iter().any(|v|
+            v.owner != 0 && v.root != 0 && v.root as u64 == owner)))
+    {
+        return UNSUPPORTED;
+    }
+    let src = if test { 0 } else if c.phase != 0 {
+        if at != 0 && room != size { return BAD_CONTEXT; }
+        at
+    } else {
+        let status = c.check_pixels(false, at, room, bytes);
+        if status != 0 { return c.pixel_status(status); }
+        c.pixel_address(false, at)
+    };
+    if sub && (src == 0 || bytes == 0) { return 0; }
+    if sub && old.device != 0 && (c.list.mode != COMPILE || named != 0) { return NEED_PIXELS; }
+    let length = if test { 0 } else if partial { old.w * old.h * 4 }
+        else if sub { old.length } else { size };
+    let reuse = old.token != 0 && old.held == 0 && old.length == length
+        && (!partial || old.blocks == 0);
+    let reserve = if reuse { 0 } else { length };
+    let width = if sub { old.w } else { w };
+    let height = if sub { old.h } else { h };
+    let depth = if sub { old.d } else { d };
+    let auto = !test && named == 0 && s.get(real, 0x8191) != 0.0
+        && s.get(real, 0x813c) == level as f64;
+    let steps = if auto { chain_steps(real, width, height, depth)
+        .min((s.get(real, 0x813d) - level as f64) as u32) } else { 0 };
+    if steps != 0 && (!legacy_level(real, f) || s.root != 0 || book.settings.iter().any(|v|
+        v.owner != 0 && v.root != 0 && v.root as u64 == owner)) { return UNSUPPORTED; }
+    let total = reserve as u64 + chain_size(real, f, width, height, depth, 1, steps);
+    let space = if !test && c.list.mode == COMPILE && named == 0 { 0 } else {
+        let Some(next) = book.reserve(c.capacity(), total, 1 + steps) else { return CAPACITY };
+        next
+    };
+    let offset = if reuse { old.offset } else { space };
+    let root = s.storage(owner);
+    let into = if sub { old.key } else { key };
+    let t = if test { target } else if sub { old.target } else { real };
+    let stored = if sub { old.internal } else { f };
+    let slice = if t == CUBE { 0 } else { s.slice(face_of(target)) };
+    if sub && !inside(slice + z, d, old.d) { return BAD_CONTEXT; }
+    if !test && c.list.mode != 0 && named == 0 {
+        let n = if src == 0 { 0 } else { size };
+        let block = c.room_for(n as u64);
+        if block < 0 { return block; }
+        let saved = c.save_data(Op::Compressed as u32, block as u32, n);
+        if saved != 0 {
+            let v = c.tail();
+            v[0] = dims as f64;
+            v[1] = target as f64;
+            v[2] = level as f64;
+            v[3] = f as f64;
+            v[4] = x as f64;
+            v[5] = y as f64;
+            v[6] = z as f64;
+            v[7] = w as f64;
+            v[8] = h as f64;
+            v[9] = d as f64;
+            v[10] = size as f64;
+            v[11] = sub as u32 as f64;
+            duplicate(saved, src, n);
+        }
+        if c.list.mode == COMPILE { return 0; }
+    }
+    if length != 0 && c.phase != TRIAL {
+        let dst = c.pixel_base() + offset as u64;
+        if sub {
+            let row = c.catalog().book.image(root, into);
+            let previous = c.pixel_base() + row.offset as u64;
+            if partial {
+                if row.blocks != 0 { expand_blocks(previous, dst, width, height, f); }
+                else if !reuse { duplicate(dst, previous, length); }
+                for j in 0..h {
+                    for i in 0..w {
+                        let p = decoded_at(src, w, h, blocks, f, i, j, 0);
+                        put_word(dst, (y + j) * width + x + i, p);
+                    }
+                }
+            } else {
+                if !reuse { duplicate(dst, previous, length); }
+                block_rows(dst, row, x, y, slice + z, w, h, d, src, false);
+            }
+        } else if src == 0 { write_bytes(dst as *mut u8, 0, length as usize); }
+        else { duplicate(dst, src, length); }
+    }
+    c.names().book.define_storage(root, into, t, stored, width, height, depth, offset,
+        length, if partial { 0 } else { blocks });
+    if sub && legacy { c.names().book.alter(root, into); }
+    make_chain(c, root, into, t, stored, width, height, depth, 1, steps,
+        c.pixel_base() + offset as u64, space + reserve);
+    if !test { c.names().edit(c.group).first = 1; }
+    0
+}
+
+call!(glCompressedTexImage1DARB(c, _target: u32), false, { c.fail(INVALID_ENUM) });
+call!(glCompressedTexSubImage1DARB(c, _target: u32), false, { c.fail(INVALID_ENUM) });
+pixels!(glCompressedTexImage2DARB(c, t: u32, level: u32, f: u32, w: u32, h: u32,
+    border: u32, size: u32, lo: u32, hi: u32, room: u32), false, {
+    block_upload(c, 2, t, 0, level, f, 0, 0, 0, w, h, 1, border, size, address(lo, hi),
+        room, false)
+});
+pixels!(glCompressedTexImage3DARB(c, t: u32, level: u32, f: u32, w: u32, h: u32,
+    d: u32, border: u32, size: u32, lo: u32, hi: u32, room: u32), false, {
+    block_upload(c, 3, t, 0, level, f, 0, 0, 0, w, h, d, border, size, address(lo, hi),
+        room, false)
+});
+pixels!(glCompressedTexSubImage2DARB(c, t: u32, level: u32, x: u32, y: u32,
+    w: u32, h: u32, f: u32, size: u32, lo: u32, hi: u32, room: u32), false, {
+    block_upload(c, 2, t, 0, level, f, x, y, 0, w, h, 1, 0, size, address(lo, hi), room, true)
+});
+pixels!(glCompressedTexSubImage3DARB(c, t: u32, level: u32, x: u32, y: u32, z: u32,
+    w: u32, h: u32, d: u32, f: u32, size: u32, lo: u32, hi: u32, room: u32), false, {
+    block_upload(c, 3, t, 0, level, f, x, y, z, w, h, d, 0, size, address(lo, hi), room, true)
+});
+pixels!(compressedTextureSubImage(c, dims: u32, name: u32, level: u32, x: u32, y: u32,
+    z: u32, w: u32, h: u32, d: u32, f: u32, size: u32, lo: u32, hi: u32, room: u32), false, {
+    let Some((owner, mut t)) = c.named_texture(name) else { return c.fail(INVALID_OPERATION) };
+    if t == CUBE && dims == 3 {
+        if z >= 6 || d == 0 || d > 6 - z { return c.fail(INVALID_VALUE); }
+        if d != 1 { return UNSUPPORTED; }
+        t = 0x8515 + z;
+    } else if !block_target(t) || dimensions(t) != dims || t == CUBE {
+        return c.fail(INVALID_OPERATION);
+    }
+    let dims = dimensions(t);
+    block_upload(c, dims, t, owner, level, f, x, y, if dims == 2 { 0 } else { z },
+        w, h, if dims == 2 { 1 } else { d }, 0, size, address(lo, hi), room, true)
+});
+
+unsafe fn block_read(c: &mut Context, mode: u32, name: u32, level: u32,
+    x: u32, y: u32, z: u32, width: u32, height: u32, depth: u32, size: i32,
+    at: u64, room: u32) -> i32
+{
+    let named = mode != BOUND_READ;
+    let boxed = mode == BOX_READ;
+    let owner;
+    let t;
+    if named {
+        let Some((serial, target)) = c.named_texture(name) else {
+            return c.fail(if boxed { INVALID_VALUE } else { INVALID_OPERATION });
+        };
+        owner = serial;
+        t = target;
+    } else {
+        t = name;
+        owner = c.texture_id(t);
+        if t == CUBE || proxy(t) { return c.fail(INVALID_OPERATION); }
+    }
+    if named && level >= 14 { return c.fail(INVALID_VALUE); }
+    let book = &c.catalog().book;
+    let s = book.setting(owner);
+    let base = book.source(owner, image_key(t, level));
+    let f = s.internal(base);
+    let blocks = block_bytes(f);
+    if blocks == 0 || (base.blocks == 0 && !matches!(f, 0x83f0..=0x83f3)) {
+        return c.fail(INVALID_OPERATION);
+    }
+    if (s.root != 0 && s.view != texture_target(t))
+        || (s.root == 0 && base.target != texture_target(t)) { return BAD_CONTEXT; }
+    let cube = t == CUBE;
+    let layers = if cube { 6 } else { s.depth(base) };
+    let w = if boxed { width } else { base.w };
+    let h = if boxed { height } else { base.h };
+    let d = if boxed { depth } else { layers };
+    if !inside(x, w, base.w) || !inside(y, h, base.h) || !inside(z, d, layers)
+        || !on_blocks(x, w, base.w) || !on_blocks(y, h, base.h)
+    {
+        return c.fail(INVALID_VALUE);
+    }
+    let bytes = stored_bytes(t, f, w, h, d, blocks);
+    if named && (size < 0 || bytes > size as u64) { return c.fail(INVALID_OPERATION); }
+    if bytes == 0 { return 0; }
+    let count = if cube { d } else { 1 };
+    let face_bytes = bytes / count.max(1) as u64;
+    let first = if cube { z } else { face_of(t) };
+    for face in first..first + count {
+        let row = book.source(owner, face * 32 + level);
+        if row.token == 0 || row.blocks != base.blocks || s.internal(row) != f
+            || row.w != base.w || row.h != base.h || proxy(row.target)
+            || row.target != base.target || row.d != base.d
+        {
+            return c.fail(INVALID_OPERATION);
+        }
+        if row.device != 0 { return NEED_PIXELS; }
+        if row.altered != 0 && !named { return c.fail(INVALID_OPERATION); }
+        if row.blocks == 0 && !named && !legacy_level(row.target, f) { return UNSUPPORTED; }
+    }
+    let status = c.check_pixels(true, at, room, bytes);
+    if status != 0 { return c.pixel_status(status); }
+    let mut dst = c.pack_at(at);
+    if dst == 0 { return 0; }
+    for face in first..first + count {
+        let book = &c.catalog().book;
+        let row = book.source(owner, face * 32 + level);
+        let slice = if row.target == CUBE { 0 } else if cube { book.setting(owner).slice(face) }
+            else { book.setting(owner).slice(0) + z };
+        let src = c.pixel_base() + row.offset as u64;
+        let depth = if cube { 1 } else { d };
+        if row.blocks != 0 && row.altered == 0 {
+            block_rows(src, row, x, y, slice, w, h, depth, dst, true);
+        } else if named {
+            write_bytes(dst as *mut u8, 0, face_bytes as usize);
+        } else {
+            encode_s3tc(src, dst, row.w, row.h, f);
+        }
+        dst += face_bytes;
+    }
+    bytes as i32
+}
+
+pixels!(glGetCompressedTexImageARB(c, t: u32, level: u32, lo: u32, hi: u32,
+    room: u32), false, {
+    block_read(c, BOUND_READ, t, level, 0, 0, 0, 0, 0, 0, 0, address(lo, hi), room)
+});
+pixels!(glGetCompressedTextureImage(c, name: u32, level: u32, size: i32, lo: u32,
+    hi: u32, room: u32), false, {
+    block_read(c, NAMED_READ, name, level, 0, 0, 0, 0, 0, 0, size, address(lo, hi), room)
+});
+pixels!(glGetCompressedTextureSubImage(c, name: u32, level: u32, x: u32, y: u32,
+    z: u32, w: u32, h: u32, d: u32, size: i32, lo: u32, hi: u32, room: u32), false, {
+    block_read(c, BOX_READ, name, level, x, y, z, w, h, d, size, address(lo, hi), room)
+});
+
+// Keep the palette in scalar lanes. Interpolation precedes the conversion
+// to bytes, including for the six-bit green channel.
+fn colour565(a: u32, b: u32, lane: u32, index: u32, four: bool) -> u32 {
+    let shift = if lane == 0 { 11 } else if lane == 1 { 5 } else { 0 };
+    let max = if lane == 1 { 63 } else { 31 };
+    let x = (a >> shift) & max;
+    let y = (b >> shift) & max;
+    let (n, d) = match index {
+        0 => (x, max),
+        1 => (y, max),
+        2 if four => (2 * x + y, 3 * max),
+        2 => (x + y, 2 * max),
+        _ if four => (x + 2 * y, 3 * max),
+        _ => return 0,
+    };
+    (n * 255 + d / 2) / d.max(1)
+}
+
+fn alpha_level(a: i32, b: i32, i: i32, signed: bool) -> u32 {
+    let n = if a > b { 7 } else { 5 };
+    let v = if i == 0 { a } else if i == 1 { b }
+        else if i > n { if i == 6 { 0 } else { return 255 } }
+        else { ((n + 1 - i) * a + (i - 1) * b + n / 2) / n };
+    if signed { (v.max(0) as u32 * 255 + 63) / 127 } else { v as u32 }
+}
+
+fn alpha_byte(bits: u64, i: u32, signed: bool) -> u32 {
+    let endpoint = |byte: u8| if signed { (byte as i8 as i32).max(-127) } else { byte as i32 };
+    alpha_level(endpoint(bits as u8), endpoint((bits >> 8) as u8),
+        ((bits >> (16 + i * 3)) & 7) as i32, signed)
+}
+
+unsafe fn decode_block(src: u64, row: &Image, f: u32, x: u32, y: u32, z: u32) -> u32 {
+    decoded_at(src, row.w, row.h, row.blocks, f, x, y, z)
+}
+
+unsafe fn expand_blocks(src: u64, dst: u64, w: u32, h: u32, f: u32) {
+    for y in 0..h {
+        for x in 0..w {
+            put_word(dst, y * w + x, decoded_at(src, w, h, block_bytes(f), f, x, y, 0));
+        }
+    }
+}
+
+unsafe fn decoded_at(src: u64, w: u32, h: u32, blocks: u32, f: u32,
+    x: u32, y: u32, z: u32) -> u32
+{
+    let block = src + block_index(w, h, x, y, z) * blocks as u64;
+    let i = (y & 3) * 4 + (x & 3);
+    if matches!(f, 0x8e8c | 0x8e8d) { return bc7(block, i); }
+    if matches!(f, 0x8e8e | 0x8e8f) { return bc6(block, i, f == 0x8e8e); }
+    let first = read_unaligned(block as *const u64);
+    if matches!(f, 0x8dbb..=0x8dbe) {
+        let signed = f & 1 == 0;
+        let r = alpha_byte(first, i, signed);
+        let g = if blocks == 8 { 0 } else {
+            alpha_byte(read_unaligned((block + 8) as *const u64), i, signed)
+        };
+        return 0xff00_0000 | g << 8 | r;
+    }
+    let bits = if blocks == 8 { first } else { read_unaligned((block + 8) as *const u64) };
+    let a = bits as u16 as u32;
+    let b = (bits >> 16) as u16 as u32;
+    let which = (bits >> (32 + 2 * i)) as u32 & 3;
+    let four = blocks == 16 || a > b;
+    let alpha = match f {
+        0x83f2 | 0x8c4e => ((first >> (4 * i)) as u32 & 15) * 17,
+        0x83f3 | 0x8c4f => alpha_byte(first, i, false),
+        0x83f0 => 255,
+        _ if !four && which == 3 => 0,
+        _ => 255,
+    };
+    colour565(a, b, 0, which, four) | colour565(a, b, 1, which, four) << 8
+        | colour565(a, b, 2, which, four) << 16 | alpha << 24
+}
+
+unsafe fn block_lane(c: &Context, rgba: u32, k: u32, named: bool) -> f64 {
+    let value = ((rgba >> (k * 8)) & 255) as f64 / 255.0;
+    if named { value } else { c.transferred(value, k) }
+}
+
+// Legacy TexImage stores decoded texels. Its bound compressed getter chooses
+// endpoints along the covariance axis, then tries one least-squares adjustment.
+fn pack565(r: i32, g: i32, b: i32) -> u32 {
+    let field = |v: i32, max: u32| (v.clamp(0, 255) as u32 * max + 127) / 255;
+    field(r, 31) << 11 | field(g, 63) << 5 | field(b, 31)
+}
+
+unsafe fn block_pixel(src: u64, w: u32, h: u32, x: u32, y: u32, i: u32) -> u32 {
+    let col = (x + (i & 3)).min(w - 1);
+    let line = (y + i / 4).min(h - 1);
+    get_word(src, line * w + col)
+}
+
+fn channel_byte(v: u32, k: u32) -> i32 { ((v >> (8 * k)) & 255) as i32 }
+
+unsafe fn endpoints(src: u64, w: u32, h: u32, x: u32, y: u32, punch: bool) -> u32 {
+    let mut n = 0i32;
+    let (mut r, mut g, mut b) = (0, 0, 0);
+    for i in 0..16 {
+        let p = block_pixel(src, w, h, x, y, i);
+        if punch && p >> 31 == 0 { continue; }
+        n += 1;
+        r += channel_byte(p, 0);
+        g += channel_byte(p, 1);
+        b += channel_byte(p, 2);
+    }
+    if n <= 0 { return 0; }
+    r /= n;
+    g /= n;
+    b /= n;
+    let (mut rr, mut gg, mut bb, mut rg, mut rb, mut gb) = (0i32, 0i32, 0i32, 0i32, 0i32, 0i32);
+    for i in 0..16 {
+        let p = block_pixel(src, w, h, x, y, i);
+        if punch && p >> 31 == 0 { continue; }
+        let dr = channel_byte(p, 0) - r;
+        let dg = channel_byte(p, 1) - g;
+        let db = channel_byte(p, 2) - b;
+        rr += dr * dr;
+        gg += dg * dg;
+        bb += db * db;
+        rg += dr * dg;
+        rb += dr * db;
+        gb += dg * db;
+    }
+    let (mut u, mut v, mut t) = if rr >= gg && rr >= bb { (rr, rg, rb) }
+        else if gg >= bb { (rg, gg, gb) } else { (rb, gb, bb) };
+    for pass in 0..4 {
+        let scale = (u.abs().max(v.abs()).max(t.abs()) / 256 + 1).max(1);
+        u /= scale;
+        v /= scale;
+        t /= scale;
+        if pass != 3 {
+            (u, v, t) = (u * rr + v * rg + t * rb, u * rg + v * gg + t * gb,
+                u * rb + v * gb + t * bb);
+        }
+    }
+    let (mut low, mut high) = (i32::MAX, i32::MIN);
+    let mut pair = 0;
+    for i in 0..16 {
+        let p = block_pixel(src, w, h, x, y, i);
+        if punch && p >> 31 == 0 { continue; }
+        let r = channel_byte(p, 0);
+        let g = channel_byte(p, 1);
+        let b = channel_byte(p, 2);
+        let along = r * u + g * v + b * t;
+        if along < low {
+            low = along;
+            pair = (pair & 0xffff0000) | pack565(r, g, b);
+        }
+        if along > high {
+            high = along;
+            pair = (pair & 65535) | pack565(r, g, b) << 16;
+        }
+    }
+    pair
+}
+
+unsafe fn match_indices(src: u64, w: u32, h: u32, x: u32, y: u32, pair: u32,
+    four: bool, punch: bool) -> u64
+{
+    let mut indices = 0u32;
+    let mut error = 0;
+    for i in 0..16 {
+        let p = block_pixel(src, w, h, x, y, i);
+        if punch && p >> 31 == 0 { indices |= 3 << (2 * i); continue; }
+        let mut least = i32::MAX;
+        let mut choice = 0;
+        for entry in 0..if four { 4 } else { 3 } {
+            let mut distance = 0;
+            for k in 0..3 {
+                let v = colour565(pair >> 16, pair, k, entry, four) as i32 - channel_byte(p, k);
+                distance += v * v;
+            }
+            if distance < least { least = distance; choice = entry; }
+        }
+        error += least;
+        indices |= choice << (2 * i);
+    }
+    address(indices, error as u32)
+}
+
+unsafe fn refined_pair(src: u64, w: u32, h: u32, x: u32, y: u32, indices: u32) -> u32 {
+    let (mut aa, mut ab, mut bb) = (0, 0, 0);
+    let (mut r, mut g, mut b, mut u, mut v, mut t) = (0, 0, 0, 0, 0, 0);
+    for i in 0..16 {
+        let p = block_pixel(src, w, h, x, y, i);
+        let index = (indices >> (2 * i)) & 3;
+        let left = if index == 0 { 3 } else if index == 1 { 0 } else { 4 - index as i32 };
+        let right = 3 - left;
+        aa += left * left;
+        ab += left * right;
+        bb += right * right;
+        r += left * channel_byte(p, 0);
+        g += left * channel_byte(p, 1);
+        b += left * channel_byte(p, 2);
+        u += right * channel_byte(p, 0);
+        v += right * channel_byte(p, 1);
+        t += right * channel_byte(p, 2);
+    }
+    let det: i32 = aa * bb - ab * ab;
+    if det <= 0 { return 0; }
+    let fit = |p: i32, q: i32, d: i32| (p * d - q * ab) * 3 / det;
+    let a = pack565(fit(r, u, bb), fit(g, v, bb), fit(b, t, bb));
+    let b = pack565(fit(u, r, aa), fit(v, g, aa), fit(t, b, aa));
+    a.max(b) << 16 | a.min(b)
+}
+
+unsafe fn encode_s3tc(src: u64, mut dst: u64, w: u32, h: u32, f: u32) {
+    for by in 0..h.div_ceil(4) {
+        for bx in 0..w.div_ceil(4) {
+            let x = bx * 4;
+            let y = by * 4;
+            let mut low = 255;
+            let mut high = 0;
+            for i in 0..16 {
+                let alpha = channel_byte(block_pixel(src, w, h, x, y, i), 3);
+                low = low.min(alpha);
+                high = high.max(alpha);
+            }
+            let dxt1 = f < 0x83f2;
+            let punch = dxt1 && low < 128;
+            let mut pair = endpoints(src, w, h, x, y, punch);
+            if (pair >> 16 < pair & 65535) != punch { pair = pair.rotate_left(16); }
+            let four = !punch && (!dxt1 || pair >> 16 > pair & 65535);
+            let mut best = match_indices(src, w, h, x, y, pair, four, punch);
+            if four && best >> 32 != 0 {
+                let next = refined_pair(src, w, h, x, y, best as u32);
+                if next >> 16 != next & 65535 {
+                    let trial = match_indices(src, w, h, x, y, next, true, false);
+                    if trial >> 32 < best >> 32 { best = trial; pair = next; }
+                }
+            }
+            if !dxt1 {
+                let mut bits = if f == 0x83f2 { 0 } else { (low * 256 + high) as u64 };
+                for i in 0..16 {
+                    let a = channel_byte(block_pixel(src, w, h, x, y, i), 3);
+                    if f == 0x83f2 {
+                        bits |= (((a * 15 + 127) / 255) as u64) << (4 * i);
+                    } else {
+                        let mut least = 256;
+                        let mut choice = 0;
+                        for k in 0..8 {
+                            let delta = (a - alpha_level(high, low, k, false) as i32).abs();
+                            if delta < least { least = delta; choice = k; }
+                        }
+                        bits |= (choice as u64) << (16 + i * 3);
+                    }
+                }
+                write_unaligned(dst as *mut u64, bits);
+                dst += 8;
+            }
+            put_word(dst, 0, pair.rotate_left(16));
+            put_word(dst, 1, best as u32);
+            dst += 8;
+        }
+    }
+}
+
+fn norm3(x: f64, y: f64, z: f64) -> f64 {
+    let max = x.abs().max(y.abs()).max(z.abs());
+    if max == 0.0 || !max.is_finite() { return max; }
+    let x = x / max;
+    let y = y / max;
+    let z = z / max;
+    let a = x * x;
+    let b = y * y;
+    let sum = a + b;
+    core::f64::math::sqrt(sum + (z * z - ((sum - a) - b))) * max
+}
+
+fn divisor(x: f64) -> f64 { if x == 0.0 { 1.0 } else { x } }
+
+// Material and spot exponents are nonnegative and bounded by 128. Binary
+// fractions use successive square roots, with no imported math functions.
+fn light_power(x: f64, exponent: f64) -> f64 {
+    if exponent == 0.0 { return 1.0; }
+    if x == 0.0 || x == 1.0 { return x; }
+    let mut n = exponent as u32;
+    let mut v = x;
+    let mut result = 1.0;
+    while n != 0 {
+        if n & 1 != 0 { result *= v; }
+        v *= v;
+        n >>= 1;
+    }
+    let mut fraction = exponent - exponent as u32 as f64;
+    let mut v = x;
+    for _ in 0..64 {
+        if fraction == 0.0 { break; }
+        v = core::f64::math::sqrt(v);
+        fraction *= 2.0;
+        if fraction >= 1.0 { result *= v; fraction -= 1.0; }
+    }
+    result
+}
+
+fn raster_light(s: &mut Server, attr: &Attributes, m: &Matrix, eye: &Vector, precise: bool) {
+    let (a, b, c) = (m[0], m[4], m[8]);
+    let (d, e, f) = (m[1], m[5], m[9]);
+    let (g, h, i) = (m[2], m[6], m[10]);
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    let [x, y, z] = attr.normal;
+    let (mut nx, mut ny, mut nz) = if det == 0.0 { (x, y, z) } else {
+        ((e*i-f*h)/det*x + (f*g-d*i)/det*y + (d*h-e*g)/det*z,
+         (c*h-b*i)/det*x + (a*i-c*g)/det*y + (b*g-a*h)/det*z,
+         (b*f-c*e)/det*x + (c*d-a*f)/det*y + (a*e-b*d)/det*z)
+    };
+    if s.normalize | s.rescale != 0 {
+        let n = divisor(norm3(nx, ny, nz));
+        nx /= n;
+        ny /= n;
+        nz /= n;
+    }
+    let w = divisor(eye[3]);
+    let (px, py, pz) = (eye[0] / w, eye[1] / w, eye[2] / w);
+    let mode = if s.color_material == 0 { 0 } else { s.material_mode };
+    let mat = &s.materials[0];
+    let amb = if matches!(mode, 0x1200 | 0x1602) { &attr.color } else { &mat.ambient };
+    let diff = if matches!(mode, 0x1201 | 0x1602) { &attr.color } else { &mat.diffuse };
+    let emit = if mode == 0x1600 { &attr.color } else { &mat.emission };
+    let spec = if mode == 0x1202 { &attr.color } else { &mat.specular };
+    for k in 0..3 {
+        let mut colour = emit[k] + s.model_ambient[k] * amb[k];
+        let mut highlight = 0.0;
+        for (number, light) in s.sources.iter().enumerate() {
+            if s.lights & (1 << number) == 0 { continue; }
+            let [x, y, z, w] = light.position;
+            let (x, y, z) = if w == 0.0 { (x, y, z) } else { (x/w-px, y/w-py, z/w-pz) };
+            let distance = norm3(x, y, z);
+            let mut scale = if w == 0.0 { 1.0 } else {
+                1.0 / (light.constant + light.linear * distance
+                    + light.quadratic * distance * distance)
+            };
+            let n = divisor(distance);
+            let (x, y, z) = (x/n, y/n, z/n);
+            if light.cutoff != 180.0 {
+                let [u, v, t, _] = light.direction;
+                let n = divisor(norm3(u, v, t));
+                let cosine = -(x * (u/n) + y * (v/n) + z * (t/n));
+                let angle = light.cutoff * core::f64::consts::PI / 180.0;
+                let cutoff = circular(angle, precise).1;
+                scale *= if cosine < cutoff { 0.0 } else {
+                    light_power(cosine.max(0.0), light.exponent)
+                };
+            }
+            let dot = (nx*x + ny*y + nz*z).max(0.0);
+            colour += scale * (light.ambient[k] * amb[k] + dot * light.diffuse[k] * diff[k]);
+            if dot > 0.0 && s.control != 0x81fa {
+                let n = divisor(norm3(px, py, pz));
+                let (u, v, t) = if s.local_viewer == 0 { (x, y, z + 1.0) }
+                    else { (x - px/n, y - py/n, z - pz/n) };
+                let n = divisor(norm3(u, v, t));
+                let cos = (nx * (u/n) + ny * (v/n) + nz * (t/n)).max(0.0);
+                highlight += scale * light_power(cos, mat.shininess) * light.specular[k] * spec[k];
+            }
+        }
+        s.raster_color[k] = unit(colour + highlight);
+    }
+    s.raster_color[3] = unit(diff[3]);
+}
+
+listed!(glBitmap(c, w: i32, h: i32, _x: f64, _y: f64, dx: f64, dy: f64), true, {
+    if w < 0 || h < 0 { return c.fail(INVALID_VALUE); }
+    if c.server.raster_valid != 0 {
+        c.server.raster[0] += dx;
+        c.server.raster[1] += dy;
+    }
+    0
+});
+listed!(glAccum(_c, _operation: u32, _value: f64), true, { 0 });
+
+fn compare_pixel(func: u32, a: f64, b: f64) -> bool {
+    match func {
+        0x200 => false,
+        0x201 => a < b,
+        0x202 => a == b,
+        0x203 => a <= b,
+        0x204 => a > b,
+        0x205 => a != b,
+        0x206 => a >= b,
+        _ => true,
+    }
+}
+
+fn blend_weight(f: u32, a: f64, b: f64, sa: f64, da: f64, alpha: bool) -> f64 {
+    match f {
+        0 => 0.0,
+        0x300 => a,
+        0x301 => 1.0 - a,
+        0x302 => sa,
+        0x303 => 1.0 - sa,
+        0x304 => da,
+        0x305 => 1.0 - da,
+        0x306 => b,
+        0x307 => 1.0 - b,
+        0x308 if !alpha => sa.min(1.0 - da),
+        _ => 1.0,
+    }
+}
+
+fn logic_byte(op: u32, a: u32, b: u32) -> u32 {
+    let bits = op & 15;
+    ((0u32.wrapping_sub(bits & 1) & a & b)
+        | (0u32.wrapping_sub((bits >> 1) & 1) & a & !b)
+        | (0u32.wrapping_sub((bits >> 2) & 1) & !a & b)
+        | (0u32.wrapping_sub(bits >> 3) & !a & !b)) & 255
+}
+
+fn fog_fraction(s: &Server) -> f64 {
+    if s.fog == 0 { return 1.0; }
+    if s.fog_mode == 0x2601 {
+        if s.fog_start == s.fog_end { return 1.0; }
+        return unit((s.fog_end - s.raster_distance) / (s.fog_end - s.fog_start));
+    }
+    let x = s.fog_density * s.raster_distance;
+    let x = if s.fog_mode == 0x801 { x * x } else { x };
+    if x > 745.0 { return 0.0; }
+    if x <= 0.0 { return 1.0; }
+    let n = integer(x * core::f64::consts::LOG2_E) as u32;
+    let r = n as f64 * core::f64::consts::LN_2 - x;
+    let mut p = 1.0;
+    for i in (1..=15).rev() { p = 1.0 + r * p / i as f64; }
+    p * f64::from_bits((1023u64.saturating_sub(n as u64)) << 52)
+}
+
+fn pixel_mask(s: &Server, x: u32, y: u32) -> bool {
+    if s.scissor_test == 0 { return true; }
+    let [left, bottom, width, height] = s.scissor;
+    let x = x as i64 - left as i64;
+    let y = y as i64 - bottom as i64;
+    x >= 0 && y >= 0 && x < width as i64 && y < height as i64
+}
+
+fn bgra_lane(k: u32) -> u32 { if k == 3 { 3 } else { 2 - k } }
+
+unsafe fn fragment(c: &Context, frame: u64, x: u32, y: u32, rgba: u32) {
+    let s = &c.server;
+    if !pixel_mask(s, x, y) { return; }
+    let index = (c.frame_height - y - 1) * c.frame_width + x;
+    let dst = frame + index as u64 * 4;
+    if s.depth_test != 0 && c.depth_bits != 0 {
+        let depth = dst + c.frame_width as u64 * c.frame_height as u64 * 4;
+        let old = read_unaligned(depth as *const f32);
+        if !compare_pixel(s.depth_func, s.raster[2], old as f64) { return; }
+        if s.depth_mask != 0 { write_unaligned(depth as *mut f32, s.raster[2] as f32); }
+    }
+    let old = read_unaligned(dst as *const u32);
+    let sa = (rgba >> 24) as f64 / 255.0;
+    let da = (old >> 24) as f64 / 255.0;
+    for k in 0..4 {
+        if s.color_mask[k as usize & 3] == 0 { continue; }
+        let slot = bgra_lane(k);
+        let a = channel_byte(rgba, k) as u32;
+        let b = channel_byte(old, slot) as u32;
+        let v = if s.color_logic != 0 { logic_byte(s.logic_op, a, b) }
+            else if s.blend != 0 {
+                let x = a as f64 / 255.0;
+                let y = b as f64 / 255.0;
+                let src = blend_weight(s.src, x, y, sa, da, k == 3);
+                let dst = blend_weight(s.dst, x, y, sa, da, k == 3);
+                integer((a as f64 * src + b as f64 * dst).min(255.0)) as u32
+            } else { a };
+        *((dst + slot as u64) as *mut u8) = v as u8;
+    }
+}
+
+unsafe fn frame_valid(c: &Context, frame: u64, room: u32, depth: bool) -> i32 {
+    let status = check_frame(c, frame, room);
+    if status != 0 { return status; }
+    let bytes = c.frame_width as u64 * c.frame_height as u64 * 4;
+    if depth && c.depth_bits != 0 && !guest_grant(c, frame, room, bytes * 2) {
+        return BAD_OUTPUT;
+    }
+    0
+}
+
+unsafe fn draw_pixels(c: &mut Context, x: i32, y: i32, w: u32, h: u32, format: u32,
+    ty: u32, src: u64, room: u32, frame: u64, frame_room: u32, copy: bool, raw: bool) -> i32
+{
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    if (w | h) > i32::MAX as u32 { return c.fail(INVALID_VALUE); }
+    if copy && format != 0x1800 {
+        if matches!(format, 0x1801 | 0x1802) { return 0; }
+        return c.fail(INVALID_ENUM);
+    }
+    if !copy && (matches!(format, 0x1900..=0x1902) || (!raw && src == 0)) { return 0; }
+    let s = &c.server;
+    if s.raster_valid > 1 { return BAD_CONTEXT; }
+    if w == 0 || h == 0 || s.raster_valid == 0 { return 0; }
+    if c.objects.draw.serial != 0 { return UNSUPPORTED; }
+    let pixel = if raw { pixel_width(format, ty) } else { 4 };
+    let general = !legacy_layout(format, ty);
+    if raw {
+        let error = transfer_error(RGBA, format, ty, !general);
+        if error != 0 { return c.fail(error); }
+    }
+    let bytes = if raw { c.client.extent(false, general, w, h, 1, pixel) }
+        else { w as u64 * h as u64 * 4 };
+    let src = if raw {
+        let check = c.check_pixels(false, src, room, bytes);
+        if check != 0 { return c.pixel_status(check); }
+        c.pixel_address(false, src)
+    } else {
+        if !guest_grant(c, src, room, bytes) { return BAD_OUTPUT; }
+        src
+    };
+    if src == 0 { return 0; }
+    let status = frame_valid(c, frame, frame_room, s.depth_test != 0);
+    if status != 0 { return status; }
+    let frame_bytes = c.frame_width as u64 * c.frame_height as u64
+        * if s.depth_test != 0 && c.depth_bits != 0 { 8 } else { 4 };
+    if src < frame + frame_bytes && frame < src + bytes { return BAD_OUTPUT; }
+    let zx = s.transfer[6];
+    let zy = s.transfer[7];
+    if !zx.is_finite() || !zy.is_finite() || zx == 0.0 || zy == 0.0 { return 0; }
+    let fog = fog_fraction(s);
+    if copy {
+        // Snapshot all the source rows before touching the first destination pixel.
+        for j in 0..h {
+            for i in 0..w {
+                let fx = x as i64 + i as i64;
+                let fy = y as i64 + j as i64;
+                let mut rgba = 0;
+                if fx >= 0 && fy >= 0 && fx < c.frame_width as i64 && fy < c.frame_height as i64 {
+                    let p = get_word(frame, (c.frame_height - 1 - fy as u32) * c.frame_width
+                        + fx as u32);
+                    rgba = (p & 0xff00ff00) | ((p & 255) << 16) | ((p >> 16) & 255);
+                }
+                put_word(src, j * w + i, rgba);
+            }
+        }
+    }
+    let edge = |p: f64, step: f64, i: u32, bound: u32| ((p + i as f64 * step) as u32).min(bound);
+    for j in 0..h {
+        let y0 = edge(s.raster[1], zy, j, c.frame_height);
+        let y1 = edge(s.raster[1], zy, j + 1, c.frame_height);
+        if y0 == y1 { continue; }
+        let line = src + if raw { c.client.row_start(false, general, w, h, pixel, j, 0) }
+            else { (j * w * 4) as u64 };
+        for i in 0..w {
+            let x0 = edge(s.raster[0], zx, i, c.frame_width);
+            let x1 = edge(s.raster[0], zx, i + 1, c.frame_width);
+            if x0 == x1 { continue; }
+            let p = line + i as u64 * pixel as u64;
+            let mut rgba = 0;
+            for k in 0..4 {
+                let v = if raw { unpack_lane(c, p, format, ty, k, general, false) }
+                    else { *((p + k as u64) as *const u8) as f64 / 255.0 };
+                let value = c.transferred(v, k) * 255.0;
+                let v = if k == 3 || s.fog == 0 { value } else {
+                    fog * value + (1.0 - fog) * s.fog_color[k as usize & 3] * 255.0
+                };
+                rgba |= (integer(v.max(0.0).min(255.0)) as u32) << (8 * k);
+            }
+            if s.alpha_test != 0 && !compare_pixel(s.alpha_func, (rgba >> 24) as f64,
+                rounded(s.alpha_ref * 255.0)) { continue; }
+            for fy in y0.min(y1)..y0.max(y1) {
+                for fx in x0.min(x1)..x0.max(x1) { fragment(c, frame, fx, fy, rgba); }
+            }
+        }
+    }
+    0
+}
+
+macro_rules! draw_image {
+    ($entry:ident, $raw:expr) => {
+        pixels!($entry(c, w: u32, h: u32, format: u32, ty: u32, lo: u32, hi: u32, room: u32,
+            fl: u32, fh: u32, frame_room: u32), true, {
+            draw_pixels(c, 0, 0, w, h, format, ty, address(lo, hi), room, address(fl, fh),
+                frame_room, false, $raw)
+        });
+    };
+}
+
+draw_image!(glDrawPixels, false);
+draw_image!(drawClientPixels, true);
+pixels!(glCopyPixels(c, x: i32, y: i32, w: u32, h: u32, kind: u32, lo: u32, hi: u32,
+    room: u32, fl: u32, fh: u32, frame_room: u32), true, {
+    draw_pixels(c, x, y, w, h, kind, U8, address(lo, hi), room, address(fl, fh),
+        frame_room, true, false)
+});
+
+unsafe fn clear_frame(c: &mut Context, mask: u32, index: u32, kind: u32, values: u64,
+    depth: f64, frame: u64, room: u32) -> i32
+{
+    if mask & !(COLOR | DEPTH | STENCIL | ACCUM) != 0 { return c.fail(INVALID_VALUE); }
+    if !c.drawable() { return c.fail(0x506); }
+    let colour = mask & COLOR != 0 && index == 0;
+    let depth_write = mask & DEPTH != 0 && c.server.depth_mask != 0 && c.depth_bits != 0;
+    if !colour && !depth_write { return 0; }
+    if c.objects.draw.serial != 0 { return UNSUPPORTED; }
+    let status = frame_valid(c, frame, room, depth_write);
+    if status != 0 { return status; }
+    let plane = c.frame_width as u64 * c.frame_height as u64 * 4;
+    if values != 0 && values < frame + plane * (1 + depth_write as u64)
+        && frame < values + if colour { 16 } else { 4 } { return BAD_OUTPUT; }
+    let s = &c.server;
+    let mut bits = 0;
+    let mut enabled = 0;
+    if colour {
+        for k in 0..4 {
+            let v = if values == 0 { s.clear_color[k as usize & 3] }
+                else { component(values + k as u64 * 4, kind, false) };
+            let shift = bgra_lane(k) * 8;
+            bits |= quantize(v, 8, false, false) << shift;
+            if s.color_mask[k as usize & 3] != 0 { enabled |= 255u32 << shift; }
+        }
+    }
+    for y in 0..c.frame_height {
+        for x in 0..c.frame_width {
+            if !pixel_mask(s, x, y) { continue; }
+            let at = (c.frame_height - y - 1) * c.frame_width + x;
+            if colour { put_word(frame, at, (get_word(frame, at) & !enabled) | (bits & enabled)); }
+            if depth_write { put_word(frame + plane, at, (depth as f32).to_bits()); }
+        }
+    }
+    0
+}
+
+pixels!(glClear(c, mask: u32, lo: u32, hi: u32, room: u32), false, {
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    let depth = c.server.clear_depth;
+    clear_frame(c, mask, 0, F32, 0, depth, address(lo, hi), room)
+});
+pixels!(clearBuffer(c, buffer: u32, index: u32, kind: u32, lo: u32, hi: u32, room: u32,
+    fl: u32, fh: u32, frame_room: u32), false, {
+    let mask = match buffer {
+        0x1800 if matches!(kind, I32 | U32 | F32) => COLOR,
+        0x1801 if kind == F32 => DEPTH,
+        0x1802 if kind == I32 => STENCIL,
+        _ => return c.fail(INVALID_ENUM),
+    };
+    if index >= if mask == COLOR { 4 } else { 1 } { return c.fail(INVALID_VALUE); }
+    let at = address(lo, hi);
+    if !guest_grant(c, at, room, if mask == COLOR { 16 } else { 4 }) { return BAD_OUTPUT; }
+    let z = if mask == DEPTH { component(at, F32, false) } else { 0.0 };
+    clear_frame(c, mask, index, kind, at, z, address(fl, fh), frame_room)
+});
+pixels!(glClearBufferfi(c, buffer: u32, index: u32, depth: f32, _stencil: i32,
+    lo: u32, hi: u32, room: u32), false, {
+    if buffer != Z_STENCIL { return c.fail(INVALID_ENUM); }
+    if index != 0 { return c.fail(INVALID_VALUE); }
+    clear_frame(c, DEPTH | STENCIL, 0, 0, 0, depth as f64, address(lo, hi), room)
+});
+
+// A receipt is private to the engine. A consumer returns a sequence number,
+// never a list of tokens to release or a pointer to live context state.
+const DIST_LAYOUT: u32 = 0x474c_5401;
+const DIST_HEAD: u32 = 128;
+const DIST_ROW: u32 = 80;
+const DIST_SLOTS: usize = 32;
+const DIST_LEVELS: usize = 84;
+
+#[repr(C)]
+struct Receipt {
+    at: u64,
+    length: u32,
+    count: u32,
+    tokens: [u32; DIST_LEVELS],
+}
+
+#[repr(C)]
+struct Distribution {
+    issued: u32,
+    played: u32,
+    records: [Receipt; DIST_SLOTS],
+}
+
+impl Distribution {
+    fn valid(&self) -> bool {
+        if self.issued > i32::MAX as u32 || self.played > self.issued
+            || self.issued - self.played > DIST_SLOTS as u32 { return false; }
+        for step in 0..DIST_SLOTS as u32 {
+            let item = &self.records[((self.played + step) as usize) & (DIST_SLOTS - 1)];
+            if step < self.issued - self.played {
+                if item.length < DIST_HEAD || item.count > DIST_LEVELS as u32 || item.at == 0
+                    || item.length > i32::MAX as u32 || item.length as u64 > memory_bytes()
+                    || item.at > memory_bytes() - item.length as u64
+                {
+                    return false;
+                }
+            } else if item.length != 0 || item.count != 0 { return false; }
+        }
+        true
+    }
+}
+
+impl Context {
+    unsafe fn distribution<'a>(&self) -> &'a mut Distribution {
+        &mut (*((self.root as usize * 4) as *mut Directory)).distribution
+    }
+
+    unsafe fn begin_record(&self, dst: u64, room: u32, length: u32, op: u32) -> i32 {
+        if self.list.mode != 0 { return UNSUPPORTED; }
+        if !guest_grant(self, dst, room, length as u64) { return BAD_OUTPUT; }
+        let queue = self.distribution();
+        if queue.issued == i32::MAX as u32 || queue.issued - queue.played == DIST_SLOTS as u32 {
+            return CAPACITY;
+        }
+        let item = &mut queue.records[queue.issued as usize & (DIST_SLOTS - 1)];
+        item.at = dst;
+        item.length = length;
+        write_bytes(dst as *mut u8, 0, length as usize);
+        put_word(dst, 0, DIST_LAYOUT);
+        put_word(dst, 1, length);
+        put_word(dst, 2, queue.issued + 1);
+        put_word(dst, 3, op);
+        put_word(dst, 4, self.id);
+        put_word(dst, 5, DIST_HEAD);
+        put_word(dst, 6, DIST_ROW);
+        0
+    }
+
+    unsafe fn retain_level(&self, dst: u64, n: u32, token: u32, samples: u32, fixed: u32) {
+        let queue = self.distribution();
+        let item = &mut queue.records[queue.issued as usize & (DIST_SLOTS - 1)];
+        let book = &mut self.names().book;
+        let slot = book.token_index(token);
+        let row = &mut book.images[slot & (IMAGES - 1)];
+        image_descriptor(dst, row);
+        put_word(dst, 12, row.blocks);
+        put_word(dst, 13, samples);
+        put_word(dst, 14, fixed);
+        item.tokens[n as usize % DIST_LEVELS] = token;
+        item.count = n + 1;
+        row.held += 1;
+        row.queued += 1;
+    }
+
+    unsafe fn publish_record(&self, dst: u64) -> i32 {
+        let queue = self.distribution();
+        let item = &queue.records[queue.issued as usize & (DIST_SLOTS - 1)];
+        put_word(dst, 7, item.count);
+        queue.issued += 1;
+        item.length as i32
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn imagePlayed(root: u32, sequence: u32) -> i32 {
+    let Some(dir) = directory(root) else { return BAD_CONTEXT };
+    let book = &mut dir.names.book;
+    if !book.valid(dir.pixel_bytes) { return BAD_CONTEXT; }
+    let queue = &mut dir.distribution;
+    if sequence != queue.played + 1 || sequence > queue.issued { return STALE; }
+    let item = &mut queue.records[queue.played as usize & (DIST_SLOTS - 1)];
+    for (i, &token) in item.tokens.iter().take(item.count as usize).enumerate() {
+        let slot = book.token_index(token);
+        let prior = item.tokens.iter().take(i).filter(|&&v| v == token).count();
+        if slot == 0 || book.images[slot & (IMAGES - 1)].queued <= prior as u32 {
+            return BAD_CONTEXT;
+        }
+    }
+    for &token in item.tokens.iter().take(item.count as usize) {
+        let slot = book.token_index(token);
+        let row = &mut book.images[slot & (IMAGES - 1)];
+        row.held -= 1;
+        row.queued -= 1;
+        if row.held == 0 && row.owner == 0 { book.retire(slot); }
+    }
+    item.length = 0;
+    item.count = 0;
+    queue.played = sequence;
+    1
+}
+
+fn retainable(row: &Image) -> i32 {
+    if row.token == 0 { return BAD_BINDING; }
+    if row.device != 0 { return NEED_PIXELS; }
+    if row.held > i32::MAX as u32 - DIST_LEVELS as u32 { return CAPACITY; }
+    0
+}
+
+unsafe fn capture_texture(c: &Context, unit: u32, target: u32, dst: u64, room: u32,
+    measure: bool) -> i32
+{
+    let image = target == 0;
+    if unit >= if image { 8 } else { 16 } { return BAD_BINDING; }
+    let index = (unit & 15) as usize;
+    let u = &c.image_units[index & 7];
+    let names = c.catalog();
+    let slot = texture_slot(target);
+    if !image && (slot >= 11 || target == TEX_BUFFER) { return BAD_BINDING; }
+    let name = if image { u.texture.name } else { c.server.textures[index][slot % 11] };
+    let texture = names.row(names.find(TEX, c.group, name));
+    if image && (u.texture.serial == 0 || texture.serial != u.texture.serial
+        || u.layered > 1 || !image_format(u.format) || !(0x88b8..=0x88ba).contains(&u.access))
+    {
+        return BAD_BINDING;
+    }
+    let target = if image { texture.target } else { target };
+    if texture.target != target || texture.serial == 0 { return BAD_BINDING; }
+    let book = &names.book;
+    let owner = texture.serial as u64;
+    let s = book.setting(owner);
+    let root = s.storage(owner);
+    let sampler = if image { 0 } else { c.objects.samplers[index].serial };
+    let settings = size_of::<Sampling>() as u32;
+    let environment = size_of::<Environment>() as u32;
+    let levels = DIST_HEAD + settings * 2 + environment;
+    let mut count = 0;
+    for row in book.active() {
+        if !selected(row, root, s, image, u) { continue; }
+        let status = retainable(row);
+        if status != 0 { return status; }
+        if image {
+            let layers = if s.root != 0 { s.layers } else if target == VOLUME { row.d }
+                else { row.layers() };
+            if row.blocks != 0 || (u.layered == 0 && u.layer >= layers) { return BAD_BINDING; }
+        }
+        count += 1;
+    }
+    if count == 0 { return BAD_BINDING; }
+    if count > DIST_LEVELS as u32 { return CAPACITY; }
+    let length = levels + count * DIST_ROW;
+    if measure { return length as i32; }
+    let status = c.begin_record(dst, room, length, if image { 2 } else { 1 });
+    if status != 0 { return status; }
+    put_word(dst, 5, levels);
+    put_word(dst, 8, unit);
+    put_word(dst, 9, target);
+    put_word(dst, 10, name);
+    put_word(dst, 11, texture.serial);
+    put_word(dst, 12, sampler);
+    put_word(dst, 13, settings);
+    put_word(dst, 14, environment);
+    put_word(dst, 15, root as u32);
+    if image {
+        put_word(dst, 16, u.level);
+        put_word(dst, 17, u.layered);
+        put_word(dst, 18, u.layer);
+        put_word(dst, 19, u.access);
+        put_word(dst, 20, u.format);
+    }
+    let start = dst + DIST_HEAD as u64;
+    duplicate(start, s as *const Sampling as u64, settings);
+    let params = book.setting(sampler as u64);
+    duplicate(start + settings as u64, params as *const Sampling as u64, settings);
+    let env = &c.environments().rows[c.env[index] as usize & 127];
+    duplicate(start + settings as u64 * 2, env as *const Environment as u64, environment);
+    let mut n = 0;
+    for i in 1..=book.count {
+        let book = &c.catalog().book;
+        let row = &book.images[i as usize & (IMAGES - 1)];
+        if !selected(row, root, book.setting(owner), image, u) { continue; }
+        let original = book.setting(root);
+        let at = dst + (levels + n * DIST_ROW) as u64;
+        c.retain_level(at, n, row.token, original.samples, 1 - original.variable);
+        n += 1;
+    }
+    c.publish_record(dst)
+}
+
+fn selected(row: &Image, root: u64, s: &Sampling, image: bool, u: &ImageUnit) -> bool {
+    if row.owner != root || row.key == BUFFER_KEY { return false; }
+    let level = row.key % 32;
+    if s.root != 0 && (level < s.first || level - s.first >= s.levels) { return false; }
+    if image && level - s.first != u.level { return false; }
+    if row.target == CUBE {
+        let face = row.key / 32;
+        if s.root != 0 && (face < s.layer || face - s.layer >= s.layers) { return false; }
+        if image && u.layered == 0 && face - s.layer != u.layer { return false; }
+    }
+    true
+}
+
+pixels!(textureSnapshotBytes(c, unit: u32, target: u32), false, {
+    capture_texture(c, unit, target, 0, 0, true)
+});
+pixels!(textureSnapshot(c, unit: u32, target: u32, lo: u32, hi: u32, room: u32), false, {
+    capture_texture(c, unit, target, address(lo, hi), room, false)
+});
+
+// D3D11.3 sections 19.5.13 and 19.5.14. Select the partition masks in registers.
+// Two subsets take one bit per texel, three take two. Anchors use four bits each.
+
+fn partition_pair(p: u32) -> u32 {
+    let word = if p & 32 == 0 {
+        if p & 16 == 0 {
+            if p & 8 == 0 {
+                if p & 4 == 0 { 0xecc8eeee8888ccccu64 } else { 0xec80fec8feecc880u64 }
+            } else {
+                if p & 4 == 0 { 0xe800fe80ffecc800u64 } else { 0xf000fff0ff00ffe8u64 }
+            }
+        } else {
+            if p & 8 == 0 {
+                if p & 4 == 0 { 0x08ce7100008ef710u64 } else { 0x8cce31007310008cu64 }
+            } else {
+                if p & 4 == 0 { 0x366c66663110088cu64 } else { 0x399c718e0ff017e8u64 }
+            }
+        }
+    } else {
+        if p & 16 == 0 {
+            if p & 8 == 0 {
+                if p & 4 == 0 { 0x33cc5a5af0f0aaaau64 } else { 0xa55a969655aa3c3cu64 }
+            } else {
+                if p & 4 == 0 { 0x3bdc324c13c873ceu64 } else { 0x06609966c33c6996u64 }
+            }
+        } else {
+            if p & 8 == 0 {
+                if p & 4 == 0 { 0x27204e4004e40272u64 } else { 0x639c39c6936cc936u64 }
+            } else {
+                if p & 4 == 0 { 0xe718817e9cc69336u64 } else { 0xee2277440fccccf0u64 }
+            }
+        }
+    };
+    (word >> ((p & 3) * 16)) as u32 & 0xffff
+}
+
+fn partition_triple(p: u32) -> u32 {
+    let word = if p & 32 == 0 {
+        if p & 16 == 0 {
+            if p & 8 == 0 {
+                if p & 4 == 0 {
+                    if p & 2 == 0 { 0x6a5a5040aa685050u64 } else { 0x5450a0a85a5a4200u64 }
+                } else {
+                    if p & 2 == 0 { 0xa0a05050a5a50000u64 } else { 0x5a5a50505555a0a0u64 }
+                }
+            } else {
+                if p & 4 == 0 {
+                    if p & 2 == 0 { 0xaa555500aa550000u64 } else { 0x90909090aaaa5500u64 }
+                } else {
+                    if p & 2 == 0 { 0xa4a4a4a494949494u64 } else { 0x2a0a4250a9a59450u64 }
+                }
+            }
+        } else {
+            if p & 8 == 0 {
+                if p & 4 == 0 {
+                    if p & 2 == 0 { 0x0a425054a5945040u64 } else { 0x55a0a0a0a5a5a500u64 }
+                } else {
+                    if p & 2 == 0 { 0x6a6a4040a8a85454u64 } else { 0x1a1a0500a4a45000u64 }
+                }
+            } else {
+                if p & 4 == 0 {
+                    if p & 2 == 0 { 0xaaa590900050a4a4u64 } else { 0x6969140014696914u64 }
+                } else {
+                    if p & 2 == 0 { 0xaa821414a08585a0u64 } else { 0x6a5a020050a4a450u64 }
+                }
+            }
+        }
+    } else {
+        if p & 16 == 0 {
+            if p & 8 == 0 {
+                if p & 4 == 0 {
+                    if p & 2 == 0 { 0x5090a0a8a9a58000u64 } else { 0x24242424a8a09050u64 }
+                } else {
+                    if p & 2 == 0 { 0x2492492400aa5500u64 } else { 0x50a50a5024499224u64 }
+                }
+            } else {
+                if p & 4 == 0 {
+                    if p & 2 == 0 { 0xaaaa4444500aa550u64 } else { 0xa5a0a5a066660000u64 }
+                } else {
+                    if p & 2 == 0 { 0x6928692850a050a0u64 } else { 0x6666660044aaaa44u64 }
+                }
+            }
+        } else {
+            if p & 8 == 0 {
+                if p & 4 == 0 {
+                    if p & 2 == 0 { 0x54a854a8aa444444u64 } else { 0x9696960095809580u64 }
+                } else {
+                    if p & 2 == 0 { 0x80959580a85454a8u64 } else { 0x96960000aa141414u64 }
+                }
+            } else {
+                if p & 4 == 0 {
+                    if p & 2 == 0 { 0xa05050a0aaaa1414u64 } else { 0x96000000a0a5a5a0u64 }
+                } else {
+                    if p & 2 == 0 { 0xa9a8a9a840804080u64 } else { 0x2a4a5254aaaaaa44u64 }
+                }
+            }
+        }
+    };
+    (word >> ((p & 1) * 32)) as u32 & 0xffffffff
+}
+
+fn pair_anchor(p: u32) -> u32 {
+    let word = if p & 32 == 0 {
+        if p & 16 == 0 { 0xffffffffffffffffu64 } else { 0x22882282f882282fu64 }
+    } else {
+        if p & 16 == 0 { 0x6ff22282ff8286ffu64 } else { 0xf22fffff22ff8626u64 }
+    };
+    (word >> ((p & 15) * 4)) as u32 & 0xf
+}
+
+fn triple_a(p: u32) -> u32 {
+    let word = if p & 32 == 0 {
+        if p & 16 == 0 { 0x33566688ff38ff33u64 } else { 0xff586885a633f833u64 }
+    } else {
+        if p & 16 == 0 { 0xffff5f3ff8a653f8u64 } else { 0x33cfd8a5a58555f3u64 }
+    };
+    (word >> ((p & 15) * 4)) as u32 & 0xf
+}
+
+fn triple_b(p: u32) -> u32 {
+    let word = if p & 32 == 0 {
+        if p & 16 == 0 { 0x8fffffff83ff388fu64 } else { 0x8affa6f38f8f3f8fu64 }
+    } else {
+        if p & 16 == 0 { 0x8663f8f6a98aaf3fu64 } else { 0x8ff3ffffffffff3fu64 }
+    };
+    (word >> ((p & 15) * 4)) as u32 & 0xf
+}
+
+// BC6H modes scatter the high endpoint bits among the low fields. Select
+// only the requested channel and endpoint. The last three modes reverse bits.
+unsafe fn bc6_field(at: u64, mode: u32, field: u32) -> u32 {
+    match mode {
+        0 => match field {
+            0 => bc_bits(at, 5, 10),
+            1 => bc_bits(at, 15, 10),
+            2 => bc_bits(at, 25, 10),
+            3 => bc_bits(at, 35, 5),
+            4 => bc_bits(at, 45, 5),
+            5 => bc_bits(at, 55, 5),
+            6 => bc_bits(at, 65, 5),
+            7 => (bc_bits(at, 2, 1) << 4) | bc_bits(at, 41, 4),
+            8 => (bc_bits(at, 3, 1) << 4) | bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 5),
+            10 => (bc_bits(at, 40, 1) << 4) | bc_bits(at, 51, 4),
+            11 => (bc_bits(at, 4, 1) << 4)
+                | bc_bits(at, 50, 1)
+                | (bc_bits(at, 60, 1) << 1)
+                | (bc_bits(at, 70, 1) << 2)
+                | (bc_bits(at, 76, 1) << 3),
+            _ => 0,
+        },
+        1 => match field {
+            0 => bc_bits(at, 5, 7),
+            1 => bc_bits(at, 15, 7),
+            2 => bc_bits(at, 25, 7),
+            3 => bc_bits(at, 35, 6),
+            4 => bc_bits(at, 45, 6),
+            5 => bc_bits(at, 55, 6),
+            6 => bc_bits(at, 65, 6),
+            7 => (bc_bits(at, 2, 1) << 5) | (bc_bits(at, 24, 1) << 4) | bc_bits(at, 41, 4),
+            8 => (bc_bits(at, 14, 1) << 4) | (bc_bits(at, 22, 1) << 5) | bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 6),
+            10 => (bc_bits(at, 3, 1) << 4) | (bc_bits(at, 4, 1) << 5) | bc_bits(at, 51, 4),
+            11 => bc_bits(at, 12, 1)
+                | (bc_bits(at, 13, 1) << 1)
+                | (bc_bits(at, 23, 1) << 2)
+                | (bc_bits(at, 32, 1) << 3)
+                | (bc_bits(at, 33, 1) << 5)
+                | (bc_bits(at, 34, 1) << 4),
+            _ => 0,
+        },
+        2 => match field {
+            0 => bc_bits(at, 5, 10) | (bc_bits(at, 40, 1) << 10),
+            1 => bc_bits(at, 15, 10) | (bc_bits(at, 49, 1) << 10),
+            2 => bc_bits(at, 25, 10) | (bc_bits(at, 59, 1) << 10),
+            3 => bc_bits(at, 35, 5),
+            4 => bc_bits(at, 45, 4),
+            5 => bc_bits(at, 55, 4),
+            6 => bc_bits(at, 65, 5),
+            7 => bc_bits(at, 41, 4),
+            8 => bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 5),
+            10 => bc_bits(at, 51, 4),
+            11 => bc_bits(at, 50, 1)
+                | (bc_bits(at, 60, 1) << 1)
+                | (bc_bits(at, 70, 1) << 2)
+                | (bc_bits(at, 76, 1) << 3),
+            _ => 0,
+        },
+        6 => match field {
+            0 => bc_bits(at, 5, 10) | (bc_bits(at, 39, 1) << 10),
+            1 => bc_bits(at, 15, 10) | (bc_bits(at, 50, 1) << 10),
+            2 => bc_bits(at, 25, 10) | (bc_bits(at, 59, 1) << 10),
+            3 => bc_bits(at, 35, 4),
+            4 => bc_bits(at, 45, 5),
+            5 => bc_bits(at, 55, 4),
+            6 => bc_bits(at, 65, 4),
+            7 => bc_bits(at, 41, 4) | (bc_bits(at, 75, 1) << 4),
+            8 => bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 4),
+            10 => (bc_bits(at, 40, 1) << 4) | bc_bits(at, 51, 4),
+            11 => (bc_bits(at, 60, 1) << 1)
+                | bc_bits(at, 69, 1)
+                | (bc_bits(at, 70, 1) << 2)
+                | (bc_bits(at, 76, 1) << 3),
+            _ => 0,
+        },
+        10 => match field {
+            0 => bc_bits(at, 5, 10) | (bc_bits(at, 39, 1) << 10),
+            1 => bc_bits(at, 15, 10) | (bc_bits(at, 49, 1) << 10),
+            2 => bc_bits(at, 25, 10) | (bc_bits(at, 60, 1) << 10),
+            3 => bc_bits(at, 35, 4),
+            4 => bc_bits(at, 45, 4),
+            5 => bc_bits(at, 55, 5),
+            6 => bc_bits(at, 65, 4),
+            7 => bc_bits(at, 41, 4),
+            8 => (bc_bits(at, 40, 1) << 4) | bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 4),
+            10 => bc_bits(at, 51, 4),
+            11 => bc_bits(at, 50, 1)
+                | (bc_bits(at, 69, 1) << 1)
+                | (bc_bits(at, 70, 1) << 2)
+                | (bc_bits(at, 75, 1) << 4)
+                | (bc_bits(at, 76, 1) << 3),
+            _ => 0,
+        },
+        14 => match field {
+            0 => bc_bits(at, 5, 9),
+            1 => bc_bits(at, 15, 9),
+            2 => bc_bits(at, 25, 9),
+            3 => bc_bits(at, 35, 5),
+            4 => bc_bits(at, 45, 5),
+            5 => bc_bits(at, 55, 5),
+            6 => bc_bits(at, 65, 5),
+            7 => (bc_bits(at, 24, 1) << 4) | bc_bits(at, 41, 4),
+            8 => (bc_bits(at, 14, 1) << 4) | bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 5),
+            10 => (bc_bits(at, 40, 1) << 4) | bc_bits(at, 51, 4),
+            11 => (bc_bits(at, 34, 1) << 4)
+                | bc_bits(at, 50, 1)
+                | (bc_bits(at, 60, 1) << 1)
+                | (bc_bits(at, 70, 1) << 2)
+                | (bc_bits(at, 76, 1) << 3),
+            _ => 0,
+        },
+        18 => match field {
+            0 => bc_bits(at, 5, 8),
+            1 => bc_bits(at, 15, 8),
+            2 => bc_bits(at, 25, 8),
+            3 => bc_bits(at, 35, 6),
+            4 => bc_bits(at, 45, 5),
+            5 => bc_bits(at, 55, 5),
+            6 => bc_bits(at, 65, 6),
+            7 => (bc_bits(at, 24, 1) << 4) | bc_bits(at, 41, 4),
+            8 => (bc_bits(at, 14, 1) << 4) | bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 6),
+            10 => (bc_bits(at, 13, 1) << 4) | bc_bits(at, 51, 4),
+            11 => (bc_bits(at, 23, 1) << 2)
+                | (bc_bits(at, 33, 1) << 3)
+                | (bc_bits(at, 34, 1) << 4)
+                | bc_bits(at, 50, 1)
+                | (bc_bits(at, 60, 1) << 1),
+            _ => 0,
+        },
+        22 => match field {
+            0 => bc_bits(at, 5, 8),
+            1 => bc_bits(at, 15, 8),
+            2 => bc_bits(at, 25, 8),
+            3 => bc_bits(at, 35, 5),
+            4 => bc_bits(at, 45, 6),
+            5 => bc_bits(at, 55, 5),
+            6 => bc_bits(at, 65, 5),
+            7 => (bc_bits(at, 23, 1) << 5) | (bc_bits(at, 24, 1) << 4) | bc_bits(at, 41, 4),
+            8 => (bc_bits(at, 14, 1) << 4) | bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 5),
+            10 => (bc_bits(at, 33, 1) << 5) | (bc_bits(at, 40, 1) << 4) | bc_bits(at, 51, 4),
+            11 => bc_bits(at, 13, 1)
+                | (bc_bits(at, 34, 1) << 4)
+                | (bc_bits(at, 60, 1) << 1)
+                | (bc_bits(at, 70, 1) << 2)
+                | (bc_bits(at, 76, 1) << 3),
+            _ => 0,
+        },
+        26 => match field {
+            0 => bc_bits(at, 5, 8),
+            1 => bc_bits(at, 15, 8),
+            2 => bc_bits(at, 25, 8),
+            3 => bc_bits(at, 35, 5),
+            4 => bc_bits(at, 45, 5),
+            5 => bc_bits(at, 55, 6),
+            6 => bc_bits(at, 65, 5),
+            7 => (bc_bits(at, 24, 1) << 4) | bc_bits(at, 41, 4),
+            8 => (bc_bits(at, 14, 1) << 4) | (bc_bits(at, 23, 1) << 5) | bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 5),
+            10 => (bc_bits(at, 40, 1) << 4) | bc_bits(at, 51, 4),
+            11 => (bc_bits(at, 13, 1) << 1)
+                | (bc_bits(at, 33, 1) << 5)
+                | (bc_bits(at, 34, 1) << 4)
+                | bc_bits(at, 50, 1)
+                | (bc_bits(at, 70, 1) << 2)
+                | (bc_bits(at, 76, 1) << 3),
+            _ => 0,
+        },
+        30 => match field {
+            0 => bc_bits(at, 5, 6),
+            1 => bc_bits(at, 15, 6),
+            2 => bc_bits(at, 25, 6),
+            3 => bc_bits(at, 35, 6),
+            4 => bc_bits(at, 45, 6),
+            5 => bc_bits(at, 55, 6),
+            6 => bc_bits(at, 65, 6),
+            7 => (bc_bits(at, 21, 1) << 5) | (bc_bits(at, 24, 1) << 4) | bc_bits(at, 41, 4),
+            8 => (bc_bits(at, 14, 1) << 4) | (bc_bits(at, 22, 1) << 5) | bc_bits(at, 61, 4),
+            9 => bc_bits(at, 71, 6),
+            10 => (bc_bits(at, 11, 1) << 4) | (bc_bits(at, 31, 1) << 5) | bc_bits(at, 51, 4),
+            11 => bc_bits(at, 12, 1)
+                | (bc_bits(at, 13, 1) << 1)
+                | (bc_bits(at, 23, 1) << 2)
+                | (bc_bits(at, 32, 1) << 3)
+                | (bc_bits(at, 33, 1) << 5)
+                | (bc_bits(at, 34, 1) << 4),
+            _ => 0,
+        },
+        3 => match field {
+            0 => bc_bits(at, 5, 10),
+            1 => bc_bits(at, 15, 10),
+            2 => bc_bits(at, 25, 10),
+            3 => bc_bits(at, 35, 10),
+            4 => bc_bits(at, 45, 10),
+            5 => bc_bits(at, 55, 10),
+            _ => 0,
+        },
+        7 => match field {
+            0 => bc_bits(at, 5, 10) | (bc_bits(at, 44, 1) << 10),
+            1 => bc_bits(at, 15, 10) | (bc_bits(at, 54, 1) << 10),
+            2 => bc_bits(at, 25, 10) | (bc_bits(at, 64, 1) << 10),
+            3 => bc_bits(at, 35, 9),
+            4 => bc_bits(at, 45, 9),
+            5 => bc_bits(at, 55, 9),
+            _ => 0,
+        },
+        11 => match field {
+            0 => bc_bits(at, 5, 10) | ((bc_bits(at, 43, 2).reverse_bits() >> 30) << 10),
+            1 => bc_bits(at, 15, 10) | ((bc_bits(at, 53, 2).reverse_bits() >> 30) << 10),
+            2 => bc_bits(at, 25, 10) | ((bc_bits(at, 63, 2).reverse_bits() >> 30) << 10),
+            3 => bc_bits(at, 35, 8),
+            4 => bc_bits(at, 45, 8),
+            5 => bc_bits(at, 55, 8),
+            _ => 0,
+        },
+        15 => match field {
+            0 => bc_bits(at, 5, 10) | ((bc_bits(at, 39, 6).reverse_bits() >> 26) << 10),
+            1 => bc_bits(at, 15, 10) | ((bc_bits(at, 49, 6).reverse_bits() >> 26) << 10),
+            2 => bc_bits(at, 25, 10) | ((bc_bits(at, 59, 6).reverse_bits() >> 26) << 10),
+            3 => bc_bits(at, 35, 4),
+            4 => bc_bits(at, 45, 4),
+            5 => bc_bits(at, 55, 4),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+#[inline(always)]
+unsafe fn bc_bits(at: u64, pos: u32, n: u32) -> u32 {
+    let byte = (pos / 8).min(12);
+    read_unaligned((at + byte as u64) as *const u32) >> (pos - byte * 8) & ((1 << n) - 1)
+}
+
+unsafe fn bc_weight(at: u64, start: u32, bits: u32, i: u32, a: u32, b: u32) -> i32 {
+    let prior = (i > 0) as u32 + (i > a) as u32 + (i > b) as u32;
+    let fix = (i == 0 || i == a || i == b) as u32;
+    let index = bc_bits(at, start + i * bits - prior, bits - fix);
+    let max = ((1u32 << bits) - 1).max(1);
+    ((index * 64 + max / 2) / max) as i32
+}
+
+fn bc_signed(raw: u32, bits: u32) -> i32 {
+    ((raw << (32 - bits)) as i32) >> (32 - bits)
+}
+
+unsafe fn bc6_end(at: u64, mode: u32, bits: u32, lane: u32, end: u32, signed: bool) -> i32 {
+    let mut raw = bc6_field(at, mode, end * 3 + lane);
+    if end != 0 && !matches!(mode, 3 | 30) {
+        let delta = if mode & 3 == 3 {
+            if mode == 7 { 9 } else if mode == 11 { 8 } else { 4 }
+        } else if mode == 1 { 6 }
+        else if matches!(mode, 2 | 6 | 10) { 4 + (lane == mode / 4) as u32 }
+        else { 5 + (mode >= 18 && lane == (mode - 18) / 4) as u32 };
+        raw = (bc6_field(at, mode, lane) as i32 + bc_signed(raw, delta)) as u32
+            & ((1 << bits) - 1);
+    }
+    if raw == 0 { return 0; }
+    if !signed {
+        if bits >= 15 { return raw as i32; }
+        if raw == (1 << bits) - 1 { return 65535; }
+        return (((raw << 16) + 32768) >> bits) as i32;
+    }
+    let v = bc_signed(raw, bits);
+    if bits >= 16 { return v; }
+    let mag = v.abs();
+    let value = if mag >= (1 << (bits - 1)) - 1 { 32767 }
+        else { ((mag << 15) + 16384) >> (bits - 1) };
+    if v < 0 { -value } else { value }
+}
+
+unsafe fn bc6(at: u64, i: u32, signed: bool) -> u32 {
+    let low = bc_bits(at, 0, 2);
+    let mode = if low < 2 { low } else { bc_bits(at, 0, 5) };
+    let bits = if low == 3 {
+        if mode > 15 { return 0xff00_0000; }
+        (0x10_0c_0b_0au32 >> ((mode >> 2) * 8)) & 255
+    } else if mode == 0 { 10 } else if mode == 1 { 7 } else if mode < 14 { 11 }
+        else if mode == 14 { 9 } else if mode == 30 { 6 } else { 8 };
+    let p = bc_bits(at, 77, 5);
+    let subset = if low == 3 { 0 } else { (partition_pair(p) >> i) & 1 };
+    let weight = if low == 3 { bc_weight(at, 65, 4, i, 16, 16) }
+        else { bc_weight(at, 82, 3, i, pair_anchor(p), 16) };
+    let mut rgba = 0xff00_0000;
+    for k in 0..3 {
+        let a = bc6_end(at, mode, bits, k, subset * 2, signed);
+        let b = bc6_end(at, mode, bits, k, subset * 2 + 1, signed);
+        let v = (a * (64 - weight) + b * weight + 32) >> 6;
+        let h = (v.max(0) * 31) >> if signed { 5 } else { 6 };
+        rgba |= quantize(half(h as u16), 8, false, false) << (8 * k);
+    }
+    rgba
+}
+
+unsafe fn bc7(at: u64, i: u32) -> u32 {
+    let mode = bc_bits(at, 0, 8).trailing_zeros();
+    if mode >= 8 { return 0; }
+    let sets = if mode == 0 || mode == 2 { 3 }
+        else if matches!(mode, 1 | 3 | 7) { 2 } else { 1 };
+    let partition = if sets == 1 { 0 } else if mode == 0 { 4 } else { 6 };
+    let p = bc_bits(at, mode + 1, partition);
+    let two = mode == 4 || mode == 5;
+    let rotation = if two { bc_bits(at, mode + 1, 2) } else { 0 };
+    let swap = mode == 4 && bc_bits(at, 7, 1) == 1;
+    let start = mode + 1 + partition + (two as u32) * 2 + (mode == 4) as u32;
+    let rgb = (0x57757564u32 >> (4 * mode)) & 15;
+    let alpha = (0x57860000u32 >> (4 * mode)) & 15;
+    let extra = matches!(mode, 0 | 1 | 3 | 6 | 7);
+    let index = if mode < 2 { 3 } else if mode == 6 { 4 } else { 2 };
+    let second = if mode == 4 { 3 } else { 2 };
+    let subset = if sets == 1 { 0 } else if sets == 2 { (partition_pair(p) >> i) & 1 }
+        else { (partition_triple(p) >> (2 * i)) & 3 };
+    let a = if sets == 1 { 16 } else if sets == 2 { pair_anchor(p) } else { triple_a(p) };
+    let b = if sets == 3 { triple_b(p) } else { 16 };
+    let p_at = start + (rgb * 3 + alpha) * sets * 2;
+    let indices = p_at + if !extra { 0 } else if mode == 1 { sets } else { sets * 2 };
+    let primary = bc_weight(at, indices, index, i, a, b);
+    let other = if two { bc_weight(at, indices + index * 16 - 1, second, i, 16, 16) }
+        else { primary };
+    let mut rgba = 0;
+    for k in 0..4 {
+        let n = if k == 3 { alpha } else { rgb };
+        let w = if (k == 3) != swap { other } else { primary };
+        let mut sum = 32;
+        for side in 0..2 {
+            let e = subset * 2 + side;
+            let mut raw = bc_bits(at, start + k * rgb * sets * 2 + e * n, n);
+            if extra { raw = raw * 2 + bc_bits(at, p_at + if mode == 1 { subset } else { e }, 1); }
+            let bits = n + extra as u32;
+            let wide = raw << (8 - bits);
+            let value = if n == 0 { 255 } else { wide | (wide >> bits) };
+            sum += value as i32 * if side == 0 { 64 - w } else { w };
+        }
+        let to = if rotation == 0 { k } else if k == 3 { rotation - 1 }
+            else if k + 1 == rotation { 3 } else { k };
+        rgba |= (sum as u32 >> 6) << (8 * to);
+    }
+    rgba
+}
+
+// Only a device records blits. The processor reference validates and returns.
+// Each end names the image it saw, including the view's absolute layer.
+unsafe fn blit_end(c: &Context, frame: u32, read: bool, dst: u64) -> i32 {
+    let names = c.catalog();
+    if frame == 0 {
+        if dst != 0 {
+            put_word(dst, 6, c.frame_width);
+            put_word(dst, 7, c.frame_height);
+            put_word(dst, 8, 1);
+            put_word(dst, 15, if read { c.read_dc } else { c.draw_dc });
+        }
+        return 1;
+    }
+    let fbo = names.row(names.by_serial(FBO, frame));
+    let point = if read { fbo.last } else { fbo.first };
+    record_attachment(c, frame, point, dst)
+}
+
+unsafe fn record_attachment(c: &Context, frame: u32, point: u32, dst: u64) -> i32 {
+    let names = c.catalog();
+    let a = names.row(names.attached(frame, point));
+    if a.kind != ATTACHMENT { return BAD_BINDING; }
+    if dst != 0 { put_word(dst, 19, point); }
+    if a.target == 0x8d41 {
+        let rb = names.row(names.by_serial(RBO, a.last));
+        if rb.samples > 4 || rb.target == 0 { return BAD_CONTEXT; }
+        if dst != 0 {
+            put_word(dst, 3, a.target);
+            put_word(dst, 4, rb.detail);
+            put_word(dst, 6, rb.first);
+            put_word(dst, 7, rb.last);
+            put_word(dst, 8, 1);
+            put_word(dst, 9, rb.serial);
+            put_word(dst, 13, rb.samples);
+            put_word(dst, 15, rb.layers);
+        }
+        return rb.samples.max(1) as i32;
+    }
+    let row = names.attachment_level(a);
+    if dst == 0 {
+        let status = retainable(row);
+        if status != 0 { return status; }
+    }
+    let s = names.book.setting(a.last as u64);
+    let root = names.book.setting(row.owner);
+    if a.aux >= 256 || a.samples > 1 || a.detail > 13 { return BAD_CONTEXT; }
+    if (s.root != 0 && s.view != a.target) || (s.root == 0 && row.target != a.target)
+        || (multi(a.target) != (root.samples != 0)) { return BAD_CONTEXT; }
+    if s.root != 0 && a.aux >= s.layers { return BAD_BINDING; }
+    let layer = if row.target == CUBE { 0 } else { s.layer + a.aux };
+    if layer >= row.layers() { return BAD_BINDING; }
+    let samples = root.samples;
+    if dst != 0 {
+        put_word(dst, 15, a.last);
+        put_word(dst, 16, s.internal(row));
+        put_word(dst, 17, layer);
+        put_word(dst, 18, if a.samples == 0 { 0 }
+            else if s.root != 0 { s.layers } else { row.layers() });
+        let queue = c.distribution();
+        let n = queue.records[queue.issued as usize & (DIST_SLOTS - 1)].count;
+        c.retain_level(dst, n, row.token, samples, 1 - root.variable);
+    }
+    samples.max(1) as i32
+}
+
+unsafe fn blit(c: &mut Context, read: u32, draw: u32, x0: i32, y0: i32, x1: i32,
+    y1: i32, u0: i32, v0: i32, u1: i32, v1: i32, mask: u32, filter: u32,
+    dst: u64, room: u32) -> i32
+{
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    if mask & !(COLOR | DEPTH | STENCIL) != 0 { return c.fail(INVALID_VALUE); }
+    if !matches!(filter, 0x2600 | 0x2601) { return c.fail(INVALID_ENUM); }
+    if filter == 0x2601 && mask & (DEPTH | STENCIL) != 0 { return c.fail(INVALID_OPERATION); }
+    if c.catalog().status(draw) != 0x8cd5 || c.catalog().status(read) != 0x8cd5 {
+        return c.fail(0x506);
+    }
+    if mask & COLOR == 0 || (dst == 0 && room == 0) { return 0; }
+    let from = blit_end(c, read, true, 0);
+    if from < 0 { return from; }
+    let into = blit_end(c, draw, false, 0);
+    if into < 0 { return into; }
+    let kind = if from > 1 && into == 1 { 4 } else { 3 };
+    let status = c.begin_record(dst, room, DIST_HEAD + 2 * DIST_ROW, kind);
+    if status != 0 { return status; }
+    put_word(dst, 8, read);
+    put_word(dst, 9, draw);
+    put_word(dst, 10, x0 as u32);
+    put_word(dst, 11, y0 as u32);
+    put_word(dst, 12, x1 as u32);
+    put_word(dst, 13, y1 as u32);
+    put_word(dst, 14, u0 as u32);
+    put_word(dst, 15, v0 as u32);
+    put_word(dst, 16, u1 as u32);
+    put_word(dst, 17, v1 as u32);
+    put_word(dst, 18, filter);
+    put_word(dst, 19, c.server.scissor_test);
+    for k in 0..4 { put_word(dst, 20 + k, c.server.scissor[k as usize & 3] as u32); }
+    blit_end(c, read, true, dst + DIST_HEAD as u64);
+    blit_end(c, draw, false, dst + (DIST_HEAD + DIST_ROW) as u64);
+    c.publish_record(dst)
+}
+
+pixels!(glBlitFramebuffer(c, x0: i32, y0: i32, x1: i32, y1: i32, u0: i32, v0: i32,
+    u1: i32, v1: i32, mask: u32, filter: u32, lo: u32, hi: u32, room: u32), false, {
+    let (read, draw) = (c.objects.read.serial, c.objects.draw.serial);
+    blit(c, read, draw, x0, y0, x1, y1, u0, v0, u1, v1,
+        mask, filter, address(lo, hi), room)
+});
+pixels!(glBlitNamedFramebuffer(c, read: u32, draw: u32, x0: i32, y0: i32, x1: i32,
+    y1: i32, u0: i32, v0: i32, u1: i32, v1: i32, mask: u32, filter: u32,
+    lo: u32, hi: u32, room: u32), false, {
+    let names = c.catalog();
+    let a = names.row(names.find(FBO, c.group, read));
+    let b = names.row(names.find(FBO, c.group, draw));
+    if (read != 0 && a.target == 0) || (draw != 0 && b.target == 0) {
+        return c.fail(INVALID_OPERATION);
+    }
+    let (read, draw) = (a.serial, b.serial);
+    blit(c, read, draw, x0, y0, x1, y1, u0, v0, u1, v1, mask, filter,
+        address(lo, hi), room)
+});
+
+unsafe fn named_sub(c: &mut Context, dims: u32, name: u32, level: u32,
+    x: u32, y: u32, z: u32, w: u32, h: u32, d: u32, format: u32, ty: u32,
+    src: u64, room: u32, copy: bool, fx: i32, fy: i32) -> i32
+{
+    let Some((owner, mut t)) = c.named_texture(name) else { return c.fail(INVALID_OPERATION) };
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    if dims == 3 && t == CUBE {
+        if !inside(z, d, 6) { return c.fail(INVALID_VALUE); }
+        if d == 0 { return 0; }
+        if d != 1 { return UNSUPPORTED; }
+        t = 0x8515 + z;
+    } else if dimensions(t) != dims || dims == 0 || matches!(t, CUBE | RECTANGLE) {
+        return c.fail(INVALID_OPERATION);
+    }
+    let dims = dimensions(t);
+    upload_to(c, owner, dims, t, level, 0, x, if dims == 1 { 0 } else { y },
+        if dims == 3 { z } else { 0 }, w, if dims == 1 { 1 } else { h },
+        if dims == 3 { d } else { 1 }, 0, format, ty, src, room, true, copy, fx, fy)
+}
+
+pixels!(textureSubImage(c, dims: u32, name: u32, level: u32, x: u32, y: u32, z: u32,
+    w: u32, h: u32, d: u32, format: u32, ty: u32, lo: u32, hi: u32, room: u32), false, {
+    named_sub(c, dims, name, level, x, y, z, w, h, d, format, ty, address(lo, hi),
+        room, false, 0, 0)
+});
+pixels!(copyTextureSubImage(c, dims: u32, name: u32, level: u32, x: u32, y: u32, z: u32,
+    fx: i32, fy: i32, w: u32, h: u32, lo: u32, hi: u32, room: u32), false, {
+    named_sub(c, dims, name, level, x, y, z, w, h, 1, RGBA, U8, address(lo, hi),
+        room, true, fx, fy)
+});
+pixels!(textureParameterI(c, name: u32, q: u32, kind: u32, get: u32,
+    lo: u32, hi: u32, room: u32), false, {
+    let Some((owner, t)) = c.named_texture(name) else { return c.fail(INVALID_OPERATION) };
+    if !matches!(kind, I32 | U32) || get > 1 { return BAD_OUTPUT; }
+    integer_parameter(c, owner, t, q, address(lo, hi), room, kind, get != 0)
+});
+
+fn copy_unit(t: u32) -> bool {
+    texture_slot(t) < 11 && t != TEX_BUFFER || t == 0x8d41
+}
+
+fn copy_fits(row: &Image, view: &Sampling, x: u32, y: u32, z: u32,
+    w: u32, h: u32, d: u32) -> bool
+{
+    inside(x, w, row.w) && inside(y, h, view.height(row)) && inside(z, d, view.depth(row))
+        && (row.blocks == 0 || (on_blocks(x, w, row.w) && on_blocks(y, h, row.h)))
+}
+
+fn copy_start(row: &Image, s: &Sampling, x: u32, y: u32, z: u32) -> u64 {
+    let y = if row.target == ROWS { y + s.layer } else { y };
+    let z = if row.target == CUBE { 0 } else { z + s.slice(0) };
+    if row.blocks != 0 { block_index(row.w, row.h, x, y, z) * row.blocks as u64 }
+    else { (((z * row.h + y) * row.w + x) * model_width(row.internal)) as u64 }
+}
+
+pixels!(glCopyImageSubData(c, from: u32, st: u32, sl: u32, sx: u32, sy: u32, sz: u32,
+    into: u32, dt: u32, dl: u32, dx: u32, dy: u32, dz: u32, w: u32, h: u32, d: u32), false, {
+    if !copy_unit(st) || !copy_unit(dt) { return c.fail(INVALID_ENUM); }
+    if c.list.mode != 0 || st == 0x8d41 || dt == 0x8d41 { return UNSUPPORTED; }
+    let Some((src, a)) = c.named_texture(from) else { return c.fail(INVALID_VALUE) };
+    let Some((dst, b)) = c.named_texture(into) else { return c.fail(INVALID_VALUE) };
+    if st != a || dt != b || sl >= 32 || dl >= 32 { return c.fail(INVALID_VALUE); }
+    if st == CUBE || dt == CUBE { return UNSUPPORTED; }
+    let book = &c.catalog().book;
+    let input = book.source(src, sl);
+    let output = book.source(dst, dl);
+    if input.token == 0 || output.token == 0 { return c.fail(INVALID_VALUE); }
+    let s = book.setting(src);
+    let t = book.setting(dst);
+    if (s.root != 0 && s.view != st) || (s.root == 0 && input.target != st)
+        || (t.root != 0 && t.view != dt) || (t.root == 0 && output.target != dt)
+    {
+        return BAD_CONTEXT;
+    }
+    if (sl != 0 && s.immutable == 0 && image_complete(book, src, st) == 0)
+        || (dl != 0 && t.immutable == 0 && image_complete(book, dst, dt) == 0)
+    {
+        return c.fail(INVALID_OPERATION);
+    }
+    if !copy_fits(input, s, sx, sy, sz, w, h, d) { return c.fail(INVALID_VALUE); }
+    let from = s.internal(input);
+    let into = t.internal(output);
+    let source_block = input.blocks != 0;
+    let target_block = output.blocks != 0;
+    let cols = if source_block { w.div_ceil(4) } else { w };
+    let rows = if source_block { h.div_ceil(4) } else { h };
+    let width = if !target_block { cols } else if source_block { w }
+        else { (w * 4).min(output.w.saturating_sub(dx)) };
+    let height = if !target_block { rows } else if source_block { h }
+        else { (h * 4).min(output.h.saturating_sub(dy)) };
+    if !copy_fits(output, t, dx, dy, dz, width, height, d)
+        || (target_block && (width.div_ceil(4) != cols || height.div_ceil(4) != rows))
+    {
+        return c.fail(INVALID_VALUE);
+    }
+    let size = if source_block { input.blocks } else { model_width(from) };
+    let other = if target_block { output.blocks } else { model_width(into) };
+    if from != into && (view_class(from) == 0 || view_class(into) == 0
+        || (source_block == target_block && view_class(from) != view_class(into))
+        || (source_block != target_block && size != other))
+    {
+        return c.fail(INVALID_OPERATION);
+    }
+    if size != other || (block_bytes(from) != input.blocks || block_bytes(into) != output.blocks)
+        || (from != into && !source_block && view_class(from) != size * 8)
+        || (from != into && !target_block && view_class(into) != size * 8)
+    {
+        return UNSUPPORTED;
+    }
+    if cols == 0 || rows == 0 || d == 0 { return 0; }
+    if input.device != 0 || output.device != 0 { return NEED_PIXELS; }
+    let rename = output.held != 0 || input.token == output.token;
+    let need = if rename { output.length } else { 0 };
+    let Some(next) = book.reserve(c.capacity(), need as u64, 1) else { return CAPACITY };
+    let offset = if rename { next } else { output.offset };
+    let base = c.pixel_base() + offset as u64;
+    if rename { duplicate(base, c.pixel_base() + output.offset as u64, output.length); }
+    for k in 0..d {
+        for j in 0..rows {
+            let y = sy + if source_block { j * 4 } else { j };
+            let v = dy + if target_block { j * 4 } else { j };
+            let at = c.pixel_base() + input.offset as u64 + copy_start(input, s, sx, y, sz + k);
+            duplicate(base + copy_start(output, t, dx, v, dz + k), at, cols * size);
+        }
+    }
+    let token = output.token;
+    c.names().book.replace_store(token, offset);
+    0
+});
+
+impl ImageBook {
+    fn replace_store(&mut self, token: u32, offset: u32) {
+        let i = self.token_index(token);
+        let row = &self.images[i & (IMAGES - 1)];
+        let blocks = row.blocks;
+        let owner = row.owner;
+        let key = row.key;
+        self.define(owner, key, row.target, row.internal, row.border, row.w, row.h,
+            row.d, offset, row.length);
+        let i = self.index(owner, key);
+        self.images[i & (IMAGES - 1)].blocks = blocks;
+    }
+}
+
+// Draw attachments are in draw-buffer order, followed by depth and stencil.
+// Empty rows keep their slot. A shared depth/stencil store takes two holds.
+const TARGET_BYTES: u32 = DIST_HEAD + 6 * DIST_ROW;
+const SCENE_BYTES: u32 = size_of::<Server>() as u32 + size_of::<[DrawBuffer; 3]>() as u32;
+
+unsafe fn draw_attachments(c: &Context, dst: u64) -> i32 {
+    let frame = c.objects.draw.serial;
+    if frame == 0 {
+        if c.attached == 0 { return BAD_BINDING; }
+        return blit_end(c, 0, false, dst);
+    }
+    let mut samples = 0;
+    let mut fixed = 0;
+    for slot in 0..6 {
+        let names = c.catalog();
+        let fbo = names.row(names.by_serial(FBO, frame));
+        let point = match slot {
+            0 => fbo.first,
+            4 => DEPTH_POINT,
+            5 => STENCIL_POINT,
+            _ => fbo.draw_rest[(slot - 1) as usize % 3],
+        };
+        if point == 0 { continue; }
+        let attachment = names.attached(frame, point);
+        if slot >= 4 && attachment == 0 { continue; }
+        let out = if dst == 0 { 0 } else { dst + (slot * DIST_ROW) as u64 };
+        let a = names.row(attachment);
+        let location = if a.target == 0x8d41 { 1 } else {
+            1 + names.book.setting(names.attachment_level(a).owner).variable
+        };
+        let n = record_attachment(c, frame, point, out);
+        if n < 0 { return n; }
+        if samples != 0 && (samples != n || fixed != location) { return BAD_BINDING; }
+        samples = n;
+        fixed = location;
+    }
+    if samples == 0 { return BAD_BINDING; }
+    samples
+}
+
+unsafe fn target_extent(c: &Context) -> u64 {
+    let frame = c.objects.draw.serial;
+    if frame == 0 { return address(c.frame_width, c.frame_height); }
+    let names = c.catalog();
+    for i in 1..=names.high {
+        let a = names.row(i);
+        if a.kind == ATTACHMENT && a.first == frame {
+            return address(names.attachment_size(a, false), names.attachment_size(a, true));
+        }
+    }
+    0
+}
+
+unsafe fn scene_record(c: &Context, dst: u64, room: u32, op: u32, pixels: u64) -> i32 {
+    if c.list.mode != 0 { return UNSUPPORTED; }
+    let prefix = TARGET_BYTES + SCENE_BYTES;
+    if pixels > (i32::MAX as u32 - prefix) as u64 { return CAPACITY; }
+    let length = prefix + pixels as u32;
+    let samples = draw_attachments(c, 0);
+    if samples < 0 { return samples; }
+    if dst == 0 && room == 0 { return length as i32; }
+    let extent = target_extent(c);
+    let status = c.begin_record(dst, room, length, op);
+    if status != 0 { return status; }
+    put_word(dst, 8, c.objects.draw.serial);
+    put_word(dst, 9, samples as u32);
+    put_word(dst, 10, extent as u32);
+    put_word(dst, 11, (extent >> 32) as u32);
+    put_word(dst, 12, TARGET_BYTES);
+    put_word(dst, 13, TARGET_BYTES + size_of::<Server>() as u32);
+    put_word(dst, 14, prefix);
+    draw_attachments(c, dst + DIST_HEAD as u64);
+    let start = dst + TARGET_BYTES as u64;
+    let size = size_of::<Server>() as u32;
+    duplicate(start, &c.server as *const Server as u64, size);
+    duplicate(start + size as u64, c.indexed.as_ptr() as u64, SCENE_BYTES - size);
+    0
+}
+
+pixels!(imageClear(c, mask: u32, lo: u32, hi: u32, room: u32), false, {
+    if mask & !(COLOR | DEPTH | STENCIL | ACCUM) != 0 { return c.fail(INVALID_VALUE); }
+    if !c.drawable() { return c.fail(0x506); }
+    let dst = address(lo, hi);
+    let status = scene_record(c, dst, room, 5, 0);
+    if status != 0 { return status; }
+    put_word(dst, 15, mask);
+    c.publish_record(dst)
+});
+
+// The first edge strictly past this visible pixel selects the source texel.
+// For a reversed axis, the search ends at the first edge at or below it.
+fn source_texel(start: f64, zoom: f64, count: u32, pixel: u32) -> u32 {
+    let mut lo = 0;
+    let mut hi = count;
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        let edge = start + mid as f64 * zoom;
+        if (edge < pixel as f64 + 1.0) == (zoom > 0.0) { lo = mid; }
+        else { hi = mid; }
+    }
+    lo
+}
+
+pixels!(imageDrawPixels(c, w: u32, h: u32, format: u32, _ty: u32,
+    lo: u32, hi: u32, room: u32, out: u32, upper: u32, capacity: u32), true, {
+    if (w | h) > i32::MAX as u32 { return c.fail(INVALID_VALUE); }
+    let src = address(lo, hi);
+    let s = &c.server;
+    if s.raster_valid > 1 { return BAD_CONTEXT; }
+    if w == 0 || h == 0 || src == 0 || s.raster_valid == 0
+        || matches!(format, 0x1900..=0x1902) { return 0; }
+    let (zx, zy) = (s.transfer[6], s.transfer[7]);
+    if !zx.is_finite() || !zy.is_finite() || zx == 0.0 || zy == 0.0 { return 0; }
+    if !c.drawable() { return c.fail(0x506); }
+    let extent = target_extent(c);
+    let fw = extent as u32;
+    let fh = (extent >> 32) as u32;
+    if fw > i32::MAX as u32 || fh > i32::MAX as u32 { return BAD_CONTEXT; }
+    let (rx, ry) = (s.raster[0], s.raster[1]);
+    if !rx.is_finite() || !ry.is_finite() { return 0; }
+    let (ex, ey) = (rx + w as f64 * zx, ry + h as f64 * zy);
+    let x0 = rx.min(ex) as u32;
+    let y0 = ry.min(ey) as u32;
+    let x1 = fw.min(rx.max(ex) as u32);
+    let y1 = fh.min(ry.max(ey) as u32);
+    if x0 >= x1 || y0 >= y1 { return 0; }
+    let bytes = w as u64 * h as u64 * 4;
+    if !guest_grant(c, src, room, bytes) { return BAD_OUTPUT; }
+    let direct = zx as i32 as f64 == zx && zy as i32 as f64 == zy
+        && rx.min(ex) >= 0.0 && ry.min(ey) >= 0.0
+        && rx.max(ex) < fw as f64 + 1.0 && ry.max(ey) < fh as f64 + 1.0;
+    let width = if direct { w } else { x1 - x0 };
+    let height = if direct { h } else { y1 - y0 };
+    let pixels = width as u64 * height as u64 * 4;
+    let dst = address(out, upper);
+    let end = dst.saturating_add(pixels.saturating_add((TARGET_BYTES + SCENE_BYTES) as u64));
+    if dst != 0 && src < end && dst < src + bytes { return BAD_OUTPUT; }
+    let status = scene_record(c, dst, capacity, 6, pixels);
+    if status != 0 { return status; }
+    put_word(dst, 15, width);
+    put_word(dst, 16, height);
+    put_word(dst, 17, if direct && zx < 0.0 { x1 } else { x0 });
+    put_word(dst, 18, if direct && zy < 0.0 { y1 } else { y0 });
+    put_word(dst, 19, if direct && zx < 0.0 { x0 } else { x1 });
+    put_word(dst, 20, if direct && zy < 0.0 { y0 } else { y1 });
+    let base = dst + (TARGET_BYTES + SCENE_BYTES) as u64;
+    for j in 0..height {
+        let y = if direct { j } else { source_texel(ry, zy, h, y0 + j) };
+        for i in 0..width {
+            let x = if direct { i } else { source_texel(rx, zx, w, x0 + i) };
+            let pixel = get_word(src, y * w + x);
+            let mut result = 0;
+            for k in 0..4 {
+                let v = channel_byte(pixel, k) as f64 / 255.0;
+                result |= (integer(c.transferred(v, k) * 255.0) as u32) << (8 * k);
+            }
+            put_word(base, j * width + i, result);
+        }
+    }
+    c.publish_record(dst)
+});

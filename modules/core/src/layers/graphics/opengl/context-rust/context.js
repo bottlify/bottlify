@@ -65,6 +65,13 @@ const IMMEDIATE = new RegExp('^gl(Vertex|Color[34P]|SecondaryColor|Normal|TexCoo
     + '|EdgeFlag|Index|FogCoord|Rect|ProvokingVertex|ArrayElement|InterleavedArrays'
     + '|GetVertexAttrib|GetPointerv)');
 
+const IMAGES = new RegExp('^(gl((TexImage|TextureStorage|TexStorage)Multisample|TextureView'
+    + '|CompressedTex(Sub)?Image[123]DARB|GetCompressedTexImageARB|GetCompressedTexture(Sub)?Image'
+    + '|DrawPixels|CopyPixels|Bitmap|Accum|Clear|ClearBufferfi|Blit(Named)?Framebuffer'
+    + '|CopyImageSubData)|compressedTextureSubImage|textureSubImage|copyTextureSubImage'
+    + '|textureParameterI|clearBuffer|drawClientPixels|textureSnapshot(Bytes)?'
+    + '|imagePlayed|imageClear|imageDrawPixels)$');
+
 const PIXELS = new RegExp('^(pixel|gl((Getn?)?(Tex(?!Coord)|Buffer(Sub)?Data|PixelMap)'
     + '|CopyTex|ClearTex|Readn?Pixels|GenerateMipmap|Pixel(Zoom|Transfer|Storef)))');
 
@@ -223,8 +230,16 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20, pointerSize){
     const pixels = {};
     /** @type {Kernel} */
     const programs = {};
+    /** @type {Kernel} */
+    const images = {};
     for (const [name, entry] of Object.entries(raw))
     {
+        if (IMAGES.test(name))
+        {
+            // cold: group the original wasm exports once when opening the owner.
+            images[name] = entry;
+            continue;
+        }
         if (DIRECT.test(name))
         {
             continue;
@@ -376,6 +391,7 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20, pointerSize){
         objects,
         pixels,
         programs,
+        images,
         state: raw,
         get stateRoot(){ return root; },
         get programRoot(){ return root; },

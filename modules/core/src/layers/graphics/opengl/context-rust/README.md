@@ -252,7 +252,7 @@ steps. The small sine remainder stays unfused. The lead's latest Mac diagnostic
 matched 1,200,000 angles and 56,405 matrices on each memory width.
 The probe distinguishes the measured profiles but cannot prove agreement elsewhere.
 
-The directory layout is 0x474c4409. The context prefix still reports 0x474c4303.
+The directory layout is 0x474c440a. The context prefix still reports 0x474c4303.
 Use `directoryBytes()` and `contextBytes()` and eight-byte alignment.
 Recreate all places together. For diagnostics, `contextGroupOffset()` supplies the byte
 offset of the current u32 share-group slot within a context. The cold owner exposes it
@@ -566,6 +566,7 @@ every reader. Only its engine owner changes the rows or reference counts.
 | 4 | Reader count |
 | 5 | Internal format, zero for buffer storage |
 | 6, 7, 8 | Width, height and depth |
+| 9 | Bytes per compressed 4×4 block, zero for ordinary rows |
 
 Before handing off bytes call `pixelHold(root, token)`. One acquires a reference, zero
 means stale and -16 requires readback. Pair each success with `pixelRelease(root, token)`.
@@ -736,8 +737,101 @@ and a grant of one or four values. `glGetTextureParameteriv/fv` take name, pname
 an output grant. Insert the level after the name for `glGetTextureLevelParameteriv/fv`.
 Cube queries use the first face. `glTextureBuffer` takes texture, internal, buffer,
 a range flag, split offset and split size. These operations resolve the named serial
-without changing the active binding. Integer border colours, 3D storage on cube maps
-and the other missing named forms are outside this subset.
+without changing the active binding. Wave 8 adds named integer borders and subimages.
+3D storage on cube maps remains outside this subset.
+
+### Wave 8 image calls
+
+`owner.images` groups 33 direct wasm exports at setup. Pass `owner.stateRoot, id`
+first except for `imagePlayed(root, sequence)`. G means three words lo, hi, room.
+A box is x, y, z, width, height, depth. Width and height include the last partial
+block. Colour bytes are RGBA in bottom-up order unless a frame is specified.
+
+- `glCompressedTexImage2DARB/3DARB` and their SubImage counterparts use GL argument
+  order with size followed by G. The two 1D exports take target and report INVALID_ENUM.
+  The 2D call takes an image target or cube face. The 3D path handles sized blocks in
+  2D and cube arrays. The unpack buffer, display list payload and client grant use
+  the same packed block rows. The last row and column can touch a nonmultiple of four.
+  The model covers linear and sRGB S3TC, signed and unsigned RGTC, BC6H and BC7.
+  Each layer starts a fresh block grid. TexStorage reserves all levels before writing.
+  Ordinary image reads decode texels from the stored bytes. Legacy S3TC also
+  supports automatic and explicit mip generation. Each derived RGBA level averages
+  decoded texels from the base. The derived image has no original blocks. The sized JS reader treats
+  a group of layers as one tall image when decoding.
+- `glGetCompressedTexImageARB(target, level, G)` uses the pack buffer when bound.
+  `glGetCompressedTextureImage(name, level, limit, G)` inserts a box after level for
+  `glGetCompressedTextureSubImage`. A GL limit error and a short grant have distinct
+  responses. After a CPU legacy S3TC patch the JS bound path raises INVALID_OPERATION
+  and the named path returns zeros. Rust preserves that distinction even when the
+  updated texels still fit in blocks.
+- `glTextureView` takes name, target, original, format, first level, count, first
+  layer, count. The counts clamp to the immediate parent. The retained root serial
+  and absolute ranges survive deletion of intermediate names. Reads, updates, clears,
+  attachment checks and tokens follow the physical level. `textureParameterI` takes
+  name, pname, GL_INT or GL_UNSIGNED_INT, get (0 or 1), G.
+- `textureSubImage` and `compressedTextureSubImage` take dimensions, name, level,
+  box, format, type or block byte count, G. `copyTextureSubImage` takes dimensions,
+  name, level, xoffset, yoffset, zoffset, source x, source y, width, height, frame G.
+  `glCopyImageSubData` takes the fifteen GL words. Self copies use separate storage.
+- `glTexImageMultisample` and `glTexStorageMultisample` take target, samples,
+  internal format, width, height, depth, fixed. For `glTextureStorageMultisample`
+  replace target with the texture name. All three JS entries take a numeric GLboolean.
+  Use 0 for variable sample locations and 1 for fixed. The public JS comparison
+  `fixed !== 0` treats boolean false as fixed. The JS `glBindImageTexture` entry
+  takes a boolean for layered, while wasm takes a word. Status checks the level, view, dimensions,
+  layered attachments and read/draw selectors. JS status allows mixed sample counts.
+  Scene capture refuses incompatible selected counts or fixed locations with -18.
+- `glDrawPixels(width, height, format, type, G, frame G)` takes the already unpacked
+  RGBA8 image used by context-pixels.js. `drawClientPixels` takes the same arguments
+  and uses the unpack state and buffer. `glCopyPixels(x, y, width, height, kind,
+  scratch G, frame G)` needs width × height × 4 scratch bytes for colour before
+  transfer. Negative zoom reverses the pixel spans. Transfer maps, scissor, alpha,
+  depth, logic operations, blending and colour masks apply on the processor.
+  `glBitmap` takes width, height, two origins and two advances. `glAccum` takes
+  operation and value. RasterPos uses the existing state entries.
+- `glClear(mask, frame G)`, `clearBuffer(buffer, index, kind, G, frame G)` and
+  `glClearBufferfi(buffer, index, depth, stencil, frame G)` use the attached window.
+  Kind is GL_FLOAT, GL_INT or GL_UNSIGNED_INT. A frame starts with top-down BGRA8,
+  followed by a matching f32 depth plane when used. A missing frame requests -16.
+  A short plane or an input overlapping the output returns -2 before a write.
+
+#### Ordered image records
+
+The engine grants the whole record. A successful capture returns bytes and protects
+the written span and each retained generation until `imagePlayed(root, sequence)`
+returns 1. The next sequence starts at one, independent of context. Duplicate and
+out-of-order receipts return -17. Only the private directory supplies release tokens.
+Manual pixelRelease cannot consume queued holds. A subsequent write renames a held
+level. Up to 32 records and 84 tokens per record fit. A full queue returns -13.
+A pending input returns -16. Supply the generation and retry the original call.
+
+The first eight u32 words of the 128-byte header are 0x474c5401, bytes, sequence,
+kind, context number, first row offset, stride 80 and held token count. Each row
+starts with the twelve program image words (token, bytes, key, target, internal,
+border, width, height, depth, owner lo and hi, arena offset). Words 12–19 carry
+block bytes, samples, fixed, attachment serial, view format, first layer, layered
+count and point where applicable. A renderbuffer carries its serial in word 9
+and version in 15. A window carries its DC in 15. Neither has a token.
+
+- `textureSnapshotBytes(unit, target)` measures and `textureSnapshot(unit, target, G)`
+  issues kind 1 for a texture or kind 2 for an image unit (target zero). Words 8–15
+  hold unit, resolved target, name, texture serial, sampler serial, Sampling bytes,
+  Environment bytes and root serial. Image words 16–20 give level, layered, layer,
+  access and format. Two Sampling copies (texture then sampler) and the unit's
+  Environment precede rows in arena order. The rows describe physical storage.
+- `glBlitFramebuffer` takes eight signed endpoints, mask, filter, G. Prepend read and
+  draw names for `glBlitNamedFramebuffer`. An empty G performs the CPU reference
+  validation. A colour request with a record uses 288 bytes for kind 3 or kind 4
+  (multisample to single). Words 8–23 hold read and draw serials, coordinates, filter,
+  scissor enable and box. Rows are source then destination.
+- `imageClear(mask, G)` and `imageDrawPixels(width, height, format, type, unpacked G,
+  G)` measure with an empty final grant. Kinds 5 and 6 have draw serial, samples,
+  target width and height and byte offsets of Server, indexed state and payload at
+  words 8–14. Word 15 holds the mask or starts width, height, left, bottom, right,
+  top. Six rows cover four draw points, depth and stencil. Server and three indexed
+  DrawBuffer copies precede the transferred RGBA8 payload. Clipped or fractional
+  zoom sends one texel per visible pixel. Unclipped integer zoom keeps the source
+  dimensions and can reverse the endpoints.
 
 ## Implemented
 
@@ -775,24 +869,34 @@ and the other missing named forms are outside this subset.
 - WGL still needs the handle and drawable registry, routing guest threads to this
   directory, resolving DC formats and drawable changes, last-error mapping, returning
   released places, string pointer lifetime, swap and procedure dispatch.
-- The minimum immutable recording seam is an engine reservation for a complete command
-  and all its data, a scene and framebuffer snapshot, same-generation resource holds
-  and one publication after success. The consumer must acknowledge a sequence and
-  return results before releasing holds. Never publish a context pointer. The immediate
-  record alone carries no draw state. No runtime switch, ring writer or renderer changes.
-- Explicit compressed block uploads, block subimages, compression, decoding and block
-  readback, compressed immutable storage, texture views and multisample storage.
-  No CopyImageSubData, DrawPixels, CopyPixels, Bitmap, lit raster position, accumulation,
-  renderbuffer pixels, framebuffer clears, blits or resolves.
-- Device synchronisation, draw snapshots, dirty rectangles and automatic discovery of
-  device writes. ReadPixels and framebuffer copies require the supplied CPU plane in
-  attached dimensions. They do not select a device FBO or fetch from an attachment.
-  Texture attachment status has no layered, sample-count or texture-view validation.
+- Ring reservation, submission, playback and writeback. The image sequence covers only
+  the image records below. No automatic ordering with immediate, program, query or sync
+  streams. A writer must keep the actual spans stable and give back all receipts before
+  closing the directory. No runtime switch or renderer changes.
+- No renderbuffer pixel plane or separate per-sample backing. The multisample store
+  holds one model image, sample count and fixed-location flag. The device must perform
+  the actual blit, resolve, per-sample shading and renderbuffer lifetime management.
+  Depth and stencil blits produce no transfer. Colour blits select one destination.
+  No device copy of the framebuffer for CopyPixels. No automatic discovery of dirty
+  regions or device writes. ReadPixels and framebuffer copies require a CPU plane of
+  the attached size. Processor painting into a bound draw FBO refuses with -3.
+- No sized block mip generation, RGTC/BPTC encoder, compression of ordinary sRGB uploads,
+  independent view mip generation or arbitrary conversion between storage layouts.
+  No zero-length views, gathering separate cube faces into one array, linear legacy
+  S3TC to sRGB views, or expanding a legacy block level to RGBA under a view.
+  Named cube updates cover one face per call. CopyImageSubData excludes cube targets,
+  renderbuffers and conversions needing repacking.
+  The older program snapshot cannot represent block, view or multisample levels.
+- No glyph rasterisation, accumulation plane, stencil writes, index or depth pixel
+  drawing. Bitmap advances a valid raster position and Accum does nothing as in JS.
+  No list recording for frame grants, device records or named ordinary subimages.
+  Lit raster colour and fog can differ at rounding boundaries for nonintegral powers
+  and exponentials. No general bit-exact transcendental guarantee for these paths.
 - List uploads validate the current target and subimage extent during capture. They
   freeze conversion then. A subimage replay against a different internal format
   refuses with -3. There is no deferred device-frame copy or proxy command. Invalid
   pixel map lengths and invalid viewport array ranges are checked at capture.
-  No colour-index bitmap path, stencil transfer or index shift during conversion.
+  No stencil transfer or index shift during conversion.
   Depth scale and bias are query state. More pixel differences are listed below.
 - No runtime compiler adapter or artifact cache lifetime protocol. The gate encodes actual
   JS compiler results. No changes to shader-language or the renderer. No SPIR-V, assembly
@@ -819,7 +923,7 @@ and the other missing named forms are outside this subset.
   return values and handles. The separate multibind inputs need no row packing.
   Querying a pointer outside the guest width refuses with -2. Debug callback pointers
   are zero until callbacks themselves are implemented.
-- Applying lighting and colour material, evaluator coordinate, point and mesh execution,
+- Applying lighting and colour material to draws, evaluator coordinate, point and mesh execution,
   derived draw matrices, debug filters, callbacks, groups, labels and log, ARB program
   error text and dynamic queries for the missing operations. Reset status reports zero.
   Selection and feedback modes keep the mode and report zero hits as the JS context does.
@@ -837,7 +941,8 @@ and the other missing named forms are outside this subset.
   signed normalised, integer, half, float, sRGB, packed RGB, depth and stencil formats
   follow formats.js and texture-transfer.js. An ordinary TexImage request for RGTC,
   BPTC or sRGB S3TC keeps its uncompressed twin. Legacy S3TC requests keep RGBA bytes
-  and report the requested block size. They do not produce blocks.
+  and report the requested block size. The bound compressed getter encodes ordinary
+  legacy rows on demand. The named getter reads zeros when no original blocks remain.
 - Legacy rows use alignment, row length and pixel and row skips. The legacy unpacker
   swaps components, the legacy packer ignores swap. The general layout also takes
   image height, image skips and pack swap. Sized reads skip colour transfer. Bound
@@ -984,7 +1089,8 @@ Two independent mutations to check after regenerating both widths each time
 
 `operations.fixture.js` assigns numbers 1 through 552 in JS context installer order,
 including helpers used by the DLL. There are 465 gl-prefixed methods and 87 other
-methods. 405 rows name a concrete wasm entry, 147 say -3. A family row identifies
+methods. Wave 7 had 405 named entries and 147 refusals. Wave 8 moves 27 rows to
+concrete entries, leaving 432 named rows and 120 explicit -3 responses. A family row identifies
 a representative entry with its own numeric ABI. This is a gate inventory and does
 not dispatch runtime calls. A named row does not imply support for every argument,
 device path or alias. The differences above still apply.
@@ -1037,3 +1143,48 @@ Two additional mutations for the lead
    retaining the fused final corrections. The forced OTHER case in `state.itest.js`
    checks the sine entry at 49.22717683017254 degrees. Its expected value is
    0.7573049043210669, one rounding step above 0.7573049043210668.
+
+### Wave 8 gate
+
+`images.itest.js` adds six cases per width. The objects fixture creates two sharing
+desktop contexts and real Cellar memory. On memory64 the unaligned guest spans start
+above 4 GiB with a guard at the matching low word. Use freshly generated bytes from
+this lib.rs on each width. No browser, GPU or separate shader compilation is needed.
+
+- Four seeds exercise all sixteen block formats, including BC6H mode prefixes and
+  the eight BC7 modes. Compare raw, decoded and boxed answers, GL errors, changes
+  through a peer, list replay after input replacement and legacy mip levels.
+  DXT1 alpha 127 and 128 isolate zero and one contributing colour sample. Cube
+  reads cover a short grant, six distinct faces, a zero-depth box and a three-face
+  range with a patched middle face whose named compressed bytes read as zeros.
+- The view case patches one layer of a nested immutable view, compares the root
+  and a copy and checks the retained compressed generation through a replacement.
+  A deleted texture leaves a free settings slot before the source. Queries check
+  the filter copied into each view and the original's independent filter.
+- Snapshot and queue cases compare shared sampler state, integer borders, local
+  image bindings, environment and generation contents. The queue crosses contexts
+  and wraps once. A 33rd issue must refuse before any write, then succeed after
+  playing the first record.
+- Raster and framebuffer cases compare actual JS window colour and depth bytes,
+  clear masks, raster position, bitmap motion, zoom, fragment operations, maps
+  and overlapping copies. The device rectangle payload is compared with JS window
+  pixels. The frames case checks both fixed-location values across redefinition
+  and named storage. Equal sample counts with differing fixed-location flags must
+  pass JS status and refuse capture before either hold. Matching attachments then
+  produce a clear with two occupied rows. The resolve checks the source flag and endpoints.
+  There is no device execution oracle. Opaque record regions
+  are saved after capture to check immutability on subsequent calls.
+- Refusals repeat with byte comparisons over both context places, the directory,
+  arena and guest span. These include stale order, invalid context, short final
+  bytes, one-byte overlaps, device supply and a mixed-sample capture.
+
+Two mutations for the central runner
+
+1. In `block_upload`, set `slice` to zero instead of using `s.slice(face_of(target))`
+   for an array. The view case expects the patch in root level 1 at bytes 16–31.
+2. In `imagePlayed`, remove `sequence != queue.played + 1 ||`. The snapshots case
+   must reject receipt 2 before receipt 1 with -17 and both holds unchanged.
+
+Source only. Regenerate centrally and run one test at a time across both machines.
+Keep the existing wasm checks for imports, data, stack usage and indirect calls.
+The worker did not run builds, tests, lint, type checks or mutations.
