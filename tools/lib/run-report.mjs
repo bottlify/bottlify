@@ -39,6 +39,17 @@ export function describeRelinked(cork){
 }
 
 /**
+ * What ran of code that is never translated, lying in no block of code of the translator's; no line
+ * where none did. @param {any} cork @returns {string[]}
+ */
+export function describeUntranslatable(cork){
+    const { ran = 0, at = 0 } = cork?.untranslatable ?? {};
+    return ran > 0 ? [`NEVER TRANSLATED: ${ran} instructions (${(100 * ran
+        / Math.max(1, cork.allRetired ?? 0)).toFixed(1)}% of all), last at 0x${at.toString(16)}:`
+        + ' in no block of code'] : [];
+}
+
+/**
  * How much of what an executor retired its translated code did. A part of more than there was,
  * or of nothing, is no share: it says what was counted instead.
  *

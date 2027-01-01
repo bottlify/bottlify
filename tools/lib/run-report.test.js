@@ -10,7 +10,7 @@ import { flatBytesOf } from '../../modules/core/src/app.js';
 import { describeAway, describeBatchRooms, describeBuffers, describeCauses, describeFrames,
     describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
-    describeNeed, describeShare, describeWakes,
+    describeNeed, describeUntranslatable, describeShare, describeWakes,
     describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
@@ -865,4 +865,11 @@ test('an executor at work is told by what it said itself, one that said nothing 
     assert.match(said[1], /of 9\.0 s: in slices 7\.0 s .* 1\.5 s, .* 0\.3 s\), between them 1\.0 s/);
     assert.match(said[1], /forming there not measured/);
     assert.match(said[2], /known code: 3 regions/);
+});
+
+test('code that is never translated is said with its share, and none is no line', ()=>{
+    assert.deepEqual(describeUntranslatable({ untranslatable: { ran: 0, at: 0 } }), []);
+    assert.deepEqual(describeUntranslatable({}), []);
+    assert.match(describeUntranslatable({ allRetired: 400,
+        untranslatable: { ran: 100, at: 0x300001000 } })[0], /100 .*25\.0% of all.*0x300001000/);
 });

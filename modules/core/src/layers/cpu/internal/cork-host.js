@@ -203,10 +203,12 @@ const AGAIN_GAP_MS = 1000;
  * thread reading it as it is written.
  */
 const WORDWISE_BYTES = 256;
+/** Instructions of code no block holds before the program's journal is told of it. */
+const TOLD_UNTRANSLATABLE = 1_000_000;
 /** The names an engine module must export for this host. */
 const ENGINE_EXPORTS = Object.freeze([
     'createEngine', 'ownLayout', 'pagesFor', 'Tables', 'STATE_BLOCK_SIZE',
-    'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes',
+    'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes', 'executorTablesBytes',
     'tablesSize', 'blockFields',
     'sharedCodeBytes', 'STATE_SPARE_AT', 'STATE_HELD', 'HOT_SLOTS', 'HOST_ROUNDS', 'Round',
     'Rounds', 'Slices',
@@ -758,7 +760,8 @@ export function createCorkHost(config){
         }
     }
     const { createEngine, ownLayout, pagesFor, Tables, STATE_BLOCK_SIZE, interpret, blockState,
-        eflagsOf, setEflags, WasmExit, executorLayout, executorBytes, tablesSize,
+        eflagsOf, setEflags, WasmExit, executorLayout, executorBytes, executorTablesBytes,
+        tablesSize,
         blockFields, STATE_SPARE_AT, STATE_HELD } = engine;
     if (!(executor >= 0 && executor < executors))
     {
@@ -822,9 +825,20 @@ export function createCorkHost(config){
     const wasmWanted = typeof engine.createWasmInterpreter === 'function'
         && corkConfig?.wasmInterpreter !== false;
     const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0);
-    // Every other executor's: its state page, its tables and what lies past them.
-    const executorPages = Math.ceil((executorBytes(own) - tables + past) / 65536);
-    const sharedPages = executors > 1 ? Math.ceil(engine.sharedCodeBytes(executors) / 65536) : 0;
+    // A space whose code block lies past 4 GiB: the block below it, where the libraries that could
+    // be moved, the heap and a JIT's pages lie, is translated by a runtime of its own
+    // (`twoBlockRuntime`), its tables past everything of the first's on each executor.
+    const lowWanted = long && spaced && codeBase !== 0 && corkConfig?.lowBlock !== false;
+    const lowPages = lowWanted ? Math.ceil(tables / 65536) : 0;
+    // Every other executor's: its state page, its tables and what lies past them, and its tables
+    // of the block below.
+    const executorFirstPages = Math.ceil((executorBytes(own) - tables + past) / 65536);
+    const executorPages = executorFirstPages
+        + (lowWanted ? Math.ceil(executorTablesBytes(own) / 65536) : 0);
+    /** What the executors know of code together, a record for each block. */
+    const blockRecordPages = executors > 1
+        ? Math.ceil(engine.sharedCodeBytes(executors) / 65536) : 0;
+    const sharedPages = blockRecordPages * (lowWanted ? 2 : 1);
     /**
      * The guest's memory, where this host makes it: shared, so another worker -- an
      * executor, the graphics worker, the sound worklet -- reads and writes it in place.
@@ -870,12 +884,6 @@ export function createCorkHost(config){
         pageCount: /** @type {NonNullable<typeof spacePages>} */ (spacePages).count }) : 0;
     const framesPages = spaced
         ? Math.ceil((framesHead + quietBytes({ slots: quietSlots })) / 65536) : 0;
-    // A space whose code block lies past 4 GiB: the block below it, where the system's
-    // libraries, the heap and a JIT's pages lie, is translated by a runtime of its own
-    // (`twoBlockRuntime`), its tables past everything of the first's.
-    const lowWanted = long && spaced && codeBase !== 0 && executors === 1
-        && corkConfig?.lowBlock !== false;
-    const lowPages = lowWanted ? Math.ceil(tables / 65536) : 0;
     /** The other executors' pages beside the first's: in a space each takes its own as it opens. */
     const besidePages = spaced ? 0 : (executors - 1) * executorPages;
     /** The bytes of the process's own range: its first executor's pages, the executors' record. */
@@ -960,7 +968,8 @@ export function createCorkHost(config){
     const firstPages = pagesFor(own, traceOffset + traceBytes);
     /** The memory of its own a process outside a space is made with: every executor's pages. */
     const pages = firstPages + besidePages + sharedPages + lowPages;
-    const lowLayout = lowWanted
+    /** The block below 4 GiB, as the process's first executor has it. */
+    const lowOwn = lowWanted
         ? ownLayout({ ...layoutOptions, stateAt, codeBase: 0, tablesAt: firstPages * 65536 })
         : null;
     /** Where each open executor past the first has its pages, in a space. @type {Map<number, number>} */
@@ -978,10 +987,12 @@ export function createCorkHost(config){
     };
     const stateBase = executorBase(executor);
     const layout = executor === 0 ? own : executorLayout(own, stateBase, executor);
+    const lowLayout = lowOwn === null || executor === 0 ? lowOwn
+        : executorLayout(lowOwn, stateBase, executor, stateBase + executorFirstPages * 65536);
     const wasmArea = layout.tables + tables + profileSize;
     // Past every executor's pages, the record they keep together of who holds
     // code where and which stores reached it (`shared-code.js`).
-    const sharedAt = executors < 2 ? -1 : (firstPages + besidePages) * 65536;
+    const sharedAt = executors < 2 ? -1 : (firstPages + besidePages + lowPages) * 65536;
     if (!spaced && given !== undefined && given.buffer.byteLength < pages * 65536)
     {
         throw new Error(`cpu: a memory of ${given.buffer.byteLength} bytes has no room for`
@@ -3856,8 +3867,12 @@ export function createCorkHost(config){
         : twoBlockRuntime(imageRuntime, createEngine({ ...engineEnv, layout: lowLayout,
             // Both blocks can write the same low stack. Only this one can run code on it.
             onStackChecks: imageRuntime.checkStackStores,
+            ...lowOwn === null || executors === 1 ? {}
+                : { sharedLayout: engine.sharedLayout(lowOwn) },
             // The block profile lies past the first runtime's tables alone.
-            config: { ...engineEnv.config, blockProfile: false } }));
+            config: { ...engineEnv.config, blockProfile: false, ...sharedAt < 0 ? {}
+                : { sharedCode: { at: sharedAt + blockRecordPages * 65536,
+                    index: executor } } } }));
     /** A forming that failed: said, the code it would have formed left interpreted. */
     const formingFailed = (/** @type {unknown} */ e)=>{
         lose(`translating hot code failed, it runs interpreted: ${
@@ -5207,6 +5222,22 @@ export function createCorkHost(config){
         return false;
     };
 
+    /** What ran of code no runtime translates, which lies in no block of code of theirs, and where
+     * it was met last. Interpreted for as long as the program runs: told of once it is no few. */
+    const untranslatable = { ran: 0, at: 0, told: false };
+    /** @param {number} at */
+    const inNoBlock = at=>long && at - codeBase >= 2 ** 32 || at < codeBase
+        && !(lowLayout !== null && at < 2 ** 32);
+    const noteUntranslatable = (/** @type {number} */ at, /** @type {number} */ ran)=>{
+        untranslatable.ran += ran;
+        untranslatable.at = at;
+        if (!untranslatable.told && untranslatable.ran >= TOLD_UNTRANSLATABLE)
+        {
+            untranslatable.told = true;
+            config.onDeparture?.(`code at 0x${at.toString(16)} lies in no block of code that is`
+                + ' translated: it is interpreted for good, slowly');
+        }
+    };
     /** A stretch interpreted: whether the slice ends at it.
      * @param {Slice} one @param {number} at @param {boolean} exact */
     const stretchHere = (one, at, exact)=>{
@@ -5215,6 +5246,7 @@ export function createCorkHost(config){
             one.jumped);
         one.interpretMs += clock() - interpretAt;
         one.interpreted += stepped;
+        inNoBlock(at) && noteUntranslatable(at, stepped);
         runtime.interpretedAt?.(at, stepped);
         one.jumped = false;
         one.left -= stepped;
@@ -5852,6 +5884,8 @@ export function createCorkHost(config){
             interpreted: interpretedSoFar(),
             // Of them read anew, the tier having no record of the instruction.
             instructionsRead: wasmTier?.instructionsRead?.(),
+            // Of them, those of code nothing translates, whatever it runs.
+            untranslatable: { ran: untranslatable.ran, at: untranslatable.at },
             ...untiered.length === 0 ? {} : { untiered: [...untiered] },
         }),
         /** The translator's whole report: its regions, the store and every frame walked. */
@@ -7632,6 +7666,16 @@ function twoBlockRuntime(image, low){
     const summed = {};
     const lowEntryOf = low.entryOf.bind(low);
     const lowRun = low.run.bind(low);
+    /** What a run stored into code, told to the other block's runtime, and by it to the other
+     * executors: each runtime tells of its own block alone.
+     * @param {Record<string, any>} other @param {any} exit  how a region left */
+    const toldTo = (other, exit)=>{
+        if ((exit.staleSize ?? 0) > 0)
+        {
+            other.codeWritten(exit.staleAt, exit.staleSize);
+        }
+        return exit;
+    };
     /** @param {number} page */
     const storesTested = page=>image.storesTested?.(page) !== false
         && low.storesTested?.(page) !== false;
@@ -7653,13 +7697,11 @@ function twoBlockRuntime(image, low){
         /** @param {number} entry @param {number} budget */
         run: (entry, budget)=>{
             const fromLow = entry >= LOW_ENTRY;
-            const exit = fromLow ? lowRun(entry - LOW_ENTRY, budget) : imageRun(entry, budget);
-            if ((exit.staleSize ?? 0) > 0)
-            {
-                (fromLow ? image : low).stored(exit.staleAt, exit.staleSize, true);
-            }
-            return exit;
+            return fromLow ? toldTo(image, lowRun(entry - LOW_ENTRY, budget))
+                : toldTo(low, imageRun(entry, budget));
         },
+        // The rounds in wasm enter the image's regions alone.
+        roundLeft: ()=>toldTo(low, image.roundLeft()),
         translateAt: (/** @type {number} */ at, /** @type {number} */ top)=>{
             if (!below(at))
             {
@@ -7725,6 +7767,8 @@ function twoBlockRuntime(image, low){
             low.framesWritten?.(from, to);
         },
         functionTable: ()=>image.functionTable?.() ?? null,
+        // A loop of Rust's own is told of other executors' stores into the image's block alone.
+        sliceWords: ()=>(image.codeWaitsAt == null ? image.sliceWords?.() ?? null : null),
         /** @param {(budget: number) => number} entry @param {() => number} entered
          * @param {import('../engine.js').WasmInterpreter['turnsOf']} [turnsOf]  the image's: the
          *     other block's regions are in a table of their own */

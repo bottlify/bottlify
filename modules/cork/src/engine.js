@@ -23,7 +23,7 @@ export const contract = 5;
 export { VERSION as version } from './version.js';
 
 export {
-    ownLayout, executorLayout, executorBytes, sharedLayout, inRun, runReach,
+    ownLayout, executorLayout, executorBytes, executorTablesBytes, sharedLayout, inRun, runReach,
     NULL_RANGE, pageFlagsAt,
     basesOf, pagesFor, layoutId, Tables,
     LOW_SPACE, SPACES, spaceBits, mmuBytes,
