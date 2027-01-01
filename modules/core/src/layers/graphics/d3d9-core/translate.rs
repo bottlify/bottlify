@@ -192,6 +192,7 @@ struct Info {
     bumps: usize,
     highest: usize,
     dynamic: bool,
+    beyond: bool,
     links: [Link; 16],
     linked: usize,
     opcodes: [u32; 4],
@@ -231,6 +232,7 @@ impl Info {
             bumps: 0,
             highest: 0,
             dynamic: false,
+            beyond: false,
             links: [Link::default(); 16],
             linked: 0,
             opcodes: [0; 4],
@@ -460,9 +462,10 @@ impl Info {
                     return Err(Error::Operand);
                 }
                 self.dynamic = true;
-                // Relative reads are legal in either mode and see zeros
-                // beyond the hardware bank until SWVP is enabled.
-                self.highest = if p { self.registers() } else { crate::stages::vertex_limit() };
+                // Relative reads are legal in either mode and see zeros beyond the hardware bank
+                // until SWVP is enabled, and there past what was ever written (`loadC`).
+                self.highest = self.highest.max(if p { self.registers() } else { 256 });
+                self.beyond = !p && crate::stages::vertex_limit() > 256;
             }
             match kind(s) {
                 0 if index < 32 => self.temp |= 1 << index,
@@ -677,6 +680,9 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     }
     if !p {
         t.write_str("/*clip planes:array<vec4f,6>, */\n")?;
+        if info.beyond {
+            writeln!(t, "high:array<vec4f,{}>,", crate::stages::vertex_limit() - info.highest)?;
+        }
     }
     if p && info.fog {
         t.write_str("curve:vec4f, tint:vec4f,\n")?;
@@ -741,11 +747,12 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
                 writeln!(t, "if(n=={i}){{return def{i}();}}")?;
             }
         }
-        writeln!(
-            t,
-            "if(n<0||n>={}){{return vec4f(0.0);}}return bank.c[n];}}",
-            info.highest
-        )?;
+        let highest = info.highest;
+        if info.beyond {
+            writeln!(t, "if(n>={highest}&&n<i32(bank.c[{}].w)){{return bank.high[n-{highest}];}}",
+                highest + 1)?;
+        }
+        writeln!(t, "if(n<0||n>={highest}){{return vec4f(0.0);}}return bank.c[n];}}")?;
     }
     t.write_str("struct Inputs {\n")?;
     if p {
@@ -1801,7 +1808,8 @@ fn translate(
     }
     footer(t, &info)?;
     if decl.is_none() {
-        meta[42] = info.ints as u32 | ((info.bools as u32) << 8) | ((info.bumps as u32) << 12);
+        meta[42] = info.ints as u32 | ((info.bools as u32) << 8) | ((info.bumps as u32) << 12)
+            | if info.beyond { crate::stages::INDEXED as u32 } else { 0 };
     }
     meta[0] = info.highest as u32;
     meta[1] = info.samples as u32;

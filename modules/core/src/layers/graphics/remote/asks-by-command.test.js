@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { D3DCLEAR, D3DFMT, D3DPOOL, D3D_OK } from '../d3d8/constants.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import {
-    deviceOn, openedWorker, programMemory, rootOn, settle,
+    deviceOn, emptied, openedWorker, programMemory, rootOn, settle,
 } from './played-root.fixture.js';
 
 const [WARM, FRAMES] = [14, 6];
@@ -55,6 +55,7 @@ function toolsOf(d){
         one: texture(1, D3DPOOL.MANAGED, D3DFMT.L8),
         system: texture(1, D3DPOOL.SYSTEMMEM), updated: texture(1, D3DPOOL.DEFAULT),
         queries: [0, 1, 2, 3].map(()=>made('CreateQuery', 9)),
+        shader: (/** @type {Uint32Array} */ tokens)=>made('CreateVertexShader', tokens),
         bytes: (/** @type {number} */ length)=>new Uint8Array(length).fill(++written & 63),
         /** @param {any} buffer @param {number} at @param {number} length */
         write(buffer, at, length, flags = 0){
@@ -87,6 +88,11 @@ function toolsOf(d){
     };
     return r;
 }
+
+/** vs_2_0, a skinned model's: a0.x = v0.x; oPos = c[a0.x + 4]; oT0 = v0. */
+const SKINNED = Uint32Array.of(0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000,
+    0x0200002e, 0xb0010000, 0x90000000, 0x03000001, 0x800f0000, 0xa0e42004, 0xb0000000,
+    0x02000001, 0xc00f0000, 0x80e40000, 0x02000001, 0xe00f0000, 0x90e40000, 0xffff);
 
 /** @typedef {ReturnType<typeof toolsOf>} Tools */
 /** @param {number} count @param {(k: number) => void} each */
@@ -150,6 +156,14 @@ const SCENES = {
             r.bytes(1)[0], 0, 1));
         r.draw();
     }),
+    'a skinned model, its bones written for each draw': r=>{
+        r.d.SetVertexShader(r.skinned ??= r.shader(SKINNED));
+        times(12, ()=>{
+            r.d.SetVertexShaderConstantF(4, new Float32Array(60 * 4).fill(r.bytes(1)[0]), 60);
+            r.draw();
+        });
+        r.d.SetVertexShader(null);
+    },
     'occlusion queries': r=>r.queries.forEach((/** @type {any} */ query)=>{
         query.Issue(2);
         r.draw();
@@ -158,8 +172,12 @@ const SCENES = {
     }),
 };
 
-/** @param {(r: Tools) => void} scene @param {boolean} rust  what its frame asks, on the average */
-async function askedBy(scene, rust){
+/**
+ * What a scene's frame asks, on the average.
+ *
+ * @param {(r: Tools) => void} scene @param {boolean} rust @param {number} [flags]  the device's
+ */
+async function askedBy(scene, rust, flags){
     const gpu = createFakeDevice();
     Object.assign(gpu.device, { createSampler: ()=>({}) });
     const { scope, linking, served } = await openedWorker(gpu);
@@ -167,7 +185,7 @@ async function askedBy(scene, rust){
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     try
     {
-        const { device } = deviceOn(sender);
+        const { device } = deviceOn(sender, {}, flags);
         const r = toolsOf(device);
         device.SetFVF(XYZ_TEX1);
         device.SetIndices(r.indices);
@@ -209,25 +227,33 @@ async function askedBy(scene, rust){
         sender.close();
         served.close();
         await linking.close();
+        emptied();
     }
 }
 
-for (const [name, scene] of Object.entries(SCENES))
+/** D3DCREATE's: who processes vertices decides how many constants a shader has. */
+const DEVICES = { hardware: 0x40, software: 0x20, mixed: 0x80 };
+for (const [kind, flags] of Object.entries(DEVICES))
 {
-    test(`the core in Rust asks the GPU for no more than JavaScript: ${name}`, async()=>{
-        const script = await askedBy(scene, false), rust = await askedBy(scene, true);
-        const both = JSON.stringify({ script, rust });
-        assert.ok(script.draws > 0, 'it draws');
-        assert.equal(rust.draws, script.draws, both);
-        for (const what of ['submits', 'passes', 'texture writes'])
-        {
-            assert.ok(rust[what] <= script[what], `${what}: ${both}`);
-        }
-        // A call the host makes ends a run, and the first draw of the next has its constants
-        // sent again: 1.4 KB, as often as there are draws at the most.
-        assert.ok(rust.bytes <= script.bytes + 1500 * (rust.draws + 1), `bytes: ${both}`);
-        assert.ok(rust.copied <= script.copied + LARGE, `copied on the GPU: ${both}`);
-    });
+    for (const [name, scene] of Object.entries(SCENES))
+    {
+        test(`on a ${kind} device the core in Rust asks the GPU for no more than JavaScript: ${
+            name}`, async()=>{
+            const script = await askedBy(scene, false, flags);
+            const rust = await askedBy(scene, true, flags);
+            const both = JSON.stringify({ script, rust });
+            assert.ok(script.draws > 0, 'it draws');
+            assert.equal(rust.draws, script.draws, both);
+            for (const what of ['submits', 'passes', 'texture writes'])
+            {
+                assert.ok(rust[what] <= script[what], `${what}: ${both}`);
+            }
+            // A call the host makes ends a run, and the first draw of the next has its constants
+            // sent again: 1.4 KB, as often as there are draws at the most.
+            assert.ok(rust.bytes <= script.bytes + 1500 * (rust.draws + 1), `bytes: ${both}`);
+            assert.ok(rust.copied <= script.copied + LARGE, `copied on the GPU: ${both}`);
+        });
+    }
 }
 
 test('parts of a texture written in any order are on the GPU as the program wrote them', async()=>{
@@ -287,6 +313,7 @@ test('parts of a texture written in any order are on the GPU as the program wrot
             sender.close();
             served.close();
             await linking.close();
+            emptied();
         }
     }
 });

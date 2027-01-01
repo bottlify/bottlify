@@ -1206,7 +1206,8 @@ impl Batch<'_> {
             let aux = self.stages.vs.aux;
             let clip = self.clip_mask();
             let registers = words + 8 + stages::aux_words(aux);
-            let size = registers + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
+            let clipped = registers + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
+            let size = clipped + self.stages.high_read() * 4;
             let before = self.cursor;
             let at = self.reserve(size, 64)?;
             let pos = at - self.base;
@@ -1216,7 +1217,11 @@ impl Batch<'_> {
                 &[2. / w as f32, -2. / h as f32, 0. - x as f32, 0. - y as f32].map(f32::to_bits),
             );
             self.tail[pos + words + 4..pos + words + 7].copy_from_slice(&self.state.point);
-            self.tail[pos + words + 7] = 0;
+            self.tail[pos + words + 7] = if aux & stages::INDEXED != 0 {
+                ((words + size - clipped) as f32 / 4.).to_bits()
+            } else {
+                0
+            };
             if aux != 0 {
                 stages::upload_extra(
                     self.extra.as_ref(),
@@ -1226,7 +1231,10 @@ impl Batch<'_> {
                 );
             }
             if clip != 0 {
-                self.fixed.clip_planes(&mut self.tail[pos + registers..pos + size], clip, None);
+                self.fixed.clip_planes(&mut self.tail[pos + registers..pos + clipped], clip, None);
+            }
+            if size > clipped {
+                self.stages.upload_high(&mut self.tail[pos + clipped..pos + size]);
             }
             let at = self.settled(1, before, at);
             self.stages.vs.offset = Some(at * 4);
@@ -1425,7 +1433,7 @@ impl Batch<'_> {
         // Among other calls the data goes beside the uniforms: sent from where
         // it lies, it would take the calls after it along.
         let moved = external == 0 && !standalone;
-        self.make_room(1, Self::UNIFORM_ROOM + self.stages.vs.used.saturating_sub(256) * 4 + indices
+        self.make_room(1, Self::UNIFORM_ROOM + self.stages.past_hardware() * 4 + indices
             + if moved { data.len() } else { 0 });
         let at = if moved {
             let start = self.reserve(data.len(), 1)?;
@@ -1714,7 +1722,7 @@ impl Batch<'_> {
         }
         let rewrite = base < 0 || widen;
         let indices = if let Some((_, each)) = list { n * each } else if rewrite { vertices } else { 0 };
-        self.make_room(1, Self::UNIFORM_ROOM + self.stages.vs.used.saturating_sub(256) * 4 + indices);
+        self.make_room(1, Self::UNIFORM_ROOM + self.stages.past_hardware() * 4 + indices);
         let mut count = vertices;
         let mut index = 0;
         if let Some((_, each)) = list {

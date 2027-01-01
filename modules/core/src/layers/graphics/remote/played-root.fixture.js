@@ -55,6 +55,11 @@ export const runBytes = new Uint8Array(lent.run.memory.buffer);
 /** The program's memory, a guest address the place of the run's memory it names. */
 export const programMemory = ()=>portOver(runBytes);
 let heap = lent.ram.byteOffset;
+/** The program's memory as new, once no root has any of it. */
+export const emptied = ()=>{
+    runBytes.fill(0, lent.ram.byteOffset, heap);
+    heap = lent.ram.byteOffset;
+};
 /** What a recorded root is given: the rooms, the program's memory in the run and its holds. */
 export const recording = ()=>({ ...deviceRooms(), guest: programMemory(),
     holdPages: ()=>({ lend: -1 }),
@@ -158,14 +163,15 @@ export async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, o
  * A device of a recorded root, and a frame of it: cleared and presented.
  *
  * @param {ReturnType<typeof createSender>} sender @param {any} [services]
+ * @param {number} [flags]  the behaviour CreateDevice is asked for
  */
-export const deviceOn = (sender, services = {})=>{
+export const deviceOn = (sender, services = {}, flags = 0)=>{
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(recordedDirect3D(createDirect3D9, { ...recording(), ...services },
         sender).CreateDevice({
         swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 8,
-        backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out), D3D_OK);
+        backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out, flags), D3D_OK);
     const device = out.device;
     return {
         device,

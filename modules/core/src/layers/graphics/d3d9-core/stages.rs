@@ -68,6 +68,8 @@ pub struct Stages {
     pub software_only: bool,
     pub suppressed: bool,
     high_dirty: bool,
+    // How many registers past the hardware's bank were ever written, the last of them among them.
+    high_used: usize,
 }
 impl Stages {
     pub const NEW: Self = Self {
@@ -78,6 +80,7 @@ impl Stages {
         software_only: false,
         suppressed: false,
         high_dirty: false,
+        high_used: 0,
     };
 }
 static mut DEVICE: Stages = Stages::NEW;
@@ -87,6 +90,9 @@ static mut DEVICE: Stages = Stages::NEW;
 // every draw packet, or let a rejected packet mutate committed constants.
 const LOW: usize = 256;
 const VS_LIMIT: usize = 2048;
+// Of a vertex shader's `aux`: it indexes its constants, on a device that has more than the
+// hardware's. They follow its others, as many as `high_read`, and it is told where they end.
+pub const INDEXED: u16 = 1 << 12;
 type Tail = [u32; (VS_LIMIT - LOW) * 4];
 static mut HIGH: Tail = [0; (VS_LIMIT - LOW) * 4];
 static mut PENDING: Tail = [0; (VS_LIMIT - LOW) * 4];
@@ -168,8 +174,30 @@ impl Stages {
             }
             pending[start..start + bits.len() - low].copy_from_slice(&bits[low..]);
         }
-        self.vs.offset = None;
+        self.high_used = self.high_used.max(first + count - LOW);
+        // In hardware no draw sees those past its bank.
+        if self.software || low != 0 {
+            self.vs.offset = None;
+        }
         Ok(())
+    }
+    // The registers past those its constants end at that the shader bound may index into and the
+    // program has written: none in hardware, where such a read is zero whatever they hold.
+    pub fn high_read(&self) -> usize {
+        if self.software && self.vs.aux & INDEXED != 0 {
+            (LOW + self.high_used).saturating_sub(self.vs.used)
+        } else {
+            0
+        }
+    }
+    // Registers a draw may send past the hardware's 256, which its room is asked with.
+    pub fn past_hardware(&self) -> usize {
+        self.vs.used.saturating_sub(LOW) + self.high_read()
+    }
+    pub fn upload_high(&self, out: &mut [u32]) {
+        let src = if self.high_dirty { addr_of!(PENDING) } else { addr_of!(HIGH) };
+        let start = (self.vs.used - LOW) * 4;
+        out.copy_from_slice(&unsafe { &*src }[start..start + out.len()]);
     }
     pub fn upload_vertex(&self, out: &mut [u32]) {
         let (low, high) = out.split_at_mut(out.len().min(LOW * 4));
@@ -451,7 +479,8 @@ pub unsafe extern "C" fn register_shader(
         || pixel > 1
         || aux & 255 > 16
         || (aux >> 8) & 15 > 4
-        || (aux >> 12 != 0 && (pixel == 0 || aux >> 12 > 8 || aux & 4095 != 0 || registers > 8))
+        || (pixel == 0 && aux >> 12 > 1)
+        || (pixel == 1 && aux >> 12 != 0 && (aux >> 12 > 8 || aux & 4095 != 0 || registers > 8))
         || registers > if pixel == 1 { 224 } else { vertex_limit() }
         || (layout != 0 && (pixel == 1 || !matches!(layout, 0x02 | 0x42 | 0x102 | 0x142)))
     {

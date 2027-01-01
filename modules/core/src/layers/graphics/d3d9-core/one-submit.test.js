@@ -718,3 +718,129 @@ test('of a texture just the texels handed over go to the GPU, in as few writes a
             probe.destroy();
         }
     });
+
+/** vs_2_0: a0.x = v0.x; oPos = c[a0.x]. */
+const INDEXING = Uint32Array.of(0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000,
+    0x0200002e, 0xb0010000, 0x90000000, 0x03000001, 0x800f0000, 0xa0e42000, 0xb0000000,
+    0x02000001, 0xc00f0000, 0x80e40000, 0xffff);
+
+for (const [kind, flags] of /** @type {[string, number][]} */ ([['hardware', 0x40],
+    ['software', 0x20], ['mixed', 0x80]]))
+{
+    test(`an indexed constant is what the program wrote, whichever it is, on a ${kind} device, and`
+        + ' no more of them go up than it can read', ()=>{
+        const LIMIT = flags === 0x40 ? 256 : 2048, SHADER = 31;
+        for (let seed = 1; seed <= 12; seed++)
+        {
+            let state = seed * 7919;
+            const next = (/** @type {number} */ below)=>{
+                state = Math.imul(state, 1103515245) + 12345 >>> 0;
+                return (state >>> 8) % below;
+            };
+            const gpu = createFakeDevice();
+            const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+                { recordedPackets: true, batchSubmits: true, vertexProcessing: flags });
+            const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
+                const words = Uint32Array.from(calls.flat());
+                probe.input.set(new Uint8Array(words.buffer));
+                assert.equal(probe.replay(words.byteLength, objects), calls.length);
+            };
+            probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
+            probe.lock(BUFFER, 0, 96, 0).fill(0);
+            probe.unlock(BUFFER);
+            probe.createVertexShader(SHADER, INDEXING);
+            play([BUFFER, SHADER], record('SetFVF', POSITION_COLOUR),
+                record('SetStreamSource', 0, 0, 0, 16), record('SetVertexShader', 1));
+            const written = new Float32Array(LIMIT * 4);
+            let software = flags === 0x20, most = 0, last = 0;
+            for (let step = 0; step < 60; step++)
+            {
+                const roll = next(8);
+                if (roll < 5)
+                {
+                    const reach = [LIMIT, 300, 256, 40][next(4)];
+                    const first = next(Math.min(reach, LIMIT));
+                    const count = Math.min(1 + next(roll < 2 ? 80 : 4), LIMIT - first);
+                    const values = Float32Array.from({ length: count * 4 }, ()=>++last);
+                    written.set(values, first * 4);
+                    most = Math.max(most, first + count);
+                    play([], record('SetVertexShaderConstantF', first, 1, count,
+                        ...new Uint32Array(values.buffer)));
+                }
+                else if (roll === 5 && flags === 0x80)
+                {
+                    software = !software;
+                    play([], record('SetSoftwareVertexProcessing', Number(software)));
+                }
+                else
+                {
+                    const from = gpu.calls.length;
+                    play([], record('DrawPrimitive', TRIANGLES, 0, 1));
+                    probe.flush();
+                    const calls = gpu.calls.slice(from);
+                    const { group, offsets } = calls.filter((/** @type {any} */ one)=>
+                        one.op === 'setBindGroup' && one.index === 0).at(-1);
+                    const { buffer } = group.descriptor.entries[0].resource;
+                    const bank = new Float32Array(buffer.bytes.slice(offsets[0],
+                        offsets[0] + (2048 + 8) * 16).buffer);
+                    // As `loadC` reads them: 256, two words of the draw's own, and the rest up to
+                    // the bound told in the last of those.
+                    const bound = LIMIT === 256 ? 0 : bank[257 * 4 + 3];
+                    for (let k = 0; k < 2048; k++)
+                    {
+                        const read = k < 256 ? bank[k * 4] : k < bound ? bank[(k + 2) * 4] : 0;
+                        const want = k < (software ? LIMIT : 256) ? written[k * 4] : 0;
+                        assert.equal(read, want, `seed ${seed}, step ${step}, c${k}`);
+                    }
+                    const sent = calls.filter((/** @type {any} */ one)=>one.op === 'writeBuffer')
+                        .reduce((/** @type {number} */ sum, /** @type {any} */ one)=>
+                            sum + one.bytes.length, 0);
+                    assert.ok(sent <= 1024 + 16 * (258 + (software ? Math.max(0, most - 256) : 0)),
+                        `${sent} bytes`);
+                }
+            }
+            assert.deepEqual(gpu.errors, []);
+            probe.destroy();
+        }
+    });
+}
+
+test('a write over c255 and c256 is seen by the next draw of the run in either mode', ()=>{
+    for (const software of [0, 1])
+    {
+        const gpu = createFakeDevice();
+        const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+            { recordedPackets: true, batchSubmits: true, vertexProcessing: 0x80 });
+        probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
+        probe.lock(BUFFER, 0, 96, 0).fill(0);
+        probe.unlock(BUFFER);
+        probe.createVertexShader(31, INDEXING);
+        const write = (/** @type {number} */ value)=>record('SetVertexShaderConstantF', 255, 1, 2,
+            ...new Uint32Array(new Float32Array(8).fill(value).buffer));
+        const draw = record('DrawPrimitive', TRIANGLES, 0, 1);
+        const words = Uint32Array.from([record('SetFVF', POSITION_COLOUR),
+            record('SetStreamSource', 0, 0, 0, 16), record('SetVertexShader', 1),
+            record('SetSoftwareVertexProcessing', software), write(1), draw, write(2), draw]
+            .flat());
+        probe.input.set(new Uint8Array(words.buffer));
+        assert.equal(probe.replay(words.byteLength, [BUFFER, 31]), 8);
+        probe.flush();
+        /** @type {number[][]} */
+        const seen = [];
+        let bound = { bytes: new Uint8Array(0), at: 0 };
+        for (const call of gpu.calls)
+        {
+            bound = call.op === 'setBindGroup' && call.index === 0
+                ? { bytes: call.group.descriptor.entries[0].resource.buffer.bytes,
+                    at: call.offsets[0] } : bound;
+            if (call.op === 'draw')
+            {
+                const bank = new Float32Array(bound.bytes.slice(bound.at,
+                    bound.at + 260 * 16).buffer);
+                seen.push([bank[255 * 4], bank[257 * 4 + 3] > 256 ? bank[258 * 4] : 0]);
+            }
+        }
+        assert.deepEqual(seen, [[1, software], [2, 2 * software]]);
+        probe.destroy();
+    }
+});
