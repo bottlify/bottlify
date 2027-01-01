@@ -7681,6 +7681,7 @@ function twoBlockRuntime(image, low){
             low.stackOff(said);
         },
         storesTested,
+        /** @param {number} page */
         pageAsked: page=>image.pageAsked(page) || low.pageAsked(page),
         untestedFrom,
         // Both blocks can write the same low stack. Arm the shared flags once
