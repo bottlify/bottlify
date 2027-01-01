@@ -483,6 +483,15 @@ export function describeMetCode(cork){
         + ` halvings: ${one.why}`)];
 }
 
+/** Where an executor's time went, all of it from its start. @param {any} spent */
+const describeSpent = spent=>{
+    const seconds = (/** @type {number | undefined} */ ms)=>(ms === undefined ? 'not measured'
+        : `${(ms / 1000).toFixed(1)} s`);
+    return `of ${seconds(spent?.wallMs)}: in slices ${seconds(spent?.slicesMs)} (answers waited for`
+        + ` ${seconds(spent?.answerWaitMs)}, turns of its queue ${seconds(spent?.inChainYieldMs)}),`
+        + ` between them ${seconds(spent?.idleMs)}, forming there ${seconds(spent?.feedMs)}`;
+};
+
 /**
  * What an executor said of itself as it worked (`interpretedBy`), unasked and so there though its
  * report is not: what it interpreted and why, and its regions' pace.
@@ -491,7 +500,8 @@ export function describeMetCode(cork){
  */
 export function describeBrief({ index, brief }){
     return !brief ? [] : [`e${index} at work, ${(brief.agoMs / 1000).toFixed(1)} s before this:`
-        + ` ${describeShare(brief)}`, `  ${describeKnownCode(brief)}`,
+        + ` ${describeShare(brief)}`, `  ${describeSpent(brief.spent)}`,
+    `  ${describeKnownCode(brief)}`,
     ...describeMetCode(brief).map(line=>`  ${line}`),
     ...describeRegionPace(brief).map(line=>`  ${line}`)];
 }
