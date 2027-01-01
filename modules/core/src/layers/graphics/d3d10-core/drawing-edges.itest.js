@@ -135,18 +135,38 @@ test('an object made under the number of one let go of is the one drawn with', a
     assert.equal(gpu.count('destroy'), 1, 'the buffer let go of is destroyed once');
 });
 
-test('a frame goes as the last pipeline it waits for is there, and nothing is played meanwhile',
-    async()=>{
-        const side = ready({ delay: 20 });
-        play(side, TRIANGLE);
-        const going = side.frame();
-        assert.equal(side.gpu.count('submit'), 0);
-        assert.throws(()=>play(side, TRIANGLE), /while a frame waits/);
-        assert.equal((await going).length, 1);
-        assert.equal(side.gpu.count('submit'), 1);
-        play(side, TRIANGLE);
-        assert.equal(side.drawing.finish(), undefined, 'one that is there is not waited for');
-    });
+test('a frame waits for its own pipelines, and what is called meanwhile is of the next', async()=>{
+    const side = ready({ delay: 20 });
+    const { drawing, gpu } = side;
+    const drawn = [];
+    play(side, TRIANGLE);
+    const first = drawing.finish();
+    assert.ok(first);
+    // Written over while the first waits, which reads it as it was.
+    side.update(STREAM, 0, vertices(0.25));
+    play(side, TRIANGLE);
+    drawing.letGo(STREAM);
+    side.buffer(STREAM, vertices(0.75), 1);
+    play(side, record('IASetVertexBuffers', 0, 1, STREAM, 32, 0), TRIANGLE);
+    drawing.finish();
+    assert.equal(gpu.count('submit'), 0);
+    await first;
+    assert.equal(gpu.count('submit'), 2, 'each in its turn');
+    drawn.push(...side.drawn().filter((/** @type {any} */ one)=>one.draw));
+    play(side, TRIANGLE);
+    assert.equal(drawing.finish(), undefined, 'one that is there is not waited for');
+    const streams = drawn.map(one=>one.streams[0]);
+    assert.equal(new Set(streams).size, 3, 'each draw its own vertices');
+    for (const [at, value] of [0.5, 0.25, 0.75].entries())
+    {
+        const alone = ready();
+        alone.update(STREAM, 0, vertices(value));
+        play(alone, TRIANGLE);
+        const [one] = (await alone.frame()).filter((/** @type {any} */ each)=>each.draw);
+        assert.equal(streams[at], one.streams[0], `draw ${at}`);
+    }
+    assert.deepEqual(gpu.errors, []);
+});
 
 test('a frame drawn again and again makes nothing and takes no more memory', async()=>{
     const side = ready();
@@ -737,6 +757,89 @@ test('what is drawn into one of sixteen bits comes back in its range, and that i
     assert.deepEqual(sides[1].said, sides[0].said);
     assert.equal(sides[1].said.length, 2);
 });
+
+/** Two sides, the core's with pipelines that take their time, and a scene of both. */
+function slowPair(){
+    const both = { sides: [inJavaScript(PLAIN), inRust({ ...PLAIN, delay: 20 })] };
+    both.sides.forEach(scene);
+    return both;
+}
+/** One that is not there yet, of a colour of its own. @param {Side} side @param {number} at */
+const another = (side, at)=>{
+    side.shader(60 + at, solidPixelShader([at / 99, 0, 0, 1]), true);
+    play(side, record('PSSetShader', 60 + at), TRIANGLE);
+};
+
+test('a buffer written whole for frame after frame is read by each as it was', async()=>{
+    const { sides } = slowPair();
+    const seen = [];
+    for (const side of sides)
+    {
+        side.texture(OTHER, 'read', described(DXGI_FORMAT.R8G8B8A8_UNORM, 8));
+        side.view(VIEW, { of: OTHER, desc: null,
+            whole: described(DXGI_FORMAT.R8G8B8A8_UNORM, 8) });
+        side.shader(SLICES, texelPixelShader(), true);
+        // More of them than a group unused is kept for: the second has one of its own.
+        for (let at = 0; at < 70; at++)
+        {
+            at < 3 && another(side, at);
+            at === 1 && play(side, record('PSSetShader', SLICES),
+                record('PSSetShaderResources', 0, 1, VIEW), TRIANGLE, record('PSSetShader', 61));
+            side.update(STREAM, 0, vertices(at / 70));
+            play(side, TRIANGLE);
+            side.flush();
+        }
+        seen.push((await side.frame()).filter((/** @type {any} */ one)=>one.draw));
+        assert.deepEqual(side.gpu.errors, []);
+    }
+    assert.deepEqual(seen[1], seen[0]);
+    assert.equal(new Set(seen[1].map((/** @type {any} */ one)=>one.streams[0])).size, 70);
+    assert.equal(seen[1].length, 74);
+});
+
+test('a frame that waits reads what came back as it was, whatever is written there after',
+    async()=>{
+        const { sides } = slowPair();
+        const F = DXGI_FORMAT;
+        const seen = [];
+        for (const [format, bytes, after] of /** @type {const} */ ([[F.R8G8B8A8_UNORM, 4, true],
+            [F.A8_UNORM, 1, true], [F.R8G8B8A8_UNORM, 4, false]]))
+        {
+            const [from, to, into, first, second] = [20, 21, 22, 23, 24].map(at=>at * 4 + bytes
+                + Number(after));
+            const whole = described(format, 8 | 32);
+            const length = 64 * bytes;
+            const places = [first, second].map(number=>{
+                const place = sides[0].placed(number, whole);
+                sides[1].placed(number, whole, undefined, place);
+                return place;
+            });
+            for (const side of sides)
+            {
+                side.texture(from, 'from', whole, [{ bytes: counted(length), pitch: 8 * bytes }]);
+                side.texture(to, `to ${format}`, whole);
+                side.target(into, { of: to, depth: false, desc: null, whole });
+                await side.written(second, 0, places[1], 0, counted(length, 200));
+                await side.copyAll(first, from);
+                play(side, record('ClearRenderTargetView', into, ...[1, 1, 1, 1].map(bits)));
+                // Before what it copies is there: of a frame that waits for a pipeline too.
+                await side.copy(to, 0, [1, 0, 0], first, 0, boxOf(0, 0, 6, 7));
+                another(side, bytes + 4 * Number(after));
+                // Of the same frame, after the copy.
+                after && await side.copyAll(first, second);
+                side.flush();
+                // And by the program, which waits for the copy to be made.
+                await side.written(first, 0, places[0], 0, counted(length, 77));
+                await side.frame();
+                assert.deepEqual(side.gpu.errors, []);
+            }
+            const shown = sides.map(({ gpu })=>gpu.of('createTexture').slice(-2)
+                .map((/** @type {any} */ call)=>shownOf(call.texture)));
+            assert.deepEqual(shown[1], shown[0], `format ${format}`);
+            seen.push(shown[1]);
+        }
+        assert.ok(seen.flat().every(one=>/0:0=/.test(one)), seen.join());
+    });
 
 test('nothing lands in memory the program was given back', async()=>{
     const side = inRust(PLAIN);
