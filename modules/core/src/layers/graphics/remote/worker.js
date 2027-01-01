@@ -225,8 +225,9 @@ export function serveGraphics(scope, deps){
     /** What plays each API's roots, loaded as one is first asked for. */
     const apis = createParts('graphics worker: the API', PLAYED_APIS);
     const inRust = createParts('graphics worker: the API in Rust', rustParts);
-    /** What the run asked to have drawn in Rust. @type {boolean | 'opengl' | 'direct3d9'} */
-    let rust = false;
+    /** What the run asked to have drawn in Rust, if it said.
+     * @type {import('./apis.js').RustAsked | undefined} */
+    let rust;
     /** The APIs whose Rust did not load. @type {Record<string, boolean>} */
     const unloadable = {};
     /** The page's switches of the Direct3D 7 to 9 renderer, as it set them (`debug`).

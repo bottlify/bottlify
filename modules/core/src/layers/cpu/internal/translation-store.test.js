@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import {
     TRACED_KEYS, clearTranslations, createCacheTranslationStore,
     createMemoryDirectory, fileNameOf, namesUnder, packSeed, recordsPrefixOf,
@@ -43,6 +45,32 @@ test('a record put is read back, at once and later; another key misses', async()
     assert.deepEqual([stats.records, stats.hits, stats.misses, stats.puts, stats.brokenBy],
         [2, 2, 1, 2, null]);
     assert.equal(run.under(recordsPrefixOf('game')).bodies, 2, 'bodies of the run\'s cache');
+    await store.close();
+    run.close();
+});
+
+test('what a lookup reads its record by is held no longer than the lookup, and is its own again'
+    + ' after another inside it', async()=>{
+    v8.setFlagsFromString('--expose-gc');
+    const gc = vm.runInNewContext('gc');
+    const run = await runOn(fakeOpfs().root);
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
+    await store.put('outer', SMALL.slice());
+    await store.put('inner', LARGE.slice());
+    const readBy = (/** @type {object} */ machine)=>/** @type {any} */ (store).readCurrent('outer',
+        (/** @type {Uint8Array} */ outer)=>[outer.length, /** @type {any} */ (store).readCurrent(
+            'inner', (/** @type {Uint8Array} */ inner)=>inner.length), Object.keys(machine).length]);
+    const weak = (()=>{
+        const machine = { memory: 1 };
+        assert.deepEqual(readBy(machine), [SMALL.length, LARGE.length, 1]);
+        return new WeakRef(machine);
+    })();
+    for (let round = 0; round < 4 && weak.deref() !== undefined; round++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 5));
+        gc();
+    }
+    assert.equal(weak.deref(), undefined, 'the machine of a process that is over');
     await store.close();
     run.close();
 });

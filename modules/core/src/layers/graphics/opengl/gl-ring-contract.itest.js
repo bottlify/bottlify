@@ -1301,6 +1301,25 @@ const CASES = {
         }, error: GL.NO_ERROR },
         { label: 'none pushed', args: [], error: GL.STACK_UNDERFLOW },
     ],
+    glLockArraysEXT: [
+        { label: 'a range', args: [0, 3], error: GL.NO_ERROR },
+        { label: 'one past the first', args: [2, 1], error: GL.NO_ERROR },
+        { label: 'none of them', args: [0, 0], error: GL.INVALID_VALUE },
+        { label: 'from below the first', args: [-1, 3], error: GL.INVALID_VALUE },
+        { label: 'fewer than none', args: [0, -2], error: GL.INVALID_VALUE },
+        { label: 'locked already', args: [0, 3], before: gl=>gl('glLockArraysEXT', 1, 2),
+            error: GL.INVALID_OPERATION },
+        { label: 'let go of before', args: [0, 3], before: gl=>{
+            gl('glLockArraysEXT', 1, 2);
+            gl('glUnlockArraysEXT');
+        }, error: GL.NO_ERROR },
+        { label: 'inside a primitive', args: [0, 3], inside: true },
+    ],
+    glUnlockArraysEXT: [
+        { label: 'locked', args: [], before: gl=>gl('glLockArraysEXT', 0, 3),
+            error: GL.NO_ERROR },
+        { label: 'not locked', args: [], error: GL.INVALID_OPERATION },
+    ],
     glLoadMatrixf: [
         { label: 'a matrix', args: ['data'], data: MATRIX, error: GL.NO_ERROR },
         { label: 'one that is no numbers', args: ['data'],
@@ -2345,6 +2364,8 @@ function doubtfulProgram(random, length, calm){
         ring('glLoadIdentity'),
         ring('glPushMatrix'),
         ring('glPopMatrix'),
+        ring('glLockArraysEXT', ()=>pick([0, 0, 0, -1]), ()=>pick([3, 3, 3, 0])),
+        ring('glUnlockArraysEXT'),
         ring('glViewport', is(0), is(0), size, size),
         ring('glLineWidth', ()=>pick([f(1), f(2), f(1), f(0)])),
         ring('glTexParameteri', texture, is(GL.TEXTURE_MIN_FILTER),

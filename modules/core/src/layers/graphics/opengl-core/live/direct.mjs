@@ -24,7 +24,7 @@ export function directRoot(services, gpuDevice){
     {
         const { run, guest } = services;
         const sources = words.subarray(5504, 5513);
-        const bound = words.subarray(5513, 5513+278);
+        const bound = words.subarray(5513, 5513+279);
         /** @type {any} */
         let pinned = null;
         let directBytes = 0;

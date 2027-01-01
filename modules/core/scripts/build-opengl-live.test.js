@@ -739,7 +739,7 @@ test('Rust publishes the guest mirror, allocates GL names and clears a query err
     assert.equal(state[5507] & 1, 1);
     assert.equal(state[5508] & 1, 0);
     assert.equal(state[5513], 2);
-    assert.equal(state[5513+22+32], 27);
+    assert.equal(state[5513+23+32], 27);
 });
 
 test('direct draws reuse only byte-identical indices and reset on wrap', ()=>{
@@ -9623,7 +9623,7 @@ test('GLSL validates and draws using upper image units without shadowing lower b
         }
     }
 
-    const image = face=>record(1000, face, 0, GL.RGBA8, 2, 2, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+    const image = face=>record(1000, face, 0, GL.RGBA8, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
     const draw = record('glDrawArrays', GL.TRIANGLES, 0, 3);
     play(record('glBindBuffer', GL.ARRAY_BUFFER, 1),
         record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
@@ -13738,6 +13738,134 @@ test('texels given to an image are copied among a frame that has it and written 
         }
     });
 
+test('a depth texture is attached, sampled by its mode and held read-only by who reads its own',
+    async t=>{
+        const said = [];
+        const options = { divergence(api, detail){
+            said.push(detail);
+        } };
+        const [, direct, worker] = await libraries(t, undefined, [], options);
+        for (const { call, bytes, fake } of [direct, worker])
+        {
+            said.length = 0;
+            const two = GL.TEXTURE_2D, fb = GL.FRAMEBUFFER, name = 0x3000;
+            const draw = ()=>{
+                call('glBegin', GL.TRIANGLES);
+                for (const xy of [[-1, -1], [1, -1], [0, 1]]) call('glVertex2f', ...floats(...xy));
+                call('glEnd');
+            };
+            const passes = ()=>fake.of('beginRenderPass')
+                .map(({ descriptor })=>descriptor.depthStencilAttachment);
+            call('glGenFramebuffers', 1, name);
+            call('glBindFramebuffer', fb, 1);
+            for (const [id, internal, format, type] of [
+                [1, GL.RGBA, GL.RGBA, GL.UNSIGNED_BYTE],
+                [2, 0x88f0, 0x84f9, 0x84fa], [3, 0x81a6, GL.DEPTH_COMPONENT, GL.UNSIGNED_INT],
+                [4, 0x8cac, GL.DEPTH_COMPONENT, GL.FLOAT]])
+            {
+                call('glBindTexture', two, id);
+                call('glTexParameteri', two, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+                call('glTexImage2D', two, 0, internal, 32, 32, 0, format, type, 0);
+                assert.equal(call('glGetError'), GL.NO_ERROR, `0x${internal.toString(16)}`);
+                call('glFramebufferTexture2D', fb, id === 1 ? GL.COLOR_ATTACHMENT0
+                    : id === 2 ? 0x821a : 0x8d00, two, id, 0);
+                id > 2 && call('glFramebufferTexture2D', fb, 0x8d20, two, 0, 0);
+                id > 1 && assert.equal(call('glCheckFramebufferStatus', fb), 0x8cd5);
+            }
+            // The third's own depth, written, is not read; written no more, it is.
+            call('glEnable', GL.DEPTH_TEST);
+            call('glEnable', two);
+            draw();
+            await call('glFinish');
+            assert.ok(said.some(detail=>/its framebuffer draws/.test(detail)), said.join());
+            assert.equal(passes().at(-1).depthReadOnly, false);
+            call('glDepthMask', 0);
+            draw();
+            await call('glFinish');
+            assert.equal(passes().at(-1).depthReadOnly, true);
+            assert.equal(passes().at(-1).depthLoadOp, undefined);
+            call('glDepthMask', 1);
+            call('glClear', GL.DEPTH_BUFFER_BIT);
+            await call('glFinish');
+            assert.equal(passes().at(-1).depthReadOnly, false);
+            assert.equal(passes().at(-1).depthLoadOp, 'clear');
+            // In the window, by its mode; a comparison is not made, and is said.
+            call('glBindFramebuffer', fb, 0);
+            for (const [mode, channels] of [[0x1909, 'c.r,c.r,c.r,1.'], [0x8049, 'c.r,c.r,c.r,c.r'],
+                [0x1906, '0.,0.,0.,c.r'], [0x1903, 'c.r,0.,0.,1.']])
+            {
+                call('glTexParameteri', two, 0x884b, mode);
+                draw();
+                await call('glFinish');
+                const code = fake.of('createShaderModule').at(-1).descriptor.code;
+                assert.ok(code.includes(`vec4f(${channels})`), channels);
+            }
+            const layout = fake.of('createBindGroupLayout').at(-1).descriptor.entries;
+            assert.equal(layout.find(({ texture })=>texture).texture.sampleType,
+                'unfilterable-float');
+            said.length = 0;
+            call('glTexParameteri', two, 0x884c, 0x884e);
+            draw();
+            await call('glFinish');
+            assert.ok(said.some(detail=>/not compared/.test(detail)), said.join());
+            // Bytes for one are refused, and formats that are not a depth's.
+            bytes.fill(1, 0x2000, 0x2100);
+            call('glTexImage2D', two, 0, 0x81a6, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+            assert.equal(call('glGetError'), GL.INVALID_OPERATION);
+            assert.deepEqual(fake.errors, []);
+        }
+    });
+
+test('between frames an image is cut to its levels, and is whole again as more come', async t=>{
+    // Direct GL tells its page of a frame.
+    t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+    const [, direct, worker] = await libraries(t);
+    for (const { call, bytes, fake } of [direct, worker])
+    {
+        const two = GL.TEXTURE_2D, from = 0x2000;
+        bytes.fill(7, from, from+1024);
+        const define = (id, level, size)=>{
+            call('glBindTexture', two, id);
+            call('glTexImage2D', two, level, GL.RGBA, size, size, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+                from);
+        };
+        const mine = ()=>fake.of('createTexture').filter(({ descriptor })=>
+            descriptor.label === 'gl-texture:1').map(({ descriptor })=>descriptor.mipLevelCount);
+        const draw = ()=>{
+            call('glBindTexture', two, 1);
+            call('glEnable', two);
+            call('glBegin', GL.TRIANGLES);
+            for (const xy of [[-1, -1], [1, -1], [0, 1]]) call('glVertex2f', ...floats(...xy));
+            call('glEnd');
+        };
+        define(1, 0, 16);
+        call('glTexParameteri', two, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+        // One with its levels all there is left as it is.
+        for (let level = 0; level < 5; level++)
+        {
+            define(2, level, 16 >> level);
+        }
+        draw();
+        assert.deepEqual(mine(), [5]);
+        await call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(mine(), [5, 1]);
+        const copies = ()=>fake.of('copyTextureToTexture').length;
+        const before = copies();
+        draw();
+        await call('wglSwapBuffers', 0x900d);
+        assert.deepEqual([mine(), copies()], [[5, 1], before], 'once');
+        define(1, 1, 8);
+        assert.deepEqual(mine(), [5, 1, 5]);
+        draw();
+        await call('wglSwapBuffers', 0x900d);
+        assert.deepEqual(mine(), [5, 1, 5], 'and not cut again');
+        assert.equal(fake.of('createTexture').filter(({ descriptor })=>
+            descriptor.label === 'gl-texture:2').length, 1);
+        assert.equal(call('glGetError'), GL.NO_ERROR);
+        assert.deepEqual(fake.errors, []);
+    }
+});
+
 test('what the worker in Rust alone refuses is a loss, and what the program did wrong is not',
     async t=>{
         const said = [];
@@ -17641,6 +17769,11 @@ test('guest GL command rings publish texture slots and stack depths in GL_BOUND 
     assert.equal(get(GL_BOUND.MODELVIEW_DEPTH), 2);
     assert.equal(get(GL_BOUND.PROJECTION_DEPTH), 1);
     assert.equal(get(GL_BOUND.TEXTURE_DEPTHS+unit*4), 1);
+    assert.equal(get(GL_BOUND.LOCKED), 0);
+    call('glLockArraysEXT', 0, 3);
+    assert.equal(get(GL_BOUND.LOCKED), 1);
+    call('glUnlockArraysEXT');
+    assert.equal(get(GL_BOUND.LOCKED), 0);
     call('glGenTextures', slots.length, 256);
     slots.forEach(([, target], i)=>call('glBindTexture', target, ram[64+i]));
     assert.equal(call('glGetError'), GL.NO_ERROR);

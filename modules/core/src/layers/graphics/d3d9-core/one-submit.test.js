@@ -288,17 +288,31 @@ test('a report says what ended each pass, and what images a device holds and sti
         record('DrawPrimitive', TRIANGLES, 0, 1), record('Clear', 0, 0, 1, 0, 0, 0));
     probe.flush();
     assert.equal(cleared() - before, 1);
-    const kind = /a device holds [^;]*bgra8unorm 32x16m1 pool 0 usage 1: 1, read lately (\d)/;
+    const kind = new RegExp('bgra8unorm 32x16m1 of D3DFORMAT 21, pool 0, usage 1: 1 0.0 MB,'
+        + ' read lately (\\d), the last (\\d+) submits ago');
     play([TEXTURE, 0], record('SetRenderTarget', 0, 0), record('SetDepthStencilSurface', 0),
         record('DrawPrimitive', TRIANGLES, 0, 1));
-    assert.equal(kind.exec(spentLine())?.[1], '1');
+    assert.deepEqual(kind.exec(spentLine())?.slice(1), ['1', '0']);
     play([INDICES], record('SetRenderTarget', 0, 0));
     for (let k = 0; k < 62; k++)
     {
         play([], record('Clear', 0, 0, 1, k, 0, 0));
         probe.flush();
     }
-    assert.equal(kind.exec(spentLine())?.[1], '0', 'held, and read by nothing for sixty submits');
+    const [, lately, idle] = kind.exec(spentLine()) ?? [];
+    assert.deepEqual([lately, Number(idle) > 60], ['0', true], 'held, and read by nothing');
+    // A few large ones are what is looked for: many small ones do not hide them.
+    const LARGE = 100, L8 = 50;
+    probe.createTexture(LARGE, 1280, 720, 1, 0, L8, 0);
+    for (let k = 1; k <= 20; k++)
+    {
+        for (let one = 0; one < 2; one++)
+        {
+            probe.createTexture(LARGE + k * 2 + one, 4 * k, 4, 1, 0, A8R8G8B8, 0);
+        }
+    }
+    assert.match(spentLine(),
+        /a device holds rgba8unorm 1280x720m1 of D3DFORMAT 50, pool 0, usage 0: 1 3\.5 MB,/);
     probe.destroy();
     assert.doesNotMatch(spentLine(), kind);
 });

@@ -125,8 +125,9 @@ export function occurrences(text){
             continue;
         }
         // A guest snapshot is (address, length): one handed the array to read
-        // into copies into what is kept, and one of one argument is a frame's.
-        if (match[2] === 'snapshot' && args !== 2)
+        // into copies into what is kept, and a frame's (a surface, and who reads
+        // it) is the card's.
+        if (match[2] === 'snapshot' && (args !== 2 || match[1].endsWith('frame.')))
         {
             continue;
         }

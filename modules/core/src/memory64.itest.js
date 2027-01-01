@@ -123,7 +123,9 @@ for (const [wide, rust] of [[false, false], [true, false], [false, true], [true,
         wide ? ', its image past 4 GiB' : ''}${rust ? ', translated by the Rust alone' : ''}`,
     { timeout: 300000 }, async()=>{
         const { code, pages, high, lines, guest, emitters } = await run({ memorySize: 8 * GiB,
-            ...rust ? { cork: { config: { worker: true, emitRust: 'alone' } } } : {} }, wide);
+            // Six thousand instructions are over before a start is hot in a second slice.
+            ...rust ? { cork: { config: { worker: true, emitRust: 'alone', hotThreshold: 2 } } }
+                : {} }, wide);
         right(lines, true);
         assert.equal(code, 0);
         assert.equal(guest.ceiling, 8 * GiB);

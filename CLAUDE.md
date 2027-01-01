@@ -61,6 +61,12 @@ collector: what is made is freed by us, or not made. A Rust core knows neither J
 only a narrow table of calls, so that it can run over Metal too. Code that moves is gated against the
 JavaScript it replaces, which then stays in the tests as the reference and leaves the package.
 
+The aim is no garbage at all from hot code, not a race with the JavaScript: what moves is not kept
+waiting for a pair of runs that says it is faster. One regression run tells every weak place at once,
+and they are mended together. In the end the wasm modules - graphics, cork, the kernel, Cellar - call
+one another and share their memory with no way through JavaScript, and what is written now leaves room
+for that.
+
 **The task now: less memory, more speed - for every program, none excepted.** No title is
 hacked into running; a program that needs something is a contract we answer for all.
 

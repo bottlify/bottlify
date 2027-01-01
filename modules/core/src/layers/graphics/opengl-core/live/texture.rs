@@ -981,8 +981,10 @@ pub(super) fn sample_key(s: &State, unit: usize, cube: bool) -> u32 {
         let d = unsafe { &*detail(s, id) };
         (d.swizzle, d.levels[2] as u32)
     };
-    let opaque = unsafe { encoder::image_level(s, id, 0, base).2 == 0x83f0 };
-    if !opaque && channels == INITIAL.swizzle { return 0; }
+    let internal = unsafe { encoder::image_level(s, id, 0, base).2 };
+    let opaque = internal == 0x83f0;
+    let depth = depth_format(internal);
+    if !opaque && !depth && channels == INITIAL.swizzle { return 0; }
     // An incomplete programmable texture uses the unmodified black fallback.
     if s[PROGRAM_F] != 0 && !unsafe { encoder::complete(s, id, cube) } { return 0; }
     let mut key = 0;
@@ -992,10 +994,20 @@ pub(super) fn sample_key(s: &State, unit: usize, cube: bool) -> u32 {
             0x1906 if opaque => 5,
             _ => source - 0x1903,
         };
+        // One number: red, or what the mode has in the channel's place.
+        let code = if !depth || code > 3 { code } else {
+            match (depth_mode(s, id), code) {
+                (0x1909, 3) | (0x1903, 3) => 5,
+                (0x1903, 1 | 2) | (0x1906, 0..=2) => 4,
+                _ => 0,
+            }
+        };
         key |= (code as u32) << (3 * i);
     }
-    key + 1
+    (key + 1) | if depth { DEPTH_KEY } else { 0 }
 }
+/// Of a unit's key: its texture is bound as a depth, which no filter takes.
+pub(super) const DEPTH_KEY: u32 = 1 << 13;
 
 fn swizzle_source(x: f64) -> bool {
     let v = x as u16;
@@ -1563,6 +1575,21 @@ unsafe fn release_layers(id: usize, detail: &Detail) {
             emit(50, core::ptr::null(), volume_key(id, level as u32), 0);
         }
     }
+}
+
+// What holds a depth, with a stencil or without: each in the device's one
+// depth and stencil format.
+pub(super) fn depth_format(fmt: u32) -> bool {
+    matches!(fmt, 0x1902 | 0x84f9 | 0x81a5..=0x81a7 | 0x8cac | 0x8cad | 0x88f0)
+}
+
+// A depth is read as GL_DEPTH_TEXTURE_MODE says, and not compared.
+pub(super) fn compared(s: &State, id: usize) -> bool {
+    word(s, page(id)) != 0 && unsafe { (*detail(s, id)).compare_mode } != 0
+}
+
+pub(super) fn depth_mode(s: &State, id: usize) -> u32 {
+    if word(s, page(id)) == 0 { 0x1909 } else { unsafe { (*detail(s, id)).depth_mode as u32 } }
 }
 
 pub(super) fn depth_or_stencil(fmt: u32) -> bool {

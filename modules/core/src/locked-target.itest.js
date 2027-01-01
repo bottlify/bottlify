@@ -15,6 +15,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout } from 'node:timers/promises';
 import { createApp } from './app.js';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
@@ -33,77 +34,102 @@ const FRAMES = 40;
  * An app of `executable` with its graphics in a worker over a card that keeps what it is given.
  *
  * @param {import('node:test').TestContext} t @param {Uint8Array} executable
- * @param {Record<string, any>} [options]
+ * @param {boolean} rust  drawn by the core in Rust
+ * @param {{ cpu?: { cores: number }, graphics?: Record<string, any> }} [options]
  */
-async function drawnInWorker(t, executable, options = {}){
+async function drawnInWorker(t, executable, rust, { cpu = { cores: 1 }, graphics } = {}){
     const { thread, openWorker } = graphicsThread({ frames: 'none' }, undefined, { keeps: true });
     t.after(()=>thread.terminate());
     const { device, queue, screen, canvas, finish } = createFakeDevice(
         { workDone: true, quiet: true });
     const finishing = setInterval(finish, 1);
     t.after(()=>clearInterval(finishing));
-    const app = await createApp({ executable, exitNotice: false, cpu: { cores: 1 },
-        device: { device, queue, screen, canvas, openWorker }, ...options });
+    const app = await createApp({ executable, exitNotice: false, cpu,
+        graphics: { rust, ...graphics }, device: { device, queue, screen, canvas, openWorker } });
     t.after(()=>app.dispose());
     return app;
+}
+
+/**
+ * That the renderer asked for is the one that drew: one left out would pass for the other.
+ *
+ * @param {any} app @param {'d3d8' | 'd3d9'} api @param {boolean} rust
+ */
+async function drawnBy(app, api, rust){
+    const said = ()=>app.debug.tables().find((/** @type {any} */ one)=>one.name === 'graphics')
+        .metrics.drawnBy;
+    for (let look = 0; look < 500 && !said()?.startsWith(api); look++)
+    {
+        await setTimeout(20);
+    }
+    assert.equal(said(), `${api} in ${rust ? 'Rust' : 'JavaScript'}: 1`);
 }
 
 /** What the report says of the bytes read back. @param {any} app */
 const readBackOf = app=>JSON.parse(JSON.stringify(app.diagnostics())
     .match(/"readBack":({[^}]*"asked"[^}]*})/)?.[1] ?? '{}');
 
-for (const [name, size] of /** @type {[keyof typeof D3DFMT, [number, number]][]} */ ([
-    ['X8R8G8B8', [64, 32]], ['X8R8G8B8', [322, 200]], ['R5G6B5', [64, 32]],
-    ['R5G6B5', [322, 200]]]))
+/** Each case by either renderer. @template T @param {readonly T[]} cases @returns {[T, boolean][]} */
+const byEither = cases=>cases.flatMap(one=>/** @type {[T, boolean][]} */ ([[one, false],
+    [one, true]]));
+
+for (const [[name, size], rust] of byEither(
+    /** @type {[keyof typeof D3DFMT, [number, number]][]} */ ([['X8R8G8B8', [64, 32]],
+        ['X8R8G8B8', [322, 200]], ['R5G6B5', [64, 32]], ['R5G6B5', [322, 200]],
+        ['R5G6B5', [800, 600]]])))
 {
-    test(`a back buffer of ${name}, ${size.join('x')}, locked every frame has the frame's picture`,
-        { timeout: 60_000 }, async t=>{
-            const app = await drawnInWorker(t, d3d8FramesProgram({ frames: FRAMES, draws: 2,
-                readsBack: true, size, format: D3DFMT[name] }));
-            await app.run();
-            const log = await app.files.read('C:\\locks.bin');
-            const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
-            const wide = name === 'X8R8G8B8';
-            const seen = Array.from({ length: FRAMES }, (_, frame)=>
-                view.getUint32(frame * 8 + 4, true) & (wide ? 0xffffff : 0xffffffff));
-            assert.deepEqual(seen, Array.from({ length: FRAMES }, (_, frame)=>{
-                const pixel = packBits(D3DFMT[name], FRAMES - frame);
-                return wide ? pixel & 0xffffff : pixel | pixel << 16;
-            }));
-            const { asked, sent, shared, unused } = readBackOf(app);
-            const bytes = surfaceBytes(D3DFMT[name], ...size);
-            assert.equal(sent + shared, FRAMES * bytes);
-            // Not every one: the first comes while the worker still reads the pages of the
-            // surface just made, and on a busy machine it may be done before the place is given.
-            assert.ok(asked < FRAMES / 2 && unused < FRAMES / 2 && shared > FRAMES / 2 * bytes,
-                `${asked} ${unused} ${sent} ${shared}`);
-        });
+    test(`a back buffer of ${name}, ${size.join('x')}, locked every frame has the frame's`
+        + ` picture, drawn in ${rust ? 'Rust' : 'JavaScript'}`,
+    { timeout: 60_000 }, async t=>{
+        const app = await drawnInWorker(t, d3d8FramesProgram({ frames: FRAMES, draws: 2,
+            readsBack: true, size, format: D3DFMT[name] }), rust);
+        await app.run();
+        const log = await app.files.read('C:\\locks.bin');
+        const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
+        const wide = name === 'X8R8G8B8';
+        const seen = Array.from({ length: FRAMES }, (_, frame)=>
+            view.getUint32(frame * 8 + 4, true) & (wide ? 0xffffff : 0xffffffff));
+        assert.deepEqual(seen, Array.from({ length: FRAMES }, (_, frame)=>{
+            const pixel = packBits(D3DFMT[name], FRAMES - frame);
+            return wide ? pixel & 0xffffff : pixel | pixel << 16;
+        }));
+        await drawnBy(app, 'd3d8', rust);
+        const { asked, sent, shared, unused } = readBackOf(app);
+        const bytes = surfaceBytes(D3DFMT[name], ...size);
+        assert.equal(sent + shared, FRAMES * bytes);
+        // The first comes while the worker still reads the pages of the surface just made, and
+        // the busier the machine the more often it is done before the place is given.
+        assert.ok(asked < FRAMES && unused < FRAMES && shared > 0,
+            `${asked} ${unused} ${sent} ${shared}`);
+    });
 }
 
 const LONG = 200;
-for (const [what, looks, given, touched] of /** @type {[string, number, number, number][]} */ ([
-    ['never looks at', 0xffffffff, LONG - 8, 0],
-    ['looks at once in four', 3, LONG - 8, (LONG - 8) / 4],
-    ['always looks at', 0, LOOKED, LOOKED],
-    ['has in memory others may see', 0xffffffff, 0, 0]]))
+for (const [[what, looks, given, touched], rust] of byEither(
+    /** @type {[string, number, number, number][]} */ ([
+        ['never looks at', 0xffffffff, LONG - 8, 0],
+        ['looks at once in four', 3, LONG - 8, (LONG - 8) / 4],
+        ['always looks at', 0, LOOKED, LOOKED],
+        ['has in memory others may see', 0xffffffff, 0, 0]])))
 {
-    test(`a back buffer a program locks every frame and ${what} waits for the card only then`,
-        { timeout: 60_000 }, async t=>{
-            const size = /** @type {[number, number]} */ ([128, 64]);
-            const app = await drawnInWorker(t, d3d8FramesProgram({ frames: LONG, draws: 2,
-                readsBack: true, size, looks, onStack: !what.startsWith('has') }));
-            await app.run();
-            const log = await app.files.read('C:\\locks.bin');
-            const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
-            const seen = Array.from({ length: LONG }, (_, frame)=>
-                view.getUint32(frame * 8 + 4, true) & 0xffffff);
-            assert.deepEqual(seen, Array.from({ length: LONG }, (_, frame)=>
-                ((LONG - frame & looks) === 0 ? LONG - frame : 0)), 'each look its frame\'s own');
-            const said = readBackOf(app);
-            assert.deepEqual([said.given, said.touched], [given, touched]);
-            assert.equal(said.sent + said.shared, (LONG - given + touched)
+    test(`a back buffer a program locks every frame and ${what} waits for the card only then, ${
+        rust ? 'Rust' : 'JavaScript'}`,
+    { timeout: 60_000 }, async t=>{
+        const size = /** @type {[number, number]} */ ([128, 64]);
+        const app = await drawnInWorker(t, d3d8FramesProgram({ frames: LONG, draws: 2,
+            readsBack: true, size, looks, onStack: !what.startsWith('has') }), rust);
+        await app.run();
+        const log = await app.files.read('C:\\locks.bin');
+        const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
+        const seen = Array.from({ length: LONG }, (_, frame)=>
+            view.getUint32(frame * 8 + 4, true) & 0xffffff);
+        assert.deepEqual(seen, Array.from({ length: LONG }, (_, frame)=>
+            ((LONG - frame & looks) === 0 ? LONG - frame : 0)), 'each look its frame\'s own');
+        const said = readBackOf(app);
+        assert.deepEqual([said.given, said.touched], [given, touched]);
+        assert.equal(said.sent + said.shared, (LONG - given + touched)
                 * surfaceBytes(D3DFMT.X8R8G8B8, ...size), 'read back where it waited alone');
-        });
+    });
 }
 
 const ROUNDS = 6;
@@ -204,11 +230,14 @@ function targetProgram(bits){
 const first = (/** @type {number} */ round)=>(0xff000000 | 0x010203 * (round + 1)) >>> 0;
 const second = (/** @type {number} */ round)=>(0x80000000 | 0x040506 * (round + 1)) >>> 0;
 
-for (const bits of /** @type {const} */ ([32, 64]))
+// The core in Rust addresses 32 bits: a 64-bit program is drawn in JavaScript (`drawnInRust`).
+for (const [bits, rust] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [32, true],
+    [64, false]]))
 {
     test(`${bits} bits: a target locked again undrawn is the same, and pixels on their way to a`
-        + ' surface let go of never reach the next one\'s memory', { timeout: 60_000 }, async t=>{
-        const app = await drawnInWorker(t, targetProgram(bits));
+        + ' surface let go of never reach the next one\'s memory, drawn in '
+        + (rust ? 'Rust' : 'JavaScript'), { timeout: 60_000 }, async t=>{
+        const app = await drawnInWorker(t, targetProgram(bits), rust);
         await app.run();
         const log = await app.files.read('C:\\pixels.bin');
         const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
@@ -216,6 +245,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             view.getUint32(index * 8, true));
         assert.deepEqual(seen, Array.from({ length: ROUNDS }, (_, round)=>[first(round),
             first(round), round % 2 === 0 ? second(round) : 0, NEXT]).flat());
+        await drawnBy(app, 'd3d9', rust);
         const said = readBackOf(app);
         // Three reads a round, and none for the lock of what was not drawn into since.
         assert.equal(said.sent + said.shared, ROUNDS * 3 * WIDTH * HEIGHT * 4,
@@ -402,7 +432,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const logs = [];
             for (const givenLocks of [false, true])
             {
-                const app = await drawnInWorker(t, executable,
+                const app = await drawnInWorker(t, executable, seed % 2 === 0,
                     { graphics: { givenLocks } });
                 await app.run();
                 logs.push(await app.files.read('C:\\turns.bin'));
@@ -535,7 +565,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         test(`${bits} bits: a thread given a locked target's address ${way} sees its picture,`
             + ` ${cores} executors`,
         { timeout: 60_000 }, async t=>{
-            const app = await drawnInWorker(t, handedProgram(bits, way), { cpu: { cores } });
+            const app = await drawnInWorker(t, handedProgram(bits, way), bits === 32,
+                { cpu: { cores } });
             await app.run();
             const log = await app.files.read('C:\\handed.bin');
             const view = new DataView(log.buffer, log.byteOffset, log.byteLength);

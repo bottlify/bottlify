@@ -38,10 +38,13 @@ function fixture(replayed = false){
             assert.equal(desc.Format, format);
             ram.setBytes(at, bytes);
         },
-        /** @param {any} id @param {any} backend @param {number} width @param {number} height */
-        async readTarget(id, backend, width, height){
+        /**
+         * @param {any} id @param {any} backend @param {number} width @param {number} height
+         * @param {any} locked @param {(pixels: Uint8Array) => void} consume
+         */
+        async readTarget(id, backend, width, height, locked, consume){
             reads.push(id);
-            return { data: new Uint8Array(width * height * 4).fill(reads.length) };
+            consume(new Uint8Array(width * height * 4).fill(reads.length));
         },
         /**
          * @param {any} id @param {any} f @param {any} x @param {any} y @param {number} w

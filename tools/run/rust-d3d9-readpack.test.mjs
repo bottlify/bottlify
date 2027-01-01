@@ -20,7 +20,7 @@ function setup(){
     return { services, gpuDevice: { ...gpu.device, queue: gpu.queue } };
 }
 
-import { writePixels } from '../../modules/core/src/layers/graphics/d3d9/resources.js';
+import { pixelsWritten, writePixels } from '../../modules/core/src/layers/graphics/d3d9/resources.js';
 
 /** @param {import('node:test').TestContext} t */
 function compare(t){
@@ -41,14 +41,16 @@ function compare(t){
         writePixels(target, bytes.slice(),
             /** @type {any} */ ({ setBytes: (/** @type {number} */ at, /** @type {any} */ b)=>
                 expected.set(b, at) }));
-        probe.writeTarget(bytes, { setBytes: (/** @type {number} */ at, /** @type {any} */ b)=>{
+        probe.writeTarget(bytes.slice(), { setBytes: (/** @type {number} */ at, /** @type {any} */ b)=>{
             calls.push([at, b.length]);
             actual.set(b, at);
         } }, 3, desc);
         const mismatch = actual.findIndex((v, i)=>expected[i]!==v);
         assert.equal(mismatch, -1, JSON.stringify({ Format, Width, Height, mismatch,
             actual: actual[mismatch], expected: expected[mismatch] }));
-        return calls;
+        // One write of all of it, as the place the program's thread gave is for.
+        const { address, length: whole } = pixelsWritten(target);
+        assert.deepEqual(calls, [[address, whole]], `format ${Format}, ${Width}x${Height}`);
     };
 }
 
@@ -83,19 +85,7 @@ test('formats, odd pitches, offset views, native floats and boundaries of scratc
                 state = (Math.imul(state, 1664525)+1013904223)>>>0;
                 bytes[i] = state>>>24;
             }
-            const calls = check(format, width, height, bytes);
-            if (width===16384&&format===21)
-            {
-                assert.deepEqual(calls, [[3, size]]);
-            }
-            if (width===16384&&format===23)
-            {
-                assert.equal(calls.length, 2);
-            }
-            if (width===16384&&format===81)
-            {
-                assert.equal(calls.length, 4);
-            }
+            check(format, width, height, bytes);
         }
     }
 });

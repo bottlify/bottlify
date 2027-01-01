@@ -41,15 +41,17 @@ function fakeBackend(){
     const captures = [];
     return { captures, beginFrame(){
         let ended = false;
-        return { snapshot(/** @type {any} */ image){
+        /** @param {any} image @param {(pixels: Uint8Array) => void} consume */
+        const snapshot = (image, consume)=>{
             captures.push(image);
             return async()=>{
                 assert.equal(ended, true);
                 const data = new Uint8Array(image.width * image.height * 4);
                 data.fill(0x5a);
-                return { data };
+                consume(data);
             };
-        }, end(){
+        };
+        return { snapshot, end(){
             ended = true;
         } };
     } };

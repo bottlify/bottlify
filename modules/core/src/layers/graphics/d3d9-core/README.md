@@ -1,8 +1,8 @@
 # D3D9 command replay in Rust and WebGPU
 
-It consumes the same contiguous, little-endian records as `d3d9/commands.js`. A run asks for it with
-`graphics.rust` (`remote/plays-d3d9-rust.js`, off by default); the JavaScript renderer is otherwise
-what draws. The tools that play a capture put it in by tools/run/rust-d3d9-live.mjs.
+It consumes the same contiguous, little-endian records as `d3d9/commands.js`. It draws Direct3D 7, 8 and 9 in the
+graphics worker (`remote/plays-d3d9-rust.js`) but for a 64-bit program or where `graphics.rust` says
+no; the JavaScript renderer draws then. The tools that play a capture put it in by tools/run/rust-d3d9-live.mjs.
 
 From the repository root, with the development dependencies installed, run
 
@@ -381,8 +381,8 @@ resource is released. Dirty visible mips still upload on the next use.
 
 ## Earlier command rings
 
-In a 32-bit process, `graphics.rust: true` selects the Rust renderer for Direct3D 7, 8 and 9.
-The narrower `direct3d9` option still selects only version 9. The default is off.
+In a 32-bit process the Rust renderer draws Direct3D 7, 8 and 9 unless `graphics.rust` says otherwise
+(`drawnInRust` in `remote/apis.js`); `direct3d9` selects only version 9, `false` none.
 A missing module or declined root keeps the JS player and reports the reason. The choice is
 fixed for the life of a root. A malformed record fails the batch before submission.
 
