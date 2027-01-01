@@ -933,6 +933,8 @@ test('errno is one variable: a failing call sets what _errno points at', ()=>{
     assert.equal(fns._chdir.handler([put(0x100, 'C:\\nowhere')]), -1);
     const cell = fns._errno.handler([]);
     assert.equal(u32(cell), ENOENT, 'set before anyone asked where errno is');
+    assert.equal(fns._errno.handler([]), cell);
+    assert.notEqual(fns.__doserrno.handler([]), cell);
 
     assert.equal(fns.strtol.handler([put(0x100, '99999999999'), 0, 10]), 0x7fffffff);
     assert.equal(u32(cell), ERANGE, 'and written through the cell after');
@@ -978,6 +980,73 @@ test('each thread has its own errno: another thread\'s failure does not overwrit
     assert.equal(u32(mainErrno), 2, 'ENOENT, from the main thread\'s own call');
     assert.equal(u32(workerErrno), 34, 'ERANGE, from the worker\'s');
     assert.equal(fns._errno.handler([]), mainErrno, 'the same cell every time');
+});
+
+test('two threads that cut strings and read dates in turns have each its own', ()=>{
+    // "Each function uses a thread-local static variable for parsing the string into tokens"
+    // (strtok, _mbstok, wcstok); the buffers of the others are the thread's as well.
+    const threads = [{ name: 'main' }, { name: 'worker' }];
+    let current = threads[0];
+    const { fns, put, u32, host: { bytes } } = wholeRuntime(
+        fakeVolume({}, { directories: ['C:\\'] }), ()=>current,
+        { systemTimeMs: ()=>0, now: ()=>0 });
+    const view = new DataView(bytes.buffer);
+    /** @param {(which: number) => any} each */
+    const inTurns = each=>threads.map((thread, which)=>{
+        current = thread;
+        return each(which);
+    });
+    for (const [name, width] of /** @type {[string, number][]} */ ([['strtok', 1],
+        ['_mbstok', 1], ['wcstok', 2]]))
+    {
+        const place = (/** @type {number} */ at, /** @type {string} */ value)=>{
+            bytes.fill(0, at, at + 64);
+            [...value].forEach((c, n)=>{
+                bytes[at + n * width] = c.charCodeAt(0);
+            });
+            return at;
+        };
+        /** @param {number} at @returns {string | null} */
+        const read = at=>{
+            let said = '';
+            for (let c; at !== 0 && (c = width === 2 ? view.getUint16(at, true) : bytes[at]) !== 0;
+                at += width)
+            {
+                said += String.fromCharCode(c);
+            }
+            return said || null;
+        };
+        const space = place(0x100, ' ');
+        const found = [0, 1, 2, 3].map(call=>inTurns(which=>read(fns[name].handler([call > 0 ? 0
+            : place(0x200 + which * 0x100, which === 0 ? 'one two three' : 'un deux'), space]))));
+        assert.deepEqual(found, [['one', 'un'], ['two', 'deux'], ['three', null], [null, null]],
+            name);
+    }
+
+    const at = put(0x100, '');
+    for (const [name, call] of /** @type {[string, (which: number) => number][]} */ ([
+        ['gmtime', which=>{
+            view.setUint32(at, which * 86400, true);
+            return fns.gmtime.handler([at]);
+        }],
+        ['ctime', which=>{
+            view.setUint32(at, which * 86400 * 365, true);
+            return fns.ctime.handler([at]);
+        }],
+        ['strerror', which=>fns.strerror.handler([which + 1])],
+        ['tmpnam', ()=>fns.tmpnam.handler([0])]]))
+    {
+        const [main, worker] = inTurns(call);
+        assert.ok(main !== 0 && worker !== 0 && main !== worker, `${name}: a buffer each`);
+        current = threads[0];
+        assert.equal(call(0), main, `${name}: the same one every time`);
+    }
+
+    inTurns(which=>fns._set_doserrno.handler([5 + which]));
+    assert.deepEqual(inTurns(()=>{
+        fns._get_doserrno.handler([at]);
+        return u32(at);
+    }), [5, 6], '_doserrno');
 });
 
 test('_snprintf and _vsnprintf with no buffer and a count of zero answer the length needed', ()=>{
@@ -1214,7 +1283,7 @@ test('at 64 bits past 4 GiB: a printer\'s buffer whose low dword is zero is a bu
     const bytes = new Uint8Array(0x1000);
     const guest = guestWindow(bytes, { base, pointerSize: 8 });
     const fns = /** @type {any} */ (createMsvcrtFunctions({ ...fakeMemory(), guest,
-        pointerSize: 8, write: ()=>{}, callGuest: async()=>0 }));
+        pointerSize: 8, write: ()=>{}, callGuest: async()=>0, allocate: ()=>base + 0x800 }));
     guest.writeAnsi(base + 0x100, 'narrow');
     guest.writeWide(base + 0x200, 'wide');
     assert.equal(fns._snprintf.handler([base, 16, base + 0x100]), 6);

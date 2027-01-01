@@ -626,6 +626,15 @@ test('a malformed present advances neither the count nor any of the sample', ()=
     }
 });
 
+test('a turn of the run loop that meets an answer it cannot read goes on, this side stopped', ()=>{
+    const { back, made } = sender(0);
+    assert.equal(made.listen(), 0);
+    writePresent(back, 1, 8, []);
+    assert.equal(made.listen(), 0);
+    assert.match(String(made.stopped()), /could not be read: remote: a short frame clock/);
+    assert.equal(made.listen(), 0);
+});
+
 test('a present waits only once the played side owes more than its bound', async()=>{
     const rings = {
         calls: createRingMemory({ capacity: 1 << 16, align: 8 }),
@@ -645,6 +654,35 @@ test('a present waits only once the played side owes more than its bound', async
     await held;
     assert.ok(released);
     assert.equal(sent.sent().batches, 2, 'each present sends what was written before it');
+});
+
+test('a present held again is the record of one that went on, and not of one nobody met yet', ()=>{
+    const rings = {
+        calls: createRingMemory({ capacity: 1 << 16, align: 8 }),
+        replies: createRingMemory({ capacity: 1 << 16, align: 8 }) };
+    const sent = createSender({ rings, serve: false, framesAhead: 1 });
+    const back = openRingOut(rings.replies);
+    sent.called(WAIT.PACED, 'Present', 0);
+    const held = [];
+    for (let frame = 1; frame <= 5; frame++)
+    {
+        const one = sent.called(WAIT.PACED, 'Present', frame);
+        /** @type {any} */
+        let got = null;
+        const meets = frame !== 3;
+        meets && one.meet((/** @type {any} */ value)=>{
+            got = value;
+        });
+        writePresent(back, frame);
+        sent.take();
+        assert.equal(got, meets ? frame : null);
+        held.push(one);
+    }
+    assert.equal(held[1], held[0]);
+    assert.equal(held[2], held[1]);
+    assert.notEqual(held[3], held[2], 'who meets the third late has its answer');
+    held[2].meet((/** @type {any} */ value)=>assert.equal(value, 3));
+    assert.equal(held[4], held[3]);
 });
 
 test('presents held are let go in order, and every one as the sender closes', async()=>{

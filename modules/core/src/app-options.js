@@ -553,6 +553,9 @@
  *
  * @typedef {Object} RunPacing
  * @property {() => Record<string, number>} [counts]  What the pacing counted, for a report.
+ * @property {ReturnType<typeof import('./host/arrivals.js').createArrivals>} [arrivals]
+ *     Where whoever reads what another thread sent here is called at every turn: a pacing that
+ *     has it goes to the event loop by its clock seldom.
  * @property {(pending: YieldPending) => Promise<void> | null} yield
  *     At every turn boundary: a promise to await before the next turn, or
  *     null to go straight on. `pending` says what the host may have an answer

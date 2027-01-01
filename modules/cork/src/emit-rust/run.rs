@@ -18,6 +18,9 @@
 #[allow(dead_code)]
 mod decode;
 mod entries;
+mod code_room;
+#[cfg(target_arch = "wasm32")]
+mod flag_record;
 mod hot_starts;
 #[allow(dead_code)]
 #[rustfmt::skip]
@@ -27,8 +30,10 @@ mod run_machine;
 mod run_read;
 mod run_record;
 mod run_simd;
-mod run_step;
 // A module of wasm64 names a table of 64-bit places, and the regions' has 32-bit ones.
+#[cfg(target_arch = "wasm32")]
+mod run_slice;
+mod run_step;
 #[cfg(target_arch = "wasm32")]
 mod run_turn;
 mod run_x87;

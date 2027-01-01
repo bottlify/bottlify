@@ -81,6 +81,12 @@ test('a place is the three nearest functions of ours, a kind what the engine was
     { kind: 'iterator', place: 'walk < (no name) < run' });
     assert.deepEqual(placeOf(['JSC::JSFinalObject::create', 'operationNewObject (x.cpp:1)']),
         { kind: 'object', place: '(not compiled yet: operationNewObject)' });
+    const waits = 'JSC::JSValue JSC::atomicsWaitImpl<int, JSC::JSGenericTypedArrayView<'
+        + 'JSC::Int32Adaptor>>';
+    assert.equal(placeOf(['JSC::constructEmptyObject', 'JSC::WaiterListManager::waitAsync', waits,
+        'js> FTL: wait#A']).kind, 'object', 'what a view is waited on with is no view');
+    assert.equal(placeOf(['JSC::JSPromise::create', 'JSC::WaiterListManager::waitAsync', waits,
+        'js> FTL: wait#A']).kind, 'promise');
     assert.equal(placeOf(['JSC::Heap::addReference',
         'JSC::JSArrayBufferView::slowDownAndWasteMemory', 'js> DFG: f#A']).kind,
     'a count alone', 'a view asked for its buffer');

@@ -50,6 +50,7 @@
 
 import { NoRoom, bufferReaching, deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
+import { LateAnswer } from '../../../system/late-answer.js';
 import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
 import { grantWrites, requestWrites } from './read-back.js';
@@ -338,8 +339,8 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
      * A present waiting for the played side, and the one after it: linked rather than listed,
      * since a list emptied every frame is made again every frame.
      *
-     * @typedef {{ count: number, name: string, said: string, since: number, result: any,
-     *     settle: (result: any) => void, next: Held | null }} Held
+     * @typedef {{ count: number, name: string, said: string, since: number,
+     *     answer: LateAnswer, next: Held | null }} Held
      */
     /** The first and the last waiting. @type {Held | null} */
     let first = null;
@@ -347,19 +348,14 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
     let last = null;
     /** Let go of, to be filled again. @type {Held | null} */
     let passed = null;
-    /** What settles the promise made last. @type {(result: any) => void} */
-    let settling = ()=>{};
-    const settles = (/** @type {(result: any) => void} */ resolve)=>{
-        settling = resolve;
-    };
     /**
-     * The promise made last settled with `result` once `count` presents are done.
+     * `result`, given once `count` presents are done.
      *
      * @param {number} count @param {string} name @param {any} result
      */
     const hold = (count, name, result)=>{
-        const one = passed ?? { count, name: '', said: '', since: 0, result, settle: settling,
-            next: null };
+        const one = passed ?? { count, name: '', said: '', since: 0,
+            answer: new LateAnswer(), next: null };
         passed = one.next;
         if (one.name !== name)
         {
@@ -368,8 +364,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
         }
         one.count = count;
         one.since = now();
-        one.result = result;
-        one.settle = settling;
+        one.answer.begin(result);
         one.next = null;
         if (last)
         {
@@ -380,6 +375,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
             first = one;
         }
         last = one;
+        return one.answer;
     };
     /** Those held for no more than `done` presents go on. @param {number} done */
     const letPass = done=>{
@@ -392,10 +388,11 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
                 last = null;
             }
             waited(one.said, one.since);
-            one.settle(one.result);
-            one.result = undefined;
-            one.next = passed;
-            passed = one;
+            if (one.answer.give())
+            {
+                one.next = passed;
+                passed = one;
+            }
         }
     };
     /** What the played side's diagnostics said last. @type {any} */
@@ -813,6 +810,8 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
             }
         }
     }, run);
+    const unreadable = (/** @type {any} */ e)=>stop(
+        `what it said back could not be read: ${e?.message ?? e}`);
     /** Settled once this side waits on the replies no more. @type {Promise<void> | null} */
     let serving = null;
     if (serve)
@@ -823,7 +822,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
                 stop(back.otherGone() ? 'the graphics worker\'s thread is gone: it ended, or was'
                     + ' ended' : 'the graphics worker closed its reply ring');
             }
-        }, e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
+        }, unreadable);
     }
     /** Asks the played side to say once it has played everything so far. */
     const askFence = ()=>{
@@ -1051,9 +1050,7 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
                 {
                     return undefined;
                 }
-                const passing = new Promise(settles);
-                hold(owed, name, result);
-                return passing;
+                return hold(owed, name, result);
             }
             // Lent bytes are claimed when the program locks them again, often
             // the next frame: the batch goes at once, so the played side has
@@ -1270,6 +1267,23 @@ export function createSender({ rings, serve = true, framesAhead: ahead = 2, late
 
         /** Takes what the played side has said and not been read yet. */
         take: ()=>back.drain(),
+
+        /** The same by a turn of the run loop, which an answer that cannot be read does not end:
+         * it stops this side, as it does where the answers are served. */
+        listen(){
+            if (ended || failure)
+            {
+                return 0;
+            }
+            try
+            {
+                return back.drain();
+            }
+            catch (e){
+                unreadable(e);
+                return 0;
+            }
+        },
 
         /**
          * Ends both rings once the played side has played everything recorded: what it plays

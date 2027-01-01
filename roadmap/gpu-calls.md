@@ -1,6 +1,8 @@
 # One narrow table of GPU calls, under Direct3D and OpenGL in Rust
 
-Status: plan, no code, 2027-01-01. To be settled with who keeps OpenGL. After the first step of
+Status: begun, 2027-01-01: `graphics/gpu-core` has the table, its player over WebGPU and a triangle
+drawn by it in a browser; Direct3D 10 and 11 take it first, and no program is drawn by it yet. The rest
+is a plan. To be settled with who keeps OpenGL. After the first step of
 [`one-ring-d3d9.md`](one-ring-d3d9.md), before Direct3D 10 in Rust and before Metal.
 
 ## Why
@@ -60,6 +62,15 @@ copy into shared memory is seen at once by a `run` sent before it and still unde
 a write after all that was submitted, so there a `write` goes through memory no run under way reads; no
 24-bit depth on Apple's GPUs; a strip's 0xffff always restarts it; a pass there costs the load and the
 store of its images, as on any tiled GPU.
+
+**As it was built** (`graphics/gpu-core/README.md` has the forms), and other than above:
+
+- An object made outside the core keeps its maker's number with the top bit set (`adopt`), so that a
+  core can draw from resources JavaScript still keeps, and they need no new number once Rust has them.
+- `drop` says the kind too: the other side keeps no record of what a number was.
+- `show`, `read`, `compile` with its `done`, and `failed` are not there: no core asks for them yet, and
+  a pipeline is made at once.
+- A group has its offsets in the command, sixteen at the most. An upload is a buffer like another.
 
 ## What moves into Rust
 

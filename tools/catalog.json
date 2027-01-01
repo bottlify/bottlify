@@ -1107,6 +1107,35 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/jsc-warm.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "How much machine code does JavaScriptCore have for our modules as they warm, and does what its first compiler made go once the second's is there?",
+   "command": "node tools/translator/jsc-warm.mjs FOLDER [--jsc PATH] [--modules N] [--idle N] [--json]",
+   "tests": [],
+   "sample": "792 modules, 1539 regions, 9.2 MB of wasm\nmade, none called               1.0 MB of machine code, 0.11 a byte of wasm\ncalled 1 times                  1.0 MB of machine code, 0.11 a byte of wasm\ncalled 21 times                10.9 MB of machine code, 1.18 a byte of wasm\ncalled 221 times               23.2 MB of machine code, 2.51 a byte of wasm\ncalled 2221 times              23.2 MB of machine code, 2.51 a byte of wasm\ncalled 6221 times              38.2 MB of machine code, 4.14 a byte of wasm\ncalled 10221 times             38.2 MB of machine code, 4.14 a byte of wasm\nthe heap collected             38.2 MB of machine code, 4.14 a byte of wasm\ncalled and collected again     38.2 MB of machine code, 4.14 a byte of wasm",
+   "source": "jsc-warm.mjs over the modules of a stretch of Doom 3's demo (regions of 16 blocks), --idle 1, jsc 2.52.6, Linux x64, 4-core VM, 2027-01-01",
+   "read": "Resident machine code past what the shell had before the modules. 2.5 is BBQ's code of every region; the step to 4.1 is OMG's beside it, as the one sleeping thread (`--idle 1`) never collects. Without `--idle` the last lines fall to 1.8: OMG's alone. What a region does on a memory of zeros is next to nothing, so the calls say nothing of speed. `cork`'s `code_room.rs` reckons by the 2.5 and the 4.15: a build of the engine or a change of the emitter that moves them moves `codeRoom`.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/translator/recipe.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "How many of a run's regions had an earlier run of the program made alike, and how much of what was interpreted would a list of them have spared?",
+   "command": "node tools/translator/recipe.mjs one.json two.json [--ahead 200,500,1000] [--json], each from game.mjs ... --executors 1 --cork-config '{\"madeLog\":\"rows\"}' --made FILE",
+   "tests": [
+    "tools/translator/two-runs.test.js"
+   ],
+   "sample": "the second run made 3038 regions of 1518 KB; the first had one there 94.9 % (94.2 % of the bytes), of the same bytes 89.6 % (84.2 % of the bytes), made alike 89.6 % (84.0 % of the bytes)\n          s  M interp.   not madeby the list  200 ahead  500 ahead 1000 ahead\n          0       14.7    100.0 %     95.5 %     41.5 %     93.9 %     94.1 %\n         10       22.9     99.9 %     95.5 %     95.5 %     95.5 %     95.5 %\n         20       11.0     91.1 %     83.3 %     83.3 %     83.3 %     83.3 %\n         30       14.5     99.0 %     95.4 %     95.4 %     95.4 %     95.4 %\n         40        2.9     85.8 %     81.3 %     81.3 %     81.3 %     81.3 %\n         50        0.1     82.9 %     44.7 %     44.7 %     44.7 %     44.7 %\n        all       66.5     97.6 %     92.2 %     80.3 %     91.8 %     91.9 %",
+   "source": "Doom 3's demo twice, Chrome 159 headless, fake GPU, 512 MB, one executor, 120 s, Linux x64, 4-core VM, 2027-01-01; six of its thirteen stretches",
+   "read": "`not made`: interpreted where the run had no region by then. `by the list`: of all interpreted, what lies in the earlier run's regions; `N ahead`: in those no more than N past the last one this run had come to, as a translator reading the list ahead would have them. Times are by stretches of 10 s, so what came within one is not told in order. It is a share of what was interpreted, which is a second of Doom 3's load: weigh it by the first column. With two executors a busy one may not have answered, and the file is refused.",
+   "kind": "instrument",
+   "parts": [
+    "tools/translator/two-runs.mjs"
+   ]
+  },
+  {
    "path": "tools/translator/overlap.mjs",
    "category": "translator",
    "browser": false,
@@ -1188,6 +1217,18 @@
    "sample": "a turn, executors 1: 10 threads 1.66 us, 100 threads 1.99 us, 1000 threads 1.95 us\na turn, executors 2: 10 threads 2.58 us, 100 threads 2.84 us, 1000 threads 2.66 us",
    "source": "node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24",
    "read": "Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/bench/sound-mix.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What does mixing a block of sound cost the audio thread, by the voices playing, and a frame of an MP3 the engine's, in Rust and in the JavaScript it replaced?",
+   "command": "node tools/bench/sound-mix.mjs [--runs 9] [--blocks 1000]",
+   "tests": [],
+   "sample": "  1 voices, 22050 Hz, 1 ch:  Rust 1.3 (1.2-1.9), first 738;  JavaScript 5.1 (5.0-5.7), first 863\n 30 voices, 22050 Hz, 1 ch:  Rust 30.1 (29.6-30.4), first 43;  JavaScript 98.0 (97.3-100.7), first 157\n 60 voices, 44100 Hz, 2 ch:  Rust 65.1 (65.0-65.5), first 79;  JavaScript 221.2 (219.4-226.2), first 286\nan MP3 frame of 26122 us, 44100 Hz, 2 ch:  Rust 97.5 (91.8-135.8), first 9186;  JavaScript 285.7 (281.2-305.4), first 7986",
+   "source": "node tools/bench/sound-mix.mjs, Node 22.24.0, a 4-core VM at 2.1 GHz with no other work, 2027-01-01",
+   "read": "Microseconds a block of 128 frames: the median, the least and the most of nine runs, and the first block of a device just made, which has its code compiled in it. A block lasts 2667 us at 48 kHz, and the browser's own share comes out of that too: a click is heard where the first or the most comes near it. The first MP3 frame makes the numbers decoding reads, once a run.",
    "kind": "instrument"
   },
   {
@@ -1607,6 +1648,15 @@
    "tests": []
   },
   {
+   "path": "tools/gates/gpu-table-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the table under the drawing cores in Rust draw a triangle on a real device?",
+   "command": "npm run cdp:table",
+   "tests": []
+  },
+  {
    "path": "tools/gates/past-run-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1757,6 +1807,18 @@
    "tests": [],
    "parts": [
     "tools/gates/gl-stages-draw.mjs"
+   ]
+  },
+  {
+   "path": "tools/gates/gl-depth-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL renderer in Rust hold a depth texture as the specification has it: given by the program, copied or blitted from a depth buffer, compared as it is read?",
+   "command": "npm run cdp:depths",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-depth-draw.mjs"
    ]
   },
   {
@@ -3086,6 +3148,15 @@
    "browser": false,
    "question": "Rewrite OpenGL's command sizes from Khronos' gl.xml",
    "command": "node tools/generators/gl-registry.mjs",
+   "tests": []
+  },
+  {
+   "path": "tools/generators/glsl-corpus.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Write down every shader the OpenGL tests compile, for the gate of the shading language in Rust",
+   "command": "node tools/generators/glsl-corpus.mjs",
    "tests": []
   },
   {

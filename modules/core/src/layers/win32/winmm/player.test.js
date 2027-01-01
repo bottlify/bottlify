@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createMixer } from '../../audio/output/mixer.js';
-import { DEVICE_LEAD_MS, mixBlock } from '../../audio/output/mix.js';
-import { playedIn, soundMemory } from '../../audio/output/sound.fixture.js';
+import { DEVICE_LEAD_MS } from '../../audio/output/table.js';
+import { mixBlock, playedIn, soundMemory } from '../../audio/output/sound.fixture.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createPlayer } from './player.js';
 

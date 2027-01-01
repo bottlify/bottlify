@@ -1482,7 +1482,7 @@ thread is held now and then - a busy frame's turn, 38-42 ms at worst measured in
 virtual machine. Told only what the audio thread had read, a program with a short queue went
 short there: waveOut's three buffers of 20 ms on every Windows, WASAPI's 20 ms buffer a dozen
 blocks a second. So `playedBytes` of every queue track runs `DEVICE_LEAD_MS` (80 ms,
-`audio/output/mix.js`) ahead of the audio thread, never past what was written and not while the
+`audio/output/table.js`) ahead of the audio thread, never past what was written and not while the
 track is held (a stream before its Start); `played()`, by which films are timed, stays what was
 heard. The sound comes that much later than it was written: what comes to an empty track waits
 until 80 ms are behind it, or 80 ms from when it came, so a longer sound written at once starts
@@ -2479,8 +2479,10 @@ writable protection kept as its copy-on-write form. A view's copy-on-write page 
 watched from its first such page by the engine's page marks, which every store tests anyway, and
 the write is found where a protection is read; a loaded image's own pages the same way, watched
 from when the loader has mapped and bound it (its own writes before that are its making, as
-Windows' loader's are), in a 32-bit process. Where the engine cannot tell writes (no write
-watch), and on a 64-bit image, the page still reads its copy-on-write protection. What a
+Windows' loader's are). Where the engine cannot tell writes (no write watch), the page still reads
+its copy-on-write protection. It is so in a 64-bit process too since 2027-01-01: libgc of an old Mono
+(Unity 5.0's `dyn_load.c`) takes for its roots the pages of an image that read `PAGE_READWRITE` or
+`PAGE_EXECUTE_READWRITE` and no others, so what only a library's data led to was freed while in use. What a
 program can tell apart only by faulting is not reproduced: a closed page faults where the processor
 can close it, and so does a `PAGE_GUARD` page until its first touch, which takes the guard away
 and is a stack's growth inside the thread's stack reservation and `STATUS_GUARD_PAGE_VIOLATION`
@@ -3529,11 +3531,12 @@ game's main thread that filled one lost it every half minute, a second of slow f
 while the process's own played the graphics between turns. A thread an affinity mask binds gets its
 own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
 may have one opened for nothing, and the report names it. Since 2027-01-01
-a thread that stood so for six tenths of a quarter of a second has one asked for at once: with two
+a thread that stood so for half of a quarter of a second has one asked for at once: with two
 executors from the start Call of Duty 4's load showed no stop of 4.5 s but two of 1.3 (three runs),
-and several seconds of need were nearly all of it. Nine
-tenths were asked for at first, which no load comes to: of two threads that only compute, one stands
-for 0.77 to 0.82 of the time, the rest being the turns' own. *2026-12-24.*
+and several seconds of need were nearly all of it. Nine tenths were asked for at first, which no
+load comes to: of two threads that only compute, one stands for 0.77 to 0.82 of the time, the rest
+being the turns' own; then six, which one load of that game in six stayed under for two seconds.
+Warcraft 3, which one executor is enough for, comes to 0.35 at the most. *2026-12-24.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
@@ -3855,3 +3858,27 @@ the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex s
 pixel shader, and the renderer in JavaScript does. The pixel's constants carry the bias in Rust; the
 vertex's have no place for one yet, and no program met so far sets one on the samplers of a vertex
 shader (257 to 260). It stands until the vertex constants carry it. *2027-01-01.*
+
+**A378. Each program has an engine's thread of its own; the canvas is with the page's graphics
+worker.** One that played program after program kept the memory of those before by whatever its heap or
+its compiled code held: V8 inlines a call of an instance into a function that outlives the run, and a
+registry of finalizers holds what it is told. A holder let go of at a time changed nothing while one
+was left, and a tab had two or three games' memory. So the worker ends at `dispose()` and the next
+program gets another (`host/create.js`), once the thread of the one before is known to be over by a
+lock it held (`host/engine-life.js`), as it has the origin's files open until then. The graphics
+worker, which has the canvas for good, is opened by the page and handed to each engine by a port
+(`host/page-graphics.js`); an engine that fails leaves the canvas whole. It costs a second program
+its warm code: where the same engine was ready in 0.24-0.30 s in Chrome and 0.38-0.47 in WebKit, the
+next takes 0.76-0.91 and 1.23-1.36 (the Doom 3 demo, a stand with no GPU, two starts an arm). It is
+opened as the one before begins to end, and was 1.0 and 1.6-1.9 where it came after. Opened ahead it
+is 11 to 26 MB, and is ended after a minute without a program.
+What stays as it was: an engine that shows the frames itself has the canvas, and plays the next
+program too, `codeCount`'s registry (`cork/src/runtime/modules.js`) holding the run before. That is
+said in the console. An engine that hangs answers no `dispose()`, as before. *2027-01-01.*
+
+**A379. A Direct3D 10 or 11 shader whose bytecode is damaged is refused whole by the core in Rust.** A
+stream that ends within an instruction, an instruction without an operand it needs, a block left open,
+or more than 4,096 registers of a kind: `d3d10-core` translates none of it. The translator in
+JavaScript writes down what it can, "undefined" among it, and the GPU refuses the module later. Either
+way what the shader was for is not drawn; refused at once, it is said by the one that read it.
+*2027-01-01.*

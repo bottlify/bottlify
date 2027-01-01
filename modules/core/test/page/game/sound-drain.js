@@ -10,7 +10,9 @@
  * this, not the engine.
  */
 
-import { mixBlock, playedTable } from '../../../src/layers/audio/output/mix.js';
+import { connectSound } from '../../../src/layers/audio/output/directory.js';
+import { createPlayer } from '../../../src/layers/audio/output/player.js';
+import { MOST_FRAMES } from '../../../src/layers/audio/output/table.js';
 
 /** Frames of slack a drain may fall behind by before it starts dropping the
  * backlog rather than trying to catch up in one giant block -- the same 200
@@ -18,43 +20,45 @@ import { mixBlock, playedTable } from '../../../src/layers/audio/output/mix.js';
 const DRAIN_CAP_FRAMES = 16384;
 
 /**
- * Stands in for the worklet this harness never creates, over the shared
- * track table: the same `mixBlock` a real `worklet.js` runs, called on a
- * timer on the page's own thread instead of the audio-rendering thread. See
- * `drainSound` in `harness.js`.
+ * Stands in for the worklet this harness never creates, over the run's sound
+ * output: the same device `worklet.js` plays it on, called on a timer on the
+ * page's own thread instead of the audio-rendering thread. See `drainSound`
+ * in `harness.js`.
  *
- * @param {Uint8Array} table  the track table, a view of where it lies
- * @param {{ buffer: ArrayBufferLike }} ram  the run's memory, which the sounds lie in
+ * @param {import('../../../src/layers/audio/output/directory.js').SoundDirectory} output
  * @param {number} sampleRate
  * @param {{ fromMs: number, toMs: number, blocks: Int16Array[] } | null} capture
  */
-export function drainTable(table, ram, sampleRate, capture){
-    // The table as the worklet opens it: its slots, and the voices' mirrors a
-    // playing buffer is read from as a device reads its DMA region.
-    const played = playedTable(table, ram);
-    const block = new Float32Array(DRAIN_CAP_FRAMES * 2);
+export function drainOutput(output, sampleRate, capture){
+    const player = createPlayer(connectSound(output).output);
     const started = performance.now();
     let readAt = started;
     setInterval(()=>{
         const owed = Math.floor((performance.now() - readAt) * sampleRate / 1000);
-        const blockFrames = Math.min(DRAIN_CAP_FRAMES, owed);
-        if (blockFrames <= 0)
+        const frames = Math.min(DRAIN_CAP_FRAMES, owed);
+        if (frames <= 0 || !player.begin())
         {
             return;
         }
-        // mixBlock adds into the block, as the worklet's does after zeroing
-        // it: left as the last tick made it, every block carried all the
-        // earlier ones, and a capture heard a drifting offset clipped to full
-        // scale where the program wrote clean sound.
-        block.fill(0, 0, blockFrames * 2);
-        mixBlock(played, block, blockFrames);
-        const at = readAt - started;
-        if (capture && at >= capture.fromMs && at < capture.toMs)
+        try
         {
-            capture.blocks.push(Int16Array.from(block.subarray(0, blockFrames * 2),
-                value=>Math.max(-32768, Math.min(32767, Math.round(value * 32767)))));
+            for (let from = 0; from < frames; from += MOST_FRAMES)
+            {
+                const [left, right] = player.mix(Math.min(frames - from, MOST_FRAMES));
+                const at = readAt - started;
+                if (capture && at >= capture.fromMs && at < capture.toMs)
+                {
+                    capture.blocks.push(Int16Array.from({ length: left.length * 2 }, (_, sample)=>
+                        Math.max(-32768, Math.min(32767, Math.round(
+                            (sample & 1 ? right : left)[sample >> 1] * 32767)))));
+                }
+            }
         }
-        readAt += blockFrames * 1000 / sampleRate;
+        finally
+        {
+            player.end();
+        }
+        readAt += frames * 1000 / sampleRate;
     }, 20);
 }
 

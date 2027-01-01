@@ -36,7 +36,8 @@ flowchart TB
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
-  for Direct3D 7 to 9 one in Rust in its place, and for OpenGL where `graphics.rust` asks for it) and
+  for Direct3D 7 to 9 one in Rust in its place, for OpenGL where `graphics.rust` asks for it, and for
+  Direct3D 10 and 11 the same one with its shaders translated in Rust, `d3d10-core`, where asked) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
   made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),

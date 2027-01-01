@@ -7,7 +7,7 @@
 /**
  * MPEG Layer 3 streams: where the frames are.
  *
- * The decoder (layer3.js) is given one whole frame at a time, so a stream has
+ * The decoder (`layer3.js`) is given one whole frame at a time, so a stream has
  * to be cut at frame boundaries before anything can decode it; the cut is
  * made here, from the headers alone.
  */
@@ -40,22 +40,25 @@ const CHANNEL_MODE_MONO = 3;
  * @property {number} samples      per channel
  */
 
+/** A header to read others into. @returns {FrameHeader} */
+// cold: one a reader
+const newHeader = ()=>({ version: 1, bitrate: 0, sampleRate: 0, length: 0, samples: 0,
+    channels: 0 });
+
 /**
- * The header at `at`, or null when the bytes there are not a layer III frame.
+ * Reads the header at `at` into `header`: false where the bytes there are not a layer III frame.
  *
- * @param {Source} bytes
- * @param {number} at
- * @returns {FrameHeader | null}
+ * @param {Source} bytes @param {number} at @param {FrameHeader} header
  */
-export function parseFrameHeader(bytes, at){
+export function readFrameHeader(bytes, at, header){
     if (at + 4 > bytes.length || byteOf(bytes, at) !== 0xff)
     {
-        return null;
+        return false;
     }
     const flags = byteOf(bytes, at + 1);
     if ((flags & 0xe0) !== 0xe0)
     {
-        return null;
+        return false;
     }
     const rates = byteOf(bytes, at + 2);
     const versionBits = (flags >> 3) & 3;
@@ -67,19 +70,31 @@ export function parseFrameHeader(bytes, at){
     if (versionBits === 1 || layer !== LAYER_III || bitrateIndex === 0 || bitrateIndex === 15
         || rateIndex === 3)
     {
-        return null;
+        return false;
     }
-    const version = versionBits === 3 ? 1 : versionBits === 2 ? 2 : 2.5;
-    const bitrate = (version === 1 ? BITRATES_MPEG1 : BITRATES_MPEG2)[bitrateIndex] * 1000;
-    const sampleRate = RATES[version][rateIndex];
+    header.version = versionBits === 3 ? 1 : versionBits === 2 ? 2 : 2.5;
+    header.bitrate = (versionBits === 3 ? BITRATES_MPEG1 : BITRATES_MPEG2)[bitrateIndex] * 1000;
+    header.sampleRate = (versionBits === 3 ? RATES[1] : versionBits === 2 ? RATES[2]
+        : RATES[2.5])[rateIndex];
     // Layer III has 1152 samples a frame in MPEG-1 and half that afterwards;
     // the slot count follows, which is what the length formula says.
-    const samples = version === 1 ? 1152 : 576;
-    const length = Math.floor((samples / 8) * bitrate / sampleRate) + padding;
-    return {
-        version, bitrate, sampleRate, length, samples,
-        channels: mode === CHANNEL_MODE_MONO ? 1 : 2,
-    };
+    header.samples = versionBits === 3 ? 1152 : 576;
+    header.length = Math.floor((header.samples / 8) * header.bitrate / header.sampleRate)
+        + padding;
+    header.channels = mode === CHANNEL_MODE_MONO ? 1 : 2;
+    return true;
+}
+
+/**
+ * The header at `at`, or null when the bytes there are not a layer III frame.
+ *
+ * @param {Source} bytes
+ * @param {number} at
+ * @returns {FrameHeader | null}
+ */
+export function parseFrameHeader(bytes, at){
+    const header = newHeader();
+    return readFrameHeader(bytes, at, header) ? header : null;
 }
 
 /**
@@ -106,58 +121,80 @@ export function id3Length(bytes){
  */
 
 /**
- * The frames that can be confirmed between `from` and `end`, and where to
- * resume scanning once more bytes are in.
+ * A frame found (`findFrame`): where it starts and its header, and `next`, where the bytes after it
+ * are - or, where none was found, where to look on from once more bytes are in.
+ *
+ * @typedef {{ offset: number, next: number, header: FrameHeader }} Found
+ */
+
+/** @returns {Found} */
+// cold: one a reader
+export const newFound = ()=>({ offset: 0, next: 0, header: newHeader() });
+
+/** The header that confirms the one before it, which nobody keeps. */
+const AFTER = newHeader();
+
+/**
+ * The first frame that can be confirmed between `from` and `end`, into `found`: false for none.
  *
  * A frame is believed only when the frame it says follows it is a frame too,
  * or the stream ends there: a sync pattern also occurs inside audio data, and
  * a false frame would carry the cut off the grid for the rest of the file. So
- * the last frame of a partial buffer waits for the bytes after it, and `next`
- * points at it rather than past it.
+ * the last frame of a partial buffer waits for the bytes after it.
  *
  * @param {Source} bytes
  * @param {number} from
  * @param {number} end       how much of `bytes` is filled in
  * @param {boolean} complete whether `end` is the end of the stream
+ * @param {Found} found
+ */
+export function findFrame(bytes, from, end, complete, found){
+    let at = from;
+    for (; at + 4 <= end; at++)
+    {
+        if (!readFrameHeader(bytes, at, found.header))
+        {
+            continue;
+        }
+        const next = at + found.header.length;
+        if (next + 4 > end)
+        {
+            // Cannot see past it yet. Complete streams take it when it fits.
+            if (!complete || next > end)
+            {
+                break;
+            }
+        }
+        else if (!readFrameHeader(bytes, next, AFTER))
+        {
+            continue;
+        }
+        found.offset = at;
+        found.next = next;
+        return true;
+    }
+    found.next = at;
+    return false;
+}
+
+/**
+ * The frames that can be confirmed between `from` and `end` (`findFrame`), and where to
+ * resume scanning once more bytes are in.
+ *
+ * @param {Source} bytes @param {number} from @param {number} end @param {boolean} complete
  * @returns {{ frames: Frame[], next: number }}
  */
 export function scanFrames(bytes, from, end, complete){
     /** @type {Frame[]} */
     const frames = [];
-    let at = from;
-    while (at + 4 <= end)
+    let found = newFound();
+    while (findFrame(bytes, from, end, complete, found))
     {
-        const header = parseFrameHeader(bytes, at);
-        if (header === null)
-        {
-            at++;
-            continue;
-        }
-        const next = at + header.length;
-        if (next + 4 > end)
-        {
-            // Cannot see past it yet. Complete streams take it when it fits.
-            if (complete && next <= end)
-            {
-                frames.push({ offset: at, header });
-                at = next;
-                continue;
-            }
-            if (!complete)
-            {
-                return { frames, next: at };
-            }
-            break;
-        }
-        if (parseFrameHeader(bytes, next) === null)
-        {
-            at++;
-            continue;
-        }
-        frames.push({ offset: at, header });
-        at = next;
+        frames.push(found);
+        from = found.next;
+        found = newFound();
     }
-    return { frames, next: at };
+    return { frames, next: found.next };
 }
 
 /**

@@ -971,7 +971,7 @@ pub(super) fn sampling(old: u32, key: u32, x: f64) -> Option<u32> {
 // has just one BC1 format: its transparent fourth colour is opaque black in
 // RGB DXT1. Restore that alpha before applying the texture's own swizzle.
 // Zero keeps the identity path free of any extra shader code.
-pub(super) fn sample_key(s: &State, unit: usize, cube: bool) -> u32 {
+pub(super) fn sample_key(s: &State, unit: usize, cube: bool, compares: bool) -> u32 {
     let id = s[unit_at(unit) + cube as usize] as usize;
     if id > CUBE { return 0; }
     // The detail page follows the named texture into its share group.
@@ -1004,10 +1004,13 @@ pub(super) fn sample_key(s: &State, unit: usize, cube: bool) -> u32 {
         };
         key |= (code as u32) << (3 * i);
     }
-    (key + 1) | if depth { DEPTH_KEY } else { 0 }
+    let compared = depth && compares && sampler::comparison(s, unit, id) != 0;
+    (key + 1) | if depth { DEPTH_KEY } else { 0 } | if compared { COMPARE_KEY } else { 0 }
 }
 /// Of a unit's key: its texture is bound as a depth, which no filter takes.
 pub(super) const DEPTH_KEY: u32 = 1 << 13;
+/// Of one more: the depth is compared with the coordinate as it is read.
+pub(super) const COMPARE_KEY: u32 = 1 << 14;
 
 fn swizzle_source(x: f64) -> bool {
     let v = x as u16;
@@ -1583,9 +1586,11 @@ pub(super) fn depth_format(fmt: u32) -> bool {
     matches!(fmt, 0x1902 | 0x84f9 | 0x81a5..=0x81a7 | 0x8cac | 0x8cad | 0x88f0)
 }
 
-// A depth is read as GL_DEPTH_TEXTURE_MODE says, and not compared.
-pub(super) fn compared(s: &State, id: usize) -> bool {
-    word(s, page(id)) != 0 && unsafe { (*detail(s, id)).compare_mode } != 0
+// How a depth is compared as it is sampled: GL_NEVER is 1 and GL_ALWAYS 8, and nought not at all.
+pub(super) fn comparison(s: &State, id: usize) -> u32 {
+    if word(s, page(id)) == 0 { return 0; }
+    let d = unsafe { &*detail(s, id) };
+    if d.compare_mode == 0 { 0 } else { d.compare_func as u32 - 0x1ff }
 }
 
 pub(super) fn depth_mode(s: &State, id: usize) -> u32 {

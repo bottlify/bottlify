@@ -707,6 +707,27 @@ pub unsafe fn source(s: &mut State) -> Option<(u32, u32, u32)> {
     let image = f.points[(f.read - COLOR) as usize];
     (!missing_slice(s, image)).then(|| (w, h, device_image(image)))
 }
+// The depth a copy reads, as `source` has the colour.
+pub unsafe fn depth_source(s: &mut State) -> Option<(u32, u32, u32)> {
+    if s[READ] == 0 {
+        if s[DEPTH_BITS] == 0 {
+            fail(s, 0x502);
+            return None;
+        }
+        return Some(if s[READ_W] != 0 { (s[READ_W], s[READ_H], 0) } else { (s[WIDTH], s[HEIGHT], 0) });
+    }
+    let f = &table(s).frames[s[READ] as usize];
+    let Ok((w, h)) = status(s, f) else {
+        fail(s, 0x506);
+        return None;
+    };
+    let image = f.points[4];
+    if image == 0 {
+        fail(s, 0x502);
+        return None;
+    }
+    (!missing_slice(s, image)).then(|| (w, h, device_image(image)))
+}
 pub unsafe fn buffers(s: &mut State, v: &[u32], read: bool, many: bool) -> bool {
     if v.len() > 4 {
         return fail(s, 0x501);
@@ -1206,22 +1227,49 @@ const TRANSFER: &str = r#"
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var filtering: sampler;
 @group(0) @binding(2) var<uniform> transform: vec4f;
-@vertex fn v(@builtin(vertex_index) n:u32) -> @builtin(position) vec4f {
+fn corner(n:u32) -> vec4f {
     return vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),0.,1.);
 }
+@vertex fn v(@builtin(vertex_index) n:u32) -> @builtin(position) vec4f { return corner(n); }
 @fragment fn p(@builtin(position) xy:vec4f) -> @location(0) vec4f {
     let uv = xy.xy*transform.xy+transform.zw;
     if(any(uv<vec2f(0.)) || any(uv>=vec2f(1.))) {discard;}
     return textureSampleLevel(source, filtering, uv, 0.);
 }
+@fragment fn d(@builtin(position) xy:vec4f) -> @builtin(frag_depth) f32 {
+    let uv = xy.xy*transform.xy+transform.zw;
+    if(any(uv<vec2f(0.)) || any(uv>=vec2f(1.))) {discard;}
+    return textureLoad(source, vec2i(uv*vec2f(textureDimensions(source))), 0).r;
+}
+struct Out {
+    @builtin(position) pos: vec4f,
+    @location(0) @interpolate(flat) delta: vec2i,
+}
+@vertex fn rectangle(@builtin(vertex_index) n:u32, @builtin(instance_index) packed:u32) -> Out {
+    return Out(corner(n), vec2i(i32(packed << 16u) >> 16u, i32(packed) >> 16u));
+}
+@fragment fn c(in: Out) -> @location(0) vec4f {
+    let xy = vec2i(in.pos.xy) + in.delta;
+    return textureLoad(source, vec2i(xy.x, i32(textureDimensions(source).y)-1-xy.y), 0);
+}
 "#;
+// The device's pipelines for these, and for a copy of a rectangle (42), made before the first.
+pub unsafe fn ready_transfers(s: &mut State) {
+    if s[BLIT_READY] == 0 {
+        let (at, bytes) = (TRANSFER.as_ptr(), TRANSFER.len() as u32);
+        emit(55, at as *const u32, bytes, (at as u32) & 3);
+        s[BLIT_READY] = 1;
+    }
+}
+// How a transfer reads: nearest, linear, or a depth into a depth.
+pub const DEEP: u32 = 2;
 pub unsafe fn transfer(
     s: &mut State,
     src: u32,
     dst: u32,
     rect: [u32; 4],
     transform: [f32; 4],
-    linear: bool,
+    how: u32,
 ) {
     // Zero denotes the default attachment on each side. It can name
     // different surfaces when WGL selects a separate read DC.
@@ -1229,22 +1277,14 @@ pub unsafe fn transfer(
     if same_image || rect[2] == 0 || rect[3] == 0 {
         return;
     }
-    if s[BLIT_READY] == 0 {
-        emit(
-            55,
-            TRANSFER.as_ptr() as *const u32,
-            TRANSFER.len() as u32,
-            (TRANSFER.as_ptr() as u32) & 3,
-        );
-        s[BLIT_READY] = 1;
-    }
+    ready_transfers(s);
     let [x, y, w, h] = rect;
     let [a, b, c, d] = transform.map(f32::to_bits);
     emit(
         56,
         [src, dst, x, y, w, h, a, b, c, d].as_ptr(),
         10,
-        linear as u32,
+        how,
     );
 }
 #[no_mangle]
@@ -1285,16 +1325,28 @@ pub unsafe extern "C" fn blit_frame(
         fail(s, 0x506);
         return;
     }
-    if mask & 0x500 != 0 {
+    if mask & 0x400 != 0 {
         s[SKIPPED] += 1
     }
-    if mask & 0x4000 == 0 || dx == dst_x || dy == dst_y || sx == src_x || sy == src_y || !has(s, 1)
-    {
+    if dx == dst_x || dy == dst_y || sx == src_x || sy == src_y {
         return;
     }
-    let Some((sw, sh, src)) = source(s) else {
-        return;
+    let deep = if s[READ] == 0 { s[DEPTH_BITS] != 0 } else {
+        table(s).frames[s[READ] as usize].points[4] != 0
     };
+    let boxes = [src_x, src_y, sx, sy, dst_x, dst_y, dx, dy];
+    if mask & 0x4000 != 0 && has(s, 1) {
+        let Some(from) = source(s) else { return; };
+        blit_one(s, from, boxes, linear as u32);
+    }
+    if mask & 0x100 != 0 && has(s, 2) && deep {
+        let Some(from) = depth_source(s) else { return; };
+        blit_one(s, from, boxes, DEEP);
+    }
+}
+unsafe fn blit_one(s: &mut State, from: (u32, u32, u32), boxes: [i32; 8], how: u32) {
+    let (sw, sh, src) = from;
+    let [src_x, src_y, sx, sy, dst_x, dst_y, dx, dy] = boxes;
     let w = s[W] as i32;
     let h = s[H] as i32;
     let left = dst_x.min(dx).clamp(0, w);
@@ -1327,20 +1379,18 @@ pub unsafe extern "C" fn blit_frame(
     drain(s);
     if offscreen(s) {
         let f = table(s).frames[s[DRAW] as usize];
+        if how == DEEP {
+            transfer(s, src, device_image(f.points[4]), rect, transform, how);
+            return;
+        }
         for slot in f.draw {
             if slot != 0 {
-                transfer(
-                    s,
-                    src,
-                    device_image(f.points[(slot - COLOR) as usize]),
-                    rect,
-                    transform,
-                    linear,
-                )
+                let into = device_image(f.points[(slot - COLOR) as usize]);
+                transfer(s, src, into, rect, transform, how)
             }
         }
     } else {
-        transfer(s, src, 0, rect, transform, linear)
+        transfer(s, src, 0, rect, transform, how)
     }
 }
 #[no_mangle]

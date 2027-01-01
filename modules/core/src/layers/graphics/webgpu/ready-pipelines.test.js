@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { createFakeDevice } from './internal/checked-device.fixture.js';
 import { readyPipelines } from './ready-pipelines.js';
 
@@ -127,7 +129,8 @@ test('with nowhere to keep them for the next run none is written down, and it is
     assert.equal(only.made(), 1, 'it is made as ever');
 });
 
-test('pipelines are kept in a pause of the asking, and ten seconds after the first at the latest', t=>{
+test('pipelines are kept in a pause of the asking, and ten seconds after the first at the'
++ ' latest', t=>{
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let at = 0;
     /** @type {number[]} */
@@ -161,4 +164,43 @@ test('pipelines are kept in a pause of the asking, and ten seconds after the fir
     }
     const late = kept.slice(1).map(when=>when - from);
     assert.ok(late[0] <= 10_000 && late.length >= 4, late.join());
+});
+
+test('a shader\'s module is one for its text while it lives, and nobody holds it', async()=>{
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    const codes = [1, 2, 3].map(k=>`@vertex fn v() -> @builtin(position) vec4f {
+        return vec4f(${k}.0); }`);
+    /** @type {string[]} */
+    const made = [];
+    /** A device that keeps nothing of its own, as a browser's. */
+    const device = /** @type {any} */ ({
+        createShaderModule: (/** @type {any} */ { code })=>{
+            made.push(code);
+            return { of: code };
+        },
+        createRenderPipeline: ()=>({}), createRenderPipelineAsync: async()=>({}),
+        createBindGroupLayout: ()=>({}), createPipelineLayout: ()=>({}) });
+    const ready = readyPipelines(device);
+    const round = ()=>{
+        // As a renderer that makes one for each pipeline, whatever it calls it.
+        for (let k = 0; k < 30; k++)
+        {
+            const code = codes[k % 3];
+            assert.equal(device.createShaderModule({ code, label: `pipeline ${k}` }).of, code);
+        }
+    };
+    round();
+    assert.deepEqual(made, codes);
+    const { modules, shared } = ready.figures();
+    assert.deepEqual([modules, shared], [3, 27]);
+    const weak = new WeakRef(device.createShaderModule({ code: codes[0] }));
+    for (let turn = 0; turn < 4; turn++)
+    {
+        await new Promise(done=>setImmediate(done));
+        gc();
+    }
+    assert.equal(weak.deref() === undefined, true, 'collected once nobody builds from it');
+    round();
+    assert.deepEqual(made, [...codes, ...codes], 'and made again');
 });

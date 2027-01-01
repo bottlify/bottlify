@@ -14,7 +14,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
-    describeCodeRoom, describeModuleFlow, describeModuleLives, describeRegionPace,
+    describeCodeRoom, describeModuleFlow, describeModuleLives, describeRegionPace, describeRounds,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces,
     describeStanding, describeBottle, describeEntryHash,
@@ -485,11 +485,17 @@ test('the module lives line says what is alive past what is held, and an engine 
     assert.equal(describeModuleFlow({}), 'modules by the half minute: not measured');
     assert.equal(describeCodeRoom({ codeRoom: { room: 72 * 2 ** 20, used: 54 * 2 ** 20, wanted: 4,
         heldBack: 9 }, moduleLives: { bytes: 60 * 2 ** 20, compiled: 700 }, heldBytes: 2 ** 20,
-    regionsGone: { moved: 2, cold: 30 } }), 'room for code: the run has 54.0 MB of wasm compiled'
-        + ' and not collected, of 72.0 MB, so a start is to be 4 times as hot, for which 9 wait;'
+    regionsGone: { moved: 2, cold: 30 } }), 'room for code: the run has 54.0 MB of machine'
+        + ' code by what its wasm is reckoned to make, of 72.0 MB,'
+        + ' so a start is to be 4 times as hot, for which 9 wait;'
         + ' this executor made 60.0 MB in 700 modules and holds 1.0 MB; its regions left:'
         + ' cold 30, moved 2');
     assert.equal(describeCodeRoom({}), 'room for code: not measured');
+    assert.equal(describeRounds({ rounds: { slices: 5, calls: 9, regions: 20, stretches: 11,
+        host: 2, asked: { 'x87 top': 1, budget: 4 } } }), 'rounds of 5 slices: in wasm 20 regions'
+        + ' and 11 stretches interpreted, by 9 calls; the host\'s 2; asked for: budget 4,'
+        + ' x87 top 1');
+    assert.equal(describeRounds({}), 'rounds of the slices: not measured');
     assert.deepEqual(describeRegionPace({ regionPace: { slices: 3, instructions: 4e6, ms: 8,
         lost: 0, regions: [
             { entry: 0x401000, instructions: 1e6, ms: 5, nsAnInstruction: 5, madeMs: 31_000 },

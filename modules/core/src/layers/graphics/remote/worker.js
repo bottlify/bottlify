@@ -1287,7 +1287,7 @@ export function serveGraphics(scope, deps){
             setSwitches();
             played = apis.get(api).PLAY[api](declined);
         }
-        const by = `${api} in ${useRust && !declined ? 'Rust' : 'JavaScript'}${
+        const by = `${api} in ${!useRust || declined ? 'JavaScript' : part.DRAWS ?? 'Rust'}${
             rust === undefined && options.shaders ? ', as it asked for GLSL' : ''}`;
         drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the

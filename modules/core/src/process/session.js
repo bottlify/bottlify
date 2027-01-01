@@ -106,7 +106,8 @@ export async function openSession(deps){
         {
             // With what a save that failed was to store: a store keeps what is named.
             noted(queue.unsaved, changes);
-            await store(session, [...queue.unsaved.values()]);
+            const stored = Promise.resolve(store(session, [...queue.unsaved.values()]));
+            await (options.pacing?.arrivals?.during(stored) ?? stored);
             queue.unsaved.clear();
         }
         catch (e){

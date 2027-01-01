@@ -44,7 +44,7 @@ export const runAccountShapes = ({ machineMemory, tabMemory, cacheBytes = RUN_CA
     machine: { limit: limitOf(machineMemory),
         kinds: { cache: cacheBytes, guest: Infinity, keeper: Infinity } },
     tab: { limit: limitOf(tabMemory), kinds: { engine: Infinity, translation: Infinity } },
-    code: { limit: Infinity, kinds: { wasm: Infinity } },
+    code: { limit: Infinity, kinds: { machine: Infinity } },
 });
 
 /**

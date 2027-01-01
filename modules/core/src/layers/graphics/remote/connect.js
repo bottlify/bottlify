@@ -609,6 +609,8 @@ function join(worker, connection, run, link){
  *     where the sender learns its frames were shown (`shown.js`) are placed there; where
  *     the RAM lies in it, as a process in a space has it, a Direct3D 8 or 9 or an OpenGL
  *     root lends from it, its lending placed there too (`lending.js`)
+ * @param {{ reads: (read: () => unknown) => () => void }} [options.arrivals]  where what
+ *     reads a root's answers is called at every turn of the run loop; what it answers ends that
  * @param {(listener: () => void) => void} [options.memoryGrown]  told each time the
  *     guest's memory grows (the memory layer's `onGrow`): a root that lends from it is
  *     told where it lies now, ahead of any batch that may lend from what it gained
@@ -638,7 +640,7 @@ function join(worker, connection, run, link){
 export function connectGraphicsWorker(options){
     const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt, frameCount,
         ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, outsideFrames,
-        touches, keepFrames, ringBytes, divergence, lost,
+        touches, keepFrames, ringBytes, divergence, lost, arrivals,
         failed, source, maxFrameLatency, pointerSize = 4, countsInGuest = true } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
@@ -712,10 +714,14 @@ export function connectGraphicsWorker(options){
         // cold: once a root, as it ends.
         walked.delete(sender);
     };
+    /** Ends the reading of each root's answers by turns. @type {WeakMap<object, () => void>} */
+    const unheard = new WeakMap();
     /** @param {ReturnType<typeof createSender>} sender */
     const end = async sender=>{
         // Not inside the call that let it go, whose record is not written yet.
         await Promise.resolve();
+        // Its rings are given back as it ends.
+        unheard.get(sender)?.();
         await finish(sender);
         ending.delete(sender);
         lentTo.delete(sender);
@@ -932,6 +938,10 @@ export function connectGraphicsWorker(options){
             {
                 walked.set(sender, rooms);
                 walkTold = rooms.told;
+            }
+            if (arrivals)
+            {
+                unheard.set(sender, arrivals.reads(sender.listen));
             }
             const letGo = ()=>void ending.set(sender, end(sender));
             switch (api)

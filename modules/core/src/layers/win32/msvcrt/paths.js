@@ -27,6 +27,7 @@ import { lowDword, wholeAddress } from '../common/pointers.js';
 import { fieldOf, struct, write as writeField } from '../../../system/layout.js';
 import { bufferPort } from '../../../system/port.js';
 import { cdecl, twins } from './cdecl.js';
+import { ownedByAll } from './thread-own.js';
 
 /** The last errors DeleteFile and RemoveDirectory leave. */
 const ERROR_FILE_NOT_FOUND = 2;
@@ -190,6 +191,7 @@ export const splitSearch = spec=>{
  * @typedef {Object} PathHost
  * @property {import('../common/guest.js').Guest} guest  The process's memory, read
  *           and written in place at its pointer width (`host.guest`).
+ * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {(bytes: number) => number} allocate
  * @property {() => string[]} [drives]  Letters the filesystem has mounted.
  * @property {any} files  The volume: stat, list, remove, rename, mkdir and the
@@ -476,9 +478,11 @@ export function createPathFunctions(host){
     /** Where a name comes from next: each one given differs from the last. */
     let nextTemporary = 1;
 
-    /** How many names tmpnam has handed out, and its own buffers once made, by a character's bytes. */
+    /** How many names tmpnam has handed out, and each thread's buffers once made, by a
+     * character's bytes. */
     let tmpnamCount = 0;
-    const tmpnamBuffers = [0, 0, 0];
+    // cold: once a thread.
+    const tmpnamBuffers = (host.ofThread ?? ownedByAll)(()=>[0, 0, 0]);
 
     /**
      * _tempnam's name: the first directory of TMP's, `dir` and the current
@@ -1004,7 +1008,8 @@ export function createPathFunctions(host){
             'tmpnam _wtmpnam': { sig: 'TCHAR *NAME(TCHAR *str)',
                 handler: (form, [buffer])=>{
                     const at = wholeAddress(buffer)
-                        || (tmpnamBuffers[form.unit] ||= host.allocate(TMPNAM_BUFFER * form.unit));
+                        || (tmpnamBuffers()[form.unit]
+                            ||= host.allocate(TMPNAM_BUFFER * form.unit));
                     form.write(at, nextTmpnam());
                     return at;
                 } },

@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
-import { playedIn, ringOf, soundMemory } from '../../audio/output/sound.fixture.js';
+import { mixBlock, playedIn, ringOf, soundMemory } from '../../audio/output/sound.fixture.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { createWinmmFunctions } from './functions.js';
@@ -109,13 +109,12 @@ const WHDR_INQUEUE = 16;
  * @param {any} mixer
  */
 async function deviceOf(mixer){
-    const mix = await import('../../audio/output/mix.js');
     const played = playedIn(mixer.table);
     return {
         /** @param {number} frames */
         read(frames){
             const out = new Float32Array(frames * 2);
-            mix.mixBlock(played, out, frames);
+            mixBlock(played, out, frames);
             return out;
         },
     };
@@ -1644,7 +1643,7 @@ for (const [why, held] of /** @type {const} */ ([['every slot of the output held
 {
     test(`waveOut gives back a second of buffers in a second, ${why}`, async()=>{
         const { createMixer } = await import('../../audio/output/mixer.js');
-        const { SLOTS, mixBlock } = await import('../../audio/output/mix.js');
+        const { SLOTS } = await import('../../audio/output/table.js');
         const memory = new Uint8Array(0x10000);
         let clock = 0;
         const guest = guestOver(memory);

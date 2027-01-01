@@ -429,8 +429,9 @@ export function engineContractProblem(engineModule, url){
  *     the `ret`. Default true; `false` is for cork's own tests, and a run refuses it.
  * @property {boolean} [doorstep]  A long-mode region entered by a wasm function that reads its
  *     registers: `false`, from JavaScript, each a bigint.
- * @property {boolean} [wasmRuntime]  A region entered, and what it retired counted, by the
- *     interpreter's wasm module. Default false.
+ * @property {boolean} [wasmRuntime]  The rounds of a slice made by the interpreter's wasm module:
+ *     a region entered and what it retired counted, and code without one interpreted. Default
+ *     true.
  * @property {boolean} [emptyCalls]  A call to a function that does nothing -- a `ret` or
  *     `ret imm16`, after at most three direct jumps -- returns without entering a region.
  *     Default true.
@@ -457,9 +458,9 @@ export function engineContractProblem(engineModule, url){
  *     when asked for (0: no ceiling). Default 256 MiB; the cpu layer gives each executor's
  *     runtime its part of what the translation zone (`TRANSLATION_ZONE_BYTES`) leaves after
  *     the engine's tables (`cacheShare`). Its diagnostics say what it holds (`heldBytes`).
- * @property {number} [codeRoom]  The wasm bytes the engine has room to compile, of the whole run:
- *     code is to be the hotter before it is translated the less is left. Default none, 75 MiB in
- *     JavaScriptCore.
+ * @property {number} [codeRoom]  The bytes of machine code the engine has room for, of the whole
+ *     run: code is to be the hotter before it is translated the less is left. Default none, 288
+ *     MiB in JavaScriptCore.
  * @property {number} [coldMs]  Milliseconds of the runtime's own work (its translated
  *     instructions, a million a millisecond) with none of a module's functions entered, by
  *     the host's loop or a tail call from another module, before it is let go and brought
@@ -516,9 +517,11 @@ export function engineContractProblem(engineModule, url){
  */
 
 /**
- * @typedef {{ enter: (label: number, budget: number, index: number) => number, at: number }}
- *     RegionTurns  what enters the region at a place in the functions' table, answering its way
- *     out, and where its words lie (`Turn` in cork's interp-wasm.js)
+ * @typedef {{ enter: (label: number, budget: number, index: number) => number, at: number,
+ *     rounds: () => number, words: Int32Array }} RegionTurns  what enters the region at a place in
+ *     the functions' table, answering its way out, and where its words lie (`Turn` in cork's
+ *     interp-wasm.js); what makes the rounds of a slice, answering a `Round`, and the words the
+ *     two tell each other (`Rounds`)
  */
 
 /**
@@ -548,14 +551,19 @@ export function engineContractProblem(engineModule, url){
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not
  * @property {() => any} module  its exports, which the runtime's tables are kept by (`mapIn`)
- * @property {(range?: number) => RegionTurns | null} [turnsOf]  turns of translated regions
- *     (`wasmRuntime`), null where the module has none; `range`: where the process's range lies, if
- *     regions carry it
+ * @property {(range?: number, interrupt?: number, runsFrom?: number) => RegionTurns | null}
+ *     [turnsOf]  turns of translated regions (`wasmRuntime`), null where the module has none;
+ *     `range`: where the process's range lies, if regions carry it; `interrupt`: where another
+ *     executor asks this one to stop, 0 for nowhere; `runsFrom`: no code lies below it
  * @property {{ still: (address: number) => boolean, entered: (address: number) => void,
  *     next: () => void, forget: () => void, heldBack: () => number,
  *     room: (used: number, room: number) => number }} hotStarts
  *     Which of the starts it counted are to be translated (`hot_starts.rs`; the reference and what
  *     each does, `hot-starts.js`).
+ * @property {{ made: (bytes: number, step: number) => number,
+ *     gone: (bytes: number, born: number) => void, held: (step: number) => number }} codeReckoning
+ *     The machine code reckoned of the modules made (`code_room.rs`; the reference and what each
+ *     does, `code-reckoning.js`).
  * @property {Uint8Array} hotCounts     the counts, a slot per `(address >>> 2) & (HOT_SLOTS - 1)`
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
@@ -1056,11 +1064,15 @@ export function engineContractProblem(engineModule, url){
  * @property {() => boolean} [codeWaits]  Whether there are such writes to look at.
  * @property {() => WebAssembly.Table | null} [functionTable]  the one every region is in
  * @property {(entry: (budget: number) => number, entered: () => number,
- *     turnsOf?: WasmInterpreter['turnsOf']) => boolean}
+ *     turnsOf?: WasmInterpreter['turnsOf'], interrupt?: number, runsFrom?: number) => boolean}
  *     [interpretWith]  Cork alone: the interpreter tier in wasm's `entry`, which translated
  *     code then runs at an untranslated exit whose target has no region, going on at the
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
+ * @property {(left: number, jumped: boolean, work: number, stacks: boolean, until: number,
+ *     stretches: number) => number} [rounds]  Rounds of a slice made in the tier's module, where
+ *     `roundWords` has words for them: a `Round`, and `roundLeft` the exit it stopped at.
+ * @property {() => Int32Array | null} [roundWords]  @property {() => ExitRecord} [roundLeft]
  * @property {(seen: (address: number) => boolean,
  *     place?: { at: number, mask: number } | null) => void} [seenWith]  Whether the
  *     interpreters have jumped to an address: a region is formed of code that ran, the rest
@@ -1072,7 +1084,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(at: number, end: number, interpreted: number, ran: number, eip: number) => void}
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
- * @property {() => number} [codeRoom]  The wasm bytes the engine has room to compile.
+ * @property {() => number} [codeRoom]  The bytes of machine code the engine has room for.
+ * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
  * @property {(took: Float64Array, ran: number, interpreted: number, crossings: number,

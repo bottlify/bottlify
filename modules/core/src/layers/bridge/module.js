@@ -11,6 +11,7 @@ import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven } from './internal/drive.js';
 import { wholeAddress } from '../../system/address.js';
+import { LateAnswer } from '../../system/late-answer.js';
 import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
 import { createVtables } from './internal/vtable.js';
 import { roomDenied } from '../../system/byte-range.js';
@@ -371,6 +372,11 @@ export function createBridgeModule(){
                 meeting.thread = thread;
                 meeting.entry = entry;
                 meeting.zeroExtends = zeroExtends;
+                if (answer instanceof LateAnswer)
+                {
+                    answer.meet(meeting.answered, meeting.refused);
+                    return;
+                }
                 answer.then(meeting.answered, meeting.refused);
             };
 

@@ -74,17 +74,6 @@ export function createStringFunctions(host){
     const { guest } = host;
 
     /**
-     * strtok's saved position.
-     *
-     * A single stream for the whole runtime, which is what the C library
-     * promises and what makes strtok unusable from two threads at once. Keeping
-     * one here reproduces that rather than improving on it: a program that
-     * depends on the single stream would otherwise get answers no real runtime
-     * would give.
-     */
-    let tokenAt = 0;
-
-    /**
      * A string's bytes before its terminator, read where they lie a byte at a
      * time: the answer sits at the terminator, and no text is made to find it.
      *
@@ -164,60 +153,6 @@ export function createStringFunctions(host){
         },
 
         _strrev: inPlace('char *_strrev(char *str)', text=>[...text].reverse().join('')),
-
-        /**
-         * It edits the string it is given, writing a terminator over each
-         * delimiter it stops at, and remembers where it left off. A caller
-         * passes null on every call after the first to mean "carry on".
-         */
-        strtok: {
-            sig: 'char *strtok(char *str, const char *delimiters)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([string, delimiters])=>{
-                if (wholeAddress(string) !== 0)
-                {
-                    tokenAt = wholeAddress(string);
-                }
-                if (tokenAt === 0)
-                {
-                    return 0;
-                }
-
-                const separators = new Set(guest.cstr(delimiters, MAX_STRING));
-                const rest = guest.cstr(tokenAt, MAX_STRING);
-                let start = 0;
-                while (start < rest.length && separators.has(rest[start]))
-                {
-                    start++;
-                }
-                if (start === rest.length)
-                {
-                    // Nothing left but delimiters. The saved position is cleared
-                    // so a further call answers null rather than rescanning.
-                    tokenAt = 0;
-                    return 0;
-                }
-
-                let end = start;
-                while (end < rest.length && !separators.has(rest[end]))
-                {
-                    end++;
-                }
-
-                const token = tokenAt + start;
-                if (end < rest.length)
-                {
-                    guest.set8(tokenAt + end, 0);
-                    tokenAt = tokenAt + end + 1;
-                }
-                else
-                {
-                    tokenAt = 0;
-                }
-                return token;
-            },
-        },
 
         /**
          * The caller frees this, so it comes from the same allocator everything

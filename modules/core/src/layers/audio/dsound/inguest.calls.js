@@ -18,6 +18,13 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'ptr', 'teb', 'pointerBytes', 'compareExchange', 'tscLow', 'host'],
         wide: true,
     },
+    GetStatus: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'ptr', 'teb', 'pointerBytes', 'compareExchange', 'tscLow', 'host'],
+        wide: true,
+    },
     Lock: {
         convention: 'stdcall',
         params: ['ptr', 'u32', 'u32', 'ptr', 'ptr', 'ptr', 'ptr', 'u32'],

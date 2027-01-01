@@ -1404,6 +1404,43 @@ From `emit-bytes.mjs --bits 32 --space 2 --top 4 lua game (CACHE_VERSION 215), n
 
 From `the live modules of a Doom 3 demo run translated as for Safari (regions of 16 blocks, memory through the frame table), jsc 2.52.6, Linux x64, 2026-12-31`. The engine prints its code under each instruction as it compiles, so this is a count, not an estimate; every function is compiled once, by BBQ alone. A run in Safari holds less of it (functions never entered enough stay in the interpreter) and more (what the optimising compiler replaced waits for a collection), so read the shares and bytes an instruction, not the sum. The machine's own code: arm64 differs from x64. An instruction of 0 bytes was folded into the one that takes its value. The late paths are what lies past a function's end: slow ways and the calls that tier it up.
 
+### How much machine code does JavaScriptCore have for our modules as they warm, and does what its first compiler made go once the second's is there?
+
+[`translator/jsc-warm.mjs`](translator/jsc-warm.mjs): `node tools/translator/jsc-warm.mjs FOLDER [--jsc PATH] [--modules N] [--idle N] [--json]`
+
+```
+792 modules, 1539 regions, 9.2 MB of wasm
+made, none called               1.0 MB of machine code, 0.11 a byte of wasm
+called 1 times                  1.0 MB of machine code, 0.11 a byte of wasm
+called 21 times                10.9 MB of machine code, 1.18 a byte of wasm
+called 221 times               23.2 MB of machine code, 2.51 a byte of wasm
+called 2221 times              23.2 MB of machine code, 2.51 a byte of wasm
+called 6221 times              38.2 MB of machine code, 4.14 a byte of wasm
+called 10221 times             38.2 MB of machine code, 4.14 a byte of wasm
+the heap collected             38.2 MB of machine code, 4.14 a byte of wasm
+called and collected again     38.2 MB of machine code, 4.14 a byte of wasm
+```
+
+From `jsc-warm.mjs over the modules of a stretch of Doom 3's demo (regions of 16 blocks), --idle 1, jsc 2.52.6, Linux x64, 4-core VM, 2027-01-01`. Resident machine code past what the shell had before the modules. 2.5 is BBQ's code of every region; the step to 4.1 is OMG's beside it, as the one sleeping thread (`--idle 1`) never collects. Without `--idle` the last lines fall to 1.8: OMG's alone. What a region does on a memory of zeros is next to nothing, so the calls say nothing of speed. `cork`'s `code_room.rs` reckons by the 2.5 and the 4.15: a build of the engine or a change of the emitter that moves them moves `codeRoom`.
+
+### How many of a run's regions had an earlier run of the program made alike, and how much of what was interpreted would a list of them have spared?
+
+[`translator/recipe.mjs`](translator/recipe.mjs): `node tools/translator/recipe.mjs one.json two.json [--ahead 200,500,1000] [--json], each from game.mjs ... --executors 1 --cork-config '{"madeLog":"rows"}' --made FILE`
+
+```
+the second run made 3038 regions of 1518 KB; the first had one there 94.9 % (94.2 % of the bytes), of the same bytes 89.6 % (84.2 % of the bytes), made alike 89.6 % (84.0 % of the bytes)
+          s  M interp.   not madeby the list  200 ahead  500 ahead 1000 ahead
+          0       14.7    100.0 %     95.5 %     41.5 %     93.9 %     94.1 %
+         10       22.9     99.9 %     95.5 %     95.5 %     95.5 %     95.5 %
+         20       11.0     91.1 %     83.3 %     83.3 %     83.3 %     83.3 %
+         30       14.5     99.0 %     95.4 %     95.4 %     95.4 %     95.4 %
+         40        2.9     85.8 %     81.3 %     81.3 %     81.3 %     81.3 %
+         50        0.1     82.9 %     44.7 %     44.7 %     44.7 %     44.7 %
+        all       66.5     97.6 %     92.2 %     80.3 %     91.8 %     91.9 %
+```
+
+From `Doom 3's demo twice, Chrome 159 headless, fake GPU, 512 MB, one executor, 120 s, Linux x64, 4-core VM, 2027-01-01; six of its thirteen stretches`. `not made`: interpreted where the run had no region by then. `by the list`: of all interpreted, what lies in the earlier run's regions; `N ahead`: in those no more than N past the last one this run had come to, as a translator reading the list ahead would have them. Times are by stretches of 10 s, so what came within one is not told in order. It is a share of what was interpreted, which is a second of Doom 3's load: weigh it by the first column. With two executors a busy one may not have answered, and the file is refused.
+
 ### How many times over does a run's translated code hold the same guest code, by executor's layout and over all?
 
 [`translator/overlap.mjs`](translator/overlap.mjs): `node tools/translator/overlap.mjs <seed file from tools/run/game.mjs --export-translations>`
@@ -1499,6 +1536,19 @@ a turn, executors 2: 10 threads 2.58 us, 100 threads 2.84 us, 1000 threads 2.66 
 ```
 
 From `node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24`. Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.
+
+### What does mixing a block of sound cost the audio thread, by the voices playing, and a frame of an MP3 the engine's, in Rust and in the JavaScript it replaced?
+
+[`bench/sound-mix.mjs`](bench/sound-mix.mjs): `node tools/bench/sound-mix.mjs [--runs 9] [--blocks 1000]`
+
+```
+  1 voices, 22050 Hz, 1 ch:  Rust 1.3 (1.2-1.9), first 738;  JavaScript 5.1 (5.0-5.7), first 863
+ 30 voices, 22050 Hz, 1 ch:  Rust 30.1 (29.6-30.4), first 43;  JavaScript 98.0 (97.3-100.7), first 157
+ 60 voices, 44100 Hz, 2 ch:  Rust 65.1 (65.0-65.5), first 79;  JavaScript 221.2 (219.4-226.2), first 286
+an MP3 frame of 26122 us, 44100 Hz, 2 ch:  Rust 97.5 (91.8-135.8), first 9186;  JavaScript 285.7 (281.2-305.4), first 7986
+```
+
+From `node tools/bench/sound-mix.mjs, Node 22.24.0, a 4-core VM at 2.1 GHz with no other work, 2027-01-01`. Microseconds a block of 128 frames: the median, the least and the most of nine runs, and the first block of a device just made, which has its code compiled in it. A block lasts 2667 us at 48 kHz, and the browser's own share comes out of that too: a click is heard where the first or the most comes near it. The first MP3 frame makes the numbers decoding reads, once a run.
 
 ### What does the road to the guest's memory cost a program that lives in its heap: at a constant, where the bottle's memory is one run, or by the frame table?
 
@@ -2030,6 +2080,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/shader-gate.mjs`](gates/shader-gate.mjs) - Do Direct3D 9 shaders translate as the reference machine computes them? (CI) (`npm run cdp:shaders`)
 - [`gates/shader-clip.mjs`](gates/shader-clip.mjs) - Do the two paths of user clip planes agree? (`npm run cdp:clip`)
 - [`gates/block-encoder-gate.mjs`](gates/block-encoder-gate.mjs) - Does the GPU's S3TC encoder make the blocks the reference one makes? (`npm run cdp:blocks`)
+- [`gates/gpu-table-gate.mjs`](gates/gpu-table-gate.mjs) - Does the table under the drawing cores in Rust draw a triangle on a real device? (`npm run cdp:table`)
 - [`gates/past-run-gate.mjs`](gates/past-run-gate.mjs) - Is a run's memory let go of once it is over, though V8 compiled its core into code every run shares? (`npm run cdp:past`)
 - [`gates/tess-gate.mjs`](gates/tess-gate.mjs) - Does the WGSL tessellator agree with the reference one? (CI) (`npm run cdp:tess`)
 - [`gates/gate-page.mjs`](gates/gate-page.mjs) - The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives
@@ -2044,6 +2095,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
 - [`gates/gl-core-gate.mjs`](gates/gl-core-gate.mjs) - How do the existing GL context and an isolated Rust/Wasm subset compare in Chrome on the same ring bytes? (`node tools/gates/gl-core-gate.mjs [--adapter hardware] [--capture FILE]`)
 - [`gates/gl-stages-gate.mjs`](gates/gl-stages-gate.mjs) - Do the fixed stages act beside an OpenGL program as the specification has them? (`npm run cdp:stages`)
+- [`gates/gl-depth-gate.mjs`](gates/gl-depth-gate.mjs) - Does the OpenGL renderer in Rust hold a depth texture as the specification has it: given by the program, copied or blitted from a depth buffer, compared as it is read? (`npm run cdp:depths`)
 - [`gates/gl-texel-gate.mjs`](gates/gl-texel-gate.mjs) - Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded? (`npm run cdp:texels`)
 - [`gates/d3dx-copy-gate.mjs`](gates/d3dx-copy-gate.mjs) - Does D3DXLoadSurfaceFromSurface between render targets leave the same texels copied by the device as by the program's memory, whatever the formats, rectangles, levels and overlap? (`npm run cdp:copies`)
 - [`gates/kept-textures-gate.mjs`](gates/kept-textures-gate.mjs) - Does every draw show the textures bound at it, by its pixels, where one binding, texel or shader changed since the draw before (Direct3D 8 and 9, OpenGL by ARB programs and by GLSL)? (`npm run cdp:kept`)
@@ -2146,6 +2198,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`generators/bc-corpus.mjs`](generators/bc-corpus.mjs) - Rewrite the BC6H/BC7 decoder corpus (`node tools/generators/bc-corpus.mjs`)
 - [`generators/tess-corpus.mjs`](generators/tess-corpus.mjs) - Rewrite the tessellator's corpus from Microsoft's reference tessellator (`node tools/generators/tess-corpus.mjs`)
 - [`generators/gl-registry.mjs`](generators/gl-registry.mjs) - Rewrite OpenGL's command sizes from Khronos' gl.xml (`node tools/generators/gl-registry.mjs`)
+- [`generators/glsl-corpus.mjs`](generators/glsl-corpus.mjs) - Write down every shader the OpenGL tests compile, for the gate of the shading language in Rust (`node tools/generators/glsl-corpus.mjs`)
 - [`generators/glsl-functions.mjs`](generators/glsl-functions.mjs) - Rewrite GLSL's built-in functions from the GLSL specification (`node tools/generators/glsl-functions.mjs`)
 - [`generators/steam-interfaces.mjs`](generators/steam-interfaces.mjs) - Rewrite the Steamworks interfaces' vtables from the SDK headers (`node tools/generators/steam-interfaces.mjs`)
 - [`generators/windows-libraries.mjs`](generators/windows-libraries.mjs) - Rewrite the loader's list of the libraries Windows itself carries, from Wine's configure.ac (`node tools/generators/windows-libraries.mjs <configure.ac>`)
