@@ -29,7 +29,7 @@ const WRONG_LAYOUT: u32 = u32::MAX;
 const NEED_BYTES: u32 = 0x4000_0000;
 
 // Word offsets in one placement. The header precedes the device rows and then the block rows.
-const LAYOUT: u32 = 0x4433_4408;
+const LAYOUT: u32 = 0x4433_4409;
 const DEVICES: u32 = 1;
 const BLOCKS: u32 = 2;
 const WORDS: u32 = 3;
@@ -187,7 +187,14 @@ const ROOT_POINT: u32 = ROOT_PLANES + 1;
 const ROOT_VOLUME: u32 = ROOT_POINT + 1;
 const ROOT_BUDGET: u32 = ROOT_VOLUME + 1;
 const DEVICE_WINDOW: u32 = ROOT_BUDGET + 1;
-const STORAGE: u32 = DEVICE_WINDOW + 1;
+// The process owns the matrix and material maps, including gaps between devices.
+const SHARED7: u32 = DEVICE_WINDOW + 1;
+const SERIALS7: u32 = SHARED7 + 2;
+const GUEST_WIDTH: u32 = SERIALS7 + 2;
+const HOST_START: u32 = GUEST_WIDTH + 1;
+const GUEST_START: u32 = HOST_START + 2;
+const GUEST_LENGTH: u32 = GUEST_START + 2;
+const STORAGE: u32 = GUEST_LENGTH + 2;
 const HAS_INTZ: u32 = 1;
 const HAS_NULL: u32 = 2;
 const DEPTH_2D: u32 = 4;
@@ -245,7 +252,36 @@ unsafe fn clear(at: u32, count: u32) {
 /// The caller owns a fresh placement of length bytes from head (a word index).
 #[no_mangle]
 pub unsafe extern "C" fn open(head: u32, length: u32, devices: u32, blocks: u32) -> u32 {
-    if length == 0 || bytes(devices, blocks) != length || !fits(head, length / 4) {
+    // Historical callers use matched pairs. Only this compatibility entry selects a default.
+    let default = if cfg!(target_arch = "wasm64") { 8 } else { 4 };
+    open_guest(head, length, devices, blocks, default, 0, 0, 0, 0, 0, 0)
+}
+
+fn guest_fits(width: u32, base: u64, size: u64) -> bool {
+    base != 0 && size != 0 && base.checked_add(size - 1)
+        .is_some_and(|last| width == 8 || last <= u64::from(u32::MAX))
+}
+
+fn valid_guest(
+    head: u32, length: u32, width: u32, host: u64, guest: u64, size: u64,
+) -> bool {
+    if !matches!(width, 4 | 8) { return false; }
+    if size == 0 { return host == 0 && guest == 0; }
+    let first = u64::from(head) * 4;
+    host != 0 && guest_fits(width, guest, size) && host.checked_add(size).is_some_and(|end|
+        end <= memory_bytes() && (end <= first || host >= first + u64::from(length)))
+}
+
+/// # Safety
+/// As for open. A nonempty range describes contiguous guest backing owned by this process.
+#[no_mangle]
+pub unsafe extern "C" fn open_guest(
+    head: u32, length: u32, devices: u32, blocks: u32, width: u32,
+    host_lo: u32, host_hi: u32, guest_lo: u32, guest_hi: u32, size_lo: u32, size_hi: u32,
+) -> u32 {
+    if length == 0 || bytes(devices, blocks) != length || !fits(head, length / 4)
+        || !valid_guest(head, length, width, address(host_lo, host_hi), address(guest_lo, guest_hi),
+            address(size_lo, size_hi)) {
         return WRONG_LAYOUT;
     }
     clear(head, length / 4);
@@ -262,6 +298,15 @@ pub unsafe extern "C" fn open(head: u32, length: u32, devices: u32, blocks: u32)
     put(root + ROOT_POINT, 64f32.to_bits());
     put(root + ROOT_VOLUME, 256);
     put(root + ROOT_BUDGET, 256 << 20);
+    put(root + SERIALS7, 1);
+    put(root + SERIALS7 + 1, 1);
+    put(root + GUEST_WIDTH, width);
+    put(root + HOST_START, host_lo);
+    put(root + HOST_START + 1, host_hi);
+    put(root + GUEST_START, guest_lo);
+    put(root + GUEST_START + 1, guest_hi);
+    put(root + GUEST_LENGTH, size_lo);
+    put(root + GUEST_LENGTH + 1, size_hi);
     OK
 }
 
@@ -275,6 +320,8 @@ unsafe fn valid(head: u32) -> bool {
         && get(objects(head) + FORMATS) < 128 && get(objects(head) + ROOT_PLANES) <= PLANE_LIMIT
         && get(objects(head) + ROOT_VS) <= 0x300 && get(objects(head) + ROOT_PS) <= 0x300
         && get(objects(head) + ROOT_VOLUME) != 0
+        && valid_guest(head, size, guest_width(head), pair(objects(head) + HOST_START),
+            pair(objects(head) + GUEST_START), pair(objects(head) + GUEST_LENGTH))
 }
 
 #[no_mangle]
@@ -1716,9 +1763,9 @@ unsafe fn reset9(
     head: u32, row: u32, width: u32, height: u32, refused: u32, at: u64, ready: u32,
 ) -> u32 {
     let ex = get(row + EX) != 0;
-    // The aligned HWND adds two words on memory64. Window measurement and mode selection
+    // The aligned HWND adds two words on x64. Window measurement and mode selection
     // are the caller's. No reset writes the window back.
-    let tail = PP_TAIL;
+    let tail = pp_tail(head);
     let result = check(head, at, ready, tail + 6);
     if result != OK {
         return result;
@@ -1734,7 +1781,7 @@ unsafe fn reset9(
     }
     // The seam rejects null and unmatched fullscreen modes before calling Device.Reset.
     let lost = get(row + STATUS) == LOST;
-    if refused == 1 || unlisted(head, at, PP_TAIL) {
+    if refused == 1 || unlisted(head, at, tail) {
         if !ex && !lost {
             put(row + STATUS, NOT_RESET);
         }
@@ -1745,7 +1792,7 @@ unsafe fn reset9(
     }
     let w = if input(at, 0) == 0 { width } else { input(at, 0) };
     let h = if input(at, 1) == 0 { height } else { input(at, 1) };
-    if !valid_parameters(at, ex, w, h) {
+    if !valid_parameters(at, tail, ex, w, h) {
         return INVALID;
     }
     if !ex {
@@ -1758,7 +1805,7 @@ unsafe fn reset9(
             }
         }
     }
-    if !free_objects(head, surface_count(at)) {
+    if !free_objects(head, surface_count(at, tail)) {
         put(row + STATUS, NOT_RESET);
         return OUT_OF_MEMORY;
     }
@@ -2346,7 +2393,6 @@ const TIGHT: u32 = 1;
 const LOCKABLE: u32 = 2;
 const BUFFER8: u32 = 4;
 const MAX_SPAN: u32 = NEED_BYTES - 1;
-const POINTER: u32 = core::mem::size_of::<usize>() as u32;
 
 const BASE: u32 = 0;
 const SPAN: u32 = 2;
@@ -2379,8 +2425,25 @@ unsafe fn output(at: u64, index: u32, value: u32) {
     write_unaligned((at as *mut u32).add(index as usize), value);
 }
 
-unsafe fn pointer(at: u64, value: u64) {
-    write_unaligned(at as *mut usize, value as usize);
+unsafe fn guest_width(head: u32) -> u32 {
+    get(objects(head) + GUEST_WIDTH)
+}
+
+// Translate only at Lock publication. All internal addressing stays in Cellar coordinates.
+unsafe fn guest_bits(head: u32, width: u32, host: u64, size: u32) -> u64 {
+    let root = objects(head);
+    let length = pair(root + GUEST_LENGTH);
+    let guest = if length == 0 { host } else {
+        let Some(offset) = host.checked_sub(pair(root + HOST_START)) else { return 0 };
+        if offset >= length || u64::from(size) > length - offset { return 0; }
+        pair(root + GUEST_START) + offset
+    };
+    if guest_fits(width, guest, u64::from(size)) { guest } else { 0 }
+}
+
+unsafe fn pointer(at: u64, value: u64, width: u32) {
+    output(at, 0, value as u32);
+    if width == 8 { output(at, 1, (value >> 32) as u32); }
 }
 
 // Sorted by first byte. Even an old device getter must never overwrite a live resource.
@@ -2995,7 +3058,7 @@ unsafe fn lock_image(
     let kind = get(entry + KIND);
     let volume = kind == VOLUME;
     let n = if volume { 6 } else { 4 };
-    let ptr = if packed { 4 } else { POINTER };
+    let ptr = if packed { 4 } else { guest_width(head) };
     let skip = if volume { 8 } else { ptr };
     let size = skip + ptr;
     let dest = check_bytes(head, out, ready, size);
@@ -3012,7 +3075,7 @@ unsafe fn lock_image(
     let bits = out + u64::from(skip);
     if !present(meta, kind, face, level) {
         if volume {
-            if packed { output(bits, 0, 0); } else { pointer(bits, 0); }
+            pointer(bits, 0, ptr);
         }
         return INVALID;
     }
@@ -3030,10 +3093,10 @@ unsafe fn lock_image(
             || !aligned(input(area, 1), input(area, 3), h))))) {
         if clears {
             output(out, 0, 0);
-            if packed { output(bits, 0, 0); } else { pointer(bits, 0); }
+            pointer(bits, 0, ptr);
         }
         if volume {
-            if packed { output(bits, 0, 0); } else { pointer(bits, 0); }
+            pointer(bits, 0, ptr);
         }
         return INVALID;
     }
@@ -3060,9 +3123,8 @@ unsafe fn lock_image(
     if resident < get(meta + SPAN) {
         return NEED_BYTES | get(meta + SPAN);
     }
-    if packed && base + displacement as u64 > u64::from(u32::MAX) {
-        return INVALID;
-    }
+    let guest = guest_bits(head, ptr, base, length);
+    if guest == 0 { return INVALID; }
     let partial = area != 0 && within;
     if partial {
         for k in 0..n {
@@ -3081,11 +3143,7 @@ unsafe fn lock_image(
     if volume {
         output(out, 1, slice);
     }
-    if packed {
-        output(bits, 0, (base + displacement as u64) as u32);
-    } else {
-        pointer(bits, base + displacement as u64);
-    }
+    pointer(bits, guest + displacement as u64, ptr);
     OK
 }
 
@@ -3095,7 +3153,8 @@ unsafe fn buffer_lock(
     head: u32, meta: u32, start: u32, size: u32, flags: u32, out: u64, ready: u32,
     resident: u32, rename: u32,
 ) -> u32 {
-    let status = check_bytes(head, out, ready, POINTER);
+    let ptr = guest_width(head);
+    let status = check_bytes(head, out, ready, ptr);
     if status != OK {
         return status;
     }
@@ -3106,7 +3165,7 @@ unsafe fn buffer_lock(
         || (rename != 0 && (!writing || count != 0 || flags & DISCARD == 0
             || get(meta + USAGE) & DYNAMIC == 0 || rename - 1 > get(meta + OPTIONS) >> 4)) {
         if get(meta + OPTIONS) & BUFFER8 == 0 {
-            pointer(out, 0);
+            pointer(out, 0, ptr);
         }
         return INVALID;
     }
@@ -3116,6 +3175,9 @@ unsafe fn buffer_lock(
     if resident < needed {
         return NEED_BYTES | needed;
     }
+    let guest = guest_bits(head, ptr, pair(meta) + u64::from(storage * length + start),
+        end - start);
+    if guest == 0 { return INVALID; }
     if count == 0 || (writing && get(meta + FLAGS) & READ_ONLY != 0) {
         put(meta + FROM, start);
         put(meta + UNTIL, end);
@@ -3127,7 +3189,7 @@ unsafe fn buffer_lock(
     }
     put(meta + CURRENT, storage);
     put(meta + NESTING, count + 1);
-    pointer(out, pair(meta) + u64::from(storage * length + start));
+    pointer(out, guest, ptr);
     OK
 }
 
@@ -3901,8 +3963,9 @@ pub unsafe extern "C" fn front_pixels(
 
 // The implicit chain owns its surfaces independently of the current render bindings.
 // The presentation parameters here use one word for HWND even on a wide guest.
-const PP_TAIL: u32 = if POINTER == 8 { 10 } else { 8 };
-const PP_BYTES: u32 = 4 * (PP_TAIL + 6);
+unsafe fn pp_tail(head: u32) -> u32 {
+    if guest_width(head) == 8 { 10 } else { 8 }
+}
 
 unsafe fn valid_device_state(row: u32) -> bool {
     let count = get(row + PARAMETERS + 3);
@@ -3924,7 +3987,7 @@ unsafe fn valid_device_state(row: u32) -> bool {
         && get(row + SCREEN) != 0 && get(row + SCREEN + 1) != 0 && get(row + SCREEN + 2) != 0
 }
 
-unsafe fn valid_parameters(at: u64, ex: bool, w: u32, h: u32) -> bool {
+unsafe fn valid_parameters(at: u64, tail: u32, ex: bool, w: u32, h: u32) -> bool {
     let limit = match input(at, 6) {
         3 => 1,
         1 | 2 => if ex { 30 } else { 3 },
@@ -3932,12 +3995,12 @@ unsafe fn valid_parameters(at: u64, ex: bool, w: u32, h: u32) -> bool {
         _ => return false,
     };
     w != 0 && h != 0 && input(at, 3) <= limit
-        && (input(at, PP_TAIL + 3) & 1 == 0 || input(at, 4) == 0)
-        && matches!(input(at, PP_TAIL + 5), 0 | 1 | 0x8000_0000)
+        && (input(at, tail + 3) & 1 == 0 || input(at, 4) == 0)
+        && matches!(input(at, tail + 5), 0 | 1 | 0x8000_0000)
 }
 
-unsafe fn surface_count(at: u64) -> u32 {
-    input(at, 3).max(1) + u32::from(input(at, PP_TAIL + 1) != 0)
+unsafe fn surface_count(at: u64, tail: u32) -> u32 {
+    input(at, 3).max(1) + u32::from(input(at, tail + 1) != 0)
 }
 
 // Exactly the zero-page rows reserve can use. Nothing claims them between check and commit.
@@ -3982,14 +4045,15 @@ unsafe fn adopt_surfaces(head: u32, row: u32, at: u64, w: u32, h: u32, depth: u3
         put(p + 2, if input(at, 2) == 0 { 22 } else { input(at, 2) });
         put(p + 3, input(at, 3).max(1));
         put(p + 6, input(at, 6));
-        let window = input(at, PP_TAIL - POINTER / 4);
+        let tail = pp_tail(head);
+        let window = input(at, tail - guest_width(head) / 4);
         // The seam remembers the window of the last creation for later Reset calls.
         put(p + 7, if window == 0 { get(objects(head) + DEVICE_WINDOW) } else { window });
-        put(p + 8, u32::from(input(at, PP_TAIL) != 0));
-        put(p + 9, u32::from(input(at, PP_TAIL + 1) != 0));
-        put(p + 10, input(at, PP_TAIL + 2));
-        put(p + 11, input(at, PP_TAIL + 3));
-        put(p + 13, input(at, PP_TAIL + 5));
+        put(p + 8, u32::from(input(at, tail) != 0));
+        put(p + 9, u32::from(input(at, tail + 1) != 0));
+        put(p + 10, input(at, tail + 2));
+        put(p + 11, input(at, tail + 3));
+        put(p + 13, input(at, tail + 5));
         answer(at, p, 4);
     }
     let count = get(p + 3);
@@ -4570,9 +4634,10 @@ const OP_CAPS: u32 = ((1 << 26) - 1) ^ (1 << 16);
 unsafe fn validate9(head: u32, row: u32, at: u64, ready: u32) -> u32 {
     let live = row + LIVE;
     let eight = get(row + VERSION) == 8;
-    let shader = get(live + if eight { PIXEL8 } else { PS });
-    let last = if eight { 5 } else { 6 };
-    if !eight && !suitable(head, row, PS, shader, true) {
+    let seven = get(row + VERSION) == 7;
+    let shader = if seven { 0 } else { get(live + if eight { PIXEL8 } else { PS }) };
+    let last = if seven { 4 } else if eight { 5 } else { 6 };
+    if !eight && !seven && !suitable(head, row, PS, shader, true) {
         return INVALID;
     }
     if shader == 0 {
@@ -4601,13 +4666,15 @@ unsafe fn validate9(head: u32, row: u32, at: u64, ready: u32) -> u32 {
         }
         // Filters are checked even on stages beyond the disabled colour operation.
         for stage in 0..8 {
-            let sampler = live + SAMPLERS + stage * SAMPLER_WIDTH;
+            let sampler = if seven { live + STAGES + stage * STAGE_WIDTH + 11 }
+                else { live + SAMPLERS + stage * SAMPLER_WIDTH };
             if !(1..=3).contains(&get(sampler + 5)) || !(1..=3).contains(&get(sampler + 6))
                 || get(sampler + 7) > 2 {
                 return 0x8876_0822;
             }
         }
     }
+    if seven { return scalar7(head, at, ready, 1); }
     if at == 0 { OK } else { scalar_out(head, at, ready, 1) }
 }
 
@@ -4847,12 +4914,13 @@ pub unsafe extern "C" fn inspect9(
 }
 
 unsafe fn creation_parameters(head: u32, row: u32, at: u64, ready: u32) -> u32 {
-    let status = check_bytes(head, at, ready, 8 + POINTER * 2);
+    let ptr = guest_width(head);
+    let status = check_bytes(head, at, ready, 8 + ptr * 2);
     if status == OK {
         output(at, 0, 0);
         output(at, 1, get(row + DEVICE_TYPE));
-        pointer(at + 8, get(row + FOCUS) as i32 as i64 as u64);
-        output(at, 2 + POINTER / 4, get(row + BEHAVIOUR));
+        pointer(at + 8, get(row + FOCUS) as i32 as i64 as u64, ptr);
+        output(at, 2 + ptr / 4, get(row + BEHAVIOUR));
     }
     status
 }
@@ -4888,8 +4956,8 @@ unsafe fn display9(
     OK
 }
 
-unsafe fn mode_fits(at: u64, mode: u64) -> bool {
-    if input(at, PP_TAIL) != 0 {
+unsafe fn mode_fits(at: u64, tail: u32, mode: u64) -> bool {
+    if input(at, tail) != 0 {
         return mode == 0;
     }
     mode != 0 && input(mode, 1) != 0 && input(mode, 2) != 0
@@ -4899,9 +4967,10 @@ unsafe fn mode_fits(at: u64, mode: u64) -> bool {
 unsafe fn check_present(
     head: u32, at: u64, ready: u32, mode: u64, available: u32,
 ) -> u32 {
-    let first = check_bytes(head, at, ready, PP_BYTES);
+    let size = (pp_tail(head) + 6) * 4;
+    let first = check_bytes(head, at, ready, size);
     let second = if mode == 0 { OK } else { check(head, mode, available, 6) };
-    if first == INVALID || second == INVALID || (mode != 0 && overlaps(at, PP_BYTES, mode, 24)) {
+    if first == INVALID || second == INVALID || (mode != 0 && overlaps(at, size, mode, 24)) {
         return INVALID;
     }
     if first != OK { first } else { second }
@@ -4927,7 +4996,8 @@ pub unsafe extern "C" fn create9(
     }
     let dest = check(head, out, writable, 1);
     let params = if at == 0 { OK } else { check_present(head, at, ready, mode, available) };
-    if dest == INVALID || params == INVALID || (at != 0 && overlaps(at, PP_BYTES, out, 4))
+    let tail = pp_tail(head);
+    if dest == INVALID || params == INVALID || (at != 0 && overlaps(at, (tail + 6) * 4, out, 4))
         || (mode != 0 && overlaps(mode, 24, out, 4)) {
         return INVALID;
     }
@@ -4938,17 +5008,17 @@ pub unsafe extern "C" fn create9(
         return params;
     }
     if at == 0 || adapter != 0 || !(1..=4).contains(&ty) || !(flags & 0xe0).is_power_of_two()
-        || refused != 0 || (slot == 20 && !mode_fits(at, mode)) || unlisted(head, at, PP_TAIL) {
+        || refused != 0 || (slot == 20 && !mode_fits(at, tail, mode)) || unlisted(head, at, tail) {
         output(out, 0, 0);
         return INVALID;
     }
     let w = if input(at, 0) == 0 { width } else { input(at, 0) };
     let h = if input(at, 1) == 0 { height } else { input(at, 1) };
-    if !valid_parameters(at, ex != 0, w, h) {
+    if !valid_parameters(at, tail, ex != 0, w, h) {
         output(out, 0, 0);
         return INVALID;
     }
-    if !free_objects(head, 1 + surface_count(at)) {
+    if !free_objects(head, 1 + surface_count(at, tail)) {
         output(out, 0, 0);
         return OUT_OF_MEMORY;
     }
@@ -4958,7 +5028,7 @@ pub unsafe extern "C" fn create9(
     };
     let root = objects(head);
     let extended = u32::from(get(root + FORMATS) & EXTENDED_FLOATS != 0);
-    init_device(head, row, input(at, PP_TAIL + 1), f32::from_bits(get(root + ROOT_POINT)),
+    init_device(head, row, input(at, tail + 1), f32::from_bits(get(root + ROOT_POINT)),
         w, h, get(root + ROOT_PLANES), flags, ex, extended, get(root + ROOT_VS),
         get(root + ROOT_PS));
     put(row + DEVICE_TYPE, ty);
@@ -5109,7 +5179,7 @@ unsafe fn state_slots(
             if status != OK {
                 return status;
             }
-            if !mode_fits(at, other) {
+            if !mode_fits(at, pp_tail(head), other) {
                 return INVALID;
             }
             reset9(head, row, a, b, c, at, ready)
@@ -5189,12 +5259,14 @@ pub unsafe extern "C" fn chain9(
         5 => get_view(head, row, 18, 0, index, at, ready),
         7 => display9(head, row, false, at, ready, 0, 0),
         9 => {
-            let status = check_bytes(head, at, ready, PP_BYTES);
+            let tail = pp_tail(head);
+            let ptr = guest_width(head);
+            let status = check_bytes(head, at, ready, 4 * (tail + 6));
             if status == OK {
                 let p = row + PARAMETERS;
                 answer(at, p, 7);
-                pointer(at + u64::from(PP_TAIL * 4 - POINTER), get(p + 7) as i32 as i64 as u64);
-                answer(at + u64::from(PP_TAIL * 4), p + 8, 6);
+                pointer(at + u64::from(tail * 4 - ptr), get(p + 7) as i32 as i64 as u64, ptr);
+                answer(at + u64::from(tail * 4), p + 8, 6);
             }
             status
         }
@@ -6862,5 +6934,2736 @@ unsafe fn process8(
     if target & 14 != 4 && index + count < total {
         output(base + u64::from(count * stride), 0, last);
     }
+    OK
+}
+
+// Direct3D 7 uses the same generations and storage as 8 and 9. Its fixed function state
+// occupies the otherwise unused shader banks. No earlier version dispatch accepts this row.
+const BAD7: u32 = 0x8007_0057;
+const DD7: u32 = 0x8876_0000;
+const ONE7: u32 = 0x3f80_0000;
+const VB7: u32 = 701;
+const EXEC7: u32 = 702;
+const IMAGE7: u32 = 703;
+const LAMP7: u32 = 704;
+const MATRIX7: u32 = 705;
+const MAT7: u32 = 706;
+const PORT7: u32 = 707;
+const LINK7: u32 = 31;
+// Multiple GetHandle calls for one material share the first handle's data page.
+const SOURCE_MAT7: u32 = 20;
+const REQUESTER7: u32 = 21;
+const KEYS7: u32 = VS_F;
+const MAP7: u32 = KEYS7 + 1;
+const BOUND7: u32 = MAP7 + 24 * 16;
+const POWER7: u32 = BOUND7 + 24;
+const LS7: u32 = POWER7 + 1;
+const STATS7: u32 = LS7 + 9;
+const LIST7: u32 = STATS7 + 5;
+const NEXT7: u32 = LIST7 + 4;
+const PORT_ID7: u32 = NEXT7 + 4;
+const PROJ7: u32 = PORT_ID7 + 1;
+const TMP7: u32 = PROJ7 + 16;
+const WV7: u32 = TMP7 + 32;
+const NORMAL7: u32 = WV7 + 4 * 32;
+const INVERT7: u32 = NORMAL7 + 4 * 32;
+const TERMS7: u32 = INVERT7 + 64;
+const STREAM7: u32 = TERMS7 + 18;
+const WEAK7: u32 = STREAM7 + 19 * 3;
+const BLEND7: u32 = WEAK7 + 1;
+const BUILD7: u32 = BLEND7 + 1;
+const BY_HANDLE7: u32 = BUILD7 + 9;
+const _: () = assert!(BY_HANDLE7 < VS_I);
+const HANDLE7: u32 = 16;
+const SERIAL7: u32 = 708;
+const PALETTED7: u32 = 0x1828;
+
+fn key7(key: u32) -> bool {
+    matches!(key, 1..=6 | 16..=23)
+}
+
+fn render7(key: u32, legacy: bool) -> bool {
+    key <= 152 && (render8(key) || matches!(key, 2..=6 | 11..=13 | 17..=18 | 31..=33
+        | 39 | 41 | 43..=46 | 49..=51 | 64..=95 | 138 | 144)
+        || (legacy && matches!(key, 1 | 21)))
+}
+
+fn map7(live: u32, key: u32) -> u32 {
+    live + MAP7 + key * 16
+}
+
+fn short7(size: u64) -> u32 {
+    if size <= u64::from(MAX_SPAN) { NEED_BYTES + size as u32 } else { NEED_BYTES }
+}
+
+unsafe fn range7(head: u32, at: u64, length: u64) -> bool {
+    let Some(end) = at.checked_add(length) else { return false };
+    let start = u64::from(head) * 4;
+    at != 0 && end <= memory_bytes() && (end <= start || at >= start + u64::from(get(head + WORDS)) * 4)
+        && vacant(head, at, end)
+}
+
+unsafe fn span7(head: u32, at: u64, ready: u32, length: u32) -> u32 {
+    if !range7(head, at, u64::from(length)) { return BAD7; }
+    if ready < length { short7(u64::from(length)) } else { OK }
+}
+
+unsafe fn scalar7(head: u32, at: u64, ready: u32, value: u32) -> u32 {
+    if at == 0 { return OK; }
+    let hr = span7(head, at, ready, 4);
+    if hr == OK { output(at, 0, value); }
+    hr
+}
+
+// One page per object. A link is a generation-checked number, never a guest address.
+unsafe fn page7(head: u32, owner: u32, number: u32, kind: u32) -> u32 {
+    let entry = object_row(head, number);
+    let page = get(entry + PAGE);
+    if number < OBJECT_BIT || get(entry) != number || get(entry + OWNER) != owner
+        || get(entry + KIND) != kind || get(entry + ACTIVE) != 1
+        || get(entry + LENGTH) != PAGE_WORDS || page >= PAGES
+        || get(objects(head) + PAGE_MAP + page) != number {
+        return 0;
+    }
+    body(head, entry)
+}
+
+fn shared7(kind: u32) -> bool {
+    kind == MATRIX7 || kind == MAT7
+}
+
+unsafe fn list7(head: u32, live: u32, kind: u32) -> u32 {
+    if shared7(kind) { objects(head) + SHARED7 + (kind - MATRIX7) }
+    else { live + LIST7 + (kind - LAMP7) }
+}
+
+unsafe fn locate7(head: u32, row: u32, kind: u32, key: u32) -> u32 {
+    let mut n = get(list7(head, row + LIVE, kind));
+    while n != 0 {
+        let p = body(head, object_row(head, n));
+        if get(p) == key {
+            if kind == MAT7 { return page7(head, 0, get(p + SOURCE_MAT7), MAT7); }
+            return p;
+        }
+        n = get(p + LINK7);
+    }
+    0
+}
+
+unsafe fn push7(head: u32, row: u32, kind: u32, key: u32) -> u32 {
+    let entry = reserve(head, row, kind, 0, PAGE_WORDS, true);
+    if entry == 0 { return 0; }
+    if shared7(kind) { put(entry + OWNER, 0); }
+    let p = body(head, entry);
+    clear(p, PAGE_WORDS);
+    put(p, key);
+    if kind == MAT7 {
+        put(p + SOURCE_MAT7, get(entry));
+        put(p + REQUESTER7, get(row));
+    }
+    let mut tail = list7(head, row + LIVE, kind);
+    while get(tail) != 0 {
+        tail = body(head, object_row(head, get(tail))) + LINK7;
+    }
+    put(tail, get(entry));
+    p
+}
+
+unsafe fn erase7(head: u32, row: u32, kind: u32, key: u32) -> bool {
+    let mut link = list7(head, row + LIVE, kind);
+    while get(link) != 0 {
+        let entry = object_row(head, get(link));
+        let p = body(head, entry);
+        if get(p) == key {
+            put(link, get(p + LINK7));
+            retire(head, entry);
+            return true;
+        }
+        link = p + LINK7;
+    }
+    false
+}
+
+unsafe fn release_material7(head: u32, row: u32, source: u32) {
+    let mut link = list7(head, row + LIVE, MAT7);
+    while get(link) != 0 {
+        let entry = object_row(head, get(link));
+        let p = body(head, entry);
+        if get(p + SOURCE_MAT7) == source {
+            put(link, get(p + LINK7));
+            retire(head, entry);
+        } else {
+            link = p + LINK7;
+        }
+    }
+}
+
+unsafe fn image7(head: u32, number: u32) -> u32 {
+    let p = page7(head, 0, number, IMAGE7);
+    if p == 0 || get(p) == 0 || get(p + 1) == 0 || get(p + 4) > 3
+        || get(object_row(head, number) + REFS) == 0 {
+        return 0;
+    }
+    p
+}
+
+unsafe fn drop_image7(head: u32, number: u32) -> u32 {
+    let entry = object_row(head, number);
+    let n = release(entry);
+    if n == 0 {
+        let p = body(head, entry);
+        if get(p + PIXELS7 + SPAN) != 0 { release_ranges7(head, p + PIXELS7, level_size7(p)); }
+        retire(head, entry);
+    }
+    n
+}
+
+// The handle namespace lasts for the run, even across a gap without any surfaces.
+unsafe fn handle7(head: u32, p: u32, out: u64) -> u32 {
+    if get(p + HANDLE7) == 0 {
+        let mut serial = 0;
+        for i in 0..OBJECTS {
+            let entry = objects(head) + i * OBJECT_WORDS;
+            if get(entry + ACTIVE) != 0 && get(entry + KIND) == SERIAL7 {
+                serial = page7(head, 0, get(entry), SERIAL7);
+                if serial == 0 { return BAD7; }
+                break;
+            }
+        }
+        if serial == 0 {
+            let entry = reserve(head, head, SERIAL7, 0, PAGE_WORDS, true);
+            if entry == 0 { return OUT_OF_MEMORY; }
+            put(entry + OWNER, 0);
+            serial = body(head, entry);
+            put(serial, 1);
+        }
+        let next = get(serial);
+        if next == 0 { return OUT_OF_MEMORY; }
+        put(p + HANDLE7, next);
+        put(serial, next.wrapping_add(1));
+    }
+    output(out, 0, get(p + HANDLE7));
+    OK
+}
+
+unsafe fn resolve7(head: u32, key: u32) -> u32 {
+    if key == 0 { return 0; }
+    for i in 0..OBJECTS {
+        let entry = objects(head) + i * OBJECT_WORDS;
+        if get(entry + ACTIVE) == 1 && get(entry + KIND) == IMAGE7 {
+            let number = get(entry);
+            let p = image7(head, number);
+            if p != 0 && get(p + HANDLE7) == key { return number; }
+        }
+    }
+    0
+}
+
+// A surface identity and the shape used by target and texture checks, shared across devices.
+#[no_mangle]
+pub unsafe extern "C" fn surface7(
+    head: u32, number: u32, slot: u32, width: u32, height: u32, caps: u32,
+    format: u32, flags: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    if (1..=4).contains(&slot) {
+        if !valid_image7(head, number) { return BAD7; }
+        let entry = object_row(head, number);
+        if slot == 3 {
+            let out = address(lo, hi);
+            let hr = span7(head, out, ready, 4);
+            if hr != OK { return hr; }
+            return handle7(head, body(head, entry), out);
+        }
+        if slot == 4 {
+            if !valid_image7(head, width) { return BAD7; }
+            let a = body(head, entry) + HANDLE7;
+            let b = image7(head, width) + HANDLE7;
+            let first = get(a);
+            if first == 0 || get(b) == 0 { return BAD7; }
+            put(a, get(b));
+            put(b, first);
+            return OK;
+        }
+        if slot == 2 {
+            if get(entry + REFS) <= get(entry + HELD) { return BAD7; }
+            return drop_image7(head, number);
+        }
+        return add_ref(entry);
+    }
+    if number != 0 || slot != 0 || width == 0 || height == 0 || flags > 3 { return BAD7; }
+    let out = address(lo, hi);
+    let hr = span7(head, out, ready, 4);
+    if hr != OK { return hr; }
+    let entry = reserve(head, head, IMAGE7, 0, PAGE_WORDS, true);
+    if entry == 0 { return OUT_OF_MEMORY; }
+    put(entry + OWNER, 0);
+    put(entry + REFS, 1);
+    let p = body(head, entry);
+    clear(p, PAGE_WORDS);
+    put(p, width);
+    put(p + 1, height);
+    put(p + 2, caps);
+    put(p + 3, format);
+    put(p + 4, flags);
+    output(out, 0, get(entry));
+    OK
+}
+
+unsafe fn bind_image7(head: u32, cell: u32, number: u32) {
+    let old = get(cell);
+    if old == number { return; }
+    if number != 0 {
+        let entry = object_row(head, number);
+        add_ref(entry);
+        put(entry + HELD, get(entry + HELD) + 1);
+    }
+    if old != 0 {
+        let entry = object_row(head, old);
+        put(entry + HELD, get(entry + HELD) - 1);
+        drop_image7(head, old);
+    }
+    put(cell, number);
+}
+
+unsafe fn device7(head: u32, id: u32) -> u32 {
+    if id == 0 || id >= OBJECT_BIT { return 0; }
+    let slot = (id - 1) & (generation(head) - 1);
+    if slot >= get(head + DEVICES) { return 0; }
+    let row = first(head, false) + slot * DEVICE_WORDS;
+    let live = row + LIVE;
+    if get(row) != id || get(row + VERSION) != 7 || get(row + ACTIVE) != 1
+        || !matches!(get(row + BEHAVIOUR), 1..=3 | 7) || get(row + SCENE) > 1
+        || get(row + REFS) == 0 || get(row + CHAIN) > get(row + REFS)
+        || get(row + CHAIN) > OBJECTS || get(live + BLEND7) > 1
+        || get(live + BY_HANDLE7) > u32::from(get(row + BEHAVIOUR) != 7)
+        || (get(live + BY_HANDLE7) == 0 && get(live + WEAK7) != 0)
+        || (get(live + BY_HANDLE7) != 0 && get(row + TARGETS + 1) != 0)
+        || (get(row + BEHAVIOUR) != 7 && get(row + RECORDING) != 0)
+        || get(row + RECORDING) > 1 || !(1..=3).contains(&get(row + DEVICE_TYPE))
+        || get(live + KEYS7) & !0xff007e != 0 || get(live + VIEWPORT + 2) == 0
+        || get(live + VIEWPORT + 3) == 0 || get(row + TARGETS) == 0
+        || (get(row + RECORDING) != 0 && !mask7(row + PENDING)) {
+        return 0;
+    }
+    for i in 0..9 {
+        let n = get(row + TARGETS + i);
+        if n == 0 { continue; }
+        let entry = object_row(head, n);
+        if !valid_image7(head, n) || get(entry + HELD) == 0
+            || get(entry + HELD) > get(entry + REFS) { return 0; }
+        if i != 0 {
+            let mut used = 1;
+            for k in 0..i {
+                used += u32::from(get(row + TARGETS + k) == n);
+            }
+            if used > get(entry + HELD) { return 0; }
+        }
+    }
+    for kind in LAMP7..=PORT7 {
+        let shared = shared7(kind);
+        let owner = if shared { 0 } else { id };
+        let next = if shared { get(objects(head) + SERIALS7 + (kind - MATRIX7)) } else { 0 };
+        let mut last = 0;
+        let mut n = get(list7(head, live, kind));
+        let mut remaining = OBJECTS;
+        while n != 0 {
+            let p = page7(head, owner, n, kind);
+            if p == 0 || remaining == 0 || (kind == LAMP7 && get(p + ENABLED) > 1)
+                || (kind == PORT7 && get(p + 1) > 1) { return 0; }
+            if shared && (get(p) <= last || (next != 0 && get(p) >= next)) { return 0; }
+            if kind == MAT7 {
+                let source = get(p + SOURCE_MAT7);
+                let data = page7(head, 0, source, MAT7);
+                if data == 0 || get(data + SOURCE_MAT7) != source || get(data) > get(p)
+                    || get(p + REQUESTER7) == 0 { return 0; }
+            }
+            last = get(p);
+            remaining -= 1;
+            n = get(p + LINK7);
+        }
+    }
+    if !valid_build7(head, row) { return 0; }
+    let port = get(live + PORT_ID7);
+    if port != 0 && locate7(head, row, PORT7, port) == 0 { return 0; }
+    row
+}
+
+unsafe fn release7(head: u32, row: u32) -> u32 {
+    if get(row + REFS) == 1 {
+        let builder = row + LIVE + BUILD7;
+        if get(builder + SPAN) != 0 { release_ranges7(head, builder, built7(builder)); }
+        for i in 0..9 { bind_image7(head, row + TARGETS + i, 0); }
+        for kind in LAMP7..=PORT7 {
+            if shared7(kind) { continue; }
+            let mut n = get(list7(head, row + LIVE, kind));
+            while n != 0 {
+                let entry = object_row(head, n);
+                n = get(body(head, entry) + LINK7);
+                retire(head, entry);
+            }
+        }
+        for i in 0..get(head + BLOCKS) {
+            let b = first(head, true) + i * BLOCK_WORDS;
+            if get(b + OWNER) == get(row) { put(b + ACTIVE, 0); }
+        }
+    }
+    release(row)
+}
+
+unsafe fn guid7(at: u64) -> u32 {
+    let a = input(at, 0);
+    let b = input(at, 1);
+    let c = input(at, 2);
+    let d = input(at, 3);
+    if a == 0xa4665c60 && b == 0x11cf2673 && c == 0xaa001aa3 && d == 0x5633b900 {
+        1
+    } else if a == 0x84e63de0 && b == 0x11cf46aa && c == 0x00006f81 && d == 0x6e1520c0 {
+        2
+    } else if a == 0xf5049e78 && b == 0x11d24861 && c == 0xa00007a4 && d == 0xa82906c9 {
+        3
+    } else { 0 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn create7(
+    head: u32, version: u32, target: u32, lo: u32, hi: u32, ready: u32,
+    out_lo: u32, out_hi: u32, writable: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let at = address(lo, hi);
+    let out = address(out_lo, out_hi);
+    let hr = span7(head, at, ready, 16);
+    let result = span7(head, out, writable, 4);
+    if !matches!(version, 1..=3 | 7) || hr == BAD7 || result == BAD7
+        || overlaps(at, 16, out, 4) { return BAD7; }
+    if hr != OK { return hr; }
+    let ty = guid7(at);
+    if ty == 0 || (version != 7 && ty == 3) { return DD7 + 255; }
+    let p = image7(head, target);
+    if !valid_image7(head, target) { return BAD7; }
+    let caps = get(p + 2);
+    let indexed = get(p + 3) & PALETTED7 != 0;
+    if caps & 0x22000 != 0x2000 { return DD7 + 100; }
+    if indexed && get(p + 4) & 1 == 0 { return DD7 + 572; }
+    if ty != 1 && caps & 0x800 != 0 { return DD7 + 747; }
+    if indexed && (ty != 1 || version == 7) {
+        return if caps & 0x800 != 0 { 0x8000_4005 } else { DD7 + 145 };
+    }
+    if result != OK { return result; }
+    let Some(row) = claim(head, false) else { return OUT_OF_MEMORY };
+    clear(row + VERSION, DEVICE_WORDS - VERSION);
+    put(row + VERSION, 7);
+    put(row + BEHAVIOUR, version);
+    put(row + DEVICE_TYPE, ty);
+    put(row + NEXT_BLOCK8, 1);
+    bind_image7(head, row + TARGETS, target);
+    let live = row + LIVE;
+    defaults9(live, get(p + 4) & 2, 1.0, get(p), get(p + 1));
+    defaults8(row);
+    clear(live + MATERIAL, 17);
+    clear(live + CLIP_STATUS, 8);
+    for key in 1..24 { identity(u64::from(map7(live, key)) * 4); }
+    identity(u64::from(live + PROJ7) * 4);
+    put(live + NEXT7 + (PORT7 - LAMP7), 1);
+    if version != 7 {
+        put(live + BLEND7, 1);
+        put(live + 143, 1);
+        put(live + 29, u32::from(version < 3));
+        put(live + 41, u32::from(version == 1));
+        put(live + 21, 2);
+        for key in 1..=49 {
+            if matches!(key, 3 | 17 | 18 | 44 | 45 | 49) { put(live + key, 1); }
+        }
+        put(live + LS7 + 3, 2);
+        put(live + LS7 + 6, ONE7);
+        put(live + LS7 + 7, ONE7);
+        put(live + LS7 + 8, 1);
+    }
+    output(out, 0, get(row));
+    OK
+}
+
+unsafe fn caps7(at: u64, ty: u32) {
+    write_bytes(at as *mut u8, 0, 236);
+    let common = 0x2ff1;
+    let hardware = if ty == 1 { 0 } else { 0x88000 };
+    output(at, 0, common | hardware | (u32::from(ty == 3) << 16));
+    for i in 0..2 {
+        let p = at + 4 + i * 56;
+        output(p, 0, 56);
+        output(p, 1, 0x70);
+        output(p, 2, 0x314190);
+        output(p, 3, 255);
+        output(p, 4, 2047);
+        output(p, 5, 2047);
+        output(p, 6, 255);
+        output(p, 7, 0x84208);
+        output(p, 8, 13);
+        output(p, 9, 0x03030303);
+        output(p, 10, 0xcf);
+        output(p, 11, 31);
+    }
+    output(at, 29, 0x500);
+    output(at, 30, 0x500);
+    output(at, 31, 1);
+    output(at, 32, 1);
+    output(at, 33, 2048);
+    output(at, 34, 2048);
+    output(at, 35, 8192);
+    output(at, 37, 1);
+    output(at, 43, 255);
+    output(at, 44, 8);
+    output(at, 45, 0x2ff);
+    output(at, 46, 0x80008);
+    output(at, 47, 8);
+    output(at, 48, 1e10f32.to_bits());
+    if ty == 1 {
+        output(at, 49, 0xa4665c60);
+        output(at, 50, 0x11cf2673);
+        output(at, 51, 0xaa001aa3);
+        output(at, 52, 0x5633b900);
+    } else if ty == 2 {
+        output(at, 49, 0x84e63de0);
+        output(at, 50, 0x11cf46aa);
+        output(at, 51, 0x00006f81);
+        output(at, 52, 0x6e1520c0);
+    } else {
+        output(at, 49, 0xf5049e78);
+        output(at, 50, 0x11d24861);
+        output(at, 51, 0xa00007a4);
+        output(at, 52, 0xa82906c9);
+    }
+}
+
+// Matrices have one selection bit per transform. An unwritten identity is absent in a
+// predefined block, but captured as identity by a recording naming that transform.
+unsafe fn mask7(record: u32) -> bool {
+    if get(record + MASK + KEYS7) & !0xff007e != 0 { return false; }
+    for i in 0..MASK {
+        let mut bits = get(record + i);
+        while bits != 0 {
+            let k = i * 32 + bits.trailing_zeros();
+            bits &= bits - 1;
+            if k >= SAMPLERS || (k < STAGES && !render7(k, true))
+                || (k >= STAGES && !matches!((k - STAGES) % STAGE_WIDTH, 1..=11 | 13..=24)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+unsafe fn copy_block7(record: u32, from: u32, to: u32) {
+    for group in 0..SAMPLERS.div_ceil(32) {
+        let mut bits = get(record + group);
+        while bits != 0 {
+            let k = group * 32 + bits.trailing_zeros();
+            bits &= bits - 1;
+            put(to + k, get(from + k));
+        }
+    }
+    let keys = get(record + MASK + KEYS7);
+    for key in 1..24 {
+        if keys & (1 << key) != 0 {
+            copy_nonoverlapping(word(map7(from, key)), word(map7(to, key)), 16);
+        }
+    }
+    put(to + KEYS7, get(to + KEYS7) | keys);
+}
+
+unsafe fn block7(head: u32, row: u32, slot: u32, a: u32, at: u64, ready: u32) -> u32 {
+    let live = row + LIVE;
+    let pending = row + PENDING;
+    let writing = get(row + RECORDING) != 0;
+    if writing && !matches!(slot, 23 | 41) { return DD7 + 2101; }
+    if slot == 22 {
+        begin(row);
+        put(pending + MASK + KEYS7, 0);
+        return OK;
+    }
+    if slot == 23 || slot == 42 {
+        if slot == 23 && !writing { return DD7 + 2102; }
+        if slot == 42 && !(1..=3).contains(&a) { return BAD7; }
+        if at != 0 || slot == 42 {
+            let hr = span7(head, at, ready, 4);
+            if hr != OK { return hr; }
+        }
+        let handle = get(row + NEXT_BLOCK8);
+        if handle == 0 { return OUT_OF_MEMORY; }
+        let Some(block) = claim(head, true) else { return OUT_OF_MEMORY };
+        put(block + OWNER, get(row));
+        put(block + REFS, handle);
+        put(row + NEXT_BLOCK8, handle.wrapping_add(1));
+        let record = block + SAVED;
+        let saved = record + MASK;
+        if slot == 23 {
+            copy_nonoverlapping(word(pending), word(record), MASK as usize);
+            put(saved + KEYS7, get(pending + MASK + KEYS7));
+            copy_block7(record, pending + MASK, saved);
+            put(row + RECORDING, 0);
+        } else {
+            clear(record, MASK);
+            if a != 3 {
+                for k in 0..=152 {
+                    if render7(k, true) { include(record, k); }
+                }
+                for i in 0..8 {
+                    for k in 1..=24 {
+                        if k != 12 { include(record, STAGES + i * STAGE_WIDTH + k); }
+                    }
+                }
+            }
+            put(saved + KEYS7, if a == 2 { 0 } else { get(live + KEYS7) });
+            copy_block7(record, live, saved);
+        }
+        if at != 0 { output(at, 0, handle); }
+        return OK;
+    }
+    for i in 0..get(head + BLOCKS) {
+        let block = first(head, true) + i * BLOCK_WORDS;
+        if get(block + ACTIVE) != 1 || get(block + OWNER) != get(row)
+            || get(block + REFS) != a { continue; }
+        let record = block + SAVED;
+        if !mask7(record) { return BAD7; }
+        if slot == 41 {
+            put(block + ACTIVE, 0);
+        } else if slot == 40 {
+            copy_block7(record, live, record + MASK);
+        } else {
+            copy_block7(record, record + MASK, live);
+        }
+        return OK;
+    }
+    DD7 + 2100
+}
+
+fn filter7(key: u32, value: u32, reading: bool) -> u32 {
+    if key == 18 {
+        return if reading { value.wrapping_add(1) } else { value.wrapping_sub(1) };
+    }
+    if key != 16 || !(3..=5).contains(&value) { return value; }
+    if reading {
+        if value == 3 { 5 } else { value - 1 }
+    } else if value == 5 { 3 } else { value + 1 }
+}
+
+unsafe fn stage7(row: u32, stage: u32, key: u32, value: u32) -> u32 {
+    let s = STAGES + stage * STAGE_WIDTH;
+    if key == 12 {
+        set(row, s + 13, value);
+        return set(row, s + 14, value);
+    }
+    set(row, s + key, filter7(key, value, false))
+}
+
+unsafe fn fix_alpha7(head: u32, row: u32, number: u32) {
+    let live = row + LIVE;
+    if get(live + BLEND7) == 0 || !matches!(get(live + 21), 2 | 6) { return; }
+    let p = image7(head, number);
+    if p != 0 { stage7(row, 0, 4, if get(p + 3) & 1 != 0 { 2 } else { 3 }); }
+}
+
+unsafe fn refresh7(head: u32, row: u32) {
+    let live = row + LIVE;
+    let handle = get(live + 1);
+    let mut n = get(live + WEAK7);
+    let p = image7(head, n);
+    if p == 0 || get(p + HANDLE7) != handle {
+        n = resolve7(head, handle);
+        put(live + WEAK7, n);
+    }
+    fix_alpha7(head, row, n);
+}
+
+unsafe fn legacy_render7(head: u32, row: u32, k: u32, v: u32) {
+    if !render7(k, true) || k == 142 { return; }
+    let previous = get(row + LIVE + k);
+    set(row, k, v);
+    if k == 1 {
+        bind_image7(head, row + TARGETS + 1, 0);
+        put(row + LIVE + BY_HANDLE7, 1);
+        refresh7(head, row);
+    } else if k == 21 && previous != v {
+        put(row + LIVE + BLEND7, 1);
+        let decal = matches!(v, 1 | 5 | 7);
+        let alpha = matches!(v, 3 | 8);
+        let op = if decal { 2 } else if v == 3 { 13 } else if v == 8 { 7 } else { 4 };
+        stage7(row, 0, 1, op);
+        stage7(row, 0, 2, 2);
+        if !decal { stage7(row, 0, 3, 1); }
+        stage7(row, 0, 4, if alpha { 3 } else if v == 4 { 4 } else { 2 });
+        if !alpha { stage7(row, 0, 5, 2); }
+        if !decal { stage7(row, 0, 6, 1); }
+        fix_alpha7(head, row, get(row + TARGETS + 1).max(get(row + LIVE + WEAK7)));
+    } else if k == 17 || k == 18 {
+        stage7(row, 0, k - 1, if matches!(v, 2 | 4 | 6) { 2 } else { 1 });
+        if k == 18 {
+            stage7(row, 0, 18, if (1..=6).contains(&v) { (v + 1) / 2 } else { 1 });
+        }
+    } else if k == 5 || k == 6 {
+        let old = get(row + LIVE + 128);
+        let bit = 1 << (k - 5);
+        set(row, 128, if v == 0 { old & !bit } else { old | bit });
+    } else if matches!(k, 3 | 43..=46 | 49) {
+        let key = if k == 3 { 12 } else if k == 43 { 15 } else if k == 46 { 19 }
+            else if k == 49 { 21 } else { k - 31 };
+        stage7(row, 0, key, v);
+    }
+}
+
+unsafe fn light_state7(row: u32, k: u32, v: u32) {
+    if !(1..=8).contains(&k) { return; }
+    put(row + LIVE + LS7 + k, v);
+    if k == 2 { set(row, 139, v); }
+    if k == 4 { set(row, 140, v); }
+    if (5..=7).contains(&k) { set(row, 31 + k, v); }
+    if k == 8 { set(row, 141, v); }
+}
+
+unsafe fn lamp7(
+    head: u32, row: u32, slot: u32, key: u32, value: u32, at: u64, ready: u32,
+) -> u32 {
+    let mut p = locate7(head, row, LAMP7, key);
+    if p == 0 && matches!(slot, 19 | 45) { return BAD7; }
+    if slot == 45 { return scalar7(head, at, ready, get(p + ENABLED)); }
+    if slot != 44 {
+        let hr = span7(head, at, ready, 104);
+        if hr != OK { return hr; }
+        if slot == 19 {
+            answer(at, p + LIGHT, 26);
+            return OK;
+        }
+        if get(row + BEHAVIOUR) == 7 {
+            let ty = input(at, 0);
+            if !(1..=3).contains(&ty) || (ty != 3 && real8(input(at, 21)) < 0.0) {
+                return BAD7;
+            }
+        }
+    }
+    if p == 0 {
+        p = push7(head, row, LAMP7, key);
+        if p == 0 { return OUT_OF_MEMORY; }
+        default_light(p);
+    }
+    if slot == 44 {
+        put(p + ENABLED, u32::from(value != 0));
+    } else {
+        load_fields(p + LIGHT, at, 26, 1, true, false);
+    }
+    OK
+}
+
+unsafe fn material7(live: u32, at: u64, legacy: bool) {
+    load_fields(live + MATERIAL, at, 17, 0, true, false);
+    let power = get(live + MATERIAL + 16);
+    if real8(power) != 0.0 { put(live + POWER7, power); }
+    if legacy {
+        if !(real8(power) > 0.0) { clear(live + MATERIAL + 8, 3); }
+        put(live + MATERIAL + 11, 0);
+    }
+}
+
+unsafe fn product7(out: u32, left: u32, right: u32) {
+    for i in 0..16 {
+        put(out + i, (product8(left - 1, right - 1, i) as f32).to_bits());
+    }
+}
+
+unsafe fn viewport7(head: u32, row: u32) {
+    let live = row + LIVE;
+    let key = get(live + PORT_ID7);
+    let p = if key == 0 { 0 } else { locate7(head, row, PORT7, key) };
+    let projection = map7(live, 3);
+    if p == 0 || get(p + 1) == 0 {
+        copy_nonoverlapping(word(live + PROJ7), word(projection), 16);
+        return;
+    }
+    let target = image7(head, get(row + TARGETS));
+    for axis in 0..2 {
+        let bound = get(target + axis);
+        let origin = get(p + 2 + axis).min(bound - 1);
+        put(live + VIEWPORT + axis, origin);
+        put(live + VIEWPORT + axis + 2, get(p + 4 + axis).min(bound - origin).max(1));
+    }
+    put(live + VIEWPORT + 4, 0);
+    put(live + VIEWPORT + 5, ONE7);
+    let clip = live + TMP7;
+    clip_volume7(p, clip);
+    product7(projection, live + PROJ7, clip);
+}
+
+unsafe fn clip_volume7(p: u32, clip: u32) {
+    identity(u64::from(clip) * 4);
+    for axis in 0..2 {
+        let width = double7(p + 13, 2 + axis);
+        if width != 0.0 {
+            let scale = 2.0 / width;
+            let offset = double7(p + 13, axis) * scale;
+            let delta = if axis == 0 { -offset - 1.0 } else { 1.0 - offset };
+            put(clip + 5 * axis, (scale as f32).to_bits());
+            put(clip + 12 + axis, (delta as f32).to_bits());
+        }
+    }
+    let min = real8(get(p + 10));
+    let depth = real8(get(p + 11)) - min;
+    if depth != 0.0 {
+        let scale = 1.0 / depth;
+        put(clip + 10, (scale as f32).to_bits());
+        put(clip + 14, ((-min * scale) as f32).to_bits());
+    }
+}
+
+unsafe fn install7(head: u32, row: u32, key: u32, at: u64, handle: u32) {
+    let live = row + LIVE;
+    let writing = get(row + RECORDING) != 0;
+    let dest = if writing { row + PENDING + MASK } else { live };
+    put(dest + KEYS7, get(dest + KEYS7) | (1 << key));
+    if key == 3 && get(row + BEHAVIOUR) != 7 {
+        load_fields(live + PROJ7, at, 16, 0, false, false);
+        viewport7(head, row);
+    } else {
+        load_fields(map7(dest, key), at, 16, 0, false, false);
+    }
+    put(live + BOUND7 + key, handle);
+}
+
+unsafe fn update_matrix7(head: u32, row: u32, p: u32) {
+    for key in 1..24 {
+        if key7(key) && get(row + LIVE + BOUND7 + key) == get(p) {
+            install7(head, row, key, u64::from(p + 1) * 4, get(p));
+        }
+    }
+}
+
+unsafe fn fits_port7(target: u32, x: u32, y: u32, w: u32, h: u32) -> bool {
+    x <= get(target) && y <= get(target + 1) && w <= get(target) - x
+        && h <= get(target + 1) - y
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn state7(
+    head: u32, id: u32, slot: u32, a: u32, b: u32, c: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 { return BAD7; }
+    let live = row + LIVE;
+    let legacy = get(row + BEHAVIOUR) != 7;
+    let at = address(lo, hi);
+    let target = image7(head, get(row + TARGETS));
+    match slot {
+        1 => return add_ref(row),
+        2 => {
+            if get(row + REFS) <= get(row + CHAIN) { return BAD7; }
+            return release7(head, row);
+        }
+        5 | 6 => {
+            let on = u32::from(slot == 5);
+            if get(row + SCENE) == on { return DD7 + 761 - on; }
+            put(row + SCENE, on);
+            return OK;
+        }
+        8 => {
+            let p = image7(head, a);
+            if !valid_image7(head, a) { return BAD7; }
+            if get(p + 2) & 0x2000 == 0 || get(p + 3) & PALETTED7 != 0 { return DD7 + 100; }
+            bind_image7(head, row + TARGETS, a);
+            return if get(p + 2) & 0x20000 != 0 { DD7 + 145 } else { OK };
+        }
+        9 | 34 => {
+            let hr = span7(head, at, ready, 4);
+            if hr != OK { return hr; }
+            let weak = get(live + WEAK7);
+            let n = if slot == 9 { get(row + TARGETS) }
+                else if a == 0 && weak != 0 && image7(head, weak) != 0 { weak }
+                else if a < 8 { get(row + TARGETS + 1 + a) } else { 0 };
+            if n != 0 { add_ref(object_row(head, n)); }
+            output(at, 0, n);
+            return OK;
+        }
+        18 | 19 | 44 | 45 => return lamp7(head, row, slot, a, b, at, ready),
+        20 | 21 => {
+            if !render7(a, legacy) { return BAD7; }
+            if slot == 21 { return scalar7(head, at, ready, get(live + a)); }
+            if legacy { legacy_render7(head, row, a, b); } else { set(row, a, b); }
+            return OK;
+        }
+        22 | 23 | 39..=42 => {
+            if legacy { return BAD7; }
+            return block7(head, row, slot, a, at, ready);
+        }
+        24 => return OK,
+        35 => {
+            let p = image7(head, b);
+            if a >= 8 || (b != 0 && !valid_image7(head, b)) { return BAD7; }
+            let unbind = !legacy && b != 0 && get(p + 2) & 0x1000 == 0;
+            bind_image7(head, row + TARGETS + 1 + a, if unbind { 0 } else { b });
+            if legacy && a == 0 {
+                put(live + BY_HANDLE7, 0);
+                put(live + WEAK7, 0);
+                fix_alpha7(head, row, b);
+            }
+            return OK;
+        }
+        36 | 37 => {
+            if a >= 8 || !(1..=24).contains(&b) { return BAD7; }
+            if slot == 37 {
+                if legacy && a == 0 && b <= 6 && get(live + STAGES + b) != c {
+                    let mode = get(live + 21);
+                    let set = if matches!(mode, 1 | 5 | 7) { b != 3 && b != 6 }
+                        else { b != 5 || !matches!(mode, 3 | 8) };
+                    if set { put(live + BLEND7, 0); }
+                }
+                return stage7(row, a, b, c);
+            }
+            let key = if b == 12 { 13 } else { b };
+            let stored = get(live + STAGES + a * STAGE_WIDTH + key);
+            return scalar7(head, at, ready, filter7(key, stored, true));
+        }
+        38 => return validate9(head, row, at, ready),
+        48 => return 1,
+        _ => {}
+    }
+    let words = if slot == 3 { 59 } else if matches!(slot, 11 | 12 | 14) {
+        if !key7(a) { return BAD7; }
+        16
+    } else if matches!(slot, 13 | 15) { 6 }
+    else if matches!(slot, 16 | 17) { 17 }
+    else if matches!(slot, 27 | 28) { 8 }
+    else if matches!(slot, 46 | 47) {
+        if a >= 32 { return BAD7; }
+        4
+    } else { return UNSUPPORTED };
+    let hr = span7(head, at, ready, words * 4);
+    if hr != OK { return hr; }
+    match slot {
+        3 => caps7(at, get(row + DEVICE_TYPE)),
+        11 => install7(head, row, a, at, 0),
+        12 => answer(at, if legacy && a == 3 { live + PROJ7 } else { map7(live, a) }, 16),
+        13 => {
+            let w = input(at, 2);
+            let h = input(at, 3);
+            if w == 0 || h == 0 || !fits_port7(target, input(at, 0), input(at, 1), w, h) {
+                return BAD7;
+            }
+            load_fields(live + VIEWPORT, at, 6, 4, true, false);
+        }
+        14 => {
+            if legacy && a == 3 {
+                load_fields(live + TMP7, at, 16, 0, false, false);
+                product7(live + TMP7 + 16, live + PROJ7, live + TMP7);
+                copy_nonoverlapping(word(live + TMP7 + 16), word(live + PROJ7), 16);
+                viewport7(head, row);
+            } else {
+                multiply(at, map7(live, a));
+            }
+            put(live + KEYS7, get(live + KEYS7) | (1 << a));
+        }
+        15 => answer(at, live + VIEWPORT, 6),
+        16 => material7(live, at, false),
+        17 => answer(at, live + MATERIAL, 17),
+        27 => load_fields(live + CLIP_STATUS, at, 8, 2, true, false),
+        28 => answer(at, live + CLIP_STATUS, 8),
+        46 => load_fields(live + PLANES + 4 * a, at, 4, 0, true, false),
+        _ => answer(at, live + PLANES + 4 * a, 4),
+    }
+    OK
+}
+
+// First-generation handle methods grouped by namespace. A viewport here already belongs
+// to this device. While executing, its projection replaces the current one's temporarily.
+#[no_mangle]
+pub unsafe extern "C" fn legacy7(
+    head: u32, id: u32, op: u32, key: u32, value: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 || get(row + BEHAVIOUR) == 7 { return BAD7; }
+    let at = address(lo, hi);
+    let live = row + LIVE;
+    if op == 1 || op == 2 {
+        if !(1..=8).contains(&key) { return BAD7; }
+        if op == 2 { return scalar7(head, at, ready, get(live + LS7 + key)); }
+        light_state7(row, key, value);
+        return OK;
+    }
+    if op == 3 {
+        let hr = span7(head, at, ready, 24);
+        if hr != OK { return hr; }
+        if input(at, 0) != 24 { return BAD7; }
+        answer(at + 4, live + STATS7, 5);
+        return OK;
+    }
+    if op == 34 || op == 45 {
+        let lamps = op == 45;
+        if lamps && locate7(head, row, PORT7, key) == 0 { return BAD7; }
+        let hr = span7(head, at, ready, 4);
+        if hr != OK { return hr; }
+        let from = if lamps && value == 1 { input(at, 0) } else { key };
+        let mut take = value == 2;
+        let mut result = 0;
+        let mut n = get(list7(head, live, if lamps { LAMP7 } else { PORT7 }));
+        while n != 0 {
+            let p = body(head, object_row(head, n));
+            n = get(p + LINK7);
+            if lamps && get(p + 29) != key { continue; }
+            if take || value == 4 { result = p; }
+            if take { break; }
+            take = value == 1 && get(p) == from;
+        }
+        if result == 0 { return BAD7; }
+        output(at, 0, get(result));
+        return OK;
+    }
+    if op == 35 {
+        if key == 0 || locate7(head, row, PORT7, key) == 0 { return BAD7; }
+        put(live + PORT_ID7, key);
+        viewport7(head, row);
+        return OK;
+    }
+    if op == 36 {
+        let current = get(live + PORT_ID7);
+        if current == 0 { return DD7 + 775; }
+        return scalar7(head, at, ready, current);
+    }
+    if matches!(op, 37..=39) {
+        if key == 0 || locate7(head, row, PORT7, key) == 0 { return BAD7; }
+        let mut lamp = locate7(head, row, LAMP7, value);
+        if op == 39 {
+            if lamp == 0 || get(lamp + 29) != key { return DD7 + 752; }
+            erase7(head, row, LAMP7, value);
+            return OK;
+        }
+        if op == 37 && lamp != 0 { return DD7 + 751; }
+        if op == 38 && (lamp == 0 || get(lamp + 29) != key) { return DD7 + 752; }
+        let hr = span7(head, at, ready, 4);
+        if hr != OK { return hr; }
+        let size = input(at, 0);
+        if !matches!(size, 76 | 80) { return BAD7; }
+        let hr = span7(head, at, ready, size);
+        if hr != OK { return hr; }
+        let ty = input(at, 1);
+        if !(1..=5).contains(&ty) { return BAD7; }
+        if lamp == 0 {
+            lamp = push7(head, row, LAMP7, value);
+            if lamp == 0 { return OUT_OF_MEMORY; }
+        }
+        let flags = if size == 80 { input(at, 19) } else { 1 };
+        put(lamp + ENABLED, flags & 1);
+        put(lamp + 29, key);
+        let light = lamp + LIGHT;
+        put(light, if ty == 4 { 3 } else if ty == 5 { 2 } else { ty });
+        load_fields(light + 1, at + 8, 4, 0, true, false);
+        clear(light + 5, 8);
+        if flags & 2 == 0 { copy_nonoverlapping(word(light + 1), word(light + 5), 4); }
+        load_fields(light + 13, at + 24, 13, 0, true, false);
+        if ty == 4 {
+            for k in 0..3 { put(light + 16 + k, get(light + 13 + k) ^ OBJECT_BIT); }
+        }
+        return OK;
+    }
+    if !matches!(op, 10..=14 | 20..=24 | 30..=33 | 40..=44) { return UNSUPPORTED; }
+    let kind = (LAMP7 + op / 10).min(PORT7);
+    if matches!(op, 10 | 20 | 24 | 30) {
+        let hr = span7(head, at, ready, 4);
+        if hr != OK { return hr; }
+        let mut source = 0;
+        if op == 24 {
+            let material = locate7(head, row, MAT7, key);
+            if material == 0 { return BAD7; }
+            source = get(material + SOURCE_MAT7);
+            let mut n = get(list7(head, live, MAT7));
+            while n != 0 {
+                let p = body(head, object_row(head, n));
+                if get(p + SOURCE_MAT7) == source && get(p + REQUESTER7) == id {
+                    output(at, 0, get(p));
+                    return OK;
+                }
+                n = get(p + LINK7);
+            }
+        }
+        let next = if shared7(kind) { objects(head) + SERIALS7 + (kind - MATRIX7) }
+            else { live + NEXT7 + (kind - LAMP7) };
+        let token = get(next);
+        if token == 0 { return OUT_OF_MEMORY; }
+        let p = push7(head, row, kind, token);
+        if p == 0 { return OUT_OF_MEMORY; }
+        if kind == MATRIX7 { identity(u64::from(p + 1) * 4); }
+        if op == 24 { put(p + SOURCE_MAT7, source); }
+        put(next, token.wrapping_add(1));
+        output(at, 0, token);
+        return OK;
+    }
+    let p = locate7(head, row, kind, key);
+    if p == 0 {
+        if op == 11 { return DD7 + 732; }
+        if op == 12 { return DD7 + 733; }
+        if op == 13 { return DD7 + 731; }
+        return BAD7;
+    }
+    if op == 43 {
+        if locate7(head, row, MAT7, value) == 0 { return BAD7; }
+        put(p + 12, value);
+        return OK;
+    }
+    if op == 44 {
+        let hr = span7(head, at, ready, 8);
+        if hr != OK { return hr; }
+        output(at, 0, get(p + 12));
+        output(at, 1, u32::from(get(p + 12) != 0));
+        return OK;
+    }
+    if op == 42 {
+        if get(p + 1) == 0 { return DD7 + 773; }
+        let hr = span7(head, at, ready, 64);
+        if hr != OK { return hr; }
+        let tmp = live + TMP7;
+        let clip = live + WV7;
+        clip_volume7(p, clip);
+        product7(tmp, map7(live, 1), map7(live, 2));
+        product7(tmp + 16, tmp, live + PROJ7);
+        product7(tmp, tmp + 16, clip);
+        answer(at, tmp, 16);
+        return OK;
+    }
+    if op % 10 == 3 {
+        if kind == MAT7 {
+            release_material7(head, row, get(p + SOURCE_MAT7));
+            return OK;
+        }
+        if kind == PORT7 && get(live + PORT_ID7) == key {
+            put(live + PORT_ID7, 0);
+        }
+        if kind == PORT7 {
+            let mut n = get(list7(head, live, LAMP7));
+            while n != 0 {
+                let lamp = body(head, object_row(head, n));
+                n = get(lamp + LINK7);
+                if get(lamp + 29) == key { erase7(head, row, LAMP7, get(lamp)); }
+            }
+        }
+        erase7(head, row, kind, key);
+        return OK;
+    }
+    if op == 14 {
+        if !key7(value) { return BAD7; }
+        install7(head, row, value, u64::from(p + 1) * 4, key);
+        return OK;
+    }
+    let words = if kind == MATRIX7 { 16 } else if kind == MAT7 { 19 } else { 11 };
+    let hr = span7(head, at, ready, words * 4);
+    if hr != OK { return hr; }
+    if op == 31 || op == 40 {
+        let target = image7(head, get(row + TARGETS));
+        if get(row + BEHAVIOUR) >= 2 && !fits_port7(target, input(at, 1), input(at, 2),
+            input(at, 3), input(at, 4)) { return BAD7; }
+        put(p + 1, 1);
+        load_fields(p + 2, at + 4, 10, 4, true, false);
+        for axis in 0..2 {
+            let mut extent = real8(get(p + 8 + axis));
+            let mut origin = real8(get(p + 6 + axis));
+            if op == 40 {
+                extent = if origin == 0.0 { 0.0 } else { f64::from(get(p + 4 + axis)) / origin };
+                origin = if axis == 0 { 0.0 - extent / 2.0 } else { extent / 2.0 };
+                put(p + 6 + axis, (origin as f32).to_bits());
+                put(p + 8 + axis, (extent as f32).to_bits());
+            }
+            store7(p + 13, axis, origin);
+            store7(p + 13, axis + 2, extent);
+        }
+        if op == 40 {
+            put(p + 10, 0);
+            put(p + 11, ONE7);
+        }
+        if get(live + PORT_ID7) == key { viewport7(head, row); }
+    } else if op == 32 || op == 41 {
+        if get(p + 1) == 0 { return DD7 + 773; }
+        output(at, 0, 44);
+        answer(at + 4, p + 2, 10);
+        if op == 41 {
+            for axis in 0..2 {
+                let scale = f64::from(get(p + 4 + axis)) / double7(p + 13, 2 + axis);
+                output(at, 5 + axis, (scale as f32).to_bits());
+            }
+            let right = double7(p + 13, 0) + double7(p + 13, 2);
+            output(at, 7, (right as f32).to_bits());
+            output(at, 8, get(p + 7));
+            output(at, 9, 0);
+            output(at, 10, ONE7);
+        }
+    } else if op % 10 == 2 {
+        answer(at, p + 1, words);
+    } else {
+        load_fields(p + 1, at, words, 0, false, false);
+        if kind == MATRIX7 { update_matrix7(head, row, p); }
+    }
+    OK
+}
+
+// Vertex and execute buffers occupy the same interval index as 8/9 resources.
+const CAPS7: u32 = 3;
+const FVF7: u32 = 4;
+const COUNT7: u32 = 5;
+const LOCK7: u32 = 6;
+const CLIP7: u32 = 7;
+const DATA7: u32 = 8;
+
+fn weights7(fvf: u32) -> u32 {
+    (fvf & 14).saturating_sub(4) >> 1
+}
+
+// JavaScript masks the shift count, even for the nonstandard ninth to fifteenth set.
+fn field7(fvf: u32, index: u32) -> u32 {
+    let pos = fvf & 14;
+    let fourth = pos == 4 || (pos == 2 && fvf & 0x4000 != 0);
+    let mut offset = 12 + 4 * (u32::from(fourth) + weights7(fvf));
+    if index == 0 { return offset; }
+    for k in 1..=3 {
+        if k == 2 && fvf & 32 != 0 { offset += 4; }
+        if fvf & (8 << (k + u32::from(k != 1))) != 0 {
+            let bytes = if k == 1 { 12 } else { 4 };
+            if index == k { return (offset << 16) | bytes; }
+            offset += bytes;
+        }
+    }
+    for k in 0..((fvf >> 8) & 15) {
+        let size = (fvf.wrapping_shr(16 + 2 * k).wrapping_add(1) & 3) * 4 + 4;
+        if index == 4 + k { return (offset << 16) | size; }
+        offset += size;
+    }
+    if index == 19 { offset } else { 0 }
+}
+
+unsafe fn buffer_page7(head: u32, row: u32, number: u32, kind: u32) -> u32 {
+    if kind != VB7 && kind != EXEC7 { return 0; }
+    let p = page7(head, get(row), number, kind);
+    if p == 0 || get(object_row(head, number) + REFS) == 0 || get(row + CHAIN) == 0
+        || get(p + LOCK7) > 1 || get(p + CLIP7) > 1 { return 0; }
+    let span = get(p + SPAN);
+    let base = pair(p);
+    if base == 0 || span == 0 || base.saturating_add(u64::from(span)) > memory_bytes()
+        || overlaps(base, span, u64::from(head) * 4, get(head + WORDS) * 4) { return 0; }
+    let table = objects(head) + RANGES;
+    let at = lower_bound(table, base);
+    if at == table + 1 + get(table) * 4 || pair(at) != base || get(at + 2) != span
+        || get(at + 3) != number { return 0; }
+    if kind == VB7 {
+        let count = get(p + COUNT7);
+        let fvf = get(p + FVF7);
+        if !(1..=65536).contains(&count) || fvf & 14 == 0 || count * field7(fvf, 19) != span {
+            return 0;
+        }
+    } else if get(p + DATA7) != 48 { return 0; }
+    p
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn make_buffer7(
+    head: u32, id: u32, execute: u32, caps: u32, fvf: u32, count: u32,
+    low: u32, high: u32, capacity: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 || execute > 1 || (execute != 0 && fvf != 0) { return BAD7; }
+    if execute == 0 && fvf & 14 == 0 { return DD7 + 2048; }
+    if count == 0 { return BAD7; }
+    if execute == 0 && count > 65536 { return DD7 + 2085; }
+    let bytes = if execute == 0 { count * field7(fvf, 19) } else { count };
+    let out = address(lo, hi);
+    let base = address(low, high);
+    let hr = span7(head, out, ready, 4);
+    if hr == BAD7 || get(objects(head) + RANGES) >= OBJECTS || (base != 0
+        && (!range7(head, base, u64::from(bytes)) || overlaps(out, 4, base, bytes))) {
+        return BAD7;
+    }
+    if hr != OK { return hr; }
+    if base == 0 || capacity < bytes { return short7(u64::from(bytes)); }
+    let kind = if execute != 0 { EXEC7 } else { VB7 };
+    let entry = reserve(head, row, kind, 0, PAGE_WORDS, false);
+    if entry == 0 { return OUT_OF_MEMORY; }
+    let p = body(head, entry);
+    clear(p, PAGE_WORDS);
+    put(p, low);
+    put(p + 1, high);
+    put(p + SPAN, bytes);
+    put(p + CAPS7, caps);
+    put(p + FVF7, fvf);
+    put(p + COUNT7, count);
+    if execute != 0 { put(p + DATA7, 48); }
+    put(row + CHAIN, get(row + CHAIN) + 1);
+    insert_range(head, p, get(entry));
+    output(out, 0, get(entry));
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn buffer7(
+    head: u32, id: u32, number: u32, slot: u32, flags: u32,
+    lo: u32, hi: u32, ready: u32, size_lo: u32, size_hi: u32, available: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 { return BAD7; }
+    let entry = object_row(head, number);
+    let kind = get(entry + KIND);
+    let p = buffer_page7(head, row, number, kind);
+    if p == 0 { return BAD7; }
+    let at = address(lo, hi);
+    if slot == 1 { return add_ref(entry); }
+    if slot == 2 {
+        let refs = release(entry);
+        if refs == 0 {
+            remove_range(head, p);
+            retire(head, entry);
+            put(row + CHAIN, get(row + CHAIN) - 1);
+            release7(head, row);
+        }
+        return refs;
+    }
+    let locked = get(p + LOCK7) != 0;
+    let ptr = guest_width(head);
+    if kind == EXEC7 {
+        if slot == 3 { return DD7 + 5; }
+        if slot == 5 {
+            if !locked { return DD7 + 715; }
+            put(p + LOCK7, 0);
+            return OK;
+        }
+        if !matches!(slot, 4 | 6 | 7) { return UNSUPPORTED; }
+        let hr = span7(head, at, ready, if slot == 4 { 16 + ptr } else { 48 });
+        if hr != OK { return hr; }
+        if slot == 4 {
+            if locked { return DD7 + 714; }
+            let guest = guest_bits(head, ptr, pair(p), get(p + SPAN));
+            if guest == 0 { return BAD7; }
+            output(at, 1, 7);
+            output(at, 2, get(p + CAPS7));
+            output(at, 3, get(p + SPAN));
+            pointer(at + 16, guest, ptr);
+            put(p + LOCK7, 1);
+        } else if slot == 6 {
+            if input(at, 0) != 48 { return BAD7; }
+            load_fields(p + DATA7, at, 12, 0, false, false);
+        } else {
+            answer(at, p + DATA7, 12);
+        }
+        return OK;
+    }
+    match slot {
+        3 => {
+            let size = address(size_lo, size_hi);
+            let hr = span7(head, at, ready, ptr);
+            let result = if size == 0 { OK } else { span7(head, size, available, 4) };
+            if result == BAD7 || (size != 0 && overlaps(at, ptr, size, 4)) { return BAD7; }
+            if hr != OK { return hr; }
+            if result != OK { return result; }
+            let guest = guest_bits(head, ptr, pair(p), get(p + SPAN));
+            if guest == 0 { return BAD7; }
+            pointer(at, guest, ptr);
+            if size != 0 { output(size, 0, get(p + SPAN)); }
+            if !locked {
+                put(p + LOCK7, 1);
+                let discard = flags & (NO_OVERWRITE | DISCARD) == DISCARD;
+                put(p + DATA7, (flags & (NO_OVERWRITE | 16)) | (u32::from(discard) << 13));
+            }
+        }
+        4 => put(p + LOCK7, 0),
+        6 => {
+            let hr = span7(head, at, ready, 16);
+            if hr != OK { return hr; }
+            answer(at + 4, p + CAPS7, 3);
+        }
+        7 => put(p + CAPS7, get(p + CAPS7) | OBJECT_BIT),
+        9 => {
+            let hr = span7(head, at, ready, 12);
+            if hr != OK { return hr; }
+            output(at, 0, get(p + LOCK7));
+            output(at, 1, get(p + CLIP7));
+            output(at, 2, get(p + DATA7));
+        }
+        _ => return UNSUPPORTED,
+    }
+    OK
+}
+
+// ProcessVertices accumulates doubles, including the world-view products. Only the
+// projection result written to the vertex and the final packed colours lose precision.
+#[target_feature(enable = "simd128")]
+unsafe fn root7(value: f64) -> f64 {
+    wasm::f64x2_extract_lane::<0>(wasm::f64x2_sqrt(wasm::f64x2_splat(value)))
+}
+
+unsafe fn length7(x: f64, y: f64, z: f64) -> f64 {
+    root7(x * x + y * y + z * z)
+}
+
+unsafe fn unit7(x: f64, y: f64, z: f64) -> f64 {
+    let n = length7(x, y, z);
+    if n < 1e-8 { 1e-8 } else { n }
+}
+
+unsafe fn hypot7(x: f64, y: f64, z: f64) -> f64 {
+    let scale = x.abs().max(y.abs()).max(z.abs());
+    if scale == 0.0 || !scale.is_finite() { return scale; }
+    let a = x / scale;
+    let b = y / scale;
+    let c = z / scale;
+    let sum = a * a + b * b;
+    scale * root7(sum + (c * c - ((sum - a * a) - b * b)))
+}
+
+// Reduce to half a binary exponent. Splitting ln(2) keeps the low bits of the remainder.
+fn exp7(x: f64) -> f64 {
+    if x > 709.782712893384 { return f64::INFINITY; }
+    if x < -745.1332191019411 { return 0.0; }
+    let k = (x * core::f64::consts::LOG2_E + if x < 0.0 { -0.5 } else { 0.5 }) as i32;
+    let n = f64::from(k);
+    let r = (x - n * 0.6931471803691238) - n * 1.9082149292705877e-10;
+    let mut value = 1.0;
+    for i in (1..=15).rev() { value = 1.0 + value * r / f64::from(i); }
+    let power = k.clamp(-1022, 1023);
+    value * f64::from_bits(((power + 1023) as u64) << 52)
+        * f64::from_bits(((k - power + 1023) as u64) << 52)
+}
+
+fn pow7(mut x: f64, y: f64) -> f64 {
+    if y == 0.0 { return 1.0; }
+    if x.is_nan() || y.is_nan() { return f64::NAN; }
+    if y == 1.0 { return x; }
+    if y == 2.0 { return x * x; }
+    if x == 0.0 || x == f64::INFINITY {
+        return if y > 0.0 { x } else { 1.0 / x };
+    }
+    if x < 0.0 { return f64::NAN; }
+    let mut exponent = 0;
+    if x < f64::MIN_POSITIVE {
+        x *= 18014398509481984.0;
+        exponent = -54;
+    }
+    exponent += (x.to_bits() >> 52) as i32 - 1023;
+    let mut m = f64::from_bits((x.to_bits() & ((1u64 << 52) - 1)) | (1023u64 << 52));
+    if m > core::f64::consts::SQRT_2 { m *= 0.5; exponent += 1; }
+    let t = (m - 1.0) / (m + 1.0);
+    let mut sum = 0.0;
+    for i in (0..=11).rev() { sum = 1.0 / f64::from(2 * i + 1) + t * t * sum; }
+    exp7(y * (2.0 * t * sum + f64::from(exponent) * core::f64::consts::LN_2))
+}
+
+// The angle comes from one float. For large angles retain the fractional turns by
+// multiplying its 24-bit significand by successive words of 1/(4*pi).
+fn cone_cos7(bits: u32) -> f64 {
+    let angle = real8(bits).abs() * 0.5;
+    if !angle.is_finite() { return f64::NAN; }
+    let mut x = angle;
+    if angle > core::f64::consts::PI {
+        let exponent = ((bits >> 23) & 255) as i32 - 127;
+        let m = u64::from((bits & 0x7fffff) | 0x800000);
+        // 2/pi in base 2^32, with an extra shift of three for the half angle in turns.
+        let mut carry = 0;
+        let mut fraction = 0u64;
+        macro_rules! digit {
+            ($i:literal, $value:literal) => {{
+                let product = m * $value + carry;
+                carry = product >> 32;
+                let shift = 64 + exponent - 26 - 32 * $i;
+                let low = product & 0xffffffff;
+                if (0..64).contains(&shift) { fraction |= low << shift; }
+                if (-32..0).contains(&shift) { fraction |= low >> -shift; }
+            }};
+        }
+        digit!(7, 0xfe5163ab);
+        digit!(6, 0x3c439041);
+        digit!(5, 0xdb629599);
+        digit!(4, 0xf534ddc0);
+        digit!(3, 0xfc2757d1);
+        digit!(2, 0x4e441529);
+        digit!(1, 0xa2f9836e);
+        let shift = 64 + exponent - 26;
+        if shift < 64 { fraction |= carry << shift; }
+        x = (fraction as i64 as f64).abs() * (core::f64::consts::TAU / 18446744073709551616.0);
+    }
+    let negative = x > core::f64::consts::FRAC_PI_2;
+    if negative { x = (core::f64::consts::PI - x) + 1.2246467991473532e-16; }
+    let mut sum = 1.0;
+    for i in (1..=13).rev() {
+        sum = 1.0 - x * x * sum / f64::from(2 * i * (2 * i - 1));
+    }
+    if negative { -sum } else { sum }
+}
+
+unsafe fn double7(p: u32, i: u32) -> f64 {
+    read_unaligned(word(p + i * 2).cast::<f64>())
+}
+
+unsafe fn store7(p: u32, i: u32, value: f64) {
+    write_unaligned(word(p + i * 2).cast::<f64>(), value);
+}
+
+unsafe fn inverse7(live: u32, matrix: u32, out: u32, legacy: bool) -> bool {
+    let p = live + INVERT7;
+    for i in 0..16 {
+        let row = i / 4;
+        let col = i % 4;
+        if legacy {
+            store7(out, i, double7(matrix, col * 4 + row));
+        } else {
+            store7(p, row * 8 + col, double7(matrix, i));
+            store7(p, row * 8 + col + 4, if col == row { 1.0 } else { 0.0 });
+        }
+    }
+    if legacy { return true; }
+    for col in 0..4 {
+        let base = col * 8;
+        let mut pivot = base;
+        for row in col + 1..4 {
+            if double7(p, row * 8 + col).abs() > double7(p, pivot + col).abs() {
+                pivot = row * 8;
+            }
+        }
+        let divisor = double7(p, pivot + col);
+        if divisor.abs() < 1e-12 { return false; }
+        for i in 0..8 {
+            let value = double7(p, pivot + i);
+            store7(p, pivot + i, double7(p, base + i));
+            store7(p, base + i, value / divisor);
+        }
+        for row in 0..4 {
+            if row == col { continue; }
+            let factor = double7(p, row * 8 + col);
+            for i in 0..8 {
+                let v = double7(p, row * 8 + i) - factor * double7(p, base + i);
+                store7(p, row * 8 + i, v);
+            }
+        }
+    }
+    for i in 0..16 { store7(out, i, double7(p, i / 4 * 8 + 4 + i % 4)); }
+    true
+}
+
+unsafe fn view_light7(live: u32, p: u32, axis: u32, w: f64) -> f64 {
+    project8(map7(live, 2) - 1, axis, real8(get(p)), real8(get(p + 1)), real8(get(p + 2)), w)
+}
+
+unsafe fn illuminate7(
+    live: u32, light: u32, legacy: bool, px: f64, py: f64, pz: f64,
+    nx: f64, ny: f64, nz: f64, ex: f64, ey: f64, ez: f64,
+) {
+    let ty = get(light);
+    let dx = view_light7(live, light + 16, 0, 0.0);
+    let dy = view_light7(live, light + 16, 1, 0.0);
+    let dz = view_light7(live, light + 16, 2, 0.0);
+    let len = unit7(dx, dy, dz);
+    let mut x = -dx / len;
+    let mut y = -dy / len;
+    let mut z = -dz / len;
+    let mut scale = 1.0;
+    if ty != 3 {
+        x = view_light7(live, light + 13, 0, 1.0) - px;
+        y = view_light7(live, light + 13, 1, 1.0) - py;
+        z = view_light7(live, light + 13, 2, 1.0) - pz;
+        let distance = length7(x, y, z);
+        let divisor = if distance < 1e-8 { 1e-8 } else { distance };
+        x /= divisor;
+        y /= divisor;
+        z /= divisor;
+        let range = real8(get(light + 19));
+        scale = 0.0;
+        if distance <= range {
+            let t = if legacy { (range - distance) / range } else { distance };
+            let d = real8(get(light + 21)) + real8(get(light + 22)) * t
+                + real8(get(light + 23)) * t * t;
+            scale = if legacy { d } else if d <= 0.0 { 1.0 } else { 1.0 / d };
+        }
+        if ty == 2 {
+            let rho = -(dx / len * x + dy / len * y + dz / len * z);
+            let inner = cone_cos7(get(light + 24));
+            let outer = cone_cos7(get(light + 25));
+            scale *= if rho > inner { 1.0 } else if rho <= outer { 0.0 }
+                else { pow7((rho - outer) / (inner - outer), real8(get(light + 20))) };
+        }
+    }
+    let dot = nx * x + ny * y + nz * z;
+    let lambert = (if dot < 0.0 { 0.0 } else { dot }) * scale;
+    let mut specular = 0.0;
+    if get(live + 29) != 0 {
+        let half = unit7(x + ex, y + ey, z + ez);
+        let cosine = nx * ((x + ex) / half) + ny * ((y + ey) / half) + nz * ((z + ez) / half);
+        specular = pow7(if cosine < 0.0 { 0.0 } else { cosine }, real8(get(live + POWER7))) * scale;
+    }
+    let sums = live + TERMS7;
+    for k in 0..3 {
+        store7(sums, k, double7(sums, k) + real8(get(light + 9 + k)) * scale);
+        store7(sums, k + 3, double7(sums, k + 3) + real8(get(light + 1 + k)) * lambert);
+        store7(sums, k + 6, double7(sums, k + 6) + real8(get(light + 5 + k)) * specular);
+    }
+}
+
+unsafe fn fog7(live: u32, x: f64, y: f64, z: f64, alpha: f64) -> f64 {
+    let mode = get(live + 140);
+    if get(live + 28) == 0 || !(1..=3).contains(&mode) { return alpha; }
+    let d = if get(live + 48) != 0 { hypot7(x, y, z) } else { z };
+    let start = real8(get(live + 36));
+    let end = real8(get(live + 37));
+    let t = real8(get(live + 38)) * d;
+    if mode == 1 { exp7(-t) } else if mode == 2 { exp7(-(t * t)) }
+    else if end != start { (end - d) / (end - start) }
+    else if d < end { 1.0 } else { 0.0 }
+}
+
+fn byte7(value: f64) -> u32 {
+    if value >= 1.0 { return 255; }
+    let scaled = value * 255.0;
+    let whole = scaled as u32;
+    whole + u32::from(scaled - f64::from(whole) >= 0.5)
+}
+
+unsafe fn lit7(
+    head: u32, live: u32, legacy: bool, first: u64, second: u64,
+    x: f64, y: f64, z: f64, w: f64, nx: f64, ny: f64, nz: f64,
+) -> u64 {
+    let norm = if get(live + 143) != 0 { unit7(nx, ny, nz) } else { 1.0 };
+    let divisor = if w == 0.0 { 1.0 } else { w };
+    let px = x / divisor;
+    let py = y / divisor;
+    let pz = z / divisor;
+    let local = get(live + 142) != 0;
+    let eye = unit7(px, py, pz);
+    let sums = live + TERMS7;
+    clear(sums, 18);
+    let mut n = get(list7(head, live, LAMP7));
+    let mut used = 0;
+    while n != 0 {
+        let p = body(head, object_row(head, n));
+        n = get(p + LINK7);
+        if get(p + ENABLED) == 0 { continue; }
+        if legacy {
+            if get(p + 29) != 0 && get(p + 29) != get(live + PORT_ID7) { continue; }
+            if used == 8 { break; }
+            if (get(p + LIGHT + 1) | get(p + LIGHT + 2) | get(p + LIGHT + 3)) & 0x7fffffff == 0 {
+                continue;
+            }
+            used += 1;
+        }
+        illuminate7(live, p + LIGHT, legacy, px, py, pz, nx / norm, ny / norm, nz / norm,
+            if local { -px / eye } else { 0.0 }, if local { -py / eye } else { 0.0 },
+            if local { -pz / eye } else { -1.0 });
+    }
+    let mut diffuse = byte7(colour8(live, 0, 3, first, second)) << 24;
+    let mut specular = byte7(fog7(live, x, y, z, colour8(live, 1, 3, first, second))) << 24;
+    for k in 0..3 {
+        let ambient = channel8(get(live + 139), k) + double7(sums, k);
+        let colour = colour8(live, 3, k, first, second)
+            + colour8(live, 2, k, first, second) * ambient
+            + colour8(live, 0, k, first, second) * double7(sums, k + 3);
+        diffuse |= byte7(colour) << (16 - k * 8);
+        let high = colour8(live, 1, k, first, second) * double7(sums, k + 6);
+        specular |= byte7(high) << (16 - k * 8);
+    }
+    address(diffuse, if get(live + 29) != 0 { specular } else { 0 })
+}
+
+unsafe fn blend7(fvf: u32, blend: u32) -> u32 {
+    if !(1..=3).contains(&blend) { return 0; }
+    let carried = weights7(fvf);
+    if carried == 0 { blend } else { blend.min(carried) }
+}
+
+unsafe fn source7(live: u32, index: u32, vertex: u32) -> u64 {
+    let p = live + STREAM7 + 3 * index;
+    pair(p) + u64::from(get(p + 2)) * u64::from(vertex)
+}
+
+unsafe fn streams7(live: u32, fvf: u32, base: u64, table: u64) {
+    for index in 0..19 {
+        let p = live + STREAM7 + 3 * index;
+        let field = field7(fvf, index);
+        if field == 0 {
+            clear(p, 3);
+        } else if table != 0 {
+            load_fields(p, table + u64::from(index * 16), 3, 0, false, false);
+        } else {
+            let at = base + u64::from(field >> 16);
+            put(p, at as u32);
+            put(p + 1, (at >> 32) as u32);
+            put(p + 2, field7(fvf, 19));
+        }
+    }
+}
+
+unsafe fn carried7(m: u32, i: u32, x: f64, y: f64, z: f64) -> f64 {
+    x * double7(m, i) + y * double7(m, i + 4) + z * double7(m, i + 8) + double7(m, i + 12)
+}
+
+unsafe fn normal7(m: u32, i: u32, x: f64, y: f64, z: f64) -> f64 {
+    x * double7(m, i) + y * double7(m, i + 1) + z * double7(m, i + 2)
+}
+
+unsafe fn project7(
+    head: u32, row: u32, fvf: u32, base: u64, table: u64, dest: u64, format: u32,
+    count: u32, op: u32, flags: u32, trailing: bool, reverse: bool,
+) {
+    let live = row + LIVE;
+    let legacy = get(row + BEHAVIOUR) != 7;
+    let material = if legacy { locate7(head, row, MAT7, get(live + LS7 + 1)) } else { 0 };
+    if material != 0 { material7(live, u64::from(material + 1) * 4, true); }
+    let lighting = op & 0x400 != 0
+        && if legacy { material != 0 } else { get(live + 137) != 0 };
+    let copying = flags & 1 == 0;
+    let weights = blend7(fvf, get(live + 151));
+    let view = map7(live, 2) - 1;
+    let projection = map7(live, 3) - 1;
+    let mut normals = 0;
+    for k in 0..=weights {
+        let m = live + WV7 + 32 * k;
+        let world = map7(live, if k == 0 { 1 } else { 3 + k }) - 1;
+        for i in 0..16 { store7(m, i, product8(world, view, i)); }
+        if lighting && inverse7(live, m, live + NORMAL7 + 32 * k, legacy) {
+            normals |= 1 << k;
+        }
+    }
+    let vp = live + VIEWPORT;
+    let near = real8(get(vp + 4));
+    let far = real8(get(vp + 5));
+    let range = if far > near { far - near } else { 0.001 };
+    let stride = field7(format, 19);
+    let diffuse = field7(format, 2);
+    let specular = field7(format, 3);
+    streams7(live, fvf, base, table);
+    let mut last = 0;
+    for step in 0..count {
+        let k = if reverse { count - step - 1 } else { step };
+        let at = source7(live, 0, k);
+        let x = real8(input(at, 0));
+        let y = real8(input(at, 1));
+        let z = real8(input(at, 2));
+        let normal = source7(live, 1, k);
+        let a = if lighting && normal != 0 { real8(input(normal, 0)) } else { 0.0 };
+        let b = if lighting && normal != 0 { real8(input(normal, 1)) } else { 0.0 };
+        let c = if lighting && normal != 0 { real8(input(normal, 2)) } else { 0.0 };
+        let mut cx = 0.0;
+        let mut cy = 0.0;
+        let mut cz = 0.0;
+        let mut cw = 0.0;
+        let mut nx = 0.0;
+        let mut ny = 0.0;
+        let mut nz = 0.0;
+        let mut sum = 0.0;
+        for i in 0..=weights {
+            let share = if i == weights { 1.0 - sum } else { real8(input(at, 3 + i)) };
+            sum += share;
+            let m = live + WV7 + 32 * i;
+            cx += share * carried7(m, 0, x, y, z);
+            cy += share * carried7(m, 1, x, y, z);
+            cz += share * carried7(m, 2, x, y, z);
+            cw += share * carried7(m, 3, x, y, z);
+            if normals & (1 << i) != 0 {
+                let inv = live + NORMAL7 + 32 * i;
+                nx += share * normal7(inv, 0, a, b, c);
+                ny += share * normal7(inv, 4, a, b, c);
+                nz += share * normal7(inv, 8, a, b, c);
+            }
+        }
+        let rhw = 1.0 / project8(projection, 3, cx, cy, cz, cw);
+        let dx = f64::from(get(vp)) + (1.0 + project8(projection, 0, cx, cy, cz, cw) * rhw)
+            * f64::from(get(vp + 2)) / 2.0;
+        let dy = f64::from(get(vp + 1)) + (1.0 - project8(projection, 1, cx, cy, cz, cw) * rhw)
+            * f64::from(get(vp + 3)) / 2.0;
+        let dz = near + project8(projection, 2, cx, cy, cz, cw) * rhw * range;
+        let first = source7(live, 2, k);
+        let second = source7(live, 3, k);
+        let colours = if lighting {
+            lit7(head, live, legacy, first, second, cx, cy, cz, cw, nx, ny, nz)
+        } else {
+            address(if first == 0 { u32::MAX } else { input(first, 0) },
+                if second == 0 { 0 } else { input(second, 0) })
+        };
+        let out = dest + u64::from(k * stride);
+        output(out, 0, (dx as f32).to_bits());
+        output(out, 1, (dy as f32).to_bits());
+        output(out, 2, (dz as f32).to_bits());
+        if format & 14 == 4 { output(out, 3, (rhw as f32).to_bits()); }
+        if k + 1 == count { last = (rhw as f32).to_bits(); }
+        if lighting || copying {
+            if diffuse != 0 { output(out + u64::from(diffuse >> 16), 0, colours as u32); }
+            if specular != 0 {
+                output(out + u64::from(specular >> 16), 0, (colours >> 32) as u32);
+            }
+        }
+        if copying {
+            for j in 1..4 + ((format >> 8) & 15) {
+                if j == 2 || j == 3 { continue; }
+                let target = field7(format, j);
+                let bytes = (target & 65535).min(field7(fvf, j) & 65535);
+                if bytes != 0 {
+                    let from = source7(live, j, k);
+                    let to = out + u64::from(target >> 16);
+                    core::ptr::copy(from as *const u8, to as *mut u8, bytes as usize);
+                }
+            }
+        }
+    }
+    if trailing && count != 0 { output(dest + u64::from(count * stride), 0, last); }
+}
+
+// Stream descriptors are split address, byte stride and resident prefix. Shared read-only
+// streams may interleave. The table, outputs and every live storage remain exclusive.
+unsafe fn check_streams7(
+    head: u32, table: u64, ready: u32, fvf: u32, count: u32, weights: u32,
+    format: u32, flags: u32, lighting: bool, draw: bool, out: u64, length: u64,
+) -> u32 {
+    let fields = 4 + ((fvf >> 8) & 15);
+    let size = fields * 16;
+    let hr = span7(head, table, ready, size);
+    if hr != OK { return hr; }
+    let mut shortage = OK;
+    for i in 0..fields {
+        let mut bytes = field7(fvf, i) & 65535;
+        if i == 0 {
+            if !draw { bytes = 12 + weights * 4; }
+        } else if !draw && (i == 1 || i >= 4) && !(lighting && i == 1) {
+            bytes = if flags & 1 != 0 { 0 } else { bytes.min(field7(format, i) & 65535) };
+        }
+        if bytes == 0 || count == 0 { continue; }
+        let p = table + u64::from(i * 16);
+        let base = address(input(p, 0), input(p, 1));
+        let span = u64::from(count - 1) * u64::from(input(p, 2)) + u64::from(bytes);
+        if !range7(head, base, span) || (base < table + u64::from(size) && base + span > table)
+            || (base < out + length && base + span > out) { return BAD7; }
+        if short_prefix7(input(p, 3), span) && shortage == OK { shortage = short7(span); }
+    }
+    shortage
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn process7(
+    head: u32, id: u32, number: u32, op: u32, index: u32, count: u32, src: u32,
+    start: u32, flags: u32, lo: u32, hi: u32, ready: u32, writable: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 || op & 1 == 0 { return BAD7; }
+    let dest = buffer_page7(head, row, number, VB7);
+    if dest == 0 || index > get(dest + COUNT7) || count > get(dest + COUNT7) - index {
+        return BAD7;
+    }
+    let format = get(dest + FVF7);
+    let stride = field7(format, 19);
+    let trailing = count != 0 && format & 14 != 4 && index + count < get(dest + COUNT7);
+    let end = if count == 0 { 0 } else { (index + count) * stride + 4 * u32::from(trailing) };
+    let table = address(lo, hi);
+    let source = if src == 0 { 0 } else { buffer_page7(head, row, src, VB7) };
+    if src != 0 && (source == 0 || table != 0 || start > get(source + COUNT7)
+        || count > get(source + COUNT7) - start) { return BAD7; }
+    let fvf = if src == 0 { start } else { get(source + FVF7) };
+    if matches!(fvf & 14, 0 | 4) { return BAD7; }
+    let live = row + LIVE;
+    let weights = blend7(fvf, get(live + 151));
+    let mut base = 0;
+    if src == 0 {
+        let hr = check_streams7(head, table, ready, fvf, count, weights, format, flags,
+            op & 0x400 != 0 && (get(row + BEHAVIOUR) != 7 || get(live + 137) != 0),
+            false, 0, 0);
+        if hr != OK { return hr; }
+    } else {
+        let step = field7(fvf, 19);
+        let limit = if count == 0 { 0 } else {
+            (start + count - 1) * step + step.max(12 + weights * 4)
+        };
+        if limit > get(source + SPAN) { return BAD7; }
+        if ready < limit { return short7(u64::from(limit)); }
+        base = pair(source) + u64::from(start * step);
+    }
+    if writable < end { return short7(u64::from(end)); }
+    project7(head, row, fvf, base, table, pair(dest) + u64::from(index * stride), format,
+        count, op, flags, trailing, src == number && index > start);
+    put(dest + CLIP7, u32::from(op & 4 != 0 && get(dest + CAPS7) & 1 == 0));
+    OK
+}
+
+unsafe fn draw_header7(
+    head: u32, row: u32, at: u64, ty: u32, fvf: u32, vertices: u32, indices: u32, clipped: bool,
+) {
+    let live = row + LIVE;
+    if get(live + BY_HANDLE7) != 0 { refresh7(head, row); }
+    output(at, 0, ty);
+    output(at, 1, fvf);
+    output(at, 2, vertices);
+    output(at, 3, indices);
+    output(at, 4, u32::from(clipped));
+    let elements = if indices != 0 { indices } else { vertices };
+    let primitives = if ty == 1 { elements } else if ty == 2 { elements / 2 }
+        else if ty == 3 { elements.saturating_sub(1) } else if ty == 4 { elements / 3 }
+        else { elements.saturating_sub(2) };
+    let k = if ty == 1 { 2 } else if ty <= 3 { 1 } else { 0 };
+    let stats = live + STATS7;
+    put(stats + k, get(stats + k).wrapping_add(primitives));
+    put(stats + 4, get(stats + 4).wrapping_add(vertices));
+}
+
+unsafe fn execute_matrix7(head: u32, row: u32, op: u32, at: u64) {
+    let dst = input(at, 0);
+    let source = locate7(head, row, MATRIX7, input(at, 1));
+    if source == 0 { return; }
+    if op == 6 {
+        if key7(dst) { install7(head, row, dst, u64::from(source + 1) * 4, get(source)); }
+        return;
+    }
+    let p = locate7(head, row, MATRIX7, dst);
+    if p == 0 { return; }
+    if op == 4 {
+        core::ptr::copy(word(source + 1), word(p + 1), 16);
+    } else {
+        let other = locate7(head, row, MATRIX7, input(at, 2));
+        if other == 0 { return; }
+        let tmp = row + LIVE + TMP7;
+        product7(tmp, source + 1, other + 1);
+        copy_nonoverlapping(word(tmp), word(p + 1), 16);
+    }
+    update_matrix7(head, row, p);
+}
+
+unsafe fn index7(at: u64) -> u32 {
+    u32::from(read_unaligned(at as *const u16))
+}
+
+fn operand7(op: u32) -> u32 {
+    // Minimum bytes actually read, in pairs, from POINT through SETSTATUS.
+    if op > 14 { return 0; }
+    ((0x0c08_0464_4464_3220u64 >> (op * 4)) as u32 & 15) * 2
+}
+
+// First visit follows status and branch changes in locals. Only a second visit may write.
+// The caller keeps all input stable through both visits, as for the other device methods.
+#[no_mangle]
+pub unsafe extern "C" fn execute7(
+    head: u32, id: u32, number: u32, viewport: u32, resident: u32, measure: u32,
+    lo: u32, hi: u32, ready_lo: u32, ready_hi: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 || get(row + BEHAVIOUR) == 7 || measure > 1 { return BAD7; }
+    let p = buffer_page7(head, row, number, EXEC7);
+    let port = locate7(head, row, PORT7, viewport);
+    if p == 0 || port == 0 { return BAD7; }
+    if get(p + LOCK7) != 0 { return DD7 + 714; }
+    let out = address(lo, hi);
+    let ready = address(ready_lo, ready_hi);
+    if !range7(head, out, if measure != 0 { 8 } else { 16 }) { return BAD7; }
+    let base = pair(p);
+    let size = u64::from(get(p + SPAN));
+    if u64::from(resident) < size { return short7(size); }
+    let data = p + DATA7;
+    let live = row + LIVE;
+    let saved = get(live + PORT_ID7);
+    let drawing = get(port + 1) != 0 && fits_port7(image7(head, get(row + TARGETS)),
+        get(port + 2), get(port + 3), get(port + 4), get(port + 5));
+    let start = u64::from(get(data + 3));
+    let stop = size.min(start + u64::from(get(data + 4)));
+    let mut held = 0;
+    let mut hr = OK;
+    for pass in 0..2 {
+        let commit = pass != 0;
+        let mut next = start;
+        let mut vertices = get(data + 2).min(65536);
+        let mut status = get(data + 7);
+        let mut blend = get(live + 151);
+        let mut high = 0;
+        let mut cursor = 16 + u64::from(held) * 32;
+        let mut draws = 0u32;
+        if commit {
+            put(live + PORT_ID7, viewport);
+            viewport7(head, row);
+            if held != 0 { write_bytes((out + 16) as *mut u8, 0, held as usize * 32); }
+        }
+        while next + 4 <= stop {
+            let at = next;
+            let header = input(base + at, 0);
+            let op = header & 255;
+            let step = (header >> 8) & 255;
+            let count = header >> 16;
+            let args = base + at + 4;
+            next = at + 4 + u64::from(step * count);
+            // JS bounds the header by the instruction length and the operands by the buffer.
+            if op == 11 || next > size { break; }
+            if (count != 0 && step < operand7(op)) || (op == 12 && count == 0) {
+                return BAD7;
+            }
+            if op == 12 {
+                if ((status & input(args, 0)) == input(args, 1)) != (input(args, 2) != 0) {
+                    let distance = input(args, 3);
+                    if distance == 0 { break; }
+                    next = at + u64::from(distance);
+                }
+                continue;
+            }
+            if count == 0 || operand7(op) == 0 { continue; }
+            if op == 14 {
+                status = input(args, 1);
+                if commit { load_fields(data + 6, args, 6, 0, false, false); }
+                continue;
+            }
+            if op == 2 || op == 3 {
+                if !drawing { continue; }
+                let mut reach = 0;
+                for k in 0..count {
+                    for j in 0..op {
+                        reach = reach.max(1 + index7(args + u64::from(k * step + j * 2)));
+                    }
+                }
+                if reach > vertices {
+                    hr = BAD7;
+                    continue;
+                }
+                high = high.max(reach);
+                let bytes = u64::from(reach * 32);
+                if commit {
+                    let command = out + cursor;
+                    draw_header7(head, row, command, if op == 2 { 2 } else { 4 }, 0x1c4,
+                        reach, count * op, false);
+                    copy_nonoverlapping((out + 16) as *const u8, (command + 20) as *mut u8,
+                        bytes as usize);
+                    for k in 0..count {
+                        copy_nonoverlapping((args + u64::from(k * step)) as *const u8,
+                            (command + 20 + bytes + u64::from(k * op * 2)) as *mut u8,
+                            (op * 2) as usize);
+                    }
+                }
+                cursor += 20 + bytes + u64::from(count * op * 2);
+                draws = draws.wrapping_add(1);
+                continue;
+            }
+            for k in 0..count {
+                let arg = args + u64::from(k * step);
+                let key = input(arg, 0);
+                if op == 1 {
+                    let first = key >> 16;
+                    let points = key & 65535;
+                    if !drawing || points == 0 { continue; }
+                    if first + points > vertices {
+                        hr = BAD7;
+                        break;
+                    }
+                    high = high.max(first + points);
+                    if commit {
+                        draw_header7(head, row, out + cursor, 1, 0x1c4, points, 0, false);
+                        copy_nonoverlapping((out + 16 + u64::from(first * 32)) as *const u8,
+                            (out + cursor + 20) as *mut u8, points as usize * 32);
+                    }
+                    cursor += 20 + u64::from(points * 32);
+                    draws = draws.wrapping_add(1);
+                } else if op == 9 {
+                    let start_dest = input(arg, 1);
+                    let dest = start_dest >> 16;
+                    let n = input(arg, 2).min(65536 - dest);
+                    let from = u64::from(get(data + 1)) + u64::from(start_dest & 65535) * 32;
+                    high = high.max(dest + n);
+                    vertices = vertices.max(dest + n);
+                    if n == 0 || from + u64::from(n * 32) > size { continue; }
+                    let operation = key & 7;
+                    let fvf = if operation == 0 { 0x112 } else { 0x1e2 };
+                    if operation != 2 && from + u64::from((n - 1) * 32 + 12
+                        + blend7(fvf, blend) * 4) > size { return BAD7; }
+                    if commit {
+                        let to = out + 16 + u64::from(dest * 32);
+                        if operation == 2 {
+                            copy_nonoverlapping((base + from) as *const u8, to as *mut u8,
+                                n as usize * 32);
+                        } else {
+                            project7(head, row, fvf, base + from, 0, to, 0x1c4, n,
+                                if operation == 0 { 0x401 } else { 1 }, 0, false, false);
+                        }
+                    }
+                } else if op == 10 {
+                    let dst = resolve7(head, key);
+                    let src = resolve7(head, input(arg, 1));
+                    let result = texture7(head, dst, src, 0, 0, true, false);
+                    if result == UNSUPPORTED { return result; }
+                    if commit && result == OK {
+                        texture7(head, dst, src, 0, 0, true, true);
+                    }
+                } else if op == 8 {
+                    if key == 151 { blend = input(arg, 1); }
+                    if commit { legacy_render7(head, row, key, input(arg, 1)); }
+                } else if commit && op == 7 {
+                    light_state7(row, key, input(arg, 1));
+                } else if commit {
+                    execute_matrix7(head, row, op, arg);
+                }
+            }
+        }
+        if commit {
+            put(live + PORT_ID7, saved);
+            viewport7(head, row);
+        } else {
+            held = high;
+            let total = cursor + u64::from(high) * 32;
+            let required = if measure != 0 { 8 } else { total };
+            if !range7(head, out, required) { return BAD7; }
+            if ready < required { return short7(required); }
+            output(out, 0, total as u32);
+            output(out, 1, (total >> 32) as u32);
+            if measure != 0 { return OK; }
+            output(out, 2, draws);
+            output(out, 3, high);
+        }
+    }
+    hr
+}
+
+fn short_prefix7(ready: u32, length: u64) -> bool {
+    ready != u32::MAX && u64::from(ready) < length
+}
+
+fn alias7(a: u64, bytes: u64, b: u64, length: u64) -> bool {
+    bytes != 0 && length != 0 && a < b.saturating_add(length) && b < a.saturating_add(bytes)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn prepare7(
+    head: u32, id: u32, slot: u32, ty: u32, source: u32, start: u32, vertices: u32,
+    indices: u32, flags: u32, lo: u32, hi: u32, ready: u32, il: u32, ih: u32, available: u32,
+    ol: u32, oh: u32, writable: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 { return BAD7; }
+    if !matches!(slot, 25 | 26 | 29..=32) { return UNSUPPORTED; }
+    let indexed = slot & 1 == 0;
+    let strided = matches!(slot, 29 | 30);
+    let vb = slot >= 31;
+    let p = if vb { buffer_page7(head, row, source, VB7) } else { 0 };
+    if vb && p == 0 { return BAD7; }
+    let elements = if indexed { indices } else { vertices };
+    if !primitive7(ty, elements) { return BAD7; }
+    let fvf = if vb { get(p + FVF7) } else { source };
+    if fvf & 14 == 0 { return DD7 + 2048; }
+    if elements == 0 || (!vb && vertices == 0) { return OK; }
+    if vb && (get(p + LOCK7) != 0 || start > get(p + COUNT7)
+        || vertices > get(p + COUNT7) - start) { return BAD7; }
+    if strided && vertices > 65535 { return BAD7; }
+    let stride = field7(fvf, 19);
+    let bytes = u64::from(vertices) * u64::from(stride);
+    let ib = if indexed { u64::from(indices) * 2 } else { 0 };
+    let length = 20 + bytes + ib;
+    let at = address(lo, hi);
+    let idx = address(il, ih);
+    let out = address(ol, oh);
+    let size = if strided { u64::from(4 + ((fvf >> 8) & 15)) * 16 } else { bytes };
+    if !range7(head, out, length) || (indexed && (!range7(head, idx, ib)
+        || alias7(out, length, idx, ib))) || (!vb && (!range7(head, at, size)
+        || alias7(out, length, at, size) || alias7(at, size, idx, ib))) { return BAD7; }
+    let read = if vb { u64::from(start * stride) + bytes } else { size };
+    if short_prefix7(ready, read) { return short7(read); }
+    if short_prefix7(available, ib) { return short7(ib); }
+    if strided {
+        let hr = check_streams7(head, at, ready, fvf, vertices, 0, fvf, 0, false, true,
+            out, length);
+        if hr != OK { return hr; }
+    }
+    if short_prefix7(writable, length) { return short7(length); }
+    let live = row + LIVE;
+    let clipped = vb && get(p + CLIP7) != 0 && flags & 4 == 0 && get(live + 136) != 0;
+    draw_header7(head, row, out, ty, fvf, vertices, if indexed { indices } else { 0 }, clipped);
+    if strided {
+        write_bytes((out + 20) as *mut u8, 0, bytes as usize);
+        for i in 0..4 + ((fvf >> 8) & 15) {
+            let field = field7(fvf, i);
+            if field == 0 { continue; }
+            let stream = at + u64::from(i * 16);
+            let base = address(input(stream, 0), input(stream, 1));
+            let step = u64::from(input(stream, 2));
+            for k in 0..u64::from(vertices) {
+                let to = out + 20 + k * u64::from(stride) + u64::from(field >> 16);
+                copy_nonoverlapping((base + k * step) as *const u8, to as *mut u8,
+                    (field & 65535) as usize);
+            }
+        }
+    } else if bytes != 0 {
+        let from = if vb { pair(p) + u64::from(start * stride) } else { at };
+        copy_nonoverlapping(from as *const u8, (out + 20) as *mut u8, bytes as usize);
+    }
+    if indexed {
+        copy_nonoverlapping(idx as *const u8, (out + 20 + bytes) as *mut u8, ib as usize);
+    }
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn clear7(
+    head: u32, id: u32, count: u32, flags: u32, colour: u32, z: u32, stencil: u32,
+    lo: u32, hi: u32, ready: u32, ol: u32, oh: u32, writable: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 || flags & 7 == 0 { return BAD7; }
+    let target = get(row + TARGETS);
+    if flags & 6 != 0 && get(image7(head, target) + 4) & 2 == 0 { return BAD7; }
+    let at = address(lo, hi);
+    let out = address(ol, oh);
+    let n = if at == 0 { 0 } else { count };
+    let size = u64::from(n) * 16;
+    if !range7(head, out, 48 + size) || (size != 0 && (!range7(head, at, size)
+        || alias7(at, size, out, size + 48))) { return BAD7; }
+    if short_prefix7(ready, size) { return short7(size); }
+    if short_prefix7(writable, size + 48) { return short7(size + 48); }
+    output(out, 0, target);
+    output(out, 1, n);
+    output(out, 2, flags);
+    output(out, 3, colour);
+    output(out, 4, z);
+    output(out, 5, stencil);
+    answer(out + 24, row + LIVE + VIEWPORT, 6);
+    if n != 0 { copy_nonoverlapping(at as *const u8, (out + 48) as *mut u8, size as usize); }
+    OK
+}
+
+unsafe fn plane7(live: u32, bit: u32, row: u32) -> f64 {
+    if bit >= 6 {
+        let plane = live + PLANES + (bit - 6) * 4;
+        let m = map7(live, 1) + row * 4;
+        return real8(get(m)) * real8(get(plane)) + real8(get(m + 1)) * real8(get(plane + 1))
+            + real8(get(m + 2)) * real8(get(plane + 2))
+            + real8(get(m + 3)) * real8(get(plane + 3));
+    }
+    let m = live + TMP7 + 16 + row * 4;
+    let v = real8(get(m + bit / 2));
+    if bit == 4 { return v; }
+    real8(get(m + 3)) + if bit == 0 || bit == 3 { v } else { -v }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn spheres7(
+    head: u32, id: u32, count: u32, visibility: u32,
+    xl: u32, xh: u32, points: u32, rl: u32, rh: u32, radii: u32,
+    ol: u32, oh: u32, writable: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 || visibility > 1 { return BAD7; }
+    let live = row + LIVE;
+    let centers = address(xl, xh);
+    let radius = address(rl, rh);
+    let out = address(ol, oh);
+    let bytes = u64::from(count) * 4;
+    if !range7(head, centers, bytes * 3) || !range7(head, radius, bytes)
+        || !range7(head, out, bytes) || alias7(centers, bytes * 3, radius, bytes)
+        || alias7(centers, bytes * 3, out, bytes) || alias7(radius, bytes, out, bytes) {
+        return BAD7;
+    }
+    if short_prefix7(points, bytes * 3) { return short7(bytes * 3); }
+    if short_prefix7(radii, bytes) || short_prefix7(writable, bytes) { return short7(bytes); }
+    product7(live + TMP7, map7(live, 1), map7(live, 2));
+    product7(live + TMP7 + 16, live + TMP7, map7(live, 3));
+    for bit in 0..12 {
+        if bit >= 6 && get(live + 152) & (1 << (bit - 6)) == 0 { continue; }
+        let x = plane7(live, bit, 0);
+        let y = plane7(live, bit, 1);
+        let z = plane7(live, bit, 2);
+        let w = plane7(live, bit, 3);
+        let len = hypot7(x, y, z);
+        let divisor = if len == 0.0 || len.is_nan() { 1.0 } else { len };
+        for i in 0..count {
+            let c = centers + u64::from(i) * 12;
+            let d = (x * real8(input(c, 0)) + y * real8(input(c, 1))
+                + z * real8(input(c, 2)) + w) / divisor;
+            let r = real8(input(radius, i));
+            let mut value = if bit == 0 { 0 } else { input(out, i) };
+            if visibility != 0 {
+                let side = if d.abs() <= r { 1 } else if d <= -r { 2 } else { 0 };
+                if bit < 6 { value = (value & !3) | (value & 3).max(side) | side << (2 + 2 * bit); }
+            } else if d < -r {
+                value |= 0x1001 << bit;
+            } else if d < r {
+                value |= 1 << bit;
+            }
+            output(out, i, value);
+        }
+    }
+    OK
+}
+
+// A texture level has CPU rows, optional palette DWORDs directly after them and a
+// weak link to the next level. The sorted range table protects both parts together.
+const PIXELS7: u32 = 5;
+const PITCH7: u32 = 8;
+const BPP7: u32 = 9;
+const MIP7: u32 = 10;
+const ENTRIES7: u32 = 11;
+const KEY7: u32 = 12;
+const CHANGE7: u32 = 15;
+
+unsafe fn level_size7(p: u32) -> u64 {
+    u64::from(get(p + PITCH7)) * u64::from(get(p + 1)) + u64::from(get(p + ENTRIES7)) * 4
+}
+
+unsafe fn valid_image7(head: u32, number: u32) -> bool {
+    let p = image7(head, number);
+    if p == 0 { return false; }
+    let size = get(p + PIXELS7 + SPAN);
+    if size == 0 {
+        return pair(p + PIXELS7) == 0 && get(p + BPP7) == 0 && get(p + PITCH7) == 0
+            && get(p + ENTRIES7) == 0 && get(p + MIP7) == 0 && get(p + KEY7) <= 1;
+    }
+    let pitch = get(p + PITCH7);
+    let unit = get(p + BPP7);
+    let entries = get(p + ENTRIES7);
+    unit != 0 && u64::from(get(p)) * u64::from(unit) <= u64::from(pitch)
+        && entries <= 256 && get(p + KEY7) <= 1
+        && valid_ranges7(head, p + PIXELS7, number, level_size7(p))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pixels7(
+    head: u32, number: u32, pitch: u32, unit: u32, next: u32, entries: u32,
+    lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let p = image7(head, number);
+    if !valid_image7(head, number) || get(p + PIXELS7 + SPAN) != 0 || unit == 0
+        || entries > 256
+        || u64::from(unit) * u64::from(get(p)) > u64::from(pitch)
+        || get(objects(head) + RANGES) >= OBJECTS { return BAD7; }
+    if next != 0 {
+        let q = image7(head, next);
+        if !valid_image7(head, next) || get(q + BPP7) != unit
+            || get(q) != (get(p) / 2).max(1) || get(q + 1) != (get(p + 1) / 2).max(1)
+            || (get(p) == 1 && get(p + 1) == 1) { return BAD7; }
+    }
+    let size = u64::from(pitch) * u64::from(get(p + 1)) + u64::from(entries * 4);
+    let base = address(lo, hi);
+    if !range7(head, base, size) { return BAD7; }
+    if size.div_ceil(SLICE7) > u64::from(OBJECTS - get(objects(head) + RANGES)) {
+        return OUT_OF_MEMORY;
+    }
+    if short_prefix7(ready, size) { return short7(size); }
+    put(p + PITCH7, pitch);
+    put(p + BPP7, unit);
+    put(p + MIP7, next);
+    put(p + ENTRIES7, entries);
+    register_ranges7(head, p + PIXELS7, number, base, size);
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn colour_key7(
+    head: u32, number: u32, set_key: u32, enabled: u32, low: u32, high: u32,
+    lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    if !valid_image7(head, number) || set_key > 1 || enabled > 1 { return BAD7; }
+    let p = image7(head, number);
+    if set_key == 0 {
+        let at = address(lo, hi);
+        let hr = span7(head, at, ready, 16);
+        if hr != OK { return hr; }
+        answer(at, p + KEY7, 4);
+    } else {
+        put(p + KEY7, enabled);
+        put(p + KEY7 + 1, if enabled == 0 { 0 } else { low });
+        put(p + KEY7 + 2, if enabled == 0 { 0 } else { high });
+    }
+    OK
+}
+
+unsafe fn chain7(head: u32, number: u32) -> bool {
+    let mut n = number;
+    let mut previous = 0;
+    while n != 0 {
+        if !valid_image7(head, n) { return false; }
+        let p = image7(head, n);
+        if previous != 0 && (get(p + BPP7) != get(previous + BPP7)
+            || get(p) != (get(previous) / 2).max(1)
+            || get(p + 1) != (get(previous + 1) / 2).max(1)
+            || (get(previous) == 1 && get(previous + 1) == 1)) { return false; }
+        previous = p;
+        n = get(p + MIP7);
+    }
+    true
+}
+
+unsafe fn texture7(
+    head: u32, dest: u32, source: u32, point: u64, rect: u64, keep: bool, commit: bool,
+) -> u32 {
+    let src = image7(head, source);
+    let dst = image7(head, dest);
+    if src == 0 || dst == 0 { return BAD7; }
+    if !chain7(head, source) || !chain7(head, dest) || get(src + BPP7) == 0
+        || get(dst + BPP7) == 0 { return UNSUPPORTED; }
+    let unit = get(src + BPP7);
+    if unit != get(dst + BPP7) { return BAD7; }
+    let mut left = if rect == 0 { 0 } else { input(rect, 0) };
+    let mut top = if rect == 0 { 0 } else { input(rect, 1) };
+    let mut right = if rect == 0 { get(src) } else { input(rect, 2) };
+    let mut bottom = if rect == 0 { get(src + 1) } else { input(rect, 3) };
+    let mut x = if point == 0 { 0 } else { input(point, 0) };
+    let mut y = if point == 0 { 0 } else { input(point, 1) };
+    if left >= right || top >= bottom || right > get(src) || bottom > get(src + 1)
+        || (x | y | right | bottom) >= OBJECT_BIT { return BAD7; }
+    let mut a = src;
+    let mut b = dst;
+    let mut copying = false;
+    loop {
+        if a == 0 { return BAD7; }
+        if !copying && get(a) <= get(b) {
+            if get(a) != get(b) || get(a + 1) != get(b + 1)
+                || x + (right - left) > get(b) || y + (bottom - top) > get(b + 1) { return BAD7; }
+            copying = true;
+        }
+        if copying {
+            if commit {
+                let w = right.min(get(a)).saturating_sub(left).min(get(b).saturating_sub(x));
+                let h = bottom.min(get(a + 1)).saturating_sub(top)
+                    .min(get(b + 1).saturating_sub(y));
+                if w != 0 {
+                    for i in 0..h {
+                        let from = pair(a + PIXELS7) + u64::from(top + i)
+                            * u64::from(get(a + PITCH7)) + u64::from(left * unit);
+                        let to = pair(b + PIXELS7) + u64::from(y + i)
+                            * u64::from(get(b + PITCH7)) + u64::from(x * unit);
+                        core::ptr::copy(from as *const u8, to as *mut u8, (w * unit) as usize);
+                    }
+                }
+                put(b + CHANGE7, get(b + CHANGE7).wrapping_add(1));
+            }
+            b = image7(head, get(b + MIP7));
+            if b == 0 { break; }
+        }
+        a = image7(head, get(a + MIP7));
+        left >>= 1;
+        top >>= 1;
+        right = right.div_ceil(2);
+        bottom = bottom.div_ceil(2);
+        x >>= 1;
+        y >>= 1;
+    }
+    if commit {
+        let entries = get(src + ENTRIES7).min(get(dst + ENTRIES7));
+        if entries != 0 {
+            let from = pair(src + PIXELS7) + u64::from(get(src + PITCH7)) * u64::from(get(src + 1));
+            let to = pair(dst + PIXELS7) + u64::from(get(dst + PITCH7)) * u64::from(get(dst + 1));
+            core::ptr::copy(from as *const u8, to as *mut u8, entries as usize * 4);
+        }
+        if !keep || get(src + KEY7) != 0 {
+            core::ptr::copy(word(src + KEY7), word(dst + KEY7), 3);
+        }
+    }
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn load7(
+    head: u32, id: u32, dst: u32, src: u32, keep: u32,
+    pl: u32, ph: u32, pr: u32, rl: u32, rh: u32, rr: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    if device7(head, id) == 0 || keep > 1 { return BAD7; }
+    let point = address(pl, ph);
+    let rect = address(rl, rh);
+    let a = if point != 0 { span7(head, point, pr, 8) } else { OK };
+    let b = if rect != 0 { span7(head, rect, rr, 16) } else { OK };
+    if a == BAD7 || b == BAD7 || (point != 0 && rect != 0 && overlaps(point, 8, rect, 16)) {
+        return BAD7;
+    }
+    if a != OK { return a; }
+    if b != OK { return b; }
+    let hr = texture7(head, dst, src, point, rect, keep != 0, false);
+    if hr != OK { return hr; }
+    texture7(head, dst, src, point, rect, keep != 0, true)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn depth7(
+    head: u32, pack: u32, width: u32, height: u32, pitch: u32, unit: u32,
+    bits: u32, green: u32, blue: u32, pl: u32, ph: u32, pixels: u32,
+    dl: u32, dh: u32, depths: u32, sl: u32, sh: u32, stencils: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    if pack > 1 || !(1..=4).contains(&unit) || width == 0 || height == 0
+        || u64::from(width) * u64::from(unit) > u64::from(pitch) { return BAD7; }
+    let at = address(pl, ph);
+    let z = address(dl, dh);
+    let s = address(sl, sh);
+    let span = u64::from(height - 1) * u64::from(pitch) + u64::from(width * unit);
+    let count = u64::from(width) * u64::from(height);
+    let Some(length) = count.checked_mul(4) else { return BAD7 };
+    let stencil = if pack == 1 { count } else { length };
+    if !range7(head, at, span) || !range7(head, z, length) || alias7(at, span, z, length)
+        || (s != 0 && (!range7(head, s, stencil) || alias7(z, length, s, stencil)
+            || alias7(at, span, s, stencil))) { return BAD7; }
+    if short_prefix7(pixels, span) { return short7(span); }
+    if short_prefix7(depths, length) { return short7(length); }
+    if s != 0 && short_prefix7(stencils, stencil) { return short7(stencil); }
+    let mask = if green != 0 { green } else { u32::MAX >> (32 - bits.clamp(1, 32)) };
+    let shift = mask.trailing_zeros();
+    let range = mask >> shift;
+    let ss = if blue == 0 { 0 } else { blue.trailing_zeros() };
+    let sr = blue >> ss;
+    for y in 0..height {
+        for x in 0..width {
+            let index = u64::from(y) * u64::from(width) + u64::from(x);
+            let p = at + u64::from(y) * u64::from(pitch) + u64::from(x * unit);
+            let d = z + index * 4;
+            if pack != 0 {
+                let v = real8(input(d, 0)).max(0.0).min(1.0) * f64::from(range);
+                let mut value = ((v + 0.5) as u32) << shift;
+                if s != 0 {
+                    let k = u32::from(read((s + index) as *const u8));
+                    value = value.wrapping_add((k & sr) << ss);
+                }
+                for j in 0..unit {
+                    write((p + u64::from(j)) as *mut u8, (value >> (8 * j)) as u8);
+                }
+            } else {
+                let mut v = 0;
+                for j in 0..unit {
+                    v |= u32::from(read((p + u64::from(j)) as *const u8)) << (8 * j);
+                }
+                let depth = u64::from(v >> shift) % (u64::from(range) + 1);
+                output(d, 0, ((depth as f64 / f64::from(range)) as f32).to_bits());
+                if s != 0 {
+                    let k = u64::from(v >> ss) % (u64::from(sr) + 1);
+                    output(s + index * 4, 0, k as u32 & 255);
+                }
+            }
+        }
+    }
+    OK
+}
+
+// An immediate primitive owns exactly the prefix built so far, including its future
+// draw header. The caller can move it on the next append by supplying a new span.
+fn primitive7(ty: u32, elements: u32) -> bool {
+    elements == 0 || ty == 1 || (ty == 2 && elements % 2 == 0)
+        || (ty == 3 && elements >= 2) || (ty == 4 && elements % 3 == 0)
+        || (matches!(ty, 5 | 6) && elements >= 3)
+}
+
+// A reservation can cover more than one DWORD of bytes in memory64. Consecutive
+// slices let earlier versions keep using their interval lookup without any ABI change.
+const SLICE7: u64 = u32::MAX as u64;
+
+unsafe fn built7(p: u32) -> u64 {
+    if get(p + SPAN) == 0 { return 0; }
+    20 + u64::from(get(p + 7)) * u64::from(field7(get(p + 5), 19)) + u64::from(get(p + 8)) * 2
+}
+
+unsafe fn release_ranges7(head: u32, p: u32, mut size: u64) {
+    let base = pair(p);
+    while size > 0 {
+        size = (size - 1) / SLICE7 * SLICE7;
+        let at = base + size;
+        put(p, at as u32);
+        put(p + 1, (at >> 32) as u32);
+        remove_range(head, p);
+    }
+}
+
+unsafe fn valid_build7(head: u32, row: u32) -> bool {
+    let p = row + LIVE + BUILD7;
+    let size = built7(p);
+    if size == 0 { return pair(p) == 0 && get(p + 7) == 0 && get(p + 8) == 0; }
+    let kind = get(p + 3);
+    let format = get(p + 5);
+    let indices = get(p + 8);
+    get(row + BEHAVIOUR) != 7 && (1..=2).contains(&kind)
+        && format & 14 != 0 && (kind == 2 || indices == 0)
+        && valid_ranges7(head, p, get(row), size)
+}
+
+unsafe fn valid_ranges7(head: u32, p: u32, number: u32, size: u64) -> bool {
+    let base = pair(p);
+    let index = objects(head) + RANGES;
+    let mut pos = lower_bound(index, base);
+    if base == 0 || size == 0
+        || get(p + SPAN) != size.min(SLICE7) as u32 || base.saturating_add(size) > memory_bytes()
+        || alias7(base, size, u64::from(head) * 4, u64::from(get(head + WORDS)) * 4) {
+        return false;
+    }
+    let mut offset = 0;
+    while offset < size {
+        if pos >= index + 1 + get(index) * 4 || pair(pos) != base + offset
+            || get(pos + 2) != (size - offset).min(SLICE7) as u32
+            || get(pos + 3) != number { return false; }
+        offset += SLICE7;
+        pos += 4;
+    }
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn immediate7(
+    head: u32, id: u32, op: u32, arg: u32, fvf: u32, flags: u32, count: u32,
+    lo: u32, hi: u32, ready: u32, ol: u32, oh: u32, writable: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let row = device7(head, id);
+    if row == 0 || get(row + BEHAVIOUR) == 7 { return BAD7; }
+    if !(1..=5).contains(&op) { return UNSUPPORTED; }
+    let p = row + LIVE + BUILD7;
+    let used = built7(p);
+    let start = op <= 2;
+    let input = address(lo, hi);
+    let out = address(ol, oh);
+    if op == 2 && input == 0 { return BAD7; }
+    if start {
+        if used != 0 { return DD7 + 770; }
+        if fvf & 14 == 0 { return DD7 + 737; }
+        if get(objects(head) + RANGES) == OBJECTS { return OUT_OF_MEMORY; }
+    } else if used == 0 || (op < 5 && get(p + 3) != op - 2) { return DD7 + 771; }
+    let format = if start { fvf } else { get(p + 5) };
+    let stride = field7(format, 19);
+    let given = if op == 2 { count } else { u32::from(op == 3) };
+    if (op == 3 && get(p + 7) == u32::MAX) || (op == 4 && get(p + 8) == u32::MAX) {
+        return OUT_OF_MEMORY;
+    }
+    let bytes = u64::from(given) * u64::from(stride);
+    let extra = if op == 4 { 2 } else { bytes };
+    let size = used.max(20) + extra;
+    let needed = size.div_ceil(SLICE7) - used.div_ceil(SLICE7);
+    if needed > u64::from(OBJECTS - get(objects(head) + RANGES)) { return OUT_OF_MEMORY; }
+    let base = pair(p);
+    if used == 0 || out != base {
+        if !range7(head, out, size) { return BAD7; }
+    } else if extra != 0 && !range7(head, out + used, extra) {
+        return BAD7;
+    }
+    if bytes != 0 {
+        if alias7(out, size, input, bytes) || !range7(head, input, bytes) { return BAD7; }
+        if short_prefix7(ready, bytes) { return short7(bytes); }
+    }
+    if short_prefix7(writable, size) { return short7(size); }
+    if used != 0 {
+        release_ranges7(head, p, used);
+        if op == 5 {
+            let vertices = get(p + 7);
+            let elements = if get(p + 3) == 2 { get(p + 8) } else { vertices };
+            let valid = primitive7(get(p + 4), elements);
+            if !valid || vertices == 0 || elements == 0 {
+                // End consumes the builder even when the draw produces no record.
+                clear(p, 9);
+                return if valid { OK } else { BAD7 };
+            }
+        }
+        if base != out && used > 20 {
+            copy_nonoverlapping((base + 20) as *const u8, (out + 20) as *mut u8,
+                (used - 20) as usize);
+        }
+    }
+    if op == 5 {
+        let vertices = get(p + 7);
+        let indices = get(p + 8);
+        let ty = get(p + 4);
+        clear(p, 9);
+        draw_header7(head, row, out, ty, format, vertices, indices, false);
+        return OK;
+    }
+    if start {
+        put(p + 3, op);
+        put(p + 4, arg);
+        put(p + 5, format);
+        put(p + 6, flags);
+    }
+    if op == 4 {
+        write_unaligned((out + used) as *mut u16, arg as u16);
+        put(p + 8, get(p + 8) + 1);
+    } else if bytes != 0 {
+        copy_nonoverlapping(input as *const u8, (out + used.max(20)) as *mut u8,
+            bytes as usize);
+        put(p + 7, get(p + 7) + given);
+    }
+    register_ranges7(head, p, id, out, size);
+    OK
+}
+
+unsafe fn register_ranges7(head: u32, p: u32, number: u32, out: u64, size: u64) {
+    let mut end = size;
+    while end != 0 {
+        let offset = (end - 1) / SLICE7 * SLICE7;
+        let at = out + offset;
+        put(p, at as u32);
+        put(p + 1, (at >> 32) as u32);
+        put(p + SPAN, (end - offset) as u32);
+        insert_range(head, p, number);
+        end = offset;
+    }
+}
+
+// The host drives guest callbacks. Each successful query produces a complete record.
+#[no_mangle]
+pub unsafe extern "C" fn enumerate7(
+    head: u32, id: u32, slot: u32, index: u32, lo: u32, hi: u32, ready: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    if slot == 4 {
+        if device7(head, id) == 0 { return BAD7; }
+    } else if id != 0 { return BAD7; }
+    if slot == 7 { return OK; }
+    let count = if slot == 3 { 3 } else if slot == 4 { 11 }
+        else if slot == 6 { 2 } else { return UNSUPPORTED };
+    if index >= count { return 1; }
+    let at = address(lo, hi);
+    let hr = span7(head, at, ready, if slot == 3 { 236 } else { 32 });
+    if hr != OK { return hr; }
+    if slot == 3 {
+        caps7(at, index + 1);
+        return OK;
+    }
+    write_bytes(at as *mut u8, 0, 32);
+    output(at, 0, 32);
+    if slot == 6 {
+        output(at, 1, 0x400 | index << 14);
+        output(at, 3, 16 + index * 16);
+        output(at, 4, index * 8);
+        output(at, 5, if index == 0 { 65535 } else { 0xffffff });
+        output(at, 6, index * 0xff000000);
+    } else if index >= 6 {
+        output(at, 1, 4);
+        output(at, 2, 0x31545844 + ((index - 6) << 24));
+    } else {
+        let alpha = u32::from(index == 1) * 0xff000000
+            | u32::from(index == 4) * 0x8000 | u32::from(index == 5) * 0xf000;
+        let blue = if index < 2 { 255 } else if index == 5 { 15 } else { 31 };
+        let green = if index == 2 { 63 } else { blue };
+        output(at, 1, 64 + u32::from(alpha != 0));
+        output(at, 3, if index < 2 { 32 } else { 16 });
+        output(at, 4, blue * (blue + 1) * (green + 1));
+        output(at, 5, green * (blue + 1));
+        output(at, 6, blue);
+        output(at, 7, alpha);
+    }
+    OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn format7(
+    head: u32, lo: u32, hi: u32, ready: u32, ol: u32, oh: u32, writable: u32,
+) -> u32 {
+    if !valid(head) { return WRONG_LAYOUT; }
+    let at = address(lo, hi);
+    let out = address(ol, oh);
+    let a = span7(head, at, ready, 32);
+    let b = span7(head, out, writable, 4);
+    if b == BAD7 || overlaps(at, 32, out, 4) { return BAD7; }
+    if a != OK { return a; }
+    if b != OK { return b; }
+    let flags = input(at, 1);
+    let bits = input(at, 3);
+    let alpha = flags & 1 != 0;
+    let format = if flags & 0x400 != 0 {
+        if bits == 16 { 80 } else if input(at, 4) == 8 { 75 }
+        else if bits > 16 { 77 } else { 80 }
+    } else if flags & 4 != 0 {
+        let code = input(at, 2);
+        if code & 0xffffff == 0x545844 && (0x31..=0x35).contains(&(code >> 24)) {
+            code
+        } else { 0 }
+    } else if flags & PALETTED7 != 0 { 0 }
+    else if bits == 32 { if alpha { 21 } else { 22 } }
+    else if bits == 16 {
+        if input(at, 5) == 0x7e0 { 23 } else if !alpha { 24 }
+        else if input(at, 7) == 0xf000 { 26 } else { 25 }
+    } else if bits == 8 && alpha { 28 } else { 0 };
+    output(out, 0, format);
     OK
 }

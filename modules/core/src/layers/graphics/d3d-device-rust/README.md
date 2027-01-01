@@ -1,7 +1,8 @@
 # Direct3D device state on the engine thread
 
 Off by default. No runtime registration or change to the JavaScript device. Use one
-`createD3DDevices(run, { devices, blocks, divergence })` from `device.js` per engine thread.
+`createD3DDevices(run, { devices, blocks, pointerSize, guestRange, divergence })`
+from `device.js` per process on the engine thread.
 Both capacities must be positive. They reserve space up front for all live devices and their
 shared block pool. `dispose()` returns the placement once and sets the public head to zero.
 All numbers and views expire with it. Saved methods reject calls even if a new engine gets
@@ -13,6 +14,48 @@ the placement, `open` initializes its versioned header, and subsequent calls che
 The raw wasm entries take the placement's first **word** as their first argument. The JS entry
 supplies that word. All state, recording masks, object numbers and counts live in that placement.
 The engine thread alone may access it. A future graphics record must carry its own values.
+
+## Guest pointers and Cellar storage
+
+Pass the process's `pointerSize` (4 or 8) at creation. It is fixed for this placement.
+An x86 guest on memory64 needs 4. Omitting it keeps the original matched-width
+`open(head, bytes, devices, blocks)` default, 4 on wasm32 and 8 on wasm64.
+The explicit raw initializer is
+`open_guest(head, bytes, devices, blocks, pointerSize, hostLo, hostHi, guestLo,
+guestHi, sizeLo, sizeHi)`. Use a fresh placement for either initializer. Layout
+0x44334409 appends eleven words to the root for shared handles and guest addressing.
+Obtain the size from `bytes` again. Device, block and object offsets are unchanged.
+
+All grants, stream tables, resource storage, `resourceInfo` bases and command
+addresses retain Cellar coordinates, including high words. Only published Lock
+pointers use the guest mapping. Without a mapping, backing addresses must already
+be guest addresses. A high backing can be registered and processed internally but
+cannot be published in a four-byte field by discarding its high word.
+
+For a contiguous mapping also pass `guestRange: { backing, address, bytes }` with
+explicit `pointerSize`. The process owner guarantees that bytes at `backing + i`
+in Cellar are visible at `address + i` in the guest. The raw entry takes each
+of those numbers split low then high, or six zeros for identity. The JS options
+take positive safe integers. Both ranges must fit, including the final byte.
+The backing must be outside the arena. Only this window is publishable when set.
+Rust checks the complete VB or execute buffer for 7, requested buffer subrange
+including any rename for 8/9, or complete image level for a rectangle or box.
+An inaccessible range fails with DDERR_INVALIDPARAMS or D3DERR_INVALIDCALL before
+lock, rename or output changes. No page mapping or byte copy takes place here.
+
+| Guest data | x86 | x64 |
+| --- | --- | --- |
+| D3D7 VB and D3D8/9 buffer pointer | 4 | 8 |
+| Execute lock descriptor including pointer at 16 | 20 | 24 |
+| Locked rectangle, pBits offset | 8, 4 | 16, 8 |
+| Locked box, pBits offset | 12, 8 | 16, 8 |
+| D3D9 creation parameters, flags offset | 16, 12 | 24, 16 |
+| D3D9 presentation parameters, HWND and Windowed offsets | 56, 28, 32 | 64, 32, 40 |
+
+These are byte counts. D3D8 uses fixed 16-byte creation and 52-byte presentation
+records. Its packed image flag (view bit 1) forces four-byte pBits even on x64.
+The D3D9 HWND is still a DWORD handle sign-extended on x64. Padding is preserved.
+Object IDs, handles, flags and optional VB size outputs remain DWORDs.
 
 ## Calls
 
@@ -82,7 +125,7 @@ counts that share bits with diagnostic codes through `count_result`.
 
 Numbers belong to one arena. Device and block numbers keep the low bits of `number - 1`
 as a row index, devices first. The generation step is the next power of two covering the
-combined capacity. With one of each the step is two. Layout 0x44334408 reserves bit 31
+combined capacity. With one of each the step is two. Layout 0x44334409 reserves bit 31
 for bindable objects and includes two cursor dimension words per device. A row retires
 before its generation would leave its range.
 
@@ -359,7 +402,7 @@ An unsupported version or slot returns E_NOTIMPL in wasm. The JS entry reports a
 
 `loss(id, restorable)` injects permanent loss (0) or a reset required (1). Ex always
 answers OK to TestCooperativeLevel. Slot 16 takes the 56-byte or 64-byte guest structure
-according to memory width. The caller supplies measured dimensions for zero extents and
+according to guest width. The caller supplies measured dimensions for zero extents and
 the display mode refusal bit.
 
 Reset first checks the guest range and resident prefix. A null pointer returns INVALIDCALL
@@ -559,7 +602,7 @@ Use both halves even for memory32. Zero an absent span. Pass unused scalar slots
 zero and interpret results unsigned. Unsupported entries return E_NOTIMPL. A caller
 must stop and report that result. The old `create(8, ...)` still rejects the version.
 Create the device through the D3D8 root slot below. D3D9 device and COM block entries
-reject a D3D8 owner. Layout 0x44334408 adds four device words for the next block token,
+reject a D3D8 owner. The four device words introduced in layout 0x44334408 hold the block token,
 next shader handle, adapter ordinal and a written-plane mask.
 
 ### Root, presentation and device
@@ -698,9 +741,9 @@ a cube reply alone. Volume failure clears only pBits. Only lockable 2D textures
 forgive a second unlock. Buffer locks nest.
 
 The D3D8 seam uses 32-bit pBits for both locked image structures even on memory64.
-Set view bit 1 for that packed output. A successful high address needs the native
-layout instead. The packed request refuses truncation before taking the lock.
-Buffer pointers always use the native width.
+Set view bit 1 for that packed output. A guest address above 4 GiB requires the
+x64 layout. The packed request refuses truncation before taking the lock.
+Buffer pointers always use the configured guest width.
 
 `dirty8(head, id, number, face, level, action, out)` keeps five additional words
 per level separate from the top-face dirty region consumed by UpdateTexture.
@@ -758,7 +801,214 @@ coordinates, DONOTCOPYDATA, ambient and directional diffuse lighting, and the fi
 reciprocal w after XYZ. Source and destination buffers must be distinct. Every member
 must fit its stride. Unsupported lighting and blending stop before any writes.
 
+## Wave 7 · Direct3D 7
+
+These are raw exports on `engine.native`. The bound `create` entry keeps its previous
+version checks. No change to existing entry signatures or the Cellar
+placement named `device`. Pass `head` in words first, followed by the arguments below.
+An address span is three i32s, low byte address, high byte address and available bytes.
+Pass zeros for unused arguments. All object numbers and handles are DWORDs. Interpret
+raw return values as unsigned. A pointer written by Lock has the configured guest width.
+Float arguments in scalar slots use their IEEE bits.
+
+The caller supplies stable storage in this memory for the whole call, including both
+passes of execution. A buffer or attached level stays reserved until its final release.
+The registered storage must stay accessible. External ranges exclude the placement and
+live storage. Aliases between outputs, inputs or descriptor tables are refused. Read-only
+attribute streams may interleave. A prefix is measured from the beginning of its span,
+including any skipped vertices. In wide draws, depth, spheres and streams, 0xffffffff
+means the entire span. Execute uses a separate pair of output length words.
+
+Invalid regions, identities and operands give DDERR_INVALIDPARAMS (0x80070057).
+An invalid placement gives 0xffffffff. An unimplemented call gives E_NOTIMPL.
+An otherwise valid operation short of resident bytes returns 0x40000000 plus the
+required prefix below 1 GiB, or 0x40000000 alone for a larger shortage. Supply the
+full span and retry. Shortages never consume a handle, open or close a lock, start
+execution or change the output. The pool is the existing 4096 object rows and 4096
+pages shared with 8 and 9. Each light, legacy handle object, surface and buffer uses
+one row and one page. Texture numbering also uses one persistent row and page on
+first request. State blocks use the shared block pool. Exhaustion can give E_OUTOFMEMORY.
+
+### Identity and device slots
+
+- `enumerate7(id, slot, index, out)` writes one zero-based record or returns S_FALSE
+  at the end. Use id zero for root 3 (236-byte caps), 6 (32-byte depth format)
+  and 7 (EvictManagedTextures, success). Device 4 writes a 32-byte texture format.
+  `format7(input, out)` maps DDPIXELFORMAT to a D3DFMT DWORD, zero for JS null.
+- `surface7(number, slot, width, height, caps, format, flags, out)` registers a surface
+  for number and slot zero. Pass DDSCAPS, pixel format flags, bit 0 for palette presence
+  and bit 1 for an attached depth surface. Returns a DWORD number through out. Slots 1
+  and 2 add or release a reference. Slot 3 writes a weak legacy texture handle. Slot 4
+  swaps two existing handles, with the other surface number in width.
+- `create7(version, target, guid, out)` checks the 16 GUID bytes and target properties.
+  Version 7 accepts RGB, HAL and T&L HAL. Versions 1, 2 and 3 select legacy behaviour
+  and accept RGB and HAL. A success writes a retained device number. A failure leaves
+  out alone, including cases where the COM wrapper would clear a pointer.
+- `state7(id, slot, a, b, c, data)` takes device slots including IUnknown. Scalar inputs
+  start at a, in API order. Data is one span. A returned target or texture number carries
+  a reference. The depth-target case of SetRenderTarget changes the binding even though
+  the call returns DDERR_INVALIDPIXELFORMAT. Render/stage states and SetTransform record
+  until End. MultiplyTransform acts immediately. Predefined blocks remember which
+  transforms were present. Scalar getters and EndStateBlock allow a null result.
+
+| Slot | Operation | Data bytes |
+| --- | --- | --- |
+| 1, 2 | AddRef, Release | count returned directly |
+| 3 | GetCaps by GUID | D3DDEVICEDESC7, 236 |
+| 5, 6 | BeginScene, EndScene | none |
+| 8, 9 | Set, GetRenderTarget | 4 on Get |
+| 11, 12, 14 | Set, Get, MultiplyTransform | 64 |
+| 13, 15 | Set, GetViewport | 24 |
+| 16, 17 | Set, GetMaterial | 68 |
+| 18, 19 | Set, GetLight | 104 |
+| 20, 21 | Set, GetRenderState | 4 on Get |
+| 22, 23 | Begin, EndStateBlock | 4 on End |
+| 24 | PreLoad | success |
+| 27, 28 | Set, GetClipStatus | 32 |
+| 34, 35 | Get, SetTexture | 4 on Get |
+| 36, 37 | Get, SetTextureStageState | 4 on Get |
+| 38 | ValidateDevice | 4 on success |
+| 39..42 | Apply, Capture, Delete, CreateStateBlock | 4 on Create |
+| 44, 45 | LightEnable, GetLightEnable | 4 on Get, zero or one |
+| 46, 47 | Set, GetClipPlane | 16 |
+| 48 | GetInfo | S_FALSE |
+
+### Geometry, storage and records
+
+- `spheres7(id, count, visibility, centers, radii, out)` is slot 33. Supply float triples
+  and floats. Read one DWORD per sphere, D3DSTATUS for 0 or legacy D3DVIS for 1.
+- `make_buffer7(id, execute, caps, fvf, count, storage, out)` takes a fixed FVF and
+  1..65536 vertices for execute 0. For execute 1 pass FVF zero and a positive DWORD
+  byte count. Storage is granted by the caller and preserved. A zero base requests
+  the size. Out takes a DWORD number. Unlike the DD-owned JS VB, each buffer retains
+  one device reference and belongs to precisely that device until final release.
+- `buffer7(id, number, slot, flags, data, size)` handles 1 and 2 for both kinds. VB
+  slots 3, 4, 6 and 7 lock, unlock, return the 16-byte descriptor and optimize.
+  Lock returns a pointer and an optional DWORD size in separate spans. Repeated lock
+  keeps the first flags. Slot 9 reads lock, clip and translated flags as three words.
+  The flags start at zero and ProcessVertices leaves them alone. Only execute
+  buffers initialize the overlapping execute-data size word to 48.
+  Execute slots 3..7 answer AlreadyInitialized, Lock (16 bytes plus pointer), Unlock,
+  SetExecuteData and GetExecuteData (48 bytes each). Descriptor writes preserve dwSize.
+- `process7(id, dest, op, destIndex, count, source, start, flags, input, writable)`
+  covers VB slots 5 and 8. For a VB source, start is its vertex index and input is
+  (0, 0, resident). Source zero takes FVF in start and a stream table as input.
+  Each entry is four DWORDs, low address, high address, stride and resident prefix.
+  Supply position with weights, normal, diffuse, specular and one entry per coordinate
+  set, including placeholders. Self copies traverse backwards when necessary.
+  Writable includes the extra RHW at the next vertex for an untransformed destination.
+  Weights inferred past the position must still fit in backing storage. Clip state
+  changes on success only. The seam may set it before a rejected operation.
+- CPU processing uses f64 world-view products, full pivoted inverse for normals,
+  legacy normal transforms, blend weights, three light types, material sources,
+  last nonzero power, range and depth fog, viewport mapping and selective byte copies.
+  Square root uses wasm SIMD. The local exponential, power, cosine and scaled norm
+  can differ from JS Math at rounding boundaries. NaN payloads can vary by engine.
+- `prepare7(id, slot, type, source, start, vertices, indices, flags, input, index, out)`
+  covers 25/26 UP, 29/30 strided and 31/32 VB, indexed for even slots. Source is
+  FVF or VB number. Start applies to VB only. VB uses input's byte count. Strided
+  draws follow the seam's 65535 limit and use the stream table above. A draw record
+  contains five DWORDs (type, FVF, vertex count, index count, clipped), interleaved
+  vertices and packed u16 indices, with no tail padding. Empty draws write nothing.
+- `clear7(id, count, flags, colour, z, stencil, rects, out)` covers slot 10. Output
+  is target, effective rectangle count, flags, colour, depth bits, stencil, six
+  viewport words and 16 bytes per rectangle. A null array means the whole target.
+- `immediate7(id, op, arg, fvf, flags, count, input, out)` assembles a legacy draw.
+  Ops 1..5 are Begin, BeginIndexed, Vertex, Index and End. Arg is type or index.
+  BeginIndexed copies count vertices. The used prefix including the 20-byte header
+  is reserved through End. Append or End can move it to a new disjoint span.
+  Prefixes beyond one DWORD of bytes occupy consecutive interval entries. Use
+  0xffffffff to grant a whole wide input or output. A guest primitive error
+  consumes End. A storage refusal leaves the primitive open.
+
+### Legacy and execute
+
+`legacy7(id, op, key, value, data)` uses these operations on a legacy device.
+Creation writes a DWORD key. Matrix and material counters start independently at
+one per placement. The objects and counters survive device release and row reuse,
+even with no legacy device left. A matrix update changes shared data and refreshes
+the calling device's bindings. Bindings, viewports and light lists are device-local.
+Op 20 allocates the first material handle for this device. Op 24 uses any live
+handle in key to get the same material's handle for the calling device. Each new
+device identity consumes one token, row and page. Repeated requests reuse that
+token and all aliases read and update the same material. Op 23 represents final
+material release and removes every alias. Op 13 deletes a matrix for all devices.
+
+| Op | Operation | Data |
+| --- | --- | --- |
+| 1, 2 | Set, GetLightState | DWORD on Get |
+| 3 | GetStats | 24 bytes including input size |
+| 10..14 | Create, Set, Get, Delete, BindMatrix | 16 floats, value is transform for Bind |
+| 20..23 | Create, Set, Get, Delete material | 19 words without dwSize |
+| 24 | Material GetHandle for the calling device | DWORD result |
+| 30..33 | Create attached viewport, Set, Get, Delete | VIEWPORT2, 44 bytes |
+| 34 | NextViewport | key is previous, value is D3DNEXT, DWORD result |
+| 35, 36 | Set, GetCurrentViewport | DWORD on Get |
+| 37..39 | Add, update, delete viewport light | key is viewport, value is light index |
+| 40, 41 | Set, GetViewport | first-generation D3DVIEWPORT, 44 bytes |
+| 42 | World through viewport clip volume | 16 floats |
+| 43, 44 | Set, GetBackground | value is material, Get returns handle and BOOL |
+| 45 | NextLight | key is viewport, value is D3DNEXT, previous/result index in data |
+
+Lights take D3DLIGHT or D3DLIGHT2 (76 or 80 bytes) on add/update. Execution selects
+the viewport, composes its clip volume with projection and restores current selection.
+The first eight active nonblack legacy lights contribute in insertion order.
+
+`execute7(id, number, viewport, resident, measure, lo, hi, readyLo, readyHi)` requires
+the full execute buffer resident. Measure 1 writes only the exact byte count, low then
+high, with no device effects. Measure 0 writes the same two words, draw count, high-water
+vertex count, all 32-byte transformed vertices up to that count including zero gaps, then
+the draw records above. Each record contains the bytes at the time of its draw.
+PROCESSVERTICES can grow the array beyond dwVertexCount through index 65535.
+
+Preflight follows SETSTATUS and BRANCHFORWARD from the header, including negation
+and a zero-distance stop. Repeat and size govern stepping. A header beyond the declared
+instructions, an operand run extending beyond backing or EXIT stops decoding. An operand
+stride shorter than the fields read, or a branch without an operand, gives DDERR_INVALIDPARAMS
+before execution instead of a JS field read exception. Out-of-buffer vertex reads skip
+the copy after extending the zeroed array. SPAN and unknown opcodes skip their payload.
+UPDATEEXTENTS and NOCOLOR add no effects in the reference. Invalid draw reach returns
+the first draw failure after executing later instructions. State, status, texture
+copies, successful draws and stats then remain committed.
+
+### CPU surfaces
+
+- `pixels7(number, pitch, unit, next, entries, storage)` attaches resident rows once,
+  followed by up to 256 palette DWORDs. Attach the smallest level first. Next is a
+  weak link to a halved level. Pitches are DWORDs. Use 0xffffffff for the whole
+  level and palette when the total crosses 4 GiB.
+- `colour_key7(number, set, enabled, low, high, out)` writes source-blit key state
+  for set 1. Set 0 returns enabled, low, high and the level's copy count.
+- `load7(id, dst, src, keep, point, rect)` implements slot 43 on registered levels.
+  Null point/rect select origin/full source. Keep 1 preserves an absent source key's
+  destination counterpart as TEXTURELOAD does. Missing CPU storage gives E_NOTIMPL.
+- `depth7(pack, width, height, pitch, unit, bits, green, blue, pixels, depths, stencils)`
+  converts 1..4 byte little-endian depth rows with the two masks. Pack 1 reads floats
+  and optional stencil bytes. Pack 0 writes floats and optional stencil DWORDs.
+  All spans must be disjoint, including when a renderer could pack in place.
+
 ## Gates
+
+`guest.itest.js` keeps x86 and x64 owners live in one real memory64 run. It compares
+the x86 D3D9 seam's creation, reset and swap-chain structures with high Cellar
+destinations, including 15, 16 and 32 bytes offered for GetCreationParameters.
+It checks D3D7, 8 and 9 locks, adjacent outputs, nulls, retries, preserved padding,
+mapped and unmapped high backing, and the final addressable x86 byte.
+The new `seven.itest.js` cases share one JS texture handle table across versions
+and check cross-device reads and writes, release, material aliases, deletion,
+counter continuity and all three unlocked VB state words after ProcessVertices.
+
+The separate wave 7 gate `seven.itest.js` needs fresh `PARTS.d3dDevice` bytes for
+both widths, the workspace preload and serialized execution as below. The checkout
+retains the previous generated bytes. No local build or gate run for this wave.
+The gate uses real Cellar memory32 and memory64 with split high addresses, a caps
+record crossing 4 GiB, a 4 GiB level shortage without reading its pixels, the D3D7
+seam, process.js and legacy executeBuffer. It compares seeded vertex frames, the
+transformed array and per-draw bytes, HRESULTs, structure contents, status, statistics
+and guards. Refusals repeat against copies of the arena and external frame.
+Changing the degenerate depth range in `project7` from 0.001 to 1 should change z
+bytes. Advancing a taken branch from `at + 4` instead of `at` in `execute7` should
+change the seeded commands or their resulting state. Neither mutation was run here.
 
 The separate wave 6 gate `eight.itest.js` uses real Cellar memory32 and memory64,
 including nonzero high words and a ramp crossing 4 GiB. It publishes the D3D8 JS device
@@ -879,7 +1129,7 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
   storage, including unexposed NULL targets and default textures normally sent straight
   from a source. ATI reserves through the farthest block end, which can exceed the
   JS allocation on narrow odd chains. The JS lock offsets remain the same.
-- Limit per allocation or readback is 0x3fffffff bytes. Image widths are at most
+- D3D8/9 limit per allocation or readback is 0x3fffffff bytes. Image widths are at most
   0x03ffffff. Flat chains are capped at 32 levels. Positive buffer lengths only,
   including for the D3D8 mode. Rust rejects unknown pools even where JS checks
   only individual forbidden values. The engine entry
@@ -912,8 +1162,31 @@ d3d_check node_modules/.bin/eslint --max-warnings 0 "$dir"
 
 ## НЕ НАПИСАНО
 
-- Direct3D 7, DirectDraw surfaces, palettes, blits, execution buffers and the
-  full Direct3D 7 CPU vertex processor.
+- Process setup must supply the actual guest pointer size and backing mapping.
+  No VM page lookup, discontiguous guest mappings, automatic mapping updates,
+  allocation of low aliases, or integration with the COM and memory owners.
+  The legacy object namespace is shared within one placement only. Final material
+  release still needs a live legacy device to invoke op 23.
+
+- DirectDraw surface creation/lifetime as COM objects, palettes, blits and the other
+  section 3.5 methods. Wave 7 registers only the facts and storage needed by D3D.
+- IDirect3D7 root 0..2 identity and shared DD references, 3 EnumDevices strings and
+  callbacks, 4..5 guest creation/publication, 6 EnumZBufferFormats callbacks and
+  7 actual GPU eviction. Device 0 QueryInterface, 4 EnumTextureFormats callbacks
+  and 7 GetDirect3D. VB and execute
+  buffer 0 QueryInterface, execute 8 Validate and 9 Optimize. No COM pointer lookup,
+  guest method dispatch or binding of the raw exports to old or new interfaces.
+- Older root and device vtables, enumeration and FindDevice, guest caps versions,
+  detached viewport objects, COM references from viewport and light list methods,
+  TransformVertices beyond the combined matrix, LightElements, background depth,
+  viewport Clear/Clear2 and background depth copies. No independent COM light, texture,
+  material or viewport lifetimes, Pick/GetPickRecords
+  or unheld Device2 depth target. Legacy methods use the explicit normalized calls above.
+- No renderer-side device adapters, target writeback, GPU view creation,
+  fills, depth readbacks, renderer locks, clip-code notifications, dynamic renaming,
+  presentation, cache ownership, guest routines, ring generation or replay. Draw and
+  clear records carry CPU inputs only. They omit the render state snapshots and fences
+  needed by the graphics thread. No command submission, divergence reporting or activation.
 - D3D8 root 0..2, device 0 and 6 (QueryInterface and GetDirect3D), chain 0,
   child 0 and 4..6 (IID lookup and Set/Get/FreePrivateData), IID selection and
   COM publication for GetDevice, GetContainer, returned objects and level views.

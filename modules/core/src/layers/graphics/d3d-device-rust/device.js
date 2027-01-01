@@ -50,13 +50,49 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     prepare8: (...args: [...Owner, slot: number, type: number, count: number, start: number,
  *     min: number, vertices: number, stride: number, format: number, current: number,
  *     ...Span, ...Span, ...Span]) => number }} Draw8 */
-/** @typedef {{ bytes: Entry, open: Entry, create_configured: Entry, device_args: Entry,
+/** @typedef {{ surface7: (...args: [...Owner, slot: number, width: number, height: number,
+ *     caps: number, format: number, flags: number, ...Span]) => number,
+ *     create7: (...args: [head: number, version: number, target: number, ...Span,
+ *     ...Span]) => number,
+ *     state7: (...args: [...Owner, slot: number, a: number, b: number, c: number,
+ *     ...Span]) => number,
+ *     legacy7: (...args: [...Owner, op: number, key: number, value: number, ...Span]) => number,
+ *     spheres7: (...args: [...Owner, count: number, visibility: number, ...Span, ...Span,
+ *     ...Span]) => number }} State7 */
+/** @typedef {{ make_buffer7: (...args: [...Owner, execute: number, caps: number, fvf: number,
+ *     count: number, ...Span, ...Span]) => number,
+ *     buffer7: (...args: [...Owned, slot: number, flags: number, ...Span, ...Span]) => number,
+ *     process7: (...args: [...Owned, op: number, index: number, count: number, src: number,
+ *     start: number, flags: number, ...Span, writable: number]) => number,
+ *     execute7: (...args: [...Owned, viewport: number, resident: number, measure: number,
+ *     lo: number, hi: number, readyLo: number, readyHi: number]) => number,
+ *     immediate7: (...args: [...Owner, op: number, arg: number, fvf: number, flags: number,
+ *     count: number, ...Span, ...Span]) => number }} Buffers7 */
+/** @typedef {{ prepare7: (...args: [...Owner, slot: number, type: number, source: number,
+ *     start: number, vertices: number, indices: number, flags: number, ...Span, ...Span,
+ *     ...Span]) => number,
+ *     clear7: (...args: [...Owner, count: number, flags: number, colour: number, z: number,
+ *     stencil: number, ...Span, ...Span]) => number,
+ *     depth7: (...args: [head: number, pack: number, width: number, height: number,
+ *     pitch: number, unit: number, bits: number, green: number, blue: number,
+ *     ...Span, ...Span, ...Span]) => number }} Draw7 */
+/** @typedef {{ enumerate7: (...args: [...Owner, slot: number, index: number, ...Span]) => number,
+ *     format7: (...args: [head: number, ...Span, ...Span]) => number,
+ *     pixels7: (...args: [...Owner, pitch: number, unit: number, next: number,
+ *     entries: number, ...Span]) => number,
+ *     colour_key7: (...args: [...Owner, set: number, enabled: number, low: number,
+ *     high: number, ...Span]) => number,
+ *     load7: (...args: [...Owner, dst: number, src: number, keep: number, ...Span,
+ *     ...Span]) => number }} Images7 */
+/** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry,
+ *     create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
  *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry,
  *     make_resource: Entry, payload: Entry, payload_result: Entry, resource_info: Entry,
  *     update_surface: Entry, target_data: Entry, format_conversion: Entry,
  *     update_texture: Entry, color_fill: Entry, write_pixels: Entry,
- *     front_pixels: Entry } & State9 & State8 & Draw8} Kernel */
+ *     front_pixels: Entry } & State9 & State8 & Draw8 & State7
+ *     & Buffers7 & Draw7 & Images7} Kernel */
 
 // An implicit ToInt32 can turn an oversized address or object number into a valid one.
 /** @param {number} value */
@@ -79,10 +115,22 @@ function scalar(value){
  * Pass the resident byte count when the argument may be incomplete.
  *
  * @param {import('../../../system/slot-rows.js').Run} run
- * @param {{ devices: number, blocks: number,
+ * @param {{ devices: number, blocks: number, pointerSize?: 4 | 8,
+ *     guestRange?: { backing: number, address: number, bytes: number },
  *     divergence?: (api: string, detail: string, severity: 'loss') => void }} options
  */
-export function createD3DDevices(run, { devices, blocks, divergence }){
+export function createD3DDevices(run, { devices, blocks, pointerSize, guestRange, divergence }){
+    const high = 2 ** 32;
+    const { backing = 0, address = 0, bytes: mapped = 0 } = guestRange ?? {};
+    if ((pointerSize !== undefined && pointerSize !== 4 && pointerSize !== 8)
+        || (guestRange !== undefined && (pointerSize === undefined || backing <= 0
+            || address <= 0 || mapped <= 0 || !Number.isSafeInteger(backing)
+            || !Number.isSafeInteger(address) || !Number.isSafeInteger(mapped)
+            || !Number.isSafeInteger(backing + mapped - 1)
+            || !Number.isSafeInteger(address + mapped - 1))))
+    {
+        throw new RangeError('Invalid Direct3D guest layout');
+    }
     const kernel = /** @type {Kernel} */ (/** @type {unknown} */ (
         rustModule(run.memory, D3D_DEVICE_32, D3D_DEVICE_64)));
     const bytes = kernel.bytes(unsigned(devices), unsigned(blocks));
@@ -92,7 +140,11 @@ export function createD3DDevices(run, { devices, blocks, divergence }){
     }
     const at = run.place(bytes, { name: 'device' });
     let head = at / 4;
-    if (head !== (head >>> 0) || kernel.open(head, bytes, devices, blocks) !== 0)
+    if (head !== (head >>> 0) || (pointerSize === undefined
+        ? kernel.open(head, bytes, devices, blocks)
+        : kernel.open_guest(head, bytes, devices, blocks, pointerSize, backing >>> 0,
+            Math.floor(backing / high), address >>> 0, Math.floor(address / high),
+            mapped >>> 0, Math.floor(mapped / high))) !== 0)
     {
         run.give(at);
         throw new Error('Direct3D device placement refused');
