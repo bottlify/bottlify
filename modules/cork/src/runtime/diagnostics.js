@@ -1177,7 +1177,7 @@ export function createDiagnostics(state){
         CALL_SITES_CAP,
         counts,
         noteStall,
-        stretches, regionPace,
+        stretches, regionPace, paceOf,
         noteHeld,
         exits,
         untranslatedBy,

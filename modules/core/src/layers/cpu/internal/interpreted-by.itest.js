@@ -9,12 +9,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
+import { placesOf } from '../../../../../cork/src/interp-builds.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { le } from '../../../../../cork/src/testing/frame-programs.js';
 import { testAccount, testPageFile } from '../testing.fixture.js';
 import { createCorkHost } from './cork-host.js';
 
-const FRAME = 0x10000, CODE = 0x20000, RARE = CODE + 0x1000, STACK = [0x80000, 0x90000];
+const FRAME = 0x10000, CODE = 0x20000,
+    RARE = CODE + 0x1000, STACK = [0x80000, 0x90000];
 const TURNS = 4000;
 
 /** ebp turns of: a loop of 20 by ecx; and, every 256th turn, a call of RARE. */
@@ -31,35 +33,40 @@ const PROGRAM = (()=>{
 /** xor eax, n; ret */
 const SELDOM = [0x35, ...le(0x1234567), 0xc3];
 
-/** @param {32 | 64} bits @param {number | false} interpretedBy */
-async function run(bits, interpretedBy){
+/** The records the interpreter keeps of the instructions it read. */
+const { count: RECORDS = 0 } = placesOf(0);
+/** A loop of so many, add eax, n each. @param {number} many */
+const loopOf = many=>[...Array.from({ length: many }, (_, k)=>[0x83, 0xc0, k & 127]).flat(),
+    0xff, 0xcd, 0x0f, 0x85, ...le(-3 * many - 8), 0xf4];
+
+/** @param {32 | 64} bits @param {number | false} interpretedBy
+ * @param {{ program?: number[], turns?: number, hotThreshold?: number,
+ *     between?: (h: any, slice: number) => void | Promise<void>,
+ *     tellInterpreted?: (brief: Uint8Array) => void }} [how] */
+async function run(bits, interpretedBy, how = {}){
+    const { program = PROGRAM, turns = TURNS, hotThreshold = 64, between, tellInterpreted } = how;
     const memory = await createMemory({ memory: { hot: 2 ** 25, window: 2 ** 27 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, bits,
         memorySize: 2 ** 25, space: bits === 64 ? 2 ** 33 : 2 ** 32, trapPort: 0x1234,
         entryVector: 0x7000, initialStack: STACK[1] - 0x100, stack: /** @type {any} */ (STACK),
-        closedBelow: FRAME, pageFile: testPageFile(), cork: { sliceMs: Infinity, hotThreshold: 64,
-            worker: false, clock: 'virtual', interpretedBy } });
-    for (const [from, to] of [[CODE, CODE + FRAME], STACK])
+        closedBelow: FRAME, pageFile: testPageFile(), tellInterpreted, cork: {
+            sliceMs: Infinity, hotThreshold, worker: false, clock: 'virtual', interpretedBy } });
+    for (const [from, to] of [[CODE, CODE + 6 * FRAME], STACK])
     {
         assert.ok(h.back(from, to));
     }
-    h.writePhysical(CODE, Uint8Array.from(PROGRAM));
-    h.writePhysical(RARE, Uint8Array.from(SELDOM));
-    for (const [name, value] of Object.entries({ eax: 1, ebp: TURNS, esp: STACK[1] - 0x100,
+    h.writePhysical(CODE, Uint8Array.from(program));
+    program === PROGRAM && h.writePhysical(RARE, Uint8Array.from(SELDOM));
+    for (const [name, value] of Object.entries({ eax: 1, ebp: turns, esp: STACK[1] - 0x100,
         eip: CODE }))
     {
         h.writeReg32(/** @type {'eax'} */ (name), value);
-    }
-    // The count begins by a timer, and loads what it reports with.
-    for (let k = 0; k < 400 && (h.corkDiagnostics().metCode === null) === (interpretedBy !== false);
-        k++)
-    {
-        await new Promise(done=>void setTimeout(done, 5));
     }
     const ran = [];
     while (!h.halted())
     {
         ran.push(h.runSlice(3000));
+        await between?.(h, ran.length);
         await h.cork().translatePending();
     }
     const { metCode, interpreted, regionPace } = h.corkDiagnostics();
@@ -93,5 +100,39 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // The one report asked for has the regions' pace too.
         assert.ok(counted.regionPace.instructions > 0);
         assert.ok(byWhy['translated by now'].ran > 0, 'the loop, interpreted till it was hot');
+    });
+    test(`an instruction read again is told by what became of its record, ${bits} bits`, async()=>{
+        const never = { hotThreshold: 2 ** 24 };
+        // Fewer than there are records, the constant of the first written once over.
+        const few = await run(bits, 0, { ...never, between: (h, slice)=>void (slice === 2
+            && h.writePhysical(CODE + 1, Uint8Array.of(21))) });
+        assert.equal(few.metCode.read.rewritten, 1);
+        assert.equal(few.metCode.read.pushedOut, 0);
+        const turns = 12;
+        /** What of a loop's instructions was read again, a turn. @param {number} many */
+        const again = async many=>{
+            const { read } = (await run(bits, 0, { ...never, program: loopOf(many), turns }))
+                .metCode;
+            assert.equal(read.rewritten, 0);
+            return read.pushedOut / many / (turns - 1);
+        };
+        // Half as many as there are, round and round: read but once, or so.
+        assert.ok(await again(RECORDS / 2) < 0.01);
+        // Half as many again as there are: a good part has its record still, not none.
+        const some = await again(1.5 * RECORDS);
+        assert.ok(some > 0.2 && some < 0.7, `${some}`);
+    });
+
+    test(`an executor at work says what was counted unasked, ${bits} bits`, async()=>{
+        /** @type {any[]} */
+        const told = [];
+        const { metCode } = await run(bits, 0, {
+            between: (_, slice)=>(slice === 20 ? new Promise(done=>void setTimeout(done, 3100))
+                : undefined),
+            tellInterpreted: brief=>told.push(JSON.parse(new TextDecoder().decode(brief))) });
+        assert.equal(told.length, 1);
+        const [{ metCode: then, regionPace, allRetired, instructionsRead }] = told;
+        assert.ok(then.ran > 0 && then.ran <= metCode.ran);
+        assert.ok(regionPace.instructions > 0 && allRetired > 3000 * 20 && instructionsRead > 0);
     });
 }

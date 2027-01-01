@@ -502,6 +502,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @property {import('@bottlify/cellar').PageFile | null} [pageFile]  Where a space's cold
  *     frames go and come back from (the run's cache's keeper, here or across its link);
  *     none: no frame of this thread's goes out or comes back
+ * @property {(brief: Uint8Array) => void} [tellInterpreted]  Takes what `interpretedBy` counted,
+ *     every so often: of an executor that answers no report while it is at work.
  * @property {(body: Uint8Array) => void} [keepKnown]  Takes what the next run of the program is
  *     to translate before it is asked for (`knownCode`), a while after the last of it came.
  * @property {((name: string, options?: { disk?: 'kept' | 'run' | 'never',
@@ -3888,7 +3890,9 @@ export function createCorkHost(config){
             body && config.keepKnown?.(body);
         });
     knownLater && runtime.knownCode?.heard(knownLater.came);
-    wasmTier?.configureMet && runtime.countInterpreted?.(wasmTier.configureMet);
+    wasmTier?.configureMet && runtime.countInterpreted?.(wasmTier.configureMet,
+        config.tellInterpreted && ((/** @type {Record<string, any>} */ brief)=>config.tellInterpreted?.(new TextEncoder().encode(
+            JSON.stringify({ ...host.corkFigures(), ...brief })))));
     /** An idle translator returns the same promise. One handler sees its answer.
      * @type {Promise<number> | undefined} */
     let observed;

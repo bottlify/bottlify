@@ -92,7 +92,8 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import {
     describeNeed, describeWakes, describeAway, describeBatchRooms, describeBuffers,
     describeFrameAudit, describeFrames, describeRun, describeCauses, describeHeldTwice,
-    describeLinks, describeCodeRoom, describeKnownCode, describeMetCode, describeRounds,
+    describeLinks, describeCodeRoom, describeKnownCode, describeBrief, describeMetCode,
+    describeRounds,
     describeMade,
     describeModuleFlow, describeModuleLives, describePageFile, describeRegionPace,
     describeProcesses,
@@ -1601,6 +1602,8 @@ function describe(result, context, calls, symbols){
         for (const one of executors.remotes ?? [])
         {
             const spent = one.spent;
+            // What it said unasked: one at work for seconds answers no report.
+            describeBrief(one).forEach(line=>say(`    ${line}`));
             if (!spent || one.retired === null)
             {
                 say(`    e${one.index}: ${one.answer ?? 'not answered yet'}`);

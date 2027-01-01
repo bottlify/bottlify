@@ -14,7 +14,8 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
-    describeCodeRoom, describeMetCode, describeModuleFlow, describeModuleLives, describeRegionPace,
+    describeCodeRoom, describeBrief, describeMetCode,
+    describeModuleFlow, describeModuleLives, describeRegionPace,
     describeRounds,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces,
@@ -815,7 +816,8 @@ test('whose the program\'s pages are is said by kind and by its largest areas', 
 test('what was interpreted is told by why, and by where; nothing where it was not counted', ()=>{
     assert.deepEqual(describeMetCode({}), []);
     const said = describeMetCode({ metCode: { ran: 4_000_000, stretches: 9, leftOut: 0,
-        forMs: 2500, asItRan: { cold: 3_000_000, 'asked for': 1_000_000 },
+        forMs: 2500, read: { first: 5, pushedOut: 6, rewritten: 7 },
+        asItRan: { cold: 3_000_000, 'asked for': 1_000_000 },
         byWhy: { 'asked for and none made': { ran: 1_000_000, starts: 2 },
             'cold: seldom, for long': { ran: 3_000_000, starts: 7 } },
         // Infinity comes over a link as it is, out of a file as null.
@@ -823,7 +825,17 @@ test('what was interpreted is told by why, and by where; nothing where it was no
         top: [{ address: 0x401000, ran: 3_000_000, times: 40, halvings: 9,
             why: 'cold: seldom, for long' }] } });
     assert.match(said[0], /for 2\.5 s: 4\.00 M instructions in 9 stretches, 0 of them/);
-    assert.match(said[1], /: cold: seldom, for long 75\.0 % \(7 starts\), asked for and none/);
-    assert.match(said[3], /to 1 0\.0 % \(0\), more 100\.0 % \(9\)/);
-    assert.match(said[4], /0x00401000 75\.0 %, 3000000 instructions in 40 over 9 halvings: cold/);
+    assert.match(said[1], /5 for the first time, 6 again, pushed out .*, 7 again, other/);
+    assert.match(said[2], /: cold: seldom, for long 75\.0 % \(7 starts\), asked for and none/);
+    assert.match(said[4], /to 1 0\.0 % \(0\), more 100\.0 % \(9\)/);
+    assert.match(said[5], /0x00401000 75\.0 %, 3000000 instructions in 40 over 9 halvings: cold/);
+});
+
+test('an executor at work is told by what it said itself, one that said nothing by no line', ()=>{
+    assert.deepEqual(describeBrief({ index: 1, brief: null }), []);
+    const said = describeBrief({ index: 1, brief: { agoMs: 1200, retired: 50, allRetired: 100,
+        translatedShare: 0.5, interpreted: 50, metCode: null, regionPace: null,
+        knownCode: { listed: 3, asked: 2, met: 5, came: 1, alike: 1 } } });
+    assert.match(said[0], /^e1 at work, 1\.2 s before this: share 50\.0% .*interpreted 50/);
+    assert.match(said[1], /known code: 3 regions/);
 });

@@ -573,7 +573,7 @@ export function engineContractProblem(engineModule, url){
  * @property {Uint32Array} starts       the ring of recent jump targets
  * @property {() => number} startIndex  the ring's next slot, not yet wrapped
  * @property {(...pages: number[]) => void} [configureMet]  where it counts what it runs, for a
- *     report: four places, or four 0 for nowhere (cork's `met_code.rs`)
+ *     report: five places, or five 0 for nowhere (cork's `met_code.rs`)
  * @property {(value: number) => void} setStartIndex
  */
 
@@ -1107,8 +1107,10 @@ export function engineContractProblem(engineModule, url){
  *     heard: (tell: () => void) => void, figures: () => Record<string, number> }} [knownCode]
  *     What the last run translated, to be translated in this one before it is asked for, and what
  *     the next one is to begin with, null where nothing came since (cork's `known-code.js`).
- * @property {(configure: (...pages: number[]) => void) => void} [countInterpreted]  With
- *     `interpretedBy`, what the interpreter runs is counted by why it is not translated.
+ * @property {(configure: (...pages: number[]) => void,
+ *     tell?: (brief: Record<string, any>) => void) => void} [countInterpreted]  With
+ *     `interpretedBy`, what the interpreter runs is counted by why it is not translated, and told
+ *     every so often.
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.

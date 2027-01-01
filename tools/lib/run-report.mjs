@@ -472,12 +472,28 @@ export function describeMetCode(cork){
     return [`interpreted for ${(met.forMs / 1000).toFixed(1)} s: ${(met.ran / 1e6).toFixed(2)} M`
         + ` instructions in ${met.stretches} stretches, ${met.leftOut} of them from starts there`
         + ' was no row for',
+    `  read, having no record: ${met.read.first} for the first time, ${met.read.pushedOut} again,`
+        + ` pushed out by others or too long to keep, ${met.read.rewritten} again, other bytes`
+        + ' there',
     `  why, as it stands now: ${why.join(', ')}`,
     `  as it ran: ${asItRan.join(', ')}`,
     `  by how often a start was come to: ${often.join(', ')}`,
     ...met.top.map((/** @type {any} */ one)=>`  0x${one.address.toString(16).padStart(8, '0')}`
         + ` ${share(one.ran)}, ${one.ran} instructions in ${one.times} over ${one.halvings}`
         + ` halvings: ${one.why}`)];
+}
+
+/**
+ * What an executor said of itself as it worked (`interpretedBy`), unasked and so there though its
+ * report is not: what it interpreted and why, and its regions' pace.
+ * @param {any} one  its row
+ * @returns {string[]}
+ */
+export function describeBrief({ index, brief }){
+    return !brief ? [] : [`e${index} at work, ${(brief.agoMs / 1000).toFixed(1)} s before this:`
+        + ` ${describeShare(brief)}`, `  ${describeKnownCode(brief)}`,
+    ...describeMetCode(brief).map(line=>`  ${line}`),
+    ...describeRegionPace(brief).map(line=>`  ${line}`)];
 }
 
 /**

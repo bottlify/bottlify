@@ -115,9 +115,13 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
         }
         if !(*r).is_of(eip, code) || (*r).length() > room {
             *reads = (*reads).wrapping_add(1);
-            r = records.at(m.next_record);
+            if met_code::counts() {
+                met_code::read(eip as u32, (*r).is_at(eip));
+            }
+            let index = records.place_of(eip, r, m);
+            r = records.at(index);
             match (*r).read(eip, core::ptr::read_unaligned(code as *const [u8; 16]), room) {
-                Ok(()) => m.next_record = records.took(eip, m.next_record),
+                Ok(()) => records.took(eip, index, m),
                 Err(Unread::Beyond) => {
                     m.cannot_reach(eip.wrapping_add(room as W), 1, READS);
                     m.fault_at = eip as u64 + room as u64;

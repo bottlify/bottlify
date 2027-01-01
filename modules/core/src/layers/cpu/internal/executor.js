@@ -277,6 +277,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     let closing = false;
     /** Its close, once asked. @type {Promise<void> | null} */
     let closed = null;
+    /** What it last said of itself unasked (`tellInterpreted`).
+     * @type {{ at: number, body: Uint8Array } | null} */
+    let brief = null;
     /** Its account as it stopped (`diagnostics`). @type {Record<string, any> | null} */
     let lastReport = null;
     worker.onMessage(data=>{
@@ -558,6 +561,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             },
             known: (/** @type {Uint8Array} */ body)=>{
                 account.keepKnown?.(body);
+            },
+            brief: (/** @type {Uint8Array} */ body)=>{
+                // Out of the link's memory, which the next call has.
+                brief = { at: performance.now(), body: body.slice() };
             },
             refused: (/** @type {any} */ refusal)=>{
                 account.refused(refusal);
@@ -901,6 +908,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @param {boolean} [whole]  with what its regions are walked for, else its counts
          * @returns {Promise<Record<string, any> | null>}
          */
+        /** What it said of itself at work, unasked: null where it is not to (`interpretedBy`). */
+        brief: ()=>(brief === null ? null : { agoMs: Math.round(performance.now() - brief.at),
+            ...JSON.parse(new TextDecoder().decode(brief.body)) }),
         diagnostics: (whole = true)=>answerOf(callInParts(link, 'worker', 'diagnostics', [whole])),
         /** What it ran since the last asking, and where most (`paceOver`). */
         paceOver: ()=>answerOf(link.call('worker', 'paceOver', [])),

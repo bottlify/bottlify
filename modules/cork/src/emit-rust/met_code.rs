@@ -16,11 +16,15 @@ const PAGE_ROWS: u32 = 4096;
 const PAGES: usize = 4;
 const BITS: u32 = 14;
 const LOOKS: u32 = 8;
-/// The first rows are the sums': by class what ran and in how many stretches, and what ran from
-/// starts there was no row for.
-const SUMS: u32 = 4;
+/// The first rows are the sums', a double each: by class what ran and in how many stretches, what
+/// ran from starts there was no row for, and the instructions read by why there was no record.
+const SUMS: u32 = 8;
 /// After two sums for each class.
 const LEFT_OUT: usize = 10;
+/// Read for the first time; again, its record another's by then; again, other bytes there now.
+const READ: usize = 11;
+/// A page more: a bit for each instruction read, by its address.
+const SEEN_BITS: u32 = 19;
 /// Above the class, the halvings before the first stretch and before the last, so many bits each.
 const FIRST: u32 = 4;
 const LAST: u32 = 18;
@@ -35,17 +39,31 @@ struct Row {
 }
 
 static mut MET: [*mut Row; PAGES] = [null_mut(); PAGES];
+static mut SEEN: *mut u8 = null_mut();
 
 /// Where its pages lie, all zero; or none, and nothing is counted.
 #[no_mangle]
-pub unsafe extern "C" fn configureMet(one: usize, two: usize, three: usize, four: usize) {
+pub unsafe extern "C" fn configureMet(one: usize, two: usize, three: usize, four: usize,
+    seen: usize) {
     MET = [one as _, two as _, three as _, four as _];
+    SEEN = seen as _;
 }
 
 /// Whether a stretch is to be told of.
 #[inline(always)]
 pub unsafe fn counts() -> bool {
     !MET[0].is_null()
+}
+
+/// An instruction is read, there being no record of it: `rewritten` where its own is of other bytes.
+#[cold]
+#[inline(never)]
+pub unsafe fn read(at: u32, rewritten: bool) {
+    let bit = at.wrapping_mul(0x9e37_79b1) >> (32 - SEEN_BITS);
+    let byte = &mut *SEEN.add((bit >> 3) as usize);
+    let seen = *byte >> (bit & 7) & 1 != 0;
+    *byte |= 1 << (bit & 7);
+    *(MET[0] as *mut f64).add(READ + if rewritten { 2 } else { seen as usize }) += 1.0;
 }
 
 /// A stretch from `at` ran so much.
