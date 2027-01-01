@@ -2332,6 +2332,17 @@ export function createHeapFunctions(host){
      * @param {{ address: number, capacity: number }} block
      * @param {number} address @param {number} end
      */
+    let looks = 0;
+    /** FOR ONE RUN OF THE STAND: the first looks at what was written.
+     * @param {string} what @param {number} address @param {number} bytes @param {any} told */
+    const noteWatch = (what, address, bytes, told)=>{
+        looks++;
+        if (looks <= 400 || looks % 100 === 0)
+        {
+            host.divergence?.('Write watch', `${looks} at ${performance.now().toFixed(1)} ms: ${
+                what} 0x${address.toString(16)}+0x${bytes.toString(16)}: ${told}`);
+        }
+    };
     const writesIn = (block, address, end)=>{
         const state = /** @type {NonNullable<ReturnType<typeof watched.get>>} */ (
             watched.get(block.address));
@@ -4197,6 +4208,8 @@ export function createHeapFunctions(host){
                     guest.setPtr(wholeAddress(addresses) + at * stride, page));
                 guest.setPtr(wholeAddress(count), written.length);
                 guest.set32(wholeAddress(granularity), PAGE_SIZE);
+                noteWatch(`GetWriteWatch(${flags})`, address, sizeOf(bytes),
+                    `${written.length} pages, room ${room}, tracked ${tracked !== null}`);
                 return 0;
             },
         },
@@ -4221,6 +4234,7 @@ export function createHeapFunctions(host){
                 {
                     tracked?.delete(page);
                 }
+                noteWatch('ResetWriteWatch', address, sizeOf(bytes), 'started over');
                 return 0;
             },
         },
