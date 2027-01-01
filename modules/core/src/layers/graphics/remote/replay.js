@@ -1302,10 +1302,11 @@ export function createRecording(options){
      *
      * An object unlocked bytes may wait on (`keyOf`, none for `UNNAMED`), whether it is a
      * state block, and the ranges that wait on it.
-     * @typedef {{ key: object | null, applies: boolean, ranges: Pending | null,
-     *     touched: number, queued: boolean }} Named  `touched`: the present it was last written
-     *     before; `queued`: it is in `pending.quiet`
      */
+    /** What ranges wait on: `touched`, the present it was last written before; `queued`, it is in
+     * `pending.quiet`.
+     * @typedef {{ key: object | null, applies: boolean, ranges: Pending | null, touched: number,
+     *     queued: boolean }} Named */
 
     /**
      * Textures' and surfaces' bytes unlocked and not yet sent, by where they

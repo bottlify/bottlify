@@ -134,12 +134,14 @@ const LATE = Symbol('late');
  *
  * @template T @param {string} what @param {Promise<T>} work @returns {Promise<T | typeof LATE>}
  */
-const inTime = (what, work)=>new Promise(done=>{
-    const late = (/** @type {string} */ why)=>{
+const inTime = (what, work)=>new Promise(done=>{ // cold: as a run ends
+    const late = (/** @type {string} */ why)=>{ // cold: so too
         console.error(`the graphics worker, as its run ends: waiting for ${what} ${why}`);
         done(LATE);
     };
+    // cold: so too
     const timer = setTimeout(()=>late(`was given up after ${STEP_MS} ms`), STEP_MS);
+    // cold: so too
     work.then(done, e=>late(`failed: ${errorText(e)}`)).finally(()=>clearTimeout(timer));
 });
 
