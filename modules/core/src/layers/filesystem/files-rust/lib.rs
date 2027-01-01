@@ -4,10 +4,11 @@
  * See LICENSE for details
  */
 
-//! Counted paths over the run's memory. One engine thread owns the directory state.
+//! Counted paths and shared volumes. Each thread owns its current directories and scratch.
 //! Only a finished answer leaves the work area, even when it replaces either input.
 
 #![no_std]
+#![feature(wasm_target_feature)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
 
 #[cfg(target_arch = "wasm32")]
@@ -1174,4 +1175,617 @@ pub extern "C" fn path(
     }
     unsafe { write_bytes(r.area(TEMP).p as *mut u8, 0, (WORK - TEMP) * 4 + 2 * used); }
     answer
+}
+
+// A volume lives beyond the thread that mounted it. Only the case tables and the
+// matcher's row belong to a caller. No lock is held across calls, even on a miss.
+use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+numbers! {
+    TREE_VERSION = 0x465401, BUSY = -1010, ALREADY_EXISTS = -183, ACCESS_DENIED = -5,
+    NOT_A_DIRECTORY = -267, DIRECTORY_NOT_EMPTY = -145, SHARING_VIOLATION = -32,
+    WRITE_PROTECTED = -19, IS_A_DIRECTORY = -1011,
+    STAT = 201, LIST = 202, FILE_ID = 203, PATH_OF_ID = 204, CREATE_FILE = 205,
+    CREATE_DIR = 206, RENAME = 207, REPLACE_FILE = 208, REMOVE_FILE = 209,
+    REMOVE_DIR = 210, SET_ATTR = 211, CLEAR_ATTR = 212, SET_MODIFIED = 213,
+    INDEX_FILE = 214, INDEX_DIR = 215, SEAL = 216,
+    ENTRY_ATTRIBUTES = 0, ENTRY_ID = 9, ENTRY_RAW = 10, ENTRY_SET = 11,
+    ENTRY_MS = 12, ENTRY_LENGTH = 14, ENTRY_PATH = 15,
+}
+
+// Immutable placement, admission and allocation. Slot zero is the absent link.
+const TREE_AT: usize = 1;
+const SLOTS: usize = 2;
+const PROFILE: usize = 3;
+const LOCK: usize = 4;
+const USERS: usize = 5;
+const TICKET: usize = 6;
+const HIGH: usize = 7;
+const FREE: usize = 8;
+const NEXT_ID: usize = 9;
+const SEALED: usize = 10;
+const HEADER: usize = 11;
+const ROOT: usize = 1;
+const SESSION: usize = 30;
+const VOLUME: usize = 31;
+
+// Each directory indexes its children by folded name. UP is the index link,
+// PARENT the containing directory. The id buckets are separate from slot lifetime.
+const PARENT: usize = 0;
+const CHILD: usize = 1;
+const UP: usize = 2;
+const LEFT: usize = 3;
+const RIGHT: usize = 4;
+const ID: usize = 5;
+const CHAIN: usize = 6;
+const FLAGS: usize = 7;
+const ATTR: usize = 8;
+const MS: usize = 9;
+const SIZE: usize = 11;
+const LENGTH: usize = 13;
+const NAME: usize = 14;
+const MAX_NAME: usize = 255;
+const STRIDE: usize = NAME + 128;
+const DIR: usize = 1;
+const HIDDEN: usize = 2;
+const MARKED: usize = 4;
+const SETTABLE: usize = 0x31a7;
+const DOS_EPOCH: u64 = 315532800000;
+const FILETIME_EPOCH: u64 = 116444736000000000;
+
+#[no_mangle]
+pub extern "C" fn tree_bytes(slots: u32) -> i32 {
+    let n = HEADER as u64 + slots as u64 * (STRIDE + 1) as u64;
+    if slots == 0 || n * 4 > i32::MAX as u64 { return BAD_RANGE(); }
+    (n * 4) as i32
+}
+
+impl Room {
+    fn get_pair(self, at: usize) -> u64 {
+        address(self.get(at) as u32, self.get(at + 1) as u32)
+    }
+    fn put_pair(self, at: usize, value: u64) {
+        self.put(at, value as usize);
+        self.put(at + 1, (value >> 32) as usize);
+    }
+    fn name(self) -> Text { self.area(NAME).take(self.get(LENGTH)) }
+    fn directory_bit(self) -> bool { self.get(FLAGS) & DIR != 0 }
+    fn set_name(self, parent: usize, name: Text) {
+        self.put(PARENT, parent);
+        self.put(LENGTH, name.n);
+        name.send(self.area(NAME), 0);
+    }
+    fn set_attrs(self, bits: usize, present: bool) {
+        self.put(ATTR, bits);
+        self.put(FLAGS, (self.get(FLAGS) & !MARKED) | (present as usize * MARKED));
+    }
+    fn attributes(self, sealed: bool) -> usize {
+        let flags = self.get(FLAGS);
+        let kind = (flags & DIR) * 16 | (flags & HIDDEN) | sealed as usize;
+        if flags & MARKED == 0 {
+            return if sealed || self.directory_bit() { kind } else { kind | 32 };
+        }
+        let bits = (kind | self.get(ATTR)) & !128;
+        if bits == 0 { 128 } else { bits }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Tree { head: Room }
+
+impl Tree {
+    fn placed(self, slots: u32) -> bool {
+        let size = tree_bytes(slots);
+        self.head.0 != 0 && size > 0 && fits(self.head.0 as u64, size as u64)
+    }
+    fn valid(self, slots: u32) -> bool {
+        self.placed(slots) && self.head.get(0) == TREE_VERSION() as usize
+            && self.head.get(TREE_AT) == self.head.0 / 4 && self.head.get(SLOTS) == slots as usize
+    }
+    fn outside(self, slots: u32, p: u64, len: u64) -> bool {
+        p + len <= self.head.0 as u64 || p >= self.head.0 as u64 + tree_bytes(slots) as u64
+    }
+    #[inline(always)]
+    fn atomic(&self, at: usize) -> &AtomicU32 {
+        unsafe { AtomicU32::from_ptr((self.head.0 + at * 4) as *mut u32) }
+    }
+    #[inline(always)]
+    fn enter(self) -> bool {
+        let lock = self.atomic(LOCK);
+        for _ in 0..256 {
+            if lock.load(SeqCst) == 0 && lock.compare_exchange(0, 1, SeqCst, SeqCst).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+    #[inline(always)]
+    fn leave(self) { self.atomic(LOCK).store(0, SeqCst); }
+    fn node(self, slot: usize) -> Room {
+        Room(self.head.0 + 4 * (HEADER + self.head.get(SLOTS) + (slot - 1) * STRIDE))
+    }
+    fn parent(self, slot: usize) -> usize { self.node(slot).get(PARENT) }
+    fn bucket(self, id: usize) -> usize { HEADER + id % self.head.get(SLOTS) }
+    fn numbered(self, id: usize) -> usize {
+        let mut slot = self.head.get(self.bucket(id));
+        while slot != 0 && self.node(slot).get(ID) != id {
+            slot = self.node(slot).get(CHAIN);
+        }
+        slot
+    }
+    fn number(self, slot: usize, id: usize) {
+        let b = self.bucket(id);
+        self.node(slot).put(ID, id);
+        self.node(slot).put(CHAIN, self.head.get(b));
+        self.head.put(b, slot);
+    }
+    fn file_id(self, slot: usize) -> i32 {
+        let old = self.node(slot).get(ID);
+        if old != 0 { return old as i32; }
+        let id = self.head.get(NEXT_ID);
+        if id > i32::MAX as usize { return NO_ROOM(); }
+        self.number(slot, id);
+        self.head.put(NEXT_ID, id + 1);
+        id as i32
+    }
+    fn release(self, slot: usize) {
+        let node = self.node(slot);
+        let id = node.get(ID);
+        if id != 0 {
+            let b = self.bucket(id);
+            let mut at = self.head.get(b);
+            if at == slot {
+                self.head.put(b, node.get(CHAIN));
+            } else {
+                while self.node(at).get(CHAIN) != slot { at = self.node(at).get(CHAIN); }
+                self.node(at).put(CHAIN, node.get(CHAIN));
+            }
+        }
+        node.put(PARENT, self.head.get(FREE));
+        self.head.put(FREE, slot);
+    }
+    fn allocate(self) -> usize {
+        let mut slot = self.head.get(FREE);
+        if slot != 0 {
+            self.head.put(FREE, self.parent(slot));
+        } else {
+            slot = self.head.get(HIGH) + 1;
+            if slot > self.head.get(SLOTS) { return 0; }
+            self.head.put(HIGH, slot);
+        }
+        unsafe { write_bytes(self.node(slot).0 as *mut u8, 0, STRIDE * 4); }
+        slot
+    }
+}
+
+// One owner initializes before publication and retires after the last attachment.
+// The caller gives back the placement only after a successful close.
+#[no_mangle]
+pub extern "C" fn tree_start(word: u32, version: i32, slots: u32, probe: i32) -> i32 {
+    let t = Tree { head: room(word) };
+    if version != TREE_VERSION() || !t.placed(slots) { return BAD_LAYOUT(); }
+    if probe != CASE_PROBE() && probe != PROBE_UPPER_18 { return UNSUPPORTED(); }
+    unsafe { write_bytes(t.head.0 as *mut u8, 0, tree_bytes(slots) as usize); }
+    t.head.put(TREE_AT, word as usize);
+    t.head.put(SLOTS, slots as usize);
+    t.head.put(PROFILE, probe as usize);
+    t.head.put(HIGH, ROOT);
+    t.head.put(NEXT_ID, 64);
+    t.node(ROOT).put(FLAGS, DIR);
+    t.node(ROOT).put_pair(MS, DOS_EPOCH);
+    t.number(ROOT, 5);
+    t.head.put(0, version as usize);
+    0
+}
+
+#[no_mangle]
+#[target_feature(enable = "atomics")]
+pub unsafe extern "C" fn tree_close(word: u32, slots: u32) -> i32 {
+    let t = Tree { head: room(word) };
+    if !t.valid(slots) { return BAD_LAYOUT(); }
+    if t.atomic(USERS).load(SeqCst) != 0 { return BUSY(); }
+    t.head.put(0, 0);
+    0
+}
+
+#[no_mangle]
+#[target_feature(enable = "atomics")]
+pub unsafe extern "C" fn tree_join(word: u32, slots: u32, private: u32, probe: i32) -> i32 {
+    let t = Tree { head: room(word) };
+    let r = room(private);
+    if !t.valid(slots) || !r.valid() || !t.outside(slots, r.0 as u64, bytes() as u64)
+        || t.head.get(PROFILE) != probe as usize { return BAD_LAYOUT(); }
+    let status = start(private, VERSION(), probe);
+    if status != 0 { return status; }
+    let ticket = (t.atomic(TICKET).fetch_add(1, SeqCst) & 0x7fff_ffff) as i32;
+    t.atomic(USERS).fetch_add(1, SeqCst);
+    r.put(VOLUME, word as usize);
+    r.put(SESSION, ticket as usize);
+    ticket
+}
+
+#[no_mangle]
+#[target_feature(enable = "atomics")]
+pub unsafe extern "C" fn tree_part(word: u32, slots: u32, private: u32) -> i32 {
+    let t = Tree { head: room(word) };
+    let r = room(private);
+    if !t.valid(slots) || !r.valid() || r.get(VOLUME) != word as usize
+        || r.get(0) != VERSION() as usize { return BAD_LAYOUT(); }
+    r.put(VOLUME, 0);
+    r.put(0, 0);
+    t.atomic(USERS).fetch_sub(1, SeqCst);
+    0
+}
+
+// The treap orders by upcased UTF-16 and balances by a permutation of the slot.
+// Rotations keep records in place even for directories filled in sorted order.
+fn priority(slot: usize) -> u32 {
+    let n = (slot as u32).wrapping_mul(0x9e3779b9);
+    (n ^ (n >> 16)).wrapping_mul(0x85ebca6b)
+}
+
+fn compare(r: Room, a: Text, b: Text) -> i32 {
+    for i in 0..a.n.min(b.n) {
+        let d = r.fold(a.unit(i)) as i32 - r.fold(b.unit(i)) as i32;
+        if d != 0 { return d; }
+    }
+    a.n as i32 - b.n as i32
+}
+
+fn valid_path(path: Text) -> bool {
+    if path.n == 0 { return true; }
+    let mut start = 0;
+    for i in 0..=path.n {
+        let u = path.at(i);
+        if u == BS || i == path.n {
+            let name = path.part(start, i - start);
+            if name.n == 0 || name.n > MAX_NAME || name.dots() { return false; }
+            start = i + 1;
+        } else if u < SPACE || wild(u) || matches!(u, 34 | 47 | 58 | 60 | 62 | 124) {
+            return false;
+        }
+    }
+    true
+}
+
+impl Tree {
+    fn child(self, r: Room, parent: usize, name: Text) -> usize {
+        let mut at = self.node(parent).get(CHILD);
+        while at != 0 {
+            let n = self.node(at);
+            let d = compare(r, name, n.name());
+            if d == 0 { break; }
+            at = n.get(if d < 0 { LEFT } else { RIGHT });
+        }
+        at
+    }
+    fn find(self, r: Room, path: Text) -> i32 {
+        let mut at = ROOT;
+        let mut i = 0;
+        while i < path.n {
+            let start = i;
+            while i < path.n && path.unit(i) != BS { i += 1; }
+            if !self.node(at).directory_bit() {
+                return if i == path.n { NOT_A_DIRECTORY() } else { PATH_NOT_FOUND() };
+            }
+            at = self.child(r, at, path.part(start, i - start));
+            if at == 0 { return if i == path.n { NOT_FOUND() } else { PATH_NOT_FOUND() }; }
+            i += 1;
+        }
+        at as i32
+    }
+    fn container(self, r: Room, path: Text) -> i32 {
+        if path.n == 0 { return INVALID_PATH(); }
+        let parent = self.find(r, path.take(path.cut(false).saturating_sub(1)));
+        if parent < 0 { return PATH_NOT_FOUND(); }
+        if !self.node(parent as usize).directory_bit() { return NOT_A_DIRECTORY(); }
+        parent
+    }
+    fn edge(self, slot: usize) -> usize {
+        let up = self.node(slot).get(UP);
+        if up == 0 { return self.node(self.parent(slot)).0 + 4 * CHILD; }
+        let n = self.node(up);
+        n.0 + 4 * if n.get(LEFT) == slot { LEFT } else { RIGHT }
+    }
+    fn rotate(self, slot: usize) {
+        let n = self.node(slot);
+        let above = n.get(UP);
+        let p = self.node(above);
+        let side = if p.get(LEFT) == slot { LEFT } else { RIGHT };
+        let other = LEFT + RIGHT - side;
+        let middle = n.get(other);
+        Room(self.edge(above)).put(0, slot);
+        n.put(UP, p.get(UP));
+        p.put(side, middle);
+        if middle != 0 { self.node(middle).put(UP, above); }
+        n.put(other, above);
+        p.put(UP, slot);
+    }
+    fn insert(self, r: Room, slot: usize) {
+        let n = self.node(slot);
+        let mut edge = self.node(self.parent(slot)).0 + 4 * CHILD;
+        let mut up = 0;
+        while Room(edge).get(0) != 0 {
+            up = Room(edge).get(0);
+            let p = self.node(up);
+            edge = p.0 + 4 * if compare(r, n.name(), p.name()) < 0 { LEFT } else { RIGHT };
+        }
+        Room(edge).put(0, slot);
+        n.put(UP, up);
+        while n.get(UP) != 0 && priority(slot) < priority(n.get(UP)) { self.rotate(slot); }
+    }
+    fn unlink(self, slot: usize) {
+        let n = self.node(slot);
+        loop {
+            let a = n.get(LEFT);
+            let b = n.get(RIGHT);
+            if a == 0 && b == 0 { break; }
+            self.rotate(if b == 0 || (a != 0 && priority(a) < priority(b)) { a } else { b });
+        }
+        Room(self.edge(slot)).put(0, 0);
+    }
+    fn first(self, mut at: usize) -> usize {
+        while at != 0 && self.node(at).get(LEFT) != 0 { at = self.node(at).get(LEFT); }
+        at
+    }
+    fn next(self, mut at: usize) -> usize {
+        let right = self.node(at).get(RIGHT);
+        if right != 0 { return self.first(right); }
+        loop {
+            let up = self.node(at).get(UP);
+            if up == 0 || self.node(up).get(LEFT) == at { return up; }
+            at = up;
+        }
+    }
+    fn create(self, r: Room, path: Text, op: i32, arg: usize, ms: u64, size: u64) -> i32 {
+        let into = self.container(r, path);
+        if into < 0 { return into; }
+        let parent = into as usize;
+        let name = path.after(path.cut(false));
+        let existing = self.child(r, parent, name);
+        if existing != 0 {
+            if op == CREATE_DIR() && self.node(existing).directory_bit() { return 0; }
+            return ALREADY_EXISTS();
+        }
+        let slot = self.allocate();
+        if slot == 0 { return NO_ROOM(); }
+        let n = self.node(slot);
+        n.set_name(parent, name);
+        let dir = op == CREATE_DIR() || op == INDEX_DIR();
+        n.put(FLAGS, dir as usize * DIR);
+        if op == INDEX_FILE() || op == INDEX_DIR() {
+            n.put(FLAGS, n.get(FLAGS) | (arg * HIDDEN));
+            n.put_pair(SIZE, size);
+        } else if op == CREATE_FILE() {
+            let bits = arg & SETTABLE & !128;
+            if bits != 0 { n.set_attrs(bits | 32, true); }
+        }
+        n.put_pair(MS, if op == CREATE_DIR() { DOS_EPOCH } else { ms });
+        self.insert(r, slot);
+        1
+    }
+    fn remove(self, slot: usize, directory: bool) -> i32 {
+        let n = self.node(slot);
+        if directory && !n.directory_bit() { return NOT_A_DIRECTORY(); }
+        if !directory && n.directory_bit() { return IS_A_DIRECTORY(); }
+        if slot == ROOT || (!directory && n.get(ATTR) & 1 != 0) { return ACCESS_DENIED(); }
+        if n.get(CHILD) != 0 { return DIRECTORY_NOT_EMPTY(); }
+        self.unlink(slot);
+        self.release(slot);
+        0
+    }
+
+    // The filesystem recreates directories on a move and carries their id and
+    // attributes. Check every resulting path length before resetting any time.
+    fn walk_move(self, slot: usize, mut length: usize, apply: bool) -> bool {
+        let mut at = slot;
+        loop {
+            if length > LIMIT() as usize { return false; }
+            let n = self.node(at);
+            if apply && n.directory_bit() { n.put_pair(MS, DOS_EPOCH); }
+            let child = self.first(n.get(CHILD));
+            if child != 0 {
+                at = child;
+                length += 1 + self.node(at).get(LENGTH);
+                continue;
+            }
+            loop {
+                if at == slot { return true; }
+                length -= 1 + self.node(at).get(LENGTH);
+                let next = self.next(at);
+                if next != 0 {
+                    at = next;
+                    length += 1 + self.node(at).get(LENGTH);
+                    break;
+                }
+                at = self.parent(at);
+            }
+        }
+    }
+    fn rename(self, r: Room, slot: usize, to: Text, replace: bool) -> i32 {
+        if slot == ROOT { return ACCESS_DENIED(); }
+        let into = self.container(r, to);
+        if into < 0 { return into; }
+        let parent = into as usize;
+        let name = to.after(to.cut(false));
+        let found = self.child(r, parent, name);
+        let n = self.node(slot);
+        if found == slot {
+            if (0..name.n).all(|i| name.unit(i) == n.name().unit(i)) { return 0; }
+        } else if found != 0 {
+            if !replace { return ALREADY_EXISTS(); }
+            let old = self.node(found);
+            if n.directory_bit() || old.directory_bit() || old.get(ATTR) & 1 != 0 {
+                return ACCESS_DENIED();
+            }
+        }
+        if n.directory_bit() {
+            let mut up = parent;
+            while up != 0 {
+                if up == slot { return SHARING_VIOLATION(); }
+                up = self.parent(up);
+            }
+            if !self.walk_move(slot, to.n, false) { return INVALID_PATH(); }
+            self.walk_move(slot, to.n, true);
+        }
+        if found != 0 && found != slot {
+            self.unlink(found);
+            self.release(found);
+        }
+        self.unlink(slot);
+        n.set_name(parent, name);
+        self.insert(r, slot);
+        0
+    }
+}
+
+// The first nine words are WIN32_FILE_ATTRIBUTE_DATA. A counted, NUL-terminated
+// volume path follows the overlay fields, padded to the next word.
+impl Tree {
+    fn path_length(self, mut slot: usize) -> usize {
+        let mut length = 0;
+        while slot != ROOT {
+            length += self.node(slot).get(LENGTH) + (length != 0) as usize;
+            slot = self.parent(slot);
+        }
+        length
+    }
+    fn emit(self, mut slot: usize, out: Room, length: usize) {
+        let n = self.node(slot);
+        let ms = n.get_pair(MS);
+        let ticks = ms.wrapping_mul(10000).wrapping_add(FILETIME_EPOCH);
+        out.put(ENTRY_ATTRIBUTES() as usize, n.attributes(self.head.get(SEALED) != 0));
+        out.put_pair(1, ticks);
+        out.put_pair(3, ticks);
+        out.put_pair(5, ticks);
+        out.put(7, n.get(SIZE + 1));
+        out.put(8, n.get(SIZE));
+        out.put(ENTRY_ID() as usize, n.get(ID));
+        out.put(ENTRY_RAW() as usize, n.get(ATTR));
+        out.put(ENTRY_SET() as usize, (n.get(FLAGS) & MARKED != 0) as usize);
+        out.put_pair(ENTRY_MS() as usize, ms);
+        out.put(ENTRY_LENGTH() as usize, length);
+        let path = out.area(ENTRY_PATH() as usize);
+        path.set(length, 0);
+        if length & 1 == 0 { path.set(length + 1, 0); }
+        let mut end = length;
+        while slot != ROOT {
+            let name = self.node(slot).name();
+            end -= name.n;
+            name.send(path, end);
+            slot = self.parent(slot);
+            if slot != ROOT { end -= 1; path.set(end, BS); }
+        }
+    }
+    fn records(self, r: Room, slot: usize, list: bool, mask: Text, out: Room, cap: usize) -> i32 {
+        if list && !self.node(slot).directory_bit() { return NOT_A_DIRECTORY(); }
+        let exact = mask.n != 0 && !mask.pattern() && mask.last() != DOT;
+        let first = if !list { slot } else if exact { self.child(r, slot, mask) }
+            else { self.first(self.node(slot).get(CHILD)) };
+        let row = r.area(WORK);
+        let mut writing = false;
+        loop {
+            let mut at = first;
+            let mut words = 0;
+            while at != 0 {
+                let name = self.node(at).name();
+                if exact || mask.n == 0 || search(r, mask, name, row, false) != 0 {
+                    let len = if list { self.path_length(slot) + (slot != ROOT) as usize + name.n }
+                        else { self.path_length(at) };
+                    let end = words + ENTRY_PATH() as usize + len / 2 + 1;
+                    if end > i32::MAX as usize { return NO_ROOM(); }
+                    if writing {
+                        if end > cap { return BAD_RANGE(); }
+                        self.emit(at, Room(out.0 + words * 4), len);
+                    }
+                    words = end;
+                }
+                if !list || exact { break; }
+                at = self.next(at);
+            }
+            if writing || words > cap || words == 0 { return words as i32; }
+            writing = true;
+        }
+    }
+    #[inline(always)]
+    fn run(self, r: Room, op: i32, arg: usize, ms: u64, size: u64,
+        a: Text, b: Text, out: Room, cap: usize) -> i32 {
+        if op == SEAL() {
+            self.head.put(SEALED, 1);
+            return 0;
+        }
+        if op >= CREATE_FILE() && self.head.get(SEALED) != 0 { return WRITE_PROTECTED(); }
+        if op == CREATE_FILE() || op == CREATE_DIR() || op == INDEX_FILE() || op == INDEX_DIR() {
+            return self.create(r, a, op, arg, ms, size);
+        }
+        let found = if op == PATH_OF_ID() { self.numbered(arg) as i32 } else { self.find(r, a) };
+        if found == 0 { return NOT_FOUND(); }
+        if found < 0 { return found; }
+        let slot = found as usize;
+        if op == FILE_ID() { return self.file_id(slot); }
+        if op <= PATH_OF_ID() { return self.records(r, slot, op == LIST(), b, out, cap); }
+        if op == RENAME() || op == REPLACE_FILE() {
+            return self.rename(r, slot, b, op == REPLACE_FILE());
+        }
+        if op == REMOVE_FILE() || op == REMOVE_DIR() {
+            return self.remove(slot, op == REMOVE_DIR());
+        }
+        if op == SET_MODIFIED() {
+            self.node(slot).put_pair(MS, ms);
+        } else {
+            self.node(slot).set_attrs(arg & SETTABLE, op == SET_ATTR());
+        }
+        0
+    }
+}
+
+#[no_mangle]
+#[target_feature(enable = "atomics")]
+pub unsafe extern "C" fn tree(
+    word: u32, slots: u32, private: u32, ticket: u32,
+    op: i32, arg: u32, ms_lo: u32, ms_hi: u32, size_lo: u32, size_hi: u32,
+    alo: u32, ahi: u32, an: u32, ar: u32, blo: u32, bhi: u32, bn: u32, br: u32,
+    lo: u32, hi: u32, cap: u32, ready: u32,
+) -> i32 {
+    let t = Tree { head: room(word) };
+    let r = room(private);
+    if !r.valid() || r.get(0) != VERSION() as usize || r.get(VOLUME) != word as usize
+        || r.get(SESSION) != ticket as usize || !t.valid(slots)
+        || !t.outside(slots, r.0 as u64, bytes() as u64) { return BAD_LAYOUT(); }
+    if op < STAT() || op > SEAL() || an > LIMIT() as u32 || bn > LIMIT() as u32
+        || (op == LIST() && bn > MASK_LIMIT() as u32) { return UNSUPPORTED(); }
+    let ms = address(ms_lo, ms_hi);
+    let size = address(size_lo, size_hi);
+    let reads = op == STAT() || op == LIST() || op == PATH_OF_ID();
+    let moves = op == RENAME() || op == REPLACE_FILE();
+    let index = op == INDEX_FILE() || op == INDEX_DIR();
+    if (arg != 0 && !(index && arg == 1) && op != PATH_OF_ID()
+        && op != SET_ATTR() && op != CREATE_FILE())
+        || (ms != 0 && !index && op != CREATE_FILE() && op != SET_MODIFIED())
+        || (size != 0 && op != INDEX_FILE()) || (!reads && cap != 0)
+        || ((op == PATH_OF_ID() || op == SEAL()) && an != 0)
+        || (!moves && op != LIST() && bn != 0) { return INVALID_PARAMETER(); }
+    let aa = address(alo, ahi);
+    let ba = address(blo, bhi);
+    let dest = address(lo, hi);
+    let len_a = an as u64 * 2;
+    let len_b = bn as u64 * 2;
+    let len = cap as u64 * 4;
+    if !r.span(aa, an, ar) || !r.span(ba, bn, br) || cap > i32::MAX as u32
+        || ready > cap || dest & 3 != 0 || !r.span(dest, cap * 2, ready * 2)
+        || !t.outside(slots, aa, len_a) || !t.outside(slots, ba, len_b)
+        || !t.outside(slots, dest, len)
+        || (len != 0 && ((an != 0 && dest < aa + len_a && dest + len > aa)
+            || (bn != 0 && dest < ba + len_b && dest + len > ba))) { return BAD_RANGE(); }
+    if ar < an { return NEED_A(); }
+    if br < bn { return NEED_B(); }
+    if ready < cap { return NEED_OUT(); }
+    let a = Text { p: aa as usize, n: an as usize };
+    let b = Text { p: ba as usize, n: bn as usize };
+    if !valid_path(a) || (moves && !valid_path(b)) { return INVALID_PATH(); }
+    if !t.enter() { return BUSY(); }
+    let result = t.run(r, op, arg as usize, ms, size, a, b, Room(dest as usize), cap as usize);
+    t.leave();
+    if op == LIST() { unsafe { write_bytes(r.area(WORK).p as *mut u16, 0, MAX_NAME + 1); } }
+    result
 }

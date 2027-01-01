@@ -1,7 +1,7 @@
 # Files in Rust
 
-Wave 1 covers path text. The module is off by default. Only the differential gate calls
-`createFiles(run)` today. Enabling the filesystem as a whole belongs to integration.
+The path API and shared directory tree are off by default. Only differential gates call
+them today. Enabling the filesystem as a whole belongs to integration.
 
 ## Calling it
 
@@ -95,14 +95,110 @@ compare surrogate halves separately. `NATIVE` expands full uppercase in its work
 including the 16 new supplementary pairs and the two-letter `SS` expansion of U+1DF95
 in Unicode 18. Both matchers work backwards over a single row, without recursion.
 
+## Shared volume
+
+Create one volume on the run owner. Pass only its `place` and the run's memory to each
+worker. Each worker opens the same Cellar memory and attaches once. The existing
+`createFiles(run)` path API is unchanged.
+
+```js
+const volume = createFileTree(run, 4096);
+const tree = openFileTree(run, volume.place);
+const k = tree.numbers;
+const made = tree.call(k.CREATE_FILE, 0, msLow, msHigh, 0, 0,
+    srcLow, srcHigh, units, units, 0, 0, 0, 0, 0, 0, 0, 0);
+tree.dispose();
+// After all workers have detached and no more can join.
+volume.dispose();
+```
+
+`tree.call` checks the attachment lifetime and passes fixed arguments to wasm with
+the tree word, slot count, private word and ticket. A wrong tree version, placement,
+capacity or Unicode probe prevents attachment. Only Rust writes the tree. Each
+attachment has private case tables and match space and must stay on one thread.
+The owner refuses disposal with live attachments. Successful disposal retires every
+saved call from that attachment. It returns `BAD_LAYOUT` before checking arguments,
+even if Cellar reuses both places and the volume issues the same ticket. Repeated
+disposal does nothing. Discard the volume descriptor when the owner releases it.
+
+The tree has a fixed slot budget including its root. `tree_bytes(slots)` gives the
+exact allocation (44 bytes plus 572 per slot). Each slot includes room for a 255-unit
+name. Slots return to a free list. A directory's children form a treap ordered by
+folded UTF-16. Paths are assembled from parent links. A file number is independent
+of a slot and survives a move. The root is 5, others start at 64 on first request and
+are never recycled. A separate chained index resolves numbers.
+
+Every call takes the same short-lived atomic lock, including lookup and the two
+passes of a listing. Contention after bounded retries returns `BUSY`. The caller can
+retry without holding anything in the module. There is no sleep, callback or host
+operation under the lock. A trap or a thread lost inside the lock ends the run.
+A full tree or exhaustion of positive i32 file numbers returns `NO_ROOM`.
+
+### Tree calls
+
+Pass unsigned 32-bit words. Missing or invalid words return `BAD_RANGE` before wasm
+can narrow them to a different address or operation. The arguments
+are operation, argument, modified milliseconds low/high, file size low/high, A, B and
+output. Each span is address low/high, count and resident prefix. A and B count UTF-16
+units, output counts **32-bit words**. Use zeros for unused values. Callers must pin
+stable inputs and exclusively writable output for the whole call. No span can touch
+the tree or the caller's private area and the output must not overlap input. The
+`NEED_A`, `NEED_B` and `NEED_OUT` protocol is the same as for paths, using four bytes
+per missing output word. Retry with the missing prefix supplied. All refusals leave
+both the output and the tree unchanged.
+
+A is a resolved volume-relative path with backslashes, no drive or leading separator.
+The empty path means root. Resolve devices and dot steps first. Literal trailing
+spaces and dots survive. B is a mask for `LIST` or the new path for a move. Negative
+results are the exported refusal constants. Unsupported calls return `UNSUPPORTED`
+for the integrating entry to report. Success is zero except as follows.
+
+| Operation | Behaviour |
+| --- | --- |
+| `STAT`, `PATH_OF_ID` | One record by path, or by number in the argument with empty A. |
+| `LIST` | One record per match in index order. An empty mask selects all children. |
+| `FILE_ID` | Return the number, assigning it if necessary. |
+| `CREATE_FILE` | Use supplied milliseconds and Win32 creation attributes. Return 1. |
+| `CREATE_DIR` | Return 1 for a new directory or 0 for an existing directory. |
+| `INDEX_FILE`, `INDEX_DIR` | Insert under an existing parent. Arg is hidden (0 or 1). Return 1. |
+| `SEAL` | Make media read-only. Numbering remains available. |
+| `SET_ATTR`, `CLEAR_ATTR` | Apply Win32 settable bits or restore the volume default. |
+| `SET_MODIFIED` | Store the supplied signed millisecond pair. |
+| `RENAME`, `REPLACE_FILE` | Move or respell. Only the latter replaces a writable file. |
+| `REMOVE_FILE`, `REMOVE_DIR` | Delete a writable file or an empty directory. |
+
+Index calls take signed milliseconds and an unsigned file size (zero for directories).
+Parents must already exist. Indexing uses the supplied spelling for a new name and
+rejects an existing name.
+
+A move checks the target, collisions, cycles and descendant lengths before writing.
+As in `filesystem/module.js`, a moved directory and directories below it take
+the default DOS epoch again. Files keep their times. Both keep numbers and attributes.
+Deletion respects Win32's read-only file bit. The directory bit comes from the node.
+
+The three record operations return the total words needed. A capacity below that
+count writes nothing. A zero count is an empty list. Each record starts with the
+nine words of WIN32_FILE_ATTRIBUTE_DATA including the three equal FILETIMEs. It
+continues with `ENTRY_ID` (0 until assigned), `ENTRY_RAW` and `ENTRY_SET` (distinguish
+zero from unset), `ENTRY_MS` (two words), `ENTRY_LENGTH` (units without NUL) and
+`ENTRY_PATH` (case-preserving path, NUL, zero padding). The compiled exports supply
+the offsets. Advance by `ENTRY_PATH + 1 + floor(length / 2)` words.
+
 ## Gate
 
-Build with `node modules/core/scripts/build-rust-bytes.mjs --changed` using rustc 1.100.1.
-From the repository root, the scoped gate is
+Use rustc 1.100.1 and the existing `files` part in `scripts/build-rust-bytes.mjs`.
+From the repository root, build this part alone and run its gates
 
 ```sh
-node --test --test-concurrency=2 --test-isolation=none \
-    modules/core/src/layers/filesystem/files-rust/files.itest.js
+dir=modules/core/src/layers/filesystem/files-rust
+while [ -e /tmp/bottlify-measure ]; do sleep 15; done; nice -n 19 flock /tmp/bottlify-heavy \
+    env CARGO_NET_OFFLINE=true TMPDIR="$PWD/$dir" node --input-type=module -e "
+    import { buildPart, PARTS } from './modules/core/scripts/build-rust-bytes.mjs';
+    import { writeFileSync } from 'node:fs';
+    writeFileSync('modules/core/src/' + PARTS.files.target, buildPart(PARTS.files));"
+while [ -e /tmp/bottlify-measure ]; do sleep 15; done; nice -n 19 flock /tmp/bottlify-heavy \
+    node --test --test-concurrency=2 --test-isolation=none \
+        "$dir"/*.itest.js
 ```
 
 The gate checks the source hash, imports, layout and operations on Cellar runs of both
@@ -116,13 +212,25 @@ The host run compares all 65,536 units with the live JS oracle. Separate cases o
 width inject both observed probe values into Rust and check the supplied mapping pairs,
 including wildcard matches, relative paths, the expansion and unmapped neighbours.
 
+The tree gate compares seeded mutations, errors, spelling, times, attributes, numbers
+and sorted listings with `createOverlay`. Each seed also runs without interruptions
+for a byte comparison of the final trees. Directory moves use the actual filesystem
+module. Both widths race four Cellar workers on one volume. Other checks cover the
+last slot, deletion and reuse, sealed media, full paths, and short or interrupted
+spans. Both widths reuse the exact volume and attachment places and check that
+saved calls leave the new volume untouched. The wide run also places a tree above 4 GiB.
+
 ## НЕ НАПИСАНО
 
 * Activation, run reporting and guest ABI adapters, including ANSI and OEM conversion,
   guest page translation, filling a missing range and publishing last error and pointers.
 * Inputs beyond 32,767 units, either matcher operand beyond 4,096 units, and more than
   32,768 directory-tail units across drives (`NO_ROOM`). Shell MAX_PATH rules still apply.
-* Volume mounting, UNC storage, reparse traversal, long-case lookup, alias generation,
-  the shared directory tree, enumeration and metadata. The path core takes existence bits
-  for short names and performs no directory I/O.
-* File handles, sharing, locks, I/O, mappings, ISO, profiles, time conversion and persistence.
+* Drive mounting and dispatch, layer merge, tombstones, source and writable store keys,
+  hard links, junctions, reparse points, UNC storage, alias generation, lookup for short
+  names and cross-volume moves. Indexed entries supply metadata alone.
+* Dynamic capacity, saved number restoration, crash recovery, directory change watches,
+  current-directory and open-handle restrictions, native directory query cursors and
+  guest find structures. Listings currently require room for the whole result.
+* File handles, sharing, locks, I/O, mappings, ISO, profiles, calendar conversion
+  and persistence.

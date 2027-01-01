@@ -10,19 +10,17 @@ import { FILES_32, FILES_64 } from './files.bytes.js';
 
 /** Reject coercions that could turn a bad span into another caller's address.
  * @param {number} value */
-const isWord = value=>value === (value >>> 0);
+const isWord = value=>typeof value === 'number' && value === (value >>> 0);
 
 /** @param {number} lo @param {number} hi @param {number} units @param {number} ready */
 const isSpan = (lo, hi, units, ready)=>isWord(lo) && isWord(hi) && isWord(units) && isWord(ready);
 
-/**
- * One engine thread's path state. The exported numbers and the two result words belong
- * to this build. The caller supplies counted, pinned UTF-16 ranges for the call's duration.
- *
- * @param {{ memory: WebAssembly.Memory, place: (size: number, options: { name: string }) => number,
- *     give: (at: number) => void }} run
- */
-export function createFiles(run){
+/** @typedef {{ memory: WebAssembly.Memory,
+ *     place: (size: number, options: { name: string }) => number,
+ *     give: (at: number) => void }} Run */
+
+/** @param {Run} run */
+function instance(run){
     const exports = rustModule(run.memory, FILES_32, FILES_64);
     const kernel = /** @type {Record<string, (...args: number[]) => number>} */ (
         /** @type {unknown} */ (exports));
@@ -34,6 +32,19 @@ export function createFiles(run){
             numbers[key] = kernel[key]();
         }
     }
+    // Only a host capability crosses here. Rust selects and installs the case tables.
+    const upper = String.fromCharCode(numbers.CASE_PROBE).toUpperCase().charCodeAt(0);
+    return { kernel, numbers: Object.freeze(numbers), upper };
+}
+
+/**
+ * One engine thread's path state. The exported numbers and the two result words belong
+ * to this build. The caller supplies counted, pinned UTF-16 ranges for the call's duration.
+ *
+ * @param {Run} run
+ */
+export function createFiles(run){
+    const { kernel, numbers, upper } = instance(run);
     const size = kernel.bytes();
     const at = run.place(size, { name: 'files' });
     const word = at / 4;
@@ -42,8 +53,6 @@ export function createFiles(run){
         throw new RangeError('files: invalid placement');
     }
     const words = new Int32Array(bufferReaching(run.memory, at + size), at, size / 4);
-    // Only a host capability crosses here. Rust selects and installs the case tables.
-    const upper = String.fromCharCode(numbers.CASE_PROBE).toUpperCase().charCodeAt(0);
     const started = kernel.start(word, numbers.VERSION, upper);
     if (started !== 0)
     {
@@ -58,7 +67,7 @@ export function createFiles(run){
         }
     };
     return {
-        word, numbers: Object.freeze(numbers),
+        word, numbers,
         info(){
             requireLive();
             return words[numbers.INFO];
@@ -90,6 +99,95 @@ export function createFiles(run){
             if (!released)
             {
                 released = true;
+                run.give(at);
+            }
+        },
+    };
+}
+
+/** @typedef {{ word: number, slots: number }} TreePlace */
+
+/**
+ * One volume per run, including a slot for its root. Publish its place after creation.
+ * Stop publishing and join the workers before returning it.
+ * @param {Run} run @param {number} slots
+ */
+export function createFileTree(run, slots){
+    const { kernel, numbers, upper } = instance(run);
+    const bytes = isWord(slots) ? kernel.tree_bytes(slots) : 0;
+    if (bytes <= 0)
+    {
+        throw new RangeError('files: invalid tree capacity');
+    }
+    const at = run.place(bytes, { name: 'fstree' });
+    const word = at / 4;
+    if (!isWord(word) || kernel.tree_start(word, numbers.TREE_VERSION, slots, upper) !== 0)
+    {
+        run.give(at);
+        throw new Error('files: cannot place tree');
+    }
+    let live = true;
+    return {
+        place: Object.freeze({ word, slots }), bytes,
+        dispose(){
+            if (live)
+            {
+                if (kernel.tree_close(word, slots) !== 0)
+                {
+                    throw new Error('files: tree still in use or invalid');
+                }
+                live = false;
+                run.give(at);
+            }
+        },
+    };
+}
+
+/**
+ * The attachment owns its lifetime. Cellar can reuse both places and a new
+ * volume can issue the same ticket.
+ * @param {Run} run @param {TreePlace} place
+ */
+export function openFileTree(run, { word, slots }){
+    const { kernel, numbers, upper } = instance(run);
+    const bytes = kernel.bytes();
+    const at = run.place(bytes, { name: 'fswork' });
+    const local = at / 4;
+    const ticket = isWord(word) && isWord(slots) && isWord(local)
+        ? kernel.tree_join(word, slots, local, upper) : numbers.BAD_LAYOUT;
+    if (ticket < 0)
+    {
+        run.give(at);
+        throw new Error('files: invalid tree placement or version');
+    }
+    let live = true;
+    /** @type {(...words: number[]) => number} */
+    const call = (op, arg, ms, msHigh, size, sizeHigh, a, ah, units, ready,
+        b, bh, more, present, out, high, capacity, room)=>
+    {
+        if (!live)
+        {
+            return numbers.BAD_LAYOUT;
+        }
+        if (!isWord(op) || !isWord(arg) || !isWord(ms) || !isWord(msHigh)
+            || !isWord(size) || !isWord(sizeHigh) || !isSpan(a, ah, units, ready)
+            || !isSpan(b, bh, more, present) || !isSpan(out, high, capacity, room))
+        {
+            return numbers.BAD_RANGE;
+        }
+        return kernel.tree(word, slots, local, ticket, op, arg, ms, msHigh, size, sizeHigh,
+            a, ah, units, ready, b, bh, more, present, out, high, capacity, room);
+    };
+    return {
+        numbers, local, bytes, call,
+        dispose(){
+            if (live)
+            {
+                if (kernel.tree_part(word, slots, local) !== 0)
+                {
+                    throw new Error('files: invalid attachment');
+                }
+                live = false;
                 run.give(at);
             }
         },
