@@ -381,6 +381,7 @@ const EMITTED = {
     // one. It was made beside 321 to 323, without them.
     324: '3b59afe641104cbb',
     325: 'a7d5fef843d1953e',
+    326: 'f870ea46d02544e5',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

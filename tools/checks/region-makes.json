@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 213,
-  "made": 17285,
+  "made": 17276,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -42,10 +42,10 @@
    "emit/simd.js comparison": 18,
    "emit/simd.js emitForm": 156,
    "emit/simd.js scalarToInt": 6,
-   "emit/workspace.js bytesAt": 412,
-   "emit/workspace.js doublesAt": 220,
+   "emit/workspace.js bytesAt": 377,
+   "emit/workspace.js doublesAt": 216,
    "emit/workspace.js u16Table": 2,
-   "emit/workspace.js wordsAt": 1422,
+   "emit/workspace.js wordsAt": 1452,
    "emit/x87-track.js successorTable": 32,
    "emit/x87-track.js trackTables": 160,
    "emit/x87.js analyseX87": 16,
@@ -122,7 +122,7 @@
  },
  "64": {
   "regions": 196,
-  "made": 13168,
+  "made": 13133,
   "by": {
    "decode/decoder.js decodeAt": 351,
    "decode/decoder.js imm": 7,
@@ -167,9 +167,9 @@
    "emit/simd.js scalarToInt": 8,
    "emit/simd.js scalarToQuad": 1,
    "emit/simd.js unpackPattern": 24,
-   "emit/workspace.js bytesAt": 265,
+   "emit/workspace.js bytesAt": 246,
    "emit/workspace.js doublesAt": 97,
-   "emit/workspace.js wordsAt": 778,
+   "emit/workspace.js wordsAt": 763,
    "emit/x87.js instructionFacts": 588,
    "hash.js hexOf": 591,
    "kept-list.js items": 36,
@@ -217,10 +217,11 @@
    "wasm/encoder.js exportFunction": 196,
    "wasm/encoder.js exportGlobal": 36,
    "wasm/encoder.js global": 72,
-   "wasm/encoder.js grow": 95,
+   "wasm/encoder.js grow": 93,
    "wasm/encoder.js keepCalled": 180,
    "wasm/encoder.js layout": 404,
    "wasm/encoder.js leb128u": 202,
+   "wasm/encoder.js place": 1,
    "wasm/encoder.js stored": 202,
    "wasm/encoder.js toBytes": 144,
    "wasm/encoder.js useImports": 72

@@ -7,9 +7,9 @@
 /**
  * Three short ways of the emitter at their edges, beside the interpreter. A hoisted loop with a
  * turn or two left, which runs with each access tested (`shortRun`): a closed page met at every
- * one of its turns, a page's end inside each, at both widths. A budget charged once for blocks
- * run in a row (`planCounts`): the executor still gives way within a turn of the loop, when the
- * budget is spent and when another asks, whatever block it came in by, and the clock is told
+ * one of its turns, a page's end inside each, at both widths. A budget charged once for a loop's
+ * blocks run in a row (`planCounts`): the executor still gives way within a turn of the loop, when
+ * the budget is spent and when another asks, whatever block it came in by, and the clock is told
  * every instruction before it. A shift by `cl` whose flags a block further on reads, or only one
  * of the two that follow.
  */
