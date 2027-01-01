@@ -375,6 +375,7 @@ const EMITTED = {
     // A loop that only reads asks for a megabyte of the run at a time: none of these has one.
     320: '3b59afe641104cbb',
     321: 'ee1090b0b400769c',
+    322: '5ca1d1f88fe25acd',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

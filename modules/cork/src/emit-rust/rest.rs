@@ -257,6 +257,8 @@ impl Emitter<'_> {
                 self.b.set(local::FLAGS);
             }
             RDTSC => {
+                // The clock is told of this one and all before it.
+                self.charge();
                 self.count(mechanism::RDTSC);
                 self.b.get(local::BUDGET).call(self.cfg.rdtsc);
                 let counter = self.cfg.state + self.cfg.at().tsc;

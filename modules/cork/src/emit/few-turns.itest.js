@@ -9,8 +9,9 @@
  * turn or two left, which runs with each access tested (`shortRun`): a closed page met at every
  * one of its turns, a page's end inside each, at both widths. A budget charged once for blocks
  * run in a row (`planCounts`): the executor still gives way within a turn of the loop, when the
- * budget is spent and when another asks, whatever block it came in by. A shift by `cl` whose
- * flags a block further on reads, or only one of the two that follow.
+ * budget is spent and when another asks, whatever block it came in by, and the clock is told
+ * every instruction before it. A shift by `cl` whose flags a block further on reads, or only one
+ * of the two that follow.
  */
 
 import { test } from 'node:test';
@@ -247,6 +248,64 @@ test('a loop that charges its blocks at once gives way within a turn, spent or a
                 assert.equal(kind, Exit.BUDGET, `seed ${seed}, from ${start.toString(16)}`);
                 assert.ok(ran <= turn, `seed ${seed}: ${ran} instructions, a turn ${turn}`);
             }
+        }
+    }
+});
+
+test('the clock is told what ran to the instruction, in the middle of a charged path too', ()=>{
+    for (let seed = 1; seed <= 20; seed++)
+    {
+        const pick = random(seed * 8761);
+        /** Every instruction of a turn runs, its blocks one after another: what each is. */
+        const turn = [];
+        for (let k = 0; k < 24; k++)
+        {
+            turn.push(...[[[0x0f, 0x31]], [[0xeb, 0]], [[0x85, 0xdb], [0x74, 0]], [[0x43]],
+                [[0x01, 0xfb], [0x89, 0xfe]]][pick(5)]); // rdtsc; jmp; test, jz; inc; add, mov
+        }
+        turn.push([0x0f, 0x31], [0x49]); // rdtsc; dec ecx
+        const length = turn.flat().length;
+        const looped = seed % 2 === 0;
+        const code = [...turn.flat(), ...looped ? [0x0f, 0x85, ...le(-(length + 6))] : [], 0xf4];
+        const budget = 100_000;
+        /** @type {number[]} */
+        const told = [];
+        const m = createTestMachine({ precise: false, rdtsc: left=>{
+            told.push(budget - left);
+            return told.length;
+        } });
+        m.write(CODE, code);
+        m.setReg('esp', 0x80000);
+        const unit = m.translate(CODE, {});
+        const turns = looped ? 3 : 1;
+        for (const { start } of unit.region.blocks)
+        {
+            told.length = 0;
+            m.setReg('ecx', turns);
+            // A block's copy may leave for its loop's head: on from there, by what is left.
+            const began = m.counter();
+            let kind = -1;
+            for (let at = start; kind !== Exit.HALT; at = m.eip())
+            {
+                ({ kind } = unit.run(at, budget - (m.counter() - began >>> 0)));
+                assert.ok(kind === Exit.HALT || kind === Exit.UNTRANSLATED);
+            }
+            const expected = [];
+            let count = 0;
+            let skipped = CODE;
+            for (let k = 0; k < turns; k++)
+            {
+                for (const one of turn)
+                {
+                    const reached = k > 0 || skipped >= start;
+                    skipped += one.length;
+                    count += reached ? 1 : 0;
+                    reached && one[0] === 0x0f && expected.push(count);
+                }
+                count += looped ? 1 : 0;
+            }
+            start < CODE + length && assert.deepEqual(told, expected,
+                `seed ${seed}, from ${(start - CODE).toString(16)}`);
         }
     }
 });
