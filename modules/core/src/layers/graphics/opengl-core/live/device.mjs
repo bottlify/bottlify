@@ -552,8 +552,8 @@ export function createDevice(services, s, f, wasm, holder){
             retired.pop().destroy();
         }
     }
-    /** @type {any[]} */
-    const masks = [];
+    /** The pipelines of clears made by a draw, by what they write. @type {Map<number, any>} */
+    const clears = new Map();
     /** @param {number} mask @param {number} channels @param {number} stencil */
     function clear(mask, channels, stencil){
         const x = s[R+4];
@@ -564,49 +564,46 @@ export function createDevice(services, s, f, wasm, holder){
         {
             return;
         }
-        if (!x && !y && w === drawWidth && h === drawHeight
+        // Among a pass's draws it is a draw of its own: a pass more loads and stores it all.
+        if (!pass && !x && !y && w === drawWidth && h === drawHeight
             && (!channels || channels === 15) && (!stencil || stencil === 255))
         {
             begin(mask);
             return;
         }
-        let pipeline;
-        for (let k = 0; k < masks.length; k++)
-        {
-            const m = masks[k];
-            if (m.bits === targetBits && m.mask === mask && m.channels === channels
-                && m.stencil === stencil
-                && m.depth === s[22] && m.r === s[24] && m.g === s[25]
-                && m.b === s[26] && m.a === s[27])
-            {
-                pipeline = m.pipeline;
-                break;
-            }
-        }
+        const key = targetBits | channels << 3 | stencil << 7 | (mask & 0x100) << 7;
+        let pipeline = clears.get(key);
         if (!pipeline)
         {
+            // The depth is the viewport's, and the colour the blend's constant.
             const module = gpu.createShaderModule({ code: `
 @vertex fn v(@builtin(vertex_index) n:u32) -> @builtin(position) vec4f {
-    return vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),${f[22]},1.);
+    return vec4f(select(-1.,3.,n==1u),select(-1.,3.,n==2u),0.,1.);
 }
-@fragment fn p() -> @location(0) vec4f {
-    return vec4f(${f[24]},${f[25]},${f[26]},${f[27]});
-}` });
+@fragment fn p() -> @location(0) vec4f { return vec4f(1.); }` });
             const face = { passOp: 'replace' };
+            const given = { srcFactor: 'constant', dstFactor: 'zero' };
             pipeline = gpu.createRenderPipeline({ layout: 'auto', vertex: { module },
-                fragment: { module, targets: targetBits & 1
-                    ? [{ format: colourFormat, writeMask: channels }] : none },
+                fragment: { module, targets: targetBits & 1 ? [{ format: colourFormat,
+                    writeMask: channels, blend: { color: given, alpha: given } }] : none },
                 depthStencil: targetBits & 6 ? { format: depthFormat, depthCompare: 'always',
                     depthWriteEnabled: !!(mask & 0x100), stencilFront: face, stencilBack: face,
                     stencilWriteMask: stencil } : undefined });
-            masks.push({ bits: targetBits, mask, channels, stencil,
-                depth: s[22], r: s[24], g: s[25], b: s[26], a: s[27], pipeline });
+            clears.set(key, pipeline);
         }
         const p = begin();
         p.setPipeline(pipeline);
-        p.setViewport(0, 0, drawWidth, drawHeight, 0, 1);
+        p.setViewport(0, 0, drawWidth, drawHeight, f[22], f[22]);
         p.setScissorRect(x, y, w, h);
-        p.setStencilReference(s[21]&255);
+        stencil && p.setStencilReference(s[21]&255);
+        if (channels)
+        {
+            constant.r = f[24];
+            constant.g = f[25];
+            constant.b = f[26];
+            constant.a = f[27];
+            p.setBlendConstant(constant);
+        }
         p.draw(3);
         last = null;
     }

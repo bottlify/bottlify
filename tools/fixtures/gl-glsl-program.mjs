@@ -13,10 +13,11 @@
  * depth 0.6; then the whole framebuffer again, its depth tested and not
  * written, sampling that depth-stencil texture - its own attachment, which a
  * draw writing neither depth nor stencil may read, as a deferred light reads
- * the scene's depth; then the whole window sampling the colour texture,
- * swaps, and dumps what it was answered (`OUT`) to the console as hex. Run
- * by `gl-glsl.itest.js` on the recording device and by
- * `tools/gates/triangle.mjs --glsl` on a real one.
+ * the scene's depth; then the whole window sampling the colour texture, cleared
+ * with that drawn - its colour, depth and stencil - and drawn again but for its
+ * right edge where both tests find what the clear left; swaps, and dumps what
+ * it was answered (`OUT`) to the console as hex. Run by `gl-glsl.itest.js` on
+ * the recording device and by `tools/gates/triangle.mjs --glsl` on a real one.
  *
  * Dev tooling: never imported by a package.
  */
@@ -32,7 +33,8 @@ const GL = {
     COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82, FRAMEBUFFER: 0x8d40,
     COLOR_ATTACHMENT0: 0x8ce0, DEPTH_STENCIL_ATTACHMENT: 0x821a, DEPTH24_STENCIL8: 0x88f0,
     DEPTH_STENCIL: 0x84f9, UNSIGNED_INT_24_8: 0x84fa, DEPTH_TEST: 0x0b71, LEQUAL: 0x0203,
-    COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, TRIANGLE_FAN: 6,
+    COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, STENCIL_BUFFER_BIT: 0x400,
+    STENCIL_TEST: 0x0b90, SCISSOR_TEST: 0x0c11, EQUAL: 0x0202, GREATER: 0x0204, TRIANGLE_FAN: 6,
 };
 
 const VS = `#version 120
@@ -93,7 +95,8 @@ export function glslProgram(){
         imports: importsWith({
             'OPENGL32.dll': ['wglGetProcAddress', 'glGenTextures', 'glBindTexture',
                 'glTexParameteri', 'glTexImage2D', 'glViewport', 'glClear', 'glDrawArrays',
-                'glGetError', 'glEnable', 'glDisable', 'glDepthMask', 'glDepthFunc'],
+                'glGetError', 'glEnable', 'glDisable', 'glDepthMask', 'glDepthFunc',
+                'glClearColor', 'glClearDepth', 'glClearStencil', 'glStencilFunc', 'glScissor'],
         }),
         codeSize: 0x1000,
         data: {
@@ -215,6 +218,20 @@ export function glslProgram(){
                 ...gl('glViewport', [0, 0, 320, 240]),
                 ...gl('glBindTexture', [GL.TEXTURE_2D, mem('tex')]),
                 ...gl('glDrawArrays', [GL.TRIANGLE_FAN, 0, 4]),
+                // A clear among draws: blue, at depth 0.5, which the quad's 0.6 is past.
+                ...gl('glDepthMask', [1]),
+                ...gl('glClearColor', [0, 0, 1, 1].map(floatBits)),
+                ...gl('glClearDepth', [0, 0x3fe00000]),
+                ...gl('glClearStencil', [3]),
+                ...gl('glClear', [GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT
+                    | GL.STENCIL_BUFFER_BIT]),
+                ...gl('glEnable', [GL.DEPTH_TEST]),
+                ...gl('glDepthFunc', [GL.GREATER]),
+                ...gl('glEnable', [GL.STENCIL_TEST]),
+                ...gl('glStencilFunc', [GL.EQUAL, 3, 0xff]),
+                ...gl('glEnable', [GL.SCISSOR_TEST]),
+                ...gl('glScissor', [0, 0, 300, 240]),
+                ...gl('glDrawArrays', [GL.TRIANGLE_FAN, 0, 4]),
                 ...push([mem('hdc')]), 0xff, 0x15, ...u32(iat('SwapBuffers')),
                 ...gl('glGetError'), ...storeEax(out(OUT.error)),
                 ...dumpAndExit(iat, at, 'out', OUT.SIZE),
@@ -227,11 +244,13 @@ export function glslProgram(){
  * The window's pixels, 320x240 from its top: red times the depth read back,
  * 0.6 in its lower left quarter, where the quad was drawn in the texture,
  * and 1 elsewhere; each away from the edges a linear filter blends. A depth
- * sampled as black leaves all four black.
+ * sampled as black leaves all four black, and a clear among the draws that
+ * left no depth or stencil leaves them blue, as the right edge is.
  */
 export const GLSL_SAMPLES = Object.freeze([
     { name: 'drawn-lower-left', x: 80, y: 180, colour: 0xff990000 },
     { name: 'cleared-upper-left', x: 80, y: 60, colour: 0xffff0000 },
     { name: 'cleared-lower-right', x: 240, y: 180, colour: 0xffff0000 },
     { name: 'cleared-upper-right', x: 240, y: 60, colour: 0xffff0000 },
+    { name: 'cleared-among-draws', x: 310, y: 120, colour: 0xff0000ff },
 ]);

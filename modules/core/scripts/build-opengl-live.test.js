@@ -5916,10 +5916,13 @@ test('integer buffer clears preserve signedness, stencil and stored clear state'
             ask('glFlush');
         }
         const passes = fake.of('beginRenderPass').map(p=>p.descriptor);
-        assert.deepEqual(passes.map(p=>p.colorAttachments[0]).filter(a=>a?.loadOp === 'clear')
-            .map(a=>a.clearValue.map(v=>v*255)), colours);
-        assert.deepEqual(passes.map(p=>p.depthStencilAttachment)
-            .filter(a=>a?.stencilLoadOp === 'clear').map(a=>a.stencilClearValue), [254]);
+        // The first is the pass's own, and the one in it a draw of the colour.
+        assert.deepEqual([...passes.map(p=>p.colorAttachments[0]).filter(a=>a?.loadOp === 'clear')
+            .map(a=>a.clearValue), ...fake.of('setBlendConstant').map(({ color: c })=>
+            [c.r, c.g, c.b, c.a])].map(colour=>colour.map(v=>v*255)), colours);
+        assert.deepEqual([...passes.map(p=>p.depthStencilAttachment)
+            .filter(a=>a?.stencilLoadOp === 'clear').map(a=>a.stencilClearValue),
+        ...fake.of('setStencilReference').map(set=>set.reference).filter(Boolean)], [254]);
     }
 });
 
@@ -12665,7 +12668,9 @@ test('indexed draw-buffer state reaches cached pipelines and masked clears on bo
             assert.deepEqual(scissors, [[1, 2, 3, 4]]);
             const targets = fake.of('createRenderPipeline')
                 .map(e=>e.descriptor.fragment.targets.filter(Boolean));
-            const draws = targets.filter(list=>list.some(target=>target.blend));
+            const cleared = target=>target.blend?.color.srcFactor === 'constant';
+            const draws = targets.filter(list=>!list.some(cleared)
+                && list.some(target=>target.blend));
             assert.deepEqual(draws.map(list=>list.map(target=>
                 [target.writeMask, target.blend?.color.srcFactor])), [
                 [[15, undefined], [6, 'src-alpha']],
@@ -12673,8 +12678,9 @@ test('indexed draw-buffer state reaches cached pipelines and masked clears on bo
                 [[15, 'src-alpha'], [1, undefined]],
                 [[10, 'src-alpha']],
             ]);
-            const clears = targets.filter(list=>!list.some(target=>target.blend)
-            && list.some(target=>target.writeMask !== 15));
+            const clears = targets.filter(list=>list.some(cleared)
+                || (!list.some(target=>target.blend)
+                    && list.some(target=>target.writeMask !== 15)));
             assert.deepEqual(clears.map(list=>list.map(target=>target.writeMask).filter(Boolean)),
                 [[9], [6], [10]]);
         }

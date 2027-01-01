@@ -1842,6 +1842,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-state-words.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "One word of the Rust OpenGL context's state has one owner: no two names take the same place",
+   "command": "node tools/checks/check-state-words.mjs",
+   "tests": [
+    "tools/checks/check-state-words.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-thread-loads.mjs",
    "category": "checks",
    "kind": "check",
