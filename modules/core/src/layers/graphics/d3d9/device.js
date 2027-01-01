@@ -6023,11 +6023,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return false;
             }
-            const drawn = drawnStreams();
+            const read = drawnStreams();
             const elements = vertexDeclaration.fvf === 0
                 ? vertexDeclaration.declaration?.elements : undefined;
             (elements && streamsRead.get(elements) || STREAM_ZERO).forEach(of.reads);
-            return tellKnown(services.sentFrom, drawn, indices, renderStates, of);
+            return tellKnown(services.sentFrom, read, indices, renderStates, of);
         },
         moves: ()=>bindingMoves + streams.moves });
     }

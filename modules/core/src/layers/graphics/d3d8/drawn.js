@@ -101,6 +101,11 @@ export const TURNED = { times: 0 };
 /** The bytes of a buffer no write may be waiting in. */
 const ALL = Object.freeze({ low: BEFORE_ALL, high: AFTER_ALL });
 
+/** The last draw is not looked at: what is told of the next is that one's own. */
+export const passLast = ()=>{
+    LAST.drew = false;
+};
+
 /**
  * What the last draw lets the next ones be known by, told to `of`: each stream it read and the
  * indices, with the bytes of which none waits to be sent. False where the next draw is to be made
@@ -111,7 +116,8 @@ const ALL = Object.freeze({ low: BEFORE_ALL, high: AFTER_ALL });
  * @param {readonly ({ index?: number, buffer: any, offset?: number, stride: number,
  *     whole?: boolean } | undefined)[]} streams
  * @param {any} indices @param {Map<number, number>} states  the device's render states
- * @param {{ reads: (index: number) => void, stream: (index: number, sent: { low: number, high: number }, lasts: boolean) => void,
+ * @param {{ reads: (index: number) => void,
+ *     stream: (index: number, sent: { low: number, high: number }, lasts: boolean) => void,
  *     indices: (sent: { low: number, high: number }, lasts: boolean, size: number,
  *     strips: boolean) => void }} of
  */

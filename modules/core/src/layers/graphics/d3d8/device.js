@@ -784,10 +784,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     const volumeUpdate = new VolumeUpdate();
     const levelsUpdate = new LevelsUpdate();
 
-    /** @type {Map<number, { buffer: any, stride: number }>} */
+    /** @type {Map<number, { index: number, buffer: any, stride: number }>} */
     const streams = new Map();
     /** Every stream's record in the order made, as a draw hands them on (`drawn.js`). */
-    /** @type {{ buffer: any, stride: number }[]} */
+    /** @type {{ index: number, buffer: any, stride: number }[]} */
     const streamRecords = [];
     /** Each held while a stage binds it. @type {HeldBindings} */
     const textures = new HeldBindings();

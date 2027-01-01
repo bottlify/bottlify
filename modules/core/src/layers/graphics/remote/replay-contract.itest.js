@@ -513,7 +513,8 @@ async function rig(version, way, caps = {}){
                 ...services, holdPages, walkRoom }, refusing(sender));
         }
     }
-    return { version, way, early, walked, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
+    return { version, way, early, walked, d3d, gpu, memory, settle, release, meanwhile, close, lent,
+        given,
         losses, numbered, textures };
 }
 
@@ -787,12 +788,13 @@ function parting(direct, played, what){
         if (direct[index] !== played[index])
         {
             /** Where the two part, of lines too long to be shown. */
-            let same = 0;
-            while (direct[index]?.[same] === played[index]?.[same] && same < direct[index]?.length)
+            let alike = 0;
+            while (direct[index]?.[alike] === played[index]?.[alike]
+                && alike < direct[index]?.length)
             {
-                same++;
+                alike++;
             }
-            const from = Math.max(0, same - 200);
+            const from = Math.max(0, alike - 200);
             const cut = (/** @type {string | undefined} */ line)=>(line === undefined
                 ? '(nothing)' : line.length > 600 ? `${from > 0 ? '...' : ''}${
                     line.slice(from, from + 600)}...` : line);
@@ -4904,8 +4906,10 @@ const ringed = (version, seed, entries)=>async run=>{
             const type = [4, 4, 4, 5, 2, 6, 1][pick(7)];
             const first = pick(3) === 0 ? pick(90) : 0;
             const start = inOrder ? pick(40) : 0;
-            return { words: pick(3) === 0 ? record(slot('DrawPrimitive'), [type, first, 1 + pick(2)])
-                : record(slot('DrawIndexedPrimitive'), nine ? [type, first, 0, 4, start, 1 + pick(2)]
+            return { words: pick(3) === 0
+                ? record(slot('DrawPrimitive'), [type, first, 1 + pick(2)])
+                : record(slot('DrawIndexedPrimitive'), nine
+                    ? [type, first, 0, 4, start, 1 + pick(2)]
                     : [type, first, 4, start, 1 + pick(2)]) };
         }
         switch (kind)
@@ -4939,9 +4943,11 @@ const ringed = (version, seed, entries)=>async run=>{
                 return { words: record(slot('Clear'), [0, 0, 1, 0xff000000 + pick(256),
                     0x3f800000, 0]) };
             case 15:
-                return { words: record(slot('SetRenderState'), [D3DRS.FILLMODE, [3, 3, 3, 3, 2, 1][pick(6)]]) };
+                return { words: record(slot('SetRenderState'),
+                    [D3DRS.FILLMODE, [3, 3, 3, 3, 2, 1][pick(6)]]) };
             case 16:
-                return { words: record(slot('SetRenderState'), [D3DRS.SHADEMODE, pick(4) ? 2 : 1]) };
+                return { words: record(slot('SetRenderState'),
+                    [D3DRS.SHADEMODE, pick(4) ? 2 : 1]) };
             case 17:
             case 18:
             {
@@ -4994,7 +5000,7 @@ const ringed = (version, seed, entries)=>async run=>{
     /** @param {any} buffer @returns {{ words: number[], objects: any[] }} */
     const indexed = buffer=>({ words: record(slot('SetIndices'), nine ? [named(buffer)]
         : [named(buffer), 0]), objects: [buffer] });
-    const plain = { words: record(slot('DrawPrimitive'), [4, 0, 1]) };
+    const byVertex = { words: record(slot('DrawPrimitive'), [4, 0, 1]) };
     const byIndex = { words: record(slot('DrawIndexedPrimitive'), nine ? [4, 0, 0, 4, 0, 2]
         : [4, 0, 4, 0, 2]) };
     /** @param {any} surface @param {string} label */
@@ -5018,13 +5024,14 @@ const ringed = (version, seed, entries)=>async run=>{
         const [one, two] = pick(2) ? targets : [...targets].reverse();
         await look(one, `${label} one`);
         await look(two, `${label} two`);
-        await play([drawInto(one), plain, plain, drawInto(two), plain, plain], `${label} both`);
+        await play([drawInto(one), byVertex, byVertex, drawInto(two), byVertex, byVertex],
+            `${label} both`);
         await look(two, `${label} two drawn`);
         await look(one, `${label} one drawn`);
-        await play([drawInto(one), indexed(null), byIndex, ...pick(2) ? [plain] : []],
+        await play([drawInto(one), indexed(null), byIndex, ...pick(2) ? [byVertex] : []],
             `${label} none`);
         await look(one, `${label} none drawn`);
-        await play([drawInto(two), indexed(indices), byIndex, byIndex, plain], `${label} last`);
+        await play([drawInto(two), indexed(indices), byIndex, byIndex, byVertex], `${label} last`);
         inOrder = false;
         await look(two, `${label} last`);
     };
@@ -5043,7 +5050,8 @@ const ringed = (version, seed, entries)=>async run=>{
             case 0:
             case 1:
             {
-                const [flags, first] = [[0, 0], [D3DLOCK.DISCARD, 0], [D3DLOCK.NOOVERWRITE, 8]][pick(3)];
+                const [flags, first] = [[0, 0], [D3DLOCK.DISCARD, 0],
+                    [D3DLOCK.NOOVERWRITE, 8]][pick(3)];
                 const unit = buffer === order ? 2 : STRIDE;
                 /** @type {{ pBits?: number }} */
                 const locked = {};

@@ -10,11 +10,11 @@
  * over the last ones of the same state, and `settle` makes the calls owed, one a state, before
  * anything that may read them. What a draw reads here (a clear's scissor) is made at once.
  *
- * The walk in Rust (`remote/ring-walk.js`) lays them too, in the same room, and the bindings beside,
- * and passes over a draw that tells the device nothing: what it reads is in buffers known to have
- * no byte written and not sent, its target drawn into since it was set. What wrote a buffer is
- * asked once a run: whatever a record of the ring needs was stored before the run began, and a
- * thread that writes while it is played races its own draw.
+ * The walk in Rust (`remote/ring-walk.js`) lays them too, in the same room, and the bindings
+ * beside, and passes over a draw that tells the device nothing: what it reads is in buffers known
+ * to have no byte written and not sent, its target drawn into since it was set. What wrote a
+ * buffer is asked once a run: whatever a record of the ring needs was stored before the run began,
+ * and a thread that writes while it is played races its own draw.
  *
  * Bindings are owed to the end of the run alone: a device keeps a texture bound alive past the
  * program's last Release, and none comes within a run (`HeldBindings`).
@@ -25,7 +25,7 @@ import { D3DRS } from './constants.js';
 import { D3DRS as D3DRS9 } from '../d3d9/constants.js';
 import { AREA, ENTRY, HOW, MARK, PLACE, ROOM } from '../remote/ring-walk.js';
 import { vectorAt } from './commands.js';
-import { TURNED } from './drawn.js';
+import { TURNED, passLast } from './drawn.js';
 
 /** The matrices laid: the types under this many, and the four worlds after. */
 const TRANSFORMS = 32;
@@ -47,6 +47,10 @@ const UNFIT = Object.freeze(['SetRenderTarget', 'SetDepthStencilSurface', 'SetVe
 /** What Direct3D 9 binds by one argument, and where. */
 const BOUND_9 = Object.freeze({ SetVertexDeclaration: PLACE.DECLARATION,
     SetVertexShader: PLACE.VERTEX_SHADER, SetPixelShader: PLACE.PIXEL_SHADER });
+/** After how many draws with none passed over what a draw read is asked for only after one in so
+ * many: a program that appends what it draws has every draw made. Chosen. */
+const MISSES = 8;
+const ASKED_ONE_IN = 16;
 /** The stamps of what lasts past a run: no run's. */
 const KEPT_FROM = -0x80000000;
 const TABLE_WORDS = ENTRY.SIZE << ENTRY.BITS;
@@ -253,11 +257,11 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         {
             return;
         }
-        const from = Math.imul(pointer, 0x9e3779b1) >>> 32 - ENTRY.BITS;
+        const own = Math.imul(pointer, 0x9e3779b1) >>> 32 - ENTRY.BITS;
         let into = -1;
         for (let probe = 0; probe < ENTRY.PROBES; probe++)
         {
-            const at = tableAt + (from + probe & (1 << ENTRY.BITS) - 1) * ENTRY.SIZE;
+            const at = tableAt + (own + probe & (1 << ENTRY.BITS) - 1) * ENTRY.SIZE;
             const stamp = room[at + ENTRY.STAMP];
             if (room[at + ENTRY.KEY] === pointer)
             {
@@ -269,7 +273,7 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
                 into = at;
             }
         }
-        into = into < 0 ? tableAt + from * ENTRY.SIZE : into;
+        into = into < 0 ? tableAt + own * ENTRY.SIZE : into;
         room[into + ENTRY.KEY] = pointer;
         room[into + ENTRY.STAMP] = room[lasts ? ROOM.KEPT : ROOM.RUN];
         room[into + ENTRY.LOW] = low;
@@ -298,6 +302,9 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
     };
     let turned = -1;
     let moves = -1;
+    /** The draws made since one was passed over, and how many were passed over by then. */
+    let missed = 0;
+    let passedThen = 0;
 
     /** @param {Area} one @param {number} state  its number in the area */
     const settleOne = ({ name, how, second, words, from: start, kind }, state)=>{
@@ -527,6 +534,15 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
             room[ROOM.OBJECTS] = run.next;
             if (draws)
             {
+                missed = room[ROOM.PASSED] === passedThen ? missed + 1 : 0;
+                passedThen = room[ROOM.PASSED];
+                if (missed > MISSES && missed % ASKED_ONE_IN !== 0)
+                {
+                    // What it read is not asked for, and the next draw is made.
+                    passLast();
+                    room[ROOM.FIT] = 0;
+                    return;
+                }
                 room[ROOM.MASK] = 0;
                 room[ROOM.FIT] = walked.known?.(KNOWN) === true ? 1 : 0;
                 // What a declaration has read of the streams is so wherever it is set.

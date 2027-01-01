@@ -729,14 +729,14 @@ export function writtenSpans(tracked, length, from, reach, asked = null){
         }
         // Only its first and last pages can be held in part: those keep what
         // was sent of them, and the rest are sent whole.
-        const sentFrom = holdsPage(length, pageAt, low, high) ? page : page + 1;
-        const sentTo = holdsPage(length, endAt, low, high) ? end : end - 1;
-        if (sentFrom <= sentTo)
+        const wholeFrom = holdsPage(length, pageAt, low, high) ? page : page + 1;
+        const wholeTo = holdsPage(length, endAt, low, high) ? end : end - 1;
+        if (wholeFrom <= wholeTo)
         {
-            dirty.take(sentFrom, sentTo);
+            dirty.take(wholeFrom, wholeTo);
             for (let k = 0; k < reached; k++)
             {
-                if (partKeys[k] >= sentFrom && partKeys[k] <= sentTo)
+                if (partKeys[k] >= wholeFrom && partKeys[k] <= wholeTo)
                 {
                     parts.drop(partKeys[k]);
                 }
@@ -744,7 +744,7 @@ export function writtenSpans(tracked, length, from, reach, asked = null){
         }
         for (let part = page; part <= end; part = part === end ? end + 1 : end)
         {
-            if (part >= sentFrom && part <= sentTo)
+            if (part >= wholeFrom && part <= wholeTo)
             {
                 continue;
             }
