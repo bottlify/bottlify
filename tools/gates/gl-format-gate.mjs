@@ -153,6 +153,13 @@ export function cases(){
         bare && all.push({ name: `${kept.name} cleared and copied into RGBA8`, within: 1 / 255,
             wanted: ()=>held, calls: [...pale, ['glBindTexture', TEXTURE_2D, 2], ...NEAREST,
                 ['glCopyTexImage2D', TEXTURE_2D, 0, 0x8058, 0, 0, SIDE, SIDE, 0], HELD] },
+        // Through one more with no alpha, whose own storage is copied as it lies.
+        { name: `${kept.name} cleared, copied into its like and that into RGBA8`, within: 1 / 255,
+            wanted: ()=>held, calls: [...pale, ['glBindTexture', TEXTURE_2D, 2], ...NEAREST,
+                ['glCopyTexImage2D', TEXTURE_2D, 0, kept.internal, 0, 0, SIDE, SIDE, 0],
+                ['glBindFramebuffer', FRAMEBUFFER, 2], ['glFramebufferTexture2D', FRAMEBUFFER,
+                    COLOUR, TEXTURE_2D, 2, 0], ['glBindTexture', TEXTURE_2D, 3], ...NEAREST,
+                ['glCopyTexImage2D', TEXTURE_2D, 0, 0x8058, 0, 0, SIDE, SIDE, 0], HELD] },
         { name: `${kept.name} cleared and blitted into RGBA8`, within: 1 / 255, wanted: ()=>held,
             calls: [...pale, ...made(RGBA8, 2, true), ...attached(2, 0x8ca9),
                 ['glBlitFramebuffer', 0, 0, SIDE, SIDE, 0, 0, SIDE, SIDE, 0x4000, 0x2600],
