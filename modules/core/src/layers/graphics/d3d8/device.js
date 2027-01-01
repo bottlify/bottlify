@@ -40,6 +40,7 @@
  * legal one reaches the renderer.
  */
 
+import { saysLost } from './kept-format.js';
 import {
     D3DCLEAR, D3DCREATE, D3DDEVTYPE, D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET,
     D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DERR_NOTFOUND, D3DFMT, D3DLIGHTTYPE,
@@ -328,6 +329,8 @@ function isTransformType(type){
  *     Cut every frame short after this many draws. Negative keeps all of them.
  * @property {(api: string, detail: string, severity?: 'loss')=>void} [divergence]
  *     Where "this call succeeded and did not do all of what it promises" goes.
+ * @property {boolean} [keepsFloat32]  Whether the GPU keeps 32-bit floats whole, where the
+ *     renderer is another's: else its `backend` says.
  * @property {string} [skipTexture]
  *     Drop every draw that samples the texture with this dump id.
  * @property {string} [probeTexture]
@@ -494,7 +497,8 @@ const bufferTakes = (usage, pool)=>pool !== D3DPOOL.SCRATCH
 export function createDirect3D8(options = {}){
     const {
         backend, guest, createSampler, allocate: guestMemory,
-        free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
+        free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, keepsFloat32,
+        skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
         sentFrom, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
@@ -508,7 +512,8 @@ export function createDirect3D8(options = {}){
     /** @type {HeldServices} */
     const services = {
         backend, guest, createSampler, allocate: guestMemory,
-        free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
+        free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, keepsFloat32,
+        skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
         sentFrom, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
@@ -712,6 +717,17 @@ export function createDirect3D8(options = {}){
  * @param {DeviceIdentity} [identity]
  */
 function createDeviceObject(parameters, caps, behaviourFlags, services, identity){
+    const sayLost = saysLost(services);
+    /** @param {Parameters<typeof createSurface>[0]} spec */
+    const surfaceOf = spec=>{
+        sayLost(spec.format, spec.pool ?? D3DPOOL.DEFAULT);
+        return createSurface(spec);
+    };
+    /** @param {Parameters<typeof createTexture>[0]} spec */
+    const textureOf = spec=>{
+        sayLost(spec.format, spec.pool);
+        return createTexture(spec);
+    };
     /** Formats already reported, so a refusal in a loop says it once. */
     const refusedFormats = new Set();
     /** Divergences already reported, by what makes each one of a kind. */
@@ -1162,7 +1178,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         const buffers = [];
         for (let index = 0; index < (wanted.backBufferCount ?? 1); index++)
         {
-            buffers.push(createSurface({
+            buffers.push(surfaceOf({
                 type: SURFACE_TYPE.RENDER_TARGET,
                 width,
                 height,
@@ -1190,7 +1206,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }));
         }
         const depth = wanted.enableAutoDepthStencil
-            ? createSurface({
+            ? surfaceOf({
                 type: SURFACE_TYPE.DEPTH_STENCIL,
                 width,
                 height,
@@ -1910,7 +1926,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 // device's own back buffer's is: a reference on it is one on
                 // the device, and one released to nothing leaves it the
                 // chain's to take again (Wine's d3d8 test_refcount).
-                makeBackBuffer: ()=>createSurface({
+                makeBackBuffer: ()=>surfaceOf({
                     type: SURFACE_TYPE.RENDER_TARGET,
                     width,
                     height,
@@ -3095,7 +3111,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 return hr;
             }
             const chain = levels || fullChainOf(width, height);
-            const texture = createTexture({
+            const texture = textureOf({
                 redirtied: services.redirtied,
                 width,
                 height,
@@ -3169,7 +3185,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 return hr;
             }
             const chain = levels || fullChainOf(edgeLength, edgeLength);
-            const texture = createTexture({
+            const texture = textureOf({
                 redirtied: services.redirtied,
                 width: edgeLength,
                 height: edgeLength,
@@ -3205,7 +3221,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return hr;
             }
-            const surface = createSurface({
+            const surface = surfaceOf({
                 type: SURFACE_TYPE.RENDER_TARGET,
                 width,
                 height,
@@ -3237,7 +3253,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return hr;
             }
-            const surface = createSurface({
+            const surface = surfaceOf({
                 type: SURFACE_TYPE.DEPTH_STENCIL,
                 width,
                 height,
@@ -3274,7 +3290,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return hr;
             }
-            const surface = createSurface({
+            const surface = surfaceOf({
                 type: SURFACE_TYPE.PLAIN,
                 width,
                 height,

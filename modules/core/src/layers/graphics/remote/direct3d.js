@@ -10,6 +10,7 @@
  * and the played root that draws, wherever its calls are carried to.
  */
 
+import { keepsFloat32 } from '../d3d8/kept-format.js';
 import { createRecording, playedInPlace } from './replay.js';
 import { WAIT } from './wire.js';
 import { KIND, openRingIn, openRingOut } from './ring.js';
@@ -220,6 +221,8 @@ export function playedDirect3D(factory, services){
     };
     const played = playedInPlace(memory=>factory({
         ...services,
+        // The renderer may be another than the device's own, which is given no backend then.
+        keepsFloat32: keepsFloat32(services.backend),
         guest: memory.guest,
         watchWrites: memory.watch,
         tookIn: memory.tookIn,

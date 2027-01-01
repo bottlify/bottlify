@@ -35,6 +35,7 @@
  * upload, in integer arithmetic that is the same on every machine.
  */
 
+import { HALF_FORMAT, keepsFloat32, keptChannels } from './kept-format.js';
 import {
     ByteWindow, GuestSpan, putBytes, putRows, sourceFields, viewOf,
 } from '../internal/guest-span.js';
@@ -908,29 +909,15 @@ const DIFFED_UNLOCK = 0x10000;
 const COLOR_FORMAT = 'bgra8unorm';
 /** What a signed format is sampled from: its channels come back -1..1. */
 const SIGNED_FORMAT = 'rgba8snorm';
-/**
- * What a wide format is drawn into and sampled from, by its channel count:
- * half floats, which every WebGPU device renders, filters and blends. 32-bit
- * floats are rendered too, but filtered and blended only with the optional
- * float32-filterable and float32-blendable features -- and a program of the
- * era filters and blends its HDR targets wherever CheckDeviceFormat lets it.
- * 16-bit fractions exist only behind an optional feature as well. So R32F,
- * G32R32F and A32B32G32R32F keep their 32 bits on a device with both features
- * and are narrowed to half precision on one without; G16R16 and A16B16G16R16
- * are kept as halves of their value (`storedToHalves` says what each loses),
- * each reported once. Half precision is not enough for a depth a shadow map
- * stores in R32F: eleven significant bits step by 0.0005 near 0.7, ten times
- * the bias a program of the era compares that depth with, and every surface
- * shadows itself in stripes.
- *
- * @type {Readonly<Record<number, string>>}
+/*
+ * A wide format is kept in half floats (`HALF_FORMAT`), which every WebGPU device renders, filters
+ * and blends, as a program of the era does with its HDR targets. Of 32-bit floats only a device
+ * with two optional features does so, and keeps them whole. A shadow map in R32F needs that: eleven
+ * significant bits step by 0.0005 near 0.7, ten times the bias its depth is compared with.
  */
-const HALF_FORMAT = Object.freeze({ 1: 'r16float', 2: 'rg16float', 4: 'rgba16float' });
 /** 1.0 as a half float: the alpha a luminance format samples as. */
 const HALF_ONE = 0x3c00;
 
-/** @param {import('../d3d9/constants.js').WideFormat} wide @returns {number} channels on the GPU */
-const keptChannels = wide=>(wide.luminance ? 4 : wide.channels);
 /** @type {Readonly<Record<number, string>>} */
 const FLOAT_FORMAT = Object.freeze({ 1: 'r32float', 2: 'rg32float', 4: 'rgba32float' });
 
@@ -3866,41 +3853,7 @@ export function createRenderer(options){
     const clipDistances = backend?.hasFeature?.('clip-distances') === true;
     // A 32-bit float surface keeps its 32 bits only where it can still be
     // filtered and blended, as half floats are everywhere.
-    const float32 = backend?.hasFeature?.('float32-filterable') === true
-        && backend?.hasFeature?.('float32-blendable') === true;
-    /**
-     * Nothing to add to a surface's description; said once a format, the first
-     * time a wide one is kept as less than it is.
-     *
-     * @param {number} format
-     * @returns {{}}
-     */
-    const narrowed = format=>{
-        if (format === D3DFMT.A2R10G10B10)
-        {
-            divergence?.('Direct3D', 'a surface of A2R10G10B10 is kept at eight bits a colour'
-                + ' channel: two of every ten are lost');
-            return {};
-        }
-        const wide = FORMAT_INFO[format]?.wide;
-        if (!wide || !divergence || (float32 && wide.stored === 'float'))
-        {
-            return {};
-        }
-        const name = Object.entries(D3DFMT).find(([, value])=>value === format)?.[0];
-        const kept = HALF_FORMAT[keptChannels(wide)];
-        if (wide.stored === 'float')
-        {
-            divergence('Direct3D', `a surface of ${name} is kept at half precision (${kept})`);
-        }
-        if (wide.stored === 'unorm16')
-        {
-            divergence('Direct3D', `a surface of ${name} is kept as half floats (${kept}): eleven`
-                + ' significant bits rather than sixteen, and a draw\'s values outside 0..1 are'
-                + ' kept until a read-back clamps them');
-        }
-        return {};
-    };
+    const float32 = keepsFloat32(backend);
     const fogApplied = options.fog !== false;
     const mipsApplied = options.mips !== false;
     const { LockFlags, BufferUsage, TextureUsage } = backend;
@@ -6251,7 +6204,6 @@ export function createRenderer(options){
                 format,
                 viewFormats: depth ? [] : srgbViewFormats(format),
                 label: depth ? 'depth' : 'target',
-                ...narrowed(desc.Format),
                 // A colour target is copied into as well as out of: a program
                 // that blits a decoded frame onto its target, or locks the
                 // target and writes it, puts bytes into it that a draw never
@@ -6333,7 +6285,6 @@ export function createRenderer(options){
                 height: desc.Height,
                 format: gpuFormatOf(desc.Format, desc.Width, desc.Height, false, float32),
                 label: 'plain',
-                ...narrowed(desc.Format),
                 usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST,
             });
             plainSurfaces.set(surface, made);
@@ -7406,7 +7357,6 @@ export function createRenderer(options){
             height: record.height,
             format,
             viewFormats: srgbViewFormats(format),
-            ...narrowed(record.format),
             mipLevelCount: record.gpuLevels,
             ...(record.faces === 6 ? { layers: 6, dimension: 'cube' } : {}),
             ...(record.volume ? { depth: record.depth, dimension: '3d' } : {}),
@@ -12485,7 +12435,7 @@ export function createRenderer(options){
             const stored = gpuFormatOf(format, width, height, compressedTextures === true, float32);
             const descriptor = { width, height, format: stored,
                 viewFormats: srgbViewFormats(stored),
-                ...narrowed(format), mipLevelCount: levels, label: 'shared',
+                mipLevelCount: levels, label: 'shared',
                 usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING
                     | TextureUsage.COPY_SRC | TextureUsage.COPY_DST };
             // Made of the backend all the process's devices have: it outlives this one.
