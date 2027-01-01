@@ -17,8 +17,8 @@ import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import {
-    D3D10_CPU_ACCESS, D3D10_DRIVER_TYPE, D3D10_QUERY, D3D10_SDK_VERSION, D3D10_SRV_DIMENSION,
-    D3D10_USAGE, D3D_FEATURE_LEVEL, S_OK,
+    D3D10_CPU_ACCESS, D3D10_DRIVER_TYPE, D3D10_MAP, D3D10_QUERY, D3D10_SDK_VERSION,
+    D3D10_SRV_DIMENSION, D3D10_USAGE, D3D_FEATURE_LEVEL, S_OK,
 } from '../d3d10/constants.js';
 import { D3D10CreateDevice, D3D11CreateDevice } from '../d3d10/device.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -75,6 +75,25 @@ const STRUCTURES = {
 const HARDWARE11 = 1;
 /** D3D10_RESOURCE_MISC_TEXTURECUBE. */
 const CUBE = 4;
+/**
+ * Where a subresource of a texture the program maps lies from the texture's first byte, its rows
+ * one after another.
+ *
+ * @param {any} desc @param {number} subresource
+ * @param {{ bytes: number, edge?: number }} of  a texel's bytes, or a block's
+ */
+export function placeOf(desc, subresource, { bytes, edge = 1 }){
+    const lengths = Array.from({ length: desc.MipLevels }, (_, level)=>{
+        const [width, height, depth] = [desc.Width, desc.Height, desc.Depth ?? 1].map(side=>
+            Math.max(1, side >> level));
+        return Math.ceil(width / edge) * bytes * Math.ceil(height / edge) * depth;
+    });
+    const level = subresource % desc.MipLevels;
+    const layer = lengths.reduce((all, one)=>all + one, 0);
+    return { at: (subresource - level) / desc.MipLevels * layer
+        + lengths.slice(0, level).reduce((all, one)=>all + one, 0), length: lengths[level] };
+}
+
 /** A side's guest memory: a heap of pages, and a watch over the program's stores. */
 function guestMemory(){
     const memory = new Uint8Array(1 << 20);
@@ -91,6 +110,8 @@ function guestMemory(){
                 written.add(page);
             }
         },
+        /** @param {number} address @param {number} length */
+        held: (address, length)=>memory.slice(address, address + length),
         storage: {
             allocate: (/** @type {number} */ bytes)=>{
                 const at = next;
@@ -135,7 +156,7 @@ export function inJavaScript(can){
     const said = [];
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{}, now: ()=>0 });
-    const { store, storage: guest } = guestMemory();
+    const { store, held: bytesAt, storage: guest } = guestMemory();
     /** @type {any} */
     const out = {};
     const options = { ...deviceRooms(), backend, guest, depthClipControl: can.unclips,
@@ -170,6 +191,56 @@ export function inJavaScript(can){
             const buffer = made(number, 'CreateBuffer', { ByteWidth, Usage: D3D10_USAGE.DYNAMIC,
                 BindFlags, CPUAccessFlags: D3D10_CPU_ACCESS.WRITE, MiscFlags: 0 }, null);
             return [buffer.base, buffer.AddStorage()];
+        },
+        /**
+         * A resource the program maps and nothing draws with, or one it writes and a shader reads
+         * where it has a name; and where its bytes lie, which the second side is told.
+         *
+         * @type {(number: number, desc: any, name?: string, place?: number) => number}
+         */
+        placed(number, desc, name){
+            const from = gpu.calls.length;
+            const { DYNAMIC, STAGING } = D3D10_USAGE;
+            const { READ, WRITE } = D3D10_CPU_ACCESS;
+            const method = desc.ByteWidth ? 'CreateBuffer' : desc.Depth ? 'CreateTexture3D'
+                : 'CreateTexture2D';
+            const resource = made(number, method, { ...desc, MiscFlags: 0,
+                ...name ? { Usage: DYNAMIC, CPUAccessFlags: WRITE }
+                    : { Usage: STAGING, CPUAccessFlags: READ | WRITE, BindFlags: 0 } }, null);
+            name && named(from, name);
+            const held = /** @type {any} */ ({});
+            assert.equal(resource.Map(0, name ? D3D10_MAP.WRITE_DISCARD : D3D10_MAP.READ, 0, held),
+                S_OK);
+            resource.Unmap(0);
+            return held.pData;
+        },
+        /** What a map of a subresource finds, once it is there. @param {number} number
+         * @param {number} subresource @param {number} address @param {number} length */
+        async found(number, subresource, address, length){
+            const held = /** @type {any} */ ({});
+            assert.equal(await objects[number].Map(subresource, D3D10_MAP.READ, 0, held), S_OK);
+            assert.deepEqual([held.pData, held.bytes], [address, length]);
+            objects[number].Unmap(subresource);
+            return bytesAt(address, length);
+        },
+        /** A map of one only mapped, a store so far into the subresource at a place, and the
+         * unmap. @param {number} number @param {number} subresource @param {number} address
+         * @param {number} from @param {Uint8Array} bytes */
+        async written(number, subresource, address, from, bytes){
+            const held = /** @type {any} */ ({});
+            assert.equal(await objects[number].Map(subresource, D3D10_MAP.WRITE, 0, held), S_OK);
+            assert.equal(held.pData, address);
+            store(address + from, bytes);
+            objects[number].Unmap(subresource);
+        },
+        /** The same of a texture a shader reads. @param {number} number @param {number} address
+         * @param {number} from @param {Uint8Array} bytes */
+        rewritten(number, address, from, bytes){
+            const held = /** @type {any} */ ({});
+            assert.equal(objects[number].Map(0, D3D10_MAP.WRITE_DISCARD, 0, held), S_OK);
+            assert.equal(held.pData, address);
+            store(address + from, bytes);
+            objects[number].Unmap(0);
         },
         /** @param {number} number @param {BufferViewSpec} spec */
         bufferView: (number, { of, format, first, count, raw })=>made(number,
@@ -284,7 +355,7 @@ export function inRust(can){
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const say = (/** @type {string} */ detail, /** @type {number} */ what)=>
         void said.push(what === SAID.LOST ? `lost: ${detail}` : detail);
-    const { store, storage: guest } = guestMemory();
+    const { store, held, storage: guest } = guestMemory();
     const drawing = createDrawing(MODULE, device, { say, guest, unclips: can.unclips,
         floors: can.floors ?? can.eleven });
     return /** @type {any} */ ({
@@ -295,6 +366,44 @@ export function inRust(can){
             drawing.make(OBJECT.BUFFER, number, length, D3D10_USAGE.DYNAMIC, bind);
             places.forEach(place=>drawing.watch(place, length));
             return places;
+        },
+        /** @param {number} number @param {any} desc @param {string} [name]
+         * @param {number} [place] */
+        placed(number, desc, name, place = 0){
+            const from = gpu.calls.length;
+            // D3D10_RESOURCE_DIMENSION_BUFFER, TEXTURE2D or 3D.
+            const sides = desc.ByteWidth ? [1, desc.ByteWidth, 1, 1, 1, 1, 0]
+                : [desc.Depth ? 4 : 3, desc.Width, desc.Height, desc.Depth ?? 1, desc.MipLevels,
+                    desc.ArraySize ?? 1, desc.Format];
+            if (name)
+            {
+                drawing.make(OBJECT.TEXTURE, number, ...sides, 1, desc.BindFlags);
+                drawing.watch(place, placeOf(desc, 0, { bytes: 4 }).length);
+                named(from, name);
+            }
+            else
+            {
+                drawing.make(OBJECT.STAGED, number, ...sides, place);
+            }
+            return place;
+        },
+        /** @param {number} number @param {number} _ @param {number} address
+         * @param {number} length */
+        async found(number, _, address, length){
+            await drawing.landed(number);
+            return held(address, length);
+        },
+        /** @param {number} number @param {number} _ @param {number} address
+         * @param {number} from @param {Uint8Array} bytes */
+        async written(number, _, address, from, bytes){
+            await drawing.landed(number);
+            store(address + from, bytes);
+        },
+        /** @param {number} number @param {number} address @param {number} from
+         * @param {Uint8Array} bytes */
+        rewritten(number, address, from, bytes){
+            store(address + from, bytes);
+            drawing.unmapTexture(number, 0, address);
         },
         /** @param {number} number @param {BufferViewSpec} spec */
         bufferView: (number, { of, format, first, count, bytes })=>
