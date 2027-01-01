@@ -22,7 +22,8 @@
  * `--glsl` runs the OpenGL 2.0 program instead (`tools/fixtures/gl-glsl-program.mjs`):
  * GLSL drawn into a framebuffer object's texture and the texture drawn into
  * the window, its four pixels saying the texture arrived neither flipped nor
- * mirrored, and its dumped answers that every call succeeded.
+ * mirrored, and its dumped answers that every call succeeded. `--rust` with
+ * `--graphics-worker` has it drawn by the renderer in Rust (`graphics.rust`).
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -187,8 +188,11 @@ async function runOne({ cdp, sessionId, executable }){
         maxTurns: 20000,
         samples: EXPECTED.map(entry=>({ name: entry.name, x: entry.x, y: entry.y })),
         // The Direct3D device drawn in the graphics worker, its frame sent back.
+        // `--graphics-worker pixels`: as its bytes.
         graphicsWorker: process.argv.includes('--graphics-worker')
-            && (process.argv[process.argv.indexOf('--graphics-worker') + 1] ?? true),
+            && (/^[^-]/.exec(process.argv[process.argv.indexOf('--graphics-worker') + 1] ?? '')
+                ?.input ?? true),
+        rust: process.argv.includes('--rust'),
     });
     await cdp.send('Runtime.evaluate',
         { expression: `window.__bottlify__.start(${request}); null`, returnByValue: true },
@@ -216,7 +220,10 @@ async function runOne({ cdp, sessionId, executable }){
         frame: result.frame ?? null,
         colours: result.colours ?? null,
         pixels,
-        drew: pixels.every(check=>check.ok) && (answers === null || answers.ok),
+        // Nothing said to be lost either.
+        lost: result.lost ?? [],
+        drew: pixels.every(check=>check.ok) && (answers === null || answers.ok)
+            && (result.lost ?? []).length === 0,
         calls: result.bridge,
         sharedMemory: result.sharedMemory ?? null,
         translation: result.translation ?? null,

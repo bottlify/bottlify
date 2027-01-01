@@ -262,6 +262,18 @@ export function createRustRoot(given, module, createDevice, local){
                             + ' a program that picks objects with them finds no hits');
                         return 0;
                     }
+                    if (target === 0x884c)
+                    {
+                        given.divergence?.('a draw sampled a depth texture with its comparison'
+                            + ' on: the depth is read as a value, not compared');
+                        return 0;
+                    }
+                    if (target === 0x8d40)
+                    {
+                        given.divergence?.('a draw sampled a texture its framebuffer draws'
+                            + ' into, and sampled black instead');
+                        return 0;
+                    }
                     if (target === 0xbf2)
                     {
                         given.divergence?.(

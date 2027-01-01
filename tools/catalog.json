@@ -1572,7 +1572,7 @@
    "kind": "gate",
    "browser": true,
    "question": "Does a guest program's draw reach the screen, four pixels exact?",
-   "command": "node tools/gates/triangle.mjs [--glsl]",
+   "command": "node tools/gates/triangle.mjs [--glsl] [--graphics-worker] [--rust]",
    "tests": []
   },
   {

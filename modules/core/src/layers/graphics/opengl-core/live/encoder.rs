@@ -344,6 +344,9 @@ pub unsafe extern "C" fn submit(e: &mut Encoder, wrap: bool) {
     e.reset();
 }
 
+/// `Image.format` of a depth, and its place among the adapter's formats.
+const DEPTH: u32 = 4;
+
 // Map a GL level to texture storage and a WebGPU copy layout. CPU conversion
 // is needed only for legacy components or when sampling BC is unavailable.
 #[derive(Clone, Copy)]
@@ -396,7 +399,11 @@ pub(super) unsafe fn base_kind(s: &State, id: usize) -> u32 {
     if plan.is_null() || id > texture::LINE {
         return 0;
     }
-    match (*image_slot(s, plan, id)).internal {
+    let internal = (*image_slot(s, plan, id)).internal;
+    if texture::depth_format(internal) {
+        return match texture::depth_mode(s, id) { 0x1906 => 1, 0x8049 => 3, _ => 2 };
+    }
+    match internal {
         0x1906 | 0x803b..=0x803e => 1,
         1 | 3 | 0x1907 | 0x1909 | 0x803f..=0x8042 | 0x804f..=0x8054 | 0x83f0 => 2,
         0x8049..=0x804d => 3,
@@ -520,6 +527,21 @@ pub unsafe extern "C" fn image(
         return true;
     }
     if !update && t.immutable { return fail(s, 0x502); }
+    // WebGPU takes no bytes into a depth: one is made with none, to be drawn.
+    let depth = !compressed && texture::depth_format(fmt);
+    let given = kind != 4 && (d[if kind == 1 { 7 } else { 8 }] != 0 || s[buffer::pixels::UNPACK] != 0);
+    if depth {
+        if !matches!(d[6], 0x1902 | 0x84f9) { return fail(s, 0x502); }
+        let types = if d[6] == 0x84f9 {
+            matches!(d[7], 0x84fa | 0x8dad)
+        } else {
+            matches!(d[7], 0x1400..=0x1406 | 0x140b)
+        };
+        if !types || (d[6] == 0x84f9) != matches!(fmt, 0x84f9 | 0x88f0 | 0x8cad) {
+            return fail(s, if types { 0x502 } else { 0x500 });
+        }
+        if line || update || kind == 4 { return fail(s, 0x502); }
+    }
     if w > max.min(8192) || h > max.min(8192) {
         return fail(s, 0x501);
     }
@@ -568,7 +590,9 @@ pub unsafe extern "C" fn image(
     // Reapply only the destination base format, selected by the live binding.
     let listed = kind <= 3 && lists::playing(s);
     let stored = kind == 6 || (listed && !compressed);
-    let (source, rows_in) = if listed && compressed {
+    let (source, rows_in) = if depth {
+        (0, buffer::pixels::Rows::default())
+    } else if listed && compressed {
         (offset, buffer::pixels::Rows { bytes: size, ..Default::default() })
     } else if stored {
         (offset, buffer::pixels::Rows { first: 0, stride: w * 4, bytes: w * h * 4, swap: false })
@@ -597,7 +621,7 @@ pub unsafe extern "C" fn image(
     }
     // TexImage replaces one level. Keep the other mips and their GPU texels
     // when the new 2D base fits the same storage.
-    let compatible = t.cube == cube && t.w == w && t.h == h;
+    let compatible = t.cube == cube && t.w == w && t.h == h && (t.format == DEPTH) == depth;
     let preserve = compatible && (cube || (t.defined & !1 != 0 && t.internal == fmt));
     let allocate = first_upload || (!update && level == 0 && !preserve);
     if !update {
@@ -608,7 +632,9 @@ pub unsafe extern "C" fn image(
         if w.max(h) > max.min(8192) {
             return false;
         }
-        let format = if compressed && bc && (w | h) & 3 == 0 {
+        let format = if depth {
+            DEPTH
+        } else if compressed && bc && (w | h) & 3 == 0 {
             (fmt - 0x83f0).max(1)
         } else {
             0
@@ -651,6 +677,7 @@ pub unsafe extern "C" fn image(
         }
         (*image_slot(s, plan, id)).defined |= 1 << level;
     }
+    if depth && given { return fail(s, 0x502); }
     if source == 0 {
         return line || !update;
     }
@@ -748,6 +775,8 @@ pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: b
     if sized.is_ok_and(|i| matches!(SIZED_LEVELS[i][8], 0x1404 | 0x1405)) {
         fail(s, 0x502); return;
     }
+    // A depth is copied from the depth buffer, which has no road here yet.
+    if texture::depth_format(fmt) { fail(s, 0x502); return; }
     let Some((cols, rows, src)) = framebuffer::source(s) else { return; };
     if src != 0 && src & 0x1ffff == id as u32 { fail(s, 0x502); return; }
     if s[buffer::PLAN] == 0 { return; }
@@ -860,13 +889,14 @@ pub(super) unsafe fn attachment(s: &State, id: usize, level: u32, face: u32) -> 
     }
     let t = *image_slot(s, plan, id);
     if t.defined & (1 << level) == 0
-        || t.format != 0
+        || (t.format != 0 && t.format != DEPTH)
         || matches!(t.internal, 0x83f0..=0x83f3)
         || (t.cube && !texture::defined(s, id, face as usize, level))
     {
         return (0, 0, 0);
     }
-    ((t.w >> level).max(1), (t.h >> level).max(1), 1)
+    let bits = if t.format == DEPTH { framebuffer::kind(t.internal) } else { 1 };
+    ((t.w >> level).max(1), (t.h >> level).max(1), bits)
 }
 pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
     let plan = s[buffer::PLAN] as *mut Encoder;
@@ -1019,7 +1049,8 @@ unsafe fn texture_storage(s: &mut State, named: bool, dimensions: u32, target: u
     if dimensions == 1 { texture::release_lines(s, id); }
     s[UNIT_TEX] = id as u32;
     changed(s);
-    let format = if bc && (w | h) & 3 == 0 && (0x83f0..=0x83f3).contains(&internal) {
+    let format = if texture::depth_format(internal) { DEPTH } else if bc && (w | h) & 3 == 0
+        && (0x83f0..=0x83f3).contains(&internal) {
         (internal - 0x83f0).max(1)
     } else { 0 };
     (*image_slot(s, plan, id)) = Image { w, h, levels, format, internal, cube, immutable: true, defined };

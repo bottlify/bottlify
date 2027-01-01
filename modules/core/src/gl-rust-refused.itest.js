@@ -5,9 +5,10 @@
  */
 
 /**
- * A call that is right and the OpenGL in Rust cannot do is a loss that names it: the engine's
- * thread, where JavaScript answers the program, says all is well, and nothing was drawn or said.
- * The program here draws into a framebuffer whose depth and stencil are a texture.
+ * A program with GLSL that draws into a framebuffer whose depth and stencil are a texture, reads
+ * that depth in the same framebuffer and then the colour in the window: in Rust all of it is
+ * drawn as in JavaScript. The engine's thread, where JavaScript answers the program, says all is
+ * well whatever the other does: what Rust alone refuses is a loss, and there is none.
  */
 
 import { test } from 'node:test';
@@ -20,7 +21,7 @@ import { glslProgram } from '../../../tools/fixtures/gl-glsl-program.mjs';
 
 for (const rust of [false, true])
 {
-    test(`what a program asks and is not drawn is said, in ${rust ? 'Rust' : 'JavaScript'}`,
+    test(`a program is drawn whole and nothing of it refused, in ${rust ? 'Rust' : 'JavaScript'}`,
         { timeout: 120000 }, async()=>{
             const gpu = createFakeDevice();
             /** @type {any} */ (gpu.device).features = new Set();
@@ -46,12 +47,12 @@ for (const rust of [false, true])
                 }
                 // One a run, and the thread is the same for both.
                 assert.equal(told().seam.glslPrograms, rust ? 2 : 1);
-                const refused = /right and refused in Rust: (.*)$/.exec(told().gpuWork)?.[1];
-                assert.equal(refused === 'none', lost.length === 0, `${refused}; ${lost}`);
-                // Passes: the clear, the texture twice, and the window; fewer only with a loss.
-                assert.ok(rust || lost.length === 0, lost.join('; '));
-                assert.ok(!rust || lost.some(detail=>/refused what is right.*glTexImage2D/
-                    .test(detail)), 'a depth and stencil texture: once Rust makes it, this goes');
+                assert.match(told().gpuWork, /right and refused in Rust: none$/);
+                assert.deepEqual(lost, []);
+                // The texture cleared and drawn into, drawn again as its depth is read, and the
+                // window. JavaScript clears in passes of their own.
+                const passes = Number(/(\d+) passes/.exec(told().gpuWork)?.[1]);
+                assert.ok(passes >= 3 && passes <= 5, told().gpuWork);
             }
             finally
             {
