@@ -63,7 +63,7 @@ import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     armFixed, asksBoundary, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
-    forgetAligned,
+    forgetAligned, pushShort,
     fixedFrameMiss, isStackPointer, leftUnwritten, planLoop, planInTables, WindowPlan,
     readsWrapped, stackWindow, HOST_OPS, FRAME_REACH, fixedOpen,
 } from './memory.js';
@@ -5195,7 +5195,7 @@ export class RegionEmitter extends Reused {
             const block = this.region.blocks[i];
             instructions += block.instructions.length;
             if (i > lo && this.loopEnds.has(i)
-                || !PAIRED_EXITS.has(block.exit.kind) || this.loopsOntoItself(i))
+                || !PLAIN_EXITS.has(block.exit.kind) || this.loopsOntoItself(i))
             {
                 return false;
             }
@@ -5375,6 +5375,7 @@ export class RegionEmitter extends Reused {
         }
         else
         {
+            this.openCounted();
             b.localGet(Local.label);
             openTables();
             try
@@ -5385,6 +5386,7 @@ export class RegionEmitter extends Reused {
             {
                 closeTables();
             }
+            this.closeCounted(items);
         }
         for (let k = 0; k < items.length; k += 3)
         {
@@ -5428,6 +5430,49 @@ export class RegionEmitter extends Reused {
         this.ranges.pop();
     }
 
+    /** Whether the dispatch enters a block that charges the count of the ones before it too.
+     * @param {number} t */
+    counted(t){
+        return !this.copyFunction && this.countIn[t] > 0 && this.entered(t);
+    }
+
+    /** Opens a way in from the dispatch of each block `counted`. */
+    openCounted(){
+        for (let t = this.region.blocks.length - 1; t >= 0; t--)
+        {
+            if (this.counted(t))
+            {
+                this.open(controlName('n', t), EMPTY);
+            }
+        }
+    }
+
+    /**
+     * Those ways: what the block charges for the ones before it is given back where none of
+     * them ran.
+     *
+     * @param {ArrayLike<number>} items
+     */
+    closeCounted(items){
+        for (let k = 0; k < items.length && !this.copyFunction; k += 3)
+        {
+            const start = items[k];
+            for (let t = start; t <= items[k + 1]; t++)
+            {
+                if (!this.counted(t))
+                {
+                    continue;
+                }
+                this.close();
+                this.blockRetired = -this.countIn[t];
+                this.charge();
+                this.blockRetired = 0;
+                const tested = items[k + 2] !== ITEM_LOOP && this.entryTested(t);
+                this.b.br(this.depthOf(controlName(tested ? 'p' : 'b', start)));
+            }
+        }
+    }
+
     /**
      * The function's dispatch over its labels: a block's own label to the item
      * holding it, past its entry test to the block, a copy's to the copy; in the
@@ -5459,9 +5504,12 @@ export class RegionEmitter extends Reused {
                 {
                     continue;
                 }
-                table[t] = this.entryTested(t) && t === start && items[k + 2] !== ITEM_LOOP
-                    ? this.depthOf(controlName('p', t)) : depth;
+                table[t] = this.counted(t) ? this.depthOf(controlName('n', t))
+                    : this.entryTested(t) && t === start && items[k + 2] !== ITEM_LOOP
+                        ? this.depthOf(controlName('p', t)) : depth;
                 // Past a test the block has not is the block: V8 moves less than for a trap there.
+                // A block `counted` is never come to so, as no jump back comes to it, and moves
+                // the less for it all the same.
                 if (n + t < past)
                 {
                     table[n + t] = depth;
@@ -5626,27 +5674,22 @@ export class RegionEmitter extends Reused {
 
     /**
      * What each block's ways in leave uncharged for it to charge with its own (`countIn`), so
-     * a turn of a loop down its common path takes one `sub` off the budget where it took one a
-     * block. That is what the likeliest way brings - the block falling into it, else the first
-     * to jump there - and any other way pays the difference (`bringCount`), so every count
-     * stays exact. Only for a block inside a loop, not a loop's head - the dispatch never
-     * enters it - none of whose instructions looks at the budget before charging it (a string
+     * a run down the common path takes one `sub` off the budget where it took one a block. That
+     * is what the likeliest way brings - the block falling into it, else the first to jump
+     * there - and any other way pays the difference (`bringCount`), the dispatch's too
+     * (`closeCounted`), so every count stays exact. Not for a block a jump back comes to, nor
+     * for one with an instruction that looks at the budget before charging it (a string
      * instruction's turns, a port's call to the host).
      */
     planCounts(){
         const blocks = this.region.blocks;
-        if (!this.copies.length && !this.closed.length)
-        {
-            return;
-        }
         const { first, to } = this.labels.lists(FLAGS, true);
         /** By block, whether it looks at the budget itself: 0 not asked yet, 1 no, 2 yes. */
         const asked = u8Table(blocks.length);
         for (let t = 0; t < blocks.length; t++)
         {
             // A block emitted twice (a hoisted loop's copies) starts at no count of one way.
-            if (!interior(this.copyIndex[t]) || this.loopEnds.has(t) || this.loopsOntoItself(t)
-                || stopsCarry(blocks, asked, t))
+            if (this.loopEnds.has(t) || this.loopsOntoItself(t) || stopsCarry(blocks, asked, t))
             {
                 continue;
             }
@@ -5654,7 +5697,13 @@ export class RegionEmitter extends Reused {
             for (let k = first[t]; k < first[t + 1]; k++)
             {
                 const s = to[k];
-                if (s < t && (likeliest < 0 || s === t - 1 && blocks[s].exit.kind !== 'jump')
+                if (s >= t)
+                {
+                    likeliest = -1;
+                    break;
+                }
+                if ((likeliest < 0 || s === t - 1 && blocks[s].exit.kind !== 'jump')
+                    && PLAIN_EXITS.has(blocks[s].exit.kind)
                     && !this.loopsOntoItself(s) && !stopsCarry(blocks, asked, s))
                 {
                     likeliest = s;
@@ -6111,7 +6160,8 @@ export class RegionEmitter extends Reused {
      * A self-looping block whose accesses move by fixed strides
      * (`planLoop`), in two copies: turns whose streams' pages were tested
      * once before them run a copy with no test on those accesses, and when a
-     * test finds a page not clean the checked copy runs to the loop's end.
+     * test finds a page not clean, or few turns are left, the checked copy runs
+     * to the loop's end.
      * The unchecked copy goes back to the test when the turns it was cleared
      * for are spent. Both copies charge, look at the budget and leave as the
      * one loop did; the checked copy is emitted first, so a block that ends
@@ -6120,7 +6170,8 @@ export class RegionEmitter extends Reused {
      * @param {import('../region.js').Block} block @param {number} index
      * @param {{ plan: import('./memory.js').AccessSlots,
      *     streams: import('./memory.js').Stream[],
-     *     turns: number, forward: boolean, ranges: import('./memory.js').Range[] }} streams
+     *     turns: number, forward: boolean, ranges: import('./memory.js').Range[],
+     *     short: import('./memory.js').ShortRun | null }} streams
      */
     emitHoistedLoop(block, index, streams){
         const { b } = this;
@@ -6158,9 +6209,16 @@ export class RegionEmitter extends Reused {
             this.pending = pending;
         }
         this.openLoop(controlName('self', index));
+        this.open('clean', EMPTY);
+        this.open('tested', EMPTY);
+        if (streams.short !== null)
+        {
+            pushShort(this, streams.short);
+            b.brIf(this.depthOf('tested'));
+        }
         emitStreamWindow(this, streams.streams, streams.turns, streams.forward, streams.ranges);
-        b.op(I32.eqz);
-        this.openGuard('streamsFlagged');
+        b.brIf(this.depthOf('clean'));
+        this.close(); // tested
         // The checked copy, to the loop's end.
         this.openLoop(controlName('checked', index));
         this.blockDepth = this.controls.length;
@@ -6193,7 +6251,7 @@ export class RegionEmitter extends Reused {
         b.br(this.depthOf(controlName('checked', index)));
         this.turnEnd(block, index);
         this.close(); // checked
-        this.close(); // streamsFlagged
+        this.close(); // clean
         // The unchecked copy, for as many turns as the test cleared. With no
         // other executor to answer (no interrupt word) the turns are counted
         // on the budget itself: the copy runs while the budget is above what
@@ -8430,8 +8488,9 @@ const READ_LOOP_OPS = new Set(['mov', 'movzx', 'movsx', 'add', 'sub', 'adc', 'sb
     'imul', 'jo', 'jno', 'jb', 'jae', 'je', 'jne', 'jbe', 'ja', 'js', 'jns', 'jp', 'jnp', 'jl',
     'jge', 'jle', 'jg', 'lods', 'scas', 'cmps']);
 
-/** How a block of a loop run two turns a wasm turn may leave (`pairs`). */
-const PAIRED_EXITS = new Set(['fallthrough', 'jump', 'jcc', 'loop']);
+/** How a block leaves that goes on by a jump alone: one of a loop run two turns a wasm turn
+ * (`pairs`), one that hands its count on (`planCounts`). */
+const PLAIN_EXITS = new Set(['fallthrough', 'jump', 'jcc', 'loop']);
 
 /** Instructions that look at the budget before they charge it (`planCounts`). */
 const CARRY_STOPS = new Set(['ins', 'outs', 'in', 'out', 'int', 'int1', 'int3', 'into',

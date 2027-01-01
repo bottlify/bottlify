@@ -431,6 +431,182 @@ test('blocks charging the count of the block before them match the interpreter',
 });
 
 /**
+ * A region of blocks that part and join with no loop, each entered by itself once the region is
+ * translated: the dispatch gives back what the block charges for the ones before it.
+ *
+ * @param {number} seed
+ * @returns {{ code: number[], starts: number[] }}
+ */
+function parting(seed){
+    const pick = random(seed);
+    /** @type {number[]} */
+    const code = [];
+    const starts = [CODE];
+    const plain = ()=>{
+        const out = [];
+        for (let n = 1 + pick(4); n > 0; n--)
+        {
+            out.push(...[[0x01, 0xd0], [0x31, 0xc2], [0x41], [0x89, 0x47, pick(4) * 4],
+                [0x8b, 0x5e, pick(4) * 4]][pick(5)]);
+        }
+        return out;
+    };
+    for (let k = 3 + pick(6); k > 0; k--)
+    {
+        const then = plain();
+        const other = plain();
+        code.push(...plain(), 0xa8, 1 << pick(8)); // test al, bit
+        code.push(0x74 + pick(2), then.length + 2); // jz / jnz other
+        starts.push(CODE + code.length);
+        code.push(...then, 0xeb, other.length); // jmp past it
+        starts.push(CODE + code.length);
+        code.push(...other);
+        starts.push(CODE + code.length);
+    }
+    code.push(...plain(), 0xf4); // hlt
+    return { code, starts };
+}
+
+test('a block entered by itself counts its own instructions, not those before it', async()=>{
+    let translated = 0;
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        const { code, starts } = parting(seed * 4099);
+        /** @param {Record<string, unknown>} config */
+        const runs = async config=>{
+            const m = await createMachine({ ramSize: END, config: { hotThreshold: 2, ...config } });
+            try
+            {
+                m.load(CODE, code);
+                const seen = [];
+                // Some turns of the whole first, each down another way, for the region to be made.
+                for (let k = 0; k < 24 + starts.length; k++)
+                {
+                    const at = k < 24 ? CODE : starts[k - 24];
+                    REGISTERS.forEach((name, i)=>
+                        m.setReg(name, Math.imul(k + 1, 0x9e3779b1) >>> i));
+                    m.setReg('esp', STACK);
+                    m.setReg('edi', DATA);
+                    m.setReg('esi', SOURCE);
+                    m.setReg('eip', at);
+                    const stop = await m.run({ maxInstructions: 10_000 });
+                    translated += k < 24 ? 0 : stop.translated;
+                    seen.push([at, stop.reason, stop.retired, ...REGISTERS.map(name=>m.reg(name)),
+                        ...m.read(DATA, 16)]);
+                }
+                return seen;
+            }
+            finally
+            {
+                m.dispose();
+            }
+        };
+        const model = await runs({ translate: false });
+        translated = seed === 1 ? 0 : translated;
+        assert.deepEqual(await runs({}), model, `seed ${seed}`);
+    }
+    assert.ok(translated > 5000, `${translated} instructions ran translated from a block's start`);
+});
+
+/** The ways a loop's end is told: what its last compare is, by the register moved and how far. */
+const ENDINGS = [
+    // ecx counted down by 3 against a number: sub ecx, 3; cmp ecx, 2; ja
+    { count: (/** @type {number} */ turns)=>3 * turns, end: [0x83, 0xe9, 3, 0x83, 0xf9, 2], cc: 7 },
+    { count: (/** @type {number} */ turns)=>2 * turns, end: [0x83, 0xe9, 2], cc: 5 }, // sub; jne
+    { count: (/** @type {number} */ turns)=>turns, end: [0x49], cc: 15 }, // dec ecx; jg
+    { count: (/** @type {number} */ turns)=>-turns, end: [0x41], cc: 5 }, // inc ecx; jne
+    { count: (/** @type {number} */ turns)=>-4 * turns, end: [0x83, 0xc1, 4], cc: 12 }, // add; jl
+    { count: (/** @type {number} */ turns)=>turns, end: [0x49, 0x83, 0xf9, 0xff], cc: 15 },
+];
+
+/**
+ * Loops of one block that store, of none to seven turns, whose number their last compare tells
+ * (`shortRun`): a count, or edi against ebx, which a stride either way brings it to. Some
+ * store off RAM's end, some into their own code's page.
+ *
+ * @param {number} seed
+ */
+function brief(seed){
+    const pick = random(seed);
+    const code = [0xbd, ...le(12)]; // mov ebp, 12
+    const outer = code.length;
+    for (let k = 1 + pick(3); k > 0; k--)
+    {
+        const turns = pick(5) === 0 ? 2000 : 1 + pick(7);
+        const stride = [1, 3, 4, -3, -4][pick(5)];
+        const where = pick(6);
+        const base = where === 0 ? END - 3 * turns + pick(9) - 4 : where === 1 ? CODE + 0x800
+            : DATA + 0x8000 + pick(4096);
+        const pointer = pick(3) === 0;
+        const ending = ENDINGS[pick(ENDINGS.length)];
+        code.push(0xbf, ...le(base), 0xbe, ...le(SOURCE + 0x100)); // mov edi, base; mov esi, source
+        code.push(0xbb, ...le(base + stride * turns)); // mov ebx, the end
+        code.push(0xb9, ...le(ending.count(turns))); // mov ecx, the count
+        code.push(0xb8, ...le(pick(1 << 30))); // mov eax, value
+        const head = code.length;
+        code.push(0x8a, 0x06, 0x88, 0x07); // mov al, [esi]; mov [edi], al
+        pick(2) && code.push(0x88, 0x47, 1); // mov [edi+1], al
+        code.push(0x83, 0xc7, stride & 0xff, 0x46); // add edi, stride; inc esi
+        if (pointer)
+        {
+            // cmp edi, ebx or cmp ebx, edi, and a way back that holds short of the end.
+            const swapped = pick(2) === 1;
+            code.push(0x39, swapped ? 0xfb : 0xdf);
+            code.push(0x70 + (stride > 0 === swapped ? [5, 7, 15] : [5, 2, 12])[pick(3)]);
+        }
+        else
+        {
+            code.push(...ending.end, 0x70 + ending.cc);
+        }
+        code.push(head - (code.length + 1) & 0xff);
+        code.push(0x0f, 0x92, 0xc2, 0x88, 0x15, ...le(DATA + k)); // setc dl; mov [DATA+k], dl
+        code.push(0x89, 0x3d, ...le(DATA + 0x40 + k * 4)); // mov [DATA+0x40+k*4], edi
+    }
+    code.push(0x4d, 0x0f, 0x85, ...le(outer - (code.length + 7)), 0xf4); // dec ebp; jnz outer; hlt
+    return { code, chunk: CHUNKS[pick(CHUNKS.length)] };
+}
+
+test('loops of a few turns, told by their last compare, match the interpreter', async()=>{
+    let faults = 0;
+    for (let seed = 1; seed <= 100; seed++)
+    {
+        const { code, chunk } = brief(seed * 3571);
+        const interpreted = await runProgram(code, { translate: false });
+        const ran = await runProgram(code, { yieldChunk: chunk });
+        assert.deepEqual({ ...ran, translated: 0 }, interpreted, `seed ${seed}, chunk ${chunk}`);
+        faults += interpreted.stop.reason === 'fault' ? 1 : 0;
+    }
+    assert.ok(faults > 5, `${faults} programs end at a fault`);
+});
+
+test('a shift by cl whose flags nothing reads matches the interpreter at every count', async()=>{
+    for (let seed = 1; seed <= 60; seed++)
+    {
+        const pick = random(seed * 2741);
+        const code = [0xbd, ...le(40), 0xb9, ...le(pick(1 << 30))]; // mov ebp, 40; mov ecx, value
+        const outer = code.length;
+        for (let k = 3 + pick(6); k > 0; k--)
+        {
+            // shl, shr or sar of eax, edx, ebx, al, dl, bl or a word of them, or of ecx itself.
+            const r = [0, 2, 3, 1][pick(4)];
+            const width = pick(3);
+            const row = [0xe0, 0xe8, 0xf8][pick(3)];
+            code.push(...width === 1 ? [0x66] : [], width === 2 ? 0xd2 : 0xd3, row | r);
+            pick(3) === 0 && code.push(0xfe, 0xc1); // inc cl
+            code.push(0x09, 0xd0); // or eax, edx: every flag written again
+            code.push(0x69, 0xdb, ...le(0x343fd), 0x81, 0xc3, ...le(0x269ec3)); // ebx: another
+            code.push(0x8d, 0x94, 0x1a, ...le(pick(1 << 30))); // lea edx, [edx+ebx+n]
+        }
+        code.push(0x41, 0xa3, ...le(DATA), 0x89, 0x15, ...le(DATA + 4)); // inc ecx; store eax, edx
+        code.push(0x4d, 0x0f, 0x85, ...le(outer - (code.length + 7)), 0xf4); // dec ebp; jnz; hlt
+        const interpreted = await runProgram(code, { translate: false });
+        const ran = await runProgram(code, {});
+        assert.deepEqual({ ...ran, translated: 0 }, interpreted, `seed ${seed}`);
+        assert.ok(ran.translated > interpreted.stop.retired / 2, `seed ${seed} ran translated`);
+    }
+});
+
+/**
  * Narrow writes of a register, each followed or not by a `movzx`/`movsx` that
  * widens a register's low byte or word -- the one just written into itself
  * (`widenedNext`), or another -- with plain operations between them that name

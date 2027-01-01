@@ -1639,8 +1639,9 @@ test('a loop whose ways part and join charges a turn once down its likeliest way
         }
     }
     // Two turns a wasm turn, each 3 + 1 + 3 down A at its end, and the other way the 2 it has
-    // more where it joins; round them the blocks' copies, a block a charge.
-    assert.deepEqual(charges, [3, 1, 3, 2, 7, 2, 7, 1]);
+    // more where it joins, the last turn's with the `ret` it goes on to; before them the
+    // blocks' copies, a block a charge, and what the dispatch gives back on its way to the `ret`.
+    assert.deepEqual(charges, [3, 1, 3, -7, 2, 7, 2, 8]);
 });
 
 test('a function declares a v128 local where its code has a vector instruction, and only there',

@@ -2917,6 +2917,25 @@ function shift(e, instruction, flagsLive){
     prepare(e, dst);
     const arith = op === 'sar';
     const ops = opsOf(size);
+    if (staticCount < 0 && !flagsLive && dst.kind === 'reg')
+    {
+        // With no flag to keep, a shift by zero is one like any other, and wasm takes the
+        // count as x86 does: no branch.
+        readOp(e, dst);
+        if (arith && size < 4)
+        {
+            b.op(size === 1 ? I32_EXTRA.extend8s : I32_EXTRA.extend16s);
+        }
+        readCount(e, count);
+        if (size === 8)
+        {
+            b.op(I64.extendU);
+        }
+        b.op(op === 'shl' || op === 'sal' ? ops.shl : arith ? ops.shrS : ops.shrU);
+        mask(e, size);
+        finishWrite(e, dst, 0);
+        return true;
+    }
     if (staticCount < 0 && flagsLive)
     {
         // A count of zero at run time leaves the pending record to be folded
@@ -3045,6 +3064,25 @@ function shift(e, instruction, flagsLive){
         }
     }
     return true;
+}
+
+/**
+ * Pushes `cl` for a wasm shift, which looks at no bit of it past the count's own.
+ *
+ * @param {E} e @param {Operand} count
+ */
+function readCount(e, count){
+    const reg = /** @type {number} */ (count.reg);
+    if (e.hasByte(reg))
+    {
+        e.b.localGet(e.byteLocal(reg));
+        return;
+    }
+    e.b.localGet(registerLocal(e, reg));
+    if (isLong(e))
+    {
+        e.b.op(I64.wrap);
+    }
 }
 
 /** The value a shift read, sign-extended for sar, from the record or from beside it.

@@ -145,6 +145,9 @@ pub mod name {
     pub const STRING_STOPS: u32 = 15;
     pub const STRING_PASS: u32 = 16;
     pub const COPY_LOOP: u32 = 17;
+    /// A hoisted loop's pages not asked about yet, and found clean.
+    pub const TESTED: u32 = 18;
+    pub const CLEAN: u32 = 19;
     const EACH: u32 = 1024;
     pub const ENTRY: u32 = EACH;
     /// A block's code, and its entry's tests before it.
@@ -163,7 +166,9 @@ pub mod name {
     pub const UNCHECKED: u32 = 12 * EACH;
     pub const TO_CHECKED: u32 = 13 * EACH;
     pub const RETEST: u32 = 14 * EACH;
-    pub const COUNT: usize = 15 * EACH as usize;
+    /// The dispatch's way into a block that charges the count of the ones before it.
+    pub const COUNTED: u32 = 15 * EACH;
+    pub const COUNT: usize = 16 * EACH as usize;
 }
 
 /// By a name: the place of its innermost open control, and one. A control closed puts back what
@@ -1137,7 +1142,7 @@ impl<'a> Emitter<'a> {
             mem_plan: MemPlan::None,
             slot: 0,
             access_used: false,
-            streams: LoopPlan { slots: T::none(), streams: Vek::none(), ranges: Vek::none(), turns: 0,
+            streams: LoopPlan { slots: T::none(), streams: Vek::none(), ranges: Vek::none(), turns: 0, short: None,
                 forward: false },
             x87,
             simd,
@@ -3353,10 +3358,12 @@ impl<'a> Emitter<'a> {
             }
             self.emit_block(lo as usize);
         } else {
+            self.open_counted();
             self.b.get(local::LABEL);
             let table = self.dispatch_table(items);
             let lost = self.depth_of(name::LOST);
             self.b.br_table(table.items(), lost as i32);
+            self.close_counted(items);
         }
         for k in 0..items.len() {
             let Item { start, end, part } = items[k];
@@ -3386,6 +3393,38 @@ impl<'a> Emitter<'a> {
             self.copy_at = -1;
         }
         self.ranges.n -= 1;
+    }
+
+    /// Whether the dispatch enters a block that charges the count of the ones before it too.
+    fn counted(&self, t: i32) -> bool {
+        !self.copy_function && self.count_in[t] > 0 && self.entered(t as usize)
+    }
+
+    /// Opens a way in from the dispatch of each such block.
+    fn open_counted(&mut self) {
+        for t in (0..self.region.blocks.len() as i32).rev() {
+            if self.counted(t) {
+                self.open(name::COUNTED + t as u32, EMPTY);
+            }
+        }
+    }
+
+    /// Those ways: what the block charges for the ones before it is given back where none of
+    /// them ran.
+    fn close_counted(&mut self, items: T<Item>) {
+        for &Item { start, end, part } in items.items() {
+            for t in start..=end {
+                if !self.counted(t) {
+                    continue;
+                }
+                self.close();
+                self.block_retired = -self.count_in[t];
+                self.charge();
+                self.block_retired = 0;
+                let tested = part != Part::Loop && self.entry_tested(t);
+                self.branch(if tested { name::BEFORE } else { name::BLOCK } + start as u32);
+            }
+        }
     }
 
     /// A label of a loop inside this one goes to it, past this one's head.
@@ -3430,7 +3469,9 @@ impl<'a> Emitter<'a> {
                 if !self.entered(t as usize) {
                     continue;
                 }
-                table[t] = if self.entry_tested(t) && t == start && part != Part::Loop {
+                table[t] = if self.counted(t) {
+                    self.depth_of(name::COUNTED + t as u32) as i32
+                } else if self.entry_tested(t) && t == start && part != Part::Loop {
                     self.depth_of(name::BEFORE + t as u32) as i32
                 } else {
                     depth
@@ -3519,26 +3560,28 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The instructions a block inside a loop may be entered with uncharged.
+    /// The instructions a block may be entered with uncharged, for it to charge with its own.
     fn plan_counts(&mut self) {
         let count = self.region.blocks.len();
-        if self.copy_index.items().iter().all(|&at| !interior(at)) {
-            return;
-        }
         let ways = self.layout.edges.lists(self.arena, FLOW, true);
         let blocks = self.region.blocks;
         let region = self.region;
         let stops = |t: i32| region.code(&blocks[t]).iter().any(|one| looks_at_budget(one));
         for t in 0..count {
             let at = t as i32;
-            if !interior(self.copied(at)) || self.layout.loops[t] >= 0
-                || self.loops_onto_itself(t) || stops(at) {
+            if self.layout.loops[t] >= 0 || self.loops_onto_itself(t) || stops(at) {
                 continue;
             }
             let mut likeliest = -1;
             for k in ways.of(t) {
                 let s = ways.to[k];
-                if s < at && (likeliest < 0 || s == at - 1 && blocks[s].exit.kind != Kind::Jump)
+                let kind = blocks[s].exit.kind;
+                if s >= at {
+                    likeliest = -1;
+                    break;
+                }
+                if (likeliest < 0 || s == at - 1 && kind != Kind::Jump)
+                    && matches!(kind, Kind::Fallthrough | Kind::Jump | Kind::Jcc | Kind::Loop)
                     && !self.loops_onto_itself(s as usize) && !stops(s) {
                     likeliest = s;
                 }
@@ -3806,9 +3849,15 @@ impl<'a> Emitter<'a> {
         self.open(name::SELF_DONE + at, EMPTY);
         self.copy_at_once(block, index);
         self.open_loop(name::SELF + at);
+        self.open(name::CLEAN, EMPTY);
+        self.open(name::TESTED, EMPTY);
+        if let Some(short) = self.streams.short {
+            self.push_short(short);
+            self.branch_if(name::TESTED);
+        }
         self.emit_stream_window(many);
-        self.b.op(op::EQZ);
-        self.open_guard(name::ANY);
+        self.branch_if(name::CLEAN);
+        self.close();
         self.open_loop(name::CHECKED + at);
         self.block_depth = self.controls.n;
         self.block_retired = 0;

@@ -1572,6 +1572,75 @@ pub struct LoopPlan {
     pub turns: i64,
     /// It moves by string instructions, the direction flag clear.
     pub forward: bool,
+    pub short: Option<ShortRun>,
+}
+
+/// A loop has few turns to run where the register `from` less the register `less`, either -1 for
+/// none, is no more than `limit`, all signed.
+#[derive(Clone, Copy)]
+pub struct ShortRun {
+    pub from: i32,
+    pub less: i32,
+    pub limit: i64,
+}
+
+/// The most turns of a loop that cost less with each access tested than its pages asked about at
+/// once: an unpacker's copies of a few bytes.
+const SHORT_TURNS: i64 = 2;
+/// The conditions a loop goes on by while a count or a pointer is short of its end, a bit a code:
+/// `jb`, `jae`, `jne`, `jbe`, `ja`, `jl`, `jge`, `jle` and `jg`.
+const GOES_ON: u32 = 0xf0ec;
+
+/// The place in a loop's block of the instruction its last branch goes by, where that is a
+/// register against a number or another register.
+fn end_of(code: &[Ins]) -> Option<usize> {
+    let (last, before) = code.split_last()?;
+    let at = before.iter().rposition(|one| one.w != 0)?;
+    let one = &before[at];
+    let (from, by) = (&one.ops[0], &one.ops[1]);
+    let ends = match one.op {
+        CMP => by.kind == IMM || by.kind == REG,
+        SUB | ADD => by.kind == IMM,
+        INC | DEC => true,
+        _ => false,
+    };
+    (GOES_ON >> last.cc & 1 != 0 && ends && from.kind == REG && from.size >= 4).then_some(at)
+}
+
+/// The register the loop's end is told by less the one it is compared with, when the compare is
+/// made: what is added to both as the turn found them, in `limit`.
+fn distance_of(one: &Ins, values: &Values) -> Option<ShortRun> {
+    let held = |r: i8| {
+        let root = values.sym[r as usize];
+        (root < values.regs as i32 && values.index[r as usize] < 0).then_some(root)
+    };
+    let (r, by) = (one.ops[0].reg, &one.ops[1]);
+    let from = held(r)?;
+    let at = values.delta[r as usize];
+    Some(if one.op != CMP {
+        ShortRun { from, less: -1, limit: at }
+    } else if by.kind == IMM {
+        ShortRun { from, less: -1, limit: at - by.value as i32 as i64 }
+    } else {
+        ShortRun { from, less: held(by.reg)?, limit: at - values.delta[by.reg as usize] }
+    })
+}
+
+/// How a loop that runs few turns is told before it runs, `values` as the turn leaves them.
+fn short_run(values: &Values, distance: ShortRun) -> Option<ShortRun> {
+    let ShortRun { from, less, limit: by } = distance;
+    if !values.fixed(from) || !values.fixed(less) {
+        return None;
+    }
+    let step = values.moved(from) - values.moved(less);
+    let reach = (SHORT_TURNS - 1) * step.abs();
+    if step == 0 || by.abs() + reach > 1 << 30 {
+        None
+    } else if step < 0 {
+        Some(ShortRun { from, less, limit: reach - by })
+    } else {
+        Some(ShortRun { from: less, less: from, limit: reach + by })
+    }
 }
 
 const NOWHERE: i32 = -1;
@@ -1593,6 +1662,8 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
     let mut cuts: Vek<Range> = arena.list(2 * code.len());
     let mut values = Values::new(regs);
     let forward = code.iter().all(|one| one.w as u32 & DF == 0);
+    let end = end_of(code);
+    let mut distance = None;
     for (i, one) in code.iter().enumerate() {
         let descriptor = descriptors[i];
         let string = pointers(one.op);
@@ -1645,6 +1716,10 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
         if regs == 8 || !values.write_cut(one, &mut cuts) {
             values.effect_of(one, forward);
         }
+        // A compare changes no register: after it is as good as before.
+        if end == Some(i) {
+            distance = distance_of(one, &values);
+        }
     }
     let mut widest = 0;
     let mut streams: Vek<Stream> = arena.list(met.n);
@@ -1695,5 +1770,6 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
         }
     }
     cuts.n = ranges;
-    Some(LoopPlan { ranges: cuts, slots, streams, turns, forward: forward && strings })
+    Some(LoopPlan { ranges: cuts, slots, streams, turns, forward: forward && strings,
+        short: distance.and_then(|one| short_run(&values, one)) })
 }
