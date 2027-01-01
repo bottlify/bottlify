@@ -17,7 +17,7 @@ import { linkStages } from '../src/layers/graphics/opengl-core/live/shaders.mjs'
 import { createFakeDevice } from '../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { KEPT_FRAMES, playedKeep } from '../src/layers/graphics/opengl/kept-ranges.js';
 import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
-import { copiedDraws } from '../src/layers/graphics/opengl/copied-elements.fixture.js';
+import { copiedDraws, copiedImages } from '../src/layers/graphics/opengl/copied-elements.fixture.js';
 
 import { INDEXED_BUFFER_TARGETS } from '../src/layers/graphics/opengl/context-uniform-buffers.js';
 import { packImage } from '../src/layers/graphics/opengl/context-pixels.js';
@@ -42,6 +42,11 @@ import { roomy } from '../src/layers/cache/testing.fixture.js';
 
 const url = new URL('../src/layers/graphics/opengl-core/live/renderer.wasm', import.meta.url);
 const module = new WebAssembly.Module(readFileSync(url));
+/** How many commands were played, negative where one of them was left out. */
+const madeOf = (wasm, state, ...rest)=>{
+    const calls = wasm.play(state, ...rest);
+    return wasm.take_left_out(state) ? -1 : calls;
+};
 const record = (name, ...args)=>[typeof name === 'string' ? GL_COMMANDS.commandSlot(name) : name,
     (args.length + 2)*4, ...args];
 /** Words of the state: the current colour, and where the uniforms' arena is (`renderer.rs`). */
@@ -90,7 +95,7 @@ function context(){
     const play = (...commands)=>{
         const words = commands.flat();
         input.set(words);
-        return wasm.play(state, data, words.length, 0);
+        return madeOf(wasm, state, data, words.length, 0);
     };
     return { wasm, memory, play, events, writes, draws, layout, vectors,
         indices: new Uint32Array(memory.buffer, indices, 16),
@@ -243,6 +248,11 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
     const run = { memory, place(size){
         const address = cursor;
         cursor += size;
+        const lacks = cursor - memory.buffer.byteLength;
+        if (lacks > 0)
+        {
+            memory.grow(Math.ceil(lacks / 65536));
+        }
         return address;
     }, give(){} };
     const backend = recordingBackend(fake);
@@ -282,7 +292,7 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
     const play = (mode, ...commands)=>{
         const words = commands.flat();
         packets.set(words, data.byteOffset/4);
-        return wasm.play(state.byteOffset, data.byteOffset, words.length, mode);
+        return madeOf(wasm, state.byteOffset, data.byteOffset, words.length, mode);
     };
     return { fake, target, issue, indices, state, play, wasm, run };
 }
@@ -740,7 +750,8 @@ test('Rust publishes the guest mirror, allocates GL names and clears a query err
     assert.equal(state[5507] & 1, 1);
     assert.equal(state[5508] & 1, 0);
     assert.equal(state[5513], 2);
-    assert.equal(state[5513+23+32], 27);
+    assert.equal(state[5513+26+32], 27);
+    assert.deepEqual([...state.subarray(5513+7, 5513+10)], [4, 0, 0], 'pixels as they begin');
 });
 
 test('direct draws reuse only byte-identical indices and reset on wrap', ()=>{
@@ -2670,6 +2681,38 @@ test('a draw by its record gives the GPU what the same draw of the program\'s me
     }
 });
 
+test('a small image by its record gives the GPU what one of the program\'s memory does', ()=>{
+    let memory = new Uint8Array(0);
+    const whole = sink({ snapshot: (at, length, into, to)=>
+        into.set(memory.subarray(at, at + length), to),
+    view: (at, length)=>memory.subarray(at, at + length) }, true, true);
+    const none = ()=>assert.fail('the program\'s memory is read');
+    const copied = sink({ snapshot: none, view: none }, true, true);
+    for (const { play } of [whole, copied])
+    {
+        assert.equal(play(0, record('glBindTexture', GL.TEXTURE_2D, 1),
+            record(1000, GL.TEXTURE_2D, 0, GL.RGBA, 32, 32, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0)), 2);
+    }
+    for (const [k, image] of copiedImages(7, 120).entries())
+    {
+        memory = image.memory;
+        const calls = image.calls.map(call=>record(call.name, ...call.args));
+        const given = [[whole, 4, record(1008, ...image.args)], [copied, 0, [...image.record]]]
+            .map(([to, mode, packet])=>{
+                assert.equal(to.play(0, ...calls), calls.length);
+                to.fake.calls.length = 0;
+                assert.equal(to.play(mode, packet), 1);
+                assert.equal(to.wasm.error(to.state.byteOffset, 0, 1), 0);
+                return to.fake.of('writeTexture').map(({ bytes, layout, size, destination })=>
+                    [[...bytes], layout, size, destination.origin]);
+            });
+        assert.equal(given[0].length, 1, `image ${k} is given`);
+        assert.deepEqual(given[1], given[0], `image ${k}: ${image.args}`);
+    }
+    whole.target.close();
+    copied.target.close();
+});
+
 test('blend constants update within a pipeline and zero factors still enable blending', ()=>{
     const { play, target, fake } = sink(undefined, true);
     const draw = record('glDrawArrays', GL.TRIANGLES, 0, 3);
@@ -4558,7 +4601,7 @@ test('a malformed record at a physical gap stops before the next command', async
     const message = t.mock.method(console, 'error', ()=>{});
     const first = record('glEnable', GL.FOG);
     first[1] = 0xfffffffc;
-    assert.throws(()=>send(f-4, first, record('glEnable', GL.ALPHA_TEST)), /Rejected/);
+    assert.throws(()=>send(f-4, first, record('glEnable', GL.ALPHA_TEST)), /not whole/);
     assert.equal(message.mock.callCount(), 1);
     assert.equal(gl.glIsEnabled(GL.ALPHA_TEST), 0);
     reader.close();
@@ -4711,6 +4754,77 @@ test('a material and how pixels lie, by their records, are what the JavaScript c
         assert.deepEqual(after[1], after[0]);
         assert.notDeepEqual(after[1], before[1]);
     });
+
+test('a command that cannot be done is left out and said, and those after it are made', async t=>{
+    const { gl, lost, play } = await glslPair(t);
+    // A matrix of two numbers, twice, and a colour between them.
+    const short = record('glLoadMatrixf', 0, 1, 2);
+    play(short, record('glColor4f', ...floats(0.25, 0.5, 0.75, 1)), short);
+    assert.deepEqual([...gl.glGetFloatv(GL.CURRENT_COLOR)], [0.25, 0.5, 0.75, 1]);
+    assert.deepEqual(lost, ['the OpenGL in Rust left out glLoadMatrixf: what it was for is not'
+        + ' drawn'], 'said once');
+});
+
+test('one primitive of more vertices than there is room for is an error, the next is drawn', ()=>{
+    const { play, wasm, state, fake, target } = sink(undefined, true);
+    const vertices = Array.from({ length: 4096 }, ()=>record('glVertex2f', ...floats(0, 0))).flat();
+    play(0, record('glBegin', GL.TRIANGLES));
+    for (let k = 0; k < 64; k++)
+    {
+        assert.equal(play(0, vertices), 4096);
+    }
+    assert.equal(wasm.error(state.byteOffset, 0, 1), 0);
+    assert.ok(play(0, vertices) < 0, 'left out');
+    play(0, record('glEnd'));
+    assert.equal(wasm.error(state.byteOffset, 0, 1), GL.OUT_OF_MEMORY);
+    fake.calls.length = 0;
+    assert.equal(play(0, record('glBegin', GL.TRIANGLES), ...[0, 1, 2].map(x=>
+        record('glVertex2f', ...floats(x, x & 1))), record('glEnd'), record(1005)), 6);
+    assert.equal(fake.count('draw'), 1);
+    assert.deepEqual(fake.errors, []);
+    target.close();
+});
+
+test('vertices of the calls take no more room than a few draws need, and a draw with no room for it'
+    + ' is left out alone', ()=>{
+    const { play, fake, target, run } = sink(undefined, true);
+    const { place } = run;
+    /** The rooms taken for them, and the largest to be had. */
+    const rooms = [];
+    let most = Infinity;
+    run.place = (size, ...rest)=>{
+        if (size > most)
+        {
+            throw new Error('no room');
+        }
+        rooms.push(size);
+        return place(size, ...rest);
+    };
+    const begin = record('glBegin', GL.TRIANGLES);
+    const end = record('glEnd');
+    const vertices = Array.from({ length: 3072 }, (_, k)=>
+        record('glVertex2f', ...floats(k, k & 1))).flat();
+    // Half a megabyte each, and no frame shown.
+    for (let k = 0; k < 200; k++)
+    {
+        assert.equal(play(0, begin, vertices, end), 3074);
+    }
+    target.flush();
+    assert.equal(fake.count('draw'), 200);
+    most = Math.max(...rooms);
+    assert.ok(most <= 16 << 20, `${most} bytes`);
+
+    assert.equal(play(0, begin), 1);
+    for (let k = 0; k < 40; k++)
+    {
+        play(0, vertices);
+    }
+    play(0, end, begin, vertices, end);
+    target.flush();
+    assert.equal(fake.count('draw'), 202);
+    assert.deepEqual(fake.errors, []);
+    target.close();
+});
 
 test('light model ring commands respect the context profile', ()=>{
     const { wasm, state, play } = context();
@@ -6572,7 +6686,10 @@ async function glslPair(t, deviceOptions, twinCounts = false){
     device.queue = queue;
     device.removeEventListener = ()=>{};
     const backend = ()=>recordingBackend(fake);
-    const root = directRoot({ run, guest: { pointerSize: 4 }, backend, model: twinCounts }, device);
+    /** What was said, of a loss. */
+    const lost = [];
+    const root = directRoot({ run, guest: { pointerSize: 4 }, backend, model: twinCounts,
+        divergence: (detail, kind)=>void (kind === 'loss' && lost.push(detail)) }, device);
     const gl = root.CreateContext({});
     const js = createGlContext({ run: glRun, holds: roomy.api.hold, twinCounts });
     const both = [js, gl];
@@ -6599,7 +6716,7 @@ async function glslPair(t, deviceOptions, twinCounts = false){
         assert.equal(gl.takeRing({ within, length: within.length, place: 0 }), commands.length);
         assert.equal(gl.glGetError(), 0);
     };
-    return { gl, js, send, both, owned, fake, play, allocated: ()=>next };
+    return { lost, gl, js, send, both, owned, fake, play, allocated: ()=>next };
 }
 
 function glslProgram(gl, vs, fs){

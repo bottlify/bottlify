@@ -47,6 +47,11 @@ function regionFunctions(instance){
     return count;
 }
 
+/** The modules counted by a host (`codeCount`): one that runtimes of this thread share is one code. */
+const countedForAll = new WeakSet();
+/** @param {{ give(bytes: number): void }} compiled @param {number} bytes */
+const giveCompiled = (compiled, bytes)=>compiled.give(bytes);
+
 /**
  * Counts a compiled module's collection among a runtime's `lives`, or an instance's.
  *
@@ -662,6 +667,7 @@ export function createModules(state){
         return all.length;
     };
 
+    const heatWanted = ()=>settings.codeCount?.wanted() ?? 1;
     /** When the held modules were last swept (`evictCold`), on the runtime's work clock. */
     let sweptAt = -Infinity;
     /**
@@ -737,6 +743,12 @@ export function createModules(state){
                 lives.functions += functions;
                 lives.bytes += bytes;
                 whenCollected(compiled, countCollected, lives, { functions, bytes });
+                if (settings.codeCount !== null && !countedForAll.has(compiled))
+                {
+                    countedForAll.add(compiled);
+                    settings.codeCount.take(bytes);
+                    whenCollected(compiled, giveCompiled, settings.codeCount, bytes);
+                }
             }
             counts.modules++;
             lives.instances++;
@@ -802,6 +814,12 @@ export function createModules(state){
     return {
         /** What came and went by the half minute (`module-flow.js`). */
         moduleFlow: ()=>flow.report(heldModules.size, heldBytes),
+        /** How many times as hot as usual code is to be before it is translated. */
+        heatWanted,
+        /** Whether what runs may be made anew: not in the last fifteenth of the engine's room,
+         * where the new code may get none and is then interpreted in place of the old, which the
+         * engine frees only as it collects. */
+        mayRemake: ()=>heatWanted() < 7,
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
         /** The way into a region by its place in the table, or null (`enterRegion`). */

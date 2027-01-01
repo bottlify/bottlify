@@ -221,16 +221,6 @@ const CORE_WORDS = Object.freeze({
 });
 
 /**
- * An address once what was loading for it has come: once a program, at its first GLSL name.
- *
- * @param {Promise<any>} coming @param {number} address
- */
-const addressAfter = async(coming, address)=>{
-    await coming; // cold: as above.
-    return address;
-};
-
-/**
  * The whole export table: the core above and the extension functions, which
  * a program reaches through wglGetProcAddress but which live in the same
  * module because a module is the only thing with addresses.
@@ -2175,7 +2165,7 @@ export function createOpengl(services){
             // What draws may hang on what is asked for (`remote/apis.js` drawnInRust).
             const coming = root.procAsked?.(wanted);
             const address = wgl.wglGetProcAddress(wanted) ? exportAddress(wanted) : 0;
-            return coming ? addressAfter(coming, address) : address;
+            return coming ? onceSent(coming, address) : address;
         },
 
         wglChoosePixelFormat: ([hdc, descriptor])=>(wholeAddress(descriptor) === 0

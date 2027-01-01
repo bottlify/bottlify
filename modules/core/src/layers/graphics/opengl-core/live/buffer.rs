@@ -776,9 +776,11 @@ pub unsafe extern "C" fn store(
         e.stores[id].flags = mapped::MUTABLE;
         if address == 0 || !e.submitted || e.buffers[id] != needed {
             let packet = [name, needed, (address != 0 && size == needed) as u32];
+            let old = if e.submitted { 0 } else { e.buffers[id] };
             emit(30, packet.as_ptr(), 0, 0);
             e.buffers[id] = needed;
             e.invalidate(name);
+            waits(e, old);
         }
     }
     if end > e.logical[id] {

@@ -551,7 +551,14 @@ const TABLE = {
     glObjectLabel: { args: 4, pointer: 3, text: { length: 2, most: MESSAGE_BYTES },
         make: (context, c)=>context.glObjectLabel(c.arg(0), c.arg(1), textIn(c, 2)) },
     // --- how the program's pixels lie, set around each image it gives ---
-    glPixelStorei: direct(2, (gl, w, at)=>gl.glPixelStorei(w[at] >>> 0, w[at + 1] | 0)),
+    glPixelStorei: direct(2, (gl, w, at)=>gl.glPixelStorei(w[at] >>> 0, w[at + 1] | 0),
+        GL_MIRRORS.pixelStore),
+    // A small image into a level, its bytes in the record: the routine proves the call, and its
+    // own guest code (`seam/gl-inguest.js`) makes the record, whose last argument is how many.
+    glTexSubImage2D: { args: 9, mirror: GL_MIRRORS.further,
+        make: (context, c)=>context.glTexSubImage2D(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0,
+            c.arg(3) | 0, c.arg(4) | 0, c.arg(5) | 0, c.arg(6) >>> 0, c.arg(7) >>> 0,
+            c.window(c.arg(8) >>> 0)) },
     // --- a promise the arrays stay as they are: some four hundred a frame of Warcraft 3 ---
     glLockArraysEXT: direct(2, (gl, w, at)=>gl.glLockArraysEXT(w[at], w[at + 1])),
     glUnlockArraysEXT: direct(0, gl=>gl.glUnlockArraysEXT()),
@@ -742,7 +749,7 @@ addCoordinates();
  * @type {[RegExp, Partial<import('../d3d8/commands.js').CommandEntry>][]}
  */
 const KNOWN = [
-    [/^glClear$|^glDraw(Arrays|Elements|RangeElementsEXT)$/, { knownFrom: 'twin' }],
+    [/^glTexSubImage2D$|^glClear$|^glDraw(Arrays|Elements|RangeElementsEXT)$/, { knownFrom: 'twin' }],
     [/^glProgram(Env|Local)Parameter|^glUniform(?!1iv?$)/, { knownFrom: 'twin' }],
     [/^glBindBuffer(ARB)?$/, { knownFrom: 'block', binds: 'buffer' }],
     [/^glBindTexture$/, { knownFrom: 'block', binds: 'texture' }],

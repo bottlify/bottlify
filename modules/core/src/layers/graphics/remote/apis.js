@@ -50,10 +50,10 @@ export const RUST_APIS = Object.freeze({
 });
 
 /**
- * Whether a process draws an API in Rust. Direct3D's module takes no 64-bit process's pointer yet;
- * OpenGL's does, in two parts (`opengl-core/live/far.mjs`). A run that says nothing draws all of
- * them in Rust, but OpenGL for a program that asked for GLSL before it drew
- * (roadmap/opengl-rust-default.md).
+ * Whether a process draws an API in Rust. The modules address 32 bits: OpenGL's takes a 64-bit
+ * process's pointer in two parts (`opengl-core/live/far.mjs`), Direct3D 9's takes none yet, and
+ * such a process draws it in JavaScript. A run that says nothing draws all in Rust, but OpenGL
+ * for a program that asked for GLSL before it drew (roadmap/opengl-rust-default.md).
  *
  * @param {RustAsked | undefined} asked  `graphics.rust`
  * @param {string} api @param {number} pointerSize @param {boolean} [shaders]  GLSL was asked for

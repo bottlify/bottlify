@@ -810,6 +810,8 @@ const apart = (stride, colours)=>(/** @type {Gl} */ gl)=>{
 };
 
 /** Three indices as shorts, bytes and ints. */
+/** Bytes of an image, no two alike. */
+const TEXELS = Uint8Array.from({ length: 64 }, (_, k)=>k * 37 & 255);
 /** A texture of 4 by 4, bound, and a colour to copy into it. @param {Gl} gl */
 const COPIED = gl=>{
     gl('glBindTexture', GL.TEXTURE_2D, 5);
@@ -1077,6 +1079,36 @@ const CASES = {
     glPointSize: [
         { label: 'three', args: [f(3)], error: GL.NO_ERROR },
         { label: 'zero', args: [f(0)], error: GL.INVALID_VALUE },
+    ],
+    glTexSubImage2D: [
+        { label: 'a part of the level', args: [GL.TEXTURE_2D, 0, 1, 1, 2, 2, GL.RGBA,
+            GL.UNSIGNED_BYTE, 'data'], data: TEXELS, before: COPIED, error: GL.NO_ERROR },
+        { label: 'rows of three bytes, apart as they are said', args: [GL.TEXTURE_2D, 0, 0, 0, 3, 3,
+            GL.RGB, GL.UNSIGNED_BYTE, 'data'], data: TEXELS, before: gl=>{
+            COPIED(gl);
+            gl('glPixelStorei', GL.UNPACK_ALIGNMENT, 1);
+            gl('glPixelStorei', GL.UNPACK_ROW_LENGTH, 5);
+        }, error: GL.NO_ERROR },
+        { label: 'rows begun further on', args: [GL.TEXTURE_2D, 0, 0, 0, 2, 2, GL.RGBA,
+            GL.UNSIGNED_BYTE, 'data'], data: TEXELS, before: gl=>{
+            COPIED(gl);
+            gl('glPixelStorei', GL.UNPACK_SKIP_PIXELS, 1);
+        }, error: GL.NO_ERROR },
+        { label: 'from a buffer', args: [GL.TEXTURE_2D, 0, 0, 0, 2, 2, GL.RGBA,
+            GL.UNSIGNED_BYTE, 16], before: gl=>{
+            COPIED(gl);
+            gl('glBindBufferARB', GL.PIXEL_UNPACK_BUFFER, 1);
+            gl('glBufferDataARB', GL.PIXEL_UNPACK_BUFFER, 64, gl.put(TEXELS), GL.STATIC_DRAW);
+        }, error: GL.NO_ERROR },
+        { label: 'past the level', args: [GL.TEXTURE_2D, 0, 3, 0, 2, 2, GL.RGBA,
+            GL.UNSIGNED_BYTE, 'data'], data: TEXELS, before: COPIED, error: GL.INVALID_VALUE },
+        { label: 'a level there is not', args: [GL.TEXTURE_2D, 1, 0, 0, 2, 2, GL.RGBA,
+            GL.UNSIGNED_BYTE, 'data'], data: TEXELS, before: COPIED,
+        error: GL.INVALID_OPERATION },
+        { label: 'less than none', args: [GL.TEXTURE_2D, 0, 0, 0, -1, 2, GL.RGBA,
+            GL.UNSIGNED_BYTE, 'data'], data: TEXELS, before: COPIED, error: GL.INVALID_VALUE },
+        { label: 'a target there is not', args: [BAD, 0, 0, 0, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE,
+            'data'], data: TEXELS, before: COPIED, error: GL.INVALID_ENUM },
     ],
     glCopyTexSubImage2D: [
         { label: 'a part of the level', args: [GL.TEXTURE_2D, 0, 1, 1, 0, 0, 2, 2],
@@ -2013,6 +2045,20 @@ test('a draw from the program\'s memory is the ring\'s and draws what lay there 
     }
 });
 
+test('small images given again each frame are the ring\'s, in no doubt once known', ()=>{
+    const image = (/** @type {number} */ k, /** @type {number} */ frame)=>/** @type {Step} */ ({
+        ring: 'glTexSubImage2D', args: [GL.TEXTURE_2D, 0, k % 4, k >> 2, 1, 1, GL.RGBA,
+            GL.UNSIGNED_BYTE, 'data'], expect: 'taken',
+        data: Uint8Array.of(k * 16 + frame, k, frame, 255) });
+    const frame = (/** @type {number} */ n)=>[
+        ...Array.from({ length: 16 }, (_, k)=>image(k, n)), atHost('glFlush')];
+    // What the level is then, `copiedImages` holds both renderers to.
+    const { wrong, doubts } = sequence([{ make: COPIED }, atHost('glFlush'),
+        ...frame(1), ...frame(2), ...frame(3)]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.runs.doubtful, 1, JSON.stringify(doubts.by));
+});
+
 test('a getter after calls the ring took sees them, and the first error is the one kept', ()=>{
     const colour = [0.25, 0.5, 0.75, 1];
     const { wrong, answers } = sequence([
@@ -2430,6 +2476,8 @@ function doubtfulProgram(random, length, calm){
         ring('glBufferSubDataARB', bound, is(0), ()=>pick([4, 32]), is('data')),
         ring('glUseProgram', ()=>pick([0, 2, 2, 7])),
         ring('glUniform1f', ()=>pick([0, 1]), is(f(1))),
+        ring('glTexSubImage2D', is(GL.TEXTURE_2D), is(0), ()=>pick([0, 1]), is(0), ()=>pick([1, 8]),
+            is(1), is(GL.RGBA), is(GL.UNSIGNED_BYTE), is('data')),
         ring('glCopyTexSubImage2D', is(GL.TEXTURE_2D), is(0), is(0), is(0), is(0), is(0),
             ()=>pick([1, 8]), is(1)),
         host('glNewList', is(1), ()=>pick([GL.COMPILE, GL.COMPILE_AND_EXECUTE])),

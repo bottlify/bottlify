@@ -120,6 +120,9 @@ export function createRustRoot(given, module, createDevice, local){
                 + ` not drawn: ${holder.by}${holder.given} ${error}${glsl}`, 'loss');
         }
     };
+    /** A command the core could not do: said once by its name, and counted. @param {any} what */
+    const leftOut = what=>refusedInRust(`${what} left out`) && given.divergence?.(
+        `the OpenGL in Rust left out ${what}: what it was for is not drawn`, 'loss');
     const resources = new WeakMap();
     /** @param {any} holder */
     function leave(holder){
@@ -407,9 +410,10 @@ export function createRustRoot(given, module, createDevice, local){
             }
             if (calls < 0)
             {
-                const op = -calls - 2;
-                throw new Error('Rejected GL command ' + (known.get(op) ?? op));
+                throw new Error('a run of GL commands that is not whole');
             }
+            const left = wasm.take_left_out(state);
+            left && leftOut(known.get(left - 1) ?? left - 1);
             return calls;
         };
         /** @param {number} op @param {any} args */
@@ -2566,18 +2570,18 @@ export function createRustRoot(given, module, createDevice, local){
             glPushClientAttrib: (/** @type {any} */ mask)=>wasm.client_stack(state, mask, false),
             glPopClientAttrib: ()=>wasm.client_stack(state, 0, true),
         });
-        for (const name of known.values())
-        {
-            if (!(name in context))
-            {
-                context[name] = (/** @type {any[]} */ ...args)=>direct(slot(name), args);
-            }
-        }
         for (const [name, op] of Object.entries(extras))
         {
             if (!(name in context))
             {
                 context[name] = (/** @type {any[]} */ ...args)=>direct(op, args);
+            }
+        }
+        for (const name of known.values())
+        {
+            if (!(name in context))
+            {
+                context[name] = (/** @type {any[]} */ ...args)=>direct(slot(name), args);
             }
         }
         if (local)

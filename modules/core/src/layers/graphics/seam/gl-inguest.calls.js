@@ -30,6 +30,15 @@ const FUNCTIONS = /** @type {const} */ ({
         ],
         wide: true,
     },
+    glTexSubImage2D: {
+        convention: 'stdcall',
+        sig: 'void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei width, '
+            + 'GLsizei height, GLenum format, GLenum type, const void *pixels)',
+        params: ['u32', 'u32', 'u32', 'u32', 'u32', 'u32', 'u32', 'u32', 'ptr'],
+        returns: 'void',
+        uses: ['u8', 'u32', 'setU32', 'copyUp', 'compareExchange', 'teb', 'host', 'pointerBytes'],
+        wide: true,
+    },
     glGetError: {
         convention: 'stdcall',
         sig: 'GLenum glGetError()',

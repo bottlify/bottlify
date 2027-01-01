@@ -35,7 +35,8 @@ export function machine(config = {}, { shared = false, placed = false, now = ()=
     view().setUint8(layout.x87Empty, 0xff);
     view().setUint16(layout.x87Control, 0x37f, true);
     const runtime = createCorkRuntime({
-        memory, layout, config,
+        // A test's program is over before a region's one forming again for its calls.
+        memory, layout, config: { reformWait: 0, ...config },
         read: address=>bytes()[layout.ramBase + address],
         imports: { trap: ()=>0, rdtsc: ()=>0 },
         // A page's rewrites timed on a clock of the test's, standing still unless it
