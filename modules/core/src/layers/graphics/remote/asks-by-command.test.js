@@ -91,6 +91,13 @@ function toolsOf(d){
             }
             into.UnlockRect(0);
         },
+        level(/** @type {any} */ into, /** @type {number} */ level){
+            /** @type {any} */
+            const out = {};
+            assert.equal(into.LockRect(level, out, null, 0), D3D_OK);
+            guest.setBytes(out.pBits, r.bytes(out.Pitch * Math.max(1, SIDE >> level)));
+            into.UnlockRect(level);
+        },
         draw: (/** @type {any} */ buffer = r.buffer, first = 0)=>{
             d.SetStreamSource(0, buffer, 0, STRIDE);
             assert.equal(d.DrawPrimitive(4, first, 1), D3D_OK);
@@ -400,6 +407,7 @@ test('parts of a texture written in any order are on the GPU as the program wrot
                             (y * SIDE + rect.right) * 4);
                     }
                     next(3) || r.textured(r.texture);
+                    next(3) || r.texture.PreLoad();
                 });
                 r.textured(r.texture);
                 await device.Present();
@@ -415,6 +423,57 @@ test('parts of a texture written in any order are on the GPU as the program wrot
                     Buffer.from(one.bytes), Buffer.from(mirror)) === 0),
                 `frame ${frame}, in ${rust ? 'Rust' : 'JavaScript'}`);
             }
+            assert.deepEqual(gpu.errors, []);
+        }
+        finally
+        {
+            sender.close();
+            served.close();
+            await linking.close();
+            emptied();
+        }
+    }
+});
+
+test('a texture preloaded is on the GPU before a draw, and its first draw sends nothing', async()=>{
+    for (const rust of [false, true])
+    {
+        const gpu = createFakeDevice();
+        Object.assign(gpu.device, { createSampler: ()=>({}) });
+        const { scope, linking, served } = await openedWorker(gpu);
+        linking.handlers.graphics.rust(rust);
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+        const sent = ()=>gpu.count('writeTexture') + gpu.count('copyBufferToTexture');
+        const shown = async(/** @type {any} */ device)=>{
+            await device.Present();
+            sender.flush();
+            for (let turn = 0; turn < 500 && (turn < 3 || sender.behind() > 0); turn++)
+            {
+                await settle();
+            }
+            return sent();
+        };
+        try
+        {
+            const { device } = deviceOn(sender, {}, 0, DEPTH);
+            const r = toolsOf(device);
+            device.SetFVF(XYZ_TEX1);
+            r.draw();
+            const before = await shown(device);
+            r.texels(r.texture, null);
+            times(8, level=>r.level(r.chain, level));
+            r.texels(r.system, null);
+            assert.equal(await shown(device), before, 'kept till a draw or a PreLoad');
+            r.texture.PreLoad();
+            r.chain.PreLoad();
+            r.system.PreLoad();
+            const loaded = await shown(device);
+            // A level each; a texture of the system's memory is drawn from by nothing.
+            assert.equal(loaded - before, 9, `${rust}`);
+            r.textured(r.texture);
+            r.textured(r.chain);
+            r.texture.PreLoad();
+            assert.equal(await shown(device), loaded, 'nothing is left to send');
             assert.deepEqual(gpu.errors, []);
         }
         finally

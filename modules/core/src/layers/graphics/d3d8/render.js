@@ -12381,6 +12381,13 @@ export function createRenderer(options){
                     return was;
                 };
             }
+            // Else it goes up at its first draw, with all a level of a game loaded before it.
+            if (texture.pool !== D3DPOOL.SYSTEMMEM)
+            {
+                texture.PreLoad = ()=>{
+                    uploadIfDirty(texture, false);
+                };
+            }
             if (texture.volume === true)
             {
                 trackVolumeLevels(texture, entry, soiled,

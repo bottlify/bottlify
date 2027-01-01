@@ -444,6 +444,11 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         }
         t.dirty = false;
     }
+    /** On the GPU with all that was written of it. @param {any} t */
+    function up(t){
+        t.gpu || allocate(t, t.lod);
+        t.dirty && ready(t);
+    }
     /** @param {any} t */
     function destroyTexture(t){
         options.onScreen?.overwriting(t);
@@ -706,14 +711,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 footprints |= 1 << i;
             }
-            if (!t.gpu || (footprint && t.base))
-            {
-                allocate(t, footprint ? 0 : t.lod);
-            }
-            if (t.dirty)
-            {
-                ready(t);
-            }
+            footprint && (!t.gpu || t.base) && allocate(t, 0);
+            up(t);
             if ((bits >>> 17 & 127) === 1)
             {
                 depthMask |= 1 << i;
@@ -846,6 +845,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 ready(image);
             }
         },
+        /** @param {number} id */
+        preload: id=>up(get(id)),
         /** @param {number} id */
         generateMipSubLevels(id){
             const t = get(id);
