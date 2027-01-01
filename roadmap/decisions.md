@@ -3802,3 +3802,24 @@ drop the draw. Safari 26 drops every draw after it in the pass too and says noth
 on a Mac (`tools/run/webkit-probe/index-order.html`, row d). A zero vertex in its place would need the
 streams copied with room for one. Only a draw with such an index is made anew as a list; one longer
 than half the arena of indices is left out and counted as undrawn. *2026-12-31.*
+
+**A375. A lock of a render target does not wait for the GPU where the program never looks at it.**
+Warcraft III locks its back buffer every frame to hold the GPU back and reads nothing of it: 3 439
+locks, no page touched, unlocked 0.56 ms later, some 10 ms of a 31 ms frame waited for. Once a
+program has waited so in 8 frames in a row its locks are given at once, and the GPU is asked at the
+first touch of the pixels or before any other call of Direct3D's that comes under the lock
+(`graphics/remote/given-locks.js`). How far a program runs ahead of the GPU is then the presents' to
+bound, as for one that locks nothing. Of 32 locks given more than half touched, the rule is off.
+
+The host's touch is met in the region table, whatever way it reads (`memory/internal/first-touch.js`).
+The program's is told without testing its reads: the pixels' address is given in one place, the
+caller's structure, which has to lie on its stack, and the calling thread is run an instruction at
+a time from there on. Once a general register holds an address of the range, or an instruction moves
+memory past them, or 5 000 have run, the lock is made as any is, before the thread goes on
+(`cpu/internal/watched-thread.js`): no other thread can have the address sooner.
+
+What is left: a thread that kept the address from an earlier lock and is told of this one with no
+call, by a word in memory, sees what the memory held before. So does a pointer kept past the
+unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
+process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
+

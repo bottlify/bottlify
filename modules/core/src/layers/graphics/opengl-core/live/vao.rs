@@ -316,6 +316,9 @@ pub unsafe extern "C" fn client_stack(s: &mut State, mask: u32, pop: bool) {
     }
     s[DEPTH] = if pop { n - 1 } else { n + 1 } as u32;
 }
+pub(super) fn locked(s: &State) -> bool {
+    s[LOCK + 1] != 0
+}
 #[no_mangle]
 pub extern "C" fn lock_arrays(s: &mut State, first: i32, count: i32, unlock: bool) {
     if !enter(s) {

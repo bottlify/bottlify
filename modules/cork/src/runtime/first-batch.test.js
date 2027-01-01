@@ -166,7 +166,7 @@ for (const seed of [41, 42, 43])
                         [0x83, 0xf2, pick(128)], [0x42]][pick(3)]).flat(), 0xc3] }));
             const inner = loops.map(({ at })=>at + 14);
             const run = async(/** @type {Record<string, unknown>} */ config, /** @type {boolean} */ shared)=>{
-                const m = machine(config, { shared });
+                const m = machine({ missThreshold: 64, ...config }, { shared });
                 try
                 {
                     await untilTranslatorsLoaded(m, shared ? 1 : 0);

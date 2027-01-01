@@ -153,11 +153,12 @@ const SHAPE = {
         presenter: '*',
         compressedTextures: 'boolean',
         maxFrameLatency: 'number',
-        rust: '"direct3d9"|"opengl"|boolean',
+        rust: '"direct3d"|"direct3d9"|"opengl"|boolean',
         videoMemory: 'number',
         guestCode: 'boolean',
         guestTraps: 'array',
         worker: '*',
+        givenLocks: 'boolean',
         lockTouches: 'boolean',
         driverRules: '"current"|"legacy"',
         display: ['object', {

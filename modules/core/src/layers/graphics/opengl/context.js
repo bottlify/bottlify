@@ -879,6 +879,7 @@ export function createGlContext(options = {}){
         bound[BOUND.MATRIX_MODE] = matrixMode;
         bound[BOUND.MODELVIEW_DEPTH] = matrices.modelview.depth;
         bound[BOUND.PROJECTION_DEPTH] = matrices.projection.depth;
+        bound[BOUND.LOCKED] = side.arraysLocked() ? 1 : 0;
         for (let unit = 0; unit < GL_UNITS; unit++)
         {
             bound[BOUND.TEXTURE_DEPTHS + unit] = matrices.texture[unit]?.depth ?? 0;

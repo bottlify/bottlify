@@ -7,6 +7,12 @@
     "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
    }
   },
+  "modules/core/src/layers/graphics/d3d9-core/adapter.mjs": {
+   "ownedBuffer()": {
+    "count": 1,
+    "reason": "a submit's uploads beside Direct3D's core in Rust; goes into the core's memory with the table of GPU calls (roadmap/gpu-calls.md)"
+   }
+  },
   "modules/cork/src/runtime/batch-pieces.js": {
    "new ArrayBuffer(n)": {
     "count": 1,

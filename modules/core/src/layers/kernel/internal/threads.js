@@ -4528,6 +4528,8 @@ export function createScheduler(options){
          * @param {any} thread
          */
         running: thread=>thread === current || thread === onSlice || placedElsewhere(thread),
+        /** Whether it is its slice that runs on this executor now. @param {any} thread */
+        onSliceHere: thread=>thread === onSlice && !placedElsewhere(thread),
 
         /**
          * How far down its own stack a thread has been, and whether it left it.

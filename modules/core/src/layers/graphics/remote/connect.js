@@ -92,8 +92,8 @@ function plainOf(services){
  *     the live rows of the roots until this connection closes
  * @property {() => { roots: number, frames: number, dropped: number,
  *     waits: Record<string, { count: number, ms: number, maxMs: number }>, behind: number[],
- *     readBack: { sent: number, shared: number, asked: number, unused: number },
- *     lent: Record<string, any>,
+ *     readBack: { sent: number, shared: number, asked: number, unused: number, given: number,
+ *     touched: number }, lent: Record<string, any>,
  *     sent: { batches: number, bytes: number, ms: number, made: number, grown: number,
  *         copied: number, spilled: number, inPlace: number, copiedIn: number, parts: number,
  *         waited: number, waitedMs: number, waitedMost: number, waitedLong: number,
@@ -120,8 +120,9 @@ function plainOf(services){
  *     `waits`: what the program's thread waited on the worker for, by call;
  *     `readBack`: the bytes the worker wrote into guest memory, sent here to be written or
  *     written in shared memory in place, how often a place there was `asked` for, and how often
- *     one given with the call went `unused`; `lent`: the unlocked bytes lent to the worker rather
- *     than copied, those taken into the stash first, and the claims that waited; `sent`: the
+ *     one given with the call went `unused`, with the locks `given` with none asked for and of
+ *     them those `touched`; `lent`: the unlocked bytes lent to the worker rather than copied, those
+ *     taken into the stash first, and the claims that waited; `sent`: the
  *     batches of calls sent to the worker, their bytes (no guest memory: that is lent), the
  *     milliseconds publishing them cost this thread, and the paths their records took
  *     through the ring (built in place, spilled, copied in, as parts, waiting for room);
@@ -612,6 +613,8 @@ function join(worker, connection, run, link){
  * @param {import('./fence.js').PageHold['hold']} [options.holdPages]  the memory layer's
  *     hold of whole pages from the program's writes: a root lends what its calls read where
  *     it lies through it
+ * @param {import('./given-locks.js').Touches} [options.touches]  the memory layer's word of a
+ *     range's first touch, for a lock of a target given before its pixels are there
  * @param {import('./read-back.js').Outside} [options.outsideFrames]  the memory layer's: every
  *     wait of this thread for the worker is made through it
  * @param {import('./read-back.js').KeepFrames} [options.keepFrames]  and its frames kept for the
@@ -630,7 +633,7 @@ function join(worker, connection, run, link){
 export function connectGraphicsWorker(options){
     const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt, frameCount,
         ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, outsideFrames,
-        keepFrames, ringBytes, divergence, lost,
+        touches, keepFrames, ringBytes, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4, countsInGuest = true } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
@@ -681,7 +684,7 @@ export function connectGraphicsWorker(options){
     const shares = createShares(order.keep);
     /** @type {ReturnType<typeof createSender>[]} */
     const senders = [];
-    const readBack = { sent: 0, shared: 0, asked: 0, unused: 0 };
+    const readBack = { sent: 0, shared: 0, asked: 0, unused: 0, given: 0, touched: 0 };
     /**
      * The roots the program let go of whose played side is still catching up, each with its
      * end. One the program has makes 19 MB of the run's memory its own (`placeRings`,
@@ -849,6 +852,8 @@ export function connectGraphicsWorker(options){
                     shared: bytes=>{ readBack.shared += bytes; },
                     placeAsked: ()=>{ readBack.asked++; },
                     placeUnused: ()=>{ readBack.unused++; },
+                    lockGiven: ()=>{ readBack.given++; },
+                    lockTouched: ()=>{ readBack.touched++; },
                     wrote: (address, bytes)=>{
                         readBack.sent += bytes.length;
                         guest?.setBytes(address, bytes);
@@ -902,6 +907,7 @@ export function connectGraphicsWorker(options){
                             ...api === 'd3d9' ? { sharing } : {},
                             gone: letGo,
                             countsInGuest: Boolean(lending) && countsInGuest,
+                            touches: lending ? touches : undefined,
                             holdPages: lending ? holdPages : undefined }, sender);
             }
         },

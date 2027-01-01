@@ -535,6 +535,9 @@ const TABLE = {
             c.arg(3), textIn(c, 4)) },
     glObjectLabel: { args: 4, pointer: 3, text: { length: 2, most: MESSAGE_BYTES },
         make: (context, c)=>context.glObjectLabel(c.arg(0), c.arg(1), textIn(c, 2)) },
+    // --- a promise the arrays stay as they are: some four hundred a frame of Warcraft 3 ---
+    glLockArraysEXT: direct(2, (gl, w, at)=>gl.glLockArraysEXT(w[at], w[at + 1])),
+    glUnlockArraysEXT: direct(0, gl=>gl.glUnlockArraysEXT()),
     // --- matrices ---
     glLoadIdentity: direct(0, gl=>gl.glLoadIdentity()),
     glPushMatrix: direct(0, gl=>gl.glPushMatrix()),

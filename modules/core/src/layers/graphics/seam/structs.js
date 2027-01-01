@@ -133,6 +133,9 @@ const LOCKED_RECT = struct([['Pitch', 'i32'], ['pBits', 'ptr']]);
 export const D3DLOCKED_RECT = LOCKED_RECT.at(4);
 export const D3DLOCKED_RECT64 = LOCKED_RECT.at(8);
 
+/** Where the program has the answer of the lock being made put, 0 outside one. */
+export const LOCKED_TO = new Float64Array(1);
+
 /**
  * A rectangle lock -- a surface's, a texture level's, a cube face's -- with
  * its D3DLOCKED_RECT written to `out` once it is taken. A lock of something a
@@ -159,7 +162,9 @@ export function lockRectInto(fields, out, lock, layout = D3DLOCKED_RECT){
         }
         return hr;
     };
+    LOCKED_TO[0] = out;
     const hr = lock(locked);
+    LOCKED_TO[0] = 0;
     return hr instanceof Promise ? hr.then(answer) : answer(hr);
 }
 

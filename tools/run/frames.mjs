@@ -380,7 +380,8 @@ function describe(before, after, windowMs){
             const slice = frame.longestGuest ?? { ms: 0, instructions: 0 };
             const notes = frame.notes ?? {};
             const retired = notes.instructions ?? 0;
-            const guestMs = Number(frame.byKind.guest ?? 0);
+            const guestMs = Number(frame.byKind.guest ?? 0)
+                + Number(frame.sampled?.guest ?? 0);
             say(`          longest ${frame.longest.name} ${asMs(frame.longest.ms)}`
                 + `; longest slice ${asMs(slice.ms)} for ${slice.instructions} instructions`
                 + `; ${frame.waits ?? 0} fetch wait(s), ${frame.compiles ?? 0} compile(s)`);

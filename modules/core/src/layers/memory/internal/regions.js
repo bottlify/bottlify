@@ -133,6 +133,32 @@ export function createRegionMap({ backed = ()=>true } = {}){
         }
     };
 
+    /** @typedef {{ from: number, to: number, come: () => void }} Awaited */
+    /** What the host's next access waits for (`await`). @type {Awaited[]} */
+    const awaited = [];
+    /** @param {number} address @param {number} length */
+    const met = (address, length)=>{
+        for (let k = awaited.length - 1; k >= 0; k--)
+        {
+            const one = awaited[k];
+            if (one !== undefined && address < one.to && address + length > one.from)
+            {
+                one.come();
+            }
+        }
+    };
+    /** The part of a region around `address` that nothing is awaited in.
+     * @param {Region} region @param {number} address @returns {Region} */
+    const clearOf = (region, address)=>{
+        let from = region.base;
+        let to = region.base + region.size;
+        for (const one of awaited)
+        {
+            from = one.to <= address ? Math.max(from, one.to) : from;
+            to = one.from > address ? Math.min(to, one.from) : to;
+        }
+        return { ...region, base: from, size: to - from }; // cold: while a target is locked.
+    };
     // Plain fields rather than getters over closed-over counters: a getter in
     // this literal put the whole table in V8's dictionary mode, and `version`,
     // read twice on every host read of guest memory, was a tenth of what a
@@ -307,9 +333,47 @@ export function createRegionMap({ backed = ()=>true } = {}){
          * @param {'read' | 'write' | 'execute'} mode
          */
         assert(address, length, mode){
+            if (awaited.length > 0)
+            {
+                met(address, length);
+            }
             const first = this.find(address);
             check(first, address, length, mode);
-            return /** @type {Region} */ (first);
+            return awaited.length > 0 ? clearOf(/** @type {Region} */ (first), address)
+                : /** @type {Region} */ (first);
+        },
+
+        /** An access there that asks no region: what is awaited in it comes (`await`).
+         * @param {number} address @param {number} length */
+        meet(address, length){
+            if (awaited.length > 0)
+            {
+                met(address, length);
+            }
+        },
+
+        /**
+         * Has `come` called before the host next reads or writes any of [from, to), until it is
+         * taken back (`forgo`): what those bytes should be is elsewhere yet. No span answered
+         * meanwhile reaches into it, so that who keeps spans asks here.
+         *
+         * @param {number} from @param {number} to @param {() => void} come  forgoes it itself
+         * @returns {Awaited}
+         */
+        await(from, to, come){
+            const one = { from, to, come }; // cold: a lock of a target, once a frame.
+            awaited.push(one);
+            table.version++;
+            return one;
+        },
+        /** @param {Awaited} one */
+        forgo(one){
+            const at = awaited.indexOf(one);
+            if (at >= 0)
+            {
+                awaited.splice(at, 1);
+                table.version++;
+            }
         },
 
         /**
@@ -349,6 +413,10 @@ export function createRegionMap({ backed = ()=>true } = {}){
          * @param {number} address @param {number} length
          */
         assertWrite(address, length){
+            if (awaited.length > 0)
+            {
+                met(address, length);
+            }
             return check(this.find(address), address, length, 'write');
         },
 

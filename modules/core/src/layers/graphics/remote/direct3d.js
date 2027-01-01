@@ -113,6 +113,7 @@ export function recordedDirect3D(factory, services, transport){
         // an object to number, which the played side's never are.
         checkDraws: undefined,
         holdPages: undefined,
+        touches: undefined,
         renderedElsewhere: true,
         allocate: (/** @type {number} */ bytes, /** @type {boolean | undefined} */ cleared)=>{
             const address = guest(Math.max(bytes, 1), cleared);
@@ -167,6 +168,8 @@ export function recordedDirect3D(factory, services, transport){
         answered: answeredByRenderer,
         answers: CANDIDATES,
         readInto: pixelsWritten,
+        touches: services.touches,
+        isTarget: isRenderTarget,
         // Each row is read where it lies and written at once, before the
         // guest runs again: no copy of it is kept.
         applyMoves: (/** @type {readonly any[]} */ moves)=>{

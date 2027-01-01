@@ -41,6 +41,7 @@ const ENOUGH = 300;
 export const BLUR = 0.04;
 
 /** @typedef {{ startedAt: number, ms: number, byKind: { guest: number, host: number },
+ *     sampled?: { guest: number, host: number },
  *     notes: { instructions?: number } }} Frame */
 /**
  * @typedef {object} Speed
@@ -66,7 +67,9 @@ export function speedOf(frames, from){
         throw new Error(`not measured: ${measured.length} working frames past ${from / 1000} s`);
     }
     const work = (/** @type {Frame} */ frame)=>Number(frame.notes.instructions) / 1e6;
-    const cost = ()=>measured.map(frame=>frame.byKind.guest / work(frame));
+    // Less what the crossings nobody timed are estimated to have cost: the guest's clock has it.
+    const cost = ()=>measured.map(frame=>
+        (frame.byKind.guest + (frame.sampled?.guest ?? 0)) / work(frame));
     return { tenth: at(cost(), 0.1), quarter: at(cost(), 0.25), work: at(measured.map(work), 0.5),
         frameMs: at(measured.map(frame=>frame.ms), 0.5), frames: measured.length };
 }

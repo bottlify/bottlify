@@ -983,7 +983,10 @@ function keepFrames(app, state){
             }
         }
         state.frameRecords.set(frame.index, { index: frame.index, startedAt: frame.startedAt,
-            ms: frame.ms, byKind: frame.byKind, idleMs: frame.idleMs, waits: frame.waits,
+            // `byKind` leaves with the guest the crossings nobody timed; `sampled` is what they
+            // are estimated to have cost, to be taken from it and given to the host.
+            ms: frame.ms, byKind: frame.byKind, sampled: frame.sampled, idleMs: frame.idleMs,
+            waits: frame.waits,
             compiles: frame.compiles, instructions: frame.instructions, notes,
             longest: frame.longest });
     }
@@ -1962,6 +1965,7 @@ export function createHarness(canvas, how = {}){
                 })),
                 worstFrames: seen.worstFrames.map((/** @type {any} */ frame)=>({
                     index: frame.index, ms: frame.ms, byKind: frame.byKind,
+                    sampled: frame.sampled,
                     longest: frame.longest, longestGuest: frame.longestGuest,
                     waits: frame.waits, compiles: frame.compiles, notes: frame.notes,
                 })),
@@ -1969,6 +1973,7 @@ export function createHarness(canvas, how = {}){
                 // numbered, so a reader polling every few seconds keeps each once.
                 recentFrames: seen.recentFrames.map((/** @type {any} */ frame)=>({
                     index: frame.index, ms: frame.ms, byKind: frame.byKind,
+                    sampled: frame.sampled,
                     idleMs: frame.idleMs, waits: frame.waits, compiles: frame.compiles,
                     instructions: frame.instructions, notes: frame.notes, longest: frame.longest,
                 })),
@@ -2591,6 +2596,7 @@ export function createHarness(canvas, how = {}){
             // Of OpenGL's host time, what playing each call's ring took and
             // what the calls themselves did; and what posting the batches took.
             openglDrawsLeft: graphics.seam?.openglDrawsLeft ?? null,
+            glslPrograms: graphics.seam?.glslPrograms ?? null,
             openglMs: graphics.seam ? { ring: graphics.seam.openglRingMs,
                 calls: graphics.seam.openglCallMs } : null,
             // Whose time a host call's was, and what it mapped (`seam/d3d10.js`).

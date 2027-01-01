@@ -30,7 +30,7 @@ const DOUBT = 16;
 const PRIMITIVE = 64;
 const NO_ERROR_KEPT = 92;
 /** `GL_POINTERS.AT`, the bytes of an array's words, and where in them its buffer is. */
-const POINTERS = 1240;
+const POINTERS = 1244;
 const POINTER_BYTES = 32;
 const POINTER_BUFFER = 28;
 /** `GL_POINTERS.KIND`. */

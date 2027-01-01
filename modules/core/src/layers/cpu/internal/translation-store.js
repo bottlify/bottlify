@@ -228,9 +228,18 @@ function recordReader(frames, writes, lookup){
     /** @template T @param {string} key @param {(record: Uint8Array, lent: boolean) => T} read
      * @returns {T | null} */
     return (key, read)=>{
-        // Taken by `take` before the read runs, so one that looks another record up is no loss.
+        // One that looks another record up has its own back after. None is held past its lookup:
+        // the store is the run's, and a read has the whole machine of its process.
+        const before = reading;
         reading = read;
-        return lookup(key, take);
+        try
+        {
+            return lookup(key, take);
+        }
+        finally
+        {
+            reading = before;
+        }
     };
 }
 
