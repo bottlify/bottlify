@@ -1399,6 +1399,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/d3d11-frame.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What does a frame of thousands of Direct3D 11 draws cost the graphics worker by a game's whole way, by the JavaScript and by the core in Rust?",
+   "command": "node tools/bench/d3d11-frame.mjs [--draws 2000] [--runs 3] [--seconds 6] [--settle 12] [--bits 32|64] [--sites 0]",
+   "tests": [],
+   "sample": "2000 draws a frame, 32 bits, 3 windows of 6 s after 15 s; node 24.24.0\nJavaScript: 17.21, 14.57, 14.89 ms a frame; renderer 70.3%, recording 17.3%, engine, other 7.0%, cache 4.8%, built in 0.3%, garbage 0.2%, fake GPU 0.1%\nRust: 7.10, 7.04, 7.48 ms a frame; recording 23.6%, core 20.9%, cache 14.4%, renderer 13.5%, engine, other 11.6%, its player 9.1%, built in 6.3%, garbage 0.6%, fake GPU 0.1%\nRust: 5.95, 5.77, 5.46 ms a frame; core 22.4%, recording 22.1%, cache 15.9%, renderer 13.9%, its player 10.1%, engine, other 9.8%, built in 5.2%, garbage 0.5%, fake GPU 0.1%\nJavaScript: 16.77, 14.20, 15.40 ms a frame; renderer 70.7%, recording 16.2%, engine, other 7.5%, cache 5.0%, built in 0.5%, garbage 0.0%\nJavaScript: 18.28, 14.73, 12.64 ms a frame; renderer 66.8%, recording 16.7%, engine, other 10.9%, cache 5.0%, built in 0.4%, garbage 0.3%, fake GPU 0.1%\nRust: 6.32, 6.11, 6.47 ms a frame; recording 24.3%, core 21.4%, cache 14.3%, renderer 13.2%, engine, other 11.1%, its player 9.5%, built in 5.3%, garbage 0.7%, fake GPU 0.1%\nmedian: JavaScript 14.89 ms, Rust 6.32 ms a frame, 7.45 and 3.16 us a draw",
+   "source": "node tools/bench/d3d11-frame.mjs --runs 3 --seconds 6 --settle 15 on 1d828fe0 with this tool, node 24.24.0 on a 4-core Linux VM with nothing else running, 2027-01-01",
+   "read": "A line a run: the processor time of the worker's thread a frame, in three windows, then where a fourth went by V8's profiler. The program runs under the engine, so the ring, the recording and the run's memory are a game's; the fake GPU keeps nothing and takes next to no time, and a driver's is not in it. It fails where another renderer draws than the one asked for. Every draw here maps and updates a constant buffer and makes no object: what a game's own frame costs is the stand's to say. --sites n names the costliest functions.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/bench/translator-ramp.mjs",
    "category": "bench",
    "browser": false,

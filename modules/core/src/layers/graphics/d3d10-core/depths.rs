@@ -4,9 +4,9 @@
  * See LICENSE for details
  */
 
-//! Bytes a program gives a depth texture, drawn into it: a GPU copies none into most of its formats.
-//! A triangle over the level writes each texel's depth out of them, and eight more a bit each of its
-//! stencil, cleared to zero first.
+//! The bytes of a depth texture as the program has them, which a GPU copies neither into most of its
+//! formats nor out of them. In, a triangle over the level writes each texel's depth out of them, and
+//! eight more a bit each of its stencil, cleared to zero first; out, a compute stage writes them.
 use crate::bindings::Groups;
 use crate::blits::{Blits, Level};
 use crate::frame::{Frame, CLEAR_STENCIL};
@@ -21,6 +21,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 const FRAGMENT: u32 = 2;
+const COMPUTE: u32 = 4;
+/// The words one group writes.
+const GROUP: u32 = 64;
 /// The depth, before the bits of the stencil.
 const DEPTH: u32 = 8;
 
@@ -29,6 +32,9 @@ pub struct Depths {
     /// By the format, the bytes of the program's texel, and the bit.
     pipelines: BTreeMap<(u32, u32, u32), Number>,
     layout: Number,
+    /// What reads one, by the format and the bytes, and its layout with a stencil and without.
+    readers: BTreeMap<(u32, u32), Number>,
+    reads: [Number; 2],
     /// The words of the next: how wide the level is, and its texels.
     words: Vec<u8>,
 }
@@ -56,6 +62,27 @@ fn text(format: Format, bytes: u32, bit: u32) -> String {
     }
 }
 
+/// What writes a level's texels as those words.
+fn reading(bytes: u32, stencil: bool) -> String {
+    let (bound, word) = match (bytes, stencil) {
+        (8, _) => ("w / 2u", "words[w] = select(bitcast<u32>(depthAt(w / 2u)), stencilAt(w / 2u), \
+            (w & 1u) == 1u);"),
+        (4, true) => ("w", "words[w] = (u32(round(depthAt(w) * 16777215.0)) & 0xffffffu) | \
+            (stencilAt(w) << 24u);"),
+        (4, false) => ("w", "words[w] = bitcast<u32>(depthAt(w));"),
+        _ => ("2u * w", include_str!("helpers/depthRead16.wgsl").trim_end()),
+    };
+    let (texture, at) = if stencil {
+        ("@group(0) @binding(1) var stencilTexture: texture_2d<u32>;\n",
+            include_str!("helpers/depthReadStencil.wgsl"))
+    } else {
+        ("", "")
+    };
+    format!("@group(0) @binding(0) var depthTexture: texture_depth_2d;\n{texture}{}{at}{}    \
+        let bound = {bound};\n    if (bound >= texels) {{ return; }}\n    {word}\n}}",
+        include_str!("helpers/depthRead.wgsl"), include_str!("helpers/depthReadMain.wgsl"))
+}
+
 impl Depths {
     fn pipeline(&mut self, format: Format, bytes: u32, bit: u32, pipelines: &mut Pipelines,
         frame: &mut Frame) -> Number
@@ -68,7 +95,7 @@ impl Depths {
             let face = Face { compare: Compare::Always, fail: StencilOp::Keep,
                 depth_fail: StencilOp::Keep,
                 pass: if stencil { StencilOp::Replace } else { StencilOp::Keep } };
-            let number = pipelines.ask(&Words::pipeline(&Pipeline {
+            let number = pipelines.ask(Kind::Pipeline, &Words::pipeline(&Pipeline {
                 layouts: &[layout],
                 vertex: module,
                 fragment: module,
@@ -125,7 +152,8 @@ impl Depths {
                 &mut frame.numbers);
         }
         frame.settle(image.serial, said);
-        let level = Level { level: part.level, layer: part.corner[2], format };
+        let level = Level { level: part.level, layer: part.corner[2], format,
+            aspect: Aspect::All };
         let target = Target { image: blits.level(image, level, frame), from: 0, format, width, height,
             samples: 1, mask: 0, read_only: 0, slice: None, of: Range { texture: image.serial,
                 volume: false, levels: (part.level, 1), layers: (part.corner[2], 1) } };
@@ -149,5 +177,50 @@ impl Depths {
         }
         frame.close();
         frame.rest(buffer, room);
+    }
+    /// A level of a layer as the program's words, one row after another: the buffer they are in,
+    /// and its room.
+    pub fn read(&mut self, image: &Image, part: &Part,
+        (blits, pipelines, groups, frame): (&mut Blits, &mut Pipelines, &mut Groups, &mut Frame),
+        said: &mut Said) -> (Number, u32)
+    {
+        let (format, bytes) = (image.kept.format, image.kept.bytes);
+        let stencil = Format::NAMES[format as usize].ends_with("stencil8");
+        let size = (part.size[0] * part.size[1] * bytes).next_multiple_of(4);
+        let room = size.max(16).next_power_of_two();
+        frame.settle(image.serial, said);
+        let buffer = frame.buffer(room);
+        if self.reads[stencil as usize] == NONE {
+            let texture = |binding, of| LayoutEntry { binding, visibility: COMPUTE,
+                kind: Binding::Texture(of, ViewDimension::Two, false) };
+            let words = LayoutEntry { binding: 2, visibility: COMPUTE,
+                kind: Binding::Buffer(BufferBinding::Storage, 0, false) };
+            let words = if stencil {
+                Words::layout(&[texture(0, Sampled::Depth), texture(1, Sampled::Uint), words])
+            } else {
+                Words::layout(&[texture(0, Sampled::Depth), words])
+            };
+            self.reads[stencil as usize] = groups.layout(words, &mut frame.numbers);
+        }
+        let layout = self.reads[stencil as usize];
+        let pipeline = *self.readers.entry((format as u32, bytes)).or_insert_with(|| {
+            let text = reading(bytes, stencil);
+            let module = frame.numbers.make(Kind::Shader, &Words::shader(&text));
+            let number = pipelines.ask(Kind::Compute, &Words::compute(&[layout], module), frame);
+            frame.numbers.let_go(Kind::Shader, module);
+            number
+        });
+        let mut seen = |aspect| table::Bound::Object(blits.level(image, Level { level: part.level,
+            layer: part.corner[2], format: Format::None, aspect }, frame));
+        let depth = (0, seen(Aspect::Depth));
+        let words = (2, table::Bound::Buffer(buffer, 0, size.max(16)));
+        let words = if stencil {
+            Words::group(layout, &[depth, (1, seen(Aspect::Stencil)), words])
+        } else {
+            Words::group(layout, &[depth, words])
+        };
+        let group = groups.group(words, frame);
+        frame.compute(pipeline, group, (size / 4).div_ceil(GROUP));
+        (buffer, room)
     }
 }

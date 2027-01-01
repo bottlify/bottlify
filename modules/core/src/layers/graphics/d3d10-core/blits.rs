@@ -42,20 +42,22 @@ pub struct Level {
     pub level: u32,
     pub layer: u32,
     pub format: Format,
+    pub aspect: Aspect,
 }
 
 #[derive(Default)]
 pub struct Blits {
     pipelines: BTreeMap<(Way, u32), Number>,
     layouts: BTreeMap<Way, Number>,
-    /// Images of a level, by the texture, the level, the layer and the format.
-    levels: BTreeMap<[u32; 4], Number>,
+    /// Images of a level, by the texture, the level, the layer, the format and the aspect.
+    levels: BTreeMap<[u32; 5], Number>,
     sampler: Number,
 }
 
 impl Blits {
     pub fn level(&mut self, image: &Image, of: Level, frame: &mut Frame) -> Number {
-        let key = [image.serial, of.level, of.layer, of.format as u32];
+        let key = [image.serial, of.level, of.layer, of.format as u32,
+            of.aspect as u32];
         *self.levels.entry(key).or_insert_with(|| {
             frame.numbers.make(Kind::View, &Words::view(&table::View {
                 texture: image.gpu,
@@ -63,7 +65,7 @@ impl Blits {
                 shape: if image.volume { ViewDimension::Three } else { ViewDimension::Two },
                 levels: (of.level, 1),
                 layers: (of.layer, 1),
-                aspect: Aspect::All,
+                aspect: of.aspect,
             }))
         })
     }
@@ -101,7 +103,7 @@ impl Blits {
     {
         *self.pipelines.entry((way, format as u32)).or_insert_with(|| {
             let module = frame.numbers.make(Kind::Shader, &Words::shader(way.text()));
-            let number = pipelines.ask(&Words::pipeline(&Pipeline {
+            let number = pipelines.ask(Kind::Pipeline, &Words::pipeline(&Pipeline {
                 layouts: &[layout],
                 vertex: module,
                 fragment: module,

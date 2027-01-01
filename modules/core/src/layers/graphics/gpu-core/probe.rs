@@ -164,7 +164,7 @@ pub unsafe extern "C" fn describe(kind: u32, number: Number, at: *const u32, cou
 pub unsafe extern "C" fn compile_aside(_: u32, number: Number, at: *const u32, count: usize) {
     let mut words = Words::default();
     words.words(core::slice::from_raw_parts(at, count));
-    compile_pipeline(number, &words);
+    compile_pipeline(Kind::Pipeline, number, &words);
 }
 
 /// What `done` was told: how many times, and the three words of each.

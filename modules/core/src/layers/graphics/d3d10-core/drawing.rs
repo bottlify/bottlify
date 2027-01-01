@@ -89,6 +89,9 @@ fn device() -> &'static mut Device {
 #[no_mangle]
 pub extern "C" fn begin(can: u32, textures: u32) {
     let bit = |at: u32| can >> at & 1 != 0;
+    if bit(11) {
+        said::count();
+    }
     core().device = Some(Device::new(Can { dual_source: bit(0), clips: bit(1),
         blends_floats: bit(2), compressed: bit(3), depth32_stencil: bit(4), tier1: bit(5),
         draws_rg11b10: bit(6), filters_floats: bit(7), unclips: bit(8), floors: bit(9), keeps: bit(10),
@@ -247,7 +250,7 @@ pub extern "C" fn waits() -> bool {
 /// What was asked of the table aside is there, or never will be.
 #[no_mangle]
 pub extern "C" fn done(kind: u32, number: u32, made: bool) {
-    if kind == table::Kind::Pipeline as u32 {
+    if kind == table::Kind::Pipeline as u32 || kind == table::Kind::Compute as u32 {
         device().compiled(number, made);
     } else {
         device().read(number, made);

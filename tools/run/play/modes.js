@@ -130,10 +130,10 @@ export function settingsOf(asked, others = []){
     const text = (name, option = name)=>(query.get(name) ? { [option]: query.get(name) } : {});
     const [cacheHot, graphics] = [query.get('cacheHot'), query.get('graphics')];
     const rust = on('rust') ? query.get('rust') : null;
-    if (rust && !['1', 'opengl', 'direct3d', 'direct3d9', 'direct3d10'].includes(rust))
+    const named = ['1', 'opengl', 'direct3d', 'direct3d9', 'direct3d10', 'direct3d10-census'];
+    if (rust && !named.includes(rust))
     {
-        throw new Error(`rust=${rust} is none of 1, opengl, direct3d, direct3d9,`
-            + ' direct3d10');
+        throw new Error(`rust=${rust} is none of ${named.join(', ')}`);
     }
     const shown = query.get('shown');
     if (shown && !['bitmap', 'canvas'].includes(shown))

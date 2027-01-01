@@ -277,6 +277,17 @@ impl Frame {
         self.close();
         self.now.commands.image_to_buffer(from, buffer, rows, size);
     }
+    /// A compute stage run over so many groups, after what was drawn.
+    pub fn compute(&mut self, pipeline: Number, group: Number, groups: u32) {
+        self.close();
+        self.of_pipeline(pipeline, |commands| {
+            commands.compute_pass();
+            commands.pipeline(pipeline);
+            commands.group(0, group, &[]);
+            commands.dispatch([groups, 1, 1]);
+            commands.end();
+        });
+    }
     /// The same of texels a GPU does not copy as each other: as bytes, by way of a buffer.
     /// `line`: the bytes of a row, and how many rows; `sizes`: what they are on either side.
     pub fn copy_bytes(&mut self, from: &Place, to: &Place, line: (u32, u32), sizes: [Size; 2]) {
