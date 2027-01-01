@@ -266,7 +266,7 @@ const BUCKETS: usize = 64;
 const DIRECTORY: u32 = 0x474c_440c;
 
 // Only callers predating selectGuest keep the original build-specific defaults.
-// A process owner supplies its port width, independently of the Cellar build.
+// A process owner supplies its port width, independently of the run's build.
 #[cfg(target_arch = "wasm32")]
 const LEGACY_POINTER: u32 = 4;
 #[cfg(target_arch = "wasm64")]
@@ -391,7 +391,7 @@ pub unsafe extern "C" fn guestPointerSize(root: u32) -> i32 {
     dir.pointer_bytes() as i32
 }
 
-// Test representability in the process. This grants no Cellar access.
+// Test representability in the process. This grants no access to the run.
 fn guest_range(width: u32, at: u64, bytes: u32) -> bool {
     let last = if width == 4 { u32::MAX as u64 } else { u64::MAX };
     at <= last && (bytes == 0 || (at != 0 && u64::from(bytes - 1) <= last - at))
@@ -1807,7 +1807,11 @@ macro_rules! color_setter {
     };
 }
 
-color_setter!(glClearColor, clear_color, false);
+// Kept as given: a target of floats is cleared to it, and one of bytes brings it into its range.
+listed!(glClearColor(c, r: f64, g: f64, b: f64, a: f64), false, {
+    c.server.clear_color = [r, g, b, a];
+    0
+});
 color_setter!(glBlendColor, blend_color, false);
 color_setter!(glClearAccum, clear_accum, true);
 
@@ -3804,7 +3808,7 @@ unsafe fn element_bytes(c: &Context, index: u32, base: u64, backing: u64) -> i32
             continue;
         }
         let Some(at) = p.at.checked_add(p.offset(index)) else { return BAD_OUTPUT };
-        // The last guest byte and the end of the Cellar grant are independent.
+        // The last guest byte and the end of the run's grant are independent.
         let width = u64::from(p.bytes());
         if at < base || !guest_range(c.pointer_bytes(), at, p.bytes()) { return BAD_OUTPUT; }
         let delta = at - base;

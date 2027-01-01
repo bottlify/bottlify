@@ -8338,7 +8338,7 @@ impl Room {
         if service(code) { code } else { self.nt(nt_error(code)) }
     }
     // OBJECT_ATTRIBUTES, UNICODE_STRING and text share a single pinned range.
-    // The guest base of that range may differ from its Cellar address.
+    // The guest base of that range may differ from its address in the run.
     fn nt_named(self, t: Tree, r: Room, op: i32) -> i32 {
         let w = r.width();
         let create = op == NT_CREATE();
