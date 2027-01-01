@@ -18,9 +18,9 @@ import { portOver } from '../../memory/pointers.fixture.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import {
     D3D10_CPU_ACCESS, D3D10_DRIVER_TYPE, D3D10_QUERY, D3D10_SDK_VERSION, D3D10_SRV_DIMENSION,
-    D3D10_USAGE, S_OK,
+    D3D10_USAGE, D3D_FEATURE_LEVEL, S_OK,
 } from '../d3d10/constants.js';
-import { D3D10CreateDevice } from '../d3d10/device.js';
+import { D3D10CreateDevice, D3D11CreateDevice } from '../d3d10/device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { watchDraws } from './drawn.fixture.js';
@@ -65,11 +65,14 @@ const STRUCTURES = {
  * @typedef {{ bytes: Uint8Array, pitch: number }} Image  rows of a subresource, a pitch apart
  * @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
  *     back: number }} Box
- * @typedef {{ of: number, format: number, first: number, count: number, bytes: number }}
+ * @typedef {{ of: number, format: number, first: number, count: number, bytes: number,
+ *     raw?: boolean }}
  *     BufferViewSpec  a buffer's number, and the bytes of an element
  * @typedef {ReturnType<typeof inJavaScript>} Side
  */
 
+/** D3D_DRIVER_TYPE_HARDWARE, as Direct3D 11 numbers it. */
+const HARDWARE11 = 1;
 /** D3D10_RESOURCE_MISC_TEXTURECUBE. */
 const CUBE = 4;
 /** A side's guest memory: a heap of pages, and a watch over the program's stores. */
@@ -122,7 +125,8 @@ function watched(options){
         } };
 }
 
-/** @param {{ features: string[], unclips: boolean, samples?: number }} can
+/** @param {{ features: string[], unclips: boolean, samples?: number,
+ *     eleven?: boolean }} can
  *     `samples`: what the GPU answers for every draw counted */
 export function inJavaScript(can){
     const { gpu, named, drawn } = watched({ features: can.features,
@@ -134,11 +138,15 @@ export function inJavaScript(can){
     const { store, storage: guest } = guestMemory();
     /** @type {any} */
     const out = {};
-    assert.equal(D3D10CreateDevice(null, D3D10_DRIVER_TYPE.HARDWARE, null, 0, D3D10_SDK_VERSION,
-        out, { ...deviceRooms(), backend, guest, depthClipControl: can.unclips,
-            compressedTextures: true,
-            createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-            divergence: (_, detail)=>said.push(detail) }), S_OK);
+    const options = { ...deviceRooms(), backend, guest, depthClipControl: can.unclips,
+        compressedTextures: true,
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+        divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>
+            void said.push(detail) };
+    out.wantDevice = true;
+    assert.equal(can.eleven ? D3D11CreateDevice(null, HARDWARE11, null, 0,
+        [D3D_FEATURE_LEVEL.LEVEL_11_0], out, options) : D3D10CreateDevice(null,
+        D3D10_DRIVER_TYPE.HARDWARE, null, 0, D3D10_SDK_VERSION, out, options), S_OK);
     const { device } = out;
     /** @type {any[]} */
     const objects = [];
@@ -164,9 +172,12 @@ export function inJavaScript(can){
             return [buffer.base, buffer.AddStorage()];
         },
         /** @param {number} number @param {BufferViewSpec} spec */
-        bufferView: (number, { of, format, first, count })=>made(number,
-            'CreateShaderResourceView', objects[of], { Format: format, ElementOffset: first,
-                ViewDimension: D3D10_SRV_DIMENSION.BUFFER, ElementWidth: count }),
+        bufferView: (number, { of, format, first, count, raw })=>made(number,
+            'CreateShaderResourceView', objects[of], raw ? { Format: format, FirstElement: first,
+                // D3D11_SRV_DIMENSION_BUFFEREX, and its flag of bytes.
+                ViewDimension: 11, NumElements: count, Flags: 1 } : { Format: format,
+                ElementOffset: first, ViewDimension: D3D10_SRV_DIMENSION.BUFFER,
+                ElementWidth: count }),
         /** @param {number} number @param {string} name @param {any} desc
          * @param {Image[] | null} [images]  each subresource's first bytes */
         texture(number, name, desc, images = null){
@@ -180,9 +191,12 @@ export function inJavaScript(can){
         /** @param {number} number @param {TargetSpec} spec */
         target: (number, { of, depth, desc })=>made(number, depth ? 'CreateDepthStencilView'
             : 'CreateRenderTargetView', objects[of], desc),
-        /** @param {number} number @param {Uint8Array} bytes @param {number} bind */
-        buffer: (number, bytes, bind)=>made(number, 'CreateBuffer', { ByteWidth: bytes.length,
-            Usage: 0, BindFlags: bind, CPUAccessFlags: 0, MiscFlags: 0 }, { pSysMem: bytes }),
+        /** @param {number} number @param {Uint8Array} bytes @param {number} bind
+         * @param {{ MiscFlags11: number, StructureByteStride: number }} [eleven]  what Direct3D 11
+         *     says of one read by bytes or by structures */
+        buffer: (number, bytes, bind, eleven)=>made(number, 'CreateBuffer', { ByteWidth:
+            bytes.length, Usage: 0, BindFlags: bind, CPUAccessFlags: 0, MiscFlags: 0, ...eleven },
+        { pSysMem: bytes }),
         /** @param {number} number @param {Uint8Array} bytes @param {boolean} pixel */
         shader: (number, bytes, pixel)=>made(number, pixel ? 'CreatePixelShader'
             : 'CreateVertexShader', bytes),
@@ -259,7 +273,7 @@ export function inJavaScript(can){
 }
 
 /** @param {{ features: string[], unclips: boolean, floors?: boolean, delay?: number,
- *     samples?: number }} can
+ *     samples?: number, eleven?: boolean }} can
  * @returns {Side & { drawing: ReturnType<typeof createDrawing> }} */
 export function inRust(can){
     const { gpu, named, drawn } = watched({ features: can.features,
@@ -272,7 +286,7 @@ export function inRust(can){
         void said.push(what === SAID.LOST ? `lost: ${detail}` : detail);
     const { store, storage: guest } = guestMemory();
     const drawing = createDrawing(MODULE, device, { say, guest, unclips: can.unclips,
-        floors: can.floors });
+        floors: can.floors ?? can.eleven });
     return /** @type {any} */ ({
         gpu, said, drawn, store,
         /** @param {number} number @param {number} length @param {number} bind

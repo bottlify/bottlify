@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto';
 
 /** @param {ArrayLike<number>} bytes  the zeros past the last byte that is none say nothing */
-const hash = bytes=>{
+export const hash = bytes=>{
     let end = bytes.length;
     while (end > 0 && bytes[end - 1] === 0)
     {

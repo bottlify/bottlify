@@ -14,17 +14,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-    D3D10_APPEND_ALIGNED_ELEMENT, D3D10_BLEND, D3D10_FILTER, D3D10_SRV_DIMENSION, DXGI_FORMAT,
+    D3D11_RESOURCE_MISC, D3D10_APPEND_ALIGNED_ELEMENT, D3D10_BLEND, D3D10_FILTER,
+    D3D10_SRV_DIMENSION, DXGI_FORMAT,
 } from '../d3d10/constants.js';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
     add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer, dclInput,
-    dclInputPs, dclInputSiv, dclOutput, dclOutputSiv, dclResource, dclSampler, dclTemps, indexedBy,
-    l, ld, lu, mov, o, oDepth, passThroughVertexShader, r, ret, s, sample, sampleCLz,
-    solidPixelShader, t, utof, v,
+    dclInputPs, dclInputSiv, dclOutput, dclOutputSiv, dclResource, dclResourceRaw,
+    dclResourceStructured, dclSampler, dclTemps, indexedBy, l, ld, ldRaw, ldStructured, lu, mov, o,
+    oDepth, passThroughVertexShader, r, ret, s, sample, sampleCLz, solidPixelShader, t, utof, v,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
-import { clearsAsSeen } from './drawn.fixture.js';
+import { clearsAsSeen, hash } from './drawn.fixture.js';
 import { diceOf } from './random-shaders.fixture.js';
 import { bits, inJavaScript, inRust, record } from './two-sides.fixture.js';
 
@@ -83,7 +84,7 @@ const VERTEX = [
 
 /** A pixel shader of `instructions`, its colour come from the vertex shader.
  * @param {any[]} instructions @param {any[]} [outputs] */
-const pixel = (instructions, outputs = [OUT])=>assemble({ kind: SHADER_KIND.PIXEL,
+const pixel = (instructions, outputs = [OUT], major = 4)=>assemble({ kind: SHADER_KIND.PIXEL, major,
     inputs: [POSITION, COLOUR], outputs,
     instructions: [dclInputPs(v(1)), ...outputs.filter(({ register })=>register >= 0)
         .map(({ register })=>dclOutput(o(register))), ...instructions, ret()] });
@@ -118,6 +119,10 @@ const PIXEL = [
         dclResource(3, RESOURCE_DIMENSION.BUFFER, RETURN_TYPE.FLOAT), dclTemps(2),
         ld(r(0), lu(1, 1, 1, 1), t(0)), ld(r(1), lu(0, 0, 0, 0), t(3)), add(o(0), r(0), r(1))]),
 ];
+/** Of Direct3D 11: a buffer read by structures, and one by bytes. */
+const PIXEL11 = [[dclResourceStructured(0, 32), dclTemps(1),
+    ldStructured(r(0), lu(2), lu(16), t(0)), mov(o(0), r(0))], [dclResourceRaw(1), dclTemps(1),
+    ldRaw(r(0), lu(8), t(1)), utof(o(0), r(0))]].map(instructions=>pixel(instructions, [OUT], 5));
 
 /** @param {number} Format @param {number} BindFlags @param {any} [more] */
 const described = (Format, BindFlags, more = {})=>({ Width: SIDE, Height: SIDE, MipLevels: 1,
@@ -189,6 +194,11 @@ const BUFFER_VIEWS = [
     { of: 3, format: RGBA, first: 5, count: 40, bytes: 4 },
     { of: 3, format: DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, first: 0, count: 8, bytes: 4 },
 ];
+/** What Direct3D 11 reads by structures of 32 bytes, and by bytes. */
+const ELEVEN = [{ MiscFlags11: D3D11_RESOURCE_MISC.BUFFER_STRUCTURED, StructureByteStride: 32,
+    format: 0, first: 1, count: 6, bytes: 32 }, { MiscFlags11:
+    D3D11_RESOURCE_MISC.BUFFER_ALLOW_RAW_VIEWS, StructureByteStride: 0, raw: true,
+format: DXGI_FORMAT.R32_TYPELESS, first: 4, count: 50, bytes: 4 }];
 const COLOURS = [{ of: 'colour', desc: null }, { of: 'second', desc: null },
     { of: 'large', desc: null }, { of: 'whole', desc: null }, { of: 'four', desc: null },
     { of: 'cast', desc: { Format: DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, ViewDimension: 4,
@@ -251,9 +261,9 @@ const imageOf = ({ once, roll }, { bytes, edge = 1 }, width, height)=>{
 /**
  * The objects of a program, made alike on both sides, each kind's numbers.
  *
- * @param {Dice} dice @param {readonly Side[]} sides
+ * @param {Dice} dice @param {readonly Side[]} sides @param {boolean} eleven
  */
-function worldOf(dice, sides){
+function worldOf(dice, sides, eleven){
     let last = 0;
     /** @param {number} count @param {(side: Side, number: number, at: number) => void} make */
     const several = (count, make)=>Array.from({ length: count }, (_, at)=>{
@@ -300,11 +310,19 @@ function worldOf(dice, sides){
         const storages = [...side.mapped(number, length, bind, maps.get(number)?.storages)];
         maps.set(number, { length, bind, storages });
     })[0]);
+    const pixels = eleven ? [...PIXEL, ...PIXEL11] : PIXEL;
+    const words = (eleven ? ELEVEN : []).map(({ MiscFlags11, StructureByteStride })=>{
+        const held = bytes(256);
+        return several(1, (side, number)=>side.buffer(number, held, 8,
+            { MiscFlags11, StructureByteStride }))[0];
+    });
+    const inWords = several(words.length, (side, number, at)=>side.bufferView(number,
+        { ...ELEVEN[at], of: words[at] }));
     return {
         maps,
         vertex: several(VERTEX.length, (side, number, at)=>
             side.shader(number, VERTEX[at], false)),
-        pixel: several(PIXEL.length, (side, number, at)=>side.shader(number, PIXEL[at], true)),
+        pixel: several(pixels.length, (side, number, at)=>side.shader(number, pixels[at], true)),
         layouts: several(4, (side, number, at)=>side.layout(number, layouts[at], VERTEX[1])),
         blends: several(3, (side, number, at)=>side.blend(number, blends[at])),
         depths: several(3, (side, number, at)=>side.depth(number, depths[at])),
@@ -315,7 +333,8 @@ function worldOf(dice, sides){
             ...several(BUFFER_VIEWS.length * 2, (side, number, at)=>{
                 const view = BUFFER_VIEWS[at % BUFFER_VIEWS.length];
                 side.bufferView(number, { ...view, of: mapped[view.of] });
-            })],
+            }),
+            ...inWords],
         colours: several(COLOURS.length, (side, number, at)=>
             side.target(number, { ...viewed(COLOURS[at]), depth: false })),
         depthViews: several(DEPTHS.length, (side, number, at)=>
@@ -332,6 +351,7 @@ function worldOf(dice, sides){
             ...mapped.filter((_, at)=>MAPPED[at].bind & 4)],
         /** @type {Map<number, number>} */
         sizes: new Map(),
+        inWords,
         /** The queries that count, and those that have. @type {Set<number>} */
         open: new Set(),
         /** @type {Set<number>} */
@@ -438,6 +458,9 @@ function callsOf(dice, world, update, store, both){
         both(pick(ways));
         return [];
     };
+    /** A shader of Direct3D 11's own, and what it reads by structures or by bytes. */
+    const readWords = ()=>[...record('PSSetShader', pick(world.pixel.slice(PIXEL.length))),
+        ...record('PSSetShaderResources', 0, 2, ...world.inWords)];
     /** Samples counted from here, or up to here. */
     const counting = ()=>{
         const number = pick(world.queries);
@@ -512,6 +535,7 @@ function callsOf(dice, world, update, store, both){
         },
         ...[map, map, map],
         ...[writeTexels, writeTexels],
+        ...world.inWords.length > 0 ? [readWords, readWords] : [],
         ...[copyTexels, copyTexels, counting, counting, filter],
     ];
 }
@@ -521,18 +545,18 @@ const OF_BINDING = /read as (?:an empty texture|zeros)|sampler/;
 /** What came of the rounds, for the gate to know what it compared. */
 const came = { draws: 0, clears: 0, lost: 0, said: new Set(), textures: 0, blended: 0,
     stencil: 0, indexed: 0, pulled: 0, mapped: 0, elements: 0,
-    copied: 0, counted: 0, layers: 0, standIns: 0, filtered: 0 };
+    words: 0, copied: 0, counted: 0, layers: 0, standIns: 0, filtered: 0 };
 
 test('a program draws alike on both, whatever it sets, writes and clears', async()=>{
     for (let seed = 1; seed <= ROUNDS; seed++)
     {
         const dice = diceOf(seed);
         const can = { features: dice.once(2) ? ['dual-source-blending', 'float32-blendable'] : [],
-            unclips: dice.once(2), samples: dice.pick([0, 1, 7]) };
+            unclips: dice.once(2), samples: dice.pick([0, 1, 7]), eleven: dice.once(2) };
         can.features.push('texture-compression-bc');
         const sides = [inJavaScript(can), inRust(can)];
         const seen = sides.map(()=>clearsAsSeen());
-        const world = worldOf(dice, sides);
+        const world = worldOf(dice, sides, can.eleven);
         /** @type {number[]} */
         let records = [];
         const play = ()=>{
@@ -587,6 +611,9 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
     }
 });
 
+/** What is said of the elements of Direct3D 11's two views. */
+const WORDS = new Set(ELEVEN.map(({ format, first, count, bytes })=>hash(new Uint8Array(
+    Uint32Array.of(format, first, count, bytes).buffer))));
 /** @param {any[]} drawn */
 function tally(drawn){
     for (const one of drawn)
@@ -599,6 +626,9 @@ function tally(drawn){
                 /^layers.*:[12]:1:all$/.test(name)) ? 1 : 0;
             came.standIns += one.targets.some((/** @type {string} */ name)=>
                 name.startsWith('own')) ? 1 : 0;
+            // By structures, or by bytes: a view of no format or of words, over what it is of.
+            came.words += WORDS.has(one.groups[1]?.['160']) || WORDS.has(one.groups[1]?.['161'])
+                ? 1 : 0;
             came.filtered += one.groups.length === 1 ? 1 : 0;
             came.textures += JSON.stringify(one.groups).includes(':') ? 1 : 0;
             came.blended += one.pipeline.targets.some((/** @type {any} */ target)=>target?.[2])
@@ -616,7 +646,8 @@ function tally(drawn){
 test('the programs drew, and met every way a draw goes', ()=>{
     assert.ok(came.draws > ROUNDS * 5, `${came.draws} draws`);
     for (const way of /** @type {const} */ (['clears', 'textures', 'blended', 'stencil', 'indexed',
-        'pulled', 'mapped', 'elements', 'copied', 'counted', 'layers', 'standIns', 'filtered']))
+        'pulled', 'mapped', 'elements', 'words', 'copied', 'counted', 'layers',
+        'standIns', 'filtered']))
     {
         assert.ok(came[way] > ROUNDS / 3, `${way}: ${came[way]}`);
     }
