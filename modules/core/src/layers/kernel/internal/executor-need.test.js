@@ -103,6 +103,20 @@ test('a thread that stands beside a busy one has an executor in half a second', 
     }
 });
 
+test('the most a short window came to is told, where it opens one and where it does not', ()=>{
+    const need = createExecutorNeed();
+    need.glance(0, false);
+    /** Each window's share, and whether one is on its way in it. @type {[number, boolean][]} */
+    const windows = [[0.1, false], [0.4, false], [0.2, false], [1, true], [0.8, false]];
+    const most = windows.map(([part, opening], window)=>{
+        need.waited(part * atOnceMs);
+        need.glance((window + 1) * atOnceMs, opening);
+        return [need.shortMost(), need.wantsMore()];
+    });
+    // What waits while one is on its way is none of it.
+    assert.deepEqual(most, [[0.1, false], [0.4, false], [0.4, false], [0.4, false], [0.8, true]]);
+});
+
 test('need that has gaps waits for its several windows', ()=>{
     // Half of each tenth of a second: never nine tenths of a quarter of one.
     const [first] = over(ms=>(ms % 100 < 50 ? 2 : 1), 20);

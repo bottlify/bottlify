@@ -36,7 +36,8 @@ export const NEED_RULE = Object.freeze({ windowMs: 1000, share: 0.3, openAfter: 
 
 /** The most executors a process has (`cpu.cores`). */
 const MOST = 32;
-const [FROM, WAITED, SHARE, OVER, SHORT_FROM, SHORT_WAITED, COLUMNS] = [0, 1, 2, 3, 4, 5, 6];
+const [FROM, WAITED, SHARE, OVER, SHORT_FROM, SHORT_WAITED, SHORT_MOST, COLUMNS]
+    = [0, 1, 2, 3, 4, 5, 6, 7];
 
 /** @param {Readonly<NeedRule>} [rule] */
 export function createExecutorNeed(rule = NEED_RULE){
@@ -74,9 +75,11 @@ export function createExecutorNeed(rule = NEED_RULE){
                 {
                     return;
                 }
-                if (now[SHORT_WAITED] >= took * rule.atOnceShare)
+                const waited = Math.min(1, now[SHORT_WAITED] / took);
+                now[SHORT_MOST] = Math.max(now[SHORT_MOST], waited);
+                if (waited >= rule.atOnceShare)
                 {
-                    now[SHARE] = Math.min(1, now[SHORT_WAITED] / took);
+                    now[SHARE] = waited;
                     // As if it had been so for as long as it takes, till a long window says else.
                     now[OVER] = rule.openAfter;
                     wantsMore = true;
@@ -136,5 +139,8 @@ export function createExecutorNeed(rule = NEED_RULE){
         },
         /** The last window's share. */
         share: ()=>now[SHARE],
+        /** The largest of a short window ever: how near a program came to one more, or how far
+         * past it, for whoever chooses `atOnceShare`. */
+        shortMost: ()=>now[SHORT_MOST],
     };
 }

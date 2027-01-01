@@ -4288,7 +4288,8 @@ export function createScheduler(options){
                 // the window that made it; those opened again within a minute; and the threads
                 // that ran whole windows with no call into the host.
                 fills: { thread: dweller?.name ?? null, on: dwellsOn, moves: dwellerMoves },
-                executorNeed: { share: need.share(), soonAgain: needs.soonAgain,
+                executorNeed: { share: need.share(), shortMost: need.shortMost(),
+                    soonAgain: needs.soonAgain,
                     changes: needs.changes.map(({ at, index, opened, share })=>
                         ({ atMs: Math.round(at - together.first * 1000), index, opened, share })),
                     spun: Object.fromEntries(needs.spun) },
