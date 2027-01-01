@@ -1789,6 +1789,18 @@
    ]
   },
   {
+   "path": "tools/gates/gl-depth-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL renderer in Rust hold a depth texture as the specification has it: given by the program, copied or blitted from a depth buffer, compared as it is read?",
+   "command": "npm run cdp:depths",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gl-texel-gate.mjs",
    "category": "gates",
    "kind": "gate",

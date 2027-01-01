@@ -243,6 +243,7 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
     const { device } = fake;
     device.queue = fake.queue;
     device.removeEventListener = ()=>{};
+    device.createSampler = descriptor=>({ descriptor });
     const memory = new WebAssembly.Memory({ initial: 384, maximum: 32768, shared: true });
     let cursor = 2 << 20;
     const run = { memory, place(size){
@@ -14041,7 +14042,7 @@ test('a depth texture is attached, sampled by its mode and held read-only by who
             await call('glFinish');
             assert.equal(passes().at(-1).depthReadOnly, false);
             assert.equal(passes().at(-1).depthLoadOp, 'clear');
-            // In the window, by its mode; a comparison is not made, and is said.
+            // In the window, by its mode.
             call('glBindFramebuffer', fb, 0);
             for (const [mode, channels] of [[0x1909, 'c.r,c.r,c.r,1.'], [0x8049, 'c.r,c.r,c.r,c.r'],
                 [0x1906, '0.,0.,0.,c.r'], [0x1903, 'c.r,0.,0.,1.']])
@@ -14055,12 +14056,40 @@ test('a depth texture is attached, sampled by its mode and held read-only by who
             const layout = fake.of('createBindGroupLayout').at(-1).descriptor.entries;
             assert.equal(layout.find(({ texture })=>texture).texture.sampleType,
                 'unfilterable-float');
+            // Compared as it is read, by the sampler's function, and no more once it is not asked.
             said.length = 0;
-            call('glTexParameteri', two, 0x884c, 0x884e);
+            for (const [func, compare] of [[GL.LEQUAL, 'less-equal'], [GL.GREATER, 'greater']])
+            {
+                call('glTexParameteri', two, 0x884c, 0x884e);
+                call('glTexParameteri', two, 0x884d, func);
+                draw();
+                await call('glFinish');
+                const entries = fake.of('createBindGroup').at(-1).descriptor.entries;
+                assert.equal(entries.find(({ resource })=>resource.descriptor?.compare)
+                    ?.resource.descriptor.compare, compare);
+                assert.match(fake.of('createShaderModule').at(-1).descriptor.code,
+                    /textureSampleCompare[^]*texture_depth_2d/);
+            }
+            call('glTexParameteri', two, 0x884c, 0);
             draw();
             await call('glFinish');
-            assert.ok(said.some(detail=>/not compared/.test(detail)), said.join());
-            // Bytes for one are refused, and formats that are not a depth's.
+            assert.ok(!fake.of('setBindGroup').at(-1).group.entries
+                .some(({ resource })=>resource.descriptor?.compare));
+            assert.deepEqual(said, []);
+            // Its bytes are drawn into it, a stencil written beside them only of a whole level.
+            call('glBindTexture', two, 2);
+            call('glTexImage2D', two, 0, 0x88f0, 32, 32, 0, 0x84f9, 0x84fa, 0x2000);
+            call('glTexSubImage2D', two, 0, 1, 1, 2, 2, 0x84f9, 0x84fa, 0x2000);
+            // This window has no depth to copy; the framebuffer object has.
+            call('glBindFramebuffer', fb, 1);
+            call('glCopyTexSubImage2D', two, 0, 0, 0, 0, 0, 4, 4);
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            await call('glFinish');
+            assert.equal(said.length, 1);
+            call('glBindFramebuffer', fb, 0);
+            assert.match(said[0], /the stencil there is left/);
+            call('glBindTexture', two, 3);
+            // Formats that are not a depth's are refused.
             bytes.fill(1, 0x2000, 0x2100);
             call('glTexImage2D', two, 0, 0x81a6, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
             assert.equal(call('glGetError'), GL.INVALID_OPERATION);

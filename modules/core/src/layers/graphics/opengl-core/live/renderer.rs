@@ -645,7 +645,7 @@ unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
         let word = *slots.add(640 + k);
         if word == 0 { continue; }
         let unit = if word & 0x3c == 0 { k } else { (word >> 2 & 15) as usize };
-        if word >> 8 != texture::sample_key(s, unit, word & 3 == 2) {
+        if word >> 8 != texture::sample_key(s, unit, word & 3 == 2, word & shader::COMPARES != 0) {
             return false;
         }
     }
@@ -678,13 +678,15 @@ unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option
     for unit in 0..8 {
         let encoded = (*layout.add(unit) & 0xff) as usize;
         let kind = encoded & 3;
-        let logical = if encoded > 3 { encoded >> 2 } else { unit };
+        let logical = if encoded & 0x3c != 0 { encoded >> 2 & 15 } else { unit };
         if logical >= 16 { return None; }
         let id = if kind == 0 { 0 } else { s[unit_at(logical)+kind-1] as usize };
         if id > texture::CUBE { return None; }
         let fed = kind != 0 && framebuffer::feeds_back(s, id);
         if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
-        if kind != 0 && *layout.add(unit) >> 8 & texture::DEPTH_KEY != 0 && texture::compared(s, id) {
+        if kind != 0 && *layout.add(unit) >> 8 & (texture::DEPTH_KEY | texture::COMPARE_KEY)
+            == texture::DEPTH_KEY && sampler::comparison(s, logical, id) != 0
+        {
             raster::report(s, 1 << 13, 0x884c, 0);
         }
         let incomplete = fed
