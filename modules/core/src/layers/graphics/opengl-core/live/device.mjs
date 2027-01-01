@@ -326,10 +326,7 @@ export function createDevice(services, s, f, wasm, holder){
     }
     /** @param {string} why  for a report, as the pass is one more to load and store */
     function end(why){
-        if (pass)
-        {
-            passEnded(why);
-        }
+        pass && passEnded(why);
         copyPass?.end();
         copyPass = copyTarget = null;
         if (pass && measuring)
@@ -686,14 +683,13 @@ export function createDevice(services, s, f, wasm, holder){
     /** An image's storage with so many levels, those there are copied. @param {any} t @param {number} levels */
     function resizeChain(t, levels){
         const from = t.gpu;
-        const kept = Math.min(levels, t.levels);
         const [w, h, layers] = t.size;
         end('a texture\'s levels');
         const list = commands();
         t.gpu = gpu.createTexture({ format: t.format, size: t.size, mipLevelCount: levels,
             usage: from.usage, label: labelOf(t) });
         const block = t.format.startsWith('bc') ? 4 : 1;
-        for (let mipLevel = 0; mipLevel < kept; mipLevel++)
+        for (let mipLevel = 0; mipLevel < Math.min(levels, t.levels); mipLevel++)
         {
             list.copyTextureToTexture({ texture: from, mipLevel }, { texture: t.gpu, mipLevel },
                 [Math.ceil(Math.max(1, w >> mipLevel) / block) * block,
