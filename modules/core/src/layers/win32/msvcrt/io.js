@@ -25,7 +25,7 @@
  * UTF-16, which the file keeps as UTF-16 or UTF-8 (see widetext.js).
  */
 
-import { diskFull, fileRange, roomAgain, truncateTo, writeAt } from '../kernel32/vfs.js';
+import { diskFull, roomAgain, truncateTo, writeAt } from '../kernel32/vfs.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from '../kernel32/console.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { EACCES, EBADF, EEXIST, EINVAL, EMFILE, ENOENT, ENOSPC } from './globals.js';
@@ -38,7 +38,7 @@ import { CRITICAL_SECTION } from '../kernel32/lock-code.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits } from '../common/utf16.js';
 import { fieldOf, struct, widthOf, write } from '../../../system/layout.js';
-import { bufferPort, writeRange } from '../../../system/port.js';
+import { bufferPort } from '../../../system/port.js';
 import { cdecl, variadic } from './cdecl.js';
 
 /** `_open` flags, at msvcrt's values (fcntl.h). */
@@ -68,6 +68,16 @@ export const O_BINARY = 0x8000;
  * @param {number} flags
  */
 const unicodeOf = flags=>O_UNICODE.find(mode=>(flags & mode) !== 0) ?? 0;
+
+/** How a file is shared, at the values of share.h. */
+const SH_DENYRW = 0x10;
+const SH_DENYWR = 0x20;
+const SH_DENYRD = 0x30;
+const SH_DENYNO = 0x40;
+/** fopen_s': read by others where it is only read itself. */
+export const SH_SECURE = 0x80;
+const SHARES = [SH_DENYRW, SH_DENYWR, SH_DENYRD, SH_DENYNO, SH_SECURE];
+
 
 /** msvcrt's own ceiling on open descriptors. */
 const MAX_DESCRIPTORS = 2048;
@@ -156,6 +166,12 @@ const CTRL_Z = 0x1a;
  * is served from what the last call read rather than asking the volume again.
  */
 const READ_AHEAD = 4096;
+/** And at most, where each read goes on from where the last one ended. */
+const READ_FAR_AHEAD = 16384;
+
+/** How many windows a stream gives up for larger ones, or while a thread reads one yet: past it
+ * that thread has ended within its call, and the guest has the stream no more. */
+const MOST_OUTGROWN = 16;
 
 /** The most of a file a text read takes in an array of its own to fold, however much was asked. */
 const TEXT_PIECE = 0x10000;
@@ -251,6 +267,7 @@ function lineEnd(raw, width){
  * @property {number} position   The file offset the next read or write starts at.
  * @property {boolean} read
  * @property {boolean} write
+ * @property {number} [others]  How many more descriptors stand on it, and move its position.
  */
 
 /**
@@ -277,9 +294,18 @@ function lineEnd(raw, width){
  * @property {{ offset: number, count: number, whole: boolean } | null} ahead
  *           What a stream read last took from the volume into its window;
  *           `whole` when that read reached the end of the file.
- * @property {import('../kernel32/vfs.js').FileRange | null} window
+ * @property {{ at: number, size: number } | null} window
  *           The stream's buffer in the program's heap, as the runtime's
  *           `_base` is: held from the first read to the close.
+ * @property {number[]} outgrown  the windows before it, which a thread in the
+ *           guest may be reading yet: given back at the close
+ * @property {number} next       Where the last read of the volume for it ended.
+ * @property {number} reach      How much that one took.
+ * @property {number} row        Its row, once the guest has read the stream by itself; 0 before.
+ * @property {number} kind       The file's change word, -1 before it is looked up, as
+ *           the names stood at `named`, and what it said as the window was read, `was`.
+ * @property {number} named
+ * @property {number} was
  */
 
 /**
@@ -332,6 +358,13 @@ const over = (file, settings)=>({
     console: settings.console,
     ahead: null,
     window: null,
+    outgrown: [],
+    next: -1,
+    reach: 0,
+    row: 0,
+    kind: -1,
+    named: 0,
+    was: 0,
 });
 
 /**
@@ -359,6 +392,7 @@ const onConsole = (handle, settings)=>{
  * @property {boolean} [sequential]  Read front to back: the cache hint
  *           FILE_FLAG_SEQUENTIAL_SCAN gives, which the file's handle reports.
  * @property {number} [unicode]  A Unicode translation to open it in.
+ * @property {number} [share]  What other opens may do meanwhile (`_SH_DENYNO`, all of it).
  */
 
 /**
@@ -376,6 +410,7 @@ const onConsole = (handle, settings)=>{
  *           written there.
  * @property {import('../common/guest.js').Guest} [guest]  Where the entries are
  *           written in place and a stream's window lies. Absent, none is.
+ * @property {import('./stream-rows.js').StreamRows} [rows]  The streams the guest reads by itself.
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
  *           Where a stream's window is held. Absent or full, a stream reads
  *           unbuffered, as the runtime's does when its buffer cannot be had.
@@ -714,19 +749,22 @@ export function createDescriptors(host){
         {
             return held;
         }
-        const size = Math.max(length, READ_AHEAD);
+        const size = Math.max(length, reachOf(descriptor, offset));
         const range = windowOf(descriptor, size);
         if (!range)
         {
             return host.files.read(descriptor.node, offset, length);
         }
+        const guest = /** @type {import('../common/guest.js').Guest} */ (host.guest);
         descriptor.ahead = null;
+        // Before the bytes: a change made since is told by it.
+        host.rows?.looked(descriptor);
         return settle(host.files.readInto(descriptor.node, offset, size,
             (/** @type {Uint8Array} */ bytes, /** @type {number} */ from)=>{
                 // A close or a larger request can retire the range during a fetch.
                 if (descriptor.window === range)
                 {
-                    writeRange(range.bytes, from, bytes);
+                    guest.setBytes(range.at + from, bytes);
                 }
             }), (/** @type {number} */ count)=>{
             if (descriptor.window !== range)
@@ -734,8 +772,21 @@ export function createDescriptors(host){
                 return new Uint8Array(0);
             }
             descriptor.ahead = { offset, count, whole: count < size };
-            return range.bytes.subarray(0, Math.min(length, count));
+            descriptor.next = offset + count;
+            return bytesAt(range.at, Math.min(length, count));
         });
+    };
+
+    /** A window's bytes where they lie, not to be kept. @param {number} at @param {number} length */
+    const bytesAt = (at, length)=>
+        /** @type {import('../common/guest.js').Guest} */ (host.guest).view(at, length);
+
+    /** How much is taken of the volume at a place: twice what it was where the read before ended
+     * there. @param {Descriptor} descriptor @param {number} offset */
+    const reachOf = (descriptor, offset)=>{
+        descriptor.reach = offset === descriptor.next
+            ? Math.min(READ_FAR_AHEAD, Math.max(READ_AHEAD, descriptor.reach * 2)) : READ_AHEAD;
+        return descriptor.reach;
     };
 
     /**
@@ -753,28 +804,32 @@ export function createDescriptors(host){
             return null;
         }
         const first = offset - ahead.offset;
-        return descriptor.window.bytes.subarray(first, first + Math.min(length, end - offset));
+        return bytesAt(descriptor.window.at + first, Math.min(length, end - offset));
     };
 
     /**
-     * The retained read-ahead range is itself the codec input. Its placement
-     * lives until the window grows or the descriptor closes.
+     * The stream's buffer, a larger one where it has to be: null without room for it.
      * @param {Descriptor} descriptor @param {number} size
      */
     const windowOf = (descriptor, size)=>{
-        if (descriptor.window && descriptor.window.bytes.length >= size)
+        if (descriptor.window && descriptor.window.size >= size && !host.rows?.isRead(descriptor))
         {
             return descriptor.window;
         }
-        letGoOfWindow(descriptor);
-        const { heap, guest } = host;
-        descriptor.window = guest && heap ? fileRange({ guest, heap }, size) : null;
+        descriptor.window && descriptor.outgrown.push(descriptor.window.at);
+        descriptor.ahead = null;
+        const at = host.guest && host.heap ? host.heap.allocate(size) : 0;
+        descriptor.window = at === 0 ? null : { at, size }; // cold: a few times a stream
         return descriptor.window;
     };
 
     /** @param {Descriptor} descriptor */
     const letGoOfWindow = descriptor=>{
-        descriptor.window?.dispose();
+        descriptor.window && descriptor.outgrown.push(descriptor.window.at);
+        while (descriptor.outgrown.length > 0)
+        {
+            host.heap?.free(/** @type {number} */ (descriptor.outgrown.pop()));
+        }
         descriptor.window = null;
         descriptor.ahead = null;
     };
@@ -797,13 +852,17 @@ export function createDescriptors(host){
             put(held, 0);
             return held.length;
         }
-        if (length < READ_AHEAD)
+        // One half of what would be read ahead and more goes where it is wanted at once.
+        if (length < READ_AHEAD || offset === descriptor.next
+            && length * 2 <= Math.min(READ_FAR_AHEAD, descriptor.reach * 2))
         {
             return settle(readAhead(descriptor, offset, length), bytes=>{
                 put(bytes, 0);
                 return bytes.length;
             });
         }
+        reachOf(descriptor, offset);
+        descriptor.next = offset + length;
         return host.files.readInto(descriptor.node, offset, length, put);
     };
 
@@ -984,8 +1043,37 @@ export function createDescriptors(host){
          * @param {number} fd @returns {Descriptor | null}
          */
         get: fd=>{
+            host.rows?.take(fd | 0);
             const descriptor = table.get(fd | 0) ?? null;
             return descriptor && alive(descriptor) ? descriptor : null;
+        },
+
+        /** A stream's place is the host's again. @param {number} fd */
+        take: fd=>host.rows?.take(fd),
+
+        /**
+         * The guest reads a stream by itself from here on, until `take`: why it does not, or ''.
+         *
+         * @param {{ fd: number, record: number, pushback: number[] }} stream
+         * @returns {string}
+         */
+        lend(stream){
+            const descriptor = table.get(stream.fd);
+            if (!host.rows || !descriptor || descriptor.node === null
+                || descriptor.node instanceof Pipe)
+            {
+                return 'no file';
+            }
+            if (descriptor.outgrown.length > MOST_OUTGROWN)
+            {
+                return 'a thread ended within its call';
+            }
+            // Whoever else holds its file moves the one position with no word to the row.
+            return descriptor.handle !== 0 || (descriptor.file.others ?? 0) > 0
+                ? 'the file has another holder'
+                : descriptor.unicode !== 0 || !descriptor.read ? 'how it is open'
+                    : descriptor.ended ? 'the end of a text'
+                        : host.rows.lend(stream.fd, stream, descriptor);
         },
 
         /** Whether descriptors and kernel32 handles can be made of each other. */
@@ -1002,6 +1090,12 @@ export function createDescriptors(host){
          * @returns {number | Promise<number>}
          */
         open(path, request){
+            const { share = SH_DENYNO } = request;
+            if (!SHARES.includes(share))
+            {
+                fail(EINVAL);
+                return -1;
+            }
             const fd = lowestFree();
             if (fd < 0)
             {
@@ -1010,6 +1104,9 @@ export function createDescriptors(host){
             const node = path === '' ? null : host.files.open(path, {
                 read: request.read, write: request.write, create: request.create,
                 truncate: request.truncate, failIfExists: request.exclusive,
+                shareRead: share === SH_DENYWR || share === SH_DENYNO
+                    || share === SH_SECURE && !request.write,
+                shareWrite: share === SH_DENYRD || share === SH_DENYNO,
             });
             if (!node)
             {
@@ -1049,7 +1146,13 @@ export function createDescriptors(host){
         handleOf(descriptor){
             if (descriptor.handle === 0 && host.handles)
             {
+                // cold: once a descriptor, and so is the next.
+                for (const [fd, held] of table)
+                {
+                    held === descriptor && host.rows?.take(fd);
+                }
                 descriptor.handle = host.handles.open(descriptor.file);
+                // cold: once a descriptor.
                 for (const [fd, held] of table)
                 {
                     if (held === descriptor)
@@ -1138,6 +1241,7 @@ export function createDescriptors(host){
          */
         close(fd){
             const number = fd | 0;
+            host.rows?.take(number);
             const descriptor = table.get(number);
             if (!descriptor)
             {
@@ -1161,6 +1265,10 @@ export function createDescriptors(host){
             if (descriptor.console !== undefined)
             {
                 return true;
+            }
+            if (descriptor.file.others)
+            {
+                descriptor.file.others--;
             }
             const live = alive(descriptor);
             if (live && descriptor.handle !== 0)
@@ -1189,6 +1297,7 @@ export function createDescriptors(host){
          * @param {number} fd @param {number} [onto]
          */
         duplicate(fd, onto){
+            host.rows?.take(fd | 0);
             const source = table.get(fd | 0);
             const outOfReach = onto !== undefined
                 && ((onto | 0) < 0 || (onto | 0) >= MAX_DESCRIPTORS);
@@ -1216,6 +1325,7 @@ export function createDescriptors(host){
             {
                 host.files.retain?.(source.node);
             }
+            source.file.others = (source.file.others ?? 0) + 1;
             const copy = over(source.file, {
                 append: source.append, text: source.text, unicode: source.unicode,
                 console: source.console, handle: source.console === undefined ? 0 : source.handle,
@@ -1453,8 +1563,9 @@ export function createIoFunctions(host, descriptors){
      *
      * @param {number} path @param {number} oflag  Both as the guest passed them.
      * @param {boolean} wide  Whether the name is UTF-16.
+     * @param {number} [share]
      */
-    const openNamed = (path, oflag, wide)=>{
+    const openNamed = (path, oflag, wide, share)=>{
         const flags = wholeAddress(oflag);
         const access = flags & O_ACCMODE;
         if (wholeAddress(path) === 0 || access === O_ACCMODE)
@@ -1474,6 +1585,7 @@ export function createIoFunctions(host, descriptors){
             // _O_SEQUENTIAL wins over _O_RANDOM, said together.
             sequential: (flags & O_SEQUENTIAL) !== 0,
             unicode: (flags & O_BINARY) !== 0 ? 0 : unicodeOf(flags),
+            share,
         });
     };
 
@@ -1948,17 +2060,14 @@ export function createIoFunctions(host, descriptors){
             'int _wopen(const wchar_t *filename, int oflag, ...)',
             ([path, oflag])=>openNamed(path, oflag, true), 1),
 
-        /**
-         * `_open` with a sharing mode. The volume has no share modes -- an
-         * open file may be opened again -- so the mode is read and not used.
-         */
+        /** `_open` with what others may do with the file meanwhile. */
         _sopen: variadic(
             'int _sopen(const char *filename, int oflag, int shflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, false), 1),
+            ([path, oflag, share])=>openNamed(path, oflag, false, share), 1),
 
         _wsopen: variadic(
             'int _wsopen(const wchar_t *filename, int oflag, int shflag, ...)',
-            ([path, oflag])=>openNamed(path, oflag, true), 1),
+            ([path, oflag, share])=>openNamed(path, oflag, true, share), 1),
 
         /**
          * Cuts the file to `size` bytes or grows it with zeroes; the position

@@ -32,6 +32,11 @@ const LOAD = ['load', 'clear'], STORE = ['store', 'discard'];
 const READ_ONLY = 1, DRAWN = 2;
 const LAYOUT_BUFFER = 0, LAYOUT_STORAGE = 1, LAYOUT_TEXTURE = 2;
 
+/** What a core gives its player: `done(kind, number, whether)` of what was asked aside, and why
+ * not, for its host to say.
+ * @typedef {{ memory: WebAssembly.Memory,
+ *     done?: (kind: number, number: number, done: number, why?: string) => void }} Core */
+
 /** Words read in order, where a core put them. */
 class Words {
     /** @param {Uint32Array} words @param {Float32Array} floats @param {number} at */
@@ -56,24 +61,28 @@ class Words {
     }
 }
 
+/** `GPUMapMode.READ`. */
+const READ = 1;
+
 /**
- * The functions a core imports as `gpu`, over a device. `connect` gives it the core's memory,
- * before its first call.
+ * The functions a core imports as `gpu`, over a device. `connect` gives it the core, before its
+ * first call.
  *
  * @param {any} device  a GPUDevice
+ * @param {(image: any) => void} [show]  puts a picture where it is seen
  */
-export function createPlayer(device){
+export function createPlayer(device, show){
     /** @type {any[]} */
     const own = [];
     /** @type {any[]} */
     const given = [];
-    /** @type {WebAssembly.Memory | null} */
-    let memory = null;
+    /** @type {Core | null} */
+    let core = null;
     let words = new Uint32Array(0);
     let floats = new Float32Array(0);
     /** The memory's words: it may have grown since. */
     const look = ()=>{
-        const { buffer } = /** @type {WebAssembly.Memory} */ (memory);
+        const { buffer } = /** @type {Core} */ (core).memory;
         if (words.buffer !== buffer)
         {
             words = new Uint32Array(buffer);
@@ -139,11 +148,18 @@ export function createPlayer(device){
         const primitive = { topology, ...strip ? { stripIndexFormat: strip } : {},
             cullMode: from.name(NAMES.cull), frontFace: from.next() === 0 ? 'cw' : 'ccw',
             unclippedDepth: from.next() !== 0 };
-        return device.createRenderPipeline({ layout, vertex: { ...vertex, buffers },
+        return { layout, vertex: { ...vertex, buffers },
             ...fragment ? { fragment: { module: fragment, targets } } : {}, primitive,
             ...depthState(from), multisample: { count: from.next(), mask: from.next(),
-                alphaToCoverageEnabled: from.next() !== 0 } });
+                alphaToCoverageEnabled: from.next() !== 0 } };
     };
+    /** @param {Words} from */
+    const compute = from=>({ layout: pipelineLayout(from),
+        compute: { module: named(from.next()) } });
+    /** The core told of what it asked for and went on without. @param {number} kind
+     * @param {number} number @param {Error} [refused] */
+    const tell = (kind, number, refused)=>
+        /** @type {Core} */ (core).done?.(kind, number, refused ? 0 : 1, refused?.message);
 
     /** How each kind is made, by its number. @type {((from: Words) => any)[]} */
     const makers = [
@@ -165,9 +181,8 @@ export function createPlayer(device){
         from=>device.createShaderModule({ code: utf8.decode(
             new Uint8Array(words.buffer, from.next(), from.next())) }),
         from=>device.createBindGroupLayout({ entries: from.list(()=>entry(from)) }),
-        pipeline,
-        from=>device.createComputePipeline({ layout: pipelineLayout(from),
-            compute: { module: named(from.next()) } }),
+        from=>device.createRenderPipeline(pipeline(from)),
+        from=>device.createComputePipeline(compute(from)),
         from=>device.createBindGroup({ layout: named(from.next()), entries: from.list(()=>{
             const [binding, isBuffer] = [from.next(), from.next() !== 0];
             const [object, offset, size] = [named(from.next()), from.next(), from.next()];
@@ -390,6 +405,36 @@ export function createPlayer(device){
                 look();
                 own[number] = makers[kind](new Words(words, floats, at >>> 2));
             },
+            /** A pipeline made aside: `done` says when it can be named, or that it never can.
+             * @param {number} kind @param {number} number @param {number} at */
+            compile(kind, number, at){
+                look();
+                const from = new Words(words, floats, at >>> 2);
+                const made = kind === KIND.COMPUTE
+                    ? device.createComputePipelineAsync(compute(from))
+                    : device.createRenderPipelineAsync(pipeline(from));
+                made.then((/** @type {any} */ object)=>{
+                    own[number] = object;
+                    tell(kind, number);
+                }, (/** @type {Error} */ why)=>tell(kind, number, why));
+            },
+            /** @param {number} number */
+            show(number){
+                show?.(named(number));
+            },
+            /** A mapped buffer's bytes into the core's memory, whenever they come.
+             * @param {number} number @param {number} offset @param {number} at
+             * @param {number} bytes */
+            read(number, offset, at, bytes){
+                const buffer = named(number);
+                buffer.mapAsync(READ, offset, bytes).then(()=>{
+                    look();
+                    new Uint8Array(words.buffer, at >>> 0, bytes)
+                        .set(new Uint8Array(buffer.getMappedRange(offset, bytes)));
+                    buffer.unmap();
+                    tell(KIND.BUFFER, number);
+                }, (/** @type {Error} */ why)=>tell(KIND.BUFFER, number, why));
+            },
             /** @param {number} kind @param {number} number */
             drop(kind, number){
                 if (kind === KIND.BUFFER || kind === KIND.TEXTURE || kind === KIND.COUNTS)
@@ -419,9 +464,9 @@ export function createPlayer(device){
                 device.queue.submit([encoder.finish()]);
             },
         },
-        /** @param {WebAssembly.Memory} of  the core's */
+        /** @param {Core} of  the core's exports */
         connect(of){
-            memory = of;
+            core = of;
         },
         /**
          * An object made outside the core, by the number its maker gives it: below 2^31, and the

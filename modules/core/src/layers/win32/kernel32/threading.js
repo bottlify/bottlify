@@ -87,6 +87,10 @@ const ERROR_ALREADY_EXISTS = 183;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_NOT_OWNER = 288;
 const ERROR_INVALID_PARAMETER = 87;
+/** The calls whose answer is known where somebody waits for the object, so that one made on
+ * another executor is left for the process to do and not waited for (`HostFunction.posted`).
+ * @type {Record<string, 'semaphore' | 'event'>} */
+const POSTED = Object.freeze({ ReleaseSemaphore: 'semaphore', SetEvent: 'event' });
 /** ReleaseSemaphore past the semaphore's maximum. */
 const ERROR_TOO_MANY_POSTS = 298;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
@@ -941,6 +945,8 @@ export function createThreadingFunctions(host){
         // Its declaration with it: what a dword is taken as is decided by that alone.
         const trap = builder.register(`KERNEL32.dll!${name}`, {
             ...given,
+            posted: words !== null && POSTED[name] ? { kind: POSTED[name], handles: words }
+                : undefined,
             /** @param {number[]} args */
             handler: args=>{
                 words !== null && host.refusals?.note(name, args, words);

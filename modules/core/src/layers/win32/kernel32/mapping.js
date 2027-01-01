@@ -1652,7 +1652,7 @@ export function createMappingFunctions(host){
                                     host.divergence?.('MapViewOfFile', detail, 'loss') };
                             fileViews.attach(view.file);
                             // Written with no call from here on: no window of the file holds.
-                            writable && host.fileRows?.written(node);
+                            writable && host.fileRows?.viewed(node);
                         }
                         view.region = region;
                         host.viewRegions?.add(region);

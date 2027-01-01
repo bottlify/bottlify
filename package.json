@@ -53,6 +53,7 @@
     "cdp:spirv": "node tools/gates/spirv-gate.mjs",
     "cdp:blocks": "node tools/gates/block-encoder-gate.mjs",
     "cdp:table": "node tools/gates/gpu-table-gate.mjs",
+    "cdp:d3d10": "node tools/gates/d3d10-core-gate.mjs",
     "cdp:past": "node tools/gates/past-run-gate.mjs",
     "cdp:modules": "node tools/gates/wasm-modules-gate.mjs",
     "cdp:text": "node tools/run/text-look.mjs --out text-look-out",

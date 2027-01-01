@@ -35,6 +35,7 @@ pub struct Element<'a> {
     pub rate: u32,
 }
 
+#[derive(Clone, Copy)]
 pub struct Raster {
     pub fill: u32,
     pub cull: u32,
@@ -55,6 +56,7 @@ pub struct Face {
     pub pass: u32,
 }
 
+#[derive(Clone, Copy)]
 pub struct Depth {
     pub enabled: bool,
     pub writes: bool,
@@ -68,6 +70,7 @@ pub struct Depth {
 /// The operation, and the factors of what is drawn and of what is there.
 pub type Part = [u32; 3];
 
+#[derive(Clone, Copy)]
 pub struct Blend {
     pub enabled: bool,
     pub colour: Part,
@@ -121,6 +124,9 @@ pub struct DepthState {
 
 pub struct Made<'a> {
     pub linked: Linked<'a>,
+    /// The slots the vertex stage reads itself, and whether it is told the draw's first vertex.
+    pub pulled: Vec<u32>,
+    pub based: bool,
     /// By slot, from the lowest.
     pub buffers: Vec<(u32, Stepped)>,
     pub targets: Vec<Option<Target>>,
@@ -366,6 +372,7 @@ pub fn describe<'a>(vs: &Shader<'a>, ps: &Shader<'a>, asked: &mut Asked<'a>, sai
     let early = asked.early.take();
     let asked = &*asked;
     let placed = place(&asked.elements);
+    let based = vs.inputs.iter().any(|one| one.system == system::VERTEX_ID);
     let (pull, slots) = pulled(&placed, asked, vs).map_or((None, Vec::new()),
         |(pull, slots)| (Some(pull), slots));
     let dual_source = asked.dual_source && asked.blends.first().is_some_and(|one| {
@@ -411,6 +418,8 @@ pub fn describe<'a>(vs: &Shader<'a>, ps: &Shader<'a>, asked: &mut Asked<'a>, sai
     }
     Ok(Made {
         linked,
+        pulled: slots,
+        based,
         buffers,
         targets,
         cull: asked.raster.cull,

@@ -14,7 +14,8 @@ import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { at, held, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
-const [ENOENT, EBADF, EINVAL, ERANGE] = [2, 9, 22, 34];
+const [ENOENT, EBADF, EACCES, EINVAL, ERANGE] = [2, 9, 13, 22, 34];
+const [SH_DENYRW, SH_DENYWR, SH_DENYNO] = [0x10, 0x20, 0x40];
 const [O_RDWR_CREAT, READ_WRITE] = [0x102, 0x180];
 const DWORD = 0xffffffff;
 
@@ -128,6 +129,24 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 [0, 'freopen_s _wfreopen_s', 'other', 'old', 'read', { of: 'stream' }],
                 [0, 'gets_s _getws_s', 'line', 3],
                 [0, 'strlen wcslen', 'line'],
+            ]));
+
+        test(`a file is shared as its open says: ${title}`, { timeout: 60_000 },
+            t=>agrees(t, bits, wide, { other: 8, fd: 8 }, { ...STRINGS, both: 'r+' }, [
+                // fopen lets others read and write; fopen_s of a file to write, neither.
+                ['some', 'fopen _wfopen', 'old', 'read'],
+                [0, 'fopen_s _wfopen_s', 'other', 'old', 'read'],
+                [0, 'fclose', { of: 'other' }],
+                ['some', 'fopen _wfopen', 'old', 'both'],
+                [EACCES, 'fopen_s _wfopen_s', 'other', 'old', 'both'],
+                [0, 'fclose', { of: 'stream' }],
+                [0, '_sopen_s _wsopen_s', 'fd', 'old', 0, SH_DENYWR, 0],
+                [0, 'fopen _wfopen', 'old', 'both'],
+                ['some', 'fopen _wfopen', 'old', 'read'],
+                [0, '_close', { of: 'fd' }],
+                ['some', '_fsopen _wfsopen', 'old', 'both', SH_DENYNO],
+                [0, '_fsopen _wfsopen', 'old', 'read', SH_DENYRW],
+                [0, '_fsopen _wfsopen', 'old', 'read', 0],
             ]));
 
         test(`descriptors sized, masked and described: ${title}`, { timeout: 60_000 },

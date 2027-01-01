@@ -13,6 +13,7 @@ import { DSBSTATUS_LOOPING, DSBSTATUS_PLAYING } from './dsound/buffers.js';
 import { createMixer, outputFormat, outputMemory } from './output/mixer.js';
 import { createMp3Provider } from './asi/provider.js';
 import { createLayer3 } from './asi/layer3.js';
+import { createLooks } from './dsound/looks.js';
 
 /** The level at which the program writes the primary buffer itself. */
 const DSSCL_WRITEPRIMARY = 4;
@@ -155,6 +156,19 @@ export function createAudioModule(){
              * @type {any}
              */
             let mixer = null;
+            /** What the pump need not look at (`looks.js`), where the run has room for it.
+             * @type {ReturnType<typeof createLooks> | null} */
+            let looks = null;
+            /** The clock the guest carries a cursor on by, in ms, read where it makes no object. */
+            const stamp = new Float64Array(1);
+            const readStamp = config?.readTimeStamp
+                ?? ((/** @type {Float64Array} */ into)=>{
+                    into[0] = (config?.now ?? Date.now)();
+                });
+            const deviceClock = ()=>{
+                readStamp(stamp, 0);
+                return stamp[0];
+            };
             /** @param {import('./output/mixer.js').SoundMemory | undefined} made */
             const standOutput = made=>{
                 mixer = createMixer({
@@ -175,7 +189,13 @@ export function createAudioModule(){
                 // What this process held on an output another stands on too goes
                 // with it; one replaced leaves its slots to its successor's sweep,
                 // and gives back its voices' mirrors.
-                closeOnDispose = config?.beside ? ()=>mixer.close() : ()=>mixer.letGo();
+                looks = createLooks(config?.run, mixer.table,
+                    (config?.timeStampMhz ?? 0) * 1000);
+                closeOnDispose = ()=>{
+                    config?.beside ? mixer.close() : mixer.letGo();
+                    looks?.release();
+                    looks = null;
+                };
             };
             // An inherited output is held already: it stands at once, so the tracks
             // a predecessor left open on it close now (`createMixer`).
@@ -247,11 +267,11 @@ export function createAudioModule(){
                 // make them, so its own registered effect is found too.
                 createInstance: config?.createInstance ?? win32.createInstance,
                 played: (/** @type {any} */ buffer)=>attachVoice(buffer),
+                called: buffer=>looks?.drop(buffer),
                 clockRow: config?.soundRows === false ? {} : {
                     ticksPerMs: (config?.timeStampMhz ?? 0) * 1000,
                     allocateCode: bytes=>win32.heap().allocateCode?.(bytes) ?? 0,
-                    ...memory.compareExchangeU32
-                        ? { compareExchangeU32: memory.compareExchangeU32 } : {},
+                    window: memory.window, windowStands: memory.windowStands,
                     currentThread: config?.currentThread,
                 },
                 soundDevice: ()=>openOutput() !== null,
@@ -352,7 +372,7 @@ export function createAudioModule(){
                 /** @param {number} from @param {number} count */
                 const copy = (from, count)=>voice.writeMade(from, count, guest.snapshot,
                     buffer.playbackAddress + from);
-                buffer.attachDevice(voice, copy);
+                buffer.attachDevice(voice, copy, looks?.cursorOf(voice.slot));
                 voices++;
             };
 
@@ -487,12 +507,46 @@ export function createAudioModule(){
                 buffer.drainPlayed(mix);
             };
 
+            /** Whether a pump looks at every buffer: no device takes its sound, and the clock does. */
+            let allLooked = true;
+            /** Wakes the buffers watched that have something to do. @param {import('./dsound/walk.js').Walk} awake */
+            const wakeWatched = awake=>{
+                if (!looks)
+                {
+                    return;
+                }
+                allLooked = mixer.holdsStreams() || config?.looks === false;
+                if (allLooked || dsound.rows.moved())
+                {
+                    looks.wakeAll(awake);
+                }
+                else
+                {
+                    looks.wakeDue(awake, deviceClock());
+                }
+            };
+            /** @param {any} buffer */
+            const beginLook = buffer=>looks?.begin(buffer);
+            /** A buffer that plays by its voice is watched till it has something to do again.
+             * @param {any} buffer */
+            const watchBuffer = buffer=>{
+                if (buffer.device && !buffer.notifies
+                    && (buffer.status() & DSBSTATUS_PLAYING) !== 0)
+                {
+                    /** @type {NonNullable<typeof looks>} */ (looks).watch(buffer,
+                        dsound.rows.wordOf(buffer), dsound.rows.follows(buffer), deviceClock());
+                    dsound.rest(buffer);
+                }
+            };
+
             const feedBuffers = ()=>{
                 fills++;
                 // Waves due on this turn must reach the mixer before the mix starts.
                 dmusic?.tick?.();
                 // A program may wait on a notification even with no sound output.
                 const awake = dsound.awakeBuffers();
+                wakeWatched(awake);
+                awake.forEach(beginLook);
                 awake.forEach(notifyBuffer);
                 if (drained)
                 {
@@ -504,6 +558,11 @@ export function createAudioModule(){
                     refusedFills++;
                 }
                 dsound.pruneReleased();
+                if (looks && !allLooked)
+                {
+                    awake.forEach(watchBuffer);
+                }
+                awake.close();
             };
 
             current = {
@@ -569,6 +628,8 @@ export function createAudioModule(){
                     fedBytes,
                     tracksOpen: openTracks,
                     awake: dsound.awakeBuffers().size,
+                    // Those whose voice plays, looked after in Rust (`looks.js`).
+                    watched: looks?.count() ?? 0,
                 }),
 
                 /**

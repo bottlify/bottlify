@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirect3D8 } from './device.js';
 import { D3D8_COMMANDS } from './commands.js';
+import { reportDynamicReads, tellKnown } from './drawn.js';
+import { createOwedStates } from './owed-states.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { commandSlot as commandSlot9 } from '../d3d9/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
@@ -78,3 +80,32 @@ for (const version of /** @type {const} */ ([8, 9]))
         device.release();
     });
 }
+
+/** Draws made one after another, each of which drew unless `drew` says not: what each asked was
+ * answered, by its number. @param {number} count @param {(draw: number) => boolean} drew */
+const answers = (count, drew)=>{
+    /** @type {[number, boolean][]} */
+    const told = [];
+    let draw = 0;
+    const owed = createOwedStates(D3D8_COMMANDS, {}, {}, ()=>{}, [], { known: of=>{
+        const answer = tellKnown(undefined, [], null, new Map(), of);
+        told.push([draw, answer]);
+        return answer;
+    } });
+    for (draw = 1; draw <= count; draw++)
+    {
+        drew(draw) && reportDynamicReads(()=>{}, [], 0, 3, null);
+        owed.played(true, { next: 0 });
+    }
+    return told;
+};
+
+test('where no draw is passed over, one in sixteen is asked about', ()=>{
+    assert.deepEqual(answers(48, ()=>true).map(([draw])=>draw),
+        [1, 2, 3, 4, 5, 6, 7, 8, 16, 32, 48]);
+});
+
+test('a draw not asked about answers for no other: one that drew nothing after it says so', ()=>{
+    assert.deepEqual(answers(32, draw=>draw !== 16).filter(([draw])=>draw >= 16),
+        [[16, false], [32, true]]);
+});

@@ -1,6 +1,9 @@
 # Direct3D 10 and 11 in Rust
 
-What stands: the shaders and the pipelines. A compiled program of Shader Model 4 or 5 (DXBC) is translated into WGSL and
+What stands: the shaders and the pipelines, which the renderer in JavaScript asks for, and ordinary
+drawing by itself (*Drawing* below), which no program runs on yet.
+
+**Shaders and pipelines.** A compiled program of Shader Model 4 or 5 (DXBC) is translated into WGSL and
 linked with the stages it is drawn with, and a draw's states, streams and targets become every field
 of its pipeline. The renderer is still `../d3d10/render.js`; it asks either
 `../d3d10/wgsl.js` and `../d3d10/pipeline-description.js` or this core, which answer the same, and takes this one where `graphics.rust` is
@@ -39,7 +42,54 @@ A program that ends in the middle of an instruction, leaves a block open or asks
 registers of a kind is refused whole. `wgsl.js` writes such a one down as far as it goes, and the GPU
 refuses it.
 
+## Drawing
+
+`drawing.rs` is a module of its own, `drawing.wasm`: a device whole. It is given a program's objects
+by the program's own numbers, each as Direct3D's structure of it, and the records of the Direct3D 10
+command ring, with numbers for the objects in them; it makes the calls of `../gpu-core`. It is the
+one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps nothing.
+
+| File | What it does |
+| --- | --- |
+| `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
+| `objects.rs` | each object read from its description |
+| `textures.rs` | what a GPU keeps a format in, a texture's part that is written, and the image a view is |
+| `making.rs` | a draw's pipeline: its key, and one made aside where there is none like it |
+| `bindings.rs` | a stage's layout, and the group of what is bound, found again by what is in it |
+| `frame.rs` | the frame's commands, passes and clears, its uniforms, and writes that follow a draw |
+| `said.rs` | what is drawn otherwise, what is lost, and the stop at what it cannot draw |
+
+A frame goes to the GPU whole, once every pipeline it waits for is there (`finish`, then `done`);
+nothing is played meanwhile. A draw whose pipeline the GPU refused is taken out of it. What a frame
+makes is kept by the next: one drawn again makes nothing and takes no more memory.
+
+**It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
+or wholly the other way:
+
+- geometry shaders, the tessellator, stream output, compute, and what writes through views;
+- a depth image of another size than the targets, where it is tested;
+- a draw into several layers, or a clear of them, and a target that is a slice of a volume;
+- a write into a buffer that begins or ends inside a word;
+- an indirect draw, a predicate, an occlusion query;
+- a texture a GPU has no such texels of: A8, three channels of 32 bits, sixteen bits a pixel, blocks
+  where it samples none, and sixteen normalised bits without texture-formats-tier1;
+- a typeless texture seen as another format than it is kept in, but for its twin in sRGB; bytes into
+  a depth texture; a volume of blocks;
+- a texture the program maps, a copy between resources, levels generated, samples resolved.
+
+A view made outside is taken by number too (`adopt`): what a swap chain shows is not the core's.
+
+**What a program maps** lies in its own memory. An unmap in the ring has the core ask its host for
+what was written there since the last look (`guest_writes`, by pages), which `watch` begins as the
+place is given to the buffer.
+
 ## The gate
+
+`drawing.itest.js` plays 300 programs made from a seed - objects of every kind, state in any order,
+writes between draws, clears - on the device in JavaScript and on the core, each over a recording
+GPU, and holds equal what every draw reads there: its pipeline, targets, vertices, indices,
+constants, textures and samplers (`drawn.fixture.js`). `drawing-edges.itest.js` has what chance does
+not meet, and `npm run cdp:d3d10` the pixels of a triangle in a browser.
 
 `shaders.itest.js` makes programs of every stage and every opcode from a seed
 (`random-shaders.fixture.js`), and holds every answer of the two translators equal to the character:
