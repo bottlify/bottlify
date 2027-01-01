@@ -2846,7 +2846,7 @@ function exitWindow(e, at){
  * @param {Uint8Array} [descriptors]  the block's slice of the region's descriptors
  * @param {boolean} [aligned]  a 16-byte operand is to lie on its boundary (`asksBoundary`)
  * @returns {{ plan: AccessSlots, streams: Stream[], turns: number,
- *     forward: boolean, ranges: Range[] } | null}
+ *     forward: boolean, ranges: Range[], short: ShortRun | null } | null}
  */
 export function planLoop(instructions, long = false, codeBase = 0, descriptors, aligned = false){
     const word = long ? 8 : 4;
@@ -2860,6 +2860,8 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors, 
         values.iscale?.fill(1);
         let forward = true;
         let strings = false;
+        let told = false;
+        const end = endOf(instructions);
         for (let i = 0; i < instructions.length; i++)
         {
             forward &&= !(flagsWritten(instructions[i]) & DF);
@@ -2926,6 +2928,8 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors, 
             {
                 effect(ins, values, forward, word);
             }
+            // A compare changes no register: after it is as good as before.
+            told = i === end ? distanceOf(ins, values) : told;
         }
         let count = 0;
         let widest = 0;
@@ -2980,12 +2984,121 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors, 
             }
         }
         const turns = widest === 0 ? 1 << 16 : 1 + Math.floor(4096 / widest);
-        return { plan, streams, turns, forward: forward && strings, ranges: rangesOf(values) };
+        return { plan, streams, turns, forward: forward && strings, ranges: rangesOf(values),
+            short: told ? shortRun(values) : null };
     }
     finally
     {
         closeTables();
     }
+}
+
+/**
+ * @typedef {{ from: number, less: number, limit: number }} ShortRun
+ *     a loop has few turns to run where the register `from` less the register `less` (either
+ *     -1 for none) is no more than `limit`, all signed
+ */
+
+/** The most turns of a loop that cost less with each access tested than its pages asked about
+ * at once: an unpacker's copies of a few bytes. */
+const SHORT_TURNS = 2;
+
+/** The conditions a loop goes on by while a count or a pointer is short of its end, a bit a
+ * code: `jb`, `jae`, `jne`, `jbe`, `ja`, `jl`, `jge`, `jle` and `jg`. */
+const GOES_ON = 0xf0ec;
+/** What may set the flags such a loop is ended by. */
+const ENDS = new Set(['cmp', 'sub', 'dec', 'inc', 'add']);
+
+/**
+ * The place in a loop's block of the instruction its last branch goes by, where that is a
+ * register against a number or another register; -1 otherwise.
+ *
+ * @param {import('../decode/decoder.js').Instruction[]} instructions
+ */
+function endOf(instructions){
+    const last = instructions.length - 1;
+    let at = last - 1;
+    while (at >= 0 && !flagsWritten(instructions[at]))
+    {
+        at--;
+    }
+    if (at < 0 || (GOES_ON >> (instructions[last].cc ?? 0) & 1) === 0)
+    {
+        return -1;
+    }
+    const { op, operands } = instructions[at];
+    const from = operands[0], by = operands[1];
+    return ENDS.has(op) && from.kind === 'reg' && /** @type {number} */ (from.size) >= 4
+        && (by === undefined || by.kind === 'imm' || op === 'cmp' && by.kind === 'reg') ? at : -1;
+}
+
+/** A register as a turn found it, or -1 where it holds something else. @param {Values} values
+ * @param {number} r */
+function heldAtStart(values, r){
+    const root = values.sym[r];
+    return root < values.sym.length && (values.isym?.[r] ?? -1) < 0 ? root : -1;
+}
+
+/** What the loop planned last answers, until the next is. @type {ShortRun} */
+const SHORT = { from: -1, less: -1, limit: 0 };
+
+/**
+ * The register the loop's end is told by less the one it is compared with, when the compare is
+ * made, into `SHORT`: what is added to both as the turn found them in `limit`. Whether it is known.
+ *
+ * @param {import('../decode/decoder.js').Instruction} ins @param {Values} values
+ */
+function distanceOf({ op, operands }, values){
+    const r = /** @type {number} */ (operands[0].reg);
+    const other = op === 'cmp' ? operands[1] : undefined;
+    const to = other?.kind === 'reg' ? /** @type {number} */ (other.reg) : -1;
+    const by = to >= 0 ? values.delta[to] : (other?.value ?? 0) | 0;
+    SHORT.from = heldAtStart(values, r);
+    SHORT.less = to < 0 ? -1 : heldAtStart(values, to);
+    SHORT.limit = values.delta[r] - by;
+    return SHORT.from >= 0 && (to < 0 || SHORT.less >= 0);
+}
+
+/**
+ * How a loop that runs few turns is told before it runs, from what `distanceOf` its compare
+ * left; null where nothing tells.
+ *
+ * @param {Values} values  as the turn leaves them
+ */
+function shortRun(values){
+    const { from, less, limit: by } = SHORT;
+    if (!fixedRegister(values, from) || !fixedRegister(values, less))
+    {
+        return null;
+    }
+    const step = values.delta[from] - (less < 0 ? 0 : values.delta[less]);
+    const reach = (SHORT_TURNS - 1) * Math.abs(step);
+    if (step === 0 || Math.abs(by) + reach > 1 << 30)
+    {
+        return null;
+    }
+    SHORT.from = step < 0 ? from : less;
+    SHORT.less = step < 0 ? less : from;
+    SHORT.limit = step < 0 ? reach - by : reach + by;
+    return SHORT;
+}
+
+/** Leaves 1 where the loop runs few turns. @param {E} e @param {ShortRun} short */
+export function pushShort(e, { from, less, limit }){
+    const { b } = e;
+    const long = e.width.bits === 64;
+    from < 0 ? pushWide(b, 0, long) : b.localGet(registerLocal(e, from));
+    if (less >= 0)
+    {
+        b.localGet(registerLocal(e, less)).op(long ? I64.sub : I32.sub);
+    }
+    pushWide(b, limit, long);
+    b.op(long ? I64.leS : I32.leS);
+}
+
+/** A number of the registers' width. @param {E['b']} b @param {number} value @param {boolean} long */
+function pushWide(b, value, long){
+    long ? b.i64Of(value | 0, value < 0 ? -1 : 0) : b.i32const(value);
 }
 
 /** The values a walk of a loop met cut to 32 bits (`cut`), the first `cuts` of them its own; one

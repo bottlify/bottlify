@@ -4953,6 +4953,7 @@ export function createWin32Module(){
                         resize: (address, bytes)=>allocator.resize(address, bytes),
                         guestHeap,
                         heapHandle: ()=>crtHeap(),
+                        heapHanded,
                         allocateCode: bytes=>heap.allocateCode(bytes),
                         sharedPart: config?.sharedPart,
                         systemTimeMs: ()=>kernel.wallNow(),
@@ -6454,6 +6455,7 @@ export function createWin32Module(){
                     whenTurns: listener=>void turning.push(listener),
                     // What user32's guest code reads lies in the program's memory.
                     userWords: config?.userWords,
+                    timeStampMhz: config?.processorMhz,
                     // One the run's own thread writes too, where the memory is the run's.
                     wordsOver: (address, bytes)=>(memory.ramInRun()
                         ? memory.wordsOver(address, bytes) : null),

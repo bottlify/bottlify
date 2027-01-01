@@ -149,7 +149,8 @@ export const SETTINGS = {
     // The engine's room for code is all runtimes' of the browser's process.
     codeCount: { kind: 'host',
         value: /** @type {{ take(bytes: number, workMs: number): number,
-            give(bytes: number, born: number): void, wanted(): number } | null} */ (null),
+            give(bytes: number, born: number): void, wanted(): number, used?: () => number }
+            | null} */ (null),
         shown: 'none',
         doc: 'Where a host counts what its runtimes had compiled together, for `codeRoom`:'
             + ' `{ take(bytes, workMs), give(bytes, born), wanted() }`. A module is taken'
@@ -435,6 +436,10 @@ export const SETTINGS = {
             + ' a page\'s run (decision A366); what waits for a'
             + ' translator is interpreted meanwhile, and what the Rust has no code for is a loss'
             + ' and the interpreter\'s, as is all of it where no translator can be opened.' },
+    checkEmitter: { kind: 'test', value: false,
+        doc: 'With `emitRust: \'alone\'`, each batch is made by the JavaScript too, of the same'
+            + ' request and memory, and where the two differ is a loss and in the diagnostics'
+            + ' (`emitterChecked`); what the Rust made runs.' },
     // A call out of a region a wasm call, and the region going on after the
     // `ret` that comes back to it, rather than a transfer through the entry
     // hash each way (`callAndReturn` in emit/integer.js).

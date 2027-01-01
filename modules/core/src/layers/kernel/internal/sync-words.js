@@ -189,6 +189,14 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
     }]));
     /** The same in a list: a walk of a map makes its iterator. */
     const all = [...tables.values()];
+    /** Where the events' and semaphores' words lie in the run's memory, by word, for the
+     * scheduler's Rust, and the place of each that is waited for.
+     * `tables`, by word, is what it is told of them by, and `read` a word of the run's.
+     * @typedef {{ from: number, at: number, places: number, count: number, tables: number,
+     *     read: (index: number) => number,
+     *     kernel: import('./sched-kernel.js').SchedKernel }} Pinned */
+    /** @type {Pinned | null} */
+    let pinned = null;
     /** Set while the host keeps every word (`detach`). */
     let detached = false;
 
@@ -220,6 +228,13 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
      * @param {any} object
      */
     const take = object=>{
+        if (object.stateAt > 0)
+        {
+            const { kernel, tables: at, read } = /** @type {Pinned} */ (pinned);
+            const was = read(object.stateAt);
+            return (was & KINDS[object.kind].host) !== 0 ? was
+                : kernel.word_take(at, object.stateAt - /** @type {Pinned} */ (pinned).at) >>> 0;
+        }
         if (object.hostKeeps)
         {
             return object.kind === SyncKind.MUTEX ? 0 : memory.readU32(object.word);
@@ -250,7 +265,7 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
      * @param {any} object
      */
     const giveBack = object=>{
-        if (detached || !object.hostKeeps || object.waiters.count > 0 || object.remote)
+        if (detached || !object.hostKeeps || object.waiters.place > 0 || object.remote)
         {
             return;
         }
@@ -354,15 +369,37 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
         const bit = 31 - Math.clz32(free & -free);
         table.occupied.set(table.first, 0, (mask | (1 << bit)) >>> 0);
         object.word = table.base + (table.first * 32 + bit) * kind.size;
+        const index = pinned === null || object.kind === SyncKind.MUTEX ? -1
+            : (object.word - pinned.from) / 4;
+        if (pinned !== null && index >= 0 && index < pinned.count)
+        {
+            object.stateAt = pinned.at + index;
+            object.placeAt = pinned.places + index;
+        }
         table.used++;
-        object.hostKeeps = true;
         object.place = table.placed.push(object) - 1;
-        swapInto(table, object, table.kept++);
         const initial = kind.initial(object);
+        if (object.stateAt > 0)
+        {
+            // Nobody's before, and nobody knows it yet.
+            memory.writeU32(object.word, initial >>> 0);
+            Object.defineProperties(object, fields[object.kind]);
+            // Somebody may wait for it already, or the host keep every word.
+            object.waiters.stateMoved(object);
+            (detached || object.waiters.place > 0) && take(object);
+            return;
+        }
+        object.hostKeeps = true;
+        swapInto(table, object, table.kept++);
         store(object, kind.host | initial);
         Object.defineProperties(object, fields[object.kind]);
         giveBack(object);
     };
+
+    /** @param {any} object */
+    const keeps = object=>(object.stateAt > 0
+        ? (/** @type {Pinned} */ (pinned).read(object.stateAt) & KINDS[object.kind].host) !== 0
+        : object.hostKeeps === true);
 
     /** From the border down: one given back leaves the places before it as they are. */
     const giveBackAll = ()=>{
@@ -374,6 +411,10 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
                 giveBack(table.placed[at]);
             }
         }
+        if (pinned !== null && !detached)
+        {
+            pinned.kernel.words_back(pinned.tables);
+        }
     };
     const giveBackKept = ()=>{
         const posted = posts();
@@ -381,6 +422,11 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
     };
 
     return {
+        /** Told before `attach`. @param {Pinned} where */
+        pin(where){
+            pinned = where;
+        },
+
         /**
          * Where a kind's words go: `count` objects' from `at`, which the guest
          * reads and writes; those made before have theirs now.
@@ -470,7 +516,15 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
             // Host ownership precedes reading the guest's last change.
             // The caller replaces the accessors before any reuse.
             take(object);
-            swapInto(table, object, --table.kept);
+            if (object.stateAt > 0)
+            {
+                const { kernel, tables: at, at: from } = /** @type {Pinned} */ (pinned);
+                kernel.word_forget(at, object.stateAt - from);
+            }
+            else
+            {
+                swapInto(table, object, --table.kept);
+            }
             swapInto(table, object, table.placed.length - 1);
             table.placed.length--;
             const index = (object.word - table.base) / KINDS[object.kind].size;
@@ -516,10 +570,7 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
             detached = true;
             for (const table of tables.values())
             {
-                while (table.kept < table.placed.length)
-                {
-                    take(table.placed[table.kept]);
-                }
+                table.placed.slice(table.kept).forEach(take);
             }
         },
 
@@ -538,7 +589,10 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
          */
         diagnostics: ()=>Object.fromEntries([...tables].map(([kind, table])=>[kind, {
             words: table.used, slots: table.slots,
-            hostKeeps: table.kept, detached,
+            hostKeeps: pinned !== null && kind !== SyncKind.MUTEX
+                ? table.placed.filter(keeps).length : table.kept, detached,
             ...table.counts }])),
+        /** Whether the host has an object's word now. @param {any} object */
+        keeps,
     };
 }

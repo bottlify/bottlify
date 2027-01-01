@@ -73,96 +73,31 @@ The remote mode retains the original transport and game-thread query model.
   The device submits earlier draws before overwriting pixels used by those draws.
 * `shader.rs` generates WGSL and a uniform gather layout for fixed-function,
   ARB and GLSL stages. `shaders.mjs` remains a test reference.
-* `glsl.rs` owns the shared shader/program namespace of one context. Source,
-  compiled units and linked programs use Cellar on demand. A successful
-  link gets a new pipeline key and initializes a fresh uniform store.
-  Program pipelines have a separate namespace of 4095 nonzero names per
-  context. A bind, query or active program assignment creates a reserved
-  object. Deleting the bound object clears `GL_PROGRAM_PIPELINE_BINDING`.
-  With no current program, `glUniform*` writes to the bound pipeline's
-  `glActiveShaderProgram` selection. `glGetProgramPipelineiv` reports that
-  program, attached vertex and fragment programs, validation status and log
-  length. Pipelines retain the executable after program deletion and follow
-  successful relinks. `glValidateProgramPipeline` uses the draw linker without
-  binding the pipeline. `glGetProgramPipelineInfoLog` returns the last link
-  diagnostic. The Rust linker supports vertex and fragment stages only and
-  can report different wording or fewer errors than the JS linker.
-  `glShaderBinary` checks SPIR-V module structure and shares one retained
-  copy across the supplied shaders. A new source drops the association.
-  `glSpecializeShader` and its ARB alias select a vertex or fragment entry
-  and lower a single straight-line block into the existing typed shader
-  instructions. This subset supports float32 constants and specialization
-  overrides, float vectors, construction, basic arithmetic, vertex attributes,
-  position, default uniforms and named fragment outputs. Operand IDs used
-  for types and values must be below 1024. Unsupported operations fail
-  compilation and leave the module available for another attempt. There
-  is no general SPIR-V validator. Interstage varyings, resources beyond
-  default uniforms and control flow in binary shaders remain unsupported.
-  Shader deletion is deferred while attached, and program deletion while
-  selected. After a failed relink, uniform index lookup reports no matches.
-  Active names and properties still reflect the last executable until the
-  next successful link or program deletion.
-  The command reader handles core and ARB use-program and uniform records.
-  Queries return the source, logs, attributes, typed uniform values and
-  uniform indices, names and properties. Active uniform blocks expose
-  sizes, member indices, stage references and per-executable bindings.
-  Draws gather the referenced values from indexed uniform buffers.
-  Flat scalar, vector and matrix members support std140 layout, matrix
-  order qualifiers, one-dimensional arrays and constant indices.
-  Block arrays share member indices and have separate binding points.
-  Fragment shaders can read fixed-size std140 and std430 storage blocks
-  with constant indices. glShaderStorageBlockBinding selects one of eight
-  indexed storage buffers per block. Draws snapshot CPU-visible values
-  from that range. Storage writes, runtime arrays and compute remain unsupported.
-  Program interface queries enumerate uniforms, inputs, outputs and
-  transform feedback varyings and buffers from the current successful link. After a failed relink those
-  lists are empty and resource location queries report INVALID_OPERATION.
-  Fragment atomic counter buffer queries reflect one binding and up to
-  eight counters, including arrays with constant indices. Draws requiring
-  atomic counter execution return INVALID_OPERATION. The separate
-  UNIFORM_BLOCK program interface and subroutine resource enumeration
-  remain unsupported. `glGetProgramStageiv` reports linked vertex and
-  fragment subroutine counts, location spans and maximum name lengths.
-  `glGetSubroutineIndex` looks up linked functions by stage and exact name,
-  including unused implementations and explicit indices.
-  `glGetSubroutineUniformLocation` resolves active uniforms by stage and
-  exact name, including explicit locations and implicitly filled gaps.
-  `glGetActiveSubroutineUniformiv` reports size, name length, compatible
-  function count and function indices in declaration order.
-  The compiler accepts one signature per implementation, zero or one
-  parameter and a single return expression using constants and the argument.
-  Calls use the first compatible implementation. Runtime subroutine
-  selection remains unsupported.
-  `glsl_syntax.rs` compiles a bounded subset into typed instructions.
-  `glsl_wgsl.rs` lowers those instructions on a pipeline miss. Sampler
-  unit selection changes the binding layout and shader. Numeric updates
-  reuse the pipeline and are gathered at each draw.
-* The GLSL path accepts one vertex and/or fragment main. With a single
-  stage, the other stage uses the existing Rust fixed pipeline. It handles
-  straight-line expressions, scalar and vector constructors, constant
-  indices, swizzles, arithmetic, matrix products, selection, dot, normalize,
-  mix, clamp, 2D and cube samples, and simple literal uniform initializers.
-  Scalar `double` uniforms and their arrays in GLSL 4.00 and later retain
-  their declared type for reflection and writes. Queries and draws use
-  float32 precision as in JS. Double vectors, matrices and block members
-  remain unsupported.
-  Limits per context are 255 shader/program names, 16 attachments and
-  32 attribute and 32 fragment bindings per program. Named fragment
-  outputs support four draw buffers, including constant-index arrays.
-  Literal indices 0 through 3 select individual `gl_FragData` slots.
-  `gl_FragColor` broadcasts to all active draw buffers.
-  Link reserves explicit locations and active bindings before assigning
-  free ranges. Draws retain GL slot numbers across missing attachments.
-  Limits per stage are 64 KiB ASCII
-  source, 63-byte names, 64 symbols and 511 instructions. There are eight
-  shared varying vectors and eight sample units. The uniform store has
-  128 vectors, and the final gather limit of 128 includes built-ins.
-  The guest may store sampler numbers 8 through 15, but validation and
-  drawing reject those units. Unsupported syntax fails compilation.
-  Full preprocessing, version-specific rules, functions beyond main,
-  general control flow, dynamically indexed arrays, struct members,
-  dual-source blending and other programmable stages are still open. Neither
-  a successful link nor a ring slot test establishes full API coverage.
+* GLSL is compiled, linked and written as WGSL by the language in `../shader-language`, which knows
+  nothing of OpenGL's state. Here are its objects and what stands around its text:
+  * `glsl.rs` has the shaders, programs and program pipelines, and what runs. They are on the heap
+    the contexts of a run share (`heap.rs`): each context is an instance of the module of its own,
+    so nothing of them may point into an instance's data. What a program linked last (`Running`) is
+    held by the contexts and pipelines that use it: it outlives the program's name, and a new link
+    is theirs at once. A pipeline's stages are linked together at a draw or by a validation.
+  * `glsl_reflection.rs` answers every query of a shader or a program from one list of resources an
+    interface has, whatever the version the call is of.
+  * `glsl_uniforms.rs` takes glUniform's writes and fills a draw's uniforms: one structure of each
+    stage's own, then a copy of each uniform block and of each storage block that is only read,
+    then the vec4s the renderer's own code gathers. The built-in state (`gl_LightSource` and the
+    like) is worked out there.
+  * `glsl_wgsl.rs` joins a program's text to the entry points `shader.rs` writes: attributes,
+    varyings, built-in variables, textures. Either stage may be the renderer's own instead.
+  * `glsl_spirv.rs` writes a SPIR-V entry of one block as GLSL 4.60; control flow and resources past
+    default uniforms fail with the shader's log.
+  * `glsl_compute.rs` dispatches a compute program with uniforms and storage blocks.
+
+  A program's text is written at its first draw, in the stack the adapter gives for that
+  (`bridge.mjs` `deep`). What a program asks that is not drawn is a loss that says why: a texture
+  that is a buffer's, a multisample or a 1D array one, a compared depth but a 2D one,
+  more than sixteen textures, an image, an atomic counter, a storage block that is written or ends
+  where its buffer does, uniforms past 64 KB. Geometry and tessellation shaders are not made.
+  `npm run cdp:language` holds the pixels to the JavaScript's.
 * `bridge.mjs` forwards ring records and normalises direct calls, including calls made
   when the guest ring fills. Aligned batches in the same linear memory are read in place
   for the lifetime of the call. Other batches use scratch. A rejected record stops this path.

@@ -74,6 +74,7 @@ pub fn query(s: &State, key: u32, values: &mut [f64; 16]) -> Option<usize> {
 }
 pub fn coordinate(s: &State) -> bool {
     assembly::fog_input(s)
+        || glsl::reads_fog(s)
         || (s[FLAGS] & (ON | FRAG) != 0 && s[SOURCE] == COORDINATE)
 }
 pub fn key(s: &State) -> u32 {

@@ -74,7 +74,8 @@ export function graphicsThread(open, look, card){
 
 /**
  * A program run to its end with its devices in such a thread: its exit code, what it
- * printed, what the run reported as lost or diverging, the graphics layer's figures, and
+ * printed, what the run reported as lost or diverging, the graphics layer's figures, what drew it
+ * (`by`), and
  * which of `look`'s bytes its device was given and how many draws. The thread outlives the
  * process and may still be at its last frames: `draws` of them and all of `look` are waited for,
  * twenty seconds at most.
@@ -106,7 +107,14 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
         const output = [];
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
             output.push(text));
-        const code = await app.run({ timeoutMs: 100000 });
+        // Asked as it runs: a root let go of answers no more. A look shows what was answered last.
+        let by = '';
+        const asking = setInterval(()=>{
+            const said = app.debug.tables().find((/** @type {any} */ one)=>
+                one.name === 'graphics')?.metrics.drawnBy ?? '';
+            by = /not said/.test(said) ? by : said;
+        }, 2);
+        const code = await app.run({ timeoutMs: 100000 }).finally(()=>clearInterval(asking));
         const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
             layer.name === 'graphics')?.metrics;
         await app.dispose();
@@ -118,7 +126,7 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
             await setTimeout(20);
             given = await saw();
         }
-        return { code, text: output.join(''), divergences, graphics, draws: given.draws,
+        return { code, text: output.join(''), divergences, graphics, by, draws: given.draws,
             seen: given.seen.slice(0, look?.length), given: given.seen.slice(look?.length) };
     }
     finally

@@ -18,6 +18,10 @@
 
 use core::ptr::{read, write};
 
+mod owned;
+mod posts;
+mod waits;
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}

@@ -178,7 +178,7 @@ test('the handler, through the 64-bit trap, is given every pointer past 4 GiB wh
             const setRegisters = (/** @type {Record<string, number>} */ { edx })=>
                 dispatcher.answerHigh(edx >>> 0);
             const entry = guestEntry(sources[c.name], compiled[c.name],
-                { guest: view, setRegisters }, { handler: ()=>{
+                { guest: view, setRegisters, teb: ()=>0x100000 }, { handler: ()=>{
                     throw new Error(`${c.name}: handed to the host`);
                 } });
             dispatcher.register(1, { name: `msvcrt!${c.name}`, ...entry,

@@ -14,13 +14,15 @@ extern crate alloc;
 #[path = "mod.rs"]
 mod shader_language;
 
-use alloc::{rc::Rc, string::String, vec::Vec};
+use alloc::{format, rc::Rc, string::String, vec::Vec};
 use core::fmt::Write;
 use shader_language::heap::{Blocks, Heap};
 use shader_language::link::{link, ActiveBlock, Asked, Program};
 use shader_language::shader::Shader;
 use shader_language::versions::Stage;
-use shader_language::wgsl::{self, Options};
+use shader_language::wgsl::{self, Memory, Options};
+use shader_language::wgsl_blocks::STORAGE_BINDING;
+use shader_language::wgsl_passes::{vertex_registers, GeometryPass};
 use shader_language::{compile, preprocess::VERSIONS};
 
 #[panic_handler]
@@ -197,6 +199,29 @@ fn told(program: &Program, out: &mut String) -> core::fmt::Result {
             writeln!(out, "chooses {} {name} {location} {:?}", stage.name(), one.compatible)?;
         }
     }
+    if let Some([x, y, z]) = program.local_size {
+        writeln!(out, "group {x} {y} {z}")?;
+    }
+    if let Some(one) = &program.geometry {
+        let (from, to) = ((one.input, one.input_vertices), (one.output, one.output_vertices));
+        let (most, times) = (one.max_vertices, one.invocations);
+        writeln!(out, "geometry {} {} {} {} {most} {times}", from.0, from.1, to.0, to.1)?;
+    }
+    let tessellated = &program.tessellated;
+    if let Some(one) = &tessellated.layout {
+        let (spacing, order) = (one.spacing, one.order);
+        writeln!(out, "patch {} {spacing} {order} {} {}", one.mode, one.points, one.vertices)?;
+    }
+    for (stage, all) in [
+        ("geometry", &program.geometry_inputs),
+        ("control", &tessellated.control),
+        ("evaluation", &tessellated.evaluation),
+        ("patch", &tessellated.patch),
+    ] {
+        for one in all {
+            writeln!(out, "fed {stage} {} {} {} {}", one.name, one.ty, one.from, one.to)?;
+        }
+    }
     if let Some(feedback) = &program.feedback {
         writeln!(out, "feedback {} {:?}", feedback.separate, feedback.strides)?;
         for one in &feedback.captured {
@@ -208,12 +233,22 @@ fn told(program: &Program, out: &mut String) -> core::fmt::Result {
 }
 
 fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core::fmt::Result {
-    for stage in [Stage::Vertex, Stage::Fragment] {
+    let fields = wgsl::passed(program, flat, sides);
+    let has = |stage| program.stage(stage).is_some();
+    let between = has(Stage::Geometry) || has(Stage::TessEvaluation);
+    for stage in Stage::ALL {
         if program.stage(stage).is_none() {
             continue;
         }
-        let uniforms = if stage == Stage::Vertex { "vu" } else { "fu" };
-        let options = Options { uniforms, swizzle: &|_| None, subroutine: &|_| None };
+        let options = Options {
+            uniforms: &format!("{}u", wgsl::prefix(stage)),
+            blocks: "glb",
+            storage: Memory::Bound(STORAGE_BINDING),
+            swizzle: &|_| None,
+            geometry: (stage == Stage::Geometry)
+                .then_some(GeometryPass { fields: &fields, limited: has(Stage::TessEvaluation) }),
+            subroutine: &|_| None,
+        };
         let made = match wgsl::write(program, stage, &options) {
             Ok(made) => made,
             Err(message) => {
@@ -221,14 +256,25 @@ fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core
                 continue;
             }
         };
+        if stage == Stage::Vertex && between {
+            for (k, one) in vertex_registers(program).iter().enumerate() {
+                writeln!(out, "register {k} {one}")?;
+            }
+        }
         if stage == Stage::Vertex {
-            for (k, one) in wgsl::passed(program, flat, sides).iter().enumerate() {
+            for (k, one) in fields.iter().enumerate() {
                 writeln!(out, "passed {}i{k}: {} = {}", one.interpolate, one.ty, one.from)?;
             }
         }
-        writeln!(out, "== {}\n{}\n==", stage.name(), made.code)?;
-        for line in &made.initial {
-            writeln!(out, "initial {line}")?;
+        writeln!(out, "== {}\n{}", stage.name(), made.code)?;
+        match &made.entry {
+            Some(entry) => writeln!(out, "\n{entry}\n==")?,
+            None => {
+                writeln!(out, "==")?;
+                for line in &made.initial {
+                    writeln!(out, "initial {line}")?;
+                }
+            }
         }
         if let Some(plan) = &made.plan {
             writeln!(out, "plan {} {:?}", plan.words, plan.draw)?;

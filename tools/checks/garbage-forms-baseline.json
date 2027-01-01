@@ -297,16 +297,10 @@
   "visitRecords: arrow handed over": 1
  },
  "modules/core/src/layers/audio/asi/mp3.js": {
-  "parseFrameHeader: object answered": 1,
-  "scanFrames: object answered": 2
+  "scanFrames: object answered": 1
  },
  "modules/core/src/layers/audio/asi/layer3.js": {
-  "(anonymous): arrow handed over": 1,
-  "codeTree: arrow handed over": 1,
-  "decode: view made": 3,
-  "incompleteTables: arrow handed over": 2,
-  "incompleteTables: spread": 1,
-  "readSideInfo: object answered": 1
+  "make: object answered": 1
  },
  "modules/core/src/system/layout.js": {
   "(anonymous): list answered": 2,
@@ -540,7 +534,6 @@
  },
  "modules/core/src/layers/audio/asi/mp3acm.js": {
   "convert: object answered": 1,
-  "convert: view made": 1,
   "open: object answered": 1
  },
  "modules/core/src/system/small.js": {
@@ -826,6 +819,14 @@
  "modules/core/src/system/seqlock-copy.js": {
   "copyOf: object answered": 1
  },
+ "modules/core/src/layers/audio/output/table.js": {
+  "ringIn: object answered": 1,
+  "slotParts: object answered": 1,
+  "tableViews: object answered": 1,
+  "tableViews: spread": 1,
+  "tableWords: object answered": 1,
+  "writerOf: object answered": 1
+ },
  "modules/core/src/layers/audio/output/mixer.js": {
   "(anonymous): object answered": 1,
   "balance: list answered": 1,
@@ -839,32 +840,21 @@
   "release: arrow handed over": 1,
   "retune: spread": 2
  },
- "modules/core/src/layers/audio/output/table.js": {
-  "ringIn: object answered": 1,
-  "slotParts: object answered": 1,
-  "tableViews: object answered": 1,
-  "tableViews: spread": 1,
-  "tableWords: object answered": 1,
-  "writerOf: object answered": 1
- },
  "modules/core/src/layers/audio/asi/provider.js": {
   "(anonymous): awaited": 1,
   "(anonymous): object answered": 1,
-  "askFor: view made": 1,
   "attribute: object answered": 1,
   "ensureGuestData: arrow handed over": 2,
   "ensureGuestData: spread": 3,
   "finish: awaited": 1,
   "fn: object answered": 1,
-  "handOver: view made": 1,
-  "handler: arrow handed over": 3,
+  "handler: arrow handed over": 2,
   "preference: object answered": 1,
+  "readOn: arrow handed over": 1,
   "readOnce: awaited": 1,
   "readOnce: view made": 1,
-  "regionOf: object answered": 1,
   "regionOf: view made": 2,
   "release: key taken off": 1,
-  "takeFrame: view made": 1,
   "writeTable: arrow handed over": 1
  },
  "modules/core/src/layers/audio/module.js": {
@@ -3410,10 +3400,10 @@
   "keptState: spread": 5
  },
  "modules/core/src/layers/graphics/d3d10/render.js": {
-  "(anonymous): arrow handed over": 13,
+  "(anonymous): arrow handed over": 11,
   "(anonymous): awaited": 9,
-  "(anonymous): list answered": 14,
-  "(anonymous): object answered": 10,
+  "(anonymous): list answered": 11,
+  "(anonymous): object answered": 7,
   "(anonymous): spread": 11,
   "(anonymous): view made": 2,
   "backingMade: spread": 1,
@@ -3426,11 +3416,10 @@
   "bufferCopyHere: arrow handed over": 1,
   "bufferMerged: arrow handed over": 1,
   "bufferViewBinding: object answered": 3,
-  "buildPipeline: arrow handed over": 8,
+  "buildPipeline: arrow handed over": 5,
   "buildPipeline: awaited": 2,
   "buildPipeline: object answered": 1,
-  "buildPipeline: spread": 11,
-  "buildPipeline: taken apart": 1,
+  "buildPipeline: spread": 3,
   "builtCompute: empty default": 1,
   "bytesOf: view made": 1,
   "carriedCopy: arrow handed over": 1,
@@ -3438,8 +3427,6 @@
   "clearUnorderedAccessView: spread": 2,
   "clearUnorderedAccessView: view made": 1,
   "clearedUnkept: arrow handed over": 1,
-  "colourTarget: object answered": 1,
-  "colourTarget: spread": 1,
   "computeFor: empty default": 1,
   "computeLinked: arrow handed over": 1,
   "computeLinked: spread": 1,
@@ -3468,7 +3455,6 @@
   "earlyDepthOf: object answered": 1,
   "earlyDepthOf: spread": 2,
   "endOcclusion: key taken off": 1,
-  "face: object answered": 1,
   "generateMips: arrow handed over": 1,
   "gridOf: list answered": 1,
   "guestMappedSoon: arrow handed over": 1,
@@ -3495,7 +3481,6 @@
   "mergeBehind: arrow handed over": 2,
   "mipShader: spread": 1,
   "packedFormatOf: spread": 1,
-  "part: arrow handed over": 2,
   "pipelinesOf: spread": 1,
   "placeholdersMade: object answered": 1,
   "presentedOf: spread": 2,
@@ -3524,9 +3509,6 @@
   "surfaceOver: object answered": 1,
   "texelsForGpu: object answered": 4,
   "texelsForGpu: view made": 1,
-  "textOnDemand: arrow handed over": 1,
-  "textOnDemand: object answered": 1,
-  "textOnDemand: spread": 1,
   "textureFor: spread": 1,
   "translationOf: arrow handed over": 4,
   "translationOf: taken apart": 1,
@@ -3536,14 +3518,10 @@
   "updateBuffer: arrow handed over": 1,
   "updateTexture: arrow handed over": 1,
   "upload: view made": 1,
-  "vertexLayouts: arrow handed over": 4,
-  "vertexLayouts: empty default": 1,
-  "vertexLayouts: object answered": 1,
-  "vertexLayouts: spread": 2,
-  "vertexPullOf: arrow handed over": 6,
-  "vertexPullOf: object answered": 1,
-  "vertexPullOf: spread": 1,
   "viewOf: spread": 2,
+  "withText: arrow handed over": 1,
+  "withText: object answered": 1,
+  "withText: spread": 1,
   "withoutPromise: spread": 1,
   "workGroups: arrow handed over": 1,
   "writes: arrow handed over": 1
@@ -8720,15 +8698,12 @@
  },
  "modules/core/src/layers/win32/msvcrt/functions.js": {
   "closeStreams: arrow handed over": 1,
-  "cutShort: object answered": 1,
-  "cutShort: spread": 1,
   "expand: arrow handed over": 1,
   "handler: spread": 1,
   "plain: spread": 2,
   "printStyle: spread": 1,
   "printed: spread": 2,
   "printers: object answered": 1,
-  "tables: object answered": 1,
   "varargsAt: arrow handed over": 1
  },
  "modules/core/src/layers/win32/msvcrt/second-names.js": {
@@ -8831,10 +8806,10 @@
   "write: arrow handed over": 1
  },
  "modules/core/src/layers/win32/msvcrt/ucrtbase.js": {
-  "(anonymous): arrow handed over": 7,
+  "(anonymous): arrow handed over": 11,
   "(anonymous): list answered": 4,
   "(anonymous): spread": 1,
-  "handler: arrow handed over": 18,
+  "handler: arrow handed over": 14,
   "handler: spread": 3,
   "pointersAt: arrow handed over": 1,
   "widened: object answered": 1
@@ -10657,6 +10632,15 @@
   "exitVolume: spread": 1,
   "receivedVolume: arrow handed over": 1
  },
+ "modules/core/src/host/screen.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): object answered": 2,
+  "ask: arrow handed over": 3,
+  "exitFullscreen: arrow handed over": 1,
+  "keepScreenAwake: object answered": 1,
+  "letGo: arrow handed over": 1,
+  "requestFullscreen: arrow handed over": 2
+ },
  "modules/core/src/host/remote.js": {
   "(anonymous): arrow handed over": 4,
   "(anonymous): key taken off": 1,
@@ -10750,31 +10734,14 @@
   "start: spread": 5,
   "withOwn: awaited": 1
  },
- "modules/core/src/host/create.js": {
-  "changed: arrow handed over": 1,
-  "keepIdle: arrow handed over": 1,
-  "openHost: arrow handed over": 1,
-  "openHost: object answered": 2,
-  "whenDetached: empty default": 1
- },
  "modules/core/src/host/speaker.js": {
   "(anonymous): arrow handed over": 1,
   "audioOptions: object answered": 1,
   "load: awaited": 1,
   "openSpeaker: empty default": 1,
-  "openSpeaker: object answered": 1,
   "status: object answered": 3,
   "suspend: arrow handed over": 1,
   "wake: arrow handed over": 1
- },
- "modules/core/src/host/screen.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): object answered": 2,
-  "ask: arrow handed over": 3,
-  "exitFullscreen: arrow handed over": 1,
-  "keepScreenAwake: object answered": 1,
-  "letGo: arrow handed over": 1,
-  "requestFullscreen: arrow handed over": 2
  },
  "modules/core/src/layers/filesystem/internal/iso/build.js": {
   "(anonymous): arrow handed over": 1,

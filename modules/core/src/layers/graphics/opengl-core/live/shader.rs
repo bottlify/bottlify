@@ -8,13 +8,20 @@
 // spliced into WGSL. Registers have numeric names and literals are parsed
 // into the uniform gather list. Build the interface while emitting each stage.
 use super::*;
+use alloc::{boxed::Box, format, string::String, vec::Vec};
+use shader_language::wgsl::texture_type;
 
 struct Shader<'a> {
     state: &'a State,
     slots: &'a mut [u32],
-    code: &'a mut [u8],
-    at: usize,
+    code: String,
     count: usize,
+    /// How a vec4 of the gather list is read, up to its number.
+    uniforms: &'static str,
+    /// What the uniforms start with where a program of GLSL has its own: the structure's head.
+    head: String,
+    /// The sampler of a program of GLSL each texture slot is, where it is one's.
+    names: [Option<usize>; TEXTURES],
     line: u32,
     fp_fog: Option<u32>,
 }
@@ -23,10 +30,7 @@ trait Token {
 }
 impl Token for &str {
     fn put(self, w: &mut Shader) -> Option<()> {
-        w.code
-            .get_mut(w.at..w.at + self.len())?
-            .copy_from_slice(self.as_bytes());
-        w.at += self.len();
+        w.code.push_str(self);
         Some(())
     }
 }
@@ -35,8 +39,7 @@ impl Token for usize {
         if self >= 10 {
             (self / 10).put(w)?;
         }
-        *w.code.get_mut(w.at)? = b'0' + (self % 10) as u8;
-        w.at += 1;
+        w.code.push((b'0' + (self % 10) as u8) as char);
         Some(())
     }
 }
@@ -48,6 +51,43 @@ include!("glsl_wgsl.rs");
 
 // Of a sampled unit's word: what samples it takes a comparison, where the texture asks for one.
 pub(super) const COMPARES: u32 = 128;
+/// The unit is said in the word, be it 0: a sampler of GLSL's.
+pub(super) const NAMED: u32 = 64;
+
+/// Where a word has what its texture is, as `texture::binding` numbers that.
+pub(super) const TARGET: u32 = 28;
+
+pub(super) fn target(word: u32) -> usize {
+    (word >> TARGET) as usize
+}
+
+/// What numbers a sampler reads (`texels::numbers`), past the key too.
+pub(super) const NUMBERS: u32 = 26;
+
+pub(super) fn numbers(word: u32) -> u32 {
+    word >> NUMBERS & 3
+}
+
+pub(super) fn unit_of(slot: usize, word: u32) -> usize {
+    if word & 0x7c == 0 { slot } else { (word >> 2 & 15) as usize }
+}
+
+/// A shadow sampler of GLSL's.
+pub(super) fn shadow(word: u32) -> bool {
+    word & (NAMED | COMPARES) == NAMED | COMPARES
+}
+
+/// What a pipeline is made for of the texture at a unit, which a slot's word says above 8 bits.
+pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
+    if shadow(word) {
+        // It compares whatever the texture's mode is, as GL leaves that open.
+        return texture::COMPARE_KEY;
+    }
+    if texture::numbers(s, s[texture::binding(unit, target(word))] as usize) != numbers(word) {
+        return 0;
+    }
+    texture::sample_key(s, unit, target(word), word & COMPARES != 0)
+}
 
 fn index(name: &str, prefix: &str, max: usize) -> Option<usize> {
     let n: usize = name.strip_prefix(prefix)?.strip_suffix(']')?.parse().ok()?;
@@ -89,7 +129,7 @@ impl Shader<'_> {
     }
     fn uniform(&mut self, src: usize, stride: u32) -> Option<()> {
         let k = self.slot([src as u32, stride, 0, 0, 0])?;
-        add!(self, "u[", k, "]");
+        add!(self, self.uniforms, k, "]");
         Some(())
     }
     fn matrix(&mut self, src: usize) -> Option<()> {
@@ -135,23 +175,25 @@ impl Shader<'_> {
     // A unit a depth may be compared in as it is read: whether it is now.
     fn shadow(&mut self, k: usize, logical: usize) -> Option<bool> {
         self.unit(k, logical, false, COMPARES)?;
-        Some(self.slots[640 + k] >> 8 & texture::COMPARE_KEY != 0)
+        Some(self.slots[TEXTURES_AT + k] >> 8 & texture::COMPARE_KEY != 0)
     }
     fn unit(&mut self, k: usize, logical: usize, cube: bool, compares: u32) -> Option<()> {
-        let kind = if cube { 2 } else { 1 };
-        if self.slots[640 + k] != 0 && self.slots[640 + k] & (3 | COMPARES) != kind | compares {
+        let kind = 1 | (cube as u32) << TARGET | compares;
+        let was = self.slots[TEXTURES_AT + k];
+        let taken = was != 0 && was & (15 << TARGET | 1 | COMPARES) != kind;
+        if taken || self.names[k].is_some() {
             return None;
         }
-        let key = texture::sample_key(self.state, logical, cube, compares != 0);
+        let key = key(self.state, logical, kind);
         let high = if logical >= 8 { (logical as u32) << 2 } else { 0 };
-        self.slots[640 + k] = kind | high | compares | (key << 8);
+        self.slots[TEXTURES_AT + k] = kind | high | (key << 8);
         if key != 0 {
             add!(self, "channels", k, "(");
         }
         Some(())
     }
     fn sampled(&mut self, k: usize) -> Option<()> {
-        if self.slots[640 + k] >> 8 != 0 {
+        if self.slots[TEXTURES_AT + k] >> 8 & texture::KEY_BITS != 0 {
             add!(self, ")");
         }
         Some(())
@@ -234,7 +276,7 @@ impl Shader<'_> {
         if let Ok(value) = name.parse::<f32>() {
             let v = value.to_bits();
             let k = self.slot([0, v, v, v, v])?;
-            add!(self, "u[", k, "]");
+            add!(self, self.uniforms, k, "]");
             return Some(());
         }
         let (base, mask) = split_mask(name);
@@ -317,7 +359,7 @@ impl Shader<'_> {
                 }
                 let k = self.slot(data)?;
                 *names.get_mut(n)? = name.trim();
-                add!(self, "let r", n, "=u[", k, "];\n");
+                add!(self, "let r", n, "=", self.uniforms, k, "];\n");
                 n += 1;
                 continue;
             }
@@ -584,9 +626,9 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 base,
                 "u+6u*i;",
                 r#"
-        let p=u[b+3u];
-        let cone=u[b+4u];
-        let controls=u[b+5u];
+        let p="#, self.uniforms, r#"b+3u];
+        let cone="#, self.uniforms, r#"b+4u];
+        let controls="#, self.uniforms, r#"b+5u];
         var l=unitVec(p.xyz);
         var scale=1.;
         if(p.w!=0.){
@@ -600,10 +642,13 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             scale*=select(power(max(0.,facing),cone.w),0.,facing<controls.x);
         }
         let cosine=max(dot(l,n),0.);
-        total+=scale*(u[b].rgb*a.rgb+cosine*u[b+1u].rgb*d.rgb);
+        total+=scale*("#, self.uniforms, r#"b].rgb*a.rgb+cosine*"#, self.uniforms,
+                r#"b+1u].rgb*d.rgb);
         if(cosine>0.){
             let halfway=unitVec(l+viewer);
-            shine+=scale*power(max(0.,dot(n,halfway)),exponent)*u[b+2u].rgb*spec.rgb;
+            shine+=scale*power(max(0.,dot(n,halfway)),exponent)*"#,
+                self.uniforms,
+                r#"b+2u].rgb*spec.rgb;
         }
     }
 "#
@@ -701,10 +746,14 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         if self.state[PIPE + 7] & raster::PIXELS != 0 {
             return self.pixels();
         }
-        add!(self, "diagnostic(off,derivative_uniformity);\nstruct Attr{");
-        let program = glsl::active(self.state);
-        let glsl_v = program.is_some_and(|e| e.units[0] != 0);
-        let glsl_f = program.is_some_and(|e| e.units[1] != 0);
+        add!(self, "diagnostic(off,derivative_uniformity);\n");
+        let program = self.language()?;
+        let program = program.as_ref();
+        let glsl_v = program.is_some_and(|one| one.vertex.is_some());
+        let glsl_f = program.is_some_and(|one| one.fragment.is_some());
+        let whole = program.filter(|one| one.whole());
+        let asks = |name| program.is_some_and(|one| one.asks(name));
+        add!(self, "struct Attr{");
         let fixed_v = !glsl_v && vp.is_empty();
         let fixed_f = !glsl_f && fp.is_empty();
         let mut loc = 0usize;
@@ -718,36 +767,48 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         if loc == 0 || glsl_v {
             add!(self, "@builtin(instance_index) instance:u32,");
         }
-        add!(
-            self,
-            "}\nstruct Link{@builtin(position) position:vec4f,@location(0) ",
-            if self.state[FLAGS] & FLAT != 0 {
-                "@interpolate(flat) "
-            } else {
-                ""
-            },
-            "color:vec4f,"
-        );
-        for i in 0..8 {
-            add!(self, "@location(", i + 1, ") t", i, ":vec4f,");
+        add!(self, "}\nstruct Link{@builtin(position) position:vec4f,");
+        if let Some(one) = whole {
+            for (k, field) in one.fields.iter().enumerate() {
+                add!(self, "@location(", k, ") ", field.interpolate, "i", k, ":", &*field.ty, ",");
+            }
+        } else {
+            add!(
+                self,
+                "@location(0) ",
+                if self.state[FLAGS] & FLAT != 0 {
+                    "@interpolate(flat) "
+                } else {
+                    ""
+                },
+                "color:vec4f,"
+            );
+            for i in 0..8 {
+                add!(self, "@location(", i + 1, ") t", i, ":vec4f,");
+            }
         }
-        let planes = if fixed_v || vp.contains("ARB_position_invariant") {
+        // A shader is clipped by the distances it writes, or by those of the vertex it writes for
+        // them; one that writes neither leaves them undefined (2.1 section 2.12).
+        let clips = program.filter(|one| one.clips());
+        let planes = if fixed_v || vp.contains("ARB_position_invariant") || clips.is_some() {
             self.state[generation::MASK]
         } else {
             0
         };
         if planes != 0 {
-            add!(self, "@location(14) clipLow:vec4f,");
+            let at = whole.map_or(14, |one| one.fields.len());
+            add!(self, "@location(", at, ") clipLow:vec4f,");
             if planes & 48 != 0 {
-                add!(self, "@location(15) clipHigh:vec2f,");
+                add!(self, "@location(", at + 1, ") clipHigh:vec2f,");
             }
         }
         let lit = fixed_v && lighting::active(self.state);
         let back = lit && lighting::two(self.state);
         let shine = lit && lighting::separate(self.state);
         let sum = self.state[FLAGS] & COLOR_SUM != 0;
-        let extra = (!shine && (sum || fp.contains("fragment.color.secondary")))
-            || vp.contains("result.color.secondary");
+        let second = fp.contains("fragment.color.secondary") || asks("gl_SecondaryColor");
+        let extra = whole.is_none()
+            && ((!shine && (sum || second)) || vp.contains("result.color.secondary"));
         let qualifier = if self.state[FLAGS] & FLAT != 0 {
             "@interpolate(flat) "
         } else {
@@ -767,7 +828,9 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         }
         let fog = self.state[FLAGS] & fog::ON != 0 && fixed_f;
         let writes_coord = vp.contains("result.fogcoord");
-        let raw = fp.contains("fragment.fogcoord") || fp.contains("ARB_fog_");
+        let raw = fp.contains("fragment.fogcoord")
+            || fp.contains("ARB_fog_")
+            || asks("gl_FogFragCoord");
         if fog || raw {
             add!(self, "@location(9) fog:f32,");
         }
@@ -786,13 +849,18 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             },
             ")->Link{var o:Link;\n"
         );
-        if extra {
+        if extra && !glsl_v {
             add!(self, "o.extra=");
             self.attr(4)?;
             add!(self, ";");
         }
-        if glsl_v {
-            self.glsl_step(0)?;
+        if let Some(one) = program.filter(|_| glsl_v) {
+            if extra {
+                let written = one.vertex_writes("gl_FrontSecondaryColor");
+                let second = if written { "vgl_FrontSecondaryColor;" } else { "vec4f(0.);" };
+                add!(self, "o.extra=", second);
+            }
+            self.language_vertex(one)?;
         } else if !vp.is_empty() {
             add!(self, "o.color=");
             self.uniform(COLOR, 1)?;
@@ -895,11 +963,19 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             }
         }
         if planes != 0 {
-            add!(self, "let clipEye=");
-            self.matrix(MV)?;
-            add!(self, "*");
-            self.attr(0)?;
-            add!(self, ";o.clipLow=vec4f(1.);");
+            let written = clips.is_some_and(|one| one.vertex_writes("gl_ClipDistance"));
+            if !written {
+                add!(self, "let clipEye=");
+                if clips.is_some() {
+                    add!(self, "vgl_ClipVertex;");
+                } else {
+                    self.matrix(MV)?;
+                    add!(self, "*");
+                    self.attr(0)?;
+                    add!(self, ";");
+                }
+            }
+            add!(self, "o.clipLow=vec4f(1.);");
             if planes & 48 != 0 {
                 add!(self, "o.clipHigh=vec2f(1.);");
             }
@@ -911,19 +987,27 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                     self,
                     if k < 4 { "o.clipLow[" } else { "o.clipHigh[" },
                     k % 4,
-                    "]=dot(clipEye,"
+                    "]="
                 );
+                if written {
+                    add!(self, "vgl_ClipDistance[", k, "];");
+                    continue;
+                }
+                add!(self, "dot(clipEye,");
                 self.uniform(generation::CLIP + k * 4, 1)?;
                 add!(self, ");");
             }
         }
-        if fog && !fixed_v && !writes_coord {
+        if fog && !fixed_v && !writes_coord && !glsl_v {
             // A vertex program that exports no fog coordinate leaves full visibility.
             add!(self, "o.fog=1.;");
         } else if fog || raw {
             add!(self, "let pFog=");
             self.uniform(fog::PARAM, 1)?;
-            if writes_coord {
+            if let Some(one) = program.filter(|_| glsl_v) {
+                let written = one.vertex_writes("gl_FogFragCoord");
+                add!(self, ";let cFog=", if written { "vgl_FogFragCoord;" } else { "0.;" });
+            } else if writes_coord {
                 add!(self, ";let cFog=fogResult.x;");
             } else if !vp.is_empty() {
                 add!(self, ";let cFog=pFog.w;");
@@ -969,7 +1053,10 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             self.uniform(raster::POINT, 1)?;
             add!(self, ";let limits=");
             self.uniform(raster::DISTANCE, 1)?;
-            if self.state[PIPE + 7] & 16 != 0 && vp.contains("result.pointsize") {
+            let sized = program.is_some_and(|one| one.vertex_writes("gl_PointSize"));
+            if sized && self.state[PIPE + 7] & 16 != 0 {
+                add!(self, ";let size=vgl_PointSize;");
+            } else if self.state[PIPE + 7] & 16 != 0 && vp.contains("result.pointsize") {
                 add!(self, ";let size=pointResult.x;");
             } else if self.state[PIPE + 7] & 32 != 0 {
                 add!(self, ";let pe=");
@@ -997,7 +1084,9 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             );
         }
         add!(self, "return o;}\n");
-        let outputs = self.fragment_header(back)?;
+        let facing = program.is_some_and(|one| one.faces());
+        let depth = program.is_some_and(|one| one.fragment_reads("gl_FragDepth"));
+        let outputs = self.fragment_header(back, facing, depth)?;
         if back {
             add!(
                 self,
@@ -1032,13 +1121,14 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             }
             add!(
                 self,
-                "u32(v.position.y))&31u;let maskWord=u[",
+                "u32(v.position.y))&31u;let maskWord=",
+                self.uniforms,
                 base,
                 "u+(sy>>1u)][(sy&1u)*2u+(sx>>4u)];if((u32(maskWord)&(1u<<(sx&15u)))==0u){discard;}"
             );
         }
-        if glsl_f {
-            self.glsl_step(1)?;
+        if let Some(one) = program.filter(|_| glsl_f) {
+            self.language_fragment(one)?;
         } else if !fp.is_empty() {
             self.arb(fp, true)?;
             add!(self, "col=clamp(col,vec4f(0.),vec4f(1.));");
@@ -1107,34 +1197,39 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 _ => return None,
             }
         }
-        self.finish_fragment(outputs, program)
+        self.finish_fragment(outputs, program.filter(|_| glsl_f), depth)
     }
 
-    fn fragment_header(&mut self, back: bool) -> Option<usize> {
+    fn fragment_header(&mut self, back: bool, facing: bool, depth: bool) -> Option<usize> {
         let outputs = self.state[framebuffer::OUTPUTS] as usize;
-        if outputs > 1 {
+        if outputs > 1 || depth {
             add!(self, "struct Colors{");
-            for i in 0..outputs {
-                add!(self, "@location(", i, ")c", i, ":vec4f,");
+            for i in 0..outputs.max(1) {
+                let ty = self.colour_type(i);
+                add!(self, "@location(", i, ")c", i, ":", ty, ",");
             }
-            add!(self, "}\n");
+            add!(self, if depth { "@builtin(frag_depth) depth:f32}\n" } else { "}\n" });
         }
         add!(
             self,
             "@fragment fn fragmentMain(",
             if back {
                 "inputLink:Link,@builtin(front_facing) front:bool"
+            } else if facing {
+                "v:Link,@builtin(front_facing) front:bool"
             } else {
                 "v:Link"
             },
-            if outputs > 1 {
-                ")->Colors"
-            } else {
-                ")->@location(0) vec4f"
-            },
+            ")->",
+            if outputs > 1 || depth { "Colors" } else { "@location(0) " },
+            if outputs > 1 || depth { "" } else { self.colour_type(0) },
             "{var col=vec4f(0.,0.,0.,1.);\n"
         );
         Some(outputs)
+    }
+
+    fn colour_type(&self, k: usize) -> &'static str {
+        ["vec4f", "vec4u", "vec4i"][framebuffer::numbers(self.state, k) as usize]
     }
 
     fn pixels(&mut self) -> Option<()> {
@@ -1156,7 +1251,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         );
         self.uniform(raster::POINT, 1)?;
         add!(self, if copy { ".x,1.));}" } else { ".x,1.),color);}" });
-        let outputs = self.fragment_header(false)?;
+        let outputs = self.fragment_header(false, false, false)?;
         if copy {
             add!(self,
                 "let p=vec2u(v.position.xy)-vec2u(lookup[0],lookup[1]);",
@@ -1184,12 +1279,15 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             self.uniform(fog::COLOUR, 1)?;
             add!(self, ".rgb,col.rgb,amount),col.a);");
         }
-        self.finish_fragment(outputs, None)
+        self.finish_fragment(outputs, None, false)
     }
 
-    fn finish_fragment(&mut self, outputs: usize, program: Option<&glsl::Executable>) -> Option<()> {
+    fn finish_fragment(
+        &mut self, outputs: usize, program: Option<&Language>, depth: bool,
+    ) -> Option<()> {
         add!(self, "return ");
-        if outputs > 1 {
+        let several = outputs > 1 || depth;
+        if several {
             add!(self, "Colors(");
         }
         for k in 0..outputs.max(1) {
@@ -1197,44 +1295,62 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 add!(self, ",");
             }
             let slot = (self.state[framebuffer::SLOTS] >> (2 * k)) & 3;
-            if let Some(exe) = program.filter(|e| slot != 0 && e.has_outputs()) {
-                self.fragment_color(exe, slot as usize)?;
-            } else {
-                add!(self, "col");
+            let numbers = framebuffer::numbers(self.state, k);
+            match program.filter(|_| slot != 0 || numbers != texels::FLOATS) {
+                Some(one) => self.fragment_color(one.exe, slot as usize, numbers)?,
+                None => add!(self, "col"),
             }
         }
-        if outputs > 1 {
+        if depth {
+            add!(self, ",clamp(fgl_FragDepth,0.,1.)");
+        }
+        if several {
             add!(self, ")");
         }
-        add!(self, ";");
-        add!(
-            self,
-            "}\n@group(0) @binding(0) var<uniform> u:array<vec4f,",
-            self.count,
-            ">;\n"
-        );
-        for k in 0..8 {
-            let kind = self.slots[640 + k] & 3;
-            let compared = self.slots[640 + k] >> 8 & texture::COMPARE_KEY != 0;
-            if kind != 0 {
+        add!(self, ";}\n");
+        let head = core::mem::take(&mut self.head);
+        if head.is_empty() {
+            add!(self, "@group(0) @binding(0) var<uniform> u:array<vec4f,", self.count, ">;\n");
+        } else {
+            add!(self, &*head, "a:array<vec4f,", self.count,
+                ">}\n@group(0) @binding(0) var<uniform> u:Draw;\n");
+        }
+        for k in 0..TEXTURES {
+            let word = self.slots[TEXTURES_AT + k];
+            let compared = word >> 8 & texture::COMPARE_KEY != 0;
+            if word != 0 {
+                let own = self.names[k].zip(program);
+                let (texture, sampler, name) = match own {
+                    Some((name, _)) => ("glt", "gls", name),
+                    None => ("t", "s", k),
+                };
+                let ty = match own {
+                    Some((name, one)) => texture_type(&one.exe.linked.samplers[name].texture),
+                    None => match (compared, target(word)) {
+                        (true, _) => "texture_depth_2d",
+                        (_, 1) => "texture_cube<f32>",
+                        _ => "texture_2d<f32>",
+                    }.into(),
+                };
                 add!(
                     self,
                     "@group(0) @binding(",
                     1 + 2 * k,
-                    ") var t",
-                    k,
-                    if compared { ":texture_depth_" } else { ":texture_" },
-                    if kind == 2 { "cube" } else { "2d" },
-                    if compared { "" } else { "<f32>" },
+                    ") var ",
+                    texture,
+                    name,
+                    ":",
+                    &*ty,
                     ";\n@group(0) @binding(",
                     2 + 2 * k,
-                    ") var s",
-                    k,
+                    ") var ",
+                    sampler,
+                    name,
                     if compared { ":sampler_comparison;\n" } else { ":sampler;\n" }
                 );
-                let key = (self.slots[640 + k] >> 8) 
+                let key = word >> 8 & texture::KEY_BITS
                     & !(texture::DEPTH_KEY | texture::COMPARE_KEY);
-                if key != 0 {
+                if key != 0 && own.is_none() {
                     let source = ["c.r", "c.g", "c.b", "c.a", "0.", "1."];
                     add!(self, "fn channels", k, "(c:vec4f)->vec4f{return vec4f(");
                     for i in 0..4 {
@@ -1245,52 +1361,76 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 }
             }
         }
-        self.slots[648] = self.count as u32;
+        self.slots[COUNT_AT] = self.count as u32;
         Some(())
     }
 }
 
 // Input in the scratch area is disposable and never aliases guest memory.
-unsafe fn clean<'a>(p: *mut u8, len: usize) -> Option<&'a str> {
-    let bytes = core::slice::from_raw_parts_mut(p, len);
+/// An ARB program's text without its comments.
+unsafe fn clean(at: u32, len: u32) -> Option<String> {
+    if len == 0 {
+        return Some(String::new());
+    }
+    let mut text = core::slice::from_raw_parts(at as *const u8, len as usize).to_vec();
     let mut comment = false;
-    for b in bytes.iter_mut() {
-        if *b == b'#' {
-            comment = true;
-        }
-        if *b == b'\n' || *b == b'\r' {
-            comment = false;
+    for b in text.iter_mut() {
+        match *b {
+            b'#' => comment = true,
+            b'\n' | b'\r' => comment = false,
+            _ => {}
         }
         if comment || *b == 0 {
             *b = b' ';
         }
     }
-    core::str::from_utf8(bytes).ok()
+    String::from_utf8(text).ok()
 }
 
-// 64 KiB each for two program sources and the generated module. The last
-// 649 words use the same gather layout as the original replay path.
+// What a pipeline's draws gather: 128 slots of five words, a word of each texture bound, the vec4s
+// of these and those of a program of GLSL before them. After it, for the adapter: where the text
+// is, and the text itself for `link_over`.
+pub const TEXTURES_AT: usize = 128 * 5;
+/// The textures a pipeline binds: all a stage may read by GL_MAX_TEXTURE_IMAGE_UNITS.
+pub const TEXTURES: usize = 16;
+pub const COUNT_AT: usize = TEXTURES_AT + TEXTURES;
+pub const LEAD_AT: usize = COUNT_AT + 1;
+const TEXT_AT: usize = LEAD_AT + 1;
+const SLOT_WORDS: usize = TEXT_AT + 2;
+
+/// The text of the state's pipeline, `slots` filled for its draws: its length, or an error below.
 #[no_mangle]
-pub unsafe extern "C" fn link(state: *const State, scratch: *mut u8, vs: usize, fs: usize) -> i32 {
-    if vs > 65536 || fs > 65536 {
-        return -1;
-    }
-    let slots = core::slice::from_raw_parts_mut(scratch.add(196608) as *mut u32, 649);
+pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
+    let slots = core::slice::from_raw_parts_mut(slots, SLOT_WORDS);
     slots.fill(0);
     let mut w = Shader {
         state: &*state,
         slots,
-        code: core::slice::from_raw_parts_mut(scratch.add(131072), 65536),
-        at: 0,
+        code: String::new(),
         count: 0,
+        uniforms: "u[",
+        head: String::new(),
+        names: [None; TEXTURES],
         line: 2,
         fp_fog: None,
     };
-    let (Some(v), Some(f)) = (clean(scratch, vs), clean(scratch.add(65536), fs)) else {
+    let [vs, vs_len, fs, fs_len] = [0, 1, 2, 3].map(|k| w.state[assembly::SOURCES + k]);
+    let (Some(v), Some(f)) = (clean(vs, vs_len), clean(fs, fs_len)) else {
         return -3;
     };
-    if w.build(v, f).is_none() {
+    if w.build(&v, &f).is_none() {
         return -(w.line as i32);
     }
-    w.at as i32
+    let Shader { slots, code, .. } = w;
+    let size = code.len() as i32;
+    slots[LEAD_AT] = glsl::lead(&*state);
+    slots[TEXT_AT] = code.as_ptr() as u32;
+    slots[TEXT_AT + 1] = Box::into_raw(Box::new(code)) as u32;
+    size
+}
+
+/// Gives back the text `link` made.
+#[no_mangle]
+pub unsafe extern "C" fn link_over(text: *mut String) {
+    drop(Box::from_raw(text));
 }

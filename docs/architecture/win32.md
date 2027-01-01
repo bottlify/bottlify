@@ -284,10 +284,12 @@ sequenceDiagram
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
-  initialisation, SLists, the heap's small blocks (up to 1 KiB; the caches
+  initialisation, SLists, the heap's small blocks (up to 4 KiB; the caches
   they come from are filled by [Rust](../../modules/core/src/layers/win32/kernel32/heap-rust/lib.rs)
-  over the run's memory), and events,
-  mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
+  over the run's memory) and its freed blocks up to 1 MiB, which wait on a shelf of their heap for
+  the next of their size ([long-blocks-guest.js](../../modules/core/src/layers/win32/kernel32/long-blocks-guest.js):
+  ten megabytes a heap at most, the arena's again after ten seconds untouched or once it has no
+  other room), and events, mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
   SetEvent and ResetEvent change it and a wait on it alone (WaitForSingleObject,
   WaitForMultipleObjects of one handle, and their Ex forms) takes a signalled one with
   `lock cmpxchg`, and a poll of one that is not
@@ -307,9 +309,10 @@ sequenceDiagram
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
   changes its count there, and the host sees whether the cursor shows by it as its next turn begins, before
   the page goes on: a cursor hidden and shown again in between is told of to no one. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
-  written with the run's own as the foreground moves. PeekMessage of a whole queue answers there while the thread's word says the queue is
-  empty: the host says so after a look that found nothing, and takes it back at anything that may
-  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown
+  written with the run's own as the foreground moves. PeekMessage that names no window answers there while the thread's word says the queue
+  is empty: the host says so after a look that found nothing or took the last message, and takes it back at anything that may
+  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown.
+  While a timer is set the word holds till the moment it is due, which the guest tells by `rdtsc`
   ([`user-words.js`](../../modules/core/src/layers/win32/user32/user-words.js)). Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
   build ([`core/scripts/guest-code/`](../../modules/core/scripts/guest-code/)): the compiled bytes sit beside the source as `*.x86.js`. The
   JavaScript stays the host's handler and the reference a test holds the x86 to, and

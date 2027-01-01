@@ -29,15 +29,28 @@ import { SHOWN_BYTES, openShown } from './shown.js';
 /** The screen's devices lost within this time before no other is asked for. Chosen. */
 const DEVICES_LOST = 3;
 const DEVICES_LOST_MS = 60000;
+/** A program is faster than its display where its frames come at less than this much of a refresh:
+ * one that keeps to the display comes now and then a little sooner. Chosen. */
+const FASTER = 0.85;
+/** How much of a refresh after one picture of such a program the next goes. Chosen. */
+const SOONER = 0.9;
+/** The thread's own clock. */
+const TIMER = { now: ()=>performance.now(),
+    after: (/** @type {() => void} */ then, /** @type {number} */ ms)=>void setTimeout(then, ms) };
+/** Frames further apart than this, in milliseconds, are a pause. */
+const SLOWEST_MS = 100;
 
 /**
  * @param {{ scope: any, opened: () => Promise<{ run: RunMemory, device: any }>,
  *     tell: (method: string, args: any[]) => void, clockAt?: ClockAt,
- *     tryCanvas: (width: number, height: number) => any, keptCanvas?: any }} options
+ *     tryCanvas: (width: number, height: number) => any, keptCanvas?: any,
+ *     timer?: typeof TIMER }} options
  *     `scope` the worker's, whose message brings the canvas, but where the run before left it
  *     (`keptCanvas`); `tell`, to the engine's `screen`
  */
-export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas = null }){
+export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas = null,
+    timer = TIMER })
+{
     /** @type {(canvas: any) => void} */
     let give = ()=>{};
     /** @type {Promise<any>} */
@@ -109,6 +122,48 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         waiting = 0;
         newest.forEach(showOne);
     };
+    /** The run's frame clock: every frame presented is in it, seen or not.
+     * @type {{ tick: (at: number) => void } | null} */
+    let frameClock = null;
+    /** How long a refresh of the page's display is, as the page measured it; 0 until it has. */
+    let refresh = 0;
+    /** How far apart frames come, of late, and when the last one did. */
+    let apart = SLOWEST_MS;
+    let cameAt = 0;
+    /** When the canvas was given a picture last, and whether the next one waits for its time. */
+    let shownAt = 0;
+    let timed = false;
+    /**
+     * Whether a frame presented now is shown as its task ends. A program no faster than its
+     * display has each of them so. Of a faster one's most would never be seen, and each cost a
+     * copy of the screen: one a refresh is shown, the newest, as its time comes. Shown a little
+     * sooner than a refresh, so that none passes without one. A page shown by bitmaps takes them
+     * at its own pace (`shown-bitmaps.js`).
+     * @param {number} now
+     */
+    const atOnce = now=>apart >= refresh * FASTER || now - shownAt >= refresh * SOONER
+        || portOf(kept) !== null;
+    const inTime = ()=>{
+        timed = false;
+        if (waiting > 0)
+        {
+            shownAt = timer.now();
+            show();
+        }
+    };
+    /** Shows what nothing waits before, when it is to be. @param {number} now */
+    const showSoon = now=>{
+        if (atOnce(now))
+        {
+            shownAt = now;
+            queueMicrotask(show);
+        }
+        else if (!timed)
+        {
+            timed = true;
+            timer.after(inTime, refresh * SOONER - (now - shownAt));
+        }
+    };
     /**
      * Whether a picture is not to be shown: its process ended, or one presented later came before
      * it. A process's played frames and its own surfaces come by two ways.
@@ -121,8 +176,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         return is;
     };
     /**
-     * A frame presented on this thread, taken as it is now: on the canvas as the task ends, where
-     * of several drawn in one task only the last would be seen.
+     * A frame presented on this thread, taken as it is now and put on the canvas once the display
+     * may show it (`showSoon`).
      *
      * @param {{ surface: any, frameIndex: number, source?: number, lent?: boolean }} frame
      *     `lent`: its drawer tells before the surface changes (`wrote` and those after it)
@@ -142,10 +197,13 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         }
         screen.take(frame);
         watch?.presented(frame.frameIndex);
+        const now = timer.now();
         if (waiting === 0)
         {
-            queueMicrotask(show);
+            showSoon(now);
         }
+        apart += (Math.min(now - cameAt, SLOWEST_MS) - apart) / 8;
+        cameAt = now;
         let one = newest.get(source);
         if (one === undefined)
         {
@@ -153,7 +211,11 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             newest.set(source, one);
         }
         one.at = at;
-        unseen += Number(one.frame !== null);
+        if (one.frame !== null)
+        {
+            unseen++;
+            frameClock?.tick(now);
+        }
         waiting += Number(one.frame === null);
         one.frame = frame;
     };
@@ -311,6 +373,22 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         wrote: texture=>screen?.wrote(texture),
         /** @param {number | null} presents */
         submitting: presents=>screen?.submitting(presents),
+        /**
+         * A frame about to be submitted, and presented as it is: put on the canvas by its own
+         * commands where it is to be shown at once, which saves it a submit.
+         *
+         * @param {any} encoder @param {any} surface @param {number | undefined} source
+         * @param {number} at  when the program presented it
+         * @param {any} on  the device it is on
+         */
+        finishing(encoder, surface, source, at, on){
+            if (screen && on === device && waiting === 0 && atOnce(timer.now())
+                && !ended.has(source)
+                && at >= (newest.get(source)?.at ?? 0))
+            {
+                screen.finishing(encoder, surface, source);
+            }
+        },
         /** @param {any} [texture] */
         overwriting: texture=>screen?.overwriting(texture),
         /**
@@ -351,6 +429,10 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
              * canvas: the page's cannot be taken back.
              */
             takesCanvas: ()=>Boolean(tryCanvas(1, 1)?.getContext('webgpu')),
+            /** The page's display refreshes so often. @param {number} ms */
+            refreshes(ms){
+                refresh = ms;
+            },
             /**
              * @param {Range | null} clock
              * @returns {Promise<string | null>} why the page's own is drawn on (`sureCanvas`)
@@ -360,7 +442,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
                 // cold: once a start
                 const { canvas: given, instead } = await sureCanvas(came, here.device);
                 kept = given;
-                const frameClock = clock && clockAt ? clockAt(bufferReaching(run.memory,
+                frameClock = clock && clockAt ? clockAt(bufferReaching(run.memory,
                     clock.at + clock.length), clock.at, clock.length) : null;
                 make = on=>{
                     const context = given.getContext('webgpu');

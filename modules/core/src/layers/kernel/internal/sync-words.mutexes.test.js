@@ -6,8 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testRun } from '../../../system/byte-run.fixture.js';
 import { MUTEX_WORD, createSyncWords } from './sync-words.js';
-import { NOBODY, SyncKind, createSyncObjects, enqueue } from './sync.js';
+import { NOBODY, SyncKind, createSyncObjects } from './sync.js';
 
 const BASE = 0x1000;
 
@@ -65,10 +66,10 @@ test('the host reads what the guest left and keeps the word until nobody waits',
     assert.equal(mutex.recursion, 2);
     assert.ok(hostKeeps(words, BASE), 'the host keeps it now');
     // Another thread waits; the host hands it over on the release.
-    enqueue(mutex, threads[1]);
+    mutex.waiters = /** @type {any} */ ({ place: 1 });
     mutexes.settle();
     assert.ok(hostKeeps(words, BASE), 'kept while one waits');
-    mutex.waiters.clear();
+    mutex.waiters = NOBODY;
     mutex.owner = threads[1];
     mutex.recursion = 1;
     mutexes.settle();
@@ -109,8 +110,8 @@ test('a mutex a thread of another process holds is that thread\'s until it lets 
         const { words, threads, mutexes } = machine();
         mutexes.attach(SyncKind.MUTEX, BASE, 4);
         const scheduler = { block(){}, wake(){}, onTimeout(){} };
-        const maker = createSyncObjects({ scheduler, words: mutexes });
-        const other = createSyncObjects({ scheduler });
+        const maker = createSyncObjects({ run: testRun, scheduler, words: mutexes });
+        const other = createSyncObjects({ run: testRun, scheduler });
         const mutex = maker.createMutex();
         /** @type {any} */
         const holder = { id };
@@ -135,8 +136,8 @@ test('a mutex another process hands to a thread of its maker is the host\'s whil
     const { words, threads, mutexes } = machine();
     mutexes.attach(SyncKind.MUTEX, BASE, 4);
     const scheduler = { block(){}, wake(){}, onTimeout(){} };
-    const maker = createSyncObjects({ scheduler, words: mutexes });
-    const other = createSyncObjects({ scheduler });
+    const maker = createSyncObjects({ run: testRun, scheduler, words: mutexes });
+    const other = createSyncObjects({ run: testRun, scheduler });
     const mutex = maker.createMutex();
     const holder = { id: 0x40 };
     /** @type {any} */

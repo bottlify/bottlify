@@ -178,6 +178,7 @@ function nanBits(args, params){
  * @property {() => number} teb  The calling thread's block (TEB): what FS:[0x18]
  *     holds in a 32-bit process, GS:[0x30] in a 64-bit one.
  * @property {() => number} tscLow  The time-stamp counter's low dword, as `rdtsc` reads it.
+ * @property {() => number} tscMid  Its bits 20 to 51.
  * @property {(address: number, expected: number, value: number) => number} compareExchange
  *     The dword at the address replaced by the value where it held `expected`,
  *     answering what it held, as `lock cmpxchg` does: the 32-bit kernel's
@@ -250,6 +251,7 @@ function x87Words(fpu){
  *     so a function that calls one has no handler, only its x86.
  * @property {() => number} [teb]  The block of the thread whose call is answered.
  * @property {() => number} [tscLow]  The counter a program's `rdtsc` reads, its low dword.
+ * @property {() => number} [tscMid]  The same counter's bits 20 to 51.
  * @property {number} [pointerSize]  8 in a 64-bit process, with the two raw
  *     accessors: what `ptr` and `setPtr` move. A view carries its own.
  */
@@ -390,6 +392,13 @@ export function guestMemory(host){
             }
             return host.tscLow() >>> 0;
         },
+        tscMid: ()=>{
+            if (!host.tscMid)
+            {
+                throw new Error('guest code: no time-stamp counter is given here');
+            }
+            return host.tscMid() >>> 0;
+        },
         copyUp: (destination, source, count)=>{
             const length = count >>> 0;
             // Apart, or the destination below: a copy of the whole reads the
@@ -471,6 +480,7 @@ export function guestMemory(host){
  *     Where an i64 result's high half goes.
  * @property {() => number} [teb]  As GuestHost has it.
  * @property {() => number} [tscLow]  The same.
+ * @property {() => number} [tscMid]  The same.
  * @property {(fn: number, args: number[]) => number} [call]
  *     A guest function run to its return, synchronously; without it a
  *     function that calls one has no handler.
@@ -813,6 +823,16 @@ function wholeNumber(type, args, slot){
         : type === 'ptr' && args[slot] >= 2 ** 32 ? args[slot] : args[slot] >>> 0;
 }
 
+/** A builder for code that comes `length` bytes after where it builds: its jumps lie so much on.
+ * @param {CodeBuilder | undefined} builder @param {number} length
+ * @returns {CodeBuilder | undefined} */
+// cold: as a library is placed.
+const after = (builder, length)=>(builder ? buildingAfter(builder, length) : undefined);
+/** cold: as a library is placed. @param {CodeBuilder} builder @param {number} length */
+const buildingAfter = (builder, length)=>({ register: builder.register, // cold: as it says
+    jump: (/** @type {number} */ at, /** @type {number} */ target)=>
+        builder.jump(at + length, target), runtime: builder.runtime });
+
 /**
  * A cdecl function whose arguments end in `...`, as code in the guest: its
  * `v` form's code, called with the address of the first variadic slot as the
@@ -867,13 +887,11 @@ export function variadicEntry(fixed, form, own){
      * @param {CodeBuilder} [builder]
      */
     const joined = (before, body, builder)=>{
-        const shifted = builder && { register: builder.register,
-            jump: (/** @type {number} */ at, /** @type {number} */ target)=>
-                builder.jump(at + before.length, target) };
-        const after = typeof body === 'function' ? body(shifted) : body;
-        const bytes = new Uint8Array(before.length + after.length);
+        const shifted = after(builder, before.length);
+        const rest = typeof body === 'function' ? body(shifted) : body;
+        const bytes = new Uint8Array(before.length + rest.length);
         bytes.set(before);
-        bytes.set(after, before.length);
+        bytes.set(rest, before.length);
         return bytes;
     };
     const { long } = form;
@@ -940,9 +958,7 @@ export function xmmEntry(form, own){
     ];
     return { ...own,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>{
-            const shifted = builder && { register: builder.register,
-                jump: (/** @type {number} */ at, /** @type {number} */ target)=>
-                    builder.jump(at + head.length, target) };
+            const shifted = after(builder, head.length);
             const body = form.code(shifted);
             const bytes = new Uint8Array(head.length + body.length);
             bytes.set(head);
@@ -983,9 +999,7 @@ export function halvesEntry(form){
     ];
     return { ...form,
         long: (/** @type {CodeBuilder | undefined} */ builder)=>{
-            const shifted = builder && { register: builder.register,
-                jump: (/** @type {number} */ at, /** @type {number} */ target)=>
-                    builder.jump(at + head.length, target) };
+            const shifted = after(builder, head.length);
             const body = long(shifted);
             const bytes = new Uint8Array(head.length + body.length);
             bytes.set(head);

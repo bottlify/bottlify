@@ -878,6 +878,9 @@ impl Emitter<'_> {
         let left = matches!(one.op, SHL | SAL);
         let arith = one.op == SAR;
         self.prepare(dst, PLAIN);
+        if fixed < 0 && !live && dst.kind == REG {
+            return self.shift_by_cl(one);
+        }
         if fixed < 0 && live {
             self.materialise();
         }
@@ -955,6 +958,32 @@ impl Emitter<'_> {
                 self.pending = None;
             }
         }
+    }
+
+    /// A register's shift by `cl` with no flag to keep: one by zero is like any other, and wasm
+    /// takes the count as x86 does, so there is no branch.
+    fn shift_by_cl(&mut self, one: &Ins) {
+        let (dst, count, size) = (&one.ops[0], one.ops[1].reg, one.size);
+        let ops = ops_of(size);
+        let arith = one.op == SAR;
+        self.read_op(dst);
+        if arith && size < 4 {
+            self.b.op(if size == 1 { op::EXTEND8_S } else { op::EXTEND16_S });
+        }
+        // No bit past the count's own is looked at, so `cl` is not cut out of its register.
+        if self.has_byte(count) {
+            let byte = self.byte_local(count);
+            self.b.get(byte);
+        } else {
+            self.push_register(count);
+        }
+        if size == 8 {
+            self.b.op(op::EXTEND_U);
+        }
+        self.b.op(if matches!(one.op, SHL | SAL) { ops.shl } else if arith { ops.shr_s }
+            else { ops.shr_u });
+        self.mask(size);
+        self.finish_write(dst, 0, false);
     }
 
     pub fn top_bit(&mut self, value: u32, size: u8) {

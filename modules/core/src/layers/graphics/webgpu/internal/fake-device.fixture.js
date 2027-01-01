@@ -40,14 +40,22 @@ const laterTask = globalThis.setImmediate ?? globalThis.setTimeout;
 const KEPT_FORMATS = /** @type {Record<string, number>} */ ({
     bgra8unorm: 4,
     rgba8unorm: 4,
+    'bgra8unorm-srgb': 4,
+    'rgba8unorm-srgb': 4,
     r16float: 2,
     rg16float: 4,
     rgba16float: 8,
     r32float: 4,
     rg32float: 8,
     rgba32float: 16,
-    r8unorm: 1, rgba16uint: 8,
+    r8unorm: 1, rg8unorm: 2, r8snorm: 1, rg8snorm: 2, rgba8snorm: 4,
+    r8uint: 1, rg8uint: 2, rgba8uint: 4, r8sint: 1, rg8sint: 2, rgba8sint: 4, r16uint: 2,
+    rg16uint: 4, rgba16uint: 8, r16sint: 2, rg16sint: 4, rgba16sint: 8, r32uint: 4, rg32uint: 8,
+    rgba32uint: 16, r32sint: 4, rg32sint: 8, rgba32sint: 16, rgb10a2uint: 4, rgb9e5ufloat: 4,
 });
+
+/** A linear colour's channel as sRGB keeps it. @param {number} value */
+const encoded = value=>(value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055);
 
 /** GPUBufferUsage's two that let a program map a buffer. */
 const MAP_READ = 1;
@@ -702,7 +710,9 @@ export function createFakeDevice(options = {}){
             const texture = attachment?.view?.texture;
             if (attachment?.loadOp === 'clear' && texture?.bytes)
             {
-                const value = attachment.clearValue ?? { r: 0, g: 0, b: 0, a: 1 };
+                const asked = attachment.clearValue ?? { r: 0, g: 0, b: 0, a: 1 };
+                const value = texture.format.endsWith('-srgb') ? { r: encoded(asked.r),
+                    g: encoded(asked.g), b: encoded(asked.b), a: asked.a } : asked;
                 /** @param {number} channel */
                 const byte = channel=>Math.round(Math.max(0, Math.min(1, channel)) * 255);
                 const halves = HALF_CHANNELS[texture.format];
@@ -713,9 +723,12 @@ export function createFakeDevice(options = {}){
                     : floats
                         ? new Uint8Array(Float32Array.from([value.r, value.g, value.b, value.a]
                             .slice(0, floats)).buffer)
-                        : texture.format === 'bgra8unorm'
-                            ? [byte(value.b), byte(value.g), byte(value.r), byte(value.a)]
-                            : [byte(value.r), byte(value.g), byte(value.b), byte(value.a)];
+                        : /^rgba32[us]int$/.test(texture.format)
+                            ? new Uint8Array(Int32Array.of(value.r, value.g, value.b, value.a)
+                                .buffer)
+                            : texture.format.startsWith('bgra8unorm')
+                                ? [byte(value.b), byte(value.g), byte(value.r), byte(value.a)]
+                                : [byte(value.r), byte(value.g), byte(value.b), byte(value.a)];
                 const view = attachment.view;
                 deferred.push(()=>fillWith(levelBytes(texture,
                     view.viewDescriptor?.baseMipLevel ?? 0,
@@ -1161,7 +1174,9 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'mapAsync', buffer });
             return new Promise(resolve=>laterTask(resolve));
         };
-        buffer.getMappedRange = ()=>buffer.bytes.buffer;
+        // A part asked for is that part alone, as a device gives it; only one read is ever a part.
+        buffer.getMappedRange = (/** @type {number} */ from = 0, /** @type {number} */ bytes = 0)=>
+            (bytes === 0 ? buffer.bytes.buffer : buffer.bytes.buffer.slice(from, from + bytes));
         let initial = descriptor.mappedAtCreation;
         buffer.mapped = Boolean(initial);
         buffer.unmap = ()=>{
@@ -1526,6 +1541,8 @@ export function createFakeDevice(options = {}){
         screen.getCurrentTexture = ()=>screenTexture;
     }
 
+    // As a browser's has it, for a renderer given the device alone.
+    /** @type {any} */ (device).queue = queue;
     return {
         device,
         queue,

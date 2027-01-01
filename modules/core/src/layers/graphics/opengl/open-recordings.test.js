@@ -18,7 +18,7 @@ import { GL } from './constants.js';
 
 /** Whether a frame shown, and one cleared, is a draw there: in Rust neither is.
  * @param {typeof GL_PLACES[number]} where */
-const alsoDraws = where=>where !== 'graphics worker';
+const alsoDraws = where=>where !== 'graphics worker' && where !== 'engine thread in Rust';
 
 const HDC = 0x900d;
 

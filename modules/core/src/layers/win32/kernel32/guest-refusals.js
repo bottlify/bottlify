@@ -68,10 +68,14 @@ export function createGuestRefusals({ readU32, pointerAt, threadId, typeOf }){
     };
     return {
         /**
-         * One such call. @param {string} name @param {number[]} args
-         * @param {number} table  the handles' words
+         * One such call; a sleep names no handle, and is the host's for its length alone.
+         * @param {string} name @param {number[]} args @param {number} table  the handles' words
          */
         note(name, args, table){
+            if (name.startsWith('Sleep'))
+            {
+                return;
+            }
             let by = counts.get(name);
             if (by === undefined)
             {

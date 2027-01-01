@@ -436,6 +436,22 @@ export function describeModuleFlow(cork){
 }
 
 /**
+ * What the last run of the program translated, and how much of it this one asked for ahead and
+ * came to (cork's `known-code.js`).
+ * @param {any} cork
+ */
+export function describeKnownCode(cork){
+    const known = cork?.knownCode;
+    if (known === undefined)
+    {
+        return 'known code: not measured';
+    }
+    return `known code: ${known.listed} regions of the last run, ${known.asked} asked for ahead;`
+        + ` of this run's ${known.met}, ${known.came} were on the list, ${known.alike} of the same`
+        + ` bytes`;
+}
+
+/**
  * Who made the rounds of the slices: a region entered or code without one interpreted up to the
  * next, in wasm, and what of them was the host's, by why it was asked.
  * @param {any} cork
@@ -448,9 +464,25 @@ export function describeRounds(cork){
     }
     const asked = Object.entries(made.asked).sort(([, a], [, b])=>Number(b) - Number(a))
         .map(([why, n])=>`${why} ${n}`).join(', ');
-    return `rounds of ${made.slices} slices: in wasm ${made.regions} regions and ${made.stretches
-    } stretches interpreted, by ${made.calls} calls; the host's ${made.host}; asked for: ${
-        asked || 'nothing'}`;
+    return `rounds of ${made.slices} slices: in wasm ${cork.turnsInWasm} regions and`
+        + ` ${made.stretches} stretches interpreted, by ${made.calls} calls; the host's`
+        + ` ${made.host}; asked for: ${asked || 'nothing'}`;
+}
+
+/**
+ * Whether the program had SSE take the smallest numbers for zero, which is not done
+ * (`tiny-floats.js`): its tails of sound are then computed slowly and to another answer.
+ * @param {any} cork
+ */
+export function describeTinyFloats(cork){
+    const met = cork?.tinyFloats;
+    if (met === undefined)
+    {
+        return 'FTZ and DAZ: not measured';
+    }
+    return met.slices === 0 ? 'FTZ and DAZ: not asked for as a slice ended'
+        : `FTZ and DAZ: ${met.modes} asked for and not done, ${met.slices} slices of executor ${
+            met.executor} ended so, the first at 0x${met.at.toString(16)}`;
 }
 
 /**
