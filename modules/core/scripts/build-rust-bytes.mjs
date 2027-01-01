@@ -32,6 +32,8 @@ export const PARTS = Object.freeze({
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     inflate: { source: 'system/inflate-rust/lib.rs', target: 'system/inflate.bytes.js',
         name: 'INFLATE' },
+    sched: { source: 'layers/kernel/internal/sched-rust/lib.rs',
+        target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED' },
 });
 /** @typedef {typeof PARTS[keyof typeof PARTS]} Part */
 

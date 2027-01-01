@@ -1,0 +1,77 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The scheduler's Rust (`sched-rust/lib.rs`) linked to a run's memory, one instance a thread that
+ * schedules, compiled where it is asked for.
+ */
+
+import { SCHED_32, SCHED_64 } from './sched-kernel.bytes.js';
+
+/** A place's words that whoever makes one fills, and how many it has (`lib.rs`). */
+export const PLACE = Object.freeze({ STATE: 4, FLAGS: 5, LEVEL: 7, MASK: 8, HAD: 9, WORDS: 16 });
+/** The queue's head: where its lists begin, its counts, its processors, and its words. */
+export const HEAD = Object.freeze({ TAKING: 2, HELD: 4, PASSED: 6, READY: 8, STANDING: 9,
+    NAMED: 80, PINNED: 112, WORDS: 144 });
+/** Where a place has its next in each list. */
+export const NEXT = Object.freeze({ TAKING: 11, HELD: 13, PASSED: 15 });
+/** A place's flags. */
+export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32, RESUMED: 64,
+    REJOINED: 128, CONTINUES: 256 });
+
+/**
+ * @typedef {{ join: (head: number, place: number) => void,
+ *     changed: (head: number, place: number, field: number, value: number) => number,
+ *     level: (head: number, place: number, to: number) => void,
+ *     mask: (head: number, place: number, masked: number, mask: number) => void,
+ *     flag: (head: number, place: number, which: number, on: number) => void,
+ *     to_back: (head: number, place: number) => void,
+ *     to_front: (head: number, place: number) => void,
+ *     had_more: (head: number, place: number) => void,
+ *     had_most: (head: number, place: number, level: number) => number,
+ *     answered_before: (one: number, other: number) => number,
+ *     continues_late: (head: number) => number }} SchedKernel
+ */
+
+/** @type {WeakMap<object, SchedKernel>} */
+const kernels = new WeakMap();
+
+/** @param {WebAssembly.Memory} memory  shared, of either width @returns {SchedKernel} */
+export function schedKernelOf(memory){
+    const known = kernels.get(memory);
+    if (known !== undefined)
+    {
+        return known;
+    }
+    const made = linked(SCHED_32, memory, 0) ?? linked(SCHED_64, memory, 0n);
+    if (made === null)
+    {
+        throw new Error('kernel: the scheduler\'s module takes no memory of the run\'s kind');
+    }
+    kernels.set(memory, made);
+    return made;
+}
+
+/** Null where the memory is of the other width: a module says which it takes.
+ * @param {Uint8Array} bytes @param {WebAssembly.Memory} memory
+ * @param {any} zero  where its statics and its table would be, at that width
+ * @returns {SchedKernel | null} */
+function linked(bytes, memory, zero){
+    try
+    {
+        const { exports } = new WebAssembly.Instance(new WebAssembly.Module(
+            /** @type {BufferSource} */ (bytes)), { env: { memory, __memory_base: zero,
+            __table_base: zero } });
+        return /** @type {SchedKernel} */ (/** @type {unknown} */ (exports));
+    }
+    catch (e){
+        if (e instanceof WebAssembly.LinkError || e instanceof WebAssembly.CompileError)
+        {
+            return null;
+        }
+        throw e;
+    }
+}
