@@ -18,6 +18,7 @@ import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { SAID_STRINGS, sharedNow } from './channel.js';
 import { FRAME, KIND, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
+import { createArrivals } from '../../../host/arrivals.js';
 import { leaveRun, openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -805,6 +806,29 @@ test('the worker\'s phase totals are summed over the roots that said them', asyn
         'batch-read': { count: 4, ms: 16, selfMs: 11 },
         'batch-sweep': { count: 2, ms: 5 },
     });
+});
+
+test('what the worker answers a root is read by a turn that asks, with no trip to the event loop,'
+    + ' until the root ends', async t=>{
+    const worker = fakeWorker();
+    const arrivals = createArrivals();
+    const end = connectIn({ worker, arrivals });
+    t.after(()=>end.dispose());
+    const services = { guest: portOver(new Uint8Array(0x10000)),
+        gamma: { applies: ()=>true, set(){} } };
+    end.root('d3d9', (/** @type {any} */ given)=>({ given }), services, null);
+    end.root('d3d9', (/** @type {any} */ given)=>({ given }), services, null);
+    const roots = worker.posted.filter(posted=>posted.type === 'root');
+    const count = ()=>end.diagnostics().phases?.['batch-read'].count;
+    for (const [at, root] of roots.entries())
+    {
+        tell(root, { type: 'diagnostics', diagnostics: {},
+            phases: { 'batch-read': { count: 1, ms: 1, selfMs: 1 },
+                'batch-sweep': { count: 1, ms: 1 } } });
+        assert.notEqual(count(), at + 1, 'nothing reads it by itself before the thread is let go');
+        arrivals.hear();
+        assert.equal(count(), at + 1);
+    }
 });
 
 test('each root goes with the run\'s frame bound, and the roots\' holds are summed', async()=>{

@@ -13,6 +13,7 @@ import { logHost } from '../layers/log/testing.fixture.js';
 import { testPageFile } from './page-file.fixture.js';
 import { openSession } from './session.js';
 import { localStorageSession, opfsSession } from '../storage.js';
+import { createArrivals } from '../host/arrivals.js';
 import { fakeOpfs } from '../layers/filesystem/internal/opfs.fixture.js';
 
 /** A volume, and a session's options over a provider whose `save` is `save`.
@@ -372,4 +373,35 @@ test('a run saving to local storage keeps what a file it cannot fetch was saved 
         }
         await module.dispose();
     }
+});
+
+test('the run loop is told of a save as long as it is being stored, one that fails too', async()=>{
+    const arrivals = createArrivals();
+    /** @type {(() => void)[]} */
+    const ends = [];
+    let fails = false;
+    const { module, said, deps, write } = await volumeWith(()=>new Promise((resolve, reject)=>{
+        ends.push(()=>(fails ? reject(new Error('full')) : resolve(undefined)));
+    }));
+    const { stopSaving } = await openSession({ ...deps,
+        options: { ...deps.options, pacing: /** @type {any} */ ({ arrivals }) } });
+    for (const failing of [false, true])
+    {
+        const before = ends.length;
+        assert.equal(arrivals.inRow(), false);
+        fails = failing;
+        await write('C:\\save.dat', Number(failing));
+        await until(()=>ends.length > before);
+        assert.equal(arrivals.inRow(), true);
+        ends[before]();
+        await new Promise(resolve=>setTimeout(resolve, 5));
+        assert.equal(arrivals.inRow(), false);
+    }
+    assert.equal(said.length, 1, 'the failure is said');
+    const stopped = stopSaving();
+    fails = false;
+    await until(()=>ends.length === 3);
+    ends[2]();
+    await stopped;
+    await module.dispose();
 });
