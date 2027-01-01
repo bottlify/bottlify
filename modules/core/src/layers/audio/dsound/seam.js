@@ -32,6 +32,7 @@ import { createComPublisher, handlersOf, IID_IUNKNOWN, methodsBy } from '../../b
 import { readGuid, GUID_NULL } from '../../../system/guid.js';
 import { createSoundBuffer, normaliseFormat, DSBSTATUS_PLAYING } from './buffers.js';
 import { createBufferRows } from './buffer-rows.js';
+import { createWalk } from './walk.js';
 import {
     createSpatial, IDIRECTSOUND3DLISTENER_SLOTS, IDIRECTSOUND3DBUFFER_SLOTS,
 } from './spatial.js';
@@ -673,9 +674,8 @@ export function createDirectSound({
      * with time -- so a program that keeps a thousand sounds loaded and plays
      * a few is walked for the few, not the thousand, on every turn.
      *
-     * @type {Set<any>}
      */
-    const awake = new Set();
+    const awake = createWalk();
     /** Deferred buffers whose place has been settled. @type {WeakSet<object>} */
     const placedInSoftware = new WeakSet();
     /** What GetStatus says of a buffer. @param {any} buffer @returns {number} */
@@ -2406,7 +2406,7 @@ export function createDirectSound({
          * let back to sleep by `rest` once a look found it idle and still held: the walk's
          * own set, which may lose the buffer it stands at.
          *
-         * @returns {Set<any>}
+         * @returns {import('./walk.js').Walk}
          */
         awakeBuffers: ()=>awake,
         /** The rows the guest answers from, for who watches a buffer (`looks.js`). */

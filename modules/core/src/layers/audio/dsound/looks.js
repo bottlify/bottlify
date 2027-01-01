@@ -60,7 +60,7 @@ export function createLooks(run, table, ticksPerMs){
     /** The buffer whose voice has each slot, while it is watched. @type {any[]} */
     const watched = new Array(SLOTS).fill(null);
     let count = 0;
-    /** @param {number} slot @param {Set<any>} awake */
+    /** @param {number} slot @param {import('./walk.js').Walk} awake */
     const wake = (slot, awake)=>{
         const buffer = watched[slot];
         watched[slot] = null;
@@ -75,7 +75,7 @@ export function createLooks(run, table, ticksPerMs){
         count: ()=>count,
 
         /** Wakes those something happened to since they were looked at.
-         * @param {Set<any>} awake @param {number} now  ms */
+         * @param {import('./walk.js').Walk} awake @param {number} now  ms */
         wakeDue(awake, now){
             if (count === 0)
             {
@@ -88,7 +88,7 @@ export function createLooks(run, table, ticksPerMs){
             }
         },
 
-        /** Wakes every one: what holds for all of them changed. @param {Set<any>} awake */
+        /** Wakes every one: what holds for all of them changed. @param {import('./walk.js').Walk} awake */
         wakeAll(awake){
             if (count === 0)
             {

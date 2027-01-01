@@ -509,7 +509,7 @@ export function createAudioModule(){
 
             /** Whether a pump looks at every buffer: no device takes its sound, and the clock does. */
             let allLooked = true;
-            /** Wakes the buffers watched that have something to do. @param {Set<any>} awake */
+            /** Wakes the buffers watched that have something to do. @param {import('./dsound/walk.js').Walk} awake */
             const wakeWatched = awake=>{
                 if (!looks)
                 {
@@ -562,6 +562,7 @@ export function createAudioModule(){
                 {
                     awake.forEach(watchBuffer);
                 }
+                awake.close();
             };
 
             current = {

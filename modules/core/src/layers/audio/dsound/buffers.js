@@ -720,6 +720,8 @@ export function createSoundBuffer({
     };
 
     return {
+        /** Its place among the buffers a pump walks (`walk.js`), -1 for none. */
+        walkedAt: -1,
         /** @type {{ owners: number } | null} Set only when sharing the guest allocation. */
         sharedSamples: null,
         get bytes(){
