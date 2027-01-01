@@ -162,7 +162,10 @@ the width costs the 32-bit road anything, the number is shown before the step la
    2.10), 3.01 -> 1.84 (still: 3.01 2.95 3.05, 1.84 1.90 1.82) and no different where each draw is of
    bytes just written (appended, eight pairs
    with the order swapped, 240 frames: medians 4.78 and 4.68, the pairs' differences -0.30 to 0.20). In a
-   game it is not measured yet.
+   game it changed nothing at first (69335180c, Call of Duty 4 and Crysis): a program that writes some of
+   its buffers and not others had 7 draws of 77,000 passed over, as the walk ceased to know the others
+   where it ceased to ask about the first. Since then 42 of a hundred are in such a program
+   (`ring-walk.itest.js`); the games are not measured again yet.
 3. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
    goes, and the work of making it.
 4. **The range as a record, storages by the worker's place.** The most of the draws, so the main
