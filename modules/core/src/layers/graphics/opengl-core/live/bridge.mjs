@@ -1770,6 +1770,7 @@ export function createRustRoot(given, module, createDevice, local){
             glIsTexture: (/** @type {any} */ name)=>wasm.is_texture(state, name),
             isTextureComplete: (/** @type {any} */ target)=>
                 !!wasm.is_texture_complete(state, target),
+            wholeTexture: (/** @type {any} */ target)=>wasm.whole_texture(state, target) >>> 0,
             glGetTexParameterfv: getTexParameter,
             glGetTexParameteriv: getTexParameter,
             getTextureParameter: (/** @type {any} */ name, /** @type {any} */ key)=>

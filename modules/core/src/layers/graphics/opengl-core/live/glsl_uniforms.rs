@@ -158,10 +158,11 @@ impl Executable {
         for &k in &text.samplers {
             let one = &self.linked.samplers[k];
             let texture = &one.texture;
-            let known = matches!(texture.dim, Dim::D1 | Dim::D2 | Dim::Cube)
-                && !texture.array
+            let flat = matches!(texture.dim, Dim::D2 | Dim::Rect) && !texture.array;
+            let known = texture.dim != Dim::Buffer
+                && !(texture.array && texture.dim == Dim::D1)
                 && !texture.ms
-                && (!texture.shadow || texture.dim == Dim::D2)
+                && (flat || !texture.shadow)
                 && texture.sampled == Base::Float;
             if !known {
                 let name = &self.linked.uniforms[one.uniform].base;

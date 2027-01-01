@@ -37,8 +37,8 @@ const UNBOUND: [u32; 6] = [0, 0, 0, 0, 0x88b8, 0x8229];
 const BUFFERS: usize = IMAGES + IMAGE_UNITS * UNBOUND.len();
 const BUFFER_FLAGS: usize = BUFFERS + 16;
 const MS_BINDINGS: usize = BUFFER_FLAGS + 2;
-const MS_FLAGS: usize = MS_BINDINGS + 2 * 16;
-pub const END: usize = MS_FLAGS + 4;
+const MS_FLAGS: usize = MS_BINDINGS + 3 * 16; // rectangles go last
+pub const END: usize = MS_FLAGS + 6;
 pub fn orphan(s: &State, id: usize) -> bool {
     word(s, SAMPLERS + id) & HELD != 0
 }
@@ -61,8 +61,11 @@ pub const BUFFER_SLOT: usize = 6;
 pub const BUFFER_ALIGNMENT: i32 = 4;
 const MS: u32 = 10 << 28;
 const MS_ARRAY: u32 = 11 << 28;
+const RECTANGLE: u32 = 12 << 28;
 pub const MS_SLOT: usize = 7;
-const KINDS: [u32; 9] = [TWO, SIX, ONE, THREE, ARRAY, CUBE_ARRAY, BUFFER, MS, MS_ARRAY];
+pub const RECTANGLE_SLOT: usize = 9;
+const KINDS: [u32; 10] =
+    [TWO, SIX, ONE, THREE, ARRAY, CUBE_ARRAY, BUFFER, MS, MS_ARRAY, RECTANGLE];
 
 pub const TARGET_COUNT: usize = KINDS.len();
 
@@ -307,7 +310,23 @@ fn page(i: usize) -> usize {
 
 fn initial_flags(kind: u32) -> u32 {
     // Buffer and multisample textures report NEAREST for both filters.
-    if matches!(kind, BUFFER | MS | MS_ARRAY) { kind } else { kind | DEFAULT }
+    match kind {
+        BUFFER | MS | MS_ARRAY => kind,
+        // One level, held to its edge: linear both ways.
+        RECTANGLE => kind | 1 | 2 | (2 << 4) | (2 << 7) | (2 << 10),
+        _ => kind | DEFAULT,
+    }
+}
+
+/// A texture read by its texels' own coordinates, of one level (ARB_texture_rectangle).
+pub fn rectangle(s: &State, id: usize) -> bool {
+    kind(s, id) == RECTANGLE
+}
+
+/// The texture of one flat image the unit made active has at a target, cube maps apart.
+pub(super) fn flat(s: &State, t: u32) -> Option<usize> {
+    let k = target(t).filter(|&k| k == 0 || k == RECTANGLE_SLOT)?;
+    Some(s[binding(s[UNIT] as usize, k)] as usize)
 }
 
 pub fn is_buffer(s: &State, id: usize) -> bool {
@@ -342,6 +361,7 @@ pub fn slot(s: &State, id: usize) -> usize {
         BUFFER => BUFFER_SLOT,
         MS => MS_SLOT,
         MS_ARRAY => MS_SLOT + 1,
+        RECTANGLE => RECTANGLE_SLOT,
         _ => 0,
     }
 }
@@ -416,6 +436,7 @@ fn target(t: u32) -> Option<usize> {
         0x8c2a => Some(BUFFER_SLOT),
         0x9100 => Some(MS_SLOT),
         0x9102 => Some(MS_SLOT + 1),
+        0x84f5 => Some(RECTANGLE_SLOT),
         0xde1 => Some(0),
         0x8513 => Some(1),
         _ => None,
@@ -423,7 +444,7 @@ fn target(t: u32) -> Option<usize> {
 }
 pub fn default_id(k: usize) -> u32 {
     [0, CUBE, LINE, VOLUME, VOLUME + 1, VOLUME + 2, BUFFER_DEFAULT,
-        BUFFER_DEFAULT + 1, BUFFER_DEFAULT + 2][k] as u32
+        BUFFER_DEFAULT + 1, BUFFER_DEFAULT + 2, BUFFER_DEFAULT + 3][k] as u32
 }
 
 fn find(s: &State, n: u32) -> Option<usize> {
@@ -805,6 +826,9 @@ struct Detail {
     root: u16,
     range: [u16; 4], // absolute first mip, mip count, first layer, layer count
     lines: [[u16; 2]; 14], // width with border flag, internal format
+    whole: u16, // the level that is every level in one storage (`whole`), or zero
+    gathered: u16, // how many it holds, none once one of them was made anew
+    unheld: bool, // blocks the device has no format for
 }
 const INITIAL: Detail = Detail {
     store: DETACHED,
@@ -829,6 +853,9 @@ const INITIAL: Detail = Detail {
     root: 0,
     range: [0; 4],
     lines: [[0; 2]; 14],
+    whole: 0,
+    gathered: 0,
+    unheld: false,
 };
 unsafe fn detail(s: &State, i: usize) -> *mut Detail {
     (word(s, page(i)) as *mut Detail).add(detail_slot(i) % PAGE)
@@ -971,10 +998,9 @@ pub(super) fn sampling(old: u32, key: u32, x: f64) -> Option<u32> {
 // has just one BC1 format: its transparent fourth colour is opaque black in
 // RGB DXT1. Restore that alpha before applying the texture's own swizzle.
 // Zero keeps the identity path free of any extra shader code.
-// `slot` is the binding of the unit (`binding`): of 2D, a cube or 1D.
+// `slot` is the binding of the unit (`binding`).
 pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) -> u32 {
     let (id, cube) = (s[binding(unit, slot)] as usize, slot == 1);
-    if id > LINE { return 0; }
     // The detail page follows the named texture into its share group.
     let (channels, base) = if word(s, page(id)) == 0 {
         (INITIAL.swizzle, 0)
@@ -1012,6 +1038,8 @@ pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) ->
 pub(super) const DEPTH_KEY: u32 = 1 << 13;
 /// Of one more: the depth is compared with the coordinate as it is read.
 pub(super) const COMPARE_KEY: u32 = 1 << 14;
+/// All a key may have: a slot's word has its target above (`shader::TARGET`).
+pub(super) const KEY_BITS: u32 = (1 << 20) - 1;
 
 fn swizzle_source(x: f64) -> bool {
     let v = x as u16;
@@ -1024,6 +1052,14 @@ unsafe fn apply_parameter(
     if matches!(kind(s, id), BUFFER | MS | MS_ARRAY) { return fail(s, 0x500); }
     let x = values[0];
     let v = x as u32;
+    if rectangle(s, id) {
+        let level = key == 0x813c && x != 0.;
+        if level || match key {
+            0x2801 => !matches!(v, 0x2600 | 0x2601),
+            0x2802 | 0x2803 | 0x8072 => matches!(v, 0x2901 | 0x8370),
+            _ => false,
+        } { return fail(s, if level { 0x502 } else { 0x500 }); }
+    }
     let old = word(s, flags(id));
     let new = match key {
         0x2800..=0x2803 | 0x8072 => match sampling(old, key, x) {
@@ -1180,7 +1216,7 @@ fn query_target(s: &mut State, target_id: u32, named: bool, level: bool) -> Opti
             Some((s[at] as usize, 0))
         }
         0xde0 => Some((bound_line(s), 0)),
-        0xde1 => Some((s[unit] as usize, 0)),
+        0xde1 | 0x84f5 => Some((flat(s, target_id).unwrap(), 0)),
         0x8513 if !level => Some((s[unit + 1] as usize, 0)),
         0x8515..=0x851a if level => Some((s[unit + 1] as usize, (target_id - 0x8515) as usize)),
         _ => {
@@ -1199,19 +1235,27 @@ pub unsafe extern "C" fn is_texture_complete(s: &State, t: u32) -> bool {
     let id = s[binding(s[UNIT] as usize, k)] as usize;
     // A buffer binding alone does not define an image in the JS renderer.
     if k == BUFFER_SLOT { return false; }
-    let separate = line(s, id) && encoder::immutable(s, id) == 0;
-    if !separate && !layered(s, id) {
+    if !apart(s, id) {
         return s[buffer::PLAN] != 0 && encoder::complete(s, id, k == 1);
     }
+    last_level(s, id, sampler_flags(s, id) & 4 != 0).is_some()
+}
 
+// Whether a texture's levels are images of their own.
+pub unsafe fn apart(s: &State, id: usize) -> bool {
+    layered(s, id) || (line(s, id) && encoder::immutable(s, id) == 0)
+}
+
+// The last level sampling such a texture reads, or none where it is not complete.
+pub(super) unsafe fn last_level(s: &State, id: usize, mips: bool) -> Option<usize> {
     // Mutable 1D and layered images have independent extents and formats
     // per level, so a mask of defined levels alone cannot establish completeness.
     let detail = read(s, id);
     let [_, _, base, max] = detail.levels;
     let mut level = base as usize;
-    if base != level as f64 || level >= detail.volumes.len() { return false; }
+    if base != level as f64 || level >= detail.volumes.len() { return None; }
     let image = |i: usize| {
-        if separate {
+        if !layered(s, id) {
             let [width, fmt] = detail.lines[i];
             [width & 0x7fff, 1, 1, fmt, width >> 15]
         } else {
@@ -1220,22 +1264,92 @@ pub unsafe extern "C" fn is_texture_complete(s: &State, t: u32) -> bool {
         }
     };
     let [width, mut h, mut d, fmt, border] = image(level);
-    if width == 0 || h == 0 || fmt == 0 { return false; }
-    if sampler_flags(s, id) & 4 == 0 { return true; }
-    if base > max { return false; }
+    if width == 0 || h == 0 || fmt == 0 { return None; }
+    if !mips { return Some(level); }
+    if base > max { return None; }
     let mut w = width.saturating_sub(2 * border);
-    let solid = t == 0x806f; // Only 3D depth shrinks. Array layers stay fixed.
+    let solid = is_solid(s, id); // Only 3D depth shrinks. Array layers stay fixed.
     while w > 1 || h > 1 || (solid && d > 1) {
+        if (level + 1) as f64 > max { break; }
         level += 1;
-        if level as f64 > max { break; }
         w = (w / 2).max(1);
         h = (h / 2).max(1);
         if solid { d = (d / 2).max(1); }
         if level >= detail.volumes.len() || image(level) != [w + 2 * border, h, d, fmt, border] {
-            return false;
+            return None;
         }
     }
-    true
+    Some(level)
+}
+
+fn is_solid(s: &State, id: usize) -> bool {
+    id == VOLUME || kind(s, id) == THREE
+}
+
+// The image a draw binds for a texture whose levels are images apart: one storage of every level it
+// samples, seen whole by one view. A program gives each level a size of its own, and only a draw
+// asks that they fit together: they are moved into one storage then, and each level is a place in
+// it since. None where the texture is incomplete, or the device holds nothing of it.
+pub unsafe fn whole(s: &mut State, id: usize, mips: bool) -> Option<u32> {
+    let mut d = read(s, id);
+    if d.root != 0 || d.unheld || !apart(s, id) { return None; }
+    let last = last_level(s, id, mips)?;
+    if last == 0 && d.whole == 0 { return Some(level_image(s, id, 0)); }
+    if last < d.gathered as usize { return Some(volume_key(id, d.whole as u32)); }
+    let base = d.levels[2] as usize;
+    let solid = is_solid(s, id);
+    let [w, h, layers, fmt] = level_size(s, id, &d, base)?;
+    let first = |v: u32| if v > 1 { v << base } else { v };
+    let size = [first(w), first(h), if solid { first(layers) } else { layers }];
+    let (old, next) = (d.whole as u32, if d.whole == 14 { 15 } else { 14 });
+    drain(s);
+    allocate_storage(volume_key(id, next), fmt, size, last as u32 + 1, solid);
+    for level in 0..=last {
+        let Some(one) = level_size(s, id, &d, level) else { continue; };
+        // One before the base may be of any size, and is read by itself.
+        let fits = (0..3).all(|k| one[k] == if k == 2 && !solid { layers }
+            else { (size[k] >> level).max(1) });
+        if fits {
+            move_level(level_image(s, id, level as u32), volume_key(id, next), level as u32, one);
+        }
+    }
+    if old != 0 { emit(50, core::ptr::null(), volume_key(id, old), 0); }
+    d.whole = next as u16;
+    d.gathered = last as u16 + 1;
+    let made = save(s, id, d);
+    *field(s, revision(id)) = serial(s);
+    made.then_some(volume_key(id, next))
+}
+
+unsafe fn level_image(s: &State, id: usize, level: u32) -> u32 {
+    if layered(s, id) { volume_key(id, level) } else { physical(s, id, level).0 }
+}
+
+// A level's width, height, depth and format; none for one not given, or a line with a border.
+unsafe fn level_size(s: &State, id: usize, d: &Detail, level: usize) -> Option<[u32; 4]> {
+    let size = if layered(s, id) {
+        d.volumes[level].map(u32::from)
+    } else {
+        let [width, fmt] = d.lines[level].map(u32::from);
+        if width >> 15 != 0 { return None; }
+        [width, 1, 1, fmt]
+    };
+    (!size.contains(&0)).then_some(size)
+}
+
+// A level is a place in one storage from here on, what it held carried there.
+unsafe fn move_level(image: u32, whole: u32, level: u32, [w, h, d, fmt]: [u32; 4]) {
+    let fit = |v: u32| if block_bytes(fmt) != 0 { v.next_multiple_of(4) } else { v };
+    emit(65, [image, whole, level, fit(w), fit(h), d].as_ptr(), 6, 0);
+}
+
+// An inspection, not a GL command: what a draw would bind for a target of the unit made active.
+#[no_mangle]
+pub unsafe extern "C" fn whole_texture(s: &mut State, t: u32) -> u32 {
+    let Some(k) = target(t) else { return u32::MAX; };
+    let id = s[binding(s[UNIT] as usize, k)] as usize;
+    let mips = sampler_flags(s, id) & 4 != 0;
+    whole(s, id, mips).unwrap_or(u32::MAX)
 }
 
 #[no_mangle]
@@ -1458,6 +1572,7 @@ pub unsafe fn define_line(s: &mut State, id: usize, level: u32, w: u32, fmt: u32
         emit(50, s.as_ptr(), line_key(id, level), 0);
     }
     *at = [(w | border << 15) as u16, fmt as u16];
+    d.gathered = 0;
     save(s, id, d)
 }
 
@@ -1465,21 +1580,6 @@ pub unsafe fn line_level(s: &State, id: usize, level: u32) -> [u32; 4] {
     if level >= 14 { return [0; 4]; }
     let [width, fmt] = read(s, id).lines[level as usize];
     [u32::from(width & 0x7fff), u32::from(fmt != 0), fmt as u32, (width >> 15) as u32]
-}
-
-/// Of a 1D texture whose levels are images apart (`physical`): whether it is whole, and whether
-/// more of them than the base are to be read. None for any other.
-pub unsafe fn line_levels(s: &State, id: usize) -> Option<(bool, bool)> {
-    if !line(s, id) || encoder::immutable(s, id) != 0 { return None; }
-    let [_, _, base, max] = read(s, id).levels.map(|one| one as u32);
-    let [width, _, format, _] = line_level(s, id, base);
-    let more = sampler_flags(s, id) & 4 != 0 && width > 1 && max > base;
-    let last = if more { max.min(base + width.max(1).ilog2()) } else { base };
-    let whole = width != 0 && (base..=last).all(|k| {
-        let [w, _, fmt, _] = line_level(s, id, k);
-        fmt == format && w == (width >> (k - base)).max(1)
-    });
-    Some((whole, more))
 }
 
 pub unsafe fn release_lines(s: &State, id: usize) {
@@ -1491,6 +1591,9 @@ pub unsafe fn release_lines(s: &State, id: usize) {
         }
     }
     levels.fill([0; 2]);
+    let (chain, gathered) = (&mut (*detail(s, id)).whole, &mut (*detail(s, id)).gathered);
+    if *chain != 0 { emit(50, s.as_ptr(), volume_key(id, *chain as u32), 0); }
+    (*chain, *gathered) = (0, 0);
 }
 
 pub unsafe fn define_image(s: &mut State, id: usize, face: usize, level: u32,
@@ -1554,7 +1657,7 @@ pub(super) unsafe fn define_cube(s: &mut State, id: usize, mask: u16) -> bool {
 // Layered targets share the name table but have independent bindings, default
 // objects and proxy levels. The last page already includes the default objects.
 pub fn layered(s: &State, id: usize) -> bool {
-    if id >= VOLUME { return id != BUFFER_DEFAULT; }
+    if id >= VOLUME { return !matches!(kind(s, id), BUFFER | RECTANGLE); }
     matches!(kind(s, id), THREE | ARRAY | CUBE_ARRAY | MS | MS_ARRAY)
 }
 
@@ -1593,6 +1696,9 @@ unsafe fn release_layers(id: usize, detail: &Detail) {
         if !dims.contains(&0) {
             emit(50, core::ptr::null(), volume_key(id, level as u32), 0);
         }
+    }
+    if detail.whole != 0 {
+        emit(50, core::ptr::null(), volume_key(id, detail.whole as u32), 0);
     }
 }
 
@@ -1651,7 +1757,17 @@ unsafe fn allocate_volume(key: u32, w: u32, h: u32, d: u32, solid: bool) {
     if w == 0 || h == 0 || d == 0 {
         emit(50, core::ptr::null(), key, 0);
     } else {
-        emit(59, [key, w, h, d].as_ptr(), 4, solid as u32);
+        emit(59, [key, w, h, d, 1].as_ptr(), 5, solid as u32);
+    }
+}
+
+// So many levels in one storage.
+unsafe fn allocate_storage(key: u32, fmt: u32, [w, h, d]: [u32; 3], levels: u32, solid: bool) {
+    if block_bytes(fmt) != 0 {
+        emit(59, [key, w.next_multiple_of(4), h.next_multiple_of(4), d, levels].as_ptr(), 5,
+            block_mode(fmt));
+    } else {
+        emit(59, [key, w, h, d, levels].as_ptr(), 5, solid as u32);
     }
 }
 
@@ -1751,10 +1867,22 @@ pub unsafe extern "C" fn storage_3d(s: &mut State, target_or_name: u32, levels: 
         }
     }
     if proxy.is_none() { next.immutable = levels as u16; }
+    next.unheld = block_bytes(fmt) != 0 && !native;
+    // Known for good, they are in one storage from the first.
+    let together = levels > 1 && !next.unheld;
+    (next.whole, next.gathered) = if together { (14, levels as u16) } else { (0, 0) };
     if !save(s, id, next) || proxy.is_some() { return; }
     drain(s);
     framebuffer::invalidate(s);
     release_layers(id, &old);
+    if together {
+        allocate_storage(volume_key(id, 14), fmt, [w, h, d], levels, solid);
+        for l in 0..levels {
+            move_level(volume_key(id, l), volume_key(id, 14), l,
+                next.volumes[l as usize].map(u32::from));
+        }
+        return;
+    }
     for l in 0..levels {
         let [w, h, d, _] = next.volumes[l as usize].map(u32::from);
         if block_bytes(fmt) != 0 {
@@ -1783,13 +1911,16 @@ unsafe fn allocate_blocks(key: u32, fmt: u32, w: u32, h: u32, d: u32, native: bo
         emit(50, core::ptr::null(), key, 0);
         return;
     }
-    // Modes 0 and 1 are ordinary RGBA arrays and volumes.
-    let mode = match fmt {
+    allocate_storage(key, fmt, [w, h, d], 1, false);
+}
+
+// Modes 0 and 1 are ordinary RGBA arrays and volumes.
+fn block_mode(fmt: u32) -> u32 {
+    match fmt {
         0x8dbb..=0x8dbe => 2 + fmt - 0x8dbb,
         0x8e8c..=0x8e8f => 6 + fmt - 0x8e8c,
         _ => 10 + fmt - 0x8c4c,
-    };
-    emit(59, [key, w.next_multiple_of(4), h.next_multiple_of(4), d].as_ptr(), 4, mode);
+    }
 }
 
 fn block_size(w: u32, h: u32, d: u32, block: u32) -> Option<u32> {
@@ -1854,6 +1985,8 @@ pub unsafe extern "C" fn compressed_volume(s: &mut State, target: u32, level: u3
         }
         if detail.immutable != 0 { fail(s, 0x502); return; }
         detail.volumes[l] = if fits { [w, h, d, fmt].map(|v| v as u16) } else { [0; 4] };
+        detail.gathered = 0;
+        detail.unheld = !native;
         if proxy { save(s, id, detail); return; }
         [w, h, d]
     };
@@ -1987,6 +2120,8 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
     let key = volume_key(id, level);
     drain(s);
     if let Some(mut detail) = define {
+        detail.gathered = 0;
+        detail.unheld = false;
         let old = core::mem::take(&mut detail.blocks[level as usize]);
         if !save(s, id, detail) { return; }
         framebuffer::invalidate(s);
@@ -2070,6 +2205,7 @@ pub unsafe extern "C" fn texture_view(s: &mut State, name: u32, t: u32, original
     d.immutable = immutable as u16;
     d.faces = [if dst == SIX { defined } else { 0 }; 6];
     d.blocks.fill(0);
+    (d.whole, d.gathered) = (0, 0);
     d.volumes.fill([0; 4]);
     if volume && readable {
         for l in 0..levels {

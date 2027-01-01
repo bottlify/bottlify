@@ -6791,7 +6791,7 @@ function glslProgram(gl, vs, fs){
     return id;
 }
 
-test('a shader reads a 1D texture by its base level, and its smaller ones are said', async t=>{
+test('a shader reads a 1D texture with its smaller levels, and from another base', async t=>{
     const { gl, lost, fake } = await glslPair(t);
     fake.device.createSampler = descriptor=>({ descriptor });
     const program = glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}',
@@ -6815,13 +6815,13 @@ test('a shader reads a 1D texture by its base level, and its smaller ones are sa
     assert.deepEqual(lost, []);
     for (const [n, width] of [[1, 4], [2, 2], [3, 1]]) level(n, width);
     assert.equal(bound(), 8);
-    assert.deepEqual([...new Set(lost)],
-        ['a one-dimensional texture is read by its base level alone']);
-    lost.length = 0;
+    assert.equal(fake.of('createTexture').at(-1).descriptor.mipLevelCount, 4);
     gl.glTexParameteri(GL.TEXTURE_1D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
     assert.equal(bound(), 8);
     gl.glTexParameteri(GL.TEXTURE_1D, 0x813c, 1);
-    assert.equal(bound(), 4, 'from another base level, the image of that one');
+    assert.equal(bound(), 8);
+    assert.equal(fake.of('createBindGroup').at(-1).descriptor.entries[1].resource
+        .viewDescriptor.baseMipLevel, 1);
     assert.deepEqual(lost, []);
 });
 
@@ -14202,8 +14202,8 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         await call('glFinish');
         assert.deepEqual(said, []);
         // A texture it does not draw with, which JavaScript does.
-        const source = 'uniform sampler3D volume;'
-            + 'void main(){ gl_FragColor = texture3D(volume, vec3(0.5)); }\0';
+        const source = '#version 130\nuniform samplerCubeShadow sky;'
+            + 'void main(){ gl_FragColor = vec4(texture(sky, vec4(0.5))); }\0';
         bytes.set(new TextEncoder().encode(source), text);
         bytes.set([text & 255, text >> 8, 0, 0], out);
         const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
@@ -14217,7 +14217,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.NO_ERROR);
         await call('glFinish');
         assert.equal(said.length, 1, said.join('\n'));
-        assert.match(said[0], /a draw with a program of GLSL: 'volume' is a sampler3D/);
+        assert.match(said[0], /a draw with a program of GLSL: 'sky' is a samplerCubeShadow/);
     });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{
@@ -14267,6 +14267,140 @@ test('direct and worker GL read an attached mip slice and clear selected or all 
     }
 });
 
+test('a rectangle is a texture of one level of its own target, in JS, direct and worker GL',
+    async t=>{
+        t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+        const answers = [];
+        for (const { call, bytes, fake } of await libraries(t))
+        {
+            const [rectangle, flat, from, to] = [0x84f5, GL.TEXTURE_2D, 0x2000, 0x3000];
+            const said = [];
+            const say = (...what)=>said.push([...what, call('glGetError')]);
+            const word = (name, ...args)=>{
+                call(name, ...args, 512);
+                return new Int32Array(bytes.buffer, bytes.byteOffset + 512, 1)[0];
+            };
+            bytes.set([3, 0, 0, 0], from);
+            call('glBindTexture', rectangle, 5);
+            call('glBindTexture', flat, 6);
+            say('bound', word('glGetIntegerv', 0x84f6), word('glGetIntegerv', 0x8069));
+            call('glBindTexture', flat, 5);
+            say('bound to another target');
+            for (const key of [GL.TEXTURE_MIN_FILTER, GL.TEXTURE_MAG_FILTER, GL.TEXTURE_WRAP_S])
+            {
+                say(key, word('glGetTexParameteriv', rectangle, key));
+            }
+            for (const [key, value] of [[GL.TEXTURE_MIN_FILTER, GL.LINEAR_MIPMAP_LINEAR],
+                [GL.TEXTURE_WRAP_T, GL.REPEAT], [GL.TEXTURE_MIN_FILTER, GL.NEAREST],
+                [0x813c, 1], [0x813c, 0]])
+            {
+                call('glTexParameteri', rectangle, key, value);
+                say('set', key, value);
+            }
+            bytes.fill(7, from, from + 7 * 5 * 4);
+            const give = (level, side)=>call('glTexImage2D', rectangle, level, GL.RGBA, side, 5,
+                0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            give(0, 7);
+            say('given');
+            give(1, 3);
+            say('a second level');
+            bytes.fill(9, from, from + 2 * 2 * 4);
+            call('glTexSubImage2D', rectangle, 0, 1, 1, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            say('in part');
+            say('size', word('glGetTexLevelParameteriv', rectangle, 0, 0x1000),
+                word('glGetTexLevelParameteriv', rectangle, 0, 0x1001),
+                word('glGetTexLevelParameteriv', flat, 0, 0x1000));
+            call('glGenFramebuffers', 1, 0x40);
+            call('glBindFramebuffer', GL.FRAMEBUFFER, 1);
+            call('glFramebufferTexture2D', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, flat, 5, 0);
+            say('attached as another');
+            call('glFramebufferTexture2D', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, rectangle, 5, 0);
+            say('attached', call('glCheckFramebufferStatus', GL.FRAMEBUFFER));
+            call('glBindFramebuffer', GL.FRAMEBUFFER, 0);
+            if (!fake || fake.of('writeTexture').length)
+            {
+                await call('glGetTexImage', rectangle, 0, GL.RGBA, GL.UNSIGNED_BYTE, to);
+                say('held', ...bytes.subarray(to + 28, to + 40));
+            }
+            answers.push(said);
+            fake && assert.deepEqual(fake.errors, []);
+            // And one level of it on the device.
+            fake && assert.equal(fake.of('createTexture').find(({ descriptor })=>
+                descriptor.size[0] === 7).descriptor.mipLevelCount, 1);
+        }
+        assert.deepEqual(answers[1], answers[0], 'direct');
+        assert.deepEqual(answers[2], answers[0], 'worker');
+    });
+
+for (const [what, target, deep] of [['a volume', GL.TEXTURE_3D, true],
+    ['a line', GL.TEXTURE_1D, false]])
+{
+    test(`${what}'s levels are one storage once a draw samples them, and hold what each was given`,
+        async t=>{
+            t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+            const contexts = [];
+            const [, { call, bytes, fake }] = await libraries(t, undefined, [], {
+                onContext(gl){ contexts.push(gl); } });
+            const [from, to] = [0x2000, 0x8000];
+            const texels = side=>(deep ? side ** 3 : side) * 4;
+            const sides = side=>(deep ? [side, side, side] : [side]);
+            const give = (level, side, value)=>{
+                bytes.fill(value, from, from + texels(side));
+                call(deep ? 'glTexImage3D' : 'glTexImage1D', target, level, GL.RGBA8,
+                    ...sides(side),
+                    0, GL.RGBA, GL.UNSIGNED_BYTE, from);
+            };
+            const levels = async()=>{
+                const held = [];
+                for (const [level, side] of [8, 4, 2, 1].entries())
+                {
+                    await call('glGetTexImage', target, level, GL.RGBA, GL.UNSIGNED_BYTE, to);
+                    held.push([...new Set(bytes.subarray(to, to + texels(side)))]);
+                }
+                return held;
+            };
+            const whole = ()=>contexts[1].wholeTexture(target);
+            const made = ()=>fake.of('createTexture').filter(({ descriptor })=>
+                descriptor.mipLevelCount === 4 && descriptor.size[0] === 8);
+            call('glBindTexture', target, 7);
+            give(0, 8, 1);
+            give(1, 4, 2);
+            // Without mips the one level is enough, and with them the chain is not whole yet.
+            call('glTexParameteri', target, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            const alone = whole();
+            assert.notEqual(alone, 0xffffffff);
+            call('glTexParameteri', target, GL.TEXTURE_MIN_FILTER, GL.LINEAR_MIPMAP_LINEAR);
+            assert.equal(whole(), 0xffffffff);
+            give(2, 2, 3);
+            give(3, 1, 4);
+            const first = whole();
+            assert.notEqual(first, alone);
+            assert.equal(whole(), first, 'once');
+            assert.equal(made().length, 1);
+            assert.deepEqual(await levels(), [[1], [2], [3], [4]]);
+            // Written in part it stays; one given anew, they are gathered again.
+            bytes.fill(9, from, from + texels(2));
+            call(deep ? 'glTexSubImage3D' : 'glTexSubImage1D', target, 2, ...sides(2).map(()=>0),
+                ...sides(2), GL.RGBA, GL.UNSIGNED_BYTE, from);
+            assert.equal(whole(), first);
+            give(1, 4, 5);
+            assert.deepEqual(await levels(), [[1], [5], [9], [4]]);
+            assert.notEqual(whole(), first);
+            assert.deepEqual(await levels(), [[1], [5], [9], [4]]);
+            // From the second on, the first may be of any size.
+            give(0, 7, 6);
+            assert.equal(whole(), 0xffffffff);
+            call('glTexParameteri', target, 0x813c, 1);
+            assert.notEqual(whole(), 0xffffffff);
+            bytes.set([7, 0, 0, 0], from);
+            call('glDeleteTextures', 1, from);
+            call('glFinish');
+            assert.ok(made().length >= 2 && made().every(({ texture })=>texture.destroyed));
+            assert.equal(call('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(fake.errors, []);
+        });
+}
+
 test('JS, direct and worker GL clip window copies into distinct volume slices', async t=>{
     for (const { call, fake, bytes } of await libraries(t))
     {
@@ -14301,9 +14435,11 @@ test('JS, direct and worker GL clip window copies into distinct volume slices', 
             .filter(c=>c.loadOp === 'load');
         assert.deepEqual(colors.map(c=>c.depthSlice), [1, 3, undefined]);
         assert.equal(colors[0].view.viewDescriptor.dimension, '3d');
-        assert.deepEqual(colors[0].view.texture.descriptor.size, [4, 4, 4]);
+        // The second level of eight a side: the levels of a storage made at once are one texture.
+        assert.deepEqual(colors[0].view.texture.descriptor.size, [8, 8, 8]);
+        assert.equal(colors[0].view.viewDescriptor.baseMipLevel, 1);
         assert.equal(colors[2].view.viewDescriptor.baseArrayLayer, 9);
-        assert.equal(colors[2].view.viewDescriptor.baseMipLevel, 0);
+        assert.equal(colors[2].view.viewDescriptor.baseMipLevel, 1);
         assert.deepEqual(fake.of('setScissorRect').map(c=>c.rect),
             [[2, 2, 2, 2], [2, 2, 2, 2], [0, 1, 1, 1]]);
         assert.deepEqual(fake.errors, []);

@@ -142,18 +142,30 @@ function stateCases(){
             uniform ivec2 whole; uniform uint more; uniform bvec3 truth; uniform bool yes;
             out vec4 colour; void main() { colour = fract(tint * 0.5 + vec4(one[2], two[1],
             three[1][2].y) * 0.25 + vec4(whole, more, yes) * 0.125 + vec4(truth, 0.0) * 0.5); }`),
+        ...['texture(layers, vec3(at, 1.0))', 'texture(layers, vec3(at * 4.0, at.x * 3.0))',
+            'textureLod(layers, vec3(at, 2.0), 1.0)', 'texelFetch(layers, ivec3(at * 4.0, 1), 0)',
+            'texelFetch(solid, ivec3(at * 2.0, 1), 1)', 'textureLod(line, at.y, 1.0)',
+            'textureLod(solid, vec3(at, at.y), 1.0)', 'textureLod(plane, at, 0.0)',
+        ].map(value=>one(`${value} of 1.30`, PLAIN_VERTEX, `#version 130
+            uniform sampler3D solid; uniform sampler2DArray layers; uniform sampler1D line;
+            uniform sampler2D plane;
+            void main() { vec2 at = gl_TexCoord[0].xy; gl_FragColor = ${value}; }`)),
         one('a texture in the vertex stage', `varying vec4 seen; uniform sampler2D early;
             void main() { gl_Position = gl_Vertex;
             seen = texture2DLod(early, gl_Vertex.xy, 0.0); }`,
         'varying vec4 seen; void main() { gl_FragColor = seen; }'),
         ...['texture2D(plane, at)', 'texture2D(plane, at, 0.5)',
             'texture2DProj(plane, vec3(at, 2.0))',
-            'textureCube(cube, vec3(at, 0.5))', 'texture2DLod(plane, at, 0.0)',
+            'textureCube(cube, vec3(at, 0.5))',
             'texture2D(plane, at) + textureCube(cube, vec3(0.5, at))',
-            'texture1D(line, at.x)', 'texture1DProj(line, vec2(at.y, 2.0))',
+            'texture1D(line, at.x)', 'texture1D(line, at.x * 8.0)',
+            'texture3D(solid, vec3(at, 0.3))', 'texture3D(solid, vec3(at * 4.0, at.x))',
+            'texture2DRect(wide, at * vec2(5.0, 3.0))',
+            'texture1DProj(line, vec2(at.y, 2.0))',
             'shadow2D(depth, vec3(at, 0.5))', 'shadow2D(depth, vec3(at, at.x))',
             'shadow2DProj(depth, vec4(at, 0.6, 2.0)) * texture2D(plane, at)',
-        ].map(value=>one(value, PLAIN_VERTEX, `#extension GL_ARB_shader_texture_lod : enable
+        ].map(value=>one(value, PLAIN_VERTEX, `#extension GL_ARB_texture_rectangle : enable
+            uniform sampler3D solid; uniform sampler2DRect wide;
             uniform sampler2D plane; uniform samplerCube cube;
             uniform sampler2DShadow depth; uniform sampler1D line;
             void main() { vec2 at = gl_TexCoord[0].xy; gl_FragColor = ${value}; }`)),
@@ -303,6 +315,12 @@ async function main(){
                     }
                     const blank = js.pixels?.every((/** @type {number} */ v,
                         /** @type {number} */ at)=>v === js.pixels[at & 3]);
+                    // A case written here that does not link shows nothing.
+                    if (!js.linked && set === 'state')
+                    {
+                        failed++;
+                        console.log(`${c.name}: does not link`);
+                    }
                     counts[!js.linked ? 'unlinked' : blank ? 'blank' : 'same']++;
                 });
             }

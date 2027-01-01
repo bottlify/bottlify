@@ -491,7 +491,7 @@ pub unsafe extern "C" fn attach_image(
         if texture::is_buffer(s, id)
             || texture::layered(s, id)
             || cube != texture::cube(s, id)
-            || (!cube && ty != 0xde1)
+            || (!cube && ty != if texture::rectangle(s, id) { 0x84f5 } else { 0xde1 })
         {
             fail(s, 0x502);
             return;
@@ -1677,7 +1677,7 @@ unsafe fn image_of(s: &State, name: u32, target: u32, level: u32) -> Result<Copy
     }
     let id = texture::live(s, name).ok_or(0x501u32)?;
     let cube = texture::cube(s, id);
-    if target != if cube { 0x8513 } else { 0xde1 } {
+    if target != if cube { 0x8513 } else if texture::rectangle(s, id) { 0x84f5 } else { 0xde1 } {
         return Err(0x501);
     }
     let (w, h, internal) = encoder::image_level(s, id, 0, level);

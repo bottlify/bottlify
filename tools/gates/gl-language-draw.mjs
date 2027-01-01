@@ -22,14 +22,19 @@ import { createRustRoot } from '/src/layers/graphics/opengl-core/live/bridge.mjs
 import { createDevice } from '/src/layers/graphics/opengl-core/live/device.mjs';
 
 const SIDE = 16;
+const TEXTURE_2D_ARRAY = 0x8c1a;
+const SAMPLER_2D_ARRAY = 0x8dc1;
+const SAMPLER_2D_RECT = 0x8b63;
+
 /**
  * The unit each type of sampler reads, one of its own: two types on one are no program to draw.
- * The first four have a texture.
+ * These first have a texture.
  *
  * @type {Map<number, number>}
  */
 const UNITS = new Map([[GL.SAMPLER_2D, 1], [GL.SAMPLER_CUBE, 2],
-    [GL.SAMPLER_2D_SHADOW, 3], [GL.SAMPLER_1D, 4]]);
+    [GL.SAMPLER_2D_SHADOW, 3], [GL.SAMPLER_1D, 4], [GL.SAMPLER_3D, 5], [SAMPLER_2D_ARRAY, 6],
+    [SAMPLER_2D_RECT, 7]]);
 /** @param {number} type */
 const unitOf = type=>{
     const { size } = UNITS;
@@ -144,7 +149,7 @@ function setUp({ gl, texels: given, store }){
     gl.attach({ width: SIDE, height: SIDE, doubleBuffered: true, depthBits: 24 });
     const random = randomOf(7);
     const texels = (/** @type {number} */ n)=>Uint8Array.from({ length: n }, ()=>random() * 256);
-    const names = gl.glGenTextures(4);
+    const names = gl.glGenTextures(7);
     gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_2D));
     gl.glBindTexture(GL.TEXTURE_2D, names[0]);
     gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
@@ -164,10 +169,34 @@ function setUp({ gl, texels: given, store }){
     gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
     gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.DEPTH_COMPONENT, 4, 4, 0, GL.DEPTH_COMPONENT,
         GL.UNSIGNED_INT, given(texels(64)));
+    // Those whose levels the renderer in Rust keeps apart are given all of them.
     gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_1D));
     gl.glBindTexture(GL.TEXTURE_1D, names[3]);
-    gl.glTexParameteri(GL.TEXTURE_1D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
-    gl.glTexImage1D(GL.TEXTURE_1D, 0, GL.RGBA, 8, 0, GL.RGBA, GL.UNSIGNED_BYTE, given(texels(32)));
+    for (let level = 0; level < 4; level++)
+    {
+        gl.glTexImage1D(GL.TEXTURE_1D, level, GL.RGBA, 8 >> level, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            given(texels(32 >> level)));
+    }
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_3D));
+    gl.glBindTexture(GL.TEXTURE_3D, names[4]);
+    for (let level = 0; level < 3; level++)
+    {
+        const side = 4 >> level;
+        gl.glTexImage3D(GL.TEXTURE_3D, level, GL.RGBA, side, side, side, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, given(texels(4 * side ** 3)));
+    }
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(SAMPLER_2D_ARRAY));
+    gl.glBindTexture(TEXTURE_2D_ARRAY, names[5]);
+    for (let level = 0; level < 3; level++)
+    {
+        const side = 4 >> level;
+        gl.glTexImage3D(TEXTURE_2D_ARRAY, level, GL.RGBA, side, side, 3, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, given(texels(12 * side ** 2)));
+    }
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(SAMPLER_2D_RECT));
+    gl.glBindTexture(GL.TEXTURE_RECTANGLE, names[6]);
+    gl.glTexImage2D(GL.TEXTURE_RECTANGLE, 0, GL.RGBA, 5, 3, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+        given(texels(60)));
     gl.glActiveTextureARB(GL.TEXTURE0);
     const floats = Float32Array.from({ length: 1024 }, ()=>random() * 2 - 0.5);
     const [buffer] = gl.glGenBuffersARB(1);
