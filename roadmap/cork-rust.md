@@ -50,7 +50,9 @@ The order is I1 to I6, then the runtime, then E1, S1 and E2. The runtime goes in
 `wasmRuntime`, off until a game says it is as good; the module is the interpreter's, one instance a thread:
 
 1. A turn: a region entered and what it retired counted (`run_turn.rs`). Done, behind the switch.
-2. The entries (R1): looked for, added, let go, their heat.
+2. The entries (R1): looked for, added, let go, their heat (`entries.rs`, `mapIn`). Done where the program's memory
+   is the run's; JavaScript keeps each row's function, and its own map for a machine without a run, which is the
+   reference (`entries-rust.test.js`).
 3. What is hot (R1): exits by target, what was met, the candidates.
 4. Page flags and stores into code (R2).
 5. A region's record a row (R3), then publishing: asked, judged, entered, three calls a batch.

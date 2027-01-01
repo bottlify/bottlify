@@ -136,6 +136,7 @@ const SHAPE = {
         overdraw: 'function',
         give: 'function',
     }],
+    mapIn: 'function|null',
     codeCount: 'null|object',
     sharedCharge: ['null|object', {
         take: 'function',

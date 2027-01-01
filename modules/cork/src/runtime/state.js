@@ -22,6 +22,8 @@ import { ValType } from '../wasm/types.js';
 import { widthOf } from '../emit/width.js';
 import { SHARED_MAX_PAGES, SHARED_MAX_PAGES_64 } from '../wasm/shared-import.js';
 import { createEntries } from './entries.js';
+import { createEntriesInRust } from './entries-rust.js';
+import { sharesPages } from './spare-pages.js';
 import { createRegionFacts } from './region-facts.js';
 import { GUEST_PAGE, codeBlockPages, createPageTable, readableFrameOffset } from './pages.js';
 import { createSharedCode } from './shared-code.js';
@@ -161,10 +163,16 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     }
     // Past three quarters of the entry hash's slots live, a block start is kept
     // in the host's map alone (`createEntries`' own share).
-    const entries = createEntries({ run: settings.run,
+    const asked = { run: settings.run, wide: layout.address === 'i64',
         ...table ? { memory, hashBase: layout.tables + Tables.HASH,
             shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true,
-            full: onHashFull } : {} });
+            full: onHashFull } : {} };
+    // The interpreter reaches the run's pages where the program's memory is the run's.
+    const entries = settings.mapIn !== null && settings.run?.memory === memory
+        && sharesPages(settings.run)
+        ? createEntriesInRust(settings.mapIn,
+            /** @type {Parameters<typeof createEntriesInRust>[1]} */ (asked))
+        : createEntries(asked);
     const facts = createRegionFacts(settings.run);
     /** @type {DataView | null} */
     let cachedView = null;
