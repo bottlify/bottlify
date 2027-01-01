@@ -3887,3 +3887,12 @@ stream begins at the same place; both move it on, so as much is then passed over
 shows where the bytes are here: a read the guest answers, or the host at once, takes its place
 alone (`msvcrt/stream-rows.js`). It stands until the host's calls of a stream wait for one another.
 *2027-01-01.*
+
+**A381. A sampler of Direct3D 9 in a model 4 shader is paired with the texture its state names, or with
+one of its own name and number.** With `D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY` the compiler takes
+`tex2D` and its kin in models 4 and 5, each as the method of the pair (`tex2Dlod` as `SampleLevel`),
+and without the flag refuses them as Microsoft's does (X3523). What its documentation does not say is
+what the shader then binds: here `sampler s = sampler_state { Texture = <t>; }` binds `t` and `s`, and
+a sampler with no texture binds a texture named `s` too, at the number its register gives where no
+other texture has it. A program that finds both by name, or by the number Direct3D 9 had, gets what it
+asked for. To be held to the library's own blobs once a program brings one. *2027-01-01.*
