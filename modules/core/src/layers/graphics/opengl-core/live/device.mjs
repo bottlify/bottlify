@@ -36,6 +36,8 @@ const P = 5024;
 const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
+// What the link of a pipeline answers in (shader.rs link).
+const SLOT_WORDS = 652;
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
 const DEPTH_KEY = 1 << 21;
@@ -867,42 +869,23 @@ export function createDevice(services, s, f, wasm, holder){
         }
         writePart.texture = writePart.data = null;
     }
-    let compiler = 0;
-    function translate(){
-        compiler ||= run.place(196608+649*4, { name: 'gl' });
-        const arena = new Uint8Array(run.memory.buffer, compiler, 196608);
-        // Raster pixel rectangles bypass both bound programs.
-        const pixels = s[P+7] & 512;
-        const vs = pixels ? 0 : s[5841];
-        const fs = pixels ? 0 : s[5843];
-        const bytes = new Uint8Array(run.memory.buffer);
-        if (vs)
-        {
-            arena.set(bytes.subarray(s[5840], s[5840]+vs));
-        }
-        if (fs)
-        {
-            arena.set(bytes.subarray(s[5842], s[5842]+fs), 65536);
-        }
-        const size = wasm.link(s.byteOffset, compiler, vs, fs);
+    /** A call of the module's in a stack for shaders (`bridge.mjs`). @type {any} */
+    const inDeepStack = holder?.deep
+        ?? ((/** @type {any} */ call, /** @type {any[]} */ ...args)=>call(...args));
+    /** The text of the state's pipeline, what its draws gather put in a place. @param {any} slot */
+    function translate(slot){
+        const size = inDeepStack(wasm.link, s.byteOffset, slot);
         if (size <= 0)
         {
+            run.give(slot);
             throw new Error('Rust shader link ' + s[60] + '/' + s[61] + ' failed at ' + size);
         }
-        const code = utf8.decode(arena.slice(131072, 131072+size));
-        const layout = new Uint32Array(run.memory.buffer, compiler+196608, 649);
-        const bindings = [];
-        for (let unit = 0; unit < 8; unit++)
-        {
-            if (layout[640+unit])
-            {
-                const encoded = layout[640+unit];
-                bindings.push({ unit, encoded, target: (encoded & 3) === 2 ? 'CUBE' : '2D' });
-            }
-        }
-        const count = layout[648];
-        return { code, textures: bindings, slots: layout.subarray(0, 640), count,
-            blocks: [{ binding: 0, size: count*16, offset: 0 }] };
+        const words = new Uint32Array(run.memory.buffer, slot, SLOT_WORDS);
+        const code = utf8.decode(new Uint8Array(run.memory.buffer, words[650], size).slice());
+        wasm.link_over(words[651]);
+        const sampled = [...words.subarray(640, 648)].map((encoded, unit)=>({ unit, encoded,
+            target: (encoded & 3) === 2 ? 'CUBE' : '2D' })).filter(({ encoded })=>encoded);
+        return { code, textures: sampled, bytes: (words[648] + words[649])*16 };
     }
     /** @type {any} */
     let pixelLayout;
@@ -956,18 +939,19 @@ export function createDevice(services, s, f, wasm, holder){
             streams[s[a+6]].attributes.push({ shaderLocation: location++,
                 offset: s[a+7], format });
         }
-        const linked = translate();
+        const slot = run.place(SLOT_WORDS*4, { name: 'gl' });
+        const linked = translate(slot);
         const module = gpu.createShaderModule({ code: linked.code });
         /** @type {any[]} */
-        const entries = linked.blocks.map(({ binding, size })=>({ binding, visibility: 3,
-            buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: size } }));
+        const entries = [{ binding: 0, visibility: 3, buffer: { type: 'uniform',
+            hasDynamicOffset: true, minBindingSize: linked.bytes } }];
         for (const { unit, encoded, target: targetHere } of linked.textures)
         {
             const deep = encoded & DEPTH_KEY;
-            entries.push({ binding: 1+2*unit, visibility: 2,
+            entries.push({ binding: 1+2*unit, visibility: 3,
                 texture: { viewDimension: targetHere === 'CUBE' ? 'cube' : '2d',
                     sampleType: deep ? 'unfilterable-float' : 'float' } });
-            entries.push({ binding: 2+2*unit, visibility: 2,
+            entries.push({ binding: 2+2*unit, visibility: 3,
                 sampler: { type: deep ? 'non-filtering' : 'filtering' } });
         }
         const group = gpu.createBindGroupLayout({ entries });
@@ -1011,19 +995,9 @@ export function createDevice(services, s, f, wasm, holder){
                 depthBiasSlopeScale: f[P+6], stencilFront: face(P+8), stencilBack: face(P+16),
                 stencilReadMask: s[P+10], stencilWriteMask: s[P+11] } : undefined,
         });
-        const slot = run.place(linked.slots.byteLength + 36, { name: 'gl' });
-        new Uint32Array(run.memory.buffer, slot, linked.slots.length).set(linked.slots);
-        const kinds = new Uint32Array(run.memory.buffer, slot + linked.slots.byteLength, 9);
-        kinds.fill(0);
-        for (const { unit, encoded } of linked.textures)
-        {
-            kinds[unit] = encoded;
-        }
-        kinds[8] = linked.count;
-        wasm.layout(plan, id, buffers.length, linked.count*16);
+        wasm.layout(plan, id, buffers.length, linked.bytes);
         pipelines.set(id, { group, handle, slot, points, copyPixels, streams: buffers.length,
-            constant: s[P+2]>>>25, textures: linked.textures,
-            blocks: linked.blocks, bytes: 16*linked.count });
+            constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes });
         return slot;
     }
 
@@ -1047,8 +1021,8 @@ export function createDevice(services, s, f, wasm, holder){
         // The first page holds a list of 512 minimum-size aligned records.
         params ??= gpu.createBuffer({ size: s[5056] || (512*256), usage: 72 });
         const images = [];
-        const entries = p.blocks.map((/** @type {any} */ { binding, size })=>({ binding,
-            resource: { buffer: params, size } }));
+        /** @type {any[]} */
+        const entries = [{ binding: 0, resource: { buffer: params, size: p.bytes } }];
         for (const { unit, encoded, target: into } of p.textures)
         {
             const name = s[5376+unit];
@@ -1758,10 +1732,6 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             if (uploadAt)
             {
                 run.give(uploadAt);
-            }
-            if (compiler)
-            {
-                run.give(compiler);
             }
             if (immediateAt)
             {

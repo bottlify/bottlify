@@ -3837,8 +3837,9 @@ unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
 **A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
-renderer in Rust compiles 60 of the 134 shaders of our tests that JavaScript does
-(roadmap/opengl-rust-default.md), and a program of the fixed pipeline or ARB programs wants none of
+renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
+program that reads textures of other kinds than 2D and cube or makes geometry or tessellation
+(roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
 them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
 with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
 present, an answer, 64 KB of calls. Until then the worker is not told of the root
@@ -3846,8 +3847,8 @@ present, an answer, 64 KB of calls. Until then the worker is not told of the roo
 
 What is left: a program that looks up every name there is, as GLEW does, is drawn in JavaScript
 whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
-shader the Rust refuses is a loss in the journal. Stands in for the front end of GLSL in Rust, and
-goes when that compiles all JavaScript does. *2027-01-01.*
+shader the Rust refuses is a loss in the journal. Stands in for those kinds of textures and stages
+in Rust, and goes when it draws all JavaScript does. *2027-01-01.*
 
 **A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
 the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a

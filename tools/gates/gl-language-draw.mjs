@@ -1,0 +1,363 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Two OpenGL contexts on the page's GPU, the engine's in JavaScript and the one in Rust, which
+ * draw the same programs of `gl-language-gate.mjs` and hand the pixels back. A page loads this
+ * file: what the engine takes is imported from where the page is served it (`tools/jsconfig.json`
+ * maps `/src/`).
+ */
+
+import { createGlContext } from '/src/layers/graphics/opengl/context.js';
+import { createGpuRenderer } from '/src/layers/graphics/opengl/gpu.js';
+import { GL } from '/src/layers/graphics/opengl/constants.js';
+import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
+import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
+import { deviceRooms } from '/src/layers/cache/testing.fixture.js';
+import { portOver } from '/src/layers/memory/pointers.fixture.js';
+import { createRustRoot } from '/src/layers/graphics/opengl-core/live/bridge.mjs';
+import { createDevice } from '/src/layers/graphics/opengl-core/live/device.mjs';
+
+const SIDE = 16;
+/**
+ * The unit each type of sampler reads, one of its own: two types on one are no program to draw.
+ * The first two have a texture.
+ *
+ * @type {Map<number, number>}
+ */
+const UNITS = new Map([[GL.SAMPLER_2D, 1], [GL.SAMPLER_CUBE, 2]]);
+/** @param {number} type */
+const unitOf = type=>{
+    const { size } = UNITS;
+    UNITS.has(type) || UNITS.set(type, size + 1);
+    return /** @type {number} */ (UNITS.get(type));
+};
+/** Whether a uniform's type is a sampler's. @param {number} type */
+const isSampler = type=>type >= 0x8b5d && type <= 0x8b64 || type >= 0x8dc0 && type <= 0x8dc5
+    || type >= 0x8dc9 && type <= 0x8dd8 || type >= 0x9108 && type <= 0x910d
+    || type >= 0x900c && type <= 0x900f;
+const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+const TEXTURED = [0.5, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0.25, 0, 0, 1];
+
+/** Numbers of a seed. @param {number} seed */
+const randomOf = seed=>{
+    let state = seed >>> 0;
+    return ()=>{
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return state / 4294967296;
+    };
+};
+
+/**
+ * @typedef {Object} Side  one of the two contexts
+ * @property {any} gl
+ * @property {(bytes: Uint8Array) => any} texels  an image as its calls take one
+ * @property {(target: number, bytes: Uint8Array) => void} store  fills the bound buffer
+ * @property {() => void} close
+ */
+
+/** @param {any} gpu @param {string[]} said @returns {Side} */
+function inJavaScript(gpu, said){
+    const { scratches, holds, texelCache } = deviceRooms();
+    const backend = createBackend(/** @type {any} */ ({ scratches, device: gpu, queue: gpu.queue,
+        presentTo: ()=>{} }));
+    const divergence = (/** @type {string} */ detail)=>said.push(detail);
+    const renderer = createGpuRenderer(/** @type {any} */ ({ backend, texelCache,
+        createSampler: (/** @type {any} */ descriptor)=>gpu.createSampler(descriptor),
+        divergence }));
+    /** @type {any} */
+    const gl = createGlContext(/** @type {any} */ ({ run: glRun, holds, gpu: renderer,
+        memory: { guest: portOver(new Uint8Array(0x10000)) }, divergence }));
+    return { gl,
+        texels: (/** @type {Uint8Array} */ bytes)=>bytes,
+        store: (/** @type {number} */ target, /** @type {Uint8Array} */ bytes)=>
+            gl.glBufferDataARB(target, bytes.length, bytes, GL.STATIC_DRAW),
+        close(){
+            gl.destroy();
+            backend.dispose();
+        } };
+}
+
+/** The bytes of the run a context in Rust has here: what is given back is given out again. */
+function placing(){
+    const memory = new WebAssembly.Memory({ initial: 1024, maximum: 32768, shared: true });
+    /** @type {Map<number, number>} */
+    const sizes = new Map();
+    /** @type {Map<number, number[]>} */
+    const free = new Map();
+    let top = 65536;
+    return { memory, place(/** @type {number} */ asked){
+        const size = 2 ** Math.ceil(Math.log2(Math.max(asked, 16)));
+        let at = free.get(size)?.pop();
+        if (at === undefined)
+        {
+            at = top;
+            top += size;
+            const lacks = top - memory.buffer.byteLength;
+            lacks > 0 && memory.grow(Math.ceil(lacks / 65536));
+        }
+        sizes.set(at, size);
+        return at;
+    }, give(/** @type {number} */ at){
+        const size = /** @type {number} */ (sizes.get(at));
+        free.has(size) ? free.get(size)?.push(at) : free.set(size, [at]);
+    } };
+}
+
+/** @param {any} gpu @param {WebAssembly.Module} module @param {string[]} said
+ * @returns {Side} */
+function inRust(gpu, module, said){
+    const { scratches } = deviceRooms();
+    const backend = createBackend(/** @type {any} */ ({ scratches, device: gpu, queue: gpu.queue,
+        presentTo: ()=>{} }));
+    // What a call of the program's points at is read from its memory, or comes in its record.
+    const program = new Uint8Array(0x10000);
+    const root = createRustRoot({ run: placing(), gpuDevice: gpu,
+        guest: Object.assign(portOver(program), { pointerSize: 4 }),
+        backend: ()=>backend, divergence: (/** @type {string} */ detail)=>said.push(detail) },
+    module, createDevice);
+    /** @type {any} */
+    const gl = root.CreateContext({});
+    return { gl,
+        texels: (/** @type {Uint8Array} */ bytes)=>{
+            program.set(bytes, 0x1000);
+            return 0x1000;
+        },
+        store: (/** @type {number} */ target, /** @type {Uint8Array} */ bytes)=>
+            gl.glBufferDataARB(target, bytes.length, 1, GL.STATIC_DRAW,
+                ...new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)),
+        close(){
+            root.close();
+            backend.dispose();
+        } };
+}
+
+/**
+ * The state a case is drawn with, and the textures: the same calls of either context.
+ * @param {Side} side
+ */
+function setUp({ gl, texels: given, store }){
+    gl.attach({ width: SIDE, height: SIDE, doubleBuffered: true, depthBits: 24 });
+    const random = randomOf(7);
+    const texels = (/** @type {number} */ n)=>Uint8Array.from({ length: n }, ()=>random() * 256);
+    const names = gl.glGenTextures(2);
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_2D));
+    gl.glBindTexture(GL.TEXTURE_2D, names[0]);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+        given(texels(64)));
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(GL.SAMPLER_CUBE));
+    gl.glBindTexture(GL.TEXTURE_CUBE_MAP, names[1]);
+    gl.glTexParameteri(GL.TEXTURE_CUBE_MAP, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    for (let face = 0; face < 6; face++)
+    {
+        gl.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL.RGBA, 2, 2, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, given(texels(16)));
+    }
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    const floats = Float32Array.from({ length: 1024 }, ()=>random() * 2 - 0.5);
+    const [buffer] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(GL.UNIFORM_BUFFER, buffer);
+    store(GL.UNIFORM_BUFFER, new Uint8Array(floats.buffer));
+    gl.glBindBufferBase(GL.UNIFORM_BUFFER, 0, buffer);
+    gl.glBindBufferRange(GL.UNIFORM_BUFFER, 1, buffer, 1024, 2048);
+    gl.glMatrixMode(GL.PROJECTION);
+    gl.glLoadMatrixf([1.5, 0.1, 0, 0, -0.1, 1.25, 0, 0, 0.2, 0, -1.1, -0.1, 0.05, 0.1, 0, 1]);
+    gl.glMatrixMode(GL.TEXTURE);
+    gl.glLoadMatrixf(TEXTURED);
+    gl.glMatrixMode(GL.MODELVIEW);
+    gl.glLoadMatrixf([0.8, 0.3, 0.1, 0, -0.3, 0.9, 0, 0, 0, 0.2, 1, 0, 0, 0.1, -0.2, 1]);
+    gl.glLightfv(GL.LIGHT0, GL.POSITION, [0.5, 1, 2, 1]);
+    gl.glLightfv(GL.LIGHT0, GL.SPECULAR, [0.5, 0.25, 0.75, 1]);
+    gl.glLightf(GL.LIGHT0, GL.SPOT_CUTOFF, 40);
+    gl.glLightf(GL.LIGHT0, GL.LINEAR_ATTENUATION, 0.5);
+    gl.glLightfv(GL.LIGHT0 + 2, GL.POSITION, [1, 1, 1, 0]);
+    gl.glLightModelfv(GL.LIGHT_MODEL_AMBIENT, [0.3, 0.4, 0.5, 1]);
+    gl.glMaterialfv(GL.FRONT, GL.DIFFUSE, [0.25, 0.5, 0.75, 0.5]);
+    gl.glMaterialfv(GL.BACK, GL.EMISSION, [0.25, 0.125, 0.5, 1]);
+    gl.glMaterialf(GL.FRONT, GL.SHININESS, 32);
+    gl.glFogfv(GL.FOG_COLOR, [0.25, 0.5, 0.125, 1]);
+    gl.glFogf(GL.FOG_DENSITY, 0.25);
+    gl.glFogf(GL.FOG_START, 1);
+    gl.glFogf(GL.FOG_END, 5);
+    gl.glClipPlane(GL.CLIP_PLANE0 + 1, [1, 0.25, 0, 0.1]);
+    gl.glTexGenfv(GL.S, GL.EYE_PLANE, [0.5, 0.25, 0, 1]);
+    gl.glDepthRange(0.25, 0.75);
+}
+
+/** A program linked, or null. @param {any} gl @param {any} c */
+function link(gl, c){
+    const program = gl.glCreateProgram();
+    for (const [type, source] of [[GL.VERTEX_SHADER, c.vertex], [GL.FRAGMENT_SHADER, c.fragment]])
+    {
+        if (!source)
+        {
+            continue;
+        }
+        const shader = gl.glCreateShader(type);
+        gl.glShaderSource(shader, [source]);
+        gl.glCompileShader(shader);
+        gl.glAttachShader(program, shader);
+        gl.glDeleteShader(shader);
+    }
+    gl.glBindAttribLocation(program, 0, 'position');
+    gl.glLinkProgram(program);
+    return gl.glGetProgramiv(program, GL.LINK_STATUS)[0] ? program : null;
+}
+
+/** Gives every uniform of a program a value of the seed's. @param {any} gl @param {any} c
+ * @param {number} program */
+function fill(gl, c, program){
+    const random = randomOf(c.seed);
+    const count = gl.glGetProgramiv(program, GL.ACTIVE_UNIFORMS)[0];
+    for (let k = 0; k < count; k++)
+    {
+        const { name, type, size } = gl.glGetActiveUniform(program, k);
+        const at = gl.glGetUniformLocation(program, name);
+        if (at < 0)
+        {
+            continue;
+        }
+        const values = (/** @type {number} */ n)=>Array.from({ length: n * size },
+            ()=>random() * 2 - 0.5);
+        const whole = (/** @type {number} */ n)=>values(n).map(v=>Math.floor(v * 4));
+        const [cols, rows] = /** @type {Record<number, number[]>} */ ({ [GL.FLOAT_MAT2]: [2, 2], [GL.FLOAT_MAT3]: [3, 3],
+            [GL.FLOAT_MAT4]: [4, 4], [GL.FLOAT_MAT2x3]: [2, 3], [GL.FLOAT_MAT4x2]: [4, 2] })[type]
+            ?? [0, 0];
+        if (name === 'mvp')
+        {
+            gl.uniformMatrix(at, 1, 0, [0.75, 0.1, 0, 0, -0.1, 0.8, 0, 0, 0, 0, 1, 0, 0.1, 0,
+                0, 1], 4, 4);
+        }
+        else if (isSampler(type))
+        {
+            gl.uniform(at, size, Array(size).fill(unitOf(type)), 'i', 1);
+        }
+        else if (cols)
+        {
+            gl.uniformMatrix(at, size, k & 1, values(cols * rows), cols, rows);
+        }
+        else if (type === GL.FLOAT || type >= GL.FLOAT_VEC2 && type <= GL.FLOAT_VEC4)
+        {
+            const n = type === GL.FLOAT ? 1 : type - GL.FLOAT_VEC2 + 2;
+            gl.uniform(at, size, values(n), 'f', n);
+        }
+        else if (type === GL.INT || type >= GL.INT_VEC2 && type <= GL.INT_VEC4)
+        {
+            const n = type === GL.INT ? 1 : type - GL.INT_VEC2 + 2;
+            gl.uniform(at, size, whole(n), 'i', n);
+        }
+        else if (type === GL.BOOL || type >= GL.BOOL_VEC2 && type <= GL.BOOL_VEC4)
+        {
+            const n = type === GL.BOOL ? 1 : type - GL.BOOL_VEC2 + 2;
+            gl.uniform(at, size, whole(n), 'i', n);
+        }
+        else if (type === GL.UNSIGNED_INT
+            || type >= GL.UNSIGNED_INT_VEC2 && type <= GL.UNSIGNED_INT_VEC4)
+        {
+            const n = type === GL.UNSIGNED_INT ? 1 : type - GL.UNSIGNED_INT_VEC2 + 2;
+            gl.uniform(at, size, whole(n).map(Math.abs), 'u', n);
+        }
+    }
+    const blocks = gl.glGetProgramiv(program, GL.ACTIVE_UNIFORM_BLOCKS)[0];
+    for (let k = 0; k < blocks; k++)
+    {
+        gl.glUniformBlockBinding(program, k, k & 1);
+    }
+}
+
+/** A case's pixels, RGBA from the bottom row. @param {any} gl @param {any} c */
+async function drawn(gl, c){
+    gl.glUseProgram(0);
+    const program = link(gl, c);
+    if (program === null)
+    {
+        return { linked: false, pixels: null };
+    }
+    gl.glUseProgram(program);
+    fill(gl, c, program);
+    const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
+        (asked ? gl.glEnable(what) : gl.glDisable(what));
+    on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);
+    on(GL.VERTEX_PROGRAM_POINT_SIZE_ARB, c.points);
+    on(GL.CLIP_PLANE0 + 1, c.clipped);
+    on(GL.FOG, c.fog);
+    gl.glShadeModel(c.flat ? GL.FLAT : GL.SMOOTH);
+    // By the last, as is the default, the JavaScript takes the first of what glBegin draws.
+    gl.glProvokingVertex(GL.FIRST_VERTEX_CONVENTION);
+    gl.glMatrixMode(GL.TEXTURE);
+    // The fixed vertices' coordinates go through it: the JavaScript has only switched-on units' do.
+    gl.glLoadMatrixf(c.vertex ? TEXTURED : IDENTITY);
+    gl.glClearColor(0.25, 0.5, 0.75, 0.5);
+    gl.glEnable(GL.DEPTH_TEST);
+    gl.glDepthFunc(GL.LEQUAL);
+    gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
+    const corner = gl.glGetAttribLocation(program, 'corner');
+    gl.glBegin(c.points ? GL.POINTS : GL.TRIANGLES);
+    // A triangle facing away after one that faces.
+    for (const [x, y] of [[-0.9, -0.9], [0.9, -0.8], [0.1, 0.9], [-0.9, 0.2], [-0.2, 0.9],
+        [-0.8, 0.9]].flatMap((one, k, all)=>(k < 3 ? [one] : [all[8 - k]])))
+    {
+        gl.glColor4f(x / 2 + 0.5, y / 2 + 0.5, 0.25, 0.75);
+        gl.glSecondaryColor3fEXT(y / 2 + 0.5, 0.5, x / 2 + 0.5);
+        gl.glNormal3f(x, y, 0.5);
+        gl.glFogCoordfEXT(x + 1);
+        gl.glMultiTexCoord4fARB(GL.TEXTURE0, x, y, 0.5, 1);
+        gl.glMultiTexCoord4fARB(GL.TEXTURE0 + 1, y, x, 0.25, 1);
+        corner > 0 && gl.glVertexAttrib4fARB(corner, x / 2 + 0.5, y / 2 + 0.5, 0, 1);
+        gl.glVertex4f(x, y, (x + y) / 4, 1);
+    }
+    gl.glEnd();
+    const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
+    gl.glUseProgram(0);
+    gl.glDeleteProgram(program);
+    return { linked: true, pixels };
+}
+
+/**
+ * @param {any} gpu  a GPUDevice
+ * @param {any[]} cases
+ */
+export async function drawBoth(gpu, cases){
+    const module = await WebAssembly.compileStreaming(
+        fetch('/src/layers/graphics/opengl-core/live/renderer.wasm'));
+    /** @type {string[][]} */
+    const said = [[], []];
+    const sides = [inJavaScript(gpu, said[0]), inRust(gpu, module, said[1])];
+    sides.forEach(side=>{
+        setUp(side);
+        if (side.gl.glGetError() !== 0)
+        {
+            throw new Error('the scene was not set up');
+        }
+    });
+    const results = [];
+    for (const c of cases)
+    {
+        /** @type {any[]} */
+        const answers = [null, null];
+        // What the Rust says it does not draw is not asked of the JavaScript, whose own way of it
+        // may take the page's device.
+        for (const k of [1, 0])
+        {
+            if (answers[1]?.said.length > 0)
+            {
+                break;
+            }
+            const { gl } = sides[k];
+            gpu.pushErrorScope('validation');
+            const answer = await Promise.race([drawn(gl, c), new Promise((_, no)=>setTimeout(()=>
+                no(new Error(`${c.name}: nothing came back of ${k ? 'Rust' : 'JavaScript'}`)),
+            20000))]);
+            const refused = await gpu.popErrorScope();
+            answers[k] = { ...answer, error: gl.glGetError(), said: said[k].splice(0),
+                refused: refused?.message ?? null };
+        }
+        results.push(answers);
+    }
+    sides.forEach(({ close })=>close());
+    return results;
+}

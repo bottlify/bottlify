@@ -340,7 +340,7 @@ pub fn prepare(s: &mut State) {
     }
 }
 
-fn normal_matrix(s: &State) -> [f64; 9] {
+pub(super) fn normal_matrix(s: &State) -> [f64; 9] {
     let [a, d, g, _, b, e, h, _, c, f, i, _, ..] = matrix::current(s, 0);
     let co = [
         e * i - f * h,

@@ -12,6 +12,7 @@
 extern crate alloc;
 include!("slots.rs");
 mod heap;
+extern crate shader_language;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { core::arch::wasm32::unreachable() }
@@ -630,9 +631,6 @@ unsafe fn pipeline_for_draw(s: &mut State) -> Option<usize> {
         end+=2;
     }
     if glsl::running(s) {
-        if s[PROGRAM_F]!=0 {
-            s[end]=s[glsl::UNITS_KEY];end+=1;
-        }
         end = glsl::choice_key(s, end);
     }
     find_pipeline(s,end)
@@ -646,7 +644,7 @@ unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
     for k in 0..8 {
         let word = *slots.add(640 + k);
         if word == 0 { continue; }
-        let unit = if word & 0x3c == 0 { k } else { (word >> 2 & 15) as usize };
+        let unit = if word & 0x7c == 0 { k } else { (word >> 2 & 15) as usize };
         if word >> 8 != texture::sample_key(s, unit, word & 3 == 2) {
             return false;
         }
@@ -680,8 +678,7 @@ unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option
     for unit in 0..8 {
         let encoded = (*layout.add(unit) & 0xff) as usize;
         let kind = encoded & 3;
-        let logical = if encoded > 3 { encoded >> 2 } else { unit };
-        if logical >= 16 { return None; }
+        let logical = if encoded > 3 { encoded >> 2 & 15 } else { unit };
         let id = if kind == 0 { 0 } else { s[unit_at(logical)+kind-1] as usize };
         if id > texture::CUBE { return None; }
         let fed = kind != 0 && framebuffer::feeds_back(s, id);
@@ -947,7 +944,10 @@ unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,sour
     let slots = s[PIPELINES+pipe*256+255] as *const u32;
     let vectors = *slots.add(128*5+8);
     if vectors == 0 || vectors > 128 { return None; }
-    let stride = (vectors*16 + 255) & !255;
+    // A program of GLSL has its own before them.
+    let lead = *slots.add(128*5+9);
+    let whole = lead + vectors;
+    let stride = (whole*16 + 255) & !255;
     let end = s[BATCH] + stride;
     if end > s[UNIFORM_CAPACITY] {
         // Every native bind group captures the exact parameter buffer.
@@ -996,11 +996,12 @@ unsafe fn queue_draw(s:&mut State,pipe:usize,split:bool,first:u32,count:u32,sour
     }
     let block = s[at+2];
     let written = (s[PARAMS]+block) as *mut u32;
-    uniforms(s, slots, vectors as usize, written);
+    if lead != 0 { glsl::fill(s, written); }
+    uniforms(s, slots, vectors as usize, written.add(4 * lead as usize));
     // A surface lit twice, a shadow volume's two faces: the draw before had
     // the same bits. What lies ahead of the cursor is this arena's own, so
     // equal words there are the block, whichever draw wrote them.
-    let words = vectors as usize * 4;
+    let words = whole as usize * 4;
     if block >= stride
         && core::slice::from_raw_parts(written, words)
             == core::slice::from_raw_parts(written.sub(stride as usize / 4), words)
@@ -2204,8 +2205,6 @@ pub unsafe extern "C" fn uniforms(state: *const State, slots: *const u32, count:
                     assembly::local_word(s,source-LOCAL+k)
                 } else if source>=vao::CURRENT_BASE {
                     vao::word(s,source-vao::CURRENT_BASE+k)
-                } else if source>=glsl::START {
-                    glsl::word(s,source-glsl::START+k)
                 } else { s[source + k * *from.add(1) as usize] };
             out.add(i*4+k).write(value);
         }

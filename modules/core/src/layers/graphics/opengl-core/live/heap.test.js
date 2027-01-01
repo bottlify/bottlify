@@ -11,6 +11,8 @@ import { readFileSync } from 'node:fs';
 const module = new WebAssembly.Module(readFileSync(new URL('./renderer.wasm', import.meta.url)));
 /** Where the run's memory is given out from: past the renderer's own. */
 const FREE = 2 << 20;
+/** What the heap takes at a time (`../shader-language/heap.rs` BLOCK). */
+const BLOCK = 64 << 10;
 
 /** The renderer over a memory that says what of it is out. */
 function renderer(){
@@ -20,7 +22,7 @@ function renderer(){
     const out = new Map();
     const counts = { takes: 0, out: 0, most: 0 };
     const wasm = /** @type {any} */ (new WebAssembly.Instance(module, { env: { memory,
-        __indirect_function_table: new WebAssembly.Table({ initial: 64, element: 'anyfunc' }),
+        __indirect_function_table: new WebAssembly.Table({ initial: 128, element: 'anyfunc' }),
         __memory_base: 131072, __table_base: 0,
         __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, 131072),
         emit(/** @type {number} */ op, /** @type {number} */ _, /** @type {number} */ size){
@@ -61,10 +63,10 @@ test('lists and texts of a compilation are as they were left, and all its memory
         assert.equal(wasm.heap_check(seed * 7919, 300), 0, `seed ${seed}`);
         assert.equal(out.size, 0, `seed ${seed}: nothing is out after it`);
     }
-    assert.ok(counts.most > 1 << 20, 'more than a chunk was wanted');
+    assert.ok(counts.most > 2 * BLOCK, `more than a block was wanted: ${counts.most}`);
 });
 
-test('a short compilation takes one chunk, whatever it makes', ()=>{
+test('a short compilation takes one block, whatever it makes', ()=>{
     const { wasm, counts } = renderer();
     for (let seed = 1; seed <= 20; seed++)
     {

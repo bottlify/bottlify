@@ -106,10 +106,11 @@ const assembly = readFileSync(join(root, 'assembly.rs'));
 /** The language of shaders, a folder of its own beside the renderer. */
 const LANGUAGE = 'shader-language';
 const beside = join(root, '..', LANGUAGE);
-const glsl = [...['heap.rs', 'glsl.rs', 'glsl_syntax.rs', 'glsl_wgsl.rs', 'glsl_compute.rs']
+const glsl = [...['heap.rs', 'glsl.rs', 'glsl_reflection.rs', 'glsl_uniforms.rs',
+    'glsl_wgsl.rs', 'glsl_spirv.rs', 'glsl_compute.rs']
     .map(name=>[name, readFileSync(join(root, name))]),
 ...(existsSync(beside) ? readdirSync(beside, { recursive: true }) : []).map(String)
-    .filter(name=>name.endsWith('.rs')).sort()
+    .filter(name=>name.endsWith('.rs') && name !== 'gate.rs').sort()
     .map(name=>[join(LANGUAGE, name), readFileSync(join(beside, name))])];
 const digest =
     createHash('sha256').update(buffer).update(instances).update(vao).update(client).update(
@@ -177,11 +178,16 @@ try
         }
         writeFileSync(join(dir, 'slots.rs'), table);
         writeFileSync(join(dir, 'indexed.rs'), indexed);
-        execFileSync('rustc', ['--edition=2021', '--crate-type=cdylib',
-            '--target=wasm32-unknown-unknown', '-Copt-level=3', '-Cpanic=abort', '-Clto=fat',
+        const flags = ['--edition=2021', '--target=wasm32-unknown-unknown', '-Cpanic=abort',
             '-Ctarget-feature=+bulk-memory,+mutable-globals', '-Crelocation-model=pic',
+            '-Dwarnings', ownLibrary().named];
+        // The language is made for its size: a shader is compiled once, a draw made each frame.
+        execFileSync('rustc', [...flags, '--crate-type=rlib', '--crate-name=shader_language',
+            '-Copt-level=z', join(LANGUAGE, 'lib.rs')], { cwd: dir, stdio: 'inherit' });
+        execFileSync('rustc', [...flags, '--crate-type=cdylib', '-Copt-level=3', '-Clto=fat',
+            '--extern', 'shader_language=libshader_language.rlib',
             '-Clink-arg=--experimental-pic', '-Clink-arg=-shared', '-Clink-arg=--import-memory',
-            '-Clink-arg=--allow-undefined', '-Cstrip=symbols', '-Dwarnings', ownLibrary().named,
+            '-Clink-arg=--allow-undefined', '-Cstrip=symbols',
             '-o', 'live.wasm', 'renderer.rs'],
         { cwd: dir, stdio: 'inherit' });
         writeFileSync(path, stamped(withSharedMemoryImport(readFileSync(join(dir, 'live.wasm'))),

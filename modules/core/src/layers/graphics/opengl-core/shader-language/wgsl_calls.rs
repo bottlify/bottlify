@@ -410,6 +410,7 @@ impl Writer<'_> {
                     let BlockRef::Storage(index) = spot.block else {
                         return Err(format!("'{name}' changes a uniform block"));
                     };
+                    self.buffer(index)?;
                     note(&mut self.used.written, index);
                     self.storage_word(index, spot.at, spot.plus.as_deref())
                 }

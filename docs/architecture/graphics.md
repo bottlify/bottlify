@@ -618,7 +618,9 @@ flowchart TB
   (`webgpu/internal/fixedfunction.js`). OpenGL's GLSL 1.10 to 4.60 is compiled on the engine thread
   (`graphics/opengl/glsl-*.js`: preprocessor, parser, checker, linker) and written as WGSL where it
   is drawn (`glsl-wgsl.js`), with GL's built-in state packed into the program's uniform block; ARB
-  assembly programs go through `arb-wgsl.js`.
+  assembly programs go through `arb-wgsl.js`. The renderer in Rust has a compiler of its own for
+  the same versions ([`opengl-core/shader-language`](../../modules/core/src/layers/graphics/opengl-core/shader-language/README.md)),
+  which answers and writes the same text.
 - **Textures** of up to eight bits a channel go to the GPU as `bgra8unorm`, those of sixteen and
   thirty-two bits a channel as half floats (`rgba16float`, `rg16float`, `r16float`), the formats
   every WebGPU device filters and blends; DXT-compressed ones stay compressed
