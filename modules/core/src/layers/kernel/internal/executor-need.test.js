@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NEED_RULE, createExecutorNeed } from './executor-need.js';
 
-const { windowMs, openAfter, closeAfter, share, atOnceMs } = NEED_RULE;
+const { windowMs, openAfter, closeAfter, share, atOnceMs, atOnceShare } = NEED_RULE;
 /** Host ms a step of the loads below lasts: two threads' work meets by chance within a window. */
 const STEP = 5;
 
@@ -85,7 +85,7 @@ test('threads that all compute get an executor each, one after the other, and ke
 test('a burst opens none, however often it comes, nor does one thread', ()=>{
     assert.deepEqual(over(()=>1, 1000), []);
     // Four compute for a part of a second, as at a level's small loads, and one goes on alone.
-    for (const burst of [STEP, atOnceMs / 2, atOnceMs * 0.85])
+    for (const burst of [STEP, atOnceMs / 4, atOnceMs * (atOnceShare - 0.05)])
     {
         assert.deepEqual(over(ms=>ms % (5 * windowMs) < burst ? 4 : 1, 1000), [], `${burst}`);
     }
@@ -94,9 +94,11 @@ test('a burst opens none, however often it comes, nor does one thread', ()=>{
 test('a thread that stands beside a busy one has an executor in half a second', ()=>{
     for (let began = 0; began < atOnceMs; began += STEP)
     {
-        const [first] = over(ms=>(ms > 10 * windowMs + began ? 2 : 1), 20);
+        // Of a real run's time a fifth and more is the turns' own, in which nobody stands.
+        const next = random(began + 1);
+        const [first] = over(ms=>(ms > 10 * windowMs + began && next() < 0.77 ? 2 : 1), 20);
         const after = first.window * windowMs - 10 * windowMs - began;
-        assert.ok(after >= atOnceMs * 0.9 - STEP && after <= 500,
+        assert.ok(after >= atOnceMs * atOnceShare - 2 * STEP && after <= 500,
             `${after} ms, begun ${began} into a window`);
     }
 });

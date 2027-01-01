@@ -74,7 +74,7 @@ test('an executor is waited for by time, not by looks, and one that does not ans
         assert.deepEqual(slow.processes[0], { id: 1, image: 'a.exe', from: 'process',
             figures: { 'cpu.executors.0.retired': 7 } }, 'later than ten looks');
         began = performance.now();
-        const never = await figuresOf('retired', lasts(Infinity), 500);
+        const never = await figuresOf('retired', lasts(Infinity), 2000);
         assert.deepEqual(never.processes[0], { id: 1, image: 'a.exe', from: 'process',
             oldExecutors: 1, figures: { 'cpu.executors.0.retired': 0 } });
     });

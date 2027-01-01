@@ -8,7 +8,7 @@
  * When a process needs one executor more, and which of them it can do without, by load.
  *
  * Need is time a thread stood ready while every open executor was busy, as a share of a window,
- * and it has to last, as one is dear to open: nearly all of a short window, which is a game's load
+ * and it has to last, as one is dear to open: most of a short window, which is a game's load
  * with its picture still, or a good share of several long ones. One goes after a long rest of its
  * own: next to nothing ran on it, nor did the threads that live there. That the others were idle
  * says nothing: a game whose own executor played its graphics between turns lost one so.
@@ -25,9 +25,14 @@
  * @property {number} used  the part of a window from which one is in use
  */
 
-/** @type {Readonly<NeedRule>} `used` and the shares are chosen, not measured yet. */
+/**
+ * `used`, `share` and the windows are chosen. `atOnceShare` lies between what two threads that only
+ * compute come to, 0.82 in node and 0.77 in a game's load (Call of Duty 4), the turns' own cost
+ * being nobody's wait, and a game that one executor is enough for: 0.04 (Warcraft 3).
+ * @type {Readonly<NeedRule>}
+ */
 export const NEED_RULE = Object.freeze({ windowMs: 1000, share: 0.3, openAfter: 3,
-    atOnceMs: 250, atOnceShare: 0.9, closeAfter: 30, used: 0.01 });
+    atOnceMs: 250, atOnceShare: 0.6, closeAfter: 30, used: 0.01 });
 
 /** The most executors a process has (`cpu.cores`). */
 const MOST = 32;
@@ -58,8 +63,8 @@ export function createExecutorNeed(rule = NEED_RULE){
             usedMs[index] += ms;
         },
         /**
-         * Ends the short window once it is over, and wants one more where a thread waited nearly
-         * all of it. @param {number} at  the host's clock @param {boolean} opening  as `look`'s
+         * Ends the short window once it is over, and wants one more where a thread waited most
+         * of it. @param {number} at  the host's clock @param {boolean} opening  as `look`'s
          */
         glance(at, opening){
             const took = at - now[SHORT_FROM];
