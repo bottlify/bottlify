@@ -844,7 +844,7 @@ test('one executor more is asked for by need, once it has lasted, or at once by 
     /** @returns {number[]} */
     const all = ()=>asked;
     const withNeed = (/** @type {any} */ cpu)=>({ ...cpu, processors: ()=>3,
-        executorsByNeed: ()=>true, wantExecutor: (/** @type {number} */ index)=>{
+        executorsByNeed: ()=>true, canOpen: ()=>true, wantExecutor: (/** @type {number} */ index)=>{
             asked.push(index);
             return true;
         } });
@@ -1210,6 +1210,7 @@ test('a thread a timed wait wakes, pinned to an executor still opening, is waite
     // thread ended without the process exiting".
     const opening = new Set();
     const cpu = { ...fakeCpu(), executors: ()=>[], processors: ()=>2,
+        canOpen: (/** @type {number} */ index)=>index === 1,
         /** @param {number} index */
         wantExecutor: index=>{
             opening.add(index);
@@ -3373,7 +3374,7 @@ test('an executor is opened for a ready thread that may run on it, and for no ot
         const wanted = new Set();
         let now = 0;
         const sched = scheduled({ cpu: { ...cpu, executors: ()=>(open ? [remote] : []),
-            processors: ()=>4,
+            processors: ()=>4, canOpen: ()=>true,
             wantExecutor: (/** @type {number} */ index)=>{
                 wanted.add(index);
                 return true;

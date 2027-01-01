@@ -33,7 +33,16 @@ export const SUMS = Object.freeze({ LAST_END: 186, CPU: 188, TURNS: 190, OVERRUN
 export const [RECENT_TURNS, SECONDS] = [256, 10];
 /** A row's numbers that it reads, by their names there (`threadFields`). */
 export const ROW = Object.freeze({ lastRanAt: 0, readySince: 1, quantumUsed: 2, sinceWait: 3,
-    betweenWaits: 4, perMs: 5, cpuMs: 6, crossRate: 7, instructions: 8, elsewhere: 9, had: 14 });
+    betweenWaits: 4, perMs: 5, cpuMs: 6, crossRate: 7, instructions: 8, elsewhere: 9, had: 14,
+    wokeHereAt: 18, besideAt: 19, home: 24, patience: 25, coupled: 26, coupledAt: 27 });
+/** What a turn among several executors is told and answers, by word of its block (`among.rs`): the
+ * numbers of 64 bits by word too. */
+export const AMONG = Object.freeze({ OPEN: 0, FREE: 1, CAN_OPEN: 2, PROCESSORS: 3, TRADE: 4,
+    DWELLER: 5, DWELLS_ON: 6, HOW: 7, COUNT: 8, RECALL: 9, GO_ON: 10, STAYING: 11, AWAITING: 12,
+    ASKS: 13, ASKS_PINNED: 14, WALL: 16, IDLE_SINCE: 18, PLAYED: 20, OUT: 52, SENT: 84,
+    WORDS: 182 });
+/** How threads are placed there. */
+export const HOW = Object.freeze({ CONCENTRATED: 1, BESIDE: 2, BY_NEED: 4, WANTS: 8 });
 /** Where a place has its next in each list. */
 export const NEXT = Object.freeze({ TAKING: 11, HELD: 13, PASSED: 15 });
 /** A place's flags. */
@@ -83,7 +92,16 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     words_back: (row: number) => void }} OfWords
  */
 /**
- * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfWords & { join: OfPlace,
+ * @typedef {{ among: (head: number, block: number, at: number) => number,
+ *     alone: (head: number, block: number, at: number) => number,
+ *     may_run: (block: number, place: number, index: number) => number,
+ *     stays_here: (block: number, place: number) => number,
+ *     waits_for: (block: number, place: number, visitor: number) => number,
+ *     starts_on: (head: number, block: number, place: number) => number,
+ *     took_turns: (place: number, turns: number, wall: number) => void }} OfExecutors
+ */
+/**
+ * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfWords & OfExecutors & { join: OfPlace,
  *     to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
  *     pick: (head: number, at: number) => number,

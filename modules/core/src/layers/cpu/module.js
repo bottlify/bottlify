@@ -914,6 +914,23 @@ export function createCpuModule(){
             };
 
             /**
+             * Whether executor `index` is open, or opens once asked for: not past the process's
+             * executors, where it failed to open, nor where there is no room for one.
+             *
+             * @param {number} index
+             */
+            const canOpen = index=>{
+                if (state.openExecutor === null || state.disposed
+                    || !(index >= 1 && index < settings.executors)
+                    || state.unopened.has(index) || performance.now() < settings.executorsFrom)
+                {
+                    return false;
+                }
+                // No room for one is none for another, until some is let go of.
+                return state.opening.has(index) || executorAt(state.remotes, index) !== null
+                    || performance.now() >= state.roomlessUntil;
+            };
+            /**
              * Opens executor `index` in a worker of its own: a few hundred
              * milliseconds later it is among `executors`. A process opens them as
              * its threads want them -- a program of one thread none, every child
@@ -921,27 +938,17 @@ export function createCpuModule(){
              * engine and its translator at the start.
              *
              * @param {number} index
-             * @returns {boolean} whether it is open or opening: false past the
-             *     process's executors, or where it failed to open
+             * @returns {boolean} whether it is open or opening (`canOpen`)
              */
-            const wantExecutor = (/** @type {number} */ index)=>{
+            const wantExecutor = index=>{
                 const open = state.openExecutor;
-                if (open === null || state.disposed || !(index >= 1 && index < settings.executors)
-                    || state.unopened.has(index) || performance.now() < settings.executorsFrom)
+                const can = canOpen(index);
+                if (can && open !== null && !state.opening.has(index)
+                    && !executorAt(state.remotes, index))
                 {
-                    return false;
+                    openNow(index, open);
                 }
-                if (state.opening.has(index) || executorAt(state.remotes, index))
-                {
-                    return true;
-                }
-                // No room for one is none for another, until some is let go of.
-                if (performance.now() < state.roomlessUntil)
-                {
-                    return false;
-                }
-                openNow(index, open);
-                return true;
+                return can;
             };
             /**
              * Apart from the question, asked at every turn: a function with callbacks in it
@@ -2120,6 +2127,7 @@ export function createCpuModule(){
                 playProcessor: (/** @type {number | undefined} */ processor)=>{
                     state.host?.playProcessor?.(processor);
                 },
+                canOpen: (/** @type {number} */ index)=>canOpen(index),
                 wantExecutor: (/** @type {number} */ index)=>wantExecutor(index),
                 releaseExecutor: (/** @type {number} */ index)=>releaseExecutor(index),
                 /** Whether they open as they are needed, not all at the start. */

@@ -211,7 +211,7 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
             }
             return 1 + below(asked);
         },
-        ...busy && { wantExecutor: (/** @type {number} */ index)=>{
+        ...busy && { canOpen: (/** @type {number} */ index)=>index < executors, wantExecutor: (/** @type {number} */ index)=>{
             if (index >= executors)
             {
                 return false;
