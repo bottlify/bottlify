@@ -9,19 +9,22 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
   58.9 58.2 | 59.1 58.3 frames a second, the GPU 4.3 4.7 | 3.2 3.1 ms a frame. Warcraft 3 with
   `-opengl`, the stand, three each: 19.1 19.7 19.3 | 19.7 19.4 19.4, the graphics thread 38 39 38 |
   24 23 24 % busy, its passes 3.0 | 17.1 a frame before the fix for texels of an unused image.
-- Calls are not either: each of the 465 `gl*` methods of the JavaScript context is there in Rust.
+- Of the 465 `gl*` methods of the JavaScript context each is there in Rust, but not each with all it
+  takes: a depth and stencil texture (`glTexImage2D` of `GL_DEPTH_STENCIL`) is refused, the
+  framebuffer it is attached to is not whole, and nothing is drawn. What else is, a run says.
 - **Shaders are.** Of 134 GLSL sources in our tests that JavaScript compiles, Rust compiles 60; those
-  sources test features, so a game's share may be another. Asked one by one, Rust refuses `if`,
-  `for`, `while`, any function but `main`, `struct`, an array of the shader's own, an index that is
-  not constant, `#define` and `#ifdef`; `sqrt`, `abs`, `min`, `length`, `cross`, `pow`, `sin`,
-  `floor`, `fract`, `step`, `smoothstep`, `reflect` and `dFdx`; `texture2DProj`, `textureLod`, a
-  bias, `shadow2D` and `texture3D`; `gl_FragCoord`, `gl_FrontFacing`, `gl_FragDepth`,
-  `gl_LightSource` and `gl_Fog`. It makes no geometry or tessellation shader, and compiled none of
-  the five compute ones. Fixed-function and ARB programs do not go this way.
+  sources test features, so a game's share may be another. Asked one by one, Rust refuses `else`, an
+  `if` of more than a `bool` uniform, `for`, `while`, any function but `main`, `struct`, an array of
+  the shader's own, an index that is not constant, `#define` and `#ifdef`; `sqrt`, `abs`, `min`,
+  `length`, `cross`, `pow`, `sin`, `floor`, `fract`, `step`, `smoothstep`, `reflect` and `dFdx`;
+  `texture2DProj`, `textureLod`, a bias, `shadow2D` and `texture3D`; `gl_FragCoord`,
+  `gl_FrontFacing`, `gl_FragDepth`, `gl_LightSource` and `gl_Fog`. It makes no geometry or
+  tessellation shader, and compiled none of the five compute ones. Fixed-function and ARB programs
+  do not go this way.
 
-Such a shader is compiled in JavaScript on the engine's thread, which tells the program all is well,
-and again in Rust on the graphics thread, which refuses it: what is drawn then, and whether the
-report says so, is read off the code and not run. So the default does not move before step 1.
+The engine's thread answers the program by JavaScript, so both went by in silence. Since
+`gl-rust-refused.itest.js` what Rust alone refuses is a loss that names the call and the GLSL, and the
+report's `gpuWork` line counts them: a game run once in Rust says what it wants of steps 1 and 1a.
 
 ## What stays in JavaScript when Rust draws
 
@@ -43,6 +46,7 @@ report says so, is read off the code and not run. So the default does not move b
    *Gate:* every source of the tests' compiles, or is refused, as in JavaScript, with the same
    uniforms and attributes; seeded random shaders down both, compared as pixels by the real
    browser's gate. Until it is whole, a shader Rust refuses and JavaScript took is a loss.
+   1a. **What calls take**: depth and stencil textures first, then what the runs name.
 2. **No worker, the same renderer.** The direct way of `bridge.mjs` as the product's. *Gate:* the
    player gate on `'pixels'` and without a worker.
 3. **The engine's thread asks Rust.** One core twice: with a device where it draws, without where
@@ -61,6 +65,5 @@ report says so, is read off the code and not run. So the default does not move b
 
 ## Not known
 
-Which programs of the owner's have GLSL: none was counted. A line in the report with the GLSL
-programs linked, and those Rust refuses, says it from the next run on and orders step 1. Why the tab
-peaks 27 to 66 MB higher in Rust in Warcraft 3 is not known either.
+Which programs of the owner's have GLSL: `glslPrograms` in the report counts them from now on. Why
+the tab peaks 27 to 66 MB higher in Rust in Warcraft 3 is not known either.

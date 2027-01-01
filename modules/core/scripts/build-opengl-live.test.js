@@ -13738,6 +13738,39 @@ test('texels given to an image are copied among a frame that has it and written 
         }
     });
 
+test('what the worker in Rust alone refuses is a loss, and what the program did wrong is not',
+    async t=>{
+        const said = [];
+        const options = { divergence(api, detail, severity){
+            severity === 'loss' && said.push(detail);
+        } };
+        const [, , worker] = await libraries(t, undefined, [], options);
+        const { call, bytes } = worker;
+        const out = 0x3000, text = 0x4000;
+        // Two of the program's own, one right after the other, and what they left.
+        call('glEnable', 0xffff);
+        call('glTexImage2D', 0xffff, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+        assert.equal(call('glGetError'), GL.INVALID_ENUM);
+        await call('glFinish');
+        assert.deepEqual(said, []);
+        // A shader past what it compiles, which JavaScript answers for.
+        const source = 'void main(){ vec4 c = vec4(0.0);'
+            + ' for (int i = 0; i < 3; i++) c += vec4(0.1); gl_FragColor = c; }\0';
+        bytes.set(new TextEncoder().encode(source), text);
+        bytes.set([text & 255, text >> 8, 0, 0], out);
+        const shader = call('glCreateShader', GL.FRAGMENT_SHADER);
+        call('glShaderSource', shader, 1, out, 0);
+        call('glCompileShader', shader);
+        const program = call('glCreateProgram');
+        call('glAttachShader', program, shader);
+        call('glLinkProgram', program);
+        call('glUseProgram', program);
+        assert.equal(call('glGetError'), GL.NO_ERROR);
+        await call('glFinish');
+        assert.equal(said.length, 1, said.join('\n'));
+        assert.match(said[0], /refused what is right.*0x502; the GLSL refused last: .*GLSL/s);
+    });
+
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{
     const [, direct, worker] = await libraries(t);
     const input = 0x2000, out = 0x3000, fb = GL.FRAMEBUFFER, color = GL.COLOR_ATTACHMENT0;

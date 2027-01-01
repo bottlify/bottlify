@@ -11,6 +11,7 @@ import { DEFAULT_VERSION, shadingLanguageVersion, versionString } from '../../op
 import { VIDEO_ADAPTER_NAME } from '../../../win32/devices.js';
 import { GL_COMMANDS } from '../../opengl/commands.js';
 import { playedOpengl } from '../../remote/opengl.js';
+import { refusedInRust } from '../../webgpu/internal/gpu-work.js';
 import { FAR, farther, reach } from './far.mjs';
 
 // Both the direct context and the Rust recorder own CPU buffer stores.
@@ -58,6 +59,11 @@ const swapped = ()=>1;
 const replaySatisfied = Promise.resolve(0x911c);
 /** @type {any[]} */
 const noArgs = [];
+/** The error's word in a context (`renderer.rs`). */
+const GL_ERROR = 5800;
+const isNumber = (/** @type {any} */ value)=>typeof value === 'number';
+/** @param {number} value */
+const hex = value=>(value > 255 ? `0x${value.toString(16)}` : `${value}`);
 // Attribute frames are private Rust state. Only hand out opaque snapshots.
 const snapshots = new WeakMap();
 
@@ -66,7 +72,15 @@ const isList = value=>Array.isArray(value) || ArrayBuffer.isView(value);
 
 /** @param {any} services @param {WebAssembly.Module} module @param {any} createDevice */
 export function rustPlayer(services, module, createDevice){
-    return playedOpengl(given=>createRustRoot(given, module, createDevice), services);
+    /** @type {any} */
+    let root;
+    const played = playedOpengl(given=>(root = createRustRoot(given, module, createDevice)),
+        services);
+    return { ...played, play(/** @type {any} */ call){
+        const answer = played.play(call);
+        root.settle(call);
+        return answer;
+    } };
 }
 
 /**
@@ -76,6 +90,8 @@ export function rustPlayer(services, module, createDevice){
 export function createRustRoot(given, module, createDevice, local){
     const { run } = given;
     const contexts = new Set();
+    /** Theirs, walked after each call. @type {any[]} */
+    const holders = [];
     // The read and draw DCs can belong to different contexts.
     const drawables = new Map();
     /** @param {any} key */
@@ -93,6 +109,17 @@ export function createRustRoot(given, module, createDevice, local){
             target.backend.destroyTexture(target.surface.texture);
         }
     }
+    /** @param {any} holder */
+    const lose = holder=>{
+        const error = `0x${holder.alone.toString(16)}`;
+        holder.alone = 0;
+        if (refusedInRust(`${holder.by} ${error}`))
+        {
+            const glsl = holder.glslLog ? `; the GLSL refused last: ${holder.glslLog}` : '';
+            given.divergence?.('the OpenGL in Rust refused what is right, and what it was for is'
+                + ` not drawn: ${holder.by}${holder.given} ${error}${glsl}`, 'loss');
+        }
+    };
     const resources = new WeakMap();
     /** @param {any} holder */
     function leave(holder){
@@ -305,6 +332,10 @@ export function createRustRoot(given, module, createDevice, local){
         // On replay shareLists receives the played source, not a model group.
         /** @type {any} */
         const holder = { state, drawables, forget, drawKey: undefined, read: null,
+            // The error of the call before this one, not said to be the program's yet.
+            alone: 0, by: '', given: '', words,
+            // What was wrong with the last shader or program refused.
+            glslLog: '',
             init(){ if (!initialized)
             {
                 initialize();
@@ -1829,6 +1860,15 @@ export function createRustRoot(given, module, createDevice, local){
             /** @param {any} value */
             putError(value){ wasm.error(state, value, 0); },
             errorCause(){},
+            // The program's own error, and this context's by the same call (`settle`); one that
+            // answers the program itself has it to be asked for.
+            raised(){
+                if (!local && !twin)
+                {
+                    takeError();
+                    holder.alone = 0;
+                }
+            },
             flushDevice(){
                 if (device)
                 {
@@ -1839,6 +1879,7 @@ export function createRustRoot(given, module, createDevice, local){
             destroy(){
                 if (contexts.delete(context))
                 {
+                    holders.splice(holders.indexOf(holder), 1);
                     if (device)
                     {
                         if (!failure)
@@ -1917,6 +1958,15 @@ export function createRustRoot(given, module, createDevice, local){
         /** @param {any} kind */
         const objectLog =
             kind=>(/** @type {any} */ id)=>textResult(wasm.glsl_string(state, id, kind, false, at));
+        /** Keeps what is said of a shader (1) or a program (2) that failed.
+         * @param {number} id @param {number} kind @param {number} status */
+        const noteLog = (id, kind, status)=>{
+            const answered = wasm.glsl_query(state, id, kind, status);
+            if (answered && !glslInfo[0] && (kind === 1 || !holder.glslLog))
+            {
+                holder.glslLog = textResult(wasm.glsl_string(state, id, kind, false, at)) ?? '';
+            }
+        };
         /** @param {any} kind */
         const lookupName =
             kind=>(/** @type {any} */ id, /** @type {any} */ name, /** @type {string} */ what)=>{
@@ -2037,8 +2087,14 @@ export function createRustRoot(given, module, createDevice, local){
             glShaderSource(id, sources){
                 wasm.glsl_source(state, id, at, sources ? textBytes(sources.join('')) : -1);
             },
-            glCompileShader: (/** @type {any} */ id)=>wasm.glsl_compile(state, id),
-            glLinkProgram: (/** @type {any} */ id)=>wasm.glsl_link(state, id),
+            glCompileShader(/** @type {number} */ id){
+                wasm.glsl_compile(state, id);
+                noteLog(id, 1, 0x8b81);
+            },
+            glLinkProgram(/** @type {number} */ id){
+                wasm.glsl_link(state, id);
+                noteLog(id, 2, 0x8b82);
+            },
             glValidateProgram: (/** @type {any} */ id)=>wasm.glsl_validate(state, id),
             glDeleteShader: (/** @type {any} */ id)=>wasm.glsl_delete(state, id, 1),
             glDeleteProgram: (/** @type {any} */ id)=>wasm.glsl_delete(state, id, 2),
@@ -2519,11 +2575,38 @@ export function createRustRoot(given, module, createDevice, local){
         }
         resources.set(context, holder);
         contexts.add(context);
+        holders.push(holder);
         latest = context;
         return context;
     }
     return {
         CreateContext: create,
+        /**
+         * After each call played: an error that the next one does not say is the program's own
+         * (`raised`) is of a call that is right and cannot be done here, a loss.
+         *
+         * @param {{ m?: string, a?: any[] }} call
+         */
+        settle(call){
+            for (let k = 0; k < holders.length; k++)
+            {
+                const holder = holders[k];
+                if (holder.alone !== 0)
+                {
+                    lose(holder);
+                }
+                const error = holder.words[GL_ERROR];
+                if (error !== 0)
+                {
+                    holder.words[GL_ERROR] = 0;
+                    holder.alone = error;
+                    // cold: a refused call
+                    holder.by = call.m === 'commands' ? 'a call of the command ring' : call.m;
+                    holder.given = call.m === 'commands' ? ''
+                        : `(${(call.a ?? []).filter(isNumber).map(hex).join(', ')})`;
+                }
+            }
+        },
         filled(){ return null; },
         /** @param {any} context */
         Swap(context){
