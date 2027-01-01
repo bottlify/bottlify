@@ -129,7 +129,10 @@ unsafe extern "C" fn run_slice(head: u32, thread: u32, asked: i32, out: u32) -> 
 
 ## A wait: what cork calls of the scheduler
 
-Agreed 2027-01-01, no code yet on either side of the border. A loop over slices that end by their
+Agreed 2027-01-01, no code yet on either side, and put off the same day: it is taken where one
+executor runs the process, and games have a second one open nearly always (Crysis in 98 % of its
+turns, Call of Duty 4 in 89, the stand's reports). The choice among several executors goes to Rust
+before it, and then any of them may ask it. A loop over slices that end by their
 length is not built ([scheduler-in-rust.md](scheduler-in-rust.md)).
 
 ```rust

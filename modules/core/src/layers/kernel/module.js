@@ -16,12 +16,13 @@ import {
     THREAD_COLUMNS, THREAD_ROWS, ThreadState, createScheduler,
 } from './internal/threads.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
+import { schedKernelOf } from './internal/sched-kernel.js';
 import { STILL_ACTIVE, createProcessTable, observedProcesses } from './internal/processes.js';
 import { createClock, createHostClock } from './internal/time.js';
 import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
-import { placeWords, wordsAt as wordsOf } from '../../system/placed-words.js';
+import { placeWords, runWords, wordsAt as wordsOf } from '../../system/placed-words.js';
 import { dueAfter } from '../../system/guest-time.js';
 
 /** How often the need of executors is looked at where no turn does (`lookAtNeed`). */
@@ -76,7 +77,7 @@ const slept = { deadline: 0.5, result: 0 };
 const FLUSH_LOOK_MS = 20;
 
 /** Words of what the scheduler's Rust is told of the tables by (`sched-rust/posts.rs`). */
-const TABLES = 5;
+const TABLES = 10;
 
 /**
  * Runs `look` once another executor rings the process's bell - each does at the end of every
@@ -207,7 +208,7 @@ function describeEvents(instance){
             ? `${hex(object.word)}=${read(object.word)}` : 'none';
         text += `${text ? '; ' : ''}#${hex(handle)}`
             + ` table ${read(instance.handleWords?.wordOf(handle))}`
-            + ` word ${word} host ${object.hostKeeps ? 'keeps' : 'gave'}`
+            + ` word ${word} host ${object.hostKeeps ? 'keeps' : 'by its word'}`
             + ` local ${object.word === undefined ? object.signalled : '-'}`
             + ` manual ${object.manualReset === true} waiters `;
         let separator = '';
@@ -478,12 +479,13 @@ export function createKernelModule(){
              *
              * @param {number} handles @param {number} count
              * @param {number} from @param {number} room
+             * @param {number} semaphores  where theirs are
              */
             // cold: once a process.
-            const placeTables = (handles, count, from, room)=>{
+            const placeTables = (handles, count, from, room, semaphores)=>{
                 const posts = cpu.posts();
                 const { run } = config ?? {};
-                if (posts === null || run === undefined || from === 0 || !memory.ramInRun())
+                if (run === undefined || from === 0 || !memory.ramInRun())
                 {
                     return;
                 }
@@ -495,15 +497,19 @@ export function createKernelModule(){
                     wordsAt >= 0 && memory.unpinRun(from, room * 4);
                     return;
                 }
-                const placed = placeWords(run, TABLES + room, 'posted');
+                // The places of those waited for, and the list of those the host has.
+                const placed = placeWords(run, TABLES + room * 2, 'owned');
                 const tables = placed.at / 4;
                 const places = tables + TABLES;
                 // A place is counted from the RAM's start, and the Rust from the run's.
                 const wordAt = (/** @type {number} */ at)=>(memory.ramStart() + at) / 4;
-                wordsOf(placed).set([wordAt(handlesAt), wordAt(wordsAt), from, places, room]);
-                words.pin({ from, at: wordAt(wordsAt), places, count: room });
+                wordsOf(placed).set([wordAt(handlesAt), wordAt(wordsAt), from, places, room,
+                    (semaphores - from) / 4, places + room]);
+                const reach = runWords(run);
+                words.pin({ from, at: wordAt(wordsAt), places, count: room, tables,
+                    kernel: schedKernelOf(run.memory), read: index=>reach(index)[index] >>> 0 });
                 // cold: once a process.
-                posts.takenBy((/** @type {number} */ ring)=>state.sync.takePosts(ring, tables));
+                posts?.takenBy((/** @type {number} */ ring)=>state.sync.takePosts(ring, tables));
                 state.unpin = ()=>{
                     run.give(placed.at);
                     memory.unpinRun(handles, count * 4);
@@ -1510,7 +1516,8 @@ export function createKernelModule(){
                 {
                     if (live())
                     {
-                        placeTables(table, count, eventTable, eventCount + semaphoreCount * 2);
+                        placeTables(table, count, eventTable, eventCount + semaphoreCount * 2,
+                            semaphoreTable);
                         if (mutexTable !== 0 && mutexCount > 0)
                         {
                             state.words.attach(SyncKind.MUTEX, mutexTable, mutexCount);
