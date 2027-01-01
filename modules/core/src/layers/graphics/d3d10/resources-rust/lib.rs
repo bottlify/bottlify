@@ -235,7 +235,7 @@ fn address(lo: u32, hi: u32) -> u64 {
 
 fn fits(p: u64, n: u32) -> bool {
     let end = (wasm::memory_size::<0>() as u64).saturating_mul(65536);
-    p <= end && (n == 0 || (p != 0 && n as u64 <= end - p))
+    p <= usize::MAX as u64 && p <= end && (n == 0 || (p != 0 && n as u64 <= end - p))
 }
 
 fn overlaps(p: u64, n: u32, q: u64, m: u32) -> bool {
@@ -271,6 +271,40 @@ const TICKET: usize = HELD + 9 * 3;
 const USED: usize = TICKET + 1;
 const HEADER: usize = USED + 2;
 
+// The device and effects read this exact header and the slots immediately after it.
+// At 180 bytes per slot, two allocations per slot still fit in 25 count bits.
+const COUNT_MASK: u32 = (1 << 25) - 1;
+const ABI: usize = HELD + 12;
+#[cfg(target_arch = "wasm32")]
+const LEGACY_POINTER: u32 = 4;
+#[cfg(target_arch = "wasm64")]
+const LEGACY_POINTER: u32 = 8;
+
+unsafe fn width_of(h: usize) -> u32 {
+    let code = get(h, ABI) >> 29;
+    if code == 0 { LEGACY_POINTER } else if code <= 2 { code * 4 } else { 0 }
+}
+
+// Zero means identity. A narrow guest can instead have an explicit linear alias
+// for the pool. The adapter owns the page mapping throughout this owner's life.
+unsafe fn guest_base(h: usize) -> u64 {
+    let mut base = 0u32;
+    for i in 0..5 {
+        base |= (get(h, HELD + 3 * i) >> 25) << (7 * i);
+    }
+    if base == 0 { arena(h) } else { base as u64 }
+}
+
+fn guest_range(width: u32, at: u64, bytes: u32) -> bool {
+    let last = if width == 4 { u32::MAX as u64 } else { u64::MAX };
+    at != 0 && at <= last && bytes != 0 && (bytes - 1) as u64 <= last - at
+}
+
+unsafe fn guest_address(h: usize, offset: u32, bytes: u32) -> u64 {
+    let at = guest_base(h) + offset as u64;
+    if guest_range(width_of(h), at, bytes) { at } else { 0 }
+}
+
 // Both kinds share the same slots. A view's first and count are faces even for cube arrays.
 const ID: usize = 0;
 const KIND: usize = 1;
@@ -287,6 +321,10 @@ const LEVELS: usize = 11;
 const FIRST: usize = 12;
 const COUNT: usize = 13;
 const ELEMENT: usize = 14;
+// Resources use the view union to track unsent levels and a newer GPU generation.
+const SEND: usize = 10;
+const END: usize = 11;
+const GPU_NEWER: usize = 12;
 const DESC: usize = 15;
 const REVISION: usize = DESC + 11;
 const ACTIVE: usize = REVISION + 1;
@@ -353,7 +391,7 @@ unsafe fn head(word: u32) -> usize {
         || !fits(p, n) || !fits(arena(h), pool)
         || overlaps(p, n, arena(h), pool) || get(h, CHILDREN) > get(h, CAP)
         || get(h, LAST) > i32::MAX as u32 || get(h, USED) > get(h, CAP)
-        || get(h, TICKET) > i32::MAX as u32 {
+        || get(h, TICKET) > i32::MAX as u32 || width_of(h) == 0 {
         return 0;
     }
     h
@@ -389,6 +427,28 @@ pub unsafe extern "C" fn open(word: u32, bytes: u32, slots: u32, api: u32, level
     0
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn guest_abi(word: u32, size: u32, alias: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    if !matches!(size, 4 | 8) || get(h, LAST) != 0 || get(h, ABI) >> 29 != 0
+        || alias != 0 && (size != 4 || alias as u64 + get(h, POOL) as u64 > 1u64 << 32) {
+        return ARG;
+    }
+    let bits = alias as u64 | ((size as u64 / 4) << 32);
+    for i in 0..5 {
+        set(h, HELD + 3 * i, ((bits >> (7 * i)) as u32) << 25);
+    }
+    seal(h, HEADER);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn pointer_bytes(word: u32) -> u32 {
+    let h = head(word);
+    if h == 0 { 0 } else { width_of(h) }
+}
+
 fn slot(h: usize, id: u32, capacity: NonZeroU32) -> usize {
     let index = id.wrapping_sub(1) % capacity;
     h + 4 * (HEADER + index as usize * WORDS)
@@ -416,7 +476,10 @@ unsafe fn resource(h: usize, id: u32) -> usize {
     if bytes == 0 || get(p, SIZE) != bytes || bytes > get(h, POOL)
         || get(p, BASE) > get(h, POOL) - bytes || get(p, CLASS) >= 9
         || get(p, ACTIVE) > get(h, USED) || get(p, PENDING) > get(h, TICKET)
-        || get(p, REVISION) == 0 || !valid(h, d, d.usage() == 1) {
+        || get(p, REVISION) == 0 || !valid(h, d, d.usage() == 1)
+        || get(p, SEND) > get(p, END) || get(p, END) > d.levels() * d.slices()
+        || get(p, GPU_NEWER) > 1 || get(p, GPU_NEWER) != 0 && get(p, PENDING) == 0
+        || get(p, PENDING) != 0 && chain(d, get(p, DESTINATION)).is_none() {
         return 0;
     }
     p
@@ -583,7 +646,7 @@ unsafe fn valid(h: usize, d: Desc, given: bool) -> bool {
         return false;
     }
     let raw = d.misc();
-    let misc = if eleven { (raw & 7) | ((raw & 0x300) >> 4) } else { raw };
+    let misc = if eleven { misc_ten(raw) } else { raw };
     let extra = if eleven { raw & !0x307 } else { 0 };
     if d.dim == BUFFER {
         if misc & 0x25 != 0 || extra & !0xf0 != 0 || (bind & 4 != 0 && d.width() % 16 != 0)
@@ -766,6 +829,62 @@ unsafe fn account(h: usize, p: usize, take: bool) {
 const INITIAL: u32 = 20;
 
 #[no_mangle]
+pub unsafe extern "C" fn initial_bytes(word: u32) -> u32 {
+    let h = head(word);
+    if h == 0 { 0 } else { width_of(h) + 8 }
+}
+
+// Decode guest addresses without following them. The memory owner must translate
+// each request into a resident span before passing the records to create.
+#[no_mangle]
+pub unsafe extern "C" fn initial_requests(word: u32, dim: u32, lo: u32, hi: u32, len: u32,
+    table_lo: u32, table_hi: u32, bytes: u32, count: u32, out_lo: u32, out_hi: u32,
+    room: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    let raw = address(lo, hi);
+    let table = address(table_lo, table_hi);
+    let out = address(out_lo, out_hi);
+    if !external(h, raw, len) || !external(h, table, bytes) || !external(h, out, room)
+        || overlaps(raw, len, table, bytes) || overlaps(raw, len, out, room)
+        || overlaps(table, bytes, out, room) || count > u32::MAX / INITIAL {
+        return INVALID;
+    }
+    if !(BUFFER..=VOLUME).contains(&dim) { return ARG; }
+    if len < desc_bytes(dim, get(h, API)) { return NEED_DESC; }
+    let d = Desc { p: raw as usize, dim };
+    if !valid(h, d, count != 0) || total(d) == 0 || count > d.levels() * d.slices() {
+        return ARG;
+    }
+    let width = width_of(h);
+    let stride = width + 8;
+    if bytes < count * stride { return NEED_TABLE; }
+    if room < count * INITIAL { return NEED_OUTPUT; }
+    for pass in 0..2 {
+        for i in 0..count {
+            let p = table as usize + (i * stride) as usize;
+            let low = get(p, 0);
+            let high = if width == 8 { get(p, 1) } else { 0 };
+            let pitch = get(p, (width / 4) as usize);
+            let slice = get(p, (width / 4 + 1) as usize);
+            let size = required(word, dim, lo, hi, len, i, pitch, slice);
+            if pass == 0 {
+                if low == 0 && high == 0 { return ARG; }
+                if !guest_range(width, address(low, high), size) { return INVALID; }
+            } else {
+                let dst = out as usize + (i * INITIAL) as usize;
+                set(dst, 0, low);
+                set(dst, 1, high);
+                set(dst, 2, size);
+                set(dst, 3, pitch);
+                set(dst, 4, slice);
+            }
+        }
+    }
+    0
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn create(word: u32, dim: u32, lo: u32, hi: u32, len: u32,
     base: u32, capacity: u32, init_lo: u32, init_hi: u32, init_len: u32, count: u32) -> i32 {
     let h = head(word);
@@ -867,6 +986,9 @@ pub unsafe extern "C" fn create(word: u32, dim: u32, lo: u32, hi: u32, len: u32,
     set(p, SIZE, size);
     set(p, CLASS, d.class(h, count != 0));
     set(p, REVISION, 1);
+    if count != 0 {
+        queue_upload(p, d, 0, count.min(entries));
+    }
     account(h, p, true);
     publish(h, p, id, dim);
     0
@@ -1139,6 +1261,9 @@ pub unsafe extern "C" fn reference(word: u32, id: u32, op: u32) -> i32 {
     if h == 0 {
         return STATE;
     }
+    if op == 6 {
+        return dispatch(word, h, id as u64 * 4);
+    }
     let p = lookup(h, id);
     if p == 0 || !(1..=5).contains(&op) {
         return ARG;
@@ -1187,7 +1312,8 @@ pub unsafe extern "C" fn held(word: u32, class: u32, field: u32) -> u32 {
     if h == 0 || class >= 9 || field >= 3 {
         return 0;
     }
-    get(h, HELD + (class * 3 + field) as usize)
+    let value = get(h, HELD + (class * 3 + field) as usize);
+    if field == 0 { value & COUNT_MASK } else { value }
 }
 
 #[no_mangle]
@@ -1195,6 +1321,75 @@ pub extern "C" fn layout_bytes() -> u32 { 27 * 4 }
 
 #[no_mangle]
 pub extern "C" fn range_bytes() -> u32 { 12 * 4 }
+
+fn misc_ten(raw: u32) -> u32 {
+    (raw & 7) | ((raw & 0x300) >> 4)
+}
+
+// A resource queried through its other interface uses that interface's flag
+// numbering. The DXGI surface has a separate five-word descriptor.
+#[no_mangle]
+pub unsafe extern "C" fn guest_desc(word: u32, id: u32, face: u32, lo: u32, hi: u32,
+    len: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    let r = resource(h, id);
+    if r == 0 || !matches!(face, RECT | 10 | 11) { return ARG; }
+    let raw = address(lo, hi);
+    if !external(h, raw, len) { return INVALID; }
+    let d = desc(r);
+    let out = raw as usize;
+    if face == RECT {
+        if raw == 0 || !matches!(d.dim, LINE | IMAGE) || d.levels() != 1 || d.slices() != 1 {
+            return ARG;
+        }
+        if len < 20 { return NEED_OUTPUT; }
+        set(out, 0, d.width());
+        set(out, 1, d.height());
+        set(out, 2, d.format());
+        set(out, 3, d.samples());
+        set(out, 4, if d.dim == IMAGE { get(d.p, 6) } else { 0 });
+    } else {
+        let convert = face != get(h, API);
+        if convert && (face != 10 || d.misc() & 0xc0 != 0) { return ARG; }
+        let size = desc_bytes(d.dim, face);
+        if len < size { return NEED_OUTPUT; }
+        move_bytes(out, d.p, size);
+        if convert {
+            set(out, d.usage_index() + 3, misc_ten(d.misc()));
+        }
+    }
+    0
+}
+
+// Bits 0 and 1 are reads of color/depth and stencil. Bits 2 and 3 are writes.
+// The subresource of a volume is one mip, plane selects a W slice inside it.
+#[no_mangle]
+pub unsafe extern "C" fn view_access(word: u32, id: u32, index: u32, plane: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    let v = lookup(h, id);
+    if v == 0 || !matches!(get(v, KIND), SRV | DSV | RTV | UAV) { return ARG; }
+    let r = resource(h, get(v, PARENT));
+    if r == 0 || get(r, VIEWS) == 0 { return STATE; }
+    let d = desc(r);
+    let Some(levels) = chain(d, index) else { return ARG };
+    let mip = index % levels;
+    if plane >= shrink(d.depth(), mip) { return ARG; }
+    let kind = get(v, KIND);
+    let slice = if d.dim == VOLUME { plane } else { index / levels };
+    if d.dim != BUFFER && (mip.wrapping_sub(get(v, MIP)) >= get(v, LEVELS)
+        || slice.wrapping_sub(get(v, FIRST)) >= get(v, COUNT)) {
+        return 0;
+    }
+    if kind == SRV { return if matches!(get(v, DESC), 22 | 47) { 2 } else { 1 }; }
+    if kind == DSV {
+        let aspects = if matches!(get(v, DESC), 20 | 45) { 3 } else { 1 };
+        let flags = if get(h, API) == 11 { get(v, DESC + 2) } else { 0 };
+        return (aspects | ((aspects & !flags) << 2)) as i32;
+    }
+    if kind == UAV { 5 } else { 4 }
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn describe(word: u32, id: u32, what: u32, index: u32,
@@ -1405,7 +1600,8 @@ unsafe fn upload_row(to: usize, from: usize, bytes: u32, format: u32) {
 
 // Keep a size query unsigned over the whole u32 range. Its errors map to zero.
 unsafe fn rows(word: u32, id: u32, index: u32, box_lo: u32, box_hi: u32, box_len: u32,
-    lo: u32, hi: u32, len: u32, pitch: u32, slice: u32, op: u32, number: u32) -> i64 {
+    lo: u32, hi: u32, len: u32, pitch: u32, slice: u32, op: u32, number: u32,
+    commit: bool) -> i64 {
     let h = head(word);
     if h == 0 {
         return STATE as i64;
@@ -1478,17 +1674,24 @@ unsafe fn rows(word: u32, id: u32, index: u32, box_lo: u32, box_hi: u32, box_len
         }
         return 0;
     }
+    let refresh = op == DELIVER && get(r, GPU_NEWER) != 0;
+    if refresh && raw != 0 { return ARG as i64; }
     if op != DELIVER {
         let status = changing(h, r, index);
         if status != 0 {
             return status as i64;
         }
-    } else if get(r, REVISION) == u32::MAX || !checked(h, r) {
+    } else if !refresh && get(r, REVISION) == u32::MAX || !checked(h, r) {
         return STATE as i64;
     }
+    if !commit { return 0; }
     transfer(start, g.row, g.plane, source as usize, pitch, slice,
         into.row, into.rows, into.depth);
-    changed(r);
+    if refresh {
+        set(r, GPU_NEWER, 0);
+    } else {
+        written(r, index, index + 1);
+    }
     if op == DELIVER {
         set(r, PENDING, 0);
         set(r, DESTINATION, 0);
@@ -1501,13 +1704,14 @@ unsafe fn rows(word: u32, id: u32, index: u32, box_lo: u32, box_hi: u32, box_len
 pub unsafe extern "C" fn update(word: u32, id: u32, index: u32,
     box_lo: u32, box_hi: u32, box_len: u32, lo: u32, hi: u32, len: u32,
     pitch: u32, slice: u32) -> i32 {
-    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, UPDATE, 0) as i32
+    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, UPDATE, 0, true)
+        as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn update_bytes(word: u32, id: u32, index: u32,
     box_lo: u32, box_hi: u32, box_len: u32, pitch: u32, slice: u32) -> u32 {
-    rows(word, id, index, box_lo, box_hi, box_len, 0, 0, 0, pitch, slice, MEASURE, 0)
+    rows(word, id, index, box_lo, box_hi, box_len, 0, 0, 0, pitch, slice, MEASURE, 0, false)
         .max(0) as u32
 }
 
@@ -1515,14 +1719,16 @@ pub unsafe extern "C" fn update_bytes(word: u32, id: u32, index: u32,
 pub unsafe extern "C" fn read_rows(word: u32, id: u32, index: u32,
     box_lo: u32, box_hi: u32, box_len: u32, lo: u32, hi: u32, len: u32,
     pitch: u32, slice: u32) -> i32 {
-    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, EXPORT, 0) as i32
+    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, EXPORT, 0, true)
+        as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn upload_rows(word: u32, id: u32, index: u32,
     box_lo: u32, box_hi: u32, box_len: u32, lo: u32, hi: u32, len: u32,
     pitch: u32, slice: u32) -> i32 {
-    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, UPLOAD, 0) as i32
+    rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice, UPLOAD, 0, true)
+        as i32
 }
 
 #[no_mangle]
@@ -1530,12 +1736,12 @@ pub unsafe extern "C" fn readback(word: u32, id: u32, index: u32,
     box_lo: u32, box_hi: u32, box_len: u32, lo: u32, hi: u32, len: u32,
     pitch: u32, slice: u32, number: u32) -> i32 {
     rows(word, id, index, box_lo, box_hi, box_len, lo, hi, len, pitch, slice,
-        DELIVER, number) as i32
+        DELIVER, number, true) as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn write_mapped(word: u32, id: u32, lo: u32, hi: u32, len: u32) -> i32 {
-    rows(word, id, 0, 0, 0, 0, lo, hi, len, 0, 0, PLAY, 0) as i32
+    rows(word, id, 0, 0, 0, 0, lo, hi, len, 0, 0, PLAY, 0, true) as i32
 }
 
 unsafe fn copy_status(h: usize, dst: usize, to: u32, src: usize, from: u32) -> i32 {
@@ -1569,6 +1775,10 @@ unsafe fn copyable(h: usize, dst: usize, src: usize, whole: bool) -> bool {
 
 #[no_mangle]
 pub unsafe extern "C" fn copy_resource(word: u32, destination: u32, source: u32) -> i32 {
+    copy_all(word, destination, source, true)
+}
+
+unsafe fn copy_all(word: u32, destination: u32, source: u32, commit: bool) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
@@ -1593,8 +1803,9 @@ pub unsafe extern "C" fn copy_resource(word: u32, destination: u32, source: u32)
         return status;
     }
     // Equal top-level block counts need not give equal lengths at every lower mip.
+    if !commit { return 0; }
     move_bytes(data(h, dst), data(h, src), get(dst, SIZE).min(get(src, SIZE)));
-    changed(dst);
+    written(dst, 0, levels.get() * a.slices());
     0
 }
 
@@ -1605,7 +1816,7 @@ unsafe fn whole_only(d: Desc) -> bool {
 #[no_mangle]
 pub unsafe extern "C" fn copy_region(word: u32, destination: u32, to: u32,
     x: u32, y: u32, z: u32, source: u32, from: u32, lo: u32, hi: u32, len: u32) -> i32 {
-    region_copy(word, destination, to, x, y, z, source, from, lo, hi, len, 0, 0, 0, 0, 0, 0)
+    region_copy(word, destination, to, x, y, z, source, from, lo, hi, len, 0, 0, 0, 0, 0, 0, true)
 }
 
 #[no_mangle]
@@ -1617,7 +1828,7 @@ pub unsafe extern "C" fn copy_from_gpu(word: u32, destination: u32, to: u32,
         return STALE;
     }
     region_copy(word, destination, to, x, y, z, source, from, lo, hi, len, number, version,
-        address(src_lo, src_hi), bytes, pitch, slice)
+        address(src_lo, src_hi), bytes, pitch, slice, true)
 }
 
 // Convert only the clipped rows. The reply may have padding between rows and planes.
@@ -1652,7 +1863,7 @@ unsafe fn from_image(dst: usize, stride: u32, plane: u32, src: usize, pitch: u32
 
 unsafe fn region_copy(word: u32, destination: u32, to: u32, x: u32, y: u32, z: u32,
     source: u32, from: u32, lo: u32, hi: u32, len: u32, number: u32, version: u32,
-    image: u64, bytes: u32, pitch: u32, slice: u32) -> i32 {
+    image: u64, bytes: u32, pitch: u32, slice: u32, commit: bool) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
@@ -1674,6 +1885,7 @@ unsafe fn region_copy(word: u32, destination: u32, to: u32, x: u32, y: u32, z: u
             || get(src, REVISION) != version {
             return STALE;
         }
+        if get(dst, GPU_NEWER) != 0 && !refresh { return ARG; }
         if !external(h, image, bytes) || overlaps(raw, len, image, bytes) {
             return INVALID;
         }
@@ -1707,7 +1919,7 @@ unsafe fn region_copy(word: u32, destination: u32, to: u32, x: u32, y: u32, z: u
         if status != 0 {
             return status;
         }
-        if !checked(h, dst) || get(dst, REVISION) == u32::MAX {
+        if !checked(h, dst) || get(dst, GPU_NEWER) == 0 && get(dst, REVISION) == u32::MAX {
             return STATE;
         }
         if row != 0 {
@@ -1743,7 +1955,11 @@ unsafe fn region_copy(word: u32, destination: u32, to: u32, x: u32, y: u32, z: u
             from_image(data(h, dst) + place.offset as usize, target.row, target.plane,
                 image as usize + start as usize, stride, plane, row,
                 place.rows.min(part.rows), place.depth.min(part.depth), format);
-            changed(dst);
+            if get(dst, GPU_NEWER) != 0 {
+                set(dst, GPU_NEWER, 0);
+            } else {
+                written(dst, to, to + 1);
+            }
         }
         set(dst, PENDING, 0);
         set(dst, DESTINATION, 0);
@@ -1755,26 +1971,28 @@ unsafe fn region_copy(word: u32, destination: u32, to: u32, x: u32, y: u32, z: u
         if status != 0 {
             return status;
         }
+        if !commit { return 0; }
         transfer(data(h, dst) + place.offset as usize, target.row, target.plane,
             data(h, src) + part.offset as usize, origin.row, origin.plane,
             row, place.rows.min(part.rows), place.depth.min(part.depth));
-        changed(dst);
+        written(dst, to, to + 1);
     }
     0
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn generate_mips(word: u32, id: u32) -> i32 {
-    mips(word, id, 0, 0, 0, false)
+    mips(word, id, 0, 0, 0, false, true)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn gpu_mips(word: u32, id: u32, version: u32, lo: u32,
     hi: u32, len: u32) -> i32 {
-    mips(word, id, version, address(lo, hi), len, true)
+    mips(word, id, version, address(lo, hi), len, true, true)
 }
 
-unsafe fn mips(word: u32, id: u32, version: u32, raw: u64, len: u32, gpu: bool) -> i32 {
+unsafe fn mips(word: u32, id: u32, version: u32, raw: u64, len: u32, gpu: bool,
+    commit: bool) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
@@ -1822,6 +2040,8 @@ unsafe fn mips(word: u32, id: u32, version: u32, raw: u64, len: u32, gpu: bool) 
         return status;
     }
     let base = data(h, p);
+    let begin = first * stride.get() + mip + 1;
+    let end = (first + count - 1) * stride.get() + mip + levels;
     if gpu {
         if raw == 0 {
             return NEED_MIPS;
@@ -1831,14 +2051,16 @@ unsafe fn mips(word: u32, id: u32, version: u32, raw: u64, len: u32, gpu: bool) 
         if len < bytes * count {
             return NEED_SOURCE;
         }
+        if !commit { return 0; }
         let step = prefix(d, stride.get()) as u32;
         for i in 0..count {
             move_bytes(base + ((first + i) * step + start) as usize,
                 raw as usize + (i * bytes) as usize, bytes);
         }
-        changed(p);
+        written(p, begin, end);
         return 0;
     }
+    if !commit { return 0; }
     for slice in first..first + count {
         for level in mip + 1..mip + levels {
             let index = slice * stride.get() + level;
@@ -1863,7 +2085,7 @@ unsafe fn mips(word: u32, id: u32, version: u32, raw: u64, len: u32, gpu: bool) 
             }
         }
     }
-    changed(p);
+    written(p, begin, end);
     0
 }
 
@@ -1956,6 +2178,46 @@ unsafe fn changed(r: usize) {
     seal(r, WORDS);
 }
 
+// Coalesce resident writes until submission. Gaps are safe because a newer GPU
+// level excludes CPU operations until its full image has arrived.
+unsafe fn queue_upload(r: usize, d: Desc, first: u32, end: u32) {
+    if d.usage() == 3 || d.samples() != 1 || get(r, CLASS) == 4 { return; }
+    let start = if get(r, END) == 0 { first } else { first.min(get(r, SEND)) };
+    set(r, SEND, start);
+    set(r, END, end.max(get(r, END)));
+}
+
+unsafe fn written(r: usize, first: u32, end: u32) {
+    queue_upload(r, desc(r), first, end);
+    changed(r);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn next_upload(word: u32, id: u32) -> u32 {
+    let r = resource(head(word), id);
+    if r == 0 || get(r, END) == 0 { 0 } else { get(r, SEND) + 1 }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn uploaded(word: u32, id: u32, index: u32, version: u32) -> i32 {
+    let h = head(word);
+    if h == 0 { return STATE; }
+    let r = resource(h, id);
+    if r == 0 || version != get(r, REVISION) || get(r, END) == 0 || index != get(r, SEND) {
+        return STALE;
+    }
+    let status = busy(h, r, index, false);
+    if status != 0 { return status; }
+    if index + 1 == get(r, END) {
+        set(r, SEND, 0);
+        set(r, END, 0);
+    } else {
+        set(r, SEND, index + 1);
+    }
+    seal(r, WORDS);
+    0
+}
+
 unsafe fn add_lease(h: usize, r: usize, index: u32, mode: u32, base: u32) -> usize {
     let n = get(h, USED);
     let a = entry(h, n);
@@ -2013,6 +2275,10 @@ pub unsafe extern "C" fn priority(word: u32, id: u32) -> u32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn set_min_lod(word: u32, id: u32, value: f32) -> i32 {
+    minimum_lod(word, id, value.to_bits(), true)
+}
+
+unsafe fn minimum_lod(word: u32, id: u32, bits: u32, commit: bool) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
@@ -2021,7 +2287,8 @@ pub unsafe extern "C" fn set_min_lod(word: u32, id: u32, value: f32) -> i32 {
     if r == 0 || get(h, API) != 11 {
         return ARG;
     }
-    set(r, MIN_LOD, value.to_bits());
+    if !commit { return 0; }
+    set(r, MIN_LOD, bits);
     seal(r, WORDS);
     0
 }
@@ -2047,51 +2314,61 @@ unsafe fn allowed(d: Desc, mode: u32) -> bool {
 }
 
 const RECT: u32 = 1;
-const POINTER: u32 = core::mem::size_of::<usize>() as u32;
 
 #[no_mangle]
 pub extern "C" fn mapped_bytes(api: u32, dim: u32) -> u32 {
+    mapped_size(LEGACY_POINTER, api, dim)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn guest_mapped_bytes(word: u32, api: u32, dim: u32) -> u32 {
+    let h = head(word);
+    if h == 0 { return 0; }
+    mapped_size(width_of(h), if api == 0 { get(h, API) } else { api }, dim)
+}
+
+fn mapped_size(size: u32, api: u32, dim: u32) -> u32 {
     if !(BUFFER..=VOLUME).contains(&dim) {
         return 0;
     }
     match api {
-        RECT => POINTER * 2,
-        10 => POINTER + 4 * dim.saturating_sub(LINE),
-        11 => POINTER + 8,
+        RECT => size * 2,
+        10 => size + 4 * dim.saturating_sub(LINE),
+        11 => size + 8,
         _ => 0,
     }
 }
 
-unsafe fn pointer(out: usize, at: u64) {
+unsafe fn pointer(h: usize, out: usize, at: u64) {
     set(out, 0, at as u32);
-    if POINTER == 8 {
+    if width_of(h) == 8 {
         set(out, 1, (at >> 32) as u32);
     }
 }
 
-unsafe fn map_answer(api: u32, dim: u32, out: usize, at: u64, row: u32, plane: u32) {
+unsafe fn map_answer(h: usize, api: u32, dim: u32, out: usize, at: u64, row: u32, plane: u32) {
     if out == 0 {
         return;
     }
-    let next = out + POINTER as usize;
     if api == RECT {
         set(out, 0, row);
-        pointer(next, at);
+        pointer(h, out + width_of(h) as usize, at);
         return;
     }
-    pointer(out, at);
+    pointer(h, out, at);
     if api == 11 || dim >= IMAGE {
+        let next = out + width_of(h) as usize;
         set(next, 0, row);
-    }
-    if api == 11 || dim == VOLUME {
-        set(next, 1, plane);
+        if api == 11 || dim == VOLUME {
+            set(next, 1, plane);
+        }
     }
 }
 
-unsafe fn map_error(api: u32, out: usize, hr: i32) -> i32 {
+unsafe fn map_error(h: usize, api: u32, out: usize, hr: i32) -> i32 {
     // ID3D11DeviceContext clears pData alone. D3D10 leaves the output untouched.
     if api == 11 {
-        pointer(out, 0);
+        pointer(h, out, 0);
     }
     hr
 }
@@ -2123,7 +2400,7 @@ pub unsafe extern "C" fn map(word: u32, id: u32, index: u32, mode: u32, flags: u
         || (raw == 0 && api != 10) {
         return ARG;
     }
-    if raw != 0 && len < mapped_bytes(api, d.dim) {
+    if raw != 0 && len < mapped_size(width_of(h), api, d.dim) {
         return NEED_OUTPUT;
     }
     if !checked(h, r) {
@@ -2138,9 +2415,9 @@ pub unsafe extern "C" fn map(word: u32, id: u32, index: u32, mode: u32, flags: u
     } else {
         mode
     };
-    let Some(levels) = chain(d, index) else { return map_error(api, out, ARG) };
+    let Some(levels) = chain(d, index) else { return map_error(h, api, out, ARG) };
     if !allowed(d, access) {
-        return map_error(api, out, ARG);
+        return map_error(h, api, out, ARG);
     }
     let rename = base != 0 || capacity != 0;
     if rename {
@@ -2152,6 +2429,10 @@ pub unsafe extern "C" fn map(word: u32, id: u32, index: u32, mode: u32, flags: u
             return status;
         }
     }
+    let g = geometry(d, index, levels);
+    let offset = if rename { base } else { get(r, BASE) };
+    let at = guest_address(h, offset + g.at, g.plane * g.z);
+    if at == 0 && out != 0 { return INVALID; }
     let mut previous = 0;
     let mut reading = false;
     let mut backing_held = false;
@@ -2175,15 +2456,15 @@ pub unsafe extern "C" fn map(word: u32, id: u32, index: u32, mode: u32, flags: u
     let waiting = get(r, PENDING) != 0;
     if waiting || (reading && !rename) {
         if api != RECT && flags & 0x100000 != 0 {
-            return map_error(api, out, STILL_DRAWING);
+            return map_error(h, api, out, STILL_DRAWING);
         }
         return if waiting { WAIT_READBACK } else { WAIT_READER };
     }
     if previous == 0 && get(h, USED) == get(h, CAP) {
-        return map_error(api, out, FULL);
+        return map_error(h, api, out, FULL);
     }
     if get(r, REVISION) >= u32::MAX - get(r, ACTIVE) && access != READ {
-        return map_error(api, out, FULL);
+        return map_error(h, api, out, FULL);
     }
     if rename {
         // Preserve the other levels and unwritten bytes, as a tracked DISCARD does.
@@ -2199,8 +2480,7 @@ pub unsafe extern "C" fn map(word: u32, id: u32, index: u32, mode: u32, flags: u
         set(previous, MODE, access);
         seal(previous, LEASE);
     }
-    let g = geometry(d, index, levels);
-    map_answer(api, d.dim, out, data(h, r) as u64 + g.at as u64, g.row, g.plane);
+    map_answer(h, api, d.dim, out, at, g.row, g.plane);
     seal(r, WORDS);
     seal(h, HEADER);
     0
@@ -2282,7 +2562,7 @@ unsafe fn publish_span(word: u32, id: u32, index: u32, lo: u32, hi: u32, len: u3
     if operation == READER {
         a = add_lease(h, r, index, READER, get(r, BASE));
     } else {
-        changed(r);
+        written(r, index, index + 1);
     }
     let token = if lend != 0 { ticket(h) } else { 0 };
     if raw != 0 {
@@ -2384,9 +2664,11 @@ pub unsafe extern "C" fn open_dc(word: u32, id: u32, discard: u32,
     if !external(h, raw, len) {
         return INVALID;
     }
-    if len < mapped_bytes(RECT, d.dim) {
+    if len < mapped_size(width_of(h), RECT, d.dim) {
         return NEED_OUTPUT;
     }
+    let at = guest_address(h, get(r, BASE), get(r, SIZE));
+    if at == 0 { return INVALID; }
     let status = changing(h, r, 0);
     if status != 0 {
         return if status == WAIT_MAP { BAD_CALL } else { status };
@@ -2395,7 +2677,7 @@ pub unsafe extern "C" fn open_dc(word: u32, id: u32, discard: u32,
         return FULL;
     }
     add_lease(h, r, 0, DC, get(r, BASE));
-    map_answer(RECT, d.dim, raw as usize, data(h, r) as u64, d.width() * 4, 0);
+    map_answer(h, RECT, d.dim, raw as usize, at, d.width() * 4, 0);
     seal(r, WORDS);
     seal(h, HEADER);
     0
@@ -2411,13 +2693,32 @@ pub unsafe extern "C" fn close_dc(word: u32, id: u32, lo: u32, hi: u32, len: u32
 // The ticket owns the destination until delivery or explicit cancellation.
 #[no_mangle]
 pub unsafe extern "C" fn begin_readback(word: u32, id: u32, index: u32) -> i32 {
+    reserve_readback(word, id, index, 0)
+}
+
+const WAIT_UPLOAD: i32 = 17;
+
+#[no_mangle]
+pub unsafe extern "C" fn gpu_written(word: u32, id: u32, index: u32, version: u32) -> i32 {
+    if version == 0 { return STALE; }
+    reserve_readback(word, id, index, version)
+}
+
+unsafe fn reserve_readback(word: u32, id: u32, index: u32, version: u32) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
     }
     let r = resource(h, id);
+    if version != 0 && (r == 0 || get(r, REVISION) != version) { return STALE; }
     if r == 0 || desc(r).usage() == 1 || chain(desc(r), index).is_none() {
         return ARG;
+    }
+    if version != 0 {
+        if desc(r).usage() != 0 || desc(r).samples() != 1 || get(r, CLASS) == 4 {
+            return ARG;
+        }
+        if get(r, END) != 0 { return WAIT_UPLOAD; }
     }
     let status = changing(h, r, ALL);
     if status != 0 {
@@ -2428,6 +2729,10 @@ pub unsafe extern "C" fn begin_readback(word: u32, id: u32, index: u32) -> i32 {
     }
     set(r, PENDING, ticket(h));
     set(r, DESTINATION, index);
+    if version != 0 {
+        set(r, GPU_NEWER, 1);
+        set(r, REVISION, version + 1);
+    }
     seal(r, WORDS);
     seal(h, HEADER);
     0
@@ -2456,6 +2761,10 @@ pub unsafe extern "C" fn cancel_readback(word: u32, id: u32, number: u32) -> i32
     if !checked(h, r) {
         return STATE;
     }
+    if get(r, GPU_NEWER) != 0 && (get(r, REFS) != 0 || get(r, VIEWS) != 0
+        || get(r, PINS) != 0 || get(r, ACTIVE) != 0) {
+        return WAIT_READBACK;
+    }
     set(r, PENDING, 0);
     set(r, DESTINATION, 0);
     retire(h, r);
@@ -2479,7 +2788,7 @@ pub unsafe extern "C" fn map_deferred(word: u32, context: u32, id: u32, mode: u3
     if !external(h, raw, len) {
         return INVALID;
     }
-    if len < mapped_bytes(11, BUFFER) {
+    if len < mapped_size(width_of(h), 11, BUFFER) {
         return NEED_OUTPUT;
     }
     if !checked(h, r) {
@@ -2488,11 +2797,13 @@ pub unsafe extern "C" fn map_deferred(word: u32, context: u32, id: u32, mode: u3
     let out = raw as usize;
     let size = get(r, SIZE);
     let old = find(h, r, context, DEFERRED);
-    let offset = if mode == DISCARD {
+    let at = if mode == DISCARD {
         let status = spare(h, base, capacity, size);
         if status != 0 {
             return status;
         }
+        let at = guest_address(h, base, size);
+        if at == 0 { return INVALID; }
         if old == 0 {
             if get(h, USED) == get(h, CAP) {
                 return FULL;
@@ -2506,19 +2817,20 @@ pub unsafe extern "C" fn map_deferred(word: u32, context: u32, id: u32, mode: u3
             seal(old, LEASE);
         }
         write_bytes((arena(h) + base as u64) as *mut u8, 0, size as usize);
-        base
+        at
     } else if mode == NO_OVERWRITE {
         if old == 0 {
-            return map_error(11, out, NO_DISCARD);
+            return map_error(h, 11, out, NO_DISCARD);
         }
         if base != 0 || capacity != 0 {
             return INVALID;
         }
-        get(old, OFFSET)
+        guest_address(h, get(old, OFFSET), size)
     } else {
-        return map_error(11, out, ARG);
+        return map_error(h, 11, out, ARG);
     };
-    map_answer(11, BUFFER, out, arena(h) + offset as u64, size, size);
+    if at == 0 { return INVALID; }
+    map_answer(h, 11, BUFFER, out, at, size, size);
     0
 }
 
@@ -2618,6 +2930,13 @@ unsafe fn resolves_as(h: usize, d: Desc, f: u32) -> bool {
 pub unsafe extern "C" fn resolve(word: u32, destination: u32, to: u32, source: u32,
     from: u32, f: u32, dst_revision: u32, src_revision: u32, lo: u32, hi: u32, len: u32,
     pitch: u32) -> i32 {
+    resolve_level(word, destination, to, source, from, f, dst_revision, src_revision,
+        address(lo, hi), len, pitch, true)
+}
+
+unsafe fn resolve_level(word: u32, destination: u32, to: u32, source: u32,
+    from: u32, f: u32, dst_revision: u32, src_revision: u32, raw: u64, len: u32,
+    pitch: u32, commit: bool) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
@@ -2642,7 +2961,6 @@ pub unsafe extern "C" fn resolve(word: u32, destination: u32, to: u32, source: u
     if get(dst, REVISION) != dst_revision || get(src, REVISION) != src_revision {
         return STALE;
     }
-    let raw = address(lo, hi);
     if !external(h, raw, len) {
         return INVALID;
     }
@@ -2661,8 +2979,9 @@ pub unsafe extern "C" fn resolve(word: u32, destination: u32, to: u32, source: u
     if need > len as u64 {
         return NEED_SOURCE;
     }
+    if !commit { return 0; }
     transfer(data(h, dst) + g.at as usize, g.row, 0, raw as usize, row, 0, g.row, g.rows, 1);
-    changed(dst);
+    written(dst, to, to + 1);
     0
 }
 
@@ -2905,6 +3224,10 @@ unsafe fn fill_elements(at: usize, bytes: u32, f: u32, ty: u32, values: usize, f
 #[no_mangle]
 pub unsafe extern "C" fn clear_uav(word: u32, id: u32, float: u32,
     lo: u32, hi: u32, len: u32) -> i32 {
+    clear_view(word, id, float, address(lo, hi), len, true)
+}
+
+unsafe fn clear_view(word: u32, id: u32, float: u32, raw: u64, len: u32, commit: bool) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
@@ -2917,7 +3240,6 @@ pub unsafe extern "C" fn clear_uav(word: u32, id: u32, float: u32,
     if r == 0 {
         return STATE;
     }
-    let raw = address(lo, hi);
     if !external(h, raw, len) {
         return INVALID;
     }
@@ -2945,6 +3267,7 @@ pub unsafe extern "C" fn clear_uav(word: u32, id: u32, float: u32,
             || count > d.width() / stride - first || stride % size != 0 {
             return STATE;
         }
+        if !commit { return 0; }
         fill_elements(base + (first * stride) as usize, count * stride, f, ty,
             raw as usize, float != 0);
     } else {
@@ -2956,13 +3279,17 @@ pub unsafe extern "C" fn clear_uav(word: u32, id: u32, float: u32,
             || g.unit != element_size(f) || g.block != 1 {
             return STATE;
         }
+        if !commit { return 0; }
         let step = if d.dim == VOLUME { g.plane } else { prefix(d, levels.get()) as u32 };
         for i in first..first + count {
             fill_elements(base + (g.at + i * step) as usize, g.plane, f, ty,
                 raw as usize, float != 0);
         }
     }
-    changed(r);
+    let level = get(v, MIP);
+    let first_slice = if d.dim == VOLUME || d.dim == BUFFER { 0 } else { first };
+    let last_slice = if d.dim == VOLUME || d.dim == BUFFER { 0 } else { first + count - 1 };
+    written(r, first_slice * d.levels() + level, last_slice * d.levels() + level + 1);
     0
 }
 
@@ -2974,6 +3301,10 @@ const NEED_COUNT: i32 = 13;
 
 #[no_mangle]
 pub unsafe extern "C" fn counter(word: u32, id: u32, op: u32, value: u32) -> i32 {
+    change_counter(word, id, op, value, true)
+}
+
+unsafe fn change_counter(word: u32, id: u32, op: u32, value: u32, commit: bool) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
@@ -2991,6 +3322,7 @@ pub unsafe extern "C" fn counter(word: u32, id: u32, op: u32, value: u32) -> i32
     if get(v, REVISION) == u32::MAX {
         return FULL;
     }
+    if !commit { return 0; }
     if op == INITIAL_COUNT {
         set(v, HIDDEN, value);
     }
@@ -3008,6 +3340,11 @@ pub unsafe extern "C" fn hidden_count(word: u32, id: u32) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn copy_count(word: u32, id: u32, offset: u32, view_id: u32,
     version: u32, lo: u32, hi: u32, len: u32) -> i32 {
+    copy_counter(word, id, offset, view_id, version, address(lo, hi), len, true)
+}
+
+unsafe fn copy_counter(word: u32, id: u32, offset: u32, view_id: u32,
+    version: u32, raw: u64, len: u32, commit: bool) -> i32 {
     let h = head(word);
     if h == 0 {
         return STATE;
@@ -3025,7 +3362,6 @@ pub unsafe extern "C" fn copy_count(word: u32, id: u32, offset: u32, view_id: u3
     if desc(dst).usage() != 3 && (offset & 3 != 0 || room != 4) {
         return ARG;
     }
-    let raw = address(lo, hi);
     if !external(h, raw, len) {
         return INVALID;
     }
@@ -3044,11 +3380,11 @@ pub unsafe extern "C" fn copy_count(word: u32, id: u32, offset: u32, view_id: u3
         if len < room {
             return NEED_SOURCE;
         }
-        move_bytes(at, raw as usize, room);
-    } else {
-        move_bytes(at, v + HIDDEN * 4, room);
     }
-    changed(dst);
+    if !commit { return 0; }
+    let src = if get(v, COUNTER_STATE) == GPU_COUNT { raw as usize } else { v + HIDDEN * 4 };
+    move_bytes(at, src, room);
+    written(dst, 0, 1);
     0
 }
 
@@ -3119,13 +3455,13 @@ pub unsafe extern "C" fn share_key(word: u32, id: u32, nt: u32,
     if !external(h, out, len) {
         return INVALID;
     }
-    if len < POINTER {
+    if len < width_of(h) {
         return NEED_OUTPUT;
     }
     if flags != 0 && get(r, SHARE) == 0 {
         return NEED_SHARE;
     }
-    pointer(out as usize, get(r, SHARE) as u64);
+    pointer(h, out as usize, get(r, SHARE) as u64);
     0
 }
 
@@ -3320,4 +3656,149 @@ pub unsafe extern "C" fn write_spans(word: u32, id: u32, index: u32,
         }
     }
     0
+}
+
+// A device packet stays sealed until acknowledgement. The first ten words come from
+// resource_call, the final six from the scheduler. No cursor is consumed here.
+#[no_mangle]
+pub extern "C" fn request_bytes() -> u32 { 16 * 4 }
+
+unsafe fn action_payload(op: u32, p: usize, n: u32, id: u32, src: u32, value: u32) -> i32 {
+    if op == 26 {
+        // DrawAuto has no arguments. The counter identity comes from a pipeline use row.
+        return if matches!(n, 0 | 12 | 20) { 0 } else { INVALID };
+    }
+    if op == 25 {
+        // OM can prepend a DSV and up to eight RTVs. UAV pairs end the packet.
+        if n < 8 { return NEED_SOURCE; }
+        if n & 3 != 0 || n > 100 || value == ALL { return ARG; }
+        let words = (n / 4) as usize;
+        for i in 1..=(words / 2).min(8) {
+            let at = words - 2 * i;
+            if get(p, at) == id && get(p, at + 1) == value { return 0; }
+        }
+        return ARG;
+    }
+    if !matches!(op, 10 | 11 | 14..=21) { return UNSUPPORTED; }
+    let fixed = 20 * matches!(op, 10 | 11 | 19) as u32 + 8 * matches!(op, 14 | 17 | 21) as u32
+        + 56 * (op == 15) as u32 + 48 * (op == 16) as u32 + 4 * (op == 18) as u32
+        + 12 * (op == 20) as u32;
+    if n < fixed { return NEED_SOURCE; }
+    if get(p, 0) != id { return ARG; }
+    let extra = match op {
+        16 => get(p, 5),
+        17 => get(p, 1),
+        _ => 0,
+    };
+    if extra > n - fixed { return NEED_SOURCE; }
+    if extra != n - fixed { return INVALID; }
+    let source = match op {
+        14 => get(p, 1),
+        15 => get(p, 5),
+        19 | 20 => get(p, 2),
+        _ => 0,
+    };
+    if source != src { return ARG; }
+    0
+}
+
+unsafe fn dispatch(word: u32, h: usize, request: u64) -> i32 {
+    let size = request_bytes();
+    if !external(h, request, size) { return INVALID; }
+    let q = request as usize;
+    let op = get(q, 0);
+    let id = get(q, 1);
+    let version = get(q, 2);
+    let src = get(q, 3);
+    let other = get(q, 4);
+    let payload = address(get(q, 5), get(q, 6));
+    let n = get(q, 7);
+    let value = get(q, 8);
+    let parent = get(q, 9);
+    let phase = get(q, 10);
+    let reply = address(get(q, 11), get(q, 12));
+    let bytes = get(q, 13);
+    let pitch = get(q, 14);
+    if phase > 1 || get(q, 15) != 0 || op != 25 && value != 0
+        || !matches!(op, 18..=20) && (reply != 0 || bytes != 0)
+        || (op != 19 || reply == 0) && pitch != 0 || (reply == 0) != (bytes == 0) {
+        return INVALID;
+    }
+    if !external(h, payload, n) || !external(h, reply, bytes)
+        || overlaps(request, size, payload, n) || overlaps(request, size, reply, bytes)
+        || overlaps(payload, n, reply, bytes) {
+        return INVALID;
+    }
+    let p = payload as usize;
+    let status = action_payload(op, p, n, id, src, value);
+    if status != 0 { return status; }
+    let target = lookup(h, id);
+    let backing = resource(h, parent);
+    if target == 0 || backing == 0 { return STALE; }
+    let view = matches!(op, 10 | 11 | 18 | 25 | 26);
+    if view {
+        if get(target, KIND) != (if op == 18 { SRV } else { UAV }) { return ARG; }
+        if get(target, PARENT) != parent || get(backing, VIEWS) == 0 { return STALE; }
+    } else if target != backing {
+        return STALE;
+    }
+    let generation = if op >= 25 { target } else { backing };
+    if get(generation, REVISION) != version || version == 0 { return STALE; }
+    if !checked(h, backing) { return STATE; }
+    if matches!(op, 14 | 15 | 19 | 20) {
+        let s = lookup(h, src);
+        if s == 0 || get(s, REVISION) != other || other == 0 { return STALE; }
+        let r = if op == 20 {
+            if get(s, KIND) != UAV { return ARG; }
+            if bytes != 0 && get(s, COUNTER_STATE) != GPU_COUNT { return INVALID; }
+            resource(h, get(s, PARENT))
+        } else { resource(h, src) };
+        if r == 0 || !checked(h, r) { return STATE; }
+    } else if src != 0 || other != 0 {
+        return ARG;
+    }
+    let commit = phase == 1;
+    match op {
+        10 | 11 => clear_view(word, id, op - 10, payload + 4, 16, commit),
+        14 => copy_all(word, id, src, commit),
+        15 => {
+            let b = if get(p, 7) == 0 { 0 } else { payload + 32 };
+            region_copy(word, id, get(p, 1), get(p, 2), get(p, 3), get(p, 4), src,
+                get(p, 6), b as u32, (b >> 32) as u32, if b == 0 { 0 } else { 24 },
+                0, 0, 0, 0, 0, 0, commit)
+        }
+        16 => {
+            let b = if get(p, 4) == 0 { 0 } else { payload + 24 };
+            let at = payload + 48;
+            rows(word, id, get(p, 1), b as u32, (b >> 32) as u32, if b == 0 { 0 } else { 24 },
+                at as u32, (at >> 32) as u32, get(p, 5), get(p, 2), get(p, 3), UPDATE, 0,
+                commit) as i32
+        }
+        17 => {
+            if get(p, 1) != get(backing, SIZE) { return ARG; }
+            let at = payload + 8;
+            rows(word, id, 0, 0, 0, 0, at as u32, (at >> 32) as u32, get(p, 1),
+                0, 0, PLAY, 0, commit) as i32
+        }
+        18 => {
+            let gpu = !matches!(desc(backing).format(), 27..=32 | 87 | 88 | 90..=93);
+            if !gpu && bytes != 0 { return INVALID; }
+            mips(word, id, version, reply, bytes, gpu, commit)
+        }
+        19 => resolve_level(word, id, get(p, 1), src, get(p, 3), get(p, 4), version,
+            other, reply, bytes, pitch, commit),
+        20 => copy_counter(word, id, get(p, 1), src, other, reply, bytes, commit),
+        21 => minimum_lod(word, id, get(p, 1), commit),
+        25 | 26 => {
+            if op == 26 {
+                if get(target, DESC + 1) != 1 || get(target, DESC + 4) & 6 == 0 {
+                    return ARG;
+                }
+                let status = busy(h, backing, ALL, true);
+                if status != 0 { return status; }
+            }
+            change_counter(word, id, op - 24, value, commit)
+        }
+        _ => UNSUPPORTED,
+    }
 }

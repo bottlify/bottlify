@@ -12,6 +12,9 @@ import { RESOURCES_32, RESOURCES_64 } from './resources.bytes.js';
  *     slice: number) => number} Update */
 /** @typedef {{
  *     room_bytes: (slots: number) => number,
+ *     guest_abi: (word: number, size: number, alias: number) => number,
+ *     pointer_bytes: (word: number) => number,
+ *     guest_mapped_bytes: (word: number, api: number, dim: number) => number,
  *     layout_bytes: () => number, range_bytes: () => number,
  *     desc_bytes: (kind: number, api: number) => number,
  *     mapped_bytes: (api: number, dim: number) => number, span_bytes: () => number
@@ -134,10 +137,25 @@ import { RESOURCES_32, RESOURCES_64 } from './resources.bytes.js';
  *         src: number, from: number, lo: number, hi: number, bytes: number) => number,
  *     generate_mips: (word: number, view: number) => number
  * }} TransferExports */
+/** @typedef {{
+ *     initial_bytes: (word: number) => number,
+ *     initial_requests: (word: number, dim: number, lo: number, hi: number, bytes: number,
+ *         tableLo: number, tableHi: number, size: number, count: number, outLo: number,
+ *         outHi: number, room: number) => number,
+ *     guest_desc: (word: number, id: number, face: number, lo: number, hi: number,
+ *         room: number) => number,
+ *     view_access: (word: number, id: number, index: number, plane: number) => number
+ * }} GuestExports */
+/** @typedef {{
+ *     request_bytes: () => number,
+ *     next_upload: (word: number, id: number) => number,
+ *     uploaded: (word: number, id: number, index: number, version: number) => number,
+ *     gpu_written: (word: number, id: number, index: number, version: number) => number
+ * }} StreamExports */
 /** @typedef {LayoutExports & StorageExports & FormatExports & ShareExports & PropertyExports
  *     & MapExports & AccessExports & DeferredExports & ReadbackExports & RowExports
  *     & FilterExports & ClearExports & CounterExports & CreationExports & ObjectExports
- *     & TransferExports} Kernel */
+ *     & TransferExports & StreamExports & GuestExports} Kernel */
 
 /**
  * One engine thread's owner. The caller lends a dedicated pool for the owner's lifetime.
@@ -145,23 +163,28 @@ import { RESOURCES_32, RESOURCES_64 } from './resources.bytes.js';
  *
  * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'memory' | 'give'>} run
  * @param {{ slots: number, api: number, level: number, options?: number,
- *     pool: number, size: number, onUnsupported?: (view: number) => void }} setup
+ *     pool: number, size: number, pointerSize?: number, guestPool?: number,
+ *     onUnsupported?: (view: number) => void }} setup
  */
 export function createResources(run, setup){
     const { slots, api, level, options = 0, pool, size, onUnsupported } = setup;
+    const { pointerSize, guestPool = 0 } = setup;
     const kernel = /** @type {Kernel} */ (/** @type {unknown} */ (
         rustModule(run.memory, RESOURCES_32, RESOURCES_64)));
     const tableBytes = kernel.room_bytes(slots);
     if (!tableBytes || slots !== (slots >>> 0) || size !== (size >>> 0) || !size
         || api !== (api >>> 0) || level !== (level >>> 0) || options !== (options >>> 0)
-        || !Number.isSafeInteger(pool) || pool <= 0)
+        || !Number.isSafeInteger(pool) || pool <= 0
+        || (pointerSize !== undefined && pointerSize !== 4 && pointerSize !== 8)
+        || guestPool !== (guestPool >>> 0) || (guestPool !== 0 && pointerSize !== 4))
     {
         throw new RangeError('Invalid Direct3D resource setup');
     }
     const at = run.place(tableBytes, { name: 'dxres' });
     let word = at / 4;
     if (!word || word !== (word >>> 0) || kernel.open(word, tableBytes, slots, api, level,
-        options, pool >>> 0, Math.floor(pool / 2 ** 32), size) !== 0)
+        options, pool >>> 0, Math.floor(pool / 2 ** 32), size) !== 0
+        || (pointerSize !== undefined && kernel.guest_abi(word, pointerSize, guestPool) !== 0))
     {
         if (at)
         {
@@ -189,7 +212,10 @@ export function createResources(run, setup){
         viewFormat: kernel.view_format,
         gpuFilter: kernel.gpu_filter,
         texelBytes: kernel.texel_bytes,
-        mappedBytes: kernel.mapped_bytes,
+        pointerBytes: kernel.pointer_bytes(word),
+        /** @param {number} face @param {number} dim */
+        mappedBytes: (face, dim)=>kernel.guest_mapped_bytes(word, face, dim),
+        api: kernel,
         spanBytes: kernel.span_bytes(),
         /** @param {number} format @param {number} samples @param {number} lo
          * @param {number} hi @param {number} len */

@@ -10,7 +10,7 @@ and the resource operations in [render.js](../render.js) and [uavclear.js](../ua
 
 ```js
 const pool = run.place(size, { name: 'dxpool' });
-const owner = createResources(run, { slots, api: 11, level: 0xb000, pool, size });
+const owner = createResources(run, { slots, api: 11, level: 0xb000, pool, size, pointerSize });
 ```
 
 One owner per device on its engine thread. The caller lends a dedicated contiguous pool for
@@ -29,6 +29,20 @@ maps, DCs, readers and deferred buffers combined. Removing an entry may move ano
 Only Rust writes this table. It must stay private to the engine thread.
 A check detects damage and does not authenticate memory supplied by another party.
 
+The device and effects peers still see a 40-word header, 38-word records and 7-word
+leases with the same offsets. At most two allocations per slot fit in the signed
+table size limit, so 25 bits suffice for each live allocation count. The high seven
+bits in each of the first five count words store, low group first, the 32-bit guest
+alias and a three-bit width code (0 legacy, 1 x86, 2 x64). `held` masks the counts.
+The selector belongs to the owner through disposal. A reader keeps its allocation
+and slot alive after the last public release. A DISCARD rename counts the old
+and new allocations separately until the final reader of the old one calls
+`done`. No valid allocation count can carry into the selector bits. Reusing the
+slot at the same offset preserves the guest address and starts a fresh ID at
+revision 1. Tickets continue increasing across slot reuse.
+Resource words 10 through 12 hold the unsent range and GPU-newer bit. On views
+these words still hold mip, level count and first slice.
+
 Call `owner.dispose()` at teardown, then `run.give(pool)`. Disposal gives the table back
 once and zeroes the word supplied by saved entries. Object numbers and addresses expire
 with their owner. No graphics worker may read these live records.
@@ -45,11 +59,56 @@ with their owner. No graphics worker may read these live records.
 - The raw stateful exports use snake case and take `owner.word` first, the table's
   32-bit word index. The JS methods supply it. `open` takes word, table bytes, slots, API,
   level, options and the pool span. `desc_bytes` takes kind and API.
+  `owner.api` exposes the direct Wasm exports, including the new calls below.
+  Use them with a live word only. A raw word has no lifetime beyond disposal.
 - Keep every declared span live, stable and exclusively lent for the whole call.
   Rust checks linear bounds and rejects overlap with the whole table or pool. A box and
   its source must be disjoint, as must the descriptor, initial record table and source
   data. Read-only initial sources may share bytes with one another. Only empty spans
   may have a zero address. Rust cannot infer Cellar ownership or reach pages itself.
+
+## Guest ABI
+
+Pass the process's `pointerSize` (4 or 8) at setup, independently of Cellar's address
+width. The raw selector `guest_abi(r, size, alias)` works once after open and before
+the first creation. Reconfiguration returns E_INVALIDARG. Omitting both options
+keeps the previous module default (4 on memory32, 8 on memory64). The legacy raw
+`mapped_bytes(face, dim)` still describes that default. `pointer_bytes(r)`,
+`owner.pointerBytes`, `guest_mapped_bytes(r, face, dim)` and `owner.mappedBytes(face, dim)`
+give the configured sizes. With the owner queries face 0 selects its API.
+
+| Guest output | x86 bytes | x64 bytes |
+| --- | ---: | ---: |
+| Shared handle, D3D10 buffer or Texture1D Map | 4 | 8 |
+| D3D10 Texture2D Map | 8 | 12 |
+| D3D10 Texture3D Map, D3D11 Map including deferred | 12 | 16 |
+| DXGI mapped rectangle, DC surface grant | 8 | 16 |
+| One native initial-data record | 12 | 16 |
+
+These are touched prefixes. DXGI preserves the four padding bytes on x64. Extra
+room never changes the ABI. Every **grant** is a split Cellar address, including
+the address of a four-byte guest output above 4 GiB. Layouts, watched rows,
+Unmap and reader records always report full Cellar locations. An alias of zero
+means identity. When a returned pointer cannot name the entire mapped subresource,
+the owner refuses with -2 before changing the map. A null D3D10 output needs
+no representable pointer. For a high pool an x86 adapter can pass `guestPool`, a
+nonzero u32 alias of the whole contiguous pool. The last byte must fit. The adapter
+must actually map that guest range to the lent pages and keep it valid. Rust does
+no page mapping. A low word alone never identifies the guest alias.
+
+`guest_desc(r, id, face, output)` writes a resource descriptor for its own API,
+the five-word DXGI surface descriptor for face 1, or the D3D10 prefix of a
+compatible D3D11 resource. The latter keeps the low three MiscFlags bits and
+translates 0x100 and 0x200 to 0x10 and 0x20. It omits StructureByteStride and
+refuses flags 0x40 and 0x80. `describe` retains its existing owner-native format.
+
+`initial_bytes(r)` returns the native stride. `initial_requests(r, dim, descriptor,
+table, count, output)` reads native pointers and both pitches. It checks the
+entire array before emitting five words per record (guest low, guest high,
+required source length, pitch, slice pitch). Null pointers, address wrap and
+excess records fail. These are **guest requests**. The memory owner must resolve
+each one to a bounded Cellar span before calling `create`. The two pitches stay
+unchanged. There is no implicit dereference or address truncation.
 
 ## Calls
 
@@ -125,6 +184,14 @@ mip, levels, first, count, element bytes, public count, pins, view storage, aspe
 (0 whole, 1 depth, 2 stencil), reinterpretation flag. First and count are faces for cube
 views, planes for a volume, elements for buffers. Only a resource layout uses `index`.
 
+`view_access(r, view, index, plane)` reports aspect access to a subresource. Plane
+is a W slice inside a volume mip and zero otherwise. Invalid indices give E_INVALIDARG
+and valid locations outside the resolved range give zero. Read bits 1 and 2 mean
+color/depth and stencil. Write bits 4 and 8 name the same aspects. Formats 22 and 47
+read stencil. DSV formats 20 and 45 cover both aspects, with D3D11 read-only flags
+suppressing the corresponding writes. RTV writes color and UAV reads and writes.
+Buffer access covers the backing. Consult the range for element bounds.
+
 `family(format)`, `unitBytes(format)`, `qualityLevels(format, samples)` and
 `storage(format, bind, options)` are pure queries. Storage codes use the DXGI number
 with that GPU spelling, canonicalizing X8 to A8 and XR bias to ordinary RGB10A2.
@@ -150,8 +217,7 @@ output)` return the device HRESULT and write one u32 result.
 ### Mapping and shipping bytes
 
 `map(id, index, mode, flags, output, base = 0, capacity = 0, face = 0)` returns the
-address inside the pool. Use `mappedBytes(face, dim)` with the actual API number for
-the touched prefix. Pointers use the run width, even on a call through the other API.
+guest address of the level. Use `mappedBytes(face, dim)` for the touched prefix.
 
 - Face 0 selects the owner's API. Face 10 is also available on D3D11. D3D10 writes a
   pointer, then row pitch for 2D and 3D and depth pitch for 3D. A null output is allowed.
@@ -229,6 +295,21 @@ The engine supplies stable request arguments, pins source objects and orders rep
 Use original program bytes except for the storage image supplied to `copyFromGpu`.
 Rust never calls a backend. Keep the same IDs, versions, box and tickets across retries.
 
+- `next_upload(r, id)` gives the first unsent subresource plus one, or zero for
+  none or an unknown ID. Initial data and resident writes merge into one interval
+  including gaps. Each upload covers a complete level. Staging, multisampled
+  and undrawn textures have no upload queue. Use `hold` for asynchronous consumption.
+  `uploaded(r, id, index, version)` retires only the current head of the same
+  generation. A later write invalidates an old receipt. Retire a reader separately.
+  Unsent work alone does not pin the resource. Hold it before handing bytes away.
+- `gpu_written(r, id, index, version)` marks one default, single-sample level newer
+  at the GPU. Drain uploads first (17). Existing maps, readers and reservations can
+  block this transition. Success increments the resource version and reserves a
+  ticket readable through `pending`. While pending, the device and resident data
+  operations wait on the whole resource. Refresh with unboxed full-level `readback`
+  or an in-place `copyFromGpu` using the **new** version. This consumes the ticket
+  without incrementing again or scheduling an upload. Cancellation returns 7
+  while another reference, pin, view or lease could still observe stale data.
 - `beginReadback(id, index)` reserves one destination and blocks the whole resource.
   Get the ticket from `pending(id)`. `cancelReadback(id, ticket)` releases it.
   `readback(id, index, box, source, pitch, slicePitch, ticket)` delivers a nonempty
@@ -305,6 +386,7 @@ on E_FAIL for sample counts outside 1 through 32. D3D10 Map leaves failed output
 | 3 | 24 bytes for a box |
 | 4 | Longer output for the selected operation |
 | 5 | Initial table of 20 times count bytes or watched pairs of 8 times count bytes |
+| 5 | Native table of `initial_bytes(r) * count` bytes for initial_requests |
 | 6 + i | Only during create, initial source i from `required` |
 | 6 | Longer input for other operations |
 | 7, 8, 9 | Finish the readback, retire readers or close the conflicting map |
@@ -312,6 +394,63 @@ on E_FAIL for sample counts outside 1 through 32. D3D10 Map leaves failed output
 | 12 | Terminal no-op clear |
 | 13, 14 | Supply a GPU count or attach a share key |
 | 15, 16 | Wait for the mutex or supply a source image |
+| 17 | Drain the current generation's upload interval before a GPU write |
+
+### Device resource actions
+
+The device checks multisampled Resolve sources for compatible storage without
+applying the single-sample requirement used for the destination and mip filtering.
+
+The existing `env.reference` import keeps its three i32 arguments and i32 result.
+Modes 1 through 5 keep their meanings. Mode 6 is `reference(r, requestWord, 6)`.
+`request_bytes()` gives 64. Use a word-aligned, fully resident request at byte
+offset `4 * requestWord`, disjoint from the resource table, pool, packet payload
+and reply. Keep the payload and reply disjoint too. A word index can reach the
+first 16 GiB. Payload and reply use full split addresses.
+
+| Words | Meaning |
+| --- | --- |
+| 0..2 | Action, target ID, backing version (view version for 25 and 26) |
+| 3..4 | Source ID and version, both zero if absent, view version for 20 |
+| 5..7 | Sealed command payload low, high, exact byte length |
+| 8..9 | Initial count for 25 or zero, target backing ID |
+| 10 | Phase 0 validates, phase 1 revalidates and commits one action |
+| 11..13 | Reply low, high, bytes or three zeros |
+| 14..15 | Resolve reply row pitch or zero, reserved zero |
+
+Use [device-rust](../device-rust/README.md) `resource_call(w, batch, index, step,
+out)` to write the first ten words. Initialize the last six separately. A device
+status 5 ends the steps of this packet. Borrow a just-recorded deferred UAV setter
+with its context ID and index 0xffffffff before the next context operation.
+The setter applies again when its command list plays.
+
+| Action | Work and reply |
+| --- | --- |
+| 10, 11 | UAV Uint or Float clear from the four inline values |
+| 14, 15 | Whole or region copy with optional source box |
+| 16, 17 | Update with optional box or full mapped buffer snapshot |
+| 18 | Resident RGBA/BGRA mips or tight filtered levels on 11 |
+| 19 | Resolve, supply the resolved image on 10 |
+| 20 | CopyStructureCount, supply a newer GPU count on 13 |
+| 21 | Set minimum LOD using the exact f32 bits |
+| 25, 26 | Set an initial UAV count or mark a draw/dispatch counter GPU-newer |
+
+Both phases return the same owner status for the same state. Validation and
+refusals leave every byte untouched. Hold the packet, request and any reply
+stable across a call. Retry a waiting step with the same versions. Advance only
+after phase 1 succeeds. A stale mutation gives -4. LOD preserves the data
+version. The scheduler must enforce exactly-once progress even there. Keep
+the batch pins until all actions and readers are accounted for. Acknowledging
+a batch only retires the device holds. Do not feed a saved request after ack.
+Device and owner statuses have separate meanings.
+
+For Resolve, a missing reply returns 10 without reserving a readback ticket or
+changing `pending(dst)`. The scheduler keeps the same packet and cursor while
+waiting. A separate outstanding readback blocks the action with 7. A short
+reply returns 6 and an invalid row pitch or overlapping grant returns -2. Retry
+with the corrected reply and the original source and destination revisions.
+Commit copies just the pixels, advances the destination revision once and queues
+its level for upload. A replay of that descriptor now returns -4.
 
 ## Gate
 
@@ -338,17 +477,94 @@ a count. GPU count retries, resolves and mip replies use fixtures. A separate
 D3D11 owner with float stand-ins checks padded uploads and readbacks against
 [blocks.js](../blocks.js). No physical graphics adapter is needed.
 
+[guest.itest.js](guest.itest.js) compares real D3D10, D3D11 and DXGI seam calls
+with guarded unaligned outputs. It substitutes only the successful allocator's
+pointer value before comparing the entire block. It covers both widths, x64 on
+memory32, x86 on memory64 with low and aliased high pools, boundary grants, failure
+writes, null, exact, short and excess room, native initial arrays, DCs, deferred
+buffers and handle widths. The high output grant itself lies above 4 GiB.
+All four shapes start from nonzero bytes supplied through native guest records.
+The fixture translates each validated pointer into a bounded Cellar span and
+checks a short creation grant before creating the resource.
+For each API on each memory width a separate x86 owner uses a nonzero alias
+with bits in all five packed count words. The gate checks hold, blocked Map,
+done and a successful Map at the original address. It renames while a reader
+is live, drops the last public reference, checks overlap refusal and retires the
+reader. Cycling all eight slots then checks reuse of the same pool bytes and
+slot, rejection of the old ID and tickets, and another hold and remap.
+
+[actions.itest.js](actions.itest.js) links the real device and resource owners.
+It drives both phases on the device's actual payloads, with an update crossing
+4 GiB and the request, reply and backing above it on memory64. Eight seeded
+ten-command lists per configuration replay twice against the JS deferred context.
+The comparison covers renderer bytes, LOD and lifetimes. Additional cases compare
+texture clears and filtering, DSV read-only collisions for both depth-stencil
+families, whole cube counts and hidden counters with JS. A held BC1 mip feeds the
+real blocks decoder and compares against `convertTexels`. GPU replies are fixtures.
+Action 19 requires successful immediate and deferred `checked_command`, Finish
+and Execute. Both paths take the descriptor exclusively from `resource_call`.
+Each uses distinct pixels, checks missing, aliased, short and badly pitched
+replies, retries, commits and acknowledges the batch. A separate `readRows`
+checks a short grant, exact readback, padding and both guards. The gate must
+fail against the original W8 device until its Resolve preflight is fixed.
+Repeated refusals and successful validation compare both tables and the full window.
+The JS packet driver exists only in this test. Tessellation does not consume any
+resource action here.
+
+Central commands from `modules/core`, one at a time. This checkout lacks a
+`PARTS.device10` entry. The following uses the same builder without a registry edit.
+
+```sh
+node --input-type=module <<'JS'
+import { writeFileSync } from 'node:fs';
+import { PARTS, buildPart } from './scripts/build-rust-bytes.mjs';
+const dir = 'layers/graphics/d3d10/device-rust/';
+const device = { source: dir + 'lib.rs', target: dir + 'device.bytes.js',
+    name: 'DEVICE10', asks: 'reference', own: ['-Cjump-tables=no'] };
+for (const part of [PARTS.resources, PARTS.blocks, device])
+{
+    writeFileSync('src/' + part.target, buildPart(part));
+}
+JS
+g=src/layers/graphics/d3d10/resources-rust
+node --import ../cork/src/testing/workspace.preload.js --test --test-concurrency=1 "$g/guest.itest.js"
+node --import ../cork/src/testing/workspace.preload.js --test --test-concurrency=1 "$g/actions.itest.js"
+node --import ../cork/src/testing/workspace.preload.js --test --test-concurrency=1 "$g/resources.itest.js"
+node --import ../cork/src/testing/workspace.preload.js --test --test-concurrency=1 "$g/traffic.itest.js"
+```
+
+Two negative controls after rebuilding the mutated resource module, separately.
+In `account`, mask the decremented count with `COUNT_MASK` before storing it.
+This destroys the alias bits and should fail the recycled buffer's Map address.
+In `resolve_level`, pass `g.row` instead of `row` as the source pitch to
+`transfer`. The padding word should appear as the first pixel of the second row.
+
 ## НЕ НАПИСАНО
 
-- Runtime activation, COM identity and private data, device and context linkage, command
-  records, journal reporting, custom sample caps and swap-chain or implicit resources.
+- Runtime activation, COM identity and private data, guest pointer translation,
+  allocation of output grants, implicit and swap-chain resources, adapter-specific
+  sample caps, creation scheduling and journal reporting.
+- The device emits descriptors and currently calls `reference` only for modes 1..5.
+  Add an engine-side Wasm cursor over batch, packet and step, a disjoint 64-byte
+  request, phase calls through the existing import, reply suspension, record-time
+  setters and ordered ack. Advance once even for LOD. The owner has no device
+  pointer. Device code must verify the sealed packet and keep private device
+  memory out of external grants. Action 25 checks a matching pair among up to
+  eight trailing pairs. Action 26 checks draw argument length (0, 12 or 20) and
+  counter eligibility. The ten words omit the setter prefix length, slot, draw
+  opcode and use row. For independent validation of selection or provenance,
+  extend the device contract. Keep reserved word 15 zero under this version.
+- Draw writes to backing bytes have no resource action. Schedule `gpu_written`
+  with version projection in the device before a dependent read. Multi-output
+  draw reservations and mid-list GPU-dependent indirect arguments need device
+  support. A GPU write blocks the whole resource until a complete level arrives.
+  The upload interval conservatively includes unchanged intervening levels.
 - Kernel handles, opening resources across devices, wait queues, notifications and
   HDC creation. The owner implements only their numerical resource state.
 - Guest page watches and page commitment, JS storage allocation failures, detecting
-  external draws, GPU scheduling, uploads, sample storage, fetching GPU replies,
-  depth packing, BC and ASTC encoding, actual GPU views and binding effects. Start a readback
-  explicitly before mapping GPU-dirty bytes. Whole-resource operations can wait for
-  unrelated levels. Renaming needs a spare for the entire allocation.
+  external draws, GPU scheduling and submission, sample storage, fetching GPU replies,
+  depth packing, BC and ASTC encoding, actual GPU views and backend binding effects.
+  Renaming needs a spare for the entire allocation.
 - The resident buffer clear applies the pattern the backend would write. The reference
   without a backend can skip this write. A volume uses one chain throughout instead
   of treating depth as an array count in the reference mip loop.
