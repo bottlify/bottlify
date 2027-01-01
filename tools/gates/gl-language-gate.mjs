@@ -416,8 +416,7 @@ function computeCases(){
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
  *     made?: boolean, tall?: number },
- *     compute?: string,
- *     written?: boolean, expected?: number[], listed?: boolean,
+ *     compute?: string, written?: boolean, expected?: number[], listed?: boolean,
  *     arrays?: { what: string, divided?: number, restarts?: boolean },
  *     image?: import('./gl-language-draw.mjs').ImageCase,
  *     depths?: { sampler: number, target: number, layers: number } }} Case */

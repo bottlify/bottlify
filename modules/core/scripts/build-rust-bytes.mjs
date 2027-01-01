@@ -30,8 +30,58 @@ import { sourcesOfRoot } from '../../../tools/lib/wasm-atomics.mjs';
 const SRC = new URL('../src/', import.meta.url);
 /** The modules: the source and the bytes, from `src`, and what the two arrays are called. */
 export const PARTS = Object.freeze({
+    blocks: { source: 'layers/graphics/d3d10/blocks-rust/lib.rs',
+        target: 'layers/graphics/d3d10/blocks-rust/blocks.bytes.js', name: 'BLOCKS' },
+    tessellator: { source: 'layers/graphics/d3d10/tessellator-rust/lib.rs',
+        target: 'layers/graphics/d3d10/tessellator-rust/tessellator.bytes.js', name: 'TESSELLATOR' },
+    // Keep resolvable and gpu_filter distinct and format tables out of shared memory.
+    resources: { source: 'layers/graphics/d3d10/resources-rust/lib.rs',
+        target: 'layers/graphics/d3d10/resources-rust/resources.bytes.js', name: 'RESOURCES',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    // A pass selector must not leave a lookup table in shared memory.
+    passes: { source: 'layers/graphics/d3d10/passes-rust/lib.rs',
+        target: 'layers/graphics/d3d10/passes-rust/passes.bytes.js', name: 'PASSES',
+        asks: 'tessellate', own: ['-Cjump-tables=no'] },
+    // Pin and release resources through their owner's reference export.
+    device10: { source: 'layers/graphics/d3d10/device-rust/lib.rs',
+        target: 'layers/graphics/d3d10/device-rust/device.bytes.js', name: 'DEVICE10', asks: 'reference',
+        own: ['-Cjump-tables=no'] },
+    // Keep format selectors and aliased exports out of shared memory and tables.
+    images: { source: 'layers/graphics/images-rust/lib.rs',
+        target: 'layers/graphics/images-rust/images.bytes.js', name: 'IMAGES',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    effect10: { source: 'layers/graphics/d3d10/effects-rust/lib.rs',
+        target: 'layers/graphics/d3d10/effects-rust/effect.bytes.js', name: 'EFFECT10' },
+    // Keep listener and voice field offsets distinct without a table.
+    spatial: { source: 'layers/audio/dsound/spatial-rust/lib.rs',
+        target: 'layers/audio/dsound/spatial-rust/spatial.bytes.js', name: 'SPATIAL',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    // Keep effect constants in code and identical field offsets separate.
+    effects: { source: 'layers/audio/dsound/effects-rust/lib.rs',
+        target: 'layers/audio/dsound/effects-rust/effects.bytes.js', name: 'EFFECTS',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    // Keep player flags and event type numbers separate and in code.
+    player: { source: 'layers/audio/dmusic/player-rust/lib.rs',
+        target: 'layers/audio/dmusic/player-rust/player.bytes.js', name: 'PLAYER',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    // Keep stage field offsets distinct and selectors out of static data.
+    glStages: { source: 'layers/graphics/opengl-core/shader-language/stages-rust/lib.rs',
+        target: 'layers/graphics/opengl-core/shader-language/stages-rust/stages.bytes.js', name: 'GL_STAGES',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    effect9: { source: 'layers/win32/d3dx9/effect-rust/lib.rs',
+        target: 'layers/win32/d3dx9/effect-rust/effect.bytes.js', name: 'EFFECT9' },
+    messages: { source: 'layers/win32/user32/queue-rust/lib.rs',
+        target: 'layers/win32/user32/queue-rust/messages.bytes.js', name: 'MESSAGES' },
+    // Keep compiler selectors in code and identical field offsets distinct.
+    hlsl: { source: 'layers/win32/d3dx9/hlsl-rust/lib.rs',
+        target: 'layers/win32/d3dx9/hlsl-rust/hlsl.bytes.js', name: 'HLSL',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
+    // Keep identical GL exports separate and switch tables out of shared memory.
+    glContext: { source: 'layers/graphics/opengl/context-rust/lib.rs',
+        target: 'layers/graphics/opengl/context-rust/context.bytes.js', name: 'GL_CONTEXT',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     inflate: { source: 'system/inflate-rust/lib.rs', target: 'system/inflate.bytes.js',
         name: 'INFLATE' },
     layer3: { source: 'layers/audio/asi/layer3-rust/lib.rs',
@@ -40,12 +90,20 @@ export const PARTS = Object.freeze({
     looks: { source: 'layers/audio/dsound/looks-rust/lib.rs',
         target: 'layers/audio/dsound/looks.bytes.js', name: 'LOOKS',
         own: ['-C', 'target-feature=+atomics'] },
+    // Keep the D3D8 adapter table out of shared memory.
+    d3dDevice: { source: 'layers/graphics/d3d-device-rust/lib.rs',
+        target: 'layers/graphics/d3d-device-rust/device.bytes.js', name: 'D3D_DEVICE',
+        own: ['-Cjump-tables=no'] },
     mix: { source: 'layers/audio/output/mix-rust/lib.rs',
         target: 'layers/audio/output/mix.bytes.js', name: 'MIX' },
     // The same, which calls a test before every word it shares with the engine.
     'mix-gate': { source: 'layers/audio/output/mix-rust/lib.rs',
         target: 'layers/audio/output/mix-gate.bytes.fixture.js', name: 'MIX_GATE',
         own: ['--cfg', 'gate'], asks: 'between' },
+    // Keep equal offsets distinct and volume selectors out of shared memory.
+    files: { source: 'layers/filesystem/files-rust/lib.rs',
+        target: 'layers/filesystem/files-rust/files.bytes.js', name: 'FILES',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     sched: { source: 'layers/kernel/internal/sched-rust/lib.rs',
         target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED',
         own: ['-C', 'target-feature=+atomics'] },
@@ -57,6 +115,10 @@ export const PARTS = Object.freeze({
     words: { source: 'layers/cpu/internal/words-rust/lib.rs',
         target: 'layers/cpu/internal/words.bytes.js', name: 'WORDS',
         own: ['-C', 'target-feature=+atomics'] },
+    // Keep word offsets distinct and the palette lookup out of shared memory.
+    raster: { source: 'layers/graphics/gdi/raster-rust/lib.rs',
+        target: 'layers/graphics/gdi/raster-rust/raster.bytes.js', name: 'RASTER',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
 });
 /**
  * `own`: what the compiler is told of it beside; `asks`: the function it imports beside.

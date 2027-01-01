@@ -439,6 +439,25 @@ export function commandSet(slots, table){
         return objects;
     };
 
+    /** Which arguments of each slot's record are objects, a bit each. */
+    const namedArguments = ()=>{
+        const named = new Int32Array(bySlot.length); // cold: once a set.
+        for (let slot = 0; slot < named.length; slot++)
+        {
+            const entry = bySlot[slot];
+            if (entry?.copiedObjects)
+            {
+                throw new Error('commands: a record that names as many objects as it says');
+            }
+            const objects = entry?.objects ?? NO_OBJECTS;
+            for (let k = 0; k < objects.length; k++)
+            {
+                named[slot] |= 1 << objects[k];
+            }
+        }
+        return named;
+    };
+
     /**
      * The records with the objects they name given by number, where they lie.
      *
@@ -787,9 +806,8 @@ export function commandSet(slots, table){
         return walk === null ? made : made + (/** @type {any} */ (owed).taken() - before | 0);
     };
 
-    return { COMMANDS: table, commandSlot, commandName, commandObjects, numbered, runCommands,
-        leftOut, appliesBlocks,
-        tokensApplied };
+    return { COMMANDS: table, commandSlot, commandName, commandObjects, namedArguments, numbered,
+        runCommands, leftOut, appliesBlocks, tokensApplied };
 }
 
 /**

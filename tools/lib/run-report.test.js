@@ -407,6 +407,10 @@ test('the share line is of what its own executor retired, no share of more than 
     assert.equal(describeShare({ translatedShare: 0.9, retired: 900, allRetired: 1000,
         interpreted: 100, instructionsRead: 20 }),
     'share 90.0% (retired 900), interpreted 100, read anew 20 (20.0%)');
+    assert.equal(describeShare({ translatedShare: 0.9, retired: 900, allRetired: 1000,
+        interpreted: 100, instructionsRead: 20, lentRecords: { lent: 2, back: 1, refused: 0 } }),
+    'share 90.0% (retired 900), interpreted 100, read anew 20 (20.0%), room for more records lent'
+        + ' 2 times, back 1');
 });
 
 test('what two executors hold alike is told by module and by region', ()=>{
