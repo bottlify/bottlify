@@ -1287,13 +1287,11 @@ export function createSyncFunctions(host){
                         mine ? undefined : thread.context);
                     return 1;
                 };
-                // Windows answers for a suspended thread once it has stopped:
-                // SuspendThread only asks, and GetThreadContext is how a caller
-                // waits for the stop. A thread still running on another executor
-                // that could not be brought back at once is waited for, the caller
-                // parked: answered from where it was last placed, the registers
-                // name a stack the thread is still writing, which a collector
-                // that walks a suspended thread's stack reads as its frames.
+                // Windows answers for a suspended thread once it has stopped. A thread still
+                // running on another executor that could not be brought back at once is waited for,
+                // the caller parked: answered from where it was last placed, the registers name a
+                // stack the thread is still writing, which a collector that walks a suspended
+                // thread's stack reads as its frames.
                 return mine ? answer() : onceStopped(thread, answer);
             },
         },
@@ -1469,7 +1467,12 @@ export function createSyncFunctions(host){
                     host.setLastError?.(ERROR_SIGNAL_REFUSED);
                     return WAIT_FAILED;
                 }
-                return thread === host.currentThread() ? host.park(thread) : previous >>> 0;
+                // Another stands by the time this answers, as a processor stops one in
+                // microseconds. One on another executor went on to the end of its slice: a
+                // collector that had stopped every thread so (an old Mono's) looked through memory
+                // that changed under it.
+                return thread === host.currentThread() ? host.park(thread)
+                    : onceStopped(thread, ()=>previous >>> 0);
             },
         },
 
