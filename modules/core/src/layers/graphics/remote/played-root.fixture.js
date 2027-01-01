@@ -164,14 +164,15 @@ export async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, o
  *
  * @param {ReturnType<typeof createSender>} sender @param {any} [services]
  * @param {number} [flags]  the behaviour CreateDevice is asked for
+ * @param {object} [asked]  of its parameters, those to have otherwise
  */
-export const deviceOn = (sender, services = {}, flags = 0)=>{
+export const deviceOn = (sender, services = {}, flags = 0, asked = {})=>{
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(recordedDirect3D(createDirect3D9, { ...recording(), ...services },
         sender).CreateDevice({
         swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 8,
-        backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out, flags), D3D_OK);
+        backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8, ...asked }, out, flags), D3D_OK);
     const device = out.device;
     return {
         device,

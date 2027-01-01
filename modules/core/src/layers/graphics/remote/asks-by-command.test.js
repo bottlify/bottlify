@@ -19,6 +19,7 @@ import {
 } from './played-root.fixture.js';
 
 const [WARM, FRAMES] = [14, 6];
+const DEPTH = { enableAutoDepthStencil: true, autoDepthStencilFormat: D3DFMT.D24S8 };
 const [DYNAMIC, DISCARD, NOOVERWRITE] = [0x208, 0x2000, 0x1000];
 /** D3DFVF_XYZ | D3DFVF_TEX1, and a vertex of it. */
 const [XYZ_TEX1, STRIDE] = [0x102, 20];
@@ -54,6 +55,15 @@ function toolsOf(d){
         texture: texture(1, D3DPOOL.MANAGED), chain: texture(0, D3DPOOL.MANAGED),
         one: texture(1, D3DPOOL.MANAGED, D3DFMT.L8),
         system: texture(1, D3DPOOL.SYSTEMMEM), updated: texture(1, D3DPOOL.DEFAULT),
+        targets: [0, 1].map(()=>{
+            const picture = made('CreateTexture', SIDE, SIDE, 1, 1, D3DFMT.A8R8G8B8,
+                D3DPOOL.DEFAULT);
+            /** @type {any} */
+            const level = {};
+            assert.equal(picture.GetSurfaceLevel(0, level), D3D_OK);
+            return { picture, surface: level.surface };
+        }),
+        depth: made('CreateDepthStencilSurface', SIDE, SIDE, D3DFMT.D24S8),
         queries: [0, 1, 2, 3].map(()=>made('CreateQuery', 9)),
         shader: (/** @type {Uint32Array} */ tokens)=>made('CreateVertexShader', tokens),
         bytes: (/** @type {number} */ length)=>new Uint8Array(length).fill(++written & 63),
@@ -81,11 +91,22 @@ function toolsOf(d){
             d.SetStreamSource(0, buffer, 0, STRIDE);
             assert.equal(d.DrawPrimitive(4, first, 1), D3D_OK);
         },
+        /** The pair drawn into, null for the device's own. @param {any} target @param {any} [z] */
+        into(target, z){
+            assert.equal(d.SetRenderTarget(0, target?.surface ?? r.back), D3D_OK);
+            assert.equal(d.SetDepthStencilSurface(target ? z : r.backDepth), D3D_OK);
+        },
         textured(/** @type {any} */ with_){
             d.SetTexture(0, with_);
             r.draw();
         },
     };
+    /** @type {any} */
+    const own = {};
+    assert.equal(d.GetBackBuffer(0, 0, 0, own), D3D_OK);
+    r.back = own.surface;
+    assert.equal(d.GetDepthStencilSurface(own), D3D_OK);
+    r.backDepth = own.surface;
     return r;
 }
 
@@ -164,6 +185,47 @@ const SCENES = {
         });
         r.d.SetVertexShader(null);
     },
+    'a picture drawn into a texture, cleared first, and then drawn from': r=>{
+        r.into(r.targets[0], r.depth);
+        r.d.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0, 1, 0);
+        r.draw();
+        r.into(null);
+        r.textured(r.targets[0].picture);
+        r.d.SetTexture(0, null);
+    },
+    'two pictures, one drawn from the other, under one depth': r=>{
+        r.into(r.targets[0], r.depth);
+        r.d.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0, 1, 0);
+        r.draw();
+        r.into(r.targets[1], r.depth);
+        r.d.Clear(0, null, D3DCLEAR.TARGET, 0, 1, 0);
+        r.textured(r.targets[0].picture);
+        r.into(null);
+        r.textured(r.targets[1].picture);
+        r.d.SetTexture(0, null);
+    },
+    'the back buffer left for a picture and come back to': r=>{
+        r.draw();
+        times(3, k=>{
+            r.into(r.targets[k & 1], r.depth);
+            r.d.SetTexture(0, null);
+            r.draw();
+            r.into(null);
+            r.textured(r.targets[k & 1].picture);
+        });
+        r.d.SetTexture(0, null);
+    },
+    'a target set and nothing drawn in it': r=>{
+        r.draw();
+        r.into(r.targets[0], r.depth);
+        r.into(null);
+        r.draw();
+    },
+    'depth cleared between two halves of a frame': r=>{
+        r.draw();
+        r.d.Clear(0, null, D3DCLEAR.ZBUFFER, 0, 1, 0);
+        r.draw();
+    },
     'occlusion queries': r=>r.queries.forEach((/** @type {any} */ query)=>{
         query.Issue(2);
         r.draw();
@@ -171,6 +233,27 @@ const SCENES = {
         r.draw();
     }),
 };
+
+/**
+ * The targets passes load and store, each the whole of it on a tiled GPU.
+ *
+ * @param {any[]} passes
+ */
+function passWork(passes){
+    const work = { 'colour loads': 0, 'colour stores': 0, 'depth loads': 0, 'depth stores': 0 };
+    for (const { descriptor } of passes)
+    {
+        for (const one of descriptor.colorAttachments)
+        {
+            work['colour loads'] += one?.loadOp === 'load' ? 1 : 0;
+            work['colour stores'] += one?.storeOp === 'store' ? 1 : 0;
+        }
+        const z = descriptor.depthStencilAttachment;
+        work['depth loads'] += z?.depthLoadOp === 'load' ? 1 : 0;
+        work['depth stores'] += z?.depthStoreOp === 'store' ? 1 : 0;
+    }
+    return work;
+}
 
 /**
  * What a scene's frame asks, on the average.
@@ -185,7 +268,7 @@ async function askedBy(scene, rust, flags){
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     try
     {
-        const { device } = deviceOn(sender, {}, flags);
+        const { device } = deviceOn(sender, {}, flags, DEPTH);
         const r = toolsOf(device);
         device.SetFVF(XYZ_TEX1);
         device.SetIndices(r.indices);
@@ -199,6 +282,7 @@ async function askedBy(scene, rust, flags){
             // What goes up by a buffer mapped as it is made is as much sent as what is written.
             bytes: sum('writeBuffer', call=>call.bytes.length) + sum('createBuffer',
                 call=>(call.descriptor.mappedAtCreation ? call.descriptor.size : 0)),
+            ...passWork(gpu.of('beginRenderPass')),
             copied: sum('copyBufferToBuffer', call=>call.size),
         });
         /** @type {ReturnType<typeof now> | null} */
@@ -206,7 +290,7 @@ async function askedBy(scene, rust, flags){
         for (let frame = 0; frame < WARM + FRAMES; frame++)
         {
             before = frame === WARM ? now() : before;
-            device.Clear(0, null, D3DCLEAR.TARGET, 0xff000000, 1, 0);
+            device.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0xff000000, 1, 0);
             device.BeginScene();
             scene(r);
             device.EndScene();
@@ -244,7 +328,8 @@ for (const [kind, flags] of Object.entries(DEVICES))
             const both = JSON.stringify({ script, rust });
             assert.ok(script.draws > 0, 'it draws');
             assert.equal(rust.draws, script.draws, both);
-            for (const what of ['submits', 'passes', 'texture writes'])
+            for (const what of ['submits', 'passes', 'texture writes', 'colour loads',
+                'colour stores', 'depth loads', 'depth stores'])
             {
                 assert.ok(rust[what] <= script[what], `${what}: ${both}`);
             }
@@ -266,7 +351,7 @@ test('parts of a texture written in any order are on the GPU as the program wrot
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
         try
         {
-            const { device } = deviceOn(sender);
+            const { device } = deviceOn(sender, {}, 0, DEPTH);
             const r = toolsOf(device);
             device.SetFVF(XYZ_TEX1);
             const mirror = new Uint8Array(SIDE * SIDE * 4);

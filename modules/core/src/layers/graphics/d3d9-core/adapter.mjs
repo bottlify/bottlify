@@ -684,6 +684,8 @@ export function createProbeSync(device, compiledModule, width, height,
         const ccw = stencil && state[at + 108] & 65536 ? state[at + 108] : stencil;
         const masks = targets.colors.length > 1 ? state[at + 106] : 0;
         const operation = key >> 16 & 255 ? state[at + 55] : 1;
+        // The alpha test is on and can fail, or a device of Direct3D 7 has colour keys.
+        const tested = Boolean(options.readDepth) || state[at + 47] !== 0 && state[at + 45] !== 8;
         // A small integer bucket avoids boxing key * 65536 + stride on hits.
         // Stride is checked alongside the other immutable descriptor fields.
         const signature = variantInfo?.signature ?? (!vs && (state[at + 109] & 0xffff4fbe));
@@ -696,6 +698,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 || item.stencil !== stencil || item.readMask !== stencilReadMask
                 || item.writeMask !== stencilWriteMask || item.slope !== slope
                 || item.bias !== bias || item.clamp !== clamp || item.separate !== separate
+                || item.tested !== tested
                 || item.ccw !== ccw || item.masks !== masks
                 || item.operation !== operation || item.layout !== sampled?.layout)
             {
@@ -721,7 +724,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         return buildPipeline(key, stride, vs, ps, variantInfo, sampled, targets, at, cache,
             prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
-            bias, clamp, separate, ccw, masks);
+            bias, clamp, separate, ccw, masks, tested);
     }
     /**
      * Keep descriptor callbacks and their captured locals off the hit path.
@@ -731,11 +734,11 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {any} cache @param {any} prior @param {number} stencil
      * @param {number} stencilReadMask @param {number} stencilWriteMask @param {number} slope
      * @param {number} operation @param {number} bias @param {boolean} clamp
-     * @param {number} separate @param {number} ccw @param {number} masks
+     * @param {number} separate @param {number} ccw @param {number} masks @param {boolean} tested
      */
     function buildPipeline(key, stride, vs, ps, variantInfo, sampled, targets, at, cache,
         prior, stencil, stencilReadMask, stencilWriteMask, slope, operation,
-        bias, clamp, separate, ccw, masks)
+        bias, clamp, separate, ccw, masks, tested)
     {
         const screen = (key & 16) !== 0;
         const plain = (key & 0x1000000) !== 0;
@@ -863,7 +866,7 @@ export function createProbeSync(device, compiledModule, width, height,
             primitive: { topology: (key >> 2 & 3) === 3 ? 'point-list' : topology[key & 3],
                 stripIndexFormat: format[key >> 2 & 3],
                 cullMode: face[key >> 5 & 3] },
-            fragment: { module: nativeShader(ps ?? extended, flat, clip, shaderBias),
+            fragment: { module: nativeShader(ps ?? extended, flat, clip, shaderBias, tested),
                 constants: shaderBias ? { biasUnits: bias, biasSlope: slope } : undefined,
                 entryPoint: which || (ps ? 'ps_main' : !vs ? 'shade'
                     : variantInfo?.fog ? 'diffuseFog' : 'diffuse'),
@@ -885,7 +888,7 @@ export function createProbeSync(device, compiledModule, width, height,
         spend(PIPELINES, began);
         cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
             targets: targets.signature,
-            stencil, bias, clamp, separate, ccw, masks,
+            stencil, bias, clamp, separate, ccw, masks, tested,
             readMask: stencilReadMask, writeMask: stencilWriteMask, slope, operation,
             streams: variantInfo?.streams.map(
                 (/** @type {any} */ stream)=>state[at + 60 + (stream - 1) * 3]),
@@ -1943,25 +1946,30 @@ export function createProbeSync(device, compiledModule, width, height,
     const clippedFixed = { code: fixedCode };
     let clipLibrary;
     let biasLibrary;
+    /**
+     * A source with the lines marked for a use it has, kept beside it.
+     *
+     * @param {any} shared @param {string} use @param {string} [library]
+     */
+    const marked = (shared = clippedFixed, use, library = '')=>shared[use] ??= { code:
+        shared.code.replaceAll(new RegExp(`/\\*${use}\\s(.*?)\\*/`, 'gs'), '$1') + library };
     /** @param {any} shared @param {boolean} flat @param {boolean} clip */
-    function nativeShader(shared, flat, clip, biased = false){
+    function nativeShader(shared, flat, clip, biased = false, tested = false){
+        if (tested)
+        {
+            shared = marked(shared ?? undefined, 'tested');
+        }
         if (biased)
         {
             biasLibrary ??= utf8.decode(
                 new Uint8Array(core.memory.buffer, core.bias_shader(), core.bias_shader_size()));
-            shared ??= clippedFixed;
-            shared = shared.biased ??= {
-                code: shared.code.replaceAll(/\/\*bias\s(.*?)\*\//gs, '$1') + biasLibrary,
-            };
+            shared = marked(shared ?? undefined, 'bias', biasLibrary);
         }
         if (clip)
         {
             clipLibrary ??= utf8.decode(
                 new Uint8Array(core.memory.buffer, core.clip_shader(), core.clip_shader_size()));
-            shared ??= clippedFixed;
-            shared = shared.clipped ??= {
-                code: shared.code.replaceAll(/\/\*clip\s(.*?)\*\//gs, '$1') + clipLibrary,
-            };
+            shared = marked(shared ?? undefined, 'clip', clipLibrary);
         }
         if (!shared)
         {
@@ -2015,13 +2023,9 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             native.delete(shared.flat);
         }
-        if (shared.clipped)
+        for (const use of ['tested', 'bias', 'clip'])
         {
-            dropNative(shared.clipped);
-        }
-        if (shared.biased)
-        {
-            dropNative(shared.biased);
+            shared[use] && dropNative(shared[use]);
         }
     }
     /** @param {any} shared */

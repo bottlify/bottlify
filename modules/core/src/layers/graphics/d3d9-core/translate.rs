@@ -759,10 +759,9 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             }
         }
         let highest = info.highest;
-        if info.beyond {
-            writeln!(t, "if(n>={LOW}){{return highC(n);}}")?;
-        }
-        writeln!(t, "if(n<0||n>={highest}){{return vec4f(0.0);}}return bank.c[n];}}")?;
+        // Past them the hardware reads zero, and a bank of its own has the rest.
+        let past = if info.beyond { "highC(n)" } else { "vec4f(0.0)" };
+        writeln!(t, "if(n>={highest}){{return {past};}}if(n<0){{return vec4f(0.0);}}return bank.c[n];}}")?;
     }
     t.write_str("struct Inputs {\n")?;
     if p {
@@ -975,12 +974,14 @@ fn footer(t: &mut Text, info: &Info) -> Result {
         t.write_str("/*clip clipFragment(arg.clip0, arg.clip1); */\n")?;
     }
     if info.version.pixel && info.color_out & 1 != 0 {
+        // Only in the pipelines of a draw that tests it: a shader that may discard has a tiled GPU
+        // shade what is hidden too, and any GPU test depth after it.
         writeln!(
             t,
-            "let alpha=bank.c[{}];let opacity=saturate(o8_0.a);",
+            "/*tested let alpha=bank.c[{}];let opacity=saturate(o8_0.a);",
             info.highest
         )?;
-        t.write_str("if(alpha.x!=8.0){let a=opacity;let b=alpha.y;let ok=array<bool,8>(false,(a < b),(a == b),(a <= b),(a > b),(a != b),(a >= b),true);if(!ok[u32(alpha.x)-1u]){discard;}}\n")?;
+        t.write_str("if(alpha.x!=8.0){let a=opacity;let b=alpha.y;let ok=array<bool,8>(false,(a < b),(a == b),(a <= b),(a > b),(a != b),(a >= b),true);if(!ok[u32(alpha.x)-1u]){discard;}} */\n")?;
     }
     if info.version.pixel {
         if info.fog && info.color_out & 1 != 0 {

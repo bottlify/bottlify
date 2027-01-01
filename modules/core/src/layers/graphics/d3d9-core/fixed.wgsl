@@ -267,12 +267,12 @@ fn illuminate(pos: vec3f, normal: vec3f, color: vec4f, spec: vec4f) -> Out {
 }
 
 fn testAlpha(color: vec4f, func: u32, b: f32) -> vec4f {
-    if (func != 8u) {
+    /*tested if (func != 8u) {
         let a = saturate(color.a);
         let passAlpha = array<bool,8>(false, (a < b), (a == b), (a <= b),
             (a > b), (a != b), (a >= b), true);
         if (!passAlpha[func-1u]) { discard; }
-    }
+    } */
     return color;
 }
 
@@ -314,7 +314,7 @@ fn fixedDepth(z: f32) -> f32 {
 }
 var<private> keyedOut: bool = false;
 fn fixedResult(z: f32, color: vec4f) -> PixelResult {
-    if (keyedOut) { discard; }
+    /*tested if (keyedOut) { discard; } */
     var result: PixelResult;
     result.color = color;
     /*bias result.depth = z; */

@@ -851,3 +851,48 @@ test('a write over c255 and c256 is seen by the next draw of the run in either m
         probe.destroy();
     }
 });
+
+/** ps_2_0: oC0 = c0. */
+const PLAIN_PIXEL = Uint32Array.of(0xffff0200, 0x02000001, 0x800f0800, 0xa0e40000, 0xffff);
+
+test('a draw has a shader that discards only while the alpha test is on and can fail', ()=>{
+    const [ENABLE, FUNC, REFERENCE] = [15, 25, 24];
+    const [ALWAYS, GREATER] = [8, 5];
+    for (const shaded of [false, true])
+    {
+        const gpu = createFakeDevice();
+        const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+            { recordedPackets: true });
+        probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
+        probe.lock(BUFFER, 0, 96, 0).fill(0);
+        probe.unlock(BUFFER);
+        probe.createPixelShader(32, PLAIN_PIXEL);
+        const state = (/** @type {number} */ which, /** @type {number} */ value)=>
+            record('SetRenderState', which, value);
+        const draw = record('DrawPrimitive', TRIANGLES, 0, 1);
+        const calls = [record('SetFVF', POSITION_COLOUR), record('SetStreamSource', 0, 0, 0, 16),
+            ...shaded ? [record('SetPixelShader', 1)] : [], draw,
+            state(FUNC, GREATER), state(REFERENCE, 8), draw, state(ENABLE, 1), draw,
+            state(FUNC, ALWAYS), draw, state(FUNC, GREATER), draw, state(ENABLE, 0), draw];
+        const words = Uint32Array.from(calls.flat());
+        probe.input.set(new Uint8Array(words.buffer));
+        assert.equal(probe.replay(words.byteLength, shaded ? [BUFFER, 32] : [BUFFER]),
+            calls.length);
+        probe.flush();
+        /** What of the text is not a comment: the lines left out are in one. @param {any} module */
+        const discards = module=>/\bdiscard\b/.test(
+            module.descriptor.code.replaceAll(/\/\*.*?\*\//gs, ''));
+        /** @type {boolean[]} */
+        const seen = [];
+        let bound = false;
+        for (const call of gpu.calls)
+        {
+            bound = call.op === 'setPipeline' ? discards((call.pipeline ?? call.args[0])
+                .descriptor.fragment.module) : bound;
+            call.op === 'draw' && seen.push(bound);
+        }
+        assert.deepEqual(seen, [false, false, true, false, true, false]);
+        assert.deepEqual(gpu.errors, []);
+        probe.destroy();
+    }
+});
