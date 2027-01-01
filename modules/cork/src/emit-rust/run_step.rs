@@ -582,7 +582,7 @@ pub fn met_code(m: &mut Machine) -> u32 {
 /// waits too, as the host looks there whether it has a region for another x87 top, which it then
 /// makes one of its own for: left out, Doom 3's load took 74 s for 69 (WebKitGTK).
 #[inline(always)]
-unsafe fn hot(m: &mut Machine, at: u32) -> bool {
+pub unsafe fn hot(m: &mut Machine, at: u32) -> bool {
     m.jumps = m.jumps.wrapping_add(1);
     if m.jumps & m.hot_between != 0 {
         return false;

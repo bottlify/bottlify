@@ -18,6 +18,12 @@ export function createCodeReckoning(){
     /** Wasm bytes by the step their modules were made in. @type {Map<number, number>} */
     const made = new Map();
     let now = 0;
+    let sum = 0;
+    /** @param {number} bytes @param {number} born */
+    const add = (bytes, born)=>{
+        const age = Math.min(STEPS, now - born);
+        sum += bytes * Math.floor(COLD * 100 + (WARM - COLD) * 100 * age / STEPS);
+    };
     return {
         /** A module of so many bytes was made in a step: the step it is to be told gone with.
          * @param {number} bytes @param {number} step */
@@ -34,12 +40,8 @@ export function createCodeReckoning(){
          * @param {number} step */
         held(step){
             now = Math.max(now, step);
-            let sum = 0;
-            for (const [born, bytes] of made)
-            {
-                const age = Math.min(STEPS, now - born);
-                sum += bytes * Math.floor(COLD * 100 + (WARM - COLD) * 100 * age / STEPS);
-            }
+            sum = 0;
+            made.forEach(add);
             return Math.ceil(Math.floor(sum / 100) / 1024);
         },
     };

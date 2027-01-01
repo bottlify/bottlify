@@ -391,6 +391,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     return {
         /** By what. @type {'Rust' | 'JavaScript'} */
         kept: 'JavaScript',
+        mapAt: ()=>0,
         /**
          * Adds an entry and answers its index; an address already mapped
          * keeps its earlier entry.

@@ -78,8 +78,19 @@ const TURN_AT = HOT_SLOTS + RING_STARTS * 4 + 16;
  * between the one before and it; how many turns there were. */
 export const Turn = Object.freeze({ TRANSLATED: 0, ALL: 8, LAST: 16, RETIRED: 24, MOVED: 28,
     TURNS: 32 });
+/** Why the rounds of a slice stopped (`run_slice.rs`): the budget is spent; a region left, or the
+ * interpreter stopped, for what the host answers; the host is to make the next round itself; so
+ * much was interpreted that it is to look at the clock. */
+export const Round = Object.freeze({ SPENT: 0, LEFT: 1, STOPPED: 2, HOST: 3, LOOK: 4 });
+/** What of a round was the host's, of `Round.HOST`, in the order the rounds look. */
+export const HOST_ROUNDS = Object.freeze(['', 'asked to stop', 'stepped', 'stack elsewhere',
+    'other code block', 'no table', 'other x87 top', 'no code', 'nothing ran']);
+/** The words the two tell each other then, as they lie past the turns' (`Words` there). */
+export const Rounds = Object.freeze({ MAP: 0, LEFT: 1, RAN: 2, INTERPRETED: 3, UNITS: 4, JUMPED: 5,
+    LOOKED: 6, STACKS: 7, TOLD: 8, UNTIL: 9, HOSTED: 10, ENTRY: 11, ANSWER: 12, WENT_ON: 13,
+    WORK: 14, MARK: 15, AT: 16, LAST: 17, STRETCHES: 18, WORDS: 19 });
 /** Where an instruction asked about lies, and what it is (`instructionBy`). */
-const INSTRUCTION_AT = TURN_AT + 48;
+const INSTRUCTION_AT = TURN_AT + 48 + 80;
 /** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
  * eleven a place, 4,096 places). */
 const HOT_STARTS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
@@ -390,7 +401,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             hot ?? instantiate();
             return hot;
         },
-        turnsOf(range){
+        turnsOf(range, interrupt = 0, runsFrom = 0){
             if (run === null)
             {
                 instantiate();
@@ -401,7 +412,15 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             }
             configureTurn?.(area + TURN_AT, layout.origin);
             range === undefined || configureRange?.(range);
-            return { enter: turn, at: area + TURN_AT };
+            const { rounds, configureRounds } = hot;
+            const words = area + TURN_AT + 48;
+            const stale = layout.staleSpan === undefined ? layout.tables + Tables.STALE_END
+                : layout.staleSpan + 8;
+            configureRounds?.(words, Math.max(layout.flagRecord ?? 0, 0), stale,
+                layout.staleSpan === undefined ? stale : stale + 4, interrupt,
+                layout.stackLo ?? 0, layout.stackHi ?? 0, runsFrom);
+            return { enter: turn, at: area + TURN_AT, rounds,
+                words: new Int32Array(buffer, words, Rounds.WORDS) };
         },
         instructionsRead: ()=>view.getUint32(index + 8, true),
         hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
