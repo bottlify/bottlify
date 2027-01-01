@@ -29,6 +29,8 @@ const PLACES = 4096;
  * one after it: of a loop's starts the first hot is where a region holds all of it, and a slice
  * begins in the middle of a turn. */
 const AHEAD = 16, LEAD = 2;
+/** The hundredths of the room that are to be free for code to be made as if it had no bound. */
+const ENOUGH = 16;
 /** The most `wanted` is, which a byte still counts. */
 const WANTED_MOST = 240;
 
@@ -100,13 +102,14 @@ export function createHotStarts(counts, threshold){
                 && slices[at] < slice), 0),
         /**
          * How many times as hot as usual code is to be before it is translated, by how much of the
-         * engine's room for it is used, both in KiB (0: no bound): 1 while half is free, 4 at a
-         * quarter, 25 at a tenth.
+         * engine's room for it is used, both in KiB (0: no bound): 1 while `ENOUGH` of it is
+         * free, 4 at half of that, 29 at three hundredths.
          * @param {number} used @param {number} room
          */
         room(used, room){
-            wanted = room === 0 || used * 2 <= room ? 1 : used >= room ? WANTED_MOST
-                : Math.min(WANTED_MOST, Math.ceil((room / (2 * (room - used))) ** 2));
+            const enough = room * ENOUGH, free = 100 * (room - used);
+            wanted = room === 0 || free >= enough ? 1 : free <= 0 ? WANTED_MOST
+                : Math.min(WANTED_MOST, Math.ceil(enough * enough / (free * free)));
             return wanted;
         },
         /** The counts were halved: what became hot before is told of as anew. */

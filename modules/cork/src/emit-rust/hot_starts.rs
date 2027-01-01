@@ -22,6 +22,9 @@ const PLACES: usize = 4096;
 /// begins in the middle of a turn.
 const AHEAD: u32 = 16;
 const LEAD: u32 = 2;
+/// The hundredths of the room that are to be free for code to be made as if there were no bound.
+/// Half of it was, and a program was played for minutes on what it ran too seldom, a fifth unused.
+const ENOUGH: u64 = 16;
 /// The most `wanted` is, which `times` still counts.
 const WANTED_MOST: u32 = 240;
 
@@ -132,8 +135,8 @@ pub unsafe extern "C" fn hotForget() {
 }
 
 /// How many times as hot as usual code is to be before it is translated, by how much of the
-/// engine's room for it is used, both in KiB of wasm (`codeRoom`; 0: no bound): 1 while half is
-/// free, 4 at a quarter, 25 at a tenth.
+/// engine's room for it is used, both in KiB of wasm (`codeRoom`; 0: no bound): 1 while `ENOUGH` of
+/// it is free, 4 at half of that, 29 at three hundredths.
 #[no_mangle]
 pub unsafe extern "C" fn hotRoom(used: u32, room: u32) -> u32 {
     let hot = &mut *core::ptr::addr_of_mut!(HOT);
@@ -143,14 +146,15 @@ pub unsafe extern "C" fn hotRoom(used: u32, room: u32) -> u32 {
 
 fn wanted(used: u32, room: u32) -> u32 {
     let (used, room) = (used as u64, room as u64);
-    if room == 0 || used * 2 <= room {
+    let enough = room * ENOUGH;
+    let free = 100 * room.saturating_sub(used);
+    if room == 0 || free >= enough {
         return 1;
     }
-    if used >= room {
+    if free == 0 {
         return WANTED_MOST;
     }
-    let twice = 2 * (room - used);
-    (room * room).div_ceil(twice * twice).min(WANTED_MOST as u64) as u32
+    (enough * enough).div_ceil(free * free).min(WANTED_MOST as u64) as u32
 }
 
 /// How many starts would be candidates now were they not to be hotter for want of room.

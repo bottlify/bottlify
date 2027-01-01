@@ -816,8 +816,9 @@ export function createModules(state){
         moduleFlow: ()=>flow.report(heldModules.size, heldBytes),
         /** How many times as hot as usual code is to be before it is translated. */
         heatWanted,
-        /** Whether what runs may be made anew: not in the last fifth of the engine's room, where
-         * the new code may get none and is then interpreted in place of the old. */
+        /** Whether what runs may be made anew: not in the last fifteenth of the engine's room,
+         * where the new code may get none and is then interpreted in place of the old, which the
+         * engine frees only as it collects. */
         mayRemake: ()=>heatWanted() < 7,
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),

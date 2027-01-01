@@ -129,7 +129,7 @@ for (const [where, of] of /** @type {const} */ (
 
     test(`a start asked to be so many times hotter is a candidate at that many times, `
         + `in ${where}`, ()=>{
-        for (const [used, wanted] of [[50, 1], [75, 4], [90, 25], [100, 240]])
+        for (const [used, wanted] of [[84, 1], [85, 2], [92, 4], [97, 29], [100, 240]])
         {
             const { hot } = of(64);
             // KiB used of a hundred.

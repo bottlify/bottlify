@@ -359,8 +359,8 @@ OMG is asked for after 50,000 counts of a function, an entry 15 and a turn of a 
 its queue held 0 to 11 functions through a load (4362 asked). From BBQ to OMG was 7 to 48 s at the median, and 3395 of
 8386 functions never came to it. Machine code made in 170 s: BBQ 79 MB, OMG 32, JavaScript's Baseline 23, DFG 12, FTL 5.
 
-So the last of the room goes to what runs most (`codeRoom`, cork's `hot_starts.rs`): from half of it on, a start is
-to be hot 4 times as often at three quarters, 25 at nine tenths. What the engine was given and has not collected is
+So the last of the room goes to what runs most (`codeRoom`, cork's `hot_starts.rs`): past 84 % of it, a start is
+to be hot 4 times as often at 92 %, 29 at 97. It was from half of it on first, as in the table below. What the engine was given and has not collected is
 counted for all executors and processes of the run. In the room of 128 MB, two runs an arm by turns:
 
 | Doom 3's demo, 190 s, 512 MB, one executor | none | `codeRoom` 23 MB |
@@ -378,8 +378,16 @@ In the usual room, one run an arm: 20.8 frames a second with none, 19.8 with 80 
 How the default was reached, by estimate: the run above made 43.5 MB of wasm, and 113.6 MB of machine code of it, 2.6
 bytes a byte. The Sims 2 on a Mac stood at 354 MB with 104 MB of wasm alive, its frames fallen from 11 to 1 a second
 in three minutes: at 2.6 that is 271 MB, and 83 are left for JavaScript and for what was let go of and not collected.
-75 MB make 195, and some 278 with those 83. Neither the ratio on ARM64 nor the parts there are measured, nor was the
-rule run on a Mac.
+75 MB make 195, and some 278 with those 83.
+
+On a Mac, The Sims 2, ten minutes in the house, one run an arm. With 75 MB and the curve from half of it on, machine code
+stood at 287 MB at the most with 61.5 MB of wasm alive, and the frames rose to 19 a second; with no bound it came to
+349 and stopped for 4 to 12 s at a time. But the first five minutes ran at 10.6 frames a second for 17.4: four fifths of
+the room was all that was ever used, and what ran was made anew no more from there. So the curve begins late, what runs
+is made anew up to 93 %, and the room is 82 MB, which by those two points makes some 322 (not measured). In the
+room of 128 MB here, 300 s, by turns, frames a second in play: 6.2 and 5.2 with the old curve and 23 MB, 5.2 and 4.3
+with the new one and 23, 5.6 and 3.8 with the new one and 25. So where the room is far too small the late curve may
+cost; two runs an arm do not say.
 
 ## What lets go of code, and when Safari throws all of it away
 

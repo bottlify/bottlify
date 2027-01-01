@@ -122,8 +122,8 @@ export const SETTINGS = {
     // interpreted for good, slower than the program's own code by this interpreter.
     codeRoom: { kind: 'host', value: Infinity,
         doc: 'The wasm bytes, held or let go of and not yet collected, that the engine has room'
-            + ' to compile. From half of them on code is to be the hotter before it is'
-            + ' translated the less is left: 4 times at three quarters, 25 at nine tenths.' },
+            + ' to compile. Past 84 % of them code is to be the hotter before it is translated'
+            + ' the less is left: 4 times at 92 %, 29 at 97.' },
     // A menu and a level's load reach code the level's frames never run again,
     // and outside the iOS ceiling nothing let it go: a module not entered over this
     // much of the runtime's work is let go to the store (`evictCold`).
@@ -633,13 +633,13 @@ export const DEFAULTS = valuesOf(SETTINGS);
  * the second time (WebKitGTK 2.52.6), where V8 compiled them in 193 (node 24).
  */
 /* On ARM64 it takes 336 MB of machine code at the most, all of a process's. A byte of wasm made is
- * 2.6 of them (Doom 3 on x64), so this leaves some 150 MB to our JavaScript and to what is not
+ * 2.6 of them (Doom 3 on x64), so this leaves some 120 MB to our JavaScript and to what is not
  * counted here (`roadmap/jsc-made.md`).
  */
 /** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number,
  *     firstCallBytes?: number, codeRoom?: number }>} */
 const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
-    firstCallBytes: Infinity, codeRoom: 75 << 20 } };
+    firstCallBytes: Infinity, codeRoom: 82 << 20 } };
 
 /** What only the emitter in JavaScript does, or the thread that runs the program with it: by
  * setting, the values that ask for it.
