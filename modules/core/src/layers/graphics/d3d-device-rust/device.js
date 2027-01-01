@@ -10,7 +10,11 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
 /** @typedef {(...words: number[]) => number} Entry */
 /** @typedef {{ bytes: Entry, open: Entry, create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
- *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry }} Kernel */
+ *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry,
+ *     make_resource: Entry, payload: Entry, payload_result: Entry, resource_info: Entry,
+ *     update_surface: Entry, target_data: Entry, format_conversion: Entry,
+ *     update_texture: Entry, color_fill: Entry, write_pixels: Entry,
+ *     front_pixels: Entry }} Kernel */
 
 // An implicit ToInt32 can turn an oversized address or object number into a valid one.
 /** @param {number} value */
@@ -53,13 +57,13 @@ export function createD3DDevices(run, { devices, blocks, divergence }){
     }
 
     /** @param {number} result @param {number} object @param {number} slot */
-    function checked(result, object, slot){
+    function checked(result, object, slot, canCount = false){
         const bits = result >>> 0;
         if (bits !== 0x80004001 && result !== -1)
         {
             return bits;
         }
-        if (object && kernel.count_result(head, slot))
+        if (canCount && object && kernel.count_result(head, slot))
         {
             return bits;
         }
@@ -92,17 +96,94 @@ export function createD3DDevices(run, { devices, blocks, divergence }){
         device: (id, slot, a = 0, b = 0, c = 0, lo = 0, hi = 0, ready = 0xffffffff, outReady = 4)=>
             checked(kernel.device_args(head, unsigned(id), unsigned(slot), scalar(a),
                 scalar(b), scalar(c), unsigned(lo), unsigned(hi), unsigned(ready),
-                unsigned(outReady)), id, slot),
+                unsigned(outReady)), id, slot, true),
         /** @param {number} id @param {number} kind @param {number} pool @param {number} lo */
         resource: (id, kind, pool, lo, hi = 0, ready = 4)=>
             checked(kernel.resource(head, unsigned(id), unsigned(kind), unsigned(pool),
                 unsigned(lo), unsigned(hi), unsigned(ready)), id, 0),
+        /** @param {number} id @param {number} slot @param {number} width
+         * @param {number} height @param {number} depth @param {number} levels
+         * @param {number} usage @param {number} format @param {number} pool
+         * @param {number} options @param {number} baseLo @param {number} baseHi
+         * @param {number} capacity @param {number} lo */
+        makeResource: (id, slot, width, height, depth, levels, usage, format, pool, options,
+            baseLo, baseHi, capacity, lo, hi = 0, ready = 4, resident = 0xffffffff)=>
+            checked(kernel.make_resource(head, unsigned(id), unsigned(slot), unsigned(width),
+                unsigned(height), unsigned(depth), unsigned(levels), scalar(usage), scalar(format),
+                unsigned(pool), unsigned(options), unsigned(baseLo), unsigned(baseHi),
+                unsigned(capacity), unsigned(lo), unsigned(hi), unsigned(ready),
+                unsigned(resident)), id, slot),
+        /** @param {number} id @param {number} number @param {number} slot */
+        payload: (id, number, slot, a = 0, b = 0, c = 0, lo = 0, hi = 0, ready = 0xffffffff,
+            areaLo = 0, areaHi = 0, available = 0xffffffff, resident = 0xffffffff,
+            view = 0, rename = 0)=>
+        {
+            const result = kernel.payload(head, unsigned(id), unsigned(number), unsigned(slot),
+                scalar(a), unsigned(b), scalar(c), unsigned(lo), unsigned(hi), unsigned(ready),
+                unsigned(areaLo), unsigned(areaHi), unsigned(available), unsigned(resident),
+                unsigned(view), unsigned(rename));
+            // A priority or filter can have the same bits as either diagnostic.
+            if ((result === -1 || (result >>> 0) === 0x80004001)
+                && kernel.payload_result(head, id, number, slot, view))
+            {
+                return result >>> 0;
+            }
+            return checked(result, number, slot);
+        },
+        /** @param {number} id @param {number} number @param {number} face
+         * @param {number} level @param {number} what @param {number} lo */
+        resourceInfo: (id, number, face, level, what, lo, hi = 0, ready = 0xffffffff)=>
+            checked(kernel.resource_info(head, unsigned(id), unsigned(number), unsigned(face),
+                unsigned(level), unsigned(what), unsigned(lo), unsigned(hi),
+                unsigned(ready)), number, 0),
+        /** @param {number} id @param {number} src @param {number} sf @param {number} sl
+         * @param {number} dst @param {number} df @param {number} dl */
+        updateSurface: (id, src, sf, sl, dst, df, dl, rectLo = 0, rectHi = 0,
+            pointLo = 0, pointHi = 0, ready = 24, read = 0xffffffff, write = 0xffffffff)=>
+            checked(kernel.update_surface(head, unsigned(id), unsigned(src), unsigned(sf),
+                unsigned(sl), unsigned(dst), unsigned(df), unsigned(dl), unsigned(rectLo),
+                unsigned(rectHi), unsigned(pointLo), unsigned(pointHi), unsigned(ready),
+                unsigned(read), unsigned(write)), id, 30),
+        /** @param {number} id @param {number} src @param {number} dst */
+        updateTexture: (id, src, dst, read = 0xffffffff, write = 0xffffffff)=>
+            checked(kernel.update_texture(head, unsigned(id), unsigned(src), unsigned(dst),
+                unsigned(read), unsigned(write)), id, 31),
+        /** @param {number} id @param {number} src @param {number} sf @param {number} sl
+         * @param {number} dst @param {number} df @param {number} dl */
+        targetData: (id, src, sf, sl, dst, df, dl, read = 0xffffffff, write = 0xffffffff)=>
+            checked(kernel.target_data(head, unsigned(id), unsigned(src), unsigned(sf),
+                unsigned(sl), unsigned(dst), unsigned(df), unsigned(dl), unsigned(read),
+                unsigned(write)), id, 32),
+        /** @param {number} from @param {number} to */
+        formatConversion: (from, to)=>checked(kernel.format_conversion(head, scalar(from),
+            scalar(to)), 0, 13),
+        /** @param {number} id @param {number} number @param {number} face
+         * @param {number} level @param {number} colour */
+        colorFill: (id, number, face, level, colour, lo = 0, hi = 0, ready = 16,
+            resident = 0xffffffff)=>
+            checked(kernel.color_fill(head, unsigned(id), unsigned(number), unsigned(face),
+                unsigned(level), scalar(colour), unsigned(lo), unsigned(hi), unsigned(ready),
+                unsigned(resident)), id, 35),
+        /** @param {number} id @param {number} number @param {number} face
+         * @param {number} level @param {number} lo @param {number} hi @param {number} length */
+        writePixels: (id, number, face, level, lo, hi, length, ready = 0xffffffff,
+            resident = 0xffffffff)=>
+            checked(kernel.write_pixels(head, unsigned(id), unsigned(number), unsigned(face),
+                unsigned(level), unsigned(lo), unsigned(hi), unsigned(length), unsigned(ready),
+                unsigned(resident)), number, 0),
+        /** @param {number} id @param {number} number @param {number} face
+         * @param {number} level */
+        frontPixels: (id, number, face, level, lo = 0, hi = 0, width = 0, height = 0,
+            ready = 0xffffffff, resident = 0xffffffff)=>
+            checked(kernel.front_pixels(head, unsigned(id), unsigned(number), unsigned(face),
+                unsigned(level), unsigned(lo), unsigned(hi), unsigned(width), unsigned(height),
+                unsigned(ready), unsigned(resident)), id, 33),
         /** @param {number} id @param {number} number @param {number} slot */
         object: (id, number, slot, lo = 0, hi = 0, ready = 4,
             dataLo = 0, dataHi = 0, dataReady = 0xffffffff)=>
             checked(kernel.object(head, unsigned(id), unsigned(number), unsigned(slot),
                 unsigned(lo), unsigned(hi), unsigned(ready), unsigned(dataLo), unsigned(dataHi),
-                unsigned(dataReady)), number, slot),
+                unsigned(dataReady)), number, slot, true),
         /** @param {number} id @param {number} number @param {number} lo */
         counts: (id, number, lo, hi = 0, ready = 8)=>
             checked(kernel.counts(head, unsigned(id), unsigned(number), unsigned(lo),
@@ -119,7 +200,7 @@ export function createD3DDevices(run, { devices, blocks, divergence }){
         /** @param {number} id @param {number} block @param {number} slot */
         block: (id, block, slot, lo = 0, hi = 0, ready = 4)=>
             checked(kernel.block_span(head, unsigned(id), unsigned(block), unsigned(slot),
-                unsigned(lo), unsigned(hi), unsigned(ready)), block, slot),
+                unsigned(lo), unsigned(hi), unsigned(ready)), block, slot, true),
         /** @param {number} id */
         recording: id=>checked(kernel.recording(head, unsigned(id)), id, 0),
         dispose(){
