@@ -112,7 +112,10 @@ export function createRingNames({ room, publisher }){
             throw new RangeError(`ring names: ${sets.size + 1} sets, one of ${named.length}`);
         }
         const at = WHICH + sets.size * SLOTS;
-        made.words.set(named, at);
+        for (let slot = 0; slot < named.length; slot++)
+        {
+            made.words[at + slot] = named[slot];
+        }
         sets.set(commands, at);
         return at;
     };
