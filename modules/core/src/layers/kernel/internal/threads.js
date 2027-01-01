@@ -1599,6 +1599,11 @@ export function createScheduler(options){
         {
             if (allowedOn(filling, remotes[which].index))
             {
+                // It runs well here meanwhile: it goes once its code is there.
+                if (!cpu.codeOn(remotes[which].index))
+                {
+                    return;
+                }
                 dweller = filling;
                 dwellsOn = remotes[which].index;
                 among.lives(dweller, dwellsOn);

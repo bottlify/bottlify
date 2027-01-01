@@ -223,6 +223,7 @@ export async function layerConfig(deps){
             ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
             ...options.cpu?.whileOutside ? { whileOutside: options.cpu.whileOutside } : {},
             executorsAfterMs: options.cpu?.executorsAfterMs,
+            takeCode: options.cpu?.takeCode,
             posts: options.cpu?.posts,
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,

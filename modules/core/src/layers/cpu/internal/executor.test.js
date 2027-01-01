@@ -74,6 +74,9 @@ const REGIONS_ENGINE_URL = `data:text/javascript,${encodeURIComponent(`
         };
         return runtime;
     }`)}`;
+/** Cork's translators, in workers of their own. */
+const TRANSLATOR = new URL('../../../../../cork/src/runtime/translator.worker.js',
+    import.meta.url).href;
 const MEMORY = 4 << 20;
 const CODE = 0x20000;
 const DATA = 0x30000;
@@ -237,7 +240,8 @@ test('programs run on another executor in a worker leave what they leave on the 
             }
             assert.equal(remote.retired(), remoteRetired, 'what its slices retired, together');
             assert.ok(local.cork().diagnostics().modules > 0, 'translated on the process\'s');
-            assert.ok((await remote.diagnostics())?.modules > 0, 'and on the other');
+            const { modules } = /** @type {any} */ (await remote.diagnostics());
+            assert.ok(modules > 0, 'and on the other');
         }
         finally
         {
@@ -880,6 +884,105 @@ test('another executor\'s translator keeps its regions in the run\'s store throu
     assert.equal(warm.figures?.cacheMisses, 0, 'nothing translated again');
     assert.equal(asked.puts, puts, 'nothing stored again');
     assert.deepEqual(warm.outcome, cold.outcome, 'and it ran the same');
+});
+
+test('an executor that took the code its thread ran lately interprets next to none of it, having'
+    + ' asked the store for it in a few rounds', { timeout: 120_000 }, async t=>{
+    const FUNCTIONS = 2000;
+    const TABLE = 0x40000;
+    const FIRST = 0x50000;
+    /** @type {Map<string, Uint8Array>} */
+    const records = new Map();
+    /** Those out now, all, and how often one was asked for with none out. */
+    const reads = { now: 0, all: 0, rounds: 0 };
+    const store = {
+        get: async(/** @type {string} */ key)=>{
+            reads.all++;
+            reads.rounds += reads.now++ === 0 ? 1 : 0;
+            await settle();
+            reads.now--;
+            return records.get(key) ?? null;
+        },
+        put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+            records.set(key, bytes);
+        },
+    };
+    // As a game runs: what the store had is compiled off the thread and published in a later turn.
+    const config = { ...CONFIG, executors: 2, cork: { ...CONFIG.cork, bundleId: 'test',
+        holdMs: 2, worker: true, workerUrl: TRANSLATOR } };
+    const process = createCorkHost({ ...config, cork: { ...config.cork, store }, engine });
+    handle(process);
+    t.after(()=>process.release());
+    // Each function: mov ecx, 20; L: add eax, ecx; dec ecx; jnz L; ret. Called by a table, over
+    // and over: A: xor esi, esi; B: call [TABLE + esi*4]; inc esi; cmp esi, n; jb B; dec edi;
+    // jnz A; hlt.
+    const one = [0xb9, ...u32(20), 0x01, 0xc8, 0x49, 0x75, 0xfb, 0xc3];
+    const table = new Uint32Array(FUNCTIONS);
+    for (let at = 0; at < FUNCTIONS; at++)
+    {
+        table[at] = FIRST + at * 32;
+        process.writePhysical(table[at], Uint8Array.from(one));
+    }
+    process.writePhysical(TABLE, new Uint8Array(table.buffer));
+    process.writePhysical(CODE, Uint8Array.from([0x31, 0xf6, 0xff, 0x14, 0xb5, ...u32(TABLE), 0x46,
+        0x81, 0xfe, ...u32(FUNCTIONS), 0x72, 0xf0, 0x4f, 0x75, 0xeb, 0xf4]));
+    process.writeReg32('esp', 0x300000);
+    process.writeReg32('edi', 0x7fffffff);
+    process.writeReg32('eip', CODE);
+    const regionsOf = (/** @type {any} */ host)=>host.cork().figures().regions;
+    // Code met on a stack: from then on code is made otherwise, which each executor learns as it
+    // begins a slice.
+    process.testStacks('the test');
+    for (let turn = 0; turn < 4000 && regionsOf(process) < FUNCTIONS; turn++)
+    {
+        process.runSlice(200_000);
+        await process.cork().translatePending();
+        await settle();
+    }
+    // Once more through all of them, translated now: that is what marks them. Even so some of
+    // it is interpreted, on any executor.
+    const before = process.interpretedSteps();
+    const own = process.runSlice(1_000_000);
+    const usual = (process.interpretedSteps() - before) / own;
+    const list = process.enteredLately();
+    assert.ok(list.length / 2 >= FUNCTIONS * 0.98, `${list.length / 2} regions warm`);
+    /** The part of the first million instructions interpreted there. @param {boolean} warmed */
+    const firstMillion = async warmed=>{
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+            account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL, config,
+            store });
+        try
+        {
+            if (warmed)
+            {
+                Object.assign(reads, { all: 0, rounds: 0 });
+                const told = await remote.warm(list, 60_000);
+                assert.equal(told.listed, list.length / 2);
+                assert.ok(told.taken >= told.listed * 0.95, JSON.stringify(told));
+                // Two reads a region, its name's and its body's. By sixteens they were 250.
+                assert.ok(reads.all > 0 && reads.rounds <= FUNCTIONS / 25, `${
+                    reads.rounds} rounds of ${reads.all} reads`);
+            }
+            remote.block().set(process.block());
+            let ran = 0;
+            while (ran < 1_000_000)
+            {
+                ran += remote.runSlice(50_000).instructions;
+                await settle();
+            }
+            const figures = /** @type {any} */ (await remote.diagnostics());
+            return figures.interpreted / ran;
+        }
+        finally
+        {
+            await remote.close();
+        }
+    };
+    const cold = await firstMillion(false);
+    const warm = await firstMillion(true);
+    assert.ok(cold > usual + 0.3, `a cold one interprets: ${cold}, one that ran it ${usual}`);
+    assert.ok(warm < usual + 0.05, `a warm one: ${warm}, a cold one ${cold}, one that ran it ${
+        usual}`);
 });
 
 test('a process whose executor\'s store answers fill the link while it sleeps between slices goes'
