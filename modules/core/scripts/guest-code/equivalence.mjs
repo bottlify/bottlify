@@ -703,6 +703,7 @@ export function equivalence(compiled, sources, model, long){
         const entry = guestEntry(source, functionOf(name), {
             pointerSize,
             tscLow: ()=>(input.tsc ?? 0) % 2 ** 32,
+            tscMid: ()=>Math.floor((input.tsc ?? 0) / 2 ** 20) % 2 ** 32,
             ...input.teb === undefined ? {} : { teb: ()=>/** @type {number} */ (input.teb) },
             readMemory: (address, length)=>{
                 reach(address, length, 'read');

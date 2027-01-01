@@ -18,6 +18,7 @@
 
 use core::ptr::{read, write};
 
+mod owned;
 mod posts;
 mod waits;
 

@@ -61,6 +61,13 @@ pub(super) fn target(word: u32) -> usize {
     (word >> TARGET) as usize
 }
 
+/// What numbers a sampler reads (`texels::numbers`), past the key too.
+pub(super) const NUMBERS: u32 = 26;
+
+pub(super) fn numbers(word: u32) -> u32 {
+    word >> NUMBERS & 3
+}
+
 pub(super) fn unit_of(slot: usize, word: u32) -> usize {
     if word & 0x7c == 0 { slot } else { (word >> 2 & 15) as usize }
 }
@@ -75,6 +82,9 @@ pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
     if shadow(word) {
         // It compares whatever the texture's mode is, as GL leaves that open.
         return texture::COMPARE_KEY;
+    }
+    if texture::numbers(s, s[texture::binding(unit, target(word))] as usize) != numbers(word) {
+        return 0;
     }
     texture::sample_key(s, unit, target(word), word & COMPARES != 0)
 }
@@ -1195,7 +1205,8 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         if outputs > 1 || depth {
             add!(self, "struct Colors{");
             for i in 0..outputs.max(1) {
-                add!(self, "@location(", i, ")c", i, ":vec4f,");
+                let ty = self.colour_type(i);
+                add!(self, "@location(", i, ")c", i, ":", ty, ",");
             }
             add!(self, if depth { "@builtin(frag_depth) depth:f32}\n" } else { "}\n" });
         }
@@ -1209,14 +1220,16 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             } else {
                 "v:Link"
             },
-            if outputs > 1 || depth {
-                ")->Colors"
-            } else {
-                ")->@location(0) vec4f"
-            },
+            ")->",
+            if outputs > 1 || depth { "Colors" } else { "@location(0) " },
+            if outputs > 1 || depth { "" } else { self.colour_type(0) },
             "{var col=vec4f(0.,0.,0.,1.);\n"
         );
         Some(outputs)
+    }
+
+    fn colour_type(&self, k: usize) -> &'static str {
+        ["vec4f", "vec4u", "vec4i"][framebuffer::numbers(self.state, k) as usize]
     }
 
     fn pixels(&mut self) -> Option<()> {
@@ -1282,8 +1295,9 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 add!(self, ",");
             }
             let slot = (self.state[framebuffer::SLOTS] >> (2 * k)) & 3;
-            match program.filter(|_| slot != 0) {
-                Some(one) => self.fragment_color(one.exe, slot as usize)?,
+            let numbers = framebuffer::numbers(self.state, k);
+            match program.filter(|_| slot != 0 || numbers != texels::FLOATS) {
+                Some(one) => self.fragment_color(one.exe, slot as usize, numbers)?,
                 None => add!(self, "col"),
             }
         }

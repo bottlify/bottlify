@@ -18,6 +18,13 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'pointerBytes'],
         wide: true,
     },
+    heldOf: {
+        convention: 'cdecl',
+        params: ['u32', 'u32'],
+        returns: 'u32',
+        uses: ['u32'],
+        wide: true,
+    },
     feof: {
         convention: 'cdecl',
         sig: 'int feof(FILE *stream)',

@@ -420,15 +420,19 @@ const POINTER_STORE = 'setPtr';
  */
 const THREAD_BLOCK = 'teb';
 
-/** `tscLow()`, the low dword of the time-stamp counter (`rdtsc`): differences of it wrap. */
-const TIME_STAMP = 'tscLow';
+/** The time-stamp counter's: `tscLow()` its low dword, `tscMid()` its bits 20 to 51, for a time
+ * longer than the low ones go round in; differences of either wrap. By what follows `rdtsc`. */
+const TIME_STAMPS = Object.freeze({
+    tscLow: [],
+    tscMid: [0x0f, 0xac, 0xd0, 0x14],                                      // shrd eax, edx, 20
+});
 
 /** `exchangePair(address, low, high, nextLow, nextHigh)`: `lock cmpxchg8b`, whether it stored. */
 const EXCHANGE_PAIR = 'exchangePair';
 
 const HELPERS = new Set([...Object.keys(LOADS), ...Object.keys(STORES), POINTER_LOAD,
     POINTER_STORE, THREAD_BLOCK, 'call', 'callStd', 'copyUp', 'copyDown', 'fill', 'host',
-    'compareExchange', EXCHANGE_PAIR, TIME_STAMP,
+    'compareExchange', EXCHANGE_PAIR, ...Object.keys(TIME_STAMPS),
     ...X87_WORDS, ...FLOAT_BITS, ...INT64_PARTS, POINTER_BYTES]);
 
 const TABLE_KINDS = /** @type {const} */ ([
@@ -4909,11 +4913,12 @@ class FunctionCompiler {
             {
                 return this.exchangePair(node);
             }
-            if (name === TIME_STAMP)
+            if (Object.hasOwn(TIME_STAMPS, name))
             {
                 this.arity(node, 0);
                 // EDX, which a variable may have, is put back.
-                a.emit(0x52, 0x0f, 0x31, 0x5a);                            // push edx; rdtsc; pop
+                a.emit(0x52, 0x0f, 0x31,                                   // push edx; rdtsc; pop
+                    ...TIME_STAMPS[/** @type {keyof typeof TIME_STAMPS} */ (name)], 0x5a);
                 this.pushedAny = true;
                 return { where: 'eax', type: 'u32' };
             }

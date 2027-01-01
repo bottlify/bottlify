@@ -14,10 +14,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { random } from '../../../../cork/src/testing/sequences.js';
-import { placeWords, wordsAt } from '../../system/placed-words.js';
+import { placeWords, runWords, wordsAt } from '../../system/placed-words.js';
 import { testRun } from '../../system/byte-run.fixture.js';
 import { POST_WORDS, Posted, openPosts } from '../cpu/internal/posts.js';
 import * as guestCode from '../win32/kernel32/sync-guest.js';
+import { schedKernelOf } from './internal/sched-kernel.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { createSyncWords } from './internal/sync-words.js';
 
@@ -103,11 +104,13 @@ function play(seed, late){
         one.id === id) ?? null, undefined, ()=>posts);
     // As the kernel's `placeWords` has them.
     const room = (SEMAPHORES - EVENTS) / 4 + SLOTS * 2;
-    const placedTables = placeWords(testRun, 5 + room, 'posted');
+    const placedTables = placeWords(testRun, 10 + room * 2, 'owned');
     const tables = placedTables.at / 4;
     wordsAt(placedTables).fill(0).set([(ram.at + HANDLES) / 4, (ram.at + EVENTS) / 4, EVENTS,
-        tables + 5, room]);
-    table.pin({ from: EVENTS, at: (ram.at + EVENTS) / 4, places: tables + 5, count: room });
+        tables + 10, room, (SEMAPHORES - EVENTS) / 4, tables + 10 + room]);
+    const reach = runWords(testRun);
+    table.pin({ from: EVENTS, at: (ram.at + EVENTS) / 4, places: tables + 10, count: room, tables,
+        kernel: schedKernelOf(testRun.memory), read: index=>reach(index)[index] >>> 0 });
     table.attach(SyncKind.EVENT, EVENTS, SLOTS);
     table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
     table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);
@@ -116,7 +119,7 @@ function play(seed, late){
     objects.forEach((/** @type {any} */ object, /** @type {number} */ which)=>{
         words[(HANDLES >>> 2) + which + 1] = object.word + TAGS[object.kind];
     });
-    const kept = ()=>objects.filter((/** @type {any} */ one)=>one.hostKeeps).length;
+    const kept = ()=>objects.filter(table.keeps).length;
     posts.takenBy((/** @type {number} */ ring)=>{
         const before = kept();
         const did = made.sync.takePosts(ring, tables);

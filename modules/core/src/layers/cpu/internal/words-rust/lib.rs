@@ -26,10 +26,10 @@ const TABLE: u32 = 1;
 const ENTRY: u32 = 2;
 const COUNT: u32 = 3;
 const DIRECTORY: u32 = 4;
-/// Past what Cellar tells (`word-stores.js`): the word the pages' flags begin at, and the low half
-/// of the entry frame 0 has while no one's.
-const FLAGS: u32 = 11;
-const NO_ONES: u32 = 12;
+/// Before what Cellar tells, which grows with it (`word-stores.js`): the word the pages' flags
+/// begin at, and the low half of the entry frame 0 has while no one's.
+const FLAGS: u32 = 2;
+const NO_ONES: u32 = 1;
 
 /// An entry's flags: a page of it is closed, the next frame lies elsewhere, and out or trimmed.
 const CHECK: i32 = 1;
@@ -78,11 +78,11 @@ pub unsafe extern "C" fn words(
         AtomicI64::from_ptr(entry_at as *mut i64).load(SeqCst)
     };
     let low = entry as i32;
-    let no_ones = load(told + NO_ONES).wrapping_sub((frame << 16) as i32) | CHECK;
+    let no_ones = load(told - NO_ONES).wrapping_sub((frame << 16) as i32) | CHECK;
     if low & AWAY != 0 || low & !SEAM == no_ones {
         return 0;
     }
-    let flags = place(load(told + FLAGS) as u32);
+    let flags = place(load(told - FLAGS) as u32);
     let first = (at >> 12) as usize;
     let last = ((at + length as u64 - 1) >> 12) as usize;
     let seen = AtomicU8::from_ptr((flags + first) as *mut u8).load(SeqCst)

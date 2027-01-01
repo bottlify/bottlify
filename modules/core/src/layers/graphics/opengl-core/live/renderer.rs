@@ -567,7 +567,7 @@ unsafe fn pipeline(s: &mut State) -> Option<usize> {
         if mask == 0 { continue; }
         let cube = mask & 2 != 0;
         let id = s[at+cube as usize] as usize;
-        if texture::counts(s, id) || !encoder::complete(s, id, cube) {
+        if texture::numbers(s, id) != texels::FLOATS || !encoder::complete(s, id, cube) {
             skipped |= mask << (unit*2);
             s[at+2] = 0;
         }
@@ -703,9 +703,9 @@ unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, us
     {
         raster::report(s, 1 << 13, 0x884c, 0);
     }
-    let counts = texture::counts(s, id);
-    if counts { raster::report(s, 1 << 17, 0x1004, 0); }
-    if fed || counts || (shader::shadow(word) && !texture::holds_depth(s, id))
+    let other = texture::numbers(s, id) != shader::numbers(word);
+    if other { raster::report(s, 1 << 17, 0x1004, 0); }
+    if fed || other || (shader::shadow(word) && !texture::holds_depth(s, id))
         || (s[PROGRAM_F] != 0 && !encoder::complete(s, id, slot == 1))
     {
         return None;
@@ -915,7 +915,7 @@ unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool 
 
 unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source: u32) -> Option<()> {
     if !framebuffer::ready(s) || !framebuffer::has(s,7) {return Some(());}
-    if framebuffer::takes_whole(s) {
+    if framebuffer::takes_whole(s) && !glsl::gives_colours(s) {
         raster::report(s, 1 << 18, 0x1005, 0);
         return Some(());
     }
