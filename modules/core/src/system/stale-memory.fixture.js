@@ -16,20 +16,12 @@
 export function staleMemory(real){
     /** @type {SharedArrayBuffer | null} */
     let short = null;
-    const memory = new Proxy(real, { get(target, key){
-        if (key === 'buffer' && short !== null)
-        {
-            return short;
-        }
-        if (key === 'grow')
-        {
-            return (/** @type {any} */ pages)=>{
-                short = null;
-                return target.grow(pages);
-            };
-        }
-        const value = Reflect.get(target, key, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-    } });
+    // Another object over the same memory, as a thread it was sent to has: WebAssembly links it.
+    const memory = structuredClone(real);
+    Object.defineProperties(memory, { buffer: { get: ()=>short ?? real.buffer },
+        grow: { value(/** @type {any} */ pages){
+            short = null;
+            return real.grow(pages);
+        } } });
     return { memory, goStale: ()=>{ short = new SharedArrayBuffer(8); } };
 }
