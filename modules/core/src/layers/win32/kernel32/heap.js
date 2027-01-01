@@ -4717,7 +4717,14 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                return regionAnswer(at, writeRegion, wholeAddress(buffer));
+                const answered = regionAnswer(at, writeRegion, wholeAddress(buffer));
+                const f = MEMORY_BASIC_INFORMATION, b = wholeAddress(buffer);
+                const x = (/** @type {number} */ v)=>v.toString(16);
+                console.log(`gc-trace ${performance.now().toFixed(1)} query ${x(at)} = ${answered} base ${
+                    x(guest.ptr(b + f.BaseAddress))} of ${x(guest.ptr(b + f.AllocationBase))} size ${
+                    x(guest.ptr(b + f.RegionSize))} state ${x(guest.u32(b + f.State))} protect ${
+                    x(guest.u32(b + f.Protect))} type ${x(guest.u32(b + f.Type))}`);
+                return answered;
             },
         },
 
