@@ -30,6 +30,8 @@ event, an error. Neither stops the program.
   there finds zeros where Windows would fault too (`roadmap/decisions.md` A79).
 - The processor a program finds is a Nehalem (SSE4.2, POPCNT): AVX, AVX2, FMA, BMI, AES-NI and
   AVX-512 are not announced and fault as on that processor.
+- SSE computes with numbers below the least normal one where a program asks for zero in their place
+  (MXCSR's FTZ and DAZ); the first time a program asks, a `divergence` says so.
 - The engine has no .NET runtime of its own: the runtime and its assembly cache (`fusion.dll`)
   are the .NET Framework's, which a bottle has as a layer mounted under it (`bundle.layers`): a
   managed program on a volume without it, or a Framework 4 setup a program starts, asks the

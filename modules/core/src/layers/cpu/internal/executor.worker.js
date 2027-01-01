@@ -269,6 +269,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         onLoss: (/** @type {string} */ detail)=>{
             across('lost', [detail]);
         },
+        onDeparture: (/** @type {string} */ detail)=>{
+            across('departs', [detail]);
+        },
         keepKnown: (/** @type {Uint8Array} */ body)=>{
             across('known', [body]);
         },

@@ -470,6 +470,22 @@ export function describeRounds(cork){
 }
 
 /**
+ * Whether the program had SSE take the smallest numbers for zero, which is not done
+ * (`tiny-floats.js`): its tails of sound are then computed slowly and to another answer.
+ * @param {any} cork
+ */
+export function describeTinyFloats(cork){
+    const met = cork?.tinyFloats;
+    if (met === undefined)
+    {
+        return 'FTZ and DAZ: not measured';
+    }
+    return met.slices === 0 ? 'FTZ and DAZ: not asked for as a slice ended'
+        : `FTZ and DAZ: ${met.modes} asked for and not done, ${met.slices} slices of executor ${
+            met.executor} ended so, the first at 0x${met.at.toString(16)}`;
+}
+
+/**
  * What the engine was given to compile against the room it has for it, and what of it turns over:
  * code held back for want of room (`codeRoom`) is told from a program that needs none.
  * @param {any} cork
