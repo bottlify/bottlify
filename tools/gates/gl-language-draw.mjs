@@ -14,6 +14,7 @@
 import { createGlContext } from '/src/layers/graphics/opengl/context.js';
 import { createGpuRenderer } from '/src/layers/graphics/opengl/gpu.js';
 import { GL } from '/src/layers/graphics/opengl/constants.js';
+import { TEX } from '/src/layers/graphics/opengl/formats.js';
 import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
 import { deviceRooms } from '/src/layers/cache/testing.fixture.js';
@@ -406,6 +407,44 @@ function bindStore({ gl, texels }, { sampler, internal, bytes, offset }){
 }
 
 /**
+ * The same of a 1D array: given whole, by a part, and by what the window shows.
+ *
+ * @param {Side} side @param {{ sampler: number, internal: number, mips: boolean,
+ *     made?: boolean, tall?: number }} of  `made`: its levels by glGenerateMipmap; `tall`: of a 2D
+ *     array with so many rows a layer
+ */
+function bindRows({ gl, texels }, { sampler, internal, mips, made, tall }){
+    const target = tall ? TEX.TEXTURE_2D_ARRAY : TEX.TEXTURE_1D_ARRAY;
+    const [own] = gl.glGenTextures(1);
+    const given = (/** @type {number} */ count, /** @type {number} */ step)=>texels(Uint8Array.from(
+        { length: count * 4 }, (_, k)=>k * step & 255));
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    gl.glBindTexture(target, own);
+    gl.glTexParameteri(target, GL.TEXTURE_MIN_FILTER, mips
+        ? GL.NEAREST_MIPMAP_NEAREST : GL.NEAREST);
+    gl.glTexParameteri(target, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    if (tall)
+    {
+        gl.glTexImage3D(target, 0, internal, 8, tall, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            given(32 * tall, 11));
+    }
+    const given1D = tall ? 0 : mips && !made ? 4 : 1;
+    for (let level = 0; level < given1D; level++)
+    {
+        const width = 8 >> level;
+        gl.glTexImage2D(TEX.TEXTURE_1D_ARRAY, level, internal, width, 4, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, given(width * 4, 7 + level * 4));
+    }
+    tall || gl.glTexSubImage2D(TEX.TEXTURE_1D_ARRAY, 0, 1, 2, 3, 1, GL.RGBA, GL.UNSIGNED_BYTE,
+        given(3, 61));
+    // A row of the window a layer. Into sRGB the JavaScript writes it encoded once more.
+    tall || made || internal === GL.RGBA8 && gl.glCopyTexSubImage2D(target, 0, 4, 1, 2, 2, 3, 2);
+    made && gl.glGenerateMipmap(target);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    return ()=>gl.glDeleteTextures([own]);
+}
+
+/**
  * Has a case drawn into a texture of whole numbers. @param {any} gl
  * @param {{ internal: number, type: number, signed: boolean }} of
  * @returns {() => void} what shows that texture in the window: the JavaScript gives a program
@@ -452,7 +491,7 @@ async function drawn(side, c){
     fill(gl, c, program);
     const unbind = c.texture ? bindOwn(side, c.texture)
         : c.samples ? bindSamples(side, c.samples)
-            : c.store ? bindStore(side, c.store) : null;
+            : c.store ? bindStore(side, c.store) : c.rows ? bindRows(side, c.rows) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
         (asked ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);

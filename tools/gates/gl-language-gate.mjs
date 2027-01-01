@@ -198,13 +198,39 @@ function storeCases(){
     }));
 }
 
+/** A 1D array's layers and levels. @returns {Case[]} */
+function rowCases(){
+    return /** @type {[string, number, string, boolean?][]} */ ([
+        ['RGBA8', 0x8058, 'texture(own, vec2(float(at.x) / 11.0, float(at.y & 3)))'],
+        ['sRGB, texel by texel', 0x8c43, 'texelFetch(own, ivec2(at) & ivec2(7, 3), 0)'],
+        ['its levels', 0x8058, 'textureLod(own, vec2(float(at.x) / 11.0, 1.0),'
+            + ' float(at.y & 3))', true],
+        ['its size', 0x8058, 'vec4(vec2(textureSize(own, 0)) / 16.0, 0.0, 1.0)'],
+    ]).map(([name, internal, value, mips = false])=>({
+        name: `a 1D array of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
+        rows: { sampler: 0x8dc0, internal, mips },
+        fragment: `#version 130
+            uniform sampler1DArray own; void main() {
+            ivec2 at = ivec2(gl_FragCoord.xy); gl_FragColor = ${value}; }`,
+    })).concat([0x8058, 0x881a].map(internal=>({
+        name: `a 2D array of 0x${internal.toString(16)}, levels made of it`, seed: 5,
+        vertex: PLAIN_VERTEX,
+        rows: { sampler: 0x8dc1, internal, mips: true, made: true, tall: 8 },
+        fragment: `#version 130
+            uniform sampler2DArray own; void main() { ivec2 at = ivec2(gl_FragCoord.xy);
+            gl_FragColor = textureLod(own, vec3(vec2(at) / 11.0, float(at.x & 3)),
+                float(at.y & 3)); }`,
+    })));
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
  *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
  *     type: number, bytes: number[] }, target?: { internal: number, type: number,
  *     signed: boolean }, samples?: { sampler: number, internal: number, layers: number,
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
- *     offset: number } }} Case */
+ *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
+ *     made?: boolean, tall?: number } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -379,7 +405,7 @@ async function main(){
     };
     const sets = { state: stateCases(),
         formats: [...formatCases(), ...targetCases(), ...sampleCases(),
-            ...storeCases()],
+            ...storeCases(), ...rowCases()],
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');

@@ -528,13 +528,19 @@ pub(crate) unsafe fn unpack(
 
 // Validate the entire box before allocating or modifying any layer.
 pub(crate) unsafe fn volume_upload(
-    s: &mut State, w: u32, h: u32, d: u32, fmt: u32, ty: u32, offset: u32,
+    s: &mut State, w: u32, h: u32, d: u32, flat: bool, fmt: u32, ty: u32, offset: u32,
 ) -> Result<(u32, Rows, u32), u32> {
     let (pixel, align) = texel_layout(colour_of(fmt).0, ty)?;
     if offset == 0 || w == 0 || h == 0 || d == 0 {
         return Ok((0, Rows::default(), 0));
     }
     let e = &*(s[PLAN] as *const Encoder);
+    if flat {
+        // Layers that are the rows of one image, which has no images to skip.
+        let rows = layout(e, false, w, d, pixel).ok_or(0x502u32)?;
+        let (source, rows) = resolve_upload(s, offset, rows, align, true)?;
+        return Ok((source, rows, rows.stride));
+    }
     let rows = layout(e, false, w, h, pixel).ok_or(0x502u32)?;
     let height = e.pixels.settings[15];
     let skip = e.pixels.settings[14];
@@ -721,6 +727,7 @@ struct ReadLayout {
     packed: Option<Packed>,
     integer: bool,
     legacy: bool,
+    flat: bool, // layers that are one image's rows
 }
 
 impl ReadLayout {
@@ -764,7 +771,7 @@ impl ReadLayout {
         if integer && matches!(ty, 0x1406 | 0x140b | 0x8c3b | 0x8c3e) {
             return Err(0x502);
         }
-        Ok((colour, Self { packed, integer, legacy }))
+        Ok((colour, Self { packed, integer, legacy, flat: false }))
     }
 }
 
@@ -941,9 +948,8 @@ unsafe fn prepare(
     }
     // Even a single named 2D layer must count PACK_SKIP_IMAGES against
     // bufSize, before any GPU work or writes into the guest.
-    if layers > 1 || (image.is_some() && !transfer.legacy && e.pixels.settings[6] != 0) {
-        let height = e.pixels.settings[7];
-        let skip = e.pixels.settings[6];
+    if layers > 1 || (image.is_some() && !transfer.legacy && !transfer.flat && e.pixels.settings[6] != 0) {
+        let (height, skip) = if transfer.flat { (1, 0) } else { (e.pixels.settings[7], e.pixels.settings[6]) };
         let Some(stride) = rows
             .stride
             .checked_mul(if height == 0 { h } else { height })
@@ -1486,7 +1492,7 @@ pub unsafe extern "C" fn read_texture(
     let (id, face, cube) = if kind < 2 {
         let unit = unit_at(s[UNIT] as usize);
         match object {
-            0x806f | 0x8c1a | 0x9009 => (texture::volume_id(s, object).unwrap(), 0, false),
+            0x806f | 0x8c18 | 0x8c1a | 0x9009 => (texture::volume_id(s, object).unwrap(), 0, false),
             0xde0 => (texture::bound_line(s), 0, false),
             0xde1 | 0x84f5 => (texture::flat(s, object).unwrap(), 0, false),
             0x8515..=0x851a => (s[unit + 1] as usize, object - 0x8515, false),
@@ -1525,13 +1531,16 @@ pub unsafe extern "C" fn read_texture(
     // Named and robust reads share getTextureSubImage's storage path.
     // Validate the client format before the box, even for an empty box.
     let legacy_read = kind == 0 && !volume;
-    let (format, transfer) = match ReadLayout::texture(internal, legacy_read, format, ty) {
+    let flat = texture::rows(s, id);
+    let (y, z, height, depth) = if flat { (z, y, depth, height) } else { (y, z, height, depth) };
+    let (format, mut transfer) = match ReadLayout::texture(internal, legacy_read, format, ty) {
         Ok(layout) => layout,
         Err(code) => {
             fail(s, code);
             return;
         }
     };
+    transfer.flat = flat;
     let (w, h, d) = if kind == 3 {
         (width, height, depth)
     } else {
