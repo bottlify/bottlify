@@ -157,8 +157,11 @@ const kinds = (memory, threadById)=>({
  * @param {SyncWordsMemory} memory
  * @param {(id: number) => any} threadById  a live thread of this process, or null
  * @param {import('@bottlify/cellar').MemoryHandle} [run]
+ * @param {() => { whileEmpty: (work: () => void) => boolean } | null} [posts]  what other
+ *     executors left to be done with objects the host keeps (`cpu/internal/posts.js`): a word
+ *     goes back to the guest only while there is nothing
  */
-export function createSyncWords(memory, threadById, run){
+export function createSyncWords(memory, threadById, run, posts = ()=>null){
     const KINDS = kinds(memory, threadById);
     /** Each kind's room and objects. */
     const tables = new Map(Object.keys(KINDS).map(kind=>[kind, {
@@ -362,7 +365,7 @@ export function createSyncWords(memory, threadById, run){
     };
 
     /** From the border down: one given back leaves the places before it as they are. */
-    const giveBackKept = ()=>{
+    const giveBackAll = ()=>{
         for (let kind = 0; kind < all.length; kind++)
         {
             const table = all[kind];
@@ -371,6 +374,10 @@ export function createSyncWords(memory, threadById, run){
                 giveBack(table.placed[at]);
             }
         }
+    };
+    const giveBackKept = ()=>{
+        const posted = posts();
+        posted === null ? giveBackAll() : posted.whileEmpty(giveBackAll);
     };
 
     return {

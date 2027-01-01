@@ -64,7 +64,7 @@ test('half of the next frame sent off, the picture seen from then on is the last
         (/** @type {any} */ r)=>r.screen.veil(1, { width: 8, height: 4 }, [PART], VEIL),
         (/** @type {any} */ r)=>{
             const other = r.surface('other', 8);
-            r.place([window(2, PART), window(1)]);
+            r.place([window(1), window(2, PART)]);
             r.frame(2, [[other, 200]], other);
             r.task();
         },
@@ -112,6 +112,47 @@ test('a surface let go of, or written past the frames, leaves its last picture',
         r=>r.screen.veil(1, { width: 8, height: 4 }, [PART], VEIL)]);
     both([one, whole(10), r=>r.backend.dispose(),
         r=>r.screen.veil(1, { width: 8, height: 4 }, [PART], VEIL)]);
+});
+
+test('a window is over a picture of either order of colours, in its own', ()=>{
+    for (const [format, texel] of [[FORMAT, [1, 2, 3, 255]], ['rgba8unorm', [3, 2, 1, 255]]])
+    {
+        const r = rig(true);
+        r.place([window(1)]);
+        const surface = r.surface('s', 8, DRAWN, /** @type {string} */ (format));
+        r.frame(1, [[surface, 10]], surface);
+        r.task();
+        r.screen.veil(1, { width: 8, height: 4 }, [PART],
+            Uint8Array.from({ length: VEIL.length }, (_, k)=>[1, 2, 3, 255][k % 4]));
+        const { texture } = r.screen.standing().surface;
+        const at = (PART.top * 8 + PART.left) * 4;
+        assert.deepEqual([...texture.bytes.subarray(at, at + 4)], texel);
+        assert.equal(texture.bytes[0], 10, 'the picture around it');
+        assert.deepEqual(r.gpu.errors, []);
+    }
+});
+
+test('windows of two processes are on one screen whatever the order of their colours', ()=>{
+    const r = rig(true);
+    r.place([window(1), window(2, PART)]);
+    const under = r.surface('under', 8);
+    const over = r.surface('over', 8, DRAWN, 'rgba8unorm');
+    r.frame(1, [[under, 10]], under);
+    r.task();
+    r.frame(2, [[over, 20]], over);
+    r.task();
+    r.gpu.reset();
+    const shown = r.screen.standing().surface;
+    assert.deepEqual([shown.label, shown.format], ['composed', FORMAT]);
+    // The picture drawn in the screen's own order, and its window taken from that.
+    const [drawn] = r.gpu.of('beginRenderPass').map(({ descriptor })=>
+        descriptor.colorAttachments[0].view.texture);
+    assert.equal(drawn.descriptor.format, FORMAT);
+    const copies = r.gpu.of('copyTextureToTexture').map(({ source })=>source.texture);
+    assert.ok(copies.includes(drawn) && !copies.includes(over.texture));
+    assert.deepEqual(r.gpu.errors, []);
+    r.screen.forget(2);
+    assert.ok(drawn.destroyed);
 });
 
 test('what another process\'s frame carries into the surface shown is no part of its picture', ()=>{

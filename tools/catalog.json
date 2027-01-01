@@ -1648,6 +1648,24 @@
    "tests": []
   },
   {
+   "path": "tools/gates/gpu-table-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the table under the drawing cores in Rust draw a triangle on a real device?",
+   "command": "npm run cdp:table",
+   "tests": []
+  },
+  {
+   "path": "tools/gates/d3d10-core-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the Direct3D 10 core in Rust draw a triangle on a real device, from its bytecode to its pixels?",
+   "command": "npm run cdp:d3d10",
+   "tests": []
+  },
+  {
    "path": "tools/gates/past-run-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1798,6 +1816,18 @@
    "tests": [],
    "parts": [
     "tools/gates/gl-stages-draw.mjs"
+   ]
+  },
+  {
+   "path": "tools/gates/gl-depth-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL renderer in Rust hold a depth texture as the specification has it: given by the program, copied or blitted from a depth buffer, compared as it is read?",
+   "command": "npm run cdp:depths",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-depth-draw.mjs"
    ]
   },
   {

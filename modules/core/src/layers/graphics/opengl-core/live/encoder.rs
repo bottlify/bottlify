@@ -482,6 +482,13 @@ pub unsafe extern "C" fn pack_drawable(bytes: *mut u8, width: usize, height: usi
     }
 }
 
+// A depth's texels as numbers, on their way into it (`draw_depth`), and how those and its
+// stencils are written (41).
+const GIVEN: u32 = 0x1ffff;
+const NUMBERS: u32 = 5;
+const DEPTH_TEXELS: u32 = 4;
+const STENCILS: u32 = 5;
+
 #[no_mangle]
 pub unsafe extern "C" fn image(
     s: &mut State,
@@ -545,7 +552,7 @@ pub unsafe extern "C" fn image(
         return true;
     }
     if !update && t.immutable { return fail(s, 0x502); }
-    // WebGPU takes no bytes into a depth: one is made with none, to be drawn.
+    // WebGPU takes no bytes into a depth: what is given or copied is drawn into it.
     let depth = !compressed && texture::depth_format(fmt);
     let given = kind != 4 && (d[if kind == 1 { 7 } else { 8 }] != 0 || s[buffer::pixels::UNPACK] != 0);
     if depth {
@@ -558,7 +565,9 @@ pub unsafe extern "C" fn image(
         if !types || (d[6] == 0x84f9) != matches!(fmt, 0x84f9 | 0x88f0 | 0x8cad) {
             return fail(s, if types { 0x502 } else { 0x500 });
         }
-        if line || update || kind == 4 { return fail(s, 0x502); }
+        // A list keeps an image as colours.
+        let listed = kind <= 3 && lists::playing(s);
+        if line || kind == 6 || (given && listed) { return fail(s, 0x502); }
     }
     if w > max.min(8192) || h > max.min(8192) {
         return fail(s, 0x501);
@@ -608,7 +617,7 @@ pub unsafe extern "C" fn image(
     // Reapply only the destination base format, selected by the live binding.
     let listed = kind <= 3 && lists::playing(s);
     let stored = kind == 6 || (listed && !compressed);
-    let (source, rows_in) = if depth {
+    let (source, rows_in) = if depth && !given {
         (0, buffer::pixels::Rows::default())
     } else if listed && compressed {
         (offset, buffer::pixels::Rows { bytes: size, ..Default::default() })
@@ -689,7 +698,7 @@ pub unsafe extern "C" fn image(
     let (cols, rows) = ((t.w >> level).max(1), (t.h >> level).max(1));
     if update {
         // A subimage keeps the existing storage, sampler and bind groups.
-        if (!compressed && t.format != 0) || w > cols || h > rows || dx > cols - w || dy > rows - h
+        if (!compressed && t.format != 0 && !(depth && t.format == DEPTH)) || w > cols || h > rows || dx > cols - w || dy > rows - h
         {
             return false;
         }
@@ -703,13 +712,16 @@ pub unsafe extern "C" fn image(
         }
         (*image_slot(s, plan, id)).defined |= 1 << level;
     }
-    if depth && given { return fail(s, 0x502); }
     if source == 0 {
         return line || !update;
     }
-    let colour = if stored { None } else { buffer::pixels::Colour::capture(s, fmt) };
+    let colour = if stored || depth { None } else { buffer::pixels::Colour::capture(s, fmt) };
     let (x, y, row, convert) = if stored {
         (w, h, w * 4, u32::from(listed && !matches!(fmt, 0x1908 | 0x8058 | 0x8d7c | 4)))
+    } else if depth {
+        let format = [source, bytes, 0, fmt, format, 0, 0, store as u32, rows_in.stride, d[7],
+            rows_in.swap as u32, 0];
+        return draw_depth(s, id as u32, level, face, [dx, dy, w, h], w == cols && h == rows, format);
     } else if t.format != 0 {
         if !compressed {
             return false;
@@ -802,29 +814,75 @@ pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: b
     if sized.is_ok_and(|i| matches!(SIZED_LEVELS[i][8], 0x1404 | 0x1405)) {
         fail(s, 0x502); return;
     }
-    // A depth is copied from the depth buffer, which has no road here yet.
-    if texture::depth_format(fmt) { fail(s, 0x502); return; }
-    let Some((cols, rows, src)) = framebuffer::source(s) else { return; };
+    let depth = texture::depth_format(fmt);
+    let Some((cols, rows, src)) = copied_from(s, depth) else { return; };
     if src != 0 && src & 0x1ffff == id as u32 { fail(s, 0x502); return; }
     if s[buffer::PLAN] == 0 { return; }
     drain(s);
     s[UNIT_TEX] = id as u32;
-    let args = [p[0], level, fmt, w, h, 0, 0x1908, 0x1401, 0];
+    let (format, ty) = match (depth, framebuffer::kind(fmt)) {
+        (true, 6) => (0x84f9, 0x84fa),
+        (true, _) => (0x1902, 0x1405),
+        _ => (0x1908, 0x1401),
+    };
+    let args = [p[0], level, fmt, w, h, 0, format, ty, 0];
     if !image(s, id, args.as_ptr(), 4, false, 8192) {
         fail(s, 0x502); return;
     }
     if w == 0 || h == 0 || image_level(s, id, face as usize, level).0 == 0 { return; }
-    blit(id, level, face, &[0, 0, p[3], p[4], w, h], cols, rows, src);
+    if depth { depth_copied(s, fmt); }
+    blit(s, id, level, face, &[0, 0, p[3], p[4], w, h], cols, rows, src, depth);
 }
 
 unsafe fn copy_region(s: &mut State, id: usize, face: u32, p: &[u32]) {
     let (cols, rows, internal) = image_level(s, id, face as usize, p[1]);
-    if cols == 0 || !colour_storage(s, id) { fail(s, 0x502); return; }
+    let depth = texture::depth_format(internal);
+    if cols == 0 || !(depth || colour_storage(s, id)) { fail(s, 0x502); return; }
     if !valid_copy(s, cols, rows, internal, &p[2..]) { return; }
-    let Some((width, height, src)) = framebuffer::source(s) else { return; };
+    let Some((width, height, src)) = copied_from(s, depth) else { return; };
     if src != 0 && src & 0x1ffff == id as u32 { fail(s, 0x502); return; }
     drain(s);
-    blit(id, p[1], face, &p[2..], width, height, src);
+    if depth { depth_copied(s, internal); }
+    blit(s, id, p[1], face, &p[2..], width, height, src, depth);
+}
+
+// What a copy reads: the depth for a depth's level, else the colour.
+unsafe fn copied_from(s: &mut State, depth: bool) -> Option<(u32, u32, u32)> {
+    if depth { framebuffer::depth_source(s) } else { framebuffer::source(s) }
+}
+
+// WebGPU takes no bytes into a depth: they are written to an image of numbers, which is drawn into
+// it. The stencils it takes, of a whole level, and ahead of every command not sent.
+unsafe fn draw_depth(
+    s: &mut State, id: u32, level: u32, face: u32, rect: [u32; 4], whole: bool, given: [u32; 12],
+) -> bool {
+    let [x, y, w, h] = rect;
+    let write = |key, level, face, row, how| {
+        let mut words = [key, level, face, w, h, row, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        words[6..].copy_from_slice(&given);
+        words[8] = how;
+        emit(41, words.as_ptr(), 0, 0);
+    };
+    if framebuffer::kind(given[3]) == 6 {
+        if whole {
+            emit(45, core::ptr::null(), 0, 0);
+            write(id, level, face, w, STENCILS);
+        } else {
+            depth_copied(s, given[3]);
+        }
+    }
+    emit(40, [GIVEN, w, h, 0, 1, NUMBERS].as_ptr(), 0, 0);
+    write(GIVEN, 0, 0, w * 4, DEPTH_TEXELS);
+    let (a, b) = (1. / w as f32, 1. / h as f32);
+    let transform = [a, b, -(x as f32) * a, -(y as f32) * b];
+    framebuffer::transfer(s, GIVEN, id | level << 20 | face << 24, rect, transform, framebuffer::DEEP);
+    emit(50, core::ptr::null(), GIVEN, 0);
+    true
+}
+
+// A draw writes no stencil, so that of a copy stays what it was.
+fn depth_copied(s: &mut State, internal: u32) {
+    if framebuffer::kind(internal) == 6 { raster::report(s, 1 << 15, 0x84f9, 0); }
 }
 
 pub(super) unsafe fn copy_layer(s: &mut State, p: &[u32]) {
@@ -839,7 +897,7 @@ pub(super) unsafe fn copy_layer(s: &mut State, p: &[u32]) {
     // Each volume level has its own device texture with just one mip.
     let key = texture::volume_key(id, level);
     drain(s);
-    blit(key as usize, 0, z, &rect, width, height, src);
+    blit(s, key as usize, 0, z, &rect, width, height, src, false);
 }
 
 fn valid_copy(s: &mut State, cols: u32, rows: u32, internal: u32, rect: &[u32]) -> bool {
@@ -857,13 +915,25 @@ fn valid_copy(s: &mut State, cols: u32, rows: u32, internal: u32, rect: &[u32]) 
 
 // Destination bounds have been checked. Clip only the source and send the
 // complete transfer to the GPU adapter without a second trip through JS.
-unsafe fn blit(id: usize, level: u32, face: u32, p: &[u32], width: u32, height: u32, src: u32) {
+unsafe fn blit(
+    s: &mut State, id: usize, level: u32, face: u32, p: &[u32], width: u32, height: u32, src: u32, depth: bool,
+) {
     let (dx, dy) = (p[0], p[1]);
     let (x, y) = (p[2] as i32 as i64, p[3] as i32 as i64);
     let (left, bottom) = ((-x).max(0), (-y).max(0));
     let cols = (p[4] as i64).min(width as i64 - x) - left;
     let rows = (p[5] as i64).min(height as i64 - y) - bottom;
     if cols <= 0 || rows <= 0 { return; }
+    if depth {
+        let (a, b) = (1. / width as f32, 1. / height as f32);
+        let (c, d) = ((x - dx as i64) as f32 * a, (y - dy as i64) as f32 * b);
+        let transform = if src == 0 { [a, -b, c, 1. - d] } else { [a, b, c, d] };
+        let rect = [dx + left as u32, dy + bottom as u32, cols as u32, rows as u32];
+        let into = id as u32 | level << 20 | face << 24;
+        framebuffer::transfer(s, src, into, rect, transform, framebuffer::DEEP);
+        return;
+    }
+    framebuffer::ready_transfers(s);
     let delta = ((y - dy as i64) as u32) << 16 | ((x - dx as i64) as u32 & 65535);
     emit(
         42,
@@ -988,7 +1058,7 @@ pub(super) unsafe fn mipmap(s: &mut State, id: usize) -> bool {
                 dst,
                 [0, 0, w, h],
                 [1. / w as f32, 1. / h as f32, 0., 0.],
-                true,
+                1,
             );
             if !separate {
                 let different = if internal == t.internal { 0 } else { internal as u16 };

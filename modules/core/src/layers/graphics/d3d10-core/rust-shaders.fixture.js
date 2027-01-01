@@ -9,5 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { createShaders } from './shaders.mjs';
 
-export const rustShaders = createShaders(new WebAssembly.Module(
-    readFileSync(new URL('./d3d10.wasm', import.meta.url))));
+const module = new WebAssembly.Module(readFileSync(new URL('./d3d10.wasm', import.meta.url)));
+/** Of an instance of their own. */
+export const freshShaders = ()=>createShaders(module);
+export const rustShaders = freshShaders();

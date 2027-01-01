@@ -13,16 +13,18 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { compiledAt } from '../../../system/guest-code.js';
 import { COMPILED } from './file-guest.calls.js';
 import * as sources from './file-guest.js';
 import { EVENT_SLOTS } from './sync-guest.js';
+import { compileModule } from '../../../../scripts/guest-code/compile.mjs';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { EVENT_TAG, HANDLE_WORD } from '../../kernel/internal/handle-words.js';
 
 const { BASE_HIGH, BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, LENGTH, PLACE, SIZE_HIGH, SIZE_LOW,
-    WINDOW } = sources;
-const ROW_BYTES = 40;
+    READERS, WINDOW } = sources;
+const ROW_BYTES = 48;
 /** The handles' words, four rows, two files' change words, what a call answers through a pointer, a window, a buffer. */
 const TABLE = DATA;
 const ROWS = DATA + 0x100;
@@ -80,6 +82,7 @@ test('every file call in the guest answers and writes as its JavaScript', ()=>{
             // One in six is of a file changed since.
             view.setUint32(at + CHANGE_AT, CHANGES + (one % 2) * 4, true);
             view.setUint32(at + CHANGE_WAS, 7 + one % 2 + (next() % 6 === 0 ? 1 : 0), true);
+            view.setUint32(at + READERS, next() % 3, true);
         }
         const handle = [(next() % HANDLES) * 4 + next() % 4, EVENT_SLOTS * 4, 0xffffffff,
             0][next() % 12 === 0 ? 1 + next() % 3 : 0];
@@ -108,5 +111,38 @@ test('every file call in the guest answers and writes as its JavaScript', ()=>{
     for (const [name, [answered, handed]] of Object.entries(taken))
     {
         assert.ok(answered > 50 && handed > 50, `${name}: ${answered} answered, ${handed} not`);
+    }
+});
+
+test('a call that loses its exchange is the host\'s, with nothing changed', async()=>{
+    // The same source with a generation no row has: another thread was first each time.
+    const text = (await readFile(new URL('./file-guest.js', import.meta.url), 'utf8'))
+        .replaceAll(/exchangePair\(row, place, generation,/g, 'exchangePair(row, place, generation ^ 2,');
+    const lost = await import(`data:text/javascript,${encodeURIComponent(text)}`);
+    lost.HANDLE_WORDS[0] = TABLE;
+    const compiled = (/** @type {32 | 64} */ bits)=>Object.fromEntries(compileModule(text, { bits,
+        file: 'lost.js', values: lost }).map((/** @type {any} */ fn)=>[fn.name, { ...fn,
+        code: compiledAt(fn, 0, 0, { HANDLE_WORDS: TABLE }) }]));
+    const held = equivalence(/** @type {any} */ (compiled(32)), lost, undefined,
+        /** @type {any} */ (compiled(64)));
+    const bytes = new Uint8Array(0xc00).fill(0xcc);
+    const view = new DataView(bytes.buffer);
+    bytes.fill(0, 0, ROW_BYTES + 0x100);
+    for (const [at, value] of [[4, ROWS], [0x100 + GENERATION, 8], [0x100 + PLACE, 5],
+        [0x100 + LENGTH, 200], [0x100 + WINDOW, HELD], [0x100 + SIZE_LOW, 900],
+        [0x100 + CHANGE_AT, CHANGES], [0x100 + CHANGE_WAS, 7], [CHANGES - DATA, 7]])
+    {
+        view.setUint32(at, value, true);
+    }
+    for (const [name, ...stack] of /** @type {[string, ...number[]][]} */ ([
+        ['ReadFile', 4, INTO, 60, ANSWER, 0], ['SetFilePointer', 4, 30, 0, 0],
+        ['SetFilePointerEx', 4, 30, 0, ANSWER, 0]]))
+    {
+        const input = { stack, memory: /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]),
+            teb: BLOCK };
+        // `same` holds a call handed over to memory, registers and stack as it found them.
+        assert.ok(held.same(name, input, HANDED).handedOver, name);
+        assert.ok(!same(name, input, HANDED).handedOver,
+            `${name}: the guest's where the exchange is not lost`);
     }
 });
