@@ -113,6 +113,8 @@ besideAt: BESIDE_AT } = threadFields.index;
 const [SHARED_END, IDLE_SINCE, SLICE_BEGAN, SLICE_FROM, STOOD, DUE, TIMES]
     = [0, 1, 2, 3, 4, 5, 6];
 
+/** The longest first. @param {{ ms: number }} one @param {{ ms: number }} other */
+const byLength = (one, other)=>other.ms - one.ms;
 /** @param {number} sum @param {number} one */
 const sumOf = (sum, one)=>sum + one;
 
@@ -990,7 +992,38 @@ export function createScheduler(options){
     };
 
     /** The name of a thread there is or was, for a report. @param {number} id */
-    const nameOf = id=>threads.find(thread=>thread.id === id)?.name ?? '?';
+    const nameOf = id=>{
+        for (let at = 0; at < threads.length; at++)
+        {
+            if (threads[at].id === id)
+            {
+                return threads[at].name ?? '?';
+            }
+        }
+        return '?';
+    };
+    /** A gap long enough to be heard: who ran in it. @param {any} next @param {number} gap */
+    // cold: a short-period thread kept off for LATE_GAP_MS.
+    const tellGap = (next, gap)=>{
+        next.lateGaps = (next.lateGaps ?? 0) + 1;
+        /** @type {Map<string, number>} */
+        const held = new Map();
+        let outside = 0;
+        // cold: the same.
+        slices.endedSince(threadFields.numbers(next)[LAST_RAN], (id, ms, before)=>{
+            const name = nameOf(id);
+            held.set(name, (held.get(name) ?? 0) + ms);
+            outside += before;
+        });
+        // cold: the same.
+        const by = [...held].map(([name, ms])=>`${name}:${Math.round(ms)}`).join(',');
+        lateGaps.push(`${next.name}@${Math.round(wallMs[0])}+${Math.round(gap)} ${by} out:${
+            Math.round(outside)}`);
+        if (lateGaps.length > 32)
+        {
+            lateGaps.shift();
+        }
+    };
     /** How long `next` went without the processor, as its slice begins at the clock's last
      * read. @param {any} next */
     const noteGap = next=>{
@@ -1013,22 +1046,7 @@ export function createScheduler(options){
         }
         if (gap >= LATE_GAP_MS)
         {
-            next.lateGaps = (next.lateGaps ?? 0) + 1;
-            /** @type {Map<string, number>} */
-            const held = new Map();
-            let outside = 0;
-            slices.endedSince(lastRan, (id, ms, before)=>{
-                const name = nameOf(id);
-                held.set(name, (held.get(name) ?? 0) + ms);
-                outside += before;
-            });
-            const by = [...held].map(([name, ms])=>`${name}:${Math.round(ms)}`).join(',');
-            lateGaps.push(`${next.name}@${Math.round(t)}+${Math.round(gap)} ${by} out:${
-                Math.round(outside)}`);
-            if (lateGaps.length > 32)
-            {
-                lateGaps.shift();
-            }
+            tellGap(next, gap);
         }
     };
 
@@ -1088,11 +1106,11 @@ export function createScheduler(options){
      * @param {any} thread @param {number} instructions @param {boolean} away */
     const tellLong = (thread, instructions, away)=>{
         const { of } = slices;
-        const [held, began, from, at] = [of[HELD], of[BEGAN], of[FROM], of[TO]]; // cold: 5 ms.
+        const held = of[HELD];
         // Another executor's slice held its own thread, not this one.
         if (held >= HELD_LONG_MS && !away)
         {
-            heldLong?.(thread, held, instructions, from);
+            heldLong?.(thread, held, instructions, of[FROM]);
         }
         if (held < SLOW_SLICE_MS || slowSlices.length === SLOW_SLICES_KEPT
             && held <= slowSlices[slowSlices.length - 1].ms)
@@ -1100,8 +1118,9 @@ export function createScheduler(options){
             return;
         }
         slowSlices.push({ // cold: a slice of forty milliseconds.
-            ms: held, began, instructions, from, at, thread: thread.name ?? null });
-        slowSlices.sort((a, b)=>b.ms - a.ms);
+            ms: held, began: of[BEGAN], instructions, from: of[FROM], at: of[TO],
+            thread: thread.name ?? null });
+        slowSlices.sort(byLength);
         slowSlices.length = Math.min(slowSlices.length, SLOW_SLICES_KEPT);
         if (!slowSliceTable)
         {
