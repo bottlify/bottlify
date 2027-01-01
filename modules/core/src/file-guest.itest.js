@@ -231,10 +231,10 @@ const filesOf = ()=>Object.fromEntries(
     Object.entries(SIZES).map(([name, size])=>[name, patterned(size)]));
 
 /** @param {Uint8Array} executable @param {boolean} guest
- * @param {Record<string, Uint8Array>} files */
-async function run(executable, guest, files = filesOf()){
+ * @param {Record<string, Uint8Array>} files @param {any} [more] */
+async function run(executable, guest, files = filesOf(), more = {}){
     const { bundle, cleanup } = await countedBundle(files);
-    const app = await createApp({ executable, bundle, exitNotice: false,
+    const app = await createApp({ executable, bundle, exitNotice: false, ...more,
         ...guest ? {} : { win32: { handleWords: false } } });
     try
     {
@@ -418,4 +418,63 @@ for (const bits of /** @type {const} */ ([32, 64]))
             }
         });
     }
+}
+
+const WORDS = 15_000;
+/** Two threads that read one handle a word at a time, each into a room of its own.
+ * @param {32 | 64} bits */
+const sharedHandle = bits=>{
+    const reads = (/** @type {any} */ w, /** @type {string} */ to, /** @type {string} */ room,
+        /** @type {string} */ count)=>
+    {
+        w.address(room);
+        w.keep(to);
+        w.label(to);
+        w.call('ReadFile', [held('file'), held(to), 4, at(count), 0]);
+        w.add(to, 4);
+        w.compare(count, 0, 0);
+        w.jump('jnz', to);
+    };
+    return widthProgram(bits, {
+        imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'CreateFileA',
+            'ReadFile', 'WriteFile', 'ExitProcess'] },
+        data: { mine: 8, its: 8, thread: 8, file: 8, out: 8, done: 8, here: 8, there: 8,
+            first: WORDS * 4 + 64, second: WORDS * 4 + 64 },
+        text: { name: 'C:\\a.bin', journal: JOURNAL },
+        routines: { other: { args: 1, body: w=>reads(w, 'its', 'second', 'there') } },
+    }, w=>{
+        w.call('CreateFileA', [at('name'), READ, 1, 0, 3, 0, 0]);
+        w.keep('file');
+        w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+        w.keep('thread');
+        reads(w, 'mine', 'first', 'here');
+        w.call('WaitForSingleObject', [held('thread'), 0xffffffff]);
+        w.call('CreateFileA', [at('journal'), WRITE, 0, 0, 2, 0, 0]);
+        w.keep('out');
+        w.call('WriteFile', [held('out'), at('first'), WORDS * 4, at('done'), 0]);
+        w.call('WriteFile', [held('out'), at('second'), WORDS * 4, at('done'), 0]);
+        w.exit();
+    });
+};
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test('two threads on two executors read one handle: each word is one\'s alone, and a read that'
+        + ` lost its place has written nothing, at ${bits} bits`, { timeout: 120_000 }, async()=>{
+        const file = patterned(WORDS * 4);
+        const order = (/** @type {number} */ a, /** @type {number} */ b)=>a - b;
+        const wanted = /** @type {number[]} */ (wordsOf(file)).filter(one=>one !== 0).sort(order);
+        let together = 0;
+        // On a busy machine one thread may be through before the other begins.
+        for (let turn = 0; turn < 12 && together < 4; turn++)
+        {
+            const { words } = await run(sharedHandle(bits), true, { 'a.bin': file },
+                { cpu: { cores: 2, eager: true } });
+            const rooms = [words?.slice(0, WORDS), words?.slice(WORDS)].map(room=>
+                /** @type {number[]} */ (room).filter(one=>one !== 0));
+            assert.deepEqual(rooms.flat().sort(order), wanted);
+            together += rooms.every(room=>room.length > 20) ? 1 : 0;
+        }
+        assert.ok(together > 1, 'both read at once');
+    });
 }
