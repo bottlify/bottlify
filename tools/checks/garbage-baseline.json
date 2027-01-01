@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "483f57869",
+  "commit": "3a3af2a46",
   "node": "v24.24.0"
  },
  "scenarios": {
@@ -494,16 +494,11 @@
    },
    "graphics": {
     "sites": {
-     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 3.3,
      "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.07,
      "(no JS caller)": 142,
      "lookAsync cellar/src/bell.js": 15.1,
-     "present modules/core/src/layers/graphics/d3d8/render.js": 126,
      "sleptAsync cellar/src/bell.js": 10.6,
      "woken cellar/src/bell.js": 3.24
-    },
-    "sometimes": {
-     "foursOf cellar/src/same-memory.js": 0.816
     },
     "numbers": 163
    },

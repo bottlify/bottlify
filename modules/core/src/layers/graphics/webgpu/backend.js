@@ -54,6 +54,8 @@ const OCCLUSION_CAPACITY = 4096;
 // WebGPU takes a descriptor. A label for each slot in the frame history
 // lets a refusal name its frame without making a string at every submit.
 const RING = 600;
+/** @type {{ cut?: number | null }} */
+const ANY_CUT = Object.freeze({});
 const FRAME_LABELS = Array.from({ length: RING }, (_, slot)=>({ label: 'frame#' + slot }));
 
 /**
@@ -2452,7 +2454,7 @@ export function createBackend(options){
          * @param {any} [owner]  the scope whose frame it is
          * @returns {any} the frame, which owns the only encoder there will be
          */
-        beginFrame({ cut } = {}, { frames } = whole){
+        beginFrame({ cut } = ANY_CUT, { frames } = whole){
             if (openFrame && !openFrame.ended)
             {
                 throw new Error('A frame is already open');
