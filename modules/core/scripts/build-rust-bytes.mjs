@@ -50,6 +50,10 @@ export const PARTS = Object.freeze({
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     effect10: { source: 'layers/graphics/d3d10/effects-rust/lib.rs',
         target: 'layers/graphics/d3d10/effects-rust/effect.bytes.js', name: 'EFFECT10' },
+    // Keep listener and voice field offsets distinct without a table.
+    spatial: { source: 'layers/audio/dsound/spatial-rust/lib.rs',
+        target: 'layers/audio/dsound/spatial-rust/spatial.bytes.js', name: 'SPATIAL',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
