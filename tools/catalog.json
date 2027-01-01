@@ -1842,6 +1842,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-block-words.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "One word of a device's block has one owner, in Direct3D's layout and in OpenGL's, and what both run touches only the words both have",
+   "command": "node tools/checks/check-block-words.mjs",
+   "tests": [
+    "tools/checks/check-block-words.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-state-words.mjs",
    "category": "checks",
    "kind": "check",

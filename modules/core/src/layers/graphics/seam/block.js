@@ -9,6 +9,7 @@
  * device's (`SHADOW`), a buffer's, a texture's, a surface's, a level's and a
  * query's, word by word, and the flags and constants both sides read them
  * with. The routines are in `routines/`, the host's side in `shadow.js`.
+ * A place added here is added to the list of whose each is (`tools/checks/check-block-words.mjs`).
  */
 
 import { D3DFMT } from '../d3d8/constants.js';
