@@ -1288,6 +1288,10 @@ export function createMemoryModule(){
                     live() ? state.accessors.scanWideString(address, limit) : -1,
             };
             const trace = machine.writeTrace;
+            if (machine.charged)
+            {
+                machine.charged.writer = account.current;
+            }
             if (trace)
             {
                 trace.writer = account.current;

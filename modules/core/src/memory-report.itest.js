@@ -1,0 +1,127 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A probe stops a program where a value is out of its bounds, or where a range that has to be
+ * zeros is not, and says what is known of the place; one that finds all as it has to be changes
+ * nothing of what the program does.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from './app.js';
+import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+
+const RIGHT = 0x77;
+/** @param {number} value */
+const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
+
+/**
+ * Commits a page, writes `dirt` at `where` in it, its length at its start, and goes round the
+ * place probed 1000 times with the flags and the registers a probe has to leave.
+ *
+ * @param {32 | 64} bits @param {number} where @param {number} dirt
+ * @param {{ at: number }} out  where the instruction to probe is
+ */
+const program = (bits, where, dirt, out)=>buildExe({ bits, codeSize: 0x200,
+    imports: { 'KERNEL32.dll': ['VirtualAlloc', 'ExitProcess'] },
+    code: ({ iat, code })=>{
+        const long = bits === 64;
+        const w = long ? [0x48] : [];
+        /** @type {number[]} */
+        const bytes = long ? [0x48, 0x83, 0xec, 0x28] : [];
+        const call = (/** @type {string} */ name)=>bytes.push(0xff, 0x15, ...u32(long
+            ? iat(name) - (code(bytes.length) + 6) : iat(name)));
+        bytes.push(...long ? [0x31, 0xc9, 0xba, ...u32(0x2000), 0x41, 0xb8, ...u32(0x3000), 0x41, 0xb9,
+            ...u32(4)] : [0x6a, 4, 0x68, ...u32(0x3000), 0x68, ...u32(0x2000), 0x6a, 0]);
+        call('VirtualAlloc');
+        bytes.push(...w, 0xc7, 0x40, 24, ...u32(300)); //               mov [eax + 24], 300
+        bytes.push(0xc7, 0x80, ...u32(where), ...u32(dirt)); //          mov dword [eax + where], dirt
+        bytes.push(0xb9, ...u32(1000), 0xba, ...u32(0x1234), 0xbb, ...u32(0x5678)); // ecx, edx, ebx
+        const again = bytes.length;
+        bytes.push(0x39, 0xd2); //                                       cmp edx, edx
+        out.at = bytes.length;
+        bytes.push(0x8d, 0x76, 0x01, 0x8d, 0x7f, 0x02); //               lea esi, [esi+1]; lea edi, [edi+2]
+        bytes.push(0x75, 0); //                                          jnz wrong
+        const wrong = bytes.length;
+        bytes.push(0xff, 0xc9, 0x75, again - (bytes.length + 4) & 255); // dec ecx; jnz again
+        bytes.push(0x81, 0xfa, ...u32(0x1234), 0x75, 0); //              cmp edx, 1234h; jnz wrong
+        const second = bytes.length;
+        bytes.push(0x81, 0xfb, ...u32(0x5678), 0x75, 0); //              cmp ebx, 5678h; jnz wrong
+        const third = bytes.length;
+        const leave = (/** @type {number} */ value)=>{
+            bytes.push(...long ? [0xb9, ...u32(value)] : [0x68, ...u32(value)]);
+            call('ExitProcess');
+        };
+        leave(RIGHT);
+        for (const from of [wrong, second, third])
+        {
+            bytes[from - 1] = bytes.length - from;
+        }
+        leave(1);
+        out.at = code(out.at);
+        return bytes;
+    } });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    const name = bits === 64 ? 'rax' : 'eax';
+    const range = { from: `${name}+32`, bytes: `[${name}+24]`, scale: 8, least: 2048 };
+    for (const [what, where, dirt, probe, stops] of /** @type {[string, number, number, any, boolean][]} */ ([
+        ['zeros', 8, 0, range, false],
+        ['zeros with a word in them', 32 + 8 * 75, 0xb2d2, range, true],
+        ['zeros with a word past them', 32 + 8 * 300, 0xb2d2, range, false],
+        ['zeros and pointers', 32 + 8 * 75, 0x123450, { ...range, low: 0x10000, most: 4064,
+            aligned: 4096 }, false],
+        ['zeros and a number', 32 + 8 * 299, 0xb2d2, { ...range, low: 0x10000, most: 4064,
+            aligned: 4096 }, true],
+        ['a range too short', 32 + 8 * 75, 0xb2d2, { ...range, least: 4096 }, false],
+        ['a pointer', 64, 0x123450, { value: `[${name}+64]` }, false],
+        ['no pointer', 64, 0xb2d2, { value: `[${name}+64]` }, true],
+        ['a register in bounds', 8, 0, { value: name, align: 4096 }, false],
+        ['a register past them', 8, 0, { value: name, high: 0x10000 }, true]]))
+    {
+        test(`a probe of ${what}, ${bits} bits: ${stops ? 'the program stands, told' : 'nothing'}`,
+            { timeout: 60_000 }, async t=>{
+                const out = { at: 0 };
+                const executable = program(bits, where, dirt, out);
+                /** @type {string[]} */
+                const said = [];
+                const { log } = console;
+                console.log = (/** @type {any[]} */ ...args)=>{
+                    String(args[0]).startsWith('gc-trace ') ? said.push(String(args[0]).slice(9))
+                        : log(...args);
+                };
+                t.after(()=>{
+                    console.log = log;
+                });
+                const app = await createApp({ executable, imagePath: 'C:\\App\\probed.exe',
+                    cork: { config: { hostWrites: true } },
+                    win32: { memoryReport: { probes: [{ module: 'PROBED.exe', at: out.at - 0x400000,
+                        ...probe }] } } });
+                try
+                {
+                    const ended = app.run({ timeoutMs: stops ? 3000 : 30_000 });
+                    if (stops)
+                    {
+                        await assert.rejects(ended);
+                        assert.match(said.join('\n'), /===== end of memory report 1/u);
+                        process.env.SHOW && log(said.join('\n'));
+                    }
+                    else
+                    {
+                        assert.equal(await ended, RIGHT, said.join('\n'));
+                        assert.doesNotMatch(said.join('\n'), /memory report|NOT PLACED/u);
+                    }
+                    assert.match(said.join('\n'), /^probe: PROBED\.exe/mu);
+                }
+                finally
+                {
+                    await app.dispose();
+                }
+            });
+    }
+}

@@ -1129,6 +1129,8 @@ export function createCpuModule(){
             };
 
             // Memory registers its active call before or after boot.
+            /** Who is charged, as memory says it once it is there (`hostWrites`). */
+            const charged = { writer: /** @type {() => string | null} */ (()=>null) };
             const trace = settings.cork.watchWrites?.length ? {
                 writer: /** @type {() => string | null} */ (()=>null),
                 overlaps: (/** @type {number} */ at, /** @type {number} */ length)=>
@@ -1168,6 +1170,7 @@ export function createCpuModule(){
 
             return {
                 ...(trace ? { writeTrace: trace } : {}),
+                charged,
                 layout: {
                     entryVector: settings.entryVector,
                     initialStack: settings.initialStack,
@@ -1287,7 +1290,8 @@ export function createCpuModule(){
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
-                        ...(trace ? { writer: ()=>trace.writer() } : {}),
+                        ...(trace ? { writer: ()=>trace.writer() }
+                            : settings.cork.hostWrites ? { writer: ()=>charged.writer() } : {}),
                         startup: settings.startup,
                         // Cold bodies of the run's cache let go for a take that
                         // does not fit; one refused even so is a loss. An

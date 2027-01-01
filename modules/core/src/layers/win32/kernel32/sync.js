@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { noteEvent } from '../../../system/host-writes.js';
 import { linkedAt } from '../../../system/x86.js';
 import { CRITICAL_SECTION, sectionCode } from './lock-code.js';
 import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
@@ -697,6 +698,8 @@ export function createSyncFunctions(host){
         const teb = wholeAddress(thread.tebAddress ?? 0);
         const stack = teb === 0 ? '' : ` stack=${hex(guest.ptr(teb + handleSize * 2))}..${
             hex(guest.ptr(teb + handleSize))}`;
+        noteEvent(()=>`${what} of ${thread.id} by ${host.currentThread()?.id}: ${place}, eip ${
+            hex(thread.context?.eip)} ${told}`);
         host.divergence?.('Stops', `${++stops} at ${performance.now().toFixed(1)} ms: ${what} of ${
             thread.name} (${thread.id}) by ${host.currentThread()?.name} answers ${answer}; it was ${
             place}, ${thread.state}, suspended ${thread.suspendCount}, runs somewhere: ${

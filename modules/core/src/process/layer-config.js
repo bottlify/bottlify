@@ -760,6 +760,7 @@ export async function layerConfig(deps){
             trustedRoots: options.win32?.trustedRoots,
             // Off only for a gate's second path (`handleWords`).
             handleWords: options.win32?.handleWords,
+            memoryReport: options.win32?.memoryReport,
             // Off until asked for (`roadmap/trade-offs.md`).
             userWords: options.win32?.userWords,
             // The Steam account the embedder signed in with and the games it

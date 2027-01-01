@@ -17,7 +17,7 @@ import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
     ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PLACEHOLDERS,
-    PROCESS_ALLOCATE, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
+    PROCESS_ALLOCATE, REGION, STACKS, TABLES, createHeapAllocator, createHeapFunctions,
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
@@ -73,6 +73,7 @@ import { createAtomFunctions } from './kernel32/atoms.js';
 import { createSeh } from './kernel32/seh.js';
 import { createUnwinder } from './kernel32/unwind.js';
 import { createSeh64 } from './kernel32/seh64.js';
+import { createMemoryReport } from './kernel32/memory-report.js';
 import { GUEST_EXCEPTION, accessRefused } from './common/raise.js';
 import { createEntryPointCaller, createGuardedCaller } from './kernel32/dllentry.js';
 import { createThreadCalls, DLL_THREAD_DETACH } from './kernel32/thread-calls.js';
@@ -2927,6 +2928,37 @@ export function createWin32Module(){
                     },
                 })
                 : null;
+
+            /** The file's name of the module at a base. @param {number} base */
+            const fileNameAt = base=>{
+                const known = modules.containing?.(base);
+                return String(known?.path ?? known?.name ?? exportedName(base)).split(/[\\/]/u).at(-1)
+                    ?? '';
+            };
+            /** The name a library's export table has of it. @param {number} base */
+            const exportedName = base=>{
+                const nt = base + guest.u32(base + 0x3c);
+                const table = guest.u32(nt + 24 + (pointerSize === 8 ? 112 : 96));
+                return table === 0 ? '' : String(guest.cstr(base + guest.u32(base + table + 12)));
+            };
+            const memoryReport = config?.memoryReport ? createMemoryReport({
+                word: pointerSize,
+                read: (address, length)=>guest.snapshot(address, length),
+                write: (address, bytes)=>memory.writeBytes(address, bytes),
+                regionAt: address=>/** @type {any} */ (libraries['KERNEL32.dll'])[REGION](address),
+                moduleOf: address=>{
+                    const known = modules.containing?.(address);
+                    return known ? { name: fileNameAt(known.base), base: known.base } : null;
+                },
+                threads: ()=>kernel.threads(),
+                current: ()=>kernel.currentThread(),
+                registers: ()=>(pointerSize === 8 ? cpuRegisters.long().gpr
+                    .map((/** @type {bigint} */ each)=>BigInt.asUintN(64, each))
+                    : ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'].map(name=>
+                        BigInt(cpuRegisters.read(name) >>> 0))),
+                decode: cpuRegisters.instructionAt,
+                say: line=>console.log(`gc-trace ${line}`),
+            }, config.memoryReport) : null;
 
             if (seh64)
             {
@@ -7931,10 +7963,12 @@ export function createWin32Module(){
                  * The loader mapped and bound an image at `base`: kernel32
                  * watches its copy-on-write pages from now on (A248).
                  *
-                 * @param {number} base
+                 * @param {number} base @param {string} [path]
                  */
-                imageMapped: base=>{
+                imageMapped: (base, path = undefined)=>{
                     /** @type {any} */ (libraries['KERNEL32.dll'])?.[IMAGE_MAPPED]?.(base);
+                    memoryReport?.mapped(base, path === undefined ? fileNameAt(base)
+                        : String(path).split(/[\\/]/u).at(-1) ?? '');
                 },
                 /**
                  * A block of the process heap, as HeapAlloc(GetProcessHeap())
@@ -8247,6 +8281,17 @@ export function createWin32Module(){
                  * @returns {Promise<any> | null}
                  */
                 dispatchFault(fault){
+                    if (memoryReport?.stopped(fault))
+                    {
+                        // It stands, every thread of it, for whoever looks at it.
+                        const own = kernel.currentThread();
+                        for (const thread of kernel.threads())
+                        {
+                            thread !== own && kernel.freezeThread(thread);
+                        }
+                        return new Promise(()=>{});
+                    }
+                    memoryReport?.faulted(fault);
                     // A 64-bit process's handlers are found through its images'
                     // unwind tables, not the chain at FS:[0]: the registers at
                     // the fault are the block's whole 64-bit state, RIP the

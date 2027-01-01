@@ -19,6 +19,7 @@
  * about.
  */
 
+import { noteEvent } from '../../../system/host-writes.js';
 import { createHeapReserve } from './heap-reserve.js';
 import { NumberQueue } from '../../../system/number-queue.js';
 import { countOf, pointerArg, sizeOf, wholeAddress } from '../common/pointers.js';
@@ -333,6 +334,8 @@ export const GUARD_PAGES = Symbol('guard pages');
  * makes it the process's own, read-write, as on Windows (`decisions.md` A248).
  */
 export const IMAGE_MAPPED = Symbol('image mapped');
+/** A region whole, for a report (`memory-report.js`). */
+export const REGION = Symbol('region');
 /**
  * NtFreeVirtualMemory's MEM_RELEASE of whole pages inside one allocation:
  * the pages go and what is left either side is an allocation of its own,
@@ -4015,7 +4018,11 @@ export function createHeapFunctions(host){
                 {
                     chosen(protect);
                 }
-                return virtualAlloc(pointer, bytes, type, protect, null);
+                const given = virtualAlloc(pointer, bytes, type, protect, null);
+                noteEvent(()=>`VirtualAlloc(0x${wholeAddress(pointer).toString(16)}, 0x${
+                    sizeOf(bytes).toString(16)}, 0x${type.toString(16)}, 0x${protect.toString(16)}) = ${
+                    typeof given === 'number' ? `0x${wholeAddress(given).toString(16)}` : 'later'}`);
+                return given;
             },
         },
 
@@ -4070,6 +4077,8 @@ export function createHeapFunctions(host){
             sig: 'BOOL VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)',
             /** @param {number[]} args */
             handler: ([pointer, bytes, type])=>{
+                noteEvent(()=>`VirtualFree(0x${wholeAddress(pointer).toString(16)}, 0x${
+                    sizeOf(bytes).toString(16)}, 0x${type.toString(16)})`);
                 host.reprotected?.('free');
                 const address = wholeAddress(pointer);
                 const kind = type >>> 0;
@@ -5139,6 +5148,10 @@ export function createHeapFunctions(host){
         [PROCESS_ALLOCATE]: (size, flags = 0)=>Number.isSafeInteger(size) && size >= 0
             ? allocateBlock(processHeap, flags, size, 'processHeapAllocate') : 0,
         [GLOBAL_MEMORY]: globals,
+        /** @param {number} address */
+        [REGION]: address=>(address >= spaceTop() ? null : regionAnswer(address, (_out, base,
+            allocation, _initial, size, state, protect, type)=>({ base, allocation, size, state,
+            protect, type }))),
         [IMAGE_MAPPED]: imageMapped,
         [RELEASE_PART]: releasePart,
         [GUARD_PAGES]: {

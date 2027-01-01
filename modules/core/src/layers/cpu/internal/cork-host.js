@@ -27,6 +27,7 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
+import { answerForWrites, noteHostWrite, writesCharged } from '../../../system/host-writes.js';
 import { createHotStarts } from './hot-starts.js';
 import { entrySlotsOf } from './entry-slots.js';
 import { growthOf, liesIn } from '../../../system/buffer-now.js';
@@ -7335,6 +7336,23 @@ export function createCorkHost(config){
                     return true;
                 });
             };
+        }
+    }
+    if (corkConfig?.hostWrites)
+    {
+        writesCharged(()=>config.writer?.() ?? null);
+        executor > 0 && answerForWrites(`executor ${executor}`, line=>console.log(`gc-trace ${line}`));
+        for (const name of ['writePhysical', 'writeData', 'writePhysicalInto', 'writeU32Data',
+            'fillData', 'moveData', 'wrote', 'markWritten'])
+        {
+            const access = host[name];
+            access && (host[name] = (/** @type {any[]} */ ...args)=>{
+                noteHostWrite(hostAt(args[0]), name === 'writeU32Data' ? 4
+                    : name === 'fillData' || name === 'moveData' ? args[2]
+                        : name === 'writePhysical' || name === 'writeData'
+                            ? args[3] ?? args[1].length - (args[2] ?? 0) : args[1], name);
+                return access(...args);
+            });
         }
     }
     // A host access holds this thread's section while it reads the frame table and the
