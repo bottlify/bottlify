@@ -69,6 +69,7 @@ export function createIndexCopies(run){
         },
         /** All that rest go back to the run. */
         close(){
+            // cold: once, as the context goes
             for (let copy of rested.values())
             {
                 for (; copy; copy = copy.before)
@@ -76,6 +77,7 @@ export function createIndexCopies(run){
                     run.give(copy.address);
                 }
             }
+            // cold: once, as the context goes
             rested.clear();
             bytes = 0;
         },
