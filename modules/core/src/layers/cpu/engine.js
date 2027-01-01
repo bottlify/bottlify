@@ -1112,6 +1112,8 @@ export function engineContractProblem(engineModule, url){
  *     `interpretedBy`, what the interpreter runs is counted by why it is not translated, and told
  *     every so often.
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
+ * @property {() => boolean} [awaitsTurn]  Whether something it waits for comes by a turn of this
+ *     thread's event loop. Without it every turn may bring something.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
  * @property {(took: Float64Array, ran: number, interpreted: number, crossings: number,

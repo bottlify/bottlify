@@ -36,7 +36,8 @@ object reads the word. Today one thread writes them. From the fourth part each e
 lock of the head (Cellar's owned lock), held for a choice and never across a slice, a sleep or a call.
 
 **Who holds it may be stopped by the browser in the middle of a choice.** The lock says whose it is. Another
-looks for a short while, then sleeps on it with an end; at each end it asks whether the holder's thread is
+looks for a short while, then gives its own thread one more short slice, which is always lawful, or with
+none to run sleeps on it with an end; at each end it asks whether the holder's thread is
 still there. Alive, it is waited for: nobody takes a choice half made from a thread that will go on with it.
 Gone, its lock is broken as Cellar breaks those of a thread that left, and the program is stopped with the
 name of what was half done. How long the look and the sleep are, and how long one waited at the most, are
@@ -78,7 +79,7 @@ thread sleeps by its bell.
 | Exit | How often | Whose, and can it go |
 | --- | --- | --- |
 | a call that is not one of these waits | Call of Duty 4's second executor: 146 thousand in a run; what they are is **not measured**. Doom 3 in play, one executor: some 350 a second | the layers'; each goes as its function does |
-| a turn of the event loop, by which translations, messages of the link and the browser's land | every 4 ms of work, 250 a second an executor, whether anything came or not | translator: who posts to the thread writes a word first, and the turn is taken where the word says so. In steady play few should be left, an expectation |
+| a turn of the event loop, by which translations, messages of the browser's and timers land | 20 a second an executor since 2027-01-01, and 250 while the translator waits for something of it (`awaitsTurn`); before, 250 whether anything came or not | none is left where the loop is told by a word that something is posted |
 | a start found hot, a batch to form or to publish | with new code alone; in steady play none | translator: the list of starts goes to Rust, publishing stays |
 | the section of the frames left, so that another thread may put a frame out | within 2 ms of its entry (a number to be held by a test, and measured first: a region's run to its next look at the budget is added to it): a loop that never leaves it holds every other executor's wait for room | translator, by Cellar's crate; until then an exit by the clock |
 | counts of hot starts halved | once in 2^26 instructions interpreted | translator: a loop over bytes |
@@ -122,9 +123,10 @@ schedule says who comes first, and real threads race for the lock beside it.
 
 ## Open
 
-- **A call that runs the program's code and waits in it** (a window's procedure, a callback of a sort): the
-  call's own JavaScript lies on the stack below. The loop runs at depth 0 alone; what such a wait does
-  now, it does then. Whether a game waits so often is not measured.
+- **A call that runs the program's code and waits in it** (a window's procedure, a callback) is no bound:
+  the program's code is run from the kernel's turn alone, never from within a call's JavaScript, so such a
+  thread waits as any other (read by the kernel's side). `run()` of `cork-host.js`, which runs slices by
+  itself, is for a bare machine.
 - **The wasm stack.** A call from within a region keeps the region, `run_slice` and the loop on the stack till
   it is answered, as a region alone is now. A thread that is to wait leaves the region first, with its
   registers in the block: no thread's frames stay below another's.

@@ -5822,6 +5822,8 @@ export function createCorkHost(config){
         /** The translator's runtime, for the layer's sampler and diagnostics. */
         cork: ()=>runtime,
         formPending,
+        /** Whether a turn of the event loop may bring what the translator waits for. */
+        awaits: ()=>runtime.awaitsTurn?.() !== false,
         /** The memory's bytes past the guest's RAM: the engine's, every executor's. */
         engineBytes: ()=>engineBytes,
         /** What the translator was given to hold its modules in, if anything. */
@@ -7683,6 +7685,7 @@ function twoBlockRuntime(image, low){
             low.stackOff(said);
         },
         storesTested,
+        awaitsTurn: ()=>image.awaitsTurn() || low.awaitsTurn(),
         /** @param {number} page */
         pageAsked: page=>image.pageAsked(page) || low.pageAsked(page),
         untestedFrom,

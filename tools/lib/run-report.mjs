@@ -488,7 +488,9 @@ const describeSpent = spent=>{
     const seconds = (/** @type {number | undefined} */ ms)=>(ms === undefined ? 'not measured'
         : `${(ms / 1000).toFixed(1)} s`);
     return `of ${seconds(spent?.wallMs)}: in slices ${seconds(spent?.slicesMs)} (answers waited for`
-        + ` ${seconds(spent?.answerWaitMs)}, turns of its queue ${seconds(spent?.inChainYieldMs)}),`
+        + ` ${seconds(spent?.answerWaitMs)},`
+        + ` ${spent?.inChainYields ?? 'not measured'} turns of its queue`
+        + ` ${seconds(spent?.inChainYieldMs)}),`
         + ` between them ${seconds(spent?.idleMs)}, forming there ${seconds(spent?.feedMs)}`;
 };
 
