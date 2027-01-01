@@ -32,7 +32,7 @@ import { entrySlotsOf } from './entry-slots.js';
 import { growthOf, liesIn } from '../../../system/buffer-now.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { bindTextMemory } from '../../../system/text-kernel.js';
-import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
+import { countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
     TOLD_BYTES, framesBytes, isUnmapped, mapFrame,
@@ -51,7 +51,7 @@ import { createPorts } from './ports.js';
 import { WORD_STORES_BYTES, createWordStores } from './word-stores.js';
 import { createLeftInstructions } from './left-instructions.js';
 import { createTinyFloats } from './tiny-floats.js';
-import { openTsc } from './tsc.js';
+import { AT, MACHINE, TSC_CELLS_BYTES, UPTIME, openTsc } from './tsc.js';
 import { PagingTimes, TimedPageFile } from './paging-times.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
@@ -178,7 +178,9 @@ const FRAME_AWAY = FRAME_OUT | FRAME_TRIMMED;
 const GENERAL_PROTECTION = 13;
 /** A host's counts, by place (`totals`): fields of an object changed its shape as each grew past a
  * small integer, and the slice's loop left its optimised code for it a hundred times in a run. */
-const RETIRED = 0, LAST_WORD = 1, HOT = 2, DECAYED_AT = 3, WRITES = 4, WRITTEN_BYTES = 5;
+const RETIRED = 0, LAST_WORD = 1, WRITES = 2, WRITTEN_BYTES = 3;
+/** The starts kept by the interpreter in JavaScript, in the host's part of a state page. */
+const STARTS = 256;
 /** How many of those the diagnostics name. */
 const UNTIERED_KEPT = 16;
 /** Instructions interpreted with esp off its stack and no memory under it (`stackLeft`) before
@@ -3205,7 +3207,7 @@ export function createCorkHost(config){
     // The wasm tier records offsets in its code block. With JavaScript alone the ring keeps whole
     // addresses, in the host's part of the state page.
     const starts = wasmTier?.starts
-        ?? new Float64Array(stateBuffer, stateBase + STATE_SPARE_AT, 256).fill(0);
+        ?? new Float64Array(stateBuffer, stateBase + STATE_SPARE_AT, STARTS).fill(0);
     let ownStartAt = 0;
     const startIndex = wasmTier ? wasmTier.startIndex : ()=>ownStartAt;
     /** @param {number} at */
@@ -3291,7 +3293,7 @@ export function createCorkHost(config){
     let unbackedHandler = null;
     // V8 updates large counts in numeric fields without boxing each sum.
     // The block's instruction word is exact if folds are less than 2^32 instructions apart.
-    const totals = new Float64Array(6);
+    const totals = new Float64Array(4);
     /** @param {number} bytes */
     const countWrite = bytes=>{
         totals[WRITES]++;
@@ -3602,7 +3604,7 @@ export function createCorkHost(config){
     // host did meanwhile; the page's clock since the host was made until then. The
     // guest's clock moves between slices, so within one the counter goes on with
     // the host from the moment of its last move, by as much as the next credit may
-    // be (`CLOCK_CREDIT_CAP_MS`), and never backward: the credit is then no step.
+    // be (`CREDIT_MS` of `tsc-rust`), and never backward: the credit is then no step.
     //
     // Another executor's guest clock is the one the process publishes, with that
     // moment, in the shared counter (`tsc`), and the last count is shared too, so a thread
@@ -3613,24 +3615,33 @@ export function createCorkHost(config){
     // that long.
     const tscBase = virtualClock ? 0 : now();
     const TICKS_PER_MS = CORK_TSC_MHZ * 1000;
-    const shared = tsc === undefined ? null
-        : openTsc(tsc, runOf('a shared time-stamp counter').identity);
+    // Its cells lie in the host's part of the state page, but where several executors share a
+    // counter of the run's and the program's memory is another.
+    const apart = tsc !== undefined && memory !== runOf('a shared time-stamp counter').memory;
+    const counter = openTsc({ memory: apart ? runOf('its cells').memory : memory,
+        at: apart ? runOf('its cells').place(TSC_CELLS_BYTES, { name: 'tsc' })
+            : stateBase + STATE_SPARE_AT + STARTS * 8,
+        place: tsc ?? null, originMs: virtualClock ? 0 : performance.timeOrigin,
+        baseMs: tscBase, ticksPerMs: TICKS_PER_MS });
+    const { cells: tscCells, halves: tscHalves } = counter;
     /** @type {(() => number) | null} milliseconds of guest time */
     let guestClock = null;
     /** @type {(() => void) | null} moves the guest's clock up to the host's */
     let creditGuest = null;
-    /**
-     * The guest's clock as it was last moved, and the host's then, in microseconds: the
-     * host's from an origin every thread of the run has.
-     */
-    const moved = new Float64Array(4);
-    const originMs = virtualClock ? 0 : performance.timeOrigin;
-    // The local reading and the sample get too large for immediate integers.
-    // Only the first two cells are the clock published to other executors.
-    const [LAST_TSC, TSC_SAMPLE] = [2, 3];
     /** @type {{ words: Int32Array, at: number[] } | null} */
     let mirror = null;
     let mirroredMs = -1;
+    /** The host's time put where the counter reads it. */
+    const readTscClock = ()=>{
+        if (virtualClock)
+        {
+            tscCells[AT] = now();
+        }
+        else
+        {
+            tscCells[AT] = performance.now();
+        }
+    };
     // Consecutive reads share one sample of the host clock. A frame's
     // work between reads starts a new sample even inside the same slice.
     let tscLooks = 0;
@@ -3639,27 +3650,17 @@ export function createCorkHost(config){
     const sampleTsc = budget=>{
         tscLooks = 1;
         tscBudget = budget ?? 0;
-        const at = now();
+        readTscClock();
         // What else says the time moves as the count comes to another millisecond: the shared
         // page, the block, the deadlines. Not on another executor, which has no clock to credit.
-        if (guestClock !== null && creditGuest !== null && Math.floor(moved[0] / 1000 + originMs
-            + at - moved[1] / 1000) > Math.floor(moved[0] / 1000))
+        if (guestClock !== null && creditGuest !== null && counter.due())
         {
             creditGuest();
         }
-        if (guestClock !== null || shared?.read(moved) === true)
-        {
-            const since = Math.max(0, originMs + at - moved[1] / 1000);
-            moved[TSC_SAMPLE] = Math.floor((moved[0] / 1000 + Math.min(since, CLOCK_CREDIT_CAP_MS))
-                * TICKS_PER_MS);
-        }
-        else
-        {
-            moved[TSC_SAMPLE] = Math.floor((at - tscBase) * TICKS_PER_MS);
-        }
+        counter.sample(guestClock !== null);
     };
-    /** The counter read, into `moved[LAST_TSC]`: a double handed on by value is an object made
-     * at every read. @param {number} [budget]  From the interpreter every read takes a fresh
+    /** The counter read, into its cells: a double handed on by value is an object made at every
+     * read. @param {number} [budget]  From the interpreter every read takes a fresh
      * sample. */
     const countTsc = budget=>{
         sliceBegan();
@@ -3668,19 +3669,11 @@ export function createCorkHost(config){
         {
             sampleTsc(budget);
         }
-        if (shared === null)
-        {
-            moved[LAST_TSC] = Math.max(moved[LAST_TSC] + 1, moved[TSC_SAMPLE]);
-        }
-        else
-        {
-            shared.later(moved, TSC_SAMPLE, LAST_TSC);
-        }
         // A read of the shared page after the counter must never go backwards.
-        const milliseconds = Math.floor(moved[LAST_TSC] / TICKS_PER_MS);
+        const milliseconds = counter.count();
         if (milliseconds !== mirroredMs)
         {
-            mirror ??= shared?.mirrored() ?? null;
+            mirror ??= counter.mirrored();
             if (mirror !== null)
             {
                 mirroredMs = milliseconds;
@@ -3692,19 +3685,23 @@ export function createCorkHost(config){
     /** @param {number} [budget] */
     const countedTsc = budget=>{
         countTsc(budget);
-        return moved[LAST_TSC];
+        return counter.last();
     };
     /** @type {((read: (budget?: number) => number, budget?: number) => number) | null} */
     let tscAnswered = null;
     /** An interpreted `rdtsc`. */
     const readTsc = ()=>(tscAnswered === null ? countedTsc() : tscAnswered(countedTsc));
     const tscWord = new Float64Array(stateBuffer, layout.tsc, 1);
+    const tscWordHalves = new Uint16Array(stateBuffer, layout.tsc, 4);
     /** A translated one (`EngineImports.rdtsc`). @param {number} budget */
     const putTsc = budget=>{
         if (tscAnswered === null)
         {
             countTsc(budget);
-            tscWord[0] = moved[LAST_TSC];
+            for (let half = 0; half < 4; half++)
+            {
+                tscWordHalves[half] = tscHalves[half];
+            }
         }
         else
         {
@@ -4068,14 +4065,19 @@ export function createCorkHost(config){
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset,
         hotCounts.length >>> 2);
     let halvingsSinceForgot = 0;
+    /** Instructions retired since the counts were halved: small, where their sum is no small
+     * integer, and a number made at each slice. */
+    let hotSince = 0;
     const decayHot = ()=>{
-        const since = totals[HOT] - totals[DECAYED_AT];
-        const halvings = Math.min(8, Math.floor(since / hotDecay));
-        if (halvings <= 0)
+        if (hotSince < hotDecay)
         {
             return;
         }
-        totals[DECAYED_AT] += halvings * hotDecay;
+        let halvings = 0;
+        for (; halvings < 8 && hotSince >= hotDecay; halvings++)
+        {
+            hotSince -= hotDecay;
+        }
         halveCounts(hotWords, halvings);
         hotStarts.forget();
         halvingsSinceForgot += halvings;
@@ -5499,7 +5501,7 @@ export function createCorkHost(config){
     const foldSlices = ()=>{
         const words = /** @type {Int32Array} */ (sliceWords);
         const { Slices } = engine;
-        totals[HOT] += words[Slices.RAN] >>> 0;
+        hotSince = hotSince + words[Slices.RAN] | 0;
         wasmRetired += words[Slices.INTERPRETED] >>> 0;
         words[Slices.RAN] = words[Slices.INTERPRETED] = 0;
         fold();
@@ -5521,7 +5523,7 @@ export function createCorkHost(config){
         readyRounds(loose);
         words[Slices.PAGES] = memory.buffer.byteLength / 65536;
         words[Slices.COOL] = hotDecay > 0
-            ? Math.min(hotDecay - (totals[HOT] - totals[DECAYED_AT]), 2 ** 31 - 1) : 2 ** 31 - 1;
+            ? Math.min(hotDecay - hotSince, 2 ** 31 - 1) : 2 ** 31 - 1;
         words[Slices.STRETCHES] = STRETCHES;
         watchWord(0, runWord === null ? 0 : runWord.byteOffset, runSeen);
         watchWord(1, topWord === null ? 0 : topWord.byteOffset, topSeen);
@@ -5632,7 +5634,7 @@ export function createCorkHost(config){
             inCall);
             inCall && hostBegins();
         }
-        totals[HOT] += one.ran;
+        hotSince = hotSince + one.ran | 0;
         return one.ran;
     };
 
@@ -7475,7 +7477,7 @@ export function createCorkHost(config){
      */
     host.readTimeStamp = (into, at)=>{
         countTsc();
-        into[at] = moved[LAST_TSC] / TICKS_PER_MS;
+        into[at] = counter.last() / TICKS_PER_MS;
     };
     /**
      * Where the guest's memory counts the milliseconds of that clock, for every executor.
@@ -7484,7 +7486,7 @@ export function createCorkHost(config){
      */
     host.mirrorTicks = at=>{
         mirror = at;
-        shared?.mirror(at);
+        counter.mirror(at);
     };
     /**
      * Count from the host instant of the credit. At startup and on moves
@@ -7496,38 +7498,26 @@ export function createCorkHost(config){
         {
             return;
         }
-        // Keep the reading in the arithmetic that writes it to the clock.
+        // Each where it is read: the one or the other is a number made.
         // Compared, not asked of `Number.isFinite`, which is handed a number made.
         if (!times || virtualClock || !(times[MACHINE_MS] >= 0))
         {
-            moved[1] = Math.round((originMs + now()) * 1000);
+            readTscClock();
+            tscCells[MACHINE] = NaN;
         }
         else
         {
-            moved[1] = Math.round(times[MACHINE_MS] * 1000);
+            tscCells[MACHINE] = times[MACHINE_MS];
         }
-        // Each where it is read: the one or the other is a number made. Down, so that its
-        // millisecond is the one a call answers.
         if (times)
         {
-            moved[0] = Math.floor(times[UPTIME_MS] * 1000);
+            tscCells[UPTIME] = times[UPTIME_MS];
         }
         else
         {
-            moved[0] = Math.floor(guestClock() * 1000);
+            tscCells[UPTIME] = guestClock();
         }
-        shared?.publish(moved);
-        // The counter is there with it: a read that takes no look at the host's clock told a
-        // time before the one a call had just answered. A tick short, which the next read adds.
-        moved[TSC_SAMPLE] = Math.ceil(moved[0] / 1000 * TICKS_PER_MS) - 1;
-        if (shared !== null)
-        {
-            shared.later(moved, TSC_SAMPLE, LAST_TSC);
-        }
-        else if (moved[LAST_TSC] < moved[TSC_SAMPLE])
-        {
-            moved[LAST_TSC] = moved[TSC_SAMPLE];
-        }
+        counter.moved();
     };
     // The record a region left is folded into the flags word first, the same
     // state said whole: a saved context's word is what GetThreadContext answers

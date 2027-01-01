@@ -8144,8 +8144,10 @@ export function createWindowFunctions(host){
         surfaces: ()=>{
             let count = 0;
             let same = true;
-            for (const record of windows.values())
+            const records = windows.records();
+            for (let at = 0; at < records.length; at++)
             {
+                const record = records[at];
                 if (!record.destroyed && !isChild(record))
                 {
                     const surface = surfaceNow(record);
