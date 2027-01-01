@@ -121,7 +121,8 @@ function plainOf(services){
  *     `readBack`: the bytes the worker wrote into guest memory, sent here to be written or
  *     written in shared memory in place, how often a place there was `asked` for, and how often
  *     one given with the call went `unused`, with the locks `given` with none asked for and of
- *     them those `touched`, and the roots held `near` for it; `lent`: the unlocked bytes lent to the worker rather than copied, those
+ *     them those `touched`, and the roots held `near` for it; `lent`: the unlocked bytes lent to
+ *     the worker rather than copied, those
  *     taken into the stash first, and the claims that waited; `sent`: the
  *     batches of calls sent to the worker, their bytes (no guest memory: that is lent), the
  *     milliseconds publishing them cost this thread, and the paths their records took
