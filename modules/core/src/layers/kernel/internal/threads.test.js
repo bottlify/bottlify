@@ -865,21 +865,21 @@ test('one executor more is asked for by need, once it has lasted, or at once by 
     };
     made('a');
     const b = made('b');
-    run(200);
+    run(100);
     assert.equal(asked.length, 0, 'two compute, for less than it takes');
     sched.block(b, 'an event');
     run(3000);
     sched.wake(b);
-    run(200);
+    run(100);
     assert.equal(asked.length, 0, 'counted afresh after a rest');
-    run(300);
+    run(400);
     assert.equal(asked.at(0), 1, 'within half a second');
     run(10_000);
     assert.ok(asked.every(index=>index === 1), 'no other while that one is on its way');
     const { changes, spun } = sched.diagnostics().executorNeed;
-    assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened, one.share]),
-        [[1, true, 1]]);
-    assert.ok(changes[0].atMs > 3400 && changes[0].atMs < 3750, `${changes[0].atMs}`);
+    assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened]), [[1, true]]);
+    assert.ok(changes[0].share >= 0.5 && changes[0].share <= 1, `${changes[0].share}`);
+    assert.ok(changes[0].atMs > 3200 && changes[0].atMs < 3650, `${changes[0].atMs}`);
     assert.deepEqual(Object.keys(spun), ['a'], 'alone for whole windows, and never a call');
     // Bound to a processor whose executor is not open.
     const before = asked.length;

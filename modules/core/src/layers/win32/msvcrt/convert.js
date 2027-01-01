@@ -32,6 +32,7 @@ import { COMPILED as FLOAT_CODE } from './inguest-float.calls.js';
 import * as inGuest64 from './inguest-int64.js';
 import { COMPILED as INT64_CODE } from './inguest-int64.calls.js';
 import { signed as signedSpec } from '../../../system/signature.js';
+import { ownedByAll } from './thread-own.js';
 
 /** What the older runtimes and the universal one each read a number by. */
 const ATOF = 'double atof(const char *str)';
@@ -471,6 +472,7 @@ export function scanStandardDecimal(text){
  * @property {import('../common/guest.js').Guest} guest  What the handlers read and
  *           write, and the code in the guest as a handler: in a 64-bit
  *           process the end pointer a conversion writes back is a quadword.
+ * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {(bytes: number) => number} allocate
  * @property {import('./float.js').FloatHost} [fpu]  Absent means the functions
  *           that return a double are not exported at all.
@@ -514,20 +516,15 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
     };
 
     /**
-     * The buffer _ecvt and _fcvt return, allocated once and written over.
+     * The buffer _ecvt and _fcvt return, the calling thread's, made once and written over.
      *
      * Both documents say the result is overwritten by the next call, and code
      * that copies it out immediately -- which is all correct code -- cannot
      * tell the difference. Code that does not was already broken on Windows.
      */
-    let conversionBuffer = 0;
-    const cvtBuffer = ()=>{
-        if (conversionBuffer === 0)
-        {
-            conversionBuffer = host.allocate(CVT_BUFFER);
-        }
-        return conversionBuffer;
-    };
+    // cold: once a thread.
+    const conversion = (host.ofThread ?? ownedByAll)(()=>({ at: host.allocate(CVT_BUFFER) }));
+    const cvtBuffer = ()=>conversion().at;
 
     /**
      * @param {string} sig

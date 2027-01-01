@@ -741,7 +741,6 @@
      "bits modules/core/src/layers/cpu/module.js": 0.00642,
      "classOf cellar/src/spans.js": 0.00801,
      "coming cellar/src/pages.js": 0.00663,
-     "createTableMemory cellar/src/table.js": 0.098,
      "frameOf modules/core/src/layers/cpu/internal/cork-host.js": 0.0343,
      "get modules/core/src/system/slot-rows.js": 0.0209,
      "handler modules/core/src/layers/win32/kernel32/heap.js": 0.0283,
@@ -755,13 +754,11 @@
      "namedOf cellar/src/table.js": 0.0224,
      "namesWord cellar/src/table.js": 0.0265,
      "nextTurn cellar/src/bell.js": 0.267,
-     "openTable cellar/src/table.js": 0.319,
      "placeIn cellar/src/bytes.js": 0.00771,
      "remove modules/core/src/layers/win32/kernel32/heap.js": 0.047,
      "run modules/core/src/process/controller.js": 0.297
     },
     "sometimes": {
-     "back modules/core/src/layers/cpu/module.js": 0.0186,
      "binOf modules/core/src/layers/win32/kernel32/heap.js": 0.0216,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 0.00982,
      "returnSpan modules/core/src/layers/win32/kernel32/heap.js": 0.0278,

@@ -25,12 +25,14 @@ import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { ownedByAll } from './thread-own.js';
 
 /**
  * @typedef {Object} StringHost
  * @property {import('../common/guest.js').Guest} guest  What the handlers read and
  *     write, at the process's pointer width, and the routines that run in the
  *     guest read and write when they answer as handlers (`guestEntry`).
+ * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {(bytes: number) => number} allocate  Guest memory that outlives a call.
  * @property {(code: number) => void} [errno]  Where a refused parameter says why.
  */
@@ -73,16 +75,9 @@ const CT_LEADBYTE = 0x8000;
 export function createStringFunctions(host){
     const { guest } = host;
 
-    /**
-     * strtok's saved position.
-     *
-     * A single stream for the whole runtime, which is what the C library
-     * promises and what makes strtok unusable from two threads at once. Keeping
-     * one here reproduces that rather than improving on it: a program that
-     * depends on the single stream would otherwise get answers no real runtime
-     * would give.
-     */
-    let tokenAt = 0;
+    /** Where the calling thread's last strtok left off; 0 for nowhere. */
+    // cold: once a thread.
+    const token = (host.ofThread ?? ownedByAll)(()=>({ at: 0 }));
 
     /**
      * A string's bytes before its terminator, read where they lie a byte at a
@@ -175,17 +170,18 @@ export function createStringFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([string, delimiters])=>{
+                const left = token();
                 if (wholeAddress(string) !== 0)
                 {
-                    tokenAt = wholeAddress(string);
+                    left.at = wholeAddress(string);
                 }
-                if (tokenAt === 0)
+                if (left.at === 0)
                 {
                     return 0;
                 }
 
                 const separators = new Set(guest.cstr(delimiters, MAX_STRING));
-                const rest = guest.cstr(tokenAt, MAX_STRING);
+                const rest = guest.cstr(left.at, MAX_STRING);
                 let start = 0;
                 while (start < rest.length && separators.has(rest[start]))
                 {
@@ -195,7 +191,7 @@ export function createStringFunctions(host){
                 {
                     // Nothing left but delimiters. The saved position is cleared
                     // so a further call answers null rather than rescanning.
-                    tokenAt = 0;
+                    left.at = 0;
                     return 0;
                 }
 
@@ -205,17 +201,17 @@ export function createStringFunctions(host){
                     end++;
                 }
 
-                const token = tokenAt + start;
+                const found = left.at + start;
                 if (end < rest.length)
                 {
-                    guest.set8(tokenAt + end, 0);
-                    tokenAt = tokenAt + end + 1;
+                    guest.set8(left.at + end, 0);
+                    left.at = left.at + end + 1;
                 }
                 else
                 {
-                    tokenAt = 0;
+                    left.at = 0;
                 }
-                return token;
+                return found;
             },
         },
 
