@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { AFTER_ALL, BEFORE_ALL } from '../webgpu/internal/changed.js';
 import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
 import { inGuestAlone } from '../internal/held-by.js';
 import { widenGuestBounds } from '../internal/index-bounds.js';
@@ -41,6 +42,7 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
     indexCount = 0, indexed = undefined)
 {
     LAST.drew = true;
+    LAST.indexed = !!indices;
     LAST.vertex = first;
     LAST.index = startIndex;
     let fed = false;
@@ -90,78 +92,72 @@ const whatIsWritten = (streams, indices)=>{
     return vertices ? order ? 'vertices and indices' : 'vertices' : order ? 'indices' : 'none';
 };
 
-/** The primitives the processor reads no buffer for, a bit a D3DPT, and those it reads the indices
- * of where they are the guest's alone. */
-const LISTS = 1 << D3DPT.LINELIST | 1 << D3DPT.TRIANGLELIST;
-const STRIPS = 1 << D3DPT.LINESTRIP | 1 << D3DPT.TRIANGLESTRIP;
-
-/** Of the last draw that drew: whether it is not looked at yet, its first vertex and index. */
-const LAST = { drew: false, vertex: 0, index: 0 };
-/**
- * The draws that tell a recording device nothing new, as `nothingToTell` last found: their
- * primitives, a bit a D3DPT, and the vertices they may name, from `low` up to `high`; and the same
- * of draws by indices, with the indices. Those may name any vertex, whatever range the draw says.
- */
-export const ALIKE = { types: 0, low: 0, high: 0, indexed: 0, indexLow: 0, indexHigh: 0 };
+/** Of the last draw that drew: whether it is not looked at yet, whether it was by indices, which
+ * may name any vertex, its first vertex and its first index. */
+const LAST = { drew: false, indexed: false, vertex: 0, index: 0 };
+/** Goes on where what is known of any buffer or declaration may not be so: one was made, which may
+ * have another's address, or one the program writes only under a lock was locked. */
+export const TURNED = { times: 0 };
+/** The bytes of a buffer no write may be waiting in. */
+const ALL = Object.freeze({ low: BEFORE_ALL, high: AFTER_ALL });
 
 /**
- * What the next draws from the same buffers may name with nothing for `drawsFrom` and `reads`,
- * into `ALIKE`: bytes of which none waits to be sent, around those the last draw read. None where
- * that one drew nothing: its target is as it was.
+ * What the last draw lets the next ones be known by, told to `of`: each stream it read and the
+ * indices, with the bytes of which none waits to be sent. False where the next draw is to be made
+ * whatever it reads: this one drew nothing, so its target is as it was, or a state has the
+ * processor read what a draw does.
  *
- * @param {((buffer: any, at: number) => { low: number, high: number } | null) | undefined} sentAround
- * @param {readonly ({ buffer: any, offset?: number, stride: number, whole?: boolean }
- *     | undefined)[]} streams
+ * @param {((buffer: any, at: number) => { low: number, high: number } | null) | undefined} sentFrom
+ * @param {readonly ({ index?: number, buffer: any, offset?: number, stride: number,
+ *     whole?: boolean } | undefined)[]} streams
  * @param {any} indices @param {Map<number, number>} states  the device's render states
+ * @param {{ reads: (index: number) => void, stream: (index: number, sent: { low: number, high: number }, lasts: boolean) => void,
+ *     indices: (sent: { low: number, high: number }, lasts: boolean, size: number,
+ *     strips: boolean) => void }} of
  */
-export function nothingToTell(sentAround, streams, indices, states){
-    ALIKE.types = ALIKE.indexed = 0;
-    ALIKE.low = ALIKE.indexLow = -Infinity;
-    ALIKE.high = ALIKE.indexHigh = Infinity;
+export function tellKnown(sentFrom, streams, indices, states, of){
     const { drew } = LAST;
     LAST.drew = false;
     if (!drew || (states.get(D3DRS.FILLMODE) ?? D3DFILL.SOLID) !== D3DFILL.SOLID
         || states.get(D3DRS.SHADEMODE) === D3DSHADE.FLAT)
     {
-        return;
+        return false;
     }
     for (let k = 0; k < streams.length; k++)
     {
         const stream = streams[k];
-        if (!stream?.buffer || !mayBeWritten(stream.buffer) || !(stream.stride > 0))
+        if (!stream?.buffer)
         {
             continue;
         }
-        const offset = stream.offset ?? 0;
-        const sent = sentAround?.(stream.buffer, stream.whole ? offset
-            : offset + LAST.vertex * stream.stride) ?? null;
-        if (sent === null || stream.whole && sent.high !== Infinity)
+        const written = mayBeWritten(stream.buffer);
+        const sent = written ? sentFrom?.(stream.buffer, LAST.indexed ? -1
+            : (stream.offset ?? 0) + LAST.vertex * stream.stride) ?? null : ALL;
+        if (stream.whole)
         {
-            return;
+            // Of an instance's data how far a draw reads is not known.
+            return false;
         }
-        if (!stream.whole)
+        if (sent !== null && sent.high > sent.low)
         {
-            ALIKE.low = Math.max(ALIKE.low, Math.ceil((sent.low - offset) / stream.stride));
-            ALIKE.high = Math.min(ALIKE.high, Math.floor((sent.high - offset) / stream.stride));
+            of.stream(stream.index ?? 0, sent, !written);
+        }
+        else if (LAST.indexed)
+        {
+            // No draw by indices is known by its indices alone: what of them was sent is not
+            // looked for.
+            return true;
         }
     }
-    ALIKE.types = LISTS | STRIPS;
-    if (!indices || ALIKE.low !== -Infinity || ALIKE.high !== Infinity)
-    {
-        return;
-    }
-    if (mayBeWritten(indices))
+    if (indices)
     {
         const size = indexBytes(indices);
-        const sent = sentAround?.(indices, LAST.index * size) ?? null;
-        if (sent === null)
-        {
-            return;
-        }
-        ALIKE.indexLow = Math.ceil(sent.low / size);
-        ALIKE.indexHigh = Math.floor(sent.high / size);
+        const written = mayBeWritten(indices);
+        const sent = written ? sentFrom?.(indices, LAST.index * size) ?? null : ALL;
+        sent !== null && sent.high > sent.low
+            && of.indices(sent, !written, size, !inGuestAlone(indices));
     }
-    ALIKE.indexed = inGuestAlone(indices) ? LISTS : LISTS | STRIPS;
+    return true;
 }
 
 /** Whether the program may write a buffer now: a dynamic one, or one it holds locked. @param {any} buffer */
@@ -294,6 +290,7 @@ export const noStrips = ()=>({ from: 0, to: 0, restarts: false });
 export function forgetStrips(buffer, offset, size){
     const { strips } = buffer;
     ringTally.on && ringTally.locked(buffer);
+    TURNED.times += (buffer.usage & DYNAMIC) === 0 ? 1 : 0;
     if (offset < strips.to && (size === 0 || offset + size > strips.from))
     {
         strips.from = 0;

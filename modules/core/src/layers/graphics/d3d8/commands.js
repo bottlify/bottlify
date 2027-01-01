@@ -512,7 +512,9 @@ export function commandSet(slots, table){
      *     next with a 2 undoes, made only before a call that is made; null makes all
      * @param {{ take: (slot: number, words: Int32Array, at: number, length: number,
      *     run: { objects: readonly any[], next: number }) => boolean, settle: () => boolean,
-     *     endRun: () => void, taken: () => number, drew: () => void,
+     *     endRun: (objects?: readonly any[]) => void, taken: () => number,
+     *     before: (slot: number, run: { objects: readonly any[], next: number }) => void,
+     *     played: (draws: boolean, run: { next: number }) => void,
      *     walk: (words: Int32Array) => import('../remote/ring-walk.js').WalkRoom | null }
      *     | null} [owed]  takes the records of states of a device that
      *     only records (`owed-states.js`): true for one whose call is not to be made
@@ -535,7 +537,7 @@ export function commandSet(slots, table){
         }
         finally
         {
-            owed?.endRun();
+            owed?.endRun(run.objects);
             running--;
             counts?.end();
             // Nothing is kept of the records past the run, nor of its objects.
@@ -682,6 +684,7 @@ export function commandSet(slots, table){
                 near.copy(at + ARGS, entry.kept ? entry.args
                     : Math.min(length - ARGS, own.length), own);
             }
+            walk !== null && /** @type {any} */ (owed).before(slot, run);
             // A traced run shows each call as it is made.
             if (owed !== null && (traced.limit === 0
                 ? owed.take(slot, own, args, length - ARGS, run) : owed.settle()))
@@ -736,10 +739,7 @@ export function commandSet(slots, table){
             {
                 refused(/** @type {string} */ (names.get(entry)), /** @type {number} */ (hr) >>> 0);
             }
-            if (walk !== null && entry.draws === true)
-            {
-                /** @type {any} */ (owed).drew();
-            }
+            walk !== null && /** @type {any} */ (owed).played(entry.draws === true, run);
             at = (resume < 0 ? at + length : resume) | 0;
             resume = -1;
         }

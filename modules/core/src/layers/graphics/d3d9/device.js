@@ -95,7 +95,7 @@ import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import {
-    createIndexRanges, nothingToTell, reportDynamicReads, reportProcessorReads,
+    createIndexRanges, tellKnown, reportDynamicReads, reportProcessorReads,
 } from '../d3d8/drawn.js';
 import { DeviceBuffer } from '../d3d8/device-buffer.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -734,7 +734,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
  * @property {(device: any, guest: any, model: any, ...args: any[]) => number} [processRecorded]
  *     Optional synchronous vertex processor for a device recording for a worker.
- * @property {(buffer: any, at: number) => { low: number, high: number } | null} [sentAround]
+ * @property {(buffer: any, at: number) => { low: number, high: number } | null} [sentFrom]
  *     the bytes of a dynamic buffer around one that `drawsFrom` or an unlock told of since they
  *     were written
  * @property {(words: number) => import('../remote/ring-walk.js').WalkRoom} [walkRoom]
@@ -782,7 +782,7 @@ export function createDirect3D9(options = {}){
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, sentAround, walkRoom, drawReads, updatesFrom, takesSources, leftStorage,
+        drawsFrom, sentFrom, walkRoom, drawReads, updatesFrom, takesSources, leftStorage,
         redirtied, rectangleBump,
         drawsNothing,
         processRecorded, extendedVertexFloats,
@@ -799,7 +799,7 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, sentAround, walkRoom, drawReads, updatesFrom, takesSources, leftStorage,
+        drawsFrom, sentFrom, walkRoom, drawReads, updatesFrom, takesSources, leftStorage,
         redirtied, rectangleBump,
         drawsNothing,
         processRecorded, extendedVertexFloats,
@@ -2229,17 +2229,20 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * What `drawnStreams` answers, filled again on each draw: the reader
      * (`reportDynamicReads`) is done with it before the draw returns.
      *
-     * @type {{ buffer: any, offset: number, stride: number, whole: boolean }[]}
+     * @type {{ index: number, buffer: any, offset: number, stride: number,
+     *     whole: boolean }[]}
      */
     const drawn = [];
-    /** @type {{ buffer: any, offset: number, stride: number, whole: boolean }[]} */
+    /** @type {{ index: number, buffer: any, offset: number, stride: number,
+     *     whole: boolean }[]} */
     const drawnSlots = [];
 
     /**
      * The streams a draw reads, for `drawsFrom`: those its declaration names,
      * or stream zero's for a vertex format.
      *
-     * @returns {{ buffer: any, offset: number, stride: number, whole: boolean }[]}
+     * @returns {{ index: number, buffer: any, offset: number, stride: number,
+     *     whole: boolean }[]}
      */
     const drawnStreams = ()=>{
         const elements = vertexDeclaration.declaration?.elements;
@@ -2263,7 +2266,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             if (bound?.buffer)
             {
                 const entry = drawnSlots[filled]
-                    ??= { buffer: null, offset: 0, stride: 0, whole: false };
+                    ??= { index: 0, buffer: null, offset: 0, stride: 0, whole: false };
+                entry.index = index;
                 entry.buffer = bound.buffer;
                 entry.offset = bound.offset;
                 entry.stride = bound.stride;
@@ -6014,14 +6018,18 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 [`Set${stage}ShaderConstantI`, [ints.length / 4, 4, 'ints']],
                 [`Set${stage}ShaderConstantB`, [bools.length, 1, 'words']]])),
         refusedCommand, ['SetVertexShader', 'SetRenderTarget', 'SetDepthStencilSurface'],
-        { room: services.walkRoom, alike(){
+        { room: services.walkRoom, known(of){
             if (checkMixed || (streamBias(false) ?? DRAWS_NOTHING) < 0)
             {
                 return false;
             }
-            nothingToTell(services.sentAround, drawnStreams(), indices, renderStates);
-            return true;
-        } });
+            const drawn = drawnStreams();
+            const elements = vertexDeclaration.fvf === 0
+                ? vertexDeclaration.declaration?.elements : undefined;
+            (elements && streamsRead.get(elements) || STREAM_ZERO).forEach(of.reads);
+            return tellKnown(services.sentFrom, drawn, indices, renderStates, of);
+        },
+        moves: ()=>bindingMoves + streams.moves });
     }
     return device;
 }

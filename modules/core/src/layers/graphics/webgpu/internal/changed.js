@@ -569,72 +569,76 @@ const askUnasked = (tracked, first, last, asked)=>{
     }
 };
 
-/** How many pages on either side of a draw's first byte are looked at for what was sent. */
-const AROUND = 64;
-/** What `sentAround` found: of no more than one buffer, read before the next. */
+/** How many pages past a draw's first byte are looked at for what was sent: a program that
+ * appends draws what comes next. */
+const AHEAD = 16;
+/** Past a buffer's beginning and its end: words, as a number past them is an object each time. */
+export const BEFORE_ALL = -0x80000000, AFTER_ALL = 0x7fffffff;
+/** What `sentFrom` found: of no more than one buffer, read before the next. */
 export const SENT = { low: 0, high: 0 };
 
 /**
- * The bytes around `at` of which none was written and not sent, into `SENT`: from `low` up to
- * `high`, the same where that byte waits; past the buffer's ends where they reach them, since a
- * draw that names more is cut there.
+ * The bytes from about `at` on of which none was written and not sent, into `SENT`: from `low` up
+ * to `high`, the same where that byte waits; past the buffer's ends where they reach them, since a
+ * draw that names more is cut there. With `at` below 0 it is the whole buffer or none of it.
  *
  * @param {Parameters<typeof takeWritten>[0]} tracked @param {number} length
  * @param {number} at @param {PageMarks} asked  as `writtenSpans` has it
  */
-export function sentAround(tracked, length, at, asked){
+export function sentFrom(tracked, length, at, asked){
     const { dirty, parts } = tracked;
     const { first: home, place, count } = dirty;
-    /** @param {number} page  of the buffer's, by number in it */
-    const startOf = page=>(page << 12) - place;
-    const here = place + at >>> 12;
-    const first = Math.max(0, here - AROUND);
-    const last = Math.min(count - 1, here + AROUND);
-    SENT.low = SENT.high = at;
-    if (at < 0 || at >= length)
+    SENT.low = SENT.high = 0;
+    if (at < 0 || dirty.size === 0)
+    {
+        // Nothing waits that is known of: the rest is asked about, once a run.
+        dirty.size === 0 && askUnasked(tracked, home, home + count - 1, asked);
+        if (dirty.size === 0)
+        {
+            SENT.low = BEFORE_ALL;
+            SENT.high = AFTER_ALL;
+        }
+        if (at < 0 || dirty.size === 0)
+        {
+            return;
+        }
+    }
+    const here = home + (place + at >>> 12);
+    const last = Math.min(home + count - 1, here + AHEAD);
+    if (at >= length)
     {
         return;
     }
-    askUnasked(tracked, home + first, home + last, asked);
+    askUnasked(tracked, here, last, asked);
+    /** @param {number} page */
+    const startOf = page=>(page - home << 12) - place;
     let high = at;
-    for (let page = here; page <= last && high === Math.max(at, startOf(page)); page++)
+    for (let page = here; page >= 0 && high === Math.max(at, startOf(page));)
     {
-        high = dirty.has(home + page) ? partEnd(parts?.of(home + page), high)
-            : startOf(page + 1);
+        if (dirty.has(page))
+        {
+            high = partEnd(parts?.of(page), high);
+            page = page < last ? page + 1 : -1;
+            continue;
+        }
+        page = dirty.find(page, last, true);
+        high = startOf(page < 0 ? last + 1 : page);
     }
-    if (high === at)
-    {
-        return;
-    }
-    let low = at;
-    for (let page = here; page >= first && (page === here || low === startOf(page + 1)); page--)
-    {
-        low = dirty.has(home + page) ? partStart(parts?.of(home + page), low) : startOf(page);
-    }
-    SENT.low = low <= 0 ? -Infinity : low;
-    SENT.high = high >= length ? Infinity : high;
+    const low = dirty.has(here) ? at : startOf(here);
+    SENT.low = low <= 0 ? BEFORE_ALL : low;
+    SENT.high = high >= length ? AFTER_ALL : high;
 }
 
 /** Where the part that holds byte `at` ends, or `at`. @param {PageParts | undefined} parts
  * @param {number} at */
 const partEnd = (parts, at)=>{
-    for (let k = 0; parts !== undefined && k < parts.count; k += 2)
+    const held = parts === undefined ? 0 : parts.count;
+    for (let k = 0; k < held; k += 2)
     {
-        if (parts.ends[k] <= at && at < parts.ends[k + 1])
+        const { ends } = /** @type {PageParts} */ (parts);
+        if (ends[k] <= at && at < ends[k + 1])
         {
-            return parts.ends[k + 1];
-        }
-    }
-    return at;
-};
-/** Where the part that holds the bytes up to `at`, or `at` itself, begins, or `at`.
- * @param {PageParts | undefined} parts @param {number} at */
-const partStart = (parts, at)=>{
-    for (let k = 0; parts !== undefined && k < parts.count; k += 2)
-    {
-        if (parts.ends[k] <= at && at <= parts.ends[k + 1])
-        {
-            return parts.ends[k];
+            return ends[k + 1];
         }
     }
     return at;

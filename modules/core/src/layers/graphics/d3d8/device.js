@@ -58,7 +58,7 @@ import { STAGE_COUNT, createRenderer } from './render.js';
 import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, samePlane,
     writeLight, writeMaterial } from './state-values.js';
 import {
-    createIndexRanges, nothingToTell, reportDynamicReads, reportProcessorReads,
+    createIndexRanges, tellKnown, reportDynamicReads, reportProcessorReads,
 } from './drawn.js';
 import { DeviceBuffer } from './device-buffer.js';
 import { BOUND } from '../seam/block.js';
@@ -366,7 +366,7 @@ function isTransformType(type){
  *     waits.
  * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
- * @property {(buffer: any, at: number) => { low: number, high: number } | null} [sentAround]
+ * @property {(buffer: any, at: number) => { low: number, high: number } | null} [sentFrom]
  *     the bytes of a dynamic buffer around one that `drawsFrom` or an unlock told of since they
  *     were written
  * @property {(words: number) => import('../remote/ring-walk.js').WalkRoom} [walkRoom]
@@ -496,7 +496,7 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
-        sentAround, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
+        sentFrom, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
         readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
@@ -510,7 +510,7 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
-        sentAround, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
+        sentFrom, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
         readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
@@ -1247,7 +1247,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         {
             return existing;
         }
-        const record = { buffer: null, stride: 0 };
+        const record = { index, buffer: null, stride: 0 };
         streams.set(index, record);
         streamRecords.push(record);
         return record;
@@ -4000,14 +4000,15 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         owed = createOwedStates(D3D8_COMMANDS, ringDevice, {
             SetVertexShaderConstant: [vertexConstants.floats.length / 4, 4],
             SetPixelShaderConstant: [pixelConstants.floats.length / 4, 4],
-        }, refusedCommand, [], { room: services.walkRoom, alike(){
+        }, refusedCommand, [], { room: services.walkRoom, known(of){
             if (!stream(0).buffer)
             {
                 return false;
             }
-            nothingToTell(services.sentAround, streamRecords, indices, renderStates);
-            return true;
-        } });
+            streamRecords.forEach(({ index, buffer })=>buffer && of.reads(index));
+            return tellKnown(services.sentFrom, streamRecords, indices, renderStates, of);
+        },
+        moves: ()=>bindingMoves });
     }
     return device;
 }

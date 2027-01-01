@@ -13,13 +13,24 @@ import { WALK_32, WALK_64 } from './walk.bytes.js';
 
 /** The room's head, by word (`lib.rs`). */
 export const ROOM = Object.freeze({ FIT: 0, TAKEN: 1, PASSED: 2, OWING: 3, MARKS: 4, VALUES: 5,
-    SLOTS: 6, TURN: 7, INDEXED: 8, LOW: 9, HIGH: 10, INDEX_LOW: 11, INDEX_HIGH: 12, WORDS: 16 });
+    SLOTS: 6, TURN: 7, MASK: 8, RUN: 9, KEPT: 10, OBJECTS: 11, BOUND: 12, TABLE: 13, PLACES: 14,
+    WORDS: 16 });
+/** The places a program binds at, and the words of one. */
+export const PLACE = Object.freeze({ STREAMS: 16, INDICES: 16, DECLARATION: 17, VERTEX_SHADER: 18,
+    PIXEL_SHADER: 19, TEXTURES: 20, COUNT: 36, OWED: 0, POINTER: 1, ONE: 2, TWO: 3, SIZE: 4,
+    /** What is owed at the declaration's is a vertex format. */
+    FORMAT: -1 });
+/** The table of what is known by a pointer: an entry's words, how many there are, and how many
+ * are looked through from a pointer's own. */
+export const ENTRY = Object.freeze({ KEY: 0, STAMP: 1, LOW: 2, HIGH: 3, MAY: 4, SIZE: 8, BITS: 9,
+    PROBES: 8 });
 /** An area's words. */
 export const AREA = Object.freeze({ FIRST: 0, SECOND: 1, WORDS: 2, FROM: 3, UNIT: 4, LOW: 5,
     HIGH: 6, SIZE: 8 });
 /** How a command is taken, in the low byte of its slot's word. */
 export const HOW = Object.freeze({ PLAYED: 0, STATE: 1, PAIR: 2, TRANSFORM: 3, CONSTANTS: 4,
-    BESIDE: 5, DRAW: 6, INDEXED: 7 });
+    BESIDE: 5, DRAW: 6, INDEXED: 7, UNFIT: 8, STREAM: 9, INDICES: 10, TEXTURE: 11, BIND: 12,
+    FORMAT: 13 });
 /** A mark of a state: owed, or one never laid. */
 export const MARK = Object.freeze({ OWED: 1, AT_ONCE: 2 });
 

@@ -10,22 +10,22 @@
  * over the last ones of the same state, and `settle` makes the calls owed, one a state, before
  * anything that may read them. What a draw reads here (a clear's scissor) is made at once.
  *
- * The walk in Rust (`remote/ring-walk.js`) lays them too, in the same room, and passes over a draw
- * that tells the device nothing new: one after a draw that was played, its streams, indices,
- * declaration and targets as they were, none of its buffers with a byte written and not sent. What
- * wrote them is asked once a run: whatever a record of the ring needs was stored before the run
- * began, and a thread that writes while it is played races its own draw.
+ * The walk in Rust (`remote/ring-walk.js`) lays them too, in the same room, and the bindings beside,
+ * and passes over a draw that tells the device nothing: what it reads is in buffers known to have
+ * no byte written and not sent, its target drawn into since it was set. What wrote a buffer is
+ * asked once a run: whatever a record of the ring needs was stored before the run began, and a
+ * thread that writes while it is played races its own draw.
  *
- * Textures are owed to the end of the run alone: a device keeps a texture bound alive past the
+ * Bindings are owed to the end of the run alone: a device keeps a texture bound alive past the
  * program's last Release, and none comes within a run (`HeldBindings`).
  */
 
 import { keptNumber } from '../../../system/kept-numbers.js';
 import { D3DRS } from './constants.js';
 import { D3DRS as D3DRS9 } from '../d3d9/constants.js';
-import { AREA, HOW, MARK, ROOM } from '../remote/ring-walk.js';
+import { AREA, ENTRY, HOW, MARK, PLACE, ROOM } from '../remote/ring-walk.js';
 import { vectorAt } from './commands.js';
-import { ALIKE } from './drawn.js';
+import { TURNED } from './drawn.js';
 
 /** The matrices laid: the types under this many, and the four worlds after. */
 const TRANSFORMS = 32;
@@ -39,16 +39,22 @@ const AT_ONCE = [D3DRS.FILLMODE, D3DRS.SHADEMODE, D3DRS9.SCISSORTESTENABLE];
 const { STATE, PAIR, TRANSFORM, CONSTANTS } = HOW;
 const TEXTURE = 16;
 /** Of `ASIDE`, those after which a draw reads here what it read before. */
-const BESIDE = Object.freeze(['SetPixelShader', 'SetMaterial', 'SetLight', 'LightEnable',
-    'SetClipPlane', 'SetViewport', 'SetScissorRect', 'SetTexture', 'Clear', 'BeginScene',
-    'EndScene']);
+const BESIDE = Object.freeze(['SetMaterial', 'SetLight', 'LightEnable', 'SetClipPlane',
+    'SetViewport', 'SetScissorRect', 'Clear', 'BeginScene', 'EndScene', 'SetPixelShader']);
+/** Those after which the next draw is made: its target has nothing drawn, or its vertices are
+ * read otherwise. */
+const UNFIT = Object.freeze(['SetRenderTarget', 'SetDepthStencilSurface', 'SetVertexShader']);
+/** What Direct3D 9 binds by one argument, and where. */
+const BOUND_9 = Object.freeze({ SetVertexDeclaration: PLACE.DECLARATION,
+    SetVertexShader: PLACE.VERTEX_SHADER, SetPixelShader: PLACE.PIXEL_SHADER });
+/** The stamps of what lasts past a run: no run's. */
+const KEPT_FROM = -0x80000000;
+const TABLE_WORDS = ENTRY.SIZE << ENTRY.BITS;
 
 /** A command's slots, past the last of a version's (`commandSlot`). */
 const SLOTS = 256;
 /** Where no state of an area is owed: above every one. */
 const NONE_LOW = 0x7fffffff;
-/** @param {number} count */
-const within = count=>Math.max(-NONE_LOW, Math.min(NONE_LOW, count));
 
 /** The stages a texture is laid for; the displacement map's and the vertex samplers' are made. */
 const STAGES = 16;
@@ -79,8 +85,10 @@ const ASIDE = Object.freeze(['SetStreamSource', 'SetIndices', 'SetStreamSourceFr
  * @param {(name: string, hr: number) => void} refused  told a call the device refused
  * @param {readonly string[]} [besides]  commands aside in this version alone
  * @param {{ room?: (words: number) => import('../remote/ring-walk.js').WalkRoom,
- *     alike?: () => boolean }} [walked]  `room`: where the walk in Rust reaches it, `alike`:
- *     finds what the next draws may be with nothing new for the device (`ALIKE`), if any may
+ *     known?: (of: Parameters<typeof import('./drawn.js').tellKnown>[4]) => boolean,
+ *     moves?: () => number }} [walked]  `room`: where the walk in Rust reaches it; `known`: what
+ *     the draw just made lets the next ones be known by (`tellKnown`); `moves`: how often the
+ *     device's streams or indices were bound
  */
 export function createOwedStates(set, device, constants, refused, besides = [], walked = {}){
     /** @type {Area[]} */
@@ -109,36 +117,52 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
     }
     area('SetTexture', TEXTURE, 0, 0, 0);
     const areasAt = ROOM.WORDS + SLOTS;
-    const marksAt = areasAt + areas.length * AREA.SIZE;
+    const placesAt = areasAt + areas.length * AREA.SIZE;
+    const tableAt = placesAt + PLACE.COUNT * PLACE.SIZE;
+    const marksAt = tableAt + (walked.room ? TABLE_WORDS : 0);
     const valuesAt = marksAt + Math.ceil(unit / 4);
     const lies = walked.room?.(valuesAt + from) ?? null;
     /** The room, which the walk reads and writes by the same numbers. */
     const room = lies?.words ?? new Int32Array(valuesAt + from);
     const values = room.subarray(valuesAt);
     const unsigned = new Uint32Array(values.buffer, values.byteOffset, values.length);
+    const unsignedRoom = new Uint32Array(room.buffer, room.byteOffset, room.length);
+    room[ROOM.RUN] = 1;
+    room[ROOM.KEPT] = KEPT_FROM;
     /** What each state is (`MARK`). */
     const owed = new Uint8Array(room.buffer, room.byteOffset + marksAt * 4, unit);
     room[ROOM.MARKS] = (lies?.at ?? 0) + marksAt;
     room[ROOM.VALUES] = (lies?.at ?? 0) + valuesAt;
     room[ROOM.SLOTS] = SLOTS;
+    room[ROOM.PLACES] = placesAt;
+    room[ROOM.TABLE] = tableAt;
     AT_ONCE.forEach(state=>{
         owed[areas[0].unit + state] = MARK.AT_ONCE;
     });
     /** By a command's slot, what is laid of it, and whether it is made with nothing settled. */
     const laid = /** @type {(Area | undefined)[]} */ ([]);
     const aside = new Uint8Array(SLOTS);
-    room[ROOM.WORDS + set.commandSlot('DrawPrimitive')] = HOW.DRAW;
-    room[ROOM.WORDS + set.commandSlot('DrawIndexedPrimitive')] = HOW.INDEXED;
-    [...BESIDE, ...besides.filter(name=>name === 'SetVertexShader')].forEach(name=>{
-        room[ROOM.WORDS + set.commandSlot(name)] = HOW.BESIDE;
-    });
+    const nine = set.commandSlot('SetFVF') > 2;
+    /** @param {string} name @param {number} how @param {number} [of] */
+    const takenAs = (name, how, of = 0)=>{
+        room[ROOM.WORDS + set.commandSlot(name)] = how | of << 8;
+    };
+    takenAs('DrawPrimitive', HOW.DRAW);
+    takenAs('DrawIndexedPrimitive', HOW.INDEXED);
+    BESIDE.forEach(name=>takenAs(name, HOW.BESIDE));
+    UNFIT.forEach(name=>takenAs(name, HOW.UNFIT));
+    takenAs('SetStreamSource', HOW.STREAM, nine ? 1 : 0);
+    takenAs('SetIndices', HOW.INDICES, nine ? 0 : 1);
+    takenAs('SetTexture', HOW.TEXTURE);
+    if (nine)
+    {
+        takenAs('SetFVF', HOW.FORMAT);
+        Object.entries(BOUND_9).forEach(([name, place])=>takenAs(name, HOW.BIND, place));
+    }
     areas.forEach((one, k)=>{
         one.at = areasAt + k * AREA.SIZE;
         room.set([one.first, one.second, one.words, one.from, one.unit, NONE_LOW], one.at);
-        if (one.how !== TEXTURE)
-        {
-            room[ROOM.WORDS + set.commandSlot(one.name)] = one.how | one.at << 8;
-        }
+        one.how !== TEXTURE && takenAs(one.name, one.how, one.at);
     });
     // The slot of a name the version has not.
     room[ROOM.WORDS + 2] = HOW.PLAYED;
@@ -166,6 +190,114 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
             }
         }
     };
+
+    /**
+     * Makes the bindings the walk laid, each the last at its place.
+     *
+     * @param {readonly any[]} objects  what the run's records name
+     */
+    const settleBound = objects=>{
+        room[ROOM.BOUND] = 0;
+        for (let place = 0; place < PLACE.COUNT; place++)
+        {
+            const at = placesAt + place * PLACE.SIZE;
+            const which = room[at + PLACE.OWED];
+            if (which === 0)
+            {
+                continue;
+            }
+            room[at + PLACE.OWED] = 0;
+            const object = objects[which - 1];
+            const one = room[at + PLACE.ONE];
+            if (place < PLACE.STREAMS)
+            {
+                const stride = keptNumber(unsignedRoom, at + PLACE.TWO);
+                tell('SetStreamSource', nine ? device.SetStreamSource(place, object,
+                    keptNumber(unsignedRoom, at + PLACE.ONE), stride)
+                    : device.SetStreamSource(place, object, stride));
+            }
+            else if (place >= PLACE.TEXTURES)
+            {
+                tell('SetTexture', device.SetTexture(place - PLACE.TEXTURES, object));
+            }
+            else
+            {
+                settleOnly(place, which, object, one);
+            }
+        }
+    };
+    /** @param {number} place  one there is one of @param {number} which @param {any} object
+     * @param {number} one */
+    const settleOnly = (place, which, object, one)=>{
+        switch (place)
+        {
+            case PLACE.INDICES:
+                tell('SetIndices', nine ? device.SetIndices(object)
+                    : device.SetIndices(object, one >>> 0));
+                break;
+            case PLACE.DECLARATION:
+                which === PLACE.FORMAT ? tell('SetFVF', device.SetFVF(one >>> 0))
+                    : tell('SetVertexDeclaration', device.SetVertexDeclaration(object));
+                break;
+            case PLACE.VERTEX_SHADER:
+                tell('SetVertexShader', device.SetVertexShader(object));
+                break;
+            default:
+                tell('SetPixelShader', device.SetPixelShader(object));
+        }
+    };
+    /** What is known by a pointer, kept while its stamp stands. @param {number} pointer
+     * @param {number} low @param {number} high @param {number} may @param {boolean} lasts */
+    const know = (pointer, low, high, may, lasts)=>{
+        if (pointer === 0)
+        {
+            return;
+        }
+        const from = Math.imul(pointer, 0x9e3779b1) >>> 32 - ENTRY.BITS;
+        let into = -1;
+        for (let probe = 0; probe < ENTRY.PROBES; probe++)
+        {
+            const at = tableAt + (from + probe & (1 << ENTRY.BITS) - 1) * ENTRY.SIZE;
+            const stamp = room[at + ENTRY.STAMP];
+            if (room[at + ENTRY.KEY] === pointer)
+            {
+                into = at;
+                break;
+            }
+            if (into < 0 && stamp !== room[ROOM.RUN] && stamp !== room[ROOM.KEPT])
+            {
+                into = at;
+            }
+        }
+        into = into < 0 ? tableAt + from * ENTRY.SIZE : into;
+        room[into + ENTRY.KEY] = pointer;
+        room[into + ENTRY.STAMP] = room[lasts ? ROOM.KEPT : ROOM.RUN];
+        room[into + ENTRY.LOW] = low;
+        room[into + ENTRY.HIGH] = high;
+        room[into + ENTRY.MAY] = may;
+    };
+    /** @param {number} place */
+    const pointerAt = place=>room[placesAt + place * PLACE.SIZE + PLACE.POINTER];
+    /** What a draw that was made lets the next be known by (`tellKnown`). */
+    const KNOWN = {
+        /** A stream the declaration reads, whatever is bound there. @param {number} index */
+        reads(index){
+            room[ROOM.MASK] |= 1 << index;
+        },
+        /** @param {number} index @param {{ low: number, high: number }} sent
+         * @param {boolean} lasts */
+        stream(index, { low, high }, lasts){
+            know(pointerAt(index), low, high, 0, lasts);
+        },
+        /** @param {{ low: number, high: number }} sent @param {boolean} lasts
+         * @param {number} size @param {boolean} strips */
+        indices({ low, high }, lasts, size, strips){
+            know(pointerAt(PLACE.INDICES), low, high, size << 1 | (strips ? 1 : 0),
+                lasts);
+        },
+    };
+    let turned = -1;
+    let moves = -1;
 
     /** @param {Area} one @param {number} state  its number in the area */
     const settleOne = ({ name, how, second, words, from: start, kind }, state)=>{
@@ -338,9 +470,12 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         return known;
     };
     return { take, settle,
-        endRun(){
-            room[ROOM.FIT] = room[ROOM.INDEXED] = 0;
+        /** @param {readonly any[]} [objects]  what the run's records name */
+        endRun(objects){
+            room[ROOM.FIT] = 0;
+            room[ROOM.BOUND] !== 0 && objects && settleBound(objects);
             settleTextures();
+            moves = walked.moves?.() ?? -1;
         },
         /**
          * The walk for a run whose records lie in `words`, or null where it does not reach them:
@@ -349,18 +484,54 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
          * @param {Int32Array} words
          */
         walk(words){
-            room[ROOM.FIT] = room[ROOM.INDEXED] = 0;
-            return reaches(words.buffer) ? lies : null;
+            if (lies === null || !reaches(words.buffer))
+            {
+                return null;
+            }
+            room[ROOM.FIT] = room[ROOM.OBJECTS] = 0;
+            room[ROOM.RUN] = room[ROOM.RUN] + 1 & 0x7fffffff;
+            if (turned !== TURNED.times)
+            {
+                turned = TURNED.times;
+                room[ROOM.KEPT] = KEPT_FROM | room[ROOM.KEPT] + 1;
+            }
+            if (moves !== walked.moves?.())
+            {
+                // Bound since by a call of its own, whose pointer is not known here.
+                for (let place = 0; place <= PLACE.INDICES; place++)
+                {
+                    room[placesAt + place * PLACE.SIZE + PLACE.POINTER] = 0;
+                }
+            }
+            return lies;
         },
-        /** A draw was made. */
-        drew(){
-            const any = walked.alike?.() === true;
-            room[ROOM.FIT] = any ? ALIKE.types : 0;
-            room[ROOM.INDEXED] = any ? ALIKE.indexed : 0;
-            room[ROOM.LOW] = within(ALIKE.low);
-            room[ROOM.HIGH] = within(ALIKE.high);
-            room[ROOM.INDEX_LOW] = within(ALIKE.indexLow);
-            room[ROOM.INDEX_HIGH] = within(ALIKE.indexHigh);
+        /**
+         * Before a record the walk told is played: what it may read is settled, and the run is at
+         * the object it names.
+         *
+         * @param {number} slot @param {{ objects: readonly any[], next: number }} run
+         */
+        before(slot, run){
+            run.next = room[ROOM.OBJECTS];
+            if (room[ROOM.BOUND] !== 0 && room[ROOM.WORDS + slot] !== HOW.BESIDE)
+            {
+                settleBound(run.objects);
+            }
+        },
+        /**
+         * It was played.
+         *
+         * @param {boolean} draws @param {{ next: number }} run
+         */
+        played(draws, run){
+            room[ROOM.OBJECTS] = run.next;
+            if (draws)
+            {
+                room[ROOM.MASK] = 0;
+                room[ROOM.FIT] = walked.known?.(KNOWN) === true ? 1 : 0;
+                // What a declaration has read of the streams is so wherever it is set.
+                know(pointerAt(PLACE.DECLARATION), room[ROOM.MASK], 0, 0, true);
+            }
         },
         /** Records the walk took so far, and the draws of them. */
         taken: ()=>room[ROOM.TAKEN],

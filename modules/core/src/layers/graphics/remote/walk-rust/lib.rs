@@ -4,11 +4,12 @@
  * See LICENSE for details
  */
 
-//! The walk of a Direct3D 8 or 9 device's command ring on the thread that records it. A state is
-//! laid over the last of its kind, a draw that tells the recording device nothing new is passed
-//! over, and the first record it has to play is told. `d3d8/owed-states.js` makes the room this
-//! works in, lays a state alike where the ring does not lie together, and is the reference.
-//! Places are the numbers of 32-bit words in the run's memory, which may be of 64-bit addresses.
+//! The walk of a Direct3D 8 or 9 device's command ring on the thread that records it. A state and
+//! a binding are laid over the last of their kind, a draw that tells the recording device nothing
+//! new is passed over, and the first record it has to play is told. `d3d8/owed-states.js` makes
+//! the room this works in and what is owed there, and lays the states alike where the ring does
+//! not lie together. Places are the numbers of 32-bit words in the run's memory, which may be of
+//! 64-bit addresses; within the room, from its first.
 
 #![no_std]
 
@@ -19,11 +20,11 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}
 }
 
-/// The room's head. FIT: the primitives, a bit a D3DPT, of which the next draw reads what the last
-/// one played did, with nothing of it written since, where its vertices are within LOW up to HIGH;
-/// INDEXED, the same of one by indices within INDEX_LOW up to INDEX_HIGH. TAKEN: records not to be
-/// played, PASSED: the draws of them. OWING: a state is owed. Then where the marks begin and the
-/// values, and how many slots have a word.
+/// The room's head. FIT: the last draw played drew, with the states, the target and what it reads
+/// of a declaration (MASK, a bit a stream) as they are now. TAKEN: records not to be played, PASSED:
+/// the draws of them. OWING: a state is owed, BOUND: a binding. Where the marks, the values, the
+/// places and the table begin, and how many slots have a word. RUN and KEPT: the stamps of an entry
+/// that stands. OBJECTS: of those the run's records name, the next.
 const FIT: u32 = 0;
 const TAKEN: u32 = 1;
 const PASSED: u32 = 2;
@@ -31,11 +32,40 @@ const OWING: u32 = 3;
 const MARKS: u32 = 4;
 const VALUES: u32 = 5;
 const SLOTS: u32 = 6;
-const FIT_INDEXED: u32 = 8;
-/// Each with its HIGH after it.
-const LOW_VERTEX: u32 = 9;
-const LOW_INDEX: u32 = 11;
+const MASK: u32 = 8;
+const RUN: u32 = 9;
+const KEPT: u32 = 10;
+const OBJECTS: u32 = 11;
+const BOUND: u32 = 12;
+const TABLE: u32 = 13;
+const PLACES: u32 = 14;
 const HEAD: u32 = 16;
+
+/// A place a program binds at: OWED, the object's number in the run and 1, or FORMAT for a vertex
+/// format; its pointer; and the arguments beside. The streams are first, and then these.
+const OWED_AT: u32 = 0;
+const POINTER: u32 = 1;
+const BESIDE_1: u32 = 2;
+const BESIDE_2: u32 = 3;
+const PLACE: u32 = 4;
+const STREAMS: u32 = 16;
+const INDICES_AT: u32 = 16;
+const DECLARATION_AT: u32 = 17;
+const TEXTURES_AT: u32 = 20;
+const TEXTURES: u32 = 16;
+const FORMAT_OWED: u32 = u32::MAX;
+
+/// An entry of the table, by a pointer: of a buffer, the bytes from LOW up to HIGH of which none
+/// waits to be sent, and whether a strip may be drawn by them; of a declaration, the streams it
+/// reads. It stands while its stamp does.
+const KEY: u32 = 0;
+const STAMP: u32 = 1;
+const LOW_BYTE: u32 = 2;
+const HIGH_BYTE: u32 = 3;
+const MAY: u32 = 4;
+const ENTRY: u32 = 8;
+const ENTRY_BITS: u32 = 9;
+const PROBES: u32 = 8;
 
 /// An area's words: how many first and second arguments it is laid for, the words of a state,
 /// where its first value and its first mark are, and the states owed, from LOW up to HIGH.
@@ -47,7 +77,9 @@ const UNIT: u32 = 4;
 const LOW: u32 = 5;
 const HIGH: u32 = 6;
 
-/// What a slot's word says in its low byte; the rest is its area's place in the room.
+/// What a slot's word says in its low byte; the rest is its area's place in the room, a binding's
+/// place, or 1 where a stream has an offset and the indices a base vertex. PLAYED: it may write a
+/// buffer and bind another, so what is known of either stands no more.
 const PLAYED: u32 = 0;
 const STATE: u32 = 1;
 const PAIR: u32 = 2;
@@ -58,6 +90,18 @@ const BESIDE: u32 = 5;
 /// A draw: of vertices, and by indices.
 const DRAW: u32 = 6;
 const INDEXED: u32 = 7;
+/// Played, and the next draw has to be.
+const UNFIT: u32 = 8;
+const STREAM: u32 = 9;
+const INDICES: u32 = 10;
+const TEXTURE: u32 = 11;
+const BIND: u32 = 12;
+const FORMAT: u32 = 13;
+
+/// D3DPT_LINELIST and D3DPT_TRIANGLELIST, and the strips of both, a bit each: a fan and points
+/// may have the processor read a buffer.
+const LISTS: u32 = 1 << 2 | 1 << 4;
+const STRIPS: u32 = 1 << 3 | 1 << 5;
 
 /// A mark: owed, or a state never laid, as a draw here reads it.
 const OWED: u8 = 1;
@@ -149,26 +193,155 @@ unsafe fn signed(at: u32) -> i64 {
     word(at) as i32 as i64
 }
 
-/// Whether a draw tells the recording device nothing the last one it played did not. Its last
-/// argument is how many primitives, the one before the first vertex or index; the vertices a draw
-/// by indices says it names are no bound of those it does.
+/// The table's entry of a pointer that stands, or 0.
 #[inline(always)]
-unsafe fn alike(room: u32, how: u32, args: u32, length: u32) -> bool {
-    let (fit, low) = if how == DRAW { (FIT, LOW_VERTEX) } else { (FIT_INDEXED, LOW_INDEX) };
-    let fit = word(room + fit);
+unsafe fn known(room: u32, pointer: u32) -> u32 {
+    if pointer == 0 {
+        return 0;
+    }
+    let from = pointer.wrapping_mul(0x9E37_79B1) >> (32 - ENTRY_BITS);
+    for probe in 0..PROBES {
+        let entry = room + word(room + TABLE) + (from + probe & ((1 << ENTRY_BITS) - 1)) * ENTRY;
+        if word(entry + KEY) == pointer {
+            let stamp = word(entry + STAMP);
+            return if stamp == word(room + RUN) || stamp == word(room + KEPT) { entry } else { 0 };
+        }
+    }
+    0
+}
+
+/// Whether bytes `from` up to `to` of an entry's buffer were all sent.
+#[inline(always)]
+unsafe fn sent(entry: u32, from: i64, to: i64) -> bool {
+    let (low, high) = (signed(entry + LOW_BYTE), signed(entry + HIGH_BYTE));
+    (low == i32::MIN as i64 || from >= low) && (high == i32::MAX as i64 || to <= high)
+}
+
+/// Whether a draw tells the recording device nothing: every buffer it reads is known, with none of
+/// what it may read of it waiting to be sent. Its last argument is how many primitives, the one
+/// before its first vertex or index. A draw by indices may name any vertex, whatever it says.
+#[inline(always)]
+unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> bool {
     let kind = word(args);
-    if fit == 0 || length < 3 || kind > 31 || fit >> kind & 1 == 0 {
+    if word(room + FIT) == 0 || length < 3 || kind > 31 || (LISTS | STRIPS) >> kind & 1 == 0 {
         return false;
     }
     let primitives = word(args + length - 1) as i64;
+    let first = word(args + length - 2) as i64;
     let corners = match kind {
         2 => primitives * 2,
         3 => primitives + 1,
         4 => primitives * 3,
         _ => primitives + 2,
     };
-    let first = word(args + length - 2) as i64;
-    first >= signed(room + low) && first + corners <= signed(room + low + 1)
+    let places = room + word(room + PLACES);
+    if how == INDEXED {
+        let entry = known(room, word(places + INDICES_AT * PLACE + POINTER));
+        if entry == 0 {
+            return false;
+        }
+        // Twice the size of an index and, in its lowest bit, whether strips may be.
+        let may = word(entry + MAY);
+        let size = (may >> 1) as i64;
+        if may & 1 == 0 && STRIPS >> kind & 1 == 1
+            || !sent(entry, first * size, (first + corners) * size)
+        {
+            return false;
+        }
+    }
+    let mut mask = word(room + MASK);
+    while mask != 0 {
+        let place = places + mask.trailing_zeros() * PLACE;
+        mask &= mask - 1;
+        let entry = known(room, word(place + POINTER));
+        let (offset, stride) = (word(place + BESIDE_1), word(place + BESIDE_2));
+        // A stride of whole words and an offset of them is one any draw can be folded into.
+        if entry == 0 || stride == 0 || (offset | stride) & 3 != 0 {
+            return false;
+        }
+        let whole = signed(entry + LOW_BYTE) == i32::MIN as i64
+            && signed(entry + HIGH_BYTE) == i32::MAX as i64;
+        if !whole {
+            let from = offset as i64 + first * stride as i64;
+            if how == INDEXED || !sent(entry, from, from + corners * stride as i64) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// A binding laid at its place.
+#[inline(always)]
+unsafe fn bind(room: u32, place: u32, pointer: u32, one: u32, two: u32) {
+    let at = room + word(room + PLACES) + place * PLACE;
+    let object = word(room + OBJECTS) + 1;
+    put(room + OBJECTS, object);
+    put(at + OWED_AT, object);
+    put(at + POINTER, pointer);
+    put(at + BESIDE_1, one);
+    put(at + BESIDE_2, two);
+    put(room + BOUND, 1);
+}
+
+/// Lays what a record binds; false for one that is to be played.
+#[inline(always)]
+unsafe fn lay_binding(room: u32, how: u32, of: u32, args: u32, length: u32) -> bool {
+    match how {
+        STREAM => {
+            let at = word(args);
+            let pointer = word(args + 1);
+            if at >= STREAMS {
+                return false;
+            }
+            // None leaves the offset and the stride of the last.
+            if pointer == 0 || length < 3 + of {
+                put(room + word(room + PLACES) + at * PLACE + POINTER, 0);
+                return false;
+            }
+            bind(room, at, pointer, if of == 1 { word(args + 2) } else { 0 }, word(args + 2 + of));
+            if of == 0 {
+                // Direct3D 8 tells of every stream there is.
+                put(room + MASK, word(room + MASK) | 1 << at);
+            }
+        }
+        INDICES => bind(room, INDICES_AT, word(args), if of == 1 { word(args + 1) } else { 0 }, 0),
+        TEXTURE => {
+            if word(args) >= TEXTURES {
+                return false;
+            }
+            bind(room, TEXTURES_AT + word(args), word(args + 1), 0, 0);
+        }
+        BIND => {
+            if of == DECLARATION_AT {
+                let pointer = word(args);
+                if pointer == 0 {
+                    return false;
+                }
+                let entry = known(room, pointer);
+                if entry == 0 {
+                    put(room + FIT, 0);
+                } else {
+                    put(room + MASK, word(entry + LOW_BYTE));
+                }
+            }
+            bind(room, of, word(args), 0, 0);
+        }
+        _ => {
+            let format = word(args);
+            // None changes nothing, and one with no position is refused.
+            if format & 0xe == 0 {
+                return false;
+            }
+            let at = room + word(room + PLACES) + DECLARATION_AT * PLACE;
+            put(at + OWED_AT, FORMAT_OWED);
+            put(at + POINTER, 0);
+            put(at + BESIDE_1, format);
+            put(room + BOUND, 1);
+            put(room + MASK, 1);
+        }
+    }
+    true
 }
 
 /// The place of the first record from `at` the device has to play, or `end`. One that is no whole
@@ -187,22 +360,30 @@ pub unsafe extern "C" fn next(room: u32, mut at: u32, end: u32) -> u32 {
         }
         let code = word(room + HEAD + slot);
         let how = code & 0xff;
+        let (args, rest) = (at + ARGS, length - ARGS);
         let taken = match how {
-            PLAYED => false,
             BESIDE => return at,
+            UNFIT => false,
             DRAW | INDEXED => {
-                if !alike(room, how, at + ARGS, length - ARGS) {
+                if !nothing_new(room, how, args, rest) {
                     return at;
                 }
                 put(room + PASSED, word(room + PASSED).wrapping_add(1));
                 true
             }
-            STATE..=CONSTANTS => lay(room, room + (code >> 8), how, at + ARGS, length - ARGS),
-            _ => false,
+            STATE..=CONSTANTS => lay(room, room + (code >> 8), how, args, rest),
+            STREAM..=FORMAT => lay_binding(room, how, code >> 8, args, rest),
+            _ => {
+                debug_assert!(how == PLAYED);
+                put(room + RUN, word(room + RUN).wrapping_add(1) & 0x7fff_ffff);
+                for place in 0..=INDICES_AT {
+                    put(room + word(room + PLACES) + place * PLACE + POINTER, 0);
+                }
+                false
+            }
         };
         if !taken {
             put(room + FIT, 0);
-            put(room + FIT_INDEXED, 0);
             return at;
         }
         put(room + TAKEN, word(room + TAKEN).wrapping_add(1));

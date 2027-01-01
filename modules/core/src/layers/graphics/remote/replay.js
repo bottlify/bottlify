@@ -28,7 +28,7 @@ import {
     OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend, isCounted,
 } from './wire.js';
 import {
-    SENT, WRITTEN_SPANS, pageMarksOf, sentAround, writtenSpans,
+    SENT, WRITTEN_SPANS, pageMarksOf, sentFrom, writtenSpans,
 } from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
@@ -667,7 +667,7 @@ const ORIGIN = performance.timeOrigin;
  *     read: (address: number, length: number) => void,
  *     redirtied: (texture: any, base: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => boolean,
- *     sentAround: (buffer: any, at: number) => { low: number, high: number } | null,
+ *     sentFrom: (buffer: any, at: number) => { low: number, high: number } | null,
  *     playedFirst: () => void, unplaced: (address: number) => void,
  *     moved: (buffer: any) => void,
  *     claimAtEnd: (address: number, length: number) => void,
@@ -3758,8 +3758,8 @@ export function createRecording(options){
             joinLast(sent, before);
             return fed;
         },
-        // The bytes of it around one that a draw of this run may read with none to send.
-        sentAround(buffer, at){
+        // The bytes of it from one on that a draw of this run may read with none to send.
+        sentFrom(buffer, at){
             if (runNow === 0 || typeof buffer?.base !== 'number' || checking() !== null)
             {
                 return null;
@@ -3770,7 +3770,7 @@ export function createRecording(options){
             {
                 return null;
             }
-            sentAround(/** @type {any} */ (sent), sent.length, at, asked);
+            sentFrom(/** @type {any} */ (sent), sent.length, at, asked);
             return SENT;
         },
         moved(buffer){
