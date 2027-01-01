@@ -157,6 +157,26 @@ the width costs the 32-bit road anything, the number is shown before the step la
 5. **The worker reads the guest's ring itself.** A call that crosses says after which place of the
    ring it comes. The second writing goes.
 
+## How the graphics thread waits
+
+Each sleep of it today is a promise (`lookAsync`, `sleptAsync` of Cellar's bell), as it has to come
+back to the browser's loop for what the GPU tells. That is half of the way to no garbage, and a turn of
+the loop for every run of records. In wasm a thread sleeps by `memory.atomic.wait32` and makes nothing.
+
+What does need the loop, by what the code asks for (not counted in a game yet):
+
+- **a picture shown from a canvas of the worker's**: the browser takes it as the task ends, so one turn a
+  frame shown, at the least;
+- the GPU done with a frame (`onSubmittedWorkDone`), which the frames on their way are counted by;
+- bytes read back (`mapAsync`): a lock of the back buffer waits for that turn;
+- a pipeline made aside, an error, the device lost.
+
+So: **within a frame the thread sleeps in wasm**, on the ring's word; it goes back to the loop after
+`show`, and while something is asked of the GPU that only the loop tells. Where a read is under way it
+may not sleep in wasm at all, or the program waits for ever: that is the case to have a test first. How
+often a frame needs the loop in Call of Duty 4 and Warcraft 3 is to be counted before it is built, and
+the bell is Cellar's, so the form is its keeper's to settle.
+
 ## Gates
 
 - `replay-contract.itest.js` and `frames-contract-9-*`: each step a way of its own beside those there,
