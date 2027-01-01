@@ -281,16 +281,13 @@ export function liveDumpOf(worker, control){
         },
         /**
          * Leaves out a part of the GPU's work from now on, '' none of it: what the frame time
-         * loses is what that part costs (`remote/divide-draws.js` has the names).
+         * loses is what that part costs (`remote/divide-draws.js` has the names). Refused where the
+         * build has no such switch.
          *
          * @param {string} [name]
          */
-        divide: (name = '')=>{
-            if (!worker)
-            {
-                throw new Error('divide: this run draws without a graphics worker');
-            }
-            debug({ divide: name });
+        divide: async(name = '')=>{
+            await request({ divide: name });
             return name;
         },
         dumped: ()=>last,

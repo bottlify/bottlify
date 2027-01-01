@@ -57,15 +57,18 @@ export function samplerScenes(device, ram, base, rust){
         ok(texture.UnlockRect(i));
         rust.uploadTexture(814, i, bytes, lock.Pitch);
     }
-    /** @param {string} name */
-    function scene(name, { lod = 0, min = 1, mip = 1, max = 0, explicit = false, bound = true }){
+    /** @param {string} name @param {any} asked */
+    function scene(name, asked){
+        const { lod = 0, min = 1, mip = 1, max = 0, explicit = false, bound = true,
+            bias = 0 } = /** @type {any} */ (asked);
         const id = bound ? 814 : 0;
         const shader = explicit ? 813 : 812;
         return { ...frame(name, record('SetFVF', 0x102), record('SetVertexShader', 811),
             record('SetPixelShader', shader), record('SetTexture', 0, id),
             state(1, 3), state(2, 3), state(5, 1), state(6, min), state(7, mip), state(9, max),
-            state(10, 4), draw, record('SetTexture', 0, 0), record('SetPixelShader', 0),
-            record('SetVertexShader', 0)), ids: [811, shader, id, 0, 0, 0],
+            state(10, 4), state(8, word(bias)), draw, state(8, 0), record('SetTexture', 0, 0),
+            record('SetPixelShader', 0), record('SetVertexShader', 0)),
+        ids: [811, shader, id, 0, 0, 0],
         objects: [vertex.shader, explicit ? level.shader : sample.shader,
             bound ? texture : null, null, null, null],
         prepare(){
@@ -92,6 +95,9 @@ export function samplerScenes(device, ram, base, rust){
     return [scene('lod-implicit', { lod: 1 }), scene('lod-explicit', { lod: 1, explicit: true }),
         scene('lod-maxmip', { max: 2 }), scene('lod-no-mips', { max: 2, lod: 1, mip: 0 }),
         scene('lod-no-aniso', { min: 3, mip: 0 }), scene('unbound-sampler', { bound: false }),
+        // A read of its own level takes it from a far part of the picture: 5 is past the last.
+        ...[1, 2, 5].flatMap(bias=>[scene('bias-implicit-' + bias, { bias: bias + 3 }),
+            scene('bias-explicit-' + bias, { bias, explicit: true })]),
         fixed('fixed-mip-level', { max: 2, lod: 1 }),
         fixed('fixed-no-mip', { max: 2, lod: 1, mip: 0 }),
         fixed('fixed-mip-bias', { bias: 6 }),

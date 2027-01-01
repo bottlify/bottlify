@@ -3844,3 +3844,9 @@ What is left: a program that looks up every name there is, as GLEW does, is draw
 whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
 shader the Rust refuses is a loss in the journal. Stands in for the front end of GLSL in Rust, and
 goes when that compiles all JavaScript does. *2027-01-01.*
+
+**A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
+the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
+pixel shader, and the renderer in JavaScript does. The pixel's constants carry the bias in Rust; the
+vertex's have no place for one yet, and no program met so far sets one on the samplers of a vertex
+shader (257 to 260). It stands until the vertex constants carry it. *2027-01-01.*

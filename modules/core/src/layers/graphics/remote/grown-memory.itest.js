@@ -115,7 +115,7 @@ const READERS = {
         const attached = await attachGraphicsWorker(over.run, worker);
         attached.link.tell('graphics', 'open', [{ frames: 'none' }]);
         const cache = await openRunCache({ memory: over.run.arena, sweepMs: Infinity });
-        await lendBackend(attached, cache);
+        await lendBackend(attached, cache, 'a bottle');
         const { channel, prefix } = /** @type {any} */ (cache.serve(OWNS_NAMES.d3d9));
         return {
             link: attached.link,

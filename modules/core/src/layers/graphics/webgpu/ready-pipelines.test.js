@@ -1,0 +1,114 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createFakeDevice } from './internal/checked-device.fixture.js';
+import { readyPipelines } from './ready-pipelines.js';
+
+/** One run: a device, and what asks it for pipelines as a renderer does. @param {any} [options] */
+function run(options){
+    const gpu = createFakeDevice();
+    const { device } = gpu;
+    const ready = readyPipelines(device, { now: ()=>0, turn: async()=>{}, ...options });
+    const groups = device.createBindGroupLayout({ label: 'group', entries: [
+        { binding: 0, visibility: 3, buffer: { hasDynamicOffset: true } }] });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [groups] });
+    const asked = (/** @type {number} */ colour, /** @type {any} */ over = {})=>{
+        const code = `@vertex fn v() -> @builtin(position) vec4f { return vec4f(0.0); }
+            @fragment fn f() -> @location(0) vec4f { return vec4f(${colour}.0); }`;
+        const module = device.createShaderModule({ label: `shader ${Math.random()}`, code });
+        return { label: `pipeline ${Math.random()}`, layout,
+            vertex: { module, entryPoint: 'v', buffers: [{ arrayStride: 16, attributes: [
+                { shaderLocation: 0, offset: 0, format: 'float32x4' }] }], constants: undefined },
+            fragment: { module, entryPoint: 'f', targets: [{ format: 'bgra8unorm' }] },
+            primitive: { topology: 'triangle-list' }, ...over };
+    };
+    return { gpu, device, ready, asked, made: ()=>gpu.count('createRenderPipeline') };
+}
+
+test('a pipeline the last run asked for is made while this one loads, and handed over', async()=>{
+    const first = run();
+    for (const colour of [1, 2, 3])
+    {
+        first.device.createRenderPipeline(first.asked(colour));
+    }
+    const kept = first.ready.kept();
+    assert.ok(kept);
+    assert.equal(first.ready.kept(), null, 'nothing new to keep');
+
+    const second = run();
+    await second.ready.begin(kept);
+    const before = second.made();
+    assert.equal(before, 3);
+    const [one, again] = [2, 2].map(colour=>
+        second.device.createRenderPipeline(second.asked(colour)));
+    assert.equal(one, again);
+    assert.equal(await second.device.createRenderPipelineAsync(second.asked(3)),
+        second.device.createRenderPipeline(second.asked(3)));
+    assert.equal(second.made(), before, 'none was made in the asking');
+    // And another is made as ever: by another state, and by another text.
+    second.device.createRenderPipeline(second.asked(2, { primitive: { topology: 'line-list' } }));
+    second.device.createRenderPipeline(second.asked(7));
+    assert.equal(second.made(), before + 2);
+    const { asked, ready } = second.ready.figures();
+    assert.deepEqual([asked, ready], [6, 4]);
+    assert.deepEqual([...first.gpu.errors, ...second.gpu.errors], []);
+});
+
+test('a pipeline asked for before its turn is not waited for, and its recipe is kept', async()=>{
+    const first = run();
+    [1, 2, 3].forEach(colour=>first.device.createRenderPipeline(first.asked(colour)));
+    const second = run();
+    second.device.createRenderPipeline(second.asked(1));
+    const all = second.ready.begin(first.ready.kept());
+    second.device.createRenderPipeline(second.asked(3));
+    await all;
+    const third = run();
+    await third.ready.begin(second.ready.kept());
+    [1, 2, 3].forEach(colour=>third.device.createRenderPipeline(third.asked(colour)));
+    assert.equal(third.ready.figures().ready, 3);
+});
+
+test('what is kept has a limit, and goes after two runs that did not ask for it', async()=>{
+    const first = run({ most: { pipelines: 2, text: 1 << 20 } });
+    [1, 2, 3, 1].forEach(colour=>first.device.createRenderPipeline(first.asked(colour)));
+    const second = run();
+    await second.ready.begin(first.ready.kept());
+    [3, 1, 2].forEach(colour=>second.device.createRenderPipeline(second.asked(colour)));
+    assert.equal(second.ready.figures().ready, 2);
+    // Runs of another level of the program: what is not asked for is made for one of them more.
+    let kept = second.ready.kept();
+    for (const made of [4, 4, 1, 1])
+    {
+        const next = run();
+        await next.ready.begin(kept);
+        next.device.createRenderPipeline(next.asked(9));
+        assert.equal(next.made(), made);
+        kept = next.ready.kept();
+    }
+    const little = run({ most: { pipelines: 9, text: 300 } });
+    [1, 2, 3].forEach(colour=>little.device.createRenderPipeline(little.asked(colour)));
+    little.ready.kept();
+    assert.equal(little.ready.figures().kept, 1);
+});
+
+test('a body of no use and a pipeline the device refuses are nothing to the program', async()=>{
+    const first = run();
+    first.device.createRenderPipeline(first.asked(1));
+    const kept = first.ready.kept() ?? new Uint8Array();
+    for (const bad of [null, new Uint8Array(3), kept.subarray(0, 90),
+        new TextEncoder().encode('{"format":99}')])
+    {
+        await run().ready.begin(bad);
+    }
+    const text = new TextDecoder().decode(kept).replace('bgra8unorm', 'no-such-format');
+    const second = run();
+    await second.ready.begin(new TextEncoder().encode(text));
+    assert.equal(second.ready.figures().refused, 1);
+    second.device.createRenderPipeline(second.asked(1));
+    assert.equal(second.ready.figures().ready, 0);
+});

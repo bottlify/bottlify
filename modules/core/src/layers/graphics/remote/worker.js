@@ -98,6 +98,7 @@ import { deviceLoss } from '../webgpu/loss.js';
 import { trackDevice } from '../webgpu/ledger.js';
 import { countWork } from '../webgpu/internal/gpu-work.js';
 import { divideDraws } from './divide-draws.js';
+import { readyPipelines } from '../webgpu/ready-pipelines.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
@@ -227,6 +228,21 @@ export function serveGraphics(scope, deps){
     /** What plays each API's roots, loaded as one is first asked for. */
     const apis = createParts('graphics worker: the API', PLAYED_APIS);
     const inRust = createParts('graphics worker: the API in Rust', rustParts);
+    /** The pipelines of the bottle's last run, made while this one loads
+     * (`webgpu/ready-pipelines.js`). @type {ReturnType<typeof readyPipelines> | null} */
+    let ready = null;
+    /** Where they are kept, and under what: a device of other features is asked for others.
+     * @type {import('../../cache/module.js').CacheSpace | null} */
+    let pipelinesKept = null;
+    let featuresOf = '';
+    /** Once there are both the device and the cache. */
+    const beginReady = ()=>{
+        if (ready && pipelinesKept)
+        {
+            void ready.begin(pipelinesKept.with(featuresOf, body=>body.slice(), { wait: true })
+                ?? null);
+        }
+    };
     /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
      * @type {ReturnType<typeof divideDraws> | null} */
     let divide = null;
@@ -860,6 +876,11 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
+        ready = readyPipelines(device, { keep: bytes=>{
+            pipelinesKept?.put(featuresOf, bytes);
+        } });
+        featuresOf = `of ${[...device.features ?? []].sort().join()}`;
+        beginReady();
         divide = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? divideDraws(device) : null;
         const unwatched = watchDevice(device, name=>{
             for (let k = 0; k < watches.length; k++)
@@ -1251,6 +1272,7 @@ export function serveGraphics(scope, deps){
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 // cold: for a report.
                 drawnBy: [...drawnBy].map(([what, roots])=>`${what}: ${roots}`).join(', '),
+                readyPipelines: ready?.figures() ?? null,
                 rustSpent: (inRust.has(api) ? inRust.get(api).spentLine?.() : null) ?? null,
                 work: workDone && `${screenOn.figures()?.shown ?? 0} frames shown, ${workDone()}`,
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
@@ -1406,7 +1428,8 @@ export function serveGraphics(scope, deps){
     const rangeAt = ({ at, length })=>new Uint8Array(
         bufferReaching(/** @type {WebAssembly.Memory} */ (runMemory), at + length), at, length);
 
-    /** @param {{ at: number, length: number, prefix: string, root: number }} cache */
+    /** @param {{ at: number, length: number, prefix: string, root: number,
+     *     bottle?: string }} cache */
     const cacheAt = cache=>({
         shared: { memory: /** @type {WebAssembly.Memory} */ (runMemory), root: cache.root },
         channel: rangeAt(cache), prefix: cache.prefix,
@@ -1426,6 +1449,14 @@ export function serveGraphics(scope, deps){
                 cache: data.cache && cacheAt(data.cache) }, group);
         },
     });
+
+    /** Every root of a family gone, one whose renderer is still coming once it has come: it can
+     * be ended only then. @param {Family} group */
+    const ended = async group=>{
+        await Promise.all(group.pending);
+        [...group.ends].forEach(end=>end());
+        await Promise.all(group.pending);
+    };
 
     /** What this side answers on the run's link (`handlers.graphics`). */
     const answers = {
@@ -1469,6 +1500,8 @@ export function serveGraphics(scope, deps){
             letGoHeld();
             backendCache?.close();
             backendCache = channelSpace(space, space, { pages: runPages });
+            pipelinesKept = backendCache.named(`pipelines/${cache.bottle}`, { disk: 'kept' });
+            beginReady();
         },
         ...controls(own),
         ...screenOn.answers,
@@ -1502,12 +1535,7 @@ export function serveGraphics(scope, deps){
                 link.close();
                 await serving;
                 await link.whenReleased();
-                await Promise.all(group.pending);
-                for (const end of group.ends)
-                {
-                    end();
-                }
-                await Promise.all(group.pending);
+                await ended(group);
             } });
             if (lostWith)
             {
@@ -1568,7 +1596,12 @@ export function serveGraphics(scope, deps){
             }
             if ('divide' in data)
             {
-                divide?.(String(data.divide ?? ''));
+                if (divide === null)
+                {
+                    throw new Error('divide: a build for diagnostics alone divides the GPU\'s work,'
+                        + ' once its device is open');
+                }
+                divide(String(data.divide ?? ''));
             }
             if ('skipShader' in data)
             {
@@ -1711,12 +1744,13 @@ export function serveGraphics(scope, deps){
          */
         async leave(){
             await Promise.all([...clients.keys()].map(id=>answers.forget(id)));
-            [...own.ends].forEach(end=>end());
-            await Promise.all(own.pending);
+            await ended(own);
             const canvasHere = await screenOn.leave();
             const { device } = await (opened ?? NO_DEVICE).catch(()=>NOTHING_OPENED);
             close();
             letGoHeld();
+            ready?.close();
+            pipelinesKept = null;
             backendCache?.close();
             backendCache = null;
             deaf();
@@ -1738,6 +1772,8 @@ export function serveGraphics(scope, deps){
         },
         /** The roots open now, over every way in. */
         roots: ()=>rootsOpen,
+        /** The last run's pipelines made and handed over (`readyPipelines`). */
+        ready: ()=>ready?.figures() ?? null,
         /** What the backend's scratches hold in the run's cache. */
         scratch: ()=>backendRooms.figures(),
         /**

@@ -1235,11 +1235,12 @@ test('the backend joins the cache by place on the graphics link', async t=>{
     const answer = lendBackend(linked.link, {
         join: ()=>({ shared: { memory: run.memory, root: 1234 } }),
         serve: ()=>({ channel, prefix }),
-    });
+    }, 'a bottle');
     linked.worker.pump();
     linked.link.link.pump();
     assert.deepEqual(await answer, { prefix });
-    assert.deepEqual(linked.said, [['backend', { root: 1234, at, length: 4096, prefix }]]);
+    assert.deepEqual(linked.said, [['backend', { root: 1234, at, length: 4096, prefix,
+        bottle: 'a bottle' }]]);
 });
 
 // A frame a time: what a copy into the frame texture is handed is made with the texture, and

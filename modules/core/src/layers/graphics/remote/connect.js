@@ -333,15 +333,16 @@ function cachePlace(joined, { channel, prefix }){
  * @param {WorkerLink} worker
  * @param {{ join: import('../../cache/module.js').Join,
  *     serve: import('../../cache/module.js').Serve }} cache
+ * @param {string} bottle  whose pipelines are kept there for its next run
  */
-export async function lendBackend(worker, cache){
+export async function lendBackend(worker, cache, bottle){
     const served = cache.serve('scratch');
     const joined = served && cache.join();
     if (!served || !joined)
     {
         return null;
     }
-    await worker.link.call('graphics', 'backend', [cachePlace(joined, served)]);
+    await worker.link.call('graphics', 'backend', [{ ...cachePlace(joined, served), bottle }]);
     return { prefix: served.prefix };
 }
 
