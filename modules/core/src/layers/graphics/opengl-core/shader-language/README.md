@@ -1,0 +1,36 @@
+# The OpenGL Shading Language in Rust
+
+GLSL 1.10 to 4.60: a shader's text checked and made a tree, shaders linked into a program, a
+stage of the program written as WGSL. It knows no OpenGL state, no WebGPU and no JavaScript.
+
+| file | what it is |
+| --- | --- |
+| `preprocess.rs` | the strings of a shader into tokens: directives, macros |
+| `parse.rs`, `tree.rs` | the grammar, and the tree as written: names are names |
+| `versions.rs`, `types.rs`, `builtins.rs`, `catalog.rs` | what each version, profile and extension has |
+| `check.rs`, `expressions.rs`, `qualifiers.rs`, `fold.rs` | the rules of meaning, which make the tree a `Shader` |
+| `shader.rs` | a checked shader: names resolved, types given, conversions and constants explicit |
+| `layout.rs` | std140 and std430 |
+| `link.rs`, `feedback.rs` | shaders made a `Program`: stages, what passes between them, uniforms with their places |
+| `wgsl*.rs` | a writer of a `Program`'s stage: WGSL, without the entry point, which is the renderer's |
+| `heap.rs` | memory for all of it, from the run's |
+| `gate.rs`, `gate.*.js`, `random.fixture.js`, `corpus.json.gz` | the gate |
+
+`mod.rs` has the entry, `compile`, then `link::link` and `wgsl::write`. The vertex and the
+fragment stage link and are written; the checker takes the other stages, the linker and the
+writer do not yet.
+
+**The caller gives the stack.** What walks a shader recurses: `mod.rs` refuses one nested deeper
+than `DEPTH`, and that deep it takes up to 1 MB (`STACK`).
+
+**The gate.** The JavaScript in `../../opengl/glsl-*.js` is the reference: logs, attributes,
+uniforms and the WGSL itself are the same text. After a change here:
+
+```sh
+node modules/core/scripts/build-shader-language.mjs
+cd modules/core && node --import ../cork/src/testing/workspace.preload.js --test \
+    "src/layers/graphics/opengl-core/shader-language/*.itest.js"
+```
+
+`tools/generators/glsl-corpus.mjs` gathers the corpus again when a test of OpenGL brings a shader,
+`tools/generators/glsl-functions.mjs` writes `catalog.rs` from the specification.
