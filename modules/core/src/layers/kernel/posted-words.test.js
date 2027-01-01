@@ -103,11 +103,11 @@ function play(seed, late){
         one.id === id) ?? null, undefined, ()=>posts);
     // As the kernel's `placeWords` has them.
     const room = (SEMAPHORES - EVENTS) / 4 + SLOTS * 2;
-    const placedTables = placeWords(testRun, 4 + room, 'posted');
+    const placedTables = placeWords(testRun, 5 + room, 'posted');
     const tables = placedTables.at / 4;
     wordsAt(placedTables).fill(0).set([(ram.at + HANDLES) / 4, (ram.at + EVENTS) / 4, EVENTS,
-        tables + 4]);
-    table.pin({ from: EVENTS, at: (ram.at + EVENTS) / 4, places: tables + 4, count: room });
+        tables + 5, room]);
+    table.pin({ from: EVENTS, at: (ram.at + EVENTS) / 4, places: tables + 5, count: room });
     table.attach(SyncKind.EVENT, EVENTS, SLOTS);
     table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
     table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);

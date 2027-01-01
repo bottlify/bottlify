@@ -23,11 +23,15 @@ const EVENT: u32 = 2;
 const SEMAPHORE: u32 = 1;
 
 /// Where things lie, by word: the handles' words, the objects' words and which address of the
-/// program's the first of those is at, and the place of each that is waited for.
+/// program's the first of those is at, the place of each that is waited for, and how many they are.
 const HANDLES: u32 = 0;
 const WORDS: u32 = 1;
 const FROM: u32 = 2;
 const PLACES: u32 = 3;
+const COUNT: u32 = 4;
+/// What a handle's word says its object is, in its two lowest bits.
+const EVENT_TAG: u32 = 1;
+const SEMAPHORE_TAG: u32 = 3;
 
 /// Past an object's queue in its place: how often it was set or released here, for who watches it.
 const MOVED: u32 = 5;
@@ -72,20 +76,26 @@ pub unsafe extern "C" fn posts_take(ring: u32, tables: u32, woken: u32) -> u32 {
             continue;
         }
         let said = get(get(tables + HANDLES) + handle / 4);
-        let index = ((said & !3) - get(tables + FROM)) / 4;
-        let state = shared(get(tables + WORDS) + index);
-        if kind == EVENT {
-            state.fetch_or(SIGNALLED, SeqCst);
-        } else {
-            // Into the count before it is off what is posted: who reads one and then the other
-            // misses it in neither.
-            state.fetch_add(amount * ONE, SeqCst);
-            shared(ring + OUT).fetch_sub(amount, SeqCst);
+        let index = (said & !3).wrapping_sub(get(tables + FROM)) / 4;
+        let tag = if kind == EVENT { EVENT_TAG } else { SEMAPHORE_TAG };
+        // A handle closed as its call was being posted names nothing now, or another object.
+        if said & 3 == tag && index < get(tables + COUNT) {
+            let at = get(tables + WORDS) + index;
+            if kind == EVENT {
+                shared(at).fetch_or(SIGNALLED, SeqCst);
+            } else if shared(at).load(SeqCst) / ONE + amount <= get(at + 1) {
+                shared(at).fetch_add(amount * ONE, SeqCst);
+            }
+            let place = get(get(tables + PLACES) + index);
+            if place != 0 {
+                super::count(place + MOVED);
+                released(woken, place);
+            }
         }
-        let place = get(get(tables + PLACES) + index);
-        if place != 0 {
-            super::count(place + MOVED);
-            released(woken, place);
+        // Into the count before it is off what is posted: who reads one and then the other misses
+        // it in neither.
+        if kind == SEMAPHORE {
+            shared(ring + OUT).fetch_sub(amount, SeqCst);
         }
         did += 1;
     }

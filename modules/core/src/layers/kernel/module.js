@@ -75,6 +75,9 @@ const slept = { deadline: 0.5, result: 0 };
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */
 const FLUSH_LOOK_MS = 20;
 
+/** Words of what the scheduler's Rust is told of the tables by (`sched-rust/posts.rs`). */
+const TABLES = 5;
+
 /**
  * Runs `look` once another executor rings the process's bell - each does at the end of every
  * slice, and an executor's state is what a look waits on - or after `EXECUTORS_WAIT_MS` at
@@ -492,12 +495,12 @@ export function createKernelModule(){
                     wordsAt >= 0 && memory.unpinRun(from, room * 4);
                     return;
                 }
-                const placed = placeWords(run, 4 + room, 'posted');
+                const placed = placeWords(run, TABLES + room, 'posted');
                 const tables = placed.at / 4;
-                const places = tables + 4;
+                const places = tables + TABLES;
                 // A place is counted from the RAM's start, and the Rust from the run's.
                 const wordAt = (/** @type {number} */ at)=>(memory.ramStart() + at) / 4;
-                wordsOf(placed).set([wordAt(handlesAt), wordAt(wordsAt), from, places]);
+                wordsOf(placed).set([wordAt(handlesAt), wordAt(wordsAt), from, places, room]);
                 words.pin({ from, at: wordAt(wordsAt), places, count: room });
                 // cold: once a process.
                 posts.takenBy((/** @type {number} */ ring)=>state.sync.takePosts(ring, tables));

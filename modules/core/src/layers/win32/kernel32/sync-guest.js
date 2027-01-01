@@ -215,11 +215,8 @@ export function WaitForSingleObjectEx({ u32, setU32, compareExchange, teb, host,
 }
 
 /**
- * A wait for any of several handles, one of them signalled already: the first such in their order
- * is taken, and its place the answer; or `NONE_HERE` for the host's. Every handle is looked at
- * before any is taken: one that names nothing, or an object with no word, makes the call the
- * host's, whatever the others say. System Shock made 57 thousand such waits in a run, and all but
- * 47 found one.
+ * A wait for any of several: the place of the first signalled, which is taken, or `NONE_HERE`.
+ * All are looked at first, as one that names nothing, or no object with a word, is the host's.
  *
  * @guestCode stdcall
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'teb' | 'pointerBytes'>} guest

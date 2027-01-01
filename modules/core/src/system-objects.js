@@ -181,6 +181,7 @@ export function objectHandlers({ table, run, wake, processes }){
             abandon(thread=>thread.scheduler === scheduler);
             holds.end();
             table.leave();
+            local?.settleAll(()=>false, []);
             local = undefined;
             usedMutex = false;
             joined = null;

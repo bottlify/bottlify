@@ -213,6 +213,10 @@ export function createWaitRows(run, left){
     const placed = (object, at)=>{
         // One's own once somebody waits for it.
         const queue = object.waiters !== NOBODY ? object.waiters : object.waiters = new Waiters();
+        if (queue.place > 0 && queue.rows !== at)
+        {
+            throw new Error('kernel: an object is waited for in two runs\' memories');
+        }
         if (queue.place === 0)
         {
             queue.rows = at;
