@@ -119,6 +119,7 @@ GPU that does nothing. What it has not is left out and counted: a line in the jo
 first met, and all of them in the report's `d3d10Lacks`, with how many times, in which frames and
 the numbers of the first. Frames are slower by it. It reads zeros for what the program maps, so
 what hangs on those bytes alone it does not see.
+A new word the core stops with needs a program in `census-words.itest.js`, which is red without it.
 
 ## The gate
 
