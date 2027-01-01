@@ -174,7 +174,8 @@ function played({ ahead = 0 } = {}){
     const buffer = createSoundBuffer({ bytes, address: SAMPLES, format, now: ()=>time,
         readClock });
     const rows = createBufferRows({ guest: /** @type {any} */ (guest), bits: 32, ticksPerMs: TICKS,
-        now: ()=>time, allocateCode: ()=>0, compareExchangeU32: compareExchange,
+        now: ()=>time, allocateCode: ()=>0, windowStands: ()=>true,
+        window: (at, length)=>new Uint8Array(memory.buffer, at, length),
         locksInGuest: ()=>true, statusOf: each=>each.status(),
         allocate: size=>{
             next += size;

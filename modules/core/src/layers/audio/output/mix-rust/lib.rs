@@ -541,6 +541,15 @@ unsafe fn decode_of(
     }
 }
 
+/// What each side of the block takes of a voice, from its words: its gain, and what that side loses
+/// of it. Where a voice is placed in space, this and its rate are what the place changes.
+#[inline(always)]
+unsafe fn sides_of(engine: u32) -> (f64, f64) {
+    let gain = get(engine + GAIN) as f64 / GAIN_SCALE;
+    let side = |cut: u32| unsafe { gain * (1.0 - get(engine + cut) as f64 / GAIN_SCALE) };
+    (side(LEFT_CUT), side(RIGHT_CUT))
+}
+
 /// A slot's frames into the block, from its position on at its step, each output frame between two
 /// input frames: while the first of them is `last` at most, the second held at `held`. What a
 /// queue carried over is its frame -1. How many it made; its position is moved on.
@@ -549,9 +558,7 @@ unsafe fn add_frames(
     device: u32, slot: u32, source: &Source, engine: u32, rate: f64, output_rate: f64, last: i64,
     held: i64, frames: u32,
 ) -> u32 {
-    let gain = get(engine + GAIN) as f64 / GAIN_SCALE;
-    let left_gain = gain * (1.0 - get(engine + LEFT_CUT) as f64 / GAIN_SCALE);
-    let right_gain = gain * (1.0 - get(engine + RIGHT_CUT) as f64 / GAIN_SCALE);
+    let (left_gain, right_gain) = sides_of(engine);
     let step = rate / output_rate;
     let decoded = word(device + FRAMES) as *mut f64;
     let left = word(device + SIDES) as *mut f32;
@@ -574,6 +581,7 @@ unsafe fn add_frames(
                 write(side, if carried { tail } else { read(side.add(2)) });
             }
         }
+        // The voice's own frames as stereo, before its gains: where an effect of its own would go.
         while made < until {
             let whole = floor(at);
             if whole > last {

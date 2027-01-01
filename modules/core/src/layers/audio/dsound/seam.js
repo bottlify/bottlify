@@ -608,8 +608,10 @@ const CALL_TEXT = {
  * @param {(buffer: any) => void} [deps.played]  Told at each Play, after the
  *        buffer is playing: where the sound device gives it its voice, so the
  *        voice starts where the cursor was put.
+ * @param {(buffer: any) => void} [deps.called]  Told before the host answers a call for a buffer,
+ *        and as one goes for good: nobody watches it from then on (`looks.js`).
  * @param {Pick<import('./buffer-rows.js').RowsHost, 'ticksPerMs' | 'allocateCode'
- *     | 'compareExchangeU32' | 'currentThread'>} [deps.clockRow]
+ *     | 'window' | 'windowStands' | 'currentThread'>} [deps.clockRow]
  *        What a buffer's cursors are answered in the
  *        guest with; left out, every call is the host's.
  * @param {() => boolean} [deps.soundDevice]  The sound device made where it is not yet:
@@ -620,7 +622,7 @@ export function createDirectSound({
     run, guest, allocate, free, now, readClock, publishInterface, signal, callGuest,
     callerThread, divergence,
     mtaUsage, clockRow = {},
-    pointerSize = 4, createInstance, played, soundDevice = ()=>true,
+    pointerSize = 4, createInstance, played, called = ()=>{}, soundDevice = ()=>true,
 })
 {
     if (guest.pointerSize !== pointerSize)
@@ -692,6 +694,7 @@ export function createDirectSound({
     const waking = methods=>Object.fromEntries(Object.entries(methods).map(([name, method])=>
         [name, (/** @type {any} */ buffer, /** @type {number[]} */ args)=>{
             awake.add(buffer);
+            called(buffer);
             rows.asked(buffer, LOOKS_AT_LOCKS.has(name), name, args);
             const answer = method(buffer, args);
             if (answer instanceof Promise)
@@ -2371,6 +2374,7 @@ export function createDirectSound({
             dropScratch(buffer);
             buffer.dispose();
             awake.delete(buffer);
+            called(buffer);
             rows.drop(buffer);
             const index = buffers.indexOf(buffer);
             if (index >= 0)
@@ -2402,9 +2406,11 @@ export function createDirectSound({
          * let back to sleep by `rest` once a look found it idle and still held: the walk's
          * own set, which may lose the buffer it stands at.
          *
-         * @returns {ReadonlySet<any>}
+         * @returns {Set<any>}
          */
         awakeBuffers: ()=>awake,
+        /** The rows the guest answers from, for who watches a buffer (`looks.js`). */
+        rows,
 
         /** A pump looked at the buffer. @param {any} buffer */
         pumped: buffer=>rows.pumped(buffer),
