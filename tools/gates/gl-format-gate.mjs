@@ -87,6 +87,10 @@ const WHOLE = /** @type {[string, number, string, number[]][]} */ ([
     ['RGBA16I', 0x8d88, '', [-32768, 32767, -7, 9]],
     ['RGBA32UI', 0x8d70, 'u', [4294967291, 16777217, 0, 12]],
     ['RGBA32I', 0x8d82, '', [-2147483647, 16777217, -1, 12]]]);
+/** Arrays by name, target, format and the rows of a layer. */
+const LAYERED = /** @type {[string, number, number, number][]} */ ([
+    ['a 1D array of RGBA16F', 0x8c18, 0x881a, 1], ['a 1D array of RGBA32F', 0x8c18, 0x8814, 1],
+    ['a 2D array of RGBA32F', 0x8c1a, 0x8814, 4]]);
 /** One texel of each: past one, below nought, between two steps of eight bits. */
 const TEXELS = [[5.5, -2.25, 0.1234, 1], [0.001, 1.5, 3.75, 0.5], [0, 1, 0.5, 0.25],
     [-0.75, 0.7, 100.5, 2]];
@@ -117,7 +121,7 @@ const FRESH = [['glBindFramebuffer', FRAMEBUFFER, 0], ['glDisable', TEXTURE_2D],
 const CLEAR = [2.5, -1.5, 0.31, 4];
 
 /** @typedef {{ name: string, calls: any[][], within: number,
- *     side?: number, words?: any, wanted: (k: number) => number[] }} Case
+ *     side?: number, count?: number, words?: any, wanted: (k: number) => number[] }} Case
  *     `wanted`: four numbers, by the texel */
 
 /** @returns {Case[]} */
@@ -201,6 +205,27 @@ export function cases(){
                 ['glGenerateMipmap', TEXTURE_2D], ['glGetTexImage', TEXTURE_2D, 1, RGBA, FLOAT,
                     { answer: 64 }]] });
     }
+    // Levels of an array's layers, which the JavaScript makes for neither of these two.
+    for (const [name, target, internal, tall] of LAYERED)
+    {
+        const at = (/** @type {number} */ layer, /** @type {number} */ k)=>layer * 10 + k - 3.5;
+        const count = SIDE * tall;
+        const given = floats(Array.from({ length: count * 2 }, (_, k)=>[0, 1, 2, 3].map(n=>
+            at(k / count | 0, k % count) + n)).flat());
+        const low = Math.max(tall / 2, 1);
+        all.push({ name: `${name}, its level made`, within: 1e-6, count: 2 * low * 2, wanted: k=>{
+            const x = k % 2, y = (k >> 1) % low;
+            const layer = Math.floor(k / (2 * low));
+            const mean = [0, 1].flatMap(dy=>[0, 1].map(dx=>at(layer, Math.min(y * 2 + dy, tall - 1)
+                * SIDE + x * 2 + dx))).reduce((sum, v)=>sum + v, 0) / 4;
+            return [0, 1, 2, 3].map(n=>mean + n);
+        }, calls: [...FRESH, ['glBindTexture', target, target === 0x8c18 ? 7 : 8],
+            ['glTexParameteri', target, 0x2801, 0x2600],
+            tall === 1 ? ['glTexImage2D', target, 0, internal, SIDE, 2, 0, RGBA, FLOAT, given]
+                : ['glTexImage3D', target, 0, internal, SIDE, tall, 2, 0, RGBA, FLOAT, given],
+            ['glGenerateMipmap', target], ['glGetTexImage', target, 1, RGBA, FLOAT,
+                { answer: 2 * low * 2 * 16 }]] });
+    }
     for (const [name, internal, sign, numbers] of WHOLE)
     {
         const clear = [`glClearBuffer${sign}iv`, 0x1800, 0, { bytes: [...new Uint8Array(
@@ -232,7 +257,7 @@ export function differing(one, bytes){
     const held = new (one.words ?? Float32Array)(new Uint8Array(bytes).buffer);
     let count = 0;
     let first = '';
-    for (let k = 0; k < (one.side ?? SIDE) ** 2; k++)
+    for (let k = 0; k < (one.count ?? (one.side ?? SIDE) ** 2); k++)
     {
         const wanted = one.wanted(k);
         const got = [...held.subarray(k * 4, k * 4 + 4)];

@@ -109,11 +109,13 @@ impl<'a> Shader<'a> {
             let target = match (texture.dim, texture.array) {
                 _ if texture.ms => (texture::MS_SLOT + texture.array as usize) as u32,
                 (Dim::Cube, false) => 1,
-                (Dim::D1, _) => 2,
+                (Dim::D1, false) => 2,
+                (Dim::D1, true) => texture::ROWS_SLOT as u32,
                 (Dim::D3, _) => 3,
                 (Dim::D2, true) => 4,
                 (Dim::Cube, true) => 5,
                 (Dim::Rect, _) => texture::RECTANGLE_SLOT as u32,
+                (Dim::Buffer, _) => texture::BUFFER_SLOT as u32,
                 _ => 0,
             };
             let compares = if texture.shadow { COMPARES } else { 0 };

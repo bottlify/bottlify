@@ -92,7 +92,7 @@ const ATTR: usize = 4880;
 const PIPE: usize = 5024;
 // The first eight units retain their shader ABI. The other eight image
 // units have state, matrices and texture-coordinate generation of their own.
-const HIGH_UNITS: usize = 264256;
+const HIGH_UNITS: usize = 264320;
 const HIGH_COLOURS: usize = HIGH_UNITS + 256;
 const HIGH_GENERATED: usize = HIGH_COLOURS + 64;
 const HIGH_TEXTURES: usize = HIGH_GENERATED + 1;
@@ -705,6 +705,9 @@ unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, us
     }
     let other = texture::numbers(s, id) != shader::numbers(word);
     if other { raster::report(s, 1 << 17, 0x1004, 0); }
+    if slot == texture::BUFFER_SLOT && !other {
+        return texture::buffer_image(s, id).map(|image| (logical, id, image));
+    }
     if fed || other || (shader::shadow(word) && !texture::holds_depth(s, id))
         || (s[PROGRAM_F] != 0 && !encoder::complete(s, id, slot == 1))
     {
@@ -2079,6 +2082,8 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             s[UNIT_TEX] = id as u32;
             emit(if update { 19 } else { 8 }, args.as_ptr(), 9, mode);
         }
+        1000 | 1008 if matches!(a, 0x8c18) || (op == 1000 && a == 0x8c19) =>
+            return texture::rows_image(s, p, op == 1008),
         1000 | 1001 => {
             if matches!(a, 0xde0 | 0x8063) { return fail(s, 0x500); }
             s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
@@ -2299,8 +2304,7 @@ pub unsafe extern "C" fn mirror(state: *mut State) {
         s[BOUND + 4 + stack + 4 * (stack > 1) as usize] = matrix::depth(s, stack) as u32;
     }
     // Dense Rust texture slots -> seam/block.js GL_TEXTURE_SLOTS.
-    // The block reserves slot 6 for 1D arrays.
-    const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10, 4];
+    const SLOTS: [usize; texture::TARGET_COUNT] = [0, 1, 3, 2, 5, 7, 8, 9, 10, 4, 6];
     for unit in 0..16 {
         for (slot, &word) in SLOTS.iter().enumerate() {
             s[BOUND + 26 + 16 * unit + word] = texture::bound_name(s, unit, slot);

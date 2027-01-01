@@ -47,7 +47,8 @@ const COMPARE_KEY = 1 << 22;
 /** The numbers a shader reads of one (`texels.rs` numbers), and what it is seen as by its
  * target's (`texture.rs` binding). */
 const NUMBERS = ['float', 'uint', 'sint'];
-const VIEWS = ['2d', 'cube', '2d', '3d', '2d-array', 'cube-array', '2d', '2d', '2d-array', '2d'];
+const DEPTHS = 3;
+const VIEWS = '2d cube 2d 3d 2d-array cube-array 2d 2d 2d-array 2d 2d-array'.split(' ');
 /** The frame of commands being made, any context's: an image that is in it has its number
  * (`inFrame`). */
 let making = 1;
@@ -663,7 +664,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             if (packed || only)
             {
                 p.setPipeline(clearPipeline(mask, only, stencil, packed));
-                p.draw(3, 1, 0, packed ? s[264244] : s[24+k]);
+                p.draw(3, 1, 0, packed ? s[264264] : s[24+k]);
             }
         }
         last = null;
@@ -793,24 +794,20 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         let made = incomplete.get(dimension + numbers);
         if (!made)
         {
-            // Opaque black, of whole numbers nought: what is sampled of a missing image.
+            // Opaque black, of whole numbers nought, a depth nought as WebGPU makes it.
             const n = dimension.startsWith('cube') ? 6 : 1;
-            const image = gpu.createTexture({ size: [1, 1, n], usage: 6,
-                format: [colourFormat, 'rgba8uint', 'rgba8sint'][numbers],
+            const [format, usage, aspect] = numbers === DEPTHS ? [depthFormat, 20, 'depth-only']
+                : [[colourFormat, 'rgba8uint', 'rgba8sint'][numbers], 6, 'all'];
+            const image = gpu.createTexture({ size: [1, 1, n], usage, format,
                 dimension: dimension === '3d' ? '3d' : '2d' });
-            const pixels = new Uint32Array(n).fill(numbers ? 0 : 0xff000000);
-            const rows = { bytesPerRow: 4, rowsPerImage: 1 };
-            queue.writeTexture({ texture: image }, pixels, rows, [1, 1, n]);
-            made = { texture: image, view: image.createView({ dimension }) };
+            numbers !== DEPTHS && queue.writeTexture({ texture: image },
+                new Uint32Array(n).fill(numbers ? 0 : 0xff000000),
+                { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, n]);
+            made = { texture: image, view: image.createView({ dimension, aspect }) };
             incomplete.set(dimension + numbers, made);
         }
         return made;
     }
-    /** @type {any} */
-    let noDepth = null;
-    /** What a missing texture is compared as: black, as `missing` has it. */
-    const missingDepth = ()=>noDepth ??= gpu.createTexture({ format: depthFormat, size: [1, 1],
-        usage: 20 }).createView({ aspect: 'depth-only' });
     /** @param {number} at @param {number} [how]  a depth compared: 1 never to 8 always */
     function sampler(at, how = 0){
         const flags = s[at];
@@ -1097,10 +1094,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             if (name === 0xffffffff)
             {
                 const deep = encoded & COMPARE_KEY;
-                const black = deep ? null : missing(into, encoded >>> 26 & 3);
-                entries.push({ binding: 1+unit*2, resource: black?.view ?? missingDepth() },
-                    { binding: 2+unit*2,
-                        resource: deep ? sampler(sampledState + unit*4, 8) : nearest() });
+                entries.push({ binding: 1+unit*2,
+                    resource: missing(into, deep ? DEPTHS : encoded >>> 26 & 3).view },
+                { binding: 2+unit*2,
+                    resource: deep ? sampler(sampledState + unit*4, 8) : nearest() });
                 continue;
             }
             const t = imageOf(name);

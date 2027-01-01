@@ -23,14 +23,6 @@ const UNIFORM_BYTES = 65536 - 4 * 4 * 128;
 /** The textures a pipeline binds (`shader.rs` TEXTURES). */
 const TEXTURES = 16;
 
-/** @param {import('./glsl-types.js').SamplerType} type @returns {string | null} */
-function leftOfSampler({ dim, array, shadow }){
-    return dim === 'Buffer' ? 'a buffer texture'
-        : array && dim === '1D' ? 'an array of 1D textures'
-            : shadow && (array || dim === 'Cube' || dim === '1D')
-                ? 'a comparison in a texture that is not a 2D one' : null;
-}
-
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
 const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
     ['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
@@ -62,14 +54,6 @@ export function leftByRust(linked, spirv = false){
         if (index === 1)
         {
             return 'a second source of blending';
-        }
-    }
-    for (const { type } of linked.samplers)
-    {
-        const left = leftOfSampler(type);
-        if (left !== null)
-        {
-            return left;
         }
     }
     let bytes = 16 * linked.storeWords;

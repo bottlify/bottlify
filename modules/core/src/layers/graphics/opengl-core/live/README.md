@@ -93,9 +93,7 @@ The remote mode retains the original transport and game-thread query model.
   * `glsl_compute.rs` dispatches a compute program with uniforms and storage blocks.
 
   A program's text is written at its first draw, in the stack the adapter gives for that
-  (`bridge.mjs` `deep`). What a program asks that is not drawn is a loss that says why: a texture
-  that is a buffer's or a 1D array one, a compared depth but a 2D one,
-  more than sixteen textures, an image, an atomic counter, a storage block that is written or ends
+  (`bridge.mjs` `deep`). What a program asks that is not drawn is a loss that says why: more than sixteen textures, an image, an atomic counter, a storage block that is written or ends
   where its buffer does, uniforms past 64 KB. Geometry and tessellation shaders are not made.
   `npm run cdp:language` holds the pixels to the JavaScript's.
 * `bridge.mjs` forwards ring records and normalises direct calls, including calls made

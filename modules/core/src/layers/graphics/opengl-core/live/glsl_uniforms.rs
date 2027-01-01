@@ -10,7 +10,7 @@
 //! A draw's uniforms are one structure: each stage's own (`wgsl::Plan`), the uniform blocks,
 //! then the vec4s the renderer's own code reads. What is before those is filled here (`fill`).
 use super::*;
-use shader_language::types::{Base, Dim, Type};
+use shader_language::types::{Base, Type};
 use shader_language::wgsl::{self, Memory, Options, Plan, StageText};
 
 /// Where a draw's uniforms lie, in words.
@@ -155,19 +155,6 @@ impl Executable {
     fn drawable(&self, text: &StageText) -> Result<(), String> {
         if !text.images.is_empty() || !text.counters.is_empty() {
             return Err("it has an image or an atomic counter".into());
-        }
-        for &k in &text.samplers {
-            let one = &self.linked.samplers[k];
-            let texture = &one.texture;
-            let flat = matches!(texture.dim, Dim::D2 | Dim::Rect) && !texture.array;
-            let known = texture.dim != Dim::Buffer
-                && !(texture.array && texture.dim == Dim::D1)
-                && (flat || !texture.shadow);
-            if !known {
-                let name = &self.linked.uniforms[one.uniform].base;
-                let ty = Type::Sampler(*texture);
-                return Err(format!("'{name}' is a {ty}, whose textures are not drawn"));
-            }
         }
         Ok(())
     }
