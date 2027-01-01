@@ -1285,3 +1285,36 @@ test('a view of what is not there stops with its kind and what it was to be of',
         { message: `object ${OTHER}, a TEXTURE_TARGET, is of nothing the core has: [${none
         },28,0,0,1,0]` });
 });
+
+test('bytes the program gives do not stay in the core, however many a frame has', async()=>{
+    const MB = 1 << 20;
+    for (const flat of [true, false])
+    {
+        const side = inRust({ features: [], unclips: false });
+        const [WIDE, BIG] = [1024, 8 * MB];
+        const whole = { ...described(DXGI_FORMAT.R8G8B8A8_UNORM, 0x28), Width: WIDE,
+            Height: WIDE, ...flat ? {} : { Depth: 4 } };
+        const bytes = new Uint8Array(WIDE * WIDE * 4 * (flat ? 1 : 4));
+        const image = { bytes, pitch: WIDE * 4, slice: WIDE * WIDE * 4 };
+        const [AT, HELD] = [OTHER, MAPPED];
+        side.texture(AT, 'large', whole, [image]);
+        side.target(SLICES, { of: AT, depth: false, desc: null, whole });
+        side.buffer(HELD, new Uint8Array(BIG), 1);
+        for (let frame = 0; frame < 3; frame++)
+        {
+            for (let times = 0; times < 4; times++)
+            {
+                // Once drawn into, or read, it is written after that.
+                play(side, record('ClearRenderTargetView', SLICES, bits(1), 0, 0, 0));
+                side.updateTexture(AT, 0, null, image);
+                side.copy(STREAM, 0, [0, 0, 0], HELD, 0,
+                    { left: 0, top: 0, front: 0, right: 16, bottom: 1, back: 1 });
+                side.update(HELD, 4, new Uint8Array(BIG - 4));
+            }
+            await side.frame();
+        }
+        const held = side.drawing.memory();
+        assert.ok(held < 8 * MB, `${held / MB} MB held after ${flat ? 'flat' : 'a volume'}`);
+        assert.deepEqual(side.gpu.errors, []);
+    }
+});
