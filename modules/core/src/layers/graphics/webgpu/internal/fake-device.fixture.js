@@ -41,7 +41,6 @@ const KEPT_FORMATS = /** @type {Record<string, number>} */ ({
     bgra8unorm: 4,
     rgba8unorm: 4,
     'bgra8unorm-srgb': 4,
-    'rgba8unorm-srgb': 4,
     r16float: 2,
     rg16float: 4,
     rgba16float: 8,

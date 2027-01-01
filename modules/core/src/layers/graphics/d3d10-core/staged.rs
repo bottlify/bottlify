@@ -23,6 +23,8 @@ pub struct Staged {
     /// What is on its way into it, and the frame the last of that is of.
     pub waits: u32,
     pub frame: u32,
+    /// The last frame that reads it once it is there.
+    pub read: u32,
 }
 
 /// Rows of bytes in the program's memory.

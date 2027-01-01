@@ -14,7 +14,7 @@ use crate::link::Pass;
 use crate::making::{Can, Pipelines, State, DEFAULT_DEPTH};
 use crate::objects::{self, Object, Program, Range, Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
 use crate::said::{cannot, Said};
-use crate::returns::{Returns, What};
+use crate::returns::{Returned, Returns, What};
 use crate::shown::Shown;
 use crate::standins::StandIns;
 use crate::table::*;
@@ -101,8 +101,6 @@ pub struct Device {
     pub said: Said,
     /// What was last read of the program's memory.
     pub taken: Vec<u8>,
-    /// What a frame that waits for its pipelines is to show.
-    ending: Option<Number>,
 }
 
 impl Device {
@@ -141,7 +139,6 @@ impl Device {
             shown: Shown::default(),
             said: Said::default(),
             taken: Vec::new(),
-            ending: None,
         }
     }
 
@@ -207,6 +204,9 @@ impl Device {
             Object::Buffer(buffer) if buffer.gpu != NONE => {
                 self.frame.leave(Kind::Buffer, buffer.gpu);
             }
+            Object::Staged(staged) if staged.waits > 0 && self.frame.holds(staged.read) => {
+                self.said.lose("a copy out of a staging resource let go of before its bytes came");
+            }
             Object::Sampler(state) => {
                 for made in state.made.into_iter().filter(|&made| made != NONE) {
                     self.frame.leave(Kind::Sampler, made);
@@ -237,9 +237,6 @@ impl Device {
 
     /// Calls of a command ring, in order, the objects in them by number. Whether each was whole.
     pub fn play(&mut self, mut records: &[u32]) -> bool {
-        if self.ending.is_some() {
-            cannot("calls given while a frame waits for its pipelines");
-        }
         while let [slot, bytes, ..] = *records {
             let length = bytes as usize / 4;
             if length < 2 || length > records.len() {
@@ -736,11 +733,11 @@ impl Device {
     // Its frames.
 
     /// The frame is whole, and `show` of it is to be seen, or none. It goes to the GPU now, or as
-    /// the last pipeline it waits for is there; no call is given till then.
+    /// the last of what it waits for is there; what is called till then is of the next.
     pub fn finish(&mut self, show: Number) {
         self.frame.end(&mut self.said);
         self.counts.resolve(&mut self.returns, &mut self.frame);
-        self.ending = Some(show);
+        self.frame.stand(show);
         self.go();
     }
     /// The same, and a back buffer is to be seen of it.
@@ -752,56 +749,64 @@ impl Device {
         };
         self.finish(show);
     }
-    pub fn waits(&self) -> bool {
-        self.ending.is_some()
-    }
     /// The bytes of a buffer asked for are there, or never will be.
     pub fn read(&mut self, buffer: Number, whether: bool) {
         self.returns.came(buffer, whether);
-        while let Some(mut one) = self.returns.next() {
-            let came = one.came == Some(true);
-            match &one.what {
-                What::Counts(draws) => {
-                    self.counts.answered(draws, &one.bytes, came, &mut self.said);
-                }
-                What::Landing(landing) => {
-                    let held = &mut self.objects[landing.number as usize];
-                    // Where one let go of lay is somebody else's.
-                    if let (true, Object::Staged(staged)) = (held.serial == landing.serial,
-                        &mut held.object)
-                    {
-                        staged.waits -= 1;
-                        if came {
-                            landing.land(&mut one.bytes);
-                        } else {
-                            self.said.lose("a read back that did not arrive leaves the staging \
-                                resource as it was");
-                        }
-                    }
-                }
-            }
-            self.returns.spare(one);
-        }
+        self.go();
     }
     /// A pipeline asked for is there, or never will be.
     pub fn compiled(&mut self, number: Number, made: bool) {
         self.pipelines.compiled(number, made, &mut self.frame);
         self.go();
     }
+    /// The frames whose turn it is, and what came back between them, each in the order of the calls.
     fn go(&mut self) {
-        let Some(show) = self.ending.filter(|_| !self.pipelines.waits()) else { return };
-        self.ending = None;
-        let gone = self.frame.run(|number| self.pipelines.refused(number));
-        self.groups.forget(&gone, &mut self.frame);
-        for one in self.returns.of_frame() {
+        loop {
+            while self.frame.ready(|number| self.pipelines.asked(number),
+                |frame| self.returns.comes_before(frame))
+            {
+                self.run();
+            }
+            let Some(one) = self.returns.next(self.frame.first_to_read()) else { return };
+            self.give(one);
+        }
+    }
+    fn run(&mut self) {
+        let refused = |number| self.pipelines.refused(number);
+        let Some((number, show, gone)) = self.frame.run(refused) else { return };
+        for one in self.returns.of_frame(number) {
             if let What::Counts(draws) = &mut one.what {
-                self.counts.drop_refused(draws, |number| self.pipelines.refused(number));
+                self.counts.drop_refused(draws, refused);
             }
         }
-        self.returns.ask();
+        self.returns.ask(number);
+        self.groups.forget(&gone, &mut self.frame);
         if show != NONE {
             show_image(show);
         }
+    }
+    /// What came back, to who asked for it.
+    fn give(&mut self, mut one: Returned) {
+        let came = one.came == Some(true);
+        match &one.what {
+            What::Counts(draws) => self.counts.answered(draws, &one.bytes, came, &mut self.said),
+            What::Landing(landing) => {
+                let held = &mut self.objects[landing.number as usize];
+                // Where one let go of lay is somebody else's.
+                if let (true, Object::Staged(staged)) = (held.serial == landing.serial,
+                    &mut held.object)
+                {
+                    staged.waits -= 1;
+                    if came {
+                        landing.land(&mut one.bytes);
+                    } else {
+                        self.said.lose("a read back that did not arrive leaves the staging \
+                            resource as it was");
+                    }
+                }
+            }
+        }
+        self.returns.spare(one);
     }
 }
 

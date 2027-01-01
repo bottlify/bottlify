@@ -605,6 +605,7 @@ function callsOf(dice, world, update, store, both){
         ...world.inWords.length > 0 ? [readWords, readWords] : [],
         ...[copyTexels, copyTexels, counting, counting, filter],
         ...[stage, stage, stageBytes, mapTexture],
+        ()=>both(side=>side.flush()),
     ];
 }
 
@@ -621,7 +622,9 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
     {
         const dice = diceOf(seed);
         const can = { features: dice.once(2) ? ['dual-source-blending', 'float32-blendable'] : [],
-            unclips: dice.once(2), samples: dice.pick([0, 1, 7]), eleven: dice.once(2) };
+            unclips: dice.once(2), samples: dice.pick([0, 1, 7]), eleven: dice.once(2),
+            // Frames that stand behind one another, some of them.
+            delay: seed % 3 === 0 ? 1 : undefined };
         can.features.push('texture-compression-bc');
         const sides = [inJavaScript(can), inRust(can)];
         const seen = sides.map(()=>clearsAsSeen());
@@ -678,8 +681,11 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
                 came.counted += count > 0 ? 1 : 0;
             }
         }
-        // A query still open when the program ends has its answer said a task later.
-        await new Promise(resolve=>setTimeout(resolve));
+        // A query still open when the program ends has its answers said some tasks later.
+        for (let turn = 0; turn < 5; turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve));
+        }
         sides.forEach(side=>assert.deepEqual(side.gpu.errors, [], `seed ${seed}`));
         const [lines, own] = sides.map(({ said })=>[...new Set(said)].sort());
         // The device in JavaScript says how a draw binds before it knows that the draw is lost.
