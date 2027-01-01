@@ -25,9 +25,10 @@ const HEAP_BASE = 0x00500000;
 /**
  * @param {string} [commandLine]
  * @param {{ version?: import('../kernel32/versions.js').WindowsVersion,
- *     expand?: (pattern: string) => string[] | null }} [options]
+ *     expand?: (pattern: string) => string[] | null, [more: string]: any }} [options]  more: the
+ *     host's own
  */
-function fakeMachine(commandLine = '"C:\\App\\Game.exe"', { version, expand } = {}){
+function fakeMachine(commandLine = '"C:\\App\\Game.exe"', { version, expand, ...more } = {}){
     const bytes = new Uint8Array(0x600000);
     let next = HEAP_BASE;
     /** @type {number[]} */
@@ -99,6 +100,7 @@ function fakeMachine(commandLine = '"C:\\App\\Game.exe"', { version, expand } = 
         },
         version,
         ...expand ? { expand } : {},
+        ...more,
     });
     return { machine, fns };
 }
@@ -404,6 +406,24 @@ test('_cexit runs what atexit and _onexit registered, last first, and returns', 
     assert.deepEqual(machine.called, [0x403000, 0x402000, 0x401000]);
     assert.equal(argBytesOf(fns.atexit), 4);
 });
+
+test('exit ends the process as the thread that called it, whoever runs past the handlers',
+    async()=>{
+        /** @type {any[]} */
+        const ended = [];
+        const main = { id: 1 };
+        /** @type {any} */
+        let running = main;
+        const { fns } = fakeMachine(undefined, { currentThread: ()=>running,
+            callGuest: async()=>{
+                running = null;
+                return 0;
+            },
+            exit: (/** @type {any[]} */ ...said)=>void ended.push(said) });
+        fns.atexit.handler([0x401000]);
+        await fns.exit.handler([7]);
+        assert.deepEqual(ended, [[7, main]]);
+    });
 
 test('_c_exit returns without running what atexit registered', ()=>{
     const { machine, fns } = fakeMachine();
