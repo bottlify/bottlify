@@ -15,8 +15,8 @@
  *         [--bitmap]
  *
  * `--bitmap` has the canvas stay the page's and each frame sent to it, as in Safari
- * (`device.shownBy`). `--rust` has the canvas's side draw OpenGL and Direct3D 9 in Rust
- * (`graphics.rust`).
+ * (`device.shownBy`). Direct3D 7 to 9 is drawn in Rust as by any run; `--rust` has the canvas's
+ * side draw OpenGL in it too (`graphics.rust`).
  *
  * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
  * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them.

@@ -1,15 +1,17 @@
-# Direct3D 7, 8 and 9 drawn in Rust by default: what the owner decides by
+# Direct3D 7, 8 and 9 drawn in Rust by default: what was measured
 
-Status: an unfinished table, 2026-12-31. The core is in the package and off (`graphics.rust`). It is
-drawn by default once a frame of it is no worse than JavaScript's in the programs below; then the
-renderer in JavaScript leaves the package and stays the tests' reference.
+Status: decided, 2027-01-01. The owner has graphics go to Rust without waiting for more comparisons:
+what is wanted of it is no garbage, and modules of wasm that talk to each other, not a race with
+JavaScript. Direct3D 7 to 9 of a 32-bit program is drawn in Rust unless `graphics.rust` says no. The
+table stays as it stood, with its empty cells; the pairs are no more asked for. The measure from here
+is the graphics thread's garbage, KB a frame, and its aim is none.
 
 A cell is one arm's runs, each value given, of the same scene by the same person's or script's steps.
 `-` is not measured. A value of another build than the row's is not put in it.
 
 ## By program
 
-Each wants three runs an arm. JavaScript | Rust.
+JavaScript | Rust.
 
 | Program | API | Machine | Build | Runs | Frames a second | p99, ms | Graphics process, MB | Losses | Picture |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

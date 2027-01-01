@@ -72,7 +72,7 @@ export function attach(services, create, device, p, seven){
     const finishBlocks = legacyBlocks(device, probe, store.identify, set);
     const counts = { records: 0, batches: 0, direct: 0, comUpdates: 0, presents: 0 };
     const status = ()=>({ ...counts, ...probe.stats });
-    device.diagnostics = ()=>({ ['rustD3D' + api]: status() });
+    device.diagnostics = ()=>({ frames: counts.presents, ['rustD3D' + api]: status() });
     device.commands = (/** @type {any} */ bytes, /** @type {readonly any[]} */ refs = empty,
         from = 0, to = bytes.byteLength)=>
     {

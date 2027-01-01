@@ -1754,7 +1754,8 @@ export function createGraphicsModule(){
                 // the presenter shows the texture instead of the stale bytes.
                 render: ()=>({
                     // cold: only an opened Direct3D root can opt in to the processor.
-                    ...config?.rust === true && config.pointerSize !== 8 && { rust: true },
+                    ...drawnInRust(config?.rust, 'd3d7', config?.pointerSize === 8 ? 8 : 4)
+                        && { rust: true },
                     // With a graphics worker, devices keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote

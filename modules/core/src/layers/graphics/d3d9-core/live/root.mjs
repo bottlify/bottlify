@@ -456,7 +456,7 @@ export function rustFactory(services, create, notify, replayed = false){
                     probe.flush();
                     return gpu.queue.onSubmittedWorkDone();
                 };
-                device.diagnostics = ()=>({ rustD3D9: status() });
+                device.diagnostics = ()=>({ frames: counts.presents, rustD3D9: status() });
             });
         return root;
     }

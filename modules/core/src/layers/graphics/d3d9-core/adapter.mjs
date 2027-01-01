@@ -5,6 +5,7 @@
  */
 
 import { utf8 } from '../../../system/text.js';
+import { ownedBuffer } from '../../../system/buffers.js';
 import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
@@ -60,13 +61,9 @@ export const spentLine = ()=>[
         .map(([why, count])=>`${why} ${count}`).join(', ') || 'none'}`,
     ...[...HELD].map(held=>held())].join('; ');
 
+const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
 /** What each of the two gathered writes holds at most. */
 const LANE = 1 << 18;
-
-/** @param {any} device @param {any} wasm @param {number} width @param {number} height */
-export async function createProbe(device, wasm, width, height){
-    return createProbeSync(device, await WebAssembly.compile(wasm), width, height);
-}
 
 /**
  * @param {any} device @param {WebAssembly.Module} compiledModule @param {number} width
@@ -205,7 +202,8 @@ export function createProbeSync(device, compiledModule, width, height,
     // offsets until submission. A new write to a consumed vertex/index
     // buffer must stay behind every draw that uses the previous contents.
     /** @type {any} */
-    const packed = options.batchSubmits ? new Uint8Array(input.byteLength * 2) : null;
+    const packed = options.batchSubmits ? new Uint8Array(ownedBuffer(UPLOADS,
+        input.byteLength * 2)) : null;
     /** @type {any} */
     const packedWords = packed && new Uint32Array(packed.buffer);
     /**
@@ -2206,10 +2204,6 @@ export function createProbeSync(device, compiledModule, width, height,
         /** @param {number} id @param {Uint32Array} tokens */
         createPixelShader(id, tokens){
             create(pixel, id, tokens, 0);
-        },
-        /** @param {number} id @param {any} code @param {any} viewportRegister */
-        registerVertexShader(id, code, viewportRegister){
-            register(vertex, id, code, viewportRegister);
         },
         /** @param {number} id @param {string} code @param {number} floatRegisters */
         registerPixelShader(id, code, floatRegisters){
