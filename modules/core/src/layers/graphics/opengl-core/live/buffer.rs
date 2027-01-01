@@ -9,7 +9,7 @@
 //! BufferData does not allocate CPU storage until the first access.
 use super::*;
 #[path = "clear_buffer.rs"]
-mod clear_buffer;
+pub(crate) mod clear_buffer;
 #[path = "mapped.rs"]
 pub(crate) mod mapped;
 #[path = "pixels.rs"]

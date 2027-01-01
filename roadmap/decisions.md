@@ -3568,7 +3568,8 @@ program has asked the bytes of, the error is raised as the specification has it.
 
 **A333. A 64-bit process has Direct3D 1 to 7, which Windows' own 64-bit ddraw.dll has not.** There
 IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (Wine's ddraw7.c,
-`is_ddraw64`); here both work as at 32 bits, one form for both widths. A program that asks and is
+`is_ddraw64`). Here it hands out IDirect3D7, and the device works as at 32 bits; a texture it refuses
+as Windows does, and one is made through IDirectDraw4 or an older one (`d3d7-64.itest.js`). A program that asks and is
 answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
 64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
 

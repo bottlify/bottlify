@@ -7,14 +7,13 @@
 //! The samples that pass, counted between two calls of a program: a place in a set of counts for
 //! each draw, resolved as the frame ends and read back whenever it comes.
 use crate::frame::{Frame, Numbers};
+use crate::returns::{Returns, What};
 use crate::said::Said;
 use crate::table::*;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-const MAP_READ: u32 = 1;
 const COPY_SRC: u32 = 4;
-const COPY_DST: u32 = 8;
 const QUERY_RESOLVE: u32 = 0x200;
 /// The places of one set, and the bytes their answers take: what a resolve may begin at.
 const PLACES: u32 = 256;
@@ -33,18 +32,10 @@ struct Query {
 }
 
 /// A draw that counted: its pipeline, the pixels it could reach, and the queries that were open.
-struct Counted {
+pub struct Counted {
     pipeline: Number,
     area: u32,
     queries: Vec<u32>,
-}
-
-/// Answers on their way back into `bytes`, in the order of the draws.
-struct Asked {
-    buffer: Number,
-    room: u32,
-    bytes: Vec<u8>,
-    draws: Vec<Counted>,
 }
 
 #[derive(Default)]
@@ -58,9 +49,6 @@ pub struct Counts {
     /// Those of the frame being made, by their places from the first set's first on.
     draws: Vec<Counted>,
     resolved: (Number, u32),
-    asked: Vec<Asked>,
-    /// Buffers read and to be read into again, by their room.
-    spares: Vec<(Number, u32)>,
 }
 
 impl Counts {
@@ -115,11 +103,11 @@ impl Counts {
         (self.draws.len() as u32 - 1) % PLACES
     }
 
-    /// The frame's counts put where they can be read, as its last commands. Whether it has any.
-    pub fn resolve(&mut self, frame: &mut Frame) -> bool {
+    /// The frame's counts put where they can be read, as its last commands.
+    pub fn resolve(&mut self, returns: &mut Returns, frame: &mut Frame) {
         let count = self.draws.len() as u32;
         if count == 0 {
-            return false;
+            return;
         }
         let room = count.div_ceil(PLACES) * SET_BYTES;
         if self.resolved.1 < room {
@@ -131,39 +119,26 @@ impl Counts {
         }
         for (at, &set) in self.sets.iter().enumerate().take(count.div_ceil(PLACES) as usize) {
             let first = at as u32 * PLACES;
-            frame.resolve_counts(set, (count - first).min(PLACES),
-                (self.resolved.0, first * 8));
+            frame.resolve_counts(set, (count - first).min(PLACES), (self.resolved.0, first * 8));
         }
-        let buffer = match self.spares.iter().position(|one| one.1 == room) {
-            Some(at) => self.spares.swap_remove(at).0,
-            None => frame.numbers.make(Kind::Buffer, &Words::buffer(room, MAP_READ | COPY_DST)),
-        };
+        let draws = core::mem::take(&mut self.draws);
+        let buffer = returns.buffer(count * 8, What::Counts(draws), frame);
         frame.copy_part((self.resolved.0, 0), (buffer, 0), count * 8);
-        self.asked.push(Asked { buffer, room, bytes: alloc::vec![0; count as usize * 8],
-            draws: core::mem::take(&mut self.draws) });
-        true
     }
-    /// After the frame's run: its answers are asked for. A draw by a pipeline that was `refused` was
-    /// not made, and what its place answers is nobody's.
-    pub fn ask(&mut self, refused: impl Fn(Number) -> bool) {
-        if let Some(asked) = self.asked.last_mut() {
-            for draw in asked.draws.iter_mut().filter(|draw| refused(draw.pipeline)) {
-                for query in draw.queries.drain(..) {
-                    if let Some(query) = self.queries.get_mut(&query) {
-                        query.waits -= 1;
-                    }
+    /// A draw by a pipeline that was `refused` was not made, and what its place answers is
+    /// nobody's.
+    pub fn drop_refused(&mut self, draws: &mut [Counted], refused: impl Fn(Number) -> bool) {
+        for draw in draws.iter_mut().filter(|draw| refused(draw.pipeline)) {
+            for query in draw.queries.drain(..) {
+                if let Some(query) = self.queries.get_mut(&query) {
+                    query.waits -= 1;
                 }
             }
-            let bytes = asked.bytes.len() as u32;
-            // They lie still till the answer: the list may move, and what it names does not.
-            unsafe { read_buffer(asked.buffer, 0, asked.bytes.as_mut_ptr(), bytes) };
         }
     }
-    /// A buffer's bytes are there, or never will be.
-    pub fn answered(&mut self, buffer: Number, whether: bool, said: &mut Said) {
-        let Some(at) = self.asked.iter().position(|one| one.buffer == buffer) else { return };
-        let asked = self.asked.remove(at);
-        for (draw, answer) in asked.draws.iter().zip(asked.bytes.chunks(8)) {
+    /// The answers of a frame's draws, or that there will be none.
+    pub fn answered(&mut self, draws: &[Counted], answers: &[u8], whether: bool, said: &mut Said) {
+        for (draw, answer) in draws.iter().zip(answers.chunks(8)) {
             let passed = answer.iter().rev().fold(0, |all: u64, &byte| all << 8 | byte as u64);
             // A GPU that says only that some passed says one: then it is every pixel there is.
             let passed = if passed == 1 && draw.area > 1 {
@@ -181,6 +156,5 @@ impl Counts {
                 }
             }
         }
-        self.spares.push((asked.buffer, asked.room));
     }
 }

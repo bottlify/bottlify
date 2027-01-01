@@ -282,6 +282,8 @@ struct Read {
     blocks: bool,
     layout: ReadLayout,
     colour: Option<Colour>,
+    opaque: bool, // no alpha: one
+    kept: u32, // what its texels lie as (`texels.rs`), zero as four bytes
 }
 
 pub(crate) struct Transfers {
@@ -397,7 +399,20 @@ pub(crate) fn rgba_bytes(internal: u32, format: u32, ty: u32) -> u32 {
     if (internal, format, ty) == (0x8d7c, 0x8d99, 0x1401) { 0x1908 } else { format }
 }
 
-fn components(format: u32) -> Option<&'static [usize]> {
+/// The colour's format of one of whole numbers, and whether it was.
+pub(crate) fn colour_of(format: u32) -> (u32, bool) {
+    match format {
+        0x8d94..=0x8d96 => (0x1903 + (format - 0x8d94), true),
+        0x8228 => (0x8227, true),
+        0x8d98 => (0x1907, true),
+        0x8d99 => (0x1908, true),
+        0x8d9a => (0x80e0, true),
+        0x8d9b => (0x80e1, true),
+        _ => (format, false),
+    }
+}
+
+pub(crate) fn components(format: u32) -> Option<&'static [usize]> {
     Some(match format {
         0x1908 => &[0, 1, 2, 3],
         0x80e1 => &[2, 1, 0, 3],
@@ -424,7 +439,7 @@ fn scalar_width(ty: u32) -> Option<u32> {
 
 // Texture transfers additionally accept half floats. The legacy scalar
 // table still determines which framebuffer reads can be measured.
-fn texture_width(ty: u32) -> Option<u32> {
+pub(crate) fn texture_width(ty: u32) -> Option<u32> {
     if ty == 0x140b { Some(2) } else { scalar_width(ty) }
 }
 
@@ -493,7 +508,8 @@ pub(crate) unsafe fn unpack(
             1,
         )
     } else {
-        let (pixel, unit) = depth_texel(fmt, ty).map_or_else(|| texel_layout(fmt, ty), Ok)?;
+        let (pixel, unit) = depth_texel(fmt, ty)
+            .map_or_else(|| texel_layout(colour_of(fmt).0, ty), Ok)?;
         let mut rows = layout(e, false, w, h, pixel).ok_or(0x502u32)?;
         // JS readNewLayout applies UNPACK_SKIP_IMAGES even to a 2D
         // image for half, packed float and RG. Include it in PBO bounds.
@@ -514,7 +530,7 @@ pub(crate) unsafe fn unpack(
 pub(crate) unsafe fn volume_upload(
     s: &mut State, w: u32, h: u32, d: u32, fmt: u32, ty: u32, offset: u32,
 ) -> Result<(u32, Rows, u32), u32> {
-    let (pixel, align) = texel_layout(fmt, ty)?;
+    let (pixel, align) = texel_layout(colour_of(fmt).0, ty)?;
     if offset == 0 || w == 0 || h == 0 || d == 0 {
         return Ok((0, Rows::default(), 0));
     }
@@ -560,7 +576,7 @@ unsafe fn resolve_upload(s: &mut State, offset: u32, rows: Rows, align: u32, lin
     Ok((ptr + rows.first, rows))
 }
 
-unsafe fn word(p: *const u8, size: usize, swap: bool) -> u32 {
+pub(crate) unsafe fn word(p: *const u8, size: usize, swap: bool) -> u32 {
     match size {
         1 => *p as u32,
         2 => {
@@ -745,8 +761,7 @@ impl ReadLayout {
         if integer != stored_integer {
             return Err(0x502);
         }
-        // Only RGBA8UI has a byte-exact integer representation in this path.
-        if integer && (internal != 0x8d7c || matches!(ty, 0x1406 | 0x140b | 0x8c3b | 0x8c3e)) {
+        if integer && matches!(ty, 0x1406 | 0x140b | 0x8c3b | 0x8c3e) {
             return Err(0x502);
         }
         Ok((colour, Self { packed, integer, legacy }))
@@ -760,6 +775,23 @@ struct Packed {
 }
 
 impl Packed {
+    // The same of channels that are not eight bits.
+    fn word_fine(
+        self, ty: u32, rgba: [f64; 4], slots: &[usize], integer: bool, swap: bool,
+    ) -> u32 {
+        let mut word = 0;
+        if ty == 0x8c3e {
+            word = texels::shared_exponent(rgba);
+        } else {
+            for (&channel, &(low, bits)) in slots.iter().zip(self.fields) {
+                let most = ((1u64 << bits) - 1) as f64;
+                word |= if ty == 0x8c3b { texels::small_float(rgba[channel], bits) }
+                    else if integer { rgba[channel].clamp(0., most) as u32 }
+                    else { (rgba[channel].clamp(0., 1.) * most + 0.5) as u32 } << low;
+            }
+        }
+        if swap { word.swap_bytes() >> (32 - 8 * self.bytes) } else { word }
+    }
     fn word(self, ty: u32, rgba: [u8; 4], slots: &[usize], integer: bool) -> u32 {
         // For a nonzero byte c, c/255 is normal even in an unsigned
         // 10-bit float. Its unbiased exponent is -shift(c). Division
@@ -957,8 +989,10 @@ unsafe fn prepare(
         (x0 - x).clamp(0, w as i64) as u32,
         (y0 - y).clamp(0, h as i64) as u32,
     );
+    let kept = framebuffer::kept_in(s, src);
+    let kept = if texels::four_bytes(kept) { 0 } else { kept };
     let Some(pitch) = cols
-        .checked_mul(4)
+        .checked_mul(texels::bytes(kept))
         .and_then(|v| v.checked_add(255))
         .map(|v| v & !255)
     else {
@@ -994,6 +1028,8 @@ unsafe fn prepare(
         blocks: false,
         layout: transfer,
         colour,
+        opaque: framebuffer::opaque(s, src),
+        kept,
     };
     emit(
         12,
@@ -1061,7 +1097,8 @@ pub unsafe extern "C" fn finish_pixels(s: &mut State, src: *const u8, available:
         };
         (at + r.offset) as *mut u8
     };
-    let tables = r.colour.as_ref().map(|c| &c.0);
+    // The maps are of eight bits alone.
+    let tables = r.colour.as_ref().filter(|_| r.kept == 0).map(|c| &c.0);
     for layer in 0..r.layers {
         for row in 0..r.height {
             let start = r.rows.first + layer * r.image_stride + row * r.rows.stride;
@@ -1079,8 +1116,16 @@ pub unsafe extern "C" fn finish_pixels(s: &mut State, src: *const u8, available:
                 // Texture levels are in bounds and already in row order.
                 let from = src.add(((layer * r.height + row) * r.pitch) as usize);
                 for x in 0..r.width as usize {
+                    if r.kept != 0 {
+                        let mut rgba = texels::fetch(from, x, r.kept);
+                        if r.opaque { rgba[3] = 1.; }
+                        let word = pack.word_fine(r.ty, rgba, slots, r.layout.integer, r.rows.swap);
+                        core::ptr::copy_nonoverlapping(
+                            word.to_le_bytes().as_ptr(), to.add(x * step as usize), step as usize);
+                        continue;
+                    }
                     let rgba = core::array::from_fn(|channel| {
-                        let byte = *from.add(x * 4 + channel);
+                        let byte = if r.opaque && channel == 3 { 255 } else { *from.add(x * 4 + channel) };
                         tables.map_or(byte, |t| t[channel][byte as usize])
                     });
                     let mut word = pack.word(r.ty, rgba, slots, r.layout.integer);
@@ -1108,14 +1153,28 @@ pub unsafe extern "C" fn finish_pixels(s: &mut State, src: *const u8, available:
                 // Clipped pixels start at zero and still take the bias.
                 let (first, count) = if tables.is_some() { (0, r.width) } else { (r.left, r.cols) };
                 let mut out = to.add((first * step * slots.len() as u32) as usize);
-                if tables.is_none() && r.format == 0x1908 && r.ty == 0x1401 {
+                if tables.is_none() && r.format == 0x1908 && r.ty == 0x1401 && r.kept == 0 && !r.opaque {
                     core::ptr::copy_nonoverlapping(from, out, r.cols as usize * 4);
                 } else {
                     for col in first..first + count {
                         let x = col.wrapping_sub(r.left);
+                        if r.kept != 0 {
+                            let inside = active && x < r.cols;
+                            let mut rgba = if inside { texels::fetch(from, x as usize, r.kept) }
+                                else { [0.; 4] };
+                            if r.opaque && inside { rgba[3] = 1.; }
+                            for &channel in slots {
+                                let v = texels::as_type(rgba[channel], r.ty, r.layout.integer);
+                                let v = if r.rows.swap { v.swap_bytes() >> (32 - 8 * step) } else { v };
+                                core::ptr::copy_nonoverlapping(v.to_le_bytes().as_ptr(), out, step as usize);
+                                out = out.add(step as usize);
+                            }
+                            continue;
+                        }
                         for &channel in slots {
                             let byte = if active && x < r.cols {
-                                *from.add(4 * x as usize + channel)
+                                if r.opaque && channel == 3 { 255 }
+                                else { *from.add(4 * x as usize + channel) }
                             } else {
                                 0
                             };

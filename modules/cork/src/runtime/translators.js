@@ -42,13 +42,16 @@ import { startAt, startsOf } from './standing-region.js';
  * the file).
  *
  * @param {unknown} [emitRust]  the setting: `'alone'` has a file of its own
+ * @param {boolean} [checked]  and that held to the JavaScript (`checkEmitter`) another
  * @returns {string | null}
  */
-export function translatorWorkerUrl(emitRust = undefined){
+export function translatorWorkerUrl(emitRust = undefined, checked = false){
     try
     {
-        return emitRust === 'alone' ? new URL('./translator-rust.worker.js', import.meta.url).href
-            : new URL('./translator.worker.js', import.meta.url).href;
+        return emitRust === 'alone' && checked
+            ? new URL('./translator-checked.worker.js', import.meta.url).href
+            : emitRust === 'alone' ? new URL('./translator-rust.worker.js', import.meta.url).href
+                : new URL('./translator.worker.js', import.meta.url).href;
     }
     catch {
         return null;
@@ -95,7 +98,8 @@ export function createTranslators(state){
         || (settings.worker ?? (settings.feed !== 'slice'
             && typeof globalThis.Worker === 'function'));
     const workerUrl = workerWanted
-        ? (settings.workerUrl ?? translatorWorkerUrl(settings.emitRust)) : null;
+        ? (settings.workerUrl ?? translatorWorkerUrl(settings.emitRust,
+            settings.checkEmitter === true)) : null;
     /** @type {Translator[]} */
     const translators = [];
     /** Whether the translators are a pool's to lend, none opened here, until the first is. */
@@ -366,6 +370,20 @@ export function createTranslators(state){
         const end = rust.at + rust.bytes;
         answerLent(new Int32Array(bufferReaching(runOfWorkspace.memory, end),
             end - LENT_WORDS_BYTES, LENT_WORDS), turn, range);
+    };
+    /** What holding the Rust to the JavaScript came to: a difference is a loss, said.
+     * @param {import('./emitter-check.js').Checked} checked */
+    const addChecked = ({ counts: came, differ })=>{
+        const into = counts.emitterChecked ??= { differ: [] };
+        for (const [name, count] of Object.entries(came))
+        {
+            into[name] = (into[name] ?? 0) + count;
+        }
+        for (const one of differ)
+        {
+            into.differ.push(one);
+            settings.onLoss?.(`the emitters differ: ${one}`);
+        }
     };
     const batchRooms = createBatchRooms(runOfWorkspace, reason=>{
         refused[`batch room: ${reason.slice(0, 120)}`] = 1;
@@ -843,6 +861,11 @@ export function createTranslators(state){
                     answerRead();
                     rt.sendNext();
                 }
+                return;
+            }
+            if (data?.checked !== undefined)
+            {
+                addChecked(data.checked);
                 return;
             }
             if (data?.ready === true)

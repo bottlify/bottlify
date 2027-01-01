@@ -80,6 +80,7 @@ function machine(){
     };
     /** @type {string[]} */
     const told = [];
+    let looks = 0;
     return {
         told,
         cpu: {
@@ -110,6 +111,20 @@ function machine(){
                 {
                     put(address + i, value >>> i * 8 & 0xff);
                 }
+            },
+            /** As cork's: it stores where nothing is out of the ordinary, which it is now and then.
+             * @type {import('../../system/port.js').StoreWords} */
+            storeWords: (address, count, ...values)=>{
+                if (address % 4 !== 0 || ++looks % 3 === 0)
+                {
+                    return false;
+                }
+                told.push(`look ${address} ${count * 4}`);
+                for (let i = 0; i < count * 4; i++)
+                {
+                    put(address + i, values[i >> 2] >>> i % 4 * 8 & 0xff);
+                }
+                return true;
             },
             /** @param {number} address */
             readU32: address=>(byte(address) | byte(address + 1) << 8 | byte(address + 2) << 16
@@ -243,6 +258,9 @@ function model(){
             values.forEach((value, i)=>write(at + i * 4, le(value >>> 0, 4)));
             return at + values.length * 4;
         },
+        setWords: (/** @type {number} */ at, /** @type {number} */ count,
+            /** @type {number[]} */ ...values)=>values.slice(0, count)
+            .forEach((value, i)=>write(at + i * 4, le(value >>> 0, 4))),
         snapshot: read,
         view: read,
         setBytes: write,
@@ -279,7 +297,7 @@ function model(){
 const READS = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'f32', 'f32s', 'f64',
     'ptr', 'snapshot', 'view', 'load32'];
 const WRITES = ['set8', 'set16', 'set32', 'set64', 'setF32', 'setF64', 'setPtr', 'set32s',
-    'setBytes', 'fill', 'copy', 'compareExchange32'];
+    'setWords', 'setBytes', 'fill', 'copy', 'compareExchange32'];
 
 /**
  * An address at a region's edge or inside it, or in a gap, unaligned as often
@@ -360,7 +378,9 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                     : op === 'set64' ? [at, BigInt(value) << 16n | BigInt(next())]
                         : op === 'setF32' || op === 'setF64' ? [at, value / 3]
                             : op === 'set32s' ? [at, Array.from({ length: 1 + length % 4 }, next)]
-                                : op === 'setBytes' ? [at, Uint8Array.from({ length }, next)]
+                                : op === 'setWords' ? [at, 1 + length % 4, value, next(),
+                                    ~value, next()] : op === 'setBytes' ? [at,
+                                    Uint8Array.from({ length }, next)]
                                     : op === 'fill' ? [at, value, length]
                                         : op === 'copy' ? [at, addressOf(next, width), length]
                                             : op === 'snapshot' || op === 'view' ? [at, length]
@@ -417,7 +437,9 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                         const code = REGIONS.some(region=>region.access === 'rwx'
                             && Number(from) < region.base + region.size
                             && Number(from) + Number(bytes) > region.base);
-                        assert.equal(path, code ? 'code' : 'data', `${label}: ${said}`);
+                        // One look stores either, and sees the code by itself.
+                        path === 'look'
+                            || assert.equal(path, code ? 'code' : 'data', `${label}: ${said}`);
                     }
                 }
             }

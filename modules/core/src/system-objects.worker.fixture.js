@@ -30,7 +30,7 @@ handlers.kernel = { wake: remote.deliver };
 const thread = { id, name: `thread ${id}`, suspendCount: 0, waitResult: null, blocked: false };
 /** @type {(thread: any) => void} */
 let expire = ()=>{};
-const sync = createSyncObjects({ remote: /** @type {any} */ (remote), scheduler: {
+const sync = createSyncObjects({ run: here, remote: /** @type {any} */ (remote), scheduler: {
     block(){ thread.blocked = true; },
     wake(){ thread.blocked = false; },
     onTimeout(/** @type {(thread: any) => void} */ stop){ expire = stop; },

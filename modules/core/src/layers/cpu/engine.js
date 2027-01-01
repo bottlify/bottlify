@@ -209,6 +209,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [translateFirst]  Test-only: code is translated before one instruction of
  *     it is interpreted, on the calling thread and with no store, and what the translator refuses
  *     is counted by why. Default false.
+ * @property {boolean} [checkEmitter]  With `emitRust: 'alone'`, each batch made by the
+ *     JavaScript too, and a difference told (cork's `settings.js`).
  * @property {boolean | 'counted' | 'layers' | 'alone'} [emitRust]  Test-only: the emitter in
  *     Rust asked first on the translation workers (`modules/cork/src/emit-rust`), or the JavaScript
  *     counted as it is, or what is left counted by layer too, or the Rust with no JavaScript
@@ -1070,9 +1072,11 @@ export function engineContractProblem(engineModule, url){
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
  * @property {(left: number, jumped: boolean, work: number, stacks: boolean, until: number,
- *     stretches: number) => number} [rounds]  Rounds of a slice made in the tier's module, where
- *     `roundWords` has words for them: a `Round`, and `roundLeft` the exit it stopped at.
+ *     stretches: number, noted: boolean, due: number, putOff: boolean) => number} [rounds]
+ *     Rounds of a slice made in the tier's module, where `roundWords` has words for them: a
+ *     `Round`, and `roundLeft` the exit it stopped at.
  * @property {() => Int32Array | null} [roundWords]  @property {() => ExitRecord} [roundLeft]
+ * @property {() => void} [roundEnded]  told where a region spent the slice's budget
  * @property {(seen: (address: number) => boolean,
  *     place?: { at: number, mask: number } | null) => void} [seenWith]  Whether the
  *     interpreters have jumped to an address: a region is formed of code that ran, the rest
@@ -1085,6 +1089,10 @@ export function engineContractProblem(engineModule, url){
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
  * @property {() => number} [codeRoom]  The bytes of machine code the engine has room for.
+ * @property {{ begin: (body: Uint8Array) => void, kept: () => Uint8Array | null,
+ *     heard: (tell: () => void) => void, figures: () => Record<string, number> }} [knownCode]
+ *     What the last run translated, to be translated in this one before it is asked for, and what
+ *     the next one is to begin with, null where nothing came since (cork's `known-code.js`).
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
