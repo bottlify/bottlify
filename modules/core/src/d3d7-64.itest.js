@@ -17,8 +17,10 @@ import { runInGraphicsThread } from './host/graphics-thread.fixture.js';
 
 const FIXTURE = new URL('../test/fixtures/d3d7_64.exe', import.meta.url);
 
-/** The first vertex drawn by order, by indices and of those processed: x, y, z, rhw. */
-const VERTICES = [[8.25, 8, 0.5, 1], [8.5, 8, 0.5, 1], [320, 240, 0.25, 1]].map(floats=>
+/** The first vertex drawn by order, by indices, from the image's own data and of those processed:
+ * x, y, z, rhw. */
+const VERTICES = [[8.25, 8, 0.5, 1], [8.5, 8, 0.5, 1], [8.75, 8, 0.5, 1],
+    [320, 240, 0.25, 1]].map(floats=>
     new Uint8Array(Float32Array.of(...floats).buffer));
 /** The texture's second row, as the program wrote it. */
 const TEXELS = new Uint8Array(Uint32Array.from({ length: 4 }, (_, x)=>

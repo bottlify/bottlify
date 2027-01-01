@@ -132,6 +132,9 @@ static void triangle(VERTEX *to, float x)
     }
 }
 
+/* Of the image itself, which a program that may not be moved has past 4 GiB as well. */
+static VERTEX own[3];
+
 int mainCRTStartup(void)
 {
     WNDCLASSA cls;
@@ -210,6 +213,7 @@ int mainCRTStartup(void)
     check("the vertices and the indices lie past 4 GiB", FAR(vertices) && FAR(indices));
     triangle(vertices, 8.25f);
     triangle(vertices + 3, 8.5f);
+    triangle(own, 8.75f);
     for (int k = 0; k < 3; k++)
     {
         indices[k] = (unsigned short)(3 + k);
@@ -262,6 +266,8 @@ int mainCRTStartup(void)
     check("a draw by indices", METHOD(device, 26, HRESULT(API *)(void *, DWORD, DWORD, void *,
         DWORD, unsigned short *, DWORD, DWORD))(device, TRIANGLES, FVF_DRAWN, vertices, 6, indices,
         3, 0) == 0);
+    check("a draw from the image's own data", METHOD(device, 25, HRESULT(API *)(void *, DWORD,
+        DWORD, void *, DWORD, DWORD))(device, TRIANGLES, FVF_DRAWN, own, 3, 0) == 0);
     check("a draw of what was processed", METHOD(device, 31, HRESULT(API *)(void *, DWORD, void *,
         DWORD, DWORD, DWORD))(device, TRIANGLES, into, 0, 3, 0) == 0);
     check("the scene ends", METHOD(device, 6, HRESULT(API *)(void *))(device) == 0);

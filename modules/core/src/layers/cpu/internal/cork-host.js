@@ -442,7 +442,7 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @property {{ at: number, size: number }} [hostAlias]  With `codeBase`: the image's span at
  *     its low dword, kept free below 4 GiB; a host access there is the image's (`codeBase`
  *     past it), the pointer a handler reads as `args[i] >>> 0`. The RAM is lent in place
- *     (`ramView`) to nobody then.
+ *     (`ramView`) then only to who looks up where each address lies.
  * @property {number} trapPort
  * @property {number} entryVector  Linear address of the dword holding the entry point.
  * @property {number} [thunkBase]  Where the thunk table and its park loop begin.
