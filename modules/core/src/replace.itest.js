@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
-import { BLOCKS, tableViews, writerOf } from './layers/audio/output/mix.js';
+import { BLOCKS, tableViews, writerOf } from './layers/audio/output/table.js';
 import { copyOf } from './system/seqlock-copy.js';
 
 /** @param {number} value @returns {number[]} */
