@@ -26,9 +26,10 @@ import { isMain } from '../lib/common.mjs';
 const GRAPHICS = fileURLToPath(new URL('../../modules/core/src/layers/graphics/', import.meta.url));
 /** Each core's glue, by its name in a report. */
 const CORES = Object.freeze({ OpenGL: ['opengl-core/live'],
-    'Direct3D 9': ['d3d9-core', 'd3d9-core/live'] });
+    'Direct3D 9': ['d3d9-core', 'd3d9-core/live'], 'Direct3D 10': ['d3d10-core'] });
 /** Shared, and of an instance that imports nothing: there is no run to keep by it. */
-const OF_NO_RUN = new Set(['d3d9-core/live/record-vertices.mjs']);
+const OF_NO_RUN = new Set(['d3d9-core/live/record-vertices.mjs',
+    'd3d10-core/shaders.mjs']);
 const INSTANCE = /^(?:wasm|exports|core)$/;
 const MAKES = /^(?:create|make[A-Z])|(?:Root|Adapter|Calls)$/;
 

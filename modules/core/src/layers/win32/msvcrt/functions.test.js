@@ -933,6 +933,8 @@ test('errno is one variable: a failing call sets what _errno points at', ()=>{
     assert.equal(fns._chdir.handler([put(0x100, 'C:\\nowhere')]), -1);
     const cell = fns._errno.handler([]);
     assert.equal(u32(cell), ENOENT, 'set before anyone asked where errno is');
+    assert.equal(fns._errno.handler([]), cell);
+    assert.notEqual(fns.__doserrno.handler([]), cell);
 
     assert.equal(fns.strtol.handler([put(0x100, '99999999999'), 0, 10]), 0x7fffffff);
     assert.equal(u32(cell), ERANGE, 'and written through the cell after');
@@ -1281,7 +1283,7 @@ test('at 64 bits past 4 GiB: a printer\'s buffer whose low dword is zero is a bu
     const bytes = new Uint8Array(0x1000);
     const guest = guestWindow(bytes, { base, pointerSize: 8 });
     const fns = /** @type {any} */ (createMsvcrtFunctions({ ...fakeMemory(), guest,
-        pointerSize: 8, write: ()=>{}, callGuest: async()=>0 }));
+        pointerSize: 8, write: ()=>{}, callGuest: async()=>0, allocate: ()=>base + 0x800 }));
     guest.writeAnsi(base + 0x100, 'narrow');
     guest.writeWide(base + 0x200, 'wide');
     assert.equal(fns._snprintf.handler([base, 16, base + 0x100]), 6);

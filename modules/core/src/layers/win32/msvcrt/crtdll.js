@@ -5,6 +5,7 @@
  */
 
 import { addSecondNames, CRTDLL_SECOND_NAMES } from './second-names.js';
+import { sequenceOf } from './thread-words.js';
 
 /**
  * CRTDLL.DLL, the C runtime Windows NT 3.x and 95 shipped before msvcrt.dll:
@@ -19,7 +20,7 @@ import { addSecondNames, CRTDLL_SECOND_NAMES } from './second-names.js';
  */
 export function createCrtdllFunctions(crt){
     return {
-        ...addSecondNames({ ...crt }, CRTDLL_SECOND_NAMES),
+        ...addSecondNames({ ...crt, ...sequenceOf(crt, 'CRTDLL.dll') }, CRTDLL_SECOND_NAMES),
 
         /** char *_acmdln_dll: msvcrt's `_acmdln` under its older name. */
         _acmdln_dll: crt._acmdln,

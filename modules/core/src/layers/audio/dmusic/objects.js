@@ -84,6 +84,7 @@ const STREAM_SEEK_END = 2;
  *     => T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM | null>} [withFile]
  *     A contiguous file in place, or pieces gathered in the guest for this call.
  * @property {import('@bottlify/cellar').MemoryHandle} [run]
+ * @property {import('../asi/layer3.js').DecodeLayer3} decode
  * @property {(handle: number) => void} [signal]  Sets a guest event.
  * @property {(api: string, detail: string) => void} [divergence]
  */
@@ -112,7 +113,7 @@ export function createDirectMusic(host){
         verifyGuestRange(guest, at, length);
         return new GuestSpan(guest, at, length);
     };
-    const store = new WaveStore(host.run);
+    const store = new WaveStore(host.run, host.decode);
     /** @param {string} detail */
     const reportWave = detail=>host.divergence?.('IDirectMusicSegment::Download', detail);
     /** @param {Source} bytes */

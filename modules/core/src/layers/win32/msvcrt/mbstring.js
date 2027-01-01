@@ -35,7 +35,9 @@ import {
     toHalfWidth, jisLevel,
 } from './kana.js';
 import { partsOf, signed } from '../../../system/signature.js';
-import { ownedByAll } from './thread-own.js';
+import * as inGuestWords from './inguest-words.js';
+import { COMPILED as WORDS_CODE } from './inguest-words.calls.js';
+import { wordsFor } from './thread-words.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -48,7 +50,6 @@ const MAX_WIDE = 1 << 16;
  *           write, and the routines that run in the guest when they answer as
  *           handlers (`guestEntry`): in a 64-bit process the string pointer
  *           `mbsrtowcs` and `wcsrtombs` advance is a quadword.
- * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {(code: number) => void} [errno]  Where a failure says why.
  * @property {(bytes: number) => number} [allocate]  a duplicate's heap; none, no `_wcsdup`
  */
@@ -129,10 +130,6 @@ export function createWideFunctions(host){
         }
         guest.setBytes(pointer, bytes);
     };
-
-    /** Where the calling thread's last wcstok left off, apart from strtok's; 0 for nowhere. */
-    // cold: once a thread.
-    const token = (host.ofThread ?? ownedByAll)(()=>({ at: 0 }));
 
     /**
      * A unit through a byte table of the C locale's, which folds ASCII alone:
@@ -302,55 +299,6 @@ export function createWideFunctions(host){
                 putUnits(string, guest.wstr(string, MAX_WIDE * 2).split('').reverse().join(''),
                     false);
                 return string;
-            },
-        },
-
-        /**
-         * strtok over units: a terminator written over the delimiter that
-         * ends each token, and null for the text carries on from there.
-         */
-        wcstok: {
-            sig: 'wchar_t *wcstok(wchar_t *text, const wchar_t *delimiters)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([string, delimiters])=>{
-                const left = token();
-                if (wholeAddress(string) !== 0)
-                {
-                    left.at = wholeAddress(string);
-                }
-                if (left.at === 0)
-                {
-                    return 0;
-                }
-                const separators = new Set(guest.wstr(delimiters, MAX_WIDE * 2));
-                const rest = guest.wstr(left.at, MAX_WIDE * 2);
-                let start = 0;
-                while (start < rest.length && separators.has(rest[start]))
-                {
-                    start++;
-                }
-                if (start === rest.length)
-                {
-                    left.at = 0;
-                    return 0;
-                }
-                let end = start;
-                while (end < rest.length && !separators.has(rest[end]))
-                {
-                    end++;
-                }
-                const found = left.at + start * 2;
-                if (end < rest.length)
-                {
-                    guest.set16(left.at + end * 2, 0);
-                    left.at += (end + 1) * 2;
-                }
-                else
-                {
-                    left.at = 0;
-                }
-                return found;
             },
         },
 
@@ -686,7 +634,8 @@ export function createWideClassificationFunctions(){
 
 /**
  * @typedef {Object} MultiByteFunctionsHost
- * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
+ * @property {import('./thread-words.js').ThreadWords} [words]  where _mbstok goes on; without
+ *     them it is not exported
  * @property {import('../common/guest.js').Guest} guest  the handlers', and the routines' that run
  *     in the guest when they answer as handlers (`guestEntry`)
  * @property {(code: number) => void} [errno]
@@ -844,8 +793,10 @@ export function createMultiByteFunctions(narrow, host){
 
         _mbsspnp: onHost(
             'unsigned char *_mbsspnp(const unsigned char *string, const unsigned char *set)'),
-        _mbstok: onHost(
-            'unsigned char *_mbstok(unsigned char *string, const unsigned char *delimiters)'),
+        ...host.words ? { _mbstok: guestEntry(inGuestWords._mbstok, WORDS_CODE._mbstok,
+            { guest: host.guest, teb: host.words.part },
+            { ...onHost('unsigned char *_mbstok(unsigned char *string, '
+                + 'const unsigned char *delimiters)'), tables: wordsFor }) } : {},
         _mbsninc: onHost('unsigned char *_mbsninc(const unsigned char *string, size_t count)'),
         _mbsnextc: onHost('unsigned int _mbsnextc(const unsigned char *string)'),
         _mbccpy: onHost('void _mbccpy(unsigned char *dest, const unsigned char *src)'),

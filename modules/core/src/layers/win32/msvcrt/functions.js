@@ -75,6 +75,7 @@ import { blockLayouts } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf, signed } from '../../../system/signature.js';
 import { threadOwned } from './thread-own.js';
+import { createThreadWords, threadFunctions } from './thread-words.js';
 
 /** How many argument slots a `va_list` is read for, since it carries no count. */
 const VA_LIST_SLOTS = 64;
@@ -85,9 +86,6 @@ const VA_LIST_SLOTS = 64;
  * address space before failing.
  */
 const MAX_STRING = 1 << 20;
-
-/** The largest number `rand` produces, which a caller scales its range by. */
-const RAND_MAX = 0x7fff;
 
 /** The key what the 2005 runtime added to msvcrt.dll's printers and readers is carried under. */
 export const LATER_PRINTERS = Symbol('later printers');
@@ -108,99 +106,6 @@ const O_TEXT = 0x4000;
 const DEFAULT_STDIO = 512;
 const MIN_STDIO = 20;
 const MAX_STDIO = 2048;
-
-/** The variable `srand` and `rand` keep the generator in, and where it starts. */
-const RAND_SEED = '_holdrand';
-
-/**
- * int rand(void), as the guest runs it: the generator below on the library's
- * own variable, whose address the loader writes at 1 and 17.
- *
- *     mov eax, [seed]
- *     imul eax, eax, 214013
- *     add eax, 2531011
- *     mov [seed], eax
- *     shr eax, 16
- *     and eax, RAND_MAX
- *     ret
- */
-export const RAND_CODE = Object.freeze({
-    code: new Uint8Array([
-        0xa1, 0, 0, 0, 0,
-        0x69, 0xc0, 0xfd, 0x43, 0x03, 0x00,
-        0x05, 0xc3, 0x9e, 0x26, 0x00,
-        0xa3, 0, 0, 0, 0,
-        0xc1, 0xe8, 0x10,
-        0x25, 0xff, 0x7f, 0x00, 0x00,
-        0xc3,
-    ]),
-    seedAt: [1, 17],
-});
-
-/**
- * void srand(unsigned int seed), as the guest runs it: the seed into the
- * variable, whose address the loader writes at 5.
- *
- *     mov eax, [esp+4]
- *     mov [seed], eax
- *     ret
- */
-export const SRAND_CODE = Object.freeze({
-    code: new Uint8Array([0x8b, 0x44, 0x24, 0x04, 0xa3, 0, 0, 0, 0, 0xc3]),
-    seedAt: [5],
-});
-
-/**
- * rand and srand for a 64-bit process: the same, the variable's address an
- * absolute disp32 (`[disp32]` through a SIB byte, which long mode does not
- * read as RIP-relative) -- the library lies below 2 GiB -- and srand's seed
- * in ECX.
- *
- *     mov eax, [seed]                  mov [seed], ecx
- *     imul eax, eax, 214013            ret
- *     add eax, 2531011
- *     mov [seed], eax
- *     shr eax, 16
- *     and eax, RAND_MAX
- *     ret
- */
-const RAND_LONG = Object.freeze({
-    code: new Uint8Array([
-        0x8b, 0x04, 0x25, 0, 0, 0, 0,
-        0x69, 0xc0, 0xfd, 0x43, 0x03, 0x00,
-        0x05, 0xc3, 0x9e, 0x26, 0x00,
-        0x89, 0x04, 0x25, 0, 0, 0, 0,
-        0xc1, 0xe8, 0x10,
-        0x25, 0xff, 0x7f, 0x00, 0x00,
-        0xc3,
-    ]),
-    seedAt: [3, 21],
-});
-const SRAND_LONG = Object.freeze({
-    code: new Uint8Array([0x89, 0x0c, 0x25, 0, 0, 0, 0, 0xc3]),
-    seedAt: [3],
-});
-
-/**
- * An export whose body is `code` with the generator's variable written at
- * `seedAt`, and whose handler answers as the code does where a handler is
- * asked for directly; `long` the same for a 64-bit process.
- *
- * @template {(...args: any[]) => number} H @param {string} sig
- * @param {{ code: Uint8Array, seedAt: readonly number[] }} made
- * @param {{ code: Uint8Array, seedAt: readonly number[] }} long
- * @param {H} handler
- */
-const seededCode = (sig, made, long, handler)=>({
-    sig,
-    convention: 'cdecl',
-    handler,
-    code: ()=>made.code,
-    pointers: made.seedAt.map(at=>({ at, to: RAND_SEED })),
-    long: ()=>long.code,
-    longPointers: long.seedAt.map(at=>({ at, to: RAND_SEED })),
-});
-
 
 /**
  * @typedef {Object} MsvcrtHost
@@ -307,9 +212,6 @@ const seededCode = (sig, made, long, handler)=>({
  * @param {MsvcrtHost} host
  */
 export function createMsvcrtFunctions(host){
-    /** What `rand` draws from next; where this runtime starts before any srand. */
-    let randomSeed = 1;
-
     const { guest } = host;
 
     /**
@@ -710,37 +612,6 @@ export function createMsvcrtFunctions(host){
                 { ...host.fpu ? { fpu: host.fpu } : {} })),
 
         /**
-         * This runtime's own generator, not a better one. The sequence is part
-         * of the contract: a program that seeds with a constant expects the same
-         * numbers every run -- a level layout, a shuffled deck, a name picked
-         * from a table -- and one that seeds from the clock still expects
-         * fifteen bits, because it scales the result by RAND_MAX. Substituting
-         * anything else changes what the program produces, and the arithmetic
-         * below is small enough that there is no reason to.
-         *
-         * One sequence for the library, where this runtime keeps one per thread.
-         * The difference shows only in which thread draws which number, and no
-         * program can depend on that ordering in the first place.
-         *
-         * Both are code in the guest over the library's own variable
-         * (`RAND_SEED`): a program draws numbers by the hundred thousand -- the
-         * Crysis demo 423 716 in 172 s -- and each was a crossing into the host
-         * for an instruction's worth of work. The handlers are the reference
-         * the code is tested against, with a sequence of their own.
-         */
-        srand: seededCode('void srand(unsigned int seed)', SRAND_CODE, SRAND_LONG, ([seed])=>{
-            randomSeed = seed >>> 0;
-            return 0; // void
-        }),
-
-        rand: seededCode('int rand(void)', RAND_CODE, RAND_LONG, ()=>{
-            randomSeed = (Math.imul(randomSeed, 214013) + 2531011) >>> 0;
-            return (randomSeed >>> 16) & RAND_MAX;
-        }),
-
-        [RAND_SEED]: { data: ()=>new Uint8Array([1, 0, 0, 0]) },
-
-        /**
          * Code in the guest's own msvcrt (`inguest.js`): the comparator is the
          * program's, and a sort on the host ran the guest from the host once a
          * comparison -- a hundred milliseconds a frame for Warcraft III's two
@@ -785,20 +656,12 @@ export function createMsvcrtFunctions(host){
      * universal runtime failing a call leaves a program's msvcrt errno as it
      * was, as on Windows.
      */
-    let threadsSeen = 0;
     const ofThread = threadOwned(host.currentThread);
-    // cold: once a thread.
-    const suffix = ofThread(()=>({ name: host.currentThread ? `:${++threadsSeen}` : '' }));
-    const ownName = (/** @type {string} */ name)=>{
-        const runtime = invalidParameters.runtime();
-        const own = name + suffix().name;
-        return runtime === null ? own : `${runtime}:${own}`;
-    };
-    const errnoName = ()=>ownName('errno');
-    const doserrnoName = ()=>ownName('doserrno');
+    const words = createThreadWords({ guest: host.guest, allocate,
+        currentThread: host.currentThread, runtime: invalidParameters.runtime });
     /** @param {number} code @param {boolean} [refused]  As the watch's `note` takes it. */
     const errno = (code, refused)=>{
-        globals.set(errnoName(), code);
+        words.setErrno(code);
         invalidParameters.note(code, refused);
     };
 
@@ -848,7 +711,7 @@ export function createMsvcrtFunctions(host){
             write: host.write,
             iob: host.iob,
             errno,
-            errnoValue: ()=>globals.get(errnoName()),
+            errnoValue: words.errno,
             printStyle,
             descriptors: descriptors ?? undefined,
             varargs: varargsAt,
@@ -872,7 +735,7 @@ export function createMsvcrtFunctions(host){
     // The multibyte code page `_setmbcp` selects, which `_splitpath` reads
     // by as the `_mbs*` family does.
     const multiBytePage = createMultiBytePage();
-    const strings = createStringFunctions({ guest: host.guest, allocate, errno, ofThread });
+    const strings = createStringFunctions({ guest: host.guest, allocate, errno });
     const locales = createLocaleFunctions({
         guest: host.guest,
         allocate,
@@ -903,7 +766,6 @@ export function createMsvcrtFunctions(host){
     const wideStrings = createWideFunctions({
         guest: host.guest,
         errno,
-        ofThread,
         ...host.allocate ? { allocate: host.allocate } : {},
     });
 
@@ -966,6 +828,7 @@ export function createMsvcrtFunctions(host){
         },
         ...narrow,
         ...createBitFunctions(host),
+        ...threadFunctions(guest, words),
         // Bound to the byte functions above, so the two families cannot drift.
         ...createMultiByteFunctions(narrow, {
             guest: host.guest,
@@ -973,17 +836,17 @@ export function createMsvcrtFunctions(host){
             addressOf: host.addressOf,
             divergence: host.divergence,
             page: multiBytePage,
-            ofThread,
+            words,
         }),
         ...wideClasses,
         ...secure,
         ...createErrorFunctions({
             guest: host.guest,
             allocate,
-            errno: ()=>globals.get(errnoName()),
+            errno: words.errno,
             setErrno: errno,
-            doserrno: ()=>globals.get(doserrnoName()),
-            setDoserrno: code=>globals.set(doserrnoName(), code),
+            doserrno: words.doserrno,
+            setDoserrno: words.setDoserrno,
             ofThread,
         }),
 
@@ -1183,8 +1046,7 @@ export function createMsvcrtFunctions(host){
                 exitProcess: host.exitProcess,
                 exit: host.exit,
                 globals,
-                errnoName,
-                doserrnoName,
+                setErrno: words.setErrno,
                 closeStreams,
                 version: host.version,
                 ...environment ? { environment } : {},
@@ -1245,7 +1107,7 @@ export function createMsvcrtFunctions(host){
                 guest: host.guest,
                 files,
                 errno,
-                doserrno: code=>globals.set(doserrnoName(), code),
+                doserrno: words.setDoserrno,
                 divergence: host.divergence,
                 setRegisters: host.setRegisters,
                 systemTimeMs: host.systemTimeMs,
@@ -1264,7 +1126,7 @@ export function createMsvcrtFunctions(host){
             handler: ([message])=>{
                 const lead =
                     wholeAddress(message) === 0 ? '' : guest.cstr(wholeAddress(message), 4096);
-                const line = `${lead ? `${lead}: ` : ''}${messageOf(globals.get(errnoName()))}\n`;
+                const line = `${lead ? `${lead}: ` : ''}${messageOf(words.errno())}\n`;
                 const stderr = descriptors?.get(2);
                 if (stderr)
                 {

@@ -42,6 +42,7 @@ export * from './ids.js';
  * @property {() => number} [now]
  * @property {import('./objects.js').DmusicHost['withFile']} [withFile]
  * @property {import('@bottlify/cellar').MemoryHandle} [run]
+ * @property {import('../asi/layer3.js').DecodeLayer3} decode
  */
 
 /**

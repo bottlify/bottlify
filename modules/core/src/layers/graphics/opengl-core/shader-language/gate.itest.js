@@ -1,0 +1,152 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The shading language in Rust held to the one in JavaScript (`gate.fixture.js`): every shader
+ * the OpenGL tests compile (`corpus.json.gz`), seeded random ones, and ones spoilt by a word or
+ * two. What is compared is what each says: taken or refused, the log letter for letter, the
+ * active attributes, uniforms and blocks with their places, and the text of the WGSL.
+ */
+
+import { before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import { languageDigest } from '../../../../../scripts/build-shader-language.mjs';
+import { RUST_OUT, rustCatalog } from '../../../../../../../tools/generators/glsl-functions.mjs';
+import { GLSL_CATALOG } from '../../opengl/glsl-catalog.js';
+import { STAGES, compiledInJavaScript, linkedInJavaScript, plain,
+    rustLanguage } from './gate.fixture.js';
+import { randomOf, randomProgram, spoilt } from './random.fixture.js';
+
+const here = (/** @type {string} */ name)=>readFileSync(new URL(name, import.meta.url));
+/** @typedef {import('./gate.fixture.js').Source} Source */
+/** @type {Source[]} */
+const CORPUS = JSON.parse(gunzipSync(here('corpus.json.gz')).toString())
+    .map((/** @type {any} */ [stage, sources])=>({ stage, sources }));
+
+/** @type {Awaited<ReturnType<typeof rustLanguage>>} */
+let rust;
+before(async()=>{
+    rust = await rustLanguage(here('gate.wasm'));
+});
+
+/** @param {Source} source */
+function assertCompiled(source){
+    const expected = compiledInJavaScript(source);
+    assert.deepEqual(rust.compile(source), expected, `${source.stage}\n${source.sources.join('')}`);
+    return expected.ok;
+}
+
+/** @param {readonly Source[]} shaders @param {import('./gate.fixture.js').Asked} [asked] */
+function assertLinked(shaders, asked){
+    const expected = linkedInJavaScript(shaders, asked);
+    // The JavaScript writes a comparison of a cube array against nothing (`t1.undefined`).
+    if (expected.text.includes('.undefined'))
+    {
+        return expected.ok;
+    }
+    const answer = rust.link(shaders, asked);
+    const text = shaders.map(one=>one.sources.join('')).join('\n~~~\n');
+    assert.equal(answer.ok, expected.ok, `${answer.text}\n${text}`);
+    assert.equal(plain(answer.text), plain(expected.text), text);
+    return expected.ok;
+}
+
+test('the module the gate asks is of these sources, and its functions are the catalogue\'s', ()=>{
+    assert.equal(JSON.parse(here('gate.json').toString()).digest, languageDigest(),
+        'run modules/core/scripts/build-shader-language.mjs');
+    assert.equal(readFileSync(RUST_OUT, 'utf8'), rustCatalog(GLSL_CATALOG));
+});
+
+test('every shader of the tests is taken or refused alike, with the same log', ()=>{
+    const taken = CORPUS.filter(assertCompiled).length;
+    assert.ok(taken > 300 && CORPUS.length - taken > 150, `${taken} of ${CORPUS.length}`);
+});
+
+test('every shader of the tests links alone alike, and with every eighth of the other stage', ()=>{
+    const good = CORPUS.filter(one=>compiledInJavaScript(one).ok);
+    const [vertex, fragment] = ['vertex', 'fragment'].map(stage=>
+        good.filter(one=>one.stage === stage));
+    for (const one of [...vertex, ...fragment])
+    {
+        assertLinked([one]);
+    }
+    const random = randomOf(1);
+    let linked = 0;
+    for (const v of vertex)
+    {
+        for (const f of fragment)
+        {
+            if (random(8) === 0)
+            {
+                linked += Number(assertLinked([v, f], { flat: !random(2), twoSide: !random(2) }));
+            }
+        }
+    }
+    assert.ok(linked > 1000, String(linked));
+});
+
+test('random programs are the same programs', ()=>{
+    let linked = 0;
+    for (let seed = 1; seed <= 600; seed++)
+    {
+        const { vertex, fragment } = randomProgram(seed);
+        const random = randomOf(seed);
+        /** @type {Source[]} */
+        const shaders = [{ stage: 'vertex', sources: [vertex] },
+            { stage: 'fragment', sources: [fragment] }];
+        shaders.forEach(assertCompiled);
+        linked += Number(assertLinked(shaders, {
+            attributes: random(2) ? [['corner', random(16)], ['position', random(16)]] : [],
+            outputs: random(3) ? [] : [['colour', random(5), random(2)]],
+            feedback: random(3) ? [] : ['gl_Position', 'gl_SkipComponents2', 'y0', 'gl_NextBuffer',
+                'y1', 'y0[1]'].filter(()=>random(2)),
+            separate: !random(4), flat: !random(2), twoSide: !random(2) }));
+    }
+    assert.ok(linked > 400, String(linked));
+});
+
+test('shaders spoilt by a word or two are taken or refused alike', ()=>{
+    const random = randomOf(77);
+    const words = [...new Set(CORPUS.flatMap(one=>
+        one.sources.join('').match(/[A-Za-z_]\w*|\d+\.?\d*|[^\s\w]+/g) ?? []))];
+    let taken = 0;
+    for (let k = 0; k < 12000; k++)
+    {
+        const { stage, sources } = CORPUS[random(CORPUS.length)];
+        taken += Number(assertCompiled({ stage: random(6) ? stage : STAGES[random(6)],
+            sources: [spoilt(sources.join(''), words, random)] }));
+    }
+    assert.ok(taken > 300, String(taken));
+});
+
+test('a shader nested past what the stack holds is refused, and nothing is broken by it', ()=>{
+    const deep = (/** @type {string} */ open, /** @type {string} */ close, n = 100000)=>
+        `void main() { float x = ${open.repeat(n)}1.0${close.repeat(n)}; gl_FragColor = vec4(x); }`;
+    for (const source of [deep('(', ')'), deep('-', ''), deep('1.0 + ', ''), deep('sin(', ')'),
+        `void main() { ${'{'.repeat(100000)}${'}'.repeat(100000)} }`,
+        `void main() { ${'if (true) ; else '.repeat(100000)}; }`,
+        `#if ${'('.repeat(100000)}1${')'.repeat(100000)}\n#endif\nvoid main() {}`,
+        `#define f(x) x\n${'f('.repeat(100000)}1${')'.repeat(100000)}\nvoid main() {}`,
+        `${Array.from({ length: 40 }, (_, k)=>`#define m${k + 1} m${k} m${k}`).join('\n')}\nm40`,
+        `float ${'a['.repeat(100000)}1${']'.repeat(100000)};`])
+    {
+        const { ok, log } = rust.compile({ stage: 'fragment', sources: [source] });
+        assert.equal(ok, false);
+        assert.match(log, /deeply|malformed/);
+    }
+    // Near the most it takes, each level of it written: in the stack the renderer gives.
+    for (const source of [deep('(', ')', 120), deep('sin(', ')', 120), deep('1.0 + ', '', 190),
+        `void main() { ${'for (int i = 0; i < 3; i++) { '.repeat(95)}${'}'.repeat(95)} }`])
+    {
+        assertLinked([{ stage: 'fragment', sources: [source] }]);
+    }
+});
+
+test('all the memory comes back once the shaders are let go of', ()=>{
+    assert.equal(rust.left(), 0);
+});

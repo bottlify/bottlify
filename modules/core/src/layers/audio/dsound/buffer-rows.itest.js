@@ -29,7 +29,7 @@ async function run(executable, { audio = {}, ...options } = {}){
         const bridge = /** @type {any[]} */ (app.debug.tables())
             .find(layer=>layer.name === 'bridge');
         const crossed = (/** @type {string[]} */ (bridge?.metrics?.byFunction ?? []))
-            .filter(line=>/::(GetCurrentPosition|Lock|Unlock) /.test(line))
+            .filter(line=>/::(GetCurrentPosition|GetStatus|Lock|Unlock) /.test(line))
             .reduce((sum, line)=>sum + Number(line.split(' ')[1]), 0);
         const { inGuest } = /** @type {any[]} */ (app.debug.tables())
             .find(layer=>layer.name === 'audio').metrics;
@@ -48,12 +48,13 @@ test('a program streaming to a buffer crosses for a few calls and a late pump', 
         const inGuest = await run(directSoundTone());
         assert.deepEqual([inHost.code, inGuest.code], [0, 0]);
         // The report counts each call once, by the guest or by why it reached the host.
-        const { cursors, unlocks, ...why } = inGuest.answers;
+        const { cursors, statuses, unlocks, ...why } = inGuest.answers;
         assert.equal(Object.values(why).reduce((sum, count)=>sum + count, 0), inGuest.crossed);
         // A cursor no pump looked at for 10 ms is asked of the host: how often is the machine's.
         const others = inGuest.crossed - why.stale;
         assert.ok(others <= 10 && inHost.crossed > 100,
             `${others} calls crossed, ${inHost.crossed} with every call the host's`);
+        assert.equal(statuses, 0, 'it asks for none');
         assert.ok(cursors > 100 && unlocks > 20, `${cursors} cursors, ${unlocks} unlocks`);
     });
 
@@ -200,7 +201,7 @@ function lastCall(bits, slot, given, reads = 0){
 
 test('a pointer that cannot be written ends or answers a call alike in the guest and the host',
     { timeout: 240_000 }, async()=>{
-        const [GET, LOCK] = [4, 11];
+        const [GET, STATUS, LOCK] = [4, 9, 11];
         /** @type {Given} */
         const out = { local: 0 };
         /** @type {[string, Given][]} */
@@ -211,6 +212,7 @@ test('a pointer that cannot be written ends or answers a call alike in the guest
         /** @type {[string, number, (at: Given) => Given[]][]} */
         const calls = [['the play cursor', GET, at=>[at, out]],
             ['the write cursor', GET, at=>[out, at]],
+            ['the status', STATUS, at=>[at]],
             ['the first pointer', LOCK, at=>[0, 64, at, out, out, out, 0]],
             ['the first size', LOCK, at=>[0, 64, out, at, out, out, 0]],
             ['the second pointer', LOCK, at=>[0, 64, out, out, at, out, 0]],

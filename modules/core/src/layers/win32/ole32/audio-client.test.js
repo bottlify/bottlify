@@ -7,11 +7,11 @@
 import { guestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { playedIn, ringOf, soundMemory } from '../../audio/output/sound.fixture.js';
+import { mixBlock, playedIn, ringOf, soundMemory } from '../../audio/output/sound.fixture.js';
 import { createAudioClients, readStreamFormat, validateFormat } from './audio-client.js';
 import { LONG_RSP, callLong } from '../../bridge/internal/long-machine.fixture.js';
 import { createMixer } from '../../audio/output/mixer.js';
-import { SLOTS, mixBlock } from '../../audio/output/mix.js';
+import { SLOTS } from '../../audio/output/table.js';
 import { liesIn } from '../../../system/buffer-now.js';
 
 const S_OK = 0;
