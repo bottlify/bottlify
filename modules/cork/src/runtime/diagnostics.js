@@ -820,6 +820,7 @@ export function createDiagnostics(state){
             // reached from translated code only through the host.
             entriesAll: entries.count(),
             entriesKept: entries.kept,
+            knownCode: rt.knownCode.figures(),
             // What the hash has room for, three quarters of it live at the most.
             hashSlots: table ? hashSlotsOf(layout) : 0,
             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs

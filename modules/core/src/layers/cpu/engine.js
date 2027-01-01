@@ -1085,6 +1085,10 @@ export function engineContractProblem(engineModule, url){
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
  * @property {() => number} [codeRoom]  The bytes of machine code the engine has room for.
+ * @property {{ begin: (body: Uint8Array) => void, kept: () => Uint8Array | null,
+ *     heard: (tell: () => void) => void, figures: () => Record<string, number> }} [knownCode]
+ *     What the last run translated, to be translated in this one before it is asked for, and what
+ *     the next one is to begin with, null where nothing came since (cork's `known-code.js`).
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.

@@ -198,7 +198,8 @@ const SILENT_MS = 60_000;
  *         pageFile?: import('@bottlify/cellar').PageFile | null,
  *         warm?: (space: string, key: string) => boolean | string | Promise<void>,
  *         thread?: (id: number) => void,
- *         lost: (detail: string) => void },
+ *         lost: (detail: string) => void, keepKnown?: (body: Uint8Array) => void,
+ *         known?: { space: string, key: string } | null },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
  *     the process's thread opened it, which attaches the executor's worker; open: how its
@@ -553,6 +554,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             lost: (/** @type {string} */ detail)=>{
                 account.lost(detail);
             },
+            known: (/** @type {Uint8Array} */ body)=>{
+                account.keepKnown?.(body);
+            },
             refused: (/** @type {any} */ refusal)=>{
                 account.refused(refusal);
             },
@@ -576,7 +580,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 awaitedAnswers, interpreter,
                 paged: (account.pageFile ?? null) !== null,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
-                records: sharedRecords(store, joined),
+                records: sharedRecords(store, joined), known: account.known ?? null,
                 // Where its pages lie, and in a space its process's own range.
                 // Its own opening of the run's memory is the one it joins with.
                 config: { ...config, run: undefined, executor: index, ...room } },

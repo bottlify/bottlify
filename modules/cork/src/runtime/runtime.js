@@ -40,6 +40,7 @@ import { baseState, join } from './state.js';
 import { seedRecords } from './cache.js';
 import { createDiagnostics } from './diagnostics.js';
 import { createEntered } from './entered.js';
+import { createKnownCode } from './known-code.js';
 import { createMadeLog } from './made-log.js';
 import { createVariants } from './variants.js';
 import { COUNT } from './met-rows.js';
@@ -205,6 +206,8 @@ export function createRuntimeBy(emitter, env){
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt, env.onPublished));
     join(rt, createRelink(rt));
+    const knownCode = createKnownCode(rt);
+    join(rt, { knownCode });
     for (let n = 0; n < settings.translators; n++)
     {
         openTranslator();
@@ -870,6 +873,7 @@ export function createRuntimeBy(emitter, env){
             candidates.release();
             met.release();
             exitTargets.release();
+            knownCode.release();
             rt.facts.release();
             rt.releaseClaims();
             if (workspaceOf !== undefined)
@@ -941,6 +945,8 @@ export function createRuntimeBy(emitter, env){
             view().getInt32(layout.regs + CallStack.WORK, true) + units | 0, true),
         noteStall,
         noteSlice: stretches?.slice,
+        /** What the next run may translate before it is asked for (`known-code.js`). */
+        knownCode,
         codeRoom: ()=>settings.codeRoom,
         workMs: ()=>rt.workMs(),
         slicePaced: ()=>rt.regionPace?.wanted() === true,

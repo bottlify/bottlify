@@ -220,6 +220,10 @@ export async function layerConfig(deps){
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
+            // The program its translated code is remembered of, and that what was kept of it for
+            // the next run is to be on the disk soon, however this one ends.
+            knownAs: `${programLoaded.timeDateStamp}-${programLoaded.sizeOfImage}-${processBits}`,
+            kept: ()=>events.emit('kept', {}),
             cork: {
                 cacheVersion: SETTINGS.cork.cacheVersion,
                 // Of this process's width, so none is kept for a child of the other.

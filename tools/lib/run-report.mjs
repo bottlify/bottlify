@@ -436,6 +436,22 @@ export function describeModuleFlow(cork){
 }
 
 /**
+ * What the last run of the program translated, and how much of it this one asked for ahead and
+ * came to (cork's `known-code.js`).
+ * @param {any} cork
+ */
+export function describeKnownCode(cork){
+    const known = cork?.knownCode;
+    if (known === undefined)
+    {
+        return 'known code: not measured';
+    }
+    return `known code: ${known.listed} regions of the last run, ${known.asked} asked for ahead;`
+        + ` of this run's ${known.met}, ${known.came} were on the list, ${known.alike} of the same`
+        + ` bytes`;
+}
+
+/**
  * Who made the rounds of the slices: a region entered or code without one interpreted up to the
  * next, in wasm, and what of them was the host's, by why it was asked.
  * @param {any} cork

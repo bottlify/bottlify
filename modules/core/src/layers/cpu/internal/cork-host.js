@@ -40,6 +40,7 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
     bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
+import { keptLater } from '../../../system/kept-later.js';
 import { createCodeReckoning } from './code-reckoning.js';
 import { createCompiledBytes } from './compiled-bytes.js';
 import { exceptionName, hostFault, toldWhere } from './faults.js';
@@ -500,6 +501,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @property {import('@bottlify/cellar').PageFile | null} [pageFile]  Where a space's cold
  *     frames go and come back from (the run's cache's keeper, here or across its link);
  *     none: no frame of this thread's goes out or comes back
+ * @property {(body: Uint8Array) => void} [keepKnown]  Takes what the next run of the program is
+ *     to translate before it is asked for (`knownCode`), a while after the last of it came.
  * @property {((name: string, options?: { disk?: 'kept' | 'run' | 'never',
  *     idle?: 'go' | 'stay' }) => {
  *     with: <T>(key: string, read: (body: Uint8Array) => T,
@@ -3858,6 +3861,14 @@ export function createCorkHost(config){
         }
         return true;
     };
+    /** Keeps what this run translates for the next one, where somebody takes it. */
+    const knownLater = config.keepKnown === undefined || !runtime.knownCode ? null
+        : keptLater(()=>{
+            const body = /** @type {NonNullable<typeof runtime.knownCode>} */ (runtime.knownCode)
+                .kept();
+            body && config.keepKnown?.(body);
+        });
+    knownLater && runtime.knownCode?.heard(knownLater.came);
     /** An idle translator returns the same promise. One handler sees its answer.
      * @type {Promise<number> | undefined} */
     let observed;
@@ -5694,11 +5705,15 @@ export function createCorkHost(config){
                 }
             }
         },
+        /** What the last run translated (`keepKnown`), to be translated before it is asked for.
+         * @param {Uint8Array} body */
+        knownCode: body=>runtime.knownCode?.begin(body),
         /**
          * What the translator took of the tab's memory given back, as the
          * process or the executor goes (its modules go with it, unlet).
          */
         release(){
+            knownLater?.end();
             runtime.releaseModules?.();
             const bytes = translationCharge.held();
             if (bytes > 0)
@@ -7482,6 +7497,7 @@ function twoBlockRuntime(image, low){
             image.noteStack(base, size);
             low.noteStack(base, size);
         },
+        knownCode: image.knownCode,
         // The image's follow it (`onStackChecks`).
         checkStackStores: low.checkStackStores,
         /** @param {(address: number) => boolean} seen

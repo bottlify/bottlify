@@ -149,7 +149,8 @@ export const SETTINGS = {
     // The engine's room for code is all runtimes' of the browser's process.
     codeCount: { kind: 'host',
         value: /** @type {{ take(bytes: number, workMs: number): number,
-            give(bytes: number, born: number): void, wanted(): number } | null} */ (null),
+            give(bytes: number, born: number): void, wanted(): number, used?: () => number }
+            | null} */ (null),
         shown: 'none',
         doc: 'Where a host counts what its runtimes had compiled together, for `codeRoom`:'
             + ' `{ take(bytes, workMs), give(bytes, born), wanted() }`. A module is taken'
