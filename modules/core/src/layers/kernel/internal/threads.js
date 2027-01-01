@@ -1417,7 +1417,7 @@ export function createScheduler(options){
         }
         // One that may run only here, readied in the slice of one that may run
         // on an executor left free: the slice ends, and the turn's choice puts
-        // the two each where it may run (`choose`). A game's main thread,
+        // the two each where it may run (`decide`). A game's main thread,
         // pinned to the first processor, woke a worker and waited for it; the
         // worker, running here, woke it in turn and went on, and the main
         // thread waited out the worker's turn with the other executor idle.
@@ -1452,7 +1452,7 @@ export function createScheduler(options){
     let trades = 0;
     /**
      * The executor this one is to trade with, running a thread still: it
-     * gives the thread up at its slice's end (`choose`), and the trade is made
+     * gives the thread up at its slice's end (`decide`), and the trade is made
      * at the next turn, before a thread pinned to either processor runs where
      * its mask does not name.
      */
@@ -1929,18 +1929,7 @@ export function createScheduler(options){
         }
         return false;
     };
-    /** Whether a thread runs on another executor and may run here too. */
-    const placedMayRunHere = ()=>{
-        for (let at = 0; at < placed.length; at++)
-        {
-            if (placed[at].thread !== dweller && allowedOn(placed[at].thread, 0))
-            {
-                return true;
-            }
-        }
-        return false;
-    };
-    /** `choose`'s lists, kept: it runs at every turn. @type {any[]} */
+    /** `decide`'s lists, kept: it runs at every turn. @type {any[]} */
     const chosenCandidates = [];
     /** @type {any[]} */
     const chosenFree = [];
@@ -2712,18 +2701,60 @@ export function createScheduler(options){
         return true;
     };
 
+    /** Who is let go on past its slice: nobody, each until it had a turn, each. */
+    const [NO_ONE, A_TURN, ALL] = [0, 1, 2];
+    /**
+     * What a turn is to do beside its own slice: the threads sent to executors, in order; whether
+     * the others' threads are called back; who is let go on.
+     */
+    const plan = { count: 0, remotes: /** @type {any[]} */ ([]), threads: /** @type {any[]} */ ([]),
+        recall: false, goOn: NO_ONE };
+    /** @param {any} remote @param {any} thread */
+    const send = (remote, thread)=>{
+        plan.remotes[plan.count] = remote;
+        plan.threads[plan.count++] = thread;
+    };
+    /** Whether this turn sends `thread` away already. @param {any} thread */
+    const isSent = thread=>{
+        for (let at = 0; at < plan.count; at++)
+        {
+            if (plan.threads[at] === thread)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** The threads of the other executors, those this turn sends there after those that are.
+     * @param {number} at */
+    const awayAt = at=>(at < placed.length ? placed[at].thread
+        : plan.threads[at - placed.length]);
+
+    /** Whether a thread of another executor may run here too. */
+    const placedMayRunHere = ()=>{
+        for (let at = 0; at < placed.length + plan.count; at++)
+        {
+            if (awayAt(at) !== dweller && allowedOn(awayAt(at), 0))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
     /**
      * The ready threads in the usual order, each to its own executor while
      * that one is free. A thread whose own is taken then goes to an executor
      * left free -- this one first, its translations made there too -- rather
      * than leave a processor idle while it waits; it keeps its own for the
-     * next turn. Starts the others' slices and answers the thread for this
-     * one, if any.
+     * next turn. Says so in `plan`, where none of it is done yet, and answers the
+     * thread for this one, if any.
      *
-     * @param {any[]} remotes @param {any} bell
+     * @param {any[]} remotes
      * @returns {any | null}
      */
-    const choose = (remotes, bell)=>{
+    const decide = remotes=>{
+        plan.count = 0;
         awaitingExecutor = false;
         staying = null;
         const candidates = runnable(chosenCandidates);
@@ -2797,7 +2828,7 @@ export function createScheduler(options){
         }
         for (let at = 0; at < goingThreads.length; at++)
         {
-            place(goingRemotes[at], goingThreads[at]);
+            send(goingRemotes[at], goingThreads[at]);
         }
         for (let waited = 0; waited < waiting.length; waited++)
         {
@@ -2818,7 +2849,7 @@ export function createScheduler(options){
                 const at = waitsHere(here, next) ? -1 : freeFor(free, here);
                 if (at >= 0)
                 {
-                    place(removeAt(free, at), here);
+                    send(removeAt(free, at), here);
                 }
                 here = next;
                 continue;
@@ -2830,7 +2861,7 @@ export function createScheduler(options){
                 const at = here === null || keptHere(here) ? -1 : freeFor(free, here);
                 if (at >= 0)
                 {
-                    place(removeAt(free, at), here);
+                    send(removeAt(free, at), here);
                     here = next;
                 }
                 continue;
@@ -2849,7 +2880,7 @@ export function createScheduler(options){
                 const goes = freeFor(free, here);
                 if (goes >= 0)
                 {
-                    place(removeAt(free, goes), here);
+                    send(removeAt(free, goes), here);
                     here = next;
                     continue;
                 }
@@ -2857,7 +2888,7 @@ export function createScheduler(options){
             const at = freeFor(free, next);
             if (at >= 0)
             {
-                place(removeAt(free, at), next);
+                send(removeAt(free, at), next);
                 continue;
             }
             // One that may run only here takes this executor's turn from one
@@ -2868,7 +2899,7 @@ export function createScheduler(options){
                 : freeFor(free, here);
             if (there >= 0)
             {
-                place(removeAt(free, there), here);
+                send(removeAt(free, there), here);
                 here = next;
             }
             else if (here !== null && free.length === 0)
@@ -2894,7 +2925,7 @@ export function createScheduler(options){
         {
             const thread = waiting[at];
             if (thread !== here && thread !== staying && !keptHere(thread)
-                && thread.state === ThreadState.READY)
+                && thread.state === ThreadState.READY && !isSent(thread))
             {
                 left = true;
                 if (!placedElsewhere(thread))
@@ -2915,20 +2946,13 @@ export function createScheduler(options){
             readWall();
             times[IDLE_SINCE] = times[IDLE_SINCE] < 0 ? wallMs[0] : times[IDLE_SINCE];
             let handsOff = false;
-            for (let at = 0; at < placed.length; at++)
+            for (let at = 0; at < placed.length + plan.count; at++)
             {
-                const row = threadFields.numbers(placed[at].thread);
+                const row = threadFields.numbers(awayAt(at));
                 handsOff ||= wallMs[0] - row[WOKE_HERE] < HANDOFF_MS
                     && wallMs[0] - row[BESIDE_AT] >= HANDOFF_MS;
             }
             recall = wallMs[0] - times[IDLE_SINCE] >= (handsOff ? RECALL_MS : IDLE_RECALL_MS);
-            if (recall)
-            {
-                for (let at = 0; at < placed.length; at++)
-                {
-                    placed[at].recalled = true;
-                }
-            }
         }
         else
         {
@@ -2948,19 +2972,34 @@ export function createScheduler(options){
             wanted ||= on.thread.state !== ThreadState.RUNNING || on.thread.suspendCount > 0
                 || keptHere(on.thread);
         }
-        if (wanted || left && bell.hold === undefined)
+        for (let at = 0; at < plan.count; at++)
         {
-            bell.goOn(false);
+            wanted ||= keptHere(plan.threads[at]);
         }
-        else if (left)
+        plan.recall = recall;
+        plan.goOn = wanted ? NO_ONE : left ? A_TURN : ALL;
+        return here;
+    };
+
+    /** Does what `decide` said. @param {any} bell */
+    const carryOut = bell=>{
+        for (let at = 0; at < plan.count; at++)
+        {
+            place(plan.remotes[at], plan.threads[at]);
+            plan.remotes[at] = plan.threads[at] = null;
+        }
+        plan.count = 0;
+        for (let at = 0; plan.recall && at < placed.length; at++)
+        {
+            placed[at].recalled = true;
+        }
+        // One whose bell cannot hold lets nobody go on.
+        if (plan.goOn === A_TURN && bell.hold !== undefined)
         {
             bell.hold();
+            return;
         }
-        else
-        {
-            bell.goOn(true);
-        }
-        return here;
+        bell.goOn(plan.goOn === ALL);
     };
 
     /**
@@ -3047,7 +3086,8 @@ export function createScheduler(options){
         const bell = cpu.executorBell();
         for (;;)
         {
-            const here = choose(remotes, bell);
+            const here = decide(remotes);
+            carryOut(bell);
             publishReady();
             if (here !== null)
             {
