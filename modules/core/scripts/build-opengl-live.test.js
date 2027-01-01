@@ -703,6 +703,25 @@ test('a copy of an index list let go of is the next one\'s, and given back once 
         [first, second]);
 });
 
+test('a report after a context is deleted asks the one left, and with none left nothing', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
+    let cursor = 131072;
+    const run = { memory, give(){}, place: size=>(cursor += size) - size };
+    const { root } = rustPlayer({ run, borrower: {}, writeBack(){} }, module,
+        ()=>({ issue(){}, close(){} }));
+    const [first, second] = [root.CreateContext(), root.CreateContext()];
+    [first, second].forEach(one=>one.attach({ width: 64, height: 64 }));
+    second.destroy();
+    const told = [];
+    first.stats = ()=>told.push('first');
+    second.stats = ()=>assert.fail('its memory is given back');
+    root.diagnostics();
+    assert.deepEqual(told, ['first']);
+    first.destroy();
+    first.stats = second.stats;
+    assert.equal(root.diagnostics().rust, undefined);
+});
+
 test('shared ring stays readable in place after growth and unrelated batches use scratch', ()=>{
     const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
     const ring = memory.buffer;
