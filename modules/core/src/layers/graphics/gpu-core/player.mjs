@@ -197,7 +197,7 @@ export function createPlayer(device, show){
     const blend = { r: 0, g: 0, b: 0, a: 0 };
     const colours = Array.from({ length: COLOURS }, ()=>({ view: /** @type {any} */ (null),
         resolveTarget: /** @type {any} */ (undefined), loadOp: 'load', storeOp: 'store',
-        clearValue: { r: 0, g: 0, b: 0, a: 0 } }));
+        clearValue: { r: 0, g: 0, b: 0, a: 0 }, depthSlice: /** @type {any} */ (undefined) }));
     const depth = { view: /** @type {any} */ (null), depthLoadOp: /** @type {any} */ (undefined),
         depthStoreOp: /** @type {any} */ (undefined), depthClearValue: 0, depthReadOnly: false,
         stencilLoadOp: /** @type {any} */ (undefined),
@@ -244,7 +244,7 @@ export function createPlayer(device, show){
         const count = words[i + 1];
         pass.colorAttachments.length = count;
         i += 2;
-        for (let at = 0; at < count; at++, i += 8)
+        for (let at = 0; at < count; at++, i += 9)
         {
             const colour = colours[at];
             colour.view = named(words[i]);
@@ -255,6 +255,7 @@ export function createPlayer(device, show){
             colour.clearValue.g = floats[i + 5];
             colour.clearValue.b = floats[i + 6];
             colour.clearValue.a = floats[i + 7];
+            colour.depthSlice = words[i + 8] === 0 ? undefined : words[i + 8] - 1;
             pass.colorAttachments[at] = colour.view ? colour : null;
         }
         depth.view = named(words[i]);

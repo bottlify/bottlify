@@ -13,6 +13,7 @@ use crate::said::cannot;
 use crate::table::{self, *};
 use crate::wire::Request;
 use alloc::format;
+use alloc::vec::Vec;
 
 const COPY_SRC: u32 = 1;
 const COPY_DST: u32 = 2;
@@ -54,6 +55,8 @@ pub struct Image {
     pub volume: bool,
     pub levels: u32,
     pub samples: u32,
+    /// Whether it can be drawn into.
+    pub drawn: bool,
     /// The last frame whose commands read it or wrote into it.
     pub touched: u32,
 }
@@ -216,11 +219,11 @@ pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Number
         usage: COPY_SRC | COPY_DST | SAMPLED | if drawn { DRAWN } else { 0 },
         views: if kept.twin == Format::None { &[] } else { core::slice::from_ref(&kept.twin) },
     }));
-    Image { gpu, serial, kept, size, volume, levels, samples, touched: 0 }
+    Image { gpu, serial, kept, size, volume, levels, samples, drawn, touched: 0 }
 }
 
 /// What a view's format is of a texture, or the half of a depth it reads.
-fn seen(image: &Image, format: u32) -> (Format, Aspect) {
+pub fn seen(image: &Image, format: u32) -> (Format, Aspect) {
     let Kept { format: own, twin, .. } = image.kept;
     if image.kept.depth() {
         return match format {
@@ -248,6 +251,17 @@ fn sampled(format: Format, aspect: Aspect, can: &Can) -> Sampled {
     } else {
         Sampled::Float
     }
+}
+
+/// Whether the levels of a format are made by a filtering sampler.
+pub fn filtered(format: Format) -> bool {
+    use Format::*;
+    matches!(format, Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb | Rgba16Float
+        | Rg16Float | R16Float | Rgb10a2Unorm | Rg8Unorm | R8Unorm)
+}
+/// Whether a format is of whole numbers, of which there is no mean.
+pub fn whole(format: Format) -> bool {
+    Format::NAMES[format as usize].ends_with("int")
 }
 
 /// The levels or the layers from one on: all there are, where that is not said.
@@ -281,39 +295,44 @@ pub fn view(number: u32, image: &Image, request: &mut Request, can: &Can, number
         shape,
         multisampled: image.samples > 1,
         stencil: aspect == Aspect::Stencil,
-        of: Range { texture: image.serial, levels, layers },
+        of: Range { texture: image.serial, volume: image.volume, levels, layers },
     }
 }
 
 /// What is drawn into through a view, or the name of the format a GPU does not draw into.
 pub fn target(number: u32, image: &Image, request: &mut Request, can: &Can, numbers: &mut Numbers)
-    -> Result<Target, &'static str>
+    -> Result<(Target, Vec<Number>), &'static str>
 {
     let [asked, level, layer, layers, flags] = request.some();
-    if image.volume {
-        cannot("a target that is a slice of a volume");
-    }
     let (format, _) = seen(image, asked);
     if !drawn_into(format, can) {
         return Err(Format::NAMES[format as usize]);
     }
     let side = |side: u32| (side >> level).max(1);
-    let (_, layers) = from_on((layer, layers), image.size[2]);
-    Ok(Target {
-        image: numbers.make(Kind::View, &Words::view(&table::View { texture: image.gpu, format,
-            shape: ViewDimension::Two, levels: (level, 1), layers: (layer, 1),
-            aspect: Aspect::All })),
+    let (_, layers) = from_on((layer, layers), if image.volume { side(image.size[2]) }
+        else { image.size[2] });
+    // A slice of a volume is drawn into through an image of the level whole.
+    let mut seen = |layer| numbers.make(Kind::View, &Words::view(&table::View { texture: image.gpu,
+        format, shape: if image.volume { ViewDimension::Three } else { ViewDimension::Two },
+        levels: (level, 1), layers: (if image.volume { 0 } else { layer }, 1),
+        aspect: Aspect::All }));
+    let first = seen(layer);
+    let rest = if image.volume { Vec::new() } else { (layer + 1..layer + layers).map(seen).collect() };
+    Ok((Target {
+        image: first,
         own: true,
         from: number,
         format,
         width: side(image.size[0]),
         height: side(image.size[1]),
         samples: image.samples,
+        slice: image.volume.then_some(layer),
         // The byte of B8G8R8X8 no one uses stays as it is.
         mask: if matches!(asked, 88 | 92 | 93) { 7 } else { 15 },
-        of: Range { texture: image.serial, levels: (level, 1), layers: (layer, layers) },
+        of: Range { texture: image.serial, volume: image.volume, levels: (level, 1),
+            layers: (layer, layers) },
         read_only: flags & 3,
-    })
+    }, rest))
 }
 
 /// A box of a subresource: its corner, and its sides; of a layer or a slice at a time.
@@ -344,5 +363,64 @@ pub fn part(image: &Image, subresource: u32, area: Option<[u32; 6]>) -> Option<P
         corner: [left, top, if image.volume { front } else { layer }],
         size: [(right - left).next_multiple_of(edge), (bottom - top).next_multiple_of(edge),
             back - front],
+    })
+}
+
+/// Two parts of one size, a copy's.
+pub struct Copied {
+    pub from: Part,
+    pub to: Part,
+    /// Whether the GPU copies texels of one as texels of the other. Else they go as bytes.
+    pub alike: bool,
+}
+
+/// What a copy moves: texels one for one, or blocks for as many texels as wide as they are, each
+/// side counted in its own; as far as there is room. None where there is none of it.
+pub fn copied(from: (&Image, u32, Option<[u32; 6]>), to: (&Image, u32, [u32; 3]))
+    -> Option<Copied>
+{
+    let (source, subresource, area) = from;
+    let (image, into, [x, y, z]) = to;
+    let linear = |kept: &Kept| twin(kept.format);
+    let alike = source.kept.format == image.kept.format
+        || linear(&source.kept) == image.kept.format || linear(&image.kept) == source.kept.format;
+    let whole = area.is_none() && [x, y, z] == [0; 3];
+    if source.samples != image.samples || (source.samples > 1 && !(whole && alike)) {
+        cannot("a copy between textures of other samples");
+    }
+    if (source.kept.depth() || image.kept.depth()) && !(whole && alike) {
+        cannot("a copy between a depth texture and another");
+    }
+    if source.kept.bytes != image.kept.bytes {
+        cannot("a copy between texels of other sizes");
+    }
+    let side = |image: &Image, level: u32, at: usize| (image.size[at] >> level).max(1);
+    let depth = |image: &Image, level| if image.volume { side(image, level, 2) } else { 1 };
+    let (level, layer) = (subresource % source.levels, subresource / source.levels);
+    let (to_level, to_layer) = (into % image.levels, into / image.levels);
+    if (!source.volume && layer >= source.size[2]) || (!image.volume && to_layer >= image.size[2]) {
+        return None;
+    }
+    let sides = [side(source, level, 0), side(source, level, 1), depth(source, level)];
+    let [left, top, front, right, bottom, back] = area.unwrap_or([0, 0, 0, sides[0], sides[1],
+        sides[2]]);
+    let (edge, to_edge) = (source.kept.edge, image.kept.edge);
+    let units = |start: u32, end: u32, room: u32, into: u32| {
+        end.div_ceil(edge).saturating_sub(start / edge)
+            .min(room.div_ceil(to_edge).saturating_sub(into / to_edge))
+    };
+    let columns = units(left, right.min(sides[0]), side(image, to_level, 0), x);
+    let rows = units(top, bottom.min(sides[1]), side(image, to_level, 1), y);
+    let slices = back.min(sides[2]).saturating_sub(front)
+        .min(depth(image, to_level).saturating_sub(if image.volume { z } else { 0 }));
+    if columns == 0 || rows == 0 || slices == 0 {
+        return None;
+    }
+    Some(Copied {
+        from: Part { level, corner: [left, top, if source.volume { front } else { layer }],
+            size: [columns * edge, rows * edge, slices] },
+        to: Part { level: to_level, corner: [x, y, if image.volume { z } else { to_layer }],
+            size: [columns * to_edge, rows * to_edge, slices] },
+        alike,
     })
 }

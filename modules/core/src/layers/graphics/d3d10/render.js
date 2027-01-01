@@ -6914,15 +6914,20 @@ export function createRenderer(services){
             {
                 return;
             }
-            const target = targetOf(view);
-            if (!target)
+            // A clear writes every texel of every slice the view names.
+            const count = view?.range?.count ?? 1;
+            for (let layer = 0; layer < count; layer++)
             {
-                counters.skipped.noTarget++;
-                return;
+                const target = targetAtLayer(view, layer);
+                if (!target)
+                {
+                    counters.skipped.noTarget++;
+                    return;
+                }
+                wroteOnGpu(target.backing);
+                record(drawRecords.takeDepthClear().of(target, flags, depth, stencil));
             }
             counters.clears++;
-            wroteOnGpu(target.backing);
-            record(drawRecords.takeDepthClear().of(target, flags, depth, stencil));
         },
 
         /**
