@@ -135,6 +135,8 @@ const MAX_STDIO = 2048;
  *           and `allocateCode`, malloc, free, calloc, realloc and _msize are
  *           guest code over the runtime's heap (`heap.js`).
  * @property {() => number} [heapHandle]  The runtime's heap.
+ * @property {import('../kernel32/heap-handed.js').HeapHanded} [heapHanded]  Told of each call over
+ *           that heap the guest's code hands over.
  * @property {(bytes: number) => number} [allocateCode]
  * @property {<T>(part: string, place: () => T) => T} [sharedPart]  Runs what places code every
  *           C runtime shares in a part of the engine's span of its own.
@@ -1103,7 +1105,8 @@ export function createMsvcrtFunctions(host){
                 ...host.currentThread ? { currentThread: host.currentThread } : {},
                 ...(host.guestHeap && host.heapHandle && host.allocateCode
                     ? { guestHeap: host.guestHeap, heapHandle: host.heapHandle,
-                        allocateCode: host.allocateCode, sharedPart: host.sharedPart }
+                        allocateCode: host.allocateCode, sharedPart: host.sharedPart,
+                        ...host.heapHanded ? { heapHanded: host.heapHanded } : {} }
                     : {}),
             })
             : {}),
