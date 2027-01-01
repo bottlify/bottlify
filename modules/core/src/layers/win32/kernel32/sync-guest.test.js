@@ -96,7 +96,7 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
     const run = (name, input)=>{
         const { handedOver, eax } = same(name, input, HANDED);
         (taken[name] ??= [0, 0])[handedOver ? 1 : 0]++;
-        if (!handedOver && name.startsWith('WaitForMultiple') && input.stack[0] > 1)
+        if (!handedOver && name.startsWith('WaitForMultiple') && (input.stack?.[0] ?? 0) > 1)
         {
             places[eax >>> 0] === undefined || places[eax >>> 0]++;
         }

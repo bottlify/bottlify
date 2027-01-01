@@ -147,6 +147,7 @@ function play(seed, late){
                 set.forEach((/** @type {number} */ one, /** @type {number} */ at)=>{
                     words[(SET >>> 2) + at] = one * 4 + 4;
                 });
+                /** @type {any} */
                 const answer = guestCode.WaitForMultipleObjects(guest, set.length, SET,
                     all ? 1 : 0, timed ? 1000 : 0xffffffff);
                 // As `sync.js` answers: of one handle alone it is a wait for all as well.
