@@ -491,7 +491,7 @@ export const BUFFER = {
      * did not write it; an index buffer's is all of it but the last word. */
     DESC: 56,
     DESC_WORDS: 6,
-    SIZE: 56 + 6 * 4,
+    SIZE: 80,
 };
 
 /**

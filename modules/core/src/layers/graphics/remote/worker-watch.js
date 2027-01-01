@@ -49,7 +49,8 @@ const LONGEST = 10;
 const viewsOf = (memory, at)=>{
     const buffer = memory instanceof WebAssembly.Memory ? bufferReaching(memory, at + WATCH_BYTES)
         : memory;
-    return { words: new Int32Array(buffer, at, WORDS), bytes: new Uint8Array(buffer, at, WATCH_BYTES),
+    return { words: new Int32Array(buffer, at, WORDS),
+        bytes: new Uint8Array(buffer, at, WATCH_BYTES),
         data: new DataView(buffer, at, WATCH_BYTES) };
 };
 /** @param {number} number */
@@ -132,6 +133,7 @@ export function watchWaits(memory, at, now){
         const idle = since(IDLE);
         const held = since(HELD);
         const tenth = (/** @type {number} */ of)=>Math.round(of * 10) / 10;
+        // cold: once a wait long enough to be kept.
         return { played: tenth(played), idle: tenth(idle), held: tenth(held),
             untold: tenth(Math.max(0, ms - played - idle - held)) };
     };

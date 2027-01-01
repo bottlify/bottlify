@@ -678,6 +678,7 @@ export function getDeviceCode(at, trap, width = I386){
  * @returns {Uint8Array}
  */
 export function getTypeCode(at, trap, type, width = I386){
+    // cold: once an interface.
     return routine(at, trap, [[0xb8, ...imm32(type)], width.ret(1)], {}, width);
 }
 
