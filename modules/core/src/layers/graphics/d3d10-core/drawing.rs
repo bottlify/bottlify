@@ -37,6 +37,7 @@ mod returns;
 mod said;
 mod sampling;
 mod shader;
+mod shown;
 mod sm4;
 mod staged;
 mod stages;
@@ -195,8 +196,14 @@ pub extern "C" fn play(words: usize) -> bool {
 }
 /// The frame is whole. Whether it waits: it goes as the last of its pipelines is there.
 #[no_mangle]
-pub extern "C" fn finish(show: u32) -> bool {
-    device().finish(show);
+pub extern "C" fn finish() -> bool {
+    device().finish(table::NONE);
+    device().waits()
+}
+/// The same of a frame whose back buffer is to be seen.
+#[no_mangle]
+pub extern "C" fn present(number: u32) -> bool {
+    device().present(number);
     device().waits()
 }
 #[no_mangle]

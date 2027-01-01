@@ -10,7 +10,7 @@
 use crate::device::Held;
 use crate::frame::Frame;
 use crate::objects::{Object, Range, Target};
-use crate::said::{cannot, Said};
+use crate::said::Said;
 use crate::table::{self, *};
 use alloc::vec::Vec;
 
@@ -48,7 +48,7 @@ impl StandIns {
             // No number a program's texture has: the GPU's own, below them all.
             let of = Range { texture, volume: false, levels: (0, 1), layers: (0, 1) };
             self.0.push(StandIn { depth: depth.of.texture, slot, texture,
-                target: Target { image, own: false, from: 0, width: depth.width,
+                target: Target { image, from: 0, width: depth.width,
                     height: depth.height, slice: None, of, read_only: 0, ..*colour } });
             self.0.len() - 1
         });
@@ -63,7 +63,7 @@ impl StandIns {
         for (slot, colour) in colours.iter().enumerate() {
             let Some(colour) = colour else { continue };
             let Object::Image(image) = &objects[colour.from as usize].object else {
-                cannot("a draw into an image made outside with a depth image of another size");
+                continue;
             };
             let stand = self.of(colour, slot, depth, frame);
             standing[slot] = Some(stand.target);

@@ -278,6 +278,20 @@ pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Number
     Image { gpu, serial, shape, drawn, touched: 0 }
 }
 
+/// A texture of one sample and one level as large as another, in a format of its own.
+pub fn stand_in(of: &Image, format: Format, numbers: &mut Numbers) -> Image {
+    let size = [of.size[0], of.size[1], 1];
+    let twin = twin(format);
+    let twin = if twin == of.kept.format { twin } else { Format::None };
+    let gpu = numbers.make(Kind::Texture, &Words::texture(&Texture { format, volume: false, size,
+        levels: 1, samples: 1, usage: COPY_SRC | COPY_DST | SAMPLED | DRAWN,
+        views: if twin == Format::None { &[] } else { core::slice::from_ref(&twin) } }));
+    let kept = Kept { format, twin, ..of.kept };
+    // No number a program's texture has: the GPU's own, below them all.
+    Image { gpu, serial: gpu, shape: Shape { kept, size, volume: false, levels: 1, samples: 1 },
+        drawn: true, touched: 0 }
+}
+
 /// What a view's format is of a texture, or the half of a depth it reads.
 pub fn seen(image: &Image, format: u32) -> (Format, Aspect) {
     let Kept { format: own, twin, .. } = image.kept;
@@ -345,7 +359,6 @@ pub fn view(number: u32, image: &Image, request: &mut Request, can: &Can, number
     View {
         image: numbers.make(Kind::View, &Words::view(&table::View { texture: image.gpu, format,
             shape, levels, layers, aspect })),
-        own: true,
         from: number,
         sampled: sampled(format, aspect, can),
         shape,
@@ -376,7 +389,6 @@ pub fn target(number: u32, image: &Image, request: &mut Request, can: &Can, numb
     let rest = if image.volume { Vec::new() } else { (layer + 1..layer + layers).map(seen).collect() };
     Ok((Target {
         image: first,
-        own: true,
         from: number,
         format,
         width: side(image.size[0]),
@@ -422,6 +434,11 @@ pub fn part(image: &Shape, subresource: u32, area: Option<[u32; 6]>) -> Option<P
     })
 }
 
+/// Whether a GPU copies texels of one format as those of another: the same, or its twin.
+pub fn alike(one: Format, other: Format) -> bool {
+    one == other || twin(one) == other || twin(other) == one
+}
+
 /// Two parts of one size, a copy's.
 pub struct Copied {
     pub from: Part,
@@ -437,9 +454,7 @@ pub fn copied(from: (&Shape, u32, Option<[u32; 6]>), to: (&Shape, u32, [u32; 3])
 {
     let (source, subresource, area) = from;
     let (image, into, [x, y, z]) = to;
-    let linear = |kept: &Kept| twin(kept.format);
-    let alike = source.kept.format == image.kept.format
-        || linear(&source.kept) == image.kept.format || linear(&image.kept) == source.kept.format;
+    let alike = alike(source.kept.format, image.kept.format);
     let whole = area.is_none() && [x, y, z] == [0; 3];
     if source.samples != image.samples || (source.samples > 1 && !(whole && alike)) {
         cannot("a copy between textures of other samples");

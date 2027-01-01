@@ -341,7 +341,7 @@ impl Device {
     pub fn make_levels(&mut self, view: u32) {
         let Object::View(view) = self.objects[view as usize].object else { return };
         let Object::Image(image) = &self.objects[view.from as usize].object else {
-            cannot("levels of a texture made outside");
+            return;
         };
         let format = image.kept.format;
         if !textures::filtered(format) || image.samples > 1 {

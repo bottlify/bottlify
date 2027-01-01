@@ -145,7 +145,7 @@ test('a frame goes as the last pipeline it waits for is there, and nothing is pl
         assert.equal((await going).length, 1);
         assert.equal(side.gpu.count('submit'), 1);
         play(side, TRIANGLE);
-        assert.equal(side.drawing.finish(0), undefined, 'one that is there is not waited for');
+        assert.equal(side.drawing.finish(), undefined, 'one that is there is not waited for');
     });
 
 test('a frame drawn again and again makes nothing and takes no more memory', async()=>{
@@ -575,6 +575,60 @@ test('what is written after a copy into it stays, and a copy of it has what came
     assert.deepEqual(await found(VIEW, 0, second, 256), wanted);
     assert.deepEqual(await found(OTHER, 0, place, 256), wanted.fill(0, 0, 4));
 });
+
+test('a back buffer is shown as a canvas takes it, the same on both', async()=>{
+    const { sides } = pair();
+    const FOUR = { SampleDesc: { Count: 4, Quality: 0 } };
+    const F = DXGI_FORMAT;
+    for (const format of [F.R8G8B8A8_UNORM, F.B8G8R8A8_UNORM, F.R16G16B16A16_FLOAT,
+        F.R8G8B8A8_UNORM_SRGB, F.B8G8R8A8_UNORM_SRGB, F.R8G8B8A8_TYPELESS, F.R10G10B10A2_UNORM])
+    {
+        for (const samples of [{}, FOUR])
+        {
+            // Twice: what stands for it is made once.
+            const shown = [];
+            for (const side of sides)
+            {
+                side.texture(IMAGE, 'back', { ...described(format, 8 | 32), ...samples });
+                samples === FOUR || side.updateTexture(IMAGE, 0, null, { bytes: counted(512),
+                    pitch: 64 });
+                shown.push([await side.present(IMAGE), await side.present(IMAGE)]);
+                assert.deepEqual(side.gpu.errors, []);
+            }
+            assert.deepEqual(shown[1], shown[0], `format ${format}, ${JSON.stringify(samples)}`);
+        }
+    }
+});
+
+test('a back buffer only cleared is shown as it was cleared', async()=>{
+    const { sides } = pair();
+    const whole = described(DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, 32);
+    const shown = [];
+    for (const side of sides)
+    {
+        side.texture(IMAGE, 'back', whole);
+        side.target(COLOUR, { of: IMAGE, depth: false, desc: null, whole });
+        play(side, record('ClearRenderTargetView', COLOUR, bits(1), bits(0), bits(1), bits(1)));
+        shown.push((await side.present(IMAGE)).shown);
+    }
+    assert.equal(shown[1], shown[0]);
+    assert.match(shown[1], /^rgba8unorm 8x8 0:0=/);
+});
+
+test('a back buffer presented each frame makes nothing new, and lets go of what it was shown by',
+    async()=>{
+        const side = inRust(PLAIN);
+        side.texture(IMAGE, 'back', described(DXGI_FORMAT.R10G10B10A2_UNORM, 32));
+        const made = ()=>['createTexture', 'createBindGroup', 'createBuffer']
+            .map(name=>side.gpu.count(name));
+        await side.present(IMAGE);
+        const first = made();
+        await side.present(IMAGE);
+        assert.deepEqual(made(), first);
+        side.drawing.letGo(IMAGE);
+        await side.frame();
+        assert.equal(side.gpu.count('destroyTexture'), 2, 'the back buffer, and what stood for it');
+    });
 
 test('nothing lands in memory the program was given back', async()=>{
     const side = inRust(PLAIN);

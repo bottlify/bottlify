@@ -59,7 +59,8 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `bindings.rs` | a stage's layout, and the group of what is bound, found again by what is in it |
 | `frame.rs` | the frame's commands, passes and clears, its uniforms, and writes that follow a draw |
 | `standins.rs` | the images a draw renders into where its depth image is of another size than its targets |
-| `blits.rs` | what is worked out by drawing: levels out of the ones above, and samples made one |
+| `blits.rs` | what is worked out by drawing: levels out of the ones above, samples made one, another format |
+| `shown.rs` | what a back buffer is shown as, where a canvas does not take it as it is |
 | `counts.rs` | occlusion queries: a place for each draw counted, and what the answers add up to |
 | `staged.rs` | staging resources: where a part of one lies in the program's memory |
 | `returns.rs` | what the GPU sends back, answers and bytes alike, given out in the order asked |
@@ -84,7 +85,8 @@ or wholly the other way:
   constants out of what only the GPU has, and one that begins or ends inside a word;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.
 
-A view made outside is taken by number too (`adopt`): what a swap chain shows is not the core's.
+**A swap chain's back buffers** are textures of the core's like any other. `present` ends the frame and
+hands the host the texture a canvas takes: the back buffer, or one it is copied or drawn into.
 
 **What a program maps** lies in its own memory. An unmap in the ring has the core ask its host for
 what was written there since the last look (`guest_writes`, by pages), which `watch` begins as the

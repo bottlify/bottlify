@@ -16,7 +16,7 @@ import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/cha
 
 /** What can be made, by `objects.rs`. */
 export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, RASTER: 5,
-    SAMPLER: 6, BUFFER: 7, VIEW: 8, TARGET: 9, BUFFER_VIEW: 10,
+    SAMPLER: 6, BUFFER: 7, BUFFER_VIEW: 10,
     TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14 });
 
 /** What the core says of a draw: otherwise than asked, lost, or that it cannot and stops. */
@@ -39,7 +39,7 @@ const WHERE = 9;
 
 /**
  * @param {WebAssembly.Module} module @param {any} device  a GPUDevice
- * @param {{ say: (detail: string, what: number) => void, show?: (image: any) => void,
+ * @param {{ say: (detail: string, what: number) => void, show?: (texture: any) => void,
  *     guest?: import('../d3d10/render.js').GuestStorage, unclips?: boolean,
  *     floors?: boolean }} host  `guest`: where the buffers a program maps lie; `unclips`: the
  *     device has depth-clip-control;
@@ -65,10 +65,9 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
     };
     /** @type {any} */
     let core = null;
-    /** What to do once the frame has gone. @type {(() => void) | null} */
-    let gone = null;
-    /** Who waits for what the GPU answers next. @type {(() => void)[]} */
+    /** Who waits for what the GPU answers next. @type {((value?: any) => void)[]} */
     let waiting = [];
+    const answered = ()=>new Promise(tell=>waiting.push(tell));
     const memoryOf = ()=>{
         if (!guest)
         {
@@ -123,11 +122,6 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
                 : 'what the GPU was to send back is lost'}: ${why}`, SAID.LOST);
         }
         core.done(kind, number, whether);
-        if (gone && !core.waits())
-        {
-            gone();
-            gone = null;
-        }
         const all = waiting;
         waiting = [];
         all.forEach(tell=>tell());
@@ -140,6 +134,13 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
     const put = bytes=>{
         const at = core.room(Math.ceil(bytes.length / 4)) >>> 0;
         new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes);
+    };
+    /** When a frame that waits has gone. */
+    const going = async()=>{
+        while (core.waits())
+        {
+            await answered();
+        }
     };
     return {
         /**
@@ -183,8 +184,6 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         },
         /** @param {number} place */
         unwatch: place=>watched.delete(place),
-        /** A view made outside, by a number the core names it by. */
-        adopt: player.adopt,
         /** @param {number} number @param {number} offset @param {Uint8Array} bytes */
         update(number, offset, bytes){
             put(bytes);
@@ -216,8 +215,8 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         async landed(number){
             for (let why = core.waits_for(number); why !== 0; why = core.waits_for(number))
             {
-                why === FRAME && !core.waits() && core.finish(0);
-                await new Promise(tell=>waiting.push(()=>tell(null)));
+                why === FRAME && !core.waits() && core.finish();
+                await answered();
             }
         },
         /** A part of a subresource into another. @param {number} to @param {number} into
@@ -255,13 +254,13 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             }
         },
         /**
-         * The frame is whole, and `image`, one adopted, is to be seen of it; 0 is none. Nothing
-         * is played before it has gone, which a pipeline still being made delays.
+         * The frame is whole. Nothing is played before it has gone, which a pipeline still being
+         * made delays.
          *
-         * @param {number} image @returns {Promise<void> | undefined}
+         * @returns {Promise<void> | undefined}
          */
-        finish: image=>(core.finish(image) ? new Promise(done=>{
-            gone = done;
-        }) : undefined),
+        finish: ()=>(core.finish() ? going() : undefined),
+        /** The same, and `show` is given the texture a back buffer is seen as. @param {number} number */
+        present: number=>(core.present(number) ? going() : undefined),
     };
 }
