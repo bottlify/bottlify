@@ -43,7 +43,7 @@ const REFUSED = 0x30000;
 /**
  * @typedef {{ kind: 'commit' | 'decommit', place: number, from: number, count: number,
  *     fresh: [number, number][], kept: [number, number][] }
- *     | { kind: 'release' | 'reserve', place: number }
+ *     | { kind: 'release', place: number } | { kind: 'reserve', place: number }
  *     | { kind: 'whole' | 'heap', size: number }} Call
  */
 
