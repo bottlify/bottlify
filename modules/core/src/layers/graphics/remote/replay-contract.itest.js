@@ -4833,7 +4833,7 @@ const TURNS = 3;
  * @param {8 | 9} version @param {number} seed @param {number} entries
  * @returns {(run: ReturnType<typeof runner>) => Promise<void>}
  */
-const ringed = (version, seed, entries, rounds = 0)=>async run=>{
+const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
     const pick = seeded(seed);
     const nine = version === 9;
     const { device, vertices, indices } = nine ? await device9(run) : await device8(run);
@@ -5075,7 +5075,66 @@ const ringed = (version, seed, entries, rounds = 0)=>async run=>{
         await play([...Array.from({ length: APPENDED }, (_, k)=>drawn(k)).flat(),
             ...Array.from({ length: REPEATED }, ()=>drawn(APPENDED - 1)).flat()], label);
     };
+    /** @param {any} buffer @returns {{ words: number[], objects: any[] }} */
+    const from = buffer=>({ words: record(slot('SetStreamSource'), nine
+        ? [0, named(buffer), 0, STRIDE] : [0, named(buffer), STRIDE]), objects: [buffer] });
+    /**
+     * What is known of a buffer stands no more once it is changed, whatever was drawn from
+     * another since: each way it changes, and a draw from the other before it is drawn from again.
+     *
+     * @param {string} label
+     */
+    const changed = async label=>{
+        const [one, two] = dynamic;
+        await play([{ words: record(slot('SetRenderState'), [D3DRS.FILLMODE, 3]) },
+            { words: record(slot('SetRenderState'), [D3DRS.SHADEMODE, 2]) },
+            drawInto(targets[0])], `${label} plain`);
+        // A storage given for another within the run.
+        const spare = { at: 0 };
+        await run.call(`AddStorage ${label}`, ()=>{
+            spare.at = one.AddStorage();
+            return spare.at;
+        });
+        if (spare.at !== 0)
+        {
+            write(one, spare.at, 0, 12);
+            await play([from(one), byVertex, from(two), byVertex,
+                { words: record(slot('Buffer.Rename'), [named(one), spare.at]), objects: [one] },
+                from(two), byVertex, byVertex, from(one), byVertex], `${label} another storage`);
+        }
+        // One written only under a lock, locked between two runs.
+        await play([from(vertices), byVertex, byVertex], `${label} still`);
+        await filled(vertices);
+        await play([from(two), byVertex, from(vertices), byVertex], `${label} still, written`);
+        // Another bound by a call of its own, after which the ring draws with none bound in it.
+        await play([from(one), byVertex], `${label} bound`);
+        await run.call(`SetStreamSource ${label}`, ()=>(nine
+            ? device.SetStreamSource(0, vertices, 0, STRIDE)
+            : device.SetStreamSource(0, vertices, STRIDE)));
+        write(one, one.base, 0, 9);
+        await play([byVertex, from(one), byVertex], `${label} bound apart`);
+    };
+    /** A target first drawn into after a draw that drew nothing, however many draws were not
+     * passed over before it. @param {string} label */
+    const nothingDrawn = async label=>{
+        const [buffer] = dynamic;
+        for (let count = 8; count < 26; count++)
+        {
+            write(buffer, buffer.base, 0, 3 * count);
+            await look(targets[1], `${label} ${count} before`);
+            await play([drawInto(targets[0]), ...Array.from({ length: count }, (_, k)=>[
+                from(buffer),
+                { words: record(slot('DrawPrimitive'), [4, 3 * k, 1]) }]).flat(),
+            drawInto(targets[1]), indexed(null), byIndex, byVertex], `${label} ${count}`);
+            await look(targets[1], `${label} ${count} after`);
+        }
+    };
     for (let turn = 0; turn < rounds; turn++)
+    {
+        await changed(`changed ${turn}`);
+        await nothingDrawn(`nothing ${turn}`);
+    }
+    for (let turn = 0; turn < turnings; turn++)
     {
         await turned(`turn ${turn}`);
         await run.call(`Present turn ${turn}`, ()=>device.Present(null, null, 0, null));
@@ -5183,6 +5242,18 @@ test('a ring walked in Rust tells the played side, and the program, what one pla
             assert.ok(sum.taken > 2000 && sum.passed > 300, JSON.stringify(sum));
         }
     });
+
+test('what a ring walked in Rust knows of a buffer ends as the buffer changes', async()=>{
+    for (const version of /** @type {const} */ ([9, 8]))
+    {
+        for (const given of [true, false])
+        {
+            const found = await divergences(version, ringed(version, 3, 0, 0, 3), ['ring'],
+                { reference: { walks: false } }, 'ring', given);
+            assert.deepEqual(found, [], `Direct3D ${version}:\n${found.join('\n')}`);
+        }
+    }
+});
 
 test('a program that stops appending is passed over again within sixteen draws', async()=>{
     for (const version of /** @type {const} */ ([9, 8]))
