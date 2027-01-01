@@ -164,9 +164,10 @@ test('what the core has not is counted in one run, drawn in JavaScript to its en
             {
                 app.on('divergence', (/** @type {any} */ one)=>said.push(one.detail));
                 assert.equal(await app.run({ timeoutMs: 60000 }), 0);
+                const SILENT = 'not said yet by the device that draws: ask again';
                 const told = ()=>app.debug.tables().find((/** @type {any} */ one)=>
                     one.name === 'graphics').metrics;
-                for (let look = 0; look < 500 && !told().d3d10Lacks; look++)
+                for (let look = 0; look < 500 && told().d3d10Lacks === SILENT; look++)
                 {
                     await setTimeout(20);
                 }
