@@ -882,6 +882,7 @@ export function createRuntimeBy(emitter, env){
         noteStall,
         noteSlice: stretches?.slice,
         codeRoom: ()=>settings.codeRoom,
+        workMs: ()=>rt.workMs(),
         slicePaced: ()=>rt.regionPace?.wanted() === true,
         paceOver: ()=>rt.regionPace?.over() ?? null,
         notePace(took, ran, interpreted, crossings, inCall){

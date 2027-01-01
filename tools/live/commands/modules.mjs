@@ -17,7 +17,7 @@
  * stopped. In a browser this does not attach to (Safari), the page itself answers the same: twice,
  * some seconds apart, `await __bottlify__.app.debug.diagnosticsOf(id)`, and of its `cpu` metrics
  * `cork` and each of `executors` have `moduleFlow`, `codeRoom` and `regionPace`. The room is set by
- * the address: `&cork={"codeRoom":75497472}` in bytes, 1e15 for none.
+ * the address: `&cork={"codeRoom":301989888}` in bytes of machine code, 1e15 for none.
  */
 
 import { describeCodeRoom, describeModuleFlow, describeRegionPace } from '../../lib/run-report.mjs';

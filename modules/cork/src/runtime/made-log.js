@@ -6,13 +6,12 @@
 
 /**
  * What a run goes on making, for a run under observation (`madeLog`): the regions published, by
- * why and by the minute, and the addresses met most often. In a level that no longer changes,
- * anything but nothing is a rule that does not come to rest. A sum that stays small however long
- * the run is, for a report of megabytes is not taken. Each region with its time only where asked
- * for (`madeLog: 'rows'`), for what one executor of a process made that another had made
- * (`tools/lib/made-twice.mjs`). And what became of the wasm made for them: a region's part of its
- * module's bytes, dead as the region leaves it, and the modules themselves, each gone with the
- * last of its regions: the engine holds one gone until it collects.
+ * why and by the minute, and the addresses met most often: a sum that stays small however long
+ * the run is. Each region with its time, and where the interpreter began and how much it ran from
+ * there, only where asked for (`'rows'`, for `tools/lib/made-twice.mjs` and
+ * `tools/translator/recipe.mjs`). And what became of the wasm made for them: a region's part of
+ * its module's bytes, dead as the region leaves it, and the modules, each gone with the last of
+ * its regions: the engine holds one gone until it collects.
  */
 
 import { keyOf } from './entries.js';
@@ -42,6 +41,8 @@ function timesOf(met){
 
 /** The most often met addresses told, the last minutes told apart, and what is remembered. */
 const TOLD = 20, TIMES_TOLD = 6, MINUTES = 30, REMEMBERED = 1 << 16;
+/** The stretch of the wall clock what was interpreted is told by, in milliseconds. */
+const STRETCH_MS = 10_000;
 
 /**
  * Why a region is published. `new`: none was at its address. `returned`: let go and brought back.
@@ -107,6 +108,16 @@ function joinReasons(into, one){
     return into;
 }
 
+/** What was interpreted as lists: a map has none in JSON.
+ * @param {Map<number, Map<number, number>>} interpreted */
+function stretchesOf(interpreted){
+    /** @type {[number, [number, number][]][]} */
+    const told = [];
+    // cold: for a report
+    interpreted.forEach((from, stretch)=>told.push([stretch, [...from]]));
+    return told;
+}
+
 /** @param {() => number} nowMs @param {(entry: number) => boolean} [ran]  whether the region there
  *     was ever entered
  * @param {boolean} [wholeRows]  every region made here is kept and told, a row each */
@@ -126,6 +137,9 @@ export function createMadeLog(nowMs, ran = ()=>true, wholeRows = false){
     const causes = new Map();
     /** @type {MadeRow[]} */
     const rows = [];
+    /** By the stretch of the clock and address it began at, the instructions interpreted.
+     * @type {Map<number, Map<number, number>>} */
+    const interpreted = new Map();
     /** By address, when the store had no record for it last. @type {Map<number, number>} */
     const missed = new Map();
 
@@ -278,6 +292,17 @@ export function createMadeLog(nowMs, ran = ()=>true, wholeRows = false){
                 missed.set(entry, Date.now());
             }
         },
+        /** So many instructions were interpreted from an address on.
+         * @param {number} at @param {number} instructions */
+        interpreted(at, instructions){
+            if (wholeRows)
+            {
+                const stretch = Math.floor(Date.now() / STRETCH_MS) * STRETCH_MS;
+                const from = interpreted.get(stretch) ?? new Map();
+                interpreted.set(stretch, from);
+                from.set(at, (from.get(at) ?? 0) + instructions);
+            }
+        },
         /** @param {number} entry */
         asked(entry){
             if (askedFor.size < REMEMBERED)
@@ -288,7 +313,7 @@ export function createMadeLog(nowMs, ran = ()=>true, wholeRows = false){
         /** Why a held region is here: what `published` said of its address last, and whether
          * the program asked for it or a region calling it took it along. @param {number} entry */
         causeOf: entry=>causes.get(entry) ?? 'not known',
-        report: ()=>({ ...wholeRows ? { rows } : {},
+        report: ()=>({ ...wholeRows ? { rows, interpreted: stretchesOf(interpreted) } : {},
             minutes: lastOf(minutes, joinReasons,
                 ()=>/** @type {Record<string, MadeOf>} */ ({})),
             wasm: { ...bytes, deaths, minutes: lastOf(bytesByMinute, (into, { made, dead })=>
