@@ -553,6 +553,17 @@ export function createKernelModule(){
              * rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
+            /** The call `thread` stops in, its stub at its return.
+             * @param {any} thread @param {number} esp */
+            const noteCall = (thread, esp)=>{
+                // A call made with no thread of the kernel's has nobody to be read.
+                if (thread === null)
+                {
+                    return;
+                }
+                thread.callLeaves = cpu.eip();
+                thread.callStack = esp;
+            };
             /**
              * Whether a call of `thread`'s may begin a wait or take what it asks for: not one of a
              * thread that has ended, whose last call another executor may still be answering. None
@@ -819,6 +830,7 @@ export function createKernelModule(){
                 holdThread(){
                     const esp = cpu.stackPointer();
                     const returnAddress = readReturn(esp);
+                    noteCall(state.scheduler.current(), esp);
                     writeReturn(esp, cpu.parkAddress());
                     state.resumeLog.note('hold', `${state.scheduler.current()?.name}`,
                         returnAddress);
@@ -841,6 +853,7 @@ export function createKernelModule(){
                     checkRegistersOwner(thread);
                     const esp = cpu.stackPointer();
                     thread.parkedReturn = readReturn(esp);
+                    noteCall(thread, esp);
                     state.resumeLog.note('park', thread.name, thread.parkedReturn);
                     thread.resumeStack = restingStack;
                     thread.parkedInStub = true;
