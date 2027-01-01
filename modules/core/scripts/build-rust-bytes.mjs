@@ -70,6 +70,10 @@ export const PARTS = Object.freeze({
         target: 'layers/win32/d3dx9/effect-rust/effect.bytes.js', name: 'EFFECT9' },
     messages: { source: 'layers/win32/user32/queue-rust/lib.rs',
         target: 'layers/win32/user32/queue-rust/messages.bytes.js', name: 'MESSAGES' },
+    // Keep compiler selectors in code and identical field offsets distinct.
+    hlsl: { source: 'layers/win32/d3dx9/hlsl-rust/lib.rs',
+        target: 'layers/win32/d3dx9/hlsl-rust/hlsl.bytes.js', name: 'HLSL',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
