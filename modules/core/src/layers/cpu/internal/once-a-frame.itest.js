@@ -39,6 +39,8 @@ const ROWS = [
     { why: 'a frame of a large game', places: 200, frame: 2e7, left: [0, 1] },
     { why: 'a frame with 250,000 instructions of such', places: 400, frame: 2e7,
         interprets: 250_000, left: [0, 1] },
+    { why: 'a frame so long that the counts are halved by what all ran', places: 400,
+        frame: 2e8, interprets: 250_000, left: ALL },
     { why: 'a frame that the halving outruns', places: 400, frame: 2e7, interprets: 1_200_000,
         left: ALL },
     { why: 'a short frame whose places two executors take in turns', places: 400, frame: 1e6,
@@ -52,9 +54,11 @@ for (const { why, left: [from, to], frame, places, interprets, ...of } of ROWS)
     {
         test(`${places} places run once in ${why}, ${bits}-bit: ${to < 2 ? 'translated'
             : 'interpreted for good'}`, async()=>{
+            // A frame of fewer such places than the row's is as much shorter, and the halving.
+            const part = interprets === undefined ? 1 : places * PLACE_RUNS / interprets;
             const island = await createIsland({ engineUrl, places, bits, ...of,
-                frame: Math.round(frame / SHORTER), cork: { hotDecay: interprets === undefined
-                    ? HALVED_EVERY : HALVED_EVERY * places * PLACE_RUNS / interprets } });
+                frame: Math.round(interprets === undefined ? frame / SHORTER : frame * part),
+                cork: { hotDecay: HALVED_EVERY * part } });
             try
             {
                 await island.run(WARM);

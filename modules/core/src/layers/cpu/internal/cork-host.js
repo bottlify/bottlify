@@ -588,6 +588,8 @@ const RUNS_KEPT_HALVINGS = 128;
 const READ_AGAIN = 512;
 /** Instructions retired between two looks at it. */
 const READ_LOOKED = 2 ** 27;
+/** After so many of them the counts of hot starts are halved, however little was interpreted. */
+const LOOKS_HALVE = 32;
 
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
 const LEAST_CACHE = 8 << 20;
@@ -4088,15 +4090,15 @@ export function createCorkHost(config){
      * how many were read again: small, where their sums are no small integers, and a number made
      * at each slice. By what is interpreted: the more of a program is translated, the seldomer the
      * rest is met among all it runs, and what it runs once a frame was never told of. */
-    let hotSince = 0, ranSince = 0;
-    const readLooked = corkConfig?.hotDecay || READ_LOOKED;
+    let hotSince = 0, ranSince = 0, looksSince = 0;
+    const readLooked = 2 * (corkConfig?.hotDecay ?? 0) || READ_LOOKED;
     /** What the tier had run from translated code as it was last counted there. */
     let enteredSeen = 0;
     /** @param {number} ran @param {number} interpreted  of them, past the tier's own runs */
     const noteRan = (ran, interpreted)=>{
-        const entered = tierInstalled && wasmTier !== null ? wasmTier.entered() | 0 : 0;
-        hotSince = hotSince + interpreted + (entered - enteredSeen | 0) | 0;
-        enteredSeen = entered;
+        const inTier = tierInstalled && wasmTier !== null ? wasmTier.entered() | 0 : 0;
+        hotSince = hotSince + interpreted + (inTier - enteredSeen | 0) | 0;
+        enteredSeen = inTier;
         ranSince = ranSince + ran | 0;
     };
     let readAgainThen = 0;
@@ -4119,6 +4121,12 @@ export function createCorkHost(config){
         {
             keepMoreRead(ranSince);
             ranSince = 0;
+            // What is interpreted grows less as code is translated, and the counts with it ever
+            // older: code of every tenth frame would be had for the memory of every frame's.
+            if (++looksSince >= LOOKS_HALVE && hotSince < hotDecay)
+            {
+                hotSince = hotDecay;
+            }
         }
         if (hotSince < hotDecay)
         {
@@ -4129,6 +4137,7 @@ export function createCorkHost(config){
         {
             hotSince -= hotDecay;
         }
+        looksSince = 0;
         halveCounts(hotWords, halvings);
         hotStarts.forget();
         halvingsSinceForgot += halvings;

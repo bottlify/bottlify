@@ -474,7 +474,7 @@ export const SETTINGS = {
             + ' part of it (a third): its instance and the records of its regions.' },
     hotDecay: { kind: 'test', value: 2 ** 26, shown: '2^26',
         doc: 'Instructions a host interprets between two halvings of every hot count, which makes'
-            + ' a count a rate (0: counts only grow).' },
+            + ' a count a rate (0: counts only grow); 64 times as many retired halve them too.' },
     // A stub reached through such exits alone is no jump of the interpreter's, which counts it
     // in no other way.
     missThreshold: { kind: 'test', value: 256,
