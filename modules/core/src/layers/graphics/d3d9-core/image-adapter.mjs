@@ -116,7 +116,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             gpuFormat: meta[8], outputUnit: meta[12] ? core.converted_unit(meta[12]) : 0,
             unit: meta[10], block: meta[9], convert: meta[12], refs: 1, lod: 0,
             keys: null, dirty: false, read: 0, pending: new Uint8Array(levels * faces) };
-        if (pool !== 1 || kind === 1 || usage & 3)
+        // One of the system's memory or the scratch pool fills others, from where it lies in the
+        // program's: a command that only names it gives it none of the GPU's. A managed one has
+        // it from its first draw.
+        if (pool === 0 || kind === 1 || usage & 3)
         {
             allocate(image, 0);
         }

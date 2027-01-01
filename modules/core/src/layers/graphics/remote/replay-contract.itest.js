@@ -5185,6 +5185,70 @@ test('a texture only a state block holds leaves the GPU in Rust, and is there ag
     }
 });
 
+test('a texture of the system\'s memory, which nothing samples, has none of the GPU\'s', async()=>{
+    const EDGE = 64, FRAMES = 6;
+    /** @param {string} way @param {number} pool @param {number} usage @param {object} caps */
+    const played = async(way, pool, usage, caps)=>{
+        const run = runner(await rig(9, way, { takesSources: true, ...caps }));
+        const stop = serveWhileWaiting(run.on.meanwhile);
+        try
+        {
+            const { device, vertices, indices } = await device9(run);
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            const make = async(/** @type {number} */ where, /** @type {number} */ how)=>{
+                /** @type {any} */
+                const made = {};
+                await run.call('CreateTexture', ()=>device.CreateTexture(EDGE, EDGE, 1, how,
+                    D3DFMT.L8, where, made), [made]);
+                return made.texture;
+            };
+            // A movie's: two pictures filled by turns, each copied into the one drawn with.
+            const shown = await make(D3DPOOL.DEFAULT, usage);
+            const filled = [await make(pool, 0), await make(pool, 0)];
+            for (let frame = 0; frame < FRAMES; frame++)
+            {
+                await fillLevel(run, filled[frame % 2], 'picture', 0, frame + 1);
+                // By the ring, as a program's goes: the command names the texture.
+                await run.call('AddDirtyRect', ()=>device.commands(new Uint8Array(Uint32Array.of(
+                    commandSlot('Texture.AddDirtyRect'), 32, 0, 1, 0, 0, EDGE, EDGE).buffer),
+                [filled[frame % 2]]));
+                await run.call('UpdateTexture', ()=>device.UpdateTexture(filled[frame % 2], shown));
+                await run.call('BeginScene', ()=>device.BeginScene());
+                await drawQuad9(run, device, 'shown', shown, 0);
+                await run.call('EndScene', ()=>device.EndScene());
+                await run.call('Present', ()=>device.Present());
+            }
+            await run.look('end');
+        }
+        finally
+        {
+            stop();
+        }
+        await turns(12);
+        const made = run.on.textures.filter(texture=>
+            (texture.descriptor.size.width ?? texture.descriptor.size[0]) === EDGE);
+        const held = made.map(texture=>heldBy(texture).join(' ')).filter(Boolean);
+        run.on.close();
+        assert.deepEqual([...run.on.losses, ...run.on.memory.missed], [], way);
+        return { made: made.length, held };
+    };
+    for (const usage of [0, D3DUSAGE.DYNAMIC])
+    {
+        const expected = await played('direct', D3DPOOL.SYSTEMMEM, usage, {});
+        assert.deepEqual([expected.made, expected.held.length], [1, 1]);
+        for (const way of ['held', 'ring'])
+        {
+            for (const refuses of [0, 1])
+            {
+                assert.deepEqual(await played(way, D3DPOOL.SYSTEMMEM, usage,
+                    { rustTwin: true, refuses }), expected, `usage ${usage} ${way} ${refuses}`);
+            }
+        }
+    }
+});
+
 test('one a state block brings back is written over in parts, every lend refused, as any other',
     async()=>{
         for (const pool of [D3DPOOL.MANAGED, D3DPOOL.DEFAULT])
