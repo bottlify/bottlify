@@ -1226,6 +1226,7 @@ pub(crate) unsafe fn replaying(s: &State) -> bool {
 pub unsafe extern "C" fn draw_feedback(
     s: &mut State, mode: u32, id: usize, stream: u32, instances: i32,
 ) -> bool {
+    if listed::keep_words(s, Listed::Feedback, &[mode, id as u32, stream, instances as u32]) { return true; }
     if s[read_state::CORE] != 0 {
         if matches!(mode, 7..=9) { return fail(s, 0x500); }
         if vao::query(s, 0x85b5) == Some(0) { return fail(s, 0x502); }
@@ -1240,7 +1241,7 @@ pub unsafe extern "C" fn draw_feedback(
     // vertex zero, including ordinary draw validation for empty streams.
     let count = if stream == 0 { vertices as i32 } else { 0 };
     e.feedback.replay = true;
-    let ok = instances::instance_draw(s, false, mode, count, 0, 0, instances, 0, 0, 0, 0);
+    let ok = instances::now(s, false, &[mode, count as u32, 0, 0], instances, 0, 0, 0, 0);
     (*(s[PLAN] as *mut Encoder)).feedback.replay = false;
     ok
 }

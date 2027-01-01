@@ -7,6 +7,7 @@
 //! Instanced, base-vertex and indirect draws. Draw parameters live only for
 //! the duration of a call. A queued packet owns its uniform and native arguments.
 use super::*;
+use listed::Instances;
 
 pub const IDS: usize = 5494; // vertex bias, signed base vertex, base instance, draw number
 pub const ORDINAL: usize = IDS + 4;
@@ -54,31 +55,43 @@ pub unsafe extern "C" fn instance_draw(
     low: u32,
     high: u32,
 ) -> bool {
-    lists::not_kept(s, "a draw of instances");
     let list = [primitive, count as u32, ty, first];
+    if s[lists::INDEX] != 0 && !lists::playing(s) {
+        if high < low || instances < 0 { return fail(s, 0x501); }
+        if s[immediate::ACTIVE] != 0 { return fail(s, 0x502); }
+        let how = Instances { count: instances as u32, base, start };
+        return lists::save_instances(s, indexed, &list, how);
+    }
+    now(s, indexed, &list, instances, base, start, low, high)
+}
+
+/// The draw made at once, whether or not a list is: one whose words a buffer holds is never kept.
+pub(super) unsafe fn now(s: &mut State, indexed: bool, list: &[u32; 4], instances: i32, base: i32,
+    start: u32, low: u32, high: u32) -> bool {
+    if high < low || instances < 0 { return fail(s, 0x501); }
+    let how = Instances { count: instances as u32, base, start };
     let mut reached = false;
-    let done = draw_instances(s, indexed, &list, instances, base, start, low, high, &mut reached);
+    let done = draw_instances(s, indexed, list, 4, how, &mut reached);
     if indexed && !reached {
-        leave_elements(s, &list, 4);
+        leave_elements(s, list, 4);
     }
     done
 }
 
+/// A kept draw: its indices follow the list's words, where `mode` is `HERE`.
+pub(super) unsafe fn made(s: &mut State, indexed: bool, list: &[u32], mode: u32, how: Instances)
+    -> bool {
+    draw_instances(s, indexed, list, mode, how, &mut false)
+}
+
 unsafe fn draw_instances(
-    s: &mut State,
-    indexed: bool,
-    list: &[u32; 4],
-    instances: i32,
-    base: i32,
-    start: u32,
-    low: u32,
-    high: u32,
-    reached: &mut bool,
+    s: &mut State, indexed: bool, list: &[u32], mode: u32, how: Instances, reached: &mut bool,
 ) -> bool {
-    let [primitive, count, ty, first] = *list;
+    let Instances { count: instances, base, start } = how;
+    let [primitive, count, ty, first] = [list[0], list[1], list[2], list[3]];
     let count = count as i32;
     buffer::mapped::refresh_all(s);
-    if high < low || count < 0 || instances < 0 || (!indexed && (first as i32) < 0) {
+    if count < 0 || (!indexed && (first as i32) < 0) {
         return fail(s, 0x501);
     }
     if primitive > PATCHES || (indexed && index_size(ty) == 0) {
@@ -111,17 +124,17 @@ unsafe fn draw_instances(
     let serial = (primitive == 0 && raster::large(s))
         || polygon::needed(s, primitive)
         || (primitive >= 4 && s[FLAGS] & STENCIL != 0 && framebuffer::has(s, 4));
-    let repeats = if serial { instances as u32 } else { 1 };
+    let repeats = if serial { instances } else { 1 };
     s[IDS + 1] = base as u32;
     s[IDS + 2] = start;
-    s[COUNT] = if serial { 0 } else { instances as u32 - 1 };
+    s[COUNT] = if serial { 0 } else { instances - 1 };
     let mut ok = true;
     for ordinal in 0..repeats {
         s[ORDINAL] = ordinal;
         s[NATIVE] = 0;
         ok = if indexed {
             *reached = true;
-            elements(s, primitive, list, 4)
+            elements(s, primitive, list, mode)
         } else {
             arrays(s, primitive, first, count as u32)
         };
@@ -242,13 +255,10 @@ pub unsafe extern "C" fn indirect_draw(
         } else {
             (words[2], 0, words[3])
         };
-        if !instance_draw(
+        if !now(
             s,
             indexed,
-            primitive,
-            words[0] as i32,
-            ty,
-            first,
+            &[primitive, words[0], ty, first],
             words[1] as i32,
             bias,
             start,
@@ -269,7 +279,8 @@ const RUNS: usize = 5896;
 const CAPACITY: usize = 5897;
 
 #[no_mangle]
-pub extern "C" fn restart_index(s: &mut State, value: u32) {
+pub unsafe extern "C" fn restart_index(s: &mut State, value: u32) {
+    if listed::keep_words(s, Listed::RestartIndex, &[value]) { return; }
     if s[immediate::ACTIVE] != 0 {
         fail(s, 0x502);
     } else {

@@ -24,6 +24,8 @@ mod spirv;
 mod uniforms;
 #[path = "glsl_compute.rs"]
 mod compute;
+pub use reflection::glsl_choose_subroutines;
+pub use uniforms::glsl_write;
 pub use uniforms::{bind_kept, command, fill, kept, lead, lose, Layout, MEMBERS};
 
 const TABLE: usize = 5845;

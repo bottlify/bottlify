@@ -28,7 +28,7 @@ type Table = [u32; LIMIT];
 type Values = [[f64; 4]; 16];
 
 #[repr(C)]
-struct Image {
+pub(super) struct Image {
     arrays: [u32; 256],
     extra: [u32; 8],
     far: [u32; 2],
@@ -38,6 +38,12 @@ struct Image {
     separate: u32,
 }
 impl Image {
+    pub(super) fn of(s: &State) -> Image {
+        let mut image = Image { arrays: [0; 256], extra: [0; 8], far: [0; 2], element: 0, vertex: 0,
+            generic: 0, separate: 0 };
+        image.save(s);
+        image
+    }
     fn save(&mut self, s: &State) {
         self.arrays.copy_from_slice(&s[ARRAYS..ARRAYS + 256]);
         self.extra.copy_from_slice(&s[EDGE..EDGE + 8]);
@@ -47,7 +53,7 @@ impl Image {
         self.generic = s[GENERIC_MASK];
         self.separate = s[SEPARATE];
     }
-    fn restore(&self, s: &mut State) {
+    pub(super) fn restore(&self, s: &mut State) {
         s[ARRAYS..ARRAYS + 256].copy_from_slice(&self.arrays);
         s[EDGE..EDGE + 8].copy_from_slice(&self.extra);
         s[EDGE_FAR..=INDEX_FAR].copy_from_slice(&self.far);
@@ -83,6 +89,14 @@ struct Frame {
     pixels: [u32; 16],
 }
 type Stack = [Frame; 16];
+
+/// The arrays a draw reads, each of a binding of its own, and no buffer of indices.
+pub(super) fn only(s: &mut State, vertex: u32, generic: u32) {
+    s[VERTEX_MASK] = vertex;
+    s[GENERIC_MASK] = generic;
+    s[SEPARATE] = 0;
+    s[ELEMENT] = 0;
+}
 
 pub fn init(s: &mut State) {
     s[ARRAYS..ARRAYS + 256].fill(0);
@@ -630,6 +644,8 @@ pub fn query(s: &State, key: u32) -> Option<i32> {
 }
 #[no_mangle]
 pub unsafe extern "C" fn set_attrib(s: &mut State, i: usize, x: f64, y: f64, z: f64, w: f64) {
+    let [[a, b], [c, d], [e, f], [g, h]] = [x, y, z, w].map(listed::halves);
+    if listed::keep_words(s, Listed::Attribute, &[i as u32, a, b, c, d, e, f, g, h]) { return; }
     if i >= 16 {
         fail(s, 0x501);
         return;
