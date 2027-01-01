@@ -355,6 +355,8 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     const buffer = bufferReaching(memory, Math.max(area + WASM_INTERPRETER_AREA,
         layout.regs + stateBlockSize(layout)));
     const view = new DataView(buffer);
+    /** What the last fault was for: one, told again by the next. */
+    const access = { write: false, address: 0.5 };
     const starts = new Uint32Array(buffer, area + HOT_SLOTS, RING_STARTS);
     const index = area + HOT_SLOTS + RING_STARTS * 4;
     return {
@@ -371,8 +373,12 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
         },
         // Whether the last instruction loaded SS, after which the next runs before any trap.
         shadowed: ()=>shadowed() !== 0,
-        fault: ()=>(faultKind() === 0 ? null : { write: faultKind() === FAULT_WRITES,
-            address: (faultLow() >>> 0) + (faultHigh() >>> 0) * 2 ** 32 }),
+        fault(){
+            const kind = faultKind();
+            access.write = kind === FAULT_WRITES;
+            access.address = (faultLow() >>> 0) + (faultHigh() >>> 0) * 2 ** 32;
+            return kind === 0 ? null : access;
+        },
         retired: ()=>retired(),
         // A store's address in a space is a quadword, its high half beside the value.
         exitValue: ()=>(exitValue() >>> 0) + exitHigh() * 2 ** 32,

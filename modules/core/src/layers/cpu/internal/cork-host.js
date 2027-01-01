@@ -346,8 +346,10 @@ function sectionOf(memory, at, open){
             section.leave();
         }
     };
-    /** How deep the thread was in it at each `outside` under way. @type {number[]} */
-    const asides = [];
+    /** How deep the thread was in it at each `outside` under way: one in another's wait, and so on.
+     * A list grows and shrinks at each, and is made anew for it. */
+    const asides = new Int32Array(256);
+    let asideOnes = 0;
     /** @type {Section & { users: number }} */
     const section = {
         quiet,
@@ -378,7 +380,7 @@ function sectionOf(memory, at, open){
             }
         },
         aside: ()=>{
-            asides.push(depth);
+            asides[asideOnes++] = depth;
             if (depth > 0)
             {
                 depth = 0;
@@ -386,7 +388,7 @@ function sectionOf(memory, at, open){
             }
         },
         back: ()=>{
-            const held = asides.pop() ?? 0;
+            const held = asideOnes > 0 ? asides[--asideOnes] : 0;
             if (held > 0)
             {
                 quiet.enter(slot);
@@ -4208,6 +4210,7 @@ export function createCorkHost(config){
             takeFault(vector);
             return false;
         }
+        const { write } = access;
         const address = access.address < 0 ? access.address >>> 0 : access.address;
         // Nothing runs there, as on Windows, rather than slides through zeroes.
         if (address < runsFrom && address === eip())
@@ -4230,6 +4233,9 @@ export function createCorkHost(config){
             attend();
             return false;
         }
+        // The tier's record is one, which a fault met in the wait wrote over.
+        access.write = write;
+        access.address = address;
         takeFault(PAGE_FAULT, access);
         return false;
     };
