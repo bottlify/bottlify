@@ -1011,7 +1011,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 continue;
             }
             const size = s[a+3];
-            const format = s[a+4] === 0x1401 ? 'unorm8x4' : 'float32x' + size;
+            const format = s[a+4] === 0x1401 ? 'unorm8x4'
+                : size === 1 ? 'float32' : 'float32x' + size;
             if (s[a+6] === k)
             {
                 streams[k] = { arrayStride: s[a+2], attributes: [] };

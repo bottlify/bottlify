@@ -151,7 +151,7 @@ impl Shader<'_> {
                 self.uniform(fog::PARAM, 1)?;
                 add!(self, ".w)");
             } else {
-                add!(self, "vec4f(v.a5.x,0.,0.,1.)");
+                add!(self, "vec4f(v.a5", if size == 1 { "" } else { ".x" }, ",0.,0.,1.)");
             }
             return Some(());
         }
@@ -159,6 +159,7 @@ impl Shader<'_> {
             4 => add!(self, "v.a", k),
             3 => add!(self, "vec4f(v.a", k, ",1.)"),
             2 => add!(self, "vec4f(v.a", k, ",0.,1.)"),
+            1 => add!(self, "vec4f(v.a", k, ",0.,0.,1.)"),
             0 if k == 4 => self.uniform(SECONDARY, 1)?,
             0 if k == 3 => self.uniform(COLOR, 1)?,
             0 if k == 2 => self.uniform(CURRENT_NORMAL, 1)?,
@@ -761,7 +762,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         for i in 0..16 {
             let size = self.state[ATTR + i * 8 + 3] as usize;
             if size > 0 {
-                add!(self, "@location(", loc, ") a", i, ":vec", size, "f,");
+                add!(self, "@location(", loc, ") a", i, ":", ["f32", "vec2f", "vec3f", "vec4f"][size - 1], ",");
                 loc += 1;
             }
         }

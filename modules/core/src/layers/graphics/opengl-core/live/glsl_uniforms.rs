@@ -17,9 +17,9 @@ use shader_language::wgsl::{self, Memory, Options, Plan, StageText};
 
 /// Where a draw's uniforms lie, in words.
 pub struct Layout {
-    stages: [Option<Placed>; 2],
+    pub(super) stages: [Option<Placed>; 2],
     blocks: Vec<Copied>,
-    words: u32,
+    pub(super) words: u32,
     /// What the fragment stage has as it is, if it writes any: then no block of it is copied.
     pub kept: Vec<Kept>,
     /// What the first draw's text is made of.
@@ -39,9 +39,9 @@ struct Copied {
     source: u32,
 }
 
-struct Placed {
+pub(super) struct Placed {
     at: u32,
-    plan: Plan,
+    pub(super) plan: Plan,
     state: Vec<(Variable, u32)>,
 }
 

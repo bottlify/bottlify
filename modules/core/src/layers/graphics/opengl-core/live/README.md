@@ -334,12 +334,14 @@ remains the reference used by the live tests.
   Begin, pause, resume and end
   track session state per object. Begin checks the linked output strides
   against the bound buffers. Running sessions restrict program changes,
-  indexed buffer updates and draw modes. Begin reports a divergence because
-  the device does not write captured vertices. For glDrawTransformFeedback
+  indexed buffer updates and draw modes. Before a draw that is
+  captured its vertex shader runs as a compute pass (`glsl_capture.rs`), once
+  for each vertex of its primitives: indices and rows are copied into one
+  scratch buffer, and what is captured out of it into the ranges bound. A
+  vertex shader that reads a texture is not captured. For glDrawTransformFeedback
   and its stream and instanced forms, Rust counts complete primitives that
   fit the active ranges before rasterizer discard. Stream zero draws that
-  many vertices from the current VAO. Other streams are empty. Reading
-  captured attributes from output buffers still requires device writes.
+  many vertices from the current VAO. Other streams are empty.
 * `queries.rs` owns the query namespace, active targets and streams,
   availability, conditional rendering and 64-bit results. The table grows
   to 1,048,576 entries, including measurements awaiting readback after reuse.
@@ -361,9 +363,8 @@ remains the reference used by the live tests.
   count arrives and reports a divergence, including for wait modes.
 * Generated primitives count assembled lists, including instance repetitions
   and primitive restart runs, before clipping and rasterization. Live has
-  no geometry or tessellation output, secondary stream emission or transform
-  feedback capture. Secondary streams and feedback writes therefore count
-  zero. The non-device JS context also counts zero generated primitives.
+  no geometry or tessellation output and no secondary stream emission, which
+  therefore count zero. Primitives written are those feedback had room for. The non-device JS context also counts zero generated primitives.
   Like JS, generated primitive queries exclude feedback replay draws.
   Live rejects blocking reads and simultaneous reuse of an active stream’s
   name. For higher streams JS can instead leave a blocking read pending

@@ -176,7 +176,7 @@ impl<'a> Shader<'a> {
         let program = &language.exe.linked;
         for one in &program.attributes {
             let to = format!("vg_{}", one.name);
-            self.attribute(&to, &one.ty, one.location as usize)?;
+            self.attribute(&to, &one.ty, one.location as usize, true)?;
         }
         for name in &program.builtin_attributes {
             let ty = match &**name {
@@ -184,7 +184,7 @@ impl<'a> Shader<'a> {
                 "gl_FogCoord" => crate::shader_language::types::FLOAT,
                 _ => crate::shader_language::types::VEC4,
             };
-            self.attribute(&format!("v{name}"), &ty, fixed_location(name) as usize)?;
+            self.attribute(&format!("v{name}"), &ty, fixed_location(name) as usize, false)?;
         }
         let points = self.state[PIPE + 7] & 8 != 0;
         if language.vertex_writes("gl_VertexID") {
@@ -222,8 +222,9 @@ impl<'a> Shader<'a> {
         Some(())
     }
 
-    /// An attribute of any type from the vec4s of its locations, a column each.
-    fn attribute(&mut self, to: &str, ty: &Type, at: usize) -> Option<()> {
+    /// An attribute of any type from the vec4s of its locations, a column each. The program's `own`
+    /// has without an array the value glVertexAttrib gave it, and no colour or normal.
+    fn attribute(&mut self, to: &str, ty: &Type, at: usize, own: bool) -> Option<()> {
         let (base, cols, rows) = match *ty {
             Type::Scalar(base) => (base, 1, 1),
             Type::Vector(base, rows) => (base, 1, rows as usize),
@@ -243,7 +244,12 @@ impl<'a> Shader<'a> {
                 add!(self, "[", c, "]");
             }
             add!(self, "=", &*cast);
-            self.attr(at + c * ty.column_slots())?;
+            let k = at + c * ty.column_slots();
+            if own && self.state[ATTR + k * 8 + 3] == 0 {
+                self.uniform(vao::CURRENT_BASE + k * 4, 1)?;
+            } else {
+                self.attr(k)?;
+            }
             add!(self, ["", ".x", ".xy", ".xyz", ""][rows]);
             if !cast.is_empty() {
                 add!(self, ")");
