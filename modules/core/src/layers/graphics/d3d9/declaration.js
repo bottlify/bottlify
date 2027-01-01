@@ -22,6 +22,7 @@
  * means "unused" is only ever legal in the sentinel.
  */
 
+import { TURNED } from '../d3d8/drawn.js';
 import { D3DERR_INVALIDCALL, D3D_OK, E_FAIL } from './constants.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { D3DDECL_END_STREAM } from './structs.js';
@@ -539,6 +540,7 @@ let lastDeclarationId = 0;
  * @returns {VertexDeclaration}
  */
 export function createVertexDeclaration(options){
+    TURNED.times++;
     const elements = Object.freeze(options.elements.map(element=>({ ...element })));
     const [only] = elements;
     const alone = elements.length === 1 && only.Stream === 0 && only.Offset === 0
