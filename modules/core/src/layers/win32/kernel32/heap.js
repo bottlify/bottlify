@@ -2198,8 +2198,13 @@ export function createHeapFunctions(host){
         into[PageRun.END] = base + size;
     };
 
-    /** @param {HeapBlock} block */
-    const isVirtual = block=>block.owner === VIRTUAL;
+    /**
+     * Whether a block is an allocation of its own to VirtualQuery, where the heap's before it end.
+     *
+     * @param {HeapBlock} block
+     */
+    const isApart = block=>block.owner === VIRTUAL || block.owner === STACKS
+        || block.owner === TABLES;
 
     /**
      * VirtualQuery's answer inside a loaded image: MEM_IMAGE, allocated
@@ -2535,7 +2540,10 @@ export function createHeapFunctions(host){
      */
     const arenaAnswer = (page, arenaEnd, answer, out, until)=>{
         const block = allocator.blockContaining(page);
-        if (block && block.owner === TABLES)
+        // A stack among the program's blocks is an allocation of its own, read and written, as one
+        // of the first threads' is: a collector finds its ends by that (libgc of an old Mono), and
+        // looked through none of it where it read as the heap's.
+        if (block && (block.owner === TABLES || block.owner === STACKS))
         {
             return answer(out, page, block.address, PAGE_READWRITE,
                 block.address + block.capacity - page, MEM_COMMIT, PAGE_READWRITE, MEM_PRIVATE);
@@ -2574,7 +2582,7 @@ export function createHeapFunctions(host){
         return free !== 0
             ? answer(out, page, 0, 0, free - page, MEM_FREE, PAGE_NOACCESS, 0)
             : answer(out, page, base, PAGE_EXECUTE_READWRITE,
-                heapRunEnd(allocator, page, base, arenaEnd, isVirtual, until) - page,
+                heapRunEnd(allocator, page, base, arenaEnd, isApart, until) - page,
                 MEM_COMMIT, PAGE_EXECUTE_READWRITE, MEM_PRIVATE);
     };
 
