@@ -59,8 +59,10 @@ export const PARTS = Object.freeze({
     'mix-gate': { source: 'layers/audio/output/mix-rust/lib.rs',
         target: 'layers/audio/output/mix-gate.bytes.fixture.js', name: 'MIX_GATE',
         own: ['--cfg', 'gate'], asks: 'between' },
+    // Keep volume selectors out of static data in shared memory.
     files: { source: 'layers/filesystem/files-rust/lib.rs',
-        target: 'layers/filesystem/files-rust/files.bytes.js', name: 'FILES' },
+        target: 'layers/filesystem/files-rust/files.bytes.js', name: 'FILES',
+        own: ['-Cjump-tables=no'] },
     sched: { source: 'layers/kernel/internal/sched-rust/lib.rs',
         target: 'layers/kernel/internal/sched-kernel.bytes.js', name: 'SCHED' },
     // Keep word offsets distinct and the palette lookup out of shared memory.

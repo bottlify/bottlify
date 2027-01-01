@@ -200,9 +200,23 @@ export function openFileTree(run, { word, slots }){
             ms, high, length, a, ah, bytesA, ready, b, bh, pages, present,
             out, oh, capacity, room);
     };
+    /** @type {(...words: number[]) => number} */
+    const media = (op, arg, aux, lo, hi, request, high, length, ready)=>{
+        if (!live)
+        {
+            return numbers.BAD_LAYOUT;
+        }
+        if (!isWord(op) || !isWord(arg) || !isWord(aux) || !isWord(lo) || !isWord(hi)
+            || !isSpan(request, high, length, ready))
+        {
+            return numbers.BAD_RANGE;
+        }
+        return kernel.media(word, slots, local, ticket, op, arg, aux, lo, hi,
+            request, high, length, ready);
+    };
     // cold: one object per worker attachment, reused for all tree calls until disposal.
     return {
-        numbers, local, bytes, call, io, handles: kernel.handle_capacity(slots),
+        numbers, local, bytes, call, io, media, handles: kernel.handle_capacity(slots),
         dispose(){
             if (live)
             {

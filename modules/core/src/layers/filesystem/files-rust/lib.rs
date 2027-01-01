@@ -163,6 +163,7 @@ impl Text {
         Text { p: self.p.checked_add(2 * start).unwrap_or(0), n }
     }
     fn take(self, n: usize) -> Text { self.part(0, n) }
+    #[inline(always)]
     fn after(self, i: usize) -> Text { self.part(i.min(self.n), self.n.saturating_sub(i)) }
     fn unit(self, i: usize) -> u16 { unsafe { read((self.p + i * 2) as *const u16) } }
     fn set(self, i: usize, u: u16) { unsafe { write((self.p + i * 2) as *mut u16, u) } }
@@ -1358,7 +1359,11 @@ impl Tree {
         Room(self.head.0 + 4 * (HEADER + self.head.get(SLOTS) + (slot - 1) * STRIDE))
     }
     fn parent(self, slot: usize) -> usize { self.node(slot).get(PARENT) }
-    fn bucket(self, id: usize) -> usize { HEADER + id % self.head.get(SLOTS) }
+    fn bucket(self, id: usize) -> usize {
+        // Admission already rejects a zero slot count. Keep the divisor nonzero
+        // locally too, so a separate load cannot introduce a wasm panic path.
+        HEADER + id % self.head.get(SLOTS).max(1)
+    }
     fn numbered(self, id: usize) -> usize {
         let mut slot = self.head.get(self.bucket(id));
         while slot != 0 && self.node(slot).get(ID) != id {
@@ -3449,4 +3454,2267 @@ pub unsafe extern "C" fn io(
         bn as usize, Room(dest as usize));
     t.leave();
     result
+}
+
+// The native media entry takes six borrowed byte spans in one record. This keeps
+// the same call shape for a tree owner, a worker and a wasm caller.
+numbers! {
+    MEDIA_BYTES = 96, NEED_C = -1014, NEED_D = -1015, NEED_E = -1016,
+    NEED_SECTOR = -1017, INVALID_DATA = -13, BAD_LENGTH = -24, MORE_DATA = -234,
+    ISO_PROBE = 501, ISO_OPEN = 502, ISO_FIND = 503, ISO_READ = 504, ISO_FETCH = 505,
+    ISO_MOUNT = 506, NEED_ISO_WORK = -1018,
+    ISO_OPEN_GRANT = ISO_LOCAL_KEYS as i32 * 16, ISO_MOUNT_GRANT = UNITS as i32 * 8,
+    ISO_VERSION = 0x495301, ISO_HEADER = 25, ISO_ENTRY_BYTES = ISO_ENTRY as i32 * 4,
+    SECTOR_MASK = SECTOR as i32 - 1,
+    INI_PATH = 521, INI_STRING = 522, INI_NAMES = 523, INI_SECTION = 524, INI_INT = 525,
+    INI_STRUCT = 526, INI_WRITE = 527, INI_REPLACE = 528, INI_PACK = 529,
+    FROM_DOS = 541, TO_DOS = 542, FROM_SYSTEM = 543, TO_SYSTEM = 544, LOCAL_FILE = 545,
+    ZONE_LOCAL = 546, ZONE_UTC = 547, UTC_ZONE = 548, UTC_DYNAMIC = 549, COMPARE_TIME = 550,
+    GET_TIME = 551, SET_TIME = 552, HANDLE_INFO = 553, BASIC_INFO = 554,
+    STANDARD_INFO = 555, TAG_INFO = 556, NAME_INFO = 557, SET_CLOCK = 558,
+    DRIVE_INIT = 561, DRIVE_ADD = 562, DRIVE_MASK = 563, DRIVE_LIST = 564, DRIVE_TYPE = 565,
+    DRIVE_SPACE = 566, DRIVE_BYTES = 567, VOLUME_INFO = 568, VOLUME_LABEL = 569,
+    VOLUME_NAME = 570, VOLUME_PATH = 571, VOLUME_PATHS = 572, VOLUME_QUERY = 573,
+    VOLUME_FIRST = 574, VOLUME_NEXT = 575, VOLUME_CLOSE = 576, DOS_QUERY = 577,
+    DOS_DEFINE = 578, MOUNT_POINTS = 579, HOST_NAME = 580, HOST_NAME_EX = 581,
+    MOUNT_SET = 582, MOUNT_DELETE = 583, HANDLE_VOLUME = 584,
+    DYNAMIC_LOCAL = 591, DYNAMIC_UTC = 592, ZONE_YEAR = 593, ZONE_ENUM = 594,
+    ZONE_ROW = 436, DIR_INFO = 595, DIR_RESTART = 596, DIR_VERSION = 0x444901,
+    DRIVE_VERSION = 0x445601, CATALOG_BYTES = CATALOG as i32 * 4,
+}
+
+const A: usize = 0;
+const B: usize = 4;
+const C: usize = 8;
+const D: usize = 12;
+const E: usize = 16;
+const OUT: usize = 20;
+
+impl Room {
+    fn ptr(self, field: usize) -> usize { self.get_pair(field) as usize }
+    fn len(self, field: usize) -> usize { self.get(field + 2) }
+    fn text(self, field: usize) -> Text {
+        Text { p: self.ptr(field), n: self.len(field) / 2 }
+    }
+    fn intersects(self, p: u64, n: u64) -> bool {
+        if overlaps(p, n, self.0 as u64, MEDIA_BYTES() as u64) { return true; }
+        let mut i = 0;
+        while i <= OUT {
+            if overlaps(p, n, self.get_pair(i), self.len(i) as u64) { return true; }
+            i += 4;
+        }
+        false
+    }
+    fn validate_media(self, t: Tree) -> i32 {
+        let mut miss = 0;
+        let mut i = 0;
+        while i <= OUT {
+            let at = self.get_pair(i);
+            let len = self.len(i) as u64;
+            let ready = self.get(i + 3) as u64;
+            if ready > len || len > i32::MAX as u64 || (at == 0 && len != 0)
+                || (at != 0 && (!t.pin(at, len) || t.view_overlap(at, len)))
+                || overlaps(at, len, self.0 as u64, MEDIA_BYTES() as u64) {
+                return BAD_RANGE();
+            }
+            let mut j = 0;
+            while j < i {
+                if overlaps(at, len, self.get_pair(j), self.len(j) as u64) { return BAD_RANGE(); }
+                j += 4;
+            }
+            if ready < len && miss == 0 {
+                miss = if i == A { NEED_A() } else if i == B { NEED_B() }
+                    else if i == C { NEED_C() } else if i == D { NEED_D() }
+                    else if i == E { NEED_E() } else { NEED_OUT() };
+            }
+            i += 4;
+        }
+        miss
+    }
+    fn wide(self, i: usize, max: usize) -> bool {
+        (self.ptr(i) | self.len(i)) & 1 == 0 && self.len(i) / 2 <= max
+    }
+    fn clear(self, words: usize) {
+        unsafe { write_bytes(self.0 as *mut u8, 0, words * 4); }
+    }
+}
+
+#[no_mangle]
+#[target_feature(enable = "atomics")]
+pub unsafe extern "C" fn media(
+    word: u32, slots: u32, private: u32, ticket: u32, op: i32, arg: u32, aux: u32,
+    lo: u32, hi: u32, at: u32, high: u32, length: u32, ready: u32,
+) -> i32 {
+    let t = Tree { head: room(word) };
+    let r = room(private);
+    if !r.valid() || r.get(0) != VERSION() as usize || r.get(VOLUME) != word as usize
+        || r.get(SESSION) != ticket as usize || !t.valid(slots)
+        || !t.outside(slots, r.0 as u64, bytes() as u64)
+        || t.workspaces(private, 0, 0, 0, 0, 0, 0) < 0 { return BAD_LAYOUT(); }
+    let base = address(at, high);
+    if length != MEDIA_BYTES() as u32 || ready > length || base & 3 != 0
+        || !t.pin(base, length as u64) { return BAD_RANGE(); }
+    if ready < length { return NEED_REPLY(); }
+    if !t.enter() { return BUSY(); }
+    let q = Room(base as usize);
+    let status = if !t.sane() || !t.valid_mappings() { BAD_LAYOUT() }
+        else if t.view_overlap(base, length as u64) { BAD_RANGE() }
+        else { q.validate_media(t) };
+    let x = address(lo, hi);
+    let result = if status != 0 { status }
+        else if (ISO_PROBE()..=ISO_MOUNT()).contains(&op) {
+            q.iso(t, r, op, arg as usize, aux as usize, x)
+        } else if (INI_PATH()..=INI_PACK()).contains(&op) {
+            q.ini(t, r, op, arg as usize, aux as usize, x)
+        } else if (FROM_DOS()..=SET_CLOCK()).contains(&op) {
+            q.clock(t, r, op, arg as usize)
+        } else if (DYNAMIC_LOCAL()..=ZONE_ENUM()).contains(&op) {
+            q.dynamic_zone(op, arg as usize, aux as usize)
+        } else if op == DIR_INFO() || op == DIR_RESTART() {
+            q.directory_info(t, arg as usize, op == DIR_RESTART())
+        } else if (DRIVE_INIT()..=HANDLE_VOLUME()).contains(&op) {
+            q.drive(t, r, op, arg as usize, aux as usize, x)
+        } else { UNSUPPORTED() };
+    t.leave();
+    result
+}
+
+fn byte(p: usize) -> u8 { unsafe { read(p as *const u8) } }
+fn store(p: usize, v: u8) { unsafe { write(p as *mut u8, v); } }
+fn short_at(p: usize) -> u16 { unsafe { core::ptr::read_unaligned(p as *const u16) } }
+fn long_at(p: usize) -> u32 { unsafe { core::ptr::read_unaligned(p as *const u32) } }
+fn quad_at(p: usize) -> u64 { unsafe { core::ptr::read_unaligned(p as *const u64) } }
+fn put_short(p: usize, v: u16) { unsafe { core::ptr::write_unaligned(p as *mut u16, v); } }
+fn put_long(p: usize, v: u32) { unsafe { core::ptr::write_unaligned(p as *mut u32, v); } }
+fn put_quad(p: usize, v: u64) { unsafe { core::ptr::write_unaligned(p as *mut u64, v); } }
+
+// A Gregorian year starts after one leap day per fourth year, except for
+// centuries other than every fourth. ISO times allow carries in every field.
+const DAY_MS: i64 = 86_400_000;
+fn year_start(year: i64) -> i64 {
+    let n = year - 1;
+    365 * n + n.div_euclid(4) - n.div_euclid(100) + n.div_euclid(400) - 719162
+}
+fn month_start(year: i64, month: i64) -> i64 {
+    let y = year + (month - 1).div_euclid(12);
+    let m = (month - 1).rem_euclid(12);
+    if m < 2 { year_start(y) + m * 31 }
+    else { year_start(y + 1) - 306 + ((m - 2) * 153 + 2) / 5 }
+}
+fn year_of(ms: i64) -> i64 {
+    let day = ms.div_euclid(DAY_MS);
+    let guess = (day * 400).div_euclid(146097) + 1970;
+    if day < year_start(guess) { guess - 1 }
+    else if day >= year_start(guess + 1) { guess + 1 } else { guess }
+}
+fn calendar(ms: i64) -> u32 {
+    let year = year_of(ms);
+    let day = ms.div_euclid(DAY_MS);
+    let mut m = 1;
+    while m < 12 && day >= month_start(year, m + 1) { m += 1; }
+    year as u16 as u32 | (m as u32) << 16 | ((day - month_start(year, m) + 1) as u32) << 24
+}
+fn ticks(ms: u64) -> u64 { ms.wrapping_mul(10000).wrapping_add(FILETIME_EPOCH) }
+fn weekday(day: i64) -> i64 { (day + 4).rem_euclid(7) }
+fn system_time(out: usize, ms: i64) {
+    let date = calendar(ms);
+    let time = ms.rem_euclid(DAY_MS) as u32;
+    put_long(out, date & 0x00ffffff);
+    put_long(out + 4, weekday(ms.div_euclid(DAY_MS)) as u32 | (date >> 24) << 16);
+    put_long(out + 8, time / 3600000 | (time / 60000 % 60) << 16);
+    put_long(out + 12, time / 1000 % 60 | (time % 1000) << 16);
+}
+
+fn recording(p: usize) -> i64 {
+    let month = byte(p + 1) as i64;
+    let day = byte(p + 2) as i64;
+    if month == 0 || day == 0 { return i64::MIN; }
+    let date = month_start(1900 + byte(p) as i64, month) + day - 1;
+    date * DAY_MS + ((byte(p + 3) as i64 * 60 + byte(p + 4) as i64
+        - byte(p + 6) as i8 as i64 * 15) * 60 + byte(p + 5) as i64) * 1000
+}
+
+// Sparse runs of physical sectors. The final sector may be only partly present.
+// A miss describes the first byte to fetch, even late in a multi-extent file.
+const SECTOR: u64 = 2048;
+const ISO_ENTRY: usize = 10;
+const RUN_BYTES: usize = 24;
+const ISO_DEPTH: usize = 64;
+const ISO_LOCAL_KEYS: usize = 8192;
+const ISO_FRAMES: usize = WORK + ISO_LOCAL_KEYS * 2;
+const ISO_PATH: usize = ISO_FRAMES + 6 * (ISO_DEPTH + 1);
+const ISO_LAST: usize = ISO_PATH + 7500;
+const ISO_TEMP: usize = ISO_LAST + 112;
+const ISO_END: usize = ISO_TEMP + 64;
+
+impl Room {
+    // OPEN borrows B and MOUNT borrows A when the private table fills. Caller
+    // grants start zero and are restored even on a late miss or a damaged image.
+    fn iso_grant(self, field: usize, first: usize) -> i32 {
+        let n = self.len(field);
+        if self.ptr(field) == 0 { return 0; }
+        if self.ptr(field) & 3 != 0 || !n.is_power_of_two() || n < first || n > 16 << 20 {
+            return BAD_RANGE();
+        }
+        let table = Room(self.ptr(field));
+        for i in 0..n / 4 {
+            if table.get(i) != 0 { return BAD_LAYOUT(); }
+        }
+        0
+    }
+    fn iso_table(self, field: usize, r: Room) -> Room {
+        if self.ptr(field) == 0 { Room(r.area(WORK).p) } else { Room(self.ptr(field)) }
+    }
+    fn image_end(self) -> u64 {
+        if self.ptr(E) == 0 { u64::MAX } else { quad_at(self.ptr(E)) }
+    }
+    fn run_at(self, i: usize) -> Room { Room(self.ptr(A) + i * RUN_BYTES) }
+    fn disc_runs(self, t: Tree) -> bool {
+        if self.ptr(A) & 3 != 0 || self.len(A) % RUN_BYTES != 0 || self.len(C) != 12
+            || self.ptr(C) & 3 != 0 || (self.ptr(E) != 0 && self.len(E) != 8) { return false; }
+        let eof = self.image_end();
+        let mut end = 0;
+        for i in 0..self.len(A) / RUN_BYTES {
+            let item = self.run_at(i);
+            let start = item.get_pair(0);
+            let p = item.get_pair(2);
+            let n = item.get(4) as u64;
+            if start < end || start > MAX_FILE || start % SECTOR != 0
+                || n == 0 || (n % SECTOR != 0 && start + n != eof) || item.get(5) as u64 > n
+                || !t.pin(p, n) || t.view_overlap(p, n) || self.intersects(p, n) {
+                return false;
+            }
+            end = start + n;
+        }
+        true
+    }
+    fn sector_part(self, at: u64, n: usize) -> usize {
+        let mut left = 0;
+        let mut right = self.len(A) / RUN_BYTES;
+        while left < right {
+            let mid = (left + right) / 2;
+            if self.run_at(mid).get_pair(0) <= at { left = mid + 1; }
+            else { right = mid; }
+        }
+        let mut ready = 0;
+        if left != 0 {
+            let run = self.run_at(left - 1);
+            let off = at - run.get_pair(0);
+            ready = (run.get(5) as u64).saturating_sub(off);
+            if ready >= n as u64 { return (run.get_pair(2) + off) as usize; }
+        }
+        let reply = Room(self.ptr(C));
+        reply.put_pair(0, at + ready);
+        reply.put(2, n - ready as usize);
+        0
+    }
+    fn directory_record(self, r: Room, at: u64, n: usize) -> usize {
+        let first = n.min((SECTOR - at % SECTOR) as usize);
+        let p = self.sector_part(at, first);
+        if p == 0 || first == n { return p; }
+        let next = self.sector_part(at + first as u64, n - first);
+        if next == 0 { return 0; }
+        let tmp = r.area(ISO_TEMP).p;
+        unsafe {
+            copy(p as *const u8, tmp as *mut u8, first);
+            copy(next as *const u8, (tmp + first) as *mut u8, n - first);
+        }
+        tmp
+    }
+}
+
+fn cd001(p: usize) -> bool { long_at(p + 1) == 0x30304443 && byte(p + 5) == 49 }
+fn joliet(p: usize) -> bool {
+    short_at(p + 88) == 0x2f25 && matches!(byte(p + 90), 0x40 | 0x43 | 0x45)
+}
+fn disc_serial(p: usize) -> usize {
+    let mut serial = 0u32;
+    for lane in 0..4 {
+        let mut sum = 0u32;
+        for i in 0..512 { sum += byte(p + i * 4 + lane) as u32; }
+        serial = (serial << 8) | (sum & 255);
+    }
+    serial as usize
+}
+fn block_size(p: usize) -> u64 {
+    let n = short_at(p + 128);
+    if matches!(n, 512 | 1024 | 2048) { n as u64 } else { SECTOR }
+}
+fn extent_at(p: usize, block: u64) -> u64 {
+    (long_at(p + 2) as u64 + byte(p + 1) as u64) * block
+}
+fn disc_name(p: usize, bytes: usize, wide: bool, label: bool, dir: bool, out: Text) -> usize {
+    let mut n = bytes >> wide as usize;
+    for i in 0..n {
+        out.set(i, if wide { short_at(p + i * 2).swap_bytes() } else { byte(p + i) as u16 });
+    }
+    while n > 0 && (out.unit(n - 1) == 0 || (label && out.unit(n - 1) == SPACE)) { n -= 1; }
+    if label {
+        for i in n..32 { out.set(i, 0); }
+        return n;
+    }
+    if !dir {
+        let mut before = n;
+        while before > 0 && (48..=57).contains(&out.unit(before - 1)) { before -= 1; }
+        if before > 0 && out.unit(before - 1) == 59 { n = before - 1; }
+        if n > 0 && out.unit(n - 1) == DOT { n -= 1; }
+    }
+    if out.take(n).dots() { return 0; }
+    for i in 0..n {
+        let u = out.unit(i);
+        if u < SPACE || sep(u) { return 0; }
+    }
+    n
+}
+
+impl Room {
+    fn frame(self, depth: usize) -> Room { Room(self.area(ISO_FRAMES + depth * 6).p) }
+    fn visit(self, r: Room, depth: usize, record: usize, block: u64, prefix: usize) -> i32 {
+        if depth > ISO_DEPTH { return INVALID_DATA(); }
+        let at = extent_at(record, block);
+        let key = at / 512 + 1;
+        let table = self.iso_table(B, r);
+        let slots = (self.len(B) / 8).max(ISO_LOCAL_KEYS);
+        let hash = key.wrapping_mul(0x9e3779b97f4a7c15);
+        let mut index = (hash >> 32) as usize & (slots - 1);
+        for _ in 0..slots {
+            let known = table.get_pair(index * 2);
+            if known == key { return INVALID_DATA(); }
+            if known == 0 {
+                table.put_pair(index * 2, key);
+                let frame = r.frame(depth);
+                frame.put_pair(0, at);
+                let available = self.image_end().saturating_sub(at);
+                frame.put(2, available.min(long_at(record + 10) as u64) as usize);
+                frame.put(3, prefix);
+                frame.put(4, 0);
+                frame.put(5, 0);
+                return 0;
+            }
+            index = (index + 1) & (slots - 1);
+        }
+        NEED_ISO_WORK()
+    }
+    fn extent(self, word: usize, p: usize, block: u64) {
+        self.put_pair(word, extent_at(p, block));
+        self.put(word + 2, long_at(p + 10) as usize);
+        self.put(word + 3, if byte(p + 26) == 0 { 0 } else { short_at(p + 26) as usize });
+    }
+}
+
+// Enumerate a directory before descending into any of its children. The second
+// scan visits only directories and resumes just after each child on ascent.
+impl Room {
+    fn walk_iso(self, r: Room, chosen: usize, wide: bool, writing: bool) -> i32 {
+        let out = Room(self.ptr(OUT));
+        let block = block_size(chosen);
+        let mut depth = 0;
+        let path = r.area(ISO_PATH);
+        let last = r.area(ISO_LAST);
+        let mut pending = 0;
+        let mut start = 0;
+        let mut words = ISO_HEADER() as usize;
+        let mut entries = 0;
+        let status = self.visit(r, 0, chosen + 156, block, 0);
+        if status != 0 { return status; }
+        loop {
+            let frame = r.frame(depth);
+            let base = frame.get_pair(0);
+            let length = frame.get(2) as u64;
+            let prefix = frame.get(3);
+            let mut cursor = frame.get(4) as u64;
+            let descending = frame.get(5) != 0;
+            if cursor >= length {
+                pending = 0;
+                if !descending {
+                    frame.put(5, 1);
+                    frame.put(4, 0);
+                } else if depth > 0 { depth -= 1; }
+                else { break; }
+                continue;
+            }
+            let end = (cursor - cursor % SECTOR + SECTOR).min(length);
+            let head = self.sector_part(base + cursor, 1);
+            if head == 0 { return NEED_SECTOR(); }
+            let n = byte(head) as usize;
+            let mut p = 0;
+            let mut count = 0;
+            if n >= 34 && cursor + n as u64 <= end {
+                p = self.directory_record(r, base + cursor, n);
+                if p == 0 { return NEED_SECTOR(); }
+                count = byte(p + 32) as usize;
+            }
+            if p == 0 || count + 33 > n {
+                // Even sector padding belongs to the directory loan.
+                while cursor < end {
+                    let at = base + cursor;
+                    let need = (end - cursor).min(SECTOR - at % SECTOR);
+                    if self.sector_part(at, need as usize) == 0 { return NEED_SECTOR(); }
+                    cursor += need;
+                }
+                frame.put(4, end as usize);
+                continue;
+            }
+            frame.put(4, cursor as usize + n);
+            let flags = byte(p + 25);
+            let dir = flags & 2 != 0;
+            if (descending && !dir) || flags & 4 != 0 || (count == 1 && byte(p + 33) <= 1) {
+                continue;
+            }
+            let name = path.part(prefix, 0);
+            let units = disc_name(p + 33, count, wide, false, dir, name);
+            if units == 0 { continue; }
+            let full = prefix + units;
+            if descending {
+                path.set(full, BS);
+                depth += 1;
+                let code = self.visit(r, depth, p, block, full + 1);
+                if code != 0 { return code; }
+                continue;
+            }
+            let mut same = !dir && pending == units;
+            if same {
+                for j in 0..units {
+                    if last.unit(j) != name.unit(j) { same = false; break; }
+                }
+            }
+            if !same {
+                entries += 1;
+                if entries > 1 << 20 { return INVALID_DATA(); }
+                start = words;
+                words += ISO_ENTRY + (full + 1) / 2;
+                if writing {
+                    out.put(start + 1, (flags & 3) as usize);
+                    out.put_pair(start + 2, recording(p + 18) as u64);
+                    out.put_pair(start + 4, 0);
+                    out.put(start + 6, full);
+                    out.put(start + 7, units);
+                    out.put(start + 8, 0);
+                    out.put(start + 9, 0);
+                    let dest = out.area(start + ISO_ENTRY);
+                    path.take(full).send(dest, 0);
+                    if full & 1 != 0 { dest.set(full, 0); }
+                }
+            }
+            if writing {
+                out.extent(words, p, block);
+                out.put(start, words + 4 - start);
+                out.put(start + 8, out.get(start + 8) + 1);
+                if !dir {
+                    out.put_pair(start + 4, out.get_pair(start + 4) + long_at(p + 10) as u64);
+                }
+            }
+            words += 4;
+            if words > i32::MAX as usize / 4 { return NO_ROOM(); }
+            pending = if !dir && flags & 128 != 0 { name.take(units).send(last, 0) } else { 0 };
+        }
+        if writing {
+            out.clear(ISO_HEADER() as usize);
+            out.put(0, ISO_VERSION() as usize);
+            out.put(1, words * 4);
+            out.put(2, entries);
+            out.put(3, disc_serial(chosen));
+            out.put(4, block as usize);
+            out.put(5, long_at(chosen + 80) as usize);
+            out.put(6, wide as usize);
+            out.put(7, disc_name(chosen + 40, 32, wide, true, false, out.area(8)));
+        }
+        (words * 4) as i32
+    }
+    fn iso_open(self, r: Room, probe: bool) -> i32 {
+        if !probe {
+            let valid = self.iso_grant(B, ISO_OPEN_GRANT() as usize);
+            if valid != 0 { return valid; }
+        }
+        let eof = self.image_end();
+        let mut primary = 0;
+        let mut extra = 0;
+        for sector in 16..80 {
+            let n = if probe { 6 } else { SECTOR };
+            if sector * SECTOR + n > eof {
+                if probe { return 0; }
+                break;
+            }
+            let p = self.sector_part(sector * SECTOR, n as usize);
+            if p == 0 { return NEED_SECTOR(); }
+            if probe { return (cd001(p) && byte(p) <= 2) as i32; }
+            if !cd001(p) || byte(p) == 255 { break; }
+            if byte(p) == 1 && primary == 0 { primary = p; }
+            if byte(p) == 2 && extra == 0 && joliet(p) { extra = p; }
+        }
+        if primary == 0 { return INVALID_DATA(); }
+        let chosen = if extra != 0 { extra } else { primary };
+        let work = Room(r.area(WORK).p);
+        let size = self.walk_iso(r, chosen, extra != 0, false);
+        work.clear(ISO_END - WORK);
+        if self.ptr(B) != 0 { Room(self.ptr(B)).clear(self.len(B) / 4); }
+        if size <= 0 || size as usize > self.len(OUT) { return size; }
+        let written = self.walk_iso(r, chosen, extra != 0, true);
+        work.clear(ISO_END - WORK);
+        if self.ptr(B) != 0 { Room(self.ptr(B)).clear(self.len(B) / 4); }
+        written
+    }
+}
+
+impl Room {
+    fn iso_path(self) -> Text { self.area(ISO_ENTRY).take(self.get(6)) }
+    fn first_extent(self) -> usize { ISO_ENTRY + (self.get(6) + 1) / 2 }
+    fn disc_entry(self, r: Room, bytes: usize, path: Text) -> i32 {
+        if bytes < ISO_HEADER() as usize * 4 || self.get(0) != ISO_VERSION() as usize
+            || self.get(1) != bytes || self.get(2) > 1 << 20 || self.get(6) > 1
+            || self.get(7) > 32 >> self.get(6) || !matches!(self.get(4), 512 | 1024 | 2048) {
+            return BAD_LAYOUT();
+        }
+        let mut i = ISO_HEADER() as usize * 4;
+        let mut found = NOT_FOUND();
+        for _ in 0..self.get(2) {
+            if bytes - i < ISO_ENTRY * 4 { return BAD_LAYOUT(); }
+            let entry = Room(self.0 + i);
+            let count = entry.get(8);
+            let dir = entry.get(1) & 2 != 0;
+            if entry.get(1) > 3 || entry.get(6) > 15000 || entry.get(7) == 0
+                || entry.get(7) > entry.get(6) || entry.get(7) > 222 || count == 0
+                || count > (bytes - i) / 16 || (dir && count != 1)
+                || entry.get(0) > (bytes - i) / 4
+                || entry.get(0) != entry.first_extent() + count * 4 { return BAD_LAYOUT(); }
+            let mut size = 0;
+            for j in 0..count {
+                let w = entry.first_extent() + j * 4;
+                let layout = entry.get(w + 3);
+                if entry.get_pair(w) > MAX_FILE || layout > 65535
+                    || (layout != 0 && layout & 255 == 0) { return BAD_LAYOUT(); }
+                if !dir { size += entry.get(w + 2) as u64; }
+            }
+            if entry.get_pair(4) != size { return BAD_LAYOUT(); }
+            if compare(r, path, entry.iso_path()) == 0 { found = i as i32; }
+            i += entry.get(0) * 4;
+        }
+        if i != bytes { BAD_LAYOUT() } else { found }
+    }
+    fn disc_read(self, entry: Room, mut skip: u64, writing: bool) -> i32 {
+        let block = Room(self.ptr(B)).get(4) as u64;
+        let eof = self.image_end();
+        let mut want = (self.len(OUT) as u64).min(entry.get_pair(4).saturating_sub(skip));
+        let mut used = 0;
+        for i in 0..entry.get(8) {
+            if want == 0 { break; }
+            let w = entry.first_extent() + i * 4;
+            let size = entry.get(w + 2) as u64;
+            if skip >= size { skip -= size; continue; }
+            let layout = entry.get(w + 3);
+            let unit = (layout & 255) as u64 * block;
+            let gap = (layout >> 8) as u64 * block;
+            let mut left = want.min(size - skip);
+            want -= left;
+            while left != 0 {
+                let mut at = entry.get_pair(w) + skip;
+                let mut take = left;
+                if unit != 0 {
+                    at += skip / unit * gap;
+                    take = take.min(unit - skip % unit);
+                }
+                // Later extents can refer to earlier image offsets. The JS
+                // reader concatenates the available bytes from each range.
+                if at >= eof { break; }
+                take = take.min(SECTOR - at % SECTOR).min(eof - at);
+                let from = self.sector_part(at, take as usize);
+                if from == 0 { return NEED_SECTOR(); }
+                if writing {
+                    unsafe {
+                        copy(from as *const u8, (self.ptr(OUT) + used) as *mut u8, take as usize);
+                    }
+                }
+                used += take as usize;
+                skip += take;
+                left -= take;
+            }
+            skip = 0;
+        }
+        used as i32
+    }
+    fn iso(self, t: Tree, r: Room, op: i32, id: usize, number: usize, offset: u64) -> i32 {
+        if op == ISO_MOUNT() {
+            let index = Room(self.ptr(B));
+            if index.0 & 3 != 0 { return BAD_RANGE(); }
+            let valid = self.iso_grant(A, ISO_MOUNT_GRANT() as usize);
+            if valid != 0 { return valid; }
+            if index.disc_entry(r, self.len(B), r.area(WORK)) != NOT_FOUND() {
+                return BAD_LAYOUT();
+            }
+            let table = self.iso_table(A, r);
+            let slots = (self.len(A) / 4).max(UNITS);
+            if self.ptr(A) == 0 { table.clear(slots); }
+            let result = index.mount_iso(t, r, table, slots);
+            table.clear(slots);
+            return result;
+        }
+        if op != ISO_FIND() && !self.disc_runs(t) { return BAD_RANGE(); }
+        if op <= ISO_OPEN() {
+            if self.ptr(OUT) & 3 != 0 { return BAD_RANGE(); }
+            return self.iso_open(r, op == ISO_PROBE());
+        }
+        if self.ptr(B) & 3 != 0 || !self.wide(D, LIMIT() as usize) { return BAD_RANGE(); }
+        let raw = self.text(D);
+        let work = r.area(WORK);
+        let mut n = 0;
+        for i in 0..raw.n {
+            let u = raw.unit(i);
+            if !sep(u) { work.set(n, u); n += 1; }
+            else if n != 0 && work.unit(n - 1) != BS { work.set(n, BS); n += 1; }
+        }
+        let size = n - (n > 0 && work.unit(n - 1) == BS) as usize;
+        let index = Room(self.ptr(B));
+        let found = index.disc_entry(r, self.len(B), work.take(size));
+        Room(work.p).clear((n + 1) / 2);
+        if found < 0 || op == ISO_FIND() { return found; }
+        let entry = Room(index.0 + found as usize);
+        if entry.get(1) & 2 != 0 { return IS_A_DIRECTORY(); }
+        let mut position = offset;
+        let mut open = Room(0);
+        if op == ISO_FETCH() {
+            let row = t.resolve(id);
+            if row < 0 { return row; }
+            let alias = t.row(row as usize);
+            if alias.get(GRANT) & 1 == 0 { return ACCESS_DENIED(); }
+            open = t.row(alias.get(DESCRIPTION));
+            let slot = open.get(FILE);
+            if !t.named_file(slot, number) || t.head.get(SEALED) == 0
+                || t.node(slot).get_pair(SIZE) != entry.get_pair(4)
+                || !t.owns_path(r, slot, entry.iso_path()) { return BAD_LAYOUT(); }
+            position = open.get_pair(POSITION_AT);
+        }
+        let count = self.disc_read(entry, position, false);
+        if count <= 0 { return count; }
+        let copied = self.disc_read(entry, position, true);
+        if open.0 != 0 { open.put_pair(POSITION_AT, position + copied as u64); }
+        copied
+    }
+}
+
+impl Tree {
+    fn owns_path(self, r: Room, mut slot: usize, path: Text) -> bool {
+        let mut end = path.n;
+        while slot != ROOT {
+            if !self.valid_file(slot) { return false; }
+            let name = self.node(slot).name();
+            if end < name.n { return false; }
+            end -= name.n;
+            if compare(r, path.part(end, name.n), name) != 0 { return false; }
+            slot = self.parent(slot);
+            if slot != ROOT {
+                if end == 0 || path.unit(end - 1) != BS { return false; }
+                end -= 1;
+            } else { return end == 0; }
+        }
+        path.n == 0
+    }
+}
+
+// Windows-1252's eight groups of four units live in immediates. The five
+// undefined positions round trip as their own controls, as in locale.js.
+fn ansi_unit(b: u8) -> u16 {
+    if !(128..160).contains(&b) { return b as u16; }
+    let shift = (b & 3) * 16;
+    let group = if b < 144 {
+        if b < 136 {
+            if b < 132 { 0x0192_201a_0081_20acu64 } else { 0x2021_2020_2026_201e }
+        } else if b < 140 { 0x2039_0160_2030_02c6 } else { 0x008f_017d_008d_0152 }
+    } else if b < 152 {
+        if b < 148 { 0x201c_2019_2018_0090 } else { 0x2014_2013_2022_201d }
+    } else if b < 156 { 0x203a_0161_2122_02dc } else { 0x0178_017e_009d_0153 };
+    (group >> shift) as u16
+}
+fn ansi_byte(unit: u16) -> u8 {
+    if unit < 128 || (160..=255).contains(&unit) { return unit as u8; }
+    for i in 128..160 {
+        if ansi_unit(i) == unit { return i; }
+    }
+    63
+}
+fn write_char(p: usize, i: usize, u: u16, wide: bool) {
+    if wide { put_short(p + i * 2, u); } else { store(p + i, ansi_byte(u)); }
+}
+fn print_text(p: usize, start: usize, text: Text, wide: bool) -> usize {
+    for i in 0..text.n { write_char(p, start + i, text.unit(i), wide); }
+    start + text.n
+}
+fn ascii_word(out: Text, at: usize, mut packed: u64) -> usize {
+    let mut i = at;
+    while packed != 0 {
+        out.set(i, packed as u8 as u16);
+        packed >>= 8;
+        i += 1;
+    }
+    i
+}
+fn digit(v: usize) -> u16 { if v < 10 { 48 + v as u16 } else { 55 + v as u16 } }
+fn blank(u: u16) -> bool {
+    matches!(u, 9..=13 | 32 | 160 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 |
+        0x202f | 0x205f | 0x3000 | 0xfeff)
+}
+impl Text {
+    #[inline(always)]
+    fn strip(self, both: bool) -> Text {
+        let mut i = 0;
+        let mut n = self.n;
+        while n > 0 && blank(self.unit(n - 1)) { n -= 1; }
+        while both && i < n && blank(self.unit(i)) { i += 1; }
+        self.part(i, n - i)
+    }
+    #[inline(always)]
+    fn unquote(self) -> Text {
+        let s = self.strip(true);
+        if s.n >= 2 && matches!(s.unit(0), 34 | 39) && s.last() == s.unit(0) {
+            s.part(1, s.n - 2)
+        } else { s }
+    }
+    fn line_end(self, mut i: usize) -> usize {
+        while i < self.n && !matches!(self.unit(i), 10 | 13) { i += 1; }
+        i
+    }
+    fn next_line(self, end: usize) -> usize {
+        if end == self.n { end }
+        else { end + 1 + (self.unit(end) == 13 && self.at(end + 1) == 10) as usize }
+    }
+    fn header(self) -> bool { self.at(0) == 91 && self.last() == 93 }
+    fn key_end(self) -> usize {
+        if self.at(0) != 59 {
+            for i in 0..self.n { if self.unit(i) == 61 { return i; } }
+        }
+        self.n
+    }
+    fn scalar(self, i: usize) -> u32 {
+        let a = self.unit(i) as u32;
+        let b = self.at(i + 1) as u32;
+        if (0xd800..=0xdbff).contains(&a) && (0xdc00..=0xdfff).contains(&b) {
+            0x10000 + ((a - 0xd800) << 10) + b - 0xdc00
+        } else { a }
+    }
+    fn integer(self, fallback: usize) -> usize {
+        if self.n == 0 { return fallback; }
+        let s = self.strip(true);
+        let mut i = matches!(s.at(0), 43 | 45) as usize;
+        let mut v = 0u64;
+        while i < s.n && (48..=57).contains(&s.unit(i)) {
+            let digit = (s.unit(i) - 48) as u64;
+            if v > (u64::MAX - digit) / 10 {
+                v = u64::MAX;
+                break;
+            }
+            v = v * 10 + digit;
+            i += 1;
+        }
+        let rounded = if v as f64 >= 18446744073709551616.0 { 0 }
+            else { v as f64 as u64 as u32 };
+        (if s.at(0) == 45 { rounded.wrapping_neg() } else { rounded }) as usize
+    }
+}
+
+#[inline(always)]
+fn same_ini(r: Room, a: Text, b: Text) -> bool {
+    let mut i = 0;
+    let mut j = 0;
+    while i < a.n && j < b.n {
+        let u = a.scalar(i);
+        let v = b.scalar(j);
+        i += 1;
+        j += 1;
+        if u == 0x130 && v == 105 && b.at(j) == 0x307 { j += 1; continue; }
+        if v == 0x130 && u == 105 && a.at(i) == 0x307 { i += 1; continue; }
+        if u > 65535 || v > 65535 {
+            if u <= 65535 || v <= 65535 || native_case(r, u) != native_case(r, v) { return false; }
+            i += 1;
+            j += 1;
+        } else if r.lower(u as u16) != r.lower(v as u16) { return false; }
+    }
+    i == a.n && j == b.n
+}
+
+const ANSI: usize = 0;
+const LE: usize = 1;
+const BE: usize = 2;
+const UTF8: usize = 3;
+fn encoding(p: usize, n: usize) -> usize {
+    if n >= 2 {
+        if short_at(p) == 0xfeff { return LE; }
+        if short_at(p) == 0xfffe { return BE; }
+        if n >= 3 && short_at(p) == 0xbbef && byte(p + 2) == 191 { return UTF8; }
+    }
+    ANSI
+}
+fn mark_size(enc: usize) -> usize { if enc == ANSI { 0 } else if enc == UTF8 { 3 } else { 2 } }
+
+// A damaged sequence consumes its valid prefix only. The first non-continuation
+// starts another character, including a terminating NUL.
+fn decode_ini(p: usize, n: usize, enc: usize, out: Text) -> i32 {
+    let mut i = mark_size(enc);
+    let mut used = 0;
+    while i < n {
+        let first = i == mark_size(enc);
+        let b = byte(p + i);
+        i += 1;
+        let mut u = 0xfffdu32;
+        if enc == ANSI {
+            u = ansi_unit(b) as u32;
+        } else if enc != UTF8 {
+            if i < n {
+                let v = short_at(p + i - 1);
+                i += 1;
+                u = (if enc == LE { v } else { v.swap_bytes() }) as u32;
+                if (0xd800..=0xdbff).contains(&u) {
+                    let mut next = 0;
+                    if i + 1 < n {
+                        next = short_at(p + i);
+                        if enc == BE { next = next.swap_bytes(); }
+                    }
+                    if !(0xdc00..=0xdfff).contains(&next) { u = 0xfffd; }
+                } else if (0xdc00..=0xdfff).contains(&u)
+                    && (used == 0 || !(0xd800..=0xdbff).contains(&out.unit(used - 1))) {
+                    u = 0xfffd;
+                }
+            }
+        } else if b < 128 { u = b as u32; }
+        else if (194..=244).contains(&b) {
+            let count = if b < 224 { 1 } else if b < 240 { 2 } else { 3 };
+            u = (b & (63 >> count)) as u32;
+            for k in 0..count {
+                let c = if i < n { byte(p + i) } else { 0 };
+                if !(128..192).contains(&c) || (k == 0 && ((b == 224 && c < 160)
+                    || (b == 237 && c >= 160) || (b == 240 && c < 144)
+                    || (b == 244 && c >= 144))) {
+                    u = 0xfffd;
+                    break;
+                }
+                u = (u << 6) | (c & 63) as u32;
+                i += 1;
+            }
+        }
+        if u == 0 { break; }
+        if first && u == 0xfeff { continue; }
+        if used + 1 + (u > 65535) as usize > UNITS * 2 { return NO_ROOM(); }
+        if u > 65535 {
+            let halves = pair(u);
+            out.set(used, halves as u16);
+            used += 1;
+            u = (halves >> 16) as u32;
+        }
+        out.set(used, u as u16);
+        used += 1;
+    }
+    used as i32
+}
+
+// With address zero the same encoder measures the replacement before a store.
+// The mark stays in place. Edits write only the body after it.
+#[derive(Clone, Copy)]
+struct Encoder { p: usize, enc: usize }
+
+impl Encoder {
+    fn unit(self, at: usize, mut u: u32) -> usize {
+        if self.enc == ANSI {
+            if self.p != 0 { store(self.p + at, ansi_byte(u as u16)); }
+            return at + 1;
+        }
+        if self.enc != UTF8 {
+            let word = u as u16;
+            if self.p != 0 {
+                put_short(self.p + at, if self.enc == LE { word } else { word.swap_bytes() });
+            }
+            return at + 2;
+        }
+        if (0xd800..=0xdfff).contains(&u) { u = 0xfffd; }
+        let n = if u < 128 { 1 } else if u < 2048 { 2 } else if u < 65536 { 3 } else { 4 };
+        if self.p != 0 {
+            for j in (1..n).rev() {
+                store(self.p + at + j, 128 | (u as u8 & 63));
+                u >>= 6;
+            }
+            let lead = if n == 1 { 0 } else { 256usize - (256 >> n) };
+            store(self.p + at, lead as u8 | u as u8);
+        }
+        at + n
+    }
+    fn text(self, mut at: usize, s: Text) -> usize {
+        let mut i = 0;
+        while i < s.n {
+            let u = if self.enc == UTF8 { s.scalar(i) } else { s.unit(i) as u32 };
+            at = self.unit(at, u);
+            i += 1 + (u > 65535) as usize;
+        }
+        at
+    }
+    fn newline(self, at: usize) -> usize { self.unit(self.unit(at, 13), 10) }
+    fn lines(self, mut at: usize, s: Text) -> usize {
+        let mut i = 0;
+        while i < s.n {
+            let end = s.line_end(i);
+            at = self.newline(self.text(at, s.part(i, end - i)));
+            i = s.next_line(end);
+        }
+        at
+    }
+    fn octet(self, at: usize, b: u8) -> usize {
+        let next = self.unit(at, digit((b >> 4) as usize) as u32);
+        self.unit(next, digit((b & 15) as usize) as u32)
+    }
+}
+
+impl Text {
+    // The pair is a half-open range of whole lines. A miss is an insertion
+    // point at the end of the section or file.
+    #[inline(always)]
+    fn ini_range(self, r: Room, name: Text, key: bool) -> u64 {
+        let mut start = self.n;
+        let mut i = 0;
+        while i < self.n {
+            let end = self.line_end(i);
+            let line = self.part(i, end - i).strip(true);
+            let next = self.next_line(end);
+            if key {
+                let eq = line.key_end();
+                if eq < line.n && same_ini(r, line.take(eq).strip(true), name) {
+                    return address(i as u32, next as u32);
+                }
+            } else if line.header() {
+                if start != self.n { return address(start as u32, i as u32); }
+                if same_ini(r, line.part(1, line.n - 2).strip(true), name) { start = i; }
+            }
+            i = next;
+        }
+        address(start as u32, self.n as u32)
+    }
+    #[inline(always)]
+    fn section_body(self, range: u64) -> Text {
+        let i = self.next_line(self.line_end(range as u32 as usize));
+        self.part(i, (range >> 32) as usize - i)
+    }
+    #[inline(always)]
+    fn ini_value(self, r: Room, key: Text, fallback: Text) -> Text {
+        let i = self.ini_range(r, key, true) as u32 as usize;
+        if i == self.n { return fallback.strip(false); }
+        let line = self.part(i, self.line_end(i) - i);
+        line.after(line.key_end() + 1).unquote()
+    }
+    fn ini_list(self, out: usize, room: usize, wide: bool, names: bool,
+        section: bool, spare: bool) -> i32 {
+        if room == 0 { return 0; }
+        let mut i = 0;
+        let mut used = 0;
+        while i < self.n {
+            let end = self.line_end(i);
+            let mut line = self.part(i, end - i).strip(true);
+            i = self.next_line(end);
+            if names {
+                if !line.header() { continue; }
+                line = line.part(1, line.n - 2).strip(true);
+            } else if section {
+                if line.n == 0 || line.at(0) == 59 { continue; }
+            } else {
+                let eq = line.key_end();
+                if eq == line.n { continue; }
+                line = line.take(eq).strip(true);
+            }
+            let keep = line.n.min(room.saturating_sub(used));
+            print_text(out, used, line.take(keep), wide);
+            used += line.n;
+            if used < room { write_char(out, used, 0, wide); }
+            used += 1;
+            if used >= room { break; }
+        }
+        if used + 1 + spare as usize > room {
+            used = room.saturating_sub(2);
+            write_char(out, room - 1, 0, wide);
+        }
+        write_char(out, used, 0, wide);
+        used as i32
+    }
+    fn unpack(self, out: usize, n: usize) -> i32 {
+        if self.n < 2 || self.n & 1 != 0 || self.n / 2 - 1 != n { return BAD_LENGTH(); }
+        let mut sum = 0u8;
+        for i in 0..=n {
+            let v = hex(self, i * 2, 2);
+            if v > 255 || (i == n && v as u8 != sum) { return INVALID_DATA(); }
+            sum = sum.wrapping_add(v as u8);
+        }
+        for i in 0..n { store(out + i, hex(self, i * 2, 2) as u8); }
+        1
+    }
+}
+
+impl Room {
+    fn ini_path(self) -> i32 {
+        let name = self.text(A);
+        let cwd = self.text(B);
+        if !self.wide(A, LIMIT() as usize) || !self.wide(B, LIMIT() as usize)
+            || !self.wide(OUT, i32::MAX as usize) { return BAD_RANGE(); }
+        let absolute = (name.drive() != 0 && sep(name.at(2)))
+            || (sep(name.at(0)) && sep(name.at(1)));
+        let bare = name.cut(true) == 0;
+        let prefix = if absolute { 0 } else if bare { 11 }
+            else if sep(name.at(0)) { 2 } else { cwd.n + (cwd.last() != BS) as usize };
+        if !absolute && !bare && cwd.drive() == 0 { return INVALID_PATH(); }
+        let out = self.text(OUT);
+        let n = name.n + prefix;
+        if n >= out.n { return n as i32 + 1; }
+        if bare {
+            ascii_word(out, 0, 0x4f444e49575c3a43);
+            ascii_word(out, 8, 0x5c5357);
+        } else if prefix != 0 {
+            cwd.take(prefix.min(cwd.n)).send(out, 0);
+            if prefix > cwd.n { out.set(cwd.n, BS); }
+        }
+        slashes(name, out, prefix);
+        out.set(n, 0);
+        n as i32
+    }
+    fn ini_get(self, r: Room, op: i32, wide: bool, fallback: usize, text: Text) -> i32 {
+        let out = self.ptr(OUT);
+        let bytes = self.len(OUT);
+        let room = bytes >> wide as usize;
+        let section = self.text(C);
+        let key = self.text(D);
+        let names = op == INI_NAMES() || section.p == 0;
+        let list = op == INI_SECTION();
+        if list && (section.p == 0 || room == 0) { return INVALID_PARAMETER(); }
+        let lines = if names { text } else { text.section_body(text.ini_range(r, section, false)) };
+        let empty = text.take(0);
+        if op == INI_INT() || op == INI_STRUCT() {
+            let value = if names || key.p == 0 { empty } else { lines.ini_value(r, key, empty) };
+            if op == INI_STRUCT() { return value.unpack(out, bytes); }
+            if bytes != 4 { return BAD_RANGE(); }
+            put_long(out, value.integer(fallback) as u32);
+            return 1;
+        }
+        if wide && bytes & 1 != 0 { return BAD_RANGE(); }
+        if names || key.p == 0 || list {
+            return lines.ini_list(out, room, wide, names, list, op == INI_NAMES());
+        }
+        if room == 0 { return 0; }
+        let value = lines.ini_value(r, key, self.text(E));
+        let n = print_text(out, 0, value.take(value.n.min(room - 1)), wide);
+        write_char(out, n, 0, wide);
+        n as i32
+    }
+    fn rewrite(self, dst: Encoder, text: Text, begin: usize, end: usize,
+        header: bool, op: i32) -> usize {
+        let mut at = dst.lines(mark_size(dst.enc), text.take(begin));
+        let value = self.text(E);
+        if header && value.p != 0 {
+            at = dst.text(dst.unit(at, 91), self.text(C));
+            at = dst.newline(dst.unit(at, 93));
+        }
+        if value.p != 0 && op == INI_REPLACE() {
+            let mut i = 0;
+            while i < value.n && value.unit(i) != 0 {
+                let start = i;
+                while i < value.n && value.unit(i) != 0 { i += 1; }
+                at = dst.newline(dst.text(at, value.part(start, i - start)));
+                i += 1;
+            }
+        } else if value.p != 0 && self.ptr(D) != 0 {
+            at = dst.unit(dst.text(at, self.text(D)), 61);
+            if op == INI_PACK() {
+                let mut sum = 0u8;
+                for i in 0..self.len(E) {
+                    let b = byte(value.p + i);
+                    sum = sum.wrapping_add(b);
+                    at = dst.octet(at, b);
+                }
+                at = dst.octet(at, sum);
+            } else { at = dst.text(at, value); }
+            at = dst.newline(at);
+        }
+        dst.lines(at, text.after(end))
+    }
+    fn ini_edit(self, t: Tree, r: Room, op: i32, slot: usize, stamp: u64, text: Text,
+        enc: usize) -> i32 {
+        let range = text.ini_range(r, self.text(C), false);
+        let mut begin = range as u32 as usize;
+        let mut end = (range >> 32) as usize;
+        let key = self.text(D);
+        let whole = op == INI_REPLACE() || key.p == 0;
+        let header = op == INI_REPLACE() || (!whole && begin == end);
+        if !whole && begin != end {
+            let lines = text.section_body(range);
+            let part = lines.ini_range(r, key, true);
+            begin = end - lines.n + part as u32 as usize;
+            end = end - lines.n + (part >> 32) as usize;
+        }
+        let delete = self.ptr(E) == 0 || (whole && op != INI_REPLACE());
+        if delete && begin == end && (slot != 0 || op == INI_REPLACE()) { return 1; }
+        let path = self.text(A);
+        if t.head.get(SEALED) != 0 { return WRITE_PROTECTED(); }
+        if slot != 0 && t.node(slot).get(ATTR) & 1 != 0 { return ACCESS_DENIED(); }
+        if t.conflicts(r, path, slot, 3, 7) { return SHARING_VIOLATION(); }
+        let bytes = self.rewrite(Encoder { p: 0, enc }, text, begin, end, header, op);
+        if bytes > self.len(B) { return DISK_FULL(); }
+        // A successful rewrite must still fit the next decode, including new CRs.
+        let units = if enc == ANSI { bytes } else if enc == UTF8 {
+            let wide = self.rewrite(Encoder { p: 0, enc: LE }, text, begin, end, header, op);
+            (wide - mark_size(LE)) / 2
+        } else { (bytes - mark_size(enc)) / 2 };
+        if units > 2 * UNITS { return NO_ROOM(); }
+        let target = if slot == 0 {
+            let made = t.create(r, path, CREATE_FILE(), 0, stamp, 0);
+            if made < 0 { return made; }
+            made as usize
+        } else { slot };
+        self.rewrite(Encoder { p: self.ptr(B), enc }, text, begin, end, header, op);
+        let node = t.node(target);
+        node.put_pair(SIZE, bytes as u64);
+        node.put_pair(STORED, bytes as u64);
+        node.put_pair(MS, stamp);
+        1
+    }
+    fn ini(self, t: Tree, r: Room, op: i32, arg: usize, aux: usize, stamp: u64) -> i32 {
+        if op == INI_PATH() { return self.ini_path(); }
+        let wide = arg & 0x80000000 != 0;
+        let number = arg & 0x7fffffff;
+        let edit = op >= INI_WRITE();
+        if !self.wide(A, LIMIT() as usize) || !self.wide(C, 4096) || !self.wide(D, 4096)
+            || (op != INI_PACK() && !self.wide(E, 65536)) || self.len(E) > 131072
+            || (edit && self.len(OUT) != 0) { return BAD_RANGE(); }
+        if edit && self.ptr(C) == 0 {
+            if op != INI_REPLACE() && self.ptr(A) != 0 && self.ptr(D) == 0 && self.ptr(E) == 0 {
+                return 1;
+            }
+            return NOT_FOUND();
+        }
+        let path = self.text(A);
+        if path.p == 0 && (edit || op == INI_SECTION()) { return NOT_FOUND(); }
+        if !valid_path(path) { return INVALID_PATH(); }
+        let found = if path.p == 0 { NOT_FOUND() } else { t.profile_file(r, path) };
+        if found == BAD_LAYOUT() { return found; }
+        let slot = found.max(0) as usize;
+        let mut size = 0;
+        if slot == 0 {
+            if number != 0 { return BAD_LAYOUT(); }
+            if edit && found != NOT_FOUND() { return PATH_NOT_FOUND(); }
+        } else {
+            if !t.valid_file(slot) { return BAD_LAYOUT(); }
+            let node = t.node(slot);
+            if node.directory_bit() {
+                if edit { return ACCESS_DENIED(); }
+                return self.ini_get(r, op, wide, aux, path.take(0));
+            }
+            if !t.named_file(slot, number) { return BAD_LAYOUT(); }
+            if node.get(FLAGS) & PENDING != 0 { return ACCESS_DENIED(); }
+            if t.conflicts(r, path, slot, 1, 7) {
+                if !edit && op != INI_SECTION() {
+                    let result = self.ini_get(r, op, wide, aux, path.take(0));
+                    if result < 0 { return result; }
+                }
+                return SHARING_VIOLATION();
+            }
+            if t.mapped_as(slot) != 0 || t.locate_page(slot, 0) != t.locate_page(slot + 1, 0) {
+                return UNSUPPORTED();
+            }
+            let stored = node.get_pair(STORED);
+            if stored > self.len(B) as u64 { return NO_ROOM(); }
+            size = stored as usize;
+        }
+        let enc = encoding(self.ptr(B), size);
+        let work = r.area(WORK);
+        let n = decode_ini(self.ptr(B), size, enc, work);
+        let result = if n < 0 { n }
+            else if edit { self.ini_edit(t, r, op, slot, stamp, work.take(n as usize), enc) }
+            else { self.ini_get(r, op, wide, aux, work.take(n as usize)) };
+        Room(work.p).clear(if n < 0 { UNITS } else { (n as usize + 1) / 2 });
+        result
+    }
+}
+
+fn instant(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, ms: i64) -> i64 {
+    if year < 1601 || !(1..=12).contains(&month) || day < 1 || hour > 23
+        || minute > 59 || second > 59 || ms > 999 { return i64::MIN; }
+    let date = month_start(year, month) + day - 1;
+    if date >= month_start(year, month + 1) { return i64::MIN; }
+    date * DAY_MS + ((hour * 60 + minute) * 60 + second) * 1000 + ms
+}
+fn field(p: usize, i: usize) -> i64 { short_at(p + i * 2) as i64 }
+fn system_ms(p: usize) -> i64 {
+    instant(field(p, 0), field(p, 1), field(p, 3), field(p, 4), field(p, 5),
+        field(p, 6), field(p, 7))
+}
+fn dos_ms(p: usize) -> i64 {
+    let date = field(p, 0);
+    let time = field(p, 1);
+    instant(1980 + (date >> 9), date >> 5 & 15, date & 31, time >> 11,
+        time >> 5 & 63, (time & 31) * 2, 0)
+}
+fn transition(rule: usize, year: i64) -> i64 {
+    let month = field(rule, 1);
+    let first = month_start(year, month);
+    let mut day = field(rule, 3);
+    if field(rule, 0) == 0 {
+        day = 1 + (field(rule, 2) - weekday(first) + 7) % 7 + (day.min(5) - 1) * 7;
+        if day > month_start(year, month + 1) - first { day -= 7; }
+    }
+    (first + day - 1) * DAY_MS + ((field(rule, 4) * 60 + field(rule, 5)) * 60
+        + field(rule, 6)) * 1000 + field(rule, 7)
+}
+fn shift_zone(p: usize, ms: i64, local: bool, rules: i64) -> i64 {
+    if p == 0 { return ms; }
+    let sign = if local { -1 } else { 1 };
+    let bias = long_at(p) as i32 as i64 * 60000;
+    let standard = p + 68;
+    let daylight = p + 152;
+    if field(standard, 1) == 0 || field(daylight, 1) == 0 { return ms + sign * bias; }
+    let winter = bias + long_at(p + 84) as i32 as i64 * 60000;
+    let summer = bias + long_at(p + 168) as i32 as i64 * 60000;
+    let year = if rules != 0 { rules } else { year_of(if local { ms - winter } else { ms }) };
+    let mut start = transition(daylight, year);
+    let mut end = transition(standard, year);
+    if local {
+        start += winter;
+        end += summer;
+        if field(daylight, 1) == 1 && field(daylight, 3) == 1
+            && field(daylight, 4) == 0 && field(daylight, 6) == 0 { start = i64::MIN; }
+    }
+    let dst = if start < end { ms >= start && ms < end } else { ms < end || ms >= start };
+    ms + sign * if dst { summer } else { winter }
+}
+
+impl Room {
+    fn clock(self, t: Tree, r: Room, op: i32, arg: usize) -> i32 {
+        if op == SET_CLOCK() { return PRIVILEGE_NOT_HELD(); }
+        if op >= GET_TIME() { return self.file_info(t, r, op, arg); }
+        let p = self.ptr(A);
+        let out = self.ptr(OUT);
+        let room = self.len(OUT);
+        if op == UTC_ZONE() || op == UTC_DYNAMIC() {
+            let bytes = if op == UTC_ZONE() { 172 } else { 432 };
+            if room < bytes { return INVALID_PARAMETER(); }
+            unsafe { write_bytes(out as *mut u8, 0, bytes); }
+            put_quad(out + 4, 0x0043_0054_0055);
+            put_quad(out + 88, 0x0043_0054_0055);
+            if bytes == 432 { put_quad(out + 172, 0x0043_0054_0055); }
+            return 0;
+        }
+        let zone = op == ZONE_LOCAL() || op == ZONE_UTC();
+        let size = if op == FROM_DOS() { 4 } else if zone || op == FROM_SYSTEM() { 16 } else { 8 };
+        if self.len(A) != size { return INVALID_PARAMETER(); }
+        if op == COMPARE_TIME() {
+            if self.len(B) != 8 || room < 4 { return BAD_RANGE(); }
+            let cmp = quad_at(p).cmp(&quad_at(self.ptr(B)));
+            put_long(out, cmp as i32 as u32);
+            return 1;
+        }
+        let need = if op == TO_DOS() { 4 } else if op == TO_SYSTEM() || zone { 16 } else { 8 };
+        if room < need { return INVALID_PARAMETER(); }
+        if op == FROM_DOS() || op == FROM_SYSTEM() || zone {
+            let ms = if size == 4 { dos_ms(p) } else { system_ms(p) };
+            if ms == i64::MIN { return INVALID_PARAMETER(); }
+            if zone {
+                if self.ptr(B) != 0 && self.len(B) != 172 { return BAD_RANGE(); }
+                system_time(out, shift_zone(self.ptr(B), ms, op == ZONE_LOCAL(), 0));
+            } else { put_quad(out, ticks(ms as u64)); }
+            return 1;
+        }
+        let time = quad_at(p);
+        if op == LOCAL_FILE() { put_quad(out, time); return 1; }
+        if time > i64::MAX as u64 { return INVALID_PARAMETER(); }
+        let delta = time as i64 - FILETIME_EPOCH as i64;
+        if op == TO_SYSTEM() { system_time(out, delta / 10000); return 1; }
+        // The reference rounds the Number conversion first, then rounds up
+        // to an even second. A tick beyond the last date may still round down.
+        let units = delta as f64 / 10000.0 / 2000.0;
+        let even = (units as i64 + (units > units as i64 as f64) as i64) * 2000;
+        if even < DOS_EPOCH as i64 || even > year_start(2108) * DAY_MS - 2000 {
+            return INVALID_PARAMETER();
+        }
+        let date = calendar(even);
+        let seconds = (even % DAY_MS / 1000) as u32;
+        put_short(out, ((date as u16 - 1980) << 9) | ((date >> 16 & 255) as u16) << 5
+            | (date >> 24) as u16);
+        let packed = (seconds / 3600) << 11 | (seconds / 60 % 60) << 5 | seconds % 60 / 2;
+        put_short(out + 2, packed as u16);
+        1
+    }
+    fn file_info(self, t: Tree, r: Room, op: i32, id: usize) -> i32 {
+        let row = t.resolve(id);
+        if row < 0 { return row; }
+        let alias = t.row(row as usize);
+        let slot = t.row(alias.get(DESCRIPTION)).get(FILE);
+        if slot == 0 { return NOT_FOUND(); }
+        let node = t.node(slot);
+        if op == SET_TIME() {
+            if alias.get(GRANT) & 256 == 0 { return ACCESS_DENIED(); }
+            if self.ptr(A) == 0 { return 1; }
+            if self.len(A) != 8 { return BAD_RANGE(); }
+            let value = quad_at(self.ptr(A));
+            if value >= FILETIME_EPOCH && t.head.get(SEALED) == 0 {
+                node.put_pair(MS, (value - FILETIME_EPOCH) / 10000);
+            }
+            return 1;
+        }
+        let out = self.ptr(OUT);
+        let room = self.len(OUT);
+        if op == NAME_INFO() {
+            if room < 4 { return BAD_LENGTH(); }
+            let mut end = 0;
+            let mut at = slot;
+            while at != ROOT {
+                if !t.valid_file(at) { return BAD_LAYOUT(); }
+                end += t.node(at).get(LENGTH) + 1;
+                if end > UNITS { return BAD_LAYOUT(); }
+                at = t.parent(at);
+            }
+            let work = r.area(WORK);
+            t.save_key(slot, Room(work.p), 0, end.saturating_sub(1));
+            let name = work.part(1, end.max(1));
+            name.set(0, BS);
+            // The handler records the UTF-16 byte length but writes only the first
+            // unit of each code point. Keep the remaining bytes zero.
+            let mut used = 0;
+            let mut i = 0;
+            while i < name.n {
+                let step = 1 + (name.scalar(i) > 65535) as usize;
+                name.set(used, name.unit(i));
+                used += 1;
+                i += step;
+            }
+            for j in used..name.n { name.set(j, 0); }
+            put_long(out, (name.n * 2) as u32);
+            let take = (room - 4).min(name.n * 2);
+            if take != 0 {
+                unsafe { copy(name.p as *const u8, (out + 4) as *mut u8, take); }
+            }
+            Room(work.p).clear(1 + (name.n + 1) / 2);
+            return if take < name.n * 2 { MORE_DATA() } else { 1 };
+        }
+        // Fixed lengths in bytes for handle, basic, standard and tag information.
+        let need = if op == GET_TIME() { 24 }
+            else { ((0x08182834u32 >> (8 * (op - HANDLE_INFO()))) & 255) as usize };
+        if room < need { return BAD_LENGTH(); }
+        let number = if op == HANDLE_INFO() { t.file_id(slot) } else { 0 };
+        if number < 0 { return number; }
+        let attr = node.attributes(t.head.get(SEALED) != 0) as u32;
+        let time = ticks(node.get_pair(MS));
+        let size = node.get_pair(SIZE);
+        unsafe { write_bytes(out as *mut u8, 0, need); }
+        if op == STANDARD_INFO() {
+            put_quad(out, size.wrapping_add(4095) & !4095);
+            put_quad(out + 8, size);
+            put_long(out + 16, 1);
+            store(out + 21, node.directory_bit() as u8);
+        } else if op == TAG_INFO() {
+            put_long(out, attr);
+        } else {
+            let start = out + if op == HANDLE_INFO() { 4 } else { 0 };
+            put_quad(start, time);
+            put_quad(start + 8, time);
+            put_quad(start + 16, time);
+            if op == HANDLE_INFO() {
+                put_long(out, attr);
+                put_long(out + 28, SERIAL);
+                put_long(out + 32, (size >> 32) as u32);
+                put_long(out + 36, size as u32);
+                put_long(out + 40, 1);
+                put_long(out + 48, number as u32);
+            } else if op == BASIC_INFO() {
+                put_quad(out + 24, time);
+                put_long(out + 32, attr);
+            }
+        }
+        1
+    }
+}
+
+// A process lends its drive catalogue on each call. Order, independently of
+// the drive mask, determines device numbering and the first default root.
+const SERIAL: u32 = 0xb0771f42;
+const FIXED_SIZE: u64 = 67 << 29;
+const FIXED_FREE: u64 = 51 << 29;
+const LETTERS: usize = 1;
+const CURRENT: usize = 2;
+const BELOW_ROOT: usize = 3;
+const NEXT_FIND: usize = 4;
+const DEFINITIONS: usize = 5;
+const MOUNTS: usize = 6;
+const MOUNT_WORDS: usize = 134;
+const FINDS: usize = MOUNTS + 26 * MOUNT_WORDS;
+const TARGETS: usize = FINDS + 32 * 3;
+const TARGET_WORDS: usize = 164;
+const CATALOG: usize = TARGETS + 32 * TARGET_WORDS;
+const FIRST_FIND: usize = 0x7f3e0000;
+
+fn write_hex(out: Text, at: usize, n: usize, mut v: u32) {
+    for k in (0..n).rev() {
+        let d = digit((v & 15) as usize);
+        out.set(at + k, if d > 57 { d + 32 } else { d });
+        v >>= 4;
+    }
+}
+fn guid(out: Text, letter: u16) -> usize {
+    ascii_word(out, 0, 0x756c6f565c3f5c5c);
+    ascii_word(out, 8, 0x7b656d);
+    write_hex(out, 11, 8, SERIAL ^ letter as u32);
+    ascii_word(out, 19, 0x31312d373730622d);
+    ascii_word(out, 27, 0x2d303030382d6665);
+    write_hex(out, 35, 4, letter as u32);
+    write_hex(out, 39, 8, SERIAL);
+    out.set(47, 125);
+    out.set(48, BS);
+    49
+}
+fn guid_shape(path: Text) -> bool {
+    if path.n != 49 || !path.literal() || path.last() != BS || path.unit(47) != 125
+        || path.unit(10) != 123 { return false; }
+    for i in 0..6 {
+        if ascii_upper(path.unit(4 + i)) != (0x454d554c4f56u64 >> (8 * i)) as u8 as u16 {
+            return false;
+        }
+    }
+    for i in 11..47 {
+        if path.unit(i) != 45 && hex(path, i, 1) == u32::MAX { return false; }
+    }
+    true
+}
+fn root_text(out: Text, at: usize, letter: u16) -> usize {
+    out.set(at, letter);
+    out.set(at + 1, COLON);
+    out.set(at + 2, BS);
+    at + 3
+}
+fn terminated(out: usize, text: Text, wide: bool) {
+    let n = print_text(out, 0, text, wide);
+    write_char(out, n, 0, wide);
+}
+
+impl Room {
+    fn mount(self, i: usize) -> Room { Room(self.0 + 4 * (MOUNTS + i * MOUNT_WORDS)) }
+    fn cursor(self, i: usize) -> Room { Room(self.0 + 4 * (FINDS + i * 3)) }
+    fn target(self, i: usize) -> Room { Room(self.0 + 4 * (TARGETS + i * TARGET_WORDS)) }
+    fn drive_at(self, letter: u16) -> Room {
+        for i in 0..self.get(LETTERS) {
+            let item = self.mount(i);
+            if item.get(0) == letter as usize { return item; }
+        }
+        Room(0)
+    }
+    fn catalog_valid(self) -> bool {
+        if self.get(0) != DRIVE_VERSION() as usize || self.get(LETTERS) > 26
+            || !(65..=90).contains(&self.get(CURRENT)) || self.get(BELOW_ROOT) > 1
+            || !(FIRST_FIND..=0x7ffffffc).contains(&self.get(NEXT_FIND))
+            || self.get(NEXT_FIND) & 3 != 0 || self.get(DEFINITIONS) > 32 { return false; }
+        let mut mask = 0;
+        for i in 0..self.get(LETTERS) {
+            let m = self.mount(i);
+            let d = m.get(0);
+            if !(65..=90).contains(&d) || m.get(1) > 2 || m.get(5) > 255
+                || mask & (1 << (d - 65)) != 0 { return false; }
+            mask |= 1 << (d - 65);
+        }
+        for i in 0..32 {
+            let c = self.cursor(i);
+            if c.get(0) != 0 && (c.get(0) < FIRST_FIND || c.get(0) >= self.get(NEXT_FIND)
+                || c.get(0) & 3 != 0 || c.get(1) == 0 || c.get(1) > c.get(2)
+                || c.get(2) > self.get(LETTERS)) { return false; }
+        }
+        for i in 0..self.get(DEFINITIONS) {
+            if self.target(i).get(0) > 64 || self.target(i).get(1) > 260 { return false; }
+        }
+        true
+    }
+    fn mount_drive(self, r: Room, letter: usize, kind: usize, q: Room, size: u64) -> i32 {
+        if !(65..=90).contains(&letter) || kind > 2 { return INVALID_PARAMETER(); }
+        if self.drive_at(letter as u16).0 != 0 { return ALREADY_EXISTS(); }
+        let i = self.get(LETTERS);
+        if i >= 26 { return NO_ROOM(); }
+        let m = self.mount(i);
+        if kind == 2 {
+            let index = Room(q.ptr(B));
+            if index.0 & 3 != 0 || index.disc_entry(r, q.len(B), r.area(WORK)) != NOT_FOUND() {
+                return BAD_LAYOUT();
+            }
+            m.put(1, 1 + index.get(6));
+            m.put(2, index.get(3));
+            m.put_pair(3, index.get(4) as u64 * index.get(5) as u64);
+            m.put(5, index.get(7));
+            index.area(8).take(index.get(7)).send(m.area(6), 0);
+        } else {
+            if !q.wide(B, 255) || (kind == 1 && q.len(C) != 4) { return BAD_RANGE(); }
+            m.put(1, kind);
+            m.put(2, if kind == 0 { SERIAL as usize } else { long_at(q.ptr(C)) as usize });
+            m.put_pair(3, if kind == 0 { FIXED_SIZE } else { size });
+            let n = if kind == 0 && q.ptr(B) == 0 { ascii_word(m.area(6), 0, 0x7966696c74746f42) }
+                else { q.text(B).send(m.area(6), 0) };
+            m.put(5, n);
+        }
+        m.put(0, letter);
+        self.put(LETTERS, i + 1);
+        1
+    }
+    fn label(self) -> Text { self.area(6).take(self.get(5)) }
+    fn cd(self) -> bool { self.get(1) != 0 }
+    fn component(self) -> u32 {
+        if self.get(1) == 2 { 110 } else if self.cd() { 221 } else { 255 }
+    }
+    fn fs_flags(self) -> u32 {
+        if self.get(1) == 2 { 0x80005 } else if self.cd() { 0x80001 } else { 0x100008e }
+    }
+    #[inline(always)]
+    fn system_name(self, out: Text) -> Text {
+        ascii_word(out, 0, if self.cd() { 0x53464443 } else { 0x5346544e });
+        out.take(4)
+    }
+    fn free(self) -> u64 { if self.cd() { 0 } else { FIXED_FREE } }
+    fn clusters(self) -> u64 {
+        let bytes = self.get_pair(3);
+        if self.cd() { bytes / 2048 + (bytes % 2048 != 0) as u64 } else { bytes / 4096 }
+    }
+    fn geometry(self, p: usize) {
+        put_long(p, if self.cd() { 1 } else { 8 });
+        put_long(p + 4, if self.cd() { 2048 } else { 512 });
+    }
+    fn device_name(self, out: Text, letter: u16) -> usize {
+        let cd = self.drive_at(letter).cd();
+        let mut number = (!cd) as u16;
+        for i in 0..self.get(LETTERS) {
+            let m = self.mount(i);
+            if m.get(0) == letter as usize { break; }
+            if m.cd() == cd { number += 1; }
+        }
+        ascii_word(out, 0, 0x5c6563697665445c);
+        let mut n = if cd { ascii_word(out, 8, 0x6d6f526443) } else {
+            ascii_word(out, 8, 0x6b73696464726148);
+            ascii_word(out, 16, 0x656d756c6f56)
+        };
+        if number >= 10 { out.set(n, 48 + number / 10); n += 1; }
+        out.set(n, 48 + number % 10);
+        n + 1
+    }
+    fn point(self, q: Room, work: Text, index: usize) -> i32 {
+        if index / 2 >= self.get(LETTERS) { return -18; }
+        let letter = self.mount(index / 2).get(0) as u16;
+        let n = if index & 1 == 0 {
+            ascii_word(work, 0, 0x69766544736f445c);
+            ascii_word(work, 8, 0x5c736563);
+            work.set(12, letter);
+            work.set(13, COLON);
+            14
+        } else {
+            guid(work, letter);
+            ascii_word(work, 0, 0x5c3f3f5c);
+            48
+        };
+        let device = work.part(64, 0);
+        let len = self.device_name(device, letter);
+        if q.len(D) < 12 || q.len(E) < (len + 1) * 2 || q.len(OUT) < (n + 1) * 2 {
+            return BAD_RANGE();
+        }
+        put_long(q.ptr(D), SERIAL);
+        put_quad(q.ptr(D) + 4, (index as u64 / 2 + 1) << 20);
+        terminated(q.ptr(E), device.take(len), true);
+        terminated(q.ptr(OUT), work.take(n), true);
+        1
+    }
+    fn volume_find(self, op: i32, id: usize, out: usize, room: usize, wide: bool,
+        work: Text) -> i32 {
+        let first = op == VOLUME_FIRST();
+        let key = if first { 0 } else { id };
+        if !first && id == 0 { return INVALID_PARAMETER(); }
+        for i in 0..32 {
+            let c = self.cursor(i);
+            if c.get(0) != key { continue; }
+            if op == VOLUME_CLOSE() { c.clear(3); return 1; }
+            let at = if first { 0 } else { c.get(1) };
+            let count = if first { self.get(LETTERS) } else { c.get(2) };
+            if at >= count { return -18; }
+            if room < 50 { return -206; }
+            let token = self.get(NEXT_FIND);
+            if first && token == 0x7ffffffc { return NO_ROOM(); }
+            let n = guid(work, self.mount(at).get(0) as u16);
+            terminated(out, work.take(n), wide);
+            c.put(1, at + 1);
+            if !first { return 1; }
+            self.put(NEXT_FIND, token + 4);
+            c.put(0, token);
+            c.put(2, count);
+            return token as i32;
+        }
+        if first { NO_ROOM() } else { INVALID_PARAMETER() }
+    }
+}
+
+impl Room {
+    fn link_name(self) -> Text { self.area(2).take(self.get(0)) }
+    fn link_path(self) -> Text { self.area(34).take(self.get(1)) }
+    fn defined(self, r: Room, name: Text) -> Room {
+        for i in (0..self.get(DEFINITIONS)).rev() {
+            let item = self.target(i);
+            if same_ini(r, item.link_name(), name) { return item; }
+        }
+        Room(0)
+    }
+    fn define(self, r: Room, name: Text, target: Text, flags: usize, work: Text) -> i32 {
+        if name.p == 0 { return INVALID_PARAMETER(); }
+        let count = self.get(DEFINITIONS);
+        let given = target.p != 0;
+        let path = if flags & 1 == 0 && given {
+            ascii_word(work, 0, 0x5c3f3f5c);
+            work.take(slashes(target, work, 4))
+        } else { target };
+        if flags & 2 != 0 {
+            for i in (0..count).rev() {
+                let item = self.target(i);
+                if !same_ini(r, item.link_name(), name) { continue; }
+                let old = item.link_path();
+                if flags & 4 != 0 && given && (path.n != old.n
+                    || (0..path.n).any(|j| old.unit(j) != path.unit(j))) { continue; }
+                for j in i..count - 1 {
+                    unsafe {
+                        copy(self.target(j + 1).0 as *const u32,
+                            self.target(j).0 as *mut u32, TARGET_WORDS);
+                    }
+                }
+                self.target(count - 1).clear(TARGET_WORDS);
+                self.put(DEFINITIONS, count - 1);
+                return 1;
+            }
+            return NOT_FOUND();
+        }
+        if !given { return INVALID_PARAMETER(); }
+        if count == 32 || name.n > 64 || path.n > 260 { return NO_ROOM(); }
+        // Keep targets of one name together. Removing its oldest target must
+        // preserve the name's enumeration position while any target remains.
+        let mut at = count;
+        let mut spelling = name;
+        for i in (0..count).rev() {
+            let old = self.target(i).link_name();
+            if same_ini(r, old, name) {
+                spelling = old;
+                at = i + 1;
+                break;
+            }
+        }
+        if at < count {
+            unsafe {
+                copy(self.target(at).0 as *const u32, self.target(at + 1).0 as *mut u32,
+                    (count - at) * TARGET_WORDS);
+            }
+            self.target(at).clear(TARGET_WORDS);
+        }
+        let item = self.target(at);
+        item.put(0, spelling.send(item.area(2), 0));
+        item.put(1, path.send(item.area(34), 0));
+        self.put(DEFINITIONS, count + 1);
+        1
+    }
+    fn names(self, r: Room, name: Text, logical: bool, out: Text) -> i32 {
+        let mut n = 0;
+        if !logical && name.p != 0 {
+            let target = self.defined(r, name);
+            if target.0 != 0 { n = target.link_path().send(out, 0); }
+            else {
+                if name.n != 2 || self.drive_at(name.drive()).0 == 0 { return NOT_FOUND(); }
+                n = self.device_name(out, name.drive());
+            }
+            out.set(n, 0);
+            n += 1;
+        } else {
+            for i in 0..self.get(LETTERS) {
+                n = root_text(out, n, self.mount(i).get(0) as u16) - (!logical) as usize;
+                out.set(n, 0);
+                n += 1;
+            }
+            if !logical {
+                for i in 0..self.get(DEFINITIONS) {
+                    let s = self.target(i).link_name();
+                    if s.n == 2 && self.drive_at(s.drive()).0 != 0 { continue; }
+                    if (0..i).any(|j| same_ini(r, s, self.target(j).link_name())) { continue; }
+                    n = s.send(out, n);
+                    out.set(n, 0);
+                    n += 1;
+                }
+            }
+        }
+        n as i32
+    }
+    fn volume_record(self, q: Room, work: Text, kind: usize, width: usize) -> i32 {
+        let status = q.ptr(E);
+        if !matches!(width, 4 | 8) || (status != 0 && q.len(E) < width * 2) { return BAD_RANGE(); }
+        if self.0 == 0 { return 0xc0000008u32 as i32; }
+        // One byte per FS_INFORMATION_CLASS. Zero marks an unsupported class.
+        let fixed = if kind < 8 { ((0x20000c0818001200u64 >> (8 * kind)) & 255) as usize }
+            else { 0 };
+        if fixed == 0 { return 0xc0000003u32 as i32; }
+        if q.len(OUT) < fixed { return 0xc0000004u32 as i32; }
+        let out = q.ptr(OUT);
+        let mut n = fixed;
+        let mut code = 0;
+        if kind == 1 || kind == 5 {
+            let name = if kind == 1 { self.label() } else { self.system_name(work) };
+            let size = name.n * 2;
+            if kind == 1 {
+                put_quad(out, if self.cd() { 0 } else { ticks(DOS_EPOCH) });
+                put_long(out + 8, self.get(2) as u32);
+                put_long(out + 12, size as u32);
+                put_short(out + 16, 0);
+            } else {
+                put_long(out, self.fs_flags());
+                put_long(out + 4, self.component());
+                put_long(out + 8, size as u32);
+            }
+            n = (fixed + size).min(q.len(OUT));
+            if n > fixed {
+                unsafe { copy(name.p as *const u8, (out + fixed) as *mut u8, n - fixed); }
+            }
+            if n < fixed + size { code = 0x80000005u32 as i32; }
+        } else if kind == 4 {
+            put_long(out, if self.cd() { 2 } else { 7 });
+            put_long(out + 4, if self.cd() { 35 } else { 32 });
+        } else {
+            put_quad(out, self.clusters());
+            put_quad(out + 8, self.free() / 4096);
+            if kind == 7 { put_quad(out + 16, self.free() / 4096); }
+            self.geometry(out + fixed - 8);
+        }
+        if status != 0 {
+            if width == 8 {
+                put_quad(status, code as u32 as u64);
+                put_quad(status + 8, n as u64);
+            } else {
+                put_long(status, code as u32);
+                put_long(status + 4, n as u32);
+            }
+        }
+        code
+    }
+    fn volume_info(self, q: Room, work: Text, wide: bool, handle: bool) -> i32 {
+        if q.ptr(D) != 0 && q.len(D) < 12 { return BAD_RANGE(); }
+        let err = if handle { BAD_LENGTH() } else { INVALID_PARAMETER() };
+        let label = self.label();
+        if q.ptr(OUT) != 0 {
+            if (q.len(OUT) >> wide as usize) <= label.n { return err; }
+            terminated(q.ptr(OUT), label, wide);
+        }
+        if q.ptr(E) != 0 {
+            if (q.len(E) >> wide as usize) <= 4 { return err; }
+            terminated(q.ptr(E), self.system_name(work), wide);
+        }
+        if q.ptr(D) != 0 {
+            put_long(q.ptr(D), self.get(2) as u32);
+            put_long(q.ptr(D) + 4, self.component());
+            put_long(q.ptr(D) + 8, self.fs_flags());
+        }
+        1
+    }
+    fn volume_path(self, path: Text, work: Text) -> i32 {
+        if path.literal() {
+            let drive = path.after(4);
+            if drive.drive() != 0 && (drive.n == 2 || drive.at(2) == BS)
+                && self.drive_at(drive.drive()).0 != 0 {
+                path.take(4).send(work, 0);
+                return root_text(work, 4, drive.unit(0)) as i32;
+            }
+            let letter = volume_letter(path);
+            if path.n >= 49 && self.drive_at(letter).0 != 0 { return guid(work, letter) as i32; }
+            return INVALID_NAME();
+        }
+        if path.unc() { return INVALID_NAME(); }
+        let mut letter = self.get(CURRENT) as u16;
+        if path.at(1) == COLON {
+            letter = path.drive();
+            if self.drive_at(letter).0 == 0 { return NOT_FOUND(); }
+        }
+        root_text(work, 0, letter) as i32
+    }
+    fn drive(self, t: Tree, r: Room, op: i32, arg: usize, aux: usize, x: u64) -> i32 {
+        if self.ptr(A) & 3 != 0 || self.len(A) != CATALOG * 4 { return BAD_RANGE(); }
+        let cat = Room(self.ptr(A));
+        if op == DRIVE_INIT() {
+            if !(65..=90).contains(&arg) || aux > 1 { return INVALID_PARAMETER(); }
+            cat.clear(CATALOG);
+            cat.put(0, DRIVE_VERSION() as usize);
+            cat.put(CURRENT, arg);
+            cat.put(BELOW_ROOT, aux);
+            cat.put(NEXT_FIND, FIRST_FIND);
+            return 1;
+        }
+        if !cat.catalog_valid() { return BAD_LAYOUT(); }
+        if op == DRIVE_ADD() { return cat.mount_drive(r, arg, aux, self, x); }
+        if op == VOLUME_QUERY() && !matches!(x, 4 | 8) { return BAD_RANGE(); }
+        if !self.wide(B, LIMIT() as usize) || !self.wide(C, LIMIT() as usize) {
+            return BAD_RANGE();
+        }
+        let wide = arg & 0x80000000 != 0;
+        let raw = self.text(B);
+        let path = r.area(WORK).take(raw.n);
+        slashes(raw, path, 0);
+        let work = r.area(WORK + UNITS / 2);
+        let code = cat.drive_call(t, r, self, op, arg & 0x7fffffff, aux, x as usize,
+            wide, path, work);
+        Room(path.p).clear((raw.n + 1) / 2);
+        Room(work.p).clear(if op == DOS_DEFINE() { (self.text(C).n + 5) / 2 }
+            else if op == DOS_QUERY() { 1100 } else { 64 });
+        code
+    }
+}
+
+impl Room {
+    #[inline(always)]
+    fn drive_call(self, t: Tree, r: Room, q: Room, op: i32, arg: usize, aux: usize,
+        width: usize, wide: bool, path: Text, work: Text) -> i32 {
+        let out = q.ptr(OUT);
+        let bytes = q.len(OUT);
+        let room = bytes >> wide as usize;
+        let raw = q.text(B);
+        if op == MOUNT_SET() { return ACCESS_DENIED(); }
+        if op == MOUNT_DELETE() { return -4390; }
+        if op == MOUNT_POINTS() { return self.point(q, work, arg); }
+        if op == HOST_NAME() || op == HOST_NAME_EX() {
+            if q.len(D) < 4 || (op == HOST_NAME_EX() && arg > 7) { return INVALID_PARAMETER(); }
+            let n = if op == HOST_NAME_EX() && arg & 3 == 2 { 0 }
+                else { ascii_word(work, 0, 0x5946494c54544f42) };
+            if room <= n {
+                put_long(q.ptr(D), n as u32 + 1);
+                return if op == HOST_NAME() { -111 } else { MORE_DATA() };
+            }
+            terminated(out, work.take(n), wide);
+            put_long(q.ptr(D), n as u32);
+            return 1;
+        }
+        if op == DRIVE_MASK() {
+            let mut mask = 0;
+            for i in 0..self.get(LETTERS) { mask |= 1 << (self.mount(i).get(0) - 65); }
+            return mask;
+        }
+        if op == DOS_DEFINE() { return self.define(r, raw, q.text(C), arg, work); }
+        if op == DRIVE_LIST() || op == DOS_QUERY() {
+            let logical = op == DRIVE_LIST();
+            let n = self.names(r, raw, logical, work);
+            if n < 0 { return n; }
+            if room <= n as usize { return if logical { n + 1 } else { -122 }; }
+            terminated(out, work.take(n as usize), wide);
+            return n + (!logical) as i32;
+        }
+        if (VOLUME_FIRST()..=VOLUME_CLOSE()).contains(&op) {
+            return self.volume_find(op, arg, out, room, wide, work);
+        }
+        if op == VOLUME_PATH() {
+            if raw.n == 0 || room == 0 { return INVALID_PARAMETER(); }
+            let n = self.volume_path(path, work);
+            if n < 0 { return n; }
+            if room < n as usize { return -206; }
+            terminated(out, work.take((room - 1).min(n as usize)), wide);
+            return 1;
+        }
+        let plain = if path.literal() || (path.unc() && path.at(2) == DOT && path.at(3) == BS) {
+            path.after(4)
+        } else { path };
+        let own = if path.literal() && path.n == 49 && self.drive_at(volume_letter(path)).0 != 0 {
+            volume_letter(path)
+        } else { 0 };
+        let current = self.get(CURRENT) as u16;
+        let first = if self.get(LETTERS) == 0 { 0 } else { self.mount(0).get(0) as u16 };
+        if op == VOLUME_PATHS() {
+            if q.ptr(D) != 0 && q.len(D) < 4 { return BAD_RANGE(); }
+            if !guid_shape(raw) { return INVALID_NAME(); }
+            if own == 0 { return NOT_FOUND(); }
+            if q.ptr(D) != 0 { put_long(q.ptr(D), 5); }
+            if room < 5 { return MORE_DATA(); }
+            root_text(work, 0, own);
+            work.set(3, 0);
+            terminated(out, work.take(4), wide);
+            return 1;
+        }
+        let letter = if own != 0 { own } else { plain.drive() };
+        let root = plain.n == 3 && plain.at(2) == BS && plain.drive() != 0;
+        if op == VOLUME_NAME() {
+            if room < 50 { return -206; }
+            if path.last() != BS { return INVALID_NAME(); }
+            let drive = root && (!path.unc() || path.literal());
+            if !drive && own == 0 { return if aux != 0 { -4390 } else { NOT_FOUND() }; }
+            root_text(work, 0, letter);
+            if self.defined(r, work.take(2)).0 != 0 { return INVALID_PARAMETER(); }
+            if self.drive_at(letter).0 == 0 { return NOT_FOUND(); }
+            let n = guid(work, letter);
+            terminated(out, work.take(n), wide);
+            return 1;
+        }
+        if op == VOLUME_LABEL() {
+            let m = self.drive_at(if raw.n == 0 { first } else { plain.drive() });
+            if m.0 == 0 { return INVALID_PARAMETER(); }
+            if m.cd() { return WRITE_PROTECTED(); }
+            if q.text(C).n > 255 { return NO_ROOM(); }
+            m.put(5, q.text(C).send(m.area(6), 0));
+            return 1;
+        }
+        if op == VOLUME_INFO() {
+            let bare = plain.n == 2 && letter != 0
+                && (letter != current || self.get(BELOW_ROOT) == 0);
+            if raw.p != 0 && own == 0 && !root && !bare {
+                return if path.last() == BS { -144 } else { INVALID_NAME() };
+            }
+            let m = self.drive_at(if raw.p == 0 { first } else { letter });
+            if m.0 == 0 { return INVALID_PARAMETER(); }
+            return m.volume_info(q, work, wide, false);
+        }
+        if op == HANDLE_VOLUME() || op == VOLUME_QUERY() {
+            let row = t.resolve(arg);
+            if row == BAD_LAYOUT() { return row; }
+            let m = if row < 0 { Room(0) } else { self.drive_at(letter) };
+            if op == VOLUME_QUERY() { return m.volume_record(q, work, aux, width); }
+            if m.0 == 0 { return INVALID_HANDLE(); }
+            return m.volume_info(q, work, true, true);
+        }
+        let implicit = raw.p == 0 || (path.n == 1 && path.at(0) == BS);
+        let mut d = if implicit { current }
+            else if own != 0 || plain.n == 2 || plain.at(2) == BS { letter } else { 0 };
+        if op == DRIVE_BYTES() && d == 0 && path.n > 0 && !path.unc() { d = current; }
+        let m = self.drive_at(d);
+        if op == DRIVE_TYPE() {
+            return if m.0 == 0 { 1 } else if m.cd() { 5 } else { 3 };
+        }
+        if m.0 == 0 { return PATH_NOT_FOUND(); }
+        if op == DRIVE_BYTES() {
+            if !implicit && !root && own == 0 && !(plain.n == 2 && plain.drive() != 0) {
+                if aux == 1 { return PATH_NOT_FOUND(); }
+                if aux == 2 { return NOT_A_DIRECTORY(); }
+            }
+            if bytes < 24 { return BAD_RANGE(); }
+            put_quad(out, m.free());
+            put_quad(out + 8, m.get_pair(3));
+            put_quad(out + 16, m.free());
+        } else {
+            if bytes < 16 { return BAD_RANGE(); }
+            m.geometry(out);
+            put_long(out + 8, (m.free() / 4096) as u32);
+            put_long(out + 12, m.clusters() as u32);
+        }
+        1
+    }
+}
+
+// Preflight all folded paths before allocating nodes. Keep a directory as
+// the representative if a folded name denotes both a directory and a file.
+impl Room {
+    fn path_bucket(self, r: Room, table: Room, mask: usize, name: Text) -> usize {
+        let mut hash = 0u32;
+        for i in 0..name.n {
+            hash = hash.wrapping_mul(65599).wrapping_add(r.fold(name.unit(i)) as u32);
+        }
+        let mut bucket = (hash ^ (hash >> 16)) as usize & mask;
+        loop {
+            let at = table.get(bucket);
+            if at == 0 || compare(r, Room(self.0 + at).iso_path(), name) == 0 {
+                return bucket;
+            }
+            bucket = (bucket + 1) & mask;
+        }
+    }
+    fn mount_iso(self, t: Tree, r: Room, table: Room, slots: usize) -> i32 {
+        if t.head.get(SEALED) != 0 { return WRITE_PROTECTED(); }
+        if t.head.get(HIGH) != ROOT || t.head.get(OPEN_HIGH) != 0
+            || t.node(ROOT).get(CHILD) != 0 { return ALREADY_EXISTS(); }
+        let count = self.get(2);
+        let mut distinct = 0;
+        let mut at = ISO_HEADER() as usize * 4;
+        for _ in 0..count {
+            let e = Room(self.0 + at);
+            let name = e.iso_path();
+            let cut = name.cut(false);
+            if !valid_path(name) || name.n - cut != e.get(7) { return INVALID_PATH(); }
+            if cut != 0 {
+                let word = self.path_bucket(r, table, slots - 1, name.take(cut - 1));
+                let parent = table.get(word);
+                if parent == 0 || Room(self.0 + parent).get(1) & 2 == 0 { return BAD_LAYOUT(); }
+            }
+            let word = self.path_bucket(r, table, slots - 1, name);
+            let old = table.get(word);
+            if old == 0 {
+                distinct += 1;
+                if distinct >= t.head.get(SLOTS) { return NO_ROOM(); }
+                if distinct > slots / 4 * 3 { return NEED_ISO_WORK(); }
+            }
+            if old == 0 || e.get(1) & 2 != 0 { table.put(word, at); }
+            at += e.get(0) * 4;
+        }
+        // All parents precede their children and every distinct key fits.
+        // The last file supplies its size and ISO_FETCH selects that same
+        // source by folded path. A missing timestamp leaves the old one.
+        at = ISO_HEADER() as usize * 4;
+        for _ in 0..count {
+            let e = Room(self.0 + at);
+            let name = e.iso_path();
+            let slot = t.find(r, name);
+            let directory = e.get(1) & 2 != 0;
+            let hidden = e.get(1) & 1;
+            let time = e.get_pair(2);
+            if slot > 0 {
+                let node = t.node(slot as usize);
+                node.put(FLAGS, node.get(FLAGS) | hidden * HIDDEN | directory as usize * DIR);
+                let size = if node.directory_bit() { 0 } else { e.get_pair(4) };
+                node.put_pair(SIZE, size);
+                node.put_pair(STORED, size);
+                if time != i64::MIN as u64 { node.put_pair(MS, time); }
+            } else {
+                let op = if directory { INDEX_DIR() } else { INDEX_FILE() };
+                let modified = if time == i64::MIN as u64 { DOS_EPOCH } else { time };
+                t.create(r, name, op, hidden, modified, e.get_pair(4));
+            }
+            at += e.get(0) * 4;
+        }
+        t.head.put(SEALED, 1);
+        distinct as i32
+    }
+}
+
+impl Tree {
+    // The chosen branch may become the spine of a rotation on create. Validate
+    // both child links on the way down, including the subtree rotated sideways.
+    fn profile_file(self, r: Room, path: Text) -> i32 {
+        let mut parent = ROOT;
+        let mut start = 0;
+        let mut budget = self.head.get(HIGH);
+        while start < path.n {
+            let mut end = start;
+            while end < path.n && path.unit(end) != BS { end += 1; }
+            if !self.node(parent).directory_bit() { return PATH_NOT_FOUND(); }
+            let name = path.part(start, end - start);
+            let mut at = self.node(parent).get(CHILD);
+            let mut up = 0;
+            while at != 0 {
+                if budget == 0 || !self.valid_file(at) { return BAD_LAYOUT(); }
+                budget -= 1;
+                let n = self.node(at);
+                if n.get(PARENT) != parent || n.get(UP) != up { return BAD_LAYOUT(); }
+                for edge in LEFT..=RIGHT {
+                    let child = n.get(edge);
+                    if child != 0 && (!self.valid_file(child) || self.parent(child) != parent
+                        || self.node(child).get(UP) != at) { return BAD_LAYOUT(); }
+                }
+                let cmp = compare(r, name, n.name());
+                if cmp == 0 { break; }
+                up = at;
+                at = n.get(if cmp < 0 { LEFT } else { RIGHT });
+            }
+            if at == 0 { return if end == path.n { NOT_FOUND() } else { PATH_NOT_FOUND() }; }
+            parent = at;
+            start = end + 1;
+        }
+        parent as i32
+    }
+}
+
+// The zone database is a loan of complete years, in Windows enumeration order.
+// A disabled dynamic key means the caller supplied its own transition rules.
+#[inline(always)]
+fn zone_key(p: usize) -> Text {
+    let name = Text { p: p + 172, n: 128 };
+    let mut len = 0;
+    while len < name.n && name.unit(len) != 0 { len += 1; }
+    name.take(len)
+}
+impl Room {
+    fn rules(self, year: i64, by_year: bool) -> usize {
+        let p = self.ptr(B);
+        if p == 0 { return 0; }
+        if !by_year && byte(p + 428) != 0 { return p; }
+        let name = zone_key(p);
+        if name.n == 3 && quad_at(name.p) == 0x0043_0054_0055 { return 0; }
+        for i in 0..self.len(C) / ZONE_ROW() as usize {
+            let at = self.ptr(C) + i * ZONE_ROW() as usize;
+            if long_at(at) as i64 != year { continue; }
+            let key = zone_key(at + 4);
+            if name.n == key.n && (0..key.n).all(|j| name.unit(j) == key.unit(j)) {
+                return at + 4;
+            }
+        }
+        if by_year { usize::MAX } else { p }
+    }
+    fn dynamic_zone(self, op: i32, arg: usize, year: usize) -> i32 {
+        if self.len(C) % ZONE_ROW() as usize != 0 || (self.ptr(B) | self.ptr(C)) & 1 != 0
+            || (self.ptr(B) != 0 && self.len(B) != 432) { return BAD_RANGE(); }
+        let out = self.ptr(OUT);
+        let room = self.len(OUT);
+        if op == ZONE_ENUM() {
+            if room < 432 { return 87; }
+            let mut index = 0;
+            for i in 0..self.len(C) / ZONE_ROW() as usize {
+                let at = self.ptr(C) + i * ZONE_ROW() as usize;
+                if long_at(at) as usize != year { continue; }
+                if index == arg {
+                    unsafe { copy((at + 4) as *const u8, out as *mut u8, 432); }
+                    return 0;
+                }
+                index += 1;
+            }
+            return 259;
+        }
+        if op == ZONE_YEAR() {
+            if room < 172 { return INVALID_PARAMETER(); }
+            let p = self.rules((arg & 65535) as i64, true);
+            if p == usize::MAX { return NOT_FOUND(); }
+            if p == 0 {
+                unsafe { write_bytes(out as *mut u8, 0, 172); }
+                put_quad(out + 4, 0x0043_0054_0055);
+                put_quad(out + 88, 0x0043_0054_0055);
+            } else {
+                unsafe { copy(p as *const u8, out as *mut u8, 172); }
+            }
+            return 1;
+        }
+        if self.len(A) != 16 || room < 16 { return INVALID_PARAMETER(); }
+        let p = self.ptr(A);
+        let ms = system_ms(p);
+        if ms == i64::MIN { return INVALID_PARAMETER(); }
+        let local = op == DYNAMIC_LOCAL();
+        let year = field(p, 0) - (local && field(p, 1) == 1 && field(p, 3) == 1) as i64;
+        let mut result = shift_zone(self.rules(year, false), ms, local, year);
+        if local && year_of(result) != year {
+            result = shift_zone(self.rules(year + 1, false), ms, true, year + 1);
+        }
+        system_time(out, result);
+        1
+    }
+}
+
+// FILE_ID_BOTH_DIR_INFO records in a listing are packed without alignment
+// gaps. Only the guest's output has gaps, and those bytes remain the guest's.
+const DIR_FIXED: usize = 104;
+const CURSOR_BYTES: usize = 16;
+
+impl Tree {
+    fn valid_children(self, folder: usize) -> bool {
+        let root = self.node(folder).get(CHILD);
+        if root != 0 && (!self.valid_file(root) || self.parent(root) != folder
+            || self.node(root).get(UP) != 0) { return false; }
+        for i in 2..=self.head.get(HIGH) {
+            let item = self.node(i);
+            if item.get(LENGTH) == 0 || item.get(PARENT) != folder { continue; }
+            if !self.valid_file(i) { return false; }
+            let up = item.get(UP);
+            if up == 0 {
+                if root != i { return false; }
+            } else if !self.valid_file(up) || self.parent(up) != folder
+                || priority(i) <= priority(up)
+                || (self.node(up).get(LEFT) != i && self.node(up).get(RIGHT) != i) {
+                return false;
+            }
+            for edge in LEFT..=RIGHT {
+                let child = item.get(edge);
+                if child == 0 { continue; }
+                if !self.valid_file(child) || self.parent(child) != folder
+                    || self.node(child).get(UP) != i || item.get(LEFT) == item.get(RIGHT) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    fn dir_record(self, at: usize, slot: usize, dots: usize, number: usize) {
+        let node = self.node(slot);
+        let name = node.name();
+        let units = if dots != 0 { dots } else { name.n };
+        unsafe { write_bytes(at as *mut u8, 0, DIR_FIXED + 2 * units); }
+        let time = ticks(node.get_pair(MS));
+        for i in 1..=4 { put_quad(at + i * 8, time); }
+        let size = if node.directory_bit() { 0 } else { node.get_pair(SIZE) };
+        put_quad(at + 40, size);
+        put_quad(at + 48, size.wrapping_add(4095) & !4095);
+        put_long(at + 56, node.attributes(self.head.get(SEALED) != 0) as u32);
+        put_long(at + 60, (units * 2) as u32);
+        put_long(at + 96, number as u32);
+        let mut i = 0;
+        let mut n = 0;
+        while i < units {
+            let u = if dots != 0 { DOT } else { name.unit(i) };
+            put_short(at + DIR_FIXED + n * 2, u);
+            n += 1;
+            // The JS handler iterates code points but takes only charCodeAt(0).
+            i += 1 + (dots == 0 && name.scalar(i) > 65535) as usize;
+        }
+    }
+    fn snapshot(self, folder: usize, id: usize, list: Room, room: usize, cap: usize) -> i32 {
+        if !self.valid_children(folder) { return BAD_LAYOUT(); }
+        let first = self.first(self.node(folder).get(CHILD));
+        let dots = folder != ROOT;
+        if !dots && first == 0 { return -18; }
+        if dots && !self.valid_file(self.parent(folder)) { return BAD_LAYOUT(); }
+        let initial = if dots { 1 } else { self.node(first).get(LENGTH) };
+        if cap < DIR_FIXED + 2 * initial { return MORE_DATA(); }
+        let mut writing = false;
+        loop {
+            let mut used = CURSOR_BYTES;
+            let mut required = 0;
+            let mut dot = if dots { 1 } else { 0 };
+            let mut slot = if dots { folder } else { first };
+            while slot != 0 {
+                let key = if dot == 2 { self.parent(folder) } else { slot };
+                let n = if dot != 0 { dot } else { self.node(slot).get(LENGTH) };
+                if writing {
+                    self.dir_record(list.0 + used, slot, dot, self.file_id(key) as usize);
+                } else if self.node(key).get(ID) == 0 { required += 1; }
+                used += DIR_FIXED + 2 * n;
+                if used > room { return NO_ROOM(); }
+                if dot == 1 { dot = 2; }
+                else if dot == 2 { dot = 0; slot = first; }
+                else { slot = self.next(slot); }
+            }
+            if writing {
+                list.put(0, DIR_VERSION() as usize);
+                list.put(1, id);
+                list.put(2, used);
+                list.put(3, CURSOR_BYTES);
+                return 0;
+            }
+            if self.head.get(NEXT_ID) + required > 0x80000000 { return NO_ROOM(); }
+            writing = true;
+        }
+    }
+}
+
+impl Room {
+    fn directory_info(self, t: Tree, id: usize, restart: bool) -> i32 {
+        let row = t.resolve(id);
+        if row < 0 { return row; }
+        let folder = t.row(t.row(row as usize).get(DESCRIPTION)).get(FILE);
+        let cap = self.len(OUT);
+        if cap == 0 { return BAD_LENGTH(); }
+        if folder == 0 || !t.node(folder).directory_bit() { return INVALID_PARAMETER(); }
+        let list = Room(self.ptr(A));
+        if list.0 & 3 != 0 || self.len(A) < CURSOR_BYTES { return BAD_RANGE(); }
+        if restart || list.get(0) == 0 {
+            let code = t.snapshot(folder, id, list, self.len(A), cap);
+            if code != 0 { return code; }
+        }
+        let end = list.get(2);
+        let start = list.get(3);
+        if list.get(0) != DIR_VERSION() as usize || list.get(1) != id
+            || end > self.len(A) || start < CURSOR_BYTES || start > end
+            || (start | end) & 1 != 0 { return BAD_LAYOUT(); }
+        if start == end { return -18; }
+        let mut writing = false;
+        loop {
+            let mut pos = start;
+            let mut used = 0;
+            let mut previous = 0;
+            while pos < end {
+                if end - pos < DIR_FIXED { return BAD_LAYOUT(); }
+                let p = list.0 + pos;
+                let n = long_at(p + 60) as usize;
+                if !(2..=MAX_NAME * 2).contains(&n) || n & 1 != 0 || n + DIR_FIXED > end - pos
+                    || long_at(p) != 0 || long_at(p + 96) == 0 {
+                    return BAD_LAYOUT();
+                }
+                let offset = (used + 7) & !7;
+                if offset + DIR_FIXED + n > cap { break; }
+                if writing {
+                    let out = self.ptr(OUT);
+                    if used != 0 { put_long(out + previous, (offset - previous) as u32); }
+                    unsafe { copy(p as *const u8, (out + offset) as *mut u8, DIR_FIXED + n); }
+                    put_long(out + offset, 0);
+                    previous = offset;
+                }
+                used = offset + DIR_FIXED + n;
+                pos += DIR_FIXED + n;
+            }
+            if used == 0 { return MORE_DATA(); }
+            if writing { list.put(3, pos); return 1; }
+            writing = true;
+        }
+    }
 }

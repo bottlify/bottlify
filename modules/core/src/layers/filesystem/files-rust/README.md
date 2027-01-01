@@ -1,6 +1,7 @@
 # Files in Rust
 
-Paths, the shared tree, open files, transfers and file-backed views are off by default.
+Paths, the shared tree, open files, transfers, views, ISO, profiles, time and drives
+are off by default.
 Only differential gates call them. Enabling the filesystem as a whole belongs to integration.
 
 ## Calling it
@@ -112,12 +113,12 @@ tree.dispose();
 volume.dispose();
 ```
 
-`tree.call` checks the attachment lifetime and passes fixed arguments to wasm with
+`tree.call`, `tree.io` and `tree.media` check the attachment lifetime and supply
 the tree word, slot count, private word and ticket. A wrong tree version, placement,
 capacity or Unicode probe prevents attachment. Only Rust writes the tree. Each
 attachment has private case tables and match space and must stay on one thread.
-The owner refuses disposal with live attachments. Successful disposal retires every
-saved call from that attachment. It returns `BAD_LAYOUT` before checking arguments,
+The owner refuses disposal with live attachments. Successful disposal retires the
+three saved methods. Each returns `BAD_LAYOUT` before checking arguments,
 even if Cellar reuses both places and the volume issues the same ticket. Repeated
 disposal does nothing. Discard the volume descriptor when the owner releases it.
 
@@ -431,6 +432,202 @@ A disk-full refusal keeps the view and all dirty bits for retry. A view flush
 writes to the file in the run. Saving those page revisions to persistent storage
 is separate.
 
+## Media entry
+
+`openFileTree` binds `media` to the attachment and keeps the ticket private.
+The same lock protects media operations on one tree. Use one live attachment per worker.
+
+```js
+const answer = tree.media(op, arg, aux, xLow, xHigh,
+    requestLow, requestHigh, k.MEDIA_BYTES, ready);
+```
+
+Pass nine unsigned 32-bit words. On a live attachment a missing or invalid word
+returns `BAD_RANGE` before wasm can narrow it. This includes both halves of X
+and of the request byte address. After disposal even a malformed call returns
+`BAD_LAYOUT` first. The JS method checks the words it receives. Write the request
+fields as valid words too, since a typed array already narrows its inputs.
+
+Direct wasm callers still pass the tree word, slot count, private word and ticket
+before those nine words. They must retire those arguments on detach. A ticket
+alone cannot distinguish a new owner that reuses both placements and the ticket.
+
+The request is an aligned record of six disjoint spans A, B, C, D, E and OUT. Each is
+four words giving byte address low/high, **bytes**, resident bytes. Use four zeros for
+absent arguments and a nonzero address with zero counts for an empty string. Text
+inputs are counted UTF-16 without a terminator. All pairs are low word first. Pin
+the entire request, its inputs and exclusive destinations outside tree, work areas
+and views. Limit individual spans to 0x7fffffff bytes. Never let a retained catalog,
+snapshot, index or body overlap any other live allocation, even across calls.
+
+`NEED_REPLY` requests the missing request suffix. `NEED_A` through `NEED_E` and
+`NEED_OUT` request the missing span suffix. Complete that prefix and retry with
+the same inputs. These refusals leave all bytes alone. Other failures use the
+exported refusals or negated Win32 errors except where specified. A successful
+boolean returns 1. Bit 31 of arg selects wide string output for profiles and drives.
+Narrow text output uses Windows-1252. Character counts exclude the last NUL unless
+the particular Windows list or size query includes it.
+
+### Disc loans and enumeration
+
+For `ISO_PROBE`, `ISO_OPEN`, `ISO_READ` and `ISO_FETCH`, A holds aligned six-word
+runs sorted by image offset, with no logical overlap. Each gives the image byte
+offset pair, memory address pair, byte capacity and resident bytes. Start each run
+on a 2048-byte image sector boundary. Its capacity ends on a sector boundary or
+exactly at a known physical EOF. The memory can be unaligned.
+Pin the runs read-only outside all six spans. C is a separate aligned 12-byte reply.
+Only `NEED_SECTOR` writes C, giving the first missing image byte offset pair and
+length needed for that part of the sector. It leaves the index, destination, tree,
+cursor and scratch unchanged. Supply the sector and retry.
+
+On these four operations E is absent for unknown length or holds exactly eight
+bytes giving the final physical image length, low word first. Zero length in that
+pair means an empty image. Use the same length across calls for a given image.
+Only the resident prefix is readable and a short prefix alone still requests
+missing bytes. A known EOF clips requests even when a run covers a whole last
+sector. A probe shorter than six bytes returns false. A short descriptor ends
+the scan, keeping any previously selected descriptor. Without a primary this
+returns `INVALID_DATA`. A directory ends at its available prefix. A file read
+joins the available parts of its physical ranges, including any later extent at
+a lower offset. A short read leaves the unused output suffix alone and advances
+an open position by the count actually returned. The recorded file size stays
+unchanged.
+
+* `ISO_PROBE` tests the six bytes at sector 16. `ISO_OPEN` scans up to 64 descriptors,
+  requires a primary descriptor and prefers the first Joliet level 1, 2 or 3.
+  It returns the required bytes and writes only when aligned OUT fits the full index.
+  The walk lists siblings before descending. It skips associated files, dot records
+  and invalid names, strips file versions and joins successive multi-extent parts.
+  Recording times include the signed quarter-hour offset. The depth limit is 64
+  and the index accepts up to 2^20 entries. Repeated directory offsets are invalid.
+* Walk the aligned index from word `ISO_HEADER`. The header has version `ISO_VERSION`,
+  total bytes, entry count, serial, logical block bytes, block count, Joliet flag,
+  label units, 16 words of zero-padded UTF-16 label and a reserved word. Each entry
+  begins with `ISO_ENTRY_BYTES` fixed bytes containing total entry words, flags
+  (hidden 1, directory 2), signed milliseconds pair (i64 minimum for absent),
+  size pair, path units, leaf units, extent count and a reserved word. Next come
+  the volume-relative UTF-16 path padded to a word and four words per extent.
+  Each extent gives image byte offset low/high after extended attributes, byte
+  length and file unit blocks plus gap blocks shifted left eight bits.
+* `ISO_FIND` takes the exact index in B and path in D. Slashes normalize and the
+  last matching folded name wins. It returns an entry byte offset or `NOT_FOUND`.
+  `ISO_READ` adds A and C and reads at unsigned X into OUT, returning bytes copied.
+  Reads stop at file size and skip interleave gaps.
+* `ISO_MOUNT` takes the exact index in B. It preflights valid tree paths, prior
+  parents, distinct names and slot capacity before inserting into a pristine
+  tree. Success seals the tree and returns the number of distinct folded paths
+  excluding root. A second mount returns `WRITE_PROTECTED`. Leave the raw index
+  intact. It enumerates every version and is the source map for later reads.
+* A folded path consumes one tree slot. The tree keeps the first spelling,
+  accumulates hidden and directory flags and retains the last recorded time
+  (DOS epoch if none). A file takes its last source size. For example, `DUP;1`
+  and `dup;2` list once as `DUP`. Looking up `DUP` or `dup` in the index selects
+  the last descriptor. Open the tree path, get its number with `HANDLE_ID` and
+  call `ISO_FETCH` with that token in arg, number in aux and the same spans as
+  `ISO_READ`. Supply the path in D in any matching case. Rust checks the grant,
+  sealed path and size and reads the last descriptor at the shared position.
+
+#### Larger ISO tables
+
+Start with B absent for `ISO_OPEN` and A absent for `ISO_MOUNT`. The built-in
+tables fit 8192 visited directories including root and 24576 distinct paths
+respectively. On `NEED_ISO_WORK` retry the same operation with an exclusive,
+word-aligned, zero-filled byte span in that field. Use `ISO_OPEN_GRANT` bytes
+for the first open retry or `ISO_MOUNT_GRANT` for the first mount retry.
+Double the grant on each further `NEED_ISO_WORK`. Keep the request and all
+other inputs stable. Sizes must be powers of two from that first grant through
+16 MiB. A 16 MiB open table and an 8 MiB mount table cover the entry limit
+including the extra root visit. The grant is checked before use and restored
+to zeros on return, including a late `NEED_SECTOR`. It can then be released.
+A positive open size still requires a retry if OUT was shorter.
+
+`NO_ROOM` on mount means the actual tree lacks slots. Use a fresh larger tree
+and retry with the same index. One root plus the raw entry count is sufficient.
+Neither shortage publishes a partial tree. The index itself must fit one
+contiguous span of at most 0x7fffffff bytes. Paths must meet the existing
+tree naming rules for mount, even if they can be enumerated in the raw index.
+
+### Profiles
+
+`INI_PATH` takes filename A and current directory B, selects the Windows directory
+for a bare name and expands rooted and relative paths. OUT is UTF-16. A short buffer
+returns the size including NUL. Resolve dot steps and select the volume before I/O.
+
+Other operations take the volume-relative path in A and the same flat loan B used
+by `READ_FILE` and `WRITE_FILE`. Arg low 31 bits hold the file number, zero for
+an absent file. Supply the stored prefix and capacity for the entire new body.
+The tree owns the current length. Use `FILE_ID` after creation. X gives modified
+milliseconds on edits. C is section, D key and E default or new value. The parser
+stops at NUL, accepts CR, LF and CRLF, and detects UTF-8 and either UTF-16 BOM.
+Unmarked files use Windows-1252. Rewrites retain the mark and use CRLF.
+
+* `INI_STRING` reads one value with matching outer quotes removed. Null C lists
+  sections and null D lists keys. `INI_NAMES` uses the section-names API's spare
+  space rule. `INI_SECTION` lists trimmed non-comment lines. OUT receives the
+  bounded single or double terminated result. The return is the handler's count.
+* `INI_INT` uses aux as default and writes a DWORD to exactly four bytes of OUT.
+  `INI_STRUCT` verifies hex length and checksum before writing the exact OUT size.
+* `INI_WRITE` replaces or adds a key. Null E deletes it and null D selects the
+  whole section for deletion. `INI_REPLACE` supplies section lines in E separated
+  by NULs. `INI_PACK` uses raw bytes E and adds the hex checksum. Leave OUT empty.
+  Edits measure before creating or replacing. Insufficient loan capacity returns
+  `DISK_FULL` without changing the body or metadata. A sharing refusal returns -32.
+  A denied read can also write the default as the string handler does.
+
+### Time and open-file records
+
+* `FROM_DOS` and `FROM_SYSTEM` convert A (date/time WORDs or 16-byte SYSTEMTIME)
+  to FILETIME in OUT. `TO_DOS` and `TO_SYSTEM` reverse it. DOS time rounds up
+  to the next even second. `LOCAL_FILE` copies FILETIME for the UTC host.
+  `COMPARE_TIME` compares A and B and writes the signed result in four bytes.
+  `SET_CLOCK` refuses with -1314.
+* `UTC_ZONE` and `UTC_DYNAMIC` write 172 and 432 bytes and return zero.
+  `ZONE_LOCAL` and `ZONE_UTC` convert SYSTEMTIME A to OUT with optional 172-byte B.
+  `DYNAMIC_LOCAL` and `DYNAMIC_UTC` use optional 432-byte B and C containing
+  `ZONE_ROW`-byte records, each a DWORD year and DYNAMIC_TIME_ZONE_INFORMATION
+  in enumeration order. Supply adjacent year rules at New Year. `ZONE_YEAR` uses
+  arg year, B and C to write 172 bytes. `ZONE_ENUM` takes arg index and aux year,
+  writes 432 bytes and returns 0, 259 or 87 directly.
+* Use arg open token for `GET_TIME` (three FILETIMEs), `SET_TIME` (optional A
+  last-write time, requires write attributes), `HANDLE_INFO` (52 bytes),
+  `BASIC_INFO` (40), `STANDARD_INFO` (24), `TAG_INFO` (8) and `NAME_INFO`
+  (byte length and UTF-16, partial prefix with -234). The single modified time
+  supplies all dates. Pre-1970 writes are ignored.
+* `DIR_INFO` uses arg directory token and aligned A, initially zero, retained by
+  the caller per cursor. Allow 16 header bytes plus 104 bytes and two bytes per
+  name unit per entry. `DIR_RESTART` replaces the snapshot. OUT receives
+  FILE_ID_BOTH_DIR_INFO records with eight-byte strides, untouched gaps and a zero
+  final offset. A short first record returns -234 and exhaustion returns -18.
+  Snapshot creation assigns all numbers together. JS assigns them during emission.
+  A short first buffer defers a new capture here.
+  Directory names and `NAME_INFO` reproduce the reference's code-point iteration.
+  A surrogate pair contributes only its high unit followed by the next character,
+  with zero padding to the original UTF-16 length.
+
+### Drive catalog
+
+Keep aligned A of `CATALOG_BYTES` under one tree's lock. Only Rust mutates it.
+`DRIVE_INIT` resets it with arg uppercase current drive code and aux 1 below root
+or 0 at root. `DRIVE_ADD` appends arg uppercase letter in enumeration order.
+Aux 0 selects a fixed disk with optional label B, 1 selects CD with label B,
+four-byte serial C and size X, 2 imports the exact ISO index B. Limits are 26
+drives, 255 label units, 32 volume cursors and 32 DOS targets with 64-unit names
+and 260-unit stored paths. Other calls take path or name B where applicable.
+
+| Operation | Arguments and outputs |
+| --- | --- |
+| `DRIVE_MASK`, `DRIVE_LIST`, `DRIVE_TYPE` | Return mask, write root list, or return type. |
+| `DRIVE_SPACE`, `DRIVE_BYTES` | Four geometry DWORDs or three byte counts as pairs. For bytes use aux 0 for directory or no stat, 1 missing, 2 file. |
+| `VOLUME_INFO`, `HANDLE_VOLUME` | Optional D serial, component limit and flags, E system, OUT label. Handle form takes arg token and always writes wide. A short E can leave the label written. |
+| `VOLUME_LABEL` | C new label. CDs refuse writes. |
+| `VOLUME_NAME`, `VOLUME_PATH`, `VOLUME_PATHS` | GUID, root or root list in OUT. Name uses aux 1 for an existing non-root. Paths writes required characters to optional DWORD D. |
+| `VOLUME_FIRST`, `VOLUME_NEXT`, `VOLUME_CLOSE` | First returns a token. Pass it in arg to advance or close. Names go to OUT. |
+| `DOS_DEFINE`, `DOS_QUERY` | Arg definition flags and C target, or query into OUT. Null B enumerates. |
+| `MOUNT_POINTS` | Arg zero-based link index, alternating DOS and GUID. D 12-byte unique ID, E device, OUT symbolic link, both wide. |
+| `MOUNT_SET`, `MOUNT_DELETE` | Return -5 and -4390 respectively. |
+| `HOST_NAME`, `HOST_NAME_EX` | Arg format for EX, D length DWORD, OUT name. |
+| `VOLUME_QUERY` | Arg token, aux class 1, 3, 4, 5 or 7, X pointer bytes 4 or 8, optional E IO_STATUS_BLOCK. Returns signed NTSTATUS including partial writes. |
+
 ## Gate
 
 Use rustc 1.100.1 and the existing `files` part in `scripts/build-rust-bytes.mjs`.
@@ -492,6 +689,20 @@ disk full, copy-on-write, delayed deletion, stale tokens and saves, view lifetim
 across reattachment, sparse windows above 4 GiB on both widths, and a guest
 buffer crossing 4 GiB on memory64.
 
+`media.itest.js` is the separate wave 5 gate. After regenerating the files part,
+use the same preload and serial runner with just this gate. It needs real Cellar
+memory32 and memory64, a 4 GiB reservation on the wide run and a buffer reaching
+above that boundary. The large directory case uses a 24578-slot tree and a
+4 MiB test span. It extends a synthetic root directly because the fixture
+builder keeps each path table in one sector. A two-slot tree checks both primary
+and Joliet version collisions against `createOverlay` with `createIsoSource`.
+Short physical reads and incomplete descriptor sets use `openIso` on truncated
+images. Both widths check a forged ticket directly against wasm, reject invalid
+JS words and repeat a profile creation after exact placement and ticket reuse.
+The saved method must leave the new tree, workspace, request and body untouched.
+Cases compare packed records, bodies, guard bytes, error replies and retries.
+The source digest must match lib.rs.
+
 ## НЕ НАПИСАНО
 
 * Activation, run reporting and guest ABI adapters, including ANSI and OEM conversion,
@@ -531,4 +742,22 @@ buffer crossing 4 GiB on memory64.
   64 KiB pieces. JS write-back is incremental. Here a later shortage commits
   no earlier pages. The integrating caller must report any error returned by
   implicit settlement. Unrelated trees have independent address spaces.
-* ISO, profiles, calendar conversion and persistence.
+* Host image selection, supplying final image length and larger work grants,
+  sector cache fills, ownership of the index and automatic dispatch of sealed
+  opens to ISO transfers. The caller
+  ties the actual image to the index. No UDF or Rock Ridge interpretation.
+* Profile filename defaults and win.ini aliases, registry redirection, scanning
+  guest strings and lists, process code pages, encoding history after deletion,
+  paging and mapped-body updates. The current edit requires a flat loan. Input
+  decoding fits 65536 UTF-16 units, sections and keys 4096 each, E 131072 bytes.
+  Rewrites beyond the decode budget return `NO_ROOM` before storing. Case comparison
+  lacks contextual lowercase rules. Integer parsing saturates above u64 before
+  conversion. A sharing failure has one error return even when a default was copied.
+* Host time-zone database and population of year records, clock privileges,
+  separate creation and access times, link counts beyond one, detached streams,
+  pipe records, snapshot storage and cursor lifetime in the kernel handle table.
+* Binding catalogs to run drives, handles and trees, current-directory updates,
+  removal of drives, supplying path stat results, persisting labels and DOS names,
+  publishing mount-manager buffers and translating volume enumeration tokens.
+  The caller supplies the handle's drive in B. Separate trees cannot safely
+  update a shared catalog without a common lock.
