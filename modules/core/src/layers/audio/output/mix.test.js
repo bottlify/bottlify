@@ -6,20 +6,59 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { soundMemory, soundRun } from './sound.fixture.js';
+import { mixBlock, mixSlot, playedIn, soundMemory, soundRun } from './sound.fixture.js';
+import { mixBlock as referenceBlock, playedTable, resampleInto } from './mix.fixture.js';
 
 import {
-    resampleInto, createTable, tableViews, playedTable, writerOf,
+    createTable, deviceBytes, tableViews, writerOf,
     STATE, OPENING, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, DROP_TO,
     STATE_OPEN, GAIN_SCALE, TABLE_BYTES, KIND, KIND_DMA, BASE,
     LENGTH, LOOPING, PLAY, PLAYS,
     FRESH, STREAM, STREAMS, POSITION, LAPS, ENDS, HELD, ENDED, GAVE_UP,
-    FLOAT_SAMPLES, WHOLE, LEFT_CUT, RIGHT_CUT, mixBlock, sampleBytes,
+    FLOAT_SAMPLES, WHOLE, LEFT_CUT, RIGHT_CUT, sampleBytes,
     ARENA_UNIT, RING_BYTES, layRing, ringIn,
-} from './mix.js';
+} from './table.js';
 import { createMixer } from './mixer.js';
 import { convert, pcmSample, sideOf } from './reference.fixture.js';
 import { allocationPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+
+/**
+ * The device a test plays slot 0 of a table on: the shipped one, in Rust, and the reference.
+ *
+ * @type {{ name: string, open: (table: Uint8Array) => {
+ *     mix: (block: Float32Array, frames: number) => number,
+ *     block: (block: Float32Array, frames: number) => number,
+ *     waitOut: () => void, words: () => Int32Array } }[]}
+ */
+const DEVICES = [
+    { name: 'in Rust', open(table){
+        const played = playedIn(table);
+        return { mix: (block, frames)=>mixSlot(played, 0, block, frames),
+            block(_block, frames){
+                // Where it lies, as the worklet has it.
+                played.device.clear(frames);
+                return played.device.mix(played.at, frames);
+            },
+            waitOut: ()=>played.waitOut(0), words: ()=>played.words(0) };
+    } },
+    { name: 'the reference', open(table){
+        const played = playedTable(table, soundRun.memory);
+        const [first] = played.slots;
+        return { mix: (block, frames)=>resampleInto(first, played.ram, block, frames, 48000),
+            block: (block, frames)=>referenceBlock(played, block, frames),
+            waitOut(){
+                first.waited = Infinity;
+            },
+            words: ()=>first.device.words };
+    } },
+];
+/** The one the test under way plays on. */
+let on = DEVICES[0];
+/** A test of each device. @param {string} name @param {() => void | Promise<void>} body */
+const onEach = (name, body)=>DEVICES.forEach(device=>test(`${name}: ${device.name}`, ()=>{
+    on = device;
+    return body();
+}));
 
 /** @param {number[]} samples signed 16-bit, interleaved */
 const pcm16 = samples=>{
@@ -44,14 +83,14 @@ function tableWith(bytes){
 
 /**
  * Slot 0 of a new table, open, as the engine writes it (`engine`) and the
- * device plays it (`played`, `mix`).
+ * device plays it (`mix`).
  */
 function slot(){
     const { table, at, arenaAt } = tableWith(RING_BYTES);
     layRing(soundRun.memory, at);
     const { ring } = ringIn(soundRun.memory, at);
     const parts = tableViews(table).slots[0];
-    const played = playedTable(table, soundRun.memory);
+    const played = on.open(table);
     const engine = writerOf(parts.engine);
     engine.begin();
     engine.put(STATE, STATE_OPEN);
@@ -60,8 +99,7 @@ function slot(){
     engine.put(GAIN, GAIN_SCALE);
     engine.end();
     /** @param {Float32Array} block @param {number} frames */
-    const device = (block, frames)=>resampleInto(played.slots[0], played.ram, block, frames,
-        48000);
+    const device = (block, frames)=>played.mix(block, frames);
     /** A block with the queue's lead waited out (`hasLead`): most tests feed a few frames. */
     const mix = (/** @type {Float32Array} */ block, /** @type {number} */ frames)=>{
         const heard = device(block, frames);
@@ -69,10 +107,10 @@ function slot(){
         {
             return heard;
         }
-        played.slots[0].waited = Infinity;
+        played.waitOut();
         return device(block, frames);
     };
-    return { engine, ring, played: played.slots[0], arenaAt, mix, device };
+    return { engine, ring, arenaAt, mix, device };
 }
 
 /** @param {ReturnType<typeof slot>} s @param {Uint8Array} bytes */
@@ -80,7 +118,7 @@ function feed(s, bytes){
     assert.ok(s.ring.write(bytes), 'room in the ring');
 }
 
-test('resampleInto matches convert(), sample for sample, across three buffers', ()=>{
+onEach('a queue matches convert(), sample for sample, across three buffers', ()=>{
     const format = { sampleRate: 22050, channels: 1, bitsPerSample: 16 };
     const buffers = [
         pcm16([1000, 2000, 3000, 4000, 5000]),
@@ -99,7 +137,7 @@ test('resampleInto matches convert(), sample for sample, across three buffers', 
     }
 
     // Under test: the same three buffers fed into a slot's byte ring, drained
-    // through resampleInto with a block generous enough to take each buffer
+    // through the device with a block generous enough to take each buffer
     // whole in one call -- the same one-call-per-buffer shape convert() has.
     const s = slot();
     s.engine.set(RATE, format.sampleRate);
@@ -123,30 +161,27 @@ test('resampleInto matches convert(), sample for sample, across three buffers', 
     }
 });
 
-test('a GENERATION change resets the seam', ()=>{
+onEach('a GENERATION change resets the seam', ()=>{
     const s = slot();
     s.engine.set(RATE, 24000);
     s.engine.set(CHANNELS, 1);
     s.engine.set(BITS, 16);
-    const seam = s.played.seam;
     const block = new Float32Array(8 * 2);
 
     // Leaves a fractional read position carried in the seam.
     feed(s, pcm16([1000, 2000, 3000]));
-    s.mix(block, 8);
-    assert.notEqual(s.played.row[0], 0, 'the assumption under this test: a carried fraction');
+    // Six frames at half the rate from three, the last carried into the seam.
+    assert.equal(s.mix(block, 8), 4, 'the assumption under this test: dry inside the block');
 
     // A generation bump with fresh data must not blend the old carry in.
     s.engine.set(GENERATION, s.engine.words[GENERATION] + 1);
     feed(s, pcm16([9000, 9000, 9000]));
     block.fill(0);
     s.mix(block, 8);
-    assert.equal(seam.generation, s.engine.words[GENERATION],
-        'the seam noticed the new generation');
     assert.equal(block[0], 9000 / 32768, 'the first sample after reset starts flat, not blended');
 });
 
-test('a DROP_TO ahead of READ is honoured before reading', ()=>{
+onEach('a DROP_TO ahead of READ is honoured before reading', ()=>{
     const s = slot();
     s.engine.set(RATE, 48000); // the direct-copy path, no resampling
     s.engine.set(CHANNELS, 1);
@@ -164,7 +199,7 @@ test('a DROP_TO ahead of READ is honoured before reading', ()=>{
     assert.equal(s.ring.consumed(), 20, 'READ caught up to WRITTEN');
 });
 
-test('gain scales the samples and a paused slot contributes nothing', ()=>{
+onEach('gain scales the samples and a paused slot contributes nothing', ()=>{
     const s = slot();
     s.engine.set(RATE, 48000);
     s.engine.set(CHANNELS, 1);
@@ -189,7 +224,8 @@ test('gain scales the samples and a paused slot contributes nothing', ()=>{
     assert.equal(s.ring.consumed(), before, 'and keeps what it had');
 });
 
-test('what arrives at an empty queue plays once 80 ms are behind it, or 80 ms after it came', ()=>{
+onEach('what arrives at an empty queue plays once 80 ms are behind it, or 80 ms after it'
+    + ' came', ()=>{
     // Played as it arrived, a stream of 10 ms chunks went short whenever its second was late.
     const [BLOCK, LEAD] = [128, 48 * 80];
     const open = ()=>{
@@ -260,8 +296,8 @@ test('a sound placed in a step the memory grew by since the device took its tabl
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 64, shared: true });
     const table = new Uint8Array(memory.buffer, 0, TABLE_BYTES);
     createTable(table, 48000, { arenaAt: ARENA_UNIT, ringsAt: ARENA_UNIT }, 1);
-    const alone = playedTable(table, { buffer: memory.buffer });
-    const played = playedTable(table, memory);
+    const played = playedIn(table, { memory, place: ()=>TABLE_BYTES + 64 - TABLE_BYTES % 64 });
+    assert.ok(2 * TABLE_BYTES + deviceBytes() < PAGE);
     memory.grow(8);
     const at = 7 * PAGE;
     new Int16Array(memory.buffer, at, 2).fill(0x4000);
@@ -274,7 +310,6 @@ test('a sound placed in a step the memory grew by since the device took its tabl
     }
     engine.publish();
     const block = new Float32Array(8);
-    assert.throws(()=>mixBlock(alone, block, 4), RangeError, 'the buffer it began with is short');
     assert.equal(mixBlock(played, block, 4), 4);
     assert.deepEqual([...block], new Array(8).fill(0.5));
 });
@@ -289,7 +324,7 @@ test('a sound placed in a step the memory grew by since the device took its tabl
 function voice(samples, { looping = true, rate = 48000, channels = 1 } = {}){
     const { table, at } = tableWith(Math.max(ARENA_UNIT, samples.length * 2));
     new Uint8Array(soundRun.memory.buffer).set(pcm16(samples), at);
-    const played = playedTable(table, soundRun.memory);
+    const played = on.open(table);
     const engine = writerOf(tableViews(table).slots[0].engine);
     for (const [field, value] of /** @type {[number, number][]} */ ([
         [KIND, KIND_DMA], [BASE, at / ARENA_UNIT], [LENGTH, samples.length * 2], [RATE, rate],
@@ -300,12 +335,13 @@ function voice(samples, { looping = true, rate = 48000, channels = 1 } = {}){
         engine.words[field] = value;
     }
     engine.publish();
-    const device = played.slots[0].device.words;
+    /** The device's words, as they stand at each look. @type {Int32Array} */
+    const device = new Proxy(new Int32Array(0), { get: (_, word)=>
+        played.words()[/** @type {any} */ (word)] });
     /** @param {number} frames */
     const mix = frames=>{
         const block = new Float32Array(frames * 2);
-        const produced = resampleInto(played.slots[0], played.ram, block, frames,
-            48000);
+        const produced = played.mix(block, frames);
         const left = [...block].filter((_, k)=>k % 2 === 0).map(v=>Math.round(v * 32768));
         const right = [...block].filter((_, k)=>k % 2 === 1).map(v=>Math.round(v * 32768));
         return { produced, left, right };
@@ -320,7 +356,7 @@ function voice(samples, { looping = true, rate = 48000, channels = 1 } = {}){
     return { engine, device, mix, playing, stream, streaming };
 }
 
-test('a DMA voice reads its mirror on the device\'s own clock, round and round', ()=>{
+onEach('a DMA voice reads its mirror on the device\'s own clock, round and round', ()=>{
     // A sound card plays the buffer whatever the program is doing: nothing
     // here is written by the engine while the device reads.
     const samples = [100, 200, 300, 400, 500];
@@ -335,7 +371,8 @@ test('a DMA voice reads its mirror on the device\'s own clock, round and round',
     assert.equal(playing(), true, 'a loop keeps playing');
 });
 
-test('a 5.1 voice is folded into stereo: its centre and surrounds are heard, its LFE is not', ()=>{
+onEach('a 5.1 voice is folded into stereo: its centre and surrounds are heard, its LFE is'
+    + ' not', ()=>{
     // A film mixed into 5.1 keeps its voice in the centre; heard through the
     // first two channels only, it was silence.
     const frames = [
@@ -353,7 +390,7 @@ test('a 5.1 voice is folded into stereo: its centre and surrounds are heard, its
     assert.deepEqual([stereo.left, stereo.right], [[300, 500], [-300, -500]], 'stereo as it is');
 });
 
-test('a DMA voice that does not loop stops itself at the end, as a sound card does', ()=>{
+onEach('a DMA voice that does not loop stops itself at the end, as a sound card does', ()=>{
     const { device, mix, playing } = voice([100, 200, 300], { looping: false });
     const out = mix(8);
     assert.equal(out.produced, 3, 'the three frames it has, then silence');
@@ -364,14 +401,14 @@ test('a DMA voice that does not loop stops itself at the end, as a sound card do
     assert.equal(mix(4).produced, 0, 'and it is quiet until played again');
 });
 
-test('a DMA voice at half the output rate moves half a frame an output frame', ()=>{
+onEach('a DMA voice at half the output rate moves half a frame an output frame', ()=>{
     const { device, mix } = voice([0, 1000, 2000, 3000], { rate: 24000 });
     const out = mix(4);
     assert.deepEqual(out.left, [0, 500, 1000, 1500], 'interpolated between its frames');
     assert.equal(device[POSITION], 2 * 2);
 });
 
-test('a stream is played up to what was written of it and waits there, silent', ()=>{
+onEach('a stream is played up to what was written of it and waits there, silent', ()=>{
     // Round the circle past that, the device would replay the lap before.
     const { engine, device, mix, stream } = voice([100, 200, 300, 400, 500]);
     stream();
@@ -384,7 +421,7 @@ test('a stream is played up to what was written of it and waits there, silent', 
     assert.equal(device[LAPS], 1);
 });
 
-test('a stream nobody writes for a quarter of a second is played on round the circle', ()=>{
+onEach('a stream nobody writes for a quarter of a second is played on round the circle', ()=>{
     // Its writer has stopped, not fallen behind: the hardware loops the buffer.
     const { engine, mix, stream, streaming } = voice([100, 200, 300, 400, 500]);
     stream();
@@ -520,7 +557,7 @@ function beside(pick, looped){
     };
 }
 
-test('every width, kind, fold and rate is mixed as its frames read one by one say, to the sample',
+onEach('every width, kind, fold and rate is mixed as its frames read one by one say, to the sample',
     ()=>{
         const pick = numbers(7);
         let heard = 0;
@@ -542,14 +579,14 @@ test('every width, kind, fold and rate is mixed as its frames read one by one sa
         assert.ok(heard > 100000, `${heard} frames compared`);
     });
 
-test('a block of many voices and a queue makes nothing on the audio thread', async()=>{
+onEach('a block of many voices and a queue makes nothing on the audio thread', async()=>{
     const { table, at: ringAt } = tableWith(RING_BYTES);
     const { arenaAt } = tableViews(table);
     const mirrorAt = soundRun.spansAt(arenaAt).place(4800);
     layRing(soundRun.memory, ringAt);
     const { ring } = ringIn(soundRun.memory, ringAt);
     const views = tableViews(table);
-    const played = playedTable(table, soundRun.memory);
+    const played = on.open(table);
     for (let at = 0; at < 8; at++)
     {
         const engine = writerOf(views.slots[at].engine);
@@ -572,7 +609,7 @@ test('a block of many voices and a queue makes nothing on the audio thread', asy
     let heard = 0;
     const { heap, buffers } = await allocationPerCall(()=>{
         ring.write(bytes);
-        heard += mixBlock(played, block, 128);
+        heard += played.block(block, 128);
     }, { calls: 4000 });
     assert.ok(heard >= 128 * 4000, 'the voices sounded');
     // One boxed number a frame of one voice would be 2048.

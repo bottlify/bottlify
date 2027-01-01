@@ -17,7 +17,7 @@ import {
     BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
     FLOAT_SAMPLES, sampleBytes, tableViews, createTable, writerOf,
     WHOLE, ARENA_STEP, ARENA_UNIT, RINGS_BYTES, RINGS_STEP, RING_BYTES, layRing, ringIn,
-} from './mix.js';
+} from './table.js';
 import { copyOf } from '../../../system/seqlock-copy.js';
 
 /**

@@ -5,12 +5,12 @@
  */
 
 /**
- * The reference the mixer (`mix.js`) is held to, sample for sample: a stream's PCM converted a
- * buffer at a time, and one side of one frame read by itself, a function for each step. The
- * mixer does the same in loops, since a number handed back by a function is an object made.
+ * The model both devices (`mix-rust/lib.rs`, `mix.fixture.js`) are held to, sample for sample:
+ * a stream's PCM converted a buffer at a time, and one side of one frame read by itself, a
+ * function for each step.
  */
 
-import { FLOAT_SAMPLES, sampleBytes } from './mix.js';
+import { FLOAT_SAMPLES, sampleBytes } from './table.js';
 import { sampleCodeOf } from './mixer.js';
 
 const OUTPUT_CHANNELS = 2;

@@ -1482,7 +1482,7 @@ thread is held now and then - a busy frame's turn, 38-42 ms at worst measured in
 virtual machine. Told only what the audio thread had read, a program with a short queue went
 short there: waveOut's three buffers of 20 ms on every Windows, WASAPI's 20 ms buffer a dozen
 blocks a second. So `playedBytes` of every queue track runs `DEVICE_LEAD_MS` (80 ms,
-`audio/output/mix.js`) ahead of the audio thread, never past what was written and not while the
+`audio/output/table.js`) ahead of the audio thread, never past what was written and not while the
 track is held (a stream before its Start); `played()`, by which films are timed, stays what was
 heard. The sound comes that much later than it was written: what comes to an empty track waits
 until 80 ms are behind it, or 80 ms from when it came, so a longer sound written at once starts
