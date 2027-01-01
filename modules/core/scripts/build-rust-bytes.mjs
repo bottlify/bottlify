@@ -36,6 +36,10 @@ export const PARTS = Object.freeze({
     resources: { source: 'layers/graphics/d3d10/resources-rust/lib.rs',
         target: 'layers/graphics/d3d10/resources-rust/resources.bytes.js', name: 'RESOURCES',
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    // A pass selector must not leave a lookup table in shared memory.
+    passes: { source: 'layers/graphics/d3d10/passes-rust/lib.rs',
+        target: 'layers/graphics/d3d10/passes-rust/passes.bytes.js', name: 'PASSES',
+        own: ['-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
