@@ -288,7 +288,7 @@ fn shape(request: &mut Request, bind: impl FnOnce(&mut Request) -> (u32, u32), c
 /// A resource the program maps and nothing draws with: what it is, and where its bytes lie.
 pub fn staged(request: &mut Request, can: &Can) -> Staged {
     let shape = shape(request, |_| (1, 0), can);
-    Staged { shape, place: request.word(), waits: 0, frame: 0, read: 0 }
+    Staged { shape, place: request.place(), waits: 0, frame: 0, read: 0 }
 }
 
 /// A texture of its description, which goes on with its samples and what it is bound as.

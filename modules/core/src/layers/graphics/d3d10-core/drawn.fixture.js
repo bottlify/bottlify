@@ -41,8 +41,10 @@ export const shownOf = texture=>`${texture.format} ${texture.width}x${texture.he
 /** The sides of the level a view is of. @param {any} view */
 const sidesOf = ({ texture, viewDescriptor: of = {} })=>[texture.width, texture.height].map(side=>
     Math.max(1, side >> (of.baseMipLevel ?? 0)));
-/** @param {any} module */
-const codeOf = module=>createHash('sha1').update(module.descriptor.code).digest('hex').slice(0, 12);
+/** Its text, but of what draws a depth texture's bytes, which each renderer has its own of.
+ * @param {any} module */
+const codeOf = module=>(module.descriptor.code.includes('fn texelOf(') ? 'depth upload'
+    : createHash('sha1').update(module.descriptor.code).digest('hex').slice(0, 12));
 
 const FACE = { compare: 'always', failOp: 'keep', depthFailOp: 'keep', passOp: 'keep' };
 /** A pipeline with every field WebGPU has a value for where none is given. @param {any} given */
@@ -57,15 +59,17 @@ function pipelineOf({ vertex, fragment, primitive, depthStencil: depth, multisam
         !== JSON.stringify([FACE, FACE]);
     return {
         vertex: codeOf(vertex.module), fragment: codeOf(fragment.module), targets,
-        buffers: vertex.buffers.map((/** @type {any} */ one)=>[one.arrayStride, one.stepMode,
+        buffers: (vertex.buffers ?? []).map((/** @type {any} */ one)=>[one.arrayStride, one.stepMode,
             one.attributes.map((/** @type {any} */ each)=>[each.shaderLocation, each.offset,
                 each.format])]),
         primitive: [primitive.topology, primitive.stripIndexFormat ?? null,
             primitive.cullMode ?? 'none',
-            (primitive.cullMode ?? 'none') === 'none' && !stencil ? ''
-                : primitive.frontFace, primitive.unclippedDepth ?? false],
-        depth: depth ? [depth.format, depth.depthWriteEnabled, depth.depthCompare, depth.depthBias,
-            depth.depthBiasSlopeScale, depth.depthBiasClamp, stencil ? [depth.stencilFront,
+            (primitive.cullMode ?? 'none') === 'none' && (!stencil || JSON.stringify(
+                depth.stencilFront) === JSON.stringify(depth.stencilBack)) ? ''
+                : primitive.frontFace ?? 'ccw', primitive.unclippedDepth ?? false],
+        depth: depth ? [depth.format, depth.depthWriteEnabled, depth.depthCompare,
+            depth.depthBias ?? 0, depth.depthBiasSlopeScale ?? 0, depth.depthBiasClamp ?? 0,
+            stencil ? [depth.stencilFront,
                 depth.stencilBack, depth.stencilReadMask, depth.stencilWriteMask] : null] : null,
         samples: [multisample.count ?? 1, multisample.mask ?? 0xffffffff,
             multisample.alphaToCoverageEnabled ?? false],
@@ -166,7 +170,8 @@ function readCalls(calls, bytesOf, viewed, sampled){
     const part = (bound, from, bytes)=>[...bytesOf(bound.buffer).subarray(bound.offset + from,
         bound.offset + from + bytes)];
     /** @param {readonly number[]} vertices @param {number} instances @param {number} first */
-    const streams = (vertices, instances, first)=>now.pipeline.descriptor.vertex.buffers.map(
+    const streams = (vertices, instances, first)=>(now.pipeline.descriptor.vertex.buffers
+        ?? []).map(
         (/** @type {any} */ { arrayStride, stepMode, attributes }, /** @type {number} */ slot)=>{
             const reach = Math.max(...attributes.map((/** @type {any} */ one)=>one.offset + 16));
             const taken = stepMode === 'vertex' ? vertices

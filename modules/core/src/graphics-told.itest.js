@@ -21,15 +21,18 @@ import { glslProgram } from '../../../tools/fixtures/gl-glsl-program.mjs';
 
 const FIXED = ()=>glFramesProgram({ frames: 30, draws: 4 });
 /** Of either width: no address reaches what of it is in Rust.
- * @param {32 | 64} bits */
-const eleven = bits=>()=>d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry: true });
+ * @param {32 | 64} bits @param {boolean} [geometry]  draws through a geometry shader too */
+const eleven = (bits, geometry = true)=>()=>
+    d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry });
 const SHADERS = 'JavaScript, its shaders by Rust';
 // Unsaid, what draws OpenGL is by what the program asked for before it drew.
 /** @type {[() => Uint8Array, any, string, string?][]} */
 const RUNS = [
     [FIXED, false, 'JavaScript'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
     [glslProgram, undefined, 'JavaScript, as it asked for GLSL'],
-    [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), 'direct3d10', SHADERS, 'd3d10'],
+    [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), true, SHADERS, 'd3d10'],
+    [eleven(32, false), 'direct3d10', 'Rust', 'd3d10'],
+    [eleven(64, false), 'direct3d10', 'Rust', 'd3d10'],
     [eleven(64), true, SHADERS, 'd3d10']];
 for (const [executable, rust, by, api = 'opengl'] of RUNS)
 {
@@ -74,3 +77,31 @@ for (const [executable, rust, by, api = 'opengl'] of RUNS)
             }
         });
 }
+
+test('what the core of Direct3D 10 and 11 has not stops the program by name', { timeout: 120000 },
+    async()=>{
+        const gpu = createFakeDevice();
+        const { thread, openWorker } = graphicsThread({ frames: 'none' });
+        try
+        {
+            const app = await createApp({ executable: eleven(32)(),
+                graphics: { rust: 'direct3d10' },
+                device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
+                    canvas: gpu.canvas, openWorker,
+                    adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
+            try
+            {
+                const ended = await app.run({ timeoutMs: 60000 }).then(
+                    (/** @type {number} */ code)=>`ended with ${code}`, String);
+                assert.match(ended, /cannot draw this yet: a draw through a geometry shader/);
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        }
+        finally
+        {
+            await thread.terminate();
+        }
+    });

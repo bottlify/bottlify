@@ -37,6 +37,9 @@ export const PLAYED_APIS = Object.freeze({
 /** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'opengl'} RustAsked
  *     `graphics.rust` */
 
+/** Direct3D 10 and 11 drawn by their core whole, and not their shaders alone. */
+const WHOLE = 'd3d10-whole';
+
 /**
  * The same in Rust, for the APIs that have it: loaded in place of the part above, never beside it,
  * where the run asks for it (`graphics.rust`, `drawnInRust`).
@@ -48,16 +51,21 @@ export const RUST_APIS = Object.freeze({
     d3d8: ()=>import('./plays-d3d9-rust.js'),
     d3d9: ()=>import('./plays-d3d9-rust.js'),
     d3d10: ()=>import('./plays-d3d10-rust.js'),
+    [WHOLE]: ()=>import('./plays-d3d10-whole.js'),
     opengl: ()=>import('./plays-opengl-rust.js'),
 });
 /** What each name asks for. @type {Readonly<Record<string, readonly string[]>>} */
 const ASKED = Object.freeze({ direct3d: ['d3d7', 'd3d8', 'd3d9'], direct3d9: ['d3d9'],
     direct3d10: ['d3d10'], opengl: ['opengl'] });
 
+/** Which of `RUST_APIS` plays an API a run asked for so.
+ * @param {RustAsked | undefined} asked @param {string} api */
+export const rustPartOf = (asked, api)=>(api === 'd3d10' && asked === 'direct3d10' ? WHOLE : api);
+
 /**
  * Whether a process draws an API in Rust, of either width of pointer: OpenGL's module takes a
  * 64-bit one in two parts (`opengl-core/live/far.mjs`), Direct3D 7 to 9's reads nothing by an
- * address, and Direct3D 10 and 11's is its shaders so far, which hold none. A run that says nothing
+ * address, and Direct3D 10 and 11's names a place by all of it. A run that says nothing
  * draws all in Rust but those, and OpenGL for a program that asked for GLSL before it drew
  * (roadmap/opengl-rust-default.md).
  *

@@ -27,25 +27,30 @@ const SPANS: usize = 16;
 extern "C" {
     /// The program's writes at `place` since the last look, each byte where it lies among them: how
     /// many spans, whole grains of so many bytes, from and to. The first look is of all of it.
-    fn guest_writes(place: u32, bytes: u32, into: *mut u8, spans: *mut u32, most: u32, grain: u32)
+    fn guest_writes(place: f64, bytes: u32, into: *mut u8, spans: *mut u32, most: u32, grain: u32)
         -> u32;
 }
 
 impl Device {
     /// A buffer the program wrote into in its own memory, at `place`: what it wrote there since it
     /// was last asked.
-    pub fn unmap(&mut self, number: u32, place: u32, how: u32) {
+    /// Of zero, where it was last.
+    pub fn unmap(&mut self, number: u32, place: u64, how: u32) {
         let Some(Held { object: Object::Buffer(buffer), .. }) =
-            self.objects.get(number as usize) else { return };
+            self.objects.get_mut(number as usize) else { return };
+        if place != 0 {
+            buffer.place = place;
+        }
+        let (place, size) = (buffer.place, buffer.size);
         // One that overwrites nothing in use needs no turn among the draws. A DISCARD of a part keeps
         // the rest, as one of the whole has none (decision A52).
         let ahead = how == WRITE_NO_OVERWRITE;
-        self.written(place, buffer.size, 4, |device, from, bytes| {
+        self.written(place, size, 4, |device, from, bytes| {
             device.put(number, from, bytes, ahead);
         });
     }
     /// The same of a subresource of a texture: the rows it wrote in.
-    pub fn unmap_texture(&mut self, number: u32, subresource: u32, place: u32) {
+    pub fn unmap_texture(&mut self, number: u32, subresource: u32, place: u64) {
         let Some(Held { object: Object::Image(image), .. }) =
             self.objects.get(number as usize) else { return };
         let Some(all) = textures::part(image, subresource, None) else { return };
@@ -67,13 +72,13 @@ impl Device {
         });
     }
     /// Each span of what the program wrote at a place, where it begins among the bytes there.
-    fn written(&mut self, place: u32, bytes: u32, grain: u32,
+    fn written(&mut self, place: u64, bytes: u32, grain: u32,
         mut put: impl FnMut(&mut Self, u32, &[u8]))
     {
         let mut taken = core::mem::take(&mut self.taken);
         taken.resize(taken.len().max(bytes.next_multiple_of(4) as usize), 0);
         let mut spans = [[0; 2]; SPANS];
-        let count = unsafe { guest_writes(place, bytes, taken.as_mut_ptr(),
+        let count = unsafe { guest_writes(place as f64, bytes, taken.as_mut_ptr(),
             spans.as_mut_ptr().cast(), SPANS as u32, grain) };
         for &[from, to] in spans.iter().take(count as usize) {
             put(self, from, &taken[from as usize..to as usize]);
@@ -142,8 +147,16 @@ impl Device {
     }
     fn put_texels(&mut self, number: u32, part: &Part, [pitch, slice]: [u32; 2], bytes: &[u8]) {
         let Object::Image(image) = &mut self.objects[number as usize].object else { return };
+        if image.samples > 1 {
+            self.said.lose("bytes a program gives a multisampled texture are not uploaded: a GPU \
+                writes one only by drawing");
+            return;
+        }
         if image.kept.depth() {
-            cannot("bytes written into a depth texture");
+            self.depths.draw(image, part, pitch, bytes, (&mut self.blits, &mut self.pipelines,
+                &mut self.groups, &mut self.frame), &mut self.said);
+            self.touch(number);
+            return;
         }
         let Kept { bytes: block, held, edge, made, .. } = image.kept;
         let row = part.size[0] / edge * block;

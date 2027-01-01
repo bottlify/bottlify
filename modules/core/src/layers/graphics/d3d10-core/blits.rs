@@ -54,7 +54,7 @@ pub struct Blits {
 }
 
 impl Blits {
-    fn level(&mut self, image: &Image, of: Level, frame: &mut Frame) -> Number {
+    pub fn level(&mut self, image: &Image, of: Level, frame: &mut Frame) -> Number {
         let key = [image.serial, of.level, of.layer, of.format as u32];
         *self.levels.entry(key).or_insert_with(|| {
             frame.numbers.make(Kind::View, &Words::view(&table::View {

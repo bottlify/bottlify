@@ -27,9 +27,8 @@ const GRAPHICS = resolve(REPO_ROOT, 'modules/core/src/layers/graphics');
 const BASELINE = fileURLToPath(new URL('./core-glue-baseline.json', import.meta.url));
 /** Each core's folder, by the modules that play with it. */
 const CORES = Object.freeze({ 'd3d9-core': ['remote/plays-d3d9-rust.js'],
-    // No player reaches its drawing yet.
-    'd3d10-core': ['remote/plays-d3d10-rust.js', 'd3d10-core/drawing.mjs'],
-    // The table under them: until a player reaches it, its own file does.
+    'd3d10-core': ['remote/plays-d3d10-rust.js', 'remote/plays-d3d10-whole.js'],
+    // The table under it.
     'gpu-core': ['gpu-core/player.mjs'],
     'opengl-core': ['remote/plays-opengl-rust.js'] });
 
