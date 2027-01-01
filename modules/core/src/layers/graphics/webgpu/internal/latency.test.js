@@ -432,3 +432,17 @@ test('a queue refusing its completion fence cannot strand a waiting frame', asyn
     assert.equal(timed, 0);
     assert.equal(inFlight, 0);
 });
+
+test('held near, the second frame waits for the first', async()=>{
+    const h = harness();
+    h.latency.near();
+    assert.equal(h.present(), null);
+    const second = h.present();
+    assert.ok(second instanceof Promise);
+    const state = watch(second);
+    await drain();
+    assert.equal(state.settled, false);
+    h.gpu.finish();
+    await drain();
+    assert.equal(state.settled, true);
+});

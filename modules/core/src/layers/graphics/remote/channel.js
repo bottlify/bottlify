@@ -238,7 +238,7 @@ function ownViews(value){
  * @param {number} [options.leaveMs]  how long `finish` waits for the played side
  * @param {ReturnType<typeof createOrder> | null} [options.order]  of the process's roots
  */
-export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
+export function createSender({ rings, serve = true, framesAhead: ahead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
     lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS, order = null,
     outside = wait=>wait(), keepFrames = ()=>null })
@@ -316,6 +316,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      */
     const waiting = new Map();
     let presents = 0;
+    let framesAhead = ahead;
     /** Closed by this side (`close`): nothing it is told is handed on after. */
     let ended = false;
     /** Looks again whether `finish` waits any longer. @type {(() => void) | null} */
@@ -1082,6 +1083,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         },
 
         hear: hearUntil,
+        /** The program runs one frame ahead of the played side at the most from now on. */
+        near(){
+            framesAhead = Math.min(framesAhead, 1);
+        },
         lockGiven: ()=>on.lockGiven?.(),
         lockTouched: ()=>on.lockTouched?.(),
 

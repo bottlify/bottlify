@@ -3808,15 +3808,19 @@ Warcraft III locks its back buffer every frame to hold the GPU back and reads no
 locks, no page touched, unlocked 0.56 ms later, some 10 ms of a 31 ms frame waited for. Once a
 program has waited so in 8 frames in a row its locks are given at once, and the GPU is asked at the
 first touch of the pixels or before any other call of Direct3D's that comes under the lock
-(`graphics/remote/given-locks.js`). How far a program runs ahead of the GPU is then the presents' to
-bound, as for one that locks nothing. Of 32 locks given more than half touched, the rule is off.
+(`graphics/remote/given-locks.js`). What the lock was for is kept: its frames are held to one in
+flight from then on, where three would be Direct3D's and a key press be shown later, unless the run
+names a bound (`graphics.maxFrameLatency`). Of 32 locks given more than half touched, the rule is
+off.
 
 The host's touch is met in the region table, whatever way it reads (`memory/internal/first-touch.js`).
 The program's is told without testing its reads: the pixels' address is given in one place, the
 caller's structure, which has to lie on its stack, and the calling thread is run an instruction at
 a time from there on. Once a general register holds an address of the range, or an instruction moves
 memory past them, or 5 000 have run, the lock is made as any is, before the thread goes on
-(`cpu/internal/watched-thread.js`): no other thread can have the address sooner.
+(`cpu/internal/watched-thread.js`): no other thread can have the address sooner. Nor where its slice
+ends first and another executor may take it: the lock is made then, by reasoning alone, as no test
+fails without it.
 
 What is left: a thread that kept the address from an earlier lock and is told of this one with no
 call, by a word in memory, sees what the memory held before. So does a pointer kept past the

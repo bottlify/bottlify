@@ -127,7 +127,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 const guest = await run(executable, true);
                 const host = await run(executable, false);
                 assert.equal(guest.code, host.code);
-                // The kernel counts no mutex's calls past it: that there were is by the numbers made.
+                // No mutex's calls past it are counted: that there were is by the numbers made.
                 assert.ok(guest.past > 0 || kind === 'mutex', 'some were past it');
             });
     }

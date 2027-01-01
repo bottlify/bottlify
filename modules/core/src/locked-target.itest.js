@@ -127,6 +127,8 @@ for (const [[what, looks, given, touched], rust] of byEither(
             ((LONG - frame & looks) === 0 ? LONG - frame : 0)), 'each look its frame\'s own');
         const said = readBackOf(app);
         assert.deepEqual([said.given, said.touched], [given, touched]);
+        // What its locks held it to, its presents do from then on (`latency.js` `near`).
+        assert.equal(said.near, given > 0 ? 1 : 0);
         assert.equal(said.sent + said.shared, (LONG - given + touched)
                 * surfaceBytes(D3DFMT.X8R8G8B8, ...size), 'read back where it waited alone');
     });
