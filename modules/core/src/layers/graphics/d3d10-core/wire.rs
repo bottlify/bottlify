@@ -42,6 +42,10 @@ impl Request {
         self.at += 1;
         word
     }
+    /// An address of the program's: its lower half, and its upper.
+    pub fn place(&mut self) -> u64 {
+        self.word() as u64 | (self.word() as u64) << 32
+    }
     /// As many words as are asked for.
     pub fn some<const N: usize>(&mut self) -> [u32; N] {
         core::array::from_fn(|_| self.word())

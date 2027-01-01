@@ -126,7 +126,9 @@ test('an object made under the number of one let go of is the one drawn with', a
     side.shader(VERTEX, passThroughVertexShader(), false);
     side.shader(PIXEL, solidPixelShader([1, 0, 0, 1]), true);
     side.layout(LAYOUT, ELEMENTS.slice(0, 1), passThroughVertexShader());
-    play(side, TRIANGLE);
+    // What was bound is gone from where it was.
+    play(side, record('IASetVertexBuffers', 0, 1, STREAM, 32, 0), record('VSSetShader', VERTEX),
+        record('PSSetShader', PIXEL), record('IASetInputLayout', LAYOUT), TRIANGLE);
     const [same, other] = await side.frame();
     assert.deepEqual(same, before);
     assert.notEqual(other.pipeline.vertex, before.pipeline.vertex);
@@ -841,6 +843,100 @@ test('a frame that waits reads what came back as it was, whatever is written the
         assert.ok(seen.flat().every(one=>/0:0=/.test(one)), seen.join());
     });
 
+test('what is let go of while it is held goes as it is held no more, and its number again',
+    async()=>{
+        const side = inRust({ ...PLAIN, keeps: true });
+        scene(side);
+        const { drawing, gpu } = side;
+        const live = ()=>gpu.count('createBuffer') + gpu.count('createTexture')
+            - gpu.count('destroy') - gpu.count('destroyTexture');
+        /** @type {Set<number>} */
+        const numbers = new Set();
+        /** @type {number[]} */
+        const held = [];
+        for (let at = 0; at < 100; at++)
+        {
+            const [stream, image, seen] = [drawing.name(), drawing.name(), drawing.name()];
+            side.buffer(stream, vertices(at / 100), 1);
+            side.texture(image, 'brief', described(DXGI_FORMAT.R8G8B8A8_UNORM, 8));
+            side.view(seen, { of: image, desc: null,
+                whole: described(DXGI_FORMAT.R8G8B8A8_UNORM, 8) });
+            play(side, record('IASetVertexBuffers', 0, 1, stream, 32, 0),
+                record('PSSetShaderResources', 0, 1, seen));
+            [stream, image, seen].forEach(number=>{
+                numbers.add(number);
+                drawing.letGo(number);
+            });
+            play(side, TRIANGLE);
+            const [drawn] = (await side.frame()).filter((/** @type {any} */ one)=>one.draw);
+            assert.ok(drawn.streams[0] !== 'zeros' || at === 0, 'bound, it is drawn from');
+            held.push(live());
+        }
+        assert.ok(numbers.size <= 12, `${numbers.size} numbers`);
+        assert.equal(held.at(-1), held[10], 'nothing is left behind');
+        assert.deepEqual(gpu.errors, []);
+    });
+
+test('a texture is there while a view sees it, and a number given again is not bound', async()=>{
+    const side = ready();
+    const { drawing, gpu } = side;
+    const whole = described(DXGI_FORMAT.R8G8B8A8_UNORM, 32);
+    const [image, seen, stream] = [drawing.name(), drawing.name(), drawing.name()];
+    side.texture(image, 'seen', whole);
+    side.target(seen, { of: image, depth: false, desc: null, whole });
+    drawing.letGo(image);
+    play(side, record('OMSetRenderTargets', 1, 0, seen), TRIANGLE);
+    await side.frame();
+    assert.equal(gpu.count('destroyTexture'), 0);
+    drawing.letGo(seen);
+    await side.frame();
+    await side.frame();
+    assert.equal(gpu.count('destroyTexture'), 1);
+    // By Direct3D 10 what is gone is bound no more, whatever its number is given to.
+    side.buffer(stream, vertices(0.25), 1);
+    play(side, record('OMSetRenderTargets', 1, 0, COLOUR),
+        record('IASetVertexBuffers', 0, 1, stream, 32, 0));
+    drawing.letGo(stream);
+    assert.equal(drawing.name(), stream);
+    side.buffer(stream, vertices(0.75), 1);
+    play(side, TRIANGLE);
+    const [drawn] = (await side.frame()).filter((/** @type {any} */ one)=>one.draw);
+    play(side, record('IASetVertexBuffers', 0, 1, 0, 32, 0), TRIANGLE);
+    const [none] = (await side.frame()).filter((/** @type {any} */ one)=>one.draw);
+    assert.deepEqual(drawn.streams, none.streams);
+});
+
+test('a depth texture is drawn into by the words of its format, as the JavaScript reads them',
+    async()=>{
+        const F = DXGI_FORMAT;
+        for (const [format, bytes] of /** @type {const} */ ([[F.D32_FLOAT, 4], [F.D16_UNORM, 2],
+            [F.D24_UNORM_S8_UINT, 4], [F.D32_FLOAT_S8X24_UINT, 8]]))
+        {
+            const can = { ...PLAIN, features: ['depth32float-stencil8'] };
+            const said = [];
+            for (const side of [inJavaScript(can), inRust(can)])
+            {
+                side.texture(IMAGE, 'depth', described(format, 64));
+                side.updateTexture(IMAGE, 0, null, { bytes: counted(64 * bytes),
+                    pitch: 8 * bytes });
+                const drawn = await side.frame();
+                assert.equal(drawn.filter((/** @type {any} */ one)=>one.draw).length,
+                    /S8/.test(Object.entries(F).find(([, one])=>one === format)?.[0] ?? '')
+                        ? 9 : 1);
+                const texts = side.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
+                    call.descriptor.code).filter((/** @type {string} */ code)=>
+                    code.includes('texelOf'));
+                said.push([...new Set(texts.flatMap((/** @type {string} */ code)=>
+                    [.../return ([^;]*words\[1u[^;]*);|if \(\(\(([^&]*(?:& 0xffu)?)\) &/g[
+                        Symbol.matchAll](code)].map(([, depth, stencil])=>
+                        (depth ?? stencil).replace(/\s+/g, ' ').trim())))].sort());
+                assert.deepEqual(side.gpu.errors, []);
+            }
+            assert.deepEqual(said[1], said[0].filter(one=>one !== '0u'), `format ${format}`);
+            assert.ok(said[1].length > 0);
+        }
+    });
+
 test('nothing lands in memory the program was given back', async()=>{
     const side = inRust(PLAIN);
     const RGBA = described(DXGI_FORMAT.R8G8B8A8_UNORM, 8);
@@ -888,8 +984,6 @@ test('what the core cannot draw stops it, by name', ()=>{
             play(side, record('GSSetShader', OTHER), TRIANGLE);
         }],
         [/tessellator/, side=>play(side, record('IASetPrimitiveTopology', 35), TRIANGLE)],
-        [/into a depth texture/, side=>side.drawing.updateTexture(DEPTH_IMAGE, 0, null,
-            new Uint8Array(1024), 64, 0)],
         [/as another format/, side=>{
             side.texture(OTHER, 'cast', described(DXGI_FORMAT.R32_TYPELESS, 8));
             side.view(VIEW, { of: OTHER, whole: null, desc: { Format: DXGI_FORMAT.R32_UINT,

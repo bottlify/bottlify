@@ -58,6 +58,8 @@ import {
 } from '../d3d10/shader-fixtures.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
+import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
+import { rustLive } from '../d3d10-core/rust-shaders.fixture.js';
 import { videoCard } from '../../win32/devices.js';
 import { bringDrawingApis } from '../api-code.fixture.js';
 
@@ -126,7 +128,8 @@ export const machine = async(/** @type {boolean} */ guestCode, /** @type {boolea
     kind = {})=>machineOn(worker ? await createMemory({ memory: { hot: 256 << 20 } })
     : null, guestCode, kind);
 
-/** @typedef {{ eleven?: boolean, bits?: 32 | 64 }} MachineKind  `eleven`: a device of 11's */
+/** @typedef {{ eleven?: boolean, bits?: 32 | 64, live?: typeof rustLive }} MachineKind
+ *     `eleven`: a device of 11's; `live`: what draws elsewhere in the JavaScript's place */
 
 /**
  * `machine` over a run's memory already made, or none where nothing is drawn elsewhere.
@@ -136,9 +139,10 @@ export const machine = async(/** @type {boolean} */ guestCode, /** @type {boolea
  * @param {Awaited<ReturnType<typeof createMemory>> | null} space
  * @param {boolean} guestCode @param {MachineKind} [kind]
  */
-function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
+function machineOn(space, guestCode, { eleven = false, bits = 32, live } = {}){
     const gpu = createFakeDevice();
     const reads = gpuReads(gpu);
+    const drawn = watchDraws(gpu, ()=>undefined);
     const { host, memory, vtables, word, readBytes, writeBytes, readU32, writeU32,
         allocate: placeIn, allocateCode, call: callThrough } = callMachine({ bits, space });
     const heap = countedHeap(placeIn, { readBytes, writeBytes });
@@ -198,7 +202,9 @@ function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
                 return recordedDirect3D10(createDirect3D10, { ...deviceRooms(), ...caps, guest,
                     holdPages: lent.holdPages },
                 playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(),
-                    ...caps, ...drawing, writeBack: writeBytes, borrower: lent.borrower }),
+                    ...caps, ...drawing, live, gpuDevice: Object.assign(gpu.device,
+                        { queue: gpu.queue, createSampler: drawing.createSampler }),
+                    writeBack: writeBytes, borrower: lent.borrower }),
                 lent));
             },
             available: ()=>false,
@@ -358,7 +364,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
     }
     const strings = new TextEncoder().encode('POSITION\0COLOR\0');
     writeBytes(STRINGS, strings);
-    return { run, gpu, reads, writeBytes, readBytes, readU32, pointerOf, libraries, heap,
+    return { run, gpu, reads, drawn, writeBytes, readBytes, readU32, pointerOf, libraries, heap,
         /** The heap's bytes out before there was a device. */
         before };
 }
@@ -459,9 +465,10 @@ const CARRIED = new Set(Object.keys(IN_GUEST).filter(name=>/^[A-Z]/.test(name)
  *
  * @param {number} seed @param {number} steps @param {boolean} guestCode
  * @param {boolean} worker @param {32 | 64} bits
+ * @param {typeof rustLive} [live]  what draws elsewhere in the JavaScript's place
  */
-async function play(seed, steps, guestCode, worker, bits){
-    const m = await machine(guestCode, worker, { bits });
+async function play(seed, steps, guestCode, worker, bits, live){
+    const m = await machine(guestCode, worker, { bits, live });
     const pick = random(seed);
     /** @type {string[]} */
     const answers = [];
@@ -652,7 +659,9 @@ async function play(seed, steps, guestCode, worker, bits){
             const resource = pick.pick([updated, updated, updated, fixed, depthTexture]);
             const length = resource === fixed ? VERTICES * STRIDE / 4
                 : resource === depthTexture ? 16 * 16 : 4;
-            const box = pick.below(5) === 0 ? { words: [0, 0, 0, 8, 1, 1] } : 0;
+            // Direct3D takes no part of a depth texture.
+            const box = pick.below(5) === 0 && resource !== depthTexture
+                ? { words: [0, 0, 0, 8, 1, 1] } : 0;
             device('UpdateSubresource', [resource, pick.below(6) === 0 ? 1 : 0, box,
                 { words: Array.from({ length }, ()=>floatWord(pick.float())) },
                 16 * pick.below(2), 0]);
@@ -708,7 +717,8 @@ async function play(seed, steps, guestCode, worker, bits){
     }
     call('#1', 'chain', 'Present', [0, 0]);
     await idle(m.gpu);
-    return { answers, reads: m.reads, trapped, trappedBy, carried, inGuest,
+    return { answers, reads: m.reads, drawn: clearsAsSeen()(m.drawn()),
+        trapped, trappedBy, carried, inGuest,
         resourcesTrapped };
 }
 
@@ -720,6 +730,7 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5, 6, 7].map(
         const traps = await play(seed, 120, false, false, bits);
         const ring = await play(seed, 120, true, false, bits);
         const elsewhere = await play(seed, 120, true, true, bits);
+        const byCore = await play(seed, 120, true, true, bits, rustLive);
         const draws = traps.reads.filter(line=>line.includes('draw')).length;
         assert.ok(draws >= LEAST_DRAWS, `the GPU drew ${draws} times`);
         // A call the ring carries that no program makes is a call this gate does not hold.
@@ -737,6 +748,10 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5, 6, 7].map(
         assert.deepEqual(ring.reads, traps.reads, 'what every draw read, through the ring');
         assert.deepEqual(elsewhere.answers, traps.answers, 'every answer, drawn elsewhere');
         assert.deepEqual(elsewhere.reads, traps.reads, 'what every draw read, drawn elsewhere');
+        assert.deepEqual(byCore.answers, traps.answers, 'every answer, drawn by the core');
+        byCore.drawn.forEach((one, at)=>assert.deepEqual(one, traps.drawn[at],
+            `${at}: what every draw read, drawn by the core`));
+        assert.equal(byCore.drawn.length, traps.drawn.length);
     });
 }
 
@@ -860,9 +875,10 @@ const CARRIED11 = new Set(Object.values(CONTEXT_RING));
  *
  * @param {number} seed @param {number} steps @param {boolean} guestCode
  * @param {boolean} worker @param {32 | 64} bits
+ * @param {typeof rustLive} [live]  what draws elsewhere in the JavaScript's place
  */
-async function play11(seed, steps, guestCode, worker, bits){
-    const m = await machine(guestCode, worker, { eleven: true, bits });
+async function play11(seed, steps, guestCode, worker, bits, live){
+    const m = await machine(guestCode, worker, { eleven: true, bits, live });
     const pick = random(seed);
     /** @type {string[]} */
     const answers = [];
@@ -1046,7 +1062,9 @@ async function play11(seed, steps, guestCode, worker, bits){
             const resource = pick.pick([updated, updated, updated, fixed, depthTexture]);
             const length = resource === fixed ? VERTICES * STRIDE / 4
                 : resource === depthTexture ? 16 * 16 : 4;
-            const box = pick.below(5) === 0 ? { words: [0, 0, 0, 8, 1, 1] } : 0;
+            // Direct3D takes no part of a depth texture.
+            const box = pick.below(5) === 0 && resource !== depthTexture
+                ? { words: [0, 0, 0, 8, 1, 1] } : 0;
             context('UpdateSubresource', [resource, pick.below(6) === 0 ? 1 : 0, box,
                 { words: Array.from({ length }, ()=>floatWord(pick.float())) },
                 16 * pick.below(2), 0]);
@@ -1101,7 +1119,8 @@ async function play11(seed, steps, guestCode, worker, bits){
     }
     call('#1', 'chain', 'Present', [0, 0]);
     await idle(m.gpu);
-    return { answers, reads: m.reads, trapped, trappedBy, carried, inGuest };
+    return { answers, reads: m.reads, drawn: clearsAsSeen()(m.drawn()),
+        trapped, trappedBy, carried, inGuest };
 }
 
 for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5].map(
@@ -1114,6 +1133,7 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5].map(
         const traps = await play11(seed, 120, false, false, bits);
         const ring = await play11(seed, 120, true, false, bits);
         const elsewhere = await play11(seed, 120, true, true, bits);
+        const byCore = await play11(seed, 120, true, true, bits, rustLive);
         const draws = traps.reads.filter(line=>line.includes('draw')).length;
         assert.ok(draws >= LEAST_DRAWS, `the GPU drew ${draws} times`);
         assert.deepEqual([...CARRIED11].filter(name=>!traps.carried.has(name)), [],
@@ -1128,6 +1148,10 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5].map(
         assert.deepEqual(ring.reads, traps.reads, 'what every draw read, through the ring');
         assert.deepEqual(elsewhere.answers, traps.answers, 'every answer, drawn elsewhere');
         assert.deepEqual(elsewhere.reads, traps.reads, 'what every draw read, drawn elsewhere');
+        assert.deepEqual(byCore.answers, traps.answers, 'every answer, drawn by the core');
+        byCore.drawn.forEach((one, at)=>assert.deepEqual(one, traps.drawn[at],
+            `${at}: what every draw read, drawn by the core`));
+        assert.equal(byCore.drawn.length, traps.drawn.length);
     });
 }
 
