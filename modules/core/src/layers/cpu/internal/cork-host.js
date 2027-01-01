@@ -3901,8 +3901,9 @@ export function createCorkHost(config){
         }
         return true;
     };
-    /** Keeps what this run translates for the next one, where somebody takes it. */
-    const knownLater = config.keepKnown === undefined || !runtime.knownCode ? null
+    /** Keeps what this run translates for the next one, where somebody takes it; not on the
+     * virtual clock: what a timer puts in a full cache, another body goes for. */
+    const knownLater = config.keepKnown === undefined || !runtime.knownCode || virtualClock ? null
         : keptLater(()=>{
             const body = /** @type {NonNullable<typeof runtime.knownCode>} */ (runtime.knownCode)
                 .kept();
