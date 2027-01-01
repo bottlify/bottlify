@@ -5,10 +5,11 @@
  */
 
 /**
- * What VirtualQuery says of a 64-bit program's own data: a page it wrote is its own, read-write,
- * and one it did not is copy-on-write still, as on Windows, whether or not its frames went to the
- * disk in between. A collector of an old Mono takes the pages of an image that read PAGE_READWRITE
- * for its roots and no others: one answered copy-on-write has what only it leads to freed.
+ * What VirtualQuery says of a 64-bit program's own data: a page it wrote is its own, read-
+ * write, and one it did not is copy-on-write still, as on Windows, whether or not its frames
+ * went to the disk in between. A collector that looks for its roots so (libgc's
+ * `GC_register_dynamic_libraries`) takes the pages of an image that read PAGE_READWRITE and no
+ * others.
  */
 
 import { test } from 'node:test';
