@@ -48,9 +48,10 @@ what is touched.
 
 ## What stands in the way beside the table
 
-- **64 bits: JavaScript.** A 64-bit program is drawn by it whatever is asked for: the core addresses 32 bits
-  (`drawnInRust` in `remote/apis.js`). The renderer in JavaScript cannot leave the package before the
-  core takes a pointer of 64, as OpenGL's does in two parts (`opengl-core/live/far.mjs`).
+- **64 bits: in Rust since 2027-01-01.** The core read nothing by an address: it names a buffer's storages
+  by one and compares those of a texture's levels, which now holds past 32 bits. Two programs that draw from
+  memory past 4 GiB are the tests (`d3d9-64.itest.js`, `d3d7-64.itest.js`); no game was run, and a 64-bit
+  program has no d3d8.dll.
 
 ## Not looked at
 

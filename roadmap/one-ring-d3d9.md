@@ -120,8 +120,8 @@ None may lengthen the engine's list of files (`tools/checks/thread-loads-baselin
 **An address is 64 bits wide from the first step**, decided 2027-01-01: the core reads the ring and the
 program's memory itself, so a 64-bit program goes the same way as a 32-bit one and not by a work of
 its own later. What the core takes as an address, in a record it adds and at every read of memory, is
-a `u64` or a place in a window of it; each gate runs at both widths from its first commit. Today the
-core takes 32 bits and a 64-bit program is drawn in JavaScript (`drawnInRust`, `remote/apis.js`). If
+a `u64` or a place in a window of it; each gate runs at both widths from its first commit. A
+64-bit program is drawn by the core since 2027-01-01, which then read nothing by an address. If
 the width costs the 32-bit road anything, the number is shown before the step lands.
 
 0. **What the playing costs** (measured 2026-12-31 on 13b5700, Call of Duty 4 in a fight, 20 s, an
