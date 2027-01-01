@@ -288,7 +288,7 @@ sequenceDiagram
   they come from are filled by [Rust](../../modules/core/src/layers/win32/kernel32/heap-rust/lib.rs)
   over the run's memory) and its freed blocks up to 1 MiB, which wait on a shelf of their heap for
   the next of their size ([long-blocks-guest.js](../../modules/core/src/layers/win32/kernel32/long-blocks-guest.js):
-  ten megabytes a heap at most, the arena's again after ten seconds untouched or once it has no
+  eleven megabytes a heap at most, the arena's again after ten seconds untouched or once it has no
   other room), and events, mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
   SetEvent and ResetEvent change it and a wait on it alone (WaitForSingleObject,
   WaitForMultipleObjects of one handle, and their Ex forms) takes a signalled one with
