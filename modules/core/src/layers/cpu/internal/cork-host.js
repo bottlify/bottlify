@@ -5033,6 +5033,8 @@ export function createCorkHost(config){
         /** @type {Int32Array} */ (sliceWords)[engine.Slices.HOSTS] = 1;
         runtime.callsWaiting?.(waitedAt);
         waitedAt = -1;
+        // Of all the slices since they were opened, the thread's that is here now.
+        tinyFloats.note();
         leaveSlice();
     };
     /**

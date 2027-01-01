@@ -10,7 +10,8 @@
  * slowly and to another answer (`emit/simd.js`). Every way to ask - `ldmxcsr`, `fxrstor`,
  * `_controlfp`, a thread's context - ends in one word of the state block, looked at as a slice
  * ends. So the address told is where the thread stood then, and a mode taken back before that,
- * or of a thread another took the place of, is not seen.
+ * or of a thread another took the place of, is not seen; slices a loop of Rust's own runs
+ * (`openSlices`) end for it together, as they are closed.
  */
 
 /** MXCSR's bits: results, and operands. */
