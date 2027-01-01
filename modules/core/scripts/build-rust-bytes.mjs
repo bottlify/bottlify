@@ -32,6 +32,10 @@ export const PARTS = Object.freeze({
         target: 'layers/graphics/d3d10/blocks-rust/blocks.bytes.js', name: 'BLOCKS' },
     tessellator: { source: 'layers/graphics/d3d10/tessellator-rust/lib.rs',
         target: 'layers/graphics/d3d10/tessellator-rust/tessellator.bytes.js', name: 'TESSELLATOR' },
+    // A format switch must not put a lookup table in the run's memory.
+    resources: { source: 'layers/graphics/d3d10/resources-rust/lib.rs',
+        target: 'layers/graphics/d3d10/resources-rust/resources.bytes.js', name: 'RESOURCES',
+        own: ['-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
