@@ -148,12 +148,17 @@ export function buildHelpersModule(layout, memory = {}, entry = null, slotted = 
     if (entry !== null)
     {
         m.importTable('env', 'table', 0);
-        m.exportFunction('enter', addDoorstep(m, layout, entry));
+        const enter = addDoorstep(m, layout, entry);
+        m.exportFunction('enter', enter);
+        m.nameFunction(enter, 'enter');
     }
     const helpers = defineHelpers(m, layout, memory.shared === true);
     for (const name of HELPER_NAMES)
     {
-        m.exportFunction(name, helpers[/** @type {keyof typeof helpers} */ (name)]);
+        const at = helpers[/** @type {keyof typeof helpers} */ (name)];
+        m.exportFunction(name, at);
+        // A profile of the browser's has a function by this name.
+        m.nameFunction(at, name);
     }
     return m.toBytes();
 }

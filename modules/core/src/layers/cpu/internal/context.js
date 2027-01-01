@@ -190,13 +190,20 @@ function viewsOf(block){
 export function captureBlockContext(host, into){
     const layout = host.blockLayout();
     const source = /** @type {Uint8Array} */ (host.block());
-    const { view, words } = viewsOf(source);
     const context = into !== undefined && into.layout === layout
         && into.block?.length === source.length && Array.isArray(into.reg32)
         ? into
         : { block: new Uint8Array(source.length), reg32: new Array(8).fill(0), eip: 0,
             previousIp: 0, inHlt: 0, fsBase: 0, gsBase: 0, layout };
     context.block.set(source);
+    context.inHlt = host.haltedFlag();
+    return readBlockContext(context);
+}
+
+/** The fields of a context read of its block. @param {BlockContext} context */
+export function readBlockContext(context){
+    const { layout } = context;
+    const { view, words } = viewsOf(context.block);
     const registers = layout.regs >> 2;
     // A long-mode register is two words, the low one first.
     const stride = layout.bits === 64 ? 2 : 1;
@@ -212,7 +219,6 @@ export function captureBlockContext(host, into){
         context.gsBase = Number(view.getBigUint64(layout.gsBase, true));
     }
     context.previousIp = layout.previousIp >= 0 ? view.getUint32(layout.previousIp, true) >>> 0 : 0;
-    context.inHlt = host.haltedFlag();
     context.fsBase = layout.fsBase >= 0 ? view.getUint32(layout.fsBase, true) >>> 0 : 0;
     return context;
 }

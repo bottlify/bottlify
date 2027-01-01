@@ -18,6 +18,7 @@
 import { createRecording, playedInPlace } from './replay.js';
 import { playedKeep, recordedKeep } from '../opengl/kept-ranges.js';
 import { GL_COUNTS } from './counted.js';
+import { leftByRust } from '../opengl/left-by-rust.js';
 import { spentOnceSent } from '../internal/recorded.js';
 import { createPort, observed } from '../../../system/port.js';
 
@@ -73,7 +74,7 @@ export const glReadsAs = name=>(
 export function recordedOpengl(factory, services, transport, holdPages){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
-    const { guest, allocate } = services;
+    const { guest, allocate, leftUndrawn } = services;
     // The client ranges a draw reads, lent once until written.
     const keep = guest && recordedKeep(guest, services.watchWrites,
         (address, length)=>recording?.read(address, length));
@@ -90,6 +91,10 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // whole of it; these would add what only lacking a renderer makes
         // them say.
         divergence: undefined,
+        linked: leftUndrawn && ((program, spirv)=>{
+            const left = leftByRust(program, spirv);
+            left !== null && leftUndrawn(left);
+        }),
         // What the contexts read and write there the played side is told of.
         guest: guest && createPort(observed(guest, {
             read: (address, length)=>recording?.read(address, length),

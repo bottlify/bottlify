@@ -2097,6 +2097,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 ### `translator/`
 
 - [`translator/translator-bench-setup.mjs`](translator/translator-bench-setup.mjs) - Where do translator-bench's QEMU and programs come from? (`node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]`)
+- [`translator/wasm-names.mjs`](translator/wasm-names.mjs) - Whose is a function a CPU profile of Chrome names by its number alone, as 000f386a[84]: which module of ours, and which function of its Rust? (`node tools/translator/wasm-names.mjs [MODULE[INDEX,...]]...`)
 
 ### `bench/`
 
@@ -2204,6 +2205,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
 - [`checks/check-buffer-identity.mjs`](checks/check-buffer-identity.mjs) - Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several (`npm run check:boundaries`)
 - [`checks/check-doorbell-places.mjs`](checks/check-doorbell-places.mjs) - No word of ours lies in a doorbell's place, whose words are all Cellar's: one there was written over by a later Cellar, and an executor ran past its slice (`npm run check:boundaries`)
+- [`checks/check-cellar-numbers.mjs`](checks/check-cellar-numbers.mjs) - Each number of Cellar's layouts written down in a small module of ours in Rust is Cellar's own still: one that moved with a version had a store look at other words, and go by where it might not (`npm run check:boundaries`)
 - [`checks/check-rust-atomics.mjs`](checks/check-rust-atomics.mjs) - No module in Rust lost its atomic operations as it was built: the compiler makes plain ones of them where it is not told of the feature, and what another thread added meanwhile is gone (`npm run check:boundaries`)
 - [`checks/check-wasm-places.mjs`](checks/check-wasm-places.mjs) - No wasm module kept in the repository names a place of the machine it was made on, which made another's build of the same sources other bytes (`npm run check:boundaries`)
 - [`checks/check-kept-rooms.mjs`](checks/check-kept-rooms.mjs) - Who keeps a view of a room of the run's cache is told when the memory grew and the view is made anew, or holds an old buffer an engine counts whole (`npm run check:boundaries`)
@@ -2248,6 +2250,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 
 ### `lib/`
 
+- [`lib/cellar-numbers.mjs`](lib/cellar-numbers.mjs) - The numbers of Cellar's layouts a module in Rust has written down, held to Cellar's own sources
 - [`lib/bundle-page.mjs`](lib/bundle-page.mjs) - The code of a page a Direct3D comparison serves, built one way for them all
 - [`lib/engine-exports.mjs`](lib/engine-exports.mjs) - What the engine's own libraries export by name on a Windows and a width, for the checks that hold it against a list
 - [`lib/memory-road-arm.mjs`](lib/memory-road-arm.mjs) - One arm of bench/memory-road.mjs: a program at two lengths, their difference timed, and the road its memory was on, the same in node and in a page's worker

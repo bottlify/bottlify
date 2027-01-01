@@ -8,6 +8,7 @@
 //! frequent ones run here and the rest by what they are (`run_integer.rs` and those beside it).
 //! What it answers and when it leaves is `interp-wasm.c`'s, the reference it is held to.
 
+use crate::met_code;
 use crate::places::{entry_hash, entry_slot};
 use crate::run_integer;
 use crate::run_simd;
@@ -114,9 +115,13 @@ unsafe fn run_loop(mut budget: u32) -> u32 {
         }
         if !(*r).is_of(eip, code) || (*r).length() > room {
             *reads = (*reads).wrapping_add(1);
-            r = records.at(m.next_record);
+            if met_code::counts() {
+                met_code::read(eip as u32, (*r).is_at(eip));
+            }
+            let index = records.place_of(eip, r, m);
+            r = records.at(index);
             match (*r).read(eip, core::ptr::read_unaligned(code as *const [u8; 16]), room) {
-                Ok(()) => m.next_record = records.took(eip, m.next_record),
+                Ok(()) => records.took(eip, index, m),
                 Err(Unread::Beyond) => {
                     m.cannot_reach(eip.wrapping_add(room as W), 1, READS);
                     m.fault_at = eip as u64 + room as u64;
@@ -643,7 +648,11 @@ pub unsafe extern "C" fn run(budget: u32) -> u32 {
     m.exit_high = 0;
     m.worked = 0;
     m.own_marks = 0;
+    let from = *m.eip as u32;
     let why = run_loop(budget);
+    if met_code::counts() {
+        met_code::note(from, m.retired);
+    }
     *m.work = (*m.work).wrapping_add(m.worked);
     why
 }

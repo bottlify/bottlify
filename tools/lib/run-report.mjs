@@ -452,6 +452,51 @@ export function describeKnownCode(cork){
 }
 
 /**
+ * What was interpreted by why it was not translated, and where the most of it ran (cork's
+ * `met-code.js`), with `interpretedBy`; no line without it.
+ * @param {any} cork
+ * @returns {string[]}
+ */
+export function describeMetCode(cork){
+    const met = cork?.metCode;
+    if (!met)
+    {
+        return [];
+    }
+    const share = (/** @type {number} */ ran)=>`${(100 * ran / Math.max(1, met.ran)).toFixed(1)} %`;
+    const why = Object.entries(met.byWhy).sort(([, a], [, b])=>b.ran - a.ran)
+        .map(([name, { ran, starts }])=>`${name} ${share(ran)} (${starts} starts)`);
+    const asItRan = Object.entries(met.asItRan).map(([name, ran])=>`${name} ${share(ran)}`);
+    const often = met.often.map((/** @type {any} */ { most, ran, starts })=>
+        `${Number.isFinite(most ?? Infinity) ? `to ${most}` : 'more'} ${share(ran)} (${starts})`);
+    return [`interpreted for ${(met.forMs / 1000).toFixed(1)} s: ${(met.ran / 1e6).toFixed(2)} M`
+        + ` instructions in ${met.stretches} stretches, ${met.leftOut} of them from starts there`
+        + ' was no row for',
+    `  read, having no record: ${met.read.first} for the first time, ${met.read.pushedOut} again,`
+        + ` pushed out by others or too long to keep, ${met.read.rewritten} again, other bytes`
+        + ' there',
+    `  why, as it stands now: ${why.join(', ')}`,
+    `  as it ran: ${asItRan.join(', ')}`,
+    `  by how often a start was come to: ${often.join(', ')}`,
+    ...met.top.map((/** @type {any} */ one)=>`  0x${one.address.toString(16).padStart(8, '0')}`
+        + ` ${share(one.ran)}, ${one.ran} instructions in ${one.times} over ${one.halvings}`
+        + ` halvings: ${one.why}`)];
+}
+
+/**
+ * What an executor said of itself as it worked (`interpretedBy`), unasked and so there though its
+ * report is not: what it interpreted and why, and its regions' pace.
+ * @param {any} one  its row
+ * @returns {string[]}
+ */
+export function describeBrief({ index, brief }){
+    return !brief ? [] : [`e${index} at work, ${(brief.agoMs / 1000).toFixed(1)} s before this:`
+        + ` ${describeShare(brief)}`, `  ${describeKnownCode(brief)}`,
+    ...describeMetCode(brief).map(line=>`  ${line}`),
+    ...describeRegionPace(brief).map(line=>`  ${line}`)];
+}
+
+/**
  * Who made the rounds of the slices: a region entered or code without one interpreted up to the
  * next, in wasm, and what of them was the host's, by why it was asked.
  * @param {any} cork
@@ -1160,6 +1205,9 @@ export function describeRunCache(figures){
         + ` refused for room ${figures.refusedRoom ?? 0}, too large ${figures.refusedLarge ?? 0},`
         + ` room asked ${figures.roomAsked ?? 'not measured'},`
         + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'},`
+        + ` homes of frames asked of it ${figures.placesAsked === undefined ? 'not measured'
+            : `${figures.placesAsked} times, kept ${figures.placesStayed}; held memory weighed`
+                + ` ${figures.heldWeighed} times`},`
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
             : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
                 holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`

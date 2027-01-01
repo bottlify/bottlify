@@ -77,13 +77,15 @@ const withItsAtomics = (bytes, root)=>{
  * build does for its library: waking a wait on a word is. @param {string} dir  to work in
  * @param {string} root  the file of the sources' root
  * @param {string[]} [own]  what this root asks beside
+ * @param {boolean} [quiet]  what the compiler says is not shown
  * @returns {Uint8Array<ArrayBuffer>} */
-export function narrowModule(dir, root, own = []){
+export function narrowModule(dir, root, own = [], quiet = false){
     const out = join(dir, 'emit.wasm');
     execFileSync('rustc', ['--edition', '2021', '--crate-type', 'cdylib', '--target',
         'wasm32-unknown-unknown', '-C', 'opt-level=3', '-C', 'panic=abort', '-C', 'lto=fat',
         '-C', 'codegen-units=1', '-C', 'strip=symbols', '-C', 'overflow-checks=off',
-        ...flagsOf(root), ...own, '-D', 'warnings', '-o', out, root], { stdio: 'inherit',
+        ...flagsOf(root), ...own, '-D', 'warnings', '-o', out, root], {
+        stdio: ['inherit', 'inherit', quiet ? 'ignore' : 'inherit'],
         env: { ...process.env, RUSTC_BOOTSTRAP: '1' } });
     return withItsAtomics(readFileSync(out), root);
 }

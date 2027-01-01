@@ -748,6 +748,11 @@ export function createCodeWrites(state){
         // A switch too: a thread moved to another stack in a call goes on there at once.
         codeWaits: ()=>codeShared !== null && (codeShared.waits()
             || codeShared.switches() !== switchesTaken),
+        /** The words another executor tells this one of a write into code by, and as they are to
+         * read where nothing came: `codeWaits` for who reads memory alone. */
+        codeWaitsAt: codeShared === null ? null : /** @type {[number, number]} */ (
+            [codeShared.switchesAt, codeShared.marksAt]),
+        switchesTaken: ()=>switchesTaken,
         noteStack,
     };
 }

@@ -154,7 +154,7 @@ const SHAPE = {
         presenter: '*',
         compressedTextures: 'boolean',
         maxFrameLatency: 'number',
-        rust: '"direct3d"|"direct3d10"|"direct3d9"|"opengl"|boolean',
+        rust: '"direct3d"|"direct3d10"|"direct3d9"|"glsl"|"opengl"|boolean',
         videoMemory: 'number',
         guestCode: 'boolean',
         guestTraps: 'array',
