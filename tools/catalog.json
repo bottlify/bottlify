@@ -1107,6 +1107,23 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/recipe.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "How many of a run's regions had an earlier run of the program made alike, and how much of what was interpreted would a list of them have spared?",
+   "command": "node tools/translator/recipe.mjs one.json two.json [--ahead 200,500,1000] [--json], each from game.mjs ... --executors 1 --cork-config '{\"madeLog\":\"rows\"}' --made FILE",
+   "tests": [
+    "tools/translator/two-runs.test.js"
+   ],
+   "sample": "the second run made 3038 regions of 1518 KB; the first had one there 94.9 % (94.2 % of the bytes), of the same bytes 89.6 % (84.2 % of the bytes), made alike 89.6 % (84.0 % of the bytes)\n          s  M interp.   not madeby the list  200 ahead  500 ahead 1000 ahead\n          0       14.7    100.0 %     95.5 %     41.5 %     93.9 %     94.1 %\n         10       22.9     99.9 %     95.5 %     95.5 %     95.5 %     95.5 %\n         20       11.0     91.1 %     83.3 %     83.3 %     83.3 %     83.3 %\n         30       14.5     99.0 %     95.4 %     95.4 %     95.4 %     95.4 %\n         40        2.9     85.8 %     81.3 %     81.3 %     81.3 %     81.3 %\n         50        0.1     82.9 %     44.7 %     44.7 %     44.7 %     44.7 %\n        all       66.5     97.6 %     92.2 %     80.3 %     91.8 %     91.9 %",
+   "source": "Doom 3's demo twice, Chrome 159 headless, fake GPU, 512 MB, one executor, 120 s, Linux x64, 4-core VM, 2027-01-01; six of its thirteen stretches",
+   "read": "`not made`: interpreted where the run had no region by then. `by the list`: of all interpreted, what lies in the earlier run's regions; `N ahead`: in those no more than N past the last one this run had come to, as a translator reading the list ahead would have them. Times are by stretches of 10 s, so what came within one is not told in order. It is a share of what was interpreted, which is a second of Doom 3's load: weigh it by the first column. With two executors a busy one may not have answered, and the file is refused.",
+   "kind": "instrument",
+   "parts": [
+    "tools/translator/two-runs.mjs"
+   ]
+  },
+  {
    "path": "tools/translator/overlap.mjs",
    "category": "translator",
    "browser": false,

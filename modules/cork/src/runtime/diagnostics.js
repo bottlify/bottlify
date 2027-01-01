@@ -625,6 +625,7 @@ export function createDiagnostics(state){
     /** Instructions interpreted from `at` on (`interpretedFrom`), with `timings`.
      * @param {number} at @param {number} instructions */
     const interpretedAt = (at, instructions)=>{
+        rt.madeLog?.interpreted(at, instructions);
         if (settings.timings !== true || instructions === 0)
         {
             return;

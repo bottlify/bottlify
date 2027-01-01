@@ -383,7 +383,7 @@ export const SETTINGS = {
             + ' was, how many were published and moved how many times, the twenty addresses met'
             + ' most often, and the modules and wasm bytes made and dead, by what the regions died'
             + ' of (`made-log.js`). `"rows"`: each region made here with its time as well,'
-            + ' megabytes for a game.' },
+            + ' and what was interpreted from where, megabytes for a game.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
