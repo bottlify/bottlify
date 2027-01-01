@@ -56,8 +56,9 @@ Rust checks the complete access against room, memory size, overflow and overlap 
 the directory, every live context and every reserved immediate record in it. The grant
 protects all other places. A null destination suppresses the write. A positive result
 is the number of components written.
-Integer64 writes two words per component. No i64 crosses the call boundary. Other GL
-calls return zero except IsEnabled and GetError.
+Integer64 writes two words per component. No i64 crosses the call boundary. Setters
+return zero. Predicates, GetError, list generation, framebuffer status and fence calls
+return their GL answers directly. Bulk name generation returns the number written.
 
 A GL error sets only the first pending error. GetError consumes it even inside Begin, as in
 the reference. Negative answers require action by the caller before continuing.
@@ -69,6 +70,9 @@ the reference. Negative answers require action by the caller before continuing.
 | -3 | Unsupported operation |
 | -5 | Short glArrayElement input. Ask arrayElementBytes for the total |
 | -9, -10, -11 | A fixed vector needs 1, 2 or 3 input bytes respectively |
+| -13 | Fixed storage, serial numbers or playback budget exhausted |
+| -14 | Supply a nanosecond sample with queryClock and retry |
+| -15 | A query result or fence needs the device owner |
 | Other negative answers | The magnitude gives the total grant required in bytes |
 
 ### Immediate mode ABI
@@ -78,7 +82,7 @@ as on `owner.kernel`. Both tables use one context number and error flag. Direct 
 callers prepend the root word to context calls. All addresses below are absolute byte
 addresses split into low and high words. Room is a nonnegative i32 in bytes. Use fresh
 places from contextBytes() and directoryBytes(). The original context prefix is unchanged.
-The directory version distinguishes contexts with the appended immediate state and stacks.
+The directory version distinguishes the larger contexts and their stacks.
 
 1. Call `glBegin(id, mode)` with POINTS through POLYGON. Only one primitive per context
    can be open. A nested Begin and a stray End raise INVALID_OPERATION. An ordinary
@@ -191,7 +195,12 @@ Between those calls, invoke `probeRotation(root, cosA, cosB, sinC)` once. Comput
 radian argument as `degrees * Math.PI / 180` in that order. The three angles in degrees
 are 55.43773247860372, -420.7405660673976 and 11311962.003819644. A zero status means
 the probe was recorded. An omitted or unmatched probe leaves rotations unsupported.
-The directory layout is 0x474c4403. Always use `directoryBytes()` for placement.
+The directory layout is 0x474c4404. The context prefix still reports 0x474c4303.
+Both sizes changed. Use `directoryBytes()` and `contextBytes()` and eight-byte alignment.
+Recreate all places together. For diagnostics, `contextGroupOffset()` supplies the byte
+offset of the current u32 share-group slot within a context. The cold owner exposes it
+as `groupOffset`. Read it only on a live context. Other offsets beyond the prefix are
+private to Rust.
 
 Both profiles keep ordinary GL validation, including Begin and core restrictions.
 Otherwise glRotatef, glRotated and glRotatefv on an unmatched profile return -3 before
@@ -204,6 +213,111 @@ It reports the loss through the optional `report(operation, status)` and throws.
 -3 with the output untouched. The public entry reports that failure by pname and throws.
 A 32-bit integer query follows the reference's ToInt32 conversion and writes zero for each
 nonfinite component. No call continues in a JS implementation.
+
+### Object and display-list ABI
+
+`owner.objects` adds a third table to the existing owner. All three tables share the same
+context number, pending error and immediate reservation. The JS entry selects fixed signatures
+at setup. Only Rust owns the names, links, saved rows, commands and completion state.
+
+- `shareLists(source, destination)` returns one for success, including an existing common
+  group. Self-sharing and replacing a used group return zero. Unused reservations in the
+  abandoned group disappear with its last context. `copyAttribs(source, destination, mask)`
+  applies the server push/pop field selection, including current values and all texture
+  units. It leaves the stacks and client bindings alone. A live id is required at both ends.
+- Use `glGenTextures(id, count, lo, hi, room)` and the same tail for other Gen, Create
+  and Delete vectors. CreateTextures and CreateQueries take a target before count.
+  Supply a contiguous unaligned little-endian u32 vector. A positive generation count
+  requires output space. The caller retains the names. Delete consumes a read grant.
+  Use the ARB spelling for Gen, Bind, Delete and IsBuffer. As in the JS reference, deleting
+  an unbound buffer reservation leaves it reserved. Deleting a texture reservation frees it.
+  `glAreTexturesResident` takes the count, the names grant and a separate byte output grant.
+- A texture takes its target on first bind or creation. There are eleven targets on each
+  of sixteen units. BindTextureUnit with zero clears every target of that unit. Sampler
+  bindings are independent of TEXTURE_BIT. Deletion affects the deleting context's live
+  bindings. Saved texture names and client pointers can be restored after deletion.
+  A framebuffer attachment keeps the identity and original number of its image. A deleted
+  renderbuffer or framebuffer retained by another binding survives public name reuse.
+- `glBindTextures` and `glBindSamplers` take first, count and a name grant after id.
+  BindBuffersBase and BindBuffersRange also prepend target. Base uses u32 names. Range
+  takes packed 20-byte rows of name, signed 64-bit offset and signed 64-bit size. For
+  `glBindBufferRange` pass target, index, name, offsetLo, offsetHi, sizeLo, sizeHi.
+  The four indexed buffer tables have 24 uniform, 4 transform feedback, 8 shader storage
+  and 1 atomic counter point. Indexed getters take pname, index and an output grant.
+  A deleted object cannot reappear at an indexed point through reuse of its number.
+- VAOs and queries belong to a context. Lists, textures, buffers, framebuffers,
+  renderbuffers, samplers and fences belong to the group. VAOs save the element binding,
+  conventional and generic enables and pointers, formats and all sixteen binding points.
+  Client pushes also save the array buffer, active client unit and LockArraysEXT range.
+  The generic pointer calls use lo, hi for the final pointer. BindVertexBuffer takes
+  index, name, offsetLo, offsetHi, stride. BindVertexBuffers takes first, count and
+  packed 16-byte rows of name, signed 64-bit offset and stride. A null multibind vector
+  unbinds the range. A bad GL entry leaves its point alone and allows later entries
+  to bind. A bad host grant refuses the entire vector before changing any point.
+- Framebuffer and renderbuffer binds have core and EXT spellings. Storage records
+  dimensions, format and sample count. Use the bound attachment, storage, read and draw
+  calls, CheckFramebufferStatus, CheckNamedFramebufferStatus and the bound or named
+  default parameter calls. `glDrawBuffers(id, count, lo, hi, room)` takes up to four
+  u32 selectors. The COLOR_BUFFER_BIT and PIXEL_MODE_BIT stacks restore the published
+  draw and read values. A later framebuffer publication reads the object's selectors.
+  Window attachment answers use the attached pixel format. No pixels are allocated.
+
+#### Lists and stream publication
+
+`glGenLists(id, count)` reserves consecutive empty lists and returns the first name.
+Use NewList, EndList, IsList, DeleteLists, ListBase and CallList with the ordinary GL
+arguments after id. A replacement becomes visible at EndList. Releasing a compiling
+context discards its unfinished definition. Undefined lists and calls beyond 64 levels
+are ignored. The JS reference also records nested calls executed in COMPILE_AND_EXECUTE.
+Consequently one nested point draw can produce two records on later playback.
+
+`glCallLists(id, count, type, lo, hi, room)` reads signed and unsigned 8, 16 and 32-bit
+integers, floats or the big-endian GL_2_BYTES through GL_4_BYTES groups. An unknown
+type is ignored as at the DLL entry. Each invocation samples LIST_BASE once. The tape
+stores offsets, matrix elements, parameters, selectors and immediate values by value.
+ArrayElement expands the enabled client values when recorded. Client state, object
+creation and deletion, buffer and VAO binds, and getters execute during compilation.
+The scalar dispatch in `commands!` and the special commands in `lib.rs` define the
+supported replay set. BindTexture, ListBase, vertex attribute divisor, server stacks,
+matrices, lighting, current attributes, Begin/End and draw/read selectors participate.
+The reference also records FramebufferTextureLayer. Its 1D, 2D and 3D siblings use
+the immediate framebufferTexture entry. The 3D spelling ignores the slice argument
+as exports-later.js does and rejects a 3D image target with INVALID_OPERATION.
+
+Use the existing reserveImmediate grant for the entire expansion. Rust first interprets
+on directory work rows with a private copy of the object table, counting output and any
+new commands. Both work rows are cleared before return. On a shortage the negative
+answer gives the full required stream size. Increase the grant and repeat the same call.
+No partial records, stored commands, error changes or live state survive a refusal.
+After a successful CallList or CallLists, `listBytes(id)` counts the complete records
+at the grant start. Walk by header word 1. An open primitive can continue in the tail.
+If no records finished, the grant remains with the context. A completed stream outside
+Begin releases it. Only the owner may publish these bytes and manage their lifetime.
+
+The directory has 4095 usable object rows including groups, reservations and attachment
+points, 256 nondefault VAO rows and 8192 command rows. A CallLists sequence takes one row
+per offset, at least one. Playback stops at 1048576 visited commands per outer call.
+These limits and 32-bit serial exhaustion are host refusals. Freeing objects or replacing
+lists can recover storage. Serial exhaustion requires a fresh owner.
+
+#### Queries and fences
+
+The no-device path follows context-queries.js and context-sync.js. Occlusion uses the
+viewport area with a minimum of one, boolean occlusion returns one, primitive counts
+finish at zero and fences start signalled. For timestamp and elapsed queries provide
+`queryClock(id, lo, hi)` before each operation that needs time. One sample is consumed
+on success. The numeric precision of counters and offsets follows JS Number.
+
+Select `deviceQueries(id)` before measuring to defer stream-zero completions. Read
+`queryIssue(id)` after EndQuery or QueryCounter. Use `completeQuery(id, issue, lo, hi)`
+for the measured count. It returns one only for an outstanding incarnation. A second
+completion, stale issue or deleted query returns zero. Deleting an active stream-zero
+query advances the issue sequence. RESULT_NO_WAIT leaves the destination alone while
+pending. RESULT returns -15. GetQueryObject uses the four GL suffixes with the output
+grant after name and pname. GetSynciv takes sync, pname and a single value grant.
+Both waits take sync, flags and timeoutLo, timeoutHi. An unsignalled fence can be polled
+with zero flags and timeout. `signalSync(id, sync)` completes it once. Device completion
+and clock inputs are numeric ABI entries. Neither path invokes the browser.
 
 ## Implemented
 
@@ -240,27 +354,36 @@ nonfinite component. No call continues in a JS implementation.
   axis with nonfinite radians or magnitude above 524288 radians also stops with -3.
 - Converting nonfinite values to integer64. The JS export throws RangeError before its
   guest write. Rust refuses the whole query as unsupported, including mixed vectors.
-- Next, display lists need owned argument bytes, compile and execute modes, replay and
-  nesting limits. Object namespaces then need context and share-group ownership, generation,
-  binding, deletion and reuse for textures, buffers, VAOs, framebuffers, samplers and queries.
-- WGL selection and sharing, runtime reporting, framebuffer and program validation,
-  scene and object snapshots, command-ring publication, replay and GPU submission.
+- WGL handle selection, current-thread checks, last-error mapping, runtime reporting,
+  scene and resource snapshots, command-ring publication, renderer replay and GPU submission.
   The immediate record can be assembled without a drawable. It carries no draw state.
-- DrawArrays, DrawElements, buffer-backed arrays, discontiguous readable grants, generic
-  pointer setters, divisors, indexed bindings and instancing. Translation and lifetime of
-  guest addresses belong to the caller. A translated address is what pointer queries return.
+- Pixel phase needs texture and sampler parameters, environments, generation planes,
+  levels, immutable stores and views, image units, compression and format conversion,
+  transfers, pack/unpack buffers, mipmaps, renderbuffer backing, clears, blits, readback
+  and attachment validation against real image levels. A texture has no defined level
+  here, so attaching one gives INCOMPLETE_ATTACHMENT. No texture pixels or pixel commands
+  are retained by a list yet.
+- Program phase needs shader and program namespaces, ARB programs, compilation and linking,
+  uniforms, attribute locations and shader inputs, blocks, pipelines, transform feedback,
+  draw validation and program snapshots. Generic current values and vertex formats alone
+  do not execute a shader.
+- Buffer stores, mapping and copies, DrawArrays, DrawElements, buffer-backed ArrayElement
+  (returns -3), discontiguous grants, instanced and indirect draws, remaining DSA forms
+  and EXT aliases. Guest address translation and lifetime belong to the caller. Pointer
+  queries give the translated address. Multibind row packing needs a guest-side producer.
 - Applying lighting and colour material, evaluators and pixel maps, derived draw matrices,
   remaining setters, indexed state and queries, strings and debug callbacks.
-- Textures beyond unit selection and enables, transfers, programs, shader state, debug
-  logs, queries and synchronisation.
-  Their initial answers apply only until the first unsupported operation, which stops here.
-- Attribute data for the above parts and copying attributes between contexts. The stacks
-  cover the mutable state listed above. No GPU calls arise in these entries.
+- Query buffer writes, drawing under a condition, poll-triggered replay, GPU counters,
+  asynchronous waits, flush, deadlines, cancellation and waits surviving sync deletion.
+  A positive pending wait needs a host decision. Retrying after signalling observes
+  ALREADY_SIGNALED. The DLL length output of GetSynciv needs an adapter.
+- Recording, copying, stack restoration and deletion effects for the missing operations
+  above. Unsupported operations must stop at the owner. No JS fallback or runtime switch.
 
 ## Gate
 
 Central runner only. Regenerate glContext for both widths with rustc 1.100.1 before
-running the five integration files with the installed Cellar. Run one test at a time
+running the six integration files with the installed Cellar. Run one test at a time
 across both machines, outside measurements. The VM lock alone cannot coordinate hosts.
 
 ```sh
@@ -282,8 +405,10 @@ five version/profile settings and interleaves three contexts for each of 24 seed
 test uses actual shared memory above 4 GiB, with a different live output at the low address.
 The DLL gate calls OPENGL32 handlers for low-byte booleans, signed zero and nonfinite
 values, both matrix widths, lights, materials, fog and clip planes. The lifetime gate
-verifies actual placement reuse and retained calls after release. The matrix gate walks
-every stack and runs 16 further seeds of 300 turns on three contexts. It retries every
+verifies actual placement reuse and retained calls after release. The matrix gate checks
+the initial and reissued group slots and compares every byte after the 16-byte context
+prefix against the pristine payload. It also checks that the peer stays unchanged.
+It walks every stack and runs 16 further seeds of 300 turns on three contexts. It retries every
 short grant length on all eight matrix loads and multiplies. It checks full matrices for
 20,000 random angles and axes at both scalar precisions, plus a double sweep near quadrants
 and at large angles. Unmatched hosts must report every refusal. The gate also injects the
@@ -298,3 +423,22 @@ record relocation, a short End, short inputs, aliasing and invalid state. A five
 QUAD_STRIP retries End with 1015 bytes, then succeeds with 1016 bytes both in place and
 after a move. The fifth vertex stays in the record but only the first four form triangles.
 No GPU is needed.
+
+`objects.itest.js` is the separate wave 4 gate. It needs freshly generated bytes on
+both widths and the central registry flags `-Zmerge-functions=disabled -Cjump-tables=no`.
+It runs twelve seeded two-context programs per width plus targeted namespace, VAO,
+framebuffer, query, sync and list cases. The oracle is createGlContext with its own
+guest port and the actual drawImmediate pieces. No GPU or clock synchronisation is needed.
+Known clock samples check elapsed time across a low-word carry and timestamp bytes.
+The device query case feeds countTold on
+the JS side. Both widths exercise unaligned grants. The memory64 run reaches real memory
+above 4 GiB while guarding the allocation at the same low word. Refusals are repeated
+with snapshots of the entire directory, calling context and guest area. Each recording
+context gets a separate 8192-byte window. The alias case snapshots both contexts, tries
+exact and one-byte overlaps while grants are live and retries after End releases them.
+The capture also checks that the last context in the group releases buffer 41 exactly once.
+
+Two mutations for the central runner, each with a fresh build, are to lower the cutoff
+in `invoke` from 64 to 63 (the translation of recursive list 5 changes), and to skip
+`detach_bound` for TEX in `delete` (the bound framebuffer still names the deleted array
+texture). Neither mutation is part of the source.

@@ -357,6 +357,14 @@ for (const reserve of [0, HIGH])
         const state = new Uint8Array(buffer, base, bytes);
         const peer = new Uint8Array(buffer, foreign, bytes);
         const peerBefore = peer.slice();
+        // Only groups have been allocated. The peer holds slot one throughout this test.
+        const group = owner.groupOffset;
+        const pristine = state.slice();
+        assert.equal(new DataView(peerBefore.buffer).getUint32(group, true), 1);
+        assert.equal(new DataView(pristine.buffer).getUint32(group, true), 2);
+        const expected = peerBefore.slice();
+        new DataView(expected.buffer).setUint32(group, 2, true);
+        assert.deepEqual(pristine.slice(16), expected.slice(16));
         const view = new DataView(buffer, reserve + out, 144);
         const hi = reserve ? 1 : 0;
         const input = new Uint8Array(buffer, reserve + out, 144);
@@ -477,7 +485,13 @@ for (const reserve of [0, HIGH])
         assert.equal(gl.glLoadMatrixd(id, out + 3, hi, 128), -1);
         assert.equal(gl.glPushMatrix(id), -1);
         assert.equal(gl.matrixVersion(next), 0);
-        assert.deepEqual(state.slice(16), peer.slice(16));
+        // Each intervening allocation takes the lowest free group even if Cellar
+        // returns a different physical place. Check the entire payload including that word.
+        assert.deepEqual(peer, peerBefore);
+        const nextGroup = 2 + held.length;
+        assert.equal(new DataView(buffer, base, bytes).getUint32(group, true), nextGroup);
+        new DataView(pristine.buffer).setUint32(group, nextGroup, true);
+        assert.deepEqual(state.slice(16), pristine.slice(16));
         held.forEach(owner.give);
         owner.give(next);
         owner.give(other);

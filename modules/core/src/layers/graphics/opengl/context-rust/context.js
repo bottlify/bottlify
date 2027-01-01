@@ -16,8 +16,11 @@ import { GL_CONTEXT_32, GL_CONTEXT_64 } from './context.bytes.js';
 /** @type {Record<number, string>} */
 const REASONS = {
     [-1]: 'invalid context', [-2]: 'invalid output or input span', [-3]: 'unsupported call',
-    [-5]: 'short client arrays', [-9]: 'need 1 input byte', [-10]: 'need 2 input bytes',
+    [-5]: 'short client arrays',
+    [-9]: 'need 1 input byte', [-10]: 'need 2 input bytes',
     [-11]: 'need 3 input bytes',
+    [-13]: 'object or list capacity exhausted', [-14]: 'query needs a clock sample',
+    [-15]: 'device completion pending',
 };
 
 /** @param {number} answer  negative for a host refusal, GL errors stay in the context */
@@ -34,6 +37,9 @@ export function checked(answer){
 /** @param {number} value */
 const count = value=>Number.isInteger(value) && value >= 0 && value <= 0x7fffffff;
 
+/** @param {number} value */
+const signed = value=>Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff;
+
 /** Both signed and unsigned spellings of a word are valid. @param {number} value */
 const isAddressWord = value=>Number.isInteger(value) && value >= -0x80000000 && value <= 0xffffffff;
 
@@ -44,6 +50,91 @@ const grant = (lo, hi, room)=>isAddressWord(lo) && isAddressWord(hi) && count(ro
 const IMMEDIATE = new RegExp('^gl(Vertex|Color[34P]|SecondaryColor|Normal|TexCoord|MultiTexCoord'
     + '|EdgeFlag|Index|FogCoord|Rect|ProvokingVertex|ArrayElement|InterleavedArrays'
     + '|GetVertexAttrib|GetPointerv)');
+
+const OBJECT = new RegExp('^(shareLists|copyAttribs|listBytes|queryClock|deviceQueries|queryIssue'
+    + '|completeQuery|signalSync|gl(Gen|Delete|Create|Bind|Is(?!Enabled)|AreTexturesResident'
+    + '|NewList|EndList|CallList|ListBase|BeginQuery|EndQuery|QueryCounter|BeginConditional'
+    + '|EndConditional|FenceSync|ClientWaitSync|WaitSync|VertexArrayElementBuffer|Framebuffer'
+    + '|VertexAttrib([IL]?(Pointer|Format)|Binding|Divisor)|VertexBindingDivisor'
+    + '|(Enable|Disable)VertexAttribArray|LockArraysEXT|UnlockArraysEXT'
+    + '|Renderbuffer|NamedFramebuffer|Check(Named)?Framebuffer|DrawBuffer|ReadBuffer'
+    + '|Get(Query|Sync|(Named)?Framebuffer|Renderbuffer|VertexArray|[A-Za-z0-9]+i_v)))');
+
+/** Select a fixed signature once, including the grants that replace pointers.
+ * @param {string} name @param {(...args: number[]) => number} entry @returns {Kernel[string]} */
+function objectEntry(name, entry){
+    if (name === 'glAreTexturesResident')
+    {
+        return (root, id, n, a, b, l, x, y, m)=>signed(n) && grant(a, b, l) && grant(x, y, m)
+            ? entry(root, id, n, a, b, l, x, y, m) : -2;
+    }
+    if (name === 'glGenLists')
+    {
+        return (root, id, n)=>signed(n) ? entry(root, id, n) : -2;
+    }
+    if (name === 'glDeleteLists' || name === 'glLockArraysEXT')
+    {
+        return (root, id, first, n)=>signed(n) ? entry(root, id, first, n) : -2;
+    }
+    if (/^gl(Gen|Delete(?!Sync)|Create|Get|CallLists|DrawBuffers)/.test(name)
+        || /^glBind(Textures|Samplers|(Vertex)?Buffers)/.test(name))
+    {
+        const get = name.startsWith('glGet');
+        const offsets = name === 'glCallLists';
+        if (entry.length === 6)
+        {
+            return (root, id, a, lo, hi, n)=>(get || signed(a)) && grant(lo, hi, n)
+                ? entry(root, id, a, lo, hi, n) : -2;
+        }
+        if (entry.length === 7)
+        {
+            return (root, id, a, b, lo, hi, n)=>(get || signed(offsets ? a : b))
+                && grant(lo, hi, n) ? entry(root, id, a, b, lo, hi, n) : -2;
+        }
+        return (root, id, a, b, c, lo, hi, n)=>(get || signed(c)) && grant(lo, hi, n)
+            ? entry(root, id, a, b, c, lo, hi, n) : -2;
+    }
+    if (name === 'shareLists' || name === 'copyAttribs')
+    {
+        return (root, id, other, mask)=>count(other) ? entry(root, id, other, mask) : -1;
+    }
+    if (name === 'glVertexAttribPointerARB')
+    {
+        return (root, id, a, b, c, d, e, lo, hi)=>isAddressWord(lo) && isAddressWord(hi)
+            ? entry(root, id, a, b, c, d, e, lo, hi) : -2;
+    }
+    if (name === 'glVertexAttribIPointer' || name === 'glVertexAttribLPointer')
+    {
+        return (root, id, a, b, c, d, lo, hi)=>isAddressWord(lo) && isAddressWord(hi)
+            ? entry(root, id, a, b, c, d, lo, hi) : -2;
+    }
+    if (name === 'glBindVertexBuffer')
+    {
+        return (root, id, a, b, lo, hi, stride)=>isAddressWord(lo) && isAddressWord(hi)
+            ? entry(root, id, a, b, lo, hi, stride) : -2;
+    }
+    if (name === 'glBindBufferRange')
+    {
+        return (root, id, a, b, c, x, y, z, w)=>isAddressWord(x) && isAddressWord(y)
+            && isAddressWord(z) && isAddressWord(w) ? entry(root, id, a, b, c, x, y, z, w) : -2;
+    }
+    if (name === 'queryClock')
+    {
+        return (root, id, lo, hi)=>isAddressWord(lo) && isAddressWord(hi)
+            ? entry(root, id, lo, hi) : -2;
+    }
+    if (name === 'completeQuery')
+    {
+        return (root, id, issue, lo, hi)=>count(issue) && isAddressWord(lo) && isAddressWord(hi)
+            ? entry(root, id, issue, lo, hi) : -2;
+    }
+    if (name === 'glClientWaitSync' || name === 'glWaitSync')
+    {
+        return (root, id, sync, flags, lo, hi)=>isAddressWord(lo) && isAddressWord(hi)
+            ? entry(root, id, sync, flags, lo, hi) : -2;
+    }
+    return entry;
+}
 
 /** @param {Run} run @param {number} bytes */
 function place(run, bytes){
@@ -87,9 +178,18 @@ export function openGlContexts(run, report){
     const kernel = {};
     /** @type {Kernel} */
     const immediate = {};
+    /** @type {Kernel} */
+    const objects = {};
     for (const [name, entry] of Object.entries(raw))
     {
-        if (name === 'arrayElementBytes' || name === 'reserveImmediate' || IMMEDIATE.test(name))
+        if (OBJECT.test(name))
+        {
+            const invoke = objectEntry(name, entry);
+            objects[name] = (id, a, b, c, d, e, f, g)=>root && count(id)
+                ? invoke(root, id, a, b, c, d, e, f, g) : -1;
+        }
+        else if (name === 'arrayElementBytes' || name === 'reserveImmediate'
+            || IMMEDIATE.test(name))
         {
             // Select the signature once. A pointer setter stores an address only.
             if (/^glRect[dfis]v$/.test(name))
@@ -216,6 +316,7 @@ export function openGlContexts(run, report){
     return {
         kernel,
         immediate,
+        objects,
         immediateLayout: raw.immediateLayout(),
         immediateHeader: raw.immediateHeader(),
         immediateStride: raw.immediateStride(),
@@ -225,6 +326,7 @@ export function openGlContexts(run, report){
         },
         bytes,
         layout: raw.contextLayout(),
+        groupOffset: raw.contextGroupOffset(),
         /** @param {number} operation  a missing entry point's number */
         unsupported(operation){
             return refused(operation, raw.unsupported());
