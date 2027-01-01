@@ -99,7 +99,8 @@ async function program(device, nine){
 /**
  * Plays a run from its memory to its end: what is left to hold on to of it.
  *
- * @param {(root: (api: 'd3d8' | 'd3d9', create: any) => any) => Promise<void>} play @param {boolean} rust
+ * @param {(root: (api: 'd3d8' | 'd3d9', create: any) => any) => Promise<void>} play
+ * @param {boolean} rust
  */
 async function run(play, rust){
     const over = await lendingOver(4 << 20, 0x10000, 3);
