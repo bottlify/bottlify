@@ -1891,7 +1891,7 @@ test('every buffer has IKsPropertySet, which has no property set to offer', ()=>
     const support = 0x1f00;
     f.memory.writeMemory(support, Uint8Array.of(0xff, 0xff, 0xff, 0xff));
     const querySupport = record.methods[5].invoke;
-    assert.equal(querySupport(adapter.api ?? adapter, [0x1f10, 0, support]) >>> 0, 0x80070490);
+    assert.equal(querySupport(adapter, [0x1f10, 0, support]) >>> 0, 0x80070490);
     assert.equal(f.memory.u32(support), 0, 'the caller\'s flags are cleared');
 });
 
@@ -2523,7 +2523,7 @@ test('SetFX makes each effect through COM, gives it the buffer\'s format and run
             'a frame of 8-bit mono going in, a byte coming out');
 
         // The program's samples, then Play: told once, then run in place on a copy.
-        const record = [...f.dsound.awakeBuffers()].find((/** @type {any} */ b)=>!b.primary);
+        const record = f.dsound.buffers().find((/** @type {any} */ b)=>!b.primary);
         f.memory.bytes.fill(0x11, record.address, record.address + 64);
         assert.equal(await f.bridge.call(pointer, 'Play', [0, 0, 0]), DS_OK);
         assert.equal(effect.calls.filter(name=>name === 'Discontinuity').length, 1);
