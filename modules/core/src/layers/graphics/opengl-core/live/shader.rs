@@ -749,6 +749,10 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         add!(self, "diagnostic(off,derivative_uniformity);\n");
         let program = self.language()?;
         let program = program.as_ref();
+        if program.is_some_and(|one| one.compute.is_some()) {
+            self.language_compute(program?)?;
+            return self.declare(program);
+        }
         let glsl_v = program.is_some_and(|one| one.vertex.is_some());
         let glsl_f = program.is_some_and(|one| one.fragment.is_some());
         let whole = program.filter(|one| one.whole());
@@ -1308,6 +1312,11 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             add!(self, ")");
         }
         add!(self, ";}\n");
+        self.declare(program)
+    }
+
+    /// The uniforms and the textures, by what was read.
+    fn declare(&mut self, program: Option<&Language>) -> Option<()> {
         let head = core::mem::take(&mut self.head);
         if head.is_empty() {
             add!(self, "@group(0) @binding(0) var<uniform> u:array<vec4f,", self.count, ">;\n");

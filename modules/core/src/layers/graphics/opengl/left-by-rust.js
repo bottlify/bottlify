@@ -35,8 +35,7 @@ export const leftTooLate = what=>void late.set(what, (late.get(what) ?? 0) + 1);
 export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
 
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
-const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
-    ['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
+const WHOLE = /** @type {const} */ ([['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
     ['feedback', 'transform feedback']]);
 
 /**

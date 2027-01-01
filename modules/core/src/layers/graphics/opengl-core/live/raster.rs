@@ -1032,6 +1032,8 @@ pub extern "C" fn bitmap_move(s: &mut State, w: i32, h: i32, dx: f64, dy: f64) -
 // independent shader and already clipped window-space rectangles.
 pub(super) const PIXELS: u32 = 512;
 pub(super) const COPY_PIXELS: u32 = 1024;
+/// No draw at all: a compute program's.
+pub(super) const COMPUTES: u32 = 2048;
 
 pub(super) fn pixel_plan(s: &mut State) {
     prepare_fragment(s);

@@ -129,6 +129,8 @@ pub struct Sampler {
     pub uniform: usize,
     pub element: u32,
     pub texture: Texture,
+    /// The unit its layout gives it.
+    pub binding: Option<u32>,
 }
 
 /// An element of an image uniform.
@@ -982,24 +984,25 @@ impl Program {
                 let sampler = samplers.len() as u32;
                 // A subroutine uniform's type is void: it takes a location and no word.
                 let element = if ty.holds_opaque() { 1 } else { ty.components() as u32 };
+                let none = Qualifiers::default();
+                let q = symbol.qualifiers.as_ref().unwrap_or(&none);
+                let binding = q.layout.number("binding");
                 match ty {
                     Type::Sampler(texture) => samplers.extend((0..size).map(|element| Sampler {
                         uniform,
                         element,
                         texture: *texture,
+                        binding: binding.map(|first| first + element),
                     })),
                     Type::Image(texture) => {
-                        let none = Qualifiers::default();
-                        let q = symbol.qualifiers.as_ref().unwrap_or(&none);
                         let format = q.layout.0.iter().map(|one| &one.0)
                             .find(|word| image_format(word).is_some());
-                        let binding = q.layout.number("binding").unwrap_or(0);
                         images.extend((0..size).map(|element| Image {
                             uniform,
                             element,
                             texture: *texture,
                             format: format.cloned().unwrap_or("".into()),
-                            binding: binding + element,
+                            binding: binding.unwrap_or(0) + element,
                             memory: q.memory,
                         }));
                     }
@@ -1033,10 +1036,15 @@ impl Program {
             });
         }
         self.store_words = words;
-        // An image unit's default is its `layout(binding)`.
+        // An image's or a sampler's default is its `layout(binding)`.
         for image in &self.images {
             let at = self.uniforms[image.uniform].offset + image.element;
             self.defaults.push((at, image.binding));
+        }
+        for sampler in &self.samplers {
+            let Some(unit) = sampler.binding else { continue };
+            let at = self.uniforms[sampler.uniform].offset + sampler.element;
+            self.defaults.push((at, unit));
         }
         if self.samplers.len() > SAMPLERS {
             error!(errors, "too many samplers: {}, at most {SAMPLERS}", self.samplers.len());
