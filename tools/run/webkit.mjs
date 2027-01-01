@@ -47,7 +47,7 @@ import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { diskScript, openDisk } from '../lib/webkit-disk.mjs';
 import { describeOpening, openingOf } from '../lib/run-opening.mjs';
 import { describeCodeRoom, describeMade, describeModuleFlow, describeRegionPace } from '../lib/run-report.mjs';
-import { serveStatic } from '../lib/server.mjs';
+import { BEFORE_WORKERS, serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 
@@ -408,7 +408,7 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
             { prefix: '/dist/', root: dist }],
         receive: [{ path: '/said', file: said, pieces: true }],
         script: (path, code)=>(path.startsWith('/dist/') && path.endsWith('worker.js')
-            ? `import '/sandbox/before.js';${code}` : code) });
+            ? `${BEFORE_WORKERS}${code}` : code) });
     const page = await openPage(`http://127.0.0.1:${server.port}/sandbox/index.html`, home, gc,
         browser, simdInterpreted ? AS_SAFARI : {});
     const machine = watchMachine();

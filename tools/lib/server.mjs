@@ -77,13 +77,16 @@ export function libraries(){
     });
 }
 
+/** What webkit.mjs has each worker of a build begin with. */
+export const BEFORE_WORKERS = 'import \'/sandbox/before.js\';';
+
 /**
  * `code` with every import of a library by its name pointed at the library's
  * served entry.
  *
- * @param {string} code @param {ReturnType<typeof libraries>} served
+ * @param {string} code @param {ReturnType<typeof libraries>} [served]
  */
-function pointedAtLibraries(code, served){
+export function pointedAtLibraries(code, served = libraries()){
     let out = code;
     for (const { name, entry } of served.flatMap(library=>library.entries))
     {

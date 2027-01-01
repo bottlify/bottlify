@@ -17,8 +17,9 @@
  *         [--rows FILE]
  *
  * `--dist` is the build the tab runs, made with names (BOTTLIFY_READABLE=1 npm run build): with
- * it each function has its file, and the table by part is told. DFG's records are weighed by the
- * headers of the system's allocator, so they need `Malloc=1` in the tab's environment. Written
+ * it each function's name is held to the text at its place and has its file, and the table by
+ * part is told; `(name not found)` is one the text there does not declare. DFG's records are
+ * weighed by the headers of the system's allocator, so they need `Malloc=1` in the tab's environment. Written
  * for WebKitGTK 2.52: another build's layout finds no function, which is said and is an error.
  */
 
@@ -26,6 +27,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMain, number, option } from '../lib/common.mjs';
+import { BEFORE_WORKERS, pointedAtLibraries } from '../lib/server.mjs';
 import { blocksIn, classesIn, readProcess, structuresOf } from './webkit-heaps.mjs';
 
 const PAGE = 4096;
@@ -39,12 +41,14 @@ const [A_SEGMENT, DESCRIPTOR, VALUES_AT] = [8, 48, 24];
 const A_VALUE = 9;
 /** The bytes of an exit besides its descriptor and variables, by webkit-holds.mjs over 75,617. */
 const EXIT_BESIDES = 107;
-/** A made file's text stands before the engine's place for a function by what it adds. */
-const [PLACE_BEFORE, PLACE_PAST] = [60, 16000];
+/** The words of an `UnlinkedFunctionExecutable`: past them lies another function's. */
+const SOURCE_WORDS = 12;
 /** More than an exit has variables, a function's own list bytes, and its machine code: what is
  * past that was read off a record being made or let go of, or is not one function's. */
 const [VARIABLES, A_LIST, A_CODE] = [2000, 64 * 1024, 200 * 1024];
 const NAMELESS = '(no name)';
+/** Of a function whose place in the build declares none of its name. */
+const NOT_FOUND = '(name not found)';
 
 /**
  * @typedef {{ heap: string, tier: 'FTL' | 'DFG' | 'Baseline', name: string, at: number,
@@ -219,7 +223,8 @@ export function functionsOf(pages, classes, tables){
         }
         const wordsOf = (/** @type {number} */ from, /** @type {number} */ words)=>
             Array.from({ length: words }, (_, i)=>read.quad(from + 8 + i * 8));
-        return { name: wordsOf(source, 23).map(read.text).findLast(text=>text !== null) ?? NAMELESS,
+        return { name: wordsOf(source, SOURCE_WORDS - 1).map(read.text)
+            .findLast(text=>text !== null) ?? NAMELESS,
             used: wordsOf(made, 29).includes(block), at: read.word(source + 36) };
     };
     /** @type {Row[]} */
@@ -276,35 +281,49 @@ export function functionsOf(pages, classes, tables){
 }
 
 /**
- * Finds a function's file in a build made with names. The engine's place falls short of the
- * text's by what the build's head adds, so of the declarations of the name just past it the
- * nearest is taken, and the file is the comment the bundler left above it.
+ * Names a function by the build's own text, which the engine's name is held to: its place is where
+ * its parameters begin, so what stands there is its declaration or the name is another's. The file
+ * is the comment the bundler left above it.
  *
- * @param {string[]} texts  the build's scripts
- * @returns {(row: { name: string, at: number }) => string | undefined}
+ * @param {string[]} texts  the build's scripts as the tab was given them (`asServed`)
+ * @returns {(row: { name: string, at: number }) => { name: string, file?: string }}
  */
 export function placerOf(texts){
     const files = texts.map(text=>({ text, marks: [...text.matchAll(
         /^\s*\/\/ ([\w@.-]*\/[\w@./:-]*\.js)(?:#\d+)?$/gm)] }));
-    /** @type {Map<string, { at: number, file: string | undefined }[]>} */
-    const known = new Map();
-    const declared = (/** @type {string} */ name)=>{
-        const quoted = name.replace(/[$#]/g, '\\$&');
-        return files.flatMap(({ text, marks })=>
-            [...text.matchAll(new RegExp(`(?<![\\w$.#])${quoted}(?: = |: |\\()`, 'g'))]
-                .map(({ index })=>({ at: index,
-                    file: marks.findLast(mark=>mark.index < index)?.[1] })));
-    };
     return ({ name, at })=>{
-        if (!/^[\w$#]+$/.test(name) || at === 0)
+        if (name === NAMELESS)
         {
-            return undefined;
+            return { name };
         }
-        const all = known.get(name) ?? declared(name);
-        known.set(name, all);
-        return all.filter(one=>one.at > at - PLACE_BEFORE && one.at < at + PLACE_PAST)
-            .sort((a, b)=>a.at - b.at)[0]?.file;
+        const met = new Set();
+        for (const { text, marks } of files)
+        {
+            const before = text[at] === '(' ? text.slice(Math.max(0, at - 200), at) : '';
+            const declared = /([\w$#]+)(?:\s*[=:]\s*|\s*)(?:async\s*)?(?:function\s*\*?\s*)?$/
+                .exec(before)?.[1];
+            if (declared === name)
+            {
+                met.add(marks.findLast(mark=>mark.index < at)?.[1]);
+            }
+        }
+        // Two scripts may declare it at one place: a worker's copy of a page's file.
+        const [file] = met;
+        return met.size === 0 ? { name: NOT_FOUND } : { name, file: met.size === 1 ? file
+            : undefined };
     };
+}
+
+/**
+ * A build's script as tabs are given it: as it is, and as this tree's server hands it out, with the
+ * libraries' names replaced by their paths (in comments too) and a worker's first import before it.
+ *
+ * @param {string} name @param {string} text
+ */
+export function asServed(name, text){
+    const pointed = pointedAtLibraries(text);
+    return [...new Set([text, pointed, ...name.endsWith('worker.js')
+        ? [`${BEFORE_WORKERS}${pointed}`] : []])];
 }
 
 /** The part of the project a file is of: a layer's own folder, else the first two. */
@@ -389,9 +408,10 @@ function main(){
     }
     if (dist !== undefined)
     {
-        const fileOf = placerOf(readdirSync(dist, { recursive: true, encoding: 'utf8' })
-            .filter(name=>name.endsWith('.js')).map(name=>readFileSync(join(dist, name), 'utf8')));
-        rows.forEach(row=>row.file = fileOf(row));
+        const placed = placerOf(readdirSync(dist, { recursive: true, encoding: 'utf8' })
+            .filter(name=>name.endsWith('.js'))
+            .flatMap(name=>asServed(name, readFileSync(join(dist, name), 'utf8'))));
+        rows.forEach(row=>Object.assign(row, placed(row)));
     }
     const file = option(args, '--rows');
     if (file !== undefined)
