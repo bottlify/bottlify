@@ -24,15 +24,22 @@ import { ownLibrary, rustCompiler } from '../../../tools/lib/rust-wasm.mjs';
 
 const ROOT = fileURLToPath(new URL('../src/layers/graphics/d3d10-core/', import.meta.url));
 const MODULE = join(ROOT, 'd3d10.wasm');
+/** What the module is built from: its own folder, and the body every shader front end shares. */
+const FOLDERS = Object.freeze(['d3d10-core', 'shader-core']);
 /** The custom section the digest is in. */
 export const SOURCES = 'sources';
 
 /** The SHA-256 of what the module is built from, as a text. */
 export function sourceDigest(){
     const digest = createHash('sha256');
-    readdirSync(ROOT, { recursive: true, encoding: 'utf8' }).filter(name=>/\.(rs|wgsl)$/.test(name))
-        .map(name=>name.replaceAll('\\', '/')).sort()
-        .forEach(name=>digest.update(`${name}\0`).update(readFileSync(join(ROOT, name))));
+    for (const folder of FOLDERS)
+    {
+        const at = join(ROOT, '..', folder);
+        readdirSync(at, { recursive: true, encoding: 'utf8' })
+            .filter(name=>/\.(rs|wgsl)$/.test(name)).map(name=>name.replaceAll('\\', '/')).sort()
+            .forEach(name=>digest.update(`${folder}/${name}\0`)
+                .update(readFileSync(join(at, name))));
+    }
     return digest.digest('hex');
 }
 
