@@ -19,6 +19,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
 /** Each fixture and its command line's arguments. */
 const FIXTURES = /** @type {[string, string][]} */ ([['win64', ' one two'], ['seh64', ''],
@@ -26,13 +27,15 @@ const FIXTURES = /** @type {[string, string][]} */ ([['win64', ' one two'], ['se
 
 /**
  * @param {string} name @param {string} args @param {number} cores
+ * @param {boolean} [fixed]  an image that may not be moved from past 4 GiB
  * @returns {Promise<{ code: number, text: string, slices: number }>}
  */
-async function run(name, args, cores){
+async function run(name, args, cores, fixed = false){
+    const file = new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
+        import.meta.url)));
     const app = await createApp({
         windows: 'auto',
-        executable: new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
-            import.meta.url))),
+        executable: fixed ? fixedPastFourGiB(file) : file,
         commandLine: `"C:\\${name}.exe"${args}`, cpu: { cores },
     });
     try
@@ -53,19 +56,21 @@ async function run(name, args, cores){
     }
 }
 
-for (const [name, args] of FIXTURES)
+for (const [name, args, fixed] of FIXTURES.flatMap(([one, its])=>
+    /** @type {[string, string, boolean][]} */ ([[one, its, false], [one, its, true]])))
 {
-    test(`${name}.exe answers on three executors what it answers on one`, { timeout: 600_000 },
-        async()=>{
-            const one = await run(name, args, 1);
-            const three = await run(name, args, 3);
-            assert.doesNotMatch(three.text, /FAILED/, three.text);
-            assert.equal(three.code, one.code);
-            // A line that names a thread's id or an address is the run's own.
-            const lines = (/** @type {string} */ text)=>text.split('\n')
-                .map(line=>line.replace(/0x[0-9a-f]+|\b\d{3,}\b/gi, '#'));
-            assert.deepEqual(lines(three.text), lines(one.text));
-        });
+    test(`${name}.exe${fixed ? ', not to be moved from past 4 GiB,' : ''}`
+        + ' answers on three executors what it answers on one', { timeout: 600_000 },
+    async()=>{
+        const one = await run(name, args, 1, fixed);
+        const three = await run(name, args, 3, fixed);
+        assert.doesNotMatch(three.text, /FAILED/, three.text);
+        assert.equal(three.code, one.code);
+        // A line that names a thread's id or an address is the run's own.
+        const lines = (/** @type {string} */ text)=>text.split('\n')
+            .map(line=>line.replace(/0x[0-9a-f]+|\b\d{3,}\b/gi, '#'));
+        assert.deepEqual(lines(three.text), lines(one.text));
+    });
 }
 
 test('a 64-bit program with threads runs them on other executors', { timeout: 600_000 },
