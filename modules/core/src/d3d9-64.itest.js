@@ -97,10 +97,19 @@ test('a 64-bit program draws with Direct3D 9: a clear and triangles, presented',
 
 test('a 64-bit program draws with Direct3D 9 in the graphics worker, from memory past 4 GiB too',
     { timeout: 120000 }, async()=>{
-        const { code, text, divergences, seen } = await runInGraphicsThread(
-            new Uint8Array(await readFile(FIXTURE)), FAR_BYTES);
-        assert.deepEqual(divergences, []);
-        assert.equal(code, 0, text);
-        assert.ok(!text.includes('FAIL'), text);
-        assert.deepEqual(seen, FAR_BYTES.map(()=>true), 'and reaches the worker\'s device');
+        for (const rust of /** @type {const} */ ([undefined, false]))
+        {
+            await drawnFar(rust);
+        }
     });
+
+/** The program drawn by the core in Rust, or in JavaScript. @param {false | undefined} rust */
+async function drawnFar(rust){
+    const { code, text, divergences, seen, by } = await runInGraphicsThread(
+        new Uint8Array(await readFile(FIXTURE)), FAR_BYTES, 0, { graphics: { rust } });
+    assert.deepEqual(divergences, []);
+    assert.equal(code, 0, text);
+    assert.ok(!text.includes('FAIL'), text);
+    assert.deepEqual(seen, FAR_BYTES.map(()=>true), 'and reaches the worker\'s device');
+    assert.equal(by, `d3d9 in ${rust === false ? 'JavaScript' : 'Rust'}: 1`);
+}

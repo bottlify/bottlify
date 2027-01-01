@@ -744,8 +744,7 @@ export function createGraphicsModule(){
                             here.add(code);
                         }),
                     workerLink === null || played === undefined || inWorker.has(played) ? null
-                        : workerLink.call('graphics', 'bring',
-                            [played, config?.pointerSize === 8 ? 8 : 4]).then(()=>{
+                        : workerLink.call('graphics', 'bring', [played]).then(()=>{
                             inWorker.add(played);
                         }),
                 ]);
@@ -1156,8 +1155,7 @@ export function createGraphicsModule(){
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
                     keepDraws: config?.keepDraws,
-                    keepsVertices: shaders=>!drawnInRust(config?.rust, 'opengl',
-                        config?.pointerSize === 8 ? 8 : 4, shaders),
+                    keepsVertices: shaders=>!drawnInRust(config?.rust, 'opengl', shaders),
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
@@ -1759,8 +1757,7 @@ export function createGraphicsModule(){
                 // the presenter shows the texture instead of the stale bytes.
                 render: ()=>({
                     // cold: only an opened Direct3D root can opt in to the processor.
-                    ...drawnInRust(config?.rust, 'd3d7', config?.pointerSize === 8 ? 8 : 4)
-                        && { rust: true },
+                    ...drawnInRust(config?.rust, 'd3d7') && { rust: true },
                     // With a graphics worker, devices keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote

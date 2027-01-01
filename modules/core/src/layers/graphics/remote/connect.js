@@ -927,8 +927,7 @@ export function connectGraphicsWorker(options){
                             }
                             asked.shaders = true;
                             // Before the program goes on, as a library's is (`bring`).
-                            return link.link.call('graphics', 'bring',
-                                ['opengl', pointerSize, true]);
+                            return link.link.call('graphics', 'bring', ['opengl', true]);
                         } }, sender,
                     lending ? holdPages : undefined);
                 case 'd3d7':

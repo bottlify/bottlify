@@ -25,10 +25,12 @@ const clear = [0, 0, 0, 0];
 function select(core, id, layout, copies){
     const count = layout.length;
     const table =
-        new Uint32Array(core.memory.buffer, core.texture_update_words(), 4*(count+copies.length));
+        new Uint32Array(core.memory.buffer, core.texture_update_words(),
+            4*count+5*copies.length);
     table.fill(0x42424242);
-    layout.forEach((/** @type {any} */ v, /** @type {number} */ i)=>table.set(v, 4*i));
-    table.set(copies.flat(), 4*count);
+    layout.forEach((/** @type {any} */ [base, pitch], /** @type {number} */ i)=>
+        table.set([base, base / 2 ** 32, pitch], 4*i));
+    table.set(copies.flatMap(([to, ...rest])=>[to, to / 2 ** 32, ...rest]), 4*count);
     const hits = core.texture_updates(id, count, copies.length);
     assert.ok(hits>=0, String(hits));
     const out =
@@ -64,6 +66,20 @@ test('real Wasm handles odd guest pitch, level boundary, non-monotone cube faces
         assert.ok(core.create_image(18, 16, 16, 4, 1, 4, 0, 21, 0, 0)>0);
         assert.ok(core.texture_updates(18, 1, 1)<0);
     });
+
+test('levels past 4 GiB, and two of them 4 GiB apart, are told from one another', ()=>{
+    const core = fresh();
+    assert.ok(core.create_image(3, 32, 32, 1, 2, 2, 0, 21, 0, 0)>0);
+    const far = 0x140010000;
+    const layout = [[far, 128], [far + 2 ** 32, 64]];
+    assert.deepEqual(select(core, 3, layout, [[far + 2 ** 32 + 4, 64, 8, 2]]),
+        [clear, [1, 0, 3, 2]]);
+    assert.deepEqual(select(core, 3, layout, [[far - 2 ** 32, 128, 4, 1]]), [clear, clear]);
+    // A level across the 4 GiB boundary.
+    const across = 2 ** 32 - 128;
+    assert.deepEqual(select(core, 3, [[across, 128], [far, 64]], [[2 ** 32 + 8, 128, 4, 1]]),
+        [[2, 1, 3, 2], clear]);
+});
 
 test('compressed levels and bad texel alignment take the full matching level only', ()=>{
     const core = fresh();

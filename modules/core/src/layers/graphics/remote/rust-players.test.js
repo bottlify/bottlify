@@ -20,12 +20,12 @@ import { serveGraphics } from './worker.js';
 import { linkedGraphics } from './worker.fixture.js';
 
 /**
- * A graphics worker opened with `rust`, asked to bring `api` for a process of `pointerSize`.
+ * A graphics worker opened with `rust`, asked to bring `api`.
  *
  * @param {import('./apis.js').RustAsked | undefined} rust @param {string} api
- * @param {{ pointerSize?: number, fails?: boolean, shaders?: boolean }} [how]
+ * @param {{ fails?: boolean, shaders?: boolean }} [how]
  */
-async function brought(rust, api, { pointerSize = 4, fails = false, shaders = false } = {}){
+async function brought(rust, api, { fails = false, shaders = false } = {}){
     const gpu = createFakeDevice();
     const linking = linkedGraphics(await lendingOver(1 << 20));
     /** @type {string[]} */
@@ -50,8 +50,8 @@ async function brought(rust, api, { pointerSize = 4, fails = false, shaders = fa
     {
         await linking.shows.call('graphics', 'rust', [rust]);
     }
-    await linking.shows.call('graphics', 'bring', [api, pointerSize, shaders]);
-    await linking.shows.call('graphics', 'bring', [api, pointerSize, shaders]);
+    await linking.shows.call('graphics', 'bring', [api, shaders]);
+    await linking.shows.call('graphics', 'bring', [api, shaders]);
     const said = linking.told.filter(({ type })=>type === 'late').map(({ message })=>message);
     await served.close?.();
     await linking.close();
@@ -64,8 +64,6 @@ test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL but with
         for (const api of ['d3d7', 'd3d8', 'd3d9'])
         {
             assert.deepEqual(await brought(rust, api), { loaded: [api], said: [] });
-            assert.deepEqual(await brought(rust, api, { pointerSize: 8 }),
-                { loaded: [], said: [] });
         }
         assert.deepEqual(await brought(rust, 'opengl'),
             { loaded: rust ? [] : ['opengl'], said: [] });
@@ -90,13 +88,6 @@ test('asked for, it is loaded once, as a library is brought', async()=>{
     assert.deepEqual(await brought('direct3d9', 'd3d9'), { loaded: ['d3d9'], said: [] });
 });
 
-test('a 64-bit process draws OpenGL in Rust, and Direct3D 9, whose addresses it does not hold,'
-    + ' in JavaScript', async()=>{
-    assert.deepEqual(await brought(true, 'opengl', { pointerSize: 8 }),
-        { loaded: ['opengl'], said: [] });
-    assert.deepEqual(await brought(true, 'd3d9', { pointerSize: 8 }), { loaded: [], said: [] });
-});
-
 test('where it does not load the JavaScript draws, and it is said once', async()=>{
     const { loaded, said } = await brought(true, 'opengl', { fails: true });
     assert.deepEqual(loaded, ['opengl'], 'not asked for again');
@@ -107,7 +98,7 @@ test('where it does not load the JavaScript draws, and it is said once', async()
 test('the parts themselves load, each playing its API', async()=>{
     for (const [api, load] of Object.entries(RUST_APIS))
     {
-        assert.ok(drawnInRust(true, api, 4));
+        assert.ok(drawnInRust(true, api));
         assert.equal(typeof (await load()).PLAY[api], 'function');
     }
 });
