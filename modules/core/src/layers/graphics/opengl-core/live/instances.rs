@@ -54,6 +54,7 @@ pub unsafe extern "C" fn instance_draw(
     low: u32,
     high: u32,
 ) -> bool {
+    lists::not_kept(s, "a draw of instances");
     let list = [primitive, count as u32, ty, first];
     let mut reached = false;
     let done = draw_instances(s, indexed, &list, instances, base, start, low, high, &mut reached);

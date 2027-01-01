@@ -55,6 +55,8 @@ const slot = name=>GL_COMMANDS.commandSlot(name);
 const known = new Map(Object.keys(GL_COMMANDS.COMMANDS).map(n=>[slot(n), n]));
 const drawElements = slot('glDrawElements');
 const KB = 1024;
+/** Whose memory it is that is asked for, in a report. */
+const ROOM = Object.freeze({ name: 'gl' });
 /** A context's state past the module's own constants and the stack, which grows down from it. */
 export const STATE_AT = 192 * KB;
 /** The stack a shader is walked in (shader-language/mod.rs STACK). */
@@ -178,19 +180,24 @@ export function createRustRoot(given, module, createDevice, local){
             group.buffers.clear();
         }
     }
-    // Index spans belong to this root, not to whichever context last drew them.
-    const spans = new Set();
+    // Index spans belong to this root, not to whichever context last drew them. Each has its
+    // place among them: a set made room anew as they came and went.
+    /** @type {any[]} */
+    const spans = [];
     const copies = createIndexCopies(run);
     /** @param {any} range */
     const release = range=>{
         copies.rest(range.buffer);
-        spans.delete(range);
+        // The last of them in its place.
+        const last = spans.pop();
+        last.spot = range.spot;
+        last === range || (spans[range.spot] = last);
         range.buffer = range.drop = null;
     };
     given.retainIndices = (/** @type {any} */ range)=>{
         range.buffer = copies.take(range.length);
         range.drop = release;
-        spans.add(range);
+        range.spot = spans.push(range) - 1;
         return range.buffer;
     };
     /** @type {any} */
@@ -220,7 +227,7 @@ export function createRustRoot(given, module, createDevice, local){
         const memory = run.memory;
         const stateBytes = 1040 * KB + 624;
         const size = STATE_AT + stateBytes + 64 * KB;
-        const base = run.place(size, { name: 'gl' });
+        const base = run.place(size, ROOM);
         const state = base + STATE_AT;
         let cap = 64 * KB;
         let at = state + stateBytes;
@@ -251,7 +258,7 @@ export function createRustRoot(given, module, createDevice, local){
                     run.give(scratch);
                 }
                 cap = Math.ceil(bytes / 65536) * 65536;
-                scratch = at = run.place(cap, { name: 'gl' });
+                scratch = at = run.place(cap, ROOM);
                 input = null;
             }
             if (!input)
@@ -307,7 +314,7 @@ export function createRustRoot(given, module, createDevice, local){
                 // before the destination has a drawable or a GPU device.
                 if (!device && op === 38 && !mode)
                 {
-                    return run.place(length, { name: 'gl' });
+                    return run.place(length, ROOM);
                 }
                 // An unattached last member can release a mapped buffer.
                 if (!device && op === 47)
@@ -353,7 +360,7 @@ export function createRustRoot(given, module, createDevice, local){
         // A context's objects are its group's, and any member may be the last to have one.
         if (!heapState)
         {
-            heapState = run.place(wasm.heap_bytes(), { name: 'gl' });
+            heapState = run.place(wasm.heap_bytes(), ROOM);
             new Uint8Array(memory.buffer, heapState, wasm.heap_bytes()).fill(0);
         }
         wasm.heap_share(heapState);
@@ -364,7 +371,7 @@ export function createRustRoot(given, module, createDevice, local){
          * @param {(...args: any[]) => any} call @param {...any} args
          */
         const deep = (call, ...args)=>{
-            shaderStack ||= run.place(SHADER_STACK, { name: 'gl' });
+            shaderStack ||= run.place(SHADER_STACK, ROOM);
             const was = top.value;
             top.value = shaderStack + SHADER_STACK;
             try
@@ -475,7 +482,7 @@ export function createRustRoot(given, module, createDevice, local){
                         {
                             throw new RangeError('short drawable');
                         }
-                        const src = run.place(bytes, { name: 'gl' });
+                        const src = run.place(bytes, ROOM);
                         try
                         {
                             new Uint8Array(memory.buffer, src, bytes).set(rgba.subarray(0, bytes));
@@ -2564,6 +2571,13 @@ export function createRustRoot(given, module, createDevice, local){
             glPushClientAttrib: (/** @type {any} */ mask)=>wasm.client_stack(state, mask, false),
             glPopClientAttrib: ()=>wasm.client_stack(state, 0, true),
         });
+        // Each frame's: a list of its arguments apiece was made for it.
+        const sides = [0, 0];
+        context.resize = (/** @type {number} */ width, /** @type {number} */ height)=>{
+            sides[0] = width;
+            sides[1] = height;
+            return direct(extras.resize, sides);
+        };
         for (const [name, op] of Object.entries(extras))
         {
             if (!(name in context))
@@ -2638,7 +2652,7 @@ export function createRustRoot(given, module, createDevice, local){
             {
                 context.destroy();
             }
-            spans.forEach(release);
+            while (spans.length > 0) release(spans[spans.length - 1]);
             copies.close();
             for (const key of drawables.keys()) forget(key);
             leaveStack();

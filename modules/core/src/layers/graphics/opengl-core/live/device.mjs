@@ -48,6 +48,8 @@ const COMPARE_KEY = 1 << 22;
  * target's (`texture.rs` binding). */
 const NUMBERS = ['float', 'uint', 'sint'];
 const DEPTHS = 3;
+/** Whose memory it is that is asked for, in a report. */
+const ROOM = Object.freeze({ name: 'gl' });
 const VIEWS = '2d cube 2d 3d 2d-array cube-array 2d 2d 2d-array 2d 2d-array'.split(' ');
 /** The frame of commands being made, any context's: an image that is in it has its number
  * (`inFrame`). */
@@ -204,18 +206,18 @@ export function createDevice(services, s, f, wasm, holder){
     // are allocated independently on the first draw that needs them.
     /** @type {any} */
     let params = null;
-    const paramBase = run.place(BYTES, { name: 'gl' });
+    const paramBase = run.place(BYTES, ROOM);
     const paramBytes = new Uint8Array(run.memory.buffer, paramBase, BYTES);
     /** @type {any} */
     let index = null;
     let indexCapacity = 0;
     const indexOwner = {};
-    const indexBase = run.place(BYTES, { name: 'gl' });
+    const indexBase = run.place(BYTES, ROOM);
     const indices = new Uint32Array(run.memory.buffer, indexBase, BYTES/4);
     const indexBytes = new Uint8Array(indices.buffer, indexBase, BYTES);
     wasm.targets(s.byteOffset, paramBase, indexBase);
     const groups = new Map();
-    const plan = run.place(wasm.encoder_size(), { name: 'gl' });
+    const plan = run.place(wasm.encoder_size(), ROOM);
     // Only opt in on Blink. WebKit (including Chrome on iOS) needs index
     // writes before encoding. Unknown adapters retain the conservative order.
     const batchIndices = /(?:Chrome|Chromium)\//.test(globalThis.navigator?.userAgent ?? '');
@@ -283,19 +285,13 @@ export function createDevice(services, s, f, wasm, holder){
         queuedSync = 0;
     }
     function queueReplay(){
-        if (!queuedSync)
-        {
-            queueMicrotask(finishReplay);
-        }
+        queuedSync || queueMicrotask(finishReplay);
         queuedSync = pendingSync;
     }
     /** @param {number} id */
     function fence(id){
         pendingSync = id;
-        if (!frame)
-        {
-            queueReplay();
-        }
+        frame || queueReplay();
     }
     function commands(){
         if (!frame)
@@ -381,10 +377,7 @@ export function createDevice(services, s, f, wasm, holder){
         pass && passEnded(why);
         copyPass?.end();
         copyPass = copyTarget = null;
-        if (pass && measuring)
-        {
-            pass.endOcclusionQuery();
-        }
+        pass && measuring && pass.endOcclusionQuery();
         pass?.end();
         pass = null;
         last = null;
@@ -538,10 +531,7 @@ export function createDevice(services, s, f, wasm, holder){
         render.occlusionQuerySet = measuring?.set;
         pass = commands().beginRenderPass(render);
         noteAttached();
-        if (measuring)
-        {
-            pass.beginOcclusionQuery(measuring.count++);
-        }
+        measuring && pass.beginOcclusionQuery(measuring.count++);
         return pass;
     }
     /** The frame's commands go now, for `why` (`gpu-work.js`). @param {string} why */
@@ -752,7 +742,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         aspect: 'all', format: '', width: 0, height: 0, data: /** @type {any} */ (null),
         offset: 0, bytesPerRow: 0, staging: true };
     const extent = { width: 0, height: 0, depthOrArrayLayers: 1 };
-    const rowsOf = { bytesPerRow: 0 };
+    const rowsOf = { offset: 0, bytesPerRow: 0, rowsPerImage: 0 };
     /**
      * @param {any} t @param {number} level @param {number} x @param {number} y
      * @param {number} deep @param {typeof readPart} part
@@ -871,7 +861,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         if (uploadBytes < required)
         {
             uploadAt && run.give(uploadAt);
-            uploadAt = run.place(required, { name: 'gl' });
+            uploadAt = run.place(required, ROOM);
             uploadBytes = required;
         }
         return uploadAt;
@@ -951,9 +941,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         }
         else
         {
+            rowsOf.offset = place;
             rowsOf.bytesPerRow = w[i+5];
-            queue.writeTexture(writePart, data ?? heap.subarray(place, place+bytes), rowsOf,
-                extent);
+            rowsOf.rowsPerImage = Math.ceil(bytes / w[i+5]);
+            queue.writeTexture(writePart, data ?? heap, rowsOf, extent);
         }
         writePart.texture = writePart.data = null;
         writePart.aspect = 'all';
@@ -1030,7 +1021,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             streams[s[a+6]].attributes.push({ shaderLocation: location++,
                 offset: s[a+7], format });
         }
-        const slot = run.place(SLOT_WORDS*4, { name: 'gl' });
+        const slot = run.place(SLOT_WORDS*4, ROOM);
         const linked = translate(slot);
         const module = gpu.createShaderModule({ code: linked.code });
         /** @type {any[]} */
@@ -1540,14 +1531,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const computePass=commands().beginComputePass();
         computePass.setPipeline(pipeline.native);
         computePass.setBindGroup(0, gpu.createBindGroup({ layout: pipeline.group, entries }));
-        if (grid)
-        {
-            computePass.dispatchWorkgroupsIndirect(grid, w[i+1]);
-        }
-        else
-        {
-            computePass.dispatchWorkgroups(w[i], w[i+1], w[i+2]);
-        }
+        grid ? computePass.dispatchWorkgroupsIndirect(grid, w[i+1])
+            : computePass.dispatchWorkgroups(w[i], w[i+1], w[i+2]);
         computePass.end();
         early('after compute');
     }
@@ -1731,7 +1716,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             {
                 return null;
             }
-            const at = run.place(bytes, { name: 'gl' });
+            const at = run.place(bytes, ROOM);
             try
             {
                 const output = new Uint8Array(run.memory.buffer, at, bytes);
@@ -1980,7 +1965,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     let address;
                     try
                     {
-                        address = run.place(length, { name: 'gl' });
+                        address = run.place(length, ROOM);
                     }
                     catch {
                         return 0;
@@ -2092,7 +2077,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 41: writeTexture(w, i); break;
                 case 42: copy(w, i, mode, length); break;
                 case 38: {
-                    const address = run.place(length, { name: 'gl' });
+                    const address = run.place(length, ROOM);
                     if (mode)
                     {
                         try
