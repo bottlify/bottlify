@@ -456,6 +456,16 @@ pub(crate) fn texel_layout(fmt: u32, ty: u32) -> Result<(u32, u32), u32> {
     Ok((pixel, unit))
 }
 
+// `texel_layout` of a depth's, which no colour is read from.
+fn depth_texel(fmt: u32, ty: u32) -> Option<(u32, u32)> {
+    match (fmt, ty) {
+        (0x84f9, 0x84fa) => Some((4, 4)),
+        (0x84f9, 0x8dad) => Some((8, 4)),
+        (0x1902, _) => texture_width(ty).map(|size| (size, size)),
+        _ => None,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn clear_pixel_size(fmt: u32, ty: u32) -> u32 {
     texel_layout(fmt, ty).map_or(0, |(size, _)| size)
@@ -483,7 +493,7 @@ pub(crate) unsafe fn unpack(
             1,
         )
     } else {
-        let (pixel, unit) = texel_layout(fmt, ty)?;
+        let (pixel, unit) = depth_texel(fmt, ty).map_or_else(|| texel_layout(fmt, ty), Ok)?;
         let mut rows = layout(e, false, w, h, pixel).ok_or(0x502u32)?;
         // JS readNewLayout applies UNPACK_SKIP_IMAGES even to a 2D
         // image for half, packed float and RG. Include it in PBO bounds.
@@ -569,17 +579,57 @@ unsafe fn word(p: *const u8, size: usize, swap: bool) -> u32 {
 }
 
 fn byte(v: u32, ty: u32) -> u8 {
-    let f = match ty {
-        0x1401 => return v as u8,
-        0x1400 => return (2 * (v as i8 as i32) + 1).max(0) as u8,
+    match ty {
+        0x1401 => v as u8,
+        0x1400 => (2 * (v as i8 as i32) + 1).max(0) as u8,
+        _ => (scalar(v, ty) * 255. + 0.5) as u8,
+    }
+}
+
+// A component as a number, by its type (OpenGL 2.1, table 2.9).
+fn scalar(v: u32, ty: u32) -> f64 {
+    match ty {
+        0x1400 => (2. * (v as i8 as f64) + 1.) / 255.,
+        0x1401 => v as f64 / 255.,
         0x1402 => (2. * (v as i16 as f64) + 1.) / 65535.,
         0x1403 => v as f64 / 65535.,
         0x1404 => (2. * (v as i32 as f64) + 1.) / 4294967295.,
         0x1405 => v as f64 / 4294967295.,
         0x140b => clear_buffer::scalar(v, ty, false),
         _ => f32::from_bits(v) as f64,
-    };
-    (f * 255. + 0.5) as u8
+    }
+}
+
+// A depth's texels as numbers from nought to one, or its stencils, a byte each.
+#[no_mangle]
+pub unsafe extern "C" fn unpack_depth(
+    src: *const u8, dst: *mut f32, w: usize, h: usize, internal: u32, ty: u32, pitch: usize,
+    swap: bool, stencils: bool,
+) {
+    let size = texture_width(ty).unwrap_or(0) as usize;
+    for y in 0..h {
+        for x in 0..w {
+            let at = y * w + x;
+            let row = src.add(y * pitch);
+            let depth = match ty {
+                _ if stencils => {
+                    let at_word = if ty == 0x84fa { x * 4 } else { x * 8 + 4 };
+                    *(dst as *mut u8).add(at) = word(row.add(at_word), 4, swap) as u8;
+                    continue;
+                }
+                0x84fa => (word(row.add(x * 4), 4, swap) >> 8) as f64 / 16777215.,
+                0x8dad => f32::from_bits(word(row.add(x * 8), 4, swap)) as f64,
+                _ => scalar(word(row.add(x * size), size, swap), ty),
+            };
+            // `max` takes nought of what is no number.
+            let depth = depth.max(0.).min(1.);
+            *dst.add(at) = if internal == 0x81a5 {
+                ((depth * 65535. + 0.5) as u32) as f64 / 65535.
+            } else {
+                depth
+            } as f32;
+        }
+    }
 }
 
 #[no_mangle]

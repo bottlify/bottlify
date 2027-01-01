@@ -25,14 +25,12 @@ import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
-import { ownedByAll } from './thread-own.js';
 
 /**
  * @typedef {Object} StringHost
  * @property {import('../common/guest.js').Guest} guest  What the handlers read and
  *     write, at the process's pointer width, and the routines that run in the
  *     guest read and write when they answer as handlers (`guestEntry`).
- * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {(bytes: number) => number} allocate  Guest memory that outlives a call.
  * @property {(code: number) => void} [errno]  Where a refused parameter says why.
  */
@@ -74,10 +72,6 @@ const CT_LEADBYTE = 0x8000;
  */
 export function createStringFunctions(host){
     const { guest } = host;
-
-    /** Where the calling thread's last strtok left off; 0 for nowhere. */
-    // cold: once a thread.
-    const token = (host.ofThread ?? ownedByAll)(()=>({ at: 0 }));
 
     /**
      * A string's bytes before its terminator, read where they lie a byte at a
@@ -159,61 +153,6 @@ export function createStringFunctions(host){
         },
 
         _strrev: inPlace('char *_strrev(char *str)', text=>[...text].reverse().join('')),
-
-        /**
-         * It edits the string it is given, writing a terminator over each
-         * delimiter it stops at, and remembers where it left off. A caller
-         * passes null on every call after the first to mean "carry on".
-         */
-        strtok: {
-            sig: 'char *strtok(char *str, const char *delimiters)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([string, delimiters])=>{
-                const left = token();
-                if (wholeAddress(string) !== 0)
-                {
-                    left.at = wholeAddress(string);
-                }
-                if (left.at === 0)
-                {
-                    return 0;
-                }
-
-                const separators = new Set(guest.cstr(delimiters, MAX_STRING));
-                const rest = guest.cstr(left.at, MAX_STRING);
-                let start = 0;
-                while (start < rest.length && separators.has(rest[start]))
-                {
-                    start++;
-                }
-                if (start === rest.length)
-                {
-                    // Nothing left but delimiters. The saved position is cleared
-                    // so a further call answers null rather than rescanning.
-                    left.at = 0;
-                    return 0;
-                }
-
-                let end = start;
-                while (end < rest.length && !separators.has(rest[end]))
-                {
-                    end++;
-                }
-
-                const found = left.at + start;
-                if (end < rest.length)
-                {
-                    guest.set8(left.at + end, 0);
-                    left.at = left.at + end + 1;
-                }
-                else
-                {
-                    left.at = 0;
-                }
-                return found;
-            },
-        },
 
         /**
          * The caller frees this, so it comes from the same allocator everything

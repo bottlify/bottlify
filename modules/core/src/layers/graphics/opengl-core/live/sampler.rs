@@ -238,6 +238,13 @@ pub extern "C" fn sampled_state() -> usize {
 
 // The image revision includes its base level and range. Intern the override
 // alongside it. A collision evicts an entry but never aliases bindings.
+// `texture::comparison`, of the sampler object where the unit has one.
+pub(super) fn comparison(s: &State, unit: usize, id: usize) -> u32 {
+    let name = bound(s, unit);
+    if name == 0 { return texture::comparison(s, id); }
+    let p = unsafe { &*object(s, name as usize).unwrap() };
+    if p.values[7] == 0. { 0 } else { p.values[8] as u32 - 0x1ff }
+}
 pub unsafe fn revision(s: &mut State, physical: usize, logical: usize, id: usize) -> u32 {
     let revision = texture::word(s, texture::revision(id));
     let name = bound(s, logical);
@@ -259,13 +266,14 @@ pub unsafe fn revision(s: &mut State, physical: usize, logical: usize, id: usize
     };
     let at = OUTPUT + 4 * physical;
     s[at] = flags;
-    s[at + 1] = base as u32;
+    let compared = comparison(s, logical, id);
+    s[at + 1] = base as u32 | compared << 8;
     s[at + 2] = least.to_bits();
     s[at + 3] = most.to_bits();
-    if name == 0 {
+    if name == 0 && compared == 0 {
         return revision;
     }
-    let key = [revision, flags, least.to_bits(), most.to_bits()];
+    let key = [revision, flags | compared << 17, least.to_bits(), most.to_bits()];
     let pos = KEYS + (hash(&key) & 63) * 5;
     if s[pos + 4] == 0 || s[pos..pos + 4] != key {
         s[pos..pos + 4].copy_from_slice(&key);

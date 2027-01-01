@@ -149,8 +149,7 @@ function splitCommandLineWords(line){
  * @property {import('./globals.js').Globals} [globals]
  *           The runtime's variables, shared with the functions that set them:
  *           errno is set by whichever call fails. Absent, these are private.
- * @property {() => string} [doserrnoName]  `errnoName` of _doserrno
- * @property {() => string} [errnoName]
+ * @property {(code: number) => void} [setErrno]
  *           Which of them is the calling thread's errno. Absent, one for all.
  * @property {() => void} [closeStreams]
  *           Closes every stream still open, for `_cexit`. Absent, there are
@@ -349,7 +348,7 @@ export function createStartupFunctions(host){
             handler: ([out])=>{
                 if (wholeAddress(out) === 0)
                 {
-                    globals.set(host.errnoName?.() ?? 'errno', EINVAL);
+                    host.setErrno?.(EINVAL);
                     return EINVAL;
                 }
                 guest.setPtr(out, pointer());
@@ -539,25 +538,6 @@ export function createStartupFunctions(host){
             sig: 'int *__p__fmode(void)',
             convention: 'cdecl',
             handler: ()=>cell('fmode', 0),
-        },
-
-        /**
-         * The runtime's error cells, reached the same way: a library that
-         * resolves them by name at load time (a packed one restoring its
-         * import table) must get an address, or the call it later makes
-         * through the table goes nowhere. errno is a cell per thread, the one
-         * the calling thread's own failing calls set.
-         */
-        _errno: {
-            sig: 'int *_errno(void)',
-            convention: 'cdecl',
-            handler: ()=>cell(host.errnoName?.() ?? 'errno', 0),
-        },
-
-        __doserrno: {
-            sig: 'unsigned long *__doserrno(void)',
-            convention: 'cdecl',
-            handler: ()=>cell(host.doserrnoName?.() ?? 'doserrno', 0),
         },
 
         __p___argc: {

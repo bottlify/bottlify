@@ -1482,7 +1482,7 @@ thread is held now and then - a busy frame's turn, 38-42 ms at worst measured in
 virtual machine. Told only what the audio thread had read, a program with a short queue went
 short there: waveOut's three buffers of 20 ms on every Windows, WASAPI's 20 ms buffer a dozen
 blocks a second. So `playedBytes` of every queue track runs `DEVICE_LEAD_MS` (80 ms,
-`audio/output/mix.js`) ahead of the audio thread, never past what was written and not while the
+`audio/output/table.js`) ahead of the audio thread, never past what was written and not while the
 track is held (a stream before its Start); `played()`, by which films are timed, stays what was
 heard. The sound comes that much later than it was written: what comes to an empty track waits
 until 80 ms are behind it, or 80 ms from when it came, so a longer sound written at once starts
@@ -2479,8 +2479,10 @@ writable protection kept as its copy-on-write form. A view's copy-on-write page 
 watched from its first such page by the engine's page marks, which every store tests anyway, and
 the write is found where a protection is read; a loaded image's own pages the same way, watched
 from when the loader has mapped and bound it (its own writes before that are its making, as
-Windows' loader's are), in a 32-bit process. Where the engine cannot tell writes (no write
-watch), and on a 64-bit image, the page still reads its copy-on-write protection. What a
+Windows' loader's are). Where the engine cannot tell writes (no write watch), the page still reads
+its copy-on-write protection. It is so in a 64-bit process too since 2027-01-01: libgc of an old Mono
+(Unity 5.0's `dyn_load.c`) takes for its roots the pages of an image that read `PAGE_READWRITE` or
+`PAGE_EXECUTE_READWRITE` and no others, so what only a library's data led to was freed while in use. What a
 program can tell apart only by faulting is not reproduced: a closed page faults where the processor
 can close it, and so does a `PAGE_GUARD` page until its first touch, which takes the guard away
 and is a stack's growth inside the thread's stack reservation and `STATUS_GUARD_PAGE_VIOLATION`
@@ -3872,3 +3874,10 @@ is 11 to 26 MB, and is ended after a minute without a program.
 What stays as it was: an engine that shows the frames itself has the canvas, and plays the next
 program too, `codeCount`'s registry (`cork/src/runtime/modules.js`) holding the run before. That is
 said in the console. An engine that hangs answers no `dispose()`, as before. *2027-01-01.*
+
+**A379. A Direct3D 10 or 11 shader whose bytecode is damaged is refused whole by the core in Rust.** A
+stream that ends within an instruction, an instruction without an operand it needs, a block left open,
+or more than 4,096 registers of a kind: `d3d10-core` translates none of it. The translator in
+JavaScript writes down what it can, "undefined" among it, and the GPU refuses the module later. Either
+way what the shader was for is not drawn; refused at once, it is said by the one that read it.
+*2027-01-01.*

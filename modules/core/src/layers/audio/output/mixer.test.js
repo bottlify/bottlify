@@ -6,15 +6,16 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { playedIn, ringOf, soundMemory, soundRun, spanOf } from './sound.fixture.js';
+import { mixBlock, mixSlot, playedIn, ringOf, soundMemory, soundRun, spanOf }
+    from './sound.fixture.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 
 import { createMixer } from './mixer.js';
 import {
-    DROP_TO, STATE, GENERATION, SLOTS, MIXED_FRAMES, SLOT_BYTES, RATE, resampleInto, FRESH,
-    mixBlock, STREAM, RING_BYTES,
+    DROP_TO, STATE, GENERATION, SLOTS, MIXED_FRAMES, SLOT_BYTES, RATE, FRESH,
+    STREAM, RING_BYTES,
     STATE_OPEN, STATE_CLOSED, DEVICE_LEAD_MS, tableViews, writerOf,
-} from './mix.js';
+} from './table.js';
 import { copyOf } from '../../../system/seqlock-copy.js';
 
 /** Sixteen-bit stereo at the output's own rate: no conversion in the way. */
@@ -45,7 +46,6 @@ const begun = mixer=>{
  */
 const slotView = (/** @type {any} */ mixer, /** @type {number} */ slot)=>{
     const parts = tableViews(mixer.table).slots[slot];
-    const device = playedIn(mixer.table);
     return {
         engine: copyOf(parts.engine),
         get ring(){
@@ -55,8 +55,7 @@ const slotView = (/** @type {any} */ mixer, /** @type {number} */ slot)=>{
             return ringOf(mixer.table, slot).pcm;
         },
         device: writerOf(parts.device),
-        play: ()=>resampleInto(device.slots[slot], device.ram, new Float32Array(2), 1,
-            mixer.sampleRate),
+        play: ()=>mixSlot(playedIn(mixer.table), slot, new Float32Array(2), 1),
     };
 };
 
@@ -132,7 +131,7 @@ test('with a shared table, playedBytes() credits a one-frame probe whole: held, 
     track.write(probe);
     assert.equal(track.playedBytes(), 0, 'not played until the reader has looked at it');
 
-    // Stand in for the audio thread: consume the way resampleInto does.
+    // Stand in for the audio thread: consume the way the device does.
     const { ring } = slotView(mixer, track.slot);
     ring.consume(probe.length);
 
@@ -180,7 +179,7 @@ test('with a shared table, a backlog past the depth sets DROP_TO', ()=>{
 });
 
 test('with a shared table, a closed slot is freed by the reader and reused', ()=>{
-    // SLOTS slots (mix.js): fill them all, close one, and the next
+    // SLOTS slots (table.js): fill them all, close one, and the next
     // open() must reuse it -- otherwise a game that opens and closes many
     // short-lived buffers over a session exhausts every slot and falls back
     // permanently.
@@ -196,7 +195,7 @@ test('with a shared table, a closed slot is freed by the reader and reused', ()=
     const closedSlot = closing.slot;
     closing.close();
 
-    // Only the reader (resampleInto, here standing in for the worklet) may
+    // Only the reader (the device, here standing in for the worklet) may
     // free the slot -- closing it alone must not make it reusable yet.
     assert.equal(mixer.open(DIRECT).slot, -1, 'still no free slot before the reader has run');
 
@@ -251,7 +250,7 @@ test('a mixer that attaches to a table it did not open sweeps every inherited sl
     assert.equal(child.open(DIRECT).slot, -1,
         'the sweep closes the inherited slots; the reader has not freed them yet');
 
-    // Only the reader (resampleInto, standing in for the worklet) frees a
+    // Only the reader (the device, standing in for the worklet) frees a
     // closed slot, exactly as it does for a track this same machine closed.
     for (let slot = 0; slot < SLOTS; slot++)
     {
@@ -456,11 +455,11 @@ test('the arena is Cellar spans: the run\'s spans where the table names them see
  * One slot played alone by the device for a block, as the worklet plays it:
  * what it produced, and whether anything of it reached the block.
  *
- * @param {import('./mix.js').PlayedTable} played @param {number} slot
+ * @param {import('./sound.fixture.js').Played} played @param {number} slot
  */
 const playAlone = (played, slot)=>{
     const block = new Float32Array(128 * 2);
-    const produced = resampleInto(played.slots[slot], played.ram, block, 128, 48000);
+    const produced = mixSlot(played, slot, block, 128);
     return { produced, heard: block.some(sample=>sample !== 0) };
 };
 

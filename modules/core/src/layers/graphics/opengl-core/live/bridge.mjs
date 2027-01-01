@@ -92,6 +92,8 @@ const DEPARTS = {
         + ' objects with them finds no hits',
     0x884c: 'a draw sampled a depth texture with its comparison on: the depth is read as a value,'
         + ' not compared',
+    0x84f9: 'a depth was copied, or given in part, into a texture that has a stencil too: the'
+        + ' stencil there is left as it was',
     0x8d40: 'a draw sampled a texture its framebuffer draws into, and sampled black instead',
     0xbf2: 'a colour logic operation was enabled and the fragments were written as they are: the'
         + ' GPU path has no logic operations',
