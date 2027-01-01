@@ -37,6 +37,8 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 const active = new WeakMap();
+/** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
+const DEPTH_KEY = 1 << 21;
 /** The frame of commands being made, any context's: an image that is in it has its number
  * (`inFrame`). */
 let making = 1;
@@ -336,8 +338,10 @@ export function createDevice(services, s, f, wasm, holder){
     // WebGPU consumes the descriptors synchronously. Keep their shape stable.
     const color = { view: surface.view, loadOp: 'load', storeOp: 'store',
         clearValue: [0, 0, 0, 0] };
+    /** @type {any} */
     const z = { view: depthView, depthLoadOp: 'load', depthStoreOp: 'store',
-        depthClearValue: 1, stencilLoadOp: 'load', stencilStoreOp: 'store', stencilClearValue: 0 };
+        depthClearValue: 1, depthReadOnly: false,
+        stencilLoadOp: 'load', stencilStoreOp: 'store', stencilClearValue: 0 };
     /** @type {any} */
     const render = { colorAttachments: [color], depthStencilAttachment: z };
     const colourPass = render.colorAttachments;
@@ -416,6 +420,7 @@ export function createDevice(services, s, f, wasm, holder){
     function selectTarget(w, i, bits, offscreen){
         end();
         drawingOffscreen = !!offscreen;
+        z.depthReadOnly = false;
         targetBits = bits & 7;
         drawWidth = w[i+2];
         drawHeight = w[i+3];
@@ -455,7 +460,9 @@ export function createDevice(services, s, f, wasm, holder){
                 color.clearValue[k] = f[24+k];
             }
         }
-        z.depthLoadOp = mask & 0x100 ? 'clear' : 'load';
+        // Read alone, it is neither loaded nor stored.
+        z.depthStoreOp = z.depthReadOnly ? undefined : 'store';
+        z.depthLoadOp = z.depthReadOnly ? undefined : mask & 0x100 ? 'clear' : 'load';
         z.depthClearValue = f[22];
         z.stencilLoadOp = mask & 0x400 ? 'clear' : 'load';
         z.stencilClearValue = s[21]&255;
@@ -656,12 +663,40 @@ export function createDevice(services, s, f, wasm, holder){
             retired.push(t.gpu);
         }
         t.gpu = gpu.createTexture({ format, size: [w, h, cube ? 6 : 1], mipLevelCount: levels,
-            usage: format === colourFormat ? 23 : 7, label: labelOf(t) });
+            usage: format === colourFormat || format === depthFormat ? 23 : 7, label: labelOf(t) });
+        t.size = [w, h, cube ? 6 : 1];
+        t.format = format;
+        showWhole(t, levels);
+    }
+    /** The views of a storage made just now. @param {any} t @param {number} levels */
+    function showWhole(t, levels){
         t.attachments = [];
         t.inFrame = 0;
         t.views = null;
         t.levels = levels;
-        t.view = t.gpu.createView({ dimension: cube ? 'cube' : '2d' });
+        t.aspect = t.format === depthFormat ? 'depth-only' : 'all';
+        t.view = t.gpu.createView({ dimension: t.size[2] === 6 ? 'cube' : '2d',
+            aspect: t.aspect });
+    }
+    /** An image's storage with so many levels, those there are copied. @param {any} t @param {number} levels */
+    function resizeChain(t, levels){
+        const from = t.gpu;
+        const kept = Math.min(levels, t.levels);
+        const [w, h, layers] = t.size;
+        end();
+        const list = commands();
+        t.gpu = gpu.createTexture({ format: t.format, size: t.size, mipLevelCount: levels,
+            usage: from.usage, label: labelOf(t) });
+        const block = t.format.startsWith('bc') ? 4 : 1;
+        for (let mipLevel = 0; mipLevel < kept; mipLevel++)
+        {
+            list.copyTextureToTexture({ texture: from, mipLevel }, { texture: t.gpu, mipLevel },
+                [Math.ceil(Math.max(1, w >> mipLevel) / block) * block,
+                    Math.ceil(Math.max(1, h >> mipLevel) / block) * block, layers]);
+        }
+        retired.push(from);
+        showWhole(t, levels);
+        note(t);
     }
     /** @param {boolean} cube */
     function missing(cube){
@@ -701,7 +736,15 @@ export function createDevice(services, s, f, wasm, holder){
         }
         return result;
     }
-    const formats = [colourFormat, 'bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm'];
+    /** The samplers of depths, which are not filtered, by how they wrap. @type {any[]} */
+    const plain = [];
+    /** @param {number} [flags]  a sampler's */
+    const nearest = (flags = 0)=>plain[flags >> 4 & 511] ??= gpu.createSampler({
+        addressModeU: addressMode(flags>>4), addressModeV: addressMode(flags>>7),
+        addressModeW: addressMode(flags>>10), magFilter: 'nearest', minFilter: 'nearest',
+        mipmapFilter: 'nearest' });
+    const formats = [colourFormat, 'bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm',
+        depthFormat];
     const bc = gpu.features?.has('texture-compression-bc') ?? false;
     const maxTexture = gpu.limits?.maxTextureDimension2D ?? 8192;
     /** @param {number} required */
@@ -880,11 +923,14 @@ export function createDevice(services, s, f, wasm, holder){
         /** @type {any[]} */
         const entries = linked.blocks.map(({ binding, size })=>({ binding, visibility: 3,
             buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: size } }));
-        for (const { unit, target: targetHere } of linked.textures)
+        for (const { unit, encoded, target: targetHere } of linked.textures)
         {
+            const deep = encoded & DEPTH_KEY;
             entries.push({ binding: 1+2*unit, visibility: 2,
-                texture: { viewDimension: targetHere === 'CUBE' ? 'cube' : '2d' } });
-            entries.push({ binding: 2+2*unit, visibility: 2, sampler: {} });
+                texture: { viewDimension: targetHere === 'CUBE' ? 'cube' : '2d',
+                    sampleType: deep ? 'unfilterable-float' : 'float' } });
+            entries.push({ binding: 2+2*unit, visibility: 2,
+                sampler: { type: deep ? 'non-filtering' : 'filtering' } });
         }
         const group = gpu.createBindGroupLayout({ entries });
         /** @param {any} at */
@@ -965,14 +1011,15 @@ export function createDevice(services, s, f, wasm, holder){
         const images = [];
         const entries = p.blocks.map((/** @type {any} */ { binding, size })=>({ binding,
             resource: { buffer: params, size } }));
-        for (const { unit, target: into } of p.textures)
+        for (const { unit, encoded, target: into } of p.textures)
         {
             const name = s[5376+unit];
             if (name === 0xffffffff)
             {
                 const black = missing(into === 'CUBE');
                 entries.push({ binding: 1+unit*2, resource: black.view },
-                    { binding: 2+unit*2, resource: black.sampler });
+                    { binding: 2+unit*2,
+                        resource: encoded & DEPTH_KEY ? nearest() : black.sampler });
                 continue;
             }
             const t = imageOf(name);
@@ -989,10 +1036,11 @@ export function createDevice(services, s, f, wasm, holder){
             {
                 t.views ??= [];
                 view = t.views[base] ??= t.gpu.createView({ baseMipLevel: base,
-                    dimension: into === 'CUBE' ? 'cube' : '2d' });
+                    aspect: t.aspect, dimension: into === 'CUBE' ? 'cube' : '2d' });
             }
             entries.push({ binding: 1+unit*2, resource: view },
-                { binding: 2+unit*2, resource: sampler(at) });
+                { binding: 2+unit*2,
+                    resource: encoded & DEPTH_KEY ? nearest(s[at]) : sampler(at) });
         }
         groups.set(id, { group: gpu.createBindGroup({ layout: p.group, entries }), images,
             inFrame: 0 });
@@ -1892,6 +1940,8 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 57: copyImage(w, i, length, mode); break;
                 case 58: resize(w[i], w[i+1]); break;
                 case 51: selectTarget(w, i, length, mode); break;
+                case 64: resizeChain(imageOf(length), mode); break;
+                case 63: end(); z.depthReadOnly = !!length; break;
                 case 53:
                 case 54:
                 case 50: {

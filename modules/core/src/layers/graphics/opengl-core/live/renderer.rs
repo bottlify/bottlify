@@ -673,6 +673,7 @@ unsafe fn find_pipeline(s: &mut State, end: usize) -> Option<usize> {
 }
 
 unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option<usize> {
+    if s[PIPE+2] & 1 != 0 { framebuffer::hold_depth(s, false); }
     s[KEY] = pipeline as u32+1;
     for unit in 0..8 {
         let encoded = (*layout.add(unit) & 0xff) as usize;
@@ -681,7 +682,13 @@ unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option
         if logical >= 16 { return None; }
         let id = if kind == 0 { 0 } else { s[unit_at(logical)+kind-1] as usize };
         if id > texture::CUBE { return None; }
-        let incomplete = kind != 0 && s[PROGRAM_F] != 0 && !encoder::complete(s, id, kind == 2);
+        let fed = kind != 0 && framebuffer::feeds_back(s, id);
+        if fed { raster::report(s, 1 << 14, 0x8d40, id as u32); }
+        if kind != 0 && *layout.add(unit) >> 8 & texture::DEPTH_KEY != 0 && texture::compared(s, id) {
+            raster::report(s, 1 << 13, 0x884c, 0);
+        }
+        let incomplete = fed
+            || (kind != 0 && s[PROGRAM_F] != 0 && !encoder::complete(s, id, kind == 2));
         s[SAMPLED+unit] = if incomplete { u32::MAX } else { id as u32 };
         s[KEY+1+unit] = if kind == 0 || incomplete { 0 } else {
             sampler::revision(s,unit,logical,id)
@@ -2018,6 +2025,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             drain(s);
             emit(11, p.as_ptr(), p.len() as u32, recycle as u32);
             s[BATCH] = 0;
+            encoder::fit_some(s);
             immediate::present(s);
             // Presentation has submitted all reads. Reuse a full page of
             // private indices without discarding the retained prefix. Tiny

@@ -1217,7 +1217,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                     k,
                     ":sampler;\n"
                 );
-                let key = self.slots[640 + k] >> 8;
+                let key = (self.slots[640 + k] >> 8) & !texture::DEPTH_KEY;
                 if key != 0 {
                     let source = ["c.r", "c.g", "c.b", "c.a", "0.", "1."];
                     add!(self, "fn channels", k, "(c:vec4f)->vec4f{return vec4f(");

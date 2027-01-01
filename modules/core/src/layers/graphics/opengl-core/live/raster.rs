@@ -534,7 +534,7 @@ const FIXED_ONLY: u32 = 0x891d;
 
 // Like the JS renderer, retain these settings without changing single-sample
 // draws or device colour conversion. Report each distinct limitation once.
-fn report(s: &mut State, bit: u32, target: u32, value: u32) {
+pub(super) fn report(s: &mut State, bit: u32, target: u32, value: u32) {
     if s[REPORTED] & bit == 0 {
         s[REPORTED] |= bit;
         let packet = [target, value];
