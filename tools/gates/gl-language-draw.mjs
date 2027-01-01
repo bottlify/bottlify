@@ -264,7 +264,8 @@ function fill(gl, c, program){
         const values = (/** @type {number} */ n)=>Array.from({ length: n * size },
             ()=>random() * 2 - 0.5);
         const whole = (/** @type {number} */ n)=>values(n).map(v=>Math.floor(v * 4));
-        const [cols, rows] = /** @type {Record<number, number[]>} */ ({ [GL.FLOAT_MAT2]: [2, 2], [GL.FLOAT_MAT3]: [3, 3],
+        const [cols, rows] = /** @type {Record<number, number[]>} */ ({
+            [GL.FLOAT_MAT2]: [2, 2], [GL.FLOAT_MAT3]: [3, 3],
             [GL.FLOAT_MAT4]: [4, 4], [GL.FLOAT_MAT2x3]: [2, 3], [GL.FLOAT_MAT4x2]: [4, 2] })[type]
             ?? [0, 0];
         if (name === 'mvp')
@@ -309,8 +310,32 @@ function fill(gl, c, program){
     }
 }
 
-/** A case's pixels, RGBA from the bottom row. @param {any} gl @param {any} c */
-async function drawn(gl, c){
+/**
+ * Binds a texture of a case's own where its sampler reads. @param {Side} side
+ * @param {{ sampler: number, internal: number, format: number, type: number, bytes: number[] }} of
+ * @returns {() => void} what puts the scene's own back
+ */
+function bindOwn({ gl, texels }, { sampler, internal, format, type, bytes }){
+    const [own] = gl.glGenTextures(1);
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    const [before] = gl.glGetIntegerv(GL.TEXTURE_BINDING_2D);
+    gl.glBindTexture(GL.TEXTURE_2D, own);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, internal, 4, 4, 0, format, type,
+        texels(Uint8Array.from(bytes)));
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    return ()=>{
+        gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+        gl.glBindTexture(GL.TEXTURE_2D, before);
+        gl.glDeleteTextures([own]);
+        gl.glActiveTextureARB(GL.TEXTURE0);
+    };
+}
+
+/** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
+async function drawn(side, c){
+    const { gl } = side;
     gl.glUseProgram(0);
     const program = link(gl, c);
     if (program === null)
@@ -319,6 +344,7 @@ async function drawn(gl, c){
     }
     gl.glUseProgram(program);
     fill(gl, c, program);
+    const unbind = c.texture ? bindOwn(side, c.texture) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
         (asked ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);
@@ -352,6 +378,7 @@ async function drawn(gl, c){
     }
     gl.glEnd();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
+    unbind?.();
     gl.glUseProgram(0);
     gl.glDeleteProgram(program);
     return { linked: true, pixels };
@@ -389,9 +416,9 @@ export async function drawBoth(gpu, cases){
             }
             const { gl } = sides[k];
             gpu.pushErrorScope('validation');
-            const answer = await Promise.race([drawn(gl, c), new Promise((_, no)=>setTimeout(()=>
-                no(new Error(`${c.name}: nothing came back of ${k ? 'Rust' : 'JavaScript'}`)),
-            20000))]);
+            const silent = `${c.name}: nothing came back of ${k ? 'Rust' : 'JavaScript'}`;
+            const answer = await Promise.race([drawn(sides[k], c),
+                new Promise((_, no)=>setTimeout(()=>no(new Error(silent)), 20000))]);
             const refused = await gpu.popErrorScope();
             answers[k] = { ...answer, error: gl.glGetError(), said: said[k].splice(0),
                 refused: refused?.message ?? null };
