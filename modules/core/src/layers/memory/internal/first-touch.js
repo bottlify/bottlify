@@ -58,5 +58,5 @@ export function untilTouched({ holds, regions }, address, length, come){
     }
     hold.lend = 1;
     awaited = regions.await(from, to, touched);
-    return { end };
+    return { end }; // cold: a lock of a target, once a frame.
 }

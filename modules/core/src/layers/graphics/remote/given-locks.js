@@ -9,21 +9,23 @@
  * them, and never where the program touches none. Many lock their back buffer each frame to hold
  * the GPU back, and read nothing of it: a third of such a frame was the wait.
  *
- * Nothing of the lock is sent till then, so that what would change the target or its frame comes
- * after: any other call the recording makes asks first. Only for a program that waited so in
- * `FRAMES` frames in a row, as its reads have to be tested for it (`readsTested`), and not for one
- * that does touch them.
+ * Nothing of the lock is sent till then, and any other call the recording makes asks first. The
+ * thread that locked is followed (`cpu/internal/watched-thread.js`): the pixels' address is on its
+ * stack alone, and taken from there is taken for touched. Decision A375.
  */
 
 /** Frames in a row with a lock that waited, before the next is given. */
 export const FRAMES = 8;
+/** Instructions a thread is followed for; past them its lock is made as any is. */
+export const FOLLOWED = 5000;
 /** Locks given between two looks at how many were touched. */
 export const LOOKED = 32;
 
 /**
  * @typedef {{ untilTouched: (address: number, length: number, come: () => void) =>
  *         { end: () => void } | null,
- *     readsTested: () => boolean }} Touches  the memory layer's
+ *     followed: (what: { slot: number, from: number, to: number, most: number,
+ *         has: () => void }) => { end: () => void } | null }} Touches  the memory layer's
  * @typedef {{ given: () => void, touched: () => void }} Told
  */
 
@@ -40,8 +42,8 @@ export class GivenLocks {
      * @type {{ target: object, wait: { end: () => void }, make: () => void } | null} */
     #held = null;
 
-    /** @param {Touches} touches @param {Partial<Told>} [told] */
-    constructor(touches, told = {}){
+    /** @param {Touches} touches @param {Partial<Told>} told */
+    constructor(touches, told){
         this.#touches = touches;
         this.#told = told;
     }
@@ -66,21 +68,29 @@ export class GivenLocks {
 
     /** Whether the next may be given. */
     may(){
-        return !this.#off && this.#held === null && this.#inRow >= FRAMES
-            && this.#touches.readsTested();
+        return !this.#off && this.#held === null && this.#inRow >= FRAMES;
     }
 
     /**
      * @param {object} target @param {{ address: number, length: number }} pixels
+     * @param {number} slot  where the program is given their address
      * @param {() => void} make  locks it as ever, and waits
      * @returns {boolean} false where a touch there cannot be told
      */
-    give(target, { address, length }, make){
-        const wait = this.#touches.untilTouched(address, length, ()=>this.come());
-        if (wait === null)
+    give(target, { address, length }, slot, make){
+        const come = ()=>this.come();
+        const thread = this.#touches.followed({ slot, from: address, to: address + length,
+            most: FOLLOWED, has: come });
+        const touch = thread && this.#touches.untilTouched(address, length, come);
+        if (!thread || !touch)
         {
+            thread?.end();
             return false;
         }
+        const wait = { end(){ // cold: a lock of a target, once a frame.
+            thread.end();
+            touch.end();
+        } };
         this.#held = { target, wait, make }; // cold: a lock of a target, once a frame.
         this.#given++;
         this.#told.given?.();

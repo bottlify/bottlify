@@ -45,6 +45,15 @@ const REGION_ROWS = 1024;
  */
 export const MEMORY_COUNTERS = ['frameWriter', 'frameWriterBytes'];
 
+/**
+ * @param {any} machine @param {import('../cpu/internal/watched-thread.js').Watched} thread
+ * @returns {{ end: () => void } | null}
+ */
+const followedOn = (machine, thread)=>(machine.watchThread?.(thread) === true
+    ? lettingGo(machine, thread) : null);
+/** @param {any} machine @param {import('../cpu/internal/watched-thread.js').Watched} thread */
+const lettingGo = (machine, thread)=>({ end: ()=>machine.unwatchThread(thread) }); // cold: too.
+
 /** The empty answer `readBytes`/`window` give once this instance is disposed. */
 const EMPTY = new Uint8Array(0);
 
@@ -573,8 +582,26 @@ export function createMemoryModule(){
                 untilTouched: (address, length, come)=>(live()
                     ? untilTouched({ holds, regions: state.regions }, wholeAddress(address),
                         length, come) : null),
-                /** Whether every read of the program's is tested, on all its executors. */
-                readsTested: ()=>live() && machine.readsTested?.() === true,
+                /**
+                 * Follows the thread whose host call this is, which is given an address of
+                 * [from, to) at `slot` and nowhere else: `has` is called before it goes on once
+                 * it may have taken it from there, or ran `most` instructions. Null where `slot`
+                 * is not on its stack or it cannot be followed (the cpu layer's `watchThread`).
+                 *
+                 * @param {{ slot: number, from: number, to: number, most: number,
+                 *     has: () => void }} what
+                 * @returns {{ end: () => void } | null}
+                 */
+                followed({ slot, from, to, most, has }){
+                    const stack = live() ? state.regions.find(wholeAddress(slot)) : undefined;
+                    if (stack?.kind !== RegionKind.STACK)
+                    {
+                        return null;
+                    }
+                    // cold: a target's lock, once a frame.
+                    return followedOn(machine, { from, to, stackFrom: stack.base,
+                        stackTo: stack.base + stack.size, left: most, has });
+                },
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given
                  * (the cpu layer's `back`): what gives the guest memory -- an allocator

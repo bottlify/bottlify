@@ -25,7 +25,7 @@ import {
     IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
 } from './layers/graphics/d3d9/interfaces.js';
 import { d3d8FramesProgram } from '../../../tools/fixtures/d3d8-frames-program.mjs';
-import { at, held, random, u32, widthProgram } from '../../../tools/fixtures/width-program.mjs';
+import { FRAME, at, held, random, u32, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 const FRAMES = 40;
 
@@ -84,13 +84,14 @@ const LONG = 200;
 for (const [what, looks, given, touched] of /** @type {[string, number, number, number][]} */ ([
     ['never looks at', 0xffffffff, LONG - 8, 0],
     ['looks at once in four', 3, LONG - 8, (LONG - 8) / 4],
-    ['always looks at', 0, LOOKED, LOOKED]]))
+    ['always looks at', 0, LOOKED, LOOKED],
+    ['has in memory others may see', 0xffffffff, 0, 0]]))
 {
     test(`a back buffer a program locks every frame and ${what} waits for the card only then`,
         { timeout: 60_000 }, async t=>{
             const size = /** @type {[number, number]} */ ([128, 64]);
             const app = await drawnInWorker(t, d3d8FramesProgram({ frames: LONG, draws: 2,
-                readsBack: true, size, looks }), { cork: { config: { checkReads: true } } });
+                readsBack: true, size, looks, onStack: !what.startsWith('has') }));
             await app.run();
             const log = await app.files.read('C:\\locks.bin');
             const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
@@ -298,12 +299,30 @@ function turnsProgram(bits, seed){
             // Each of the first waits, after which locks may be given.
             (turn < 10 || draw(8)) && clear();
             const reads = draw(3) > 0;
-            surface(of, 'LockRect', [at('rect'), 0, (reads ? READONLY : 0) | (draw(2) ? NO_MORE
+            // Now and then where another thread could find it.
+            const answer = draw(10) ? FRAME : 'rect';
+            surface(of, 'LockRect', [at(answer), 0, (reads ? READONLY : 0) | (draw(2) ? NO_MORE
                 : 0)]);
             note();
-            w.address('rect');
-            w.put(...long ? [0x48] : [], 0x8b, 0x40, pointer);
-            w.keep('bits');
+            /** Their address into a data entry: by a register, or past them all. */
+            const take = ()=>{
+                if (answer === 'rect')
+                {
+                    w.address('rect');
+                    w.put(...long ? [0x48] : [], 0x8b, 0x40, pointer); // mov eax, [eax + 4]
+                }
+                else if (draw(2))
+                {
+                    // push [ebp + 4]; pop [esp + 4 or, in long mode, rsp + 32]; mov eax, [it]
+                    w.put(0xff, 0x75, pointer, 0x8f, 0x44, 0x24, long ? 0x20 : 0xf0,
+                        ...long ? [0x48] : [], 0x8b, 0x44, 0x24, long ? 0x20 : 0xf0);
+                }
+                else
+                {
+                    w.put(...long ? [0x48] : [], 0x8b, 0x45, pointer); // mov eax, [ebp + 4]
+                }
+                w.keep('bits');
+            };
             // Most touch nothing, as a program that only holds the card back.
             for (let step = draw(5) ? 0 : 1 + draw(5); step > 0; step--)
             {
@@ -311,14 +330,17 @@ function turnsProgram(bits, seed){
                 const what = draw(13);
                 if (what < 4)
                 {
+                    take();
                     look(place);
                 }
                 else if (what === 4 && !reads)
                 {
+                    take();
                     w.storeThrough('bits', place * 4, (0xff000000 | draw(0x1000000)) >>> 0);
                 }
                 else if (what === 5)
                 {
+                    take();
                     w.call('SetFilePointer', [held('bytes'), 0, 0, 0]);
                     w.call('WriteFile', [held('bytes'), held('bits'), 64, at('wrote'), 0]);
                     w.call('SetFilePointer', [held('bytes'), 0, 0, 0]);
@@ -329,6 +351,7 @@ function turnsProgram(bits, seed){
                 }
                 else if (what === 6 && !reads)
                 {
+                    take();
                     w.call('SetFilePointer', [held('bytes'), 0, 0, 0]);
                     w.call('ReadFile', [held('bytes'), held('bits'), 32, at('wrote'), 0]);
                 }
@@ -352,6 +375,9 @@ function turnsProgram(bits, seed){
             {
                 // What the card has of it now, by another way.
                 surface(of, 'LockRect', [at('rect'), 0, READONLY]);
+                w.address('rect');
+                w.put(...long ? [0x48] : [], 0x8b, 0x40, pointer);
+                w.keep('bits');
                 PLACES.forEach(look);
                 surface(of, 'UnlockRect');
             }
@@ -374,14 +400,14 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const executable = turnsProgram(bits, seed);
             /** @type {Uint8Array[]} */
             const logs = [];
-            for (const checkReads of [false, true])
+            for (const givenLocks of [false, true])
             {
                 const app = await drawnInWorker(t, executable,
-                    { cork: { config: { checkReads } } });
+                    { graphics: { givenLocks } });
                 await app.run();
                 logs.push(await app.files.read('C:\\turns.bin'));
                 const said = readBackOf(app);
-                checkReads || assert.equal(said.given, 0, 'the arm that waits');
+                givenLocks || assert.equal(said.given, 0, 'the arm that waits');
                 sum.given += said.given;
                 sum.touched += said.touched;
             }
@@ -395,4 +421,132 @@ for (const bits of /** @type {const} */ ([32, 64]))
             JSON.stringify(sum));
         t.diagnostic(JSON.stringify(sum));
     });
+}
+
+const HANDED = 60;
+/** How the address leaves the locking thread's stack for `shown`, which EDX has the address of. */
+const WAYS = /** @type {const} */ ({
+    // mov eax, [ebp + p]; mov [edx], eax
+    'by a register': (/** @type {number[]} */ wide, /** @type {number} */ p)=>
+        [...wide, 0x8b, 0x45, p, ...wide, 0x89, 0x02],
+    // push [ebp + p]; pop [edx]
+    'by a push and a pop': (/** @type {number[]} */ _, /** @type {number} */ p)=>
+        [0xff, 0x75, p, 0x8f, 0x02],
+    // movq xmm0, [ebp + p]; movq [edx], xmm0
+    'by a vector': (/** @type {number[]} */ _, /** @type {number} */ p)=>
+        [0xf3, 0x0f, 0x7e, 0x45, p, 0x66, 0x0f, 0xd6, 0x02],
+    // mov eax, [ebp + p]; not eax; mov [edx], eax
+    'changed first': (/** @type {number[]} */ wide, /** @type {number} */ p)=>
+        [...wide, 0x8b, 0x45, p, ...wide, 0xf7, 0xd0, ...wide, 0x89, 0x02],
+});
+
+/**
+ * A thread clears its target and locks it, hands the address over and sleeps till another has
+ * looked there, some thousand times each, so that its code is translated, and kept what it saw.
+ *
+ * @param {32 | 64} bits @param {keyof typeof WAYS} way
+ */
+function handedProgram(bits, way){
+    const long = bits === 64;
+    const wide = long ? [0x48] : [];
+    return widthProgram(bits, {
+        imports: {
+            'USER32.dll': ['CreateWindowExA'],
+            'D3D9.dll': ['Direct3DCreate9'],
+            'KERNEL32.dll': ['ExitProcess', 'CreateFileA', 'WriteFile', 'CloseHandle',
+                'CreateThread', 'Sleep'],
+        },
+        text: { className: 'STATIC', logName: 'C:\\handed.bin' },
+        data: { hwnd: 8, root: 8, device: 8, target: 8, present: 72, file: 8, wrote: 8, shown: 16,
+            place: 8, seen: 8, looks: 8, log: HANDED * 8 },
+        routines: { looks: { args: 1, body: w=>{
+            w.label('again');
+            w.call('Sleep', [0]);
+            w.load('shown');
+            w.test();
+            w.jump('jz', 'again');
+            way === 'changed first' && w.put(...wide, 0xf7, 0xd0); // not eax
+            w.keep('place');
+            w.store('looks', 0, 2000);
+            w.label('look');
+            w.load('place');
+            w.put(0x8b, 0x00); // mov eax, [eax]
+            w.keep('seen');
+            w.add('looks', -1);
+            w.jump('jnz', 'look');
+            w.store('shown', 0, 0);
+            w.store('shown', 4, 0);
+            w.jump('jmp', 'again');
+        } } },
+    }, w=>{
+        const device = (/** @type {string} */ name, /** @type {any[]} */ args = [])=>
+            w.method('device', slotIn(IDIRECT3DDEVICE9_SLOTS, name), args);
+        const surface = (/** @type {string} */ name, /** @type {any[]} */ args = [])=>
+            w.method('target', slotIn(IDIRECT3DSURFACE9_SLOTS, name), args);
+        w.call('CreateWindowExA', [0, at('className'), at('className'), 0x10cf0000, 0, 0, 200, 200,
+            0, 0, 0, 0]);
+        w.keep('hwnd');
+        w.call('Direct3DCreate9', [32]);
+        w.keep('root');
+        [WIDTH, HEIGHT, D3DFMT.X8R8G8B8, 1, 0, 0, 1].forEach((value, index)=>
+            w.store('present', index * 4, value));
+        w.load('hwnd');
+        w.keep('present', long ? 32 : 28);
+        w.store('present', long ? 40 : 32, 1);
+        w.method('root', slotIn(IDIRECT3D9_SLOTS, 'CreateDevice'),
+            [0, 1, held('hwnd'), 0x20, at('present'), at('device')]);
+        device('CreateRenderTarget', [WIDTH, HEIGHT, D3DFMT.A8R8G8B8, 0, 0, 1, at('target'), 0]);
+        device('SetRenderTarget', [0, held('target')]);
+        w.call('CreateThread', [0, 0, at('looks'), 0, 0, 0]);
+        for (let turn = 0; turn < HANDED; turn++)
+        {
+            device('Clear', [0, 0, 1, (0xff000000 | turn + 1) >>> 0, { float: 1 }, 0]);
+            surface('LockRect', [at(FRAME), 0, READONLY]);
+            // Every other one only holds the card back, or the rule is off for the program.
+            if (turn < 8 || turn % 3 === 0)
+            {
+                w.address('shown');
+                w.put(...wide, 0x89, 0xc2); // mov edx, eax
+                w.put(...WAYS[way](wide, long ? 8 : 4));
+                w.label(`wait${turn}`);
+                w.call('Sleep', [0]);
+                w.load('shown');
+                w.test();
+                w.jump('jnz', `wait${turn}`);
+                w.load('seen');
+                w.keep('log', turn * 8);
+            }
+            surface('UnlockRect');
+            device('Present', [0, 0, 0, 0]);
+        }
+        w.call('CreateFileA', [at('logName'), 0x40000000, 0, 0, 2, 0, 0]);
+        w.keep('file');
+        w.call('WriteFile', [held('file'), at('log'), HANDED * 8, at('wrote'), 0]);
+        w.call('CloseHandle', [held('file')]);
+        w.exit();
+    });
+}
+
+const HANDINGS = Object.keys(WAYS).flatMap(way=>[[way, 1], [way, 2]]);
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    for (const [way, cores] of /** @type {[keyof typeof WAYS, number][]} */ (HANDINGS))
+    {
+        test(`${bits} bits: a thread given a locked target's address ${way} sees its picture,`
+            + ` ${cores} executors`,
+        { timeout: 60_000 }, async t=>{
+            const app = await drawnInWorker(t, handedProgram(bits, way), { cpu: { cores } });
+            await app.run();
+            const log = await app.files.read('C:\\handed.bin');
+            const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
+            const seen = Array.from({ length: HANDED }, (_, turn)=>
+                view.getUint32(turn * 8, true));
+            assert.deepEqual(seen, Array.from({ length: HANDED }, (_, turn)=>
+                (turn < 8 || turn % 3 === 0 ? (0xff000000 | turn + 1) >>> 0 : 0)));
+            const said = readBackOf(app);
+            // Where its thread ran elsewhere the lock is made as ever.
+            assert.ok(cores > 1 || said.given > HANDED / 2
+                    && said.touched >= (HANDED - 8) / 3 - 1, JSON.stringify(said));
+        });
+    }
 }

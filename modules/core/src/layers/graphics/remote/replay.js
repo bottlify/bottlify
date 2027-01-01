@@ -37,6 +37,7 @@ import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { GivenLocks } from './given-locks.js';
+import { LOCKED_TO } from '../seam/structs.js';
 import { createPort } from '../../../system/port.js';
 import { liesIn } from '../../../system/buffer-now.js';
 import { SmallMap, SmallSet } from '../../../system/small.js';
@@ -2529,7 +2530,8 @@ export function createRecording(options){
         const untilTouched = (target, rect, flags)=>{
             const again = [{}, rect && { ...rect }, flags]; // cold: a target's lock, once a frame.
             const pixels = readInto?.(target);
-            return !!pixels && givenLocks?.give(target, pixels, lockedAgain(target, again));
+            return !!pixels && givenLocks?.give(target, pixels, LOCKED_TO[0],
+                lockedAgain(target, again));
         };
         /** @param {any} target @param {any[]} args */
         const lockedAgain = (target, args)=>()=>{ // cold: with it.

@@ -55,18 +55,20 @@ const VERTEX_BYTES = 120;
 
 /**
  * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
- *     makes?: boolean, readsBack?: boolean, looks?: number, size?: [number, number],
+ *     makes?: boolean, readsBack?: boolean, looks?: number, onStack?: boolean,
+ *     size?: [number, number],
  *     format?: number }} [shape]  `buildExe`'s;
  *     `makes`: each draw of a buffer and a texture made for it (`d3d-made-draw.mjs`);
  *     `readsBack`: each frame cleared to a colour of its own, its number from the end, and the back
  *     buffer locked and read before it is presented. `C:\\locks.bin` has eight bytes a frame, how
  *     long the lock took by the performance counter and the pixels it found, the first four bytes
  *     where the last four are the same; the counter's rate is after them. It looks at the
- *     pixels where its number from the end has none of the bits of `looks`. `format` is a D3DFMT
+ *     pixels where its number from the end has none of the bits of `looks`, and has the
+ *     lock's answer on its stack or, without `onStack`, elsewhere. `format` is a D3DFMT
  * @returns {Uint8Array}
  */
 export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high = false,
-    makes = false, readsBack = false, looks = 0, size: [width, height] = [64, 32],
+    makes = false, readsBack = false, looks = 0, onStack = true, size: [width, height] = [64, 32],
     format = D3DFMT_X8R8G8B8 } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
@@ -93,7 +95,8 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
                 ...u32(1), ...u32(0), ...u32(1), ...u32(0), ...u32(0),
                 // D3DPRESENTFLAG_LOCKABLE_BACKBUFFER
                 ...u32(readsBack ? 1 : 0), ...u32(0), ...u32(0)],
-            ...readsBack ? { surface: u32(0), rect: new Array(8).fill(0), since: u32(0),
+            ...readsBack ? { surface: u32(0), rect: new Array(8).fill(0),
+                room: u32(0), since: u32(0),
                 log: new Array((frames + 1) * 8).fill(0), next: u32(0), wrote: u32(0),
                 file: u32(0), logName: [...Buffer.from('C:\\locks.bin'), 0] } : {},
             device: u32(0),
@@ -151,7 +154,8 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
             const lastPixels = pitch * height - 4;
             /** Its first pixels where the last are the same. */
             const look = readsBack ? [
-                0x8b, 0x15, ...u32(at('rect') + 4), //                         mov edx, [pBits]
+                ...onStack ? [0x8b, 0x15, ...u32(at('room')), 0x8b, 0x52, 0x04]
+                    : [0x8b, 0x15, ...u32(at('rect') + 4)], //                 mov edx, [pBits]
                 0x8b, 0x02, //                                                 mov eax, [edx]
                 0x8b, 0x92, ...u32(lastPixels), //                             mov edx, [edx + last]
                 0x31, 0xc2, //                                                 xor edx, eax
@@ -163,7 +167,9 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
                 ...device('GetBackBuffer', [push(0), push(0), push(at('surface'))]),
                 ...counter,
                 0xa1, ...u32(at('next')), 0x8b, 0x00, 0xa3, ...u32(at('since')), // since = [[next]]
-                ...surface('LockRect', [push(at('rect')), push(0), push(D3DLOCK_READONLY)]),
+                ...surface('LockRect', [
+                    onStack ? [0xff, 0x35, ...u32(at('room'))] : push(at('rect')),
+                    push(0), push(D3DLOCK_READONLY)]),
                 ...counter,
                 0x8b, 0x0d, ...u32(at('next')), //                             mov ecx, [next]
                 0xa1, ...u32(at('since')), //                                  mov eax, [since]
@@ -215,7 +221,9 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
                 ...device('CreateVertexBuffer', [push(VERTEX_BYTES), push(DYNAMIC),
                     push(D3DFVF_XYZRHW_DIFFUSE), push(0), push(at('buffer'))]),
                 ...device('SetVertexShader', [push(D3DFVF_XYZRHW_DIFFUSE)]),
-                ...readsBack ? [0xc7, 0x05, ...u32(at('next')), ...u32(at('log'))] : [],
+                // sub esp, 8; mov [room], esp
+                ...readsBack ? [0xc7, 0x05, ...u32(at('next')), ...u32(at('log')),
+                    0x83, 0xec, 0x08, 0x89, 0x25, ...u32(at('room'))] : [],
                 ...frame,
                 0x0f, 0x85, ...u32(-(frame.length + 6)),
                 ...told,

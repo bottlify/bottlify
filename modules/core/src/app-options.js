@@ -399,6 +399,7 @@
  * @property {{ presenter?: any, compressedTextures?: boolean, maxFrameLatency?: number,
  *     rust?: boolean | 'opengl' | 'direct3d9',
  *     videoMemory?: number, guestCode?: boolean, guestTraps?: string[], worker?: any,
+ *     givenLocks?: boolean,
  *     lockTouches?: boolean,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,
  *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> },
