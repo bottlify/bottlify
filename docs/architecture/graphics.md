@@ -164,7 +164,9 @@ flowchart TB
   outside one (pixels read back) is written in place by the root's `writeBack`. A call that
   waits for a surface's pixels gives their place with it, its pages held till the answer
   (`remote/read-back.js` `offer`), so that the program is woken once; a place that could not be
-  given, or that the program wrote to meanwhile, is asked for when the bytes are there. A root made
+  given, or that the program wrote to meanwhile, is asked for when the bytes are there. A program
+  that locks a target every frame is given the lock before its pixels, which are asked for at the
+  first touch of them (`remote/given-locks.js`, decision A375). A root made
   without the run's memory to read from - no shared RAM, no frame table, no `holdPages` - is
   refused, said, on both sides: a recording needs a transport that lends, and the worker a
   lending. On the program's side the recorded device reads and writes the program's memory

@@ -49,6 +49,7 @@ import { openTsc } from './tsc.js';
 import { PagingTimes, TimedPageFile } from './paging-times.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
+import { movesUnseen } from './watched-thread.js';
 import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
 
 /**
@@ -3525,7 +3526,8 @@ export function createCorkHost(config){
         }
         const off = stackLeft() !== 0 || codeGone;
         codeGone = false;
-        return followRun() || off || halted || stopped || trapFlag() ? 2 : eip() !== at ? 1 : 0;
+        return followRun() || off || halted || stopped || trapFlag()
+            || watched !== null && onWatchedStack() ? 2 : eip() !== at ? 1 : 0;
     };
 
     /**
@@ -4468,6 +4470,60 @@ export function createCorkHost(config){
         return retired;
     };
 
+    /** The thread followed from a host call (`watchThread`). @type {import('./watched-thread.js')
+     *     .Watched | null} */
+    let watched = null;
+    const onWatchedStack = ()=>{
+        const at = regLow(4);
+        return watched !== null && at >= watched.stackFrom && at < watched.stackTo;
+    };
+    /** Whether a general register holds an address of the range. @param {number} from @param {number} to */
+    const registerIn = (from, to)=>{
+        for (let index = reg64 === null ? 7 : 15; index >= 0; index--)
+        {
+            const value = reg64 === null ? reg32[index] >>> 0 : Number(reg64[index]);
+            if (value >= from && value < to)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** @param {number} at */
+    const byteAt = at=>{
+        const place = placed(at);
+        return holds(place, 1) ? ram[place] : 0;
+    };
+    /** Another executor may take the thread from here, which follows none (`watchThread`). */
+    const losesSight = ()=>{
+        const { has } = /** @type {import('./watched-thread.js').Watched} */ (watched);
+        watched = null;
+        has();
+    };
+    /**
+     * An instruction of a thread that is followed, or the end of that: the instructions run.
+     *
+     * @param {import('./watched-thread.js').Watched} thread @param {number} at
+     */
+    const stepWatched = (thread, at)=>{
+        if (thread.left-- <= 0 || movesUnseen(byteAt, at, long))
+        {
+            watched = null;
+            thread.has();
+            return 0;
+        }
+        const tier = /** @type {NonNullable<typeof wasmTier>} */ (wasmTier);
+        const code = tier.step();
+        const ran = tier.retired();
+        countTier(ran);
+        goesOnAfter(tier, code);
+        if (watched === thread && registerIn(thread.from, thread.to))
+        {
+            watched = null;
+            thread.has();
+        }
+        return ran;
+    };
     /** What `watchStores` has the interpreter's stores go through. @type {any} */
     let storesSeen;
     const openInterpreter = ()=>{
@@ -4797,7 +4853,9 @@ export function createCorkHost(config){
             // this look is open, so no code made for it runs after.
             gatherRun();
             followRun();
-            return runSliceInside(maxInstructions, exact);
+            const ran = runSliceInside(maxInstructions, exact);
+            watched !== null && depth === 0 && sharedAt >= 0 && losesSight();
+            return ran;
         }
         catch (e){
             throw toldWhere(e, eip());
@@ -4922,6 +4980,18 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
+            if (watched !== null && !trapFlag() && onWatchedStack())
+            {
+                const once = stepWatched(watched, at);
+                remaining -= once;
+                ran += once;
+                jumpedIn = false;
+                if (once === 0 && eip() === at && watched !== null)
+                {
+                    break;
+                }
+                continue;
+            }
             if (trapFlag())
             {
                 const once = stepOnce(at);
@@ -6011,6 +6081,28 @@ export function createCorkHost(config){
             }
             return typeof engine.wrappedAddress === 'function'
                 ? engine.wrappedAddress(address, memorySize) : null;
+        },
+        /**
+         * Follows the thread whose host call this is from its return on (`watched-thread.js`).
+         * False where the call is not this executor's, or nothing here runs an instruction at a
+         * time: `has` is not called then.
+         *
+         * @param {import('./watched-thread.js').Watched} thread
+         */
+        watchThread(thread){
+            const at = regLow(4);
+            if (trapDepth === 0 || wasmTier === null || trace || storesSeen !== undefined
+                || watched !== null || at < thread.stackFrom || at >= thread.stackTo
+                || registerIn(thread.from, thread.to))
+            {
+                return false;
+            }
+            watched = thread;
+            return true;
+        },
+        /** @param {import('./watched-thread.js').Watched} thread */
+        unwatchThread(thread){
+            watched = watched === thread ? null : watched;
         },
         /** The program closed pages of its own to a read (the cpu layer's `readsDenied`):
          * through the frame table a closed frame is found by its entry, in a run it is not. */

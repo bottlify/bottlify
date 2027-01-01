@@ -36,6 +36,8 @@ import { NumberList } from '../internal/number-list.js';
 import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
+import { GivenLocks } from './given-locks.js';
+import { LOCKED_TO } from '../seam/structs.js';
 import { createPort } from '../../../system/port.js';
 import { liesIn } from '../../../system/buffer-now.js';
 import { SmallMap, SmallSet } from '../../../system/small.js';
@@ -552,6 +554,10 @@ function visit(value, bind){
  *     a client range it was named (`opengl/kept-ranges.js` doubt)
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
  *     be lent even after a fence: not copied, a loss said
+ * @property {(done: () => boolean) => boolean} [hear]  sleeps till what the played side says
+ *     makes `done` so; false where it stopped first
+ * @property {() => void} [lockGiven]  a target's lock was given with its pixels not asked for
+ * @property {() => void} [lockTouched]  and then asked for after all
  * @property {() => void} fence  returns once the played side has played every record so
  *     far: a call that could not lend what it hands over waits on it before the program
  *     goes on, as GL's calls take their data at the call
@@ -623,6 +629,9 @@ const ORIGIN = performance.timeOrigin;
  *     whether a call's answer is the other side's: what only its renderer
  *     knows, which the recorded device has no say in. It is given the
  *     device's own objects, so what it asks of them is not recorded.
+ * @param {import('./given-locks.js').Touches} [options.touches]  tells the first touch of a
+ *     locked target's pixels: a lock of one may be given before they are there (`given-locks.js`)
+ * @param {(surface: any) => boolean} [options.isTarget]  a render target of its own
  * @param {(surface: any) => Filled | null} [options.readInto]  where a surface's pixels read back
  *     are written, all of it
  * @param {ReadonlySet<string>} [options.answers]  the only methods `answered` is asked about
@@ -674,7 +683,11 @@ const ORIGIN = performance.timeOrigin;
 export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
         applyMoves = null, watchWrites = null, readsAs = null,
-        holdPages = null, counting = D3D_COUNTS, readInto } = options;
+        holdPages = null, counting = D3D_COUNTS, readInto,
+        touches = null, isTarget = ()=>false } = options;
+    const givenLocks = touches && readInto
+        ? new GivenLocks(touches, { given: transport.lockGiven, touched: transport.lockTouched })
+        : null;
     if (!transport.lender || !holdPages)
     {
         throw new Error('remote: a recording lends what its calls hand over where it lies:'
@@ -859,12 +872,22 @@ export function createRecording(options){
      * @type {Set<Promise<unknown>>}
      */
     const unanswered = new Set();
+    /** An answer waited for where it is asked, not by who awaits it (`hearLock`).
+     * @type {{ heard: boolean } | null} */
+    let hearing = null;
+    /** @param {{ heard: boolean }} one @param {((reply: PlayedAnswer) => void) | undefined} then
+     * @returns {(reply: PlayedAnswer) => void} */
+    const heardNow = (one, then)=>reply=>{
+        then?.(reply);
+        one.heard = true;
+    };
     /**
      * @param {string} name @param {(reply: PlayedAnswer) => void} [arrived]
      * @param {Filled | null} [into]  see `Transport.called`
      */
     const ask = (name, arrived, into)=>{
-        const reply = called(WAIT.ANSWER, name, undefined, arrived, into);
+        const reply = called(WAIT.ANSWER, name, undefined, hearing === null ? arrived
+            : heardNow(hearing, arrived), into);
         if (reply instanceof Promise)
         {
             outstanding(reply);
@@ -2454,6 +2477,69 @@ export function createRecording(options){
         /** @type {any} */
         let sitesType = NO_TYPE;
         /**
+         * What a call is to a lock given with its pixels not asked for (`given-locks.js`): that
+         * lock itself, its unlock, or one that comes after it. The answer, or null for a call
+         * made as any is. Apart, as a frame has one.
+         *
+         * @param {any} target @param {any[]} args
+         */
+        const lockGiven = (target, args)=>{
+            const locks = /** @type {GivenLocks} */ (givenLocks);
+            if (name === 'Present')
+            {
+                locks.presented();
+            }
+            if (locks.target !== null)
+            {
+                if (name !== 'UnlockRect' || locks.target !== target)
+                {
+                    name === 'diagnostics' || locks.come();
+                    return null;
+                }
+                locks.unlocked();
+                notLocked(target);
+                return 0;
+            }
+            // Not the one made for a touch (`hearLock`): that one waits.
+            return name === 'LockRect' && hearing === null && locks.may() && isTarget(target)
+                ? giveLock(target, args) : null;
+        };
+        /** A lock that has the pixels asked for only as they are touched, or null: made as any is.
+         * @param {any} target @param {any[]} args */
+        const giveLock = (target, args)=>{
+            const answer = target.LockRect(args[0], args[1], args[2]);
+            if (answer !== 0)
+            {
+                // Refused, which the call made as ever says again.
+                return null;
+            }
+            if (target.pixelsAsked === false)
+            {
+                // Its memory holds them: nobody waits.
+                target.UnlockRect();
+                return null;
+            }
+            if (!untilTouched(target, args[1], args[2]))
+            {
+                notLocked(target);
+                return null;
+            }
+            return answer;
+        };
+        /** @param {any} target @param {any} rect @param {number} flags */
+        const untilTouched = (target, rect, flags)=>{
+            const again = [{}, rect && { ...rect }, flags]; // cold: a target's lock, once a frame.
+            const pixels = readInto?.(target);
+            return !!pixels && givenLocks?.give(target, pixels, LOCKED_TO[0],
+                lockedAgain(target, again));
+        };
+        /** @param {any} target @param {any[]} args */
+        const lockedAgain = (target, args)=>()=>{ // cold: with it.
+            notLocked(target);
+            hearing = { heard: false }; // cold: at a touch.
+            hearLock(call, proxyOf(target), args, hearing);
+        };
+        /**
          * The call made of its arguments in `args`, a list kept for the next call (`listOf`):
          * what outlives the call takes a copy, and is made in a function of its own, since a
          * closure here has every call make a context for it.
@@ -2464,6 +2550,14 @@ export function createRecording(options){
             if (resetting && depth === 0)
             {
                 sendCrossings();
+            }
+            if (givenLocks !== null && depth === 0 && !pure)
+            {
+                const answer = lockGiven(target, args);
+                if (answer !== null)
+                {
+                    return answer;
+                }
             }
             // A read of a surface a copy back from the GPU is still filling
             // waits for it, then is made: a lock or a DC on it, and a copy out
@@ -2988,6 +3082,10 @@ export function createRecording(options){
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
                 ask(name, target.pixelsLost ? pixelsHeard(target) : undefined,
                     name === 'LockRect' || name === 'GetDC' ? readInto?.(target) : null));
+            if (name === 'LockRect' && hearing === null && reply instanceof Promise)
+            {
+                givenLocks?.waited();
+            }
             return reply instanceof Promise ? tookLater(reply, args.slice())
                 : took(args, reply);
         };
@@ -3060,6 +3158,36 @@ export function createRecording(options){
      * for a run of commands. @type {any[][][]}
      */
     const argLists = [];
+    /** As before its lock, its pixels not there: the next one asks. @param {any} target */
+    const notLocked = target=>{
+        target.UnlockRect();
+        target.pixelsLost();
+    };
+    /**
+     * Makes a lock and waits for its pixels here, its caller being at their first touch.
+     *
+     * @param {(...args: any[]) => any} lock @param {any} target @param {any[]} args
+     * @param {{ heard: boolean }} answer  `hearing`, told as it is read
+     */
+    const hearLock = (lock, target, args, answer)=>{
+        let coming;
+        try
+        {
+            coming = lock.apply(target, args);
+        }
+        finally
+        {
+            hearing = null;
+        }
+        if (coming instanceof Promise)
+        {
+            coming.catch(NOTHING_DONE);
+            heardAll(answer) || transport.lost?.('a locked target\'s pixels, asked for at their'
+                + ' first touch, did not come: the program reads what its memory held');
+        }
+    };
+    /** @param {{ heard: boolean }} answer */
+    const heardAll = answer=>transport.hear?.(()=>answer.heard) === true; // cold: a touch.
     /** @type {any[][][]} */
     const ownLists = [];
     /** What the services handed to a call answered in it, by its depth. @type {CountedList<any>[]} */
