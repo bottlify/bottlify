@@ -44,7 +44,7 @@ const program = (bits, where, dirt, out)=>buildExe({ bits, codeSize: 0x200,
         const again = bytes.length;
         bytes.push(0x39, 0xd2); //                                       cmp edx, edx
         out.at = bytes.length;
-        bytes.push(0x8d, 0x76, 0x01, 0x8d, 0x7f, 0x02); //               lea esi, [esi+1]; lea edi, [edi+2]
+        bytes.push(0x8d, 0x76, 0x00, 0x8d, 0x7f, 0x02); //               lea esi, [esi+0]; lea edi, [edi+2]
         bytes.push(0x75, 0); //                                          jnz wrong
         const wrong = bytes.length;
         bytes.push(0xff, 0xc9, 0x75, again - (bytes.length + 4) & 255); // dec ecx; jnz again
@@ -79,6 +79,10 @@ for (const bits of /** @type {const} */ ([32, 64]))
         ['zeros and a number', 32 + 8 * 299, 0xb2d2, { ...range, low: 0x10000, most: 4064,
             aligned: 4096 }, true],
         ['a range too short', 32 + 8 * 75, 0xb2d2, { ...range, least: 4096 }, false],
+        ['a range from nothing', 8, 0, { from: `${bits === 64 ? 'rsi' : 'esi'}+8`, bytes: name,
+            least: 2048 }, false],
+        ['a range by a register', 32 + 8 * 75, 0xb2d2, { from: `${name}+32`, bytes:
+            `${bits === 64 ? 'rcx' : 'ecx'}-8`, scale: 4, least: 2048 }, true],
         ['a pointer', 64, 0x123450, { value: `[${name}+64]` }, false],
         ['no pointer', 64, 0xb2d2, { value: `[${name}+64]` }, true],
         ['a register in bounds', 8, 0, { value: name, align: 4096 }, false],

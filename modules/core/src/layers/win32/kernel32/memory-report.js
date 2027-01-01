@@ -487,6 +487,9 @@ export function createMemoryReport(host, asked){
         if (probe.from !== undefined)
         {
             const shift = Math.log2(probe.scale ?? 1);
+            // No memory given is none to look at: mov two, held; test two, two; jz right
+            looked[0].through || body.push(...load({ ...looked[0], past: 0 }, two),
+                ...wide(two, two), 0x85, 0xc0 | two << 3 | two, 0x74, 'right');
             // mov two, held; test two, aligned - 1; jnz right
             probe.aligned === undefined || body.push(...load({ ...looked[0], through: false,
                 past: 0 }, two), ...wide(two), 0xf7, 0xc0 | two, ...offset(probe.aligned - 1), 0x75,
