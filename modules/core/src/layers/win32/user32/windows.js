@@ -2892,12 +2892,16 @@ export function createWindowFunctions(host){
     const setActive = hwnd=>{
         active = hwnd;
         userWords.moved();
-        activationListeners.forEach(listener=>listener(hwnd));
+        for (let at = 0; at < activationListeners.length; at++)
+        {
+            activationListeners[at](hwnd);
+        }
     };
     // Its windows go as they are next looked for (`live`): until then who was told is told less.
     host.onThreadEnd?.(thread=>{
         if (active !== 0 && windows.get(active)?.thread === thread)
         {
+            // cold: once a thread's end
             activationListeners.forEach(listener=>listener(0));
         }
     });
