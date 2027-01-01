@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { rustModule } from '../../../../system/rust-module.js';
 import { RESOURCES_32, RESOURCES_64 } from '../resources-rust/resources.bytes.js';
 import { DEVICE10_32, DEVICE10_64 } from './device.bytes.js';
@@ -115,7 +116,8 @@ export function createDevice10(run, resources, options = DEFAULTS){
         try
         {
             // cold: freeze adapter capabilities once using the existing format rules.
-            const table = new Uint32Array(run.memory.buffer, caps, count * 4);
+            const memory = bufferReaching(run.memory, caps + count * 16);
+            const table = new Uint32Array(memory, caps, count * 4);
             for (let f = 0; f < count; f++)
             {
                 const dst = caps + f * 16;
