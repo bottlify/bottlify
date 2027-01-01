@@ -1646,7 +1646,7 @@ export function createGraphicsModule(){
                 // A shared resource's NT handle is a kernel object of the process.
                 sharedHandles: win32.sharedHandles(),
                 guestTraps: config?.guestTraps,
-                lockTouches: config?.lockTouches === true,
+                lockTouches: config?.lockTouches === true ? bridge.progress : null,
                 // A full-screen Direct3D 8 or 9 device's windows: user32's own
                 // calls on them, and a window procedure of the device's.
                 user32: (/** @type {string} */ name)=>win32.user32(name),
