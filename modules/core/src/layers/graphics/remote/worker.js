@@ -1319,6 +1319,7 @@ export function serveGraphics(scope, deps){
             }
             ended = true;
             rootsOpen--;
+            rootsOpen === 0 && ready?.keep();
             // cold: as a root ends, every key taken off below.
             receivers.delete(receiver);
             // cold: with it.

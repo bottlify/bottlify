@@ -1883,6 +1883,34 @@ test('a bottle\'s pipelines are made as its next run loads, and its draws ask fo
         }
     });
 
+test('a run whose cache closed before its graphics worker left still lets the device go',
+    { timeout: 60_000 }, async()=>{
+        const { gpu, scope, served, linking } = await openedWorker();
+        let destroyed = 0;
+        Object.assign(gpu.device, { destroy: ()=>{
+            destroyed++;
+        } });
+        const keeper = await lentKeeper(linking);
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+        const { device } = deviceOn(sender);
+        device.BeginScene();
+        device.SetFVF(0x004 | 0x040);
+        device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(20 * 3), 20);
+        device.EndScene();
+        device.Present();
+        sender.flush();
+        for (let turn = 0; turn < 500 && (sender.behind() > 0
+            || served.ready()?.asked === 0); turn++)
+        {
+            await settle();
+        }
+        await keeper.close();
+        sender.close();
+        await served.leave();
+        await linking.close();
+        assert.equal(destroyed, 1);
+    });
+
 // The renderer's in JavaScript: the core in Rust keeps what these hold in its own memory.
 test('the backend\'s scratches are held in the run\'s cache under names the run hands it, '
     + 'counted there, and it draws as with plain ones', { timeout: 60_000 }, async()=>{

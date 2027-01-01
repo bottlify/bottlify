@@ -115,3 +115,24 @@ test('a level bias under a pixel shader is a number of the draw\'s, and a read a
     assert.deepEqual(gpu.errors, []);
     probe.destroy();
 });
+
+test('a shader\'s module goes once no pipeline asks for one, and the next is made anew', ()=>{
+    const gpu = createFakeDevice();
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { recordedPackets: true, modulesMs: -1 });
+    const play = (/** @type {number[][]} */ ...calls)=>{
+        const words = Uint32Array.from(calls.flat());
+        probe.input.set(new Uint8Array(words.buffer));
+        assert.equal(probe.replay(words.byteLength, []), calls.length);
+        probe.flush();
+    };
+    play(record('SetFVF', XYZ_TEX1), quad);
+    assert.equal(probe.stats.liveShaders, 0);
+    const made = gpu.count('createShaderModule');
+    play(quad);
+    assert.equal(gpu.count('createShaderModule'), made, 'its pipeline is there');
+    play(record('SetRenderState', 22, 1), quad);
+    assert.ok(gpu.count('createShaderModule') > made);
+    assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+});
