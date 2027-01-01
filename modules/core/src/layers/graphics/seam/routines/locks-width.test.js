@@ -25,8 +25,8 @@ import { ifRoom } from '../../../../../../cork/src/testing/memory64.js';
 import { X64 } from './assemble.js';
 import { lockCode, lockLevelCode, moveCopyCode, unlockCode, unlockLevelCode } from './locks.js';
 import {
-    BUFFER, COMMAND, D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, FLAG_SLOW_PATH,
-    HELD_HOST, LEVEL, SHADOW, SURFACE, TEXTURE,
+    BOUND, BUFFER, COMMAND, D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY,
+    FLAG_SLOW_PATH, FLAG_STALE, HELD_HOST, LEVEL, SHADOW, SURFACE, TEXTURE,
 } from '../block.js';
 
 const TRAP = 0x0e00;
@@ -428,6 +428,50 @@ for (const [kind, box] of /** @type {['texture' | 'surface', boolean][]} */ ([
             both({ build: unlockBuild, kind, args: levelArgs, pointers: [], scene });
         });
     }
+}
+
+/** Two textures as the level's may be met, each an interface and its block. */
+const ITS = [0x23000, 0x23100];
+const OTHER = [0x23200, 0x23300];
+/** @param {(at: number, words: number[]) => void} w @param {number} word */
+const sampledScene = (w, word)=>{
+    pending(w);
+    w(LEVEL_BLOCK + LEVEL.SAMPLED, [1]);
+    w(LEVEL_BLOCK + LEVEL.TEXTURE, [ITS[1]]);
+    w(DEVICE + SHADOW.PLAYS, [5]);
+    w(DEVICE + SHADOW.BOUND_VALID, new Array(6).fill(0x01010101));
+    w(ITS[0] + word, [ITS[1]]);
+    w(OTHER[0] + word, [OTHER[1]]);
+    w(DEVICE + SHADOW.BOUND + 8, [OTHER[0]]);
+};
+for (const [name, went, set] of /** @type {[string, 'returned' | 'trap', Scene['set']?][]} */ ([
+    ['bound nowhere', 'returned'],
+    ['let go of before the last play', 'returned', w=>w(ITS[1] + TEXTURE.UNBOUND_AT, [4])],
+    ['let go of since', 'trap', w=>w(ITS[1] + TEXTURE.UNBOUND_AT, [5])],
+    ['bound at the last place', 'trap', w=>w(DEVICE + SHADOW.BOUND + 4 * (BOUND.STREAMS - 1),
+        [ITS[0]])],
+    ['a place not known', 'trap', w=>w(DEVICE + SHADOW.BOUND_VALID + 4, [0])],
+    ['another\'s block not known', 'trap', w=>w(OTHER[0] + 4, [0, 0])],
+    ['a state block applied since', 'trap', w=>w(DEVICE + SHADOW.FLAGS, [FLAG_STALE])],
+    ['its own texture not known', 'trap', w=>w(LEVEL_BLOCK + LEVEL.TEXTURE, [0])],
+]))
+{
+    test(`a level's lock with draws waiting, its texture ${name}: ${went}, at either width`, ()=>{
+        const build = (/** @type {any} */ width)=>(/** @type {number} */ at)=>lockLevelCode(at,
+            TRAP, { find: 'texture' }, width);
+        const args = [1, OUT, 0, 0];
+        const [narrow, wide] = [4, 8].map(word=>{
+            const scene = { set: (/** @type {any} */ w)=>{
+                sampledScene(w, word);
+                set?.(w);
+            } };
+            return word === 4 ? run32(build(undefined), 'texture', args, scene)
+                : run64(build(X64), 'texture', args, scene, new Set([1, 2]));
+        });
+        assert.equal(narrow.went, went);
+        assert.equal(wide.went, went);
+        assert.deepEqual(wide.watched, narrow.watched);
+    });
 }
 
 test('a texture\'s level out of range is the host\'s at 64 bits as at 32', ()=>{

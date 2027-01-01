@@ -154,7 +154,7 @@ pub fn apply(s: &mut State, op: u32, p: &[u32]) -> bool {
     }
     let model = matches!(op, glLightModelfv | LIGHT_MODEL_DIRECT);
     let header = if model { 1 } else { 2 };
-    let start = header + matches!(op, glLightfv | glLightModelfv) as usize;
+    let start = header + matches!(op, glLightfv | glLightModelfv | glMaterialfv) as usize;
     let Some((mut v, n)) = p.get(start..).and_then(|x| values(x, op >= 1027)) else {
         return false;
     };
@@ -169,7 +169,7 @@ pub fn apply(s: &mut State, op: u32, p: &[u32]) -> bool {
             0x81f8 if x == 0x81f9 as f64 || x == 0x81fa as f64 => s[CONTROL] = x as u32,
             _ => return fail(s, ENUM),
         }
-    } else if op == 1029 {
+    } else if matches!(op, glMaterialfv | 1029) {
         if !matches!(p[0], 0x404 | 0x405 | 0x408) {
             return fail(s, ENUM);
         }

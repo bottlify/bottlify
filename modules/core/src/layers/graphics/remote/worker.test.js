@@ -217,7 +217,11 @@ test('a root whose rings were placed in the run\'s memory gives them back when i
     await settle();
     assert.ok(used() > before);
     createSender({ rings }).close();
-    await settle();
+    // It ends once its renderer has come, which it was asked for with.
+    for (let turn = 0; turn < 500 && used() !== before; turn++)
+    {
+        await settle();
+    }
     assert.equal(used(), before, 'the rings\' ranges are the run\'s again');
 });
 
@@ -857,18 +861,23 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
     }
 });
 
-test('asked for its diagnostics, the played device answers, and the asker can wait for it',
-    async()=>{
+for (const rust of [false, true])
+{
+    test(`asked for its diagnostics, the played device answers, and the asker can wait for it, in ${
+        rust ? 'Rust' : 'JavaScript'}`, async()=>{
         const gpu = createFakeDevice();
         Object.assign(gpu.device, { queue: gpu.queue });
         /** @type {any} */
         const scope = { postMessage: ()=>{}, onmessage: null };
-        serveGraphics(scope, { hold: roomyHold, run: joined,
+        /** @type {Record<string, any>} */
+        const handlers = {};
+        serveGraphics(scope, { hold: roomyHold, run: joined, handlers,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
                 transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
         });
+        handlers.graphics.rust(rust);
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
@@ -908,19 +917,22 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
             assert.equal(out.device.diagnostics()?.frames, 2, 'once answered, the frames played');
             // What its device's buffers uploaded, which this side's backend has none of.
             const uploads = sender.gpuMemory()?.uploads;
-            assert.match(String(sender.gpuMemory()?.roomsHeld), /webgpu\/uniforms 1: 1\.00 MiB .*; reserve .* \(given up 0 times, 0 waits for nothing\)$/,
-                'the rooms by who asked for them cross with it');
-            assert.match(String(sender.gpuMemory()?.buffersHeld),
-                /^all [1-9]\d*: \d+\.\d\d MiB asked, \d+\.\d\d past it, \d+\.\d\d spare; /,
-                'its buffers by their labels');
+            assert.match(String(sender.gpuMemory()?.roomsHeld), rust ? /^nothing; reserve none /
+                : /webgpu\/uniforms 1: 1\.00 MiB .*; reserve .* \(given up 0 times, 0 waits for nothing\)$/,
+            'the rooms by who asked for them cross with it');
+            assert.match(String(sender.gpuMemory()?.buffersHeld), rust ? /^not measured: /
+                : /^all [1-9]\d*: \d+\.\d\d MiB asked, \d+\.\d\d past it, \d+\.\d\d spare; /,
+            'its buffers by their labels');
             assert.equal(sender.gpuMemory()?.longPass,
                 'not asked: no pass was so long, 0 passes begun again',
                 'and whether its device keeps a long pass (decision A361)');
             const own = createBackend({ scratches: testScratch, device: gpu.device,
                 queue: gpu.queue, presentTo: ()=>{} });
             const said = reportedBufferTotals(own, { gpuMemory: { uploads } });
-            assert.ok(Number(said.bufferWrites) > 0, JSON.stringify(said));
-            assert.ok(Number(said.bufferBytes) >= 60, JSON.stringify(said));
+            assert.ok(rust ? said.bufferWrites === uploads : Number(said.bufferWrites) > 0,
+                JSON.stringify(said));
+            assert.ok(rust ? said.bufferBytes === uploads : Number(said.bufferBytes) >= 60,
+                JSON.stringify(said));
             const silent = reportedBufferTotals(own, { gpuMemory: null });
             assert.ok(Object.values(silent).every(one=>/^not said/.test(String(one))),
                 'before it said, not a zero');
@@ -931,6 +943,7 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
             sender.close();
         }
     });
+}
 
 /**
  * A Direct3D 9 root on a worker whose GPU finishes nothing until told, made
@@ -1201,10 +1214,11 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
 
 // Direct3D's renderer draws every frame into one surface, and the screen copies it as the task
 // ends. OpenGL's swaps copy into two of their own by turns, so there is nothing to draw over.
-for (const driven of [false, true])
+for (const [driven, rust] of [[false, false], [true, false], [false, true], [true, true]])
 {
     test(`the frame shown is the one presented, its surface drawn over at once, ${
-        driven ? 'both in one task' : 'as the ring is read'}`, async()=>{
+        driven ? 'both in one task' : 'as the ring is read'}, in ${
+        rust ? 'Rust' : 'JavaScript'}`, async()=>{
         const { canvas, screen } = createFakeDevice();
         const gpu = createFakeDevice();
         Object.assign(gpu.device, { queue: gpu.queue });
@@ -1217,6 +1231,7 @@ for (const driven of [false, true])
                 address=>address, lent.borrowing, assert.fail) } } : {},
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) } });
+        linking.handlers.graphics.rust(rust);
         await linking.handlers.graphics.open({ frames: 'bitmap' });
         await linking.handlers.graphics.canvas(null);
         const sender = rootOn(data=>scope.onmessage({ data }),
@@ -1268,10 +1283,12 @@ for (const driven of [false, true])
                 await settle();
                 assert.deepEqual([...screen.getCurrentTexture().bytes.subarray(0, 4)],
                     [0, 0, 0xff, 0xff], `frame ${frame}: red`);
-                const [target] = gpu.of('createTexture').filter(call=>
-                    call.descriptor.label === 'target');
-                assert.deepEqual([...target.texture.bytes.subarray(0, 4)], [0, 0xff, 0, 0xff],
-                    'and green is in the very surface it was drawn on');
+                // The core in Rust has a second, which the next frame is drawn on.
+                const drawnOn = gpu.of('createTexture').filter(({ descriptor })=>
+                    descriptor.label === 'target' || descriptor.label === 'D3D9 front reserve')
+                    .map(({ texture })=>`${texture.bytes.subarray(0, 4)}`);
+                assert.ok(drawnOn.includes('0,255,0,255') && drawnOn.length <= (rust ? 2 : 1),
+                    `and green is in the very surface it was drawn on: ${drawnOn.join(' ')}`);
                 assert.deepEqual(overPicture(), [red, laid, red], 'and red it stays');
             }
             // Its last picture outlives the device that drew it.
@@ -1469,12 +1486,16 @@ test('the screen\'s next device is of the adapter the run asked for', async()=>{
     }
 });
 
-test('a frame that waited for its pipelines says when it was presented, not what came meanwhile',
-    async()=>{
+// The core in Rust waits for no pipeline: its frame goes at once, and says the same.
+for (const rust of [false, true])
+{
+    test(`a frame that waited for its pipelines says when it was presented, not what came`
+        + ` meanwhile, drawn in ${rust ? 'Rust' : 'JavaScript'}`, async()=>{
         const gpu = createFakeDevice({ pipelineDelayMs: 60 });
         Object.assign(gpu.device, { queue: gpu.queue });
         const { scope, linking, posted, served } = await openedWorker(gpu, (key, size, urgent)=>
             roomyHold(`presented/${key}`, size, urgent), lent, 'bitmap');
+        linking.handlers.graphics.rust(rust);
         linking.showing();
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
             source: 0x100 });
@@ -1491,7 +1512,7 @@ test('a frame that waited for its pipelines says when it was presented, not what
             sender.flush();
             await settle();
             const presented = sharedNow();
-            assert.equal(gpu.count('submit'), 0, 'the frame waits');
+            assert.equal(gpu.count('submit') > 0, rust, 'the frame waits');
             // What the program does next, as letting its device go.
             await new Promise(resolve=>setTimeout(resolve, 10));
             device.BeginScene();
@@ -1514,6 +1535,7 @@ test('a frame that waited for its pipelines says when it was presented, not what
             await linking.close();
         }
     });
+}
 
 test('each process\'s frames keep a slot of their own, say whose they are, and are sent in turn',
     async()=>{
@@ -1915,9 +1937,11 @@ const KEEPER = `
             parentPort.on('message', ()=>parentPort.postMessage(run.under(prefix)));
         });`;
 
+// The renderer's in JavaScript: the core in Rust keeps what these hold in its own memory.
 test('the backend\'s scratches are held in the run\'s cache under names the run hands it, '
     + 'counted there, and it draws as with plain ones', { timeout: 60_000 }, async()=>{
     const { scope, served, linking } = await openedWorker();
+    linking.handlers.graphics.rust(false);
     const keeper = await lentKeeper(linking);
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     try
@@ -1953,19 +1977,25 @@ test('the backend\'s scratches are held in the run\'s cache under names the run 
 
 test('a root that ends while a frame of it waits for its pipelines keeps what that frame reads'
     + ' until it is submitted, and then lets all of it go', async()=>{
-    /** What a frame's submit wrote to the GPU, its root ended or not while it waited. @param {boolean} ends */
-    const writtenBy = async ends=>{
+    /**
+     * What a frame's submit wrote to the GPU, its root ended or not while it waited. The core in
+     * Rust has it submitted at once, and holds no room for it.
+     *
+     * @param {boolean} ends @param {boolean} rust
+     */
+    const writtenBy = async(ends, rust)=>{
         const gpu = createFakeDevice({ pipelineDelayMs: 50 });
         /** The rooms the worker holds now, by the name asked. @type {Set<string>} */
         const held = new Set();
         const { scope, served, linking } = await openedWorker(gpu, (key, size, urgent)=>{
-            const got = roomyHold(`ends-${ends}/${key}`, size, urgent);
+            const got = roomyHold(`ends-${ends}-${rust}/${key}`, size, urgent);
             held.add(key);
             return got && { bytes: got.bytes, release: ()=>{
                 held.delete(key);
                 got.release();
             } };
         });
+        linking.handlers.graphics.rust(rust);
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
         try
         {
@@ -1979,16 +2009,17 @@ test('a root that ends while a frame of it waits for its pipelines keeps what th
             sender.flush();
             await settle();
             const rooms = ()=>[...held].filter(key=>key.startsWith('d3d/')).length;
-            assert.deepEqual([gpu.count('submit'), rooms()], [0, 1], 'the frame waits');
+            assert.deepEqual([gpu.count('submit') > 0, rooms()], [rust, rust ? 0 : 1],
+                'the frame waits');
             if (ends)
             {
                 sender.close();
                 await settle();
-                assert.deepEqual([served.roots(), gpu.count('submit')], [0, 0]);
+                assert.deepEqual([served.roots(), gpu.count('submit') > 0], [0, rust]);
             }
             await new Promise(resolve=>setTimeout(resolve, 200));
             assert.ok(gpu.count('submit') > 0, 'submitted once its pipelines came');
-            assert.equal(rooms(), ends ? 0 : 1);
+            assert.equal(rooms(), ends || rust ? 0 : 1);
             return gpu.of('writeBuffer').map(({ bytes })=>Buffer.from(bytes).toString('hex'));
         }
         finally
@@ -1997,9 +2028,12 @@ test('a root that ends while a frame of it waits for its pipelines keeps what th
             await linking.close();
         }
     };
-    const whole = await writtenBy(false);
-    assert.ok(whole.some(bytes=>/[^0]/.test(bytes)));
-    assert.deepEqual(await writtenBy(true), whole);
+    for (const rust of [false, true])
+    {
+        const whole = await writtenBy(false, rust);
+        assert.ok(whole.some(bytes=>/[^0]/.test(bytes)));
+        assert.deepEqual(await writtenBy(true, rust), whole);
+    }
 });
 
 test('debug calls and deferred events use the run link without message listeners', async t=>{

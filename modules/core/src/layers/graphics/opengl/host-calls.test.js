@@ -20,7 +20,7 @@ import { GL_COMMANDS } from './commands.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 /** How many are `LATER`'s. */
-const COULD = 722;
+const COULD = 720;
 
 /** What answers through a pointer of the program's. */
 const ANSWERS = /^gl(Get|Gen(?!erate)|Create|Readn?Pixels)/;

@@ -10,7 +10,6 @@ import { test } from 'node:test';
 import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
-import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));

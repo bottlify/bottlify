@@ -23,8 +23,9 @@ import { CODE_64, HIGH_64, STACK_64, argumentOf, callLong, longMachine }
 import { ifRoom } from '../../../../../../cork/src/testing/memory64.js';
 import { X64 } from './assemble.js';
 import { commandCode } from './command.js';
+import { BOUND_MIRRORS } from './bound.js';
 import { COMMANDS, commandSlot } from '../../d3d9/commands.js';
-import { DRAW, FLAG_SLOW_PATH, HELD_HOST, SHADOW } from '../block.js';
+import { DRAW, FLAG_SLOW_PATH, HELD_HOST, SHADOW, TEXTURE } from '../block.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, RENDER_TARGET_MIRROR, TRANSFORM_MIRROR,
     VIEWPORT_GUARD_9, VIEWPORT_MIRROR,
@@ -39,11 +40,15 @@ const RING = 0x220000;
 const RING_BYTES = 0x1000;
 const DATA = 0x230000;
 const OBJECT = 0x240000;
+/** A texture a stage has, and its block. */
+const BOUND_TEXTURE = 0x250000;
+const TEXTURE_BLOCK = 0x251000;
 const STACK_32 = 0x3f0000;
 
 /** The routines Crysis calls most, each with the mirror Direct3D 9 gives it. */
 /** @type {Record<string, readonly import('./assemble.js').Part[]>} */
 const MIRRORS = {
+    SetTexture: BOUND_MIRRORS.SetTexture9,
     SetRenderState: RENDER_STATE_MIRROR,
     SetStreamSource: DRAWABLE_MIRRORS.SetStreamSource9,
     SetIndices: DRAWABLE_MIRRORS.SetIndices,
@@ -65,9 +70,10 @@ const le = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value 
  * machines get them.
  *
  * @param {(address: number, bytes: number[]) => void} write
- * @param {{ flags?: number, held?: number, ringBytes?: number, drawable?: number }} [state]
+ * @param {{ flags?: number, held?: number, ringBytes?: number, drawable?: number,
+ *     bound?: number, plays?: number }} [state]  bound: a stage that has `BOUND_TEXTURE`
  */
-const lay = (write, { flags = 0, held = 0, ringBytes = RING_BYTES,
+const lay = (write, { flags = 0, held = 0, ringBytes = RING_BYTES, bound = -1, plays = 0,
     drawable = DRAW.SCENE | DRAW.DECLARED | DRAW.STREAM | DRAW.INDEXED } = {})=>
 {
     write(BLOCK, new Array(BLOCK_BYTES).fill(0));
@@ -76,6 +82,11 @@ const lay = (write, { flags = 0, held = 0, ringBytes = RING_BYTES,
     write(BLOCK + SHADOW.COMMAND_BYTES, le(ringBytes));
     write(BLOCK + SHADOW.HELD, le(held));
     write(BLOCK + SHADOW.DRAWABLE, le(drawable));
+    write(BLOCK + SHADOW.PLAYS, le(plays));
+    if (bound >= 0)
+    {
+        write(BLOCK + SHADOW.BOUND + 4 * bound, le(BOUND_TEXTURE));
+    }
     // Render state 7 is one the device answers for; 9 is not.
     write(BLOCK + SHADOW.RENDER_STATE_VALID, [1 << 7]);
     write(RING, new Array(RING_BYTES).fill(0xee));
@@ -97,6 +108,7 @@ const both = (name, args, { state, high = -1, far = -1 } = {})=>{
     m32.write(RETURN, [0xf4]);
     m32.write(THIS, [...le(0x7000), ...le(BLOCK)]);
     lay((at, bytes)=>m32.write(at, bytes), state);
+    m32.writeU32(BOUND_TEXTURE + 4, TEXTURE_BLOCK);
     m32.writeU32(STACK_32, RETURN);
     [THIS, ...args].forEach((word, i)=>m32.writeU32(STACK_32 + 4 + 4 * i, word >>> 0));
     for (const [reg, value] of Object.entries({ eax: 0xa5a5a5a5, ecx: 0xc5c5c5c5,
@@ -118,6 +130,7 @@ const both = (name, args, { state, high = -1, far = -1 } = {})=>{
     m64.setQuad(THIS, 0x7000n);
     m64.setQuad(THIS + 8, BigInt(BLOCK));
     lay((at, bytes)=>m64.write(at, bytes), state);
+    m64.setQuad(BOUND_TEXTURE + 8, BigInt(TEXTURE_BLOCK));
     if (far >= 0)
     {
         m64.write(HIGH_64 + args[far - 1], m64.read(args[far - 1], 256));
@@ -199,6 +212,21 @@ for (const [name, args] of TAKEN)
         tookCall(both(name, args), COMMANDS[name].args);
     });
 }
+
+test('SetTexture says of the texture its stage had that it let go of it, at either width', ()=>{
+    for (const [stage, place, had] of /** @type {[number, number, boolean][]} */ (
+        [[3, 3, true], [257, 17, true], [3, 4, false]]))
+    {
+        const run = both('SetTexture', [stage, OBJECT],
+            { state: { bound: place, plays: 0x89abcdef } });
+        tookCall(run, 2);
+        for (const m of [run.m32, run.m64])
+        {
+            assert.deepEqual([...m.read(TEXTURE_BLOCK + TEXTURE.UNBOUND_AT, 4)],
+                had ? le(0x89abcdef) : [0, 0, 0, 0]);
+        }
+    }
+});
 
 test('SetRenderState of the value the block holds records nothing at either width', ()=>{
     const first = both('SetRenderState', [7, 0]);

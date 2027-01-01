@@ -15,10 +15,10 @@
  */
 
 import {
-    EAX, EBX, ECX, EDX, ESI, I386, argAt, getterPrologue, imm32, letHeldGo, prologue, routine,
-    takeHeld,
+    EAX, EBX, ECX, EDX, ESI, I386, argAt, blockAt, getterPrologue, imm32, letHeldGo, prologue,
+    restoreOf, routine, saveOf, takeHeld,
 } from './assemble.js';
-import { BOUND, D3DDMAPSAMPLER, FLAG_SLOW_PATH, FLAG_STALE, SHADOW } from '../block.js';
+import { BOUND, D3DDMAPSAMPLER, FLAG_SLOW_PATH, FLAG_STALE, SHADOW, TEXTURE } from '../block.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
 
@@ -40,6 +40,24 @@ const boundPointerAt = index=>[
     [0x89, 0x94, 0x81, ...imm32(SHADOW.BOUND)],                  // mov [ecx+eax*4+disp], edx
     [0xc6, 0x84, 0x01, ...imm32(SHADOW.BOUND_VALID), 0x01],      // mov byte [ecx+eax+disp], 1
 ];
+/**
+ * The texture bound at the place in EAX said to be let go of at this play of the ring
+ * (`SHADOW.PLAYS`), before another takes the place: a draw in the ring may sample it. One the
+ * block does not name has no pointer of the program's, which cannot lock it then.
+ */
+const textureLetGo = Object.freeze(/** @type {Part[]} */ ([
+    [0x8b, 0x94, 0x81, ...imm32(SHADOW.BOUND)],                  // mov edx, [ecx+eax*4+disp]
+    [0x85, 0xd2],                                                // test edx, edx
+    { jcc: 0x74, to: 'letGo' },                                  // jz letGo
+    blockAt(EDX, EDX),                                           // mov edx, [edx+4]
+    [0x85, 0xd2],                                                // test edx, edx
+    { jcc: 0x74, to: 'letGo' },                                  // jz letGo
+    saveOf([EBX]),                                               // push ebx
+    [0x8b, 0x99, ...imm32(SHADOW.PLAYS)],                        // mov ebx, [ecx+disp]
+    [0x89, 0x5a, TEXTURE.UNBOUND_AT],                            // mov [edx+92], ebx
+    restoreOf([EBX]),                                            // pop ebx
+    { label: 'letGo' },
+]));
 /** A word of the block zeroed. @param {number} at */
 const zeroed = at=>[0xc7, 0x81, ...imm32(at), ...imm32(0)];
 
@@ -85,10 +103,12 @@ export const BOUND_MIRRORS = Object.freeze({
         { jcc: 0x72, to: 'staged' },                             // jb staged
         [0x2d, ...imm32(D3DDMAPSAMPLER - BOUND.SAMPLERS)],       // sub eax, 240
         { label: 'staged' },
+        ...textureLetGo,
         ...boundPointerAt(2),
     ]),
     SetTexture8: Object.freeze([
         argAt([0x8b], EAX, 1),                                   // mov eax, [esp+8]
+        ...textureLetGo,
         ...boundPointerAt(2),
     ]),
     SetStreamSource9: boundStream(3, 4),

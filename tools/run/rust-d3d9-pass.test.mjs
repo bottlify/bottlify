@@ -11,7 +11,6 @@ import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
 import { passState } from '../../modules/core/src/layers/graphics/d3d9-core/pass-adapter.mjs';
-import '../../modules/core/src/layers/graphics/webgpu/internal/gpu-flags.fixture.js';
 
 test('WebGPU state is scoped to the current pass, including the scratch dynamic offsets', ()=>{
     /** @type {any} */

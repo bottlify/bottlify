@@ -17,6 +17,7 @@ import { linkStages } from '../src/layers/graphics/opengl-core/live/shaders.mjs'
 import { createFakeDevice } from '../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { KEPT_FRAMES, playedKeep } from '../src/layers/graphics/opengl/kept-ranges.js';
 import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
+import { copiedDraws } from '../src/layers/graphics/opengl/copied-elements.fixture.js';
 
 import { INDEXED_BUFFER_TARGETS } from '../src/layers/graphics/opengl/context-uniform-buffers.js';
 import { packImage } from '../src/layers/graphics/opengl/context-pixels.js';
@@ -2635,6 +2636,40 @@ test('blend state, winding and low-byte masks agree with the reference through c
     check(GL.DEPTH_WRITEMASK);
 });
 
+test('a draw by its record gives the GPU what the same draw of the program\'s memory does', ()=>{
+    let memory = new Uint8Array(0);
+    for (let seed = 1; seed <= 4; seed++)
+    {
+        const whole = sink({ snapshot: (at, length, into, to)=>
+            into.set(memory.subarray(at, at + length), to) }, true, true);
+        const copied = sink({ snapshot: ()=>assert.fail('the program\'s memory is read') }, true,
+            true);
+        for (const [k, draw] of copiedDraws(seed, 60).entries())
+        {
+            memory = draw.memory;
+            const calls = draw.calls.map(call=>record(call.name, ...call.args));
+            const played = [[whole, 4, record('glDrawElements', ...draw.args)],
+                [copied, 0, [...draw.record]]].map(([to, mode, packet])=>{
+                assert.equal(to.play(0, ...calls), calls.length);
+                to.fake.calls.length = 0;
+                assert.equal(to.play(mode, packet), 1);
+                assert.equal(to.play(0, record(1005)), 1);
+                // Where a list of indices lies is each one's own affair: one may find it kept.
+                const order = to.fake.of('setIndexBuffer').at(-1)?.buffer;
+                return [...to.fake.of('writeBuffer').filter(call=>call.buffer !== order)
+                    .map(call=>['written', call.bytes]),
+                ...to.fake.calls.filter(call=>/^draw/.test(call.op)).map(({ op, args })=>
+                    (op === 'draw' ? [op, args] : [op, [...new Uint32Array(order.bytes.buffer,
+                        order.bytes.byteOffset + 4 * args[2], args[0])], args[3] ?? 0]))];
+            });
+            assert.ok(played[0].some(([op])=>/^draw/.test(op)), `${seed}, ${k} is drawn`);
+            assert.deepEqual(played[1], played[0], `seed ${seed}, draw ${k}: ${draw.args}`);
+        }
+        whole.target.close();
+        copied.target.close();
+    }
+});
+
 test('blend constants update within a pipeline and zero factors still enable blending', ()=>{
     const { play, target, fake } = sink(undefined, true);
     const draw = record('glDrawArrays', GL.TRIANGLES, 0, 3);
@@ -4628,6 +4663,54 @@ test('core profiles reject light model changes before parameter validation', asy
     assert.equal(played.glGetIntegerv(GL.LIGHT_MODEL_TWO_SIDE)[0], 0);
     assert.equal(played.glGetIntegerv(GL.LIGHT_MODEL_COLOR_CONTROL)[0], GL.SINGLE_COLOR);
 });
+
+test('a material and how pixels lie, by their records, are what the JavaScript context has',
+    async t=>{
+        const { both, send } = await glslPair(t);
+        const held = ()=>both.map(gl=>[
+            ...[GL.FRONT, GL.BACK].flatMap(face=>[GL.AMBIENT, GL.DIFFUSE, GL.SPECULAR, GL.EMISSION,
+                GL.SHININESS].map(key=>[...gl.glGetMaterialfv(face, key)])),
+            ...[GL.UNPACK_ALIGNMENT, GL.UNPACK_ROW_LENGTH, GL.PACK_ALIGNMENT].map(key=>
+                [...gl.glGetIntegerv(key)]), gl.glGetError()]);
+        for (const [name, ...args] of [
+            ['glMaterialfv', GL.FRONT, GL.DIFFUSE, 0, ...floats(0.25, -0.5, 2, 1)],
+            ['glMaterialfv', GL.FRONT_AND_BACK, GL.AMBIENT_AND_DIFFUSE, 0,
+                ...floats(0.125, 0.5, 0.75, 0)],
+            ['glMaterialfv', GL.BACK, GL.EMISSION, 0, ...floats(1, 0, 0.5, 1)],
+            ['glMaterialfv', GL.FRONT, GL.SHININESS, 0, ...floats(20)],
+            ['glMaterialfv', GL.FRONT, GL.SHININESS, 0, ...floats(129)],
+            ['glMaterialfv', GL.FRONT, GL.COLOR_INDEXES, 0, ...floats(1, 2, 3)],
+            ['glMaterialfv', 0xbad, GL.DIFFUSE, 0, ...floats(1, 1, 1, 1)],
+            ['glMaterialfv', GL.FRONT, 0xbad, 0, ...floats(1)],
+            ['glPixelStorei', GL.UNPACK_ALIGNMENT, 1], ['glPixelStorei', GL.UNPACK_ROW_LENGTH, 7],
+            ['glPixelStorei', GL.PACK_ALIGNMENT, 3], ['glPixelStorei', GL.UNPACK_ROW_LENGTH, -1],
+            ['glPixelStorei', 0xbad, 1]])
+        {
+            send(name, ...args);
+            const [js, rust] = held();
+            assert.deepEqual(rust, js, `${name} ${args}`);
+        }
+        // Between glBegin and glEnd a material is set, and the other is an error.
+        send('glBegin', GL.TRIANGLES);
+        send('glMaterialfv', GL.FRONT, GL.DIFFUSE, 0, ...floats(0, 1, 0, 1));
+        assert.equal(send('glPixelStorei', GL.UNPACK_ALIGNMENT, 2), GL.INVALID_OPERATION);
+        send('glEnd');
+        const inside = held();
+        assert.deepEqual(inside[1], inside[0]);
+        assert.deepEqual(inside[1][1], [0, 1, 0, 1]);
+        // A list keeps a material, and how pixels lie is made at once.
+        both.forEach(gl=>gl.glNewList(1, GL.COMPILE));
+        send('glMaterialfv', GL.FRONT, GL.SPECULAR, 0, ...floats(1, 1, 0, 1));
+        send('glPixelStorei', GL.UNPACK_ALIGNMENT, 8);
+        both.forEach(gl=>gl.glEndList());
+        const before = held();
+        assert.deepEqual(before[1], before[0]);
+        assert.deepEqual(before[1].at(-4), [8]);
+        both.forEach(gl=>gl.glCallList(1));
+        const after = held();
+        assert.deepEqual(after[1], after[0]);
+        assert.notDeepEqual(after[1], before[1]);
+    });
 
 test('light model ring commands respect the context profile', ()=>{
     const { wasm, state, play } = context();

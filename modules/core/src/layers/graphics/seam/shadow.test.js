@@ -300,21 +300,23 @@ test('the block fits its two pages and its regions follow one another', ()=>{
     assert.equal(SHADOW.BASE_VERTEX + 4, SHADOW.VERTEX_FORMAT);
     assert.equal(SHADOW.VERTEX_FORMAT + 4, SHADOW.BOUND_VALID);
     assert.equal(SHADOW.BOUND_VALID + ((BOUND.FORMAT + 1 + 3) & ~3), SHADOW.MODE);
-    assert.equal(SHADOW.MODE + 4 * 4, SHADOW.SIZE);
+    assert.equal(SHADOW.MODE + 4 * 4, SHADOW.PLAYS);
+    assert.equal(SHADOW.PLAYS + 4, SHADOW.SIZE);
     assert.equal(BUFFER.QUEUED + 4, BUFFER.SPARES);
     // A dynamic buffer's other storages, then whether each is the guest's to move onto.
     assert.equal(BUFFER.SPARES + BUFFER.SPARE_COUNT * 4, BUFFER.SPARE_FREE);
     assert.equal(BUFFER.SPARE_FREE + BUFFER.SPARE_COUNT * 4, BUFFER.SIZE);
     assert.equal(TEXTURE.LEVELS + TEXTURE.LEVEL_SLOTS * 4, TEXTURE.DEVICE);
-    assert.deepEqual([TEXTURE.WIDTH, TEXTURE.HEIGHT, TEXTURE.DEPTH, TEXTURE.LOCKS],
-        [TEXTURE.DEVICE + 4, TEXTURE.DEVICE + 8, TEXTURE.DEVICE + 12, TEXTURE.DEVICE + 16]);
+    assert.deepEqual([TEXTURE.WIDTH, TEXTURE.HEIGHT, TEXTURE.DEPTH, TEXTURE.UNBOUND_AT,
+        TEXTURE.LOCKS], [4, 8, 12, 16, 20].map(past=>TEXTURE.DEVICE + past));
     assert.equal(TEXTURE.LOCKS + TEXTURE.LEVEL_SLOTS * 4, TEXTURE.SIZE);
     // The words a level's routines share with a buffer's, where a buffer's block has them.
     assert.deepEqual([LEVEL.LOCKED, LEVEL.LOCK_FLAGS, LEVEL.DEVICE, LEVEL.QUEUED],
         [BUFFER.LOCKED, BUFFER.LOCK_FLAGS, BUFFER.DEVICE, BUFFER.QUEUED]);
-    assert.equal(LEVEL.BOX + 24, LEVEL.SIZE);
+    assert.equal(LEVEL.BOX + 24, LEVEL.TEXTURE);
+    assert.equal(LEVEL.TEXTURE + 4, LEVEL.SIZE);
     // A displacement of a byte reaches every word of it.
-    assert.ok(LEVEL.SIZE <= 128 && TEXTURE.DEPTH < 128 && SURFACE.OWNER < 128);
+    assert.ok(LEVEL.SIZE <= 128 && TEXTURE.UNBOUND_AT < 128 && SURFACE.OWNER < 128);
     assert.deepEqual([SURFACE.OWNER, SURFACE.SIZE], [SURFACE.LEVEL + 4, SURFACE.LEVEL + 8]);
     // Enough for the longest chain a texture of this era can have: a 32768
     // texel side is sixteen levels, and no device of the era reports one.

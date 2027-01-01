@@ -160,6 +160,12 @@ const CORE_REMOVED_MODES = new Set([GL.QUADS, GL.QUAD_STRIP, GL.POLYGON]);
 const ARRAYS_COMMAND_WORDS = 4;
 const ELEMENTS_COMMAND_WORDS = 5;
 
+/** The most runs of the program's memory a record has (`drawElementsCopied`): one an array. */
+const CARRIED_RUNS = 16;
+/** Their table as it is read, each an address and its bytes. */
+const RUN_WORDS = new Uint32Array(CARRIED_RUNS * 2);
+const RUN_BYTES = new Uint8Array(RUN_WORDS.buffer);
+
 /**
  * The formats a buffer is cleared in (OpenGL 4.6 table 8.22, the buffer
  * textures'), each element as many components as its base names.
@@ -448,6 +454,8 @@ export function installArrayCalls(context, kernel){
     const sources = new Uint32Array(9);
     /** @type {{ first: number, count: number, epoch: number } | null} */
     let locked = null;
+    /** The one range there can be, filled again by each lock: a saved one is a copy. */
+    const LOCK = { first: 0, count: 0, epoch: 0 };
     /** How many locks the arrays have had: the epoch the next one is. */
     let lockEpoch = 0;
 
@@ -502,13 +510,28 @@ export function installArrayCalls(context, kernel){
      * The run of the program's memory the record of the draw being made carries
      * (`drawCarried`): the program may have written there since.
      */
-    const carried = { at: 0, length: 0, source: /** @type {ByteSource | null} */ (null), from: 0 };
+    const carried = { source: /** @type {ByteSource | null} */ (null), runs: 0,
+        /** Each run: its address, its bytes, and where in `source` it is. */
+        table: new Float64Array(3 * CARRIED_RUNS) };
+    /** Where bytes of the program's memory lie in the record, -1 where they do not.
+     * @param {number} at @param {number} length */
+    const placeInRecord = (at, length)=>{
+        const { table, runs } = carried;
+        for (let k = 0; k < 3 * runs; k += 3)
+        {
+            const start = at - table[k];
+            if (start >= 0 && start + length <= table[k + 1])
+            {
+                return table[k + 2] + start;
+            }
+        }
+        return -1;
+    };
     /** @param {number} at @param {number} length @returns {ByteSource | null} */
     const inRecord = (at, length)=>{
-        const start = at - carried.at;
-        return carried.source !== null && start >= 0 && start + length <= carried.length
-            // cold: a vertex gathered here is numbers and objects of its own already.
-            ? carried.source.subarray(carried.from + start, carried.from + start + length) : null;
+        const place = carried.source === null ? -1 : placeInRecord(at, length);
+        // cold: a vertex gathered here is numbers and objects of its own already.
+        return place < 0 ? null : carried.source?.subarray(place, place + length) ?? null;
     };
     /** A draw's array in the record, read before the next is asked for: filled again by each. */
     const PART = new GuestSpan(/** @type {any} */ (null), 0, 0);
@@ -519,13 +542,13 @@ export function installArrayCalls(context, kernel){
         {
             return inRecord(at, length);
         }
-        const start = at - carried.at;
-        if (start < 0 || start + length > carried.length)
+        const place = placeInRecord(at, length);
+        if (place < 0)
         {
             return null;
         }
         PART.within = source;
-        PART.place = carried.from + start;
+        PART.place = place;
         PART.length = length;
         return PART;
     };
@@ -1510,7 +1533,8 @@ export function installArrayCalls(context, kernel){
                 pointers: pointersNow(pointers),
                 texCoordPointers: texCoordPointers.map(pointer=>pointer.saved()),
                 clientActive,
-                locked,
+                // cold: a push of the client's state.
+                locked: locked && { ...locked },
             };
         },
 
@@ -1528,7 +1552,7 @@ export function installArrayCalls(context, kernel){
                 Object.assign(pointer, saved.texCoordPointers[i]);
             });
             clientActive = saved.clientActive;
-            locked = saved.locked;
+            locked = saved.locked && Object.assign(LOCK, saved.locked);
             coordinatesEnabled();
         },
     });
@@ -2535,13 +2559,49 @@ export function installArrayCalls(context, kernel){
          * @param {ByteWindow} bytes  the run, in the records
          */
         drawCarried(mode, first, count, at, bytes){
-            carried.at = at;
-            carried.length = bytes.length;
+            carried.table[0] = at;
+            carried.table[1] = bytes.length;
+            carried.table[2] = bytes.from;
+            carried.runs = 1;
             carried.source = bytes.source;
-            carried.from = bytes.from;
             try
             {
                 context.glDrawArrays(mode, first, count);
+            }
+            finally
+            {
+                carried.source = PART.within = null;
+            }
+        },
+
+        /**
+         * glDrawElements of indices and vertices of the program's memory, both as they were
+         * when the command ring took it (`seam/gl-inguest.js`).
+         *
+         * @param {number} mode @param {number} count @param {number} type
+         * @param {ByteWindow} indices  in the records
+         * @param {ByteWindow} bytes  how many runs of memory, each's address and length, and
+         *     the runs one after another, each whole dwords
+         */
+        drawElementsCopied(mode, count, type, indices, bytes){
+            const { source, from } = bytes;
+            putBytes(RUN_BYTES, 0, source, from, 4);
+            const runs = Math.min(RUN_WORDS[0], CARRIED_RUNS);
+            putBytes(RUN_BYTES, 0, source, from + 4, runs * 8);
+            let place = from + 4 + runs * 8;
+            for (let k = 0; k < runs; k++)
+            {
+                const length = RUN_WORDS[k * 2 + 1];
+                carried.table[k * 3] = RUN_WORDS[k * 2];
+                carried.table[k * 3 + 1] = length;
+                carried.table[k * 3 + 2] = place;
+                place += length + 3 & ~3;
+            }
+            carried.runs = runs;
+            carried.source = source;
+            try
+            {
+                context.glDrawElements(mode, count, type, /** @type {any} */ (indices));
             }
             finally
             {
@@ -2920,7 +2980,10 @@ export function installArrayCalls(context, kernel){
             // change until the unlock: each lock is a new epoch, and a
             // renderer copies the range once an epoch rather than at every
             // pass of a multi-pass surface drawn from it.
-            locked = { first, count, epoch: ++lockEpoch };
+            LOCK.first = first;
+            LOCK.count = count;
+            LOCK.epoch = ++lockEpoch;
+            locked = LOCK;
             setValue(GL.ARRAY_ELEMENT_LOCK_FIRST, first);
             setValue(GL.ARRAY_ELEMENT_LOCK_COUNT, count);
         },

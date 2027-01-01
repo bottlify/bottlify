@@ -5,7 +5,6 @@
  */
 
 import { readFileSync } from 'node:fs';
-import '../../webgpu/internal/gpu-flags.fixture.js';
 import { createProbeSync } from '../adapter.mjs';
 import { playRust } from './root.mjs';
 

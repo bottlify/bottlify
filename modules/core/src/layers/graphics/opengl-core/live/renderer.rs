@@ -1518,7 +1518,7 @@ mod lists {
             | glEnableVertexAttribArrayARB | glDisableVertexAttribArrayARB
             | glBindBufferARB | glBufferDataARB | glBufferSubDataARB | glBindProgramARB
             | glBindFramebuffer | glBindFramebufferEXT | 1002 | 1005..=1007
-            | glLockArraysEXT | glUnlockArraysEXT
+            | glLockArraysEXT | glUnlockArraysEXT | glPixelStorei
             | 1025 | 1032 | 1036 | 1043) { return false; }
         if matches!(op, glDrawArrays | glDrawElements | glDrawRangeElements
             | glDrawRangeElementsEXT | 1035) { return save_draw(s, op, p, mode); }
@@ -1559,11 +1559,29 @@ mod lists {
 }
 
 unsafe fn apply(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
+    if op == glDrawElementsCopied {
+        // Its indices, as a draw has them in its record, then the runs of memory.
+        let Some(list) = p.get(3).map(|bytes| 4 + *bytes as usize / 4) else { return false; };
+        let Some(&runs) = p.get(list) else { return false; };
+        let data = list + 1 + 2 * runs as usize;
+        if runs > 16 || data > p.len() { return false; }
+        let bytes: u64 = (0..runs as usize).map(|k| (p[list + 2 + 2 * k] as u64 + 3) & !3).sum();
+        if (p.len() - data) as u64 * 4 < bytes { return false; }
+        return carried(s, runs, p[list + 1..].as_ptr(), p[data..].as_ptr(), |s|
+            apply_call(s, glDrawElements, &p[..list], 0));
+    }
     if op != glDrawArrays || p.len() < 5 || p[4] == 0 { return apply_call(s, op, p, mode); }
     if (p.len() - 5) * 4 < p[4] as usize { return false; }
-    s[CARRIED..CARRIED + 3].copy_from_slice(&[p[3], p[4], p[5..].as_ptr() as u32]);
-    let done = apply_call(s, op, p, mode);
-    s[CARRIED + 1] = 0;
+    carried(s, 1, p[3..].as_ptr(), p[5..].as_ptr(), |s| apply_call(s, op, p, mode))
+}
+
+// A draw whose record has the program's arrays as they were at the call: runs of
+// memory, each an address and its bytes, and the bytes one run after another.
+unsafe fn carried(s: &mut State, runs: u32, table: *const u32, data: *const u32,
+    draw: impl FnOnce(&mut State) -> bool) -> bool {
+    s[CARRIED..CARRIED + 3].copy_from_slice(&[runs, table as u32, data as u32]);
+    let done = draw(s);
+    s[CARRIED] = 0;
     done
 }
 
@@ -1642,7 +1660,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         return true;
     }
     if s[immediate::ACTIVE]!=0 && !matches!(op,
-        glIndexi | glCallList | glCallLists | glEnd | 1035 | 1031 | 1023 | 1029
+        glIndexi | glCallList | glCallLists | glEnd | 1035 | 1031 | 1023 | 1029 | glMaterialfv
         | glVertex2f | glVertex3f | glVertex2fv | glVertex3fv | 1020
         | glEvalCoord1f | glEvalCoord2f | glEvalPoint1 | glEvalPoint2 | glVertex4f | glTexCoord3f
         | glColor3f | glColor4f | glColor3ub | glColor4ub | glColor4ubv | glColor3fv | glColor4fv
@@ -1888,7 +1906,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             s[SLOPE] = a; s[BIAS] = b;
             if op==glPolygonOffsetClamp {s[raster::CLAMP]=c;}
         }
-        glLightf | glLightfv | glLightModelfv | 1027..=1030 => return lighting::apply(s,op,p),
+        glLightf | glLightfv | glLightModelfv | glMaterialfv | 1027..=1030 => return lighting::apply(s,op,p),
         glFogf | glFogfv | 1022 | 1023 => return fog::set(s,op,p),
         1024 if p.len()==2 => return fog::set_hint(s,a,b),
         glAlphaFunc => {
@@ -1902,6 +1920,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         glStencilMask | glStencilFunc | glStencilOp | glStencilFuncSeparate
         | glStencilMaskSeparate | glStencilOpSeparate => return raster::stencil(s,op,p),
         glLockArraysEXT if p.len() >= 2 => vao::lock_arrays(s, p[0] as i32, p[1] as i32, false),
+        glPixelStorei if p.len() >= 2 => buffer::pixels::pixel_store(s, p[0], p[1] as i32),
         glUnlockArraysEXT => vao::lock_arrays(s, 0, 0, true),
         glActiveTexture | glClientActiveTexture | glActiveTextureARB | glClientActiveTextureARB => {
             let client = matches!(op, glClientActiveTexture | glClientActiveTextureARB);

@@ -11,7 +11,7 @@
  */
 
 import { COMMAND, GL_BLOCK, SHADOW } from '../seam/block.js';
-import { glDrawArrays } from '../seam/gl-inguest.js';
+import { glDrawArrays, glDrawElements } from '../seam/gl-inguest.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 
@@ -36,55 +36,72 @@ export const isDraw = (/** @type {string} */ name)=>DRAWS.includes(name);
  * @typedef {{ words: Int32Array | Uint32Array, at: number }} BlockWords
  */
 
-/** The block a draw is judged by, in place, and how many bytes of vertices it would copy. */
+/** The block a draw is judged by, in place, the program's memory where its indices are read, and
+ * how many bytes its record would take. */
 const JUDGED = { words: /** @type {Int32Array | Uint32Array} */ (new Int32Array(0)), at: 0,
-    bytes: 0 };
-/** Where the judged block and its ring lie, and where its record's word of the bytes is. */
-const BLOCK = 0x1000;
-const RING = 0x100000;
-const RECORD_BYTES = RING + COMMAND.ARGS + 16;
-/** Memory with nothing in it but the block, of a ring with room: the routine writes nowhere. */
+    bytes: 0, guest: /** @type {import('../../../system/port.js').Port | null} */ (null) };
+/** Where the judged block and its ring lie: past what a 32-bit program's indices are in. */
+const BLOCK = 0xfff00000;
+const RING = 0xfff80000;
+/** A word of the judged block, its ring empty. @param {number} at */
+const blockWord = at=>(at === SHADOW.COMMANDS || at === SHADOW.COMMAND_BYTES ? RING
+    : at === SHADOW.COMMAND_HEAD ? 0 : JUDGED.words[JUDGED.at + (at >> 2)] >>> 0);
+/** Memory with nothing in it but the block, of a ring with room, and indices: the routine writes
+ * nowhere. */
 const JUDGE = /** @type {any} */ ({
     pointerBytes: 4,
     teb: ()=>0,
-    u8: ()=>0,
-    u32: (/** @type {number} */ address)=>(address < BLOCK ? BLOCK
-        : address === BLOCK + SHADOW.COMMANDS ? RING
-            : address === BLOCK + SHADOW.COMMAND_BYTES ? RING
-                : address === BLOCK + SHADOW.COMMAND_HEAD ? 0
-                    : JUDGED.words[JUDGED.at + (address - BLOCK >> 2)] >>> 0),
-    setU32: (/** @type {number} */ address, /** @type {number} */ value)=>{
-        if (address === RECORD_BYTES)
-        {
-            JUDGED.bytes = value;
-        }
-    },
+    u8: (/** @type {number} */ address)=>JUDGED.guest?.u8(address) ?? 0,
+    u16: (/** @type {number} */ address)=>JUDGED.guest?.u16(address) ?? 0,
+    u32: (/** @type {number} */ address)=>(address < 0x10000 ? BLOCK
+        : address < BLOCK ? JUDGED.guest?.u32(address) ?? 0 : blockWord(address - BLOCK)),
+    setU32: ()=>{},
     copyUp: ()=>{},
-    compareExchange: (/** @type {number} */ _, /** @type {number} */ expected)=>expected,
+    compareExchange: (/** @type {number} */ address, /** @type {number} */ expected,
+        /** @type {number} */ next)=>
+    {
+        if (address === BLOCK + SHADOW.COMMAND_HEAD)
+        {
+            JUDGED.bytes = next - expected;
+        }
+        return expected;
+    },
     host: ()=>{
         JUDGED.bytes = -1;
     },
 });
 /**
- * The bytes of the program's vertices glDrawArrays' routine copies, by its own source; -1 where
- * it leaves the draw.
+ * The bytes of the record a draw from the program's memory makes, by its routine's own source;
+ * -1 where that leaves the draw.
  *
- * @param {readonly number[]} args @param {BlockWords} block
+ * @param {boolean} indexed @param {readonly number[]} args @param {BlockWords} block
+ * @param {import('../../../system/port.js').Port | null} guest
  */
-const verticesCopied = (args, block)=>{
+const recordOf = (indexed, args, block, guest)=>{
     JUDGED.words = block.words;
     JUDGED.at = block.at;
     JUDGED.bytes = -1;
-    glDrawArrays(JUDGE, args[0] >>> 0, args[1] >>> 0, args[2] >>> 0);
+    JUDGED.guest = guest;
+    try
+    {
+        indexed ? glDrawElements(JUDGE, args[0] >>> 0, args[1] >>> 0, args[2] >>> 0, args[3] >>> 0)
+            : glDrawArrays(JUDGE, args[0] >>> 0, args[1] >>> 0, args[2] >>> 0);
+    }
+    catch {
+        // Indices that are not there are the host's to fault on.
+        JUDGED.bytes = -1;
+    }
+    JUDGED.guest = null;
     return JUDGED.bytes;
 };
 
 /**
  * @param {import('../d3d8/commands.js').CommandEntry} entry @param {readonly number[]} args
  * @param {BlockWords | null} block  null with no ring
+ * @param {import('../../../system/port.js').Port | null} guest
  * @returns {number}  a place in `REASONS`
  */
-function reasonOf(entry, args, block){
+function reasonOf(entry, args, block, guest){
     if (block === null)
     {
         return NO_RING;
@@ -95,14 +112,14 @@ function reasonOf(entry, args, block){
         return NO_RING;
     }
     const arrays = words[at + (GL_BLOCK.ARRAYS >> 2)];
+    const room = words[at + (SHADOW.COMMAND_BYTES >> 2)] - words[at + (SHADOW.COMMAND_HEAD >> 2)]
+        | 0;
     let bytes = 0;
     if ((arrays & words[at + (GL_BLOCK.CLIENT_ARRAYS >> 2)]) !== 0)
     {
-        bytes = entry.elements ? -1 : verticesCopied(args, block);
-        if (bytes < 0)
-        {
-            return CLIENT_ARRAY;
-        }
+        const record = entry.copies === undefined ? -1
+            : recordOf(entry.copies === 'elements', args, block, guest);
+        return record < 0 ? CLIENT_ARRAY : record > room ? FULL : UNKNOWN;
     }
     if (entry.elements)
     {
@@ -127,17 +144,19 @@ function reasonOf(entry, args, block){
         }
     }
     const record = COMMAND.ARGS + 4 * entry.args + (bytes + 3 & ~3);
-    const room = words[at + (SHADOW.COMMAND_BYTES >> 2)] - words[at + (SHADOW.COMMAND_HEAD >> 2)]
-        | 0;
     return record > room ? FULL : UNKNOWN;
 }
 
-/** @param {string} name @param {readonly number[]} args @param {BlockWords | null} block */
-export const whyLeft = (name, args, block)=>
-    REASONS[reasonOf(GL_COMMANDS.COMMANDS[name], args, block)];
+/**
+ * @param {string} name @param {readonly number[]} args @param {BlockWords | null} block
+ * @param {import('../../../system/port.js').Port | null} [guest]  where its indices are
+ */
+export const whyLeft = (name, args, block, guest = null)=>
+    REASONS[reasonOf(GL_COMMANDS.COMMANDS[name], args, block, guest)];
 
 /** Counts them, by the call and the reason, with how many vertices or indices they had. */
-export function createDrawsLeft(){
+/** @param {import('../../../system/port.js').Port | null} [guest]  the program's memory */
+export function createDrawsLeft(guest = null){
     const calls = new Float64Array(DRAWS.length * REASONS.length);
     const elements = new Float64Array(calls.length);
     return {
@@ -152,7 +171,7 @@ export function createDrawsLeft(){
             const from = DRAWS.indexOf(name) * REASONS.length;
             const count = entry.elements?.count ?? 2;
             return (args, block)=>{
-                let reason = reasonOf(entry, args, block);
+                let reason = reasonOf(entry, args, block, guest);
                 if (reason === UNKNOWN && block !== null
                     && block.words[block.at + (SHADOW.COMMAND_HEAD >> 2)] === 0)
                 {

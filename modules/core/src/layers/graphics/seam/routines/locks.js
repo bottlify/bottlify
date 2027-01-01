@@ -12,12 +12,12 @@
  */
 
 import {
-    EAX, EBX, ECX, EDI, EDX, ESI, I386, assemble, imm32, laidParts, letHeldGo, prologue, routine,
-    takeHeld,
+    EAX, EBX, ECX, EDI, EDX, ESI, I386, assemble, blockAt, imm32, laidParts, letHeldGo, prologue,
+    routine, takeHeld,
 } from './assemble.js';
 import {
-    BUFFER, COMMAND, D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY, FLAG_SLOW_PATH, LEVEL,
-    LOCK_IN_PLACE, SHADOW, SURFACE, TEXTURE,
+    BOUND, BUFFER, COMMAND, D3DLOCK_DISCARD, D3DLOCK_NOOVERWRITE, D3DLOCK_READONLY,
+    FLAG_SLOW_PATH, FLAG_STALE, LEVEL, LOCK_IN_PLACE, SHADOW, SURFACE, TEXTURE,
 } from '../block.js';
 
 /**
@@ -707,6 +707,78 @@ const findLevel = (find, slow, width)=>[
 ];
 
 /**
+ * A level's lock on to `held` where a draw in the ring may sample its texture, with the level's
+ * block in ECX and the device's in EDX: where a stage has it, where one let go of it since the
+ * ring was last played, and where either is not known. Otherwise no draw there can.
+ *
+ *     test dword [edx], FLAG_STALE
+ *     jnz held
+ *     mov eax, [edx+PLAYS]
+ *     push ebx; push esi
+ *     mov ebx, [ecx+TEXTURE]
+ *     test ebx, ebx
+ *     jz sampled
+ *     cmp [ebx+UNBOUND_AT], eax
+ *     je sampled
+ *     xor esi, esi
+ *   place:
+ *     cmp byte [edx+esi+BOUND_VALID], 0
+ *     je sampled
+ *     mov eax, [edx+esi*4+BOUND]
+ *     test eax, eax
+ *     jz other
+ *     mov eax, [eax+4]            ; the bound texture's block
+ *     test eax, eax
+ *     jz sampled
+ *     cmp eax, ebx
+ *     je sampled
+ *   other:
+ *     add esi, 1
+ *     cmp esi, textures
+ *     jb place
+ *     pop esi; pop ebx
+ *     jmp unsampled
+ *   sampled:
+ *     pop esi; pop ebx
+ *     jmp held
+ *
+ * @param {number} textures  how many places the version binds textures at
+ * @param {import('./assemble.js').Width} width @returns {import('./assemble.js').Part[]}
+ */
+const sampledByDraws = (textures, width)=>[
+    [0xf7, 0x02, ...imm32(FLAG_STALE)],                          // test dword [edx], FLAG_STALE
+    { jcc: 0x75, to: 'held', near: true },                       // jnz held
+    [0x8b, 0x82, ...imm32(SHADOW.PLAYS)],                        // mov eax, [edx+disp]
+    width.save([EBX, ESI]),                                      // push ebx; push esi
+    [0x8b, 0x59, LEVEL.TEXTURE],                                 // mov ebx, [ecx+88]
+    [0x85, 0xdb],                                                // test ebx, ebx
+    { jcc: 0x74, to: 'sampled' },                                // jz sampled
+    [0x39, 0x43, TEXTURE.UNBOUND_AT],                            // cmp [ebx+92], eax
+    { jcc: 0x74, to: 'sampled' },                                // je sampled
+    [0x31, 0xf6],                                                // xor esi, esi
+    { label: 'place' },
+    [0x80, 0xbc, 0x32, ...imm32(SHADOW.BOUND_VALID), 0x00],      // cmp byte [edx+esi+disp], 0
+    { jcc: 0x74, to: 'sampled' },                                // je sampled
+    [0x8b, 0x84, 0xb2, ...imm32(SHADOW.BOUND)],                  // mov eax, [edx+esi*4+disp]
+    [0x85, 0xc0],                                                // test eax, eax
+    { jcc: 0x74, to: 'other' },                                  // jz other
+    blockAt(EAX, EAX),                                           // mov eax, [eax+4]
+    [0x85, 0xc0],                                                // test eax, eax
+    { jcc: 0x74, to: 'sampled' },                                // jz sampled
+    [0x39, 0xd8],                                                // cmp eax, ebx
+    { jcc: 0x74, to: 'sampled' },                                // je sampled
+    { label: 'other' },
+    [0x83, 0xc6, 0x01],                                          // add esi, 1
+    [0x83, 0xfe, textures],                                      // cmp esi, textures
+    { jcc: 0x72, to: 'place' },                                  // jb place
+    width.restore([ESI, EBX]),                                   // pop esi; pop ebx
+    { jcc: 0xeb, to: 'unsampled', near: true },                  // jmp unsampled
+    { label: 'sampled' },
+    width.restore([ESI, EBX]),                                   // pop esi; pop ebx
+    { jcc: 0xeb, to: 'held', near: true },                       // jmp held
+];
+
+/**
  * HRESULT LockRect(this, [UINT level,] D3DLOCKED_RECT *out, const RECT *rect,
  * DWORD flags) of a texture or a surface, and HRESULT LockBox(this, UINT
  * level, D3DLOCKED_BOX *out, const D3DBOX *box, DWORD flags) of a volume
@@ -720,9 +792,9 @@ const findLevel = (find, slow, width)=>[
  * already held, one the host has not replayed yet (a second would leave it
  * one box to replay for two), a null out-pointer, a full ring, a rectangle
  * or box that is empty or leaves the level -- which the
- * versions answer differently -- and, for a level a draw may read, a draw in
- * the device's command ring the host has not made: it reads the bytes the
- * program would write over. The device's lock is let go before the
+ * versions answer differently -- and a level that a draw in the device's
+ * command ring may read (`sampledByDraws`): the host has not made it, and it
+ * reads the bytes the program would write over. The device's lock is let go before the
  * program's out-pointer is written, which may fault.
  *
  *     (the object's block, then the level's: slow)
@@ -735,7 +807,8 @@ const findLevel = (find, slow, width)=>[
  *     cmp dword [ecx+SAMPLED], 0
  *     je unsampled
  *     cmp dword [edx+DRAWS_PENDING], 0
- *     jne held
+ *     je unsampled
+ *     (a texture a draw in the ring may sample: held)
  *   unsampled:
  *     cmp dword [ecx+QUEUED], 0
  *     jne room
@@ -783,11 +856,14 @@ const findLevel = (find, slow, width)=>[
  *     mov dword [eax+HELD], 0     ; and on to the host
  *
  * @param {number} at @param {number} trap
- * @param {{ find: 'texture' | 'cube' | 'surface', box?: boolean }} kind  a box only for a texture
+ * @param {{ find: 'texture' | 'cube' | 'surface', box?: boolean, textures?: number }} kind
+ *     a box only for a texture; how many places textures are bound at (`BOUND`)
  * @param {import('./assemble.js').Width} [width]
  * @returns {Uint8Array}
  */
-export function lockLevelCode(at, trap, { find, box = false }, width = I386){
+export function lockLevelCode(at, trap, { find, box = false, textures = BOUND.STREAMS },
+    width = I386)
+{
     // Which arguments the out-pointer, the rectangle or box and the flags are.
     const out = LEVEL_ARGS[find] + 1;
     const rect = out + 1;
@@ -810,9 +886,10 @@ export function lockLevelCode(at, trap, { find, box = false }, width = I386){
         [0x83, 0x79, LEVEL.TAKEN, 0x00],                         // cmp dword [ecx+16], 0
         { jcc: 0x75, to: 'held', near: true },                   // jne held
         [0x83, 0x79, LEVEL.SAMPLED, 0x00],                       // cmp dword [ecx+56], 0
-        { jcc: 0x74, to: 'unsampled' },                          // je unsampled
+        { jcc: 0x74, to: 'unsampled', near: true },              // je unsampled
         [0x83, 0xba, ...imm32(SHADOW.DRAWS_PENDING), 0x00],      // cmp dword [edx+disp], 0
-        { jcc: 0x75, to: 'held', near: true },                   // jne held
+        { jcc: 0x74, to: 'unsampled', near: true },              // je unsampled
+        ...sampledByDraws(textures, width),
         { label: 'unsampled' },
         [0x83, 0x79, LEVEL.QUEUED, 0x00],                        // cmp dword [ecx+36], 0
         { jcc: 0x75, to: 'room' },                               // jne room

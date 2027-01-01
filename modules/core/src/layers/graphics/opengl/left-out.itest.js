@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { leftBeforeMade } from '../d3d8/left-out.fixture.js';
 import { OTHER_NAMES } from './proofs.js';
-import { GL_COMMANDS } from './commands.js';
+import { GL_CALLS, GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 import { DEBUG } from './context-debug.js';
 import * as cork from '../../../../../cork/src/index.js';
@@ -117,6 +117,9 @@ const WAYS = /** @type {Record<string, Call[][]>} */ ({
     glNormalPointer: each('glNormalPointer', [GL.FLOAT, 16, 4], [GL.BYTE, 32, 8]),
     glVertexAttribPointer: each('glVertexAttribPointer', [6, 4, GL.UNSIGNED_BYTE, 1, 16, 4],
         [0, 2, GL.FLOAT, 0, 32, 8], [6, 2, GL.SHORT, 0, 32, 0]),
+    ...Object.fromEntries(['glLockArraysEXT', 'glUnlockArraysEXT'].map(name=>[name, [
+        [['glLockArraysEXT', 0, 3], ['glUnlockArraysEXT']],
+        [['glLockArraysEXT', 1, 2], ['glLockArraysEXT', 0, 3], ['glUnlockArraysEXT']]]])),
     glDrawArrays: each('glDrawArrays', [GL.TRIANGLES, 0, 0], [GL.LINES, 0, 0]),
     glDrawElements: each('glDrawElements', [GL.TRIANGLES, 0, GL.UNSIGNED_SHORT, 0],
         [GL.LINES, 0, GL.UNSIGNED_INT, 0]),
@@ -156,6 +159,9 @@ const WAYS = /** @type {Record<string, Call[][]>} */ ({
         [GL.LIGHT0, GL.SPOT_EXPONENT, f(4)]),
     glFogfv: each('glFogfv', [GL.FOG_COLOR, AT], [GL.FOG_COLOR, AT + 16]),
     glFogf: each('glFogf', [GL.FOG_DENSITY, f(0.5)], [GL.FOG_DENSITY, f(0.25)]),
+    glMaterialfv: each('glMaterialfv', [GL.FRONT, GL.DIFFUSE, AT],
+        [GL.FRONT_AND_BACK, GL.AMBIENT_AND_DIFFUSE, AT + 16]),
+    glPixelStorei: each('glPixelStorei', [GL.UNPACK_ALIGNMENT, 1], [GL.UNPACK_ALIGNMENT, 4]),
     glLightModelfv: each('glLightModelfv', [GL.LIGHT_MODEL_AMBIENT, AT],
         [GL.LIGHT_MODEL_AMBIENT, AT + 16]),
     glTexEnvf: each('glTexEnvf', [GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, f(GL.REPLACE)],
@@ -229,7 +235,8 @@ const waysOf = name=>{
     return WAYS[call]?.map(calls=>calls.map(([made, ...args])=>
         /** @type {Call} */ ([made === call ? name : made, ...args])));
 };
-const ALL = Object.fromEntries(Object.keys(GL_COMMANDS.COMMANDS).map(name=>[name, waysOf(name)]));
+const CALLED = Object.fromEntries(GL_CALLS.map(name=>[name, GL_COMMANDS.COMMANDS[name]]));
+const ALL = Object.fromEntries(GL_CALLS.map(name=>[name, waysOf(name)]));
 
 /** @param {string} host @param {(number | string)[]} args @returns {Step} */
 const atHost = (host, ...args)=>({ on: 0, host, args });
@@ -275,7 +282,7 @@ for (let part = 0; part < PARTS; part++)
         const turns = random(part);
         const known = Object.keys(ALL).filter(name=>GL_COMMANDS.COMMANDS[name].knownFrom);
         const mine = known.filter((name, k)=>k % PARTS === part);
-        const every = [...leftBeforeMade(GL_COMMANDS.COMMANDS, ALL)];
+        const every = [...leftBeforeMade(CALLED, ALL)];
         for (const name of mine)
         {
             const all = every.filter(pair=>pair.left === name);

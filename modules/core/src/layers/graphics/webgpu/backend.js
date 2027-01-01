@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { BufferUsage, MapMode, ShaderStage, TextureUsage } from './gpu-flags.js';
 import { errorText } from '../../../system/error-text.js';
 import { createOcclusionRooms } from './internal/occlusion-rooms.js';
 import { createDeviceAnswers } from './internal/device-answers.js';
@@ -44,20 +45,6 @@ import {
  * new pass on that same encoder.
  */
 
-/** WebGPU's `GPUBufferUsage` bits, spelled out so nothing here reads a global. */
-const BufferUsage = {
-    MAP_READ: 0x0001,
-    MAP_WRITE: 0x0002,
-    COPY_SRC: 0x0004,
-    COPY_DST: 0x0008,
-    INDEX: 0x0010,
-    VERTEX: 0x0020,
-    UNIFORM: 0x0040,
-    STORAGE: 0x0080,
-    INDIRECT: 0x0100,
-    QUERY_RESOLVE: 0x0200,
-};
-
 /** @type {number[]} */
 const NO_COUNTS = [];
 const NO_PIXELS = new Uint8Array(0);
@@ -68,11 +55,6 @@ const OCCLUSION_CAPACITY = 4096;
 // lets a refusal name its frame without making a string at every submit.
 const RING = 600;
 const FRAME_LABELS = Array.from({ length: RING }, (_, slot)=>({ label: 'frame#' + slot }));
-
-/** `GPUMapMode` bits, likewise. */
-const MapMode = {
-    READ: 0x0001,
-};
 
 /**
  * The buffer belongs to this read. Only a synchronous consumer may use
@@ -100,19 +82,6 @@ async function mappedRead(answers, staging, consume){
         staging.destroy();
     }
 }
-
-/** `GPUShaderStage` bits, likewise. */
-const STAGE_FRAGMENT = 0x2;
-const STAGE_COMPUTE = 0x4;
-
-/** `GPUTextureUsage` bits, likewise. */
-const TextureUsage = {
-    COPY_SRC: 0x01,
-    COPY_DST: 0x02,
-    TEXTURE_BINDING: 0x04,
-    STORAGE_BINDING: 0x08,
-    RENDER_ATTACHMENT: 0x10,
-};
 
 /**
  * Clearing a render-target chain to a transparent black loses contribution on
@@ -221,11 +190,11 @@ export function createBackend(options){
         const stencil = depthHasStencil(format);
         const label = `depth:${format}`;
         const readLayout = device.createBindGroupLayout({ label: `${label}:read`, entries: [
-            { binding: 0, visibility: STAGE_COMPUTE,
+            { binding: 0, visibility: ShaderStage.COMPUTE,
                 texture: { sampleType: 'depth', viewDimension: '2d' } },
-            ...(stencil ? [{ binding: 1, visibility: STAGE_COMPUTE,
+            ...(stencil ? [{ binding: 1, visibility: ShaderStage.COMPUTE,
                 texture: { sampleType: 'uint', viewDimension: '2d' } }] : []),
-            { binding: 2, visibility: STAGE_COMPUTE, buffer: { type: 'storage' } },
+            { binding: 2, visibility: ShaderStage.COMPUTE, buffer: { type: 'storage' } },
         ] });
         const readModule = await shaders.build({ code: depthReadShader(stencil),
             label: `${label}:read` });
@@ -236,7 +205,7 @@ export function createBackend(options){
             compute: { module: readModule, entryPoint: 'computeMain' },
         });
         const writeLayout = device.createBindGroupLayout({ label: `${label}:write`, entries: [
-            { binding: 0, visibility: STAGE_FRAGMENT, buffer: { type: 'read-only-storage' } },
+            { binding: 0, visibility: ShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         ] });
         const writeModule = await shaders.build({ code: DEPTH_WRITE_SHADER,
             label: `${label}:write` });

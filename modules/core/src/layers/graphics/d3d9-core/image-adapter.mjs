@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { ShaderStage, TextureUsage } from '../webgpu/gpu-flags.js';
 import { HANDED } from '../internal/handed.js';
 import { textureBytes } from '../webgpu/ledger.js';
 
@@ -97,11 +98,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         const isDepth = format.startsWith('depth');
         // Whole depth copies use COPY_DST. Never upload depth24plus guest
         // bytes using writeTexture, which WebGPU does not permit.
-        let flags = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC
-            | GPUTextureUsage.COPY_DST;
+        let flags = TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_SRC | TextureUsage.COPY_DST;
         if (usage & 3 || autoGen)
         {
-            flags |= GPUTextureUsage.RENDER_ATTACHMENT;
+            flags |= TextureUsage.RENDER_ATTACHMENT;
         }
         const image = { id, width, height, d, gpu: null, view: null, kind, levels, faces,
             gpuLevels, autoGen, mipFilter,
@@ -476,7 +476,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const size = [1, 1, layers];
             const gpu = device.createTexture({ format: 'rgba8unorm', size,
                 dimension: kind === 4 ? '3d' : '2d',
-                usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+                usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
             device.queue.writeTexture({ texture: gpu }, new Uint32Array(layers).fill(0xff000000),
                 { bytesPerRow: 4, rowsPerImage: 1 }, size);
             t = { gpu, id: 0, lod: 0, kind, view: gpu.createView({ dimension: dimensions[kind] }) };
@@ -732,7 +732,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const entries = [];
             for (let i = 0; i < reads.length; i++)
             {
-                const visibility = i < start ? GPUShaderStage.FRAGMENT : GPUShaderStage.VERTEX;
+                const visibility = i < start ? ShaderStage.FRAGMENT : ShaderStage.VERTEX;
                 const bindingHere = i < start ? base + i * 2 : 32 + (i - start) * 2;
                 const shadow = depthMask & 1 << i, raw = rawDepthMask & 1 << i;
                 entries.push({ binding: bindingHere, visibility, texture: {
@@ -1138,8 +1138,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     function takenOut(from, x, y, w, h){
         // cold: a program that copies a surface into itself.
         const gpu = device.createTexture({ label: 'taken-out', size: [w, h],
-            format: from.gpu.format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST
-                | GPUTextureUsage.TEXTURE_BINDING });
+            format: from.gpu.format, usage: TextureUsage.COPY_SRC | TextureUsage.COPY_DST
+                | TextureUsage.TEXTURE_BINDING });
         commands().copyTextureToTexture({ texture: from.gpu, mipLevel: from.level ?? 0,
             origin: [x, y, from.face ?? 0] }, { texture: gpu }, [w, h]);
         superseded.push(gpu);

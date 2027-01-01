@@ -336,6 +336,15 @@ export function serveGraphics(scope, deps){
     let uploadsBy = null;
     /** And what they hold, by their labels (`buffersHeldLine`). @type {(() => string) | null} */
     let buffersBy = null;
+    /**
+     * A figure of the backend's dynamic buffers, or that it has none to give: a core in Rust
+     * uploads through its own, and a zero would say nothing was.
+     *
+     * @param {(() => any) | null} figure
+     */
+    const ofBackend = figure=>([...drawnBy.keys()].every(by=>by.endsWith('in Rust'))
+        ? 'not measured: what is drawn in Rust has its own buffers, in gpuHeld'
+        : figure?.() ?? null);
     /** What its texture uploads had under way. @type {(() => any) | null} */
     let underWayBy = null;
     /**
@@ -1241,8 +1250,8 @@ export function serveGraphics(scope, deps){
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 longPass: longPassesBy?.() ?? null,
-                buffersHeld: buffersBy?.() ?? null,
-                uploads: uploadsBy?.() ?? null, uploadsUnderWay: underWayBy?.() ?? null,
+                buffersHeld: ofBackend(buffersBy), uploads: ofBackend(uploadsBy),
+                uploadsUnderWay: underWayBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]
                     .map(one=>one.figures().byName))}; ${reserve.line()}`,
@@ -1283,7 +1292,9 @@ export function serveGraphics(scope, deps){
             }
             ended = true;
             rootsOpen--;
+            // cold: as a root ends, every key taken off below.
             receivers.delete(receiver);
+            // cold: with it.
             group.ends.delete(end);
             // The process may leave only after a deferred call drops the last batch.
             track(group, new Promise(resolve=>receiver?.close(()=>{
@@ -1298,6 +1309,7 @@ export function serveGraphics(scope, deps){
             // for its pipelines reads its uniforms and texels from there as it is submitted.
             track(group, new Promise(resolve=>backend.frames.whenSubmitted(()=>{
                 rooms.releaseAll();
+                // cold: as a root ends.
                 roomsOpen.delete(rooms);
                 texelCache?.close();
                 resolve();
@@ -1310,14 +1322,17 @@ export function serveGraphics(scope, deps){
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
             latency.close();
-            bounds.delete(id); // cold: as a root ends.
+            // cold: as a root ends.
+            bounds.delete(id);
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {
+                // cold: as a source's last root ends.
                 rootsOf.delete(source);
                 // A frame of it being sent was copied out of the slot by
                 // work already submitted, which a destroy lets finish.
                 newest.get(source)?.texture.destroy();
+                // cold: with it.
                 newest.delete(source);
             }
             else if (source !== undefined)

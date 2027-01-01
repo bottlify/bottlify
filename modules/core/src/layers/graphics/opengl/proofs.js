@@ -102,6 +102,8 @@ export const PROOFS = {
     glVertexAttribPointerARB: by([0, 1, 2, 4], 64),
     glDrawArrays: by([0, ...DRAWN], 64, { signs: [1, 2] }),
     glDrawElements: by([0, 2, ...DRAWN], 64, { spread: 3, signs: [1] }),
+    // Judged as the glDrawElements it is.
+    glDrawElementsCopied: UNKNOWN,
     glDrawRangeElementsEXT: by([0, 4, ...DRAWN], 64, { signs: [3], ordered: [1, 2] }),
     // Of another target the block does not hold what is bound.
     glBufferDataARB: by([0, 3], 16, { signs: [1], store: 'given',
@@ -138,6 +140,10 @@ export const PROOFS = {
     glFogfv: by([0], 16, { only: { arg: 0, values: [GL.FOG_COLOR] } }),
     glFogf: by([0, 1], 32),
     glLightModelfv: by([0], 16, { only: { arg: 0, values: [GL.LIGHT_MODEL_AMBIENT] } }),
+    // Between glBegin and glEnd too.
+    glMaterialfv: by([0, 1], 16, { primitive: 'any', only: { arg: 1, values: [GL.AMBIENT,
+        GL.DIFFUSE, GL.SPECULAR, GL.EMISSION, GL.AMBIENT_AND_DIFFUSE] } }),
+    glPixelStorei: by([0, 1], 32),
     glTexEnvf: by([0, 1, 2], 64),
     glTexEnvi: by([0, 1, 2], 64),
     glTexEnvfv: by([0, 1], 16, { only: { arg: 1, values: [GL.TEXTURE_ENV_COLOR] } }),
@@ -239,7 +245,7 @@ export const HARMLESS = new Set([...Object.keys(PROOFS),
     'glGetError', 'glFlush', 'glFinish', 'glTexSubImage2D', 'glCompressedTexSubImage2DARB',
     'glCompressedTexSubImage2D', 'glReadPixels', 'glMultiDrawArraysEXT', 'glMultiDrawElementsEXT',
     'glMultiDrawArrays', 'glMultiDrawElements', 'glArrayElement', 'glTexParameterfv',
-    'glTexParameteriv', 'glMaterialfv', 'glMaterialf', 'glHint', 'glGenTextures', 'glGenBuffers',
+    'glTexParameteriv', 'glMaterialf', 'glHint', 'glGenTextures', 'glGenBuffers',
     'glGenBuffersARB', 'glGenProgramsARB', 'glGenQueries', 'glGenQueriesARB', 'glGenFramebuffers',
     'glGenFramebuffersEXT', 'glGenRenderbuffers', 'glGenRenderbuffersEXT', 'glGenLists',
     'wglGetCurrentContext', 'wglGetCurrentDC', 'wglGetProcAddress', 'wglSwapBuffers',
