@@ -705,6 +705,13 @@ pub unsafe extern "C" fn configureRecords(at: Place, count: u32) {
     machine().next_record = 0;
 }
 
+/// How many instructions were read again, their records another's by then: of a loop longer than
+/// the ring of them.
+#[no_mangle]
+pub unsafe extern "C" fn readAgain() -> u32 {
+    machine().read_again
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn configureFloat(registers: Place, top: Place, empty: Place, control: Place,
     status: Place, xmm: Place, mxcsr: Place) {

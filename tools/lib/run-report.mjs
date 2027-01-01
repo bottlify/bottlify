@@ -47,10 +47,11 @@ export function describeRelinked(cork){
  */
 export function describeShare(cork){
     const { translatedShare: share, retired = 0, allRetired = 'not measured', interpreted = 0,
-        instructionsRead } = cork;
+        instructionsRead, lentRecords: lent } = cork;
     const byInterpreter = interpreted > 0 ? `, interpreted ${interpreted}${
         instructionsRead === undefined ? '' : `, read anew ${instructionsRead} (${
-            (100 * instructionsRead / interpreted).toFixed(1)}%)`}` : '';
+            (100 * instructionsRead / interpreted).toFixed(1)}%)`}${lent?.lent > 0
+        ? `, room for more records lent ${lent.lent} times, back ${lent.back}` : ''}` : '';
     return (share >= 0 && share <= 1 && allRetired > 0
         ? `share ${(share * 100).toFixed(1)}% (retired ${retired})`
         : `share not measured (retired ${retired} of ${allRetired})`) + byInterpreter;

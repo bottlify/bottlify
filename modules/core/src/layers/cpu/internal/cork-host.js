@@ -48,6 +48,7 @@ import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
 import { captureBlockContext, readBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
+import { createLentRoom, lentRoomBytes } from './lent-room.js';
 import { WORD_STORES_BYTES, createWordStores } from './word-stores.js';
 import { createLeftInstructions } from './left-instructions.js';
 import { createTinyFloats } from './tiny-floats.js';
@@ -581,6 +582,8 @@ const pageOf = address=>(address < LOW_END ? address >>> 12 : Math.floor(address
  * minutes before or earlier.
  */
 const RUNS_KEPT_HALVINGS = 128;
+/** One instruction read again, some 60 ns, in so many retired is a loss worth 4 MB of the run. */
+const READ_AGAIN = 512;
 
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
 const LEAST_CACHE = 8 << 20;
@@ -855,9 +858,10 @@ export function createCorkHost(config){
     const spaceFrames = spaceTop / 0x10000;
     const keptClosedWords = spaceFrames * 16 / 32;
     const keptClosedBytes = wordsBytes({ count: keptClosedWords });
-    /** What the process keeps in its own range past its tables: those bits, its images and what
-     * it says of itself to `word-stores.js`. */
-    const keptBytes = keptClosedBytes + IMAGES_BYTES + WORD_STORES_BYTES;
+    /** What the process keeps in its own range past its tables: those bits, its images, what it
+     * says of itself to `word-stores.js`, and where the pages lent to its executors lie. */
+    const keptBytes = keptClosedBytes + IMAGES_BYTES + WORD_STORES_BYTES
+        + lentRoomBytes(executors);
     /**
      * The space's frames' head (Cellar's `openFrames`) and its threads' quiet words, the
      * last pages of the process's own range: a slot of quiet for each thread of the run.
@@ -1107,6 +1111,7 @@ export function createCorkHost(config){
             return;
         }
         executorsAt.delete(index);
+        lentRecords?.ended(index);
         givePages(at / 65536);
         machineBudget.give(executorPages * 65536);
     };
@@ -1440,6 +1445,15 @@ export function createCorkHost(config){
     /** The images' words (`IMAGE_SLOTS`), where the memory is a space. */
     const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
         keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
+    /** Room for more of the instructions its interpreter read, while the run has it. */
+    const lentRecords = mapped && wasmWanted ? createLentRoom({ index: executor,
+        words: new Int32Array(reaching(memory, keptAt + keptBytes),
+            keptAt + keptBytes - lentRoomBytes(executors), executors),
+        pages: /** @type {import('./lent-room.js').HomePages} */ (spacePages),
+        budget: machineBudget,
+        length: Math.ceil(engine.MANY_RECORDS_BYTES / 65536),
+        clear: (page, count)=>void new Uint8Array(reaching(memory, (page + count) * 65536),
+            page * 65536, count * 65536).fill(0) }) : null;
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(/** @type {NonNullable<typeof keptClosed>} */ (keptClosed)
         .load(page >>> 5) & (1 << (page & 31))) !== 0;
@@ -2259,6 +2273,7 @@ export function createCorkHost(config){
         {
             return false;
         }
+        lentRecords?.grows();
         const answer = opened.map(first * 0x10000, (end - first) * 0x10000);
         if (answer !== 'ok')
         {
@@ -2652,6 +2667,7 @@ export function createCorkHost(config){
         forgetTold();
         section?.close();
         [...executorsAt.keys()].forEach(giveRoomOf);
+        lentRecords?.ended();
         for (let page = stateAt / 65536; page < (stateAt + slotBytes) / 65536; page++)
         {
             if (spacePages.taken(page))
@@ -2677,6 +2693,7 @@ export function createCorkHost(config){
         frames?.close();
         forgetTold();
         section?.close();
+        lentRecords?.ended();
     };
     /**
      * Unmaps every frame of the space the process holds, its executors gone so no one
@@ -4068,6 +4085,21 @@ export function createCorkHost(config){
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset,
         hotCounts.length >>> 2);
     let halvingsSinceForgot = 0;
+    let readAgainThen = 0;
+    /**
+     * Of so many instructions retired, more than one in `READ_AGAIN` read again: what it interprets
+     * is longer than what it keeps, and room for more is asked. @param {number} retired
+     */
+    const keepMoreRead = retired=>{
+        const count = wasmTier?.readAgain() ?? 0;
+        const many = (count - readAgainThen >>> 0) * READ_AGAIN > retired;
+        readAgainThen = count;
+        // In the outermost slice no run of the interpreter is under way.
+        const at = many && depth === 0 && lentRecords !== null ? lentRecords.take() : 0;
+        at !== 0 && at !== recordsAt && wasmTier?.useRecords(recordsAt = at);
+    };
+    /** Where the lent room lies that it keeps them in, 0 for its own. */
+    let recordsAt = 0;
     const decayHot = ()=>{
         const since = totals[HOT] - totals[DECAYED_AT];
         const halvings = Math.min(8, Math.floor(since / hotDecay));
@@ -4077,6 +4109,7 @@ export function createCorkHost(config){
         }
         totals[DECAYED_AT] += halvings * hotDecay;
         halveCounts(hotWords, halvings);
+        keepMoreRead(since);
         hotStarts.forget();
         halvingsSinceForgot += halvings;
         if (halvingsSinceForgot >= RUNS_KEPT_HALVINGS && interpreter)
@@ -4963,10 +4996,15 @@ export function createCorkHost(config){
         // What it asks of the run is asked inside the section: a run left is left once no section
         // entered before that look is open, so no code made for it runs after.
         section?.enter();
+        if (depth < 0 && lentRecords?.begin())
+        {
+            wasmTier?.useRecords(recordsAt = 0);
+        }
         beginSlice();
     };
     const leaveSlice = ()=>{
         depth -= DEEPER;
+        depth < 0 && lentRecords?.end();
         section?.leave();
     };
     /** How many calls waited in wasm as the slices were opened, -1 while none are. */
@@ -5846,6 +5884,7 @@ export function createCorkHost(config){
             interpreted: interpretedSoFar(),
             // Of them read anew, the tier having no record of the instruction.
             instructionsRead: wasmTier?.instructionsRead?.(),
+            lentRecords: lentRecords?.counts,
             ...untiered.length === 0 ? {} : { untiered: [...untiered] },
         }),
         /** The translator's whole report: its regions, the store and every frame walked. */
