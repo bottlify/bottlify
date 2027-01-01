@@ -37,8 +37,7 @@ export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).j
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
 const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
     ['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
-    ['feedback', 'transform feedback'], ['storageBlocks', 'a storage block'],
-    ['images', 'an image'], ['counters', 'an atomic counter']]);
+    ['feedback', 'transform feedback'], ['images', 'an image']]);
 
 /**
  * The first thing of a program Rust leaves undrawn, in words, or null for one it draws whole.
@@ -65,6 +64,14 @@ export function leftByRust(linked, spirv = false){
         if (index === 1)
         {
             return 'a second source of blending';
+        }
+    }
+    for (const { stages } of linked.storageBlocks ?? [])
+    {
+        // Read in copies of a size known beforehand: only the fragment stage has the buffer.
+        if (stages.vertex)
+        {
+            return 'a storage block in a vertex shader';
         }
     }
     let bytes = 16 * linked.storeWords;

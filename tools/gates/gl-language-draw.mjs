@@ -28,6 +28,7 @@ const TEXTURE_2D_ARRAY = 0x8c1a;
 const SAMPLER_2D_ARRAY = 0x8dc1;
 const SAMPLER_2D_RECT = 0x8b63;
 const RGBA_INTEGER = 0x8d99;
+const [SHADER_STORAGE_BUFFER, ATOMIC_COUNTER_BUFFER] = [0x90d2, 0x92c0];
 const DEPTH_24 = 0x81a6;
 const [TEXTURE_COMPARE_MODE, COMPARE_REF_TO_TEXTURE] = [0x884c, 0x884e];
 
@@ -527,6 +528,54 @@ function aimAt(gl, { internal, type, signed }){
     };
 }
 
+/**
+ * A buffer a case's fragments write, as storage and as counters. @param {Side} side
+ * @returns {() => void} what shows its words in the window
+ */
+function bindWritten({ gl, store }){
+    const [buffer] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(SHADER_STORAGE_BUFFER, buffer);
+    store(SHADER_STORAGE_BUFFER, Uint8Array.from({ length: 1024 }, (_, k)=>k * 7 % 251));
+    // Apart, as WebGPU writes no byte through two bindings.
+    gl.glBindBufferRange(SHADER_STORAGE_BUFFER, 0, buffer, 0, 512);
+    gl.glBindBufferRange(ATOMIC_COUNTER_BUFFER, 0, buffer, 512, 512);
+    return ()=>{
+        const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
+            fragment: `#version 430 compatibility
+                layout(std430, binding = 0) readonly buffer Kept { uint word[]; }; void main() {
+                uint v = word[int(gl_FragCoord.x) + 16 * int(gl_FragCoord.y)];
+                gl_FragColor = vec4((uvec4(v) >> uvec4(0u, 8u, 16u, 24u)) & 255u) / 255.0; }` });
+        gl.glDisable(GL.DEPTH_TEST);
+        gl.glBindBufferBase(SHADER_STORAGE_BUFFER, 0, buffer);
+        gl.glUseProgram(shows);
+        gl.glRectf(-1, -1, 1, 1);
+        gl.glUseProgram(0);
+        gl.glDeleteProgram(shows);
+        gl.glBindBufferBase(SHADER_STORAGE_BUFFER, 0, 0);
+        gl.glBindBufferBase(ATOMIC_COUNTER_BUFFER, 0, 0);
+        gl.glDeleteBuffersARB([buffer]);
+    };
+}
+
+/** @param {any} gl @param {boolean | undefined} points @param {number} corner  an attribute */
+function triangles(gl, points, corner){
+    gl.glBegin(points ? GL.POINTS : GL.TRIANGLES);
+    // A triangle facing away after one that faces.
+    for (const [x, y] of [[-0.9, -0.9], [0.9, -0.8], [0.1, 0.9], [-0.9, 0.2], [-0.2, 0.9],
+        [-0.8, 0.9]].flatMap((one, k, all)=>(k < 3 ? [one] : [all[8 - k]])))
+    {
+        gl.glColor4f(x / 2 + 0.5, y / 2 + 0.5, 0.25, 0.75);
+        gl.glSecondaryColor3fEXT(y / 2 + 0.5, 0.5, x / 2 + 0.5);
+        gl.glNormal3f(x, y, 0.5);
+        gl.glFogCoordfEXT(x + 1);
+        gl.glMultiTexCoord4fARB(GL.TEXTURE0, x, y, 0.5, 1);
+        gl.glMultiTexCoord4fARB(GL.TEXTURE0 + 1, y, x, 0.25, 1);
+        corner > 0 && gl.glVertexAttrib4fARB(corner, x / 2 + 0.5, y / 2 + 0.5, 0, 1);
+        gl.glVertex4f(x, y, (x + y) / 4, 1);
+    }
+    gl.glEnd();
+}
+
 /** A case's pixels, RGBA from the bottom row. @param {Side} side @param {any} c */
 async function drawn(side, c){
     const { gl } = side;
@@ -558,23 +607,9 @@ async function drawn(side, c){
     gl.glEnable(GL.DEPTH_TEST);
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
-    const show = c.target ? aimAt(gl, c.target) : null;
+    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : null;
     const corner = gl.glGetAttribLocation(program, 'corner');
-    gl.glBegin(c.points ? GL.POINTS : GL.TRIANGLES);
-    // A triangle facing away after one that faces.
-    for (const [x, y] of [[-0.9, -0.9], [0.9, -0.8], [0.1, 0.9], [-0.9, 0.2], [-0.2, 0.9],
-        [-0.8, 0.9]].flatMap((one, k, all)=>(k < 3 ? [one] : [all[8 - k]])))
-    {
-        gl.glColor4f(x / 2 + 0.5, y / 2 + 0.5, 0.25, 0.75);
-        gl.glSecondaryColor3fEXT(y / 2 + 0.5, 0.5, x / 2 + 0.5);
-        gl.glNormal3f(x, y, 0.5);
-        gl.glFogCoordfEXT(x + 1);
-        gl.glMultiTexCoord4fARB(GL.TEXTURE0, x, y, 0.5, 1);
-        gl.glMultiTexCoord4fARB(GL.TEXTURE0 + 1, y, x, 0.25, 1);
-        corner > 0 && gl.glVertexAttrib4fARB(corner, x / 2 + 0.5, y / 2 + 0.5, 0, 1);
-        gl.glVertex4f(x, y, (x + y) / 4, 1);
-    }
-    gl.glEnd();
+    c.written ? gl.glRectf(-1, -1, 1, 1) : triangles(gl, c.points, corner);
     show?.();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
     unbind?.();
@@ -615,7 +650,7 @@ export async function drawBoth(gpu, cases){
         const choice = left;
         for (const k of [1, 0])
         {
-            if (answers[1]?.said.length > 0)
+            if (answers[1]?.said.length > 0 || (k === 0 && c.written))
             {
                 break;
             }

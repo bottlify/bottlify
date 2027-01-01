@@ -34,6 +34,7 @@ impl Kernel {
             uniforms: "cu",
             blocks: "glb",
             storage: Memory::Bound(0),
+            group: 0,
             swizzle: &|_| None,
             geometry: None,
             subroutine: &|name| exe.implementation(Stage::Compute, name),
@@ -78,6 +79,29 @@ impl Kernel {
     }
 }
 
+pub(super) const STORAGE_TARGET: u32 = 0x90d2;
+pub(super) const COUNTER_TARGET: u32 = 0x92c0;
+
+/// A buffer a stage writes, as the adapter binds it: the binding, the buffer, from where and how
+/// much. One too small for what the shader has there, or none, is a buffer nothing keeps.
+pub(super) unsafe fn stored(
+    s: &mut State, binding: usize, target: u32, index: u32, least: u32,
+) -> [u32; 4] {
+    let [id, offset, range] = buffer::indexed_range(s, target, index as usize);
+    let held = buffer::store_length(s, id as usize).unwrap_or(0).saturating_sub(offset);
+    let size = if range == 0 { held } else { held.min(range) } & !3;
+    let least = least.max(4);
+    if id == 0 || size < least {
+        return [binding as u32, 0, 0, least];
+    }
+    if offset % 256 != 0 {
+        uniforms::lose("a shader writes a buffer bound from an offset WebGPU binds none at");
+        return [binding as u32, 0, 0, least];
+    }
+    buffer::device_write(s, id as usize);
+    [binding as u32, id, offset, size]
+}
+
 // 94 names a synchronous packet: the adapter copies what is in it, or submits what refers to it,
 // before the memory can be used again.
 #[no_mangle]
@@ -111,7 +135,7 @@ pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32,
         [x, y, z]
     };
     if exe.kernel.is_none() {
-        match Kernel::of(exe) {
+        match deeply(|| Kernel::of(exe)) {
             Ok(kernel) => exe.kernel = Some(kernel),
             Err(why) => {
                 uniforms::lose(&format!("a compute dispatch: {why}"));
@@ -132,20 +156,7 @@ pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32,
     packet[7] = 4 * kernel.uniforms.len() as u32;
     packet[8] = exe.storage.len() as u32;
     for (k, (block, &point)) in exe.linked.storage_blocks.iter().zip(&exe.storage).enumerate() {
-        let mut asked = |key| buffer::indexed_value(s, point as usize, key).unwrap_or(0);
-        let (id, offset, range) = (asked(0x90d3), asked(0x90d4), asked(0x90d5));
-        let held = buffer::store_length(s, id as usize).unwrap_or(0).saturating_sub(offset);
-        let size = if range == 0 { held } else { held.min(range) } & !3;
-        let least = block.size.max(4);
-        // One too small for the block, or none, is a buffer nothing keeps.
-        let entry = if size < least || offset % 256 != 0 {
-            [0, 0, least, 0]
-        } else {
-            [id, offset, size, 0]
-        };
-        if entry[0] != 0 {
-            buffer::device_write(s, id as usize);
-        }
+        let entry = stored(s, k, STORAGE_TARGET, point, block.size);
         packet[9 + 4 * k..13 + 4 * k].copy_from_slice(&entry);
     }
     emit(94, packet.as_ptr(), packet.len() as u32, indirect as u32);
