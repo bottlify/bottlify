@@ -22,8 +22,9 @@ export const testRun = await createMemory({ memory: { hot: 16 << 20 } });
  * @returns {import('../cache/account.js').RunAccounts}
  */
 export const testAccount = (sizes = {})=>{
-    const { machine, tab } = runAccountShapes(sizes);
-    return { machine: createAccountMemory(machine), tab: createAccountMemory(tab) };
+    const { machine, tab, code } = runAccountShapes(sizes);
+    return { machine: createAccountMemory(machine), tab: createAccountMemory(tab),
+        code: createAccountMemory(code) };
 };
 
 /**

@@ -1131,6 +1131,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         /** @param {boolean} pageHidden */
         visibility: pageHidden=>{
             hidden = pageHidden;
+            // It may be closing: what the next run is to have is written while there is time.
+            pageHidden && drawingLink?.link.tell('graphics', 'keep', []);
         },
     } };
     // Only start precedes the link. The run request itself always uses it.

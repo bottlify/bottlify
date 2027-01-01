@@ -17,6 +17,9 @@
 
 #[allow(dead_code)]
 mod decode;
+mod entries;
+mod code_room;
+mod hot_starts;
 #[allow(dead_code)]
 #[rustfmt::skip]
 mod places;

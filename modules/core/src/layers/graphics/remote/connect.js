@@ -327,21 +327,25 @@ function cachePlace(joined, { channel, prefix }){
 }
 
 /**
- * Wait for the worker to switch its scratches before a process can draw,
- * including a client whose roots arrive independently of the run's link.
+ * The worker's scratches switched before a process can draw, a client's own too.
  *
  * @param {WorkerLink} worker
  * @param {{ join: import('../../cache/module.js').Join,
- *     serve: import('../../cache/module.js').Serve }} cache
+ *     serve: import('../../cache/module.js').Serve, persist?: () => void }} cache
+ *     `persist`: what is kept is written out soon
+ * @param {string | null} bottle  whose pipelines are kept there, null where there is no disk
  */
-export async function lendBackend(worker, cache){
+export async function lendBackend(worker, cache, bottle){
     const served = cache.serve('scratch');
     const joined = served && cache.join();
     if (!served || !joined)
     {
         return null;
     }
-    await worker.link.call('graphics', 'backend', [cachePlace(joined, served)]);
+    // What the worker kept for the next run is on the disk soon, however this one ends.
+    worker.handlers.cache = { kept: ()=>cache.persist?.() };
+    // cold: once a run.
+    await worker.link.call('graphics', 'backend', [{ ...cachePlace(joined, served), bottle }]);
     return { prefix: served.prefix };
 }
 
@@ -844,12 +848,20 @@ export function connectGraphicsWorker(options){
             const plain = { ...plainOf(services), pointerSize };
             const sharing = shares.of(id);
             const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };
-            link.link.tell('graphics', 'root', [{ ...root,
-                memory: lending && memory ? { at: memory.byteOffset, length: memory.byteLength }
-                    : null,
-                lending: lending && { at: lending.at, slots: lending.slots,
-                    stash: lending.stash, watch: lending.watch, ...tableShape },
-                cache: joined && served ? cachePlace(joined, served) : null }]);
+            // Nothing drawn or sent yet, it may still ask for GLSL: who draws OpenGL hangs on it.
+            const asked = { shaders: false };
+            const about = { lending: lending && { at: lending.at, slots: lending.slots,
+                stash: lending.stash, watch: lending.watch, ...tableShape },
+            cache: joined && served ? cachePlace(joined, served) : null };
+            /** @param {{ at: number, length: number } | null} grown  the memory since */
+            const tell = grown=>link.link.tell('graphics', 'root', [Object.assign(about, root, {
+                options: api === 'opengl' ? Object.assign(plain, asked) : plain,
+                memory: lending && memory ? grown
+                    ?? { at: memory.byteOffset, length: memory.byteLength } : null })]);
+            if (api !== 'opengl')
+            {
+                tell(null);
+            }
             let near = false;
             const sender = createSender({
                 rings,
@@ -892,6 +904,7 @@ export function connectGraphicsWorker(options){
                     divergence, lost, failed,
                 },
                 gapMs: BATCH_GAP_MS,
+                opens: api === 'opengl' ? tell : null,
                 outside: outsideFrames,
                 keepFrames,
                 lending: lending
@@ -912,8 +925,22 @@ export function connectGraphicsWorker(options){
             switch (api)
             {
                 case 'opengl':
-                    return apiCode.get('opengl').recordedOpengl(factory, services, sender,
-                        lending ? holdPages : undefined);
+                    return apiCode.get('opengl').recordedOpengl(factory, { ...services,
+                        keepsVertices: ()=>{
+                            sender.opened();
+                            return services.keepsVertices?.(asked.shaders) ?? true;
+                        },
+                        shadersAsked: ()=>{
+                            if (asked.shaders || sender.told())
+                            {
+                                return null;
+                            }
+                            asked.shaders = true;
+                            // Before the program goes on, as a library's is (`bring`).
+                            return link.link.call('graphics', 'bring',
+                                ['opengl', pointerSize, true]);
+                        } }, sender,
+                    lending ? holdPages : undefined);
                 case 'd3d7':
                     return apiCode.get('direct3d').recordedDirect3D7(services.ddraw,
                         { ...services, gone: letGo,
@@ -1032,7 +1059,7 @@ export function connectGraphicsWorker(options){
                     out.fenceMs = Math.round(out.fenceMs);
                     return /** @type {typeof sum} */ (out);
                 }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
-                    openFlushes: 0,
+                    openFlushes: 0, aheadTextures: 0, aheadBytes: 0,
                     made: 0, grown: 0,
                     copied: 0, spilled: 0,
                     inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waitedMs: 0, waitedMost: 0,

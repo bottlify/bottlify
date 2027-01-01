@@ -27,9 +27,9 @@ const cString = text=>[...text].map(c=>c.charCodeAt(0)).concat(0);
 
 /** Each part by a file of its own: here (`api-code.js`), and where it is played (`remote/apis.js`). */
 const PARTS = Object.freeze({
-    'Direct3D to 9': { own: '/seam/d3d9.js', played: '/plays-d3d.js' },
+    'Direct3D to 9': { own: '/seam/d3d9.js', played: '/plays-d3d9-rust.js' },
     'Direct3D 10 and 11': { own: '/seam/d3d10.js', played: '/plays-d3d10.js' },
-    OpenGL: { own: '/glu/exports.js', played: '/plays-opengl.js' },
+    OpenGL: { own: '/glu/exports.js', played: '/plays-opengl-rust.js' },
     Vulkan: { own: '/seam/vulkan.js', played: null },
 });
 
@@ -212,6 +212,7 @@ for (const [what, executables, parts] of /** @type {const} */ ([
 ]))
 {
     test(`${what}: ${parts.join(' and ')}, and no other`, { timeout: 120000 }, async()=>{
-        assert.deepEqual(await loadedAfter([...executables]), { process: parts, worker: parts });
+        assert.deepEqual(await loadedAfter([...executables]),
+            { process: parts, worker: parts });
     });
 }

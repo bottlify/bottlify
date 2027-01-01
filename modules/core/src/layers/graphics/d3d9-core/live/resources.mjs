@@ -458,6 +458,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 }
             };
         }
+        owner.PreLoad = ()=>owner.pool === D3DPOOL.SYSTEMMEM || probe.preload(identify(owner));
         const image = { owner, format, w, h, depth, spans };
         const ref = resource(owner, 'Texture', (/** @type {number} */ id)=>{
             images.set(id, image);

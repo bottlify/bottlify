@@ -164,6 +164,8 @@ export const PROOFS = {
     glBlendColor: FREE,
     glBindFramebuffer: by([0, 1], 64),
     glBindFramebufferEXT: by([0, 1], 64),
+    glTexSubImage2D: by([0, 1, 2, 3, 4, 5, 6, 7, 'TEXTURE_2D', 'BUFFERS'], 256,
+        { only: { arg: 0, values: [GL.TEXTURE_2D] } }),
     // The level's size is changed by the host's calls alone.
     glCopyTexSubImage2D: by([1, 2, 3, 6, 7, 'TEXTURE_2D', 'READ_FRAMEBUFFER', 'BUFFERS'], 32,
         { only: { arg: 0, values: [GL.TEXTURE_2D] } }),
@@ -242,7 +244,7 @@ export const PROOF_BYTES = (placeProofs() + 4095) & ~4095;
  * when a routine leaves them, and these. Any other empties the table.
  */
 export const HARMLESS = new Set([...Object.keys(PROOFS),
-    'glGetError', 'glFlush', 'glFinish', 'glTexSubImage2D', 'glCompressedTexSubImage2DARB',
+    'glGetError', 'glFlush', 'glFinish', 'glCompressedTexSubImage2DARB',
     'glCompressedTexSubImage2D', 'glReadPixels', 'glMultiDrawArraysEXT', 'glMultiDrawElementsEXT',
     'glMultiDrawArrays', 'glMultiDrawElements', 'glArrayElement', 'glTexParameterfv',
     'glTexParameteriv', 'glMaterialf', 'glHint', 'glGenTextures', 'glGenBuffers',

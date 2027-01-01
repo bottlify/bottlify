@@ -40,6 +40,8 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
     bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
+import { createCodeReckoning } from './code-reckoning.js';
+import { createCompiledBytes } from './compiled-bytes.js';
 import { exceptionName, hostFault, toldWhere } from './faults.js';
 import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
@@ -3163,6 +3165,8 @@ export function createCorkHost(config){
             playing: ()=>played, table: ()=>runtime.functionTable?.() ?? null,
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
+    const compiledBytes = createCompiledBytes(memoryBudget, memoryHolder,
+        wasmTier?.codeReckoning ?? createCodeReckoning());
     /** An instruction as the translator reads it; the reference's decoder where the reference
      * runs. @type {(read: (at: number) => number, address: number) => any} */
     const instructionAt = wasmTier === null
@@ -3767,6 +3771,8 @@ export function createCorkHost(config){
             ...(cacheBytes === undefined ? {} : { cacheBytes }),
             charge: translationCharge,
             sharedCharge,
+            codeCount: compiledBytes,
+            ...wasmTier === null ? {} : { mapIn: wasmTier.module },
             codeByBytes: runsV8(),
             ...(runsJavaScriptCore() ? { engine: 'JavaScriptCore' } : {}),
             ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
@@ -3848,6 +3854,7 @@ export function createCorkHost(config){
      * @type {Promise<number> | undefined} */
     let observed;
     const formPending = ()=>{
+        compiledBytes.look(hotStarts, runtime.codeRoom?.() ?? Infinity, runtime.workMs?.() ?? 0);
         const batch = runtime.translatePending();
         if (batch !== observed)
         {
@@ -3993,15 +4000,15 @@ export function createCorkHost(config){
     // once; a slot two addresses share only brings a count to the threshold early.
     const hotCounts = wasmTier?.hotCounts ?? new Uint8Array(engine.HOT_SLOTS);
     const HOT_MASK = hotCounts.length - 1;
-    const hotStarts = createHotStarts(hotCounts, hotThreshold);
-    /** Whether a start told hot is a candidate. @param {number} address */
-    const stillHot = address=>{
-        const still = hotStarts.still(address);
-        if (still && runtime.entryOf(address, x87Top()) >= 0)
+    const hotStarts = wasmTier?.hotStarts ?? createHotStarts(hotCounts, hotThreshold);
+    /** A start is to be translated: the runtime is told. @param {number} address
+     * @param {number} count */
+    const noteHotStart = (address, count)=>{
+        if (runtime.entryOf(address, x87Top()) >= 0)
         {
             hotStarts.entered(address);
         }
-        return still;
+        runtime.noteHot(address, x87Top(), count);
     };
     // Hotness as a rate: every `hotDecay` instructions this host retires, the counts
     // halve, so a start's count says how often it ran lately. Code a load meets in a
@@ -4081,9 +4088,9 @@ export function createCorkHost(config){
         // Handed over at the threshold and again at every power of two after
         // it, each time with the count as its heat, so a candidate that keeps
         // running moves up the runtime's queue while it waits.
-        if (count >= hotThreshold && (count & (count - 1)) === 0 && stillHot(address))
+        if (count >= hotThreshold && (count & (count - 1)) === 0 && hotStarts.still(address))
         {
-            runtime.noteHot(address, x87Top(), count);
+            noteHotStart(address, count);
             // Under the slice feed the candidate is formed at the slice's end,
             // so leave the interpreter there rather than run the whole hot
             // body interpreted before the translator ever sees it. Under the
@@ -4433,9 +4440,9 @@ export function createCorkHost(config){
             {
                 translateDue = true;
             }
-            if (code === WasmExit.HOT && stillHot(at))
+            if (code === WasmExit.HOT && tier.exitValue() !== 0)
             {
-                runtime.noteHot(at, x87Top(), tier.exitValue());
+                noteHotStart(at, tier.exitValue());
                 if (corkConfig?.feed === 'slice')
                 {
                     feedDue = true;
@@ -5082,9 +5089,9 @@ export function createCorkHost(config){
                         retried = true;
                         continue;
                     }
-                    if (code === WasmExit.HOT && stillHot(eip()))
+                    if (code === WasmExit.HOT && wasmTier.exitValue() !== 0)
                     {
-                        runtime.noteHot(eip(), x87Top(), wasmTier.exitValue());
+                        noteHotStart(eip(), wasmTier.exitValue());
                         if (corkConfig?.feed === 'slice')
                         {
                             feedDue = true;
@@ -5477,6 +5484,9 @@ export function createCorkHost(config){
                 // How its frames lie to their homes there, and when and why its code left it.
                 ...spaceRun === null ? {} : { runHomes: homesNow(), runLeft },
                 translationMemory: translationMemory(),
+                // cold: for a report
+                codeRoom: { room: runtime.codeRoom?.(), used: compiledBytes.used(),
+                    wanted: compiledBytes.wanted(), heldBack: hotStarts.heldBack() },
             };
         },
 
@@ -5510,6 +5520,7 @@ export function createCorkHost(config){
             {
                 translationCharge.give(bytes);
             }
+            compiledBytes.end();
         },
         stop(){
             stopped = true;

@@ -197,6 +197,30 @@ test('what is done of a frame shown or a value said may wait for the played side
     }
 });
 
+test('what the ring held before the played side came is played once its maker has it, and knows'
+    + ' when it was sent', async t=>{
+    const rings = { calls: createRingMemory({ capacity: 16 << 10, align: 8 }),
+        replies: createRingMemory({ capacity: 16 << 10, align: 8 }) };
+    const calls = openRingOut(rings.calls);
+    calls.put(KIND.BATCH, new Uint8Array(8), 5);
+    calls.put(KIND.BATCH, new Uint8Array(8), 7);
+    /** @type {(number | undefined)[]} */
+    const sentAt = [];
+    /** @type {any} */
+    let receiver = null;
+    const played = { read: ()=>void sentAt.push(receiver?.sentAt()),
+        spent: (/** @type {any} */ _, /** @type {() => void} */ done)=>done() };
+    receiver = createReceiver({ played: /** @type {any} */ (played), rings });
+    t.after(()=>receiver.close());
+    for (let turn = 0; turn < 50 && sentAt.length < 2; turn++)
+    {
+        await new Promise(done=>setTimeout(done, 2));
+    }
+    // A picture sent before one shown already is late, and dropped: the first was said to be of
+    // the moment it was read, and those after it were not seen.
+    assert.deepEqual(sentAt, [5, 7]);
+});
+
 test('with no gap every turn that recorded something sends it', ()=>{
     const s = sender(0);
     s.turn();

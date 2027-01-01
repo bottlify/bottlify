@@ -1157,8 +1157,8 @@ export function createGraphicsModule(){
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
                     keepDraws: config?.keepDraws,
-                    keepsVertices: !drawnInRust(config?.rust, 'opengl',
-                        config?.pointerSize === 8 ? 8 : 4),
+                    keepsVertices: shaders=>!drawnInRust(config?.rust, 'opengl',
+                        config?.pointerSize === 8 ? 8 : 4, shaders),
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
@@ -2198,6 +2198,7 @@ export function createGraphicsModule(){
                             : 'this thread, in JavaScript',
                         // What held a Direct3D core in Rust, and for how long at the worst.
                         rustSpent: worker?.gpuMemory?.rustSpent ?? null,
+                        readyPipelines: worker?.gpuMemory?.readyPipelines ?? null,
                         // What the graphics worker's device was asked to do, from the start.
                         gpuWork: worker?.gpuMemory?.work ?? null,
                         // And what the device that draws holds, on a line a report keeps.

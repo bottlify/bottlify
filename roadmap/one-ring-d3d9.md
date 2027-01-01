@@ -136,7 +136,13 @@ the width costs the 32-bit road anything, the number is shown before the step la
    two agree only as a run has been played to the block's own end. Before it the block is ahead, as the
    routines have recorded more; after it the crossing call moves the device, and `ringState` writes the
    difference and would hide a routine that forgot its word. So it compares there, at the end of a whole
-   run, over the seeded programs of both versions and both widths. What it finds is mended in the
+   run, over the seeded programs of both versions and both widths. **The gate stands** (2027-01-01,
+   `seam/bindings-contract.itest.js`, two threads stopped within each other's calls). It found two
+   wrong words, both mended: Direct3D 8's shaders at 64 bits were read at the place of a 32-bit
+   argument, and Direct3D 9's stream zero stayed fit to draw from after a declaration that reads
+   nothing of it. One is left, slower and no less right: that such a declaration needs no stream zero
+   only the host knows, so it is a word the crossing call will have to write. State blocks are not in
+   it: an Apply sends the draws after it to the host. What the gate finds is mended in the
    routines, and then the host's entries that bind write their own words and no others.
 2. **Rust finds objects by pointer**, by the two records above. The list of objects beside a run
    goes, and the work of making it.

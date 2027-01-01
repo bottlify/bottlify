@@ -1389,7 +1389,12 @@ test('every resource answers what IDirect3DResource8 asks of it', ()=>{
             assert.equal(vb(resource, 'SetPriority', [1]), 0);
             assert.equal(vb(resource, 'GetPriority'), keeps ? 1 : 0, `pool ${pool}`);
             assert.equal(vb(resource, 'SetPriority', [0]), keeps ? 1 : 0);
+            let loaded = 0;
+            h.publisher.objectAt(resource).PreLoad = ()=>{
+                loaded++;
+            };
             assert.equal(vb(resource, 'PreLoad'), 0);
+            assert.equal(loaded, 1);
             assert.equal(h.release(resource), 0);
         }
     }

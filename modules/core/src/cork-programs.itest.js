@@ -347,10 +347,7 @@ function buildComputeExe(count = 2_000_000){
 
 test('a cold loop becomes a region on its second visit',
     async()=>{
-        // Eight iterations are more than the configured threshold of two and far
-        // fewer than the sampler's old two thousand: before the translation
-        // policy was lowered for cork this loop stayed interpreted and formed
-        // no region at all.
+        // Eight iterations are more than the configured threshold of two.
         const exe = buildComputeExe(8);
         const cork = await run(exe);
         assert.ok(cork.cork.regions >= 1,
@@ -683,6 +680,7 @@ test('a 64-bit program at the base a linker gives it, past 4 GiB, runs translate
     assert.equal(cork.code, 60_000_000 & 0xff);
     // A start was compared by its low 32 bits with the whole of its address: never met again.
     assert.ok(cork.cork.translatedShare > 0.9, `${cork.cork.translatedShare} translated`);
+    assert.equal(cork.cork.entriesKept, 'Rust', 'its entry map is the interpreter\'s');
 });
 
 test('a 64-bit program\'s msvcrt sin, atan2, acos and pow run as guest code, crossing nothing',

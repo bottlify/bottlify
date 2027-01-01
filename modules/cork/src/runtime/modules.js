@@ -47,6 +47,12 @@ function regionFunctions(instance){
     return count;
 }
 
+/** The modules counted by a host (`codeCount`): one that runtimes of this thread share is one code. */
+const countedForAll = new WeakSet();
+/** @param {{ give(bytes: number, born: number): void }} compiled
+ * @param {{ bytes: number, born: number }} of */
+const giveCompiled = (compiled, { bytes, born })=>compiled.give(bytes, born);
+
 /**
  * Counts a compiled module's collection among a runtime's `lives`, or an instance's.
  *
@@ -662,6 +668,7 @@ export function createModules(state){
         return all.length;
     };
 
+    const heatWanted = ()=>settings.codeCount?.wanted() ?? 1;
     /** When the held modules were last swept (`evictCold`), on the runtime's work clock. */
     let sweptAt = -Infinity;
     /**
@@ -671,11 +678,12 @@ export function createModules(state){
      * rest of the run. One with a region that was let go and came back is kept twice as long
      * for each time: code a program comes to seldom, and again, was thrown out and brought in at
      * every turn. Swept a quarter of `coldMs` apart, so one goes up to a quarter of `coldMs`
-     * past its age; only between slices.
+     * past its age; only between slices. Where the engine is short of room for machine code, the
+     * sooner the shorter it is (`heatWanted`): what runs stays, and what does not gives it room.
      */
     const evictCold = ()=>{
         takeUpCharges();
-        const after = settings.coldMs;
+        const after = settings.coldMs / Math.sqrt(heatWanted());
         const now = workMs();
         if (!(after > 0) || now - sweptAt < after / 4)
         {
@@ -737,6 +745,12 @@ export function createModules(state){
                 lives.functions += functions;
                 lives.bytes += bytes;
                 whenCollected(compiled, countCollected, lives, { functions, bytes });
+                if (settings.codeCount !== null && !countedForAll.has(compiled))
+                {
+                    countedForAll.add(compiled);
+                    whenCollected(compiled, giveCompiled, settings.codeCount,
+                        { bytes, born: settings.codeCount.take(bytes, workMs()) });
+                }
             }
             counts.modules++;
             lives.instances++;
@@ -802,6 +816,13 @@ export function createModules(state){
     return {
         /** What came and went by the half minute (`module-flow.js`). */
         moduleFlow: ()=>flow.report(heldModules.size, heldBytes),
+        workMs,
+        /** How many times as hot as usual code is to be before it is translated. */
+        heatWanted,
+        /** Whether what runs may be made anew: not in the last fifteenth of the engine's room,
+         * where the new code may get none and is then interpreted in place of the old, which the
+         * engine frees only as it collects. */
+        mayRemake: ()=>heatWanted() < 7,
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
         /** The way into a region by its place in the table, or null (`enterRegion`). */

@@ -338,6 +338,15 @@ pub(crate) unsafe fn query(s: &State, key: u32) -> Option<i32> {
     Some((*(s[PLAN] as *const Encoder)).pixels.settings[i] as i32)
 }
 
+// As the block of the guest's routines has it (`seam/block.js` GL_BOUND).
+pub(crate) unsafe fn unpacking(s: &State) -> [u32; 3] {
+    if s[PLAN] == 0 { return [4, 0, 0]; }
+    let all = (*(s[PLAN] as *const Encoder)).pixels.settings;
+    let p = &all[8..];
+    let other = s[UNPACK] | p[0] | p[1] | p[3] | p[4];
+    [p[5], p[2], (other != 0) as u32]
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pixel_store(s: &mut State, key: u32, value: i32) {
     let Some(e) = access(s) else {
@@ -1675,15 +1684,7 @@ unsafe fn render_pixels(s: &mut State, w: usize, h: usize, address: *const u8, b
 }
 
 unsafe fn pixel_space(s: &mut State, size: u32) -> Option<(u32, u32)> {
-    if s[immediate::END] + size > immediate::LIMIT {
-        // Submit prior readers before recycling the shared vertex arena.
-        drain(s);
-        emit(16, s.as_ptr(), 0, 1);
-        s[FIRST] = 0;
-        s[KEPT_INDICES..=REUSED_INDICES].fill(0);
-        s[BATCH] = 0;
-        immediate::present(s);
-    }
+    immediate::rewind(s);
     immediate::space(s, size)
 }
 

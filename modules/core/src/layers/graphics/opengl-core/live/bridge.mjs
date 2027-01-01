@@ -83,6 +83,13 @@ export function rustPlayer(services, module, createDevice){
     } };
 }
 
+/** A run's import: it reaches the run's functions through `relay`, emptied as the run ends.
+ * Chrome's compiled code can outlive the run with the instance in it (`check-wasm-callers.mjs`).
+ * @param {any} relay */
+const relayed = relay=>(/** @type {number} */ op, /** @type {number} */ address,
+    /** @type {number} */ length, /** @type {number} */ mode)=>relay.emit(op, address, length, mode);
+const gone = ()=>0;
+
 /**
  * @param {any} given @param {WebAssembly.Module} module @param {any} createDevice
  * @param {any} [local]
@@ -120,6 +127,9 @@ export function createRustRoot(given, module, createDevice, local){
                 + ` not drawn: ${holder.by}${holder.given} ${error}${glsl}`, 'loss');
         }
     };
+    /** A command the core could not do: said once by its name, and counted. @param {any} what */
+    const leftOut = what=>refusedInRust(`${what} left out`) && given.divergence?.(
+        `the OpenGL in Rust left out ${what}: what it was for is not drawn`, 'loss');
     const resources = new WeakMap();
     /** @param {any} holder */
     function leave(holder){
@@ -227,11 +237,7 @@ export function createRustRoot(given, module, createDevice, local){
         const twin = given.model === true;
         /** @type {any} */
         const waits = twin ? new Map() : null;
-        const instance = new WebAssembly.Instance(module, { env: {
-            memory, __indirect_function_table: new WebAssembly.Table(
-                { initial: 16, element: 'anyfunc' }),
-            __memory_base: base, __table_base: 0,
-            __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, state),
+        const relay = {
             /**
              * @param {number} op @param {number} address @param {number} length
              * @param {number} mode
@@ -295,10 +301,8 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     if (twin ? given.occlusionCounted : !local)
                     {
-                        if ((address >>> 0) >= packets.byteLength)
-                        {
-                            packets = new Uint32Array(memory.buffer);
-                        }
+                        (address >>> 0) < packets.byteLength
+                            || (packets = new Uint32Array(memory.buffer));
                         counts.push([packets[address >>> 2], (length >>> 0) + (mode >>> 0)*2**32]);
                         given.occlusionCounted?.();
                     }
@@ -329,6 +333,13 @@ export function createRustRoot(given, module, createDevice, local){
                 return op === 13 || op === 17 || op === 35 || op === 38 || op === 46
                     ? answer : 0;
             },
+        };
+        const instance = new WebAssembly.Instance(module, { env: {
+            memory, __indirect_function_table: new WebAssembly.Table(
+                { initial: 16, element: 'anyfunc' }),
+            __memory_base: base, __table_base: 0,
+            __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, state),
+            emit: relayed(relay),
         } });
         const wasm = /** @type {any} */ (instance.exports);
         function initialize(width = 0, height = 0){
@@ -407,9 +418,10 @@ export function createRustRoot(given, module, createDevice, local){
             }
             if (calls < 0)
             {
-                const op = -calls - 2;
-                throw new Error('Rejected GL command ' + (known.get(op) ?? op));
+                throw new Error('a run of GL commands that is not whole');
             }
+            const left = wasm.take_left_out(state);
+            left && leftOut(known.get(left - 1) ?? left - 1);
             return calls;
         };
         /** @param {number} op @param {any} args */
@@ -1894,10 +1906,7 @@ export function createRustRoot(given, module, createDevice, local){
                     holders.splice(holders.indexOf(holder), 1);
                     if (device)
                     {
-                        if (!failure)
-                        {
-                            wasm.finish_list(state);
-                        }
+                        failure || wasm.finish_list(state);
                         device.close();
                     }
                     else if (initialized)
@@ -1907,12 +1916,10 @@ export function createRustRoot(given, module, createDevice, local){
                     }
                     leave(holder);
                     resources.delete(context);
-                    if (scratch)
-                    {
-                        run.give(scratch);
-                    }
+                    scratch && run.give(scratch);
                     run.give(base);
                     context.destroyed = true;
+                    relay.emit = gone;
                     // Release blocked readers without resuming into freed memory.
                     waits?.forEach((/** @type {any} */ wait)=>wait.settle());
                     waits?.clear();
@@ -2566,18 +2573,18 @@ export function createRustRoot(given, module, createDevice, local){
             glPushClientAttrib: (/** @type {any} */ mask)=>wasm.client_stack(state, mask, false),
             glPopClientAttrib: ()=>wasm.client_stack(state, 0, true),
         });
-        for (const name of known.values())
-        {
-            if (!(name in context))
-            {
-                context[name] = (/** @type {any[]} */ ...args)=>direct(slot(name), args);
-            }
-        }
         for (const [name, op] of Object.entries(extras))
         {
             if (!(name in context))
             {
                 context[name] = (/** @type {any[]} */ ...args)=>direct(op, args);
+            }
+        }
+        for (const name of known.values())
+        {
+            if (!(name in context))
+            {
+                context[name] = (/** @type {any[]} */ ...args)=>direct(slot(name), args);
             }
         }
         if (local)
