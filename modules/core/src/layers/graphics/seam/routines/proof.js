@@ -28,10 +28,12 @@ import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_REPEATS, GL_UNIT_WORDS } fr
  * `key`: what an error of the call hangs on, null where the block does not hold it, kept in
  * `places` (a power of two) from `at`, chosen by its first `spread` words. In doubt whatever it
  * is: outside `primitive`, a negative one of `signs`, `ordered`'s second below its first, a value
- * `only` does not name; a matrix `stack` with no room; the bound buffer's `store`.
+ * `only` does not name; none of `positive`; a matrix `stack` with no room; a `lock` of arrays
+ * locked, or an unlock of others; the bound buffer's `store`.
  * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number, spread?: number,
  *     only?: Values, primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[],
- *     stack?: 1 | -1, ordered?: readonly [number, number], store?: 'given' | 'part',
+ *     stack?: 1 | -1, lock?: 1 | -1, positive?: readonly number[],
+ *     ordered?: readonly [number, number], store?: 'given' | 'part',
  *     binds?: boolean }} Proof  `binds`: a program */
 
 /** How many places in a row a key may lie in, from its own: keys that share one keep both. */
@@ -83,6 +85,19 @@ const stackCode = by=>[
         { jcc: 0xeb, to: 'proved', near: true },                 // jmp proved
         { label: `mode${mode}` },
     ])),
+];
+
+/**
+ * The arrays locked or unlocked; in doubt where they are already, which is left as it is.
+ *
+ * @param {1 | -1} by @returns {Part[]}
+ */
+const lockCode = by=>[
+    [0x83, 0xb9, ...imm32(GL_BOUND.LOCKED), 0x00],               // cmp dword [ecx+LOCKED], 0
+    { jcc: by === 1 ? 0x75 : 0x74, to: 'doubt', near: true },    // jne doubt; je doubt
+    // mov dword [ecx+LOCKED], 1 or 0
+    [0xc7, 0x81, ...imm32(GL_BOUND.LOCKED), ...imm32(by === 1 ? 1 : 0)],
+    { jcc: 0xeb, to: 'proved', near: true },                     // jmp proved
 ];
 
 /**
@@ -165,11 +180,11 @@ const storeCode = (store, base, slot)=>[
  * @returns {Roads}
  */
 export function proofCode(proof, slot, mirrored = false){
-    const { key, primitive = 'outside', signs = [], ordered, only, stack, store,
-        binds = false } = proof;
+    const { key, primitive = 'outside', signs = [], positive = [], ordered, only, stack, lock,
+        store, binds = false } = proof;
     /** @type {Part[]} */
     const hot = [];
-    if ((key || stack || store) && primitive !== 'any')
+    if ((key || stack || lock || store) && primitive !== 'any')
     {
         hot.push(
             [0x83, 0xb9, ...imm32(GL_BLOCK.PRIMITIVE), 0x00],    // cmp dword [ecx+PRIMITIVE], 0
@@ -183,6 +198,12 @@ export function proofCode(proof, slot, mirrored = false){
         hot.push(
             argAt([0x83], 7, arg, [0x00]),                       // cmp dword [esp+arg], 0
             { jcc: 0x7c, to: 'doubt', near: true });             // jl doubt
+    }
+    for (const arg of positive)
+    {
+        hot.push(
+            argAt([0x83], 7, arg, [0x00]),                       // cmp dword [esp+arg], 0
+            { jcc: 0x7e, to: 'doubt', near: true });             // jle doubt
     }
     if (ordered)
     {
@@ -211,6 +232,10 @@ export function proofCode(proof, slot, mirrored = false){
     if (stack)
     {
         hot.push(...stackCode(stack), { jcc: 0xeb, to: 'doubt', near: true }); // jmp doubt
+    }
+    else if (lock)
+    {
+        hot.push(...lockCode(lock));
     }
     else if (key)
     {

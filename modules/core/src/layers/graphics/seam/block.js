@@ -397,10 +397,12 @@ export const GL_BOUND = Object.freeze({
     /** How many matrices each stack has saved: the modelview's, the projection's, a unit's. */
     MODELVIEW_DEPTH: 144,
     PROJECTION_DEPTH: 148,
-    TEXTURE_DEPTHS: 152,
+    /** Whether the arrays are locked (glLockArraysEXT). */
+    LOCKED: 152,
+    TEXTURE_DEPTHS: 156,
     /** Each unit's texture of each of `GL_TEXTURE_SLOTS`. */
-    TEXTURES: 152 + GL_UNITS * 4,
-    END: 152 + GL_UNITS * 4 + GL_UNITS * GL_UNIT_WORDS * 4,
+    TEXTURES: 156 + GL_UNITS * 4,
+    END: 156 + GL_UNITS * 4 + GL_UNITS * GL_UNIT_WORDS * 4,
 });
 
 /**
