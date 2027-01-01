@@ -41,11 +41,16 @@ const swapped = ()=>1;
  * @property {(descriptor: any) => any} [createSampler]
  * @property {typeof import('./gpu.js').createGpuRenderer} [createRenderer]  with `backend`
  * @property {boolean} [model]  the renderer only keeps state: a twin elsewhere draws
- * @property {(shaders?: boolean) => boolean} [keepsVertices]  asked at a draw: false
+ * @property {(glsl?: import('./left-by-rust.js').GlslSeen) => boolean} [keepsVertices]
+ *     asked at a draw: false
  *     where that twin copies client vertices at every draw and keeps none, as the
  *     renderer in Rust: each draw lends it all it reads
  * @property {() => Promise<any> | null} [shadersAsked]  told that the program looks for a call
  *     GLSL is given by: what draws it may have to come first
+ * @property {(program: import('./glsl-link.js').LinkedProgram, spirv: boolean) => void} [linked]
+ *     told of each GLSL program that linked: what draws it may hang on what is in it
+ * @property {(what: string) => void} [leftUndrawn]  on a recorded root: told of each thing in a
+ *     program it linked that the renderer in Rust leaves undrawn
  * @property {() => void} [occlusionCounted]  told whenever a query's count is known, where
  *     a twin elsewhere is to be told it (`remote/counted.js`)
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
@@ -208,6 +213,7 @@ export function createOpenglRoot(services){
                 keepTexels: !services.model,
                 twinCounts: services.model,
                 occlusionCounted: services.occlusionCounted,
+                linked: services.linked,
                 raster: services.raster,
                 keepPrimitives: services.keepPrimitives,
                 holds: services.holds,

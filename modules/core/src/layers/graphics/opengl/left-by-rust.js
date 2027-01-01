@@ -1,0 +1,82 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * left-by-rust - what of a linked GLSL program the renderer in Rust does not draw. Who draws a
+ * process's OpenGL hangs on it (`remote/apis.js` drawnInRust), so it errs to the JavaScript's side:
+ * `npm run cdp:language` is red where a program said to be whole here is lost in Rust. What Rust
+ * learns to draw leaves this list.
+ */
+
+/**
+ * What a program showed of GLSL before something of its had to reach who draws: whether it looked
+ * for a call of it, and the first thing in a program it linked that Rust leaves undrawn.
+ *
+ * @typedef {{ shaders: boolean, left: string | null }} GlslSeen
+ */
+
+/** What a draw's uniforms and blocks may take, each scalar a vec4 (`glsl_uniforms.rs`). */
+const UNIFORM_BYTES = 65536 - 4 * 4 * 128;
+/** The textures a pipeline binds (`shader.rs` TEXTURES). */
+const TEXTURES = 16;
+
+/** @param {import('./glsl-types.js').SamplerType} type @returns {string | null} */
+function leftOfSampler({ dim, array, shadow }){
+    return dim === 'Buffer' ? 'a buffer texture'
+        : array && dim === '1D' ? 'an array of 1D textures'
+            : shadow && (array || dim === 'Cube' || dim === '1D')
+                ? 'a comparison in a texture that is not a 2D one' : null;
+}
+
+/** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
+const WHOLE = /** @type {const} */ ([['compute', 'a compute shader'],
+    ['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
+    ['feedback', 'transform feedback'], ['storageBlocks', 'a storage block'],
+    ['images', 'an image'], ['counters', 'an atomic counter']]);
+
+/**
+ * The first thing of a program Rust leaves undrawn, in words, or null for one it draws whole.
+ *
+ * @param {import('./glsl-link.js').LinkedProgram} linked
+ * @param {boolean} [spirv]  its shaders came as SPIR-V
+ * @returns {string | null}
+ */
+export function leftByRust(linked, spirv = false){
+    if (spirv)
+    {
+        return 'a SPIR-V shader';
+    }
+    for (const [part, words] of WHOLE)
+    {
+        const one = linked[part];
+        if (Array.isArray(one) ? one.length > 0 : one)
+        {
+            return words;
+        }
+    }
+    for (const { index } of linked.outputs)
+    {
+        if (index === 1)
+        {
+            return 'a second source of blending';
+        }
+    }
+    for (const { type } of linked.samplers)
+    {
+        const left = leftOfSampler(type);
+        if (left !== null)
+        {
+            return left;
+        }
+    }
+    let bytes = 16 * linked.storeWords;
+    for (const { size } of linked.blocks)
+    {
+        bytes += size;
+    }
+    return linked.samplers.length > TEXTURES ? 'more than 16 textures'
+        : bytes > UNIFORM_BYTES ? 'uniforms past 64 KB' : null;
+}
