@@ -114,6 +114,7 @@ impl<'a> Shader<'a> {
                 (Dim::D2, true) => 4,
                 (Dim::Cube, true) => 5,
                 (Dim::Rect, _) => texture::RECTANGLE_SLOT as u32,
+                (Dim::Buffer, _) => texture::BUFFER_SLOT as u32,
                 _ => 0,
             };
             let compares = if texture.shadow { COMPARES } else { 0 };

@@ -766,7 +766,7 @@ pub unsafe fn release(s: &mut State, i: usize) {
     }
     let d = read(s, i);
     if d.views != 0 { return; }
-    if layered(s, i) { release_layers(i, &d); }
+    if layered(s, i) || is_buffer(s, i) { release_layers(i, &d); }
     if line(s, i) { release_lines(s, i); }
     if orphan(s, i) {
         *field(s, RETAINED) -= 1;
@@ -829,6 +829,7 @@ struct Detail {
     whole: u16, // the level that is every level in one storage (`whole`), or zero
     gathered: u16, // how many it holds, none once one of them was made anew
     unheld: bool, // blocks the device has no format for
+    seen: u32, // the write of its store a buffer texture's image was made after, or zero
 }
 const INITIAL: Detail = Detail {
     store: DETACHED,
@@ -856,6 +857,7 @@ const INITIAL: Detail = Detail {
     whole: 0,
     gathered: 0,
     unheld: false,
+    seen: 0,
 };
 unsafe fn detail(s: &State, i: usize) -> *mut Detail {
     (word(s, page(i)) as *mut Detail).add(detail_slot(i) % PAGE)
@@ -1027,7 +1029,8 @@ pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) ->
         && block_bytes(internal) == 0;
     if !opaque && !depth && !unfiltered && channels == INITIAL.swizzle { return 0; }
     // An incomplete programmable texture uses the unmodified black fallback.
-    if s[PROGRAM_F] != 0 && !unsafe { encoder::complete(s, id, cube) } { return 0; }
+    if s[PROGRAM_F] != 0 && slot != BUFFER_SLOT
+        && !unsafe { encoder::complete(s, id, cube) } { return 0; }
     let mut key = 0;
     for (i, source) in channels.into_iter().enumerate() {
         let code = match source {
@@ -1204,6 +1207,7 @@ pub unsafe extern "C" fn tex_buffer(
     };
     let mut d = read(s, id);
     d.store = store;
+    d.seen = 0;
     save(s, id, d);
 }
 
@@ -1799,6 +1803,8 @@ unsafe fn allocate_storage(key: u32, fmt: u32, [w, h, d]: [u32; 3], levels: u32,
     }
 }
 
+/// GL_MAX_TEXTURE_BUFFER_SIZE, as JavaScript has it.
+const MOST_TEXELS: u32 = 1 << 23;
 pub const MAX_SAMPLES: i32 = 4;
 
 // Like the reference, keep the declared samples on a single blank level.
@@ -2167,6 +2173,43 @@ unsafe fn upload_volume(s: &mut State, id: usize, level: u32, [x, y, z]: [u32; 3
     }
 }
 
+/// The image a draw reads of a buffer's texels: as many a row as the shader takes there to be,
+/// made again when the store was written since (A151).
+pub unsafe fn buffer_image(s: &mut State, id: usize) -> Option<u32> {
+    const ROW: u32 = 8192;
+    let mut d = read(s, id);
+    let BufferView { name, internal, offset, size } = d.store;
+    let length = buffer::store_length(s, name as usize)?.checked_sub(offset)?;
+    let (texel, format, ty) = buffer::clear_buffer::texels_of(internal)?;
+    let count = (if size == 0 { length } else { size.min(length) } / texel).min(MOST_TEXELS);
+    if count == 0 { return None; }
+    let (from, version) = buffer::texels(s, name as usize, offset, count * texel)?;
+    let key = volume_key(id, 0);
+    if d.seen == version { return Some(key); }
+    drain(s);
+    let (w, h) = (count.min(ROW), count.div_ceil(ROW));
+    let shape = [w, h, 1, internal].map(|v| v as u16);
+    d.seen = version;
+    if d.volumes[0] != shape {
+        d.volumes[0] = shape;
+        allocate_volume(key, internal, w, h, 1, false);
+        *field(s, revision(id)) = serial(s);
+    }
+    if !save(s, id, d) { return None; }
+    let kept = texels::stored(internal);
+    // Sixteen bits from nought to one, and three numbers, lie otherwise in the image.
+    let parts = ty == 0x1403 && matches!(format, 0x1903 | 0x8227 | 0x1907 | 0x1908);
+    let as_given = texels::bytes(kept) == texel && !parts;
+    let how = if as_given { 0 } else if kept == 0 { 1 } else { encoder::AS_KEPT };
+    // The last row may be a part of one.
+    for (y, w, h) in [(0, w, count / ROW), (count / ROW, count % ROW, 1)] {
+        if w == 0 || h == 0 { continue; }
+        emit(41, [key, 0, 0, w, h, w * texels::bytes(kept), from + y * ROW * texel, w * texel * h, how,
+            internal, format, 0, y, 1, w * texel, ty, 0, if how == 1 { 0 } else { kept }].as_ptr(), 0, 0);
+    }
+    Some(key)
+}
+
 // COPY_FORMATS is generated from the same view classes. Class zero
 // identifies formats that can only be viewed as themselves.
 fn view_class(fmt: u32) -> u16 {
@@ -2176,6 +2219,10 @@ fn view_class(fmt: u32) -> u16 {
 
 unsafe fn extent(s: &State, id: usize, level: u32) -> [u32; 4] {
     if layered(s, id) { return volume_level(s, id, level); }
+    if is_buffer(s, id) {
+        let [w, h, _, _] = volume_level(s, id, level);
+        return [w, h, 1, read(s, id).store.internal];
+    }
     let (w, h, fmt) = encoder::image_level(s, id, 0, level);
     [w, h, if cube(s, id) { 6 } else { 1 }, fmt]
 }

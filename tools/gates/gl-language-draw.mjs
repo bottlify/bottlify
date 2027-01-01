@@ -38,8 +38,9 @@ const UNITS = new Map([[GL.SAMPLER_2D, 1], [GL.SAMPLER_CUBE, 2],
     [SAMPLER_2D_RECT, 7]]);
 /** @param {number} type */
 const unitOf = type=>{
-    // There are sixteen: the multisample ones share the first, as no program here reads two.
-    if (type >= 0x9108 && type <= 0x910d)
+    // There are sixteen: the multisample ones and a buffer's share the first, as no program here
+    // reads two.
+    if (type >= 0x9108 && type <= 0x910d || type === 0x8dc2 || type === 0x8dd0 || type === 0x8dd8)
     {
         return 0;
     }
@@ -379,6 +380,32 @@ function bindSamples({ gl }, { sampler, internal, layers, depth }){
 }
 
 /**
+ * The same of a buffer's texels: read from a place past its start, and written again after it.
+ *
+ * @param {Side} side @param {{ sampler: number, internal: number, bytes: number[],
+ *     offset: number }} of
+ */
+function bindStore({ gl, texels }, { sampler, internal, bytes, offset }){
+    const [own] = gl.glGenTextures(1);
+    const [buffer] = gl.glGenBuffersARB(1);
+    const given = (/** @type {number[]} */ of)=>texels(Uint8Array.from(of));
+    gl.glBindBufferARB(GL.TEXTURE_BUFFER, buffer);
+    gl.glBufferDataARB(GL.TEXTURE_BUFFER, bytes.length, given(bytes.map(()=>0)), GL.DYNAMIC_DRAW);
+    gl.glActiveTextureARB(GL.TEXTURE0 + unitOf(sampler));
+    gl.glBindTexture(GL.TEXTURE_BUFFER, own);
+    offset ? gl.glTexBufferRange(GL.TEXTURE_BUFFER, internal, buffer, offset, bytes.length - offset)
+        : gl.glTexBuffer(GL.TEXTURE_BUFFER, internal, buffer);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    // Drawn with what it had, then with what it is given.
+    gl.glRectf(-1, -1, 1, 1);
+    gl.glBufferSubDataARB(GL.TEXTURE_BUFFER, 0, bytes.length, given(bytes));
+    return ()=>{
+        gl.glDeleteTextures([own]);
+        gl.glDeleteBuffersARB([buffer]);
+    };
+}
+
+/**
  * Has a case drawn into a texture of whole numbers. @param {any} gl
  * @param {{ internal: number, type: number, signed: boolean }} of
  * @returns {() => void} what shows that texture in the window: the JavaScript gives a program
@@ -424,7 +451,8 @@ async function drawn(side, c){
     gl.glUseProgram(program);
     fill(gl, c, program);
     const unbind = c.texture ? bindOwn(side, c.texture)
-        : c.samples ? bindSamples(side, c.samples) : null;
+        : c.samples ? bindSamples(side, c.samples)
+            : c.store ? bindStore(side, c.store) : null;
     const on = (/** @type {number} */ what, /** @type {any} */ asked)=>
         (asked ? gl.glEnable(what) : gl.glDisable(what));
     on(GL.VERTEX_PROGRAM_TWO_SIDE_ARB, c.twoSide);

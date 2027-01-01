@@ -705,6 +705,9 @@ unsafe fn sampled_image(s: &mut State, k: usize, word: u32) -> Option<(usize, us
     }
     let other = texture::numbers(s, id) != shader::numbers(word);
     if other { raster::report(s, 1 << 17, 0x1004, 0); }
+    if slot == texture::BUFFER_SLOT && !other {
+        return texture::buffer_image(s, id).map(|image| (logical, id, image));
+    }
     if fed || other || (shader::shadow(word) && !texture::holds_depth(s, id))
         || (s[PROGRAM_F] != 0 && !encoder::complete(s, id, slot == 1))
     {

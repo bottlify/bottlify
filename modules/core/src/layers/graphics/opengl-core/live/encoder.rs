@@ -41,6 +41,7 @@ pub struct BufferObjects {
     writable_map: usize,
     map_window: u32,
     map_free: u32,
+    pub(super) watched: buffer::Watched,
 }
 
 #[repr(C)]

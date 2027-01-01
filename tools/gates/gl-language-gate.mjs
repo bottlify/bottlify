@@ -169,12 +169,42 @@ function sampleCases(){
     }));
 }
 
+/**
+ * A buffer's texels read by their number, past a row of the texture they are kept in too.
+ *
+ * @returns {Case[]}
+ */
+function storeCases(){
+    const bytes = (/** @type {number} */ count)=>Array.from({ length: count }, (_, k)=>k * 37 & 255);
+    const floats = [...new Uint8Array(Float32Array.from({ length: 96 }, (_, k)=>k / 50 - 0.5)
+        .buffer)];
+    return /** @type {[string, string, number, number[], string, number?][]} */ ([
+        ['RGBA8', '', 0x8058, bytes(1024), 'texelFetch(own, at)'],
+        ['R32F from a place past its start', '', 0x822e, floats, 'texelFetch(own, at)', 64],
+        ['RGB32F', '', 0x8815, floats, 'texelFetch(own, at & 15)'],
+        ['R16', '', 0x822a, bytes(512), 'texelFetch(own, at)'],
+        ['RG16I', 'i', 0x8239, bytes(1024), 'vec4(texelFetch(own, at)) / 65536.0 + 0.5'],
+        ['RGB32UI', 'u', 0x8d71, bytes(384), 'vec4(texelFetch(own, at & 15) >> 24u) / 255.0'],
+        ['RGBA8 of more than a row', '', 0x8058, bytes(40000), 'texelFetch(own, at + 8100)'],
+        ['its size', '', 0x8230, bytes(1024), 'vec4(float(textureSize(own)) / 256.0)'],
+    ]).map(([name, kind, internal, given, value, offset = 0])=>({
+        name: `a buffer of ${name}`, seed: 5, vertex: PLAIN_VERTEX,
+        store: { sampler: { '': 0x8dc2, i: 0x8dd0, u: 0x8dd8 }[kind] ?? 0, internal, bytes: given,
+            offset },
+        fragment: `#version 140
+            #extension GL_ARB_compatibility : enable
+            uniform ${kind}samplerBuffer own; void main() {
+            int at = int(gl_FragCoord.x) + int(gl_FragCoord.y) * 11; gl_FragColor = ${value}; }`,
+    }));
+}
+
 /** @typedef {{ name: string, seed: number, vertex: string | null, fragment: string | null,
  *     twoSide?: boolean, flat?: boolean, points?: boolean, clipped?: boolean, fog?: boolean,
  *     awaited?: boolean, texture?: { sampler: number, internal: number, format: number,
  *     type: number, bytes: number[] }, target?: { internal: number, type: number,
  *     signed: boolean }, samples?: { sampler: number, internal: number, layers: number,
- *     depth: boolean } }} Case */
+ *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
+ *     offset: number } }} Case */
 
 /** @returns {Case[]} */
 function stateCases(){
@@ -348,7 +378,8 @@ async function main(){
         return at < 0 ? fallback : Number(process.argv[at + 1]);
     };
     const sets = { state: stateCases(),
-        formats: [...formatCases(), ...targetCases(), ...sampleCases()],
+        formats: [...formatCases(), ...targetCases(), ...sampleCases(),
+            ...storeCases()],
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
