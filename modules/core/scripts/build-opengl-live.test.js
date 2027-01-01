@@ -14267,6 +14267,62 @@ test('direct and worker GL read an attached mip slice and clear selected or all 
     }
 });
 
+test('levels given apart are one storage once a draw samples them, and hold what each was given',
+    async t=>{
+        t.mock.method(globalThis, 'fetch', async()=>new Response(''));
+        const contexts = [];
+        const [, { call, bytes, fake }] = await libraries(t, undefined, [], {
+            onContext(gl){ contexts.push(gl); } });
+        const [solid, from, to] = [GL.TEXTURE_3D, 0x2000, 0x8000];
+        const give = (level, side, value)=>{
+            bytes.fill(value, from, from + side ** 3 * 4);
+            call('glTexImage3D', solid, level, GL.RGBA8, side, side, side, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, from);
+        };
+        const held = async(level, side)=>{
+            await call('glGetTexImage', solid, level, GL.RGBA, GL.UNSIGNED_BYTE, to);
+            return [...new Set(bytes.subarray(to, to + side ** 3 * 4))];
+        };
+        const whole = ()=>contexts[1].wholeTexture(solid);
+        const stored = ()=>fake.of('createTexture').filter(({ descriptor })=>
+            descriptor.dimension === '3d').at(-1).descriptor;
+        call('glBindTexture', solid, 7);
+        give(0, 8, 1);
+        give(1, 4, 2);
+        // Without mips the one level is enough, and with them the chain is not whole yet.
+        call('glTexParameteri', solid, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        const alone = whole();
+        call('glTexParameteri', solid, GL.TEXTURE_MIN_FILTER, GL.LINEAR_MIPMAP_LINEAR);
+        assert.equal(whole(), 0xffffffff);
+        give(2, 2, 3);
+        give(3, 1, 4);
+        const made = whole();
+        assert.notEqual(made, alone);
+        assert.deepEqual([stored().size, stored().mipLevelCount], [[8, 8, 8], 4]);
+        assert.equal(whole(), made, 'once');
+        const levels = async()=>[await held(0, 8), await held(1, 4), await held(2, 2),
+            await held(3, 1)];
+        assert.deepEqual(await levels(), [[1], [2], [3], [4]]);
+        // Written in part it stays; one given anew, they are gathered again.
+        bytes.fill(9, from, from + 32);
+        call('glTexSubImage3D', solid, 2, 0, 0, 0, 2, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, from);
+        assert.equal(whole(), made);
+        give(1, 4, 5);
+        assert.deepEqual(await levels(), [[1], [5], [9], [4]]);
+        assert.notEqual(whole(), made);
+        assert.deepEqual(await levels(), [[1], [5], [9], [4]]);
+        // One level alone is read out of the same storage; given of another size, none is.
+        give(1, 3, 6);
+        assert.equal(whole(), 0xffffffff);
+        call('glDeleteTextures', 1, (bytes.set([7, 0, 0, 0], from), from));
+        call('glFinish');
+        const live = fake.of('createTexture').filter(({ descriptor, texture })=>
+            descriptor.dimension === '3d' && !texture.destroyed);
+        assert.deepEqual(live.map(({ descriptor })=>descriptor.size), []);
+        assert.equal(call('glGetError'), GL.NO_ERROR);
+        assert.deepEqual(fake.errors, []);
+    });
+
 test('JS, direct and worker GL clip window copies into distinct volume slices', async t=>{
     for (const { call, fake, bytes } of await libraries(t))
     {
@@ -14301,9 +14357,11 @@ test('JS, direct and worker GL clip window copies into distinct volume slices', 
             .filter(c=>c.loadOp === 'load');
         assert.deepEqual(colors.map(c=>c.depthSlice), [1, 3, undefined]);
         assert.equal(colors[0].view.viewDescriptor.dimension, '3d');
-        assert.deepEqual(colors[0].view.texture.descriptor.size, [4, 4, 4]);
+        // The second level of eight a side: the levels of a storage made at once are one texture.
+        assert.deepEqual(colors[0].view.texture.descriptor.size, [8, 8, 8]);
+        assert.equal(colors[0].view.viewDescriptor.baseMipLevel, 1);
         assert.equal(colors[2].view.viewDescriptor.baseArrayLayer, 9);
-        assert.equal(colors[2].view.viewDescriptor.baseMipLevel, 0);
+        assert.equal(colors[2].view.viewDescriptor.baseMipLevel, 1);
         assert.deepEqual(fake.of('setScissorRect').map(c=>c.rect),
             [[2, 2, 2, 2], [2, 2, 2, 2], [0, 1, 1, 1]]);
         assert.deepEqual(fake.errors, []);
