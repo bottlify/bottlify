@@ -773,27 +773,44 @@ export function describeWakes(wakes, spent = []){
             + ` a slice given is taken there after ${after}`];
 }
 
-/** How long after an executor opened its cost to the frames is looked for, and before it. */
-const OPENING_MS = 5000;
+/** How long after threads could run on an executor its cost to the frames is looked for, and how
+ * long before: a game's thread met its code again there for some seconds. */
+const OPENING_MS = 10_000;
+const LONG_FRAMES_MS = 60_000;
 
 /**
- * What opening an executor cost the program: the longest frame from when it was asked for to
- * five seconds after it was open, beside the longest of the five seconds before.
+ * What opening an executor cost the program: how long it took the program's code before threads
+ * were let on it (`cpu.takeCode`), and the long frames from then on beside those before.
  *
- * @param {{ index: number, asked: number, open: number }[]} opened  `executorsOpened`
+ * @param {{ index: number, asked: number, open: number, ready?: number, listed?: number,
+ *     taken?: number, made?: number, failed?: string }[]} opened  `executorsOpened`
  * @param {{ startedAt: number, ms: number }[]} frames  The run's frames, on the same clock.
  * @returns {string[]}
  */
 export function describeOpenings(opened, frames){
+    const between = (/** @type {number} */ from, /** @type {number} */ to)=>frames
+        .filter(one=>one.startedAt + one.ms > from && one.startedAt < to).map(one=>one.ms);
     const longest = (/** @type {number} */ from, /** @type {number} */ to)=>{
-        const ms = frames.filter(one=>one.startedAt + one.ms > from && one.startedAt < to)
-            .map(one=>one.ms);
+        const ms = between(from, to);
         return ms.length === 0 ? 'not measured' : `${Math.max(...ms).toFixed(1)} ms`;
     };
-    return opened.map(({ index, asked, open })=>`executor ${index} asked for at ${
-        (asked / 1000).toFixed(1)} s, open ${(open - asked).toFixed(0)} ms later: longest frame ${
-        longest(asked, open + OPENING_MS)} from then to 5 s after, ${
-        longest(asked - OPENING_MS, asked)} in the 5 s before`);
+    const over = (/** @type {number} */ from, /** @type {number} */ to)=>{
+        const ms = between(from, to);
+        return ms.length === 0 ? 'not measured' : [100, 200].map(least=>
+            `${ms.filter(one=>one > least).length} past ${least} ms`).join(', ');
+    };
+    return opened.flatMap(({ index, asked, open, ready = open, listed = 0, taken = 0, made = 0,
+        failed })=>[
+        `executor ${index} asked for at ${(asked / 1000).toFixed(1)} s, open ${
+            (open - asked).toFixed(0)} ms later, to threads ${(ready - open).toFixed(0)
+        } ms after, ${
+            listed === 0 ? 'with no code taken ahead' : `with ${taken} of ${listed} regions, ${
+                (made / 1024).toFixed(0)} KB of them made anew`}${failed ? ` (${failed})` : ''}`,
+        `  longest frame ${longest(asked, ready + OPENING_MS)
+        } from the asking to 10 s after that, ${
+            longest(asked - OPENING_MS, asked)} in the 10 s before`,
+        `  in the minute after: ${over(ready, ready + LONG_FRAMES_MS)}; in the minute before: ${
+            over(asked - LONG_FRAMES_MS, asked)}`]);
 }
 
 /**
