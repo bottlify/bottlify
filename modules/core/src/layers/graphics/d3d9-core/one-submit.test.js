@@ -21,6 +21,8 @@ const MANAGED = 1;
 const INDEX16 = 101;
 const TRIANGLES = 4;
 const TEXTURE = 9;
+/** The buffer `reading` is about. */
+const WRITTEN = 77;
 const A8R8G8B8 = 21;
 const record = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
     [commandSlot(name), 8 + args.length * 4, ...args];
@@ -516,3 +518,131 @@ test('an occlusion query counts the draws between its begin and its end, whateve
         probe.destroy();
     }
 });
+
+/** A device whose every draw says the bytes it reads of the buffer bound, once it is `sent`: the
+ * copies ahead of the draws have run then. Of its vertices, or `indexed` of its indices.
+ *
+ * @param {boolean} indexed @param {number} length  the buffer's
+ */
+const reading = (indexed, length)=>{
+    const gpu = createFakeDevice();
+    const unit = indexed ? 2 : 16;
+    /** @type {string[]} */
+    const read = [];
+    const { push } = gpu.calls;
+    /** @type {(() => void)[]} */
+    const drawn = [];
+    /** @type {any} */
+    let bound;
+    gpu.calls.push = (/** @type {any} */ call)=>{
+        bound = call.op === (indexed ? 'setIndexBuffer' : 'setVertexBuffer') ? call : bound;
+        if (call.op === (indexed ? 'drawIndexed' : 'draw'))
+        {
+            const buffer = bound.buffer ?? bound.args[0];
+            const at = call.args[2] * unit;
+            drawn.push(()=>read.push(`${buffer.bytes.slice(at, at + call.args[0] * unit)}`));
+        }
+        return push.call(gpu.calls, call);
+    };
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        // With a reader, as a played device has: a batch then uploads what its draws read.
+        { recordedPackets: true, batchSubmits: true, readBuffer: ()=>null });
+    // Every index of a byte up to 15 twice names a vertex of it.
+    probe.createVertexBuffer(BUFFER, 1 << 16, 0, POSITION_COLOUR, MANAGED);
+    probe.lock(BUFFER, 0, 1 << 16, 0).fill(1);
+    probe.unlock(BUFFER);
+    const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
+        const words = Uint32Array.from(calls.flat());
+        probe.input.set(new Uint8Array(words.buffer));
+        assert.equal(probe.replay(words.byteLength, objects), calls.length);
+    };
+    const made = (/** @type {number} */ id, /** @type {number} */ bytes)=>(indexed
+        ? probe.createIndexBuffer(id, bytes, 0x200, INDEX16, 0)
+        : probe.createVertexBuffer(id, bytes, 0x200, POSITION_COLOUR, 0));
+    made(WRITTEN, length);
+    play(indexed ? [BUFFER, WRITTEN] : [WRITTEN], record('SetFVF', POSITION_COLOUR),
+        record('SetStreamSource', 0, 0, 0, 16), ...indexed ? [record('SetIndices', 1)] : []);
+    /** A triangle from the vertex or the index given. @param {number} first */
+    const draw = first=>play([], indexed
+        ? record('DrawIndexedPrimitive', TRIANGLES, 0, 0, 1, first, 1)
+        : record('DrawPrimitive', TRIANGLES, first, 1));
+    const sent = ()=>{
+        probe.flush();
+        drawn.splice(0).forEach(look=>look());
+    };
+    return { gpu, probe, draw, read, sent, unit };
+};
+
+for (const indexed of [false, true])
+{
+    const what = indexed ? 'indices' : 'vertices';
+    test(`${what} written whole for each draw that reads a part of them are copied from nowhere`,
+        ()=>{
+            const LENGTH = 1600, DRAWS = 15;
+            const { gpu, probe, draw, read, sent, unit } = reading(indexed, LENGTH);
+            for (let k = 0; k < DRAWS; k++)
+            {
+                probe.lock(WRITTEN, 0, LENGTH, 0x2000).fill(k + 1);
+                probe.unlock(WRITTEN);
+                draw(30);
+            }
+            // The last one's other bytes, which waited for a draw that reads them.
+            draw(90);
+            draw(0);
+            sent();
+            assert.deepEqual(read, [...Array.from({ length: DRAWS }, (_, k)=>k + 1), DRAWS, DRAWS]
+                .map(value=>`${new Uint8Array(3 * unit).fill(value)}`));
+            const copied = gpu.calls.filter((/** @type {any} */ one)=>
+                one.op === 'copyBufferToBuffer').reduce((/** @type {number} */ sum,
+                /** @type {any} */ one)=>sum + one.size, 0);
+            assert.ok(copied <= LENGTH, `${copied} bytes`);
+            assert.deepEqual(gpu.errors, []);
+        });
+
+    test(`each draw reads the ${what} written by then, whatever parts the program wrote`, ()=>{
+        for (let seed = 1; seed <= 60; seed++)
+        {
+            let state = seed * 7919;
+            const next = (/** @type {number} */ below)=>{
+                state = Math.imul(state, 1103515245) + 12345 >>> 0;
+                return (state >>> 8) % below;
+            };
+            const COUNT = indexed ? 240 : 60;
+            const LENGTH = COUNT * (indexed ? 2 : 16);
+            const { gpu, probe, draw, read, sent, unit } = reading(indexed, LENGTH);
+            const mirror = new Uint8Array(LENGTH);
+            /** @type {string[]} */
+            const expected = [];
+            for (let step = 0; step < 150; step++)
+            {
+                const roll = next(20);
+                if (roll < 9)
+                {
+                    const whole = roll < 3;
+                    const from = whole ? 0 : 4 * next(LENGTH / 4);
+                    const bytes = whole ? LENGTH : 4 * (1 + next((LENGTH - from) / 4));
+                    const value = 1 + next(15);
+                    mirror.fill(value, from, from + bytes);
+                    probe.lock(WRITTEN, from, bytes, whole ? 0x2000 : 0).fill(value);
+                    probe.unlock(WRITTEN);
+                }
+                else if (roll < 19)
+                {
+                    const first = next(COUNT - 2);
+                    expected.push(`${mirror.slice(first * unit, (first + 3) * unit)}`);
+                    draw(first);
+                }
+                else
+                {
+                    sent();
+                }
+            }
+            sent();
+            assert.equal(read.length, expected.length);
+            const wrong = read.findIndex((one, k)=>one !== expected[k]);
+            assert.equal(wrong, -1, `seed ${seed}, draw ${wrong}`);
+            assert.deepEqual(gpu.errors, []);
+            probe.destroy();
+        }
+    });
+}

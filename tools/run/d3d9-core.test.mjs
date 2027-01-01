@@ -164,7 +164,7 @@ test('nested locks merge dirty ranges and read-only locks never upload', ()=>{
     assert.equal(core.unlock(7), 0);
     assert.deepEqual(log, []);
     assert.equal(core.unlock(7), 0);
-    assert.deepEqual(log.shift(), ['write_buffer', 1, 12, ptr - 9, 28, 1]);
+    assert.deepEqual(log.shift(), ['write_buffer', 1, 12, ptr - 9, 28, 1, 12, 40]);
     assert.equal(core.unlock(7), -1);
     assert.equal(core.lock(7, 21, 1, 16), ptr);
     assert.equal(new Uint8Array(core.memory.buffer)[ptr], 42);

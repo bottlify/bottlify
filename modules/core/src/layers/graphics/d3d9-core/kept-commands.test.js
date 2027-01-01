@@ -131,7 +131,7 @@ function renaming(){
 test('a renamed buffer keeps what the write leaves alone, and the old one is given out again', ()=>{
     const { renames, stats, copies, gone, buffer } = renaming();
     const old = buffer({ size: 100, usage: 1 });
-    const next = renames.rename(old, 20, 30);
+    const next = renames.rename(old, 20, 50);
     assert.deepEqual(copies, ['b0+0 b1+0 20', 'b0+50 b1+50 50']);
     // Not in the submit whose draws read it.
     const third = renames.rename(next, 0, 100);

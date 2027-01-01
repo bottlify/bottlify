@@ -446,9 +446,10 @@ export function createProbeSync(device, compiledModule, width, height,
      * the storage where one does (`write_buffer` in buffers.rs).
      *
      * @param {number} slot @param {number} offset @param {number} ptr @param {number} bytes
-     * @param {number} free
+     * @param {number} free @param {number} below  where what is written now or next begins
+     * @param {number} above  and where it ends
      */
-    function writeBuffer(slot, offset, ptr, bytes, free){
+    function writeBuffer(slot, offset, ptr, bytes, free, below, above){
         if (free && renamed[slot] === serial)
         {
             // The copy that filled this buffer has yet to run: the write
@@ -474,7 +475,7 @@ export function createProbeSync(device, compiledModule, width, height,
         if (!free)
         {
             became = 1;
-            if (!rename(slot, offset, bytes))
+            if (!rename(slot, below, above))
             {
                 // Past what a submit may copy: vertices are updated between two
                 // passes, indices, which no kept draw may see written, by a submit.
@@ -585,16 +586,16 @@ export function createProbeSync(device, compiledModule, width, height,
      * A buffer updated between two passes is copied from no more: the copy
      * runs ahead of them.
      *
-     * @param {number} slot @param {number} offset @param {number} bytes
+     * @param {number} slot @param {number} below @param {number} above
      */
-    function rename(slot, offset, bytes){
+    function rename(slot, below, above){
         const next = staged[slot] === serial ? null
-            : renames.rename(bufferOf(slot), offset, bytes);
+            : renames.rename(bufferOf(slot), below, above);
         if (!next)
         {
             return false;
         }
-        renamed[slot] = bytes < next.size ? serial : 0;
+        renamed[slot] = below > 0 || above < next.size ? serial : 0;
         resources[slot] = next;
         consumed[slot] = 0;
         return true;
