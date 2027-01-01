@@ -24,8 +24,6 @@ export function depthFormatOf(value, format){
     }
     return formats[value];
 }
-/** An address goes to the core in two words. */
-const HIGH = 2 ** 32;
 const dimensions = [null, '2d', '2d', 'cube', '3d'];
 const modes = ['clamp-to-edge', 'repeat', 'mirror-repeat', 'clamp-to-edge'];
 const filter = ['nearest', 'nearest', 'linear', 'linear'];
@@ -1037,19 +1035,17 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 invalid();
             }
-            const words = new Uint32Array(core.memory.buffer, core.texture_update_words(),
-                4 * slots + 5 * moves.length);
+            const words = new Float64Array(core.memory.buffer, core.texture_update_numbers(),
+                4 * (slots + moves.length));
             for (let i = 0; i < slots; i++)
             {
                 words[4*i] = layout[2*i];
-                words[4*i+1] = layout[2*i] / HIGH;
-                words[4*i+2] = layout[2*i+1];
+                words[4*i+1] = layout[2*i+1];
             }
             let at = slots * 4;
             for (const move of moves)
             {
                 words[at++] = move.to;
-                words[at++] = move.to / HIGH;
                 words[at++] = move.toPitch;
                 words[at++] = move.rowBytes;
                 words[at++] = move.rows;

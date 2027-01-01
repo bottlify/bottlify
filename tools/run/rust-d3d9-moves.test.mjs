@@ -25,12 +25,11 @@ const clear = [0, 0, 0, 0];
 function select(core, id, layout, copies){
     const count = layout.length;
     const table =
-        new Uint32Array(core.memory.buffer, core.texture_update_words(),
-            4*count+5*copies.length);
+        new Float64Array(core.memory.buffer, core.texture_update_numbers(),
+            4*(count+copies.length));
     table.fill(0x42424242);
-    layout.forEach((/** @type {any} */ [base, pitch], /** @type {number} */ i)=>
-        table.set([base, base / 2 ** 32, pitch], 4*i));
-    table.set(copies.flatMap(([to, ...rest])=>[to, to / 2 ** 32, ...rest]), 4*count);
+    layout.forEach((/** @type {any} */ v, /** @type {number} */ i)=>table.set(v, 4*i));
+    table.set(copies.flat(), 4*count);
     const hits = core.texture_updates(id, count, copies.length);
     assert.ok(hits>=0, String(hits));
     const out =
@@ -130,7 +129,8 @@ function activeDevice(t){
                 (/** @type {any} */ id, /** @type {number} */ slots, /** @type {any} */ moves)=>{
                     const hr = invoke(id, slots, moves);
                     const words =
-                    new Uint32Array(exports.memory.buffer, exports.texture_update_words(), 4*slots);
+                    new Float64Array(exports.memory.buffer, exports.texture_update_numbers(),
+                        4*slots);
                     for (let i = 0;i<slots;i++)
                     {
                         const [left, top, right, bottom] = words.subarray(i*4, i*4+4);

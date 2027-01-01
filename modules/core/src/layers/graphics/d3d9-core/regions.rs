@@ -140,17 +140,15 @@ pub extern "C" fn merge_dirty(
 // not a guessed packed chain: faces need not even be allocated in order.
 // Reuse the texture upload transient after the previous submission drained.
 #[no_mangle]
-pub extern "C" fn texture_update_words() -> *mut u32 {
+pub extern "C" fn texture_update_numbers() -> *mut f64 {
     let bytes = crate::textures::texels();
-    bytes.wrapping_add(bytes.align_offset(4)).cast()
+    bytes.wrapping_add(bytes.align_offset(8)).cast()
 }
 
-// Each input slot is its base's low and high word, its pitch and a word reserved. Each move is
-// its destination's two, its pitch, row bytes and rows.
+// Each input slot starts with its base and pitch. The following two numbers
+// are reserved. Each move contains destination, pitch, row bytes and rows.
+// A double holds an address of a 64-bit process whole.
 // Output per slot is [left, top, right, bottom], all zeros if untouched.
-fn wide(low: u32, high: u32) -> u64 {
-    (high as u64) << 32 | low as u64
-}
 #[no_mangle]
 pub unsafe extern "C" fn texture_updates(id: u32, slots: usize, moves: usize) -> i32 {
     let Ok(img) = crate::textures::lookup(id) else { return crate::INVALID };
@@ -160,21 +158,22 @@ pub unsafe extern "C" fn texture_updates(id: u32, slots: usize, moves: usize) ->
     {
         return crate::INVALID;
     }
-    let table = core::slice::from_raw_parts_mut(texture_update_words(), 4 * slots + 5 * moves);
+    let table = core::slice::from_raw_parts_mut(texture_update_numbers(), 4 * (slots + moves));
     let (levels, copies) = table.split_at_mut(4 * slots);
     let mut hits = 0;
     for (place, slot) in levels.chunks_exact_mut(4).enumerate() {
         let level = place % img.levels as usize;
         let w = (img.w >> level).max(1);
         let h = (img.h >> level).max(1);
-        let (base, pitch) = (wide(slot[0], slot[1]), slot[2]);
+        let (base, pitch) = (slot[0] as u64, slot[1] as u32);
         if pitch == 0 || pitch > 16384 * 16 {
             return crate::INVALID;
         }
         let rows = h.div_ceil(img.block);
         let mut area = [w, h, 0, 0];
-        for m in copies.chunks_exact(5) {
-            let Some(delta) = wide(m[0], m[1]).checked_sub(base) else { continue };
+        for m in copies.chunks_exact(4) {
+            let Some(delta) = (m[0] as u64).checked_sub(base) else { continue };
+            let m = [0, m[1] as u32, m[2] as u32, m[3] as u32];
             if delta >= pitch as u64 * rows as u64 {
                 continue;
             }
@@ -182,22 +181,22 @@ pub unsafe extern "C" fn texture_updates(id: u32, slots: usize, moves: usize) ->
             let y = delta / pitch;
             let at = delta % pitch;
             let x = at / img.unit;
-            let width = m[3] / img.unit;
+            let width = m[2] / img.unit;
             // Keep the existing whole-level policy for BC surfaces and for
             // any move that cannot be represented by a valid texel rectangle.
-            if img.block != 1 || m[2] != pitch || at % img.unit != 0 || m[3] % img.unit != 0
-                || width == 0 || m[4] == 0 || x >= w || width > w - x || m[4] > h - y
-                || m[3] > pitch - at
+            if img.block != 1 || m[1] != pitch || at % img.unit != 0 || m[2] % img.unit != 0
+                || width == 0 || m[3] == 0 || x >= w || width > w - x || m[3] > h - y
+                || m[2] > pitch - at
             {
                 area = [0, 0, w, h];
                 break;
             }
-            area = [area[0].min(x), area[1].min(y), area[2].max(x + width), area[3].max(y + m[4])];
+            area = [area[0].min(x), area[1].min(y), area[2].max(x + width), area[3].max(y + m[3])];
         }
         if area[2] == 0 {
-            slot.fill(0);
+            slot.fill(0.);
         } else {
-            slot.copy_from_slice(&area);
+            slot.copy_from_slice(&area.map(f64::from));
             hits += 1;
         }
     }
