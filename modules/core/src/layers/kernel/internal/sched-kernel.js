@@ -12,19 +12,31 @@
 import { SCHED_32, SCHED_64 } from './sched-kernel.bytes.js';
 
 /** A place's words that whoever makes one fills, and how many it has (`lib.rs`). */
-export const PLACE = Object.freeze({ STATE: 4, FLAGS: 5, LEVEL: 7, MASK: 8, HAD: 9, WORDS: 16 });
+export const PLACE = Object.freeze({ STATE: 4, FLAGS: 5, LEVEL: 7, MASK: 8, ROW: 9, BOOSTS: 16,
+    WORDS: 18 });
 /** The queue's head: where its lists begin, its counts, its processors, and its words. */
 export const HEAD = Object.freeze({ TAKING: 2, HELD: 4, PASSED: 6, READY: 8, STANDING: 9,
-    NAMED: 80, PINNED: 112, WORDS: 144 });
+    NAMED: 80, PINNED: 112, RAISED: 144, WORDS: 166 });
+/** What the choice counts, and its numbers of 64 bits, by word of the head. */
+export const CHOICE = Object.freeze({ BOOSTS: 145, USED: 146, WAITED: 147, REPLACED: 148,
+    CONTINUED: 149, OUTRANKED: 150, STARVED: 151, LATE: 152, STARVATION: 154, QUANTUM_MS: 156,
+    LEAD_MS: 158, BOOST_MS: 160, BOOST_LEFT: 162, RAISED_MS: 164 });
+/** A row's numbers that it reads. */
+export const ROW = Object.freeze({ READY_SINCE: 1, USED: 2, HAD: 14 });
 /** Where a place has its next in each list. */
 export const NEXT = Object.freeze({ TAKING: 11, HELD: 13, PASSED: 15 });
 /** A place's flags. */
 export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32, RESUMED: 64,
-    REJOINED: 128, CONTINUES: 256 });
+    REJOINED: 128, CONTINUES: 256, AWAY: 512, GAVE_TURN: 1024, TAKES_TURN: 2048,
+    BOOSTED: 4096, OFFERED: 8192 });
 
 /** @typedef {(head: number, place: number) => void} OfPlace */
 /**
  * @typedef {{ join: OfPlace, to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
+ *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
+ *     pick: (head: number, at: number) => number,
+ *     ran: (head: number, place: number, held: number) => void,
+ *     outranked: (head: number, place: number, at: number) => number,
  *     changed: (head: number, place: number, field: number, value: number) => number,
  *     level: (head: number, place: number, to: number) => void,
  *     mask: (head: number, place: number, masked: number, mask: number) => void,

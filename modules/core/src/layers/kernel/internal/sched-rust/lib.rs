@@ -5,10 +5,12 @@
  */
 
 //! The threads of a process by what a turn asks of them: who can run, in the queue's order, the
-//! most any has had of the processors, and the processors their masks name. `run-queue.js` is the
-//! reference. A thread's place and the queue's head lie in the run's memory, each told by the
+//! most any has had of the processors, and the processors their masks name; and which of them runs
+//! next. `run-queue.js` and `turn-choice.js` are the reference. A thread's place and the queue's head lie in the run's memory, each told by the
 //! number of its first 32-bit word, 0 for none; only the process's own thread calls. Every live
-//! thread has its place in the order, which one suspended keeps; one that ended is in no list.
+//! thread has its place in the order, which one suspended keeps; one that ended is in no list, and
+//! its place is read till the next `pick`, and written till its slice, on whichever executor, is
+//! accounted for: given back only after both.
 
 #![no_std]
 
@@ -19,8 +21,8 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}
 }
 
-/// A place, by word. ORDER is a number of 64 bits that orders any two. HAD: the word of the
-/// number of 64 bits its row has for what it has had of the processors. The links after it are
+/// A place, by word. ORDER is a number of 64 bits that orders any two. ROW: the word its row of
+/// numbers of 64 bits begins at. BOOSTS: the turns it had for having starved. The links after it are
 /// of the lists it is in: those that can run, in order; those a host call holds; those resumed
 /// and suspended again.
 const BEFORE: u32 = 0;
@@ -31,12 +33,21 @@ const FLAGS: u32 = 5;
 const ANSWERED: u32 = 6;
 const LEVEL: u32 = 7;
 const MASK: u32 = 8;
-const HAD: u32 = 9;
+const ROW: u32 = 9;
 const TAKING: u32 = 10;
 const HELD_LIST: u32 = 12;
 const PASSED_LIST: u32 = 14;
+const BOOSTS: u32 = 16;
 
-/// What a place's flags say. MASKED: it has a mask. The last three are told (`flag`).
+/// Of a row's numbers (`threadFields`): since when it is ready, what it used of its quantum, and
+/// what it has had of the processors.
+const READY_SINCE: u32 = 1;
+const USED: u32 = 2;
+const HAD: u32 = 14;
+
+/// What a place's flags say. MASKED: it has a mask. From RESUMED on they are told (`flag`), and
+/// those of `turn-choice.js` changed here too: AWAY, back and not settled; GAVE_TURN; TAKES_TURN,
+/// owed one; BOOSTED; OFFERED, one of those a turn chooses from.
 const HELD: u32 = 1;
 const SUSPENDED: u32 = 2;
 const TAKES: u32 = 4;
@@ -46,6 +57,11 @@ const MASKED: u32 = 32;
 const RESUMED: u32 = 64;
 const REJOINED: u32 = 128;
 const CONTINUES: u32 = 256;
+const AWAY: u32 = 512;
+const GAVE_TURN: u32 = 1024;
+const TAKES_TURN: u32 = 2048;
+const BOOSTED: u32 = 4096;
+const OFFERED: u32 = 8192;
 
 const READY: u32 = 0;
 const RUNNING: u32 = 1;
@@ -65,6 +81,31 @@ const NAMED: u32 = SECOND + LEVELS;
 const PINNED: u32 = NAMED + PROCESSORS;
 const LEVELS: u32 = 32;
 const PROCESSORS: u32 = 32;
+/// The place of the starved thread whose boost lasts, or 0; what became of boosts and of turns
+/// an answer could have continued, each counted; then, of 64 bits, the rules' settings in ms and
+/// what is left of the boost and was had of boosts.
+const RAISED_ONE: u32 = PINNED + PROCESSORS;
+const ALL_BOOSTS: u32 = RAISED_ONE + 1;
+const USED_UP: u32 = RAISED_ONE + 2;
+const WAITED: u32 = RAISED_ONE + 3;
+const REPLACED: u32 = RAISED_ONE + 4;
+const CONTINUED: u32 = RAISED_ONE + 5;
+const OUTRANKED: u32 = RAISED_ONE + 6;
+const STARVED_TURNS: u32 = RAISED_ONE + 7;
+const LATE: u32 = RAISED_ONE + 8;
+/// Whether `read_least` met one back and not settled.
+const MET: u32 = RAISED_ONE + 9;
+const STARVATION: u32 = RAISED_ONE + 10;
+const QUANTUM_MS: u32 = STARVATION + 2;
+const LEAD_MS: u32 = STARVATION + 4;
+const BOOST_MS: u32 = STARVATION + 6;
+const BOOST_LEFT: u32 = STARVATION + 8;
+const RAISED_MS: u32 = STARVATION + 10;
+
+/// Above anything a thread can ask for: what a starved thread is raised to for its next turn; and
+/// for the rest of its boost, level with time-critical threads.
+const STARVED: u32 = 16;
+const RAISED: u32 = 15;
 
 /// Between two places given at the queue's back, for the ones put between them later.
 const STEP: f64 = 1048576.0;
@@ -85,6 +126,14 @@ unsafe fn set(at: u32, value: u32) {
 
 unsafe fn number(at: u32) -> f64 {
     read(word(at) as *const f64)
+}
+
+unsafe fn set_number(at: u32, value: f64) {
+    write(word(at) as *mut f64, value)
+}
+
+unsafe fn count(at: u32) {
+    set(at, get(at).wrapping_add(1))
 }
 
 unsafe fn is(place: u32, flag: u32) -> bool {
@@ -118,7 +167,7 @@ unsafe fn order_of(place: u32) -> f64 {
 }
 
 unsafe fn set_order(place: u32, order: f64) {
-    write(word(place + ORDER) as *mut f64, order)
+    set_number(place + ORDER, order)
 }
 
 /// Into the whole order, before `next`, with a number between its neighbours'.
@@ -167,8 +216,13 @@ unsafe fn relocate(head: u32, place: u32, next: u32) {
     }
 }
 
+/// Where a place's row has a number.
+unsafe fn cell(place: u32, column: u32) -> u32 {
+    get(place + ROW) + column * 2
+}
+
 unsafe fn had(place: u32) -> f64 {
-    number(get(place + HAD))
+    number(cell(place, HAD))
 }
 
 unsafe fn count_had(head: u32, place: u32) {
@@ -389,6 +443,243 @@ pub unsafe extern "C" fn continues_late(head: u32) -> u32 {
             return 1;
         }
         at = get(at + HELD_LIST + 1);
+    }
+    0
+}
+
+/// To the back of the queue, its quantum whole again: what it had is used, or given away.
+#[no_mangle]
+pub unsafe extern "C" fn give_way(head: u32, place: u32) {
+    set_number(cell(place, USED), 0.0);
+    to_back(head, place);
+}
+
+/// It has had at least `least` ms of the processors.
+unsafe fn has_least(head: u32, place: u32, least: f64) {
+    if had(place) < least {
+        set_number(cell(place, HAD), least);
+    }
+    count_had(head, place);
+}
+
+/// The least that one that can run, of `place`'s priority or above and not it, has had, less those
+/// back and not settled (MET); where there is none, the most that any such thread has had.
+unsafe fn read_least(head: u32, place: u32) -> f64 {
+    let level = get(place + LEVEL);
+    let mut least = f64::INFINITY;
+    let mut at = get(head + LISTS);
+    while at != 0 {
+        if at != place {
+            if is(at, AWAY) {
+                set(head + MET, 1);
+            } else if get(at + LEVEL) >= level && had(at) < least {
+                least = had(at);
+            }
+        }
+        at = get(at + TAKING + 1);
+    }
+    if least == f64::INFINITY {
+        let most = had_most(head, place, level);
+        least = if most == 0 { 0.0 } else { had(most) };
+    }
+    least
+}
+
+/// Those that are back have had as much as the least of their equals that stayed.
+#[no_mangle]
+pub unsafe extern "C" fn settle(head: u32) {
+    let mut at = get(head + LISTS);
+    while at != 0 {
+        if is(at, AWAY) {
+            has_least(head, at, read_least(head, at));
+        }
+        at = get(at + TAKING + 1);
+    }
+    set(head + MET, 0);
+    // Those that came back together are none of the ones that stayed.
+    at = get(head + LISTS);
+    while at != 0 {
+        put(at, AWAY, false);
+        at = get(at + TAKING + 1);
+    }
+}
+
+/// A new thread has had as much as its equals.
+#[no_mangle]
+pub unsafe extern "C" fn begins(head: u32, place: u32) {
+    has_least(head, place, read_least(head, place));
+}
+
+/// The place of a thread whose wait has ended: before those that compute and behind those woken
+/// before it; at the back where it has had LEAD_MS more than the one that had the least.
+#[no_mangle]
+pub unsafe extern "C" fn rejoin(head: u32, place: u32) {
+    if number(head + QUANTUM_MS) == 0.0 {
+        return;
+    }
+    if is(place, GAVE_TURN) {
+        // Behind its equals since then; the slice that gave the turn was counted after.
+        set_number(cell(place, USED), 0.0);
+        return;
+    }
+    let mut least = read_least(head, place);
+    if get(head + MET) != 0 {
+        settle(head);
+        least = read_least(head, place);
+    }
+    put(place, AWAY, false);
+    has_least(head, place, least);
+    let used = had(place) - least;
+    set_number(cell(place, USED), used);
+    if used >= number(head + LEAD_MS) {
+        give_way(head, place);
+        return;
+    }
+    to_front(head, place);
+    put(place, REJOINED, true);
+}
+
+/// What a thread ranks at time `at`: starved, raised since, or its priority.
+unsafe fn rank(head: u32, place: u32, at: f64) -> u32 {
+    let raised = get(head + RAISED_ONE);
+    if place == raised {
+        return RAISED;
+    }
+    if (raised == 0 || is(raised, HELD | SUSPENDED) || is(place, TAKES_TURN))
+        && at - number(cell(place, READY_SINCE)) >= number(head + STARVATION)
+    {
+        return STARVED;
+    }
+    get(place + LEVEL)
+}
+
+/// The next of those offered from `place` on, or 0.
+unsafe fn offered(mut place: u32) -> u32 {
+    while place != 0 && !is(place, OFFERED) {
+        place = get(place + TAKING + 1);
+    }
+    place
+}
+
+/// The one whose host call's answer lets it go on ahead of the others, unless one of them has
+/// starved or outranks it; 0 for none.
+unsafe fn goes_on(head: u32, first: u32, at: f64) -> u32 {
+    let mut resumed = 0;
+    let mut one = first;
+    while one != 0 {
+        // Of several, the one answered first: their places are from before they asked.
+        if is(one, CONTINUES) && (resumed == 0 || answered_before(one, resumed) != 0) {
+            resumed = one;
+        }
+        one = offered(get(one + TAKING + 1));
+    }
+    if resumed == 0 {
+        if continues_late(head) != 0 {
+            count(head + LATE);
+        }
+        return 0;
+    }
+    put(resumed, CONTINUES, false);
+    let mine = rank(head, resumed, at);
+    let mut starved = false;
+    let mut outranked = false;
+    one = first;
+    while one != 0 {
+        if one != resumed {
+            let its = rank(head, one, at);
+            starved |= its == STARVED;
+            outranked |= its > mine;
+        }
+        one = offered(get(one + TAKING + 1));
+    }
+    if starved {
+        count(head + STARVED_TURNS);
+    } else if outranked {
+        count(head + OUTRANKED);
+    } else {
+        count(head + CONTINUED);
+        return resumed;
+    }
+    0
+}
+
+/// The thread to run of those OFFERED, which it is no more: the highest priority, the queue's order
+/// among equals, one passed over too long first of all. 0 where none is. `at`: the guest's time.
+#[no_mangle]
+pub unsafe extern "C" fn pick(head: u32, at: f64) -> u32 {
+    let raised = get(head + RAISED_ONE);
+    // A boost ends with a wait, of whatever kind, but a call its host answers later.
+    if raised != 0 && (get(raised + STATE) != READY || is(raised, SUSPENDED)) {
+        set(head + RAISED_ONE, 0);
+        count(head + WAITED);
+    }
+    let first = offered(get(head + LISTS));
+    let mut next = first;
+    if first != 0 && offered(get(first + TAKING + 1)) != 0 {
+        next = goes_on(head, first, at);
+        if next == 0 {
+            next = ranked(head, first, at);
+        }
+    }
+    if next != 0 {
+        put(next, OFFERED, false);
+    }
+    next
+}
+
+/// Of several, the first of the highest rank; one that starved is raised.
+unsafe fn ranked(head: u32, first: u32, at: f64) -> u32 {
+    let mut next = first;
+    let mut best = rank(head, first, at);
+    let mut one = offered(get(first + TAKING + 1));
+    while one != 0 {
+        let its = rank(head, one, at);
+        if its > best {
+            best = its;
+            next = one;
+        }
+        one = offered(get(one + TAKING + 1));
+    }
+    if best == STARVED {
+        put(next, BOOSTED, true);
+        count(next + BOOSTS);
+        count(head + ALL_BOOSTS);
+        if number(head + BOOST_MS) > 0.0 && !is(next, TAKES_TURN) {
+            if get(head + RAISED_ONE) != 0 {
+                count(head + REPLACED);
+            }
+            set(head + RAISED_ONE, next);
+            set_number(head + BOOST_LEFT, number(head + BOOST_MS));
+        }
+    }
+    next
+}
+
+/// A slice of it on the process's own executor took `held` ms, its boost's.
+#[no_mangle]
+pub unsafe extern "C" fn ran(head: u32, place: u32, held: f64) {
+    if place != get(head + RAISED_ONE) {
+        return;
+    }
+    set_number(head + RAISED_MS, number(head + RAISED_MS) + held);
+    let left = number(head + BOOST_LEFT) - held;
+    set_number(head + BOOST_LEFT, left);
+    if left <= 0.0 {
+        count(head + USED_UP);
+        set(head + RAISED_ONE, 0);
+    }
+}
+
+/// Whether a ready thread would be chosen before the one that runs.
+#[no_mangle]
+pub unsafe extern "C" fn outranked(head: u32, place: u32, at: f64) -> u32 {
+    let mine = if place == get(head + RAISED_ONE) { RAISED } else { get(place + LEVEL) };
+    let mut other = get(head + LISTS);
+    while other != 0 {
+        if other != place && get(other + STATE) == READY && rank(head, other, at) >= mine {
+            return 1;
+        }
+        other = get(other + TAKING + 1);
     }
     0
 }

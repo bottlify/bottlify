@@ -1,7 +1,8 @@
 # The scheduler and the waits in Rust
 
-Status: begun 2027-01-01, nothing of it in the product yet. Done: the run queue (`kernel/internal/
-sched-rust/lib.rs`), held to `run-queue.js` by whole schedulers over random programs. The order of
+Status: begun 2027-01-01, nothing of it in the product yet. Done: the run queue and the
+choice of who runs (`kernel/internal/sched-rust/lib.rs`), held to `run-queue.js` and
+`turn-choice.js` by whole schedulers over random programs, in a memory of either width. The order of
 the parts is the owner's: the turn (the queue, the choice, how long, the account after, deadlines,
 the need of executors), then waits and wakes, then the loop that calls cork from wasm
 ([wasm-to-wasm.md](wasm-to-wasm.md)). What is measured is how many large functions of JavaScript

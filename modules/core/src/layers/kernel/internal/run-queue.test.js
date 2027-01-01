@@ -7,22 +7,24 @@
 /**
  * The gate of the run queue: whole schedulers over the queue that is kept and over the one that
  * walks every thread (`run-queue.before.fixture.js`), run on the same seeded programs, choose
- * the same threads, on the same executors, and report the same. So do they over the queue in
- * Rust (`sched-rust/lib.rs`). And a turn's cost: what it reads does not grow with the threads a
- * program has made.
+ * the same threads, on the same executors, and report the same. So do they over the queue in Rust
+ * with its choice (`sched-rust/lib.rs`), in a memory of either width. And a turn's cost: what it
+ * reads does not grow with the threads a program has made.
  */
 
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
 import { random } from '../../../../../cork/src/testing/sequences.js';
 import { SlotRecord } from '../../../system/slot-rows.js';
 import { oneExecutorCpu, scheduled } from './cpu.fixture.js';
 import { createRunQueue } from './run-queue.js';
 import { createWalkedQueue } from './run-queue.before.fixture.js';
 import { runProgram } from './run-programs.fixture.js';
-import { SOURCE_SHA256 } from './sched-kernel.bytes.js';
+import { SCHED_32, SCHED_64, SOURCE_SHA256 } from './sched-kernel.bytes.js';
 import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
-import { rustQueueOver } from './sched-queue.fixture.js';
+import { rustChoice, rustQueueOver } from './sched-queue.fixture.js';
+import { processBytes } from '../../../system/byte-range.js';
 import { testRun } from '../../../system/byte-run.fixture.js';
 import { createSwitcher } from './switch.js';
 import { ThreadState } from './thread-state.js';
@@ -31,12 +33,22 @@ const SEEDS = 40;
 /** And on, while something the programs are to come to has not been met. */
 const MOST_SEEDS = 400;
 
+/** A run with more addresses than 32 bits tell: its memory is of 64-bit ones. */
+const far = await createMemory({ memory: { hot: 16 << 20, reserve: 5 * 2 ** 30 } });
+const farRun = processBytes(far);
+after(()=>{
+    farRun.scope.close();
+    far.close();
+});
+const inRust = (/** @type {any} */ run)=>(
+    { run, runQueue: rustQueueOver(run), turnChoice: rustChoice });
 /** The queues held to the one that walks. */
-const KEPT = { kept: createRunQueue, 'in Rust': rustQueueOver(testRun) };
+const KEPT = { kept: { run: testRun, runQueue: createRunQueue }, 'in Rust': inRust(testRun),
+    'in Rust, by 64-bit addresses,': inRust(farRun) };
 
-for (const [[which, runQueue], executors, timed] of Object.entries(KEPT).flatMap(queue=>
+for (const [[which, parts], executors, timed] of Object.entries(KEPT).flatMap(queue=>
     [1, 2, 3].flatMap(count=>[false, true].map(one=>
-        /** @type {[[string, typeof createRunQueue], number, boolean]} */ ([queue, count, one])))))
+        /** @type {[[string, object], number, boolean]} */ ([queue, count, one])))))
 {
     test(`a queue ${which} answers as one walked, executors: ${executors}, quanta ${
         timed ? 'of host time' : 'of instructions'}`, ()=>{
@@ -50,7 +62,7 @@ for (const [[which, runQueue], executors, timed] of Object.entries(KEPT).flatMap
         {
             const how = { executors, timed, ends: seed % 2 === 0 };
             const kept = runProgram(options=>scheduled(
-                { ...options, run: testRun, runQueue }), random(seed), how);
+                { ...options, ...parts }), random(seed), how);
             const walked = runProgram(options=>scheduled(
                 { ...options, run: testRun, runQueue: createWalkedQueue }), random(seed), how);
             for (let at = 0; at < walked.picks.length; at++)
@@ -81,6 +93,19 @@ for (const [[which, runQueue], executors, timed] of Object.entries(KEPT).flatMap
         assert.deepEqual(missing(), [], 'never met');
     });
 }
+
+test('each width of memory takes its own build', ()=>{
+    for (const [{ memory }, bytes, other] of /** @type {const} */ ([
+        [testRun, SCHED_32, SCHED_64], [farRun, SCHED_64, SCHED_32]]))
+    {
+        const link = (/** @type {any} */ of, /** @type {any} */ zero)=>new WebAssembly.Instance(
+            new WebAssembly.Module(of), { env: { memory, __memory_base: zero,
+                __table_base: zero } });
+        const zeros = bytes === SCHED_64 ? [0n, 0] : [0, 0n];
+        link(bytes, zeros[0]);
+        assert.throws(()=>link(other, zeros[1]), WebAssembly.LinkError);
+    }
+});
 
 test('the module in Rust is of its source', ()=>{
     assert.equal(SOURCE_SHA256, sourceDigest(PARTS.sched),

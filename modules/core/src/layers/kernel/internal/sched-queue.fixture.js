@@ -5,19 +5,22 @@
  */
 
 /**
- * The run queue of `sched-rust` behind the interface of `run-queue.js`, for the gate that holds
- * the one to the other: threads are objects here and places there, and its lists are read out as
- * lists of threads after every change. Nothing of the product's takes it so.
+ * The run queue and the choice of `sched-rust` behind the interfaces of `run-queue.js` and
+ * `turn-choice.js`, for the gate that holds them together: threads are objects here and places
+ * there, and the lists are read out as lists of threads after every change. Nothing of the
+ * product's takes it so.
  */
 
 import { ThreadState, absolutePriority } from './thread-state.js';
-import { FLAG, HEAD, NEXT, PLACE, schedKernelOf } from './sched-kernel.js';
+import { CHOICE, FLAG, HEAD, NEXT, PLACE, ROW, schedKernelOf } from './sched-kernel.js';
+import assert from 'node:assert/strict';
 import { KeptList } from '../../../system/kept-list.js';
 
 const STATES = [ThreadState.READY, ThreadState.RUNNING, ThreadState.BLOCKED,
     ThreadState.TERMINATED];
-/** Fields of a thread's own that the queue reads, and their flags. */
-const TOLD = { rejoined: FLAG.REJOINED, hostContinues: FLAG.CONTINUES };
+/** Fields of a thread that are flags of its place. */
+const TOLD = { rejoined: FLAG.REJOINED, hostContinues: FLAG.CONTINUES, away: FLAG.AWAY,
+    gaveTurn: FLAG.GAVE_TURN, takesTurn: FLAG.TAKES_TURN, boosted: FLAG.BOOSTED };
 
 /**
  * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
@@ -61,9 +64,28 @@ export const rustQueueOver = run=>(rowOf, had)=>{
         : STATES[words()[thread.place + PLACE.STATE]]);
     const has = (/** @type {any} */ thread, /** @type {number} */ flag)=>thread.place !== null
         && (flags(thread) & flag) !== 0;
+    /** What the places given back said last, for the report. @type {WeakMap<any, Uint32Array>} */
+    const lastOf = new WeakMap();
+    /** A word of a thread's place, given back or not. @param {any} thread @param {number} at */
+    const said = (thread, at)=>(thread.stood === 0
+        ? /** @type {Uint32Array} */ (lastOf.get(thread))[at] : words()[thread.stood + at]);
+    /** Those that ended since the last choice. @type {any[]} */
+    const ended = [];
+    /** A place is read till the choice after its thread's end. */
+    const release = ()=>{
+        for (const thread of ended.splice(0))
+        {
+            lastOf.set(thread, words().slice(thread.stood, thread.stood + PLACE.WORDS));
+            run.give(/** @type {number} */ (given.get(thread.stood)));
+            given.delete(thread.stood);
+            threads.delete(thread.stood);
+            thread.stood = 0;
+        }
+    };
     const FIELDS = ['state', 'awaitingHost', 'suspendCount'];
     return /** @type {any} */ ({
         taking, passedOver,
+        rust: { kernel, head, words, threads, told, release },
         join(/** @type {any} */ thread){
             const place = placed(PLACE.WORDS);
             const at = words();
@@ -71,7 +93,9 @@ export const rustQueueOver = run=>(rowOf, had)=>{
             at[place + PLACE.FLAGS] = (thread.awaitingHost === true ? FLAG.HELD : 0)
                 | (thread.suspendCount > 0 ? FLAG.SUSPENDED : 0);
             at[place + PLACE.LEVEL] = absolutePriority(thread.priority);
-            at[place + PLACE.HAD] = (rowOf(thread).byteOffset + had * 8) / 4;
+            assert.equal(had, ROW.HAD);
+            at[place + PLACE.ROW] = rowOf(thread).byteOffset / 4;
+            thread.stood = place;
             threads.set(place, thread);
             byId.set(thread.id, thread);
             thread.place = place;
@@ -81,14 +105,24 @@ export const rustQueueOver = run=>(rowOf, had)=>{
                 affinityMask ?? 0);
             for (const [field, flag] of Object.entries(TOLD))
             {
-                let value = thread[field];
-                Object.defineProperty(thread, field, { configurable: true, get: ()=>value,
+                const was = thread[field];
+                // Kept past its end: a slice's account writes of a thread that ended in it, and
+                // one on another executor after the place is given back here.
+                Object.defineProperty(thread, field, {
+                    get: ()=>(said(thread, PLACE.FLAGS) & flag) !== 0,
                     set(to){
-                        value = to;
-                        thread.place === place && kernel.flag(head, place, flag, to ? 1 : 0);
+                        if (thread.stood !== 0)
+                        {
+                            kernel.flag(head, place, flag, to ? 1 : 0);
+                            return;
+                        }
+                        const last = /** @type {Uint32Array} */ (lastOf.get(thread));
+                        last[PLACE.FLAGS] = last[PLACE.FLAGS] & ~flag | (to ? flag : 0);
                     } });
-                thread[field] = value;
+                thread[field] = was;
             }
+            Object.defineProperty(thread, 'boosts', {
+                get: ()=>said(thread, PLACE.BOOSTS) });
             told();
         },
         changed(/** @type {any} */ thread, /** @type {string} */ field, /** @type {any} */ value){
@@ -109,11 +143,9 @@ export const rustQueueOver = run=>(rowOf, had)=>{
                 ? STATES.indexOf(value) : field === 'awaitingHost' ? Number(value === true)
                     : Number(value > 0)) === 1)
             {
-                threads.delete(place);
+                ended.push(thread);
                 byId.delete(thread.id);
                 thread.place = null;
-                run.give(/** @type {number} */ (given.get(place)));
-                given.delete(place);
             }
             told();
         },
@@ -151,8 +183,10 @@ export const rustQueueOver = run=>(rowOf, had)=>{
         naming: (/** @type {number} */ index)=>words()[head + HEAD.NAMED + index],
         pinnedTo: (/** @type {number} */ index)=>words()[head + HEAD.PINNED + index],
         clear(){
+            release();
             threads.forEach((thread, place)=>{
                 thread.place = null;
+                thread.stood = 0;
                 run.give(/** @type {number} */ (given.get(place)));
                 given.delete(place);
             });
@@ -162,4 +196,46 @@ export const rustQueueOver = run=>(rowOf, had)=>{
             told();
         },
     });
+};
+
+/** The choice over such a queue. @type {typeof import('./turn-choice.js').createTurnChoice} */
+export const rustChoice = ({ queue, columns, starvation, quantumMs, leadMs, boostMs })=>{
+    const { kernel, head, words, threads, told, release } = /** @type {any} */ (queue).rust;
+    assert.deepEqual(columns, { had: ROW.HAD, used: ROW.USED, readySince: ROW.READY_SINCE });
+    const numbers = ()=>new Float64Array(words().buffer);
+    const settings = { STARVATION: starvation, QUANTUM_MS: quantumMs, LEAD_MS: leadMs,
+        BOOST_MS: boostMs };
+    for (const [name, value] of Object.entries(settings))
+    {
+        numbers()[(head + CHOICE[/** @type {keyof typeof settings} */ (name)]) / 2] = value;
+    }
+    const count = (/** @type {keyof typeof CHOICE} */ name)=>words()[head + CHOICE[name]];
+    /** @param {'give_way' | 'begins' | 'rejoin'} entry */
+    const of = entry=>(/** @type {any} */ thread)=>{
+        kernel[entry](head, thread.stood);
+        told();
+    };
+    return {
+        pick(candidates, at){
+            candidates.forEach(thread=>kernel.flag(head, thread.stood, FLAG.OFFERED, 1));
+            const next = threads.get(kernel.pick(head, at));
+            assert.ok(candidates.includes(next));
+            candidates.forEach(thread=>kernel.flag(head, thread.stood, FLAG.OFFERED, 0));
+            release();
+            return next;
+        },
+        giveWay: of('give_way'), begins: of('begins'), rejoin: of('rejoin'),
+        settle(){
+            kernel.settle(head);
+            told();
+        },
+        ran: (thread, held)=>kernel.ran(head, thread.stood, held),
+        isRaised: thread=>words()[head + HEAD.RAISED] === thread.stood,
+        outranked: (thread, at)=>kernel.outranked(head, thread.stood, at) === 1,
+        boosts: ()=>count('BOOSTS'),
+        hostTurns: ()=>({ continued: count('CONTINUED'), outranked: count('OUTRANKED'),
+            starved: count('STARVED'), late: count('LATE') }),
+        raises: ()=>({ ms: numbers()[(head + CHOICE.RAISED_MS) / 2], used: count('USED'),
+            waited: count('WAITED'), replaced: count('REPLACED') }),
+    };
 };
