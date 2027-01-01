@@ -25,7 +25,7 @@ import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { HANDLE_CHANGE } from './handles.js';
 import { SyncKind, WaitResult, createSyncObjects } from './sync.js';
-import { EVENT_WORD, MUTEX_WORD, SEMAPHORE_WORD, Owned, createSyncWords, pinWords }
+import { EVENT_WORD, MUTEX_WORD, SEMAPHORE_WORD, KEEPS, createSyncWords, pinWords }
     from './sync-words.js';
 import { createEventWords, createMutexWords, createSemaphoreWords }
     from './sync-words.before.fixture.js';
@@ -139,7 +139,7 @@ const pin = (/** @type {any} */ table)=>{
         kinds: [[SyncKind.MUTEX, SLOTS]] }]);
     const reach = runWords(testRun);
     /** How many words the lists of the host's have. */
-    return { listed: ()=>rows.reduce((sum, row)=>sum + reach(row)[row + Owned.KEEPS], 0),
+    return { listed: ()=>rows.reduce((sum, row)=>sum + reach(row)[row + KEEPS], 0),
         give: ()=>testRun.give(placed.at) };
 };
 

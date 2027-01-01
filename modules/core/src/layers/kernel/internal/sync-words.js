@@ -50,9 +50,9 @@ import { SyncKind } from './sync.js';
  */
 const BEFORE_ROOM = 1024;
 
-/** A kind's row, by word, as `owned.rs` has it. */
-export const Owned = Object.freeze({ WORDS: 0, PLACES: 1, HOST: 2, MUTEX: 3, KEPT: 4, KEEPS: 5,
-    TAKEN: 6, GIVEN: 7, SIZE: 8 });
+/** Of a kind's row (`owned.rs`): how many words the host has, how often one was taken and given
+ * back, and the row's own words. */
+export const [KEEPS, TAKEN, GIVEN, ROW_WORDS] = [5, 6, 7, 8];
 
 export const EVENT_WORD = Object.freeze({
     /** The event is signalled. */
@@ -183,7 +183,7 @@ export function pinWords(run, words, handlesAt, spans){
         room += count;
         for (const [, most] of here)
         {
-            room += Owned.SIZE + most;
+            room += ROW_WORDS + most;
         }
     }
     const placed = placeWords(run, room, 'owned');
@@ -201,11 +201,11 @@ export function pinWords(run, words, handlesAt, spans){
         {
             const row = next;
             all.set([at, places, kind === SyncKind.SEMAPHORE ? SEMAPHORE_WORD.HOST
-                : EVENT_WORD.HOST, kind === SyncKind.MUTEX ? 1 : 0, row + Owned.SIZE],
+                : EVENT_WORD.HOST, kind === SyncKind.MUTEX ? 1 : 0, row + ROW_WORDS],
             row - first);
             words.pin(kind, { from, at, places, row, kernel,
                 read: index=>reach(index)[index] >>> 0 });
-            next += Owned.SIZE + most;
+            next += ROW_WORDS + most;
         }
     }
     // cold: once a process.
@@ -492,8 +492,8 @@ export function createSyncWords(memory, threadById, run, posts = ()=>null){
 
     /** What a kind's row counted (`owned.rs`). @param {Pinned} pinned */
     // cold: a report.
-    const ownedBy = ({ row, read })=>({ hostKeeps: read(row + Owned.KEEPS),
-        taken: read(row + Owned.TAKEN), givenBack: read(row + Owned.GIVEN) });
+    const ownedBy = ({ row, read })=>({ hostKeeps: read(row + KEEPS),
+        taken: read(row + TAKEN), givenBack: read(row + GIVEN) });
 
     /** From the border down: one given back leaves the places before it as they are. */
     const giveBackAll = ()=>{
