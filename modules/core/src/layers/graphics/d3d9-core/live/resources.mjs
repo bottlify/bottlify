@@ -58,6 +58,24 @@ export function after(obj, name, done){
 }
 
 /**
+ * A device's part in Rust ends with its last reference or with its root, whichever is first: a
+ * program that ends by itself releases nothing, and its run's memory would stay held.
+ *
+ * @param {any} device @param {Set<() => void>} open  what the root has to end, told by `gone`
+ * @param {(left: number) => boolean} gone  by the count a release left @param {() => void} end
+ */
+export function endsWithRoot(device, open, gone, end){
+    const close = ()=>void (open.delete(close) && end());
+    open.add(close);
+    const release = device.release;
+    device.release = function(){
+        const left = release.call(device);
+        gone(left) && close();
+        return left;
+    };
+}
+
+/**
  * @param {any} device @param {any} guest @param {any} probe @param {any} memory
  * @param {any} [backend] @param {any} [parameters] @param {any} [loans] @param {boolean} [eight]
  */

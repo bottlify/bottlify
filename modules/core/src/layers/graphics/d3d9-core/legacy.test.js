@@ -15,7 +15,9 @@ import { DEVICE_IDS } from '../d3d7/constants.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { DDSD_CAPS, DDSD_WIDTH, DDSD_HEIGHT, DDSCAPS_3DDEVICE, DDSCL_NORMAL,
     DDSCAPS_OFFSCREENPLAIN } from '../ddraw/constants.js';
+import { spentLine } from './adapter.mjs';
 import { createHere } from './live/twin.fixture.mjs';
+import { rustFactory } from './live/root.mjs';
 import { sevenServices } from './live/seven.mjs';
 import { eightRoot } from './legacy.mjs';
 
@@ -242,4 +244,52 @@ test('Reset and Release return a lent screen before destroying its texture', ()=
     }
     assert.equal(kept, 2);
     seven.release();
+});
+
+test('a device the program never released ends with its root, whichever version made it', ()=>{
+    const held = ()=>(spentLine().match(/a device holds/g) ?? []).length;
+    const before = held();
+    for (const version of [7, 8, 9])
+    {
+        const { gpu, services } = machine({});
+        let live = 0;
+        const make = gpu.device.createTexture;
+        gpu.device.createTexture = (/** @type {any} */ descriptor)=>{
+            const made = make(descriptor), destroy = made.destroy;
+            live++;
+            made.destroy = ()=>{
+                live--;
+                destroy.call(made);
+            };
+            return made;
+        };
+        const options = { ...services, gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }),
+            watchWrites: ()=>({ brought: ()=>0 }) };
+        /** @type {() => void} */
+        let close;
+        if (version === 7)
+        {
+            const draw = createDirectDraw({ version: 7, screenWidth: 8, screenHeight: 8,
+                allocate: services.allocate });
+            draw.setCooperativeLevel(0x10044, DDSCL_NORMAL);
+            const target = draw.createSurface({ flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
+                caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, width: 8, height: 8 });
+            const own = sevenServices(options, createHere);
+            createDirect3D7(draw, own).createDevice(DEVICE_IDS.TNLHAL, target.surface);
+            close = own.close;
+        }
+        else
+        {
+            const factory = version === 9 ? rustFactory(services, createHere, assert.fail, true)
+                : null;
+            /** @type {any} */
+            const root = factory ? factory.make(options) : eightRoot(options, createHere);
+            assert.equal(root.CreateDevice(PARAMETERS, {}), 0);
+            close = factory?.closeAll ?? root.close;
+        }
+        assert.ok(live > 0 && held() === before + 1, `version ${version} made its own`);
+        close();
+        assert.deepEqual([live, held()], [0, before], `version ${version} left nothing`);
+        close();
+    }
 });
