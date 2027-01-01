@@ -32,6 +32,8 @@ export const PARTS = Object.freeze({
         target: 'layers/graphics/d3d10/blocks-rust/blocks.bytes.js', name: 'BLOCKS' },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
+    glContext: { source: 'layers/graphics/opengl/context-rust/lib.rs',
+        target: 'layers/graphics/opengl/context-rust/context.bytes.js', name: 'GL_CONTEXT' },
     inflate: { source: 'system/inflate-rust/lib.rs', target: 'system/inflate.bytes.js',
         name: 'INFLATE' },
     layer3: { source: 'layers/audio/asi/layer3-rust/lib.rs',
