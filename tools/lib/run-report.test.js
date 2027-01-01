@@ -15,6 +15,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
     describeCodeRoom, describeModuleFlow, describeModuleLives, describeRegionPace, describeRounds,
+    describeTinyFloats,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces,
     describeStanding, describeBottle, describeEntryHash,
@@ -504,6 +505,14 @@ test('the module lives line says what is alive past what is held, and an engine 
         '  0x00401000 25.0 % 5.00 ns (2.5 of the mean), module made at 31 s',
         '  0x00402000 75.0 % 1.00 ns (0.5 of the mean), module made at no time told: let go']);
     assert.match(describeRegionPace({})[0], /not measured/);
+});
+
+test('a mode of SSE the program asked for and did not get is told, and so is none', ()=>{
+    assert.equal(describeTinyFloats({}), 'FTZ and DAZ: not measured');
+    assert.match(describeTinyFloats({ tinyFloats: { executor: 0, slices: 0, modes: '', at: 0 } }),
+        /not asked for/);
+    assert.match(describeTinyFloats({ tinyFloats: { executor: 1, slices: 3, modes: 'FTZ and DAZ',
+        at: 0x401000 } }), /FTZ and DAZ asked for and not done, 3 slices of executor 1 .* 0x401000/);
 });
 
 test('the store modules line says what the run keeps and what relinks replaced, or why none', ()=>{
