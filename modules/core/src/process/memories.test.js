@@ -67,7 +67,7 @@ test('a holder claimed in one account past the run\'s claim is said, not shared'
     const { claimHolder } =
         processMemories({ options: { memoryBudget } });
     openAccount(memoryBudget.machine).claim();
-    assert.throws(()=>claimHolder(), /holder 2 of the machine is 1 of the tab/);
+    assert.throws(()=>claimHolder(), /holders 2, 1, 1 of the machine, the tab and the code/);
 });
 
 test('each process pays only for actual pages and its own engine', ()=>{

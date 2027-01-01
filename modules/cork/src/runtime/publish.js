@@ -313,11 +313,9 @@ export function createPublish(state, onPublished){
             {
                 record.reforms.set(site, (record.reforms.get(site) ?? 0) + 1);
             }
-            // Each time it waits four times as long: calls come due one by one for as long as the
-            // program runs, and a region with many was formed again for each.
-            record.reformed = (one.replaces.reformed ?? 0) + (one.copying === true ? 0 : 1);
-            record.reformAfter = one.copying === true ? one.replaces.reformAfter
-                : rt.corkRetired + settings.reformWait * 4 ** (record.reformed - 1);
+            // For its calls it was formed again, or as it was before: what it is made of anew
+            // is room the engine gives no more.
+            record.reformed = one.copying !== true || one.replaces.reformed === true;
             // The same code for the merges' bounds: formed again, it would
             // otherwise start over at none.
             record.merged = one.replaces.merged;

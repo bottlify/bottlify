@@ -172,7 +172,8 @@ test('modules tells each executor of each process, and says who has not answered
         __bottlify__: { app: { debug: { processes: async()=>[{ id: 7, image: 'a.exe' }],
             diagnosticsOf: async(/** @type {number} */ id)=>(id === 7 ? tables : null) } } } })));
     const told = ['    modules by the half minute, MB (how many): 0 s made 2.0 (2), let go 1.0 (1),'
-        + ' held 1.0 (1)', '    regions by their pace: 1 slices that crossed into nothing,'
+        + ' held 1.0 (1)', '    room for code: not measured',
+    '    regions by their pace: 1 slices that crossed into nothing,'
         + ' 1 M instructions, 2.00 ns each',
     '      0x00401000 100.0 % 2.00 ns (1.0 of the mean), module made at 4 s'];
     assert.deepEqual(lines, ['process 7 a.exe', '  e0:', ...told, '  e1, as it was 1.5 s ago:',

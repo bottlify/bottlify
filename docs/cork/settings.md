@@ -34,8 +34,10 @@ page or the core's `EngineConfig` parts from it.
 | `cacheVersion` | the translator's | A version above the translator's own: every record of another version misses. |
 | `feed` | `'frame'` | When candidates are formed: once a frame, and at a slice's end once the program has run a frame's worth with none presented, or after every slice (`'slice'`; `createMachine`'s). |
 | `cacheBytes` | 256 MiB | The wasm bytes of the modules running regions are in, past which those gone longest without running are let go (0: no ceiling); the core sets a ceiling only where `crossTailCalls` is off, the iOS path below. |
+| `codeRoom` | Infinity | The wasm bytes, held or let go of and not yet collected, that the engine has room to compile. Past 84 % of them code is to be the hotter before it is translated the less is left: 4 times at 92 %, 29 at 97. |
 | `coldMs` | 10000 | Milliseconds of the runtime's own work (its translated instructions, a million a millisecond) with none of a module's functions entered (by the host's loop or a tail call from another module) before it is let go to the store, brought back from it if asked for again (0: never), then twice as long for each time. A runtime left idle ages nothing. |
 | `charge` | none | Where a host bounds what its runtimes hold together: `{ take(bytes), overdraw(bytes), give(bytes) }`. Each module held is taken by its wasm bytes and given back as it is let go; one it has no room for lets those gone longest without running go until there is, and where none is left it is taken past the bound (`overdraw`, which the host counts and says; `overdrawnBytes` in the diagnostics). |
+| `codeCount` | none | Where a host counts what its runtimes had compiled together, for `codeRoom`: `{ take(bytes), give(bytes), wanted() }`. A module is taken as it is made and given back as it is collected; `wanted`: how many times as hot as usual code is to be before it is translated. Without it, once. |
 | `sharedCharge` | none | What the modules kept for the runtimes sharing a store (`sharedModuleBytes`) are taken from, by the first runtime of the thread to keep one: `{ take(bytes), give(bytes) }`, as `charge`. A kept module is paid for there and by no runtime running it; one it has no room for lets the kept used longest ago go until it fits, and is not kept where none is left. |
 | `onLoss` | none | Told once of code the runtime leaves to the interpreter for a fault of its own: a region its own record forms otherwise. |
 | `letGo` | none | Told the wasm bytes of each module the runtime lets go (no running region in it any more: replaced, evicted or written over), so a host can ask its engine to collect the compiled code it no longer reaches. |
@@ -131,7 +133,7 @@ default is the product's.
 | `maxRegionBlocks` | 128 | Blocks of the largest region. |
 | `leafBytes` | 512 | Bytes of a leaf callee formed in. |
 | `coldReach` | 4096 | Bytes a callee's conditional branch may reach and still be followed; a farther one is a way out to cold code, not part of the callee (0: every branch followed). |
-| `reformWait` | 2^16 | Translated instructions from a region's first forming again for its calls to the next, four times as many from each to the one after; its calls due meanwhile are formed in together (0: each as it is due). |
+| `reformWait` | 2^24 | Translated instructions from a region's publication to its one forming again for its calls, those due meanwhile formed in together (0: each as it is due, however often). |
 | `predictAfter` | 48 | Samples of an indirect call before its callees are looked at. |
 | `callWindow` | 1024 | The readings an indirect call's samples are kept for. |
 | `relinkAfter` | 160 | Regions published before the running ones are gathered into large modules (0: never); not one the run had let go of and its store gave back. |

@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-    exitBytes, exitsOf, functionsOf, partOf, placerOf, readerOf, report, summed,
+    asServed, exitBytes, exitsOf, functionsOf, partOf, placerOf, readerOf, report, summed,
 } from './webkit-functions.mjs';
 
 const PAGE = 4096;
@@ -157,18 +157,55 @@ test('Baseline\'s function is told with its machine code and what the function p
         ['Baseline', 128 + 64, 3000, 256]);
 });
 
-test('a function\'s file is the comment above the nearest declaration past its place', ()=>{
-    const text = `${' '.repeat(490)}\n// src/layers/graphics/opengl/gpu.js\nvar drawAll = ()=>{};\n`
-        + `// ../cork/src/runtime/runtime.js\nvar b$1 = 1;\n${' '.repeat(20000)}\n`
-        + '// src/other.js\nfunction drawAll(){}\n';
-    const fileOf = placerOf([text]);
-    assert.equal(fileOf({ name: 'drawAll', at: 500 }), 'src/layers/graphics/opengl/gpu.js');
-    assert.equal(fileOf({ name: 'b$1', at: 500 }), '../cork/src/runtime/runtime.js');
-    assert.equal(fileOf({ name: 'drawAll', at: 2000 }), undefined, 'none is near enough');
-    assert.equal(fileOf({ name: '(no name)', at: 500 }), undefined);
+test('a function is named by what its own record says, never by the record after it', ()=>{
+    const to = memory();
+    layFtl(to, RECORDS);
+    layHeap(to, RECORDS);
+    const source = HEAP + 100 * 16, letters = RECORDS + 0x21000;
+    // The next record, 96 bytes on, has its name where this one's would be.
+    to.word(source + 96, SOURCE);
+    to.quad(source + 96 + 80, letters);
+    to.word(letters, 2);
+    to.word(letters + 4, 4);
+    to.quad(letters + 8, letters + 64);
+    to.word(letters + 64, 0x74786574);
+    assert.equal(functionsOf(to.pages, classes, TABLES)[0].name, 'drawAll');
+});
+
+test('a name is taken where the build declares it at the place, and the file above it', ()=>{
+    const first = '// src/layers/graphics/opengl/gpu.js\nconst drawAll = async (a) => {};\n';
+    const text = `${first}const drop = (b) => {};\n// ../cork/src/runtime/runtime.js\n`
+        + 'function b$1(c) {}\nclass One {\n  drawAll(d) {}\n}\n';
+    const placed = placerOf([text]);
+    const at = (/** @type {string} */ parameters)=>text.indexOf(parameters);
+    const file = 'src/layers/graphics/opengl/gpu.js';
+    assert.deepEqual(placed({ name: 'drawAll', at: at('(a)') }), { name: 'drawAll', file });
+    assert.deepEqual(placed({ name: 'drop', at: at('(b)') }), { name: 'drop', file });
+    assert.deepEqual(placed({ name: 'b$1', at: at('(c)') }),
+        { name: 'b$1', file: '../cork/src/runtime/runtime.js' });
+    assert.deepEqual(placed({ name: 'drawAll', at: at('(d)') }),
+        { name: 'drawAll', file: '../cork/src/runtime/runtime.js' });
+    // Its neighbour's name, or a place a few letters off: none rather than another's.
+    assert.deepEqual(placed({ name: 'drop', at: at('(a)') }), { name: '(name not found)' });
+    assert.deepEqual(placed({ name: 'drawAll', at: at('(a)') + 23 }),
+        { name: '(name not found)' });
+    assert.deepEqual(placed({ name: '(no name)', at: at('(a)') }), { name: '(no name)' });
     assert.equal(partOf('src/layers/graphics/opengl/gpu.js'), 'src/layers/graphics/opengl');
     assert.equal(partOf('../cork/src/runtime/runtime.js'), '../cork/src');
     assert.equal(partOf(undefined), '(no file)');
+});
+
+test('a place is found in the text the tab was given, libraries\' names replaced and all', ()=>{
+    const text = '"use strict";\n// src/a.js\n/** @type {import(\'@bottlify/cellar\').Table} */\n'
+        + 'const draw = (a) => {};\n';
+    const given = asServed('core-engine.worker.js', text);
+    assert.equal(given.length, 3, 'as it is, as it is served, and after a worker\'s first import');
+    for (const one of given)
+    {
+        assert.deepEqual(placerOf(given)({ name: 'draw', at: one.indexOf('(a)') }),
+            { name: 'draw', file: 'src/a.js' });
+    }
+    assert.deepEqual(asServed('core.js', 'const a = 1;'), ['const a = 1;']);
 });
 
 test('the report sums functions, and says where nothing was weighed', ()=>{
