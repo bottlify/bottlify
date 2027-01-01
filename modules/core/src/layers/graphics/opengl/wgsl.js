@@ -1997,9 +1997,18 @@ export function copyKey(targetFormat){
  */
 export const COPY_UNIFORM_FLOATS = 8;
 
-/** @returns {{ code: string, label: string }} */
-export function generateCopy(){
-    const code = `struct CopyUniforms {
+/**
+ * @param {'' | 'encoded' | 'decoded'} [curve]  sRGB's, put on what is read or taken off
+ * @returns {{ code: string, label: string }}
+ */
+export function generateCopy(curve = ''){
+    const code = `${curve === 'encoded' ? `fn curved(c: vec3f) -> vec3f {
+    return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
+}
+` : curve === 'decoded' ? `fn curved(c: vec3f) -> vec3f {
+    return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+` : ''}struct CopyUniforms {
     rect: vec4f,
     size: vec4f,
 };
@@ -2020,7 +2029,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let u = (uniforms.rect.x + k.x) / uniforms.size.x;
     let row = uniforms.rect.y + k.y;
     let v = select(row, uniforms.size.y - row, uniforms.size.z > 0.0) / uniforms.size.y;
-    return textureSample(sourceTexture, sourceSampler, vec2f(u, v));
+    let texel = textureSample(sourceTexture, sourceSampler, vec2f(u, v));
+    return ${curve ? 'vec4f(curved(texel.rgb), texel.a)' : 'texel'};
 }
 `;
     return { code, label: 'gl:copy' };
