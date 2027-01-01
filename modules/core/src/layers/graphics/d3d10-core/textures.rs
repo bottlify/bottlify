@@ -1,0 +1,348 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+//! Textures and what is seen of them: what a GPU keeps a format of Direct3D's in, and the image a
+//! view of either kind is. One a GPU has as it is, and no other yet (`README.md`).
+use crate::frame::Numbers;
+use crate::making::Can;
+use crate::objects::{Range, Target, View};
+use crate::said::cannot;
+use crate::table::{self, *};
+use crate::wire::Request;
+use alloc::format;
+
+const COPY_SRC: u32 = 1;
+const COPY_DST: u32 = 2;
+const SAMPLED: u32 = 4;
+const DRAWN: u32 = 16;
+/// D3D10_BIND_FLAG.
+const BIND_TARGET: u32 = 0x20;
+const BIND_DEPTH: u32 = 0x40;
+/// D3D10_RESOURCE_DIMENSION_TEXTURE3D.
+const VOLUME: u32 = 4;
+/// The blocks of a compressed format are of so many texels a side.
+const BLOCK: u32 = 4;
+
+/// What a GPU keeps a texture in.
+#[derive(Clone, Copy)]
+pub struct Kept {
+    pub format: Format,
+    /// The one other format a view of it may be: a typeless one's twin in sRGB.
+    pub twin: Format,
+    /// The bytes of a texel, or of a block of `edge` a side.
+    pub bytes: u32,
+    pub edge: u32,
+}
+impl Kept {
+    fn name(&self) -> &'static str {
+        Format::NAMES[self.format as usize]
+    }
+    pub fn depth(&self) -> bool {
+        self.name().starts_with("depth")
+    }
+}
+
+pub struct Image {
+    pub gpu: Number,
+    /// A number no other texture had.
+    pub serial: u32,
+    pub kept: Kept,
+    pub size: Size,
+    pub volume: bool,
+    pub levels: u32,
+    pub samples: u32,
+    /// The last frame whose commands read it or wrote into it.
+    pub touched: u32,
+}
+
+/// The format a typeless one is kept as: that which a view most often names, or the family's depth
+/// format where it is bound as one.
+fn typed(format: u32, depth: bool) -> u32 {
+    match (format, depth) {
+        (19, true) => 20,
+        (39, true) => 40,
+        (44, true) => 45,
+        (53, true) => 55,
+        (1 | 9 | 15 | 23 | 27 | 33 | 48 | 53 | 60 | 70 | 73 | 76 | 79 | 82 | 94 | 97, _) => {
+            format + 1
+        }
+        (39, _) => 41,
+        (90, _) => 87,
+        (92, _) => 88,
+        _ => format,
+    }
+}
+
+/// What a DXGI format is on a GPU, and the bytes of its texel or of its block.
+fn of_gpu(format: u32) -> Option<(Format, u32)> {
+    use Format::*;
+    Some(match format {
+        2 => (Rgba32Float, 16),
+        3 => (Rgba32Uint, 16),
+        4 => (Rgba32Sint, 16),
+        10 => (Rgba16Float, 8),
+        11 => (Rgba16Unorm, 8),
+        12 => (Rgba16Uint, 8),
+        13 => (Rgba16Snorm, 8),
+        14 => (Rgba16Sint, 8),
+        16 => (Rg32Float, 8),
+        17 => (Rg32Uint, 8),
+        18 => (Rg32Sint, 8),
+        20 => (Depth32Stencil8, 8),
+        // The one of them with a bias keeps its bits as they are, without it (decision A83).
+        24 | 89 => (Rgb10a2Unorm, 4),
+        25 => (Rgb10a2Uint, 4),
+        26 => (Rg11b10, 4),
+        28 => (Rgba8Unorm, 4),
+        29 => (Rgba8UnormSrgb, 4),
+        30 => (Rgba8Uint, 4),
+        31 => (Rgba8Snorm, 4),
+        32 => (Rgba8Sint, 4),
+        34 => (Rg16Float, 4),
+        35 => (Rg16Unorm, 4),
+        36 => (Rg16Uint, 4),
+        37 => (Rg16Snorm, 4),
+        38 => (Rg16Sint, 4),
+        40 => (Depth32, 4),
+        41 => (R32Float, 4),
+        42 => (R32Uint, 4),
+        43 => (R32Sint, 4),
+        45 => (Depth24Stencil8, 4),
+        49 => (Rg8Unorm, 2),
+        50 => (Rg8Uint, 2),
+        51 => (Rg8Snorm, 2),
+        52 => (Rg8Sint, 2),
+        54 => (R16Float, 2),
+        55 => (Depth16, 2),
+        56 => (R16Unorm, 2),
+        57 => (R16Uint, 2),
+        58 => (R16Snorm, 2),
+        59 => (R16Sint, 2),
+        61 => (R8Unorm, 1),
+        62 => (R8Uint, 1),
+        63 => (R8Snorm, 1),
+        64 => (R8Sint, 1),
+        67 => (Rgb9e5, 4),
+        71 => (Bc1, 8),
+        72 => (Bc1Srgb, 8),
+        74 => (Bc2, 16),
+        75 => (Bc2Srgb, 16),
+        77 => (Bc3, 16),
+        78 => (Bc3Srgb, 16),
+        80 => (Bc4, 8),
+        81 => (Bc4Snorm, 8),
+        83 => (Bc5, 16),
+        84 => (Bc5Snorm, 16),
+        87 | 88 => (Bgra8Unorm, 4),
+        91 | 93 => (Bgra8UnormSrgb, 4),
+        95 => (Bc6Unsigned, 16),
+        96 => (Bc6, 16),
+        98 => (Bc7, 16),
+        99 => (Bc7Srgb, 16),
+        _ => return Option::None,
+    })
+}
+
+/// A format in sRGB, or none that has no such twin.
+fn twin(format: Format) -> Format {
+    match format {
+        Format::Rgba8Unorm => Format::Rgba8UnormSrgb,
+        Format::Bgra8Unorm => Format::Bgra8UnormSrgb,
+        Format::Bc1 => Format::Bc1Srgb,
+        Format::Bc2 => Format::Bc2Srgb,
+        Format::Bc3 => Format::Bc3Srgb,
+        Format::Bc7 => Format::Bc7Srgb,
+        _ => Format::None,
+    }
+}
+
+/// Whether a format is a GPU's only with texture-formats-tier1, to be at all or to be drawn into.
+fn of_tier1(format: Format) -> bool {
+    use Format::*;
+    matches!(format, R16Unorm | Rg16Unorm | Rgba16Unorm | R16Snorm | Rg16Snorm | Rgba16Snorm)
+}
+fn drawn_into(format: Format, can: &Can) -> bool {
+    match format {
+        Format::R8Snorm | Format::Rg8Snorm | Format::Rgba8Snorm => can.tier1,
+        Format::Rg11b10 => can.draws_rg11b10 || can.tier1,
+        _ => can.tier1 || !of_tier1(format),
+    }
+}
+
+/// What a texture is kept in, or none where its bytes would have to be made into others.
+fn kept(format: u32, bind: u32, can: &Can) -> Option<Kept> {
+    let own = typed(format, bind & BIND_DEPTH != 0);
+    let (mut on_gpu, bytes) = of_gpu(own)?;
+    if on_gpu == Format::Depth32Stencil8 && !can.depth32_stencil {
+        on_gpu = Format::Depth24Stencil8;
+    }
+    let compressed = Format::NAMES[on_gpu as usize].starts_with("bc");
+    if (compressed && !can.compressed)
+        // One sampled unfiltered alone is no use to a filtering sampler.
+        || (of_tier1(on_gpu) && (!can.tier1 || can.filters_floats))
+    {
+        return None;
+    }
+    Some(Kept { format: on_gpu, twin: if own == format { Format::None } else { twin(on_gpu) },
+        bytes, edge: if compressed { BLOCK } else { 1 } })
+}
+
+/// A texture of its description: its dimension, sides, depth, levels, layers, format, samples and
+/// what it is bound as.
+pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Numbers) -> Image {
+    let [dimension, width, height, depth, levels, layers, format, samples, bind] = request.some();
+    let volume = dimension == VOLUME;
+    let Some(kept) = kept(format, bind, can) else {
+        cannot(&format!("a texture of format {format}, which this GPU has no such texels of"));
+    };
+    if volume && kept.edge > 1 {
+        cannot("a volume of compressed blocks");
+    }
+    let most = width.max(height).max(if volume { depth } else { 1 }).max(1);
+    let levels = if levels == 0 { most.ilog2() + 1 } else { levels };
+    let size = [width, height, if volume { depth } else { layers }].map(|side| side.max(1));
+    let samples = samples.max(1);
+    let drawn = bind & (BIND_TARGET | BIND_DEPTH) != 0 || samples > 1;
+    let drawn = drawn && drawn_into(kept.format, can);
+    let gpu = numbers.make(Kind::Texture, &Words::texture(&Texture {
+        format: kept.format,
+        volume,
+        size,
+        levels,
+        samples,
+        usage: COPY_SRC | COPY_DST | SAMPLED | if drawn { DRAWN } else { 0 },
+        views: if kept.twin == Format::None { &[] } else { core::slice::from_ref(&kept.twin) },
+    }));
+    Image { gpu, serial, kept, size, volume, levels, samples, touched: 0 }
+}
+
+/// What a view's format is of a texture, or the half of a depth it reads.
+fn seen(image: &Image, format: u32) -> (Format, Aspect) {
+    let Kept { format: own, twin, .. } = image.kept;
+    if image.kept.depth() {
+        return match format {
+            21 | 41 | 46 | 56 => (Format::None, Aspect::Depth),
+            22 | 47 => (Format::None, Aspect::Stencil),
+            _ => (own, Aspect::All),
+        };
+    }
+    match of_gpu(typed(format, false)) {
+        Some((format, _)) if format == own || format == twin => (format, Aspect::All),
+        _ => cannot("a view of a typeless texture as another format than it is kept in"),
+    }
+}
+
+fn sampled(format: Format, aspect: Aspect, can: &Can) -> Sampled {
+    let name = Format::NAMES[format as usize];
+    if aspect == Aspect::Depth || name.starts_with("depth") {
+        Sampled::Depth
+    } else if aspect == Aspect::Stencil || name.ends_with("uint") {
+        Sampled::Uint
+    } else if name.ends_with("sint") {
+        Sampled::Sint
+    } else if name.ends_with("32float") && !can.filters_floats {
+        Sampled::Unfilterable
+    } else {
+        Sampled::Float
+    }
+}
+
+/// The levels or the layers from one on: all there are, where that is not said.
+fn from_on((first, count): (u32, u32), all: u32) -> (u32, u32) {
+    (first, count.min(all.saturating_sub(first)).max(1))
+}
+
+/// What a shader reads of a texture, by the format, the shape, the levels and the layers a view
+/// names.
+pub fn view(number: u32, image: &Image, request: &mut Request, can: &Can, numbers: &mut Numbers)
+    -> View
+{
+    let [format, dimension, level, levels, layer, layers] = request.some();
+    let (format, aspect) = seen(image, format);
+    // D3D10_SRV_DIMENSION. What has one dimension is kept as a row of two.
+    let (shape, layers) = match dimension {
+        3 | 5 | 7 => (ViewDimension::TwoArray, layers),
+        8 => (ViewDimension::Three, 1),
+        9 => (ViewDimension::Cube, 6),
+        10 => (ViewDimension::CubeArray, layers),
+        _ => (ViewDimension::Two, 1),
+    };
+    let levels = from_on((level, levels), image.levels);
+    let layers = if image.volume { (0, 1) } else { from_on((layer, layers), image.size[2]) };
+    View {
+        image: numbers.make(Kind::View, &Words::view(&table::View { texture: image.gpu, format,
+            shape, levels, layers, aspect })),
+        own: true,
+        from: number,
+        sampled: sampled(format, aspect, can),
+        shape,
+        multisampled: image.samples > 1,
+        stencil: aspect == Aspect::Stencil,
+        of: Range { texture: image.serial, levels, layers },
+    }
+}
+
+/// What is drawn into through a view, or the name of the format a GPU does not draw into.
+pub fn target(number: u32, image: &Image, request: &mut Request, can: &Can, numbers: &mut Numbers)
+    -> Result<Target, &'static str>
+{
+    let [asked, level, layer, layers, flags] = request.some();
+    if image.volume {
+        cannot("a target that is a slice of a volume");
+    }
+    let (format, _) = seen(image, asked);
+    if !drawn_into(format, can) {
+        return Err(Format::NAMES[format as usize]);
+    }
+    let side = |side: u32| (side >> level).max(1);
+    let (_, layers) = from_on((layer, layers), image.size[2]);
+    Ok(Target {
+        image: numbers.make(Kind::View, &Words::view(&table::View { texture: image.gpu, format,
+            shape: ViewDimension::Two, levels: (level, 1), layers: (layer, 1),
+            aspect: Aspect::All })),
+        own: true,
+        from: number,
+        format,
+        width: side(image.size[0]),
+        height: side(image.size[1]),
+        samples: image.samples,
+        // The byte of B8G8R8X8 no one uses stays as it is.
+        mask: if matches!(asked, 88 | 92 | 93) { 7 } else { 15 },
+        of: Range { texture: image.serial, levels: (level, 1), layers: (layer, layers) },
+        read_only: flags & 3,
+    })
+}
+
+/// A box of a subresource: its corner, and its sides; of a layer or a slice at a time.
+#[derive(Clone, Copy)]
+pub struct Part {
+    pub level: u32,
+    pub corner: [u32; 3],
+    pub size: Size,
+}
+
+/// A subresource's part as the program's box says, its sides filled to whole blocks; or none of it.
+pub fn part(image: &Image, subresource: u32, area: Option<[u32; 6]>) -> Option<Part> {
+    let (level, layer) = (subresource % image.levels, subresource / image.levels);
+    let side = |at: usize| (image.size[at] >> level).max(1);
+    let depth = if image.volume { side(2) } else { 1 };
+    if !image.volume && layer >= image.size[2] {
+        return None;
+    }
+    let [left, top, front, right, bottom, back] = area.unwrap_or([0, 0, 0, side(0), side(1),
+        depth]);
+    let edge = image.kept.edge;
+    let (right, bottom, back) = (right.min(side(0)), bottom.min(side(1)), back.min(depth));
+    if left >= right || top >= bottom || front >= back {
+        return None;
+    }
+    Some(Part {
+        level,
+        corner: [left, top, if image.volume { front } else { layer }],
+        size: [(right - left).next_multiple_of(edge), (bottom - top).next_multiple_of(edge),
+            back - front],
+    })
+}

@@ -13,6 +13,7 @@ use crate::making::{Can, Pipelines, State, DEFAULT_DEPTH};
 use crate::objects::{self, Object, Program, Range, Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
 use crate::said::{cannot, Said};
 use crate::table::*;
+use crate::textures;
 use crate::wire::Request;
 use alloc::format;
 use alloc::vec::Vec;
@@ -52,6 +53,17 @@ const RECTANGLES: usize = 16;
 const SLOTS: usize = 32;
 const TARGETS: usize = 8;
 const FIRST_PATCH_LIST: u32 = 33;
+/// D3D10_MAP_WRITE_NO_OVERWRITE.
+const WRITE_NO_OVERWRITE: u32 = 5;
+/// The most spans of a buffer's writes told apart: more are told as fewer.
+const SPANS: usize = 16;
+
+#[link(wasm_import_module = "host")]
+extern "C" {
+    /// The program's writes at `place` since the last look, each byte where it lies in the buffer:
+    /// how many spans, whole words, from and to. The first look is of all of it.
+    fn guest_writes(place: u32, bytes: u32, into: *mut u8, spans: *mut u32, most: u32) -> u32;
+}
 
 #[derive(Clone, Copy)]
 struct Viewport {
@@ -88,6 +100,8 @@ pub struct Device {
     groups: Groups,
     frame: Frame,
     said: Said,
+    /// What was last read of the program's memory.
+    taken: Vec<u8>,
     /// What a frame that waits for its pipelines is to show.
     ending: Option<Number>,
 }
@@ -122,6 +136,7 @@ impl Device {
             groups: Groups::default(),
             frame: Frame::new(),
             said: Said::default(),
+            taken: Vec::new(),
             ending: None,
         }
     }
@@ -130,7 +145,13 @@ impl Device {
 
     /// Whether the description was one.
     pub fn make(&mut self, kind: u32, number: u32, request: &mut Request) -> bool {
-        let Some(mut object) = objects::read(kind, request) else { return false };
+        let object = match kind {
+            objects::TEXTURE | objects::TEXTURE_VIEW | objects::TEXTURE_TARGET => {
+                self.read_texture(kind, request)
+            }
+            _ => objects::read(kind, request),
+        };
+        let Some(mut object) = object else { return false };
         if let Object::Buffer(buffer) = &mut object {
             if !buffer.constant {
                 buffer.gpu = self.frame.numbers.make(Kind::Buffer,
@@ -147,6 +168,31 @@ impl Device {
         true
     }
 
+    /// A texture, or what is seen of one.
+    fn read_texture(&mut self, kind: u32, request: &mut Request) -> Option<Object> {
+        let numbers = &mut self.frame.numbers;
+        if kind == objects::TEXTURE {
+            // Apart from the numbers a texture made outside has.
+            let serial = (self.serials + 1) | 1 << 31;
+            return Some(Object::Image(textures::image(request, serial, &self.can, numbers)));
+        }
+        let number = request.word();
+        let Object::Image(image) = &self.objects.get(number as usize)?.object else {
+            return None;
+        };
+        if kind == objects::TEXTURE_VIEW {
+            return Some(Object::View(textures::view(number, image, request, &self.can, numbers)));
+        }
+        Some(match textures::target(number, image, request, &self.can, numbers) {
+            Ok(target) => Object::Target(target),
+            Err(format) => {
+                self.said.lose(&format!("a draw into a {format} target: this GPU draws into none \
+                    (texture-formats-tier1 or rg11b10ufloat-renderable missing)"));
+                Object::None
+            }
+        })
+    }
+
     /// An object nothing is bound to any more. What the GPU has of it goes with the frame.
     pub fn let_go(&mut self, number: u32) {
         let held = core::mem::replace(&mut self.objects[number as usize].object, Object::None);
@@ -160,15 +206,44 @@ impl Device {
                     self.frame.leave(Kind::Sampler, made);
                 }
             }
+            Object::View(view) if view.own => self.frame.leave(Kind::View, view.image),
             Object::View(view) => self.groups.leave(view.image),
+            Object::Target(target) if target.own => self.frame.leave(Kind::View, target.image),
+            Object::Image(image) => self.frame.leave(Kind::Texture, image.gpu),
+            Object::BufferView(view) if view.told != NONE => {
+                self.frame.leave(Kind::Buffer, view.told);
+            }
             Object::Program(_) | Object::Layout(_) | Object::Blending(_) | Object::Depth(_)
                 | Object::Raster(..) => self.pipelines.forget(serial, &mut self.frame),
             _ => (),
         }
     }
 
+    /// A buffer the program wrote into in its own memory, at `place`: what it wrote there since it
+    /// was last asked.
+    fn unmap(&mut self, number: u32, place: u32, how: u32) {
+        let Some(Held { object: Object::Buffer(buffer), .. }) =
+            self.objects.get(number as usize) else { return };
+        // One that overwrites nothing in use needs no turn among the draws. A DISCARD of a part keeps
+        // the rest, as one of the whole has none (decision A52).
+        let ahead = how == WRITE_NO_OVERWRITE;
+        let size = buffer.size as usize;
+        let mut taken = core::mem::take(&mut self.taken);
+        taken.resize(taken.len().max(size.next_multiple_of(4)), 0);
+        let mut spans = [[0; 2]; SPANS];
+        let count = unsafe { guest_writes(place, buffer.size, taken.as_mut_ptr(),
+            spans.as_mut_ptr().cast(), SPANS as u32) };
+        for &[from, to] in spans.iter().take(count as usize) {
+            self.put(number, from, &taken[from as usize..to as usize], ahead);
+        }
+        self.taken = taken;
+    }
+
     /// A program's bytes into a buffer, in their turn among its draws.
     pub fn update(&mut self, number: u32, offset: u32, bytes: &[u8]) {
+        self.put(number, offset, bytes, false);
+    }
+    fn put(&mut self, number: u32, offset: u32, bytes: &[u8], ahead: bool) {
         let Object::Buffer(buffer) = &mut self.objects[number as usize].object else { return };
         let bytes = &bytes[..bytes.len().min(buffer.size.saturating_sub(offset) as usize)];
         if bytes.is_empty() {
@@ -195,7 +270,7 @@ impl Device {
             cannot("a write into a buffer that begins inside a word");
         }
         let frame = &mut self.frame;
-        if buffer.touched != frame.number {
+        if ahead || buffer.touched != frame.number {
             write_buffer(buffer.gpu, offset, whole);
             return;
         }
@@ -215,6 +290,63 @@ impl Device {
             buffer.gpu = other;
         }
         frame.write_after(buffer.gpu, offset, whole);
+    }
+
+    /// A program's texels into a subresource of a texture, or a box of it, in their turn among its
+    /// draws. `pitches`: the bytes from a row to the next, and from a slice.
+    pub fn update_texture(&mut self, number: u32, subresource: u32, area: Option<[u32; 6]>,
+        [pitch, slice]: [u32; 2], bytes: &[u8])
+    {
+        let Object::Image(image) = &mut self.objects[number as usize].object else { return };
+        let Some(part) = textures::part(image, subresource, area) else { return };
+        if image.kept.depth() {
+            cannot("bytes written into a depth texture");
+        }
+        let (block, edge) = (image.kept.bytes, image.kept.edge);
+        let row = part.size[0] / edge * block;
+        let lines = part.size[1] / edge;
+        let frame = &mut self.frame;
+        if frame.clears(image.serial) {
+            frame.settle(image.serial, &mut self.said);
+            image.touched = frame.number;
+        }
+        let mut packed = Vec::new();
+        for z in 0..part.size[2] {
+            // Bytes the program did not give are nobody's: what would read them is not sent.
+            let Some(from) = bytes.get((z * slice) as usize..) else { return };
+            let reach = pitch as usize * (lines as usize - 1) + row as usize;
+            if from.len() < reach {
+                self.said.lose("UpdateSubresource of fewer bytes than its rows have");
+                return;
+            }
+            // Rows closer than they are long, or apart by no whole block, a queue takes only
+            // gathered.
+            let (from, pitch) = if pitch < row || pitch % block != 0 {
+                packed.clear();
+                for line in 0..lines {
+                    packed.extend_from_slice(&from[(line * pitch) as usize..][..row as usize]);
+                }
+                (&packed[..], row)
+            } else {
+                (from, pitch)
+            };
+            let to = Place { texture: image.gpu, level: part.level, x: part.corner[0],
+                y: part.corner[1], z: part.corner[2] + z, aspect: Aspect::All };
+            let size = [part.size[0], part.size[1], 1];
+            let rows = Rows { offset: 0, bytes: pitch, rows: lines };
+            if image.touched == frame.number {
+                frame.write_texels_after(&to, size, (block, edge), &rows, from);
+            } else {
+                let end = pitch as usize * (lines as usize - 1) + row as usize;
+                write_texels(&to, &rows, size, &from[..end]);
+            }
+        }
+    }
+    /// A texture a command of the frame names.
+    fn touch(&mut self, number: u32) {
+        if let Object::Image(image) = &mut self.objects[number as usize].object {
+            image.touched = self.frame.number;
+        }
     }
 
     // Its records.
@@ -243,7 +375,7 @@ impl Device {
         let least = match slot {
             call::CLEAR_COLOUR | call::DRAW_INDEXED_INSTANCED => 5,
             call::DRAW_INSTANCED | call::CLEAR_DEPTH | call::UPDATE => 4,
-            call::DRAW_INDEXED | call::BLENDING | call::INDICES => 3,
+            call::DRAW_INDEXED | call::BLENDING | call::INDICES | call::UNMAP => 3,
             call::DRAW | call::DEPTH | call::TARGETS | call::STREAMS
                 | call::VERTEX_CONSTANTS..=call::PIXEL_VIEWS | call::PIXEL_SAMPLERS
                 | call::PIXEL_CONSTANTS | call::VERTEX_VIEWS | call::VERTEX_SAMPLERS => 2,
@@ -307,12 +439,16 @@ impl Device {
             }),
             call::CLEAR_COLOUR => match self.target(w[0]) {
                 Some(target) if target.of.layers.1 > 1 => cannot("a clear of several layers"),
-                Some(target) => self.frame.clear_colour(target, floats(&w[1..])),
+                Some(target) => {
+                    self.frame.clear_colour(target, floats(&w[1..]));
+                    self.touch(target.from);
+                }
                 None => (),
             },
             call::CLEAR_DEPTH => {
                 if let Some(target) = self.target(w[0]) {
                     self.frame.clear_depth(target, w[1], f32::from_bits(w[2]), w[3] & 255);
+                    self.touch(target.from);
                 }
             }
             // Of a buffer, whole.
@@ -323,7 +459,7 @@ impl Device {
                 };
                 self.update(w[0], 0, &bytes[..bytes.len().min(w[3] as usize)]);
             }
-            call::UNMAP => cannot("a buffer the program mapped in its own memory"),
+            call::UNMAP => self.unmap(w[0], w[1], w[2]),
             _ => return false,
         }
         true
@@ -450,6 +586,24 @@ impl Device {
         }
     }
 
+    /// What the draw samples: the clears that wait on it are made, and a write to come has its turn.
+    fn ready_textures(&mut self) {
+        for pixel in [false, true] {
+            for at in 0.. {
+                let bound = if pixel { &self.pixel } else { &self.vertex };
+                let Object::Program(program) = &self.objects[bound.program as usize].object else {
+                    break;
+                };
+                let Some(texture) = program.textures.get(at) else { break };
+                let view = bound.views.get(texture.slot as usize).copied().unwrap_or(0);
+                if let Object::View(view) = self.objects[view as usize].object {
+                    self.frame.settle(view.of.texture, &mut self.said);
+                    self.touch(view.from);
+                }
+            }
+        }
+    }
+
     fn rasterize(&mut self, draw: &Draw, format: IndexFormat, route: Option<(u32, u32)>) {
         let mut colours = [None; TARGETS];
         for (colour, &number) in colours.iter_mut().zip(&self.targets[..self.target_count]) {
@@ -512,6 +666,10 @@ impl Device {
         }
         let scissor = scissor.filter(|_| scissors);
 
+        self.ready_textures();
+        for target in colours.iter().flatten().chain(&depth) {
+            self.touch(target.from);
+        }
         let pipeline = self.pipelines.of(&State {
             objects: &self.objects,
             vertex: &self.vertex,
@@ -529,17 +687,6 @@ impl Device {
             sample_mask: self.sample_mask,
             viewport: route.map(|(index, count)| Pass { index, count }),
         }, &self.can, &mut self.groups, &mut self.frame, &mut self.said);
-        for bound in [&self.vertex, &self.pixel] {
-            let Object::Program(program) = &self.objects[bound.program as usize].object else {
-                continue;
-            };
-            for texture in &program.textures {
-                let view = bound.views.get(texture.slot as usize).copied().unwrap_or(0);
-                if let Object::View(view) = &self.objects[view as usize].object {
-                    self.frame.settle(view.of.texture, &mut self.said);
-                }
-            }
-        }
         let pipeline = match pipeline {
             Ok(pipeline) => pipeline,
             Err(why) => {
