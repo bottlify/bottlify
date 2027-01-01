@@ -884,8 +884,8 @@ export function createRuntimeBy(emitter, env){
         noteSlice: stretches?.slice,
         slicePaced: ()=>rt.regionPace?.wanted() === true,
         paceOver: ()=>rt.regionPace?.over() ?? null,
-        notePace(ms, ran, interpreted, crossings, hostMs, inCall){
-            rt.regionPace?.slice(endedIn, ms, ran, interpreted, crossings, hostMs, inCall);
+        notePace(took, ran, interpreted, crossings, inCall){
+            rt.regionPace?.slice(endedIn, took, ran, interpreted, crossings, inCall);
             // Not the next slice's too, where that one ends in another block's runtime.
             endedIn = null;
         },

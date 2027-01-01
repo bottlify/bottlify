@@ -11,7 +11,7 @@
  * rate, its calls into the host, what it has had, and how long it runs between its waits.
  */
 
-import { CLEAR, ENDED, HELD } from './scheduling.js';
+import { ASKED, BEGAN, CLEAR, FROM, HELD, TO } from './scheduling.js';
 import { ThreadState } from './thread-state.js';
 
 /**
@@ -38,7 +38,9 @@ const TURN_CLEAR = 4;
 
 /** In `of` past what the product names there: the rate of the last thread measured, for one not
  * measured yet. */
-const LAST_RATE = 3;
+const LAST_RATE = 6;
+const SECONDS = 10;
+const LONG_MS = 5;
 
 /** The terms of `halved`: the next is under a number's last digit. */
 const TERMS = 17;
@@ -81,7 +83,60 @@ export function createSliceAccount({ queue, choice, numbers, columns, quantum, s
     const { used, sinceWait, betweenWaits, rate, cpu, crossed, retired, elsewhere, had,
         lastRan } = columns;
     /** Fractions in and out: one handed over is a number made. */
-    const of = new Float64Array(4);
+    const of = new Float64Array(7);
+    /** What slices came to, for the report. @type {any} */
+    const all = { turns: 0, overruns: 0, worst: 0, worstAt: 0, worstFrom: 0, worstOn: -1,
+        ms: [0, 0, 0, 0], instructions: [0, 0, 0, 0] };
+    let [lastEnd, cpuMs, heaviest, heaviestFrom, latest] = [0, 0, 0, 0, -1];
+    /** @type {{ id: number, ms: number, end: number, outside: number }[]} */
+    const recent = [];
+    /** Time by second, of each thread and between slices. @type {Map<any, Map<number, number>>} */
+    const bySecond = new Map();
+    const between = {};
+    /** @param {any} whose @param {number} second @param {number} ms */
+    const addTo = (whose, second, ms)=>{
+        const its = bySecond.get(whose) ?? new Map();
+        bySecond.set(whose, its.set(second, (its.get(second) ?? 0) + ms));
+    };
+    const inWindow = (/** @type {any} */ whose)=>{
+        let sum = 0;
+        for (let second = Math.max(0, latest - SECONDS + 1); second <= latest; second++)
+        {
+            sum += bySecond.get(whose)?.get(second) ?? 0;
+        }
+        return sum;
+    };
+    /** A slice among the machine's. @param {any} thread @param {number} instructions
+     * @param {number} could */
+    const sum = (thread, instructions, could)=>{
+        const [held, began] = [of[HELD], of[BEGAN]];
+        all.turns++;
+        cpuMs += held;
+        all.ms[could] += held;
+        all.instructions[could] += instructions;
+        recent.push({ id: thread.id, ms: held, end: began + held,
+            outside: lastEnd === 0 || began < lastEnd ? 0 : began - lastEnd });
+        recent.splice(0, recent.length - 256);
+        const second = Math.floor(began / 1000);
+        latest = Math.max(latest, second);
+        addTo(thread, second, held);
+        const since = Math.max(lastEnd, (second - SECONDS + 1) * 1000);
+        addTo(between, second, lastEnd === 0 || began < since ? 0 : began - since);
+        lastEnd = Math.max(lastEnd, began + held);
+        if (instructions > heaviest)
+        {
+            [heaviest, heaviestFrom] = [instructions, of[FROM]];
+        }
+        if (instructions > of[ASKED])
+        {
+            all.overruns++;
+            if (instructions > all.worst)
+            {
+                Object.assign(all, { worst: instructions, worstAt: of[TO], worstFrom: of[FROM],
+                    worstOn: thread.id });
+            }
+        }
+    };
     return {
         of,
         /** Whether the soonest deadline is far enough for a turn longer than others'. */
@@ -145,15 +200,15 @@ export function createSliceAccount({ queue, choice, numbers, columns, quantum, s
             row[crossed] = (row[crossed] * filled * kept + calls * (1 - kept) / ran) / known;
         },
         /**
-         * Its slice took `of[HELD]` ms and the last of any ended at `of[ENDED]`; one that `runs`
-         * on and used its quantum gives way.
+         * Its slice ended, told of in `of`; one that `runs` on and used its quantum gives way.
          * @param {any} thread @param {number} instructions @param {boolean} away  on another
-         *     executor @param {boolean} runs
+         *     executor @param {boolean} runs @param {number} could
          */
-        ended(thread, instructions, away, runs){
+        ended(thread, instructions, away, runs, could){
+            sum(thread, instructions, could);
             const row = numbers(thread);
             const held = of[HELD];
-            row[lastRan] = of[ENDED];
+            row[lastRan] = lastEnd;
             row[retired] += instructions;
             if (away)
             {
@@ -178,6 +233,22 @@ export function createSliceAccount({ queue, choice, numbers, columns, quantum, s
             {
                 choice.giveWay(thread);
             }
+            return held >= LONG_MS;
+        },
+        cpuMs: ()=>cpuMs,
+        busyMs: (/** @type {any} */ thread)=>inWindow(thread),
+        betweenMs: ()=>inWindow(between),
+        sums: ()=>all,
+        heaviestFrom(){
+            const from = heaviestFrom;
+            [heaviest, heaviestFrom] = [0, 0];
+            return from;
+        },
+        /** @param {number} since
+         * @param {(id: number, ms: number, outside: number) => void} visit */
+        endedSince(since, visit){
+            recent.filter(({ end })=>end > since)
+                .forEach(({ id, ms, outside })=>visit(id, ms, outside));
         },
     };
 }

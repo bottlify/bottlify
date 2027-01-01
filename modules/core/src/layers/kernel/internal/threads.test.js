@@ -3988,3 +3988,52 @@ test('a thread asleep here wakes as its time comes, though the other executor wa
     assert.ok(host <= 103 + 0.75, `${host - 103} ms late: no more than the last call answered`);
 });
 
+
+test('a long slice here is told of from where it began, one elsewhere counted within it', ()=>{
+    let wall = 0;
+    let rung = 0;
+    /** @type {any} */
+    let beside = null;
+    let crossing = ()=>{};
+    let counted = 0;
+    const remote = { index: 1, busy: ()=>beside !== null, ending: ()=>false, retiredSoFar: ()=>0,
+        start(){ beside = { ends: wall + 1 }; },
+        step(){
+            if (beside === null || wall < beside.ends)
+            {
+                return null;
+            }
+            beside = null;
+            counted++;
+            return { instructions: 100, fault: null };
+        } };
+    /** @type {[string, number][]} */
+    const told = [];
+    const FROM = 0x12340;
+    const cpu = { ...fakeCpu(Infinity), executors: ()=>[remote], processors: ()=>2,
+        executorBell: ()=>({ rung: ()=>rung, goOn(){}, hold(){}, wait(){} }),
+        onExecutor: (/** @type {number} */ _, /** @type {() => void} */ run)=>run(),
+        eip: ()=>(sched.current() === main && wall === 0 ? FROM : 0x999),
+        beforeTrap: (/** @type {() => void} */ asked, /** @type {() => void} */ after)=>{
+            crossing = ()=>{
+                asked();
+                after();
+            };
+        },
+        runSlice: ()=>{
+            wall += 4;
+            rung++;
+            crossing();
+            assert.ok(counted > 0, 'the slice elsewhere ended within this one');
+            wall += 4;
+            return 1000;
+        } };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
+        wall: ()=>wall, now: ()=>wall,
+        heldLong: (/** @type {any} */ thread, /** @type {number} */ _, /** @type {number} */ __,
+            /** @type {number} */ from)=>told.push([thread.name, from]) });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'other' });
+    sched.runOnce();
+    assert.deepEqual(told, [['main', FROM]]);
+});

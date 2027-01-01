@@ -30,6 +30,7 @@
 import { createHotStarts } from './hot-starts.js';
 import { entrySlotsOf } from './entry-slots.js';
 import { growthOf, liesIn } from '../../../system/buffer-now.js';
+import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { bindTextMemory } from '../../../system/text-kernel.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
@@ -3118,13 +3119,18 @@ export function createCorkHost(config){
      * code such a call runs apart, and since when one is under way. */
     let paces = false;
     const hostTime = new Float64Array(2);
-    const HOST_MS = 0, SINCE = 1;
+    const CALLS_MS = 0, SINCE = 1;
     const hostBegins = ()=>{
-        hostTime[SINCE] = performance.now();
+        readHost();
+        hostTime[SINCE] = HOST_MS[0];
     };
     const hostEnds = ()=>{
-        hostTime[HOST_MS] += performance.now() - hostTime[SINCE];
+        readHost();
+        hostTime[CALLS_MS] += HOST_MS[0] - hostTime[SINCE];
     };
+    /** What a timed slice took and its calls of it, as `notePace` is told: a fraction handed over
+     * is an object made, and a game that stood once is timed for half a million slices. */
+    const sliceTook = new Float64Array(2);
     /** The instructions met that neither tier carries, as they were answered. */
     /** @type {string[]} */
     const untiered = [];
@@ -3206,9 +3212,11 @@ export function createCorkHost(config){
      */
     const cells = new Float64Array(2);
     const [FED_AT, TOLD_AT] = [0, 1];
-    /** The same of the slices under way, one inside another's trap: when each began and where. */
-    let sliceCells = new Float64Array(2 * 8);
-    let depth = -2;
+    /** The same of the slices under way, one inside another's trap, four each: when it began and
+     * where; and while slices are timed, when by the machine's clock and the calls' time then. */
+    const DEEPER = 4, PACED_AT = 2, HOST_BEFORE = 3;
+    let sliceCells = new Float64Array(DEEPER * 8);
+    let depth = -DEEPER;
     const FEED_MIN_STEPS = 2048;
     // A candidate was noted since that feed.
     let notedSinceFeed = false;
@@ -4040,7 +4048,7 @@ export function createCorkHost(config){
         cells[FED_AT] = interpretedSoFar();
     };
     const beginSlice = ()=>{
-        depth += 2;
+        depth += DEEPER;
         if (depth === sliceCells.length)
         {
             const more = new Float64Array(2 * depth);
@@ -4871,7 +4879,7 @@ export function createCorkHost(config){
         }
         finally
         {
-            depth -= 2;
+            depth -= DEEPER;
             section?.leave();
         }
     };
@@ -4879,12 +4887,16 @@ export function createCorkHost(config){
     const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
         const paced = runtime.slicePaced?.() === true;
-        const pacedAt = paced ? performance.now() : 0;
         // Guest code a host call runs: that call's own time stops meanwhile.
         const inCall = trapDepth > 0;
         paces && inCall && hostEnds();
         paces = paced;
-        const hostBefore = paced ? hostTime[HOST_MS] : 0;
+        if (paced)
+        {
+            readHost();
+            sliceCells[depth + PACED_AT] = HOST_MS[0];
+            sliceCells[depth + HOST_BEFORE] = hostTime[CALLS_MS];
+        }
         const tierAt = paced ? wasmTier?.entered() ?? 0 : 0;
         if (sharedAt >= 0)
         {
@@ -5226,9 +5238,12 @@ export function createCorkHost(config){
         }
         if (paced)
         {
-            runtime.notePace?.(performance.now() - pacedAt, ran, interpreted
+            readHost();
+            sliceTook[0] = HOST_MS[0] - sliceCells[depth + PACED_AT];
+            sliceTook[1] = hostTime[CALLS_MS] - sliceCells[depth + HOST_BEFORE];
+            runtime.notePace?.(sliceTook, ran, interpreted
                 + ((wasmTier?.entered() ?? 0) - tierAt >>> 0), trapCrossings - trapsBefore,
-            hostTime[HOST_MS] - hostBefore, inCall);
+            inCall);
             inCall && hostBegins();
         }
         totals[HOT] += ran;

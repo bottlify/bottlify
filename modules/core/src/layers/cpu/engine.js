@@ -1063,11 +1063,11 @@ export function engineContractProblem(engineModule, url){
  *     instructions no translation ran, all of them, and where it began.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
- * @property {(ms: number, ran: number, interpreted: number, crossings: number, hostMs: number,
+ * @property {(took: Float64Array, ran: number, interpreted: number, crossings: number,
  *     inCall: boolean) => void} [notePace]
- *     How long such a slice took, its instructions, those no translation ran, how often it
- *     crossed into the host and how long those calls took, the guest code they ran apart, and
- *     whether it was itself run by such a call.
+ *     How long such a slice took and how long its calls into the host, the guest code they ran
+ *     apart, in a place the caller keeps; its instructions, those no translation ran, how often it
+ *     crossed, and whether it was itself run by such a call.
  * @property {() => PaceOver | null} [paceOver]  What was run since the last asking; from then on
  *     slices are timed anew.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
