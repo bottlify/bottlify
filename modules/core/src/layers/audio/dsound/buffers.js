@@ -976,6 +976,10 @@ export function createSoundBuffer({
             stopOwed = false;
             ranOut = false;
         },
+        /** Whether a position passed, or a stop, is to be told. */
+        get notifies(){
+            return notifications.length > 0;
+        },
         get notifications(){
             return notifications;
         },

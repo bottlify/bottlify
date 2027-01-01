@@ -674,6 +674,11 @@ export function createDirectSound({
      * @type {Set<any>}
      */
     const awake = new Set();
+    /** Deferred buffers whose place has been settled. @type {WeakSet<object>} */
+    const placedInSoftware = new WeakSet();
+    /** What GetStatus says of a buffer. @param {any} buffer @returns {number} */
+    const statusOf = buffer=>buffer.status()
+        | (placedInSoftware.has(buffer) ? DSBSTATUS_LOCSOFTWARE : 0);
     /**
      * Apart from the call: what its function keeps would be made at each call that waits not.
      *
@@ -699,13 +704,11 @@ export function createDirectSound({
     const rows = createBufferRows({ guest, bits: pointerSize === 8 ? 64 : 32, now, allocate,
         free, ...clockRow,
         // An effect runs over what was written before Unlock returns.
-        locksInGuest: buffer=>(effectsOf.get(buffer)?.length ?? 0) === 0 });
+        locksInGuest: buffer=>(effectsOf.get(buffer)?.length ?? 0) === 0, statusOf });
     /** An interface whose methods the guest answers where the buffer's row says enough. */
     const answeredInGuest = (/** @type {ReturnType<typeof describe>} */ described)=>(
         { ...described, methods: described.methods.map(rows.inGuest) });
     let placedOnce = false;
-    /** Deferred buffers whose place has been settled. @type {WeakSet<object>} */
-    const placedInSoftware = new WeakSet();
     // How often a program drove each buffer method. A sound that is never heard
     // and a sound that is played and dropped on the way to the mixer look the
     // same from outside, and this is the first thing that tells them apart.
@@ -1258,8 +1261,7 @@ export function createDirectSound({
             {
                 return DSERR_INVALIDPARAM;
             }
-            answer32(status, buffer.status()
-                | (placedInSoftware.has(buffer) ? DSBSTATUS_LOCSOFTWARE : 0));
+            answer32(status, statusOf(buffer));
             return DS_OK;
         },
 
