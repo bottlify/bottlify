@@ -3529,11 +3529,12 @@ game's main thread that filled one lost it every half minute, a second of slow f
 while the process's own played the graphics between turns. A thread an affinity mask binds gets its
 own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
 may have one opened for nothing, and the report names it. Since 2027-01-01
-a thread that stood so for six tenths of a quarter of a second has one asked for at once: with two
+a thread that stood so for half of a quarter of a second has one asked for at once: with two
 executors from the start Call of Duty 4's load showed no stop of 4.5 s but two of 1.3 (three runs),
-and several seconds of need were nearly all of it. Nine
-tenths were asked for at first, which no load comes to: of two threads that only compute, one stands
-for 0.77 to 0.82 of the time, the rest being the turns' own. *2026-12-24.*
+and several seconds of need were nearly all of it. Nine tenths were asked for at first, which no
+load comes to: of two threads that only compute, one stands for 0.77 to 0.82 of the time, the rest
+being the turns' own; then six, which one load of that game in six stayed under for two seconds.
+Warcraft 3, which one executor is enough for, comes to 0.35 at the most. *2026-12-24.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
