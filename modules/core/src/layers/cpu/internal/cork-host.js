@@ -7638,6 +7638,15 @@ function twoBlockRuntime(image, low){
     const summed = {};
     const lowEntryOf = low.entryOf.bind(low);
     const lowRun = low.run.bind(low);
+    /** What a run stored into code, told to the other block's runtime: each knows its own alone.
+     * @param {Record<string, any>} other @param {any} exit  how a region left */
+    const toldTo = (other, exit)=>{
+        if ((exit.staleSize ?? 0) > 0)
+        {
+            other.stored(exit.staleAt, exit.staleSize, true);
+        }
+        return exit;
+    };
     /** @param {number} page */
     const storesTested = page=>image.storesTested?.(page) !== false
         && low.storesTested?.(page) !== false;
@@ -7659,13 +7668,11 @@ function twoBlockRuntime(image, low){
         /** @param {number} entry @param {number} budget */
         run: (entry, budget)=>{
             const fromLow = entry >= LOW_ENTRY;
-            const exit = fromLow ? lowRun(entry - LOW_ENTRY, budget) : imageRun(entry, budget);
-            if ((exit.staleSize ?? 0) > 0)
-            {
-                (fromLow ? image : low).stored(exit.staleAt, exit.staleSize, true);
-            }
-            return exit;
+            return fromLow ? toldTo(image, lowRun(entry - LOW_ENTRY, budget))
+                : toldTo(low, imageRun(entry, budget));
         },
+        // The rounds in wasm enter the image's regions alone.
+        roundLeft: ()=>toldTo(low, image.roundLeft()),
         translateAt: (/** @type {number} */ at, /** @type {number} */ top)=>{
             if (!below(at))
             {
