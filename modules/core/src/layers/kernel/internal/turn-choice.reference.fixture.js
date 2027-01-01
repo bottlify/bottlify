@@ -5,6 +5,8 @@
  */
 
 /**
+ * The reference of the choice in `sched-rust/lib.rs`, in JavaScript, as the product had it.
+ *
  * Who of a process's ready threads runs next, and where in the queue one stands that comes back
  * from a wait: by priority, by what each has had of the processors, and by how long it stood.
  */
@@ -21,7 +23,8 @@ const RAISED = 15;
 const [LEAST, BOOST_LEFT] = [0, 1];
 
 /**
- * @param {{ queue: import('./run-queue.js').RunQueue, numbers: (thread: any) => Float64Array,
+ * @param {{ queue: import('./run-queue.reference.fixture.js').RunQueue,
+ *     numbers: (thread: any) => Float64Array,
  *     clock: Float64Array, columns: { had: number, used: number, readySince: number },
  *     starvation: number,
  *     quantumMs: number, leadMs: number, boostMs: number }} how  the numbers of a thread's row
@@ -69,7 +72,7 @@ export function createTurnChoice({ queue, numbers, clock, columns: { had, used, 
      */
     const readLeast = thread=>{
         const priority = queue.level(thread);
-        const { taking } = queue;
+        const taking = queue.taking();
         let least = Infinity;
         for (let i = 0; i < taking.count; i++)
         {
@@ -102,7 +105,7 @@ export function createTurnChoice({ queue, numbers, clock, columns: { had, used, 
      * settled where a wait ends beside them or one of them runs, not at each slice.
      */
     const settleReturned = ()=>{
-        const { taking } = queue;
+        const taking = queue.taking();
         for (let i = 0; i < taking.count; i++)
         {
             if (taking.items[i].away)
@@ -300,7 +303,7 @@ export function createTurnChoice({ queue, numbers, clock, columns: { had, used, 
         outranked(thread){
             const at = clock[UPTIME_MS];
             const mine = thread === raised ? RAISED : queue.level(thread);
-            const { taking } = queue;
+            const taking = queue.taking();
             for (let i = 0; i < taking.count; i++)
             {
                 const other = taking.items[i];

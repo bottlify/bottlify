@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { movesUnseen } from './watched-thread.js';
 
 /** @param {number[]} bytes @param {boolean} [long] */
-const unseen = (bytes, long = false)=>movesUnseen(at=>bytes[at] ?? 0x90, 0, long);
+const unseen = (bytes, long = false)=>movesUnseen(at=>bytes[at] ?? 0x90, long);
 
 test('what moves memory past the general registers is told, its prefixes read over', ()=>{
     for (const [name, bytes] of /** @type {[string, number[]][]} */ ([

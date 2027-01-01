@@ -6,11 +6,12 @@
 
 //! The threads of a process by what a turn asks of them: who can run, in the queue's order, the
 //! most any has had of the processors, and the processors their masks name; and which of them runs
-//! next. `run-queue.js` and `turn-choice.js` are the reference. A thread's place and the queue's head lie in the run's memory, each told by the
+//! next, for how long, and what its slice is counted as. `run-queue.js`, `turn-choice.js` and
+//! `slice-account.js` are the reference. A thread's place and the queue's head lie in the run's memory, each told by the
 //! number of its first 32-bit word, 0 for none; only the process's own thread calls. Every live
 //! thread has its place in the order, which one suspended keeps; one that ended is in no list, and
 //! its place is read till the next `pick`, and written till its slice, on whichever executor, is
-//! accounted for: given back only after both.
+//! accounted for: given back only after both, which ON_SLICE says of the second.
 
 #![no_std]
 
@@ -39,10 +40,20 @@ const HELD_LIST: u32 = 12;
 const PASSED_LIST: u32 = 14;
 const BOOSTS: u32 = 16;
 
-/// Of a row's numbers (`threadFields`): since when it is ready, what it used of its quantum, and
-/// what it has had of the processors.
+/// Of a row's numbers (`threadFields`): when its last slice ended, since when it is ready, what it
+/// used of its quantum, ran since its last wait and runs between two, its instructions a ms, its
+/// processor time, its calls an instruction, its instructions, those on other executors, and what
+/// it has had of the processors.
+const LAST_RAN: u32 = 0;
 const READY_SINCE: u32 = 1;
 const USED: u32 = 2;
+const SINCE_WAIT: u32 = 3;
+const BETWEEN_WAITS: u32 = 4;
+const RATE: u32 = 5;
+const CPU: u32 = 6;
+const CROSSED: u32 = 7;
+const RETIRED: u32 = 8;
+const ELSEWHERE: u32 = 9;
 const HAD: u32 = 14;
 
 /// What a place's flags say. MASKED: it has a mask. From RESUMED on they are told (`flag`), and
@@ -62,9 +73,12 @@ const GAVE_TURN: u32 = 1024;
 const TAKES_TURN: u32 = 2048;
 const BOOSTED: u32 = 4096;
 const OFFERED: u32 = 8192;
+/// From its slice's start to its account, whatever its state in between.
+const ON_SLICE: u32 = 16384;
 
 const READY: u32 = 0;
 const RUNNING: u32 = 1;
+const BLOCKED: u32 = 2;
 const TERMINATED: u32 = 3;
 
 /// The head, by word: the order's ends, the lists' (first and last of each), the counts, and by
@@ -101,6 +115,22 @@ const LEAD_MS: u32 = STARVATION + 4;
 const BOOST_MS: u32 = STARVATION + 6;
 const BOOST_LEFT: u32 = STARVATION + 8;
 const RAISED_MS: u32 = STARVATION + 10;
+/// More settings, and the numbers of a slice (`of` of `slice-account.js`).
+const QUANTUM: u32 = STARVATION + 12;
+const SOLO_QUANTUM: u32 = STARVATION + 14;
+const TURN_MS: u32 = STARVATION + 16;
+const CLEAR: u32 = STARVATION + 18;
+const HELD_MS: u32 = STARVATION + 20;
+const ENDED: u32 = STARVATION + 22;
+const LAST_RATE: u32 = STARVATION + 24;
+
+/// The instructions a thread's rate of calls forgets half over, the fewest of a slice cut short by
+/// a deadline, and how many turns of TURN_MS one must be beyond for a turn to take as long.
+const CROSS_HALF: f64 = 1_000_000.0;
+const DEADLINE_SLICE: f64 = 1000.0;
+const TURN_CLEAR: f64 = 4.0;
+/// The terms of `halved`.
+const TERMS: u32 = 17;
 
 /// Above anything a thread can ask for: what a starved thread is raised to for its next turn; and
 /// for the rest of its boost, level with time-critical threads.
@@ -335,7 +365,12 @@ unsafe fn leave(head: u32, place: u32) {
 pub unsafe extern "C" fn changed(head: u32, place: u32, field: u32, value: u32) -> u32 {
     count_ready(head, place, LESS);
     match field {
-        0 => set(place + STATE, value),
+        0 => {
+            set(place + STATE, value);
+            if value == RUNNING {
+                put(place, ON_SLICE, true);
+            }
+        }
         1 => {
             if is(place, HELD) && value == 0 {
                 let answers = get(head + ANSWERS).wrapping_add(1) & ((1 << ANSWER_BITS) - 1);
@@ -682,4 +717,126 @@ pub unsafe extern "C" fn outranked(head: u32, place: u32, at: f64) -> u32 {
         other = get(other + TAKING + 1);
     }
     0
+}
+
+fn least(one: f64, other: f64) -> f64 {
+    if other < one { other } else { one }
+}
+
+fn most(one: f64, other: f64) -> f64 {
+    if other > one { other } else { one }
+}
+
+/// A number of 0 or more without its fraction.
+fn whole(of: f64) -> f64 {
+    of as u64 as f64
+}
+
+/// The instructions its slice is given. `solo`: nobody is ready beside it; `others`: other
+/// executors' threads do not wait for its end.
+#[no_mangle]
+pub unsafe extern "C" fn asked(head: u32, place: u32, solo: u32, others: u32) -> f64 {
+    let its = number(cell(place, RATE));
+    let per_ms = if its == 0.0 { number(head + LAST_RATE) } else { its };
+    let clear = number(head + CLEAR);
+    let turn = number(head + TURN_MS);
+    let mut given = number(head + QUANTUM);
+    if solo != 0 {
+        given = number(head + SOLO_QUANTUM);
+    } else if turn > 0.0 && others != 0 && clear > turn * TURN_CLEAR {
+        given = least(number(head + SOLO_QUANTUM), most(given, whole(per_ms * turn)));
+    }
+    // No turn past the soonest deadline, at that rate.
+    if clear == f64::INFINITY || per_ms == 0.0 {
+        return given;
+    }
+    least(given, most(DEADLINE_SLICE, whole(per_ms * most(0.0, clear))))
+}
+
+/// An average that takes a quarter of what is new.
+fn nearer(was: f64, new: f64) -> f64 {
+    was * 0.75 + new * 0.25
+}
+
+/// Its rate, of a slice that ran its length: `did` instructions of `asked` in HELD_MS.
+#[no_mangle]
+pub unsafe extern "C" fn rated(head: u32, place: u32, did: f64, asked: f64) {
+    let held = number(head + HELD_MS);
+    let turn = number(head + TURN_MS);
+    if held > 0.0 && (did >= asked || turn > 0.0 && held >= turn) {
+        let at = cell(place, RATE);
+        let was = number(at);
+        let rate = if was == 0.0 { did / held } else { nearer(was, did / held) };
+        set_number(at, rate);
+        set_number(head + LAST_RATE, rate);
+    }
+}
+
+/// 0.5 to the power of `x`, at least 0, by the sums and products of its reference.
+fn halved(x: f64) -> f64 {
+    let wholes = whole(x);
+    if wholes > 1023.0 {
+        return 0.0;
+    }
+    let part = (x - wholes) * core::f64::consts::LN_2;
+    let mut sum = 1.0;
+    let mut term = TERMS;
+    while term > 0 {
+        sum = 1.0 - part / term as f64 * sum;
+        term -= 1;
+    }
+    for _ in 0..wholes as u32 {
+        sum *= 0.5;
+    }
+    sum
+}
+
+/// Its rate of calls, once it ran `instructions` more and called `calls` times in them: before the
+/// slice is counted.
+#[no_mangle]
+pub unsafe extern "C" fn called_in(place: u32, instructions: f64, calls: f64) {
+    let ran = if instructions > 0.0 { instructions } else { 1.0 };
+    let kept = halved(ran / CROSS_HALF);
+    // The part of the window it had filled before, and has now.
+    let filled = 1.0 - halved(number(cell(place, RETIRED)) / CROSS_HALF);
+    let known = filled * kept + 1.0 - kept;
+    let at = cell(place, CROSSED);
+    set_number(at, (number(at) * filled * kept + calls * (1.0 - kept) / ran) / known);
+}
+
+unsafe fn add(at: u32, more: f64) {
+    set_number(at, number(at) + more);
+}
+
+/// Its slice took HELD_MS and the last of any ended at ENDED; one that `runs` on and used its
+/// quantum gives way. `away`: it ran on another executor.
+#[no_mangle]
+pub unsafe extern "C" fn ended(head: u32, place: u32, instructions: f64, away: u32, runs: u32) {
+    let held = number(head + HELD_MS);
+    set_number(cell(place, LAST_RAN), number(head + ENDED));
+    add(cell(place, RETIRED), instructions);
+    if away != 0 {
+        add(cell(place, ELSEWHERE), instructions);
+    }
+    add(cell(place, CPU), held);
+    add(cell(place, USED), held);
+    add(cell(place, HAD), held);
+    let state = get(place + STATE);
+    if state != TERMINATED {
+        count_had(head, place);
+    }
+    put(place, AWAY, !is(place, TAKES));
+    put(place, ON_SLICE, false);
+    add(cell(place, SINCE_WAIT), held);
+    // A turn given away is no wait.
+    if state == BLOCKED && !is(place, GAVE_TURN) {
+        let ran = number(cell(place, SINCE_WAIT));
+        let at = cell(place, BETWEEN_WAITS);
+        let was = number(at);
+        set_number(at, if was < 0.0 { ran } else { nearer(was, ran) });
+        set_number(cell(place, SINCE_WAIT), 0.0);
+    }
+    if runs != 0 && number(cell(place, USED)) >= number(head + QUANTUM_MS) {
+        give_way(head, place);
+    }
 }

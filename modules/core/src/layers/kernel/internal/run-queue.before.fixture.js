@@ -23,7 +23,7 @@ const listOf = threads=>{
 };
 
 /** @param {(thread: any) => Float64Array} rowOf @param {number} had
- * @returns {import('./run-queue.js').RunQueue} */
+ * @returns {import('./run-queue.reference.fixture.js').RunQueue} */
 export function createWalkedQueue(rowOf, had){
     /** @type {any[]} */
     const threads = [];
@@ -52,8 +52,8 @@ export function createWalkedQueue(rowOf, had){
         return threads;
     };
     return {
-        get taking(){ return listOf(threads.filter(takesPart)); },
-        get passedOver(){
+        taking(){ return listOf(threads.filter(takesPart)); },
+        passedOver(){
             return listOf(threads.filter(thread=>thread.resumedSinceRan === true
                 && thread.suspendCount > 0 && thread.state === ThreadState.READY));
         },
@@ -102,6 +102,6 @@ export function createWalkedQueue(rowOf, had){
         naming: index=>live().filter(({ affinityMask: mask })=>mask !== undefined
             && (mask >>> index & 1) === 1).length,
         pinnedTo: index=>live().filter(thread=>pinOf(thread.affinityMask) === index).length,
-        clear(){ threads.length = 0; },
+        dispose(){ threads.length = 0; },
     };
 }

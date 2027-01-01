@@ -5,6 +5,8 @@
  */
 
 /**
+ * The reference of the queue in `sched-rust/lib.rs`, in JavaScript, as the product had it.
+ *
  * The threads of a process by what a turn asks of them: who can run, in the queue's order, the
  * most any has had of the processors, and the processors their masks name.
  *
@@ -283,11 +285,11 @@ export function createRunQueue(rowOf, had){
 
     return {
         /** The threads ready or running that no suspension and no host call holds, in order:
-         * read in place, and not across a change of any thread. @type {Readonly<KeptList<any>>} */
-        taking,
+         * read in place, and not across a change of any thread. */
+        taking: ()=>taking,
         /** Those resumed and suspended again without a slice between.
-         * @type {Readonly<KeptList<any>>} */
-        passedOver,
+         */
+        passedOver: ()=>passedOver,
 
         /** Puts a new thread at the back. @param {any} thread */
         join(thread){
@@ -460,7 +462,7 @@ export function createRunQueue(rowOf, had){
         pinnedTo: index=>pinned[index],
 
         /** Forgets every thread. */
-        clear(){
+        dispose(){
             for (let at = head; at !== null; at = at.after)
             {
                 at.thread.place = null;
