@@ -112,7 +112,7 @@ function rig(services = {}, kept = false, fake = {}){
         await renderer.settled();
     };
     return { gpu, backend, renderer, context, presented, divergences, bytes, floats, words,
-        swap };
+        guest: memory.guest, swap };
 }
 
 /** Three vertices of 60 bytes each: a position and a texture coordinate. */
@@ -782,8 +782,12 @@ test('a small image by its record is the level the same one of the program\'s me
         whole.bytes.set(memory);
         whole.context.glTexSubImage2D(...args);
         copied.bytes.fill(0xa5);
-        GL_COMMANDS.runCommands(copied.context, new Uint8Array(record.buffer), [],
-            ()=>assert.fail('the record is refused'));
+        // The ring in one view, and in pages apart, which is read by its address.
+        const ring = new Uint8Array(record.buffer);
+        copied.bytes.set(ring, 0x8000);
+        GL_COMMANDS.runCommands(copied.context, k % 2 === 0 ? ring
+            : new GuestSpan(copied.guest, 0x8000, ring.length), [],
+        ()=>assert.fail('the record is refused'));
         const [expected, given] = [whole, copied].map(r=>[...level(r)].join());
         assert.equal(given, expected, `image ${k}: ${args}`);
         assert.notEqual(expected, before, `image ${k} is given`);
