@@ -1701,6 +1701,10 @@ function describe(result, context, calls, symbols){
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
     say(`  ${describeMachine(result.machine ?? { readings: [], stolen: null })}`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
+    if (result.teardown)
+    {
+        say(`!!! ITS TEARDOWN FAILED, the report is from before it: ${result.teardown} !!!`);
+    }
     say(`  origin storage: ${typeof result.storage === 'object'
         ? `${(result.storage.usage / 1048576).toFixed(1)} MB used of a quota of ${
             (result.storage.quota / 1048576).toFixed(0)} MB` : result.storage ?? 'not measured'}`);

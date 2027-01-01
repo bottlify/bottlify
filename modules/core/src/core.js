@@ -72,10 +72,12 @@ export async function assembleModules(config = {}, modules = undefined){
      * Disposes the given entries last-first, each one even when another throws.
      *
      * @param {typeof plan} entries
-     * @returns {Promise<unknown[]>} Every cause, in the order they happened.
+     * @returns {Promise<{ causes: unknown[], said: string[] }>}  what was thrown, and whose
      */
     async function disposeReverse(entries){
         const causes = [];
+        /** Each that failed and why, for the one line most readers see. @type {string[]} */
+        const said = [];
         for (const entry of [...entries].reverse())
         {
             try
@@ -84,9 +86,10 @@ export async function assembleModules(config = {}, modules = undefined){
             }
             catch (e){
                 causes.push(e);
+                said.push(`${entry.name} (${e instanceof Error ? e.message : String(e)})`);
             }
         }
-        return causes;
+        return { causes, said };
     }
 
     /** @type {typeof plan} */
@@ -171,10 +174,11 @@ export async function assembleModules(config = {}, modules = undefined){
         },
         dispose(){
             disposing ??= (async()=>{
-                const causes = await disposeReverse(created);
+                const { causes, said } = await disposeReverse(created);
                 if (causes.length > 0)
                 {
-                    throw new AggregateError(causes, `${causes.length} modules failed to dispose`);
+                    throw new AggregateError(causes, `${causes.length} modules failed to dispose: ${
+                        said.join('; ')}`);
                 }
             })();
             return disposing;
