@@ -490,10 +490,10 @@ export function createKernelModule(){
                     [events.at, (events.count + semaphores.count * 2) * 4],
                     [mutexes.at, mutexes.count * 4]];
                 // cold: once a process.
-                const pins = pieces.map(([at, bytes])=>memory.pinnedRun(at, bytes));
+                const pins = pieces.map(([at, bytes])=>memory.pinnedRun(at, bytes, 'words'));
                 // cold: once a process.
                 const unpin = ()=>pieces.forEach(([at, bytes], index)=>
-                    pins[index] >= 0 && memory.unpinRun(at, bytes));
+                    pins[index] >= 0 && memory.unpinRun(at, bytes, 'words'));
                 // cold: once a process.
                 if (pins.some(at=>at < 0))
                 {

@@ -440,7 +440,7 @@ flowchart TB
   for Direct3D 10 and 11 and some 1.1 MB a device or context for the others, let go of with it,
   before its memory goes back to the heap; a process that ends lets go of all. A ring whose frames
   lie apart, or for which a full bottle has no room, is read by address, slower, and looked for again
-  each time it starts over. The memory layer's report counts them (`pinnedRuns`: held, their bytes,
+  each time it starts over. The memory layer's report counts them (`pinnedRuns`: held by whom, their bytes,
   apart, refused).
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
