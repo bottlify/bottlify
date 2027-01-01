@@ -36,13 +36,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { playedIn, soundMemory } from '../output/sound.fixture.js';
+import { mixBlock, playedIn, soundMemory } from '../output/sound.fixture.js';
 import { createMemory } from '@bottlify/cellar';
 import { createAudioModule } from '../module.js';
 import { createMixer } from '../output/mixer.js';
 import { DSBPLAY_LOOPING, DSBSTATUS_PLAYING, DSBSTATUS_LOOPING } from './buffers.js';
 import { WAVEFORMATEX, DSBUFFERDESC, DS_OK, IID_IDirectSoundBuffer8 } from './seam.js';
-import { STATE, STATE_OPEN, mixBlock } from '../output/mix.js';
+import { copyOf } from '../../../system/seqlock-copy.js';
+import { STATE, STATE_OPEN, tableViews } from '../output/table.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testWin32 } from '../win32.fixture.js';
 
@@ -210,8 +211,18 @@ async function machine(){
         });
     };
 
-    const played = playedIn(mixer.table, run);
-    const { slots } = played;
+    /** What the engine's thread does next within a block, and how many of the words the block
+     * shares with it come first. @type {{ left: number, action: () => void } | null} */
+    let due = null;
+    const played = playedIn(mixer.table, run, ()=>{
+        if (due !== null && due.left-- === 0)
+        {
+            const { action } = due;
+            due = null;
+            action();
+        }
+    });
+    const slots = tableViews(mixer.table).slots.map(({ engine })=>copyOf(engine));
     const block = new Float32Array(BLOCK_FRAMES * 2);
     /** One device block, as the worklet's `process` makes it. */
     const deviceBlock = ()=>mixBlock(played, block, BLOCK_FRAMES);
@@ -224,39 +235,11 @@ async function machine(){
      * @param {number} at @param {() => void} action
      */
     const deviceBlockAround = (at, action)=>{
-        const atomics = /** @type {any} */ (Atomics);
-        const names = ['load', 'store', 'add', 'sub', 'exchange', 'compareExchange'];
-        const own = Object.fromEntries(names.map(name=>[name, atomics[name]]));
-        let count = 0;
-        let done = false;
-        for (const name of names)
+        due = { left: at, action };
+        deviceBlock();
+        if (due !== null)
         {
-            atomics[name] = (/** @type {any[]} */ ...args)=>{
-                if (!done && count++ === at)
-                {
-                    done = true;
-                    for (const restore of names)
-                    {
-                        atomics[restore] = own[restore];
-                    }
-                    action();
-                }
-                return own[name](...args);
-            };
-        }
-        try
-        {
-            deviceBlock();
-        }
-        finally
-        {
-            for (const restore of names)
-            {
-                atomics[restore] = own[restore];
-            }
-        }
-        if (!done)
-        {
+            due = null;
             action();
         }
     };
@@ -834,7 +817,7 @@ async function program(seed, steps, check){
                 broken.push(`slot ${voice.slot} is two live buffers' voice`);
             }
             owner.set(voice.slot, buffer);
-            if (m.slots[voice.slot].engine.look()[STATE] !== STATE_OPEN)
+            if (m.slots[voice.slot].look()[STATE] !== STATE_OPEN)
             {
                 broken.push(`a live buffer's voice is on slot ${voice.slot}, which is not open`);
             }

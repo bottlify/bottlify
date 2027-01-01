@@ -19,13 +19,15 @@ const DEVICE = resolve(REPO_ROOT,
 
 /** The device keeps no log and no texels: those would be the GPU's memory, not the tab's. */
 const PLACED = `import { createFakeDevice } from ${JSON.stringify(DEVICE)};
-const made = createFakeDevice({ quiet: true, empty: true,
-    features: ['texture-compression-bc'] });
 const features = new Set(['texture-compression-bc']);
-Object.assign(made.device, { queue: made.queue, features,
-    createSampler: descriptor => ({ kind: 'sampler', descriptor }) });
-const adapter = { features, limits: made.device.limits ?? {}, info: { vendor: 'fake' },
-    requestDevice: async () => made.device };
+// A device an ask, as a browser's: what was kept of one by the run before is not the next one's.
+const device = ()=>{
+    const made = createFakeDevice({ quiet: true, empty: true, features: [...features] });
+    return Object.assign(made.device, { queue: made.queue, features,
+        createSampler: descriptor => ({ kind: 'sampler', descriptor }) });
+};
+const adapter = { features, limits: device().limits ?? {}, info: { vendor: 'fake' },
+    requestDevice: async () => device() };
 Object.defineProperty(navigator, 'gpu', { configurable: true, value: {
     requestAdapter: async () => adapter, wgslLanguageFeatures: new Set(),
     getPreferredCanvasFormat: () => 'bgra8unorm' } });

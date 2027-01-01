@@ -313,10 +313,12 @@ const once = (api, { small = false, letsGo = false, concurrency = 1,
  * `ends`: the program is over with its last frame, which stays on the screen; `ownDevice`: it
  * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's, and
  * `executors`, its process's; one each where not named; `later`: what it shows by a frame drawn
- * while the page is hidden.
+ * while the page is hidden; `falls`: played again in the same canvas once its engine's thread
+ * failed.
  *
  * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean,
- *     ownDevice?: boolean, concurrency?: number, executors?: number, later?: Sample[] }>}
+ *     ownDevice?: boolean, concurrency?: number, executors?: number, later?: Sample[],
+ *     falls?: boolean }>}
  */
 export const STILL = {
     d3d8: { program: ()=>direct3d8({ after: stay }), samples: DRAWN },
@@ -324,6 +326,7 @@ export const STILL = {
     'hidden-apart': { ...HIDDEN, concurrency: 2, executors: 2 },
     reset: RESET,
     gl: { program: ()=>openGl(FOREVER), samples: DRAWN },
+    'gl-falls': { program: ()=>openGl(FOREVER), samples: DRAWN, falls: true },
     vulkan: { program: ()=>vulkanProgram({ width: WIDTH, height: HEIGHT,
         colours: [...EARLIER, LAST] }), samples: DRAWN.filter(({ rgb })=>rgb === LAST),
     ownDevice: true },

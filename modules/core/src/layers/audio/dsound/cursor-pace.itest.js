@@ -14,7 +14,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../app.js';
-import { mixBlock, playedTable } from '../output/mix.js';
+import { connectSound } from '../output/directory.js';
+import { createPlayer } from '../output/player.js';
 import { CURSOR_RING, cursorProgram, directSoundTone, waveOutTone }
     from '../../../../../../tools/fixtures/tone-program.mjs';
 import { listen } from '../../../../../../tools/lib/audio-thread.mjs';
@@ -81,28 +82,28 @@ for (const [name, drained, plays, most] of /** @type {[string, boolean, boolean,
 async function heardOf(executable, late){
     const app = await createApp({ executable, windows: 'win7',
         audio: { drained: true, sampleRate: 48000 } });
-    /** @type {ReturnType<typeof playedTable> | null} */
-    let table = null;
+    /** @type {ReturnType<typeof createPlayer> | null} */
+    let player = null;
     let from = 0;
     let taken = 0;
     let sounded = 0;
-    const block = new Float32Array(128 * 2);
     const play = ()=>{
-        if (table === null)
+        if (player === null)
         {
             return;
         }
         const due = (performance.now() - from - late) * 48;
         for (; taken < due; taken += 128)
         {
-            block.fill(0);
-            mixBlock(table, block, 128);
+            assert.ok(player.begin());
+            const [left] = player.mix(128);
+            player.end();
             // A block with any of the tone in it: a sine at 1 kHz is never still for one.
-            sounded += block.some(sample=>Math.abs(sample) > 1e-4) ? 128 : 0;
+            sounded += left.some(sample=>Math.abs(sample) > 1e-4) ? 128 : 0;
         }
     };
-    app.on('sound-table', (/** @type {{ table: Uint8Array }} */ made)=>{
-        table = playedTable(made.table, app.soundOutput().ram);
+    app.on('sound-table', ()=>{
+        player = createPlayer(connectSound(app.soundOutput()).output);
         from = performance.now();
     });
     const device = setInterval(play, 2);

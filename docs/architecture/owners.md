@@ -20,7 +20,8 @@ So every resource has one owner, and the owner's end is where it goes.
 | The graphics worker | the canvas, not the run: a canvas is given to a worker for good | it leaves the run (`leaveRun`), its GPU device destroyed, and with a canvas waits for the next, else is ended; a page that goes for good (`pagehide`) says so on a bell in the run's memory (`system/leaving.js`), which whoever has a device listens on itself: the devices are destroyed and nothing else ended, as a browser's graphics process may keep them past the page; one that does not come out in 5 s is ended and the canvas lost, said in the console. With none it is ended with its run |
 | cork's workspace, the tables of a translation | the thread, shared by its runtimes | `leaveWorkspace` as each runtime ends; with the run's last, its ranges go back |
 | What a module keeps for every run (a view it read last) | the module | what it told `atRunsEnd` ([`run-scratch.js`](../../modules/core/src/system/run-scratch.js)), called by `runOver` |
-| The engine's worker | the page's canvas ([`create.js`](../../modules/core/src/host/create.js)) | the canvas being out of the page for 10 s; at `dispose()` where there is no canvas |
+| The graphics worker, where there is a canvas | the page's canvas ([`create.js`](../../modules/core/src/host/create.js), [`page-graphics.js`](../../modules/core/src/host/page-graphics.js)) | the canvas being out of the page for a second, `dispose({ canvas: 'over' })`, or its not coming out of a run |
+| The engine's worker | its program ([`create.js`](../../modules/core/src/host/create.js)) | `dispose()`, or its failure. Where the engine shows the frames itself the canvas is its own, and it lives as long as that |
 | The controller `createApp` answered | the page | nothing: it may be kept for ever, and holds none of the run's memory after `dispose()` |
 
 ## The order of an end

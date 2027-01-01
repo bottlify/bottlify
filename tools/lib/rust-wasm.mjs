@@ -58,15 +58,18 @@ const flagsOf = root=>['-C', 'target-feature=+bulk-memory,+mutable-globals',
     // The same bytes wherever the tree lies.
     `--remap-path-prefix=${dirname(root)}${sep}=`, ownLibrary().named];
 
-/** For a memory of 32-bit addresses. @param {string} dir  to work in @param {string} root  the
- * file of the sources' root @param {string[]} [own]  what this root asks beside
+/** For a memory of 32-bit addresses. A source may ask for what is the nightly's alone, as the wide
+ * build does for its library: waking a wait on a word is. @param {string} dir  to work in
+ * @param {string} root  the file of the sources' root
+ * @param {string[]} [own]  what this root asks beside
  * @returns {Uint8Array<ArrayBuffer>} */
 export function narrowModule(dir, root, own = []){
     const out = join(dir, 'emit.wasm');
     execFileSync('rustc', ['--edition', '2021', '--crate-type', 'cdylib', '--target',
         'wasm32-unknown-unknown', '-C', 'opt-level=3', '-C', 'panic=abort', '-C', 'lto=fat',
         '-C', 'codegen-units=1', '-C', 'strip=symbols', '-C', 'overflow-checks=off',
-        ...flagsOf(root), ...own, '-D', 'warnings', '-o', out, root], { stdio: 'inherit' });
+        ...flagsOf(root), ...own, '-D', 'warnings', '-o', out, root], { stdio: 'inherit',
+        env: { ...process.env, RUSTC_BOOTSTRAP: '1' } });
     return readFileSync(out);
 }
 

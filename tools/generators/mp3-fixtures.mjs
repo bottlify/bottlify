@@ -56,7 +56,8 @@ if (at < 0 || !process.argv[at + 1])
 /** @param {string} file */
 const load = file=>import(pathToFileURL(file).href);
 const { createMinimp3Decoder } = await load(path.resolve(process.argv[at + 1]));
-const { decodeLayer3Frame, LAYER3_STATE_BYTES } = await load(path.join(ASI, 'layer3.js'));
+const { decodeLayer3Frame } = await load(path.join(ASI, 'layer3.fixture.js'));
+const { LAYER3_STATE_BYTES } = await load(path.join(ASI, 'layer3.js'));
 const { frameConfigurations, makeStream } = await load(path.join(ASI, 'layer3-frames.fixture.js'));
 const { splitFrames } = await load(path.join(ASI, 'mp3.js'));
 

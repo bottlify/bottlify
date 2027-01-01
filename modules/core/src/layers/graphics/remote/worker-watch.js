@@ -17,6 +17,12 @@ import { bufferReaching } from '@bottlify/cellar';
 const WAITING = 0;
 /** The stretches written so far, whose last `KEPT` are there. */
 const WRITTEN = 1;
+/** Microseconds of the waits so far, whatever a stretch's length: in calls, with nothing to read,
+ * and with something to read and no reading it yet. They wrap; a wait takes a difference. */
+const PLAYED = 2;
+const IDLE = 3;
+const HELD = 4;
+const WORDS = 5;
 const HEAD_BYTES = 64;
 const KEPT = 64;
 /** A stretch: when it ended and how long it was, its short calls, its name's length and text. */
@@ -32,15 +38,19 @@ const LONGEST = 10;
 /** @typedef {{ did: string, ms: number, short: number }} Stretch  `short`: calls under 1 ms in it */
 /**
  * @typedef {{ for: string, ms: number, bytes: number, stashed: number,
+ *     spent: { played: number, idle: number, held: number, untold: number },
  *     stash: Record<string, number>, worker: Stretch[] }} LongWait
- *     `stash` the bytes the stash held as the wait began, by what lent them
+ *     `stash` the bytes the stash held as the wait began, by what lent them; `spent` the whole
+ *     wait in milliseconds, short stretches with the long: in calls, with nothing to read, held
+ *     from reading, and `untold`, what was under way as it began and as it ended
  */
 
 /** @param {WebAssembly.Memory | SharedArrayBuffer} memory @param {number} at */
 const viewsOf = (memory, at)=>{
     const buffer = memory instanceof WebAssembly.Memory ? bufferReaching(memory, at + WATCH_BYTES)
         : memory;
-    return { words: new Int32Array(buffer, at, 2), bytes: new Uint8Array(buffer, at, WATCH_BYTES),
+    return { words: new Int32Array(buffer, at, WORDS),
+        bytes: new Uint8Array(buffer, at, WATCH_BYTES),
         data: new DataView(buffer, at, WATCH_BYTES) };
 };
 /** @param {number} number */
@@ -73,6 +83,11 @@ export function watchPlayed(memory, at, now){
             // The first since the word went up began before it: how long ago nobody wrote down.
             const ms = last[0] === 0 ? -1 : ended - last[0];
             last[0] = ended;
+            if (ms > 0)
+            {
+                Atomics.add(words, kind === '' ? PLAYED : name === '' ? IDLE : HELD,
+                    Math.round(ms * 1000));
+            }
             if (ms >= 0 && ms < 1)
             {
                 short++;
@@ -108,11 +123,25 @@ export function watchWaits(memory, at, now){
     /** @type {LongWait[]} */
     const longest = [];
     let long = 0;
+    /** What the three words held as the wait under way began: one waits at a time. */
+    const before = new Int32Array(WORDS);
+    /** @param {number} word */
+    const since = word=>(Atomics.load(words, word) - before[word] >>> 0) / 1000;
+    /** @param {number} ms  the wait's */
+    const spentOf = ms=>{
+        const played = since(PLAYED);
+        const idle = since(IDLE);
+        const held = since(HELD);
+        const tenth = (/** @type {number} */ of)=>Math.round(of * 10) / 10;
+        // cold: once a wait long enough to be kept.
+        return { played: tenth(played), idle: tenth(idle), held: tenth(held),
+            untold: tenth(Math.max(0, ms - played - idle - held)) };
+    };
     /**
-     * @param {number} from  the first stretch @param {number} since  when the wait began
+     * @param {number} from  the first stretch @param {number} began  when the wait did
      * @returns {Stretch[]}
      */
-    const stretches = (from, since)=>{
+    const stretches = (from, began)=>{
         const to = Atomics.load(words, WRITTEN);
         /** @type {Stretch[]} */
         const did = to - from > KEPT ? [{ did: `(${to - from - KEPT} stretches before, not kept)`,
@@ -127,7 +156,7 @@ export function watchWaits(memory, at, now){
                     ...bytes.subarray(place + NAME_AT, place + NAME_AT + length))
                     + (ms < 0 ? ', under way as the wait began' : ''),
                 // Of one under way, the part of it that was waited for.
-                ms: Math.round(ms < 0 ? Math.max(0, data.getFloat64(place, true) - since) : ms),
+                ms: Math.round(ms < 0 ? Math.max(0, data.getFloat64(place, true) - began) : ms),
                 short: data.getInt32(place + 16, true),
             });
         }
@@ -137,17 +166,21 @@ export function watchWaits(memory, at, now){
         /** The word up. @returns {number} the wait, for `ended` */
         began(){
             const number = Atomics.load(words, WRITTEN);
+            for (let word = PLAYED; word <= HELD; word++)
+            {
+                before[word] = Atomics.load(words, word);
+            }
             Atomics.add(words, WAITING, 1);
             return number;
         },
         /**
-         * @param {number} wait  `began`'s @param {number} since  when, on `now`'s clock
+         * @param {number} wait  `began`'s @param {number} began  when, on `now`'s clock
          * @param {string} what @param {number} length  the bytes that found no room, or 0
          * @param {Record<string, number>} stash
          */
-        ended(wait, since, what, length, stash){
+        ended(wait, began, what, length, stash){
             Atomics.sub(words, WAITING, 1);
-            const ms = now() - since;
+            const ms = now() - began;
             if (ms < LONG_MS)
             {
                 return;
@@ -158,8 +191,9 @@ export function watchWaits(memory, at, now){
                 return;
             }
             longest.push({ for: what, ms: Math.round(ms), bytes: length, stash,
+                spent: spentOf(ms),
                 stashed: Object.values(stash).reduce((sum, held)=>sum + held, 0),
-                worker: stretches(wait, since) });
+                worker: stretches(wait, began) });
             longest.sort((a, b)=>b.ms - a.ms);
             longest.length = Math.min(longest.length, LONGEST);
         },

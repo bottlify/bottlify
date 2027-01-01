@@ -14,7 +14,7 @@
 import { parentPort } from 'node:worker_threads';
 import { joined } from '@bottlify/cellar';
 import { createMixer } from './mixer.js';
-import { ARENA_UNIT, BASE, tableViews } from './mix.js';
+import { ARENA_UNIT, BASE, tableViews } from './table.js';
 import { copyOf } from '../../../system/seqlock-copy.js';
 
 const here = await joined();

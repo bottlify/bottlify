@@ -6,6 +6,7 @@
 
 /** GL wire adapter. The remote worker consumes a transport stream. The direct
  * worker installs local query and memory hooks on the same Rust context. */
+import { createIndexCopies } from '../../opengl/index-copies.js';
 import { putBytes } from '../../../../system/byte-source.js';
 import { DEFAULT_VERSION, shadingLanguageVersion, versionString } from '../../opengl/version.js';
 import { VIDEO_ADAPTER_NAME } from '../../../win32/devices.js';
@@ -83,6 +84,23 @@ export function rustPlayer(services, module, createDevice){
     } };
 }
 
+/** What is accepted and not all of it done, by what says so (`renderer.rs`, 91).
+ * @type {Record<number, string>} */
+const DEPARTS = {
+    0x0200: 'the accumulation buffer is accepted and empty: glAccum has no effect',
+    0xc40: 'selection and feedback modes are accepted and record nothing: a program that picks'
+        + ' objects with them finds no hits',
+    0x884c: 'a draw sampled a depth texture with its comparison on: the depth is read as a value,'
+        + ' not compared',
+    0x84f9: 'a depth was copied, or given in part, into a texture that has a stencil too: the'
+        + ' stencil there is left as it was',
+    0x8d40: 'a draw sampled a texture its framebuffer draws into, and sampled black instead',
+    0xbf2: 'a colour logic operation was enabled and the fragments were written as they are: the'
+        + ' GPU path has no logic operations',
+    0x8e52: 'a sample mask (glSampleMaski) left out the first sample: every framebuffer here is'
+        + ' drawn with one sample, which the mask does not stop',
+};
+
 /** A run's import: it reaches the run's functions through `relay`, emptied as the run ends.
  * Chrome's compiled code can outlive the run with the instance in it (`check-wasm-callers.mjs`).
  * @param {any} relay */
@@ -139,23 +157,21 @@ export function createRustRoot(given, module, createDevice, local){
         {
             for (const texture of group.images.values()) texture.gpu?.destroy();
             group.images.clear();
-            for (const buffer of group.buffers.values()) buffer.destroy();
+            for (const buffer of group.buffers.values()) buffer.destroy?.();
             group.buffers.clear();
         }
     }
     // Index spans belong to this root, not to whichever context last drew them.
     const spans = new Set();
+    const copies = createIndexCopies(run);
     /** @param {any} range */
     const release = range=>{
-        run.give(range.buffer.address);
+        copies.rest(range.buffer);
         spans.delete(range);
         range.buffer = range.drop = null;
     };
     given.retainIndices = (/** @type {any} */ range)=>{
-        // Byte and short lists can end mid-word. Keep subsequent Rust draw
-        // storage aligned without reading padding from the guest.
-        const address = run.place(Math.ceil(range.length / 4) * 4, { name: 'gl' });
-        range.buffer = { address, owner: null, first: 0, generation: 0 };
+        range.buffer = copies.take(range.length);
         range.drop = release;
         spans.add(range);
         return range.buffer;
@@ -254,47 +270,9 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     const target = packets[address >>> 2];
                     const value = packets[(address >>> 2)+1];
-                    if (target === 0x0200)
-                    {
-                        given.divergence?.(
-                            'the accumulation buffer is accepted and empty: glAccum has no'
-                                + ' effect');
-                        return 0;
-                    }
-                    if (target === 0xc40)
-                    {
-                        given.divergence?.(
-                            'selection and feedback modes are accepted and record nothing:'
-                            + ' a program that picks objects with them finds no hits');
-                        return 0;
-                    }
-                    if (target === 0x884c)
-                    {
-                        given.divergence?.('a draw sampled a depth texture with its comparison'
-                            + ' on: the depth is read as a value, not compared');
-                        return 0;
-                    }
-                    if (target === 0x8d40)
-                    {
-                        given.divergence?.('a draw sampled a texture its framebuffer draws'
-                            + ' into, and sampled black instead');
-                        return 0;
-                    }
-                    if (target === 0xbf2)
-                    {
-                        given.divergence?.(
-                            'a colour logic operation was enabled and the fragments were'
-                                + ' written as'
-                            + ' they are: the GPU path has no logic operations');
-                        return 0;
-                    }
-                    given.divergence?.(target === 0x8e52
-                        ? 'a sample mask (glSampleMaski) left out the first sample: every'
-                            + ' framebuffer here is drawn with one sample, which the mask'
-                                + ' does not stop'
-                        : `glClampColor(0x${target.toString(16)}) was set to`
-                            + ` 0x${value.toString(
-                                16)}, kept and not done: colours are clamped as by default`);
+                    given.divergence?.(DEPARTS[target] ?? `glClampColor(0x${target.toString(16)})`
+                        + ` was set to 0x${value.toString(16)}, kept and not done: colours are`
+                        + ' clamped as by default');
                     return 0;
                 }
                 if (op === 90)
@@ -2648,6 +2626,7 @@ export function createRustRoot(given, module, createDevice, local){
                 context.destroy();
             }
             spans.forEach(release);
+            copies.close();
             for (const key of drawables.keys()) forget(key);
         },
     };

@@ -15,18 +15,25 @@ import { setTimeout } from 'node:timers/promises';
 import { createApp } from './app.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
+import { d3d11FramesProgram } from '../../../tools/fixtures/d3d11-frames-program.mjs';
 import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
 import { glslProgram } from '../../../tools/fixtures/gl-glsl-program.mjs';
 
 const FIXED = ()=>glFramesProgram({ frames: 30, draws: 4 });
+/** Of either width: no address reaches what of it is in Rust.
+ * @param {32 | 64} bits */
+const eleven = bits=>()=>d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry: true });
+const SHADERS = 'JavaScript, its shaders by Rust';
 // Unsaid, what draws OpenGL is by what the program asked for before it drew.
-/** @type {[() => Uint8Array, boolean | undefined, string][]} */
+/** @type {[() => Uint8Array, any, string, string?][]} */
 const RUNS = [
     [FIXED, false, 'JavaScript'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
-    [glslProgram, undefined, 'JavaScript, as it asked for GLSL']];
-for (const [executable, rust, by] of RUNS)
+    [glslProgram, undefined, 'JavaScript, as it asked for GLSL'],
+    [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), 'direct3d10', SHADERS, 'd3d10'],
+    [eleven(64), true, SHADERS, 'd3d10']];
+for (const [executable, rust, by, api = 'opengl'] of RUNS)
 {
-    test(`a report says OpenGL is drawn in ${by}, asked ${rust}, and what the GPU holds for it`,
+    test(`a report says ${api} is drawn in ${by}, asked ${rust}, and what the GPU holds for it`,
         { timeout: 120000 }, async()=>{
             const gpu = createFakeDevice();
             const gpuDevice = /** @type {any} */ (gpu.device);
@@ -50,7 +57,7 @@ for (const [executable, rust, by] of RUNS)
                     {
                         await setTimeout(20);
                     }
-                    assert.equal(told().drawnBy, `opengl in ${by}: 1`);
+                    assert.equal(told().drawnBy, `${api} in ${by}: 1`);
                     assert.match(told().gpuWork,
                         /^\d+ frames shown, \d+ passes, .*frame's end: .*in Rust: none/);
                     assert.match(told().gpuHeld,
