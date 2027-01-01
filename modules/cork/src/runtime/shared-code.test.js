@@ -500,31 +500,41 @@ test('a stack that lies elsewhere has every executor test its stores while a pag
     assert.equal(/** @type {any} */ (b.diagnostics()).stackAstrayFor, 'told by another executor');
 });
 
-test('shared stores replace the page without keeping a comparison copy', async()=>{
-    const { a, b, bytes } = sharedRuntimes();
-    const entry = 0x100000;
-    bytes[entry] = 0xf4;
-    for (const local of [true, false])
-    {
-        b.noteHot(entry);
-        b.noteHot(entry);
-        await b.translatePending();
-        assert.ok(b.entryOf(entry) >= 0);
-        assert.equal(b.diagnostics().stateBytes?.sources, 0);
-        if (local)
+test('a store beside code drops it once, on whichever executor, and a changed byte of it after',
+    async()=>{
+        const { a, b, bytes } = sharedRuntimes();
+        for (const local of [true, false])
         {
-            b.stored(entry + 0x800, 4);
+            const entry = local ? 0x100000 : 0x110000;
+            const variable = entry + 0x800;
+            const store = (/** @type {number} */ address, /** @type {number} */ value)=>{
+                bytes[address] = value;
+                local ? b.codeWritten(address, 1) : a.codeWritten(address, 1);
+                b.takeCodeWrites();
+            };
+            const translate = async()=>{
+                b.noteHot(entry);
+                b.noteHot(entry);
+                await b.translatePending();
+                assert.ok(b.entryOf(entry) >= 0);
+            };
+            // nop; hlt
+            bytes.set([0x90, 0xf4], entry);
+            await translate();
+            store(variable, 1);
+            assert.equal(b.entryOf(entry), -1, 'formed before any store there');
+            await translate();
+            for (let value = 2; value < 50; value++)
+            {
+                store(variable, value);
+                assert.ok(b.entryOf(entry) >= 0, 'nothing of it changed');
+            }
+            store(entry, 0x90);
+            assert.ok(b.entryOf(entry) >= 0, 'the byte that is there');
+            store(entry, 0xf4);
+            assert.equal(b.entryOf(entry), -1);
         }
-        else
-        {
-            a.codeWritten(entry + 0x800, 4);
-            b.takeCodeWrites();
-        }
-        assert.equal(b.entryOf(entry), -1);
-        assert.equal(b.diagnostics().codePageCopies, 0);
-        assert.equal(b.diagnostics().stateBytes?.codePages, 0);
-    }
-});
+    });
 
 test('stores meet each 4 GiB code block only in their intersection, including remote ones',
     async()=>{
@@ -663,12 +673,15 @@ test('a page dropped for a store says how many of its regions a store had change
     assert.deepEqual(dropsOf(a).found, { pages: 1, unchanged: 1, regions: 1, same: 1 });
     assert.deepEqual(dropsOf(b).looked, { pages: 2, unchanged: 1, regions: 4, same: 3 });
     assert.deepEqual([dropsOf(a).looked.pages, dropsOf(b).found.pages], [0, 0]);
-    // The bytes already there written again change nothing.
+    // Formed again they are known by their bytes, and no page goes whole.
     await translate();
-    bytes[patched] = 0x40;
+    bytes[data + 0x40] = 10;
+    a.codeWritten(data + 0x40, 1);
+    bytes[patched] = 0x48;
     a.codeWritten(patched, 1);
     b.takeCodeWrites();
-    assert.deepEqual(dropsOf(b).looked, { pages: 3, unchanged: 2, regions: 6, same: 5 });
+    assert.deepEqual(dropsOf(b).looked, { pages: 2, unchanged: 1, regions: 4, same: 3 });
+    assert.ok(b.entryOf(data) >= 0 && b.entryOf(patched) < 0 && b.entryOf(patched + 0x80) >= 0);
 });
 
 test('a range crossing the far end also invalidates the last page of the low block', async()=>{

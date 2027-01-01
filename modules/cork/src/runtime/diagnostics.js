@@ -60,18 +60,15 @@ const STATE_BYTES = Object.freeze({
  * (`STATE_BYTES`): its regions' records with those of their facts (`factBytes`) that lie in no
  * page of the run's, the code bytes some of them keep (`sources`, counted whole), their
  * summaries, the entries with those of their rows (`entryBytes`) that lie in no page of the
- * run's, likewise those of the candidates and of what was met (`queueBytes`),
- * and the code pages it keeps copies of (counted
- * whole).
+ * run's, likewise those of the candidates and of what was met (`queueBytes`).
  *
  * @param {{ regions: Iterable<RegionRecord>, entries: number, entryBytes: number,
- *     factBytes: number, queueBytes: number,
- *     pageBytes: Map<number, Uint8Array> }} kept
+ *     factBytes: number, queueBytes: number }} kept
  * @returns {{ regions: number, sources: number, summaries: number, entries: number,
- *     queue: number, codePages: number, total: number }}
+ *     queue: number, total: number }}
  */
 export function stateBytesOf(kept){
-    const { regions, entries, entryBytes, factBytes, queueBytes, pageBytes } = kept;
+    const { regions, entries, entryBytes, factBytes, queueBytes } = kept;
     const B = STATE_BYTES;
     let records = factBytes;
     let sources = 0;
@@ -86,13 +83,8 @@ export function stateBytesOf(kept){
         summaries += record.summary === undefined ? 0
             : B.bytesBeside + record.summary.byteLength;
     }
-    let codePages = 0;
-    for (const bytes of pageBytes.values())
-    {
-        codePages += B.bytesBeside + bytes.length;
-    }
     const counted = { regions: records, sources, summaries, entries: entryBytes + entries * B.entry,
-        queue: queueBytes, codePages };
+        queue: queueBytes };
     return { ...counted, total: Object.values(counted).reduce((sum, one)=>sum + one, 0) };
 }
 
@@ -1003,9 +995,6 @@ export function createDiagnostics(state){
             volatilePages: counts.volatilePages,
             volatileNow: rt.volatileUntil.size,
             storesKept: counts.storesKept,
-            // Pages whose bytes are kept to judge a store into none of their
-            // regions by: pages code was on when the store came.
-            codePageCopies: rt.pageBytes.size,
             exits: { ...exits },
             untranslatedBy: { ...untranslatedBy },
             refused: { ...refused },
@@ -1107,8 +1096,7 @@ export function createDiagnostics(state){
             stateBytes: stateBytesOf({ regions: rt.regions, entries: entries.count(),
                 entryBytes: entries.bytes().own, factBytes: rt.facts.bytes().own,
                 queueBytes: [rt.candidates.words, rt.met.table, rt.exitTargets.table]
-                    .reduce((sum, words)=>sum + words.bytes().own, 0),
-                pageBytes: rt.pageBytes }),
+                    .reduce((sum, words)=>sum + words.bytes().own, 0) }),
             ...spanned ? { overlap: overlapOf(spanned) } : {},
             ...spanned && table ? { entryLooks: entries.looks() } : {},
             ...rt.madeLog ? { madeLog: rt.madeLog.report() } : {},
