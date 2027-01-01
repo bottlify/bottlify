@@ -304,6 +304,9 @@ function put4(into, at, r, g, b, a){
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
 /** @typedef {ByteSource | ((offset: number, length: number) => ByteSource)} ImageSource */
 
+/** Held by no image: what one read into is let go of with it. */
+const NO_TEXELS = new Uint8Array(0);
+
 /** A guest image's rows, each read where it lies: `count` from `from` (`imageRows`). */
 class ImageRows {
     source = /** @type {ImageSource} */ (new Uint8Array(0));
@@ -320,15 +323,18 @@ class ImageRows {
             : source instanceof GuestSpan ? sourceAt(source.guest, source.address + at, rowBytes)
                 : source.subarray(at, at + rowBytes);
     }
+
+    /** Read: nothing of the program's is held till the next image, which may be another run's. */
+    done(){
+        this.source = NO_TEXELS;
+    }
 }
 
-/** Held by no image: what one read into is let go of with it. */
-const NO_TEXELS = new Uint8Array(0);
 /** The one image being read: a load reads thousands, one after another. */
 const imageRead = new ImageRows();
 
 /**
- * A guest image's rows, until the next image's: null when the layout is not one this reads or
+ * A guest image's rows, until they are `done` with: null when the layout is not one this reads or
  * the bytes given fall short of it.
  *
  * @param {ImageSource} source
@@ -469,7 +475,7 @@ export function unpackImage(source, width, height, format, type, unpack, into){
     finally
     {
         unpacking.texels = NO_TEXELS;
-        rows.source = NO_TEXELS;
+        rows.done();
     }
     return texels;
 }

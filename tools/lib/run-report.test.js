@@ -492,8 +492,9 @@ test('the module lives line says what is alive past what is held, and an engine 
         + ' cold 30, moved 2');
     assert.equal(describeCodeRoom({}), 'room for code: not measured');
     assert.equal(describeRounds({ rounds: { slices: 5, calls: 9, regions: 20, stretches: 11,
-        host: 2, asked: { 'x87 top': 1, budget: 4 } } }), 'rounds of 5 slices: in wasm'
-        + ' 20 regions and 11 stretches interpreted, by 9 calls; the host\'s 2; asked for: budget 4, x87 top 1');
+        host: 2, asked: { 'x87 top': 1, budget: 4 } } }), 'rounds of 5 slices: in wasm 20 regions'
+        + ' and 11 stretches interpreted, by 9 calls; the host\'s 2; asked for: budget 4,'
+        + ' x87 top 1');
     assert.equal(describeRounds({}), 'rounds of the slices: not measured');
     assert.deepEqual(describeRegionPace({ regionPace: { slices: 3, instructions: 4e6, ms: 8,
         lost: 0, regions: [

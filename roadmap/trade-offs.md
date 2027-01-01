@@ -54,6 +54,7 @@ every 15 s for 180 s.
 
 | Date | Idea | Gain | Cost | Status | Settled by / revisit when |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | a managed texture the program wrote and let be for two presents goes to the GPU after a frame, 4 MB of them at most, before a draw asks for it (`sendQuiet`, `remote/replay.js`) | Call of Duty 4's first battle frame, a second run with its pipelines kept, one run an arm, by the session that runs the games: 1198 + 156 -> 723 + 138 ms, 184 of it ours | the same pair: the card 436 -> 476 MiB in the battle and 143 -> 318 while the film before it plays; some 450 textures, 31 MB, never drawn; the graphics thread's heap 2 KB a texture held, made sooner (`check-live-heap`) | taken | an iPhone, before it is given there: what no draw has read is let go of first where memory is short. Browser, GPU, driver and power plan: not recorded |
 | 2026-12-24 | an OpenGL ring's lists of indices under 2 KB go with their draw's record each time, none looked for among those the worker keeps | Doom 3, NVIDIA L4, real Chrome, three runs a side by turns, f21755216 against a04cf5b36, a whole level: 26.28 26.42 26.10 -> 27.97 27.20 27.31 frames a second; the worker's own time the same | some 90 KiB a frame more to the graphics worker; `gl-ring-draws.mjs` at 100 indices sends 1010 bytes a draw where it sent 649 | taken | a program whose lists are mostly just under 2 KB |
 
 ## Win32

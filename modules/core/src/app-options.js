@@ -411,8 +411,8 @@
  *           has the feature (BC, or for OpenGL's DXT1 ASTC where there is no BC), and
  *           `maxFrameLatency` is how many frames the device may
  *           still be working on when a present answers (three; zero for no
- *           bound), a bound the run's presenter keeps. `rust` has OpenGL and
- *           Direct3D 9, or the one named, drawn in Rust in the graphics worker.
+ *           bound), a bound the run's presenter keeps. `rust` names what is drawn
+ *           in Rust in the graphics worker; unset, all that can be.
  *           `graphics.presenter` is
  *           the run's presenter -- the canvas, its configured format, the pacer
  *           and the texture the primary is copied into. Absent, one is made
@@ -553,6 +553,9 @@
  *
  * @typedef {Object} RunPacing
  * @property {() => Record<string, number>} [counts]  What the pacing counted, for a report.
+ * @property {ReturnType<typeof import('./host/arrivals.js').createArrivals>} [arrivals]
+ *     Where whoever reads what another thread sent here is called at every turn: a pacing that
+ *     has it goes to the event loop by its clock seldom.
  * @property {(pending: YieldPending) => Promise<void> | null} yield
  *     At every turn boundary: a promise to await before the next turn, or
  *     null to go straight on. `pending` says what the host may have an answer

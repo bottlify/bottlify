@@ -41,8 +41,8 @@ export function sound(answer){
  *
  * @param {CdpEndpoint} cdp @param {number} port  a server's with this folder at `at`
  * @param {string} [at]
- * @returns {Promise<(expression: string) => Promise<any>>} evaluates in it, a promise waited
- *     for; throws what the page threw
+ * @returns {Promise<((expression: string) => Promise<any>) & { sessionId: string }>} evaluates in
+ *     it, a promise waited for; throws what the page threw
  */
 export async function openGatePage(cdp, port, at = '/sandbox/'){
     const path = `${at}shader-gate.html`;
@@ -71,7 +71,7 @@ export async function openGatePage(cdp, port, at = '/sandbox/'){
         }
         await new Promise(done=>setTimeout(done, 100));
     }
-    return evaluate;
+    return Object.assign(evaluate, { sessionId });
 }
 
 /**
@@ -82,7 +82,8 @@ export async function openGatePage(cdp, port, at = '/sandbox/'){
  *
  * @template T
  * @param {(() => void)[]} runners  each on its own: nothing of its file is in reach there
- * @param {(call: Call) => Promise<T>} gate
+ * @param {(call: Call, collect: () => Promise<void>) => Promise<T>} gate  `collect`: the page's
+ *     garbage collected
  * @param {string[]} [argv]
  * @returns {Promise<T>}
  */
@@ -105,6 +106,13 @@ export async function onGatePage(runners, gate, argv = process.argv){
             const given = args.map(arg=>JSON.stringify(arg)).join(', ');
             return JSON.parse(await evaluate(
                 `${name}(${given}).then(r => JSON.stringify(r ?? null))`));
+        }, async()=>{
+            // Twice, a turn apart: what the first let go of may hold more.
+            for (let turn = 0; turn < 2; turn++)
+            {
+                await opened.send('HeapProfiler.collectGarbage', {}, evaluate.sessionId);
+                await evaluate('new Promise(done=>setTimeout(done, 100))');
+            }
         });
     }
     finally

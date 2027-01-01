@@ -56,6 +56,26 @@ as two threads must: the layout words say so, and a wrong one is refused as it i
   worker while it waits for OPFS, WebGPU or a message. There JavaScript waits (`Atomics.waitAsync`)
   and calls in once: "take what has come". It does not carry the records.
 
+### The word a thread sleeps on
+
+Agreed between what sleeps (Cellar's bell) and what decides who runs (the kernel's scheduler):
+
+1. A host's thread sleeps on one word, the count of its own doorbell. No word of a kernel object is
+   slept on: those are data. To wake a thread is to write what it will find, then to ring. Another
+   bell that is a reason to wake rings this one too, so no thread waits on two.
+2. Who sleeps takes the count first, looks at the data then, and sleeps on that count: a ring
+   between the look and the sleep moves it, and the sleep does not begin.
+3. No lock is held over a sleep or a ring. A trap, or a thread's end, lets go of none.
+4. A program's threads lie in rows that one thread writes, the engine's. Another that wakes one
+   leaves its ask in a record of its own and rings; who is woken is decided on the engine's thread.
+5. Asleep in wasm only in a worker, and only with nothing due from the browser: no call that waits
+   for the host, no fetch, nothing posted to the thread. JavaScript asks that before it goes in.
+   On a page's own thread such a sleep is a trap.
+6. What crosses a link rings, so it ends the sleep at once. A sleep has an end, 50 ms or the next
+   deadline, for what does not ring: timers, messages posted past the link.
+7. A deadline is in nanoseconds from now, below zero for none. A wake is no reason: the data are
+   looked at again after each.
+
 ## Memory
 
 - **One memory,** the run's, imported by every module, shared. `d3d9.wasm` still has one of its own,

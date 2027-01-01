@@ -32,6 +32,7 @@
 - **[`opengl-rust-default.md`](opengl-rust-default.md):** what is wanted before OpenGL is drawn in Rust by default and JavaScript's leaves the package: GLSL first (a plan).
 - **[`gpu-buffers.md`](gpu-buffers.md):** a buffer's bytes from the program to the GPU, and one way for the Rust OpenGL and Direct3D 9: no mirror, one upload ring (a plan).
 - **[`one-transport.md`](one-transport.md):** the guest's ring read by the graphics worker, and the engine's own copy of a context let go (a plan).
+- **[`ready-pipelines.md`](ready-pipelines.md):** the pipelines a run of a bottle asked for made again as its next run loads, at the device and so for every renderer (from a second run on; the first is a plan).
 - **[`one-ring-d3d9.md`](one-ring-d3d9.md):** Direct3D 9's ring played once, by the side that draws: what the engine must see of a record, and the steps (a plan).
 - **[`gpu-calls.md`](gpu-calls.md):** one narrow table of GPU calls under Direct3D and OpenGL in Rust, with what JavaScript decides at each draw moved into the cores, for WebGPU now and Metal later (a plan).
 - **[`one-byte-textures.md`](one-byte-textures.md):** Direct3D's L8, A8 and A8L8 in a byte or two on the GPU, where each core has four (a plan).

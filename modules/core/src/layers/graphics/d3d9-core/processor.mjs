@@ -13,13 +13,19 @@ import { DDERR_OUTOFMEMORY } from '../ddraw/constants.js';
 const FILE = /** @type {{ BOTTLIFY_D3D7_CPU?: string }} */ (import.meta).BOTTLIFY_D3D7_CPU
     ?? './processor.wasm';
 
-/** @param {any} guest */
-export async function processor(guest){
-    return makeProcessor(guest, await compiledAt(new URL(FILE, import.meta.url)));
+export async function processor(){
+    return makeProcessor(await compiledAt(new URL(FILE, import.meta.url)));
 }
 
-/** @param {any} guest @param {WebAssembly.Module} module */
-export function makeProcessor(guest, module){
+/**
+ * The program's memory is there for the call that reads it alone: compiled code of a past run keeps
+ * the instance (`internal/relayed.js`), and would keep that memory with it.
+ *
+ * @param {WebAssembly.Module} module
+ */
+export function makeProcessor(module){
+    /** @type {any} */
+    let guest = null;
     const ids = [D3DRS.DIFFUSEMATERIALSOURCE, D3DRS.AMBIENTMATERIALSOURCE,
         D3DRS.SPECULARMATERIALSOURCE, D3DRS.EMISSIVEMATERIALSOURCE];
     const names = ['Diffuse', 'Ambient', 'Specular', 'Emissive'];
@@ -98,10 +104,10 @@ export function makeProcessor(guest, module){
                 invalid = true;
                 return false;
             }
-            verifyGuestRange(guest, first, last - first);
+            verifyGuestRange(memory.from, first, last - first);
             addresses[id] = first;
             steps[id] = step;
-            alias ||= memory.into === guest && first < end && base < last;
+            alias ||= memory.into === memory.from && first < end && base < last;
             return true;
         }
         if (!input(0, 'position', 12))
@@ -208,6 +214,9 @@ export function makeProcessor(guest, module){
         verifyGuestRange(memory.into, base, end - base, 'write');
         output = memory.into;
         fog = fogOf;
+        // One executed in the middle of an execute buffer leaves it its own.
+        const outer = guest;
+        guest = memory.from;
         try
         {
             return core.process(count, +alias, +trailing) ? DDERR_OUTOFMEMORY : D3D_OK;
@@ -215,26 +224,28 @@ export function makeProcessor(guest, module){
         finally
         {
             output = fog = null;
+            guest = outer;
         }
     }
 
     return { process,
-        /** @param {number} address @param {number} at @param {number} stop
+        /** @param {any} from @param {number} address @param {number} at @param {number} stop
          * @param {number} end @param {any} actions */
-        execute(address, at, stop, end, actions){
+        execute(from, address, at, stop, end, actions){
             if (at < 0 || stop < at || end < stop || address < 0 || address + end > 0x100000000)
             {
                 return DDERR_INVALIDPARAMS;
             }
             start = address;
             execute = actions;
+            guest = from;
             try
             {
                 return core.execute(at, stop, end) >>> 0;
             }
             finally
             {
-                execute = null;
+                execute = guest = null;
             }
         },
     };

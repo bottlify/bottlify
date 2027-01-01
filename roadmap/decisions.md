@@ -3528,8 +3528,12 @@ second keeps it, a millisecond does not. It went at first when all were seldom b
 game's main thread that filled one lost it every half minute, a second of slow frames each time,
 while the process's own played the graphics between turns. A thread an affinity mask binds gets its
 own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
-may have one opened for nothing, and the report names it. The share and the count of windows
-(`NEED_RULE`) are chosen and not measured yet. *2026-12-24.*
+may have one opened for nothing, and the report names it. Since 2027-01-01
+a thread that stood so for six tenths of a quarter of a second has one asked for at once: with two
+executors from the start Call of Duty 4's load showed no stop of 4.5 s but two of 1.3 (three runs),
+and several seconds of need were nearly all of it. Nine
+tenths were asked for at first, which no load comes to: of two threads that only compute, one stands
+for 0.77 to 0.82 of the time, the rest being the turns' own. *2026-12-24.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
@@ -3832,3 +3836,21 @@ call, by a word in memory, sees what the memory held before. So does a pointer k
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
+**A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
+renderer in Rust compiles 60 of the 134 shaders of our tests that JavaScript does
+(roadmap/opengl-rust-default.md), and a program of the fixed pipeline or ARB programs wants none of
+them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
+with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
+present, an answer, 64 KB of calls. Until then the worker is not told of the root
+(`graphics/remote/channel.js` `opens`), so nothing waits on the choice.
+
+What is left: a program that looks up every name there is, as GLEW does, is drawn in JavaScript
+whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
+shader the Rust refuses is a loss in the journal. Stands in for the front end of GLSL in Rust, and
+goes when that compiles all JavaScript does. *2027-01-01.*
+
+**A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
+the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
+pixel shader, and the renderer in JavaScript does. The pixel's constants carry the bias in Rust; the
+vertex's have no place for one yet, and no program met so far sets one on the samplers of a vertex
+shader (257 to 260). It stands until the vertex constants carry it. *2027-01-01.*

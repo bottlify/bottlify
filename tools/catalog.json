@@ -1636,6 +1636,15 @@
    "tests": []
   },
   {
+   "path": "tools/gates/past-run-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Is a run's memory let go of once it is over, though V8 compiled its core into code every run shares?",
+   "command": "npm run cdp:past",
+   "tests": []
+  },
+  {
    "path": "tools/gates/tess-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1871,6 +1880,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-block-words.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "One word of a device's block has one owner, in Direct3D's layout and in OpenGL's, and what both run touches only the words both have",
+   "command": "node tools/checks/check-block-words.mjs",
+   "tests": [
+    "tools/checks/check-block-words.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-state-words.mjs",
    "category": "checks",
    "kind": "check",
@@ -1879,6 +1899,17 @@
    "command": "node tools/checks/check-state-words.mjs",
    "tests": [
     "tools/checks/check-state-words.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-wasm-callers.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No function that outlives a run calls the run's wasm itself: Chrome keeps the run's memory for it",
+   "command": "node tools/checks/check-wasm-callers.mjs",
+   "tests": [
+    "tools/checks/check-wasm-callers.test.js"
    ]
   },
   {

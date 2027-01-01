@@ -18,12 +18,15 @@ const MASKS = [undefined, 1, 2, 3, 4, 6];
  *
  * @param {(options: any) => any} schedule  makes the scheduler
  * @param {() => number} draw  numbers from 0 to 1, by a seed
- * @param {{ executors: number, ends: boolean, timed: boolean, turns?: number }} how  `ends`:
+ * @param {{ executors: number, ends: boolean, timed: boolean, turns?: number,
+ *     byNeed?: boolean }} how  `byNeed`: an executor more is opened by need, as in a run; `ends`:
  *     threads end; `timed`: quanta are host time, as in a run, not instructions alone
  * @returns {{ picks: string[], did: Record<string, number>, sched: any }}  whose slice each was,
  *     where, how many could run at it, and each stop; and how often each thing was done
  */
-export function runProgram(schedule, draw, { executors, ends, timed, turns = 400 }){
+export function runProgram(schedule, draw, { executors, ends, timed, turns = 400,
+    byNeed = false })
+{
     const below = (/** @type {number} */ n)=>Math.floor(draw() * n);
     let wall = 0;
     /** @type {string[]} */
@@ -135,7 +138,7 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
     const cpu = { ...oneExecutorCpu, beforeTrap: noteCrossing, stop,
         captureContext: ()=>({ saved: true }), restoreContext(){},
         newContext: (/** @type {any} */ { entry, stackTop })=>({ eip: entry, esp: stackTop }),
-        processors: ()=>executors,
+        processors: ()=>executors, executorsByNeed: ()=>byNeed,
         runSlice: (/** @type {number} */ asked)=>{
             const self = sched.current();
             picks.push(`e0 ${self.name} of ${sched.readyCount()} ${sched.threadReady()}`);

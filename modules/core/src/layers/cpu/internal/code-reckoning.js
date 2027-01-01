@@ -19,7 +19,7 @@ export function createCodeReckoning(){
     const made = new Map();
     let now = 0;
     let sum = 0;
-    /** @param {number} bytes @param {number} born */
+    /** One for every look. @param {number} bytes @param {number} born */
     const add = (bytes, born)=>{
         const age = Math.min(STEPS, now - born);
         sum += bytes * Math.floor(COLD * 100 + (WARM - COLD) * 100 * age / STEPS);

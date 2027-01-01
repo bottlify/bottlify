@@ -14,7 +14,23 @@ import { TextureUsage } from '../webgpu/gpu-flags.js';
  * @param {any} device @param {any} stats @param {any} [onScreen]
  */
 export function frontImages(device, stats, onScreen){
-    const pinned = new Map(), extra = new Map(), spare = new Map();
+    // The pinned are linked frame to frame: a table taken from and put into at each is made anew.
+    /** @type {any} */
+    let pinned = null;
+    /** @param {any} gpu */
+    function pin(gpu){
+        let frame = pinned;
+        while (frame && frame.gpu !== gpu) frame = frame.next;
+        return frame;
+    }
+    /** @param {any} frame */
+    function unpin(frame){
+        let before = pinned;
+        while (before !== frame && before.next !== frame) before = before.next;
+        before === frame ? pinned = frame.next : before.next = frame.next;
+    }
+    // A reserve in use is null under its owner.
+    const extra = new Map(), spare = new Map();
     /** @type {any} */
     let shown = null;
     /** @type {any} */
@@ -45,7 +61,7 @@ export function frontImages(device, stats, onScreen){
         const idle = spare.get(owner);
         if (idle)
         {
-            spare.delete(owner);
+            spare.set(owner, null);
             if (idle.gpu.width === width && idle.gpu.height === height
                 && idle.gpu.format === format)
             {
@@ -71,9 +87,9 @@ export function frontImages(device, stats, onScreen){
         const { owner, saved } = frame;
         if (!saved)
         {
-            pinned.delete(frame.gpu);
+            unpin(frame);
         }
-        else if (!spare.has(owner) && (shown?.owner === owner || extra.has(owner)))
+        else if (!spare.get(owner) && (shown?.owner === owner || extra.has(owner)))
         {
             spare.set(owner, saved);
         }
@@ -83,7 +99,7 @@ export function frontImages(device, stats, onScreen){
         }
         if (spare.has(owner) && shown?.owner !== owner && !extra.has(owner))
         {
-            dispose(spare.get(owner));
+            spare.get(owner) && dispose(spare.get(owner));
             spare.delete(owner);
         }
         // Keep one descriptor only. Never keep its texture or chain alive.
@@ -97,22 +113,16 @@ export function frontImages(device, stats, onScreen){
             return;
         }
         const previous = shown, last = extra.get(owner);
-        let frame = pinned.get(gpu);
+        let frame = pin(gpu);
         if (!frame)
         {
-            if (recycled)
-            {
-                frame = recycled;
-                recycled = null;
-                frame.owner = owner;
-                frame.gpu = gpu;
-            }
-            else
-            {
-                frame = { owner, gpu, saved: null };
-                stats.frontRecords++;
-            }
-            pinned.set(gpu, frame);
+            stats.frontRecords += recycled ? 0 : 1;
+            frame = recycled ?? { owner, gpu, saved: null, next: null };
+            recycled = null;
+            frame.owner = owner;
+            frame.gpu = gpu;
+            frame.next = pinned;
+            pinned = frame;
         }
         if (visible)
         {
@@ -152,7 +162,7 @@ export function frontImages(device, stats, onScreen){
      * @param {any} target
      */
     function shows(target){
-        return pinned.has(target?.gpu);
+        return pin(target?.gpu) !== null;
     }
     /**
      * Whether it did, by a kept copy or by another image under the surface.
@@ -160,12 +170,8 @@ export function frontImages(device, stats, onScreen){
      * @param {any} target @param {any} discard @param {any} commands
      */
     function writing(target, discard, commands){
-        if (!pinned.size || !target)
-        {
-            return false;
-        }
-        const source = target.gpu;
-        const frame = pinned.get(source);
+        const source = target?.gpu;
+        const frame = source && pin(source);
         if (!frame)
         {
             return false;
@@ -191,7 +197,7 @@ export function frontImages(device, stats, onScreen){
             frame.saved = pair;
             stats.frontCopies++;
         }
-        pinned.delete(source);
+        unpin(frame);
         return true;
     }
     /** @param {any} owner */

@@ -806,7 +806,7 @@ pub extern "C" fn vertex_sent() -> *const f64 {
 impl Batch<'_> {
     // At most two aligned blocks per draw (globals, VS, PS). The largest
     // pair is a fully lit fixed fragment and a VS with all aux registers.
-    const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80)
+    const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80 + 16)
         + 2 * fixed::CLIP_WORDS + 2 * 63;
 
     unsafe fn emit_part(&self) {
@@ -1124,7 +1124,7 @@ impl Batch<'_> {
                     let bump = if j > 0 && chain.sources[j - 1] + 1 == i { prev[1] } else { 0 };
                     let at = at + fixed::LIGHTS + planes + j * 12;
                     self.tail[at..at + 12].copy_from_slice(&[
-                        b.samplers[i] & !(1 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
+                        b.samplers[i] & !(3 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
                         if bias.is_finite() { bias.to_bits() } else { 0 },
                         mirror | key(i)?, bump, prev[22], prev[23],
                         prev[7], prev[8], prev[9], prev[10],
@@ -1146,7 +1146,7 @@ impl Batch<'_> {
                 self.numeric.render[60],
                 t[32],
                 sampler[4],
-                b.samplers[first] & !(1 << 29),
+                b.samplers[first] & !(3 << 29),
                 t[11],
                 if b.textures[first] == 0 { 0 } else { textures::lookup(b.textures[first])?.lod },
                 if bias.is_finite() { bias.to_bits() } else { 0 },
@@ -1174,7 +1174,7 @@ impl Batch<'_> {
                     v[32],
                     v[11],
                     sampler[4],
-                    b.samplers[next] & !(1 << 29),
+                    b.samplers[next] & !(3 << 29),
                     v[28],
                     0,
                     if b.textures[next] == 0 { 0 } else { textures::lookup(b.textures[next])?.lod },
@@ -1328,7 +1328,9 @@ impl Batch<'_> {
             let aux = self.stages.ps.aux;
             let bumps = stages::bump_count(aux);
             let registers = words + 4 + stages::aux_words(aux) + 8 * bumps;
-            let size = registers + 8 * self.state.bindings.fog as usize;
+            let biased = self.state.bindings.biased();
+            let fogged = registers + 8 * self.state.bindings.fog as usize;
+            let size = fogged + 16 * biased as usize;
             let before = self.cursor;
             let at = self.reserve(size, 64)?;
             let pos = at - self.base;
@@ -1381,7 +1383,7 @@ impl Batch<'_> {
                     && projection[11] == 0.
                     && projection[15] == 1.;
                 let mode = (rs(FOGTABLEMODE) & 3) | ((affine as u32) << 2);
-                let fog = &mut self.tail[pos + registers..pos + size];
+                let fog = &mut self.tail[pos + registers..pos + fogged];
                 fog[..4].copy_from_slice(&[
                     rs(FOGSTART), rs(FOGEND), rs(FOGDENSITY), (mode as f32).to_bits(),
                 ]);
@@ -1389,6 +1391,11 @@ impl Batch<'_> {
                 fog[4..].copy_from_slice(
                     &[16, 8, 0, 24].map(|i| (((rgb >> i) & 255u32) as f32 / 255.0).to_bits()),
                 );
+            }
+            if biased {
+                for (to, sampler) in self.tail[pos + fogged..pos + size].iter_mut().zip(&self.numeric.samplers) {
+                    *to = if f32::from_bits(sampler[8]).is_finite() { sampler[8] } else { 0 };
+                }
             }
             let at = self.settled(2, before, at);
             self.stages.ps.offset = Some(at * 4);
@@ -2111,6 +2118,9 @@ impl Batch<'_> {
                 let i = targets::sampler_slot(*stage)?;
                 if i <= 1 || (i < 8 && self.stages.ps.id == 0) {
                     self.uniform = None;
+                }
+                if *kind == 8 {
+                    self.stages.ps.offset = None;
                 }
                 self.numeric.samplers[i][*kind as usize] = *value;
                 s.bindings.sampler(*stage, *kind, *value)?

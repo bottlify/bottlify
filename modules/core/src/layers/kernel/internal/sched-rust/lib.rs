@@ -40,6 +40,10 @@ const TAKING: u32 = 10;
 const HELD_LIST: u32 = 12;
 const PASSED_LIST: u32 = 14;
 const BOOSTS: u32 = 16;
+/// Its time in slices by second: the last it had any in and 1, 0 for none, then SECONDS numbers of
+/// 64 bits, a second's at its number's remainder; those not since are of no second of the window.
+const ID: u32 = 17;
+const BUSY: u32 = 18;
 
 /// Of a row's numbers (`threadFields`): when its last slice ended, since when it is ready, what it
 /// used of its quantum, ran since its last wait and runs between two, its instructions a ms, its
@@ -122,8 +126,38 @@ const SOLO_QUANTUM: u32 = STARVATION + 14;
 const TURN_MS: u32 = STARVATION + 16;
 const CLEAR: u32 = STARVATION + 18;
 const HELD_MS: u32 = STARVATION + 20;
-const ENDED: u32 = STARVATION + 22;
-const LAST_RATE: u32 = STARVATION + 24;
+const BEGAN: u32 = STARVATION + 22;
+const FROM: u32 = STARVATION + 24;
+const TO: u32 = STARVATION + 26;
+const ASKED: u32 = STARVATION + 28;
+const LAST_RATE: u32 = STARVATION + 30;
+/// What slices came to, for the report: when the last of any ended and the processor time of all;
+/// their number, and of those past their length, the longest, where it ended and began and whose
+/// (its id and 1, 0 for none); the one of most instructions since the figures were published, and
+/// where it began; by how many others stood ready beside, to three, the time and instructions.
+const LAST_END: u32 = LAST_RATE + 2;
+const CPU_ALL: u32 = LAST_RATE + 4;
+const TURNS: u32 = LAST_RATE + 6;
+const OVERRUNS: u32 = LAST_RATE + 8;
+const WORST: u32 = LAST_RATE + 10;
+const WORST_AT: u32 = LAST_RATE + 12;
+const WORST_FROM: u32 = LAST_RATE + 14;
+const WORST_ON: u32 = LAST_RATE + 16;
+const HEAVIEST: u32 = LAST_RATE + 18;
+const HEAVIEST_FROM: u32 = LAST_RATE + 20;
+const BESIDE_MS: u32 = LAST_RATE + 22;
+const BESIDE_RAN: u32 = BESIDE_MS + 8;
+/// The last turns, written over in turn: the next one's place, then of each its thread's id and
+/// how long it took, when it ended and the time since the one before.
+const RECENT_AT: u32 = BESIDE_RAN + 8;
+const RECENT: u32 = RECENT_AT + 2;
+const RECENT_TURNS: u32 = 256;
+/// The time between slices by second of the last SECONDS, as BUSY of a place.
+const BETWEEN: u32 = RECENT + RECENT_TURNS * 8;
+
+/// The seconds a BUSY keeps, and a slice's length in ms that `ended` tells of.
+const SECONDS: u32 = 10;
+const LONG_MS: f64 = 5.0;
 
 /// The instructions a thread's rate of calls forgets half over, the fewest of a slice cut short by
 /// a deadline, and how many turns of TURN_MS one must be beyond for a turn to take as long.
@@ -663,6 +697,50 @@ pub unsafe extern "C" fn pick(head: u32, at: f64) -> u32 {
     next
 }
 
+/// `next`'s answer where the choice is not the queue's alone: no place begins there.
+const ASK: u32 = 1;
+
+/// The thread to run of all that are ready, as `pick` has it, on `processor` where no other is
+/// open: 0 where none is ready, ASK where a mask keeps one of them from it, or with `asks` more
+/// than one is ready, one of which may have another executor asked for.
+#[no_mangle]
+pub unsafe extern "C" fn next(head: u32, processor: u32, asks: u32, at: f64) -> u32 {
+    let mut ready = 0;
+    let mut one = get(head + LISTS);
+    while one != 0 {
+        if get(one + STATE) == READY {
+            if is(one, MASKED) && get(one + MASK) >> processor & 1 == 0 {
+                offer_none(head);
+                return ASK;
+            }
+            put(one, OFFERED, true);
+            ready += 1;
+        }
+        one = get(one + TAKING + 1);
+    }
+    if asks != 0 && ready > 1 {
+        offer_none(head);
+        return ASK;
+    }
+    if ready == 0 {
+        // Chosen of none, a boost would end a turn early.
+        return 0;
+    }
+    let chosen = pick(head, at);
+    if ready > 1 {
+        offer_none(head);
+    }
+    chosen
+}
+
+unsafe fn offer_none(head: u32) {
+    let mut one = get(head + LISTS);
+    while one != 0 {
+        put(one, OFFERED, false);
+        one = get(one + TAKING + 1);
+    }
+}
+
 /// Of several, the first of the highest rank; one that starved is raised.
 unsafe fn ranked(head: u32, first: u32, at: f64) -> u32 {
     let mut next = first;
@@ -809,12 +887,82 @@ unsafe fn add(at: u32, more: f64) {
     set_number(at, number(at) + more);
 }
 
-/// Its slice took HELD_MS and the last of any ended at ENDED; one that `runs` on and used its
-/// quantum gives way. `away`: it ran on another executor.
-#[no_mangle]
-pub unsafe extern "C" fn ended(head: u32, place: u32, instructions: f64, away: u32, runs: u32) {
+/// `ms` more in a second of a BUSY, those it skipped emptied; one before its window is let go.
+unsafe fn busy(at: u32, second: u32, ms: f64) {
+    let last = get(at);
+    let now = second + 1;
+    if now > last {
+        let from = if last == 0 || now - last > SECONDS { now - least_u(now, SECONDS) } else { last };
+        for empty in from..now {
+            set_number(at + 2 + empty % SECONDS * 2, 0.0);
+        }
+        set(at, now);
+    } else if last - now >= SECONDS {
+        return;
+    }
+    add(at + 2 + second % SECONDS * 2, ms);
+}
+
+fn least_u(one: u32, other: u32) -> u32 {
+    if other < one { other } else { one }
+}
+
+/// A slice of `place` among the machine's, before the thread's own account.
+unsafe fn sum(head: u32, place: u32, instructions: f64, could: u32) {
     let held = number(head + HELD_MS);
-    set_number(cell(place, LAST_RAN), number(head + ENDED));
+    let began = number(head + BEGAN);
+    add(head + TURNS, 1.0);
+    add(head + CPU_ALL, held);
+    add(head + BESIDE_MS + could * 2, held);
+    add(head + BESIDE_RAN + could * 2, instructions);
+    let last = number(head + LAST_END);
+    let ended = began + held;
+    // Slices on several executors overlap: none of that is time between them.
+    let outside = if last == 0.0 || began < last { 0.0 } else { began - last };
+    let at = get(head + RECENT_AT);
+    set(head + RECENT_AT, (at + 1) % RECENT_TURNS);
+    let turn = head + RECENT + at * 8;
+    set_number(turn, get(place + ID) as f64);
+    set_number(turn + 2, held);
+    set_number(turn + 4, ended);
+    set_number(turn + 6, outside);
+    let second = (began / 1000.0) as u32;
+    busy(place + BUSY, second, held);
+    // Only the part of the gap inside the window.
+    let window = (second as f64 - SECONDS as f64 + 1.0) * 1000.0;
+    let since = most(last, window);
+    busy(head + BETWEEN, second, if last == 0.0 || began < since { 0.0 } else { began - since });
+    set_number(head + LAST_END, most(last, ended));
+    if instructions > number(head + HEAVIEST) {
+        set_number(head + HEAVIEST, instructions);
+        set_number(head + HEAVIEST_FROM, number(head + FROM));
+    }
+    if instructions > number(head + ASKED) {
+        add(head + OVERRUNS, 1.0);
+        if instructions > number(head + WORST) {
+            set_number(head + WORST, instructions);
+            set_number(head + WORST_AT, number(head + TO));
+            set_number(head + WORST_FROM, number(head + FROM));
+            set_number(head + WORST_ON, get(place + ID) as f64 + 1.0);
+        }
+    }
+}
+
+/// Its slice began at BEGAN, took HELD_MS, ran from FROM to TO and was given ASKED instructions;
+/// one that `runs` on and used its quantum gives way. `away`: it ran on another executor; `could`:
+/// how many stood ready beside it. Whether it took LONG_MS.
+#[no_mangle]
+pub unsafe extern "C" fn ended(
+    head: u32,
+    place: u32,
+    instructions: f64,
+    away: u32,
+    runs: u32,
+    could: u32,
+) -> u32 {
+    sum(head, place, instructions, could);
+    let held = number(head + HELD_MS);
+    set_number(cell(place, LAST_RAN), number(head + LAST_END));
     add(cell(place, RETIRED), instructions);
     if away != 0 {
         add(cell(place, ELSEWHERE), instructions);
@@ -840,6 +988,7 @@ pub unsafe extern "C" fn ended(head: u32, place: u32, instructions: f64, away: u
     if runs != 0 && number(cell(place, USED)) >= number(head + QUANTUM_MS) {
         give_way(head, place);
     }
+    (held >= LONG_MS) as u32
 }
 
 /// Deadlines, by word of their place: how many are due some time, how many ids there ever were

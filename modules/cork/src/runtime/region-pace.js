@@ -70,16 +70,18 @@ export function createRegionPace(room = KEPT, always = false){
                 interpretedMs, hostMs, instructions, ms, entry: most?.[0].entry ?? -1,
                 own: most?.[1].instructions ?? 0, ownMs: most?.[1].ms ?? 0 };
         },
-        /** @param {any} region  the one it ended in, by its record @param {number} ms
+        /** @param {any} region  the one it ended in, by its record @param {Float64Array} took
+         *     its milliseconds and those of its calls into the host, the guest code they run
+         *     apart: in a place, as a fraction handed over is an object
          * @param {number} instructions @param {number} interpreted @param {number} crossings
-         * @param {number} [hostMs]  of its calls into the host, the guest code they run apart
          * @param {boolean} [inCall]  run by such a call, inside another slice, whose time has it */
-        slice(region, ms, instructions, interpreted, crossings, hostMs = 0, inCall = false){
+        slice(region, took, instructions, interpreted, crossings, inCall = false){
             left -= always ? 0 : 1;
             if (!inCall)
             {
-                spent[HOST] += hostMs;
-                spent[interpreted * 10 >= instructions ? INTERPRETED : TRANSLATED] += ms - hostMs;
+                spent[HOST] += took[1];
+                spent[interpreted * 10 >= instructions ? INTERPRETED : TRANSLATED]
+                    += took[0] - took[1];
             }
             if (region === null || crossings > 0 || instructions <= 0
                 || interpreted * 10 >= instructions)
@@ -98,7 +100,7 @@ export function createRegionPace(room = KEPT, always = false){
             }
             one.slices++;
             one.instructions += instructions;
-            one.ms += ms;
+            one.ms += took[0];
         },
         /**
          * The regions most was run in, and all of the slices together.

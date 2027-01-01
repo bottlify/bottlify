@@ -708,7 +708,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 frameClock = createFrameClock(run);
                 return { ...deviceOptions ? { device: { ...deviceOptions, frameClock } } : {},
                     ...enginePacing({ run, link, turn, concurrency, threaded,
-                        hidden: ()=>hidden, now: clock, cork }) };
+                        hidden: ()=>hidden, now: clock, cork,
+                        networked: Boolean(transport ?? rest.win32?.network) }) };
             };
             /**
              * A layer read as the bundle is, its preload told as its own: the
@@ -1130,6 +1131,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         /** @param {boolean} pageHidden */
         visibility: pageHidden=>{
             hidden = pageHidden;
+            // It may be closing: what the next run is to have is written while there is time.
+            pageHidden && drawingLink?.link.tell('graphics', 'keep', []);
         },
     } };
     // Only start precedes the link. The run request itself always uses it.

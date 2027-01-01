@@ -29,8 +29,10 @@ const MANY = 1100;
  * over what is measured: a table keyed by objects doubles at a size of its own.
  */
 const LIMITS = {
-    texture: { engine: 20000, graphics: 8000 },
-    'locked texture': { engine: 8000, graphics: 6500 },
+    // On the graphics thread with its texture of the GPU, which goes up before a draw asks.
+    // With the ring the core alone keeps it, and the limits go back to 8000 and 6500.
+    texture: { engine: 20000, graphics: 11000 },
+    'locked texture': { engine: 8000, graphics: 9000 },
     // The worker's own heap moves by more than a megabyte between two runs.
     shader: { engine: 5000, graphics: 5000 },
     'drawn shader': { engine: 5500, graphics: 13000 },
