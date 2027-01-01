@@ -1217,7 +1217,9 @@ export function describeRunCache(figures){
         + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'},`
         + ` homes of frames asked of it ${figures.placesAsked === undefined ? 'not measured'
             : `${figures.placesAsked} times, kept ${figures.placesStayed}; held memory weighed`
-                + ` ${figures.heldWeighed} times`},`
+                + ` ${figures.heldWeighed} times, bodies let go of for a home`
+                + ` ${figures.cooledForPlace ?? 'not measured'}`},`
+        + ` ${describeHeld(figures.held)},`
         + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
             : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
                 holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`
@@ -1238,6 +1240,24 @@ export function describeRunCache(figures){
                     || figures.spacesPeakAt === figures.placedBytesPeak ? ''
                     : `, the spaces weighed at ${mib(figures.spacesPeakAt)} MiB`)
                 + describeSpaces(figures.spacesPeak));
+}
+
+/**
+ * The memory held in the cache, which nothing moves: by the first part of its names, the largest
+ * first.
+ *
+ * @param {Record<string, { holds: number, bytes: number, placedBytes: number,
+ *     mostBytes: number }> | undefined} held
+ */
+function describeHeld(held){
+    if (held === undefined)
+    {
+        return 'held memory not measured';
+    }
+    const all = Object.entries(held).sort(([, one], [, other])=>other.mostBytes - one.mostBytes);
+    return `held memory ${all.length === 0 ? 'none' : all.map(([name, one])=>`${name} ${one.holds}`
+        + ` of ${mib(one.bytes)} MiB in ${mib(one.placedBytes)}, at most ${mib(one.mostBytes)}`)
+        .join('; ')}`;
 }
 
 /** What rounding to blocks costs a space: a share of the blocks it holds. */

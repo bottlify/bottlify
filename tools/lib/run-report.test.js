@@ -112,11 +112,17 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
         segmentBytesPeak: 48 * MIB, placedBytes: 20 * MIB, placedBytesPeak: 40 * MIB,
         hot: 3, hotBytes: 20 * MIB, cold: 1, coldBytes: 6 * MIB, written: 1,
         writtenBytes: 6 * MIB, cooled: 1, raised: 2, gone: 4, refusedRoom: 0, refusedLarge: 0,
-        roomAsked: 5, gaveForDemand: 70, placesAsked: 36, placesStayed: 34, heldWeighed: 2 });
+        roomAsked: 5, gaveForDemand: 70, placesAsked: 36, placesStayed: 34, heldWeighed: 2,
+        cooledForPlace: 1, held: {
+            shaders: { holds: 9, bytes: 9 * 4096, placedBytes: MIB, mostBytes: 2 * MIB },
+            uniforms: { holds: 3, bytes: 3 * MIB, placedBytes: 3 * MIB, mostBytes: 5 * MIB } } });
     for (const part of ['budget 160.0 MiB', 'segments 2 (32.0 MiB, at most 48.0)',
         'placed 20.0 MiB (at most 40.0)', 'hot 3', 'cold 1 (6.0 MiB)', 'written 1', 'gone 4',
         'room asked 5', 'pages given to the run\'s memory 70',
-        'homes of frames asked of it 36 times, kept 34; held memory weighed 2 times'])
+        'homes of frames asked of it 36 times, kept 34; held memory weighed 2 times,'
+            + ' bodies let go of for a home 1',
+        'held memory uniforms 3 of 3.0 MiB in 3.0, at most 5.0; shaders 9 of 0.0 MiB in 1.0,'
+            + ' at most 2.0'])
     {
         assert.ok(line.includes(part), `${part} in ${line}`);
     }
