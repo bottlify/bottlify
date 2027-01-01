@@ -925,6 +925,8 @@ export function createScheduler(options){
             return;
         }
         expiringAt[0] = at;
+        // What was posted was so before the time ran out.
+        cpu.takePosts?.();
         // Timers first: one of them may signal an object and wake a waiter,
         // and that wake has to be visible to the selection this turn makes.
         // A timer cancelled from inside another's callback is not fired.
@@ -2214,6 +2216,8 @@ export function createScheduler(options){
         inSlice = true;
         try
         {
+            // Made before this call, by whichever thread.
+            cpu.takePosts?.();
             crossingAs(on.thread, reply);
         }
         finally
@@ -2281,6 +2285,7 @@ export function createScheduler(options){
     const answerExecutors = ()=>{
         if (answering || placed.length === 0)
         {
+            answering || cpu.takePosts?.();
             answeredTurn.ran = null;
             answeredTurn.instructions = 0;
             return answeredTurn;
@@ -2297,6 +2302,7 @@ export function createScheduler(options){
         const from = wallMs[0];
         try
         {
+            cpu.takePosts?.();
             for (let next = 0; next < placed.length;)
             {
                 const on = placed[next];

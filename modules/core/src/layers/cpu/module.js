@@ -15,6 +15,7 @@ import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/e
 import { WORK_WORDS, Word } from './internal/executor-channel.js';
 import { STORE_SPACE } from './internal/store-relay.js';
 import { AWAITED_WORDS, awaitedAnswers } from './internal/awaited-answers.js';
+import { POST_WORDS, openPosts } from './internal/posts.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
 import { placeWords } from '../../system/placed-words.js';
@@ -571,6 +572,7 @@ export function createCpuModule(){
              *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
+             *          posts: ReturnType<typeof openPosts> | null,
              *          awaitedAnswers: ReturnType<typeof awaitedAnswers> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          afterTrap: (() => void) | null,
@@ -638,6 +640,7 @@ export function createCpuModule(){
                 // The routines no slice ends inside, as every other executor reads them:
                 // placed once the process has others.
                 unbroken: null,
+                posts: null,
                 awaitedAnswers: null,
                 beforeTrap: null,
                 afterTrap: null,
@@ -897,10 +900,15 @@ export function createCpuModule(){
             if (settings.executors > 1)
             {
                 state.unbroken = unbrokenTable(placeWords(forLife, UNBROKEN_WORDS));
+                // Off, every call is asked and waited for: what the posts are gated against.
+                state.posts = config?.posts === false ? null
+                    : openPosts(placeWords(forLife, POST_WORDS));
                 state.awaitedAnswers = import.meta.BOTTLIFY_DIAGNOSTICS === false ? null
                     : awaitedAnswers(placeWords(forLife, AWAITED_WORDS));
             }
 
+            const takePosts = ()=>(state.posts !== null && state.posts.waiting()
+                ? state.posts.take() : 0);
             /** @type {(id: number) => void} */
             let dispatch = ()=>{};
 
@@ -1372,6 +1380,7 @@ export function createCpuModule(){
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
                             awaitedAnswers: state.awaitedAnswers?.placed,
+                            posts: state.posts?.placed,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
@@ -1463,6 +1472,8 @@ export function createCpuModule(){
                         return answered;
                     });
                     state.host.onTrap((/** @type {number} */ id)=>{
+                        // What the others posted came before this call (`internal/posts.js`).
+                        takePosts();
                         // The thread ended meanwhile: nobody makes this call any more.
                         const answer = state.beforeTrap?.(true) === null ? undefined
                             : dispatch(id);
@@ -2142,6 +2153,11 @@ export function createCpuModule(){
                             + ' executor\'s alone');
                     }
                 },
+                /** Does what the other executors posted and did not wait for (`posts.js`): how
+                 * many. Before another's call is answered, and before a thread is chosen. */
+                takePosts,
+                /** The calls posted, null where the process runs on this thread alone. */
+                posts: ()=>state.posts,
                 /** What the executors waited long for this thread to answer, by its trap or
                  * `Asked`; null where the process runs on this thread alone. */
                 awaitedAnswers: ()=>state.awaitedAnswers?.rows() ?? null,
@@ -2759,6 +2775,8 @@ export function createCpuModule(){
                 status: 'ready',
                 metrics: {
                     executorsRefused: instance.executorsRefused,
+                    /** Calls left by other executors and done here (`internal/posts.js`). */
+                    posted: instance.posts?.done() ?? 0,
                     executorsLost: instance.executorsLost,
                     executorsUnopened: instance.executorsUnopened,
                     // The pages of those open, and how often there were none for one.

@@ -95,6 +95,7 @@ const SHAPE = {
         executorNeed: 'object',
         executorsAfterMs: 'number',
         fillerBeside: 'boolean',
+        posts: 'boolean',
         stretch: 'boolean',
         outlived: ['object', {
             space: 'function',

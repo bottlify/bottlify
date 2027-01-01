@@ -640,6 +640,11 @@ export function createBridgeModule(){
                 const { id, address } = cpu.registerTrap(
                     name, calleeCleanup(convention, argBytes), { preserveResult });
                 state.dispatcher.place(id, address, library, name, spec);
+                if (spec.posted)
+                {
+                    cpu.posts?.()?.serves(id, spec.posted.kind, spec.posted.handles,
+                        memory.writeU32, spec.handler);
+                }
                 return address;
             };
 
