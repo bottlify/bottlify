@@ -1220,6 +1220,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/call-cost.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What does a call into the host cost a program, and each structure the host reads or writes in it?",
+   "command": "node tools/bench/call-cost.mjs [--calls 400000] [--runs 5] [--bits 32,64] [--dist DIR]",
+   "tests": [],
+   "sample": "IsWindow                        nothing             32-bit   715 (695-916)  64-bit   960 (924-1119)\nIsRectEmpty   stack             reads 4             32-bit   944 (905-1089)  64-bit  1192 (1160-1224)\nSetRectEmpty  stack             writes 4            32-bit  1347 (1064-1645)  64-bit  1480 (1310-1571)\nSetRectEmpty  data              writes 4            32-bit  1154 (1088-1732)  64-bit  1375 (1347-1519)\nIntersectRect stack, data, data reads 8, writes 4   32-bit  1938 (1746-2984)  64-bit  2195 (2123-2536)",
+   "source": "node tools/bench/call-cost.mjs, Node 24.24.0, a 4-core VM at 2.1 GHz with no other work, 2027-01-01",
+   "read": "Nanoseconds a call: the median, the least and the most of the runs. IsWindow of no window touches no memory, so it is the crossing itself; what another function costs over it is its structures. It is one thread on one executor in node: a call in a game, from an executor that waits for the engine, costs ten times that.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/bench/sound-mix.mjs",
    "category": "bench",
    "browser": false,

@@ -1680,6 +1680,9 @@ export function createCpuModule(){
                 fillData: (address, value, length)=>started().fillData(address, value, length),
                 /** @param {number} address @param {number} value  a dword into data */
                 writeU32Data: (address, value)=>started().writeU32Data(address, value),
+                /** @type {import('../../system/port.js').StoreWords} */
+                storeWords: (address, count, a, b, c, d)=>
+                    started().storeWords(address, count, a, b, c, d),
                 /** @param {string} name */
                 readReg32: name=>started().readReg32(name),
                 /**
