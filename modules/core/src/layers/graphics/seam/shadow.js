@@ -2400,9 +2400,11 @@ export function createShadow(deps){
          * device's block for the counters and the ring.
          *
          * @param {ShadowBuffer} buffer
+         * @param {(at: number) => void} [describe]  writes its description at the address given;
+         *     with none the host describes it
          * @returns {number} the block, or 0 when there is no memory for one
          */
-        attachBuffer(buffer){
+        attachBuffer(buffer, describe){
             const existing = blockOf.get(buffer);
             if (existing !== undefined)
             {
@@ -2422,6 +2424,7 @@ export function createShadow(deps){
             guest.set32(block + BUFFER.BASE, buffer.base);
             guest.set32(block + BUFFER.LENGTH, buffer.length);
             guest.set32(block + BUFFER.DEVICE, owner);
+            describe?.(block + BUFFER.DESC);
             blocks.set(block, { buffer, hostLocked: false, free: false });
             // The kind that moves between storages, and that a program holds locked while it
             // draws from it, from its very first lock.
