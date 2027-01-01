@@ -1070,9 +1070,11 @@ export function engineContractProblem(engineModule, url){
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
  * @property {(left: number, jumped: boolean, work: number, stacks: boolean, until: number,
- *     stretches: number) => number} [rounds]  Rounds of a slice made in the tier's module, where
- *     `roundWords` has words for them: a `Round`, and `roundLeft` the exit it stopped at.
+ *     stretches: number, noted: boolean, due: number, putOff: boolean) => number} [rounds]
+ *     Rounds of a slice made in the tier's module, where `roundWords` has words for them: a
+ *     `Round`, and `roundLeft` the exit it stopped at.
  * @property {() => Int32Array | null} [roundWords]  @property {() => ExitRecord} [roundLeft]
+ * @property {() => void} [roundEnded]  told for the region a timed slice ended in
  * @property {(seen: (address: number) => boolean,
  *     place?: { at: number, mask: number } | null) => void} [seenWith]  Whether the
  *     interpreters have jumped to an address: a region is formed of code that ran, the rest

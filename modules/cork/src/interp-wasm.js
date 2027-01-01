@@ -80,17 +80,18 @@ export const Turn = Object.freeze({ TRANSLATED: 0, ALL: 8, LAST: 16, RETIRED: 24
     TURNS: 32 });
 /** Why the rounds of a slice stopped (`run_slice.rs`): the budget is spent; a region left, or the
  * interpreter stopped, for what the host answers; the host is to make the next round itself; so
- * much was interpreted that it is to look at the clock. */
-export const Round = Object.freeze({ SPENT: 0, LEFT: 1, STOPPED: 2, HOST: 3, LOOK: 4 });
+ * much was interpreted that it is to look at the clock; a region left as its budget was spent. */
+export const Round = Object.freeze({ SPENT: 0, LEFT: 1, STOPPED: 2, HOST: 3, LOOK: 4, ENDED: 5 });
 /** What of a round was the host's, of `Round.HOST`, in the order the rounds look. */
 export const HOST_ROUNDS = Object.freeze(['', 'asked to stop', 'stepped', 'stack elsewhere',
     'other code block', 'no table', 'other x87 top', 'no code', 'nothing ran']);
 /** The words the two tell each other then, as they lie past the turns' (`Words` there). */
 export const Rounds = Object.freeze({ MAP: 0, LEFT: 1, RAN: 2, INTERPRETED: 3, UNITS: 4, JUMPED: 5,
     LOOKED: 6, STACKS: 7, TOLD: 8, UNTIL: 9, HOSTED: 10, ENTRY: 11, ANSWER: 12, WENT_ON: 13,
-    WORK: 14, MARK: 15, AT: 16, LAST: 17, STRETCHES: 18, WORDS: 19 });
+    WORK: 14, MARK: 15, AT: 16, LAST: 17, STRETCHES: 18, NOTED: 19, DUE: 20, TARGETS: 21,
+    MET: 23, MISSES: 25, BARE: 26, SPENT: 27, PUT_OFF: 28, WORDS: 29 });
 /** Where an instruction asked about lies, and what it is (`instructionBy`). */
-const INSTRUCTION_AT = TURN_AT + 48 + 80;
+const INSTRUCTION_AT = TURN_AT + 48 + 128;
 /** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
  * eleven a place, 4,096 places). */
 const HOT_STARTS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;

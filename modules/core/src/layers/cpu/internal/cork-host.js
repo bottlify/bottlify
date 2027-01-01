@@ -4944,9 +4944,9 @@ export function createCorkHost(config){
     /** @typedef {ReturnType<typeof newSlice>} Slice */
     /** @type {Slice[]} */
     const slicesUnderWay = [];
-    /** The rounds of every slice: made in wasm, regions entered and stretches interpreted, and the
-     * host's, by why it was asked; and how often wasm was called for them. */
-    const roundsMade = { slices: 0, calls: 0, regions: 0, stretches: 0, host: 0 };
+    /** The rounds of every slice: the stretches interpreted by those made in wasm, and the host's
+     * own, by why it was asked; and how often wasm was called for them. */
+    const roundsMade = { slices: 0, calls: 0, stretches: 0, host: 0 };
     /** @type {Record<string, number>} */
     const roundsAsked = {};
     /** @param {string} why */
@@ -5276,7 +5276,7 @@ export function createCorkHost(config){
      */
     const roundsThere = one=>{
         const loose = looseOnRun();
-        if (loose && runSeen === RUN_AWAY && !stackHeld() || one.jumped && notedSinceFeed)
+        if (loose && runSeen === RUN_AWAY && !stackHeld())
         {
             return roundHere(one, false);
         }
@@ -5286,17 +5286,19 @@ export function createCorkHost(config){
         // Where a candidate waits, back after the feed's spacing, to feed it.
         const until = notedSinceFeed ? FEED_MIN_STEPS : INTERPRET_CHUNK;
         const tierBefore = timings ? tier.entered() : 0;
-        const most = timings || notedSinceFeed ? 1 : STRETCHES;
+        const most = timings ? 1 : STRETCHES;
         const why = /** @type {NonNullable<typeof runtime.rounds>} */ (runtime.rounds)(one.left,
-            one.jumped, one.work, loose, until, most);
+            one.jumped, one.work, loose, until, most, notedSinceFeed,
+            notedSinceFeed ? Math.max(0, FEED_MIN_STEPS - interpretedSoFar() + cells[FED_AT]) : 0,
+            one.putOff);
         roundsMade.calls++;
-        roundsMade.regions += words[Rounds.WENT_ON] + (why === Round.LEFT ? 1 : 0);
         roundsMade.stretches += most - words[Rounds.STRETCHES];
         const stepped = words[Rounds.INTERPRETED];
         one.left = words[Rounds.LEFT];
         one.ran += words[Rounds.RAN] >>> 0;
         one.work = words[Rounds.WORK];
         one.jumped = words[Rounds.JUMPED] !== 0;
+        one.putOff = words[Rounds.PUT_OFF] !== 0;
         one.interpreted += stepped;
         sliceWork += words[Rounds.UNITS] >>> 0;
         wasmRetired += stepped;
@@ -5314,6 +5316,9 @@ export function createCorkHost(config){
         switch (why)
         {
             case Round.SPENT:
+                return true;
+            case Round.ENDED:
+                paces && runtime.roundEnded?.();
                 return true;
             case Round.LEFT:
             {

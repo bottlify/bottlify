@@ -464,9 +464,9 @@ export function describeRounds(cork){
     }
     const asked = Object.entries(made.asked).sort(([, a], [, b])=>Number(b) - Number(a))
         .map(([why, n])=>`${why} ${n}`).join(', ');
-    return `rounds of ${made.slices} slices: in wasm ${made.regions} regions and ${made.stretches
-    } stretches interpreted, by ${made.calls} calls; the host's ${made.host}; asked for: ${
-        asked || 'nothing'}`;
+    return `rounds of ${made.slices} slices: in wasm ${cork.turnsInWasm} regions and`
+        + ` ${made.stretches} stretches interpreted, by ${made.calls} calls; the host's`
+        + ` ${made.host}; asked for: ${asked || 'nothing'}`;
 }
 
 /**

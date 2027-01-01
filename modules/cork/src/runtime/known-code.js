@@ -32,6 +32,24 @@ const IDLE_RUNS = 2;
  * at, and how often one whose bytes are not there yet is looked at again, and when. */
 const AHEAD = 500, LOOKED_AT = 64, LOOKS = 20, AGAIN_MS = 1000;
 
+/** A row put to a list, where there is room for it still.
+ * @param {number[]} words
+ * @param {{ sizeAt: (from: number) => number, get: (at: number) => number }} rows
+ * @param {number} from
+ * @param {number} shape  its second word */
+const take = (words, rows, from, shape)=>{
+    const size = rows.sizeAt(from);
+    if (words.length + size > MOST_WORDS)
+    {
+        return;
+    }
+    words[1]++;
+    for (let i = 0; i < size; i++)
+    {
+        words.push(i === SHAPE ? shape : rows.get(from + i));
+    }
+};
+
 /** @param {object} state  the runtime's state (`state.js`) */
 export function createKnownCode(state){
     const rt = /** @type {import('./state.js').State} */ (state);
@@ -265,28 +283,17 @@ export function createKnownCode(state){
             }
             changed = false;
             const words = [FORMAT, 0];
-            /** @param {ReturnType<typeof createRows>} rows @param {number} from
-             * @param {number} shape */
-            const take = (rows, from, shape)=>{
-                const size = rows.sizeAt(from);
-                if (words.length + size > MOST_WORDS)
-                {
-                    return;
-                }
-                words[1]++;
-                for (let i = 0; i < size; i++)
-                {
-                    words.push(i === SHAPE ? shape : rows.get(from + i));
-                }
-            };
-            met.starts.forEach(from=>take(met, from, met.get(from + SHAPE)));
+            for (const from of met.starts)
+            {
+                take(words, met, from, met.get(from + SHAPE));
+            }
             for (const from of last.starts)
             {
                 const shape = last.get(from + SHAPE);
                 const idle = (shape >>> IDLE_SHIFT & 15) + 1;
                 if (!metKeys.has(keyOf(last.get(from + ENTRY), shape & 15)) && idle <= IDLE_RUNS)
                 {
-                    take(last, from, shape + (1 << IDLE_SHIFT));
+                    take(words, last, from, shape + (1 << IDLE_SHIFT));
                 }
             }
             return new Uint8Array(Uint32Array.from(words).buffer);

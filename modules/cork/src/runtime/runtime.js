@@ -559,6 +559,29 @@ export function createRuntimeBy(emitter, env){
         exit.vector = code >>> 8;
         return exit;
     };
+    /** Where a table's rows lie, for the rounds: a page of an array of its own is not theirs.
+     * @param {Int32Array} words @param {number} at @param {import('./met-rows.js').MetRows} rows */
+    const placeRows = (words, at, { table: { pages: of } })=>{
+        for (let k = 0; k < 2; k++)
+        {
+            words[at + k] = of.length > k && !(of[k].buffer instanceof ArrayBuffer)
+                ? of[k].byteOffset : 0;
+        }
+    };
+    /** What the rounds answered in wasm, counted with the other exits: before these are read. */
+    const foldExits = ()=>{
+        const words = turns?.words;
+        if (words === undefined)
+        {
+            return;
+        }
+        exits.untranslated += words[Rounds.BARE] >>> 0;
+        untranslatedBy.bare += words[Rounds.BARE] >>> 0;
+        exits.budget += words[Rounds.SPENT] >>> 0;
+        words[Rounds.BARE] = 0;
+        words[Rounds.SPENT] = 0;
+    };
+    join(rt, { foldExits });
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
         pages,
@@ -597,6 +620,7 @@ export function createRuntimeBy(emitter, env){
                 profileResetAt = null;
                 resetBlockCounts(view(), layout);
                 // The exits are counted over the same window as the blocks.
+                foldExits();
                 for (const name of /** @type {(keyof typeof exits)[]} */ (Object.keys(exits)))
                 {
                     exits[name] = 0;
@@ -636,14 +660,14 @@ export function createRuntimeBy(emitter, env){
         },
         /**
          * Rounds of a slice made in wasm (`run_slice.rs`), null where they are not: a `Round`, and
-         * what they told in `roundWords`.
-         *
-         * @param {number} left  of the slice's budget @param {boolean} jumped
-         * @param {number} work  the work word as the slice last read it
-         * @param {boolean} stacks  esp is to lie on its thread's stack
-         * @param {number} until  how much may be interpreted @param {number} most  stretches of it
-         */
-        rounds(left, jumped, work, stacks, until, most){
+         * what they told in `roundWords`. `left`: of the budget; `work`: the work word as last
+         * read; `stacks`: esp is to lie on its thread's stack; `until`, `most`: how much may be
+         * interpreted, and in how many stretches; `noted`, `due`: something waits to be
+         * translated, once so much more is; `putOff`: another executor's ask, to the next exit.
+         * @param {number} left @param {boolean} jumped @param {number} work
+         * @param {boolean} stacks @param {number} until @param {number} most
+         * @param {boolean} noted @param {number} due @param {boolean} putOff */
+        rounds(left, jumped, work, stacks, until, most, noted, due, putOff){
             const words = /** @type {Int32Array} */ (turns?.words);
             words[Rounds.MAP] = entries.mapAt();
             words[Rounds.LEFT] = left;
@@ -655,6 +679,12 @@ export function createRuntimeBy(emitter, env){
             words[Rounds.WORK] = work;
             words[Rounds.MARK] = missedBy;
             words[Rounds.STRETCHES] = most;
+            words[Rounds.NOTED] = noted ? 1 : 0;
+            words[Rounds.DUE] = due;
+            words[Rounds.PUT_OFF] = putOff ? 1 : 0;
+            words[Rounds.MISSES] = Math.min(settings.missThreshold * rt.heatWanted(), 2 ** 31 - 1);
+            placeRows(words, Rounds.TARGETS, exitTargets);
+            placeRows(words, Rounds.MET, met);
             heldBefore = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
             const waiting = view().getInt32(depthAt, true);
             try
@@ -662,13 +692,18 @@ export function createRuntimeBy(emitter, env){
                 const why = /** @type {NonNullable<typeof turns>} */ (turns).rounds();
                 missedBy = words[Rounds.MARK];
                 exits.interpreted += words[Rounds.WENT_ON];
-                endedIn = words[Rounds.WENT_ON] > 0 ? null : endedIn;
+                endedIn = null;
                 return why;
             }
             catch (e){
                 view().setInt32(depthAt, waiting, true);
                 throw e;
             }
+        },
+        /** The region the slice's budget ended in, for who times slices (`notePace`). */
+        roundEnded(){
+            endedIn = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
+                view().getUint8(layout.x87Top))) ?? null;
         },
         /** What the rounds tell, null where there are none. */
         roundWords: ()=>(profiling ? null : turns?.words ?? null),

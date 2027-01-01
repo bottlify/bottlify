@@ -719,7 +719,10 @@ export function createDiagnostics(state){
             sumTranslated();
             return translatedMs[0] * 1000 | 0;
         },
-        exits,
+        get exits(){
+            rt.foldExits();
+            return exits;
+        },
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
     const counters = ()=>sliceCounters;
@@ -728,6 +731,7 @@ export function createDiagnostics(state){
      * may ask while the program plays (`diagnostics` has the rest).
      */
     const figures = ()=>{
+        rt.foldExits();
         return {
             regions: rt.regions.size,
             // Addresses that wait for a translation.

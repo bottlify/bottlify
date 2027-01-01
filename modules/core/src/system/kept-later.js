@@ -19,6 +19,7 @@ export function keptLater(keep, now = ()=>performance.now()){
     /** @type {ReturnType<typeof setTimeout> | null} */
     let later = null;
     const wait = ()=>{
+        // cold: once in two and a half seconds
         later = setTimeout(()=>{
             later = null;
             if (now() - cameAt < QUIET_MS && now() - firstAt + QUIET_MS <= KEPT_IN_MS)
@@ -30,6 +31,7 @@ export function keptLater(keep, now = ()=>performance.now()){
         }, QUIET_MS);
         /** @type {any} */ (later).unref?.();
     };
+    // cold: once a run
     return {
         /** More came. */
         came(){
