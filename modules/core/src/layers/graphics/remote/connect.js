@@ -93,7 +93,7 @@ function plainOf(services){
  * @property {() => { roots: number, frames: number, dropped: number,
  *     waits: Record<string, { count: number, ms: number, maxMs: number }>, behind: number[],
  *     readBack: { sent: number, shared: number, asked: number, unused: number, given: number,
- *     touched: number }, lent: Record<string, any>,
+ *     touched: number, near: number }, lent: Record<string, any>,
  *     sent: { batches: number, bytes: number, ms: number, made: number, grown: number,
  *         copied: number, spilled: number, inPlace: number, copiedIn: number, parts: number,
  *         waited: number, waitedMs: number, waitedMost: number, waitedLong: number,
@@ -121,7 +121,8 @@ function plainOf(services){
  *     `readBack`: the bytes the worker wrote into guest memory, sent here to be written or
  *     written in shared memory in place, how often a place there was `asked` for, and how often
  *     one given with the call went `unused`, with the locks `given` with none asked for and of
- *     them those `touched`; `lent`: the unlocked bytes lent to the worker rather than copied, those
+ *     them those `touched`, and the roots held `near` for it; `lent`: the unlocked bytes lent to
+ *     the worker rather than copied, those
  *     taken into the stash first, and the claims that waited; `sent`: the
  *     batches of calls sent to the worker, their bytes (no guest memory: that is lent), the
  *     milliseconds publishing them cost this thread, and the paths their records took
@@ -684,7 +685,7 @@ export function connectGraphicsWorker(options){
     const shares = createShares(order.keep);
     /** @type {ReturnType<typeof createSender>[]} */
     const senders = [];
-    const readBack = { sent: 0, shared: 0, asked: 0, unused: 0, given: 0, touched: 0 };
+    const readBack = { sent: 0, shared: 0, asked: 0, unused: 0, given: 0, touched: 0, near: 0 };
     /**
      * The roots the program let go of whose played side is still catching up, each with its
      * end. One the program has makes 19 MB of the run's memory its own (`placeRings`,
@@ -843,6 +844,7 @@ export function connectGraphicsWorker(options){
                 lending: lending && { at: lending.at, slots: lending.slots,
                     stash: lending.stash, watch: lending.watch, ...tableShape },
                 cache: joined && served ? cachePlace(joined, served) : null }]);
+            let near = false;
             const sender = createSender({
                 rings,
                 run,
@@ -852,7 +854,18 @@ export function connectGraphicsWorker(options){
                     shared: bytes=>{ readBack.shared += bytes; },
                     placeAsked: ()=>{ readBack.asked++; },
                     placeUnused: ()=>{ readBack.unused++; },
-                    lockGiven: ()=>{ readBack.given++; },
+                    lockGiven: ()=>{
+                        // What its locks held the program to, its presents do; where the run
+                        // names a bound, that one.
+                        if (!near && maxFrameLatency === undefined)
+                        {
+                            near = true;
+                            readBack.near++;
+                            sender.near();
+                            link.link.tell('graphics', 'near', [id]);
+                        }
+                        readBack.given++;
+                    },
                     lockTouched: ()=>{ readBack.touched++; },
                     wrote: (address, bytes)=>{
                         readBack.sent += bytes.length;
