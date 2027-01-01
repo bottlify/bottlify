@@ -104,6 +104,10 @@ itself. Two readings:
   allocates (`live.mjs memory holders`, `live.mjs memory watch`).
 
 Raising the heap limit or hiding memory pressure is not a fix; it was measured and moved nothing.
+- **A number past 2^30 handed to a function is an object** in a browser, as a fraction is: 12 bytes
+  each time, unless the function is inlined (Chrome's middle compiler: 0 bytes at 0x3fffffff, 12.0
+  at 0x6f000000). Guest addresses past 1 GB are such numbers, and node, which boxes only past
+  2^31, does not show it. Hand over an index or an offset, or read it where it lies.
 
 ## 5. What the person sees
 

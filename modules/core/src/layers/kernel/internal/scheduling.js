@@ -5,14 +5,18 @@
  */
 
 /**
- * Who of a process's threads runs, where each stands, for how long it runs and what its slice is
- * counted as: decided in Rust (`sched-rust/lib.rs`) over the run's memory. Here is what hands it
- * the threads, which are objects to the rest of the scheduler, and reads its answers.
+ * Who of a process's threads runs, where each stands, for how long it runs and what its slice
+ * is counted as, and what is due when: decided in Rust (`sched-rust/lib.rs`) over the run's
+ * memory. Here is what hands it the threads, which are objects to the rest of the scheduler,
+ * and reads its answers.
  */
 
 import { bufferReaching } from '@bottlify/cellar';
 import { ThreadState, absolutePriority } from './thread-state.js';
-import { CHOICE, FLAG, HEAD, NEXT, PLACE, ROW, schedKernelOf } from './sched-kernel.js';
+import { createRustDeadlines } from './rust-deadlines.js';
+import {
+    CHOICE, FLAG, HEAD, NEXT, PLACE, ROW, closedKernel, schedKernelOf,
+} from './sched-kernel.js';
 import { KeptList } from '../../../system/kept-list.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 
@@ -91,7 +95,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
         }
     }
     const { memory } = run;
-    const kernel = schedKernelOf(memory);
+    let kernel = schedKernelOf(memory);
     /** What the run placed, given back at the end. @type {number[]} */
     const placements = [];
     /** @param {number} count @returns {Uint32Array} */
@@ -100,7 +104,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
         placements.push(at);
         return new Uint32Array(bufferReaching(memory, at + count * 4), at, count).fill(0);
     };
-    const own = placed(HEAD.WORDS);
+    let own = placed(HEAD.WORDS);
     const head = own.byteOffset / 4;
     const fractions = new Float64Array(own.buffer, own.byteOffset, HEAD.WORDS / 2);
     const settings = { STARVATION: starvation, QUANTUM_MS: quantumMs, LEAD_MS: leadMs,
@@ -109,7 +113,6 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
     {
         fractions[CHOICE[/** @type {keyof typeof settings} */ (name)] / 2] = value;
     }
-    const of = fractions.subarray(CHOICE.SLICE / 2, CHOICE.SLICE / 2 + 4);
 
     /** The pieces of places, and by slot who sits there. @type {Uint32Array[]} */
     const pieces = [];
@@ -188,6 +191,10 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             ended.push(thread);
         }
     };
+
+    /** Until when its threads wait, and when its timers fire. */
+    const waits = createRustDeadlines(run);
+    const timers = createRustDeadlines(run);
 
     const queue = {
         /** Those ready or running that no suspension and no host call holds, in order: read in
@@ -313,9 +320,15 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             }
             ended.length = 0;
             byId.clear();
-            own.fill(0);
+            // What is called late answers of no thread and writes nothing (`closedKernel`).
+            kernel = closedKernel(kernel);
+            own = new Uint32Array(HEAD.WORDS); // cold: it ends.
+            // A program that ends in its slice has the slice counted after.
+            slices.of = new Float64Array(slices.of.length); // cold: with it.
             read = false;
             placements.forEach(at=>run.give(at));
+            waits.dispose();
+            timers.dispose();
             placements.length = 0;
         },
     };
@@ -384,9 +397,9 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
 
     const slices = {
         /** Fractions in: one handed over is a number made (`CLEAR`, `HELD`, `ENDED`). */
-        of,
+        of: fractions.subarray(CHOICE.SLICE / 2, CHOICE.SLICE / 2 + 4),
         /** Whether the soonest deadline is far enough for a turn longer than others'. */
-        isClear: ()=>of[CLEAR] > SOLO_CLEAR_MS,
+        isClear: ()=>slices.of[CLEAR] > SOLO_CLEAR_MS,
         /**
          * The instructions its slice is given, by its rate and the soonest deadline.
          * @param {any} thread @param {boolean} solo  nobody is ready beside it
@@ -413,7 +426,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             kernel.ended(head, thread.seat.place, instructions, away ? 1 : 0, runs ? 1 : 0);
         },
     };
-    return { queue, choice, slices };
+    return { queue, choice, slices, waits, timers };
 }
 
 /** @typedef {ReturnType<typeof createScheduling>} Scheduling */

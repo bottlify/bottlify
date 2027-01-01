@@ -52,12 +52,27 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *         => void }} OfSlice
  */
 /**
- * @typedef {OfQueue & OfSlice & { join: OfPlace, to_back: OfPlace, to_front: OfPlace,
+ * @typedef {{ due_open: (of: number, room: number) => void,
+ *     due_grown: (from: number, to: number) => void, due_claim: (of: number) => number,
+ *     due_release: (of: number, id: number) => number,
+ *     due_set: (of: number, id: number, due: number, keeps: number) => number,
+ *     due_remove: (of: number, id: number) => number,
+ *     due_taken: (of: number, now: number) => number,
+ *     due_visit: (of: number, at: number) => number,
+ *     due_back: (of: number, at: number, count: number) => void }} OfDeadlines
+ */
+/**
+ * @typedef {OfQueue & OfSlice & OfDeadlines & { join: OfPlace, to_back: OfPlace, to_front: OfPlace,
  *     had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
  *     pick: (head: number, at: number) => number, ran: OfPlaceAndTime,
  *     outranked: OfPlaceAndTime }} SchedKernel
  */
+
+/** What is called in place of `kernel` by who was closed and gave its memory back: each answers 0
+ * and writes nothing. @param {SchedKernel} kernel @returns {SchedKernel} */
+export const closedKernel = kernel=>/** @type {any} */ (
+    Object.fromEntries(Object.keys(kernel).map(name=>[name, ()=>0]))); // cold: as one closes.
 
 /** @type {WeakMap<object, SchedKernel>} */
 const kernels = new WeakMap();

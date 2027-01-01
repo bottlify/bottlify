@@ -25,7 +25,6 @@ import { NOBODY, signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { CLEAR, ENDED, HELD, createScheduling } from './scheduling.js';
-import { createDeadlines } from '../../../system/deadlines.js';
 import { UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { noteRing } from '../../../system/note-ring.js';
@@ -631,7 +630,7 @@ export function createScheduler(options){
     const threads = [];
     const quantumMs = options.quantumMs ?? 0;
     /** The threads by what a turn asks of them, who of them runs, and its slices. */
-    const { queue, choice, slices } = (options.scheduling ?? createScheduling)({
+    const { queue, choice, slices, waits, timers } = (options.scheduling ?? createScheduling)({
         run: options.run, numbers: threadFields.numbers,
         columns: threadFields.index, clock: guestMs, starvation, quantum,
         soloQuantum, turnMs, quantumMs, leadMs: options.leadMs ?? quantumMs,
@@ -834,7 +833,6 @@ export function createScheduler(options){
      * and the ones passed are taken in order, with no walk over the threads.
      * A thread whose call the host holds has its call's there (`parkUntil`).
      */
-    const waits = createDeadlines();
     /** @type {any[]} */
     const waitingThreads = [];
 
@@ -910,7 +908,6 @@ export function createScheduler(options){
      * milliseconds on; zero means fire once. Both are kept under the timer's
      * id, which is its token.
      */
-    const timers = createDeadlines();
     /** @type {number[]} */
     const timerPeriods = [];
     /** @type {((nextDue: number) => void)[]} */
