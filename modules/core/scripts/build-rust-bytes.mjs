@@ -40,6 +40,10 @@ export const PARTS = Object.freeze({
     passes: { source: 'layers/graphics/d3d10/passes-rust/lib.rs',
         target: 'layers/graphics/d3d10/passes-rust/passes.bytes.js', name: 'PASSES',
         own: ['-Cjump-tables=no'] },
+    // Pin and release resources through their owner's reference export.
+    device10: { source: 'layers/graphics/d3d10/device-rust/lib.rs',
+        target: 'layers/graphics/d3d10/device-rust/device.bytes.js', name: 'DEVICE10', asks: 'reference',
+        own: ['-Cjump-tables=no'] },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     // Keep identical GL exports separate and switch tables out of shared memory.
