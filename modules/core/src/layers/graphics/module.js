@@ -488,7 +488,7 @@ export function createGraphicsModule(){
              * the run's: a given one is attached, never disposed here.
              *
              * @type {{ backend: any, factories: any, created: string[], seam: any,
-             *     indexReads: import('./d3d8/drawn.js').IndexReads,
+             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, glHere: any, blockCompression: any,
              *     bring: (library: string) => Promise<void> | null,
@@ -498,6 +498,8 @@ export function createGraphicsModule(){
             const state = {
                 /** The index ranges looked up for Direct3D 8 and 9 draws. */
                 indexReads: noIndexReads(),
+                /** What the core of Direct3D 10 has not is counted (`d3d10-core/census.mjs`). */
+                census: config?.rust === 'direct3d10-census',
                 remote: null,
                 bring: ()=>null,
                 blockCompression: null,
@@ -2194,6 +2196,8 @@ export function createGraphicsModule(){
                     // Whether Direct3D 8 and 9 draw in the graphics worker, and
                     // how many roots it plays.
                     worker,
+                    ...instance.census ? { d3d10Lacks: lacksLine(
+                        instance.seam.diagnostics()?.direct3d10?.renderer) } : {},
                     // Kept flat, where a report drops the structure above.
                     workerAnswers: worker ? worker.answers : null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:

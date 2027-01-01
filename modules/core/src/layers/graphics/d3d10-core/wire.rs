@@ -42,6 +42,10 @@ impl Request {
         self.at += 1;
         word
     }
+    /// The next word, which is read again.
+    pub fn peek(&self) -> u32 {
+        self.words.get(self.at).copied().unwrap_or(0)
+    }
     /// An address of the program's: its lower half, and its upper.
     pub fn place(&mut self) -> u64 {
         self.word() as u64 | (self.word() as u64) << 32

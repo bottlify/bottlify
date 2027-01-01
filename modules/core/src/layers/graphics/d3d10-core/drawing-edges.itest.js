@@ -320,8 +320,13 @@ test('every format is kept in what the JavaScript keeps it in, or is refused by 
                 make();
                 made++;
                 const { descriptor } = side.gpu.of('createTexture').at(-1);
-                assert.deepEqual([descriptor.format, descriptor.viewFormats], [kept.format,
-                    kept.viewFormats], `${format} bound as ${bind}`);
+                // The JavaScript names the twin of a typeless one alone; a back buffer has one too.
+                const [of, srgb] = kept.format.split(/-(?=srgb$)/);
+                const twins = kept.viewFormats.length > 0 || /^(rgba8unorm|bgra8unorm|bc[1237].*)$/
+                    .test(of) ? [srgb ? of : `${of}-srgb`] : [];
+                assert.deepEqual([descriptor.format, descriptor.viewFormats], [kept.format, twins],
+                    `${format} bound as ${bind}`);
+                assert.ok(kept.viewFormats.every(one=>twins.includes(one)));
             }
         }
     }
@@ -906,6 +911,69 @@ test('a texture is there while a view sees it, and a number given again is not b
     assert.deepEqual(drawn.streams, none.streams);
 });
 
+test('a texture named in sRGB is seen without it, and the other way, as a back buffer', async()=>{
+    for (const [Format, other, name] of /** @type {const} */ ([
+        [DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, DXGI_FORMAT.R8G8B8A8_UNORM, 'rgba8unorm'],
+        [DXGI_FORMAT.R8G8B8A8_UNORM, DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, 'rgba8unorm-srgb'],
+        [DXGI_FORMAT.B8G8R8A8_UNORM_SRGB, DXGI_FORMAT.B8G8R8A8_UNORM, 'bgra8unorm']]))
+    {
+        const side = ready();
+        const whole = described(Format, 0x28);
+        const before = side.gpu.count('createTexture');
+        side.texture(OTHER, 'back', whole);
+        side.target(SLICES, { of: OTHER, depth: false, whole, desc: { Format: other,
+            ViewDimension: 4, MipSlice: 0 } });
+        play(side, record('OMSetRenderTargets', 1, 0, SLICES), TRIANGLE);
+        const drawn = (await side.frame()).find((/** @type {any} */ one)=>one.draw);
+        assert.ok(JSON.stringify(drawn.targets).includes(`${name}"`)
+            || JSON.stringify(drawn.targets).includes(`${name}:`), JSON.stringify(drawn.targets));
+        // One texture, and no copies between two.
+        assert.equal(side.gpu.count('createTexture'), before + 1);
+        assert.equal(side.gpu.count('copyTextureToBuffer'), 0);
+        assert.deepEqual(side.gpu.errors, []);
+    }
+});
+
+test('a texture first seen as another format than it was guessed is made in that, and no second',
+    async()=>{
+        const side = ready();
+        const { drawing, gpu } = side;
+        const whole = described(DXGI_FORMAT.R32_TYPELESS, 0x28, 32);
+        const [image, uint, float] = [drawing.name(), drawing.name(), drawing.name()];
+        const from = gpu.calls.length;
+        const made = ()=>gpu.calls.slice(from).filter((/** @type {any} */ { op })=>
+            op === 'createTexture').map((/** @type {any} */ { descriptor })=>descriptor.format);
+        const gone = ()=>gpu.count('destroyTexture');
+        const seen = (/** @type {number} */ number, /** @type {number} */ Format)=>
+            side.target(number, { of: image, depth: false, whole, desc: { Format, ViewDimension: 4,
+                MipSlice: 0 } });
+        side.texture(image, 'cast', whole);
+        seen(uint, DXGI_FORMAT.R32_UINT);
+        const clear = (/** @type {number} */ view)=>play(side, record('ClearRenderTargetView',
+            view, bits(1), bits(0), bits(0), bits(0)));
+        clear(uint);
+        await side.frame();
+        await side.frame();
+        assert.deepEqual([made(), gone()], [['r32float', 'r32uint'], 1]);
+        // Written, it is as it is: another format is beside it. Cleared whole, nothing is carried.
+        seen(float, DXGI_FORMAT.R32_FLOAT);
+        clear(float);
+        await side.frame();
+        assert.deepEqual(made(), ['r32float', 'r32uint', 'r32float']);
+        assert.equal(gpu.count('copyTextureToBuffer'), 0);
+        // Let go of, both are there while a view sees either, and go with the last.
+        [image, uint].forEach(drawing.letGo);
+        clear(float);
+        await side.frame();
+        await side.frame();
+        assert.equal(gone(), 1);
+        drawing.letGo(float);
+        await side.frame();
+        await side.frame();
+        assert.equal(gone(), 3);
+        assert.deepEqual(gpu.errors, []);
+    });
+
 test('a depth texture comes back as the words of its format, read as the JavaScript reads it',
     async()=>{
         const F = DXGI_FORMAT;
@@ -1047,11 +1115,14 @@ test('what the core cannot draw stops it, by name', ()=>{
             play(side, record('GSSetShader', OTHER), TRIANGLE);
         }],
         [/tessellator/, side=>play(side, record('IASetPrimitiveTopology', 35), TRIANGLE)],
+        // A GPU carries no samples by way of a buffer.
         [new RegExp('a view as DXGI format 42 of a texture of DXGI format 39 kept in r32float, '
-            + 'bound as 0x8, samples 1; 8x8x1, levels 1'), side=>{
-            side.texture(OTHER, 'cast', described(DXGI_FORMAT.R32_TYPELESS, 8));
-            side.view(VIEW, { of: OTHER, whole: null, desc: { Format: DXGI_FORMAT.R32_UINT,
-                ViewDimension: 4, MostDetailedMip: 0, MipLevels: 1 } });
+            + 'bound as 0x28, samples 4; 8x8x1, levels 1'), side=>{
+            side.texture(OTHER, 'cast', { ...described(DXGI_FORMAT.R32_TYPELESS, 0x28, 8),
+                SampleDesc: { Count: 4, Quality: 0 } });
+            [DXGI_FORMAT.R32_FLOAT, DXGI_FORMAT.R32_UINT].forEach((Format, at)=>
+                side.view(VIEW + at, { of: OTHER, whole: null, desc: { Format, ViewDimension: 6,
+                    MostDetailedMip: 0, MipLevels: 1 } }));
         }],
         [/begins inside a word; 4 bytes at 2 of \d+/, side=>
             side.update(STREAM, 2, new Uint8Array(4))],

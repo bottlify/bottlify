@@ -28,6 +28,7 @@ mod heap;
 mod instructions;
 #[path = "../shader-core/ir.rs"]
 mod ir;
+mod kin;
 mod library;
 mod link;
 mod making;
@@ -140,6 +141,11 @@ pub extern "C" fn forget(at: u32) {
 #[no_mangle]
 pub extern "C" fn let_go(number: u32) {
     device().let_go(number);
+}
+/// One let go of that is there yet, as a view sees it or it is bound, is the program's again.
+#[no_mangle]
+pub extern "C" fn take_back(number: u32) {
+    device().take_back(number);
 }
 /// The room's bytes into a buffer.
 #[no_mangle]

@@ -6897,7 +6897,9 @@ export function createRenderer(services){
                 if (target?.twin)
                 {
                     twinUses.add(target.backing, target.twin, { mip: target.mipLevel,
-                        levels: 1, first: target.layer, count: 1 }, true, true);
+                        levels: 1, first: target.layer, count: 1 }, true,
+                    // Of a volume's level it clears one slice.
+                    target.backing.made.dimension !== '3d');
                 }
             }
             if (CLEARED[0])
@@ -7116,7 +7118,8 @@ export function createRenderer(services){
                         if (target?.twin)
                         {
                             twinUses.add(backing, target.twin, { mip: view.range.mip, levels: 1,
-                                first: layer, count: 1 }, true, true);
+                                first: layer, count: 1 }, true,
+                            backing.made.dimension !== '3d');
                         }
                         return target;
                     }, target=>{

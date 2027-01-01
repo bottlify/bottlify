@@ -148,13 +148,12 @@ export function createLive(module, options, eleven, cannot = stops){
         drawing.make(kind, number, ...parts);
         object.drawnAs = number;
         // The swap chain's are there while it has them, whoever else does.
-        object.drawnGone = object.backBufferIndex === undefined ? gone : null;
+        [object.drawnGone, object.drawnAgain] = object.backBufferIndex === undefined
+            ? [gone, again] : [null, null];
     };
-    /** @param {any} object */
-    const gone = object=>{
-        drawing.letGo(object.drawnAs);
-        object.drawnAs = 0;
-    };
+    const gone = (/** @type {any} */ object)=>drawing.letGo(object.drawnAs);
+    /** It is there yet: what gave it to the program holds it. */
+    const again = (/** @type {any} */ object)=>drawing.takeBack(object.drawnAs);
 
     // --- what the program maps ---
 

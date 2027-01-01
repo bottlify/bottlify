@@ -8,7 +8,7 @@
 //! the draws: by the GPU, out of the program's memory and back into it.
 use crate::blits::{Level, Way};
 use crate::device::{Device, Held};
-use crate::objects::Object;
+use crate::objects::{Object, Range};
 use crate::returns::What;
 use crate::said::{cannot, lacks};
 use crate::staged::{From, Landing, Lines, Staged};
@@ -150,6 +150,7 @@ impl Device {
         }
     }
     fn put_texels(&mut self, number: u32, part: &Part, [pitch, slice]: [u32; 2], bytes: &[u8]) {
+        self.reach_part(number, part, true);
         let Object::Image(image) = &mut self.objects[number as usize].object else { return };
         if image.samples > 1 {
             self.said.lose("bytes a program gives a multisampled texture are not uploaded: a GPU \
@@ -271,6 +272,10 @@ impl Device {
         let Some(copied) = textures::copied((source, from.1, from.2), (image, to.1, to.2)) else {
             return;
         };
+        self.reach_part(from.0, &copied.from, false);
+        self.reach_part(to.0, &copied.to, true);
+        let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
+            &self.objects[to.0 as usize].object) else { return };
         let place = |image: &textures::Image, part: &textures::Part| Place { texture: image.gpu,
             level: part.level, x: part.corner[0], y: part.corner[1], z: part.corner[2],
             aspect: Aspect::All };
@@ -294,6 +299,13 @@ impl Device {
         }
         self.touch(from.0);
         self.touch(to.0);
+    }
+    /// The same of a part of a texture, as `reach`.
+    fn reach_part(&mut self, number: u32, part: &Part, writes: bool) {
+        let Object::Image(image) = &self.objects[number as usize].object else { return };
+        let all = [image.side(part.level, 0), image.side(part.level, 1), image.depth(part.level)];
+        let whole = (0..3).all(|at| part.size[at] >= all[at]);
+        self.reach(number, &Range::one(part.level, part.corner[2]), writes, writes && whole);
     }
     pub fn copy_all(&mut self, to: u32, from: u32) {
         let count = match &self.objects[from as usize].object {
@@ -391,11 +403,15 @@ impl Device {
                 image.sides()));
             return;
         }
+        let (first, count) = view.of.layers;
+        let (top, levels) = view.of.levels;
+        self.reach(view.from, &Range { levels: (top, 1), ..view.of }, false, false);
+        self.reach(view.from, &Range { levels: (top + 1, levels - 1), ..view.of }, true, true);
+        let Object::Image(image) = &self.objects[view.from as usize].object else { return };
         self.frame.settle(image.serial, &mut self.said);
         let way = if image.volume { Way::MipOfVolume } else { Way::Mip };
-        let (first, count) = view.of.layers;
         for layer in first..first + count {
-            for level in view.of.levels.0 + 1..view.of.levels.0 + view.of.levels.1 {
+            for level in top + 1..top + levels {
                 self.blits.draw(way, (image, Level { level: level - 1, layer, format,
                         aspect: Aspect::All }),
                     (image, Level { level, layer, format, aspect: Aspect::All }),
@@ -413,12 +429,16 @@ impl Device {
             self.said.lose(&format!("a resolve as {} is not made", Format::NAMES[format as usize]));
             return;
         }
+        let [level, layer] = [to.1 % image.levels, to.1 / image.levels];
+        self.reach(to.0, &Range::one(level, layer), true, true);
+        let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
+            &self.objects[to.0 as usize].object) else { return };
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
         }
         self.blits.draw(Way::Resolve, (source, Level { level: 0, layer: from.1 / source.levels,
-            format, aspect: Aspect::All }), (image, Level { level: to.1 % image.levels, layer: to.1 / image.levels,
-            format, aspect: Aspect::All }), (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
+            format, aspect: Aspect::All }), (image, Level { level, layer, format,
+            aspect: Aspect::All }), (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
         self.touch(from.0);
         self.touch(to.0);
     }
@@ -463,6 +483,7 @@ impl Device {
     }
     /// A part of a texture into the program's memory, once the frame is drawn.
     fn bring(&mut self, from: (u32, &Part), to: (u32, &Part)) {
+        self.reach_part(from.0, from.1, false);
         let Object::Image(image) = &self.objects[from.0 as usize].object else { return };
         let Kept { held, edge, made, .. } = image.kept;
         let Part { level, corner: [x, y, z], size } = *from.1;
@@ -517,6 +538,7 @@ impl Device {
     /// The same of texels into a part of a texture.
     fn fill_texels(&mut self, from: u32, lines: Lines, to: u32, part: &Part) {
         self.read_late(from);
+        self.reach_part(to, part, true);
         let Object::Image(image) = &self.objects[to as usize].object else { return };
         if image.kept.depth() {
             lacks(&format!("bytes on their way back written into a depth texture of {}; {}",
