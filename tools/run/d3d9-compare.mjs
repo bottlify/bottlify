@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-/** node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] [--software] */
+/** node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--software] */
 import { build } from 'esbuild';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -15,10 +15,9 @@ import { unexpected } from '../lib/known-differences.mjs';
 
 const legacy = process.argv.includes('--legacy');
 const page = legacy ? './d3d87-page.mjs' : './d3d9-page.mjs';
-const batchSubmits = process.argv.includes('--batch-submits');
 /** On a machine with no card: slower many times. */
 const software = process.argv.includes('--software');
-const run = "import('/compare.js').then(m=>m.run(" + batchSubmits + '))';
+const run = "import('/compare.js').then(m=>m.run())";
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
     external: ['node:fs/promises'],
     entryPoints: [fileURLToPath(new URL(page, import.meta.url))] });
@@ -109,7 +108,7 @@ async function chrome(url){
     {
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     }
-    return { adapter: browser.adapter, batchSubmits, ...result.value };
+    return { adapter: browser.adapter, ...result.value };
 }
 try
 {

@@ -863,7 +863,7 @@ test('direct StretchRect uses the Rust copy and blit paths after COM validation'
     const rust =
         createProbeSync({ ...gpu, createSampler: (/** @type {any} */ value)=>value }, wasm, edge,
             edge,
-            { batchSubmits: true, comBindings: true });
+            { comBindings: true });
     resources(device, services.guest, rust, {});
     const /** @type {any} */ a = {}, /** @type {any} */ b = {};
     assert.equal(device.CreateRenderTarget(edge, edge, D3DFMT.A8R8G8B8, false, a), 0);
@@ -905,7 +905,7 @@ test('resolve object IDs into the current Wasm view across real memory growth', 
 });
 
 test('deferred submits keep the two runs until a flush', ()=>{
-    const rust = createProbeSync(recordingDevice(), wasm, edge, edge, { batchSubmits: true });
+    const rust = createProbeSync(recordingDevice(), wasm, edge, edge);
     for (const scene of scenes.filter(s=>['gradient', 'perspective'].includes(s.name)))
     {
         rust.input.set(scene.bytes);
@@ -1541,6 +1541,7 @@ test('a complete mirror only suppresses repeat checks of the same physical slot 
     assert.equal(run(...setup, bind, draw, next, rename(8192), draw, next,
         rename(4096), draw), 10);
     assert.deepEqual(checks.splice(0), [4096, 8192]);
+    rust.flush();
     assert.equal(rust.stats.bufferWrites, 2);
     dirty = false;
     assert.equal(run(next, draw), 2);

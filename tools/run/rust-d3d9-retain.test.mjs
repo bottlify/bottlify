@@ -41,13 +41,13 @@ function setup(t){
         gpuDevice: { ...gpu.device, queue: gpu.queue, createSampler: services.createSampler } };
 }
 
-/** @param {import('node:test').TestContext} t @param {boolean} batchSubmits */
-function fixture(t, batchSubmits, backBufferCount = 1){
+/** @param {import('node:test').TestContext} t */
+function fixture(t, backBufferCount = 1){
     const { gpu, services, gpuDevice } = setup(t);
     const factory = rustFactory(services,
         (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
             /** @type {any} */ settings)=>
-            createProbeSync(device, wasm, w, h, { ...settings, batchSubmits }), ()=>{});
+            createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
     /** @type {any} */
     const out = {};
@@ -80,82 +80,79 @@ function helpers(d, services){
         paint: (/** @type {any} */ color)=>ok(d.Clear(0, null, 1, color, 1, 0)),
     };
 }
-for (const batch of [false, true])
-{
-    test('Front retention recycles one texture with no copies on full Clear, batch='+batch,
-        async t=>{
-            const { d, services, gpu, stats }=fixture(t, batch);
-            const { paint, check }=helpers(d, services);
-            paint(red);
-            ok(d.Present());
-            await check(red);
-            assert.equal(stats.frontBytes, 0);
-            for (let i=0;i<32;i++)
-            {
-                paint(i%2 ? red : green);
-                await check(i%2 ? green : red);
-                ok(d.Present());
-            }
-            assert.equal(stats.frontAllocations, 1);
-            assert.equal(stats.frontRotations, 32);
-            assert.equal(stats.frontRecords, 2);
-            assert.equal(stats.frontCopies, 0);
-            assert.equal(stats.frontBytes, 256);
-            paint(blue);
-            ok(d.Present(false));
-            await check(red);
-            ok(d.Reset({ ...PARAMETERS }));
-            await check(0);
-            assert.equal(stats.frontBytes, 0);
-            assert.deepEqual(gpu.errors, []);
-        });
-    test('Front retention follows the image through flips without allocating, batch='+batch,
-        async t=>{
-            const { d, services, gpu, stats }=fixture(t, batch, 2);
-            const { paint, check }=helpers(d, services);
-            paint(red);
-            ok(d.Present());
-            paint(green);
-            await check(red);
-            ok(d.Present());
-            paint(blue);
-            await check(green);
-            assert.equal(stats.frontAllocations, 0);
-            /** @type {any} */
-            const held={};
-            ok(d.GetBackBuffer(0, 1, 0, held));
-            ok(d.SetRenderTarget(0, held.surface));
-            paint(blue);
-            await check(green);
-            assert.equal(stats.frontRotations, 1);
-            held.surface.release();
-            assert.deepEqual(gpu.errors, []);
-        });
-    test('Shown and hidden versions coexist and retire on chain release, batch='+batch, async t=>{
-        const { d, services, gpu, stats }=fixture(t, batch);
+test('Front retention recycles one texture with no copies on full Clear',
+    async t=>{
+        const { d, services, gpu, stats }=fixture(t);
         const { paint, check }=helpers(d, services);
-        const /** @type {any} */ back={}, /** @type {any} */ extra={}, /** @type {any} */ a={};
-        ok(d.GetRenderTarget(0, back));
-        ok(d.CreateAdditionalSwapChain({ ...PARAMETERS, windowed: true }, extra));
-        const chain=extra.swapChain;
-        ok(chain.GetBackBuffer(0, 0, a));
-        ok(d.SetRenderTarget(0, a.surface));
         paint(red);
-        ok(chain.Present());
-        paint(green);
-        ok(chain.Present(false));
-        paint(blue);
-        await check(green, chain);
+        ok(d.Present());
         await check(red);
-        assert.equal(stats.frontBytes, 512);
-        ok(chain.Present());
-        await check(blue);
-        assert.equal(stats.frontBytes, 256);
-        ok(d.SetRenderTarget(0, back.surface));
-        a.surface.release();
-        chain.release();
         assert.equal(stats.frontBytes, 0);
-        back.surface.release();
+        for (let i=0;i<32;i++)
+        {
+            paint(i%2 ? red : green);
+            await check(i%2 ? green : red);
+            ok(d.Present());
+        }
+        assert.equal(stats.frontAllocations, 1);
+        assert.equal(stats.frontRotations, 32);
+        assert.equal(stats.frontRecords, 2);
+        assert.equal(stats.frontCopies, 0);
+        assert.equal(stats.frontBytes, 256);
+        paint(blue);
+        ok(d.Present(false));
+        await check(red);
+        ok(d.Reset({ ...PARAMETERS }));
+        await check(0);
+        assert.equal(stats.frontBytes, 0);
         assert.deepEqual(gpu.errors, []);
     });
-}
+test('Front retention follows the image through flips without allocating',
+    async t=>{
+        const { d, services, gpu, stats }=fixture(t, 2);
+        const { paint, check }=helpers(d, services);
+        paint(red);
+        ok(d.Present());
+        paint(green);
+        await check(red);
+        ok(d.Present());
+        paint(blue);
+        await check(green);
+        assert.equal(stats.frontAllocations, 0);
+        /** @type {any} */
+        const held={};
+        ok(d.GetBackBuffer(0, 1, 0, held));
+        ok(d.SetRenderTarget(0, held.surface));
+        paint(blue);
+        await check(green);
+        assert.equal(stats.frontRotations, 1);
+        held.surface.release();
+        assert.deepEqual(gpu.errors, []);
+    });
+test('Shown and hidden versions coexist and retire on chain release', async t=>{
+    const { d, services, gpu, stats }=fixture(t);
+    const { paint, check }=helpers(d, services);
+    const /** @type {any} */ back={}, /** @type {any} */ extra={}, /** @type {any} */ a={};
+    ok(d.GetRenderTarget(0, back));
+    ok(d.CreateAdditionalSwapChain({ ...PARAMETERS, windowed: true }, extra));
+    const chain=extra.swapChain;
+    ok(chain.GetBackBuffer(0, 0, a));
+    ok(d.SetRenderTarget(0, a.surface));
+    paint(red);
+    ok(chain.Present());
+    paint(green);
+    ok(chain.Present(false));
+    paint(blue);
+    await check(green, chain);
+    await check(red);
+    assert.equal(stats.frontBytes, 512);
+    ok(chain.Present());
+    await check(blue);
+    assert.equal(stats.frontBytes, 256);
+    ok(d.SetRenderTarget(0, back.surface));
+    a.surface.release();
+    chain.release();
+    assert.equal(stats.frontBytes, 0);
+    back.surface.release();
+    assert.deepEqual(gpu.errors, []);
+});

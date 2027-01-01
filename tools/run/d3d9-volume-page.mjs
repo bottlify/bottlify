@@ -18,8 +18,8 @@ import { withRecordedVertices } from '../../modules/core/src/layers/graphics/d3d
 import { playRust,
     rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 
-/** @param {any} batchSubmits @param {any} reference */
-export async function run(batchSubmits, reference,){
+/** @param {any} reference */
+export async function run(reference,){
     const errors = [], results = [];
     addEventListener('securitypolicyviolation', e=>errors.push(e.violatedDirective));
     const binary = await (await fetch('/d3d9-record.wasm')).arrayBuffer();
@@ -57,7 +57,7 @@ export async function run(batchSubmits, reference,){
                 (/** @type {any} */ d, /** @type {number} */ w, /** @type {number} */ h,
                     /** @type {any} */ settings)=>
                 {
-                    probe = createProbeSync(d, module, w, h, { ...settings, batchSubmits });
+                    probe = createProbeSync(d, module, w, h, settings);
                     probe.processVertices = ()=>{ throw new Error('Second vertex calculation'); };
                     return probe;
                 }, (/** @type {any} */ event)=>{
@@ -76,7 +76,7 @@ export async function run(batchSubmits, reference,){
             : rustFactory(options,
                 (/** @type {any} */ d, /** @type {number} */ w, /** @type {number} */ h,
                     /** @type {any} */ settings)=>
-                    createProbeSync(d, module, w, h, { ...settings, batchSubmits }), ()=>{});
+                    createProbeSync(d, module, w, h, settings), ()=>{});
     const referenceRoot =
         reference ? createDirect3D9({ ...options, watchWrites: undefined }) : null;
     const tests = reference ? [['js', referenceRoot, options.guest]] :

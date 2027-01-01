@@ -50,7 +50,6 @@ export function attach(services, create, device, p, seven){
         readDepth: !!seven,
         autoDepth: Boolean(p.enableAutoDepthStencil),
         autoDepthFormat: p.autoDepthStencilFormat,
-        batchSubmits: true,
         storeCount: services.storeCount,
         readBuffer: memory.readBuffer,
         readTexture: (/** @type {number} */ id, /** @type {number} */ level, face = 0,

@@ -24,7 +24,7 @@ function probeWith(recorded){
     const gpu = createFakeDevice();
     let told = 0;
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: recorded, batchSubmits: true, undrawn: ()=>{
+        { recordedPackets: recorded, undrawn: ()=>{
             told++;
         } });
     probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, 1);
@@ -82,7 +82,7 @@ const TWO_STREAMS = new Uint8Array(Uint32Array.of(
 function named({ primitive, count, indices, base = 0, wide = false, wire = false, colours = 0 }){
     const gpu = createFakeDevice();
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: true, batchSubmits: true });
+        { recordedPackets: true });
     const stride = colours ? 12 : 16;
     const fill = (/** @type {number} */ id, /** @type {ArrayBuffer} */ bytes)=>{
         probe.lock(id, 0, bytes.byteLength, 0).set(new Uint8Array(bytes));

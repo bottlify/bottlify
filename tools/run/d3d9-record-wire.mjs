@@ -71,7 +71,7 @@ const played = jsMode ? playedDirect3D(s=>{
         borrower: shared.borrower },
     (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
         /** @type {any} */ settings)=>
-        (probe = createProbeSync(device, wasm, w, h, { ...settings, batchSubmits: false })),
+        (probe = createProbeSync(device, wasm, w, h, settings)),
     ()=>{});
 const held = process.argv.includes('--held');
 const { sender, pump, close } =

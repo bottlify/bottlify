@@ -69,8 +69,7 @@ function probe(t){
     const { gpu } = machine({});
     const wasm = new WebAssembly.Module(readFileSync(new URL(
         '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
-    const rust = createProbeSync({ ...gpu.device, queue: gpu.queue }, wasm, edge, edge,
-        { batchSubmits: true });
+    const rust = createProbeSync({ ...gpu.device, queue: gpu.queue }, wasm, edge, edge);
     t.after(()=>rust.destroy());
     /** @param {...any} commands */
     function run(...commands){

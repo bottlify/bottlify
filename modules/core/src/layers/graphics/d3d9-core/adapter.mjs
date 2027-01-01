@@ -230,11 +230,8 @@ export function createProbeSync(device, compiledModule, width, height,
     // Runs can share an encoder and an upload. Each run gets disjoint
     // offsets until submission. A new write to a consumed vertex/index
     // buffer must stay behind every draw that uses the previous contents.
-    /** @type {any} */
-    const packed = options.batchSubmits ? new Uint8Array(ownedBuffer(UPLOADS,
-        input.byteLength * 2)) : null;
-    /** @type {any} */
-    const packedWords = packed && new Uint32Array(packed.buffer);
+    const packed = new Uint8Array(ownedBuffer(UPLOADS, input.byteLength * 2));
+    const packedWords = new Uint32Array(packed.buffer);
     /**
      * Small uniforms and vertex updates arrive dozens of times a frame.
      * Preserve all bits, including NaNs, without allocating a view per packet.
@@ -405,7 +402,7 @@ export function createProbeSync(device, compiledModule, width, height,
     // Unused space at the end of the packed upload gathers what a program appends to two buffers
     // in turn, its vertices and its indices, into a write of each. It is copied at the write, as
     // the CPU mirror may change again.
-    const scratch = packed ? Math.max(0, packed.length - 2 * LANE) : 0;
+    const scratch = Math.max(0, packed.length - 2 * LANE);
     const lanes = [scratch, scratch + LANE].map(at=>({ at, slot: 0, offset: 0, bytes: 0 }));
     let turn = 0;
     /** @param {typeof lanes[number]} lane */
@@ -461,7 +458,7 @@ export function createProbeSync(device, compiledModule, width, height,
             }
             drain('a write past an arena');
         }
-        else if (packed && free && used <= scratch && bytes <= LANE)
+        else if (free && used <= scratch && bytes <= LANE)
         {
             append(slot, offset, ptr, bytes);
             return 0;
@@ -479,7 +476,7 @@ export function createProbeSync(device, compiledModule, width, height,
             {
                 // Past what a submit may copy: vertices are updated between two
                 // passes, indices, which no kept draw may see written, by a submit.
-                if (packed && !(usages[slot] & BufferUsage.INDEX)
+                if (!(usages[slot] & BufferUsage.INDEX)
                     && roomFor(bytes))
                 {
                     finishPass('vertices written past the room for copies');
@@ -532,7 +529,7 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     function stageTexels(to, source, shape, size, rowBytes, rows){
         const row = (rowBytes + 255) & ~255, layers = size[2] ?? 1, bytes = row * rows * layers;
-        const fits = packed && ((used + 255) & ~255) + bytes <= packed.length;
+        const fits = ((used + 255) & ~255) + bytes <= packed.length;
         const own = fits ? null : device.createBuffer({ label: 'texels', size: bytes,
             usage: BufferUsage.COPY_SRC, mappedAtCreation: true });
         const at = own ? 0 : (used + 255) & ~255;
@@ -541,7 +538,7 @@ export function createProbeSync(device, compiledModule, width, height,
             writeAppends();
         }
         const room =
-            own ? new Uint8Array(own.getMappedRange()) : /** @type {Uint8Array} */ (packed);
+            own ? new Uint8Array(own.getMappedRange()) : packed;
         const pitch = shape.bytesPerRow, slice = pitch * (shape.rowsPerImage ?? rows);
         const begin = shape.offset ?? 0;
         // A layer whole and its rows then moved apart, from the last: a view of each was most of
@@ -909,28 +906,21 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             uploadDirectVertices();
         }
-        if (packed)
+        // Preserve alignment of every dynamic uniform, including for
+        // UP data which may start in the middle of a 256-byte block.
+        let dst = used + ((offset - used) & 255);
+        if (dst + bytes > packed.length)
         {
-            // Preserve alignment of every dynamic uniform, including for
-            // UP data which may start in the middle of a 256-byte block.
-            let dst = used + ((offset - used) & 255);
-            if (dst + bytes > packed.length)
-            {
-                nextArena();
-                dst = offset & 255;
-            }
-            if (dst + bytes > scratch)
-            {
-                writeAppends();
-            }
-            baseOffset = dst - offset;
-            pack(ptr, bytes, dst);
-            used = dst + bytes;
-            return;
+            nextArena();
+            dst = offset & 255;
         }
-        device.queue.writeBuffer(arena, offset, core.memory.buffer, ptr, bytes);
-        stats.uploads++;
-        stats.bytes += bytes;
+        if (dst + bytes > scratch)
+        {
+            writeAppends();
+        }
+        baseOffset = dst - offset;
+        pack(ptr, bytes, dst);
+        used = dst + bytes;
     }
     const cover = new Map();
     /** @param {number} w @param {number} h @param {number} kind @param {number} slot */
@@ -1542,26 +1532,23 @@ export function createProbeSync(device, compiledModule, width, height,
     function draw(key, stride, startVertex, index, type, count, uniform, vx, vy, vw, vh,
         near, far, x, y, w, h, vs, ps, ptr, pixelOffset, vb, ib, first, base)
     {
-        if (packed)
+        if (vb)
         {
-            if (vb)
-            {
-                consumed[vb] = serial;
-            }
-            else
-            {
-                startVertex += baseOffset;
-            }
-            if (ib)
-            {
-                consumed[ib] = serial;
-            }
-            else if (type)
-            {
-                index += baseOffset;
-            }
-            pixelOffset += baseOffset;
+            consumed[vb] = serial;
         }
+        else
+        {
+            startVertex += baseOffset;
+        }
+        if (ib)
+        {
+            consumed[ib] = serial;
+        }
+        else if (type)
+        {
+            index += baseOffset;
+        }
+        pixelOffset += baseOffset;
         const at = ptr >>> 2;
         const targets = bindings(at);
         if (!targets.z && !targets.colors.length)
@@ -1744,10 +1731,6 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     /** Why a pass does not go on over the next run, in a report's words. */
     function whyNotOn(){
-        if (!packed)
-        {
-            return 'a submit for every run';
-        }
         if (active?.copies)
         {
             return 'targets of unequal sizes';
@@ -1762,7 +1745,7 @@ export function createProbeSync(device, compiledModule, width, height,
         // A pass goes on over the runs of calls, as every pass begun costs a tiled GPU the load
         // and the store of its targets. Arena offsets stay disjoint until submission; what
         // changes, reads, copies or lets go of a target ends the pass itself.
-        if (packed && pass && active && !active.copies && !directUp
+        if (pass && active && !active.copies && !directUp
             && !queries.full() && !(managed && state[managed]))
         {
             return;
@@ -1782,7 +1765,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         // One submit a frame: what must see the pixels, a full arena and a
         // write to something the kept draws read each ask for theirs.
-        if (!packed || queries.full())
+        if (queries.full())
         {
             drain('a run\'s end');
         }

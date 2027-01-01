@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-/** node tools/run/d3d9-retain-compare.mjs [--safari=PORT] [--batch-submits] */
+/** node tools/run/d3d9-retain-compare.mjs [--safari=PORT] */
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
@@ -13,8 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 
-const batchSubmits = process.argv.includes('--batch-submits');
-const run = "import('/compare.js').then(m=>m.run(" + batchSubmits + '))';
+const run = "import('/compare.js').then(m=>m.run())";
 const baseline = process.argv.find(arg=>arg.startsWith('--baseline='));
 const page = baseline ? './d3d9-retain-perf.mjs' : './d3d9-retain-page.mjs';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
@@ -128,7 +127,7 @@ async function chrome(url){
     {
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     }
-    return { adapter: browser.adapter, batchSubmits, ...result.value };
+    return { adapter: browser.adapter, ...result.value };
 }
 try
 {

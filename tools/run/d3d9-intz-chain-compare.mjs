@@ -5,7 +5,7 @@
  */
 
 /**
- * node tools/run/d3d9-intz-chain-compare.mjs [--safari=PORT] [--batch-submits] [--post]
+ * node tools/run/d3d9-intz-chain-compare.mjs [--safari=PORT] [--post]
  * [--feedback] [--oracle] [--sequence] [--js] [--check]
  */
 import { build } from 'esbuild';
@@ -15,10 +15,9 @@ import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 
-const batchSubmits = process.argv.includes('--batch-submits');
 const run =
     "import('/compare.js').then(m=>m.run("
-        + [batchSubmits, process.argv.includes('--js'), process.argv.includes('--post'),
+        + [process.argv.includes('--js'), process.argv.includes('--post'),
             process.argv.includes('--feedback'), process.argv.includes('--oracle'),
             process.argv.includes('--sequence')].join(',') + '))';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
@@ -125,7 +124,7 @@ async function chrome(url){
     {
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     }
-    return { adapter: browser.adapter, batchSubmits, ...result.value };
+    return { adapter: browser.adapter, ...result.value };
 }
 try
 {

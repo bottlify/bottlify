@@ -30,7 +30,7 @@ function fixture(t){
     const factory = rustFactory(services,
         (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
             /** @type {any} */ settings)=>
-            createProbeSync(device, wasm, w, h, { ...settings, batchSubmits: false }), ()=>{});
+            createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
     /** @type {any} */
     const out = {};

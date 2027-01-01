@@ -53,7 +53,7 @@
    "kind": "instrument",
    "browser": true,
    "question": "Does the Rust Direct3D 9 draw the same bytes as the JavaScript device, scene by scene?",
-   "command": "node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] [--software]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs",
+   "command": "node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--software]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs",
    "tests": [
     "tools/run/d3d9-core.test.mjs",
     "tools/run/rust-d3d9-ati.test.mjs",

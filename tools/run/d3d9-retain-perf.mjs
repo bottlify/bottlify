@@ -12,10 +12,10 @@ import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-cor
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 import { portOver } from '../../modules/core/src/layers/memory/pointers.fixture.js';
 /**
- * @param {any} gpu @param {WebAssembly.Module} module @param {any} batchSubmits
+ * @param {any} gpu @param {WebAssembly.Module} module
  * @param {any} buffers @param {any} metrics
  */
-export function create(gpu, module, batchSubmits, buffers, metrics){
+export function create(gpu, module, buffers, metrics){
     const w = 1280, h = 720;
     const backend = createBackend({ device: gpu, queue: gpu.queue, scratches: testScratch,
         presentTo: ()=>{}, now: ()=>performance.now() });
@@ -33,7 +33,7 @@ export function create(gpu, module, batchSubmits, buffers, metrics){
         rustFactory(options,
             (/** @type {any} */ d, /** @type {number} */ x, /** @type {number} */ y,
                 /** @type {any} */ settings)=>
-                createProbeSync(d, module, x, y, { ...settings, batchSubmits }), ()=>{});
+                createProbeSync(d, module, x, y, settings), ()=>{});
     /** @type {any} */
     const out = {};
     if (factory.make(options).CreateDevice(config, out))
@@ -87,8 +87,7 @@ export function create(gpu, module, batchSubmits, buffers, metrics){
     return { measure, close };
 }
 
-/** @param {any} batchSubmits */
-export async function run(batchSubmits){
+export async function run(){
     const adapter = await navigator.gpu.requestAdapter();
     const gpu = await adapter.requestDevice({ requiredLimits: gpuLimitsOf(adapter) });
     const errors = [], results = [], samples = [];
@@ -120,8 +119,8 @@ export async function run(batchSubmits){
     for (const [buffers, kind] of [[1, 'idle'], [1, 'clear'], [2, 'clear'], [1, 'partial']])
     {
         const pair =
-            [baseline.create(gpu, module, batchSubmits, buffers, m),
-                create(gpu, module, batchSubmits, buffers, m)];
+            [baseline.create(gpu, module, buffers, m),
+                create(gpu, module, buffers, m)];
         for (const x of pair) await x.measure(20, kind);
         for (let k = 0;k<7;k++)
         {

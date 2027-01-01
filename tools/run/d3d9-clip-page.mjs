@@ -144,7 +144,7 @@ function compare(scene, expected, actual){
     return row;
 }
 
-export async function run(batchSubmits = false){
+export async function run(){
     const adapter = await navigator.gpu.requestAdapter();
     // The game's raised limits cover interstage locations above the
     // portable default, including DEPTH at location 22 in Shader Model 3.
@@ -163,8 +163,7 @@ export async function run(batchSubmits = false){
     const results = [];
     const wasm = await (await fetch('/d3d9.wasm')).arrayBuffer();
     gpu.pushErrorScope('validation');
-    const rust = createProbeSync(gpu, await WebAssembly.compile(wasm), edge, height,
-        { batchSubmits });
+    const rust = createProbeSync(gpu, await WebAssembly.compile(wasm), edge, height);
     const { js, scenes } = reference(gpu, rust);
     const gallery = document.createElement('canvas');
     gallery.width = edge * 6;

@@ -93,10 +93,10 @@ From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-2
 
 ### Does the Rust Direct3D 9 draw the same bytes as the JavaScript device, scene by scene?
 
-[`run/d3d9-compare.mjs`](run/d3d9-compare.mjs): `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] [--software]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs`
+[`run/d3d9-compare.mjs`](run/d3d9-compare.mjs): `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--software]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--batch-submits] [--software]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs` and put what it prints here.
+machine's data. Run `node tools/run/d3d9-compare.mjs [--safari=PORT] [--preview=out.png] [--software]; one subject alone: node tools/run/d3d9-<subject>-compare.mjs; without a browser: node --test tools/run/d3d9-core.test.mjs tools/run/rust-d3d9-*.test.mjs` and put what it prints here.
 
 ### Where does a recorded Direct3D 9 frame part between the JavaScript device and the Rust one?
 

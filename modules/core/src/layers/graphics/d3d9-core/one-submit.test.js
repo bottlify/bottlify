@@ -31,7 +31,7 @@ const record = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
 test('runs with writes between them to what they read are one submit, after its uploads', ()=>{
     const gpu = createFakeDevice();
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: true, batchSubmits: true });
+        { recordedPackets: true });
     /** @param {number[]} objects @param {number[][]} calls */
     const play = (objects, ...calls)=>{
         const words = Uint32Array.from(calls.flat());
@@ -90,7 +90,7 @@ test('texels a kept draw\'s texture is written with follow it, past the arena\'s
         return encoder;
     };
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: true, batchSubmits: true, readTexture: ()=>({
+        { recordedPackets: true, readTexture: ()=>({
             bytes: new Uint8Array(EDGE * EDGE * 4).fill(++filled), pitch: EDGE * 4 }) });
     const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
         const words = Uint32Array.from(calls.flat());
@@ -135,7 +135,7 @@ test('a buffer with storages to spare has the GPU\'s memory for those in use, an
     /** The first byte each draw's buffer has as its submit goes. @type {number[]} */
     const read = [];
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: true, batchSubmits: true });
+        { recordedPackets: true });
     const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
         const words = Uint32Array.from(calls.flat());
         probe.input.set(new Uint8Array(words.buffer));
@@ -175,7 +175,7 @@ for (const left of ['discarded', 'let go of'])
         const gpu = createFakeDevice();
         const LENGTH = 96, STORAGES = [0x1000, 0x2000];
         const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-            { recordedPackets: true, batchSubmits: true });
+            { recordedPackets: true });
         const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
             const words = Uint32Array.from(calls.flat());
             probe.input.set(new Uint8Array(words.buffer));
@@ -240,7 +240,7 @@ test('runs of calls into the same targets are one pass, whatever the targets are
     {
         const gpu = createFakeDevice();
         const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), SIZE, SIZE,
-            { recordedPackets: true, batchSubmits: true });
+            { recordedPackets: true });
         const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
             const words = Uint32Array.from(calls.flat());
             probe.input.set(new Uint8Array(words.buffer));
@@ -274,7 +274,7 @@ test('runs of calls into the same targets are one pass, whatever the targets are
 test('a report says what ended each pass, and what images a device holds and still reads', ()=>{
     const gpu = createFakeDevice();
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: true, batchSubmits: true });
+        { recordedPackets: true });
     const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
         const words = Uint32Array.from(calls.flat());
         probe.input.set(new Uint8Array(words.buffer));
@@ -323,7 +323,7 @@ test('a report says what ended each pass, and what images a device holds and sti
 test('bytes of a buffer let go of before anything was drawn from it go nowhere', ()=>{
     const gpu = createFakeDevice();
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: true, batchSubmits: true });
+        { recordedPackets: true });
     for (const [length, value] of [[960, 1], [96, 2]])
     {
         probe.createVertexBuffer(BUFFER, length, 0, POSITION_COLOUR, MANAGED);
@@ -349,7 +349,7 @@ test('a target read back goes in one submit with what was drawn into it', async(
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{}, now: ()=>0 });
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: true, batchSubmits: true });
+        { recordedPackets: true });
     for (const colour of [0xff102030, 0xff405060])
     {
         const words = Uint32Array.from(record('Clear', 0, 0, 1, colour, 0, 0));
@@ -369,7 +369,7 @@ test('draws with more vertices and constants than one arena holds are one submit
     + ' reading its own', ()=>{
     const gpu = createFakeDevice();
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-        { recordedPackets: true, batchSubmits: true });
+        { recordedPackets: true });
     const STRIDE = 16, VERTICES = 960, DRAWS = 330;
     const play = (/** @type {number[][]} */ ...calls)=>{
         const words = Uint32Array.from(calls.flat());
@@ -467,7 +467,7 @@ test('an occlusion query counts the draws between its begin and its end, whateve
         };
         const gpu = createFakeDevice({ occlusionSamples: samples });
         const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-            { recordedPackets: true, batchSubmits: true });
+            { recordedPackets: true });
         const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
             const words = Uint32Array.from(calls.flat());
             probe.input.set(new Uint8Array(words.buffer));
@@ -547,7 +547,7 @@ const reading = (indexed, length)=>{
     };
     const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
         // With a reader, as a played device has: a batch then uploads what its draws read.
-        { recordedPackets: true, batchSubmits: true, readBuffer: ()=>null });
+        { recordedPackets: true, readBuffer: ()=>null });
     // Every index of a byte up to 15 twice names a vertex of it.
     probe.createVertexBuffer(BUFFER, 1 << 16, 0, POSITION_COLOUR, MANAGED);
     probe.lock(BUFFER, 0, 1 << 16, 0).fill(1);
@@ -686,7 +686,7 @@ test('of a texture just the texels handed over go to the GPU, in as few writes a
             };
             const gpu = createFakeDevice();
             const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-                { recordedPackets: true, batchSubmits: true, readTexture: ()=>({ base: BASE,
+                { recordedPackets: true, readTexture: ()=>({ base: BASE,
                     pitch: EDGE * 4, slicePitch: EDGE * EDGE * 4, loans: { handed, guest },
                     reuse: (/** @type {number} */ length)=>new Uint8Array(length) }) });
             probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
@@ -739,7 +739,7 @@ for (const [kind, flags] of /** @type {[string, number][]} */ ([['hardware', 0x4
             };
             const gpu = createFakeDevice();
             const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-                { recordedPackets: true, batchSubmits: true, vertexProcessing: flags });
+                { recordedPackets: true, vertexProcessing: flags });
             const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
                 const words = Uint32Array.from(calls.flat());
                 probe.input.set(new Uint8Array(words.buffer));
@@ -810,7 +810,7 @@ test('a write over c255 and c256 is seen by the next draw of the run in either m
     {
         const gpu = createFakeDevice();
         const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
-            { recordedPackets: true, batchSubmits: true, vertexProcessing: 0x80 });
+            { recordedPackets: true, vertexProcessing: 0x80 });
         probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
         probe.lock(BUFFER, 0, 96, 0).fill(0);
         probe.unlock(BUFFER);

@@ -94,8 +94,7 @@ import { recordedDirect3D,
 import { withRecordedVertices } from '../../modules/core/src/layers/graphics/d3d9-core/live/record-vertices.mjs';
 import { playRust } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 
-/** @param {any} batchSubmits */
-export async function run(batchSubmits){
+export async function run(){
     const errors = [], results = [];
     addEventListener('securitypolicyviolation', e=>errors.push(e.violatedDirective));
     const binary = await (await fetch('/d3d9-record.wasm')).arrayBuffer();
@@ -127,7 +126,7 @@ export async function run(batchSubmits){
             (/** @type {any} */ d, /** @type {number} */ w, /** @type {number} */ h,
             /** @type {any} */ settings)=>
             {
-                probe = createProbeSync(d, module, w, h, { ...settings, batchSubmits });
+                probe = createProbeSync(d, module, w, h, settings);
                 probe.processVertices = ()=>{ throw new Error('Second vertex calculation'); };
                 return probe;
             }, ()=>{});

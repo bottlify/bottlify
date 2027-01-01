@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-/** node tools/run/d3d9-vol-edge-compare.mjs [--safari=PORT] [--batch-submits] */
+/** node tools/run/d3d9-vol-edge-compare.mjs [--safari=PORT] */
 import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -12,10 +12,9 @@ import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 
-const batchSubmits = process.argv.includes('--batch-submits');
 const run =
     "import('/compare.js').then(m=>m.run("
-        + [batchSubmits, process.argv.includes('--js')].join(',') + '))';
+        + [process.argv.includes('--js')].join(',') + '))';
 const bundle = await build({ bundle: true, format: 'esm', platform: 'browser', write: false,
     external: ['node:fs/promises'],
     entryPoints: [fileURLToPath(new URL('./d3d9-vol-edge-page.mjs', import.meta.url))] });
@@ -120,7 +119,7 @@ async function chrome(url){
     {
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     }
-    return { adapter: browser.adapter, batchSubmits, ...result.value };
+    return { adapter: browser.adapter, ...result.value };
 }
 try
 {
