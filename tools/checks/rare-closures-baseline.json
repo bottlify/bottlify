@@ -846,9 +846,6 @@
   "surfacesFor",
   "uploadWaiting"
  ],
- "modules/core/src/layers/graphics/opengl/matrix.js": [
-  "a list to set variables from"
- ],
  "modules/core/src/layers/graphics/opengl/pipeline.js": [
   "flatten"
  ],
@@ -1075,9 +1072,6 @@
   "an empty default of commandCode",
   "an empty default of touchedFirst"
  ],
- "modules/core/src/layers/graphics/seam/routines/proof.js": [
-  "an empty default of proofCode"
- ],
  "modules/core/src/layers/graphics/seam/shader-validator.js": [
   "Instruction",
   "tell"
@@ -1120,8 +1114,7 @@
   "vkGetPhysicalDeviceMemoryProperties"
  ],
  "modules/core/src/layers/graphics/webgpu/backend.js": [
-  "(anonymous)",
-  "an empty default of beginFrame"
+  "(anonymous)"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/changed.js": [
   "an empty default of changedSpans"
@@ -2104,7 +2097,6 @@
  "modules/core/src/process/bundle-mount.js": [
   "(anonymous)",
   "an empty default of (anonymous)",
-  "an empty default of send",
   "bring",
   "expectIndex"
  ],
