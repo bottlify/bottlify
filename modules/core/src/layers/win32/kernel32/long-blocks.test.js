@@ -209,6 +209,22 @@ both('blocks of one size asked for over and over are laid down several at a time
     assert.deepEqual(w.allocator.owned(w.heap), []);
 });
 
+both('the host takes no block off a shelf, and what it frees lies on none', w=>{
+    for (const size of [6000, 30_720, 100_000])
+    {
+        const freed = w.allocator.allocate(size, { owner: w.heap });
+        assert.equal(w.call('free', [freed]).handed, false, 'on its shelf');
+        // A surface's pixels, say, whose pages are watched: no block the guest may hand out.
+        const pixels = w.allocator.allocate(size, { owner: w.heap });
+        assert.notEqual(pixels, freed);
+        assert.equal(w.allocator.block(freed), null, 'where it was');
+        assert.deepEqual(w.call('malloc', [size]), { eax: freed, handed: false });
+        assert.ok(w.allocator.free(pixels));
+        assert.equal(w.backend.block(pixels), null, 'the arena\'s at once');
+        assert.notEqual(w.call('malloc', [size]).eax, pixels);
+    }
+});
+
 both('room the shelves hold is the arena\'s where no other is left', w=>{
     const size = 0x90000;
     /** As many as the arena has room for. */
