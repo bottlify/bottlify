@@ -1,7 +1,7 @@
 # Files in Rust
 
-The path API and shared directory tree are off by default. Only differential gates call
-them today. Enabling the filesystem as a whole belongs to integration.
+Paths, the shared tree, open files and contiguous resident transfers are off by default.
+Only differential gates call them. Enabling the filesystem as a whole belongs to integration.
 
 ## Calling it
 
@@ -122,8 +122,9 @@ even if Cellar reuses both places and the volume issues the same ticket. Repeate
 disposal does nothing. Discard the volume descriptor when the owner releases it.
 
 The tree has a fixed slot budget including its root. `tree_bytes(slots)` gives the
-exact allocation (44 bytes plus 572 per slot). Each slot includes room for a 255-unit
-name. Slots return to a free list. A directory's children form a treap ordered by
+exact allocation. In this version it is 1080 bytes plus 580 per node and 1116 per
+handle row. Each node includes room for a 255-unit name. Slots return to a free
+list. A directory's children form a treap ordered by
 folded UTF-16. Paths are assembled from parent links. A file number is independent
 of a slot and survives a move. The root is 5, others start at 64 on first request and
 are never recycled. A separate chained index resolves numbers.
@@ -142,10 +143,10 @@ are operation, argument, modified milliseconds low/high, file size low/high, A, 
 output. Each span is address low/high, count and resident prefix. A and B count UTF-16
 units, output counts **32-bit words**. Use zeros for unused values. Callers must pin
 stable inputs and exclusively writable output for the whole call. No span can touch
-the tree or the caller's private area and the output must not overlap input. The
+the tree or any attached workspace and the output must not overlap input. The
 `NEED_A`, `NEED_B` and `NEED_OUT` protocol is the same as for paths, using four bytes
-per missing output word. Retry with the missing prefix supplied. All refusals leave
-both the output and the tree unchanged.
+per missing output word. Retry with the missing prefix supplied. Refusals leave
+the tree and output unchanged, except for the guest I/O count described below.
 
 A is a resolved volume-relative path with backslashes, no drive or leading separator.
 The empty path means root. Resolve devices and dot steps first. Literal trailing
@@ -184,21 +185,134 @@ zero from unset), `ENTRY_MS` (two words), `ENTRY_LENGTH` (units without NUL) and
 `ENTRY_PATH` (case-preserving path, NUL, zero padding). The compiled exports supply
 the offsets. Advance by `ENTRY_PATH + 1 + floor(length / 2)` words.
 
+## Open files
+
+The same `tree.call` and the same volume lock cover all calls below. Two attachments
+can use one handle. Detaching a worker leaves its opens alive. Close the handles
+before disposing the volume. Up to 256 simultaneous attachments register their work
+areas in the header. Each attachment and the owner expose `handles`, read once from
+`handle_capacity(slots)`. This is the slot count clamped to 16 through 4096.
+There are that many places each for handle aliases, open descriptions and locks.
+Exhaustion returns `NO_ROOM` before any create, truncation or other change.
+
+The result of an open is a positive, volume-local token for the kernel handle table
+to retain. Its low 12 bits after subtracting one select a row. A generation prevents
+reuse of a closed token. A row retires after 524287 issues. Tokens are separate from
+guest HANDLE values and the tree's file numbers. Independent opens have independent
+positions. Duplicates share one position, sharing agreement and delete-on-close flag.
+The granted mask and lock ownership belong to each alias. The final close drops the
+sharing agreement. The guest kernel owns numbering, protection from close and inheritance.
+
+Use the existing arguments in this order, with zeros in unused fields.
+
+```js
+const token = tree.call(k.OPEN_FILE, desired, msLow, msHigh, disposition, share,
+    pathLow, pathHigh, units, units, flagsLow, flagsHigh, 2, 2, outLow, outHigh, 2, 2);
+```
+
+In the table, X and Y are the two low/high pairs after the argument. Each pair is
+little-endian. Where they hold separate fields the low word comes first. The argument
+is a live token except on `OPEN_FILE` and `IS_OPEN`. Success is zero unless specified.
+Negated Win32 errors include `FILE_EXISTS` (-80) on create-new and `INVALID_HANDLE`
+(-6) on a stale or unknown token. A required output shorter than specified gives
+`BAD_RANGE`, with no change. All output counts are in words.
+
+| Operation | Inputs and successful answer |
+| --- | --- |
+| `OPEN_FILE` | Return token. Write last error (0 or 183) then the granted mask. |
+| `IS_OPEN` | A is the path. Return 1 if any open still holds this name, otherwise 0. |
+| `GRANTED` | Return the mapped mask, including 0x1f01ff for all rights. |
+| `DUPLICATE` | Y holds desired access and options. Return the resulting token. |
+| `CLOSE_FILE` | Release the alias and its locks under the current name. |
+| `HANDLE_ID` | Return the tree's file number, assigning it as `FILE_ID` does. |
+| `POSITION`, `FILE_SIZE` | Output two words, low then high. |
+| `SEEK` | X is signed distance, Y origin. Output the new position in two words. |
+| `SET_END` | X is modified milliseconds. Cut or extend to the position. |
+| `LOCK_RANGE`, `LOCK_SHARED`, `UNLOCK_RANGE` | X is unsigned start, Y unsigned length. |
+| `MOVE_HELD` | A is the destination. Y is 1 to replace. The alias must have DELETE. |
+| `DELETE_PENDING` | Y is 1 to mark or 0 to clear pending deletion. Requires DELETE. |
+
+For `OPEN_FILE` the argument is desired access. X is modified milliseconds and Y
+holds disposition and share. A is the path. B is empty or two UTF-16 units containing
+one flags DWORD. For `DUPLICATE` option bit 1 copies the grant and bit 0 replaces
+the source in place. Seek origins are 0 for begin, 1 for current and 2 for end.
+`LOCK_RANGE` takes an exclusive lock. Unlock requires the exact owner and range.
+
+Dispositions 1 through 5 mean CREATE_NEW, CREATE_ALWAYS, OPEN_EXISTING, OPEN_ALWAYS
+and TRUNCATE_EXISTING. The last requires GENERIC_WRITE itself. Generic rights,
+MAXIMUM_ALLOWED and the implicit wait and attribute rights follow `kernel32/files.js`
+and `kernel32/access.js`. Supported flags are the settable attributes, the ignored
+directory bit, BACKUP_SEMANTICS and DELETE_ON_CLOSE.
+
+### Sharing and key limits
+
+All attachments to one tree share its open descriptions and locks. Separate trees
+and the JS sharing table are independent. As in `internal/handles.js`, each new
+open checks both directions against every existing open for that name. Each side
+must share the other's read or execute (bit 1), write or append (bit 2) and delete
+(bit 4). Higher share bits are ignored. If either side holds none of those rights,
+the pair cannot conflict. An unrestricted directory grant has zero sharing intent
+as in `holdFolder`. Metadata-only opens still count for `IS_OPEN` and block replacement.
+Duplicating or narrowing a handle leaves the original sharing terms in force until
+its final alias closes.
+
+Name deletion and moves check delete sharing. A replacement target must have no
+opens. A directory move checks the subtree before changing it. A held move uses
+the open's DELETE right. Live nodes move with their handles. As in the JS overlay,
+immediate name deletion leaves opens sharing the old spelling. Size reads as zero
+until that name takes a new file. A pending deletion refuses new opens and runs
+when the final open goes away. DELETE_ON_CLOSE sets pending on the final alias
+of that open.
+
+Live opens and sharing use tree nodes up to the tree path limit. Taking a lock
+or unlinking a name with live opens requires saving the full volume-relative path.
+Each saved key fits **260 UTF-16 units** including backslashes, excluding the drive,
+root separator and terminator. A longer key returns `UNSUPPORTED` at that step
+without truncation or changes. After the last close an unheld long path can be
+removed normally. A detached name still participates in sharing and `IS_OPEN`
+by folded spelling until the last close or rebinding to a new node.
+
+Lock keys keep the name at acquisition and compare it case-insensitively. A rename
+leaves those keys in place. Unlock and close look under the current name as in kernel32.
+A requested empty range never collides. An existing empty range acts as a point.
+The exclusive end can be exactly 2^64. Shared requests can overlap their own
+exclusive lock, and exact unlock drops the exclusive lock first. As in the reference,
+reads and writes do not consult this lock table.
+
+## Resident transfers
+
+For `READ_FILE` and `WRITE_FILE`, A and B use **bytes** and may be unaligned.
+A is the guest buffer and request length. B is a contiguous loan starting at file
+offset zero. It must belong to the file number in Y low, obtained with `HANDLE_ID`.
+Y high is zero. X is modified milliseconds for writes and zero for reads. The
+one-word output is the transferred count. The caller pins all three disjoint
+spans for the call, with exclusive access to the destination and count. The keeper
+must supply the current body under the given number and keep writes to it. Rust
+checks the number against the open and retains no borrowed address.
+
+`NEED_A` or `NEED_B` requests the suffix from address plus resident through address
+plus count, exclusive. `NEED_OUT` uses words. A stale body number returns `BAD_LAYOUT`.
+A declared body too short for the transfer returns `NO_ROOM`. These answers leave
+all bytes untouched. Win32 handle, access and write-protection failures zero the
+count as the handlers do. A short read at EOF succeeds. Writes through append-only
+aliases start at EOF. Both operations advance the shared position by the count
+from the transfer start. A cut shortens the stored prefix. Extension reads as zeros
+and the next write beyond the prefix zeroes the gap before publishing the new size.
+
 ## Gate
 
 Use rustc 1.100.1 and the existing `files` part in `scripts/build-rust-bytes.mjs`.
-From the repository root, build this part alone and run its gates
+The central runner regenerates this part and runs one gate at a time across machines.
+From the repository root, under that scheduling reservation, use
 
 ```sh
 dir=modules/core/src/layers/filesystem/files-rust
-while [ -e /tmp/bottlify-measure ]; do sleep 15; done; nice -n 19 flock /tmp/bottlify-heavy \
-    env CARGO_NET_OFFLINE=true TMPDIR="$PWD/$dir" node --input-type=module -e "
+env CARGO_NET_OFFLINE=true TMPDIR="$PWD/$dir" node --input-type=module -e "
     import { buildPart, PARTS } from './modules/core/scripts/build-rust-bytes.mjs';
     import { writeFileSync } from 'node:fs';
     writeFileSync('modules/core/src/' + PARTS.files.target, buildPart(PARTS.files));"
-while [ -e /tmp/bottlify-measure ]; do sleep 15; done; nice -n 19 flock /tmp/bottlify-heavy \
-    node --test --test-concurrency=2 --test-isolation=none \
-        "$dir"/*.itest.js
+node --import ./modules/cork/src/testing/workspace.preload.js --test --test-concurrency=1 \
+    "$dir"/*.itest.js
 ```
 
 The gate checks the source hash, imports, layout and operations on Cellar runs of both
@@ -220,6 +334,17 @@ last slot, deletion and reuse, sealed media, full paths, and short or interrupte
 spans. Both widths reuse the exact volume and attachment places and check that
 saved calls leave the new volume untouched. The wide run also places a tree above 4 GiB.
 
+`handles.itest.js` alternates two attachments to one volume. Its oracle uses the
+filesystem module, a memory-store fixture, `createVolume`, `createHandleTable`,
+the real wide file handlers and `createThreadingFunctions` for DuplicateHandle.
+The threading host retains the volume node and uses the file handlers' close entry.
+Two seeded runs per width compare errors, grants, counts, positions, sizes, metadata
+and bytes. Each repeats without interruptions for a final byte comparison.
+Directed cases cover zero-length lock points, an exclusive end at 2^64 and overflow,
+deleted names through the last alias close, name reuse, pending deletion, unwritable
+aliases, failed truncation, exhaustion and malformed spans. A Rust capacity case
+checks sharing, locks and unlink at 260 and 261 units on both widths.
+
 ## НЕ НАПИСАНО
 
 * Activation, run reporting and guest ABI adapters, including ANSI and OEM conversion,
@@ -230,7 +355,19 @@ saved calls leave the new volume untouched. The wide run also places a tree abov
   hard links, junctions, reparse points, UNC storage, alias generation, lookup for short
   names and cross-volume moves. Indexed entries supply metadata alone.
 * Dynamic capacity, saved number restoration, crash recovery, directory change watches,
-  current-directory and open-handle restrictions, native directory query cursors and
-  guest find structures. Listings currently require room for the whole result.
-* File handles, sharing, locks, I/O, mappings, ISO, profiles, calendar conversion
-  and persistence.
+  current-directory restrictions, native directory query cursors and guest find
+  structures. Listings currently require room for the whole result.
+* Kernel HANDLE publication, cross-process inheritance, process teardown, section
+  holds and mapped-file checks, native opens, extended disposition/rename flags,
+  POSIX deletion, devices, reparse resolution and sharing across separate trees
+  or with JS opens. Pending deletion uses the node.
+  Moving or explicitly unlinking a pending name returns `UNSUPPORTED`, as do lock
+  and detached-name snapshots over 260 units. Re-creation under moved ancestors is
+  outside the differential contract. Positioning uses exact 64-bit integers.
+  JS loses precision beyond its safe integer range. A positive seek overflowing u64
+  returns `UNSUPPORTED`.
+* Cellar keeper lookup, publication, eviction and cache-miss driving, scattered
+  pages, overlapped I/O, completion and waits. Resident transfers require a pinned
+  contiguous prefix and byte counts up to 0x7fffffff. The guest ABI adapter still
+  owns optional output pointers, access faults and last-error publication.
+* Mappings, ISO, profiles, calendar conversion and persistence.

@@ -67,6 +67,7 @@ export function createFiles(run){
             throw new Error('files: released path state');
         }
     };
+    // cold: one path workspace for the lifetime of this instance.
     return {
         word, numbers,
         info(){
@@ -128,8 +129,9 @@ export function createFileTree(run, slots){
         throw new Error('files: cannot place tree');
     }
     let live = true;
+    // cold: the owner publishes one placement and its fixed budgets at mount.
     return {
-        place: Object.freeze({ word, slots }), bytes,
+        place: Object.freeze({ word, slots }), bytes, handles: kernel.handle_capacity(slots),
         dispose(){
             if (live)
             {
@@ -181,7 +183,7 @@ export function openFileTree(run, { word, slots }){
     };
     // cold: one object per worker attachment, reused for all tree calls until disposal.
     return {
-        numbers, local, bytes, call,
+        numbers, local, bytes, call, handles: kernel.handle_capacity(slots),
         dispose(){
             if (live)
             {
