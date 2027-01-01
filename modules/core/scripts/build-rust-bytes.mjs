@@ -28,6 +28,8 @@ import { narrowModule, rustCompiler, wideModule } from '../../../tools/lib/rust-
 const SRC = new URL('../src/', import.meta.url);
 /** The modules: the source and the bytes, from `src`, and what the two arrays are called. */
 export const PARTS = Object.freeze({
+    blocks: { source: 'layers/graphics/d3d10/blocks-rust/lib.rs',
+        target: 'layers/graphics/d3d10/blocks-rust/blocks.bytes.js', name: 'BLOCKS' },
     heap: { source: 'layers/win32/kernel32/heap-rust/lib.rs',
         target: 'layers/win32/kernel32/heap-kernel.bytes.js', name: 'HEAP' },
     inflate: { source: 'system/inflate-rust/lib.rs', target: 'system/inflate.bytes.js',
