@@ -33,7 +33,8 @@ for (const reserve of [0, 2 ** 32])
         const operand = new Float64Array(16);
         const expected = new Float64Array(16);
         const angles = [...PROBE_ANGLES, 0, -0, 30, 45, 60, 90, 180, 270, 360, 720, -90,
-            -180, -360, 1e-14, 89.99999999999999, 45000, -12345678, 30000000];
+            -180, -360, 1e-14, 89.99999999999999, 45000, -12345678, 30000000,
+            49.22717683017254];
         for (let i = 0; i < 8192; i++)
         {
             angles.push((i - 4096) * 0.4278564453125);
@@ -88,7 +89,7 @@ for (const reserve of [0, 2 ** 32])
         t.mock.method(Math, 'cos', (/** @type {number} */ x)=>
             x === radians[0] ? OTHER[0] : x === radians[1] ? OTHER[1] : cos(x));
         t.mock.method(Math, 'sin', (/** @type {number} */ x)=>
-            x === radians[2] ? OTHER[2] : sin(x));
+            x === radians[2] ? -OTHER[2] : sin(x));
         /** @type {number[][]} */
         const losses = [];
         const owner = openGlContexts(run, (op, code)=>losses.push([op, code]));

@@ -245,7 +245,7 @@ for (const reserve of [0, HIGH])
 
     test(`${width} retiring contexts in different orders preserves the other live numbers`,
         async()=>{
-            const run = await createMemory({ memory: { hot: 32 << 20, reserve } });
+            const run = await createMemory({ memory: { hot: 80 << 20, reserve } });
             const owner = openGlContexts(run);
             const { kernel } = owner;
             const out = run.place(4);

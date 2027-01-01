@@ -47,6 +47,20 @@ const isAddressWord = value=>Number.isInteger(value) && value >= -0x80000000 && 
 const grant = (lo, hi, room)=>isAddressWord(lo) && isAddressWord(hi) && count(room);
 
 // Keep the same numeric surface for the state kernel. Each table has its own coverage gate.
+const DIRECT = new RegExp('^gl((Getn?)?PolygonStipple|Get(Stringi?|ShaderPrecisionFormat'
+    + '|Internalformativ|Multisamplefv|GraphicsResetStatus|ImagingTable|QueryBufferObject.+)'
+    + '|GetTexture(Level)?Parameter[if]v|GenerateTextureMipmap|TextureBuffer'
+    + '|GetVertexAttribPointerv|Get(Named)?BufferPointerv(ARB)?'
+    + '|BindImageTextures|Invalidate(BufferData|TexImage|(Named)?Framebuffer)|PrioritizeTextures'
+    + '|GetFramebufferParameterivEXT|Map[12][fd]|Getn?Map[ifd]v'
+    + '|(ClearColor|BlendColor|ClearDepth|DepthRange|AlphaFunc|PolygonOffset(Clamp)?'
+    + '|PointSize|LineWidth)v'
+    + '|ReleaseShaderCompiler|Flush|Finish|MemoryBarrier|TextureBarrier|ActiveStencilFaceEXT'
+    + '|Stencil(Func|Op|Mask)(Separate)?|Hint|ClampColor|PrimitiveRestartIndex|WindowPos3f'
+    + '|MapGrid[12]f|PatchParameteri|RenderMode|(IsEnabled|Enable|Disable|BlendFuncSeparate'
+    + '|BlendEquationSeparate|ColorMask)i|(Viewport|Scissor|DepthRange)Arrayv'
+    + '|(Point|Patch)Parameterfv|(Get)?Tex(Env|Gen)[ifd]v?|RasterPos[234]f)$');
+
 const IMMEDIATE = new RegExp('^gl(Vertex|Color[34P]|SecondaryColor|Normal|TexCoord|MultiTexCoord'
     + '|EdgeFlag|Index|FogCoord|Rect|ProvokingVertex|ArrayElement|InterleavedArrays'
     + '|GetVertexAttrib|GetPointerv)');
@@ -164,8 +178,13 @@ function place(run, bytes){
  * @param {Run} run
  * @param {(operation: number, status: number) => void} [report]  the run's loss reporter
  * @param {number} [pixelBytes]  bytes for live and retained image and buffer stores
+ * @param {4 | 8} [pointerSize]  process port width, independent of the run's address type
  */
-export function openGlContexts(run, report, pixelBytes = 1 << 20){
+export function openGlContexts(run, report, pixelBytes = 1 << 20, pointerSize){
+    if (pointerSize !== undefined && pointerSize !== 4 && pointerSize !== 8)
+    {
+        throw new RangeError('Invalid OpenGL guest pointer size');
+    }
     const raw = /** @type {Kernel} */ (/** @type {unknown} */ (
         rustModule(run.memory, GL_CONTEXT_32, GL_CONTEXT_64)));
     const bytes = raw.contextBytes();
@@ -176,6 +195,10 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20){
     }
     let root = place(run, length + pixelBytes);
     checked(raw.startPixels(root, length, pixelBytes));
+    if (pointerSize !== undefined)
+    {
+        checked(raw.selectGuest(root, pointerSize));
+    }
     // These samples distinguish hosts that round ordinary and large angles differently.
     checked(raw.probeRotation(root, Math.cos(55.43773247860372 * Math.PI / 180),
         Math.cos(-420.7405660673976 * Math.PI / 180),
@@ -202,6 +225,10 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20){
     const programs = {};
     for (const [name, entry] of Object.entries(raw))
     {
+        if (DIRECT.test(name))
+        {
+            continue;
+        }
         if (PROGRAMS.test(name))
         {
             // cold: expose the wasm functions themselves for the engine's numerical imports.
@@ -349,6 +376,8 @@ export function openGlContexts(run, report, pixelBytes = 1 << 20){
         objects,
         pixels,
         programs,
+        state: raw,
+        get stateRoot(){ return root; },
         get programRoot(){ return root; },
         get pixelRoot(){ return root; },
         directoryBytes: length + pixelBytes,

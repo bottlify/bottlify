@@ -15,10 +15,10 @@ import { checked } from './context.js';
 export const PROBE_ANGLES = [55.43773247860372, -420.7405660673976, 11311962.003819644];
 export const MATCH = [0.5673015405732474, 0.4887648941196278, 0.66918014689982];
 export const OTHER = [0.5673015405732476, 0.48876489411962787, 0.6691801468998201];
-export const HOST_MATCHES = PROBE_ANGLES.every((angle, i)=>{
+export const HOST_MATCHES = [MATCH, OTHER].some(profile=>PROBE_ANGLES.every((angle, i)=>{
     const x = angle * Math.PI / 180;
-    return (i === 2 ? Math.sin(x) : Math.cos(x)) === MATCH[i];
-});
+    return (i === 2 ? Math.sin(x) : Math.cos(x)) === profile[i];
+}));
 
 export const TYPES = [
     'glGetBooleanv', 'glGetIntegerv', 'glGetFloatv', 'glGetDoublev', 'glGetInteger64v',
