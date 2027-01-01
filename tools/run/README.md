@@ -426,7 +426,7 @@ Reading it:
   took textures for a fence, translated shaders, asked for pipelines and read back buffers and
   other targets, with the time of each and the longest. A pipeline's time is the ask alone: the
   browser builds it on its own process. Then what ended each pass, `the submit` once a frame that
-  drew, and what images each device holds, by kind and the heaviest first: how many a command
+  drew, and what made each submit: `a frame shown` once a frame, and no other most of the time, and what images each device holds, by kind and the heaviest first: how many a command
   read in the last sixty submits, how long ago the last was, how many have a surface held.
 - Which renderer draws: `drawnBy` on the graphics line, `opengl in Rust: 1`, by the roots each was
   made for; `graphics.rust` asked for and not there means it did not reach the engine or did not load.

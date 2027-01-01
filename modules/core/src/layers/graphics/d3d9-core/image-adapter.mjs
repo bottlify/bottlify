@@ -31,10 +31,10 @@ const filter = ['nearest', 'nearest', 'linear', 'linear'];
 /**
  * @param {any} device @param {any} core @param {any} stats @param {any} options
  * @param {any} color @param {any} depth @param {any} checked @param {any} word
- * @param {any} drain @param {any} [regenerate] @param {any} [commands] @param {any} [stageTexels]
+ * @param {any} [regenerate] @param {any} [commands] @param {any} [stageTexels]
  */
 export function imageAdapter(device, core, stats, options, color, depth, checked, word,
-    drain, regenerate, commands, stageTexels)
+    regenerate, commands, stageTexels)
 {
     const full = device.features?.has('float32-filterable')
         && device.features.has('float32-blendable');

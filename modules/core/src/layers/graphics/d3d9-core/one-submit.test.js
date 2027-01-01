@@ -361,3 +361,158 @@ test('a target read back goes in one submit with what was drawn into it', async(
     }
     assert.deepEqual(gpu.errors, []);
 });
+
+test('draws with more vertices and constants than one arena holds are one submit and one pass, each'
+    + ' reading its own', ()=>{
+    const gpu = createFakeDevice();
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { recordedPackets: true, batchSubmits: true });
+    const STRIDE = 16, VERTICES = 960, DRAWS = 330;
+    const play = (/** @type {number[][]} */ ...calls)=>{
+        const words = Uint32Array.from(calls.flat());
+        probe.input.set(new Uint8Array(words.buffer));
+        assert.equal(probe.replay(words.byteLength, []), calls.length);
+    };
+    const arenas = ()=>gpu.calls.filter((/** @type {any} */ one)=>one.op === 'createBuffer'
+        && one.descriptor.label === 'uploads').length;
+    const marked = (/** @type {number} */ k)=>0x5a000000 + k;
+    const moved = (/** @type {number} */ k)=>new Uint32Array(Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0,
+        0, 0, 1, 0, 1000 + k, 0, 0, 1).buffer);
+    play(record('SetFVF', POSITION_COLOUR));
+    const from = gpu.calls.length;
+    for (let k = 0; k < DRAWS; k++)
+    {
+        // The world moved by as much as no other draw's, for its constants.
+        play(record('SetTransform', 256, 1, ...moved(k)), record('DrawPrimitiveUP', TRIANGLES,
+            VERTICES / 3, 1, STRIDE, ...new Array(VERTICES * STRIDE / 4).fill(marked(k))));
+    }
+    probe.flush();
+    const calls = gpu.calls.slice(from);
+    const count = (/** @type {string} */ op)=>calls.filter(
+        (/** @type {any} */ one)=>one.op === op).length;
+    assert.deepEqual([count('submit'), count('beginRenderPass')], [1, 1]);
+    assert.equal(arenas(), Math.ceil(DRAWS * VERTICES * STRIDE / (2 << 20)));
+    /** @type {any} */
+    let vertices;
+    /** @type {any} */
+    let uniform;
+    let drawn = 0;
+    const word = (/** @type {any} */ buffer, /** @type {number} */ at)=>
+        new DataView(buffer.bytes.buffer, buffer.bytes.byteOffset).getUint32(at, true);
+    for (const call of calls)
+    {
+        if (call.op === 'setVertexBuffer' && call.slot === 0)
+        {
+            vertices = call;
+        }
+        else if (call.op === 'setBindGroup' && call.index === 0)
+        {
+            uniform = call;
+        }
+        else if (call.op === 'draw')
+        {
+            const [, , first] = call.args;
+            const at = vertices.offset + first * STRIDE;
+            assert.deepEqual([word(vertices.buffer, at),
+                word(vertices.buffer, at + (VERTICES - 1) * STRIDE)],
+            [marked(drawn), marked(drawn)], `draw ${drawn}: its vertices`);
+            const { buffer, size } = uniform.group.descriptor.entries[0].resource;
+            const constants = new Float32Array(buffer.bytes.slice(uniform.offsets[0],
+                uniform.offsets[0] + size).buffer);
+            assert.ok(constants.includes(1000 + drawn), `draw ${drawn}: its constants`);
+            drawn++;
+        }
+    }
+    assert.equal(drawn, DRAWS);
+    // What a heavy frame asked for is given back once frames do without it.
+    const alive = ()=>gpu.calls.filter((/** @type {any} */ one)=>one.op === 'createBuffer'
+        && one.descriptor.label === 'uploads' && !one.createBuffer.destroyed).length;
+    for (let k = 0; k < 400; k++)
+    {
+        play(record('Clear', 0, 0, 1, k, 0, 0));
+        probe.flush();
+    }
+    assert.ok(alive() < arenas(), `${alive()} of ${arenas()}`);
+    assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+    assert.equal(alive(), 0);
+});
+
+test('an occlusion query counts the draws between its begin and its end, whatever else is open, '
+    + 'cleared or sent between them', async()=>{
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        let state = seed * 7919;
+        const next = (/** @type {number} */ below)=>{
+            state = Math.imul(state, 1103515245) + 12345 >>> 0;
+            return (state >>> 8) % below;
+        };
+        /** What a slot saw: the draws since the last time it was opened. @param {number} slot */
+        const samples = slot=>{
+            const calls = gpu.calls;
+            let at = calls.length - 1;
+            while (calls[at].op !== 'beginOcclusionQuery' || calls[at].index !== slot)
+            {
+                at--;
+            }
+            let draws = 0;
+            while (calls[++at].op !== 'endOcclusionQuery')
+            {
+                draws += calls[at].op === 'draw' ? 1 : 0;
+            }
+            return draws;
+        };
+        const gpu = createFakeDevice({ occlusionSamples: samples });
+        const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+            { recordedPackets: true, batchSubmits: true });
+        const play = (/** @type {number[]} */ objects, /** @type {number[][]} */ ...calls)=>{
+            const words = Uint32Array.from(calls.flat());
+            probe.input.set(new Uint8Array(words.buffer));
+            assert.equal(probe.replay(words.byteLength, objects), calls.length);
+        };
+        probe.createVertexBuffer(BUFFER, 96, 0, POSITION_COLOUR, MANAGED);
+        probe.lock(BUFFER, 0, 96, 0).fill(1);
+        probe.unlock(BUFFER);
+        play([BUFFER], record('SetFVF', POSITION_COLOUR), record('SetStreamSource', 0, 0, 0, 16));
+        const queries = Array.from({ length: 4 }, ()=>({ query: probe.createOcclusionQuery(),
+            open: false, draws: 0 }));
+        /** @type {Promise<void>[]} */
+        const checked = [];
+        for (let step = 0; step < 200; step++)
+        {
+            const one = queries[next(4)];
+            const roll = next(10);
+            if (roll < 4)
+            {
+                play([], record('DrawPrimitive', TRIANGLES, 0, 1));
+                queries.forEach(each=>{ each.draws += each.open ? 1 : 0; });
+            }
+            else if (roll < 7)
+            {
+                one.open ? probe.endOcclusion(one.query) : probe.beginOcclusion(one.query);
+                const { draws } = one;
+                if (one.open)
+                {
+                    const { settled } = probe.occlusionResult(one.query, next(6) === 0);
+                    checked.push(settled.then((/** @type {number} */ value)=>
+                        assert.equal(value, draws, `seed ${seed}, step ${step}`)));
+                }
+                one.open = !one.open;
+                one.draws = 0;
+            }
+            else if (roll < 9)
+            {
+                play([], record('Clear', 0, 0, 1, step, 0, 0));
+            }
+            else
+            {
+                probe.flush();
+            }
+        }
+        probe.flush();
+        await Promise.all(checked);
+        assert.ok(checked.length > 10);
+        assert.deepEqual(gpu.errors, []);
+        probe.destroy();
+    }
+});

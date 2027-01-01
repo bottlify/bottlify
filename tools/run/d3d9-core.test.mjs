@@ -948,7 +948,7 @@ test('Crysis A8 surface locks upload the dirty rectangle with the original row s
             return data;
         },
     }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
-    (/** @type {any} */ x)=>x, ()=>{}, ()=>{}, ()=>{},
+    (/** @type {any} */ x)=>x, ()=>{}, ()=>{},
     device.queue.writeTexture);
     const store = resources(out.device, services.guest,
         { ...images.api, setDefaultSurfaces(){} }, {});
@@ -991,7 +991,7 @@ test('dirty mip rectangles merge, scale outwards and yield to a whole invalidati
         /** @param {...any} args */
         readTexture(/** @type {any[]} */ ...args){ reads.push(args); },
     }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
-    (/** @type {any} */ x)=>x, ()=>{});
+    (/** @type {any} */ x)=>x);
     const state = new Uint32Array(45);
     state[5] = 12;
     const sample = ()=>images.binding({ reads: [512], signature: '0' }, state, 0, {}, {});
@@ -1023,7 +1023,7 @@ test('visible mip levels stay ready until invalidated or exposed by LOD', ()=>{
         /** @param {any} id @param {any} level */
         readTexture(id, level){ reads.push([id, level]); },
     }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
-    (/** @type {any} */ x)=>x, ()=>{}, ()=>{},
+    (/** @type {any} */ x)=>x, ()=>{},
     ()=>device.createCommandEncoder());
     const ps = { reads: [512], signature: '0' };
     const state = new Uint32Array(45);
@@ -1065,7 +1065,7 @@ test('texture cache evicts old bindings and removes all references on release', 
     /** @type {any} */
     const stats = {};
     const images = imageAdapter(device, core, stats, {}, { createView(){} }, { createView(){} },
-        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x, ()=>{});
+        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x);
     const ps = { reads: [512, 513], signature: '0,1' };
     const state = new Uint32Array(45);
     state[5] = 100;
@@ -1483,7 +1483,7 @@ test('texture cache refreshes dirty aliases and rejects stale views after id reu
         /** @param {any} id */
         readTexture(id){ seen.push(id); },
     }, { createView(){} }, { createView(){} }, (/** @type {any} */ x)=>x,
-    (/** @type {any} */ x)=>x, ()=>{});
+    (/** @type {any} */ x)=>x);
     const ps = { reads: [512, 513, 514], signature: '512,513,514' };
     const state = new Uint32Array(45);
     state.set([12, 13, 13], 5);
@@ -1927,7 +1927,7 @@ test('alternating shader layouts and a mismatched sampler keep stable bindings',
         createBindGroup: ()=>({ id: ++made }) };
     const stats = { textureGroupHits: 0 };
     const images = imageAdapter(device, core, stats, {}, { createView(){} }, { createView(){} },
-        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x, ()=>{});
+        (/** @type {any} */ x)=>x, (/** @type {any} */ x)=>x);
     const state = new Uint32Array(45);
     state[5] = 100;
     images.api.createTexture(100, 1, 1, 1, 0, 21, 1);

@@ -199,7 +199,7 @@ test('single texture targets share packets until a clear or a target switch', t=
     assert.equal(rust.stats.draws, 4);
 });
 
-test('an occlusion measurement starts a new pass after batched draws', async t=>{
+test('the first occlusion query opens a pass that counts, and the next share it', async t=>{
     const { rust, run } = probe(t);
     rust.createVertexBuffer(18, 80, 520, 0, 0);
     rust.lock(18).fill(0);
@@ -207,17 +207,23 @@ test('an occlusion measurement starts a new pass after batched draws', async t=>
     const draw = record('DrawPrimitive', 5, 0, 2);
     run(record('BeginScene'), record('SetStreamSource', 0, 18, 0, 20),
         record('SetFVF', 0x44), draw);
-    const query = rust.createOcclusionQuery();
-    rust.beginOcclusion(query);
-    run(draw);
-    rust.endOcclusion(query);
+    const queries = [0, 1, 2].map(()=>rust.createOcclusionQuery());
+    for (const query of queries)
+    {
+        rust.beginOcclusion(query);
+        run(draw);
+        rust.endOcclusion(query);
+        run(draw);
+    }
     assert.equal(rust.stats.passes, 2);
+    assert.equal(rust.stats.submits, 0);
+    assert.equal(rust.occlusionResult(queries[0], false).state, 'pending');
+    assert.equal(rust.stats.submits, 0, 'nobody waits for it yet');
+    await rust.occlusionResult(queries[2], true).settled;
+    assert.equal(rust.stats.submits, 1, 'asked for with a flush');
+    assert.deepEqual(queries.map(query=>rust.occlusionResult(query, true).state),
+        ['done', 'done', 'done']);
     assert.equal(rust.stats.submits, 1);
-    await rust.occlusionResult(query).settled;
-    assert.equal(rust.occlusionResult(query).state, 'done');
-    run(draw, record('EndScene'));
-    rust.flush();
-    assert.equal(rust.stats.passes, 3);
 });
 
 test('adjacent appends share a pass, and wrapping into earlier vertices takes another buffer', t=>{
