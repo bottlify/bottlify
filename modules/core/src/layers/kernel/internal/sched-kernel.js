@@ -22,15 +22,13 @@ export const NEXT = Object.freeze({ TAKING: 11, HELD: 13, PASSED: 15 });
 export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32, RESUMED: 64,
     REJOINED: 128, CONTINUES: 256 });
 
+/** @typedef {(head: number, place: number) => void} OfPlace */
 /**
- * @typedef {{ join: (head: number, place: number) => void,
+ * @typedef {{ join: OfPlace, to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     changed: (head: number, place: number, field: number, value: number) => number,
  *     level: (head: number, place: number, to: number) => void,
  *     mask: (head: number, place: number, masked: number, mask: number) => void,
  *     flag: (head: number, place: number, which: number, on: number) => void,
- *     to_back: (head: number, place: number) => void,
- *     to_front: (head: number, place: number) => void,
- *     had_more: (head: number, place: number) => void,
  *     had_most: (head: number, place: number, level: number) => number,
  *     answered_before: (one: number, other: number) => number,
  *     continues_late: (head: number) => number }} SchedKernel

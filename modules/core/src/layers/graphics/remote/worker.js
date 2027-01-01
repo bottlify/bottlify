@@ -1310,7 +1310,7 @@ export function serveGraphics(scope, deps){
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
             latency.close();
-            bounds.delete(id);
+            bounds.delete(id); // cold: as a root ends.
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {
