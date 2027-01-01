@@ -43,25 +43,45 @@ function checkSize(bytes){
  * @param {(operation: number) => void} [report]  the run's loss reporter
  */
 export function createRaster(run, capacity = 0, report){
+    return openRaster(run, capacity, report, false);
+}
+
+/**
+ * Same owner with the region and path bindings after the original command.
+ * @param {Run} run
+ * @param {number} [capacity]
+ * @param {(operation: number) => void} [report]
+ */
+export function createVectorRaster(run, capacity = 0, report){
+    return openRaster(run, capacity, report, true);
+}
+
+/**
+ * @param {Run} run
+ * @param {number} capacity
+ * @param {((operation: number) => void) | undefined} report
+ * @param {boolean} vector
+ */
+function openRaster(run, capacity, report, vector){
     checkSize(capacity);
     const kernel = /** @type {Kernel} */ (rustModule(run.memory, RASTER_32, RASTER_64));
     /** @type {Record<string, number>} */
     const layout = {};
     for (const [name, query] of Object.entries(kernel))
     {
-        if (name !== 'draw' && name !== 'room_bytes')
+        if (name !== 'draw' && name !== 'room_bytes' && name !== 'output_bytes')
         {
             layout[name] = query(0);
         }
     }
     Object.freeze(layout);
-    const size = layout.WORDS * 4;
+    const size = (vector ? layout.VECTOR_WORDS : layout.WORDS) * 4;
     let at = place(run, size);
     let scratch = 0;
     try
     {
         const buffer = bufferReaching(run.memory, at + size);
-        const words = new Uint32Array(buffer, at, layout.WORDS);
+        const words = new Uint32Array(buffer, at, size / 4);
         const live = ()=>{
             if (!at)
             {
@@ -94,7 +114,7 @@ export function createRaster(run, capacity = 0, report){
         const clear = ()=>{
             live();
             words.fill(0);
-            words[layout.version] = layout.VERSION;
+            words[layout.version] = vector ? layout.VECTOR_VERSION : layout.VERSION;
         };
         /** Cold, including after NEED_ROOM. @param {number} bytes */
         const reserve = bytes=>{
@@ -135,6 +155,7 @@ export function createRaster(run, capacity = 0, report){
                 words[index] = value;
             },
             roomBytes: ()=>checked(kernel.room_bytes(live())),
+            outputBytes: ()=>checked(kernel.output_bytes(live())),
             draw: ()=>checked(kernel.draw(live(), scratch / 4, capacity)),
             dispose(){
                 if (at)

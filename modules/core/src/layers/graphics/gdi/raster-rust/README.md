@@ -7,7 +7,9 @@ is the gate's reference.
 ## Call boundary
 
 The entry takes device coordinates after DC lookup and mapping. Its references are
-[blit.js](../blit.js), [dib.js](../dib.js) and [shapes.js](../shapes.js).
+[blit.js](../blit.js), [dib.js](../dib.js), [shapes.js](../shapes.js),
+[regions.js](../../../win32/gdi32/regions.js), [paths.js](../../../win32/gdi32/paths.js)
+and the handlers in [drawing.js](../../../win32/gdi32/drawing.js).
 All places refer to one shared run memory.
 The drawing thread owns the command and scratch exclusively and holds both surfaces and
 palettes stable until completion.
@@ -207,6 +209,135 @@ Thin lines and plain brush boxes need no scratch. The curve code uses a wasm squ
 root and local angle reduction. Floating-point ties near a pixel or step boundary
 can depend on the JavaScript engine's trigonometric rounding.
 
+## Region and path commands
+
+Open `createVectorRaster(run, capacity, report)` for these operations. The original owner
+still uses `WORDS` and `VERSION`. The new one uses `VECTOR_WORDS` and `VECTOR_VERSION`.
+All the old commands and indices work in the longer record. The added fields follow the
+original command. Both owners use the same Rust `draw` and `room_bytes` entries.
+The new `output_bytes(word)` query is available as `outputBytes()`.
+
+The five bindings are `path`, `area`, `other`, `result`, `clip`. Each has suffixes
+`_lo`, `_hi`, `_bytes`, `_ready` for the split byte address, allocation size and
+residency flag. Leave all four zero for an unused binding. The owner places the storage
+once, retains it across `clear()` and frees it separately. The path must be four-byte
+aligned. RGNDATA, POINT, type, vertex and mesh arrays can start on any byte.
+
+Use distinct ranges, clear of the command, scratch, arrays, tiles, pixels, palettes and
+match tables. Identical read-only regions can share a range. Combine, offset and clip
+operations may replace `area` or `other` at its exact address and allocation length.
+They stage the entire result first. A drawing clip is always read-only. GetPath writes
+the POINTs before the types, including when those two output buffers overlap.
+
+### Regions
+
+The stored form is GetRegionData's little-endian RGNDATA. The `REGION_BYTES` header
+holds 32, 1, count, count times `RECT_BYTES` and the bounding RECT. Each RECT is four
+signed words in left, top, right, bottom order. The empty box is all zeros. A band has
+one vertical range and disjoint, strictly separated horizontal spans. Vertically adjacent
+bands with identical runs coalesce. Rust checks this order, the extent and the exact box
+on each read. A region can be passed directly as `clip` for blits, SetDIBitsToDevice,
+shapes, path drawing, region painting, flood and gradients. With `clipped = 1` the
+rectangle applies too. An absent region lets everything through, an empty one nothing.
+
+Builders write `result` and answer the kind, 1 empty, 2 simple, 3 complex. No handle is
+created. The caller retains its own object number. Use `x y end_x end_y` for opposite
+corners in either order. Modes `RGN_AND OR XOR DIFF COPY` have values 1 through 5.
+
+| Operation | Arguments and exceptions |
+| --- | --- |
+| `RECT_RGN`, `SET_RECT_RGN` | Two corners. Set returns BOOL |
+| `ELLIPTIC_RGN`, `ROUND_RGN` | Box, plus signed corner diameters `src_x src_y` for Round |
+| `POLYGON_RGN` | Shape POINTs, optional runs, `fill_mode` 1 or 2 |
+| `AREA_OF` | Unordered RGNDATA in `area`. Discard empty and inverted rectangles |
+| `IMPORT_RGN` | Same input, order each pair of corners first as in ExtCreateRegion |
+| `COMBINE_RGN` | `area` and `other` under `combine`. COPY takes `area` alone |
+| `OFFSET_RGN` | `area` moved by `x y`, wrapping i32, then normalized |
+| `SELECT_CLIP` | Current `area` combined with `other`. COPY takes `other` alone |
+| `INTERSECT_CLIP`, `EXCLUDE_CLIP` | Current `area` intersected with or less the box |
+| `EQUAL_RGN` | BOOL comparing `area` and `other` |
+| `PT_IN_RGN`, `RECT_IN_RGN` | BOOL for point `x y` or any overlap with the box in `area` |
+| `RGN_BOX` | Kind of `area` and 16 bytes at `result` |
+| `REGION_DATA` | Required size of `area`. Copy only with `result` and sufficient guest `width` bytes |
+| `FILL_RGN`, `PAINT_RGN` | Paint `area` with the supplied brush under ROP2 |
+| `FRAME_RGN` | Paint the inner border using absolute `width height` |
+| `INVERT_RGN` | Invert native words in `area` once each |
+
+Supply the full surface region as the starting clip. COPY with no `other` makes it
+from `dest.columns rows`. The caller distinguishes no selection from a selected region
+of that size. The selected bytes are independent of later edits to the source object.
+Combine can also intersect the selected, meta and visible regions before drawing.
+
+`FRAME_RGN` subtracts the intersection with four translated copies. Each translated
+RECT wraps its endpoints to signed 32 bits. A copy loses a run when the translated
+endpoints invert. For a thickness of INT_MIN both directions have the same low word.
+
+Raw input uses the header size and count only. A short raw RGNDATA answers zero.
+An incomplete resident binding for an already built region asks for its missing bytes.
+For an optional ExtCreateRegion transform, bind `points` to six little-endian FLOATs
+in XFORM order (m11, m12, m21, m22, dx, dy) and set `inputs_ready`. Nonfinite coefficients
+give `BAD_RECORD`. Pure scale and translation round and reorder the opposite corners.
+Rotation and shear round four corners and union the resulting polygons independently.
+In `POLYGON_RGN` and path fills all rings share one crossing count. Use `ALTERNATE` (1)
+for parity or `WINDING` (2) for signed count. As in regions.js, non-horizontal edges
+or rounded boxes reaching absolute coordinate 2^27 give an empty region. Region crossings
+multiply before dividing. Pixel fills divide first as in shapes.js.
+
+### Paths and curves
+
+Bind a private `path` per DC and send `INIT_PATH` with the initial `current_x current_y`.
+Keep binding that path on subsequent calls. Its header of `PATH_BYTES` holds
+`path_version` (= `PATH_VERSION`), `path_state` (0 absent, 1 open, 2 ended), `path_count`,
+`phase` (0 pending, 1 active, 2 restart), `start_index` and `position_x position_y`.
+Path offsets are relative to its start. Each `NODE_BYTES` entry holds signed x, signed y
+and a type word. Types are `PT_MOVE` (6), `PT_LINE` (2), triples of `PT_CURVE` (4) and
+`PT_CLOSE` (1) on the last line or cubic endpoint. Unused tail bytes are unspecified.
+Rust owns all these words. The position survives beginning, ending and consuming a path.
+With a path bound the header supplies the position even for immediate *To commands.
+
+- `COPY_PATH` writes the header and live nodes to `result`, including the current position.
+  The copy can be bound independently. `MOVE_TO` takes `x y` and optionally writes the
+  previous POINT to `result`. It postpones the move until a line or curve starts.
+- `BEGIN_PATH` replaces any path. `CLOSE_FIGURE` marks the active figure and restarts the
+  next at that figure's start without moving the position. `END_PATH` ends recording.
+  `ABORT_PATH` discards either state.
+- While open, lines, polygons, polylines, the boxes, arcs and Beziers record instead of
+  painting. Use `direction` for boxes and arcs. Set `advanced` to 1 for GM_ADVANCED boxes.
+  The compatible box excludes the far edges and omits zero extents. RoundRect, ellipse
+  and arc controls remain cubics. Brush-only rectangles and blits still paint.
+- `POLY_BEZIER` takes 1 + 3k POINTs. `POLY_BEZIER_TO` takes 3k with k positive.
+  `POLY_DRAW` uses `point_count` POINTs and that many type bytes in the counts binding
+  (`types_lo hi bytes` aliases), with `ring_count` zero. These three also draw directly
+  outside recording. A malformed PolyDraw returns zero, retains its valid prefix and
+  restores the incoming position and any pending restart.
+- `GET_PATH` takes the same two bindings as outputs. Zero `point_count` queries the count.
+  A short guest count or null output fails. A sufficient count with short resident
+  ranges asks for `NEED_DEST`. The count query and output require an ended path.
+- `FLATTEN_PATH` replaces cubics with rounded samples at one step per two pixels of
+  control polygon, omitting consecutive duplicates within each curve. `WIDEN_PATH`
+  uses the resolved nib and replaces the path with one closed figure per stroke RECT.
+- `FILL_PATH`, `STROKE_PATH`, `STROKE_AND_FILL_PATH` take the existing shape ink fields.
+  Fill all rings together, then outline figures separately, joining closed figures.
+  Each consumes the ended path. `PATH_TO_REGION` writes its fill to `result` and answers
+  BOOL for creation. `SELECT_CLIP_PATH` combines that fill with `area` under `combine`,
+  returning BOOL. COPY needs no previous clip. Both consume a zero-point path and
+  return zero. Invalid clip modes leave it available. A nonempty path whose region
+  has no edges or exceeds the coordinate limit succeeds with an empty area. This
+  produces a 32-byte RGNDATA for PathToRegion or a COPY clip.
+
+### Flood and gradient
+
+`FLOOD_FILL` takes the seed `x y`, COLORREF `flood_color`, brush and ROP2. Mode 0 stops at
+the color and 1 fills that color. A four-connected queue visits the original image
+before any paint. It uses four bytes per pixel of the rectangular clip.
+
+`GRADIENT_FILL` takes TRIVERTEX records in `points` and little-endian u32 mesh indices
+in `counts`. Set `point_count` to the guest vertex count and `ring_count` to the number
+of mesh entries. Set `inputs_ready` as for shapes. Mode 0 shades horizontally, 1 vertically
+and 2 uses triangles. Each entry takes two indices or three for triangles. Supply bytes
+through the highest referenced vertex. Set `no_alpha` to 1 to discard alpha. ROP2 is
+ignored. A monochrome DDB stays unchanged. Sixteen-bit surfaces dither in five bits.
+
 ## Answers and retry
 
 - 1 and 0 are the reference's true and false, including empty rectangles and source misses.
@@ -228,10 +359,31 @@ can depend on the JavaScript engine's trigonometric rounding.
   DIB calls require disjoint pixel buffers, both clear of the palettes. A separate export
   clip and a device scan count past positive i32 are unsupported.
 
-Every refusal leaves the command, scratch, matches and surface bytes untouched. Rust checks the
-declared ranges against the actual memory size. The owner must also ensure the ranges belong
+Every delivery or validation refusal leaves the command, scratch, matches, path, regions
+and surface bytes untouched. Rust checks declared ranges against the actual memory size.
+The owner must also ensure the ranges belong
 to those objects, and provide contiguous resident memory. Bytes per bitmap fit u32. Scratch
 sizes fit positive i32. A larger snapshot is unsupported.
+
+`NEED_PATH`, `NEED_AREA`, `NEED_OTHER`, `NEED_RESULT` and `NEED_CLIP` identify the tail
+binding to supply. Neither size query writes. For recording, flattening and widening
+`outputBytes()` sizes the path allocation including its header. Preserve its live prefix
+when growing it. For region creation and copying it sizes `result`. GetPath reports the
+combined byte count of both outputs, eight per point and one per type. A zero size can
+also mean the draw will return a guest error. Region sweeps reserve up to one rectangle
+per pair of crossings before merging, with one event array for the busiest band.
+For path regions the read-only pass counts rounded samples and measures the vertical
+range of non-horizontal edges, including each figure's implicit closing edge. It
+checks the coordinate limit before sizing the sweep. Horizontal figures add no rows.
+An empty edge range needs no flattened storage. Widen reserves up to
+one span per two columns rounded up on each row of the expanded hull. These are
+conservative reservations. Only the actual header and live output are published.
+
+Start `last_error` at zero. A path state error stores 1003. Invalid GetPath arguments,
+invalid polygon region parameters, invalid clip path mode and missing gradient arguments
+store 87. GetPath guest failure is signed -1 with the error set. `BAD_RECORD` is -1 with
+no error written. These guest errors, partial PolyDraw and empty-path consumption are
+completed calls and must not be replayed as requests for storage.
 
 ## Gate
 
@@ -270,6 +422,17 @@ without a table. They also cover invalid tile dimensions, a truncated palette, z
 sweep and the AngleArc segment limit. The signed-extreme line
 uses explicit expected bytes to avoid walking four billion steps in JavaScript.
 
+[vectors.itest.js](vectors.itest.js) is the separate region and path gate. It uses the
+real gdi32 handlers on DIB sections, checks RGNDATA and GetPath bytes, position, errors,
+live path nodes and pixels, then repeats calls after withholding each binding and
+shortening scratch. It covers in-place region replacement, XFORM, touching runs,
+reversed corners, both axes of signed overflow in FrameRgn, clipped moving blits,
+path regions at ±2^27, horizontal figures, sampled curves, empty path clips,
+closed and open strokes, invalid PolyDraw prefixes, overlapping GetPath
+outputs, disconnected flood areas, clipped DIB copies and both gradient mesh sizes.
+The memory64 run puts the arrays, path, regions and pixels above 4 GiB. Keep the raster
+builder's per-part `-Zmerge-functions=disabled` setting when regenerating aliases.
+
 ## НЕ НАПИСАНО
 
 - Source-dependent transfers between distinct views with overlapping allocations. BitBlt and
@@ -277,11 +440,20 @@ uses explicit expected bytes to avoid walking four billion steps in JavaScript.
   These return `UNSUPPORTED` before writes. Some JS traversals read overwritten pixels.
 - Integration, HDC and object tables, DC mapping and StretchBlt origin and single-pixel fold
   adjustments from [context.js](../context.js), Win32 argument checks and error reporting.
-- Discontiguous guest frames, out-of-bounds parent views, multi-rectangle regions and clipping.
+- Discontiguous guest frames and out-of-bounds parent views. Region and path arguments
+  are device coordinates. GetPath inverse mapping, SaveDC stack,
+  meta and system clip ownership, window visibility and handle creation remain outside.
 - Raw DIB header and color-table parsing, StretchDIBits, palette realization, MaskBlt and
   custom conversion callbacks. Blits still lack DIBINDEX and bitmap brushes. Blits and
   figures lack custom surface masks. Tile palettes must already contain pixels.
-- Figure DC transforms, logical pen scaling, bounds accumulation, path recording and
-  Bezier flattening. Curves requiring over 1048576 generated vertices and AngleArc with
-  absolute start plus absolute sweep over 1000000 radians return `UNSUPPORTED`.
-- Regions, paths, flood fills, gradients, glyphs and presentation.
+- Figure DC transforms, logical pen scaling, bounds accumulation, glyph outlines, text
+  and presentation. Curves requiring over 1048576 generated vertices or cubic steps,
+  paths over 1048576 nodes, wider WidenPath reservations and AngleArc with absolute
+  start plus absolute sweep over 1000000 radians return `UNSUPPORTED`. Widen also
+  refuses expanded hulls reaching absolute coordinate 2^27. Trigonometric ties can
+  differ by one pixel from the JS engine. Dashes and miter limits use device units.
+- No region clip on whole-image decode or export. A device copy preflights the
+  rectangular source extent even where the region hides pixels. DIB and shape palette
+  lookups under a multi-piece clip follow raster order. Flood visits in queue order.
+  Exact-match cache eviction order can differ from per-piece or scanline JS traversal.
+  Gradients at eight bits and below share the reference's undithered approximation.
