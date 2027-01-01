@@ -178,6 +178,8 @@ function besideComputing(how){
     {
         longest = Math.max(longest, thread.state === ThreadState.BLOCKED ? 0 : wall - its.ready);
     }
+    // Hundreds of these are made in one run's memory: each gives its places back.
+    sched.dispose();
     return { waits, late, worst, longest, heard, share: computed / (wall * executors), elsewhere };
 }
 

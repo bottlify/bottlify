@@ -2170,6 +2170,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
 - [`checks/check-buffer-identity.mjs`](checks/check-buffer-identity.mjs) - Whether two views are of one memory is asked of the memory, not told by their buffers, of which a shared memory that grew has several (`npm run check:boundaries`)
 - [`checks/check-doorbell-places.mjs`](checks/check-doorbell-places.mjs) - No word of ours lies in a doorbell's place, whose words are all Cellar's: one there was written over by a later Cellar, and an executor ran past its slice (`npm run check:boundaries`)
+- [`checks/check-rust-atomics.mjs`](checks/check-rust-atomics.mjs) - No module in Rust lost its atomic operations as it was built: the compiler makes plain ones of them where it is not told of the feature, and what another thread added meanwhile is gone (`npm run check:boundaries`)
 - [`checks/check-wasm-places.mjs`](checks/check-wasm-places.mjs) - No wasm module kept in the repository names a place of the machine it was made on, which made another's build of the same sources other bytes (`npm run check:boundaries`)
 - [`checks/check-kept-rooms.mjs`](checks/check-kept-rooms.mjs) - Who keeps a view of a room of the run's cache is told when the memory grew and the view is made anew, or holds an old buffer an engine counts whole (`npm run check:boundaries`)
 - [`checks/check-buffer-words.mjs`](checks/check-buffer-words.mjs) - No buffer's length is cut to 32 bits, where a memory of 4 GiB has none (`npm run check:boundaries`)
@@ -2230,6 +2231,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/two-emitters.mjs`](lib/two-emitters.mjs) - The same batches down two emitters, everything they answer compared, an option read with one case alone told, and what is left where room runs out
 - [`lib/region-pairs.mjs`](lib/region-pairs.mjs) - Two runtimes' live regions laid side by side, for two-writers.mjs
 - [`lib/wasm-code.mjs`](lib/wasm-code.mjs) - A wasm function's body read an instruction at a time: bytes by kind, runs of instructions that repeat, for live-wasm.mjs
+- [`lib/wasm-atomics.mjs`](lib/wasm-atomics.mjs) - Whether a wasm module's code has atomic operations, whether a source in Rust asks for them, and what sources a root of Rust is made of
 - [`lib/rust-wasm.mjs`](lib/rust-wasm.mjs) - Rust compiled for the run's memory of either width: the one compiler and flags
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
 - [`lib/audio-thread.mjs`](lib/audio-thread.mjs) - The page's audio thread in node: a worker running the real worklet over a run's sound output, on its own clock

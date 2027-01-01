@@ -2815,6 +2815,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-rust-atomics.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No module in Rust lost its atomic operations as it was built: the compiler makes plain ones of them where it is not told of the feature, and what another thread added meanwhile is gone",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-rust-atomics.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-wasm-places.mjs",
    "category": "checks",
    "kind": "check",
@@ -3291,6 +3302,15 @@
    "tests": [
     "tools/lib/wasm-code.test.js"
    ]
+  },
+  {
+   "path": "tools/lib/wasm-atomics.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Whether a wasm module's code has atomic operations, whether a source in Rust asks for them, and what sources a root of Rust is made of",
+   "command": "",
+   "tests": []
   },
   {
    "path": "tools/lib/rust-wasm.mjs",

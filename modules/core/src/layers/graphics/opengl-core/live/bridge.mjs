@@ -177,10 +177,9 @@ export function createRustRoot(given, module, createDevice, local){
         return range.buffer;
     };
     /** @type {any} */
-    let latest;
-    /** @type {any} */
     let failure = null;
-    const report = ()=>({ rust: latest?.stats(), failure });
+    /** The newest context's figures, of those there are: one gone has given its memory back. */
+    const report = ()=>({ rust: [...contexts].at(-1)?.stats(), failure }); // cold: a report
     given.liveDump?.devices.add(report);
     /** @param {any} e */
     const abort = e=>{
@@ -2573,7 +2572,6 @@ export function createRustRoot(given, module, createDevice, local){
         resources.set(context, holder);
         contexts.add(context);
         holders.push(holder);
-        latest = context;
         return context;
     }
     return {
