@@ -106,3 +106,59 @@ for (const bits of /** @type {const} */ ([32, 64]))
         });
     }
 }
+
+const [WSAHOST_NOT_FOUND, MINE] = [11001, 0x4321];
+
+/**
+ * One thread asks for a name nobody knows; the other sets a code of its own and goes round till
+ * that is over. Each then finds its own code, in this order: the asker's in the low word.
+ *
+ * @param {32 | 64} bits
+ */
+const twoThreads = bits=>widthProgram(bits, {
+    imports: { 'WS2_32.dll': ['WSAStartup', 'WSAGetLastError', 'gethostbyname'],
+        'KERNEL32.dll': ['CreateThread', 'SetLastError', 'GetLastError', 'Sleep', 'ExitProcess'] },
+    data: { winsock: 512, asked: 8, over: 8, mine: 8 },
+    text: { unknown: 'nobody.example' },
+    routines: { asks: { args: 1, body: w=>{
+        w.store('asked', 0, 1);
+        w.call('gethostbyname', [at('unknown')]);
+        w.call('WSAGetLastError');
+        w.keep('over');
+    } } },
+}, w=>{
+    w.call('WSAStartup', [0x202, at('winsock')]);
+    w.call('CreateThread', [0, 0, at('asks'), 0, 0, 0]);
+    w.label('not asked');
+    w.call('Sleep', [0]);
+    w.compare('asked', 0, 0);
+    w.jump('jz', 'not asked');
+    w.call('SetLastError', [MINE]);
+    w.label('goes on');
+    w.compare('over', 0, 0);
+    w.jump('jz', 'goes on');
+    w.call('GetLastError');
+    w.keep('mine');
+    w.load('mine');
+    w.put(0xc1, 0xe0, 16); //                            shl eax, 16
+    w.keep('mine');
+    w.load('over');
+    w.keep('asked');
+    w.load('mine');
+    w.put(0x89, 0xc1); //                                mov ecx, eax
+    w.load('asked');
+    w.put(0x09, 0xc8, 0x89, 0xc7); //                    or eax, ecx; mov edi, eax
+    w.exit();
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    for (const placement of [undefined, /** @type {const} */ ('beside')])
+    {
+        test(`a name asked for by one thread fails for it, and leaves another its own code, ${bits
+        } bits, ${placement ?? 'as they come'}`, { timeout: 90_000 }, async()=>{
+            const said = await codeOf(twoThreads(bits), placement);
+            assert.equal(said.toString(16), ((MINE << 16 | WSAHOST_NOT_FOUND) >>> 0).toString(16));
+        });
+    }
+}
