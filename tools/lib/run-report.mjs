@@ -436,6 +436,24 @@ export function describeModuleFlow(cork){
 }
 
 /**
+ * Who made the rounds of the slices: a region entered or code without one interpreted up to the
+ * next, in wasm, and what of them was the host's, by why it was asked.
+ * @param {any} cork
+ */
+export function describeRounds(cork){
+    const made = cork?.rounds;
+    if (!(made?.slices > 0))
+    {
+        return 'rounds of the slices: not measured';
+    }
+    const asked = Object.entries(made.asked).sort(([, a], [, b])=>Number(b) - Number(a))
+        .map(([why, n])=>`${why} ${n}`).join(', ');
+    return `rounds of ${made.slices} slices: in wasm ${made.regions} regions and ${made.stretches
+    } stretches interpreted, by ${made.calls} calls; the host's ${made.host}; asked for: ${
+        asked || 'nothing'}`;
+}
+
+/**
  * What the engine was given to compile against the room it has for it, and what of it turns over:
  * code held back for want of room (`codeRoom`) is told from a program that needs none.
  * @param {any} cork

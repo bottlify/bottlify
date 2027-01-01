@@ -14,7 +14,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeAccounts, describeLinks, describeAwaitedAnswers, describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
-    describeCodeRoom, describeModuleFlow, describeModuleLives, describeRegionPace,
+    describeCodeRoom, describeModuleFlow, describeModuleLives, describeRegionPace, describeRounds,
     describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeGuestHeld, describeRunPlaces,
     describeStanding, describeBottle, describeEntryHash,
@@ -491,6 +491,11 @@ test('the module lives line says what is alive past what is held, and an engine 
         + ' this executor made 60.0 MB in 700 modules and holds 1.0 MB; its regions left:'
         + ' cold 30, moved 2');
     assert.equal(describeCodeRoom({}), 'room for code: not measured');
+    assert.equal(describeRounds({ rounds: { slices: 5, calls: 9, regions: 20, stretches: 11,
+        host: 2, asked: { 'x87 top': 1, budget: 4 } } }), 'rounds of 5 slices: in wasm 20 regions'
+        + ' and 11 stretches interpreted, by 9 calls; the host\'s 2; asked for: budget 4,'
+        + ' x87 top 1');
+    assert.equal(describeRounds({}), 'rounds of the slices: not measured');
     assert.deepEqual(describeRegionPace({ regionPace: { slices: 3, instructions: 4e6, ms: 8,
         lost: 0, regions: [
             { entry: 0x401000, instructions: 1e6, ms: 5, nsAnInstruction: 5, madeMs: 31_000 },
