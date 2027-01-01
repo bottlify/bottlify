@@ -21,6 +21,7 @@
  */
 
 import { createExecutorNeed } from './executor-need.js';
+import { createHandovers } from './handovers.js';
 import { NOBODY, signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
@@ -82,7 +83,7 @@ const threadFields = slotLayout({
     state: THREAD_STATES, entry: 'number', tebAddress: 'number', stackTop: 'number',
     stackBase: 'optional', stackLimit: 'optional', priority: 'number', suspendCount: 'number',
     frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
-    answeredElsewhere: 'boolean', affinityMask: 'optional',
+    answeredElsewhere: 'boolean', affinityMask: 'optional', lastOn: 'number',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
     'cpuMs', 'crossRate', 'instructions', 'elsewhere', 'hostTotal', 'blockedAt',
     'wokenAt', 'publishedAt', 'had', 'readyMs', 'windowCpu', 'windowCrossed',
@@ -1253,6 +1254,7 @@ export function createScheduler(options){
     /** Slices run on the other executors, and the most threads running at once, this one's included. */
     let executorSlices = 0;
     let mostAtOnce = 0;
+    const handovers = createHandovers(wallMs);
     /**
      * Where this thread's time went while the process had other executors, in
      * milliseconds: its own slices (`hereMs`, which hold the answers given at
@@ -2023,6 +2025,8 @@ export function createScheduler(options){
             sharedTime.gaps++;
             bucket(sharedTime.gapsUnder, gap);
         }
+        handovers.begins(next, remote.index, placed.length - (placed.includes(on) ? 1 : 0)
+            + (inSlice ? 1 : 0), queue.ready());
         startsRunning(next);
         on.began = began;
         on.hereFrom = sharedTime.hereRetired;
@@ -2305,7 +2309,9 @@ export function createScheduler(options){
                     continue;
                 }
                 removeAt(placed, next);
-                on.takenAt = wall();
+                readWall();
+                on.takenAt = wallMs[0];
+                handovers.ends();
                 sharedTime.heldMs += wall() - on.began;
                 takingOff = on;
                 cpu.onExecutor(remote.index, takeContext);
@@ -3036,8 +3042,10 @@ export function createScheduler(options){
             {
                 readWall();
                 const hereFrom = wallMs[0];
+                handovers.begins(here, 0, placed.length, queue.ready());
                 const turn = runHere(here, true);
                 readWall();
+                handovers.ends();
                 const elapsed = wallMs[0] - hereFrom;
                 sharedTime.hereMs += elapsed;
                 sharedTime.hereRetired += turn.instructions;
@@ -3338,6 +3346,8 @@ export function createScheduler(options){
                  * (`crossRate`, `account`): what running it on another executor
                  * costs in crossings, for the report.
                  */
+                /** The executor its last slice began on (`handovers.js`). */
+                lastOn: -1,
                 crossings: 0,
                 crossingsAt: 0,
                 crossRate: 0,
@@ -4313,7 +4323,7 @@ export function createScheduler(options){
                 executorSlices,
                 recentPlacements: recentPlacements(),
                 mostAtOnce,
-                sharedTime: JSON.stringify(sharedTime),
+                sharedTime: JSON.stringify({ ...sharedTime, ...handovers.diagnostics() }),
                 wakes: { boundsUs: WAKE_BOUNDS_US,
                     here: { ...wakes.here, under: [...wakes.here.under] },
                     elsewhere: { ...wakes.elsewhere, under: [...wakes.elsewhere.under] } },
@@ -4384,13 +4394,14 @@ export function createScheduler(options){
                 // Each thread's running totals, for a reader that subtracts two
                 // readings to get a window: [instructions, ms in its slices
                 // (here or on another executor, answers waited for included),
-                // ms ready while others' slices ran here, ms its slices elsewhere
-                // waited for this executor's answers, its host calls' ms here,
+                // ms ready while others' slices ran here, null - what it waited for this executor's
+                // answers is kept by the executor it ran on (`answerWaitMs`, `awaitedAnswers`) and
+                // not by thread - its host calls' ms here,
                 // its crossings, its priority now, the times it was raised for having
                 // starved, its instructions on other executors].
                 threadTimes: JSON.stringify(Object.fromEntries(threads.map(thread=>[thread.name,
                     [thread.instructions, Math.round(thread.cpuMs),
-                        Math.round(thread.readyMs), Math.round(thread.waitedMs ?? 0),
+                        Math.round(thread.readyMs), null,
                         Math.round(thread.hostTotal), thread.crossings ?? 0,
                         absolutePriority(thread.priority), thread.boosts,
                         thread.elsewhere]]))),

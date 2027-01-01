@@ -15,12 +15,14 @@
 import { twins } from './cdecl.js';
 import { EINVAL } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
+import { ownedByAll } from './thread-own.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
 /**
  * @typedef {Object} ErrorHost
  * @property {import('../common/guest.js').Guest} guest
+ * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {(bytes: number) => number} allocate
  * @property {() => number} errno  The calling thread's errno.
  * @property {(code: number) => void} setErrno
@@ -60,14 +62,15 @@ export function createErrorFunctions(host){
     const { guest } = host;
 
     /**
-     * The buffer an answer lies in, one a width, written over by the next call as its
-     * documentation says.
+     * The buffers of the calling thread's answers, one a width, written over by the next call
+     * as its documentation says.
      *
-     * @type {Map<Text, number>}
+     * @type {() => Map<Text, number>}
      */
-    const buffers = new Map();
+    const ownBuffers = (host.ofThread ?? ownedByAll)(()=>new Map());
     /** @param {Text} characters @param {string} text */
     const answered = (characters, text)=>{
+        const buffers = ownBuffers();
         const buffer = buffers.get(characters) || host.allocate(MESSAGE_ROOM * characters.unit);
         if (buffer !== 0)
         {

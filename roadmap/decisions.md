@@ -3529,11 +3529,12 @@ game's main thread that filled one lost it every half minute, a second of slow f
 while the process's own played the graphics between turns. A thread an affinity mask binds gets its
 own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
 may have one opened for nothing, and the report names it. Since 2027-01-01
-a thread that stood so for six tenths of a quarter of a second has one asked for at once: with two
+a thread that stood so for half of a quarter of a second has one asked for at once: with two
 executors from the start Call of Duty 4's load showed no stop of 4.5 s but two of 1.3 (three runs),
-and several seconds of need were nearly all of it. Nine
-tenths were asked for at first, which no load comes to: of two threads that only compute, one stands
-for 0.77 to 0.82 of the time, the rest being the turns' own. *2026-12-24.*
+and several seconds of need were nearly all of it. Nine tenths were asked for at first, which no
+load comes to: of two threads that only compute, one stands for 0.77 to 0.82 of the time, the rest
+being the turns' own; then six, which one load of that game in six stayed under for two seconds.
+Warcraft 3, which one executor is enough for, comes to 0.35 at the most. *2026-12-24.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
@@ -3864,8 +3865,9 @@ program gets another (`host/create.js`), once the thread of the one before is kn
 lock it held (`host/engine-life.js`), as it has the origin's files open until then. The graphics
 worker, which has the canvas for good, is opened by the page and handed to each engine by a port
 (`host/page-graphics.js`); an engine that fails leaves the canvas whole. It costs a second program
-its warm code: 1.7 s to start in WebKit and 1.0 in Chrome where the same engine took 0.4, 1.2 and 0.8
-with the next one opened ahead (the Doom 3 demo, a stand with no GPU, one run each). Opened ahead it
+its warm code: where the same engine was ready in 0.24-0.30 s in Chrome and 0.38-0.47 in WebKit, the
+next takes 0.76-0.91 and 1.23-1.36 (the Doom 3 demo, a stand with no GPU, two starts an arm). It is
+opened as the one before begins to end, and was 1.0 and 1.6-1.9 where it came after. Opened ahead it
 is 11 to 26 MB, and is ended after a minute without a program.
 What stays as it was: an engine that shows the frames itself has the canvas, and plays the next
 program too, `codeCount`'s registry (`cork/src/runtime/modules.js`) holding the run before. That is

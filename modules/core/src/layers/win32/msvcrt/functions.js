@@ -74,6 +74,7 @@ import { CT_CTYPE1, stringTypes } from '../kernel32/string-types.js';
 import { blockLayouts } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf, signed } from '../../../system/signature.js';
+import { threadOwned } from './thread-own.js';
 
 /** How many argument slots a `va_list` is read for, since it carries no count. */
 const VA_LIST_SLOTS = 64;
@@ -783,26 +784,18 @@ export function createMsvcrtFunctions(host){
      * sets that runtime's errno, never msvcrt.dll's - a C++ library on the
      * universal runtime failing a call leaves a program's msvcrt errno as it
      * was, as on Windows.
-     *
-     * @type {WeakMap<object, string>}
      */
-    const errnoOf = new WeakMap();
     let threadsSeen = 0;
-    const errnoName = ()=>{
+    const ofThread = threadOwned(host.currentThread);
+    // cold: once a thread.
+    const suffix = ofThread(()=>({ name: host.currentThread ? `:${++threadsSeen}` : '' }));
+    const ownName = (/** @type {string} */ name)=>{
         const runtime = invalidParameters.runtime();
-        const thread = host.currentThread?.();
-        let name = 'errno';
-        if (thread !== null && typeof thread === 'object')
-        {
-            name = errnoOf.get(thread) ?? '';
-            if (name === '')
-            {
-                name = `errno:${++threadsSeen}`;
-                errnoOf.set(thread, name);
-            }
-        }
-        return runtime === null ? name : `${runtime}:${name}`;
+        const own = name + suffix().name;
+        return runtime === null ? own : `${runtime}:${own}`;
     };
+    const errnoName = ()=>ownName('errno');
+    const doserrnoName = ()=>ownName('doserrno');
     /** @param {number} code @param {boolean} [refused]  As the watch's `note` takes it. */
     const errno = (code, refused)=>{
         globals.set(errnoName(), code);
@@ -879,7 +872,7 @@ export function createMsvcrtFunctions(host){
     // The multibyte code page `_setmbcp` selects, which `_splitpath` reads
     // by as the `_mbs*` family does.
     const multiBytePage = createMultiBytePage();
-    const strings = createStringFunctions({ guest: host.guest, allocate, errno });
+    const strings = createStringFunctions({ guest: host.guest, allocate, errno, ofThread });
     const locales = createLocaleFunctions({
         guest: host.guest,
         allocate,
@@ -910,6 +903,7 @@ export function createMsvcrtFunctions(host){
     const wideStrings = createWideFunctions({
         guest: host.guest,
         errno,
+        ofThread,
         ...host.allocate ? { allocate: host.allocate } : {},
     });
 
@@ -979,6 +973,7 @@ export function createMsvcrtFunctions(host){
             addressOf: host.addressOf,
             divergence: host.divergence,
             page: multiBytePage,
+            ofThread,
         }),
         ...wideClasses,
         ...secure,
@@ -987,8 +982,9 @@ export function createMsvcrtFunctions(host){
             allocate,
             errno: ()=>globals.get(errnoName()),
             setErrno: errno,
-            doserrno: ()=>globals.get('doserrno'),
-            setDoserrno: code=>globals.set('doserrno', code),
+            doserrno: ()=>globals.get(doserrnoName()),
+            setDoserrno: code=>globals.set(doserrnoName(), code),
+            ofThread,
         }),
 
         /**
@@ -1110,6 +1106,7 @@ export function createMsvcrtFunctions(host){
         /** strnlen's. */
         __strncnt: signed('size_t __strncnt(const char *string, size_t count)', secure.strnlen),
         ...createConversionFunctions({
+            ofThread,
             guest: host.guest,
             allocate,
             fpu: host.fpu,
@@ -1187,6 +1184,7 @@ export function createMsvcrtFunctions(host){
                 exit: host.exit,
                 globals,
                 errnoName,
+                doserrnoName,
                 closeStreams,
                 version: host.version,
                 ...environment ? { environment } : {},
@@ -1216,6 +1214,7 @@ export function createMsvcrtFunctions(host){
             : {}),
         ...(host.systemTimeMs && host.now
             ? createTimeFunctions({
+                ofThread,
                 guest: host.guest,
                 allocate,
                 systemTimeMs: host.systemTimeMs,
@@ -1235,6 +1234,7 @@ export function createMsvcrtFunctions(host){
                 drives: host.drives,
                 files: host.files,
                 errno,
+                ofThread,
                 ...host.setLastError ? { setLastError: host.setLastError } : {},
                 getenv: name=>environment?.value(name) ?? null,
                 isLead: byte=>multiBytePage.isLead(byte),
@@ -1245,7 +1245,7 @@ export function createMsvcrtFunctions(host){
                 guest: host.guest,
                 files,
                 errno,
-                doserrno: code=>globals.set('doserrno', code),
+                doserrno: code=>globals.set(doserrnoName(), code),
                 divergence: host.divergence,
                 setRegisters: host.setRegisters,
                 systemTimeMs: host.systemTimeMs,

@@ -26,13 +26,14 @@
  */
 
 /**
- * `used`, `share` and the windows are chosen. `atOnceShare` lies between what two threads that only
- * compute come to, 0.82 in node and 0.77 in a game's load (Call of Duty 4), the turns' own cost
- * being nobody's wait, and a game that one executor is enough for: 0.04 (Warcraft 3).
+ * `used`, `share` and the windows are chosen. `atOnceShare` lies midway between the least a game's
+ * load that needs one more came to, 0.64 to 0.84 (Call of Duty 4, seven loads), and the most of a
+ * game that one executor is enough for, 0.35 (Warcraft 3, three runs). At 0.6 one load in six got
+ * its executor two seconds late.
  * @type {Readonly<NeedRule>}
  */
 export const NEED_RULE = Object.freeze({ windowMs: 1000, share: 0.3, openAfter: 3,
-    atOnceMs: 250, atOnceShare: 0.6, closeAfter: 30, used: 0.01 });
+    atOnceMs: 250, atOnceShare: 0.5, closeAfter: 30, used: 0.01 });
 
 /** The most executors a process has (`cpu.cores`). */
 const MOST = 32;
