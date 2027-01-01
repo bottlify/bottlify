@@ -2322,6 +2322,17 @@
    "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
   },
   {
+   "path": "tools/lib/cellar-numbers.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The numbers of Cellar's layouts a module in Rust has written down, held to Cellar's own sources",
+   "command": "",
+   "tests": [
+    "tools/lib/cellar-numbers.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/bundle-page.mjs",
    "category": "lib",
    "kind": "library",
@@ -2860,6 +2871,15 @@
    "tests": [
     "tools/checks/check-doorbell-places.test.js"
    ]
+  },
+  {
+   "path": "tools/checks/check-cellar-numbers.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Each number of Cellar's layouts written down in a small module of ours in Rust is Cellar's own still: one that moved with a version had a store look at other words, and go by where it might not",
+   "command": "npm run check:boundaries",
+   "tests": []
   },
   {
    "path": "tools/checks/check-rust-atomics.mjs",

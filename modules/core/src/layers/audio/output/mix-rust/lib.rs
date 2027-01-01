@@ -34,25 +34,25 @@ const WRONG_LAYOUT: i32 = -1;
 const MID_WRITE: i32 = -2;
 
 /// A seqlock of Cellar's: its head, and the looks a read takes before it gives up.
-const LAYOUT: u32 = 0;
-const COUNT: u32 = 1;
-const GENERATION: u32 = 2;
-const SLEEPS: u32 = 3;
-const BLOCK: u32 = 4;
-const SEQLOCK: i32 = 0x5351_4c01;
-const TRIES: u32 = 64;
+const LAYOUT: u32 = 0; // Cellar: src/seqlock.js LAYOUT
+const COUNT: u32 = 1; // Cellar: src/seqlock.js WORDS
+const GENERATION: u32 = 2; // Cellar: src/seqlock.js GENERATION
+const SLEEPS: u32 = 3; // Cellar: src/seqlock.js SLEEPS
+const BLOCK: u32 = 4; // Cellar: src/seqlock.js HEAD_WORDS
+const SEQLOCK: i32 = 0x5351_4c01; // Cellar: src/seqlock.js SEQLOCK_LAYOUT
+const TRIES: u32 = 64; // Cellar: src/seqlock.js TRIES
 
 /// A ring of bytes of Cellar's: the words of its control block, its bytes after them, and the
 /// counts of bytes written and read, each in two words (`PARTS`).
-const ROOM_SLEEPS: u32 = 1;
-const RING_LAYOUT: u32 = 5;
-const WRITTEN: u32 = 16;
-const READ: u32 = 32;
-const ROOM: u32 = 33;
-const PARTS: u32 = 5;
-const CONTROL: u32 = 48;
-const QUARTER: i32 = 1 << 30;
-const BYTES_RING: i32 = 0x524e_4747;
+const ROOM_SLEEPS: u32 = 1; // Cellar: src/ring.js ROOM_SLEEPS
+const RING_LAYOUT: u32 = 5; // Cellar: src/ring.js LAYOUT
+const WRITTEN: u32 = 16; // Cellar: src/ring.js WRITTEN
+const READ: u32 = 32; // Cellar: src/ring.js READ
+const ROOM: u32 = 33; // Cellar: src/ring.js ROOM
+const PARTS: u32 = 5; // Cellar: src/ring.js PARTS
+const CONTROL: u32 = 48; // Cellar: src/ring.js CONTROL_WORDS
+const QUARTER: i32 = 1 << 30; // Cellar: src/ring.js QUARTER
+const BYTES_RING: i32 = 0x524e_4747; // Cellar: src/ring.js BYTES_LAYOUT
 const RING_MASK: u32 = 65535;
 
 /// The table's own words: the engine's seqlock, then the device's at `COUNTS`.
