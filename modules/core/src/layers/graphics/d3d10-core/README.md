@@ -56,6 +56,7 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
 | `geometry.rs` | the compute passes of a draw through a geometry shader, and what is streamed out |
 | `passes.rs` | compute passes, each made once, and how one is run |
+| `held.rs` | the bytes the core holds, by kind, for a report |
 | `kin.rs` | a typeless texture seen in several formats: a texture each, and which has what was last written |
 | `depths.rs` | a program's bytes into a depth texture, drawn into it, and out of one by a compute stage |
 | `objects.rs` | each object read from its description |

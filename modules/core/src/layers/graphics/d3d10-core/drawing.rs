@@ -26,6 +26,7 @@ mod frame;
 mod geometry;
 #[path = "../gpu-core/heap.rs"]
 mod heap;
+mod held;
 mod instructions;
 #[path = "../shader-core/ir.rs"]
 mod ir;
@@ -268,6 +269,11 @@ pub extern "C" fn finish() -> bool {
 pub extern "C" fn present(number: u32) -> bool {
     device().present(number);
     device().frame.waits()
+}
+/// The bytes held of a kind (`held.rs`), and past those the ones given back and free.
+#[no_mangle]
+pub extern "C" fn held(kind: usize) -> f64 {
+    device().held().get(kind).copied().unwrap_or_else(|| HEAP.free()) as f64
 }
 /// The number of the frame being made, and of the last that has gone.
 #[no_mangle]

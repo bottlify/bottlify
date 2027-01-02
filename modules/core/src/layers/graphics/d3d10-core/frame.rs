@@ -9,6 +9,7 @@
 //! bytes on their way back. Nothing of one reaches the GPU before `run`, and each goes in its turn.
 use crate::objects::{Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
 use crate::said::Said;
+use crate::held::room;
 use crate::staged::Lines;
 use crate::table::*;
 use crate::texels::Made;
@@ -239,6 +240,16 @@ impl Frame {
     pub fn ready(&self, asked: impl Fn(Number) -> bool, coming: impl Fn(u32) -> bool) -> bool {
         self.line.front().is_some_and(|one| !one.marks.iter().any(|mark| asked(mark.pipeline))
             && (one.fills.is_empty() || !coming(one.number)))
+    }
+
+    /// The bytes the frames' commands take, those of their uniforms, and the GPU's that rest.
+    pub fn held(&self) -> (usize, usize, usize) {
+        let frames = || self.line.iter().chain(&self.gone).chain([&self.now]);
+        (frames().map(|one| room(&one.commands.0 .0) + room(&one.marks)).sum(),
+            frames().flat_map(|one| &one.pages).map(|page| room(&page.bytes)).sum::<usize>()
+                + room(&self.staging.held),
+            self.spares.iter().map(|one| one.room as usize).sum::<usize>()
+                + self.staging.room as usize)
     }
 
     // What its draws read.

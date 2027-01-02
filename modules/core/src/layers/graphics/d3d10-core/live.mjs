@@ -437,7 +437,7 @@ export function createLive(module, options, eleven, cannot = stops){
             return drawing.present(numberOf(back)) ?? Promise.resolve();
         },
         idle: async()=>drawing.gone(),
-        diagnostics: ()=>({ ...figures, memory: drawing.memory(),
+        diagnostics: ()=>({ ...figures, held: drawing.held(),
             // cold: for a report.
             ring: Object.fromEntries([...calls.entries()].filter(([, count])=>count > 0)
                 .map(([slot, count])=>[D3D10_COMMANDS.commandName(slot), count])),
