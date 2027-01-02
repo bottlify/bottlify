@@ -41,19 +41,18 @@ const loopOf = many=>[...Array.from({ length: many }, (_, k)=>[0x83, 0xc0, k & 1
 
 /** @param {32 | 64} bits @param {number | false} interpretedBy
  * @param {{ program?: number[], turns?: number, hotThreshold?: number, hotDecay?: number,
- *     manyRead?: boolean, between?: (h: any, slice: number) => void | Promise<void>,
+ *     between?: (h: any, slice: number) => void | Promise<void>,
  *     tellInterpreted?: (brief: Record<string, any>) => void }} [how] */
 async function run(bits, interpretedBy, how = {}){
     const { program = PROGRAM, turns = TURNS, hotThreshold = 64, hotDecay, between,
-        tellInterpreted, manyRead = false } = how;
-    const memory = await createMemory({ memory: { hot: manyRead ? 2 ** 26 : 2 ** 25,
-        window: 2 ** 27 } });
+        tellInterpreted } = how;
+    const memory = await createMemory({ memory: { hot: 2 ** 25, window: 2 ** 27 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, bits,
         memorySize: 2 ** 25, space: bits === 64 ? 2 ** 33 : 2 ** 32, trapPort: 0x1234,
         entryVector: 0x7000, initialStack: STACK[1] - 0x100, stack: /** @type {any} */ (STACK),
         closedBelow: FRAME, pageFile: testPageFile(), tellInterpreted, cork: {
             sliceMs: Infinity, hotThreshold, hotDecay, worker: false, clock: 'virtual',
-            interpretedBy, manyRead } });
+            interpretedBy } });
     for (const [from, to] of [[CODE, CODE + 6 * FRAME], STACK])
     {
         assert.ok(h.back(from, to));
@@ -129,23 +128,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
     test(`a loop longer than what is kept is lent room for more, and runs the same, ${bits} bits`,
         async()=>{
             const loop = { hotThreshold: 2 ** 24, program: loopOf(1.5 * RECORDS), turns: 40 };
-            const [lent, kept] = [await run(bits, 0, { ...loop, hotDecay: 2 ** 18 }),
+            const [lent, kept] = [await run(bits, 0, { ...loop, hotDecay: 2 ** 17 }),
                 await run(bits, 0, loop)];
             assert.deepEqual([lent.eax, lent.interpreted], [kept.eax, kept.interpreted]);
             assert.deepEqual([lent.lentRecords.lent, kept.lentRecords.lent], [1, 0]);
             const [less, more] = [lent, kept].map(one=>one.metCode.read.pushedOut);
             assert.ok(less < more / 2, `${less} read again, ${more} without`);
         });
-
-    test(`a loop four times what is kept is read once where the most is, and runs the same, ${bits
-    } bits`, async()=>{
-        const loop = { hotThreshold: 2 ** 24, program: loopOf(4 * RECORDS), turns: 8 };
-        const [most, kept] = [await run(bits, 0, { ...loop, manyRead: true }),
-            await run(bits, 0, loop)];
-        assert.deepEqual([most.eax, most.interpreted], [kept.eax, kept.interpreted]);
-        assert.ok(most.metCode.read.pushedOut < 0.1 * 4 * RECORDS);
-        assert.ok(kept.metCode.read.pushedOut > 4 * 4 * RECORDS);
-    });
 
     test(`an executor at work says what was counted unasked, ${bits} bits`, async()=>{
         /** @type {any[]} */

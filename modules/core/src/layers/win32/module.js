@@ -1347,7 +1347,7 @@ export function createWin32Module(){
                 giveWord: (handle, row)=>kernel.giveHandleWord(handle, row),
                 // Nor any where the guest has no words to find one by.
                 alone: ()=>!kernel.othersRunning() && handleTable() !== null,
-                changes: changesHere });
+                changes: changesHere, reader: ()=>callerThread()?.id ?? 0 });
             const filesOnly = watchWriters(createVolume(filesystem, config?.fetchBlocks ?? null,
                 memory.outsideFrames, memory.makeRuns), fileRows);
             const handleTable = createHandleTablePlace({ guest, kernel,

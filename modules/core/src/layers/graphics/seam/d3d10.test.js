@@ -231,6 +231,9 @@ function seamed(assembly = {}){
             createSampler: descriptor=>({ kind: 'sampler', descriptor }),
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
             ...(assembly.frames ? { frames: assembly.frames } : {}),
+            // What GDI draws into lies in the program's memory.
+            ...assembly.gdi ? { guest: { allocate: box.allocate, free: ()=>{},
+                memory: box.services.guest } } : {},
         }),
         divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
         gdi: assembly.gdi,
@@ -2852,12 +2855,20 @@ async()=>{
     assert.equal(releaseDC(gdi.surface1), S_OK);
     assert.deepEqual(deleted, [0x7701]);
     assert.equal(releaseDC(gdi.surface1), DXGI_ERROR_INVALID_CALL, 'released already');
-    const object = /** @type {any} */ (h.publisher.objectAt(gdi.texture));
-    const reopened = object.OpenDC(true);
-    assert.deepEqual([...reopened.data.subarray(0, 4)], [0, 0xff, 0, 0xff]);
-    object.CloseDC();
-    const upload = h.gpu.of('writeTexture').at(-1);
-    assert.ok(upload, 'what GDI drew went to the GPU');
+    assert.equal(await getDC(gdi.surface1, 0, dcAt), S_OK);
+    const shown = (/** @type {number} */ pixel)=>[...h.box.services.readMemory(
+        made.at(-1).bits + pixel * 4, 4)];
+    assert.deepEqual([shown(0), shown(1)], [[0, 0xff, 0, 0xff], [0, 0, 0xff, 0xff]],
+        'out of the GPU again');
+
+    // Of all it draws now the program says the third pixel alone.
+    h.box.services.writeMemory(made.at(-1).bits, new Uint8Array(32).fill(0x55));
+    assert.equal(h.box.call(gdi.surface1, slot(IDXGISURFACE1_SLOTS, 'ReleaseDC'),
+        [h.box.place([2, 0, 3, 1])]), S_OK);
+    assert.equal(await getDC(gdi.surface1, 0, dcAt), S_OK);
+    assert.deepEqual([shown(1), shown(2), shown(3)],
+        [[0, 0, 0xff, 0xff], [0x55, 0x55, 0x55, 0x55], [0, 0, 0xff, 0xff]]);
+    assert.equal(releaseDC(gdi.surface1), S_OK);
 });
 
 test('a swap chain made GDI-compatible makes its buffers so, and only then hands out a device'

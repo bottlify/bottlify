@@ -115,6 +115,14 @@ call and guesses at none. (A record `HOST` in the guest's ring was agreed on fir
 **Built 2027-01-02, to compare alone** (`graphics: { ringReads: 'compare' }`, Direct3D 7 to 9): the copies
 go as ever, and the worker compares each run with the ring where it lies. In the tests' program with 200
 draws a frame, 3,552 runs of 23 MB over 22 rounds, none was another. A game is not measured yet.
+
+**And without the copy**, as a run has it from 2027-01-02 on: the record of a run is where it lies, and the
+worker plays it there. `'compare'` and `'copy'` are the other ways. The seeded programs of
+`replay-contract.itest.js` go this way too (`ring, in place`). In 125 s of Call of Duty 4 the worker was sent
+41 MB, not 545, at the same 25 frames a second; 504 MB compared before that, and 706 MB of Warcraft 3, had no
+run that was another. The worker was a round behind at 4.4 % of the takes, so the ring is 2 MB now and the
+ring of calls 1 MB, where they were 1 and 2. Only where the graphics thread is a thread of its own.
+
 ## Reading, sleeping, and what is out on the disk
 
 - The worker reads the ring where it is pinned, and a buffer's bytes by `Space::hold` of the crate, a frame at

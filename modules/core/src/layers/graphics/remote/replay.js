@@ -31,7 +31,7 @@ import {
     SENT, WRITTEN_SPANS, pagesAsked, sentFrom, unsentOf, writtenSpans,
 } from '../webgpu/internal/changed.js';
 import { bufferRules } from '../seam/buffer-rules.js';
-import { RING } from './ring-reads.js';
+import { RING, ringReads } from './ring-reads.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
@@ -564,6 +564,8 @@ function visit(value, bind){
  * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => string | null} [stopped]  why it stopped before its end, or null
  * @property {() => void} recorded  a record that is not a call was written
+ * @property {boolean} [readsRings]  whether the played side reads a command ring where it lies
+ *     (`ring-reads.js`): a thread of its own, over the run's memory
  * @property {(heard: () => void) => void} [onUnkept]  whom to tell that the played side lacks
  *     a client range it was named (`opengl/kept-ranges.js` doubt)
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
@@ -654,8 +656,10 @@ const ORIGIN = performance.timeOrigin;
  * @param {import('./counted.js').Counting} [options.counting]  how the API's queries are
  *     counted, Direct3D 9's by default
  * @param {(name: string) => string} [options.readsAs]  what a call reads the program's memory
- *     for (`texels`, `buffers`, ...), which the bytes it read are counted under; a read
- *     outside any call is `outside`
+ *     for (`texels`, `buffers`, ...), which the bytes it read are counted under, the call's
+ *     own name by default; a read outside any call is `outside`
+ * @param {boolean} [options.readsAlone]  the played side reads nothing beside what it is lent
+ *     (`fence.js`, `alone`)
  * @param {boolean | (() => number)} [options.checkDraws]  a diagnostic: each draw from a buffer
  *     compares what it reads in guest memory with what the played side was sent of it
  *     (`draw-check.js`); a function is a switch, read at every send and draw: how many
@@ -703,7 +707,7 @@ export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
         applyMoves = null, watchWrites = null, readsAs = null,
         holdPages = null, counting = D3D_COUNTS, readInto,
-        touches = null, isTarget = ()=>false } = options;
+        touches = null, isTarget = ()=>false, readsAlone = false } = options;
     const givenLocks = touches && readInto
         ? new GivenLocks(touches, { given: transport.lockGiven, touched: transport.lockTouched })
         : null;
@@ -712,7 +716,8 @@ export function createRecording(options){
         throw new Error('remote: a recording lends what its calls hand over where it lies:'
             + ' it needs a transport that lends and the hold of pages of the memory layer');
     }
-    const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages } });
+    const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages },
+        alone: readsAlone });
     /**
      * Lend by address. Only the optional draw checker needs to materialize
      * the bytes of a range that may span discontiguous pages.
@@ -2594,7 +2599,7 @@ export function createRecording(options){
         const resetting = name === 'Reset' || name === 'ResetEx';
         const running = name === RUN;
         /** What it reads the program's memory for, asked by its name once. */
-        const reading = readsAs?.(name) ?? 'other';
+        const reading = readsAs?.(name) ?? String(name);
         /** The method's number in the writer's table, once it has one. */
         let nameId = -1;
         /**
@@ -2831,7 +2836,7 @@ export function createRecording(options){
             placed.clear();
             begins(name);
             /** The ring the run lies in, where the played side reads it there too. */
-            const ring = running ? args[0].hand ?? null : null;
+            const ring = running && transport.readsRings === true ? args[0].hand ?? null : null;
             ring !== null && writer.ring(RING.LIES, ring.lies(), 0, 0, args[0].length);
             const start = writer.size();
             open = name;
@@ -2849,6 +2854,11 @@ export function createRecording(options){
             for (let index = 0; index < count; index++)
             {
                 const arg = args[index];
+                if (ring !== null && index === 0 && ringReads.place)
+                {
+                    writer.value(null, refOf);
+                    continue;
+                }
                 if (running && index === RUN_LIST && Array.isArray(arg))
                 {
                     writer.list(arg, refOf);

@@ -1455,15 +1455,21 @@ export function createRenderer(services){
         putBytes(backing.bytes, 0, spanIn(backing, 0, length));
     };
 
+    /** Whether a staging resource's bytes lie with the program alone. @param {any} resource
+     * @param {any} backing */
+    const stagedHere = (resource, backing)=>backing.inGuest && backing.guest !== null
+        && resource.desc.Usage === D3D10_USAGE.STAGING;
+
     /**
-     * What a copy out of a resource whose bytes are the program's alone reads there: lent, by a
+     * What a copy out of a staging resource reads where the program wrote it: lent, by a
      * recording, for the one that makes the copy.
      *
      * @param {any} source @param {number} subresource @param {Box | null} box  null for all of it
      */
     const noteCopied = (source, subresource, box)=>{
         const backing = backingOf(source);
-        if (!backing.lent || services.side !== 'recorded')
+        if (services.side !== 'recorded'
+            || !(backing.lent || (stagedHere(source, backing) && !backing.due)))
         {
             return;
         }
@@ -2541,9 +2547,10 @@ export function createRenderer(services){
     };
 
     /** Whether a copy not played yet reads a range of a resource where the program writes it.
-     * @param {any} backing @param {number} address @param {number} length */
-    const stillRead = (backing, address, length)=>backing.lent === true
-        && services.guest?.reading?.(address, length) === true;
+     * @param {any} resource @param {any} backing @param {number} address @param {number} length */
+    const stillRead = (resource, backing, address, length)=>
+        (backing.lent === true || stagedHere(resource, backing))
+            && services.guest?.reading?.(address, length) === true;
 
     /** What a map answers, read before the next. */
     const MAPPED = { data: /** @type {Uint8Array | null} */ (null), rowPitch: 0,
@@ -2567,7 +2574,7 @@ export function createRenderer(services){
         MAPPED.address = address;
         MAPPED.bytes = lengthOf(resource, subresource);
         // As on Windows, a map waits until a copy out of it was made.
-        if (stillRead(backing, address, MAPPED.bytes))
+        if (stillRead(resource, backing, address, MAPPED.bytes))
         {
             services.guest?.playedFirst?.();
         }
@@ -2586,6 +2593,7 @@ export function createRenderer(services){
             // Read by the copy that takes it.
             return;
         }
+        backing.due = false;
         const at = startOf(resource, subresource);
         const length = lengthOf(resource, subresource);
         if (backing.texture)
@@ -4476,6 +4484,7 @@ export function createRenderer(services){
             return false;
         }
         destination.playedHolds = true;
+        to.due = recorded;
         to.hostNewer &&= !recorded;
         return recorded;
     };
@@ -7577,7 +7586,7 @@ export function createRenderer(services){
          */
         stillRead(resource, subresource){
             const backing = backings.get(resource);
-            return backing?.lent === true && stillRead(backing,
+            return !!backing?.guest && stillRead(resource, backing,
                 backing.guest.base + startOf(resource, subresource),
                 lengthOf(resource, subresource));
         },
@@ -7606,71 +7615,6 @@ export function createRenderer(services){
                 this.flush();
             }
             return waiting.promise;
-        },
-
-        /**
-         * The GPU's copy of a texture's first subresource read back into its
-         * own host bytes, for a caller that hands those bytes to the
-         * processor: sent to the GPU now, and settled when the bytes are
-         * there. Null when the host bytes are already what the GPU holds, or
-         * the texture is one that cannot be read back.
-         *
-         * @param {any} resource
-         * @returns {Promise<void> | null}
-         */
-        readBack(resource){
-            if (!backend || !gpuWritten(resource))
-            {
-                return null;
-            }
-            const backing = backingOf(resource);
-            if (!backing.texture || !readable(backing))
-            {
-                return null;
-            }
-            touch(backing);
-            const level = backing.layout.levels[0];
-            const texel = programTexel(backing);
-            /** @type {() => void} */
-            let arrive = ()=>{};
-            const arrived = new Promise(done=>{
-                arrive = ()=>done(undefined);
-            });
-            let delivered = false;
-            record({
-                kind: 'readback',
-                sourceId: backing.id,
-                surface: {
-                    texture: backing.texture, mipLevel: 0, layer: 0,
-                    width: level.width, height: level.height,
-                    bytesPerTexel: TEXEL_BYTES[backing.layout.storage.format],
-                },
-                deliver: asProgramTexels(backing, image=>{
-                    if (delivered)
-                    {
-                        return;
-                    }
-                    delivered = true;
-                    if (image && hasBytes(resource, 'a read back'))
-                    {
-                        const into = subresourceBytes(resource, 0);
-                        for (let row = 0; row < level.height; row++)
-                        {
-                            const start = row * image.width * texel;
-                            into.bytes.set(image.data.subarray(start, start + level.width * texel),
-                                row * into.rowPitch);
-                        }
-                    }
-                    else
-                    {
-                        diverge('a read back that did not arrive leaves the pixels a device'
-                            + ' context is opened over as they were');
-                    }
-                    arrive();
-                }),
-            });
-            this.flush();
-            return arrived;
         },
 
         /** @returns {number} commands recorded so far */

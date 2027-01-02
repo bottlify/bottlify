@@ -259,8 +259,7 @@
   "depthWritePipelines",
   "fillDepthFloats",
   "gpuCopy",
-  "mipPipelineFor",
-  "readBack"
+  "mipPipelineFor"
  ],
  "modules/core/src/layers/graphics/d3d10/resources.js": [
   "resolveViewDesc"
