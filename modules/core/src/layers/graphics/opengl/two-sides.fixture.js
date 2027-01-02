@@ -24,6 +24,7 @@ import { createGpuRenderer } from './gpu.js';
 import { glRun } from './run.fixture.js';
 import { rustPlayer } from '../opengl-core/live/bridge.mjs';
 import { createDevice } from '../opengl-core/live/device.mjs';
+import { namesHeld } from '../opengl-core/live/named-text.fixture.js';
 import { MODELS, coreOf, modelRoot, roomOf } from '../opengl-core/live/model.fixture.js';
 
 export const HDC = 0x900d;
@@ -76,6 +77,7 @@ export async function side(remote, { tebs = false, told: logged = false, room, o
     const gpu = createFakeDevice({ quiet: !logged, occlusionSamples: ()=>7 });
     Object.assign(gpu.device, { queue: gpu.queue,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
+    const named = namesHeld(gpu.device);
     onDevice?.(gpu);
     const backend = createBackend({ scratches: testScratch, device: gpu.device,
         queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
@@ -139,8 +141,9 @@ export async function side(remote, { tebs = false, told: logged = false, room, o
             const reading = { ...services, occlusionCounted: ()=>receiver?.counted(),
                 borrower: /** @type {any} */ (shared).borrower, writeBack: shared.raw.setBytes };
             // In Rust as a program has it, or in JavaScript, which the tests alone do.
-            const played = MODELS === 'both' ? rustPlayer({ ...reading, run: roomOf(room),
-                gpuDevice: gpu.device }, coreOf(), createDevice) : playedOpengl(factory, reading);
+            const played = MODELS === 'both' ? rustPlayer({ ...reading, translator: 'build',
+                run: roomOf(room), gpuDevice: gpu.device }, coreOf(), createDevice)
+                : playedOpengl(factory, reading);
             receiver = createReceiver({ played: /** @type {any} */ (played), rings });
             const sender = createSender({ rings, lending: shared.lent });
             sends = sender.flush;
@@ -204,7 +207,10 @@ export async function side(remote, { tebs = false, told: logged = false, room, o
                 }
             }
         },
-        end: ()=>ends.forEach(end=>end()),
+        end: ()=>{
+            named.held();
+            ends.forEach(end=>end());
+        },
     };
 }
 

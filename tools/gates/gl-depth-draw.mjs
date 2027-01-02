@@ -16,6 +16,7 @@ import { directRoot } from '/src/layers/graphics/opengl-core/live/direct.mjs';
 import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
 import { latePipelines } from '/src/layers/graphics/webgpu/late-pipelines.js';
+import { namesHeld } from '/src/layers/graphics/opengl-core/live/named-text.fixture.js';
 import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 import { portOver } from '/src/layers/memory/pointers.fixture.js';
 import { createMemory } from '@bottlify/cellar';
@@ -44,7 +45,11 @@ export const lateOf = device=>LATE.get(device)?.figures().late ?? 0;
  * @param {boolean} [whole]  by two contexts, as a program is answered */
 export async function openGl(device, size, whole = false){
     await bringPlayer();
-    LATE.has(device) || LATE.set(device, latePipelines(device));
+    if (!LATE.has(device))
+    {
+        LATE.set(device, latePipelines(device));
+        /** @type {any} */ (globalThis).named = namesHeld(device).counts;
+    }
     const { scratches, holds } = deviceRooms();
     const own = await createMemory({ memory: { hot: 64 << 20 } });
     // The program's addresses are the memory's own, as in a space.

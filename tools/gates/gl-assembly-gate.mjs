@@ -381,7 +381,7 @@ function pageRunner(){
             const refused = await device.popErrorScope();
             results.push({ ...drawn, refused: refused?.message ?? null });
         }
-        return { results };
+        return { results, named: page.named.named };
     };
 }
 
@@ -391,12 +391,14 @@ export const casesOf = ()=>[...instructions(), ...bound(), ...sampled(), ...carr
 async function main(){
     const cases = casesOf();
     let failed = 0;
+    let made = 0;
     await onGatePage([pageRunner], async call=>{
         for (let first = 0; first < cases.length; first += 40)
         {
             const some = cases.slice(first, first + 40);
-            const { results } = sound(await call('assemblyRun',
+            const { results, named } = sound(await call('assemblyRun',
                 some.map(one=>[...CLEAN, ...one.calls, ...QUAD]), SIZE));
+            made += named;
             some.forEach((one, k)=>{
                 const { pixels, error, said, refused } = results[k];
                 const at = (SIZE * (SIZE / 2) + SIZE / 2) * 4;
@@ -414,8 +416,8 @@ async function main(){
         }
     });
     console.log(`ARB programs: ${cases.length - failed} of ${cases.length} as the extensions have`
-        + ' them');
-    process.exitCode = failed === 0 ? 0 : 1;
+        + ` them; ${made} shaders made again of their names`);
+    process.exitCode = failed === 0 && made > 0 ? 0 : 1;
 }
 
 if (isMain(import.meta.url))
