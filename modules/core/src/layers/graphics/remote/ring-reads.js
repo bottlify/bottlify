@@ -13,7 +13,7 @@
  * `compare`: the runs go as copies as ever, and the worker compares each with the ring.
  */
 
-import { mayWait } from '@bottlify/cellar';
+import { mayWait, viewReaching } from '@bottlify/cellar';
 import { readThrough } from '@bottlify/cellar/advanced';
 
 /** What a run's record in the ring of calls says: where the next run lies, or what was read. */
@@ -132,48 +132,69 @@ export function createRingHand(memory, tape, at, marks){
 
 /** @typedef {ReturnType<typeof createRingHand>} RingHand */
 
-/** The worker's side: what it compared. */
-export function createRingCheck(){
+/**
+ * The worker's side: a run where it lies compared with its copy, and the ring read through.
+ *
+ * @param {object | null} run  this thread's part of the run's memory
+ */
+export function createRingCheck(run){
     const figures = { runs: 0, bytes: 0, others: 0, first: '' };
-    let at = -1;
+    const { memory } = /** @type {{ memory: WebAssembly.Memory }} */ (run ?? {});
+    let view = new Uint8Array(0);
     let length = 0;
-    return {
+    const check = {
         figures,
+        /** Where in the run's memory the next run lies, -1 where nothing said so. */
+        next: -1,
+        /**
+         * A word of the program's side (`RING`). @param {number | undefined} kind
+         * @param {DataView} words @param {number} from  the byte of them it begins at
+         */
+        word(kind, words, from){
+            const at = words.getUint32(from, true) * 4;
+            const last = words.getUint32(from + 12, true);
+            if (kind === RING.THROUGH)
+            {
+                readThrough(memory, at, words.getUint32(from + 4, true) * 4,
+                    words.getUint32(from + 8, true), last);
+                return;
+            }
+            check.lies(at, last);
+        },
         /** Where the next run lies. @param {number} place @param {number} bytes */
         lies(place, bytes){
-            at = place;
+            view = viewReaching(view, memory, place + bytes);
+            check.next = place;
             length = bytes;
         },
         /**
-         * The run played next, its copy's bytes from `from` to `to`. What differs, said once a run.
+         * The run played next, its copy's bytes from `from` to `to`. What differs, null for none.
          *
-         * @param {Uint8Array} memory  the run's, from byte 0 @param {Uint8Array} copy
-         * @param {number} from @param {number} to @returns {string | null}
+         * @param {Uint8Array} copy @param {number} from @param {number} to @returns {string | null}
          */
-        run(memory, copy, from, to){
-            if (at < 0)
-            {
-                return null;
-            }
-            const place = at;
-            at = -1;
+        run(copy, from, to){
+            const place = check.next;
+            check.next = -1;
             figures.runs++;
             figures.bytes += to - from;
             const most = length === to - from ? length : 0;
             let k = 0;
-            while (k < most && memory[place + k] === copy[from + k])
+            while (k < most && view[place + k] === copy[from + k])
             {
                 k++;
             }
-            if (k === to - from)
-            {
-                return null;
-            }
-            figures.others++;
-            const what = `run ${figures.runs} of ${to - from} bytes, ${length} in the ring, is`
-                + ` another from byte ${k} on`;
-            figures.first ||= what;
-            return what;
+            return k === to - from ? null : otherAt(figures, to - from, length, k);
         },
     };
+    return check;
 }
+
+/** @param {{ runs: number, others: number, first: string }} figures @param {number} copied
+ * @param {number} length @param {number} byte */
+const otherAt = (figures, copied, length, byte)=>{
+    figures.others++;
+    const what = `run ${figures.runs} of ${copied} bytes, ${length} in the ring, is another from`
+        + ` byte ${byte} on`;
+    figures.first ||= what;
+    return what;
+};

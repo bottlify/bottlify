@@ -236,10 +236,17 @@ const phasesOf = senders=>{
  * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string }
  *     | null }[]} senders */
 const ringChecks = senders=>{
-    const said = senders.map(sender=>sender.ringCheck()).filter(one=>one !== null);
-    return said.length === 0 ? null : said.map(({ runs, bytes, others, first })=>
-        `${runs} runs of ${bytes} bytes compared, ${others} others${first && `: ${first}`}`)
-        .join('; ');
+    let said = '';
+    for (const sender of senders)
+    {
+        const one = sender.ringCheck();
+        if (one !== null && one.runs > 0)
+        {
+            said += `${said && '; '}${one.runs} runs of ${one.bytes} bytes compared,`
+                + ` ${one.others} others${one.first && `: ${one.first}`}`;
+        }
+    }
+    return said || null;
 };
 
 /**

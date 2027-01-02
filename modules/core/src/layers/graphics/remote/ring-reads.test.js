@@ -31,7 +31,7 @@ function made(below){
     words[at(BLOCK + SHADOW.COMMAND_BYTES)] = BYTES;
     /** What the worker was sent and has not played. @type {(() => void)[]} */
     const sent = [];
-    const check = createRingCheck();
+    const check = createRingCheck({ memory });
     /** @type {string[]} */
     const others = [];
     /** @type {string[]} */
@@ -54,7 +54,7 @@ function made(below){
             const lies = hand.lies();
             sent.push(()=>{
                 check.lies(lies, copy.length);
-                const other = check.run(ram, copy, 0, copy.length);
+                const other = check.run(copy, 0, copy.length);
                 other !== null && others.push(other);
             });
             hand.recorded((ring, marks, from, to)=>void sent.push(()=>
