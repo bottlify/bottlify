@@ -130,7 +130,8 @@ const texels = readFileSync(join(root, 'texels.rs'));
 /** The language of shaders, a folder of its own beside the renderer. */
 const LANGUAGE = 'shader-language';
 const beside = join(root, '..', LANGUAGE);
-const glsl = [...['heap.rs', 'named.rs', 'assembly_text.rs', 'assembly_wgsl.rs', 'glsl.rs',
+const glsl = [...['heap.rs', 'named.rs', 'pipelines.rs', 'assembly_text.rs',
+    'assembly_wgsl.rs', 'glsl.rs',
     'glsl_reflection.rs', 'glsl_uniforms.rs',
     'glsl_wgsl.rs', 'glsl_compute.rs', 'glsl_kept.rs', 'glsl_capture.rs',
     'glsl_geometry.rs', 'glsl_tessellation.rs', 'glsl_keep.rs']
