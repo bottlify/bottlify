@@ -137,8 +137,8 @@ test('a packet of refusals alone is read once over, not once for each', { timeou
     // As many as the core's input holds, a device's whole ring.
     const many = (probe.input.byteLength >> 3) - 32;
     assert.ok(many > 200_000);
-    assert.equal(play(...before,
-        { words: Array(many).fill(bad.words).flat(), objects: [] }, draw), before.length + many + 1);
+    const all = { words: Array(many).fill(bad.words).flat(), objects: [] };
+    assert.equal(play(...before, all, draw), before.length + many + 1);
     assert.equal(lost.length, many);
     assert.equal(probe.stats.draws, 2);
 });
