@@ -119,7 +119,7 @@ const WRITE_DISCARD = 4;
 const WRITE_NO_OVERWRITE = 5;
 
 /**
- * `BOUND10`'s (`d3d10-ring.js`): what the device has bound, kept by the routines that bind it and
+ * `BOUND10`'s (`d3d10-bound.js`): what the device has bound, kept by the routines that bind it and
  * handed out by the getters here. An entry is a word - the pointer the program gave, a count, a
  * topology - and the turn it was written in: of another turn, it is the host's to say.
  */
@@ -258,8 +258,7 @@ export function tally({ u32, compareExchange }, word){
  * nothing was taken.
  *
  * @guestCode stdcall
- * @param {Pick<Guest, 'u32' | 'compareExchange'>} guest @param {u32} block
- * @param {u32} length
+ * @param {Pick<Guest, 'u32' | 'compareExchange'>} guest @param {u32} block @param {u32} length
  * @returns {u32}
  */
 export function reserve({ u32, compareExchange }, block, length){
@@ -340,8 +339,7 @@ export function one({ u32, setU32, compareExchange, pointerBytes }, self, slot, 
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
  * @param {ptr} self @param {u32} slot @param {u32} start
  * @param {u32} count @param {ptr} objects @param {u32} most  the most a record copies
- * @param {u32} entry  what the first of its places is bound as @param {u32} places  how many
- *     there are: a call past them binds nothing
+ * @param {u32} entry  its first place's @param {u32} places  a call past them binds nothing
  * @returns {u32}
  */
 export function slots({ u32, setU32, compareExchange, pointerBytes }, self, slot, start, count,
@@ -962,15 +960,13 @@ export function ContextRSSetViewports({ u32, setU32, compareExchange, host, poin
 }
 
 /**
- * A record of how many items, then the items, `words` dwords each, copied:
- * 0 once written, 1 where the host has to make the call.
+ * A record of how many items, then the items, `words` dwords each, copied: 0 once written, 1 where
+ * the host has to make the call. Kept in the block at `kept`, `kind` over their count.
  *
  * @guestCode stdcall
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
- * @param {ptr} self @param {u32} slot @param {u32} count @param {ptr} items
- * @param {u32} words @param {u32} entry  what they are bound as @param {u32} kept  where in the
- *     device's block @param {u32} kind  whose they are, over the count
- * @returns {u32}
+ * @param {ptr} self @param {u32} slot @param {u32} count @param {ptr} items @param {u32} words
+ * @param {u32} entry @param {u32} kept @param {u32} kind @returns {u32}
  */
 export function counted({ u32, setU32, compareExchange, pointerBytes }, self, slot, count, items,
     words, entry, kept, kind)
@@ -1574,14 +1570,9 @@ export function hand({ setU32, pointerBytes }, out, object){
 }
 
 /**
- * What `count` places from `entry` on hold, into `out`, and what `second` holds into `secondOut`
- * where that is given, each with a reference: 0, or 1 where the host has to. Of `views` of
- * shaders only those of a resource nothing else can bind (`PLAIN_VIEW`): the runtime unbinds
- * another as its resource is drawn into.
+ * What `count` places from `entry` on hold, and `second` where `secondOut` is given, each with a
+ * reference: 0, or 1 where the host has to. Of `views` only those nothing else unbinds.
  *
- * The device's lock is held until all are referred to, so no other thread unbinds one between.
- * Where one has no reference left by then, those before it are owed back: the host gives them
- * (`OWED`) as it makes the call.
  *
  * @guestCode stdcall
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
@@ -1613,6 +1604,8 @@ export function handOut({ u32, setU32, compareExchange, pointerBytes }, self, en
     {
         return 1;
     }
+    // Held until all are referred to, so no other thread unbinds one between. Where one has no
+    // reference left by then, those before it are owed back: the host gives them (`OWED`).
     const all = (count + (secondOut === 0 ? 0 : 1)) >>> 0;
     let good = u32(block + OWED) === 0 ? 1 : 0;
     let done = 0;

@@ -26,7 +26,8 @@ import { FLAG_SLOW_PATH, HELD_GUEST, HELD_HOST, HELD_TRIES, SHADOW } from './blo
 import { ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS } from './d3d10.js';
 import { ID3D11DEVICECONTEXT_SLOTS } from './d3d11.js';
 import { parametersOf, partsOf } from '../../../system/signature.js';
-import { BOUND10, BUFFER10 } from './d3d10-ring.js';
+import { BOUND10 } from './d3d10-bound.js';
+import { BUFFER10 } from './d3d10-ring.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
 const { same } = equivalence(COMPILED, sources, undefined, {});

@@ -7,7 +7,9 @@
 import { GuestSpan } from '../internal/guest-span.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BUFFER10, createDeviceRing, mayBind } from './d3d10-ring.js';
+import { mayBind } from './d3d10-bound.js';
+import { apartFromRings } from './d3d10.js';
+import { BUFFER10, createDeviceRing } from './d3d10-ring.js';
 import * as routines from './d3d10-inguest.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { COMMAND, COMMAND_RING_BYTES, HELD_GUEST, SHADOW } from './block.js';
@@ -349,4 +351,11 @@ test('what was bound is out of date after a call of the host\'s that may bind, a
         'SwapDeviceContextState'].filter(name=>!mayBind(name)), []);
     assert.deepEqual(['Draw', 'Map', 'PSGetShader', 'Present', 'ClearRenderTargetView',
         'CopyResource'].filter(mayBind), []);
+});
+
+test('a part of an effect or of a shader\'s reflection is found with the ring left as it is', ()=>{
+    assert.deepEqual(['GetConstantBufferByIndex', 'GetVariableByName', 'GetTechniqueByIndex',
+        'GetMemberBySemantic'].filter(name=>!apartFromRings(name)), []);
+    assert.deepEqual(['GetData', 'GetConstantBuffer', 'GetRawValue', 'PSGetShader', 'Apply',
+        'GetFloat'].filter(apartFromRings), []);
 });

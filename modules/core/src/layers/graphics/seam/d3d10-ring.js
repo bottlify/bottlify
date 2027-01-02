@@ -24,6 +24,7 @@ import { SpanWords } from '../internal/span-words.js';
 import { createCommandReader, deviceLock, placeCommandRing } from './shadow.js';
 import { COMMAND, D3D10_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
+import { BOUND10, createBound10 } from './d3d10-bound.js';
 
 const PAGE = 4096;
 
@@ -41,78 +42,6 @@ export const BUFFER10 = Object.freeze({
     FLAGS: 0, DEVICE: 4, CURRENT: 8, LENGTH: 12, MAPPED: 16, COUNT: 20, STRIDE: 24, AT: 28,
     MOVES: 32, PLAYED: 36, WANTED: 40, CHUNKS: 44, MOST_CHUNKS: 17, SIZE: 44 + 17 * 4,
 });
-
-/**
- * What a device has bound, in its block after the ring's words (`d3d10-inguest.js`): the turn,
- * which the host moves on where a call of its own may have bound anything else, and with it every
- * entry goes out of date at once; the references a getter took and could not hand out, which the
- * host gives back; an entry each place - its word and the turn it was written in -, and the words
- * beside them.
- */
-export const BOUND10 = Object.freeze({
-    TURN: 6144, OWED: 6148, ENTRIES: 6160, STREAM_WORDS: 10264, INDEX_WORDS: 10392,
-    BLEND_WORDS: 10400, STENCIL_WORD: 10420, VIEWPORT_WORDS: 10424, SCISSOR_WORDS: 10808,
-    OWED_LIST: 11064, END: 11064 + 129 * 4,
-    STAGES: { VS: 0, PS: 160, GS: 320 }, CONSTANTS: 1, SAMPLERS: 16, RESOURCES: 32,
-    LAYOUT: 480, TOPOLOGY: 481, INDICES: 482, RASTERIZER: 483, BLEND: 484, DEPTH_STATE: 485,
-    VIEWPORTS: 486, SCISSORS: 487, STREAMS: 488, TARGETS: 504, DEPTH_VIEW: 512, COUNT: 513,
-    /** What a shader's view has beside its pointer where only shaders can bind its resource: no
-     * target or unordered view of it unbinds this one. */
-    PLAIN_VIEW: 1,
-});
-const STREAM_PLACES = 16;
-const TARGET_PLACES = 8;
-
-/**
- * Of each getter of what is bound that the host makes: where its pointers go among the entries, by
- * its arguments, and the words that go with them - the argument each goes through and its place.
- *
- * @typedef {{ runs: (args: readonly number[]) => [entry: number, count: number, out: number][],
- *     words?: (args: readonly number[]) => [out: number, at: number, step: number, count: number][]
- *     }} BoundGetter
- */
-/** @type {Map<string, BoundGetter>} */
-const BOUND_GETTERS = new Map();
-for (const [stage, first] of Object.entries(BOUND10.STAGES))
-{
-    BOUND_GETTERS.set(`${stage}GetShader`, { runs: ([out])=>[[first, 1, out]] });
-    for (const [name, at, places] of /** @type {[string, number, number][]} */ ([
-        ['ConstantBuffers', BOUND10.CONSTANTS, 14], ['Samplers', BOUND10.SAMPLERS, 16],
-        ['ShaderResources', BOUND10.RESOURCES, 128]]))
-    {
-        BOUND_GETTERS.set(`${stage}Get${name}`, { runs: ([start, count, out])=>
-            [[first + at + start, Math.min(count, places - start), out]] });
-    }
-}
-BOUND_GETTERS.set('IAGetInputLayout', { runs: ([out])=>[[BOUND10.LAYOUT, 1, out]] });
-BOUND_GETTERS.set('RSGetState', { runs: ([out])=>[[BOUND10.RASTERIZER, 1, out]] });
-BOUND_GETTERS.set('IAGetVertexBuffers', {
-    runs: ([start, count, out])=>[[BOUND10.STREAMS + start,
-        Math.min(count, STREAM_PLACES - start), out]],
-    words: ([start, count, , strides, offsets])=>[
-        [strides, BOUND10.STREAM_WORDS + start * 8, 8, Math.min(count, STREAM_PLACES - start)],
-        [offsets, BOUND10.STREAM_WORDS + start * 8 + 4, 8,
-            Math.min(count, STREAM_PLACES - start)]] });
-BOUND_GETTERS.set('IAGetIndexBuffer', { runs: ([out])=>[[BOUND10.INDICES, 1, out]],
-    words: ([, format, offset])=>[[format, BOUND10.INDEX_WORDS, 4, 1],
-        [offset, BOUND10.INDEX_WORDS + 4, 4, 1]] });
-BOUND_GETTERS.set('OMGetRenderTargets', { runs: ([count, views, depth])=>[
-    ...views === 0 ? [] : /** @type {[number, number, number][]} */ (
-        [[BOUND10.TARGETS, Math.min(count, TARGET_PLACES), views]]),
-    ...depth === 0 ? [] : /** @type {[number, number, number][]} */ (
-        [[BOUND10.DEPTH_VIEW, 1, depth]])] });
-BOUND_GETTERS.set('OMGetBlendState', { runs: ([out])=>[[BOUND10.BLEND, 1, out]],
-    words: ([, factor, mask])=>[[factor, BOUND10.BLEND_WORDS, 4, 4],
-        [mask, BOUND10.BLEND_WORDS + 16, 4, 1]] });
-BOUND_GETTERS.set('OMGetDepthStencilState', { runs: ([out])=>[[BOUND10.DEPTH_STATE, 1, out]],
-    words: ([, reference])=>[[reference, BOUND10.STENCIL_WORD, 4, 1]] });
-
-/** The host's calls that bind nothing: after any other, what the block has bound is out of date. */
-const BINDS_NOTHING = new RegExp('Get|^(Present1?|Draw\\w*|Dispatch\\w*|Map|Unmap|Copy\\w+|Begin'
-    + '|End|Update\\w+|Clear(RenderTarget|DepthStencil|Unordered)\\w+|Generate\\w+|Resolve\\w+'
-    + '|Flush|SetPrivateData\\w*)$');
-/** @param {string} name  a method's of the interface the host makes it for */
-export const mayBind = name=>!BINDS_NOTHING.test(name);
 
 /**
  * How many storages a buffer may be given: past it, its DISCARDs trap. It needs one for each
@@ -213,8 +142,7 @@ export function createDeviceRing(deps){
         return null;
     }
     guest.fill(block, 0, BOUND10.END);
-    // The entries, all zeros, are of no turn.
-    guest.set32(block + BOUND10.TURN, 1);
+    const bound = createBound10(guest, block, objectAt);
     placeCommandRing(block, ring, guest, ringBytes);
     // The records where they lie: every call they hold is made before the
     // guest runs again and before the reader zeroes the ring, and what a call
@@ -451,22 +379,6 @@ export function createDeviceRing(deps){
         ()=>(closed ? 0 : block + SHADOW.HELD), refuse, memory.pumpMemory, memory.outsideFrames);
     /** The head after the last look at the ring: one further on, a routine bound since. */
     let headSeen = 0;
-    /** References a getter in the guest took for a call that became the host's, given back. */
-    const payOwed = ()=>{
-        const count = read(block + BOUND10.OWED);
-        if (count === 0)
-        {
-            return;
-        }
-        // cold: an object whose last reference went on another thread as it was handed out.
-        const owed = Array.from({ length: count }, (_, at)=>
-            read(block + BOUND10.OWED_LIST + at * 4));
-        write(block + BOUND10.OWED, 0);
-        owed.forEach(pointer=>pointer !== 0 && objectAt(pointer)?.release());
-    };
-    const entriesAt = block + BOUND10.ENTRIES;
-    const entries = new Uint32Array(BOUND10.COUNT * 2);
-    const entryBytes = new Uint8Array(entries.buffer);
     const syncNow = ()=>{
         if (closed)
         {
@@ -495,7 +407,7 @@ export function createDeviceRing(deps){
             letGo();
             counted.syncs++;
         }
-        outer && payOwed();
+        outer && bound.payOwed();
         const spent = performance.now() - from;
         counted.syncMs += spent;
         if (closed)
@@ -507,73 +419,29 @@ export function createDeviceRing(deps){
     };
     return {
         address: ()=>block,
-        /** A call the host makes binds something, or may: no getter answers of what was before. */
+        /** A call the host makes binds something, or may (`mayBind`). */
         bound(){
-            closed || write(block + BOUND10.TURN, (read(block + BOUND10.TURN) + 1 >>> 0) || 1);
+            closed || bound.outOfDate();
         },
-        /**
-         * An object went with its interfaces: another may have one of its pointers next, and is
-         * not what was bound.
-         *
-         * @param {Iterable<number>} pointers
-         */
+        /** An object went with its interfaces. @param {Iterable<number>} pointers */
         forget(pointers){
-            if (closed)
-            {
-                return;
-            }
-            guest.snapshot(entriesAt, entryBytes.length, entryBytes);
-            for (const pointer of pointers)
-            {
-                for (let at = entries.indexOf(pointer); at >= 0;
-                    at = entries.indexOf(pointer, at + 1))
-                {
-                    (at & 1) === 0 && write(entriesAt + at * 4 + 4, 0);
-                }
-            }
+            closed || bound.forget(pointers);
         },
         /**
-         * What a getter the host made handed out, for the guest's to hand out next; nothing where a
-         * routine has written a record since the ring was played for it.
+         * What a getter the host made handed out, for the guest's; nothing where a routine has
+         * written a record since the ring was played for it.
          *
          * @param {string} name @param {readonly number[]} args  as the program gave them
          */
         note(name, args){
-            const getter = BOUND_GETTERS.get(name);
-            if (closed || getter === undefined)
+            if (closed)
             {
                 return;
             }
-            const words = getter.words?.(args) ?? [];
             hold();
             try
             {
-                if (read(block + SHADOW.COMMAND_HEAD) !== headSeen
-                    || words.some(([out])=>out === 0))
-                {
-                    return;
-                }
-                const turn = read(block + BOUND10.TURN);
-                for (const [out, to, step, count] of words)
-                {
-                    for (let at = 0; at < count; at++)
-                    {
-                        write(block + to + at * step, read(out + at * 4));
-                    }
-                }
-                for (const [entry, count, out] of getter.runs(args))
-                {
-                    if (out === 0)
-                    {
-                        continue;
-                    }
-                    for (let at = 0; at < count; at++)
-                    {
-                        const to = entriesAt + (entry + at) * 8;
-                        write(to, read(out + at * guest.pointerSize));
-                        write(to + 4, turn);
-                    }
-                }
+                read(block + SHADOW.COMMAND_HEAD) === headSeen && bound.note(name, args);
             }
             finally
             {

@@ -34,7 +34,8 @@ import { checkedSpan } from '../../../system/byte-source.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { describe as describeSlots } from './vtables.js';
 import { compiledAt } from '../../../system/guest-code.js';
-import { BOUND10, createDeviceRing, mayBind } from './d3d10-ring.js';
+import { isBoundGetter, markView, mayBind } from './d3d10-bound.js';
+import { createDeviceRing } from './d3d10-ring.js';
 import { createPresentedWindow } from './present-window.js';
 import { createDirect3D11Seam } from './d3d11.js';
 import { COMPILED as IN_GUEST } from './d3d10-inguest.calls.js';
@@ -94,18 +95,19 @@ const DXGI_MWA_VALID = 7;
  * @param {Record<string, (target: any, args: number[]) => number | void | Promise<number>>}
  *     implemented
  * @param {Record<string, (builder: { trap: number }) => number>} [guests]
- * @param {(target: any, pointers: Iterable<number>) => void} [released]
+ * @param {((target: any, pointers: Iterable<number>) => void)[]} [released]
  */
 const describeAt = (id, slots, implemented, guests = {}, released = undefined)=>describeSlots(id,
     slots, /** @type {Record<string, (target: any, args: number[]) => number>} */ (implemented),
     guests, released);
 
 /** The getters of what is bound that both versions' contexts have with the same arguments. */
-const BOUND_GETTERS = Object.freeze([...['VS', 'PS', 'GS'].flatMap(stage=>
-    ['ConstantBuffers', 'ShaderResources', 'Samplers'].map(what=>`${stage}Get${what}`)),
-'IAGetInputLayout', 'IAGetPrimitiveTopology', 'IAGetVertexBuffers', 'IAGetIndexBuffer',
-'RSGetState', 'RSGetScissorRects', 'OMGetRenderTargets', 'OMGetBlendState',
-'OMGetDepthStencilState']);
+const BOUND_GETTERS = Object.freeze(['VSGetConstantBuffers', 'PSGetConstantBuffers',
+    'GSGetConstantBuffers', 'VSGetShaderResources', 'PSGetShaderResources',
+    'GSGetShaderResources', 'VSGetSamplers', 'PSGetSamplers', 'GSGetSamplers',
+    'IAGetInputLayout', 'IAGetPrimitiveTopology', 'IAGetVertexBuffers',
+    'IAGetIndexBuffer', 'RSGetState', 'RSGetScissorRects', 'OMGetRenderTargets',
+    'OMGetBlendState', 'OMGetDepthStencilState']);
 const SHADER_GETTERS = Object.freeze(['VSGetShader', 'PSGetShader', 'GSGetShader']);
 
 /**
@@ -140,14 +142,13 @@ export const CONTEXT_RING = Object.freeze({
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',
     RSSetViewports: 'ContextRSSetViewports',
-    ...Object.fromEntries([...SHADER_GETTERS, 'RSGetViewports'].map(name=>
-        [name, `Context${name}`])),
+    VSGetShader: 'ContextVSGetShader',
+    PSGetShader: 'ContextPSGetShader',
+    GSGetShader: 'ContextGSGetShader',
+    RSGetViewports: 'ContextRSGetViewports',
     Map: 'ContextMap',
     Unmap: 'ContextUnmap',
 });
-
-/** D3D10_BIND_VERTEX_BUFFER, _INDEX_BUFFER, _CONSTANT_BUFFER and _SHADER_RESOURCE. */
-const BOUND_BY_READERS = 15;
 
 /** DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, for what a browser has no counterpart of. */
 const DXGI_ERROR_NOT_CURRENTLY_AVAILABLE = 0x887a0022 | 0;
@@ -917,6 +918,8 @@ const APART = new Set(['GetPrivateData', 'SetPrivateData', 'SetPrivateDataInterf
     'CheckCounter', 'CheckFeatureSupport']);
 const MADE = new RegExp('^Create(Buffer|Texture|\\w+View|\\w+Shader|InputLayout|\\w+State|Query'
     + '|Predicate|Counter|ClassLinkage)');
+/** A part of an effect or of a shader's reflection, found as either was made. */
+const PART_OF = /^Get\w+By(Index|Name|Semantic)$/;
 /** A pipeline of the context's own, which holds what the rings have bound. */
 const HELD_STATE = 'CreateDeviceContextState';
 
@@ -927,7 +930,8 @@ const HELD_STATE = 'CreateDeviceContextState';
  *
  * @param {string} name
  */
-export const apartFromRings = name=>APART.has(name) || (MADE.test(name) && name !== HELD_STATE);
+export const apartFromRings = name=>APART.has(name) || PART_OF.test(name)
+    || (MADE.test(name) && name !== HELD_STATE);
 
 /**
  * @param {Deps} deps
@@ -1030,13 +1034,14 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const held = playedFor.get(name) ?? { calls: 0, playedMs: 0 };
             playedFor.set(name, held);
             const binds = mayBind(name);
+            const hands = isBoundGetter(name);
             /** @param {any} target @param {number[]} args */
             const made = (target, args)=>{
                 held.calls++;
                 held.playedMs += syncRings();
                 binds && rings.forEach(outOfDate);
                 const answer = method(target, args);
-                binds || noteBound(name, target, args);
+                hands && noteBound(name, target, args);
                 return answer;
             };
             return [name, heldToSlots(name, made, detail=>divergence?.('Direct3D', detail))];
@@ -1051,32 +1056,28 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {(target: any, pointers: Iterable<number>) => void} [released]
      */
     const describe = (id, slots, implemented, guests, released)=>describeAt(id, slots,
-        synced(implemented), guests, (target, pointers)=>{
-            if (gone !== target)
+        synced(implemented), guests, released ? [released, unbound] : [unbound]);
+    /** @param {any} target @param {Iterable<number>} pointers */
+    const unbound = (target, pointers)=>{
+        if (gone !== target)
+        {
+            gone = target;
+            // cold: once an object.
+            for (const ring of rings)
             {
-                gone = target;
-                rings.forEach(ring=>ring.forget(pointers));
+                ring.forget(pointers);
             }
-            released?.(target, pointers);
-        });
+        }
+    };
     /** What a getter handed out of a device's or an immediate context's bindings.
      * @param {string} name @param {any} target @param {readonly number[]} args */
     const noteBound = (name, target, args)=>{
         const block = target?.guestState?.() ?? 0;
-        block !== 0 && rings.forEach(ring=>ring.address() === block && ring.note(name, args));
-    };
-    /**
-     * A view for shaders is marked where nothing else can bind its resource, for the getters in
-     * the guest (`BOUND10.PLAIN_VIEW`), before it is published.
-     *
-     * @param {any} view
-     */
-    const markView = view=>{
-        if ((view.resource.desc.BindFlags & ~BOUND_BY_READERS) === 0)
+        // cold: the guest's getter hands it out from then on.
+        for (const ring of rings)
         {
-            view.guestState = ()=>BOUND10.PLAIN_VIEW;
+            ring.address() === block && ring.note(name, args);
         }
-        return view;
     };
     /** @param {(at: number) => Uint8Array} code */
     const placeCode = code=>{

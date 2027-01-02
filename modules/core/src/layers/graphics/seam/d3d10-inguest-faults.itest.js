@@ -18,7 +18,8 @@ import * as cork from '../../../../../cork/src/index.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { loadGuestCode } from '../../../system/guest-code.js';
 import { SHADOW } from './block.js';
-import { BOUND10, BUFFER10 } from './d3d10-ring.js';
+import { BOUND10 } from './d3d10-bound.js';
+import { BUFFER10 } from './d3d10-ring.js';
 import { COMPILED } from './d3d10-inguest.calls.js';
 import { callOf } from './routine-call.fixture.js';
 
