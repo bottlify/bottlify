@@ -81,10 +81,10 @@ export const vpc = (index, components)=>register(OPERAND.INPUT_PATCH_CONSTANT, [
 const vOutputControlPointID = components=>
     register(OPERAND.OUTPUT_CONTROL_POINT_ID, [], components);
 /** @param {string} [components] */
-const vForkInstanceID = components=>
+export const vForkInstanceID = components=>
     register(OPERAND.INPUT_FORK_INSTANCE_ID, [], components);
 /** @param {string} [components] */
-const vDomain = components=>register(OPERAND.INPUT_DOMAIN_POINT, [], components);
+export const vDomain = components=>register(OPERAND.INPUT_DOMAIN_POINT, [], components);
 /** @param {string} [components] */
 const vPrim = components=>register(OPERAND.INPUT_PRIMITIVE_ID, [], components);
 /** @param {number} slot @param {number} index @param {string} [components] */
@@ -577,7 +577,7 @@ export const dclThreadGroup = (x, y, z)=>op(OPCODE.DCL_THREAD_GROUP, [], { extra
 // 2 line, 3 triangle cw, 4 triangle ccw), as the token numbers them.
 export const hsDecls = ()=>op(OPCODE.HS_DECLS, []);
 export const hsControlPointPhase = ()=>op(OPCODE.HS_CONTROL_POINT_PHASE, []);
-const hsForkPhase = ()=>op(OPCODE.HS_FORK_PHASE, []);
+export const hsForkPhase = ()=>op(OPCODE.HS_FORK_PHASE, []);
 export const hsJoinPhase = ()=>op(OPCODE.HS_JOIN_PHASE, []);
 /** @param {number} count */
 export const dclInputControlPointCount = count=>
@@ -612,7 +612,7 @@ export const vgs = (vertex, index, components)=>
 export const emit = ()=>op(OPCODE.EMIT, []);
 export const cut = ()=>op(OPCODE.CUT, []);
 /** @param {number} count */
-const dclHsForkPhaseInstanceCount = count=>
+export const dclHsForkPhaseInstanceCount = count=>
     op(OPCODE.DCL_HS_FORK_PHASE_INSTANCE_COUNT, [], { extra: [count] });
 /** @param {number} slot */
 export const dclUavRaw = slot=>op(OPCODE.DCL_UAV_RAW, [u(slot)]);

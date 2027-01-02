@@ -56,6 +56,8 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
 | `geometry.rs` | the compute passes of a draw through a geometry shader, and what is streamed out |
+| `tessellation.rs` | a draw of patches: the passes of its vertex and hull shaders and of the tessellator (`../shader-core/tessellator.rs`), for a domain or a geometry shader after them |
+| `indirect.rs` | draws and runs by counts a buffer has: known here, or the GPU's alone |
 | `passes.rs` | compute passes, each made once, and how one is run |
 | `held.rs` | the bytes the core holds, by kind, for a report |
 | `kin.rs` | a typeless texture seen in several formats: a texture each, and which has what was last written |
@@ -82,10 +84,11 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
 **It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
 or wholly the other way:
 
-- the tessellator; a vertex or a geometry shader that writes through views; a texture written in a
+- a vertex or a geometry shader that writes through views; a texture written in a
   format a GPU neither stores nor has here as words (B8G8R8A8); through a geometry shader a strip of
-  triangles with their neighbours, `DrawAuto`, and a strip too long for the buffers between its
-  passes, each said as lost;
+  triangles with their neighbours, `DrawAuto`, an indirect draw of patches, and a strip too long for
+  the buffers between its passes, each said as lost; a predicate, which neither renderer asks: every
+  draw runs, and that is said;
 - a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
   between two textures whose texels are kept in other ways;
