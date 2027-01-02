@@ -28,8 +28,8 @@
 import { R2_COPYPEN, rop2Table } from './rop.js';
 import { drawPixel } from './words.js';
 import { TRANSPARENT_PIXEL, solidPattern } from './brush.js';
-import { ellipseAt, strokeFigures } from '../../win32/gdi32/wide.js';
-import { colorToPixel, intersectRect, isEmptyRect, surfaceBounds } from './surface.js';
+import { ellipseAt, strokeFigures } from '../../../win32/gdi32/wide.js';
+import { colorToPixel, intersectRect, isEmptyRect, surfaceBounds } from '../surface.js';
 
 /** Pen styles: the one that paints whole, and the one that paints nothing. */
 export const PS_SOLID = 0;
@@ -54,11 +54,11 @@ export const WINDING = 2;
 
 /**
  * @typedef {Object} Painter
- * @property {import("./contract.js").Surface} surface
- * @property {import("./contract.js").Rect} clip
+ * @property {import("../contract.js").Surface} surface
+ * @property {import("../contract.js").Rect} clip
  * @property {boolean} copies  Whether a pixel plotted replaces what is there, whatever it was.
  * @property {(x: number, y: number, pixel: number) => void} plot
- * @property {(rect: import("./contract.js").Rect) => Painter} narrow
+ * @property {(rect: import("../contract.js").Rect) => Painter} narrow
  */
 
 /**
@@ -70,8 +70,8 @@ export const WINDING = 2;
  * replace it, and a painter whose bounds live in a closure cannot be narrowed
  * by copying the object.
  *
- * @param {import("./contract.js").Surface} surface
- * @param {import("./contract.js").Rect} [clip]
+ * @param {import("../contract.js").Surface} surface
+ * @param {import("../contract.js").Rect} [clip]
  * @param {number} [rop2]
  * @returns {Painter}
  */
@@ -114,9 +114,9 @@ export function createPainter(surface, clip, rop2){
  * @property {number} color
  * @property {readonly number[]} [dashes]  The runs of a dashed pen, painted first.
  * @property {number | null} [gap]  The colour between them, none where it is left alone.
- * @property {import('../../win32/gdi32/wide.js').Nib | null} [nib]
+ * @property {import('../../../win32/gdi32/wide.js').Nib | null} [nib]
  *           How it draws a stroke that is a filled figure; none for single pixels.
- * @property {import("./contract.js").PatternSource} [ink]  What fills one, if not its colour.
+ * @property {import("../contract.js").PatternSource} [ink]  What fills one, if not its colour.
  */
 
 /**
@@ -213,8 +213,8 @@ export function polyline(painter, points, pen, closed = false){
 
 /**
  * @param {Painter} painter
- * @param {import("./contract.js").Rect} rect
- * @param {import("./contract.js").PatternSource} pattern
+ * @param {import("../contract.js").Rect} rect
+ * @param {import("../contract.js").PatternSource} pattern
  */
 export function fillRect(painter, rect, pattern){
     const area = intersectRect(rect, painter.clip);
@@ -243,8 +243,8 @@ export function fillRect(painter, rect, pattern){
  * outer edge is the rectangle's own half-open boundary.
  *
  * @param {Painter} painter
- * @param {import("./contract.js").Rect} rect
- * @param {import("./contract.js").PatternSource} pattern
+ * @param {import("../contract.js").Rect} rect
+ * @param {import("../contract.js").PatternSource} pattern
  */
 export function frameRect(painter, rect, pattern){
     if (isEmptyRect(rect))
@@ -263,8 +263,8 @@ export function frameRect(painter, rect, pattern){
  * from the top right corner leftwards and round, so a rectangle of one pixel has none (Wine's
  * dib.c "rectangles").
  *
- * @param {Painter} painter @param {import("./contract.js").Rect} rect
- * @param {Pen} pen @param {import("./contract.js").PatternSource} pattern
+ * @param {Painter} painter @param {import("../contract.js").Rect} rect
+ * @param {Pen} pen @param {import("../contract.js").PatternSource} pattern
  */
 export function rectangle(painter, rect, pen, pattern){
     if (rect.right - 1 < rect.left || rect.bottom - 1 < rect.top)
@@ -295,7 +295,7 @@ export function rectangle(painter, rect, pen, pattern){
  * The box a figure's outline goes along: its last pixels, or as far in as keeps the whole of a
  * wide PS_INSIDEFRAME pen inside it.
  *
- * @param {import("./contract.js").Rect} rect @param {Pen} pen
+ * @param {import("../contract.js").Rect} rect @param {Pen} pen
  */
 function strokedBox(rect, pen){
     const width = pen.nib && pen.style === PS_INSIDEFRAME ? pen.nib.width : 1;
@@ -313,9 +313,9 @@ function strokedBox(rect, pen){
  * own interior is the classic way this goes wrong.
  *
  * @param {Painter} painter
- * @param {import("./contract.js").Rect} rect
+ * @param {import("../contract.js").Rect} rect
  * @param {Pen} pen
- * @param {import("./contract.js").PatternSource} pattern
+ * @param {import("../contract.js").PatternSource} pattern
  */
 export function ellipse(painter, rect, pen, pattern){
     const right = rect.right - 1;
@@ -386,7 +386,7 @@ export function ellipse(painter, rect, pen, pattern){
  * @param {Painter} painter
  * @param {Point[]} points
  * @param {Pen} pen
- * @param {import("./contract.js").PatternSource} pattern
+ * @param {import("../contract.js").PatternSource} pattern
  * @param {number} [fillMode]
  */
 export function polygon(painter, points, pen, pattern, fillMode){
@@ -411,7 +411,7 @@ export function polygon(painter, points, pen, pattern, fillMode){
  * @param {Painter} painter
  * @param {Point[][]} rings  Each closed, its last point joined to its first.
  * @param {Pen} pen
- * @param {import("./contract.js").PatternSource} pattern
+ * @param {import("../contract.js").PatternSource} pattern
  * @param {number} [fillMode]
  * @param {{ fill?: boolean, stroke?: boolean }} [parts]  Which of the two to draw.
  */
@@ -436,7 +436,7 @@ export function polyPolygon(painter, rings, pen, pattern, fillMode,
 
 /**
  * @param {Painter} painter @param {Point[][]} rings
- * @param {import("./contract.js").PatternSource} pattern @param {boolean} winding
+ * @param {import("../contract.js").PatternSource} pattern @param {boolean} winding
  */
 function fillRings(painter, rings, pattern, winding){
     /** @type {{ from: Point, to: Point }[]} */

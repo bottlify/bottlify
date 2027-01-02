@@ -11,8 +11,12 @@ import { rustModule } from '../../../../system/rust-module.js';
 import { painted } from '../../../win32/gdi32/fixtures.test.js';
 import { areaBox, areaOf } from '../../../win32/gdi32/regions.js';
 import { PARTS, sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs';
+import { createGdiDrawing } from '../reference/context.js';
 import { RASTER_32, RASTER_64, SOURCE_SHA256 } from './raster.bytes.js';
 import { createVectorRaster } from './raster.js';
+
+/** gdi32 over the JavaScript the crate is compared with. */
+const JAVASCRIPT = { draws: createGdiDrawing };
 
 const HIGH = 2 ** 32;
 const ROOM = 65536;
@@ -283,7 +287,7 @@ function position(side, machine, label){
 
 /** @param {Side} side @param {number} seed */
 function regions(side, seed){
-    const machine = painted(WIDTH, HEIGHT);
+    const machine = painted(WIDTH, HEIGHT, JAVASCRIPT);
     const { fns, dc, bytes } = machine;
     const { f, data, words } = side;
     const pick = numbers(seed);
@@ -504,7 +508,7 @@ function regions(side, seed){
 
 /** @param {Side} side */
 function frameLimits(side){
-    const machine = painted(WIDTH, HEIGHT);
+    const machine = painted(WIDTH, HEIGHT, JAVASCRIPT);
     const { fns, dc, at, bytes } = machine;
     const { data, view } = side;
     const color = 0xb56bce;
@@ -604,7 +608,7 @@ function readPath(side, machine, where){
 
 /** @param {Side} side @param {number} seed */
 function paths(side, seed){
-    const machine = painted(WIDTH, HEIGHT);
+    const machine = painted(WIDTH, HEIGHT, JAVASCRIPT);
     const { fns, dc, bytes, errors } = machine;
     const { f, path, words, data, raster } = side;
     const pick = numbers(seed);
@@ -966,7 +970,7 @@ function paths(side, seed){
 
 /** @param {Side} side @param {number} depth */
 function paints(side, depth){
-    const machine = painted(1, 1);
+    const machine = painted(1, 1, JAVASCRIPT);
     const { fns, bytes } = machine;
     const { dc, at } = machine.section(WIDTH, HEIGHT, { bitCount: depth });
     const { data, f, words } = side;

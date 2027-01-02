@@ -68,9 +68,10 @@ function loadRaster(run){
             layout[name] = query(0);
         }
     }
-    Object.freeze(layout);
+    // Filled name by name it is a dictionary to V8, and every field of a command a search; its copy
+    // is an object of a shape.
     // cold: one lookup of the Rust layout for this instance.
-    return { kernel, layout };
+    return { kernel, layout: Object.freeze({ ...layout }) };
 }
 
 /**

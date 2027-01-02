@@ -31,13 +31,13 @@
  * goes.
  */
 
-import { unsmoothed } from '../../win32/gdi32/faces.js';
-import { BS_SOLID, OPAQUE, createPattern, solidPattern } from './brush.js';
+import { unsmoothed } from '../../../win32/gdi32/faces.js';
+import { BS_SOLID, OPAQUE, createPattern } from './brush.js';
 import {
     BLACKONWHITE, STRETCH_MODES, WHITEONBLACK, alphaBlend, bitBlt, patBlt, sourceConversion,
     stretchBlt, transparentBlt,
 } from './blit.js';
-import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, rop2Table } from './rop.js';
+import { DSTINVERT, PATINVERT, R2_COPYPEN, rop2Table } from './rop.js';
 import { NOTHING, drawPixel } from './words.js';
 import {
     PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
@@ -46,14 +46,15 @@ import {
 import {
     INDEXED, MONOCHROME, colorToPixel, intersectRect,
     isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
-} from './surface.js';
+} from '../surface.js';
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
-import { DEFAULT_FONT } from './fonts.js';
-import { extTextOut, textExtent } from './text.js';
+import { DEFAULT_FONT } from '../fonts.js';
+import { extTextOut } from './text.js';
+import { textExtent } from '../glyphs.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
 import { gradientFill, meshBounds } from './gradient.js';
-import { paletteEntryToPixel } from '../../win32/gdi32/structs.js';
-import { nibOf, penWidth, unitOf } from '../../win32/gdi32/wide.js';
+import { paletteEntryToPixel } from '../../../win32/gdi32/structs.js';
+import { nibOf, penWidth, unitOf } from '../../../win32/gdi32/wide.js';
 
 /** SetBoundsRect's flag for a DC that accumulates what it draws. */
 const DCB_ENABLE = 4;
@@ -100,7 +101,7 @@ function defaultState(){
 
 /**
  * @typedef {Object} GdiObjectTable
- * @property {(handle: number) => import("../../win32/gdi32/objects.js").GdiObject | null} get
+ * @property {(handle: number) => import("../../../win32/gdi32/objects.js").GdiObject | null} get
  */
 
 /**
@@ -108,15 +109,15 @@ function defaultState(){
  * @property {GdiObjectTable} [objects]
  *           The bookkeeping half's object table, so a pen handle resolves to
  *           the pen the program created rather than to a second copy of it.
- * @property {(font: number) => import("./contract.js").TextMetrics} [metrics]
+ * @property {(font: number) => import("../contract.js").TextMetrics} [metrics]
  *           What the bookkeeping half reports for the selected font.
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {import("./fonts.js").FontEngine} [fonts]
+ * @property {import("../fonts.js").FontEngine} [fonts]
  *           Where glyphs come from. Without one, or with one that has no
  *           canvas, text is drawn from the built-in pixel face.
  */
 
-/** @param {import("./contract.js").Rect} rect @param {number} x @param {number} y */
+/** @param {import("../contract.js").Rect} rect @param {number} x @param {number} y */
 const holds = (rect, x, y)=>x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
 
 /**
@@ -136,7 +137,7 @@ export function createGdiDrawing(options = {}){
      * Widens a DC's accumulated bounds by a rectangle in device units, as
      * much of it as lies on the surface.
      *
-     * @param {any} context @param {import("./contract.js").Rect} rect
+     * @param {any} context @param {import("../contract.js").Rect} rect
      */
     const widenBounds = (context, rect)=>{
         const grown = intersectRect(surfaceBounds(context.surface), rect);
@@ -160,7 +161,7 @@ export function createGdiDrawing(options = {}){
      *
      * @param {any} pen
      * @param {number} x0 @param {number} y0 @param {number} x1 @param {number} y1
-     * @returns {import("./contract.js").Rect}
+     * @returns {import("../contract.js").Rect}
      */
     const lineShape = (pen, x0, y0, x1, y1)=>{
         // CreatePen's pen wider than a pixel is geometric, its join and caps
@@ -195,7 +196,7 @@ export function createGdiDrawing(options = {}){
      * (Wine's dib.c "rectangles").
      *
      * @param {number} left @param {number} top @param {number} right @param {number} bottom
-     * @returns {import("./contract.js").Rect}
+     * @returns {import("../contract.js").Rect}
      */
     const cornersInOrder = (left, top, right, bottom)=>({
         left: Math.min(left, right), top: Math.min(top, bottom),
@@ -229,7 +230,7 @@ export function createGdiDrawing(options = {}){
      * @param {any} context
      * @param {() => T} draw
      * @param {{ x: number, y: number }} [moving]  How far a blit moves its source.
-     * @param {import("./contract.js").Rect[]} [shapes]  The draw's own rectangles in
+     * @param {import("../contract.js").Rect[]} [shapes]  The draw's own rectangles in
      *     device units, for one whose bounds Windows takes from its shape.
      * @returns {T}
      */
@@ -278,8 +279,8 @@ export function createGdiDrawing(options = {}){
      * same pixels, each write also widening the record's rectangle, which is
      * kept in device units as SetBoundsRect keeps it.
      *
-     * @param {import("./contract.js").Surface} surface @param {any} state
-     * @returns {import("./contract.js").Surface}
+     * @param {import("../contract.js").Surface} surface @param {any} state
+     * @returns {import("../contract.js").Surface}
      */
     const boundedSurface = (surface, state)=>{
         /** @param {number} left @param {number} top @param {number} right @param {number} bottom */
@@ -461,7 +462,7 @@ export function createGdiDrawing(options = {}){
     /**
      * @param {any} context
      * @param {number} [handle]   A brush the call named, rather than the selected one.
-     * @returns {import("./contract.js").PatternSource}
+     * @returns {import("../contract.js").PatternSource}
      */
     const patternOf = (context, handle)=>{
         const record = objects.get(handle ?? context.state.brush);
@@ -471,7 +472,7 @@ export function createGdiDrawing(options = {}){
 
     /**
      * @param {any} context @param {any} attributes  A brush's.
-     * @returns {import("./contract.js").PatternSource}
+     * @returns {import("../contract.js").PatternSource}
      */
     const patternBy = (context, attributes)=>createPattern({
         attributes: attributes.color === undefined ? attributes
@@ -516,7 +517,7 @@ export function createGdiDrawing(options = {}){
      */
     const stretchModeOf = context=>context.state.stretchMode ?? BLACKONWHITE;
 
-    /** @param {any} context @returns {import("./contract.js").TextMetrics} */
+    /** @param {any} context @returns {import("../contract.js").TextMetrics} */
     const metricsOf = context=>{
         const cell = measure(context.state.font);
         if (!fonts)
@@ -536,7 +537,7 @@ export function createGdiDrawing(options = {}){
          * Gives a device context handle the pixels it draws into.
          *
          * @param {number} hdc
-         * @param {import("./contract.js").Surface} surface
+         * @param {import("../contract.js").Surface} surface
          * @param {any} [state]   The bookkeeping half's own record for this HDC.
          * @returns {any} the drawing context
          */
@@ -556,7 +557,7 @@ export function createGdiDrawing(options = {}){
 
         /**
          * @param {number} hdc
-         * @returns {import("./contract.js").Surface | null} the surface it had
+         * @returns {import("../contract.js").Surface | null} the surface it had
          */
         release(hdc){
             const context = contextOf(hdc);
@@ -574,7 +575,7 @@ export function createGdiDrawing(options = {}){
          * window, the part of it a paint is limited to.
          *
          * @param {number} hdc
-         * @param {import("./contract.js").Rect} rect
+         * @param {import("../contract.js").Rect} rect
          * @returns {boolean}
          */
         setClipRect(hdc, rect){
@@ -593,7 +594,7 @@ export function createGdiDrawing(options = {}){
          * left of a clip a program cut a hole in with ExcludeClipRect.
          *
          * @param {number} hdc
-         * @param {import("./contract.js").Rect[]} rects
+         * @param {import("../contract.js").Rect[]} rects
          * @returns {boolean}
          */
         setClipRegion(hdc, rects){
@@ -1124,7 +1125,7 @@ export function createGdiDrawing(options = {}){
          * The brush is the caller's, not the one selected into the context.
          *
          * @param {number} hdc
-         * @param {import("./contract.js").Rect} rect
+         * @param {import("../contract.js").Rect} rect
          * @param {number} brush
          * @returns {boolean}
          */
@@ -1143,7 +1144,7 @@ export function createGdiDrawing(options = {}){
          * int FrameRect(HDC, const RECT *, HBRUSH)
          *
          * @param {number} hdc
-         * @param {import("./contract.js").Rect} rect
+         * @param {import("../contract.js").Rect} rect
          * @param {number} brush
          * @returns {boolean}
          */
@@ -1168,7 +1169,7 @@ export function createGdiDrawing(options = {}){
          * dotted over any picture and drawing it again still takes it away.
          *
          * @param {number} hdc
-         * @param {import("./contract.js").Rect} rect
+         * @param {import("../contract.js").Rect} rect
          * @param {boolean} [halftone]
          * @returns {boolean}
          */
@@ -1353,7 +1354,7 @@ export function createGdiDrawing(options = {}){
          * @param {number} x
          * @param {number} y
          * @param {number} flags
-         * @param {import("./contract.js").Rect | null} rect
+         * @param {import("../contract.js").Rect | null} rect
          * @param {string} text
          * @param {number[]} [dx]
          * @returns {boolean}
@@ -1479,10 +1480,9 @@ export function createGdiDrawing(options = {}){
             {
                 return false;
             }
-            const surface = context.surface;
             const { bgra } = picture;
             clipped(context, ()=>{
-                const clip = context.clip;
+                const { clip, surface } = context;
                 const top = Math.max(0, clip.top - y);
                 for (let row = top; row < height && y + row < clip.bottom; row++)
                 {
@@ -1533,30 +1533,5 @@ export function createGdiDrawing(options = {}){
             return encodeDib(context.surface, image);
         },
 
-        /**
-         * Fills a whole context with one colour, which is what a clear is and
-         * what every test needs before it can tell "untouched" from "black".
-         *
-         * @param {number} hdc
-         * @param {number} color
-         * @returns {boolean}
-         */
-        clear(hdc, color){
-            const context = contextOf(hdc);
-            if (!context)
-            {
-                return false;
-            }
-            return clipped(context, ()=>patBlt({
-                dest: context.surface,
-                clip: context.clip,
-                x: 0,
-                y: 0,
-                width: context.surface.width,
-                height: context.surface.height,
-                rop: PATCOPY,
-                pattern: solidPattern(inkColor(context, color)),
-            }));
-        },
     };
 }

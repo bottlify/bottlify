@@ -22,7 +22,7 @@ import {
 } from './shapes.js';
 import { R2_NOT, R2_XORPEN } from './rop.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
-import { clearSurface, colorToPixel, createSurface } from './surface.js';
+import { clearSurface, colorToPixel, createSurface } from '../surface.js';
 
 const BACKGROUND = 0x00202020;
 const PEN_COLOR = 0x000000ff;

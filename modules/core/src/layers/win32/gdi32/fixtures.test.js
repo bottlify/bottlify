@@ -10,7 +10,7 @@
  */
 
 import { createGdiFunctions } from './functions.js';
-import { createGdiDrawing } from '../../graphics/gdi/context.js';
+import { createGdiDrawing } from '../../graphics/gdi/drawing.fixture.js';
 import { createSurface, surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
@@ -22,6 +22,7 @@ import { testHold } from '../../cache/testing.fixture.js';
  *
  * @param {number} width @param {number} height
  * @param {{ answer?: (entry: number, args: number[]) => number,
+ *     draws?: (options: any) => any,
  *     canWrite?: (address: number, length: number) => boolean,
  *     bits?: { allocate: (size: number) => number,
  *         window: (address: number, length: number) => Uint8Array,
@@ -33,7 +34,7 @@ import { testHold } from '../../cache/testing.fixture.js';
  *        `bytes` by default.
  */
 export function painted(width, height, { answer = ()=>0, canWrite, bits, divergence,
-    hold = testHold } = {})
+    hold = testHold, draws = createGdiDrawing } = {})
 {
     const bytes = new Uint8Array(0x80000);
     const view = new DataView(bytes.buffer);
@@ -66,7 +67,7 @@ export function painted(width, height, { answer = ()=>0, canWrite, bits, diverge
             free: ()=>undefined,
         },
         graphics: {
-            createDrawing: options=>(drawing = createGdiDrawing(options)),
+            createDrawing: options=>(drawing = draws(options)),
             surfaceFor: (dc, bitmap)=>(dc.kind === 'window'
                 ? createSurface({ width: dc.bounds.right, height: dc.bounds.bottom })
                 : bitmap.pixels ? surfaceForDdb(bitmap) : bits ? bits.surfaceFor(bitmap)

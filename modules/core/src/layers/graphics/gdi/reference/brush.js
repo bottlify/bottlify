@@ -22,7 +22,7 @@
 
 import {
     INDEXED, MONOCHROME, TRANSPARENT_PIXEL, colorToPixel, surfaceForPattern,
-} from './surface.js';
+} from '../surface.js';
 import { cutsColours, fiveBits, sameWords } from './words.js';
 
 /** Brush styles, as wingdi.h numbers them. */
@@ -113,7 +113,7 @@ export const ditheredBit = (pixel, x, y)=>((((pixel >>> 16) & 0xff) * 77
  * @property {{ x: number, y: number }} origin The brush origin, in surface coordinates.
  * @property {number} [textColor]  What a monochrome pattern's 0 bits are drawn in.
  * @property {boolean} [mono]      Whether the destination is monochrome.
- * @property {import("./contract.js").Surface} [dest]  Where it is drawn.
+ * @property {import("../contract.js").Surface} [dest]  Where it is drawn.
  * @property {readonly number[]} [oneBit]  On a destination of one bit, the pixels a halftone
  *           makes of dark and of light.
  * @property {() => number[]} [paletteColors]  The DC's palette, as pixels, for a
@@ -122,7 +122,7 @@ export const ditheredBit = (pixel, x, y)=>((((pixel >>> 16) & 0xff) * 77
 
 /**
  * @param {PatternOptions} options
- * @returns {import("./contract.js").PatternSource}
+ * @returns {import("../contract.js").PatternSource}
  */
 export function createPattern(options){
     const attributes = options.attributes ?? {};
@@ -197,7 +197,7 @@ export function createPattern(options){
  * rather than with a brush.
  *
  * @param {number} color
- * @returns {import("./contract.js").PatternSource}
+ * @returns {import("../contract.js").PatternSource}
  */
 export function solidPattern(color){
     const pixel = colorToPixel(color);

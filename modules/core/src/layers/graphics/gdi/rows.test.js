@@ -11,10 +11,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bitBlt, stretchBlt } from './blit.js';
+import { bitBlt, stretchBlt } from './reference/blit.js';
 import { surfaceAt } from './rows.js';
-import { createPainter, fillRect } from './shapes.js';
-import { solidPattern } from './brush.js';
+import { createPainter, fillRect } from './reference/shapes.js';
+import { solidPattern } from './reference/brush.js';
 import { viewOf } from './surface.js';
 
 const [WIDTH, HEIGHT] = [37, 19];

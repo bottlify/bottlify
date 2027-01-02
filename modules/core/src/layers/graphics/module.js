@@ -24,15 +24,14 @@ import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { createPresentedWindow } from './seam/present-window.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
-import { createGdiDrawing } from './gdi/context.js';
+import { createGdiDrawing } from './gdi/drawing.js';
 import { putBytes } from './internal/guest-span.js';
-import { blitPaths } from './gdi/blit.js';
 import { createFontEngine } from './gdi/fonts.js';
 import {
     dibPitch, intersectRect, isEmptyRect, surfaceForDdb,
 } from './gdi/surface.js';
 import { rowsAt, stillLies, surfaceAt } from './gdi/rows.js';
-import { textExtent } from './gdi/text.js';
+import { textExtent } from './gdi/glyphs.js';
 import { createScreen } from './gdi/screen.js';
 import { GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
 
@@ -1903,7 +1902,14 @@ export function createGraphicsModule(){
              */
             const gdi = {
                 /** @param {{ objects: any, metrics: (font: number) => any }} options */
-                create: options=>createGdiDrawing({ ...options, fonts }),
+                create(options){
+                    if (!config?.run)
+                    {
+                        throw new Error('graphics: GDI draws in the run\'s memory, and'
+                            + ' there is no run');
+                    }
+                    return createGdiDrawing({ ...options, fonts, run: config.run });
+                },
                 /**
                  * What the font engine measures for a font, or null when
                  * there is no engine and the bookkeeping half's estimate stands.
@@ -2242,8 +2248,6 @@ export function createGraphicsModule(){
                     // The desktop shown at a paint, and kept back under a
                     // windowed swap chain's window that fills the screen.
                     desktops: { ...desktops },
-                    // GDI's copies by path, and why one went a pixel at a time.
-                    blits: { ...blitPaths, why: { ...blitPaths.why } },
                     // Draws whose indices were read again, and those that needed not.
                     indexReads: { ...instance.indexReads },
                     // Counted separately from the backend's own: a surface shown

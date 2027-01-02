@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { createImageLists } from './imagelist.js';
 import { createComctlFunctions } from './functions.js';
 import { createGdiFunctions } from '../gdi32/functions.js';
-import { createGdiDrawing } from '../../graphics/gdi/context.js';
+import { createGdiDrawing } from '../../graphics/gdi/drawing.fixture.js';
 import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';

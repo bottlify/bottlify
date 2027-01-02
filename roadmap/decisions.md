@@ -3924,3 +3924,12 @@ no call into the host (`win32.userWords`, its last name to be given by default).
 pairs of runs: its second executor asks the host 1,500 times for 17,200 and waits 13.7 and 13.6 s for 17.7
 and 16.3, at the same frames a second (22.7 and 22.1, 21.3 and 22.6). Keys, mouse moves and clicks came
 in full and in order, by hand. *2027-01-02.*
+
+**A387. What GDI draws is drawn in Rust alone, whatever `graphics.rust` says.** The crate
+(`graphics/gdi/raster-rust`) draws every call of a device context that has pixels; gdi32 keeps the
+handles, the mapping, the regions, the paths and the metafiles, and the browser's canvas the letters'
+coverage. The JavaScript is in `graphics/gdi/reference`, for the tests to compare with, and in no
+package. What the crate refuses - a coordinate past 2^52, a flood over more than 238 million pixels -
+is not drawn by another way: it is said as a loss. Where the two differed and Windows is known, the
+crate answers as Windows does: `PatBlt` of an extent below zero draws, a pixel off the screen has no
+colour, and an icon widens a context's bounds. *2027-01-02.*
