@@ -1808,6 +1808,32 @@ test('an occlusion count is asked of the renderer without waiting, and taken whe
         assert.equal(made.query.GetData(count, 4, 0), S_FALSE, 'a new measurement is asked anew');
     });
 
+test('what the GPU has nothing to say of is answered where it is asked: a count never begun, the'
+    + ' pixels of a target that keeps none', async t=>{
+    const shared = await sharedGuest({ ramBytes: 0x10000 });
+    const d3d = acrossRings({ guest: shared.guest }, shared);
+    t.after(()=>d3d.close());
+    /** @type {any} */
+    const out = {};
+    assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+        backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out), D3D_OK);
+    assert.equal(out.device.CreateQuery(D3DQUERYTYPE.OCCLUSION, out), D3D_OK);
+    /** @type {{ value?: number }} */
+    const count = {};
+    // The runtime's fill (Wine's test_occlusion_query).
+    assert.equal(out.query.GetData(null, 0, 1), D3D_OK);
+    assert.equal(out.query.GetData(count, 4, 1), D3D_OK);
+    assert.equal(count.value, 0xdddddddd);
+    const BEGIN = 2, S_FALSE = 1;
+    assert.equal(out.query.Issue(BEGIN), D3D_OK);
+    assert.equal(out.query.GetData(count, 4, 0), S_FALSE, 'begun, it has no count');
+    // Wine's fourcc_tests: a lock of a target of D3DFMT_NULL.
+    assert.equal(out.device.CreateRenderTarget(8, 8, D3DFMT.NULL, true, out), D3D_OK);
+    assert.equal(out.surface.LockRect(out, null, 0), D3D_OK);
+    assert.ok(out.pBits !== 0 && out.Pitch > 0);
+    assert.equal(out.surface.UnlockRect(), D3D_OK);
+});
+
 test('a caller is told an occlusion count as it comes, its own and those beside it, so the guest'
     + ' may answer the polls till then', async t=>{
     const shared = await sharedGuest({ ramBytes: 0x10000 });
