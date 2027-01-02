@@ -177,6 +177,7 @@
     "tools/run/d3d9-retain-scenes.mjs",
     "tools/run/d3d9-sample-scenes.mjs",
     "tools/run/d3d9-sampler-scenes.mjs",
+    "tools/run/d3d9-core-alone.mjs",
     "tools/run/d3d9-scenes.mjs",
     "tools/run/d3d9-shadow-scenes.mjs",
     "tools/run/d3d9-split-bias-scenes.mjs",

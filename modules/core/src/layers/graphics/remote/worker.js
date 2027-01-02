@@ -268,13 +268,20 @@ export function serveGraphics(scope, deps){
     /** Nothing in the run's cache is the next run's: there is no disk. */
     let noStore = false;
     let featuresOf = '';
+    /** What one body of them is kept under. @param {number} part  0 for the first, of all */
+    const partOf = part=>(part === 0 ? featuresOf : `${featuresOf} and ${part}`);
     /** Once there are both the device and the cache. */
     const beginReady = ()=>{
         noStore && ready?.close('no store');
         if (ready && pipelinesKept)
         {
+            let part = 0;
             // cold: once a run. Read before it answers: the body is on loan till then.
-            pipelinesKept.with(featuresOf, body=>void ready?.begin(body), WAITED);
+            while (pipelinesKept.with(partOf(part), body=>ready?.take(body, part), WAITED))
+            {
+                part++;
+            }
+            void ready.begin();
         }
     };
     /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
@@ -905,9 +912,9 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
-        ready = readyPipelines(device, { keep: async bytes=>{
+        ready = readyPipelines(device, { keep: async(bytes, part)=>{
             // cold: once the asking for pipelines is over.
-            const put = await backendCache?.putLater(pipelinesIn, featuresOf, bytes, KEPT);
+            const put = await backendCache?.putLater(pipelinesIn, partOf(part), bytes, KEPT);
             // A page is closed with no end of its run: the index naming them is written now.
             put && tellDisplay('kept', [], 'cache');
             return put === true;

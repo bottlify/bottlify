@@ -506,10 +506,10 @@ test('Rust plays D3D7 ring draws with both generations of device and the same me
                 writeBack: shared.raw.setBytes }, (gpu = {}, w = 0, h = 0, opts = {})=>{
                 const probe = createHere(gpu, w, h, opts);
                 const destroy = probe.destroy;
-                const lock = probe.lock;
-                probe.lock = (id = 0, at = 0, n = 0, flags = 0, address = 0)=>{
+                const { lockedAt } = probe;
+                probe.lockedAt = (id = 0, at = 0, n = 0, address = 0, flags = 0)=>{
                     uploads.push(n);
-                    return lock(id, at, n, flags, address);
+                    return lockedAt(id, at, n, address, flags);
                 };
                 probe.destroy = ()=>{
                     draws += probe.stats.draws;
