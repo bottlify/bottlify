@@ -22,10 +22,20 @@ import { PAGE_WORDS } from './paged-words.js';
 
 await loadInterpreter({ bits: 32 });
 
-/** A run, and the interpreter's module over its memory. @param {import('node:test').TestContext} t */
-async function begun(t){
-    const run = await createMemory({ memory: { hot: 64 << 20 } });
+/**
+ * A run, and the interpreter's module over its memory, `past` bytes of it taken first.
+ *
+ * @param {import('node:test').TestContext} t @param {number} [past]
+ */
+async function begun(t, past = 0){
+    const run = await createMemory({ memory: { hot: 2 ** 26 + past } });
     t.after(()=>run.close());
+    if (past > 0)
+    {
+        run.place(past, { name: 'test' });
+        // What is left below it too, a page a time: the next ones lie past it.
+        while (run.place(PAGE_WORDS * 4, { name: 'test' }) < past);
+    }
     const layout = ownLayout({ ramSize: 0x10000, hashSlots: 1 << 16 });
     const tier = createWasmInterpreter({ memory: run.memory, layout,
         area: run.place(WASM_INTERPRETER_AREA, { name: 'test' }), hotThreshold: 64,
@@ -185,4 +195,22 @@ test('a runtime said gone from its run writes nothing into the hash', async t=>{
     indexes.forEach(index=>map.remove(index));
     assert.ok(hash.every(byte=>byte === 0x5a));
     map.release();
+});
+
+test('a map that lies past 2 GiB says where its tables are, and gives back all it took', async t=>{
+    const { run, module } = await begun(t, 2 ** 31);
+    const free = run.pages.free();
+    const map = createEntriesInRust(module, { run });
+    for (let eip = 0x1000; eip < 0x1000 + 9000 * 16; eip += 16)
+    {
+        assert.ok(map.add(eip, ()=>0, 1) >= 0);
+    }
+    const { rows, keys } = map.places();
+    assert.ok(map.mapAt() >= 2 ** 31 && rows.length > 1 && keys.length > 1);
+    for (const at of [...rows, ...keys])
+    {
+        assert.ok(at >= 2 ** 31 && at < run.memory.buffer.byteLength, `a table at ${at}`);
+    }
+    map.release();
+    assert.equal(run.pages.free(), free);
 });

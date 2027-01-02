@@ -32,9 +32,10 @@ const UNCLIPS = 8, FLOORS = 9, KEEPS = 10, COUNTED = 11;
  *     back: number }} Box */
 /** Whether there is a box, and its words. @param {Box | null} box */
 const boxWords = box=>(box ? [1, box.left, box.top, box.front, box.right, box.bottom, box.back]
-    : [0]);
-/** The words ahead of a texture's bytes. */
-const WHERE = 9;
+    : [0, 0, 0, 0, 0, 0, 0]);
+const NO_BYTES = new Uint8Array(0);
+/** What the streams are counted by: two words a stream, what was written and what there was. */
+const STREAMED = 8;
 
 /**
  * @param {WebAssembly.Module} module @param {any} device  a GPUDevice
@@ -80,6 +81,9 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         }
         return guest.memory;
     };
+    /** What the core is given by a call, which it takes a piece at a time.
+     * @type {import('../internal/guest-span.js').ByteSource} */
+    let lent = NO_BYTES;
     /** What is to be put into the program's memory once the call being made is over: what a device
      * played elsewhere writes within one goes nowhere.
      * @type {{ place: number, bytes: Uint8Array }[]} */
@@ -103,20 +107,20 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             }
             say(detail, what);
         },
-        /** @param {number} place @param {number} bytes @param {number} into @param {number} spans
+        /** @param {number} from @param {number} into @param {number} bytes */
+        given_read: (from, into, bytes)=>putBytes(
+            new Uint8Array(core.memory.buffer, into >>> 0, bytes), 0, lent, from, bytes),
+        /** @param {number} place @param {number} bytes @param {number} spans
          * @param {number} most @param {number} grain */
-        guest_writes(place, bytes, into, spans, most, grain){
-            const memory = memoryOf();
+        guest_writes(place, bytes, spans, most, grain){
             const count = spansOf(place, bytes);
             const words = new Uint32Array(core.memory.buffer, spans >>> 0, most * 2);
-            const held = new Uint8Array(core.memory.buffer, into >>> 0, bytes);
             const told = Math.min(count / 2, most);
             for (let span = 0; span < told; span++)
             {
                 const last = span === told - 1 ? count - 1 : span * 2 + 1;
                 const from = Math.floor(WRITTEN_SPANS[span * 2] / grain) * grain;
                 const to = Math.min(Math.ceil(WRITTEN_SPANS[last] / grain) * grain, bytes);
-                memory.snapshot(place + from, to - from, held, from);
                 words[span * 2] = from;
                 words[span * 2 + 1] = to;
             }
@@ -164,6 +168,26 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         putBytes(new Uint8Array(core.memory.buffer, at, length), 0, bytes, from, length);
         return new Uint32Array(core.memory.buffer, at, length >>> 2);
     };
+    /** A description where the core is to read it, and how many words it is.
+     * @param {(number | Uint8Array)[]} parts */
+    const described = parts=>{
+        const words = parts.reduce((/** @type {number} */ size, part)=>size
+            + (typeof part === 'number' ? 1 : 1 + Math.ceil(part.length / 4)), 0);
+        let place = core.room(words) >>> 2;
+        const room = new Uint32Array(core.memory.buffer);
+        for (const part of parts)
+        {
+            if (typeof part === 'number')
+            {
+                room[place++] = part;
+                continue;
+            }
+            room[place++] = part.length;
+            new Uint8Array(room.buffer, place * 4, part.length).set(part);
+            place += Math.ceil(part.length / 4);
+        }
+        return words;
+    };
     /** @param {number} words */
     const play = words=>{
         if (!core.play(words))
@@ -189,25 +213,13 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * @param {...(number | Uint8Array)} parts
          */
         make(kind, number, ...parts){
-            const words = parts.reduce((/** @type {number} */ size, part)=>size
-                + (typeof part === 'number' ? 1 : 1 + Math.ceil(part.length / 4)), 0);
-            const at = core.room(words) >>> 2;
-            const room = new Uint32Array(core.memory.buffer);
-            let place = at;
-            for (const part of parts)
+            if (!core.make(kind, number, described(parts)))
             {
-                if (typeof part === 'number')
-                {
-                    room[place++] = part;
-                    continue;
-                }
-                room[place++] = part.length;
-                new Uint8Array(room.buffer, place * 4, part.length).set(part);
-                place += Math.ceil(part.length / 4);
-            }
-            if (!core.make(kind, number, words))
-            {
-                throw new Error(`object ${number} of kind ${kind} is of no description`);
+                // cold: it stops here.
+                const name = Object.entries(OBJECT).find(([, one])=>one === kind)?.[0];
+                throw new Error(`object ${number}, a ${name}, is of nothing the core has: [${
+                    parts.map(part=>(typeof part === 'number' ? part
+                        : `${part.length} bytes`)).join()}]`);
             }
         },
         /** The bytes of the core's memory, which grows and never shrinks. */
@@ -234,8 +246,9 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         /** @param {number} number @param {number} offset
          * @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} [length] */
         update(number, offset, bytes, length = bytes.length){
-            put(bytes, 0, length);
+            lent = bytes;
             core.update(number, offset, length);
+            lent = NO_BYTES;
         },
         /**
          * Bytes into a subresource of a texture, or a box of it, `row` of them from a row to the
@@ -247,13 +260,11 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * @param {number} slice @param {number} [length]
          */
         updateTexture(number, subresource, box, bytes, row, slice, length = bytes.length){
-            const at = core.room(WHERE + Math.ceil(length / 4)) >>> 2;
-            const room = new Uint32Array(core.memory.buffer);
-            room.set(boxWords(box), at);
-            room[at + WHERE - 2] = row;
-            room[at + WHERE - 1] = slice;
-            putBytes(new Uint8Array(room.buffer, (at + WHERE) * 4, length), 0, bytes, 0, length);
+            const at = core.room(9) >>> 2;
+            new Uint32Array(core.memory.buffer).set([...boxWords(box), row, slice], at);
+            lent = bytes;
             core.update_texture(number, subresource, length);
+            lent = NO_BYTES;
         },
         /** A subresource of a texture the program maps, as its unmap leaves it at a place.
          * @param {number} number @param {number} subresource @param {number} place */
@@ -288,6 +299,35 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         },
         /** @param {number} query */
         forgetCount: query=>core.forget_count(query),
+        /** What a geometry shader streams out, words and names.
+         * @param {number} number @param {...(number | Uint8Array)} parts */
+        streamsOut(number, ...parts){
+            if (!core.stream_out(number, described(parts)))
+            {
+                throw new Error(`shader ${number} streams out by no declaration`);
+            }
+        },
+        /** The buffers vertices are streamed into, and where in each: -1 after what it has.
+         * @param {readonly number[]} buffers @param {readonly number[]} offsets */
+        streamTo(buffers, offsets){
+            new Uint32Array(core.memory.buffer).set([...buffers, ...offsets],
+                core.room(buffers.length * 2) >>> 2);
+            core.stream_to(buffers.length);
+        },
+        drawAuto: ()=>core.draw_auto(),
+        /** What the streams have counted until here, asked for under a number. @param {number} of */
+        countStreams: of=>core.stream_counts(of),
+        /** Those words, null while they are on their way, and NaN where they are lost.
+         * @param {number} of @returns {number[] | null} */
+        streamed(of){
+            const words = Array.from({ length: STREAMED }, (_, at)=>core.stream_count(of, at));
+            if (words[0] === -1)
+            {
+                return null;
+            }
+            core.forget_streams(of);
+            return words.map(word=>(word < 0 ? NaN : word));
+        },
         /** Records of the command ring, the objects in them by number. @param {Uint32Array} records */
         play(records){
             put(new Uint8Array(records.buffer, records.byteOffset, records.byteLength));

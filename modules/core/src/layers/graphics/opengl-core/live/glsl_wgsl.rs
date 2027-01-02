@@ -72,10 +72,12 @@ impl<'a> Shader<'a> {
             return Some(None);
         };
         let layout = exe.layout.as_ref()?;
+        let captures = state[PIPE + 7] & raster::CAPTURES != 0;
         self.uniforms = "u.a[";
         let mut texts = [None, None, None];
         for (k, (stage, ..)) in WRITTEN.into_iter().enumerate() {
-            if !exe.has(stage) {
+            // A capture is the vertex stage's alone.
+            if !exe.has(stage) || (captures && stage != Stage::Vertex) {
                 continue;
             }
             let plain = layout.texts[k].as_ref()?;
@@ -89,11 +91,17 @@ impl<'a> Shader<'a> {
         let fields = passed(&exe.linked, state[FLAGS] & FLAT != 0, two_side);
         let mut head = String::from("struct Draw{");
         for (k, text) in [&vertex, &fragment, &compute].into_iter().enumerate() {
-            let Some(text) = text else { continue };
+            let (_, member, block) = WRITTEN[k];
+            let Some(text) = text else {
+                // Its room is there all the same.
+                if let Some(words) = layout.room(k) {
+                    head += &format!("{}:array<vec4u,{}>,", &member[2..], words / 4);
+                }
+                continue;
+            };
             self.code.push_str(&text.code);
             self.code.push('\n');
             if text.plan.is_some() {
-                let (_, member, block) = WRITTEN[k];
                 head += &format!("{}:{block},", &member[2..]);
             }
         }
@@ -202,6 +210,15 @@ impl<'a> Shader<'a> {
         Some(())
     }
 
+    /// The vertex stage as a pass that captures what it gives (`glsl_capture.rs`).
+    fn language_capture(&mut self, language: &Language) -> Option<()> {
+        let written = glsl::write_capture(language.exe, language.vertex.as_ref()?)?;
+        self.code.push_str(&written.declared);
+        self.code.push_str(&written.entry);
+        self.count = glsl::NUMBERS;
+        Some(())
+    }
+
     /// The vertex stage in its entry point: what it is given, `vmain`, what it gives.
     fn language_vertex(&mut self, language: &Language) -> Option<()> {
         let text = language.vertex.as_ref()?;
@@ -209,7 +226,7 @@ impl<'a> Shader<'a> {
         let program = &language.exe.linked;
         for one in &program.attributes {
             let to = format!("vg_{}", one.name);
-            self.attribute(&to, &one.ty, one.location as usize)?;
+            self.attribute(&to, &one.ty, one.location as usize, true)?;
         }
         for name in &program.builtin_attributes {
             let ty = match &**name {
@@ -217,7 +234,7 @@ impl<'a> Shader<'a> {
                 "gl_FogCoord" => crate::shader_language::types::FLOAT,
                 _ => crate::shader_language::types::VEC4,
             };
-            self.attribute(&format!("v{name}"), &ty, fixed_location(name) as usize)?;
+            self.attribute(&format!("v{name}"), &ty, fixed_location(name) as usize, false)?;
         }
         let points = self.state[PIPE + 7] & 8 != 0;
         if language.vertex_writes("gl_VertexID") {
@@ -255,8 +272,9 @@ impl<'a> Shader<'a> {
         Some(())
     }
 
-    /// An attribute of any type from the vec4s of its locations, a column each.
-    fn attribute(&mut self, to: &str, ty: &Type, at: usize) -> Option<()> {
+    /// An attribute of any type from the vec4s of its locations, a column each. The program's `own`
+    /// has without an array the value glVertexAttrib gave it, and no colour or normal.
+    fn attribute(&mut self, to: &str, ty: &Type, at: usize, own: bool) -> Option<()> {
         let (base, cols, rows) = match *ty {
             Type::Scalar(base) => (base, 1, 1),
             Type::Vector(base, rows) => (base, 1, rows as usize),
@@ -276,7 +294,12 @@ impl<'a> Shader<'a> {
                 add!(self, "[", c, "]");
             }
             add!(self, "=", &*cast);
-            self.attr(at + c * ty.column_slots())?;
+            let k = at + c * ty.column_slots();
+            if own && self.state[ATTR + k * 8 + 3] == 0 {
+                self.uniform(vao::CURRENT_BASE + k * 4, 1)?;
+            } else {
+                self.attr(k)?;
+            }
             add!(self, ["", ".x", ".xy", ".xyz", ""][rows]);
             if !cast.is_empty() {
                 add!(self, ")");

@@ -62,6 +62,8 @@ const STRUCTURES = {
  *
  * @typedef {{ of: number, desc: any, whole: any }} ViewSpec  `whole`: the texture's description
  * @typedef {ViewSpec & { depth: boolean }} TargetSpec
+ * @typedef {{ entries: import('../d3d10/streamout.js').StreamOutputEntry[], drawn: number,
+ *     strides: number[] | null }} Streamed  what a geometry shader streams out
  * @typedef {{ bytes: Uint8Array, pitch: number, slice?: number }} Image  rows of a subresource, a
  *     pitch apart, and a volume's slices
  * @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
@@ -275,8 +277,14 @@ export function inJavaScript(can){
         buffer: (number, bytes, bind, eleven)=>made(number, 'CreateBuffer', { ByteWidth:
             bytes.length, Usage: 0, BindFlags: bind, CPUAccessFlags: 0, MiscFlags: 0, ...eleven },
         { pSysMem: bytes }),
-        /** @param {number} number @param {Uint8Array} bytes */
-        geometry: (number, bytes)=>made(number, 'CreateGeometryShader', bytes),
+        /** @param {number} number @param {Uint8Array} bytes @param {Streamed} [streamed] */
+        geometry: (number, bytes, streamed)=>(streamed
+            ? made(number, 'CreateGeometryShaderWithStreamOutput', bytes, streamed.entries,
+                streamed.strides, streamed.drawn) : made(number, 'CreateGeometryShader', bytes)),
+        /** @param {readonly number[]} buffers @param {readonly number[]} offsets */
+        streamTo: (buffers, offsets)=>(out.context ?? device).SOSetTargets(buffers.map(number=>
+            objects[number] ?? null), offsets),
+        drawAuto: ()=>(out.context ?? device).DrawAuto(),
         /** @param {number} number @param {Uint8Array} bytes @param {boolean} pixel */
         shader: (number, bytes, pixel)=>made(number, pixel ? 'CreatePixelShader'
             : 'CreateVertexShader', bytes),
@@ -467,6 +475,17 @@ export function inRust(can){
         },
         /** @param {number} number @param {Uint8Array} bytes */
         shader: (number, bytes)=>drawing.make(OBJECT.SHADER, number, bytes),
+        /** @param {number} number @param {Uint8Array} bytes @param {Streamed} [out] */
+        geometry(number, bytes, out){
+            drawing.make(OBJECT.SHADER, number, bytes);
+            out && drawing.streamsOut(number, out.drawn, ...[0, 1, 2, 3].map(at=>
+                out.strides?.[at] ?? 0), out.entries.length, ...out.entries.flatMap(one=>[
+                utf8.encode(one.SemanticName ?? ''), one.Stream, one.SemanticIndex,
+                one.StartComponent, one.ComponentCount, one.OutputSlot]));
+        },
+        /** @param {readonly number[]} buffers @param {readonly number[]} offsets */
+        streamTo: (buffers, offsets)=>drawing.streamTo(buffers, offsets),
+        drawAuto: ()=>drawing.drawAuto(),
         /** @param {number} number @param {any[]} elements */
         layout: (number, elements)=>drawing.make(OBJECT.LAYOUT, number, elements.length,
             ...elements.flatMap(one=>[utf8.encode(one.SemanticName),

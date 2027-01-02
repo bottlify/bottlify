@@ -2437,16 +2437,7 @@ export function createRustRoot(given, module, createDevice, local){
             glGetProgramPipelineInfoLog: (/** @type {any} */ id)=>
                 textResult(wasm.pipeline_log(state, id, at)),
             glGetProgramPipelineiv: plain(wasm.pipeline_info, scalar),
-            /** @param {any} primitive */
-            glBeginTransformFeedback(primitive){
-                if (wasm.begin_feedback(state, primitive))
-
-                {
-                    given.divergence?.(
-                        'Transform feedback began without device capture. Output buffers are'
-                            + ' unchanged.');
-                }
-            },
+            glBeginTransformFeedback: plain(wasm.begin_feedback),
             glPauseTransformFeedback: ()=>wasm.pause_feedback(state, true),
             glResumeTransformFeedback: ()=>wasm.pause_feedback(state, false),
             glEndTransformFeedback: ()=>wasm.end_feedback(state),

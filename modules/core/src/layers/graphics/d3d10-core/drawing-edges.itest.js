@@ -18,9 +18,10 @@ import { textureStorage } from '../d3d10/gpuformats.js';
 import { OBJECT } from './drawing.mjs';
 import { clearsAsSeen, shownOf } from './drawn.fixture.js';
 import {
-    add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer, dclInput,
-    dclOutput, dclOutputSiv, dclResource, ld, lu, mov, o, passThroughVertexShader, ret,
-    solidPixelShader, t, triangleGeometryShader, v,
+    add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer,
+    dclGsInputPrimitive, dclGsOutputTopology, dclInput, dclInputSiv, dclMaxOutputVertexCount,
+    dclOutput, dclOutputSiv, dclResource, emit, ld, lu, mov, o, passThroughVertexShader, ret,
+    solidPixelShader, t, v, vgs,
 } from '../d3d10/shader-fixtures.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
@@ -1110,10 +1111,6 @@ test('a texture the program maps is read as it was last unmapped', async()=>{
 test('what the core cannot draw stops it, by name', ()=>{
     /** @type {[RegExp, (side: ReturnType<typeof inRust>) => void][]} */
     const stops = [
-        [/geometry shader/, side=>{
-            side.shader(OTHER, triangleGeometryShader(), false);
-            play(side, record('GSSetShader', OTHER), TRIANGLE);
-        }],
         [/tessellator/, side=>play(side, record('IASetPrimitiveTopology', 35), TRIANGLE)],
         // A GPU carries no samples by way of a buffer.
         [new RegExp('a view as DXGI format 42 of a texture of DXGI format 39 kept in r32float, '
@@ -1143,5 +1140,181 @@ test('what the core cannot draw stops it, by name', ()=>{
         const side = ready();
         why.source.startsWith('made') && side.shader(OTHER, constantVertexShader(), false);
         assert.throws(()=>what(side), why);
+    }
+});
+
+const COLOUR_OUT = { drawn: 0, strides: null, entries: [{ Stream: 0, SemanticName: 'COLOR',
+    SemanticIndex: 0, StartComponent: 0, ComponentCount: 4, OutputSlot: 0 }] };
+/** A point made a strip of four, each vertex of two registers. */
+const pointGeometryShader = ()=>assemble({ kind: SHADER_KIND.GEOMETRY, inputs: GIVEN,
+    outputs: GIVEN, instructions: [dclGsInputPrimitive(1), dclGsOutputTopology(5),
+        dclMaxOutputVertexCount(4), dclInputSiv(vgs(1, 0), SYSTEM_VALUE.POSITION),
+        dclInput(vgs(1, 1)),
+        dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)),
+        ...[0, 1, 2, 3].flatMap(()=>[mov(o(0), vgs(0, 0)), mov(o(1), vgs(0, 1)), emit()]),
+        ret()] });
+const GIVEN = [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+    { name: 'COLOR', register: 1 }];
+
+test('a draw whose passes would not fit is made in pieces that do, its primitives numbered on',
+    async()=>{
+        // Its instances apart; and where one is too many, its primitives.
+        for (const [name, ...words] of /** @type {[string, ...number[]][]} */ ([
+            ['DrawInstanced', 300000, 5, 7, 2], ['DrawInstanced', 2500000, 2, 5, 1],
+            ['Draw', 2000000, 3]]))
+        {
+            const said = [];
+            for (const side of [inJavaScript(PLAIN), inRust(PLAIN)])
+            {
+                scene(side);
+                side.geometry(OTHER, pointGeometryShader());
+                play(side, record('GSSetShader', OTHER),
+                    record('IASetPrimitiveTopology', 1), record(name, ...words));
+                said.push({ drawn: await side.frame(), lost: side.said,
+                    pieces: side.gpu.count('drawIndexedIndirect') });
+                assert.deepEqual(side.gpu.errors, []);
+            }
+            assert.deepEqual(said[1], said[0], `${name} ${words}`);
+            assert.ok(said[1].pieces > 1, `${said[1].pieces} pieces`);
+        }
+    });
+
+test('what the streams counted comes back as it was asked for, and then no more', async()=>{
+    const side = ready();
+    const { drawing, gpu } = side;
+    side.geometry(OTHER, pointGeometryShader(), COLOUR_OUT);
+    play(side, record('GSSetShader', OTHER), record('IASetPrimitiveTopology', 1));
+    drawing.countStreams(1);
+    side.streamTo([STREAM], [0]);
+    play(side, TRIANGLE);
+    drawing.countStreams(2);
+    assert.equal(drawing.streamed(1), null, 'on its way');
+    await side.frame();
+    await side.frame();
+    assert.deepEqual(drawing.streamed(1), new Array(8).fill(0));
+    assert.deepEqual(drawing.streamed(2), new Array(8).fill(0));
+    assert.equal(drawing.streamed(1), null, 'given once');
+    // The pass that counts stands between the two that are read.
+    const ops = gpu.calls.flatMap((/** @type {any} */ call)=>(call.op === 'dispatchWorkgroups'
+        ? [call.pipeline.descriptor.compute.module.descriptor.code.includes('streamOutDone')
+            ? 'done' : 'pass']
+        : call.op === 'copyBufferToBuffer' && call.size === 32 ? ['read'] : []));
+    assert.equal(ops.indexOf('read'), 0);
+    assert.ok(ops.lastIndexOf('read') > ops.indexOf('done'), ops.join());
+    // The counters as the GPU has them.
+    const counters = gpu.of('createBuffer').find((/** @type {any} */ { descriptor })=>
+        descriptor.size === 65536 && descriptor.usage & 0x80).createBuffer;
+    counters.bytes.set(new Uint8Array(Uint32Array.of(3, 5, 0, 0, 0, 0, 7, 0xffffffff).buffer));
+    drawing.countStreams(3);
+    await side.frame();
+    await side.frame();
+    assert.deepEqual(drawing.streamed(3), [3, 5, 0, 0, 0, 0, 7, 0xffffffff]);
+    assert.deepEqual(gpu.errors, []);
+});
+
+test('the passes of shaders let go of go with them', async()=>{
+    const side = ready();
+    const { drawing } = side;
+    /** @type {number[]} */
+    const held = [];
+    for (let at = 0; at < 240; at++)
+    {
+        const shader = drawing.name();
+        side.geometry(shader, pointGeometryShader());
+        play(side, record('GSSetShader', shader), record('IASetPrimitiveTopology', 1), TRIANGLE,
+            record('GSSetShader', 0));
+        drawing.letGo(shader);
+        await side.frame();
+        held.push(drawing.memory());
+    }
+    assert.equal(held.at(-1), held[120], held.filter((one, at)=>one !== held[at - 1]).join());
+    assert.deepEqual(side.gpu.errors, []);
+});
+
+test('what a geometry shader reads is cleared first, and what went is streamed into no more',
+    async()=>{
+        const side = ready();
+        const { gpu } = side;
+        const whole = described(DXGI_FORMAT.R8G8B8A8_UNORM, 0x28);
+        side.texture(OTHER, 'read', whole);
+        side.target(SLICES, { of: OTHER, depth: false, desc: null, whole });
+        side.view(VIEW, { of: OTHER, desc: null, whole });
+        side.geometry(MAPPED, assemble({ kind: SHADER_KIND.GEOMETRY, inputs: GIVEN, outputs: GIVEN,
+            instructions: [dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT),
+                dclGsInputPrimitive(1), dclGsOutputTopology(1), dclMaxOutputVertexCount(1),
+                dclInputSiv(vgs(1, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(1, 1)),
+                dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)),
+                mov(o(0), vgs(0, 0)), ld(o(1), lu(0, 0, 0, 0), t(0)), emit(),
+                ret()] }), COLOUR_OUT);
+        play(side, record('GSSetShader', MAPPED), record('IASetPrimitiveTopology', 1),
+            record('GSSetShaderResources', 0, 1, VIEW),
+            record('ClearRenderTargetView', SLICES, bits(1), bits(0), bits(0), bits(1)), TRIANGLE);
+        const ops = (await side.frame()).map((/** @type {any} */ one)=>(one.dispatch ? 'pass'
+            : one.clear ? `clear ${one.clear.split(':')[0]}` : 'draw'));
+        assert.ok(ops.indexOf('clear read') >= 0 && ops.indexOf('clear read') < ops.indexOf('pass'),
+            ops.join());
+
+        const into = side.drawing.name();
+        side.buffer(into, new Uint8Array(1024), 0x11);
+        side.streamTo([into], [0]);
+        play(side, TRIANGLE);
+        await side.frame();
+        const streamed = gpu.of('createBuffer').at(-1).createBuffer;
+        side.drawing.letGo(into);
+        // Another has its number, and is streamed into by none that was told of the first.
+        assert.equal(side.drawing.name(), into);
+        side.buffer(into, new Uint8Array(2048), 0x11);
+        const before = gpu.calls.length;
+        play(side, TRIANGLE);
+        await side.frame();
+        const outs = gpu.calls.slice(before).filter((/** @type {any} */ one)=>
+            one.op === 'dispatchWorkgroups' && one.bound[0].resolved.length === 9);
+        assert.ok(outs.length > 0);
+        outs.forEach((/** @type {any} */ { bound: [{ resolved }] })=>{
+            const words = new Uint32Array(resolved[4].range.slice(0, 16).buffer);
+            assert.equal(words[3], 0, 'no buffer is bound');
+            assert.ok(resolved.every((/** @type {any} */ one)=>one.buffer !== streamed));
+        });
+        assert.deepEqual(gpu.errors, []);
+    });
+
+test('a view of what is not there stops with its kind and what it was to be of', ()=>{
+    const { drawing } = ready();
+    const none = drawing.name();
+    assert.throws(()=>drawing.make(OBJECT.TEXTURE_TARGET, OTHER, none, 28, 0, 0, 1, 0),
+        { message: `object ${OTHER}, a TEXTURE_TARGET, is of nothing the core has: [${none
+        },28,0,0,1,0]` });
+});
+
+test('bytes the program gives do not stay in the core, however many a frame has', async()=>{
+    const MB = 1 << 20;
+    for (const flat of [true, false])
+    {
+        const side = inRust({ features: [], unclips: false });
+        const [WIDE, BIG] = [1024, 8 * MB];
+        const whole = { ...described(DXGI_FORMAT.R8G8B8A8_UNORM, 0x28), Width: WIDE,
+            Height: WIDE, ...flat ? {} : { Depth: 4 } };
+        const bytes = new Uint8Array(WIDE * WIDE * 4 * (flat ? 1 : 4));
+        const image = { bytes, pitch: WIDE * 4, slice: WIDE * WIDE * 4 };
+        const [AT, HELD] = [OTHER, MAPPED];
+        side.texture(AT, 'large', whole, [image]);
+        side.target(SLICES, { of: AT, depth: false, desc: null, whole });
+        side.buffer(HELD, new Uint8Array(BIG), 1);
+        for (let frame = 0; frame < 3; frame++)
+        {
+            for (let times = 0; times < 4; times++)
+            {
+                // Once drawn into, or read, it is written after that.
+                play(side, record('ClearRenderTargetView', SLICES, bits(1), 0, 0, 0));
+                side.updateTexture(AT, 0, null, image);
+                side.copy(STREAM, 0, [0, 0, 0], HELD, 0,
+                    { left: 0, top: 0, front: 0, right: 16, bottom: 1, back: 1 });
+                side.update(HELD, 4, new Uint8Array(BIG - 4));
+            }
+            await side.frame();
+        }
+        const held = side.drawing.memory();
+        assert.ok(held < 8 * MB, `${held / MB} MB held after ${flat ? 'flat' : 'a volume'}`);
+        assert.deepEqual(side.gpu.errors, []);
     }
 });

@@ -54,6 +54,8 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
+| `geometry.rs` | the compute passes of a draw through a geometry shader, and what is streamed out |
+| `passes.rs` | compute passes, each made once, and how one is run |
 | `kin.rs` | a typeless texture seen in several formats: a texture each, and which has what was last written |
 | `depths.rs` | a program's bytes into a depth texture, drawn into it, and out of one by a compute stage |
 | `objects.rs` | each object read from its description |
@@ -78,7 +80,9 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
 **It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
 or wholly the other way:
 
-- geometry shaders, the tessellator, stream output, compute, and what writes through views;
+- the tessellator, compute, and what writes through views; through a geometry shader a strip of
+  triangles with their neighbours, `DrawAuto`, and a strip too long for the buffers between its
+  passes, each said as lost;
 - a write into a buffer that begins or ends inside a word;
 - an indirect draw, a predicate;
 - a texture shared between devices, a device context over one;

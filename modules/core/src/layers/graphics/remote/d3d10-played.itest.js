@@ -37,7 +37,9 @@ import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
 import { rustCensus, rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
-import { constantPixelShader, guestMemory, random, WIDTHS } from './played-fixtures.js';
+import {
+    constantPixelShader, guestMemory, random, streamedDraws, WIDTHS,
+} from './played-fixtures.js';
 
 test('a refused allocation leaves the next address for the same request on both devices', async()=>{
     const guest = await guestMemory();
@@ -244,16 +246,40 @@ async function run(seed, steps, recorded, bits, shaders, live){
         assert.equal(hr, S_OK);
         return out;
     };
+    /** The vertices drawn since the dynamic buffer was last written anew. @type {number[][]} */
+    let reading = [];
     const draw = ()=>{
         const count = 3 * (1 + pick.below(4));
-        device.Draw(count, pick.below(VERTICES - count));
+        const first = pick.below(VERTICES - count);
+        reading.push([first, first + count]);
+        device.Draw(count, first);
+    };
+    /** A query's answer once it is known. @param {any} of @param {number} size */
+    const poll = async(of, size)=>{
+        /** @type {{ data?: Uint8Array | null }} */
+        const counted = {};
+        let hr;
+        for (let tries = 0; tries < 64; tries++)
+        {
+            hr = await of.GetData(true, size, 0, counted);
+            if (hr === S_OK)
+            {
+                break;
+            }
+            await idle(gpu);
+        }
+        answered('GetData', [hr, ...counted.data ?? []]);
     };
     const actions = {
         mapDynamic: async()=>{
-            const out = await map(dynamic, pick.pick([D3D10_MAP.WRITE_DISCARD,
-                D3D10_MAP.WRITE_NO_OVERWRITE]));
             const first = pick.below(VERTICES - 8);
             const count = 1 + pick.below(8);
+            // What a draw may be reading yet is overwritten by none that says it does not.
+            const anew = pick.below(2) === 0
+                || reading.some(([from, to])=>first < to && from < first + count);
+            reading = anew ? [] : reading;
+            const out = await map(dynamic, anew ? D3D10_MAP.WRITE_DISCARD
+                : D3D10_MAP.WRITE_NO_OVERWRITE);
             guest.store(/** @type {number} */ (out.pData) + first * STRIDE,
                 floatBytes(Array.from({ length: count * STRIDE / 4 }, ()=>pick.float())));
             dynamic.Unmap(0);
@@ -407,23 +433,17 @@ async function run(seed, steps, recorded, bits, shaders, live){
                 resource.Unmap(0);
             }
         },
+        geometry: async()=>{
+            // Written in the order of the calls, as what a map may overwrite is not.
+            device.IASetVertexBuffers(0, [fixed], [STRIDE], [0]);
+            await poll(streamedDraws(device, device, draw, 32), 16);
+            device.IASetVertexBuffers(0, [dynamic], [STRIDE], [0]);
+        },
         occlusion: async()=>{
             query.query.Begin();
             draw();
             query.query.End();
-            /** @type {{ data?: Uint8Array | null }} */
-            const counted = {};
-            let hr;
-            for (let tries = 0; tries < 64; tries++)
-            {
-                hr = await query.query.GetData(true, 8, 0, counted);
-                if (hr === S_OK)
-                {
-                    break;
-                }
-                await idle(gpu);
-            }
-            answered('GetData', [hr, ...counted.data ?? []]);
+            await poll(query.query, 8);
         },
         present: async()=>{
             answered('Present', await swapChain.Present(0, 0));

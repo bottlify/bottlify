@@ -113,14 +113,7 @@ impl Request {
             _ => {
                 let vertices = self.word();
                 let given = self.shader()?.shader;
-                let registers = given.output_registers.max(1);
-                let mut shader = Shader::empty();
-                shader.inputs = given.outputs.clone();
-                shader.outputs = given.outputs;
-                shader.input_registers = registers;
-                shader.output_registers = registers;
-                declare::pass_through(&shader.ir, vertices, registers);
-                Ok(Given { shader, container: None })
+                Ok(Given { shader: crate::stages::passed(given, vertices).0, container: None })
             }
         }
     }

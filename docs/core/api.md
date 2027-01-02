@@ -165,6 +165,7 @@ what every run uses.
 | `device.*` | | `dumpDraws`, `dumpEvery`, `maxDraws`, `skipTexture`, `probeTexture`, `keepImages`, `verifyBlock` (what guest code keeps of an OpenGL context held against the context at each call into the host, a difference a loss in the report), `digestTexels` (every OpenGL upload's bytes digested for the diagnostics; a production bundle has none), `fog`, `mips`: per-draw dumps and one-variable-off runs of a device on the engine's thread. |
 | `sleeps` | `false` | `true` has every thread of the run say which word it sleeps on, and two lines written, on the page's console and in the journal, each time a game's frames stop for 300 ms: who stood on what, and who woke first. For a hunt. |
 | `audio.soundRows` | `true` | `false` leaves every GetCurrentPosition, GetStatus, Lock and Unlock of a DirectSound buffer to the host, with no answers in the guest. |
+| `input.deviceRows` | `true` | `false` leaves every GetDeviceData of a DirectInput device to the host, with no empty read answered in the guest. |
 | `audio.mp3` | `true` | `false`: the program decodes MP3 with the library it ships rather than the engine's provider for Miles. |
 
 While a program runs, `app.debug` switches more of these from that moment on: `checkDraws(on)`
