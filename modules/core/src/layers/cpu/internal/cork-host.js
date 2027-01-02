@@ -1432,7 +1432,7 @@ export function createCorkHost(config){
         memory: framesMemory, at,
         slots: quietSlots, identity: /** @type {NonNullable<typeof runMemory>} */ (runMemory)
             .identity })) : null;
-    const standing = new PagingTimes();
+    const pagingTimes = new PagingTimes();
     const frames = !mapped ? null : openFrames({ memory: framesMemory,
         table: entryWords === 2
             ? new BigInt64Array(reaching(framesMemory, mmuWord * 4 + spaceFrames * 8), mmuWord * 4,
@@ -1442,7 +1442,7 @@ export function createCorkHost(config){
         at: framesAt, nullFrame: engine.nullFrameOf(layout),
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
-        pageFile: config.pageFile ? new TimedPageFile(config.pageFile, standing) : null,
+        pageFile: config.pageFile ? new TimedPageFile(config.pageFile, pagingTimes) : null,
         prefix: framesPrefix(framesAt / 65536),
         // The space in one run of the memory, where it can be had, a page of it with no
         // memory under it told translated code by a flag.
@@ -1712,7 +1712,7 @@ export function createCorkHost(config){
                 finally
                 {
                     const ms = performance.now() - from;
-                    standing.room(from);
+                    pagingTimes.room(from);
                     roomWaits.count++;
                     roomWaits.ms += ms;
                     roomWaits.most = Math.max(roomWaits.most, ms);
@@ -6512,7 +6512,7 @@ export function createCorkHost(config){
         framesFigures: ()=>frames?.figures() ?? null,
         /** This thread's waits for the frames' pages; null with no frames. */
         roomWaits: ()=>(frames === null ? null : { ...roomWaits, refused: roomsRefused,
-            standing: standing.figures() }),
+            standing: pagingTimes.figures() }),
         /** And its mappings of files. */
         fileMappings: ()=>(frames === null ? null : { ...mappings }),
         /** The eager flags word. */
