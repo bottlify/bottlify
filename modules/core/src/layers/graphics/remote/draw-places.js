@@ -14,15 +14,12 @@
 /** @typedef {{ base: number, length: number, readInPlace?: (read: boolean) => void }} Storage
  *     a buffer, and who is told whether the storage it is on is read still */
 /**
- * @typedef {Object} Use  of a storage, kept for the next draws of it once nothing reads it
- * @property {number} base
- * @property {number} length
- * @property {number} place  where the last run that reads it ends
- * @property {boolean} now  the run being made reads it, whose end is not known yet
- * @property {Ring | null} ring  whose place it is
- * @property {Storage | null} buffer  null while nothing reads it
- * @property {(() => void) | null} letGo  of its frames
- * @property {(() => void)[]} then  once nothing reads it
+ * Of a storage, kept for the next draws of it once nothing reads it, `buffer` null then. `place` is
+ * where the last run that reads it ends in `ring`, not known while `now`, the run being made; `letGo`
+ * is its frames', and `then` is done once nothing reads it.
+ *
+ * @typedef {{ base: number, length: number, place: number, now: boolean, ring: Ring | null,
+ *     buffer: Storage | null, letGo: (() => void) | null, then: (() => void)[] }} Use
  */
 
 /**
