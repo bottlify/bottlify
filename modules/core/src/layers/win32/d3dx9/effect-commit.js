@@ -571,7 +571,7 @@ export function Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWo
             {
                 sum = sum + f64(scalar !== 0 ? first : first + j * 8) * f64(second + j * 8);
             }
-            setF64(out, Math.fround(sum));
+            setF64(out, sum);
         }
         else
         {
@@ -644,13 +644,13 @@ export function Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWo
                 {
                     v = a >= 0 ? b : f64(third + j * 8);
                 }
-                setF64(out + j * 8, Math.fround(v));
+                setF64(out + j * 8, v);
             }
         }
         at += INSTRUCTION_SLOTS * pointerBytes;
     }
     // The first output as the state takes it (`valueOf`, `shaped`).
-    const x = f64(registers + u32(program + PROGRAM_RESULT * pointerBytes) * 8);
+    const x = Math.fround(f64(registers + u32(program + PROGRAM_RESULT * pointerBytes) * 8));
     const mode = u32(program + PROGRAM_MODE * pointerBytes);
     if (mode === 0)
     {

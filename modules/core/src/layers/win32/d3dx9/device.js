@@ -4,6 +4,15 @@
  * See LICENSE for details
  */
 
+import { stepsThroughPromises } from '../../../system/steps.js';
+
+/**
+ * Steps of a host call that calls the guest: each guest call yielded, what it
+ * returned handed back (EAX, signed), the answer returned.
+ *
+ * @typedef {Generator<import('../../../system/steps.js').GuestCall, any, any>} Steps
+ */
+
 /**
  * D3DX's way to a program's device: the device's own methods, called through
  * the vtable its pointer leads to, as D3DX itself calls them. What a method
@@ -42,12 +51,15 @@ export const UNKNOWN_RELEASE = 2;
 export const STATEBLOCK_APPLY = 5;
 
 /** IDirect3DTexture9's slots. */
-export const TEXTURE = Object.freeze({ GetType: 10, GetLevelCount: 13, GetLevelDesc: 17,
-    GetSurfaceLevel: 18, LockRect: 19, UnlockRect: 20 });
+export const TEXTURE = Object.freeze({ GetDevice: 3, GetType: 10, GetLevelCount: 13,
+    GetLevelDesc: 17, GetSurfaceLevel: 18, LockRect: 19, UnlockRect: 20 });
 
 /** IDirect3DVolumeTexture9's slots where they differ in name: a box where a texture has a rect. */
 export const VOLUME_TEXTURE = Object.freeze({ GetLevelCount: 13, GetLevelDesc: 17, LockBox: 19,
     UnlockBox: 20 });
+
+/** IDirect3DVolume9's slots. */
+export const VOLUME = Object.freeze({ GetDevice: 3, GetDesc: 8, LockBox: 9, UnlockBox: 10 });
 
 /** IDirect3DIndexBuffer9's slots, which IDirect3DVertexBuffer9's are too. */
 export const INDEX_BUFFER = Object.freeze({ Lock: 11, Unlock: 12 });
@@ -56,12 +68,22 @@ export const VERTEX_BUFFER = INDEX_BUFFER;
 /** IDirect3DSurface9's slots. */
 export const SURFACE = Object.freeze({ GetDevice: 3, GetDesc: 12, LockRect: 13, UnlockRect: 14 });
 
+const E_OUTOFMEMORY = 0x8007000e;
+
+/** D3DTRANSFORMSTATETYPE. */
+const WORLD = 256;
+const VIEW = 2;
+const PROJECTION = 3;
+const IDENTITY = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
 /**
  * @typedef {Object} DeviceHost
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
  * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [callGuest]
+ * @property {(steps: any) => any} [drive]
+ *           Steps that call the guest, run in the slice the call came in (`bridge.drive`).
  */
 
 /**
@@ -70,6 +92,10 @@ export const SURFACE = Object.freeze({ GetDevice: 3, GetDesc: 12, LockRect: 13, 
  */
 export const LOCKED_RECT_BYTES = 16;
 export const POINTER_BYTES = 8;
+/** D3DSURFACE_DESC, and D3DVOLUME_DESC, which is a word shorter. */
+export const SURFACE_DESC_BYTES = 32;
+/** D3DRESOURCETYPE of the textures. */
+export const RTYPE = Object.freeze({ TEXTURE: 3, VOLUMETEXTURE: 4, CUBETEXTURE: 5 });
 
 /**
  * @param {DeviceHost} host
@@ -81,12 +107,14 @@ export function createDeviceCalls(host){
     /**
      * A method of a COM object in guest memory, its answer as an unsigned HRESULT.
      *
-     * @param {any} thread @param {number} object @param {number} slot @param {number[]} rest
+     * @param {any} thread @param {number} object @param {number} slot
+     * @param {(number | bigint)[]} rest  a quadword by value as the width passes it
      * @returns {Promise<number>}
      */
     const method = (thread, object, slot, rest)=>
         /** @type {NonNullable<DeviceHost['callGuest']>} */ (host.callGuest)({
-            entry: guest.method(object, slot), args: [object, ...rest],
+            entry: guest.method(object, slot),
+            args: /** @type {number[]} */ ([object, ...rest]),
             ...(thread === undefined ? {} : { thread }),
         }).then(answer=>answer >>> 0);
     /**
@@ -95,5 +123,64 @@ export function createDeviceCalls(host){
      * @param {number} at
      */
     const lockedRect = at=>({ pitch: guest.u32(at), bits: guest.ptr(at + pointer) });
-    return { lockedRect, method, pointer };
+    /** A D3DLOCKED_BOX read: the row's pitch, the slice's, then the pointer. @param {number} at */
+    const lockedBox = at=>({ pitch: guest.u32(at), slicePitch: guest.u32(at + 4),
+        bits: guest.ptr(at + 8) });
+    /**
+     * The same call as a step of work that makes many: `answerWith` runs them.
+     *
+     * @param {any} thread @param {number} object @param {number} slot @param {number[]} rest
+     * @returns {Steps}
+     */
+    const methodStep = function*(thread, object, slot, rest){
+        const answer = yield { entry: guest.method(object, slot), args: [object, ...rest],
+            ...(thread === undefined ? {} : { thread }) };
+        return answer >>> 0;
+    };
+    /** Steps through promises, for what no handler answers with. @param {Steps} steps */
+    const stepped = steps=>stepsThroughPromises(steps,
+        /** @type {NonNullable<DeviceHost['callGuest']>} */ (host.callGuest));
+    /**
+     * What a handler answers with for steps: the bridge's to run in the slice,
+     * or a promise where the host has no bridge to.
+     *
+     * @param {Steps} steps
+     */
+    const answerWith = steps=>(host.drive ? host.drive(steps) : stepped(steps));
+    /**
+     * The transforms of screen space: a pixel of the viewport a unit, its centre
+     * half a pixel in, y down.
+     *
+     * @param {number} device @param {any} thread
+     * @returns {Steps}
+     */
+    const toPixels = function*(device, thread){
+        const heap = /** @type {NonNullable<DeviceHost['heap']>} */ (host.heap);
+        const scratch = heap.allocate(64);
+        if (scratch === 0)
+        {
+            return E_OUTOFMEMORY;
+        }
+        try
+        {
+            yield* methodStep(thread, device, DEVICE.GetViewport, [scratch]);
+            const [x, y, width, height] = [0, 4, 8, 12].map(o=>guest.u32(scratch + o));
+            const [near, far] = [16, 20].map(o=>guest.f32(scratch + o));
+            const depth = far === near ? 1 : far - near;
+            const matrix = (/** @type {readonly number[]} */ m)=>m.forEach((value, i)=>
+                guest.setF32(scratch + i * 4, value));
+            matrix(IDENTITY);
+            yield* methodStep(thread, device, DEVICE.SetTransform, [WORLD, scratch]);
+            yield* methodStep(thread, device, DEVICE.SetTransform, [VIEW, scratch]);
+            matrix([2 / width, 0, 0, 0, 0, -2 / height, 0, 0, 0, 0, 1 / depth, 0,
+                -(2 * x + width + 1) / width, (2 * y + height + 1) / height, -near / depth, 1]);
+            return yield* methodStep(thread, device, DEVICE.SetTransform, [PROJECTION, scratch]);
+        }
+        finally
+        {
+            heap.free(scratch);
+        }
+    };
+
+    return { answerWith, lockedBox, lockedRect, method, methodStep, pointer, stepped, toPixels };
 }

@@ -16,7 +16,9 @@ import { compactIcon } from '../windowscodecs/frames.fixture.js';
 import { FORMATS } from '../windowscodecs/formats.js';
 import { createGdiplusFunctions } from './functions.js';
 import { encodePng } from '../user32/png.fixture.js';
-import { encodeBmp, encodePng as savePng, encoders } from './codecs.js';
+import { decodeJpeg } from '../../media/internal/jpeg.js';
+import { encoders } from './codecs.js';
+import { encodeBmp, encodePng as savePng } from '../windowscodecs/encode.js';
 import { inflateSync } from 'node:zlib';
 import { MADE_BYTES } from '../../../system/port.js';
 import { crc32 } from '../../../system/hash.js';
@@ -696,8 +698,51 @@ test('GDI+ saves a negative-stride PARGB image to BMP and PNG without retaining 
         assert.equal(fns.GdipSaveImageToFile.handler([bitmap, 0x400, 0x300, 0]), Ok);
     }
     assert.deepEqual([...files[0].subarray(54)], [0, 0, 255, 255, 255, 0, 0, 128]);
-    assert.deepEqual([...inflateSync(pngChunks(files[1]).IDAT)],
+    const png = encoders().findIndex(({ mime })=>mime === 'image/png');
+    assert.deepEqual([...inflateSync(pngChunks(files[png]).IDAT)],
         [0, 0, 0, 255, 128, 0, 255, 0, 0, 255]);
+});
+
+test('a JPEG is saved at the quality the encoder\'s parameters say, 75 without', ()=>{
+    /** @type {Uint8Array[]} */
+    const files = [];
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const { memory, guest, fns } = machine(pointerSize, {
+            writeFile: (/** @type {string} */ path, /** @type {Uint8Array} */ bytes)=>{
+                files.push(bytes);
+                return true;
+            },
+        });
+        for (let i = 0; i < 16 * 16; i++)
+        {
+            guest.set32(0x1000 + i * 4, 0xff000000 | (i * 2654435761 >>> 8));
+        }
+        assert.equal(fns.GdipCreateBitmapFromScan0.handler([16, 16, 64, 0x26200a, 0x1000, 0x200]),
+            Ok);
+        const jpeg = /** @type {import('./codecs.js').Codec} */ (
+            encoders().find(({ mime })=>mime === 'image/jpeg'));
+        memory.set(/** @type {Uint8Array} */ (parseGuid(jpeg.clsid)), 0x300);
+        // EncoderParameters: how many, and one: EncoderQuality, one value, a long, where it is.
+        const first = 0x500 + pointerSize;
+        guest.set32(0x500, 1);
+        guest.setGuid(first, '{1D5BE4B5-FA4A-452D-9CDB-5DB35105E7EB}');
+        guest.set32(first + 16, 1);
+        guest.set32(first + 20, 4);
+        guest.setPtr(first + 24, 0x600);
+        for (const quality of [100, 75, 10])
+        {
+            guest.set32(0x600, quality);
+            assert.equal(fns.GdipSaveImageToFile.handler([guest.ptr(0x200), 0x400, 0x300, 0x500]),
+                Ok);
+        }
+        assert.equal(fns.GdipSaveImageToFile.handler([guest.ptr(0x200), 0x400, 0x300, 0]), Ok);
+        const [best, usual, worst, unsaid] = files.splice(0);
+        assert.deepEqual([...unsaid], [...usual]);
+        assert.ok(best.length > usual.length && usual.length > worst.length);
+        const { width, height, components } = decodeJpeg(unsaid);
+        assert.deepEqual([width, height, components], [16, 16, 3]);
+    }
 });
 
 test('codec lists validate the size before writing names, signatures or masks', ()=>{

@@ -82,6 +82,8 @@ export function reference(){
     const args = external(102);
     const vertex = external(103);
     const index = external(104);
+    /** A pass is found by its shader's translation: one for each. */
+    const translated = new WeakMap();
     const services = {
         backend: {
             createDynamicBuffer(/** @type {any} */ desc){
@@ -102,7 +104,11 @@ export function reference(){
         },
         BufferUsage: USAGE, idOf, shaders, records: new DrawRecords(),
         lose: (/** @type {string} */ reason)=>void lost.push(reason),
-        translationOf: (/** @type {any} */ s)=>shaders.translateShader(s.container),
+        translatedFor(/** @type {any} */ { shader: of }){
+            const made = translated.get(of) ?? shaders.translateShader(of.container);
+            translated.set(of, made);
+            return made;
+        },
         backingOf: (/** @type {any} */ b)=>b,
         placeholder: ()=>zeros.gpu,
         bindingsFor: ()=>[],

@@ -17,7 +17,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { D3DX_DEFAULT, D3DX_FROM_FILE, createTextureLoader } from './texture.js';
+import { createTextureLoader } from './texture.js';
+import { D3DX_DEFAULT, D3DX_FROM_FILE } from './image-levels.js';
 import { FMT, layoutOf } from './formats.js';
 import { deviceRig } from './device.fixture.js';
 import { writeDds } from './save-texture.fixture.js';
@@ -212,7 +213,9 @@ async function run(seed, cached, { mutate = false } = {}){
         const answer = await r.call(/** @type {any} */ (loader.exports[name]), args);
         const made = r.objects.get(r.view.getUint32(out, true));
         const levels = !made ? [] : made.kind === 'cube' ? made.faces.flat()
-            : made.kind === 'volume' ? made.levels : made.surfaces;
+            : made.kind === 'volume'
+                ? made.levels.map((/** @type {number} */ level)=>r.objects.get(level))
+                : made.surfaces;
         observed.push(JSON.stringify({ name, answer, format: made?.format, pool: made?.pool,
             info: [...r.memory.subarray(info, info + 28)],
             levels: levels.map((/** @type {any} */ level)=>levelBytes(r.memory, level)) }));

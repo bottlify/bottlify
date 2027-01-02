@@ -6,9 +6,9 @@
 
 import { writeRecords } from '../../../system/records.js';
 import { guestFields } from '../../../system/port.js';
-import { DEVICE, INDEX_BUFFER, UNKNOWN_ADDREF, UNKNOWN_RELEASE, createDeviceCalls }
-    from './device.js';
-import { withMeshWork } from './mesh-work.js';
+import { DEVICE, INDEX_BUFFER, UNKNOWN_ADDREF, UNKNOWN_RELEASE } from './device.js';
+import { DECLTYPE, DECLUSAGE } from './fvf.js';
+import { D3DXMESH_32BIT, MESH, createMeshAccess } from './mesh-access.js';
 import { adjacencyErrors } from './mesh-topology.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -34,23 +34,7 @@ const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
 const D3DXERR_INVALIDMESH = 0x88760b55;
 const E_NOTIMPL = 0x80004001;
-const E_OUTOFMEMORY = 0x8007000e;
 
-/** ID3DXBaseMesh's slots, after IUnknown's three, in d3dx9mesh.h's order. */
-const MESH = Object.freeze({ GetNumFaces: 4, GetNumVertices: 5, GetDeclaration: 7,
-    GetNumBytesPerVertex: 8, GetOptions: 9, GetDevice: 10, LockVertexBuffer: 15,
-    UnlockVertexBuffer: 16, LockIndexBuffer: 17, UnlockIndexBuffer: 18, GetAttributeTable: 19,
-    ConvertAdjacencyToPointReps: 21 });
-
-/** MAX_FVF_DECL_SIZE elements of D3DVERTEXELEMENT9, eight bytes each. */
-const DECLARATION_BYTES = 65 * 8;
-const D3DDECLTYPE_FLOAT3 = 2;
-const D3DDECLTYPE_FLOAT4 = 3;
-const D3DDECLTYPE_UNUSED = 17;
-const D3DDECLUSAGE_POSITION = 0;
-const D3DDECLUSAGE_NORMAL = 3;
-const D3DLOCK_READONLY = 0x10;
-const D3DXMESH_32BIT = 0x1;
 const D3DFMT_INDEX16 = 101;
 const D3DFMT_INDEX32 = 102;
 
@@ -226,17 +210,7 @@ function computeVertexNormals(vertices, indices, representative, read, write,
 }
 
 /**
- * @typedef {Object} MeshHost
- * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
- * @property {(api: string, detail: string) => void} [divergence]
- * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
- * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
- *     [callGuest]
- * @property {() => any} [currentThread]
- */
-
-/**
- * @param {MeshHost} host
+ * @param {import('./mesh-access.js').MeshHost} host
  * @param {{ giveBuffer: (out: number, bytes: Uint8Array) => number }} [buffers]
  *     Where D3DXValidMesh and D3DXCleanMesh put their messages; without it they
  *     give none.
@@ -247,69 +221,9 @@ export function createMeshFunctions(host, buffers){
     const position = at=>{
         return [guest.f32(at), guest.f32(at + 4), guest.f32(at + 8)];
     };
-    const { method } = createDeviceCalls(host);
+    const { method, withScratch, withIndexBuffer, withVertexBuffer, indicesOf, elementsOf,
+        rangesOf } = createMeshAccess(host);
     const { guest } = host;
-
-    /**
-     * Scratch memory for a call's out-values, given back however the work ends.
-     *
-     * @template T
-     * @param {number} bytes
-     * @param {(at: number, storage: import('./mesh-work.js').MeshWork) => Promise<T>} work
-     * @returns {Promise<T | number>}
-     */
-    const withScratch = async(bytes, work)=>{
-        const heap = /** @type {NonNullable<MeshHost['heap']>} */ (host.heap);
-        const at = heap.allocate(bytes);
-        if (at === 0)
-        {
-            return E_OUTOFMEMORY;
-        }
-        try
-        {
-            return await withMeshWork(guest, storage=>work(at, storage));
-        }
-        finally
-        {
-            heap.free(at);
-        }
-    };
-
-    /**
-     * Only synchronous reads may use the locked address.
-     * @template T
-     * @param {number} mesh @param {any} thread @param {number} at
-     * @param {(base: number, wide: boolean) => T} read
-     * @returns {Promise<T | number>}
-     */
-    const withIndexBuffer = async(mesh, thread, at, read)=>{
-        const options = await method(thread, mesh, MESH.GetOptions, []);
-        guest.setPtr(at, 0);
-        const locked = await method(thread, mesh, MESH.LockIndexBuffer, [D3DLOCK_READONLY, at]);
-        if (locked !== D3D_OK)
-        {
-            return locked;
-        }
-        try
-        {
-            return read(guest.ptr(at), (options & D3DXMESH_32BIT) !== 0);
-        }
-        finally
-        {
-            await method(thread, mesh, MESH.UnlockIndexBuffer, []);
-        }
-    };
-
-    /**
-     * These indices have to survive subsequent device calls.
-     * @param {number} mesh @param {any} thread @param {number} at
-     * @param {import('./mesh-work.js').MeshWork} storage
-     */
-    const indicesOf = async(mesh, thread, at, storage)=>{
-        const faces = await method(thread, mesh, MESH.GetNumFaces, []);
-        return withIndexBuffer(mesh, thread, at, (base, wide)=>storage.indices(faces * 3, wide,
-            base));
-    };
 
     /**
      * D3DXComputeNormals's work, once its handler has returned.
@@ -320,46 +234,29 @@ export function createMeshFunctions(host, buffers){
     const computeNormals = async(mesh, adjacency, thread)=>{
         await null;
         const vertices = await method(thread, mesh, MESH.GetNumVertices, []);
-        // The declaration, an out pointer the locks answer in, the point representatives.
-        const size = DECLARATION_BYTES + 8 + (adjacency ? vertices * 4 : 0);
-        const answer = await withScratch(size, async(at, storage)=>{
-            const declared = await method(thread, mesh, MESH.GetDeclaration, [at]);
-            if (declared !== D3D_OK)
-            {
-                return declared;
-            }
-            /** @type {Map<number, { offset: number, type: number }>} */
-            const elements = new Map();
-            for (let i = 0; i < 65; i++)
-            {
-                const row = guestFields(guest, at + i * 8, 8);
-                const stream = row.getUint16(0, true);
-                const type = row.getUint8(4);
-                if (type === D3DDECLTYPE_UNUSED || stream === 0xff)
-                {
-                    break;
-                }
-                // Stream 0, usage index 0: the position and normal D3DX reads.
-                const usage = row.getUint8(6);
-                if (stream === 0 && row.getUint8(7) === 0 && !elements.has(usage))
-                {
-                    elements.set(usage, { offset: row.getUint16(2, true), type });
-                }
-            }
-            const where = elements.get(D3DDECLUSAGE_POSITION);
-            const normal = elements.get(D3DDECLUSAGE_NORMAL);
-            if (!where || !normal || (where.type !== D3DDECLTYPE_FLOAT3
-                && where.type !== D3DDECLTYPE_FLOAT4))
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            if (normal.type !== D3DDECLTYPE_FLOAT3)
-            {
-                host.divergence?.('D3DXComputeNormals', `a normal of declaration type ${
-                    normal.type}: answered E_NOTIMPL`);
-                return E_NOTIMPL;
-            }
-            const out = at + DECLARATION_BYTES;
+        const elements = await elementsOf(mesh, thread);
+        if (typeof elements === 'number')
+        {
+            return elements;
+        }
+        /** @param {number} usage */
+        const element = usage=>elements.find(e=>e.stream === 0 && e.usageIndex === 0
+            && e.usage === usage);
+        const where = element(DECLUSAGE.POSITION);
+        const normal = element(DECLUSAGE.NORMAL);
+        if (!where || !normal || (where.type !== DECLTYPE.FLOAT3
+            && where.type !== DECLTYPE.FLOAT4))
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        if (normal.type !== DECLTYPE.FLOAT3)
+        {
+            host.divergence?.('D3DXComputeNormals', `a normal of declaration type ${
+                normal.type}: answered E_NOTIMPL`);
+            return E_NOTIMPL;
+        }
+        // An out pointer the locks answer in, the point representatives.
+        return withScratch(8 + (adjacency ? vertices * 4 : 0), async(out, storage)=>{
             const repsAt = out + 8;
             const indices = await indicesOf(mesh, thread, out, storage);
             if (typeof indices === 'number')
@@ -377,16 +274,7 @@ export function createMeshFunctions(host, buffers){
             }
             const sums = storage.bytes(vertices * 3 * 8);
             const stride = await method(thread, mesh, MESH.GetNumBytesPerVertex, []);
-            guest.setPtr(out, 0);
-            const locked = await method(thread, mesh, MESH.LockVertexBuffer, [0, out]);
-            if (locked !== D3D_OK)
-            {
-                return locked;
-            }
-            let unlocked;
-            try
-            {
-                const data = guest.ptr(out);
+            return withVertexBuffer(mesh, thread, out, 0, data=>{
                 const view = guestFields(guest, data + where.offset,
                     vertices ? (vertices - 1) * stride + 12 : 0);
                 const table = adjacency ? guestFields(guest, repsAt, vertices * 4) : null;
@@ -403,14 +291,9 @@ export function createMeshFunctions(host, buffers){
                     guest.setF32(dest + 4, y);
                     guest.setF32(dest + 8, z);
                 }, new Float64Array(sums.buffer, sums.byteOffset, vertices * 3).fill(0));
-            }
-            finally
-            {
-                unlocked = await method(thread, mesh, MESH.UnlockVertexBuffer, []);
-            }
-            return unlocked;
+                return D3D_OK;
+            });
         });
-        return answer;
     };
 
     /**
@@ -423,50 +306,23 @@ export function createMeshFunctions(host, buffers){
     const convertSubset = async(mesh, attribute, options, out, countOut, thread)=>{
         await null;
         const api = 'D3DXConvertMeshSubsetToSingleStrip';
+        const ranges = await rangesOf(mesh, thread);
+        if (typeof ranges === 'number')
+        {
+            return ranges;
+        }
+        if (ranges.length === 0)
+        {
+            // The faces' attributes are then only in an ID3DXMesh's attribute
+            // buffer, which a base mesh does not have.
+            host.divergence?.(api, 'a mesh with no attribute table: answered E_NOTIMPL');
+            return E_NOTIMPL;
+        }
+        const taken = ranges.filter(r=>r.attribute === attribute && r.faceCount > 0);
+        const spans = taken.flatMap(r=>[r.faceStart * 3, (r.faceStart + r.faceCount) * 3]);
+        const faces = taken.reduce((sum, r)=>sum + r.faceCount, 0);
         // Two slots of a pointer's room: what a call answers through.
         return withScratch(16, async(at, storage)=>{
-            guest.set32(at, 0);
-            const sized = await method(thread, mesh, MESH.GetAttributeTable, [0, at]);
-            if (sized !== D3D_OK)
-            {
-                return sized;
-            }
-            const ranges = guest.u32(at);
-            if (ranges === 0)
-            {
-                // The faces' attributes are then only in an ID3DXMesh's attribute
-                // buffer, which a base mesh does not have.
-                host.divergence?.(api, 'a mesh with no attribute table: answered E_NOTIMPL');
-                return E_NOTIMPL;
-            }
-            // Keep only the selected spans through the device calls.
-            /** @type {number[]} */
-            const spans = [];
-            let faces = 0;
-            const read = await withScratch(ranges * 20, async rows=>{
-                const result = await method(thread, mesh, MESH.GetAttributeTable, [rows, at]);
-                if (result === D3D_OK)
-                {
-                    for (let row = rows; row < rows + ranges * 20; row += 20)
-                    {
-                        if (guest.u32(row) === attribute)
-                        {
-                            const start = guest.u32(row + 4);
-                            const count = guest.u32(row + 8);
-                            if (count)
-                            {
-                                spans.push(start * 3, (start + count) * 3);
-                                faces += count;
-                            }
-                        }
-                    }
-                }
-                return result;
-            });
-            if (read !== D3D_OK)
-            {
-                return read;
-            }
             const indices = await indicesOf(mesh, thread, at, storage);
             if (typeof indices === 'number')
             {

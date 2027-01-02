@@ -25,16 +25,22 @@ import { overlappingRows } from '../windowscodecs/sources.js';
 import { predefinedPalette } from '../windowscodecs/palettes.js';
 import { Status, fn } from './kit.js';
 import {
-    IMAGE_FORMAT, bmpEncoding, codecInfoBytes, decoders, encodedFile, encoders, pngEncoding,
+    IMAGE_FORMAT, codecInfoBytes, decoders, encoders,
     writeCodecInfos,
     formatOfContainer, gifTiming,
 } from './codecs.js';
+import { bmpEncoding, encodedFile, pngEncoding } from '../windowscodecs/encode.js';
+import { jpegEncoding } from '../windowscodecs/jpeg.js';
 import { writePacked } from '../common/packed.js';
 import { MADE_BYTES, guestFields } from '../../../system/port.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 
 /** @typedef {import('../windowscodecs/formats.js').PixelRow} PixelRow */
+
+/** EncoderQuality, and the quality of a JPEG saved without it. */
+const ENCODER_QUALITY = '{1D5BE4B5-FA4A-452D-9CDB-5DB35105E7EB}';
+const JPEG_QUALITY = 75;
 
 /** The most of a file's name read, as a path is. */
 const NAME_BYTES = 0x8000;
@@ -244,7 +250,7 @@ const defaultPalette = format=>{
  * @property {(name: string, args: number[]) => number} [gdi32]
  * @property {(name: string, args: number[]) => number} [user32]
  * @property {{ read: <T>(stream: number, use: (bytes: Uint8Array) => T) => Promise<T | null>,
- *     write: (stream: number, file: import('./codecs.js').Encoding) => Promise<number> }} [streams]
+ *     write: (stream: number, file: import('../windowscodecs/encode.js').Encoding) => Promise<number> }} [streams]
  */
 
 /**
@@ -1052,17 +1058,39 @@ export function createImageFunctions(kit, host){
         }
     };
 
+    /** The quality an encoder's parameters ask, in hundredths. @param {number} parameters */
+    const qualityAt = parameters=>{
+        const first = parameters + guest.pointerSize;
+        const count = parameters === 0 ? 0 : guest.u32(parameters);
+        for (let i = 0; i < count; i++)
+        {
+            const at = first + i * (24 + guest.pointerSize);
+            const value = guest.ptr(at + 24);
+            if (guest.guid(at) === ENCODER_QUALITY && value !== 0)
+            {
+                return Math.min(100, guest.u32(value));
+            }
+        }
+        return JPEG_QUALITY;
+    };
+
     /**
      * The image as a file of an encoder's container.
      *
-     * @param {Bitmap} image @param {string} clsid
-     * @returns {import('./codecs.js').Encoding | null}
+     * @param {Bitmap} image @param {string} clsid @param {number} parameters  EncoderParameters
+     * @returns {import('../windowscodecs/encode.js').Encoding | null}
      */
-    const encode = (image, clsid)=>{
+    const encode = (image, clsid, parameters)=>{
         const codec = encoders().find(c=>c.clsid === clsid);
         if (!codec)
         {
             return null;
+        }
+        if (codec.name === 'Jpeg')
+        {
+            return jpegEncoding({ width: image.width, height: image.height, bpp: 32, palette: [],
+                alpha: false, rows: bgraRows(image, 0, image.width) }, guest.run,
+            { quality: qualityAt(parameters) / 100 });
         }
         const indexed = isIndexed(image.format);
         const bits = bitsOf(image.format);
@@ -2280,7 +2308,7 @@ export function createImageFunctions(kit, host){
         GdipGetImageEncoders: fn('Status GdipGetImageEncoders(UINT count, UINT size, '
             + 'ImageCodecInfo *codecs)', ([count, size, out])=>listCodecs(encoders(), count, size,
             out)),
-        /** BMP and PNG take no parameters: GDI+ has no list for them. */
+        /** BMP and PNG take no parameters: GDI+ has no list for them, and JPEG's is not given. */
         GdipGetEncoderParameterListSize: fn('Status GdipGetEncoderParameterListSize('
             + 'GpImage *image, const CLSID *encoder, UINT *size)', ([at, encoder, out])=>{
             if (!get(at) || !encoder || !out)
@@ -2292,12 +2320,12 @@ export function createImageFunctions(kit, host){
         }),
         GdipSaveImageToFile: fn('Status GdipSaveImageToFile(GpImage *image, '
             + 'const WCHAR *filename, const CLSID *encoder, const EncoderParameters *params)',
-        onImage((image, [name, encoder])=>{
+        onImage((image, [name, encoder, parameters])=>{
             if (!name || !encoder || !host.writeFile)
             {
                 return InvalidParameter;
             }
-            const file = encode(image, clsidAt(encoder));
+            const file = encode(image, clsidAt(encoder), parameters);
             if (!file)
             {
                 return UnknownImageFormat;
@@ -2307,12 +2335,12 @@ export function createImageFunctions(kit, host){
         })),
         GdipSaveImageToStream: fn('Status GdipSaveImageToStream(GpImage *image, IStream *stream, '
             + 'const CLSID *encoder, const EncoderParameters *params)',
-        onImage(async(image, [stream, encoder])=>{
+        onImage(async(image, [stream, encoder, parameters])=>{
             if (!stream || !encoder || !host.streams)
             {
                 return InvalidParameter;
             }
-            const file = encode(image, clsidAt(encoder));
+            const file = encode(image, clsidAt(encoder), parameters);
             if (!file)
             {
                 return UnknownImageFormat;

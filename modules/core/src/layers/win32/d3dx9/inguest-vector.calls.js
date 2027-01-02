@@ -334,6 +334,58 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u16', 'setU32'],
         wide: true,
     },
+    D3DXSHAdd: {
+        convention: 'stdcall',
+        sig: 'FLOAT *D3DXSHAdd(FLOAT *out, UINT order, const FLOAT *a, const FLOAT *b)',
+        params: ['ptr', 'u32', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXSHScale: {
+        convention: 'stdcall',
+        sig: 'FLOAT *D3DXSHScale(FLOAT *out, UINT order, const FLOAT *a, FLOAT scale)',
+        params: ['ptr', 'u32', 'ptr', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXSHDot: {
+        convention: 'stdcall',
+        sig: 'FLOAT D3DXSHDot(UINT order, const FLOAT *a, const FLOAT *b)',
+        params: ['u32', 'ptr', 'ptr'],
+        returns: 'f32',
+        uses: ['f32'],
+        wide: true,
+    },
+    D3DXBoxBoundProbe: {
+        convention: 'stdcall',
+        sig: 'BOOL D3DXBoxBoundProbe(const D3DXVECTOR3 *min, const D3DXVECTOR3 *max, '
+            + 'const D3DXVECTOR3 *position, const D3DXVECTOR3 *direction)',
+        params: ['ptr', 'ptr', 'ptr', 'ptr'],
+        returns: 'i32',
+        uses: ['f32'],
+        wide: true,
+    },
+    D3DXSphereBoundProbe: {
+        convention: 'stdcall',
+        sig: 'BOOL D3DXSphereBoundProbe(const D3DXVECTOR3 *center, FLOAT radius, '
+            + 'const D3DXVECTOR3 *position, const D3DXVECTOR3 *direction)',
+        params: ['ptr', 'f32', 'ptr', 'ptr'],
+        returns: 'i32',
+        uses: ['f32'],
+        wide: true,
+    },
+    D3DXIntersectTri: {
+        convention: 'stdcall',
+        sig: 'BOOL D3DXIntersectTri(const D3DXVECTOR3 *p0, const D3DXVECTOR3 *p1, '
+            + 'const D3DXVECTOR3 *p2, const D3DXVECTOR3 *position, const D3DXVECTOR3 *direction, '
+            + 'FLOAT *pU, FLOAT *pV, FLOAT *pDist)',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr'],
+        returns: 'i32',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
 });
 
 export const COMPILED = declareGuestCode('layers/win32/d3dx9/inguest-vector.js', FUNCTIONS, {

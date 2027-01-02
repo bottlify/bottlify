@@ -15,14 +15,16 @@ import { test } from 'node:test';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { DXGI_FORMAT } from '../d3d10/constants.js';
 import { textureStorage } from '../d3d10/gpuformats.js';
+import { boundAtDraws } from '../webgpu/internal/bound-at-draws.fixture.js';
 import { OBJECT } from './drawing.mjs';
 import { clearsAsSeen, hash, shownOf } from './drawn.fixture.js';
 import { diceOf } from './random-shaders.fixture.js';
 import {
     add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer,
     dclGsInputPrimitive, dclGsOutputTopology, dclInput, dclInputSiv, dclMaxOutputVertexCount,
-    dclOutput, dclOutputSiv, dclResource, emit, ld, lu, mov, o, passThroughVertexShader,
-    quadDomainShader, quadHullShader, ret, solidPixelShader, t, v, vgs,
+    dclOutput, dclOutputSiv, dclResource, dclTemps, dclThreadGroup, dclUavTyped, emit, ld, lu, mov,
+    o, passThroughVertexShader, quadDomainShader, quadHullShader, r, ret, solidPixelShader,
+    storeUavTyped, t, u, v, vgs,
 } from '../d3d10/shader-fixtures.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
@@ -64,6 +66,15 @@ const elementVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
     outputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
         { name: 'COLOR', register: 1 }],
     instructions: [dclResource(0, RESOURCE_DIMENSION.BUFFER, RETURN_TYPE.FLOAT), dclInput(v(0)),
+        dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), mov(o(0), v(0)),
+        ld(o(1), lu(0, 0, 0, 0), t(0)), ret()] });
+
+/** One whose colour is a texel of a texture. */
+const texelVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
+    inputs: [{ name: 'POSITION', register: 0 }, { name: 'COLOR', register: 1 }],
+    outputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+        { name: 'COLOR', register: 1 }],
+    instructions: [dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT), dclInput(v(0)),
         dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), mov(o(0), v(0)),
         ld(o(1), lu(0, 0, 0, 0), t(0)), ret()] });
 
@@ -176,6 +187,49 @@ test('a frame waits for its own pipelines, and what is called meanwhile is of th
         assert.equal(streams[at], one.streams[0], `draw ${at}`);
     }
     assert.deepEqual(gpu.errors, []);
+});
+
+test('constants given what the GPU has are read so by each draw, and the program\'s again once'
+    + ' it gives them all', async()=>{
+    const side = ready();
+    const [CONSTANTS, FILLED] = [60, 61];
+    side.shader(SLICES, assemble({ kind: SHADER_KIND.PIXEL, major: 5,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [dclConstantBuffer(0, 2), dclOutput(o(0)), mov(o(0), cb(0, 1)), ret()] }),
+    true);
+    const of = (/** @type {number} */ value, bytes = 16)=>new Uint8Array(bytes).fill(value);
+    side.buffer(CONSTANTS, of(1), 4);
+    side.buffer(FILLED, of(2, 32), 16);
+    const box = (/** @type {number} */ left, /** @type {number} */ right)=>({ left, right, top: 0,
+        bottom: 1, front: 0, back: 1 });
+    play(side, record('PSSetShader', SLICES), record('PSSetConstantBuffers', 0, 1, CONSTANTS));
+    /** All of them, then a part, then the program's own part, and all of them again. */
+    const changes = [()=>{}, ()=>side.copy(CONSTANTS, 0, [0, 0, 0], FILLED, 0, box(0, 16)), ()=>{
+        side.update(FILLED, 0, of(3, 32));
+        side.copy(CONSTANTS, 0, [8, 0, 0], FILLED, 0, box(4, 8));
+    }, ()=>side.update(CONSTANTS, 4, of(4, 4)), ()=>side.update(CONSTANTS, 0, of(5))];
+    const seen = [];
+    for (const change of changes)
+    {
+        change();
+        play(side, TRIANGLE);
+        await side.frame();
+        const [range] = boundAtDraws(side.gpu.calls).at(-1)?.[1] ?? [];
+        seen.push([...range.range].filter((_, at)=>at % 4 === 0));
+    }
+    assert.deepEqual(seen, [[1, 1, 1, 1], [2, 2, 2, 2], [2, 2, 3, 2], [2, 4, 3, 2], [5, 5, 5, 5]]
+        .map(own=>[...own, 0, 0, 0, 0]));
+    // In one frame each change is between the draws it was made between.
+    side.gpu.calls.length = 0;
+    changes.forEach(change=>{
+        change();
+        play(side, TRIANGLE);
+    });
+    await side.frame();
+    const turns = side.gpu.calls.map(({ op })=>op).filter(op=>/^draw|^copyBufferToBuffer/.test(op))
+        .map(op=>op[0]).join('');
+    assert.match(turns, /^dc+dc+dc+dd$/);
+    assert.deepEqual(side.gpu.errors, []);
 });
 
 test('a frame drawn again and again makes nothing and takes no more memory', async()=>{
@@ -1420,6 +1474,87 @@ test('what a geometry shader reads is cleared first, and what went is streamed i
         });
         assert.deepEqual(gpu.errors, []);
     });
+
+for (const stage of /** @type {const} */ (['vertex', 'geometry', 'hull', 'domain', 'compute']))
+{
+    test(`depth bound where a ${stage} shader run as a pass reads a colour is read as depth`,
+        async()=>{
+            const side = ready();
+            const { drawing, gpu } = side;
+            const [colour, depth, colourView, depthView, shader] = Array.from({ length: 5 }, ()=>
+                drawing.name());
+            const wholes = [described(DXGI_FORMAT.R8G8B8A8_UNORM, 8),
+                described(DXGI_FORMAT.R32_TYPELESS, 0x48)];
+            side.texture(colour, 'colour read', wholes[0]);
+            side.texture(depth, 'depth read', wholes[1]);
+            side.view(colourView, { of: colour, desc: null, whole: wholes[0] });
+            side.view(depthView, { of: depth, whole: wholes[1], desc: { MostDetailedMip: 0,
+                Format: DXGI_FORMAT.R32_FLOAT, ViewDimension: 4, MipLevels: 1 } });
+            const texel = [dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT)];
+            const points = (/** @type {boolean} */ reads)=>assemble({ kind: SHADER_KIND.GEOMETRY,
+                inputs: GIVEN, outputs: GIVEN, instructions: [...reads ? texel : [],
+                    dclGsInputPrimitive(1), dclGsOutputTopology(1), dclMaxOutputVertexCount(1),
+                    dclInputSiv(vgs(1, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(1, 1)),
+                    dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)),
+                    mov(o(0), vgs(0, 0)),
+                    reads ? ld(o(1), lu(0, 0, 0, 0), t(0)) : mov(o(1), vgs(0, 1)), emit(),
+                    ret()] });
+            const patches = stage === 'hull' || stage === 'domain';
+            if (stage === 'compute')
+            {
+                const [into, written] = [drawing.name(), drawing.name()];
+                side.buffer(into, new Uint8Array(16), 0x80);
+                side.writtenView(written, { of: into, desc: { ViewDimension: 1,
+                    Format: DXGI_FORMAT.R32_FLOAT, FirstElement: 0, NumElements: 4 }, bytes: 4 });
+                side.computeShader(shader, assemble({ kind: SHADER_KIND.COMPUTE, major: 5,
+                    inputs: [], outputs: [], instructions: [...texel,
+                        dclUavTyped(0, RESOURCE_DIMENSION.BUFFER, RETURN_TYPE.FLOAT), dclTemps(1),
+                        dclThreadGroup(1, 1, 1), ld(r(0), lu(0, 0, 0, 0), t(0)),
+                        storeUavTyped(u(0), lu(0, 0, 0, 0), r(0)), ret()] }));
+                side.setStage('CS', 'Shader', 0, [shader]);
+                side.setWritten(0, [written], [-1]);
+            }
+            else
+            {
+                side.geometry(shader, points(stage === 'geometry'));
+                play(side, record('GSSetShader', shader),
+                    record('IASetPrimitiveTopology', patches ? 33 : 1));
+            }
+            if (stage === 'vertex')
+            {
+                const reading = drawing.name();
+                side.shader(reading, texelVertexShader(), false);
+                play(side, record('VSSetShader', reading));
+            }
+            if (patches)
+            {
+                const [hull, domain] = [drawing.name(), drawing.name()];
+                side.hullShader(hull, quadHullShader({ output: 1,
+                    reads: stage === 'hull' }));
+                side.domainShader(domain, quadDomainShader({ reads: stage === 'domain' }));
+                side.setStage('HS', 'Shader', 0, [hull]);
+                side.setStage('DS', 'Shader', 0, [domain]);
+            }
+            /** @param {number} view */
+            const run = async view=>{
+                const before = gpu.calls.length;
+                const ring = { vertex: 'VS', geometry: 'GS' }[String(stage)];
+                ring ? play(side, record(`${ring}SetShaderResources`, 0, 1, view)) : side.setStage(
+                    /** @type {const} */ ({ hull: 'HS', domain: 'DS', compute: 'CS' })[
+                        /** @type {'hull'} */ (stage)], 'ShaderResources', 0, [view]);
+                stage === 'compute' ? side.dispatch(1, 1, 1) : play(side, TRIANGLE);
+                await side.frame();
+                return gpu.calls.slice(before).filter((/** @type {any} */ one)=>
+                    one.op === 'createShaderModule').map((/** @type {any} */ one)=>
+                    one.descriptor.code).join('\n');
+            };
+            assert.doesNotMatch(await run(colourView), /texture_depth_2d/);
+            assert.match(await run(depthView), /texture_depth_2d/);
+            // Each was made once, and is there for the next.
+            assert.equal(await run(colourView) + await run(depthView), '');
+            assert.deepEqual([side.said, gpu.errors], [[], []]);
+        });
+}
 
 test('a view of what is not there stops with its kind and what it was to be of', ()=>{
     const { drawing } = ready();

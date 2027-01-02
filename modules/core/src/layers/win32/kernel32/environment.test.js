@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import {
-    ENVIRONMENT_NOW, createEnvironmentFunctions, createUserenvFunctions, defaultEnvironment,
+    ENVIRONMENT_NOW, TELL_ENVIRONMENT,
+    createEnvironmentFunctions, createUserenvFunctions, defaultEnvironment,
     variablesOfWidth, sessionEnvironment,
 } from './environment.js';
 import {
@@ -85,6 +86,22 @@ test('the command line is the same pointer every time it is asked for', ()=>{
 
     assert.equal(first, second);
     assert.equal(host.readAnsi(first), 'C:\\game.exe -windowed');
+});
+
+test('the block the process\'s parameters name is another at each change, the last let go', ()=>{
+    /** @type {number[]} */
+    const freed = [];
+    const host = fakeHost({ free: (/** @type {number} */ at)=>freed.push(at) });
+    const fns = createEnvironmentFunctions(host);
+    /** @type {number[]} */
+    const told = [];
+    /** @type {any} */ (fns)[TELL_ENVIRONMENT]((/** @type {number} */ at)=>told.push(at));
+    assert.equal(host.guest.wstr(told[0]), 'PATH=C:\\WINDOWS');
+    host.plant(0x100, 'PATH');
+    assert.equal(fns.SetEnvironmentVariableA.handler([0x100, 0]), 1);
+    assert.equal(told.length, 2);
+    assert.equal(host.guest.wstr(told[1]), 'TEMP=C:\\TEMP');
+    assert.deepEqual(freed, [told[0]], 'not the one in use');
 });
 
 test('the environment block ends with the empty entry a reader stops on', ()=>{

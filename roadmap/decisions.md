@@ -1043,8 +1043,9 @@ is read back from its buffer. *2026-11-06.*
 
 **A100. Framebuffer objects are shared between contexts wglShareLists joins.** GL 3.0 core keeps
 framebuffer objects per context; GL_EXT_framebuffer_object, which predates it, shares them with
-the other objects, and Windows drivers share both kinds. Here every framebuffer object is in the
-share group. A core-profile context may need the specification's rule; revisit when they exist.
+the other objects, and Windows drivers share both kinds, as they do renderbuffers, samplers, ARB
+programs and syncs (Wine's test_sharelists). Here every one of them is in the share group, and one
+deleted while another context has it bound is that one's until it binds another. A core-profile context may need the specification's rule; revisit when they exist.
 *2026-11-06.*
 
 **A101. wglChoosePixelFormatARB's best format comes first in the format list's own order.** The
@@ -1157,7 +1158,11 @@ flush, without a replay at every glFlush a program issues each frame. *2026-11-0
 that set it; a window starts at 1. *2026-11-07.*
 
 **A125. Every double-buffered pixel format exchanges its buffers on a swap**
-(PFD_SWAP_EXCHANGE): after a swap the back buffer holds what the front held. *2026-11-07.*
+(PFD_SWAP_EXCHANGE): after a swap the back buffer holds what the front held. A program that clears
+the whole window before anything else cannot tell, and has one picture for both; the second (width
+x height x 4 bytes) is made when one first draws over the last picture or reads it. What was there
+before the last is not kept until then, so that first time it gets the last. *2026-11-07, the
+second picture on demand 2027-01-02.*
 
 **A126. A mapped buffer's pointer is on a 64-byte boundary,** offset by the mapped range's own
 offset within one (`address % 64 == offset % 64`), as drivers give, which programs writing it
@@ -2657,13 +2662,14 @@ XP's own documentation of the time described them as the versions they name. Win
 ask. OS_HOME is always no, OS_WIN2000PRO answers as OS_PROFESSIONAL, which the documentation
 sends it to. *2026-11-17.*
 
-**A263. GDI+ encodes BMP and PNG only, a PNG's data in stored deflate blocks.**
-GDI+ lists BMP, JPEG, GIF, TIFF and PNG encoders. This engine has no encoder of its own for JPEG,
-GIF or TIFF, so GdipGetImageEncoders lists BMP and PNG, the two `gdiplus/codecs.js` writes; a save
-asked of another encoder is UnknownImageFormat, as for an encoder GDI+ does not have. A PNG's IDAT
-is stored, not compressed: a valid file every reader opens, larger than Windows' own. BMP keeps an
-indexed, 24 or 32-bit image's depth and writes the rest as 32 bits. Revisit when a program is found
-saving JPEG or reading back the size of what it saved. *2026-11-17.*
+**A263. GDI+ and WIC write BMP, PNG and JPEG, a PNG's data in stored deflate blocks.**
+GDI+ lists BMP, JPEG, GIF, TIFF and PNG encoders. The engine writes three of them, one code for
+GDI+ and WIC (`windowscodecs/encode.js`, `jpeg.js`): GdipGetImageEncoders lists those, and a save
+asked of GIF or TIFF is UnknownImageFormat, as for an encoder GDI+ does not have. A PNG's IDAT is
+stored, not compressed: a valid file every reader opens, larger than Windows' own. BMP keeps an
+indexed, 24 or 32-bit image's depth and writes the rest as 32 bits. A JPEG is baseline with T.81's
+example tables, so its bytes are not those Windows' encoder makes. *2026-11-17, JPEG and WIC
+2027-01-02.*
 
 **A264. Temporary: DirectSound's standard effects keep their parameters and pass the sound through
 unchanged.** SetFX makes each effect a buffer names through COM, gives it the buffer's format in
@@ -3537,7 +3543,11 @@ executors from the start Call of Duty 4's load showed no stop of 4.5 s but two o
 and several seconds of need were nearly all of it. Nine tenths were asked for at first, which no
 load comes to: of two threads that only compute, one stands for 0.77 to 0.82 of the time, the rest
 being the turns' own; then six, which one load of that game in six stayed under for two seconds.
-Warcraft 3, which one executor is enough for, comes to 0.35 at the most. *2026-12-24.*
+Warcraft 3, which one executor is enough for, comes to 0.35 at the most. One that opens as the program
+runs takes the code it ran lately before a thread is put on it, 2 s at most (`cpu.takeCode`). Doom 3's
+demo, its second opened at 52 s (by a need lowered for it), two runs each by turns, fake GPU, 4-core VM:
+the longest frame in the 10 s after 739 and 684 ms without, 320 and 267 with; threads let on it 0.9 and
+1.0 s later; the renderer 961 and 895 MB, and 950 and 920. *2026-12-24, 2027-01-02.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
@@ -3956,6 +3966,12 @@ with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL alone),
 `driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
 *2027-01-02.*
 
+**A397. A write through the C runtime to a pipe of CreatePipe's does not wait for its reader.** `_write` and
+`fwrite` on a descriptor made of the pipe's handle queue all their bytes, past the pipe's size, where
+Windows waits until the reader has taken enough. The runtime's writes answer at once by what they stored,
+in every road of its output; a program sees only that a writer runs ahead, and the bytes waiting are the
+run's memory. WriteFile on the same handle waits as there. *2027-01-02.*
+
 **A391. Direct3D 10 and 11 are drawn in Rust or not at all.** As Direct3D 7 to 9 are (A388), with the
 graphics worker and without one. The renderer in JavaScript, 268 KB of a package, is the gates'
 reference and in no package. What the core has not is a loss each time it is asked for, and the call
@@ -3999,3 +4015,9 @@ its own sixteen-bit formats unfiltered alone, and 32-bit floats as well, so what
 as an empty texture. Halves it filters, and they hold eleven bits of the sixteen: a texture read back
 there is the nearest half's, not the program's own code. Where 32-bit floats are filtered, as on a
 desktop, each code is whole. *2027-01-02.*
+
+**A395. D3DX's spherical harmonics turned or multiplied in place are as out of place.** Windows'
+D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficients they have already
+written when the output is an input (the values Wine's d3dx9 math test holds), and the SDK says nothing
+of it. Here the inputs are read first, so the answer is the rotation or the product: a program that
+turns its light in place gets the light turned. *2027-01-02.*

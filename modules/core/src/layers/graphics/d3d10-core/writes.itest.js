@@ -188,8 +188,10 @@ const STEPPED = ELEMENTS.map((one, at)=>({ ...one, InputSlot: at, AlignedByteOff
 const THROUGH = [[1], [2, 3], [4, 5]].map((topologies, at)=>({ topologies,
     code: handsOn(at + 1) }));
 
+/** The bytes of the constants each run reads. */
+const CONSTANTS = 64;
 const came = { through: 0, indirect: 0, drawn: 0, early: 0, blind: 0, words: 0, runs: 0, clears: 0,
-    draws: 0, texels: 0, counts: 0, found: 0 };
+    draws: 0, texels: 0, counts: 0, found: 0, constants: 0 };
 
 /** The objects of a program, made alike on both sides.
  * @param {ReturnType<typeof diceOf>} dice @param {readonly Side[]} sides
@@ -232,7 +234,7 @@ function worldOf(dice, sides, numbered){
         side.view(at, of(spec))) })), ...BUFFERS.map((one, at)=>({ of: buffers[at],
         number: both((side, number)=>side.bufferView(number, { ...one, of: buffers[at],
             raw: one.flags === 1 })) }))];
-    const constants = bytes(64);
+    const constants = bytes(CONSTANTS);
     /** The program's own, small ones. */
     const counts = new Uint8Array(Uint32Array.from({ length: 32 }, ()=>dice.roll(4)).buffer);
     const known = both((side, at)=>side.buffer(at, counts, 0, { ...BUFFERS[COUNTS].misc }));
@@ -325,7 +327,8 @@ function callsOf({ roll, once, pick }, world, both){
         ()=>{
             const view = pick(world.written.filter(one=>'counts' in one && one.counts));
             const offset = 4 * roll(8);
-            const to = once(3) ? world.known : pick([...world.buffers, world.staged[0].number]);
+            const to = once(3) ? world.known : pick([...world.buffers, world.staged[0].number,
+                world.constants]);
             both(side=>side.copyCount(to, offset, view.number));
             came.counts++;
         },
@@ -340,6 +343,16 @@ function callsOf({ roll, once, pick }, world, both){
             from !== to && both(side=>side.copy(world.buffers[to], 0, [16, 0, 0],
                 world.buffers[from], 0, { left: 32, right: 96, top: 0, bottom: 1, front: 0,
                     back: 1 }));
+        },
+        ()=>{
+            // Constants given by the GPU, in part or whole, and by the program again.
+            const from = world.buffers[roll(4)];
+            const [at, size] = pick([[0, CONSTANTS], [16, 16], [4, 8]]);
+            const bytes = world.bytes(size);
+            once(3) ? both(side=>side.update(world.constants, at, bytes))
+                : both(side=>side.copy(world.constants, 0, [at, 0, 0], from, 0, { left: 16,
+                    right: 16 + size, top: 0, bottom: 1, front: 0, back: 1 }));
+            came.constants++;
         },
         ()=>{
             const to = pick(world.buffers);

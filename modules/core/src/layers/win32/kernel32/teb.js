@@ -27,6 +27,7 @@
  * ones where they belong.
  */
 
+import { wholeAddress } from '../../../system/address.js';
 
 /** Field offsets in the thread block, and the size a whole one occupies. */
 export const TEB = Object.freeze({
@@ -309,7 +310,10 @@ export const LDR_ENTRY64 = Object.freeze({
     FULL_DLL_NAME: 0x48,
     BASE_DLL_NAME: 0x58,
     FLAGS: 0x68,
-    SIZE: 0x70,
+    // To LoadTime, as `LDR_ENTRY` has it: a later Windows' DdagNode is at 0x98.
+    LOAD_COUNT: 0x6c,
+    TLS_INDEX: 0x6e,
+    SIZE: 0xe0,
 });
 
 export const PARAMS64 = Object.freeze({
@@ -616,7 +620,7 @@ export function createProcessBlocks(options){
         insertTail(loadHead, entry + entryFields.IN_LOAD_ORDER_LINKS);
         insertTail(memoryHead, entry + entryFields.IN_MEMORY_ORDER_LINKS);
         insertTail(initHead, entry + entryFields.IN_INITIALIZATION_ORDER_LINKS);
-        entries.set(module.base >>> 0, entry);
+        entries.set(wholeAddress(module.base), entry);
         return entry;
     };
 
@@ -627,7 +631,7 @@ export function createProcessBlocks(options){
      * @param {number} base
      */
     const removeModule = base=>{
-        const entry = entries.get(base >>> 0);
+        const entry = entries.get(wholeAddress(base));
         if (entry === undefined)
         {
             return;
@@ -635,7 +639,7 @@ export function createProcessBlocks(options){
         remove(loadHead, entry + entryFields.IN_LOAD_ORDER_LINKS);
         remove(memoryHead, entry + entryFields.IN_MEMORY_ORDER_LINKS);
         remove(initHead, entry + entryFields.IN_INITIALIZATION_ORDER_LINKS);
-        entries.delete(base >>> 0);
+        entries.delete(wholeAddress(base));
         if (freeable.delete(entry))
         {
             options.threadMemory?.free(entry);
@@ -685,7 +689,7 @@ export function createProcessBlocks(options){
          *
          * @param {number} base
          */
-        entryOf: base=>entries.get(base >>> 0) ?? 0,
+        entryOf: base=>entries.get(wholeAddress(base)) ?? 0,
         /**
          * A module with thread-local storage the loader set up: its entry's
          * TlsIndex reads -1, as Windows (since Vista, which allocates static
@@ -695,9 +699,8 @@ export function createProcessBlocks(options){
          * @param {number} base
          */
         hasThreadLocals: base=>{
-            const entry = entries.get(base >>> 0);
-            // The i386 entry's field; the x86-64 entry is laid out without it yet.
-            if (entry !== undefined && 'TLS_INDEX' in entryFields)
+            const entry = entries.get(wholeAddress(base));
+            if (entry !== undefined)
             {
                 guest.set16(entry + entryFields.TLS_INDEX, 0xffff);
             }

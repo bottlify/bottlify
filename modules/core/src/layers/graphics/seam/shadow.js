@@ -3463,7 +3463,7 @@ export function createLevelLocks({ shadowOf }){
         // A block of texels, or a pair of them sharing their colour, is not
         // addressed a texel at a time; a target or a depth surface reads back.
         const whole = format !== undefined && format.blockSize === undefined
-            && format.video !== true;
+            && format.held !== true;
         const rowPitch = surfacePitch(Format, Width);
         const sampled = Pool !== D3DPOOL.SYSTEMMEM && Pool !== D3DPOOL.SCRATCH;
         return {

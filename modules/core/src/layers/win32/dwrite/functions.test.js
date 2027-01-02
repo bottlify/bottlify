@@ -601,10 +601,12 @@ for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8,
         h.host.guest.view = ()=>assert.fail('no joined view of the custom font');
         h.host.guest.contiguous = ()=>null;
         const stream = h.guestObject([
-        /** @param {number} start @param {number} offset @param {number} _high
-         *  @param {number} bytes @param {number} _bytesHigh @param {number} context */
-            (start, offset, _high, bytes, _bytesHigh, context)=>
+            /** @param {...any} args  two UINT64 by value: two stack dwords each, or a slot */
+            (...args)=>
             {
+                const [start, offset, bytes, context] = P === 8
+                    ? [args[0], Number(args[1]), Number(args[2]), args[3]]
+                    : [args[0], args[1], args[3], args[5]];
                 h.host.guest.setPtr(start, data + offset);
                 h.host.guest.setPtr(context, 0);
                 return offset + bytes <= length ? S_OK : 0x80004005;

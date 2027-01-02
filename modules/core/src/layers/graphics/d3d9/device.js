@@ -66,7 +66,7 @@ import {
     D3DERR_NOTAVAILABLE,
     D3DERR_NOTFOUND, D3DFMT, D3DLIGHTTYPE, D3DOK_NOAUTOGEN, D3DPOOL, D3DRS, D3DRTYPE, D3DUSAGE,
     D3D_OK, FORMAT_INFO, SIMULTANEOUS_TARGETS, blockAligned, isCompressed, storageBytes,
-    surfaceBytes, surfacePitch, videoPoolAllowed, holdsStencil,
+    surfaceBytes, surfacePitch, heldPoolAllowed, holdsStencil,
 } from './constants.js';
 import { D3DCLEAR, D3DTS } from '../d3d8/constants.js';
 import { createOwedStates, settlingFirst } from '../d3d8/owed-states.js';
@@ -874,7 +874,7 @@ export function createDirect3D9(options = {}){
                 return D3DERR_INVALIDCALL;
             }
             const info = FORMAT_INFO[format];
-            if (!info || info.video)
+            if (!info || info.held)
             {
                 return D3DERR_NOTAVAILABLE;
             }
@@ -4978,10 +4978,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const info = FORMAT_INFO[format];
             if (!info || info.driver || pool === D3DPOOL.MANAGED
                 || (info.depth && !caps.depthPlain)
-                // A packed video surface needs the driver's support in system
+                // A format only held needs the driver's support in system
                 // memory as in video memory; only scratch holds one without it
                 // (test_surface_blocks).
-                || (info.video && !videoPoolAllowed(pool, false))
+                || (info.held && !heldPoolAllowed(pool, false))
                 // ATI1 and ATI2 are texture formats: a plain surface in them
                 // is only a scratch one (test_resource_access).
                 || ((format === D3DFMT.ATI1 || format === D3DFMT.ATI2) && pool !== D3DPOOL.SCRATCH)
@@ -6144,9 +6144,9 @@ function checkTextureArguments(usage, format, pool, caps, cube){
     {
         return D3DERR_INVALIDCALL;
     }
-    if (info.video)
+    if (info.held)
     {
-        return usage === 0 && videoPoolAllowed(pool, false) ? D3D_OK : D3DERR_INVALIDCALL;
+        return usage === 0 && heldPoolAllowed(pool, false) ? D3D_OK : D3DERR_INVALIDCALL;
     }
     // INTZ is a depth texture alone and NULL a target's, on a card whose driver has them.
     if (info.driver && (cube || !caps.driverFormats.includes(info.driver)

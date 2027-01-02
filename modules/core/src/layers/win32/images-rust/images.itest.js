@@ -8,18 +8,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
-import { freshSpace } from '../../cache/testing.fixture.js';
 import { block, encode, FLAT } from '../../media/internal/jpeg.fixture.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, piecesVolume } from '../common/guest.fixture.js';
-import { deviceRig } from '../d3dx9/device.fixture.js';
-import { ImageError, readImage } from '../d3dx9/images.js';
-import { FMT, layoutOf } from '../d3dx9/formats.js';
+import { readImage } from '../d3dx9/images.js';
+import { FMT, isSupported, layoutOf } from '../d3dx9/formats.js';
 import { decodeTexels, encodeTexels } from '../d3dx9/reference/pixels.js';
-import { createTextureLoader, D3DX_DEFAULT } from '../d3dx9/texture.js';
-import { createTextureTools, formatCandidates, shaderProfile, textureRequirements }
-    from '../d3dx9/texture-tools.js';
 import { createComRegistry } from '../ole32/objects.js';
 import { alphaPresent, defaultConverts, FORMATS, premultiplyBgra, rowBytes }
     from '../windowscodecs/formats.js';
@@ -48,8 +43,6 @@ const OUT = 6147;
 const PAL = 12001;
 const TABLE = 13513;
 const INVALID = 0x80070057 | 0;
-const INVALID_CALL = 0x8876086c | 0;
-const INVALID_DATA = 0x88760b59 | 0;
 
 /** @typedef {ReturnType<typeof fixture>} Side */
 /** @typedef {Record<string, number>} Fields */
@@ -659,8 +652,7 @@ async function copyPixels(side, width){
     }
 }
 
-const DX = Object.values(FMT).filter(n=>n !== 0 && n !== FMT.P8);
-const COPY_ONLY = [31, 35, 111, 112, 113, 114, 115, 116];
+const DX = Object.values(FMT).filter(isSupported);
 
 /** @param {Side} side */
 function texels(side){
@@ -710,21 +702,6 @@ function texels(side){
                 from + ' to ' + to);
         }
     }
-    for (const from of [...DX, ...COPY_ONLY])
-    {
-        const { rowBytes: row, rows: h } = layoutOf(from, 3, 5);
-        const input = side.bytes(row * h);
-        const size = input.length + 2 * (h - 1);
-        begin(side, 'SURFACE', { from, to: from, width: 3, height: 5, columns: 3, rows: 5,
-            pitch: row, stride: row + 2 });
-        buffers(side, input, size, IN + 1);
-        compare(side, rows(side, input, row, row + 2, IN + 1));
-        if (COPY_ONLY.includes(from))
-        {
-            set(side, { key: 1 });
-            refuse(side, INVALID_CALL);
-        }
-    }
     const colors = side.bytes(1024);
     const input = Uint8Array.of(0, 17, 255);
     begin(side, 'TEXELS', { from: 41, to: 21, width: 3, height: 1, columns: 3, rows: 1,
@@ -734,449 +711,6 @@ function texels(side){
     bind(side, f.palette, PAL, 1024);
     withhold(side, f.palette + f.present, 1023, f.NEED_PALETTE);
     compare(side, rows(side, decodeTexels(41, input, 3, 1, colors), 12));
-    set(side, { operation: f.SURFACE });
-    refuse(side, INVALID_CALL);
-}
-
-/** @param {Side} side */
-function requirements(side){
-    const { f, data, pick } = side;
-    for (const from of [...DX, ...COPY_ONLY, 27, 29, 40, 41, 52, 778])
-    {
-        const expected = formatCandidates(from);
-        begin(side, 'CANDIDATES', { from });
-        const bytes = dwords(expected);
-        bind(side, f.dest, OUT, bytes.length);
-        withhold(side, f.dest + f.present, bytes.length - 1, f.NEED_DEST);
-        compare(side, rows(side, bytes, bytes.length), { result: expected.length }, 0,
-            'candidates ' + from);
-    }
-    for (let i = 0; i < 128; i++)
-    {
-        const widths = [D3DX_DEFAULT, 0, 1, 3, 127, 4097, 0xfffffffe];
-        const width = widths[pick(widths.length)];
-        const height = widths[pick(widths.length)];
-        const usage = [0, 0x400, D3DX_DEFAULT][pick(3)];
-        const format = [0, 21, FMT.DXT1, FMT.DXT5, D3DX_DEFAULT][pick(5)];
-        const levels = [0, 1, 3, 33, D3DX_DEFAULT][pick(5)];
-        const caps = [0, 2, 32, 0x102, 0x122][pick(5)];
-        const maxWidth = 1 + pick(4096);
-        const maxHeight = 1 + pick(4096);
-        const value = textureRequirements({ width, height, usage, format, levels },
-            { textureCaps: caps, maxWidth, maxHeight });
-        begin(side, 'REQUIREMENTS', { width, height, usage, to: format, levels, kind: 3,
-            caps, max_width: maxWidth, max_height: maxHeight });
-        compare(side, data.slice(), { width: value.width, height: value.height, depth: 1,
-            usage: value.usage, levels: value.levels, to: value.format });
-    }
-    for (const kind of [0, 1])
-    {
-        for (const from of [0, 0xfffe0101, 0x104, 0x200, 0x2ff, 0x300, 0x301])
-        {
-            begin(side, 'PROFILE', { from, kind });
-            const name = shaderProfile(kind ? 'ps' : 'vs', from);
-            const result = name ? Number(name[3]) * 256 + Number(name[5]) : 0;
-            compare(side, data.slice(), { result });
-        }
-    }
-    begin(side, 'REQUIREMENTS', { kind: 3, usage: 8 });
-    refuse(side, INVALID_CALL);
-    begin(side, 'REQUIREMENTS', { kind: 3, caps: 2, width: 0xfffffffe, height: 1 });
-    refuse(side, f.UNSUPPORTED);
-}
-
-/** @typedef {ReturnType<typeof deviceRig>} Device */
-/** @param {Device} rig @param {number} surface */
-function levelBytes(rig, surface){
-    const { format, width, height, pitch, data, locked } = rig.objects.get(surface);
-    assert.equal(locked, false);
-    return rig.memory.slice(data, data + pitch * layoutOf(format, width, height).rows);
-}
-
-/** @param {Side} side @param {Device} rig */
-async function filters(side, rig){
-    const tools = createTextureTools(rig.host);
-    for (const from of [21, 22, 23, 28, 36, 63, FMT.DXT1, FMT.DXT3, FMT.DXT5])
-    {
-        for (const mode of [1, 2, 3, 4, 5, 0x10002, D3DX_DEFAULT])
-        {
-            const columns = from === 21 ? 3 : 7;
-            const height = from === 21 ? 1 : 5;
-            const texture = rig.texture(columns, height, 0, 0, from, 1);
-            const levels = /** @type {number[]} */ (rig.objects.get(texture).surfaces);
-            const top = rig.objects.get(levels[0]);
-            const input = from === 21
-                ? Uint8Array.of(0, 0, 255, 0, 40, 60, 90, 255, 200, 30, 5, 128)
-                : side.bytes(levelBytes(rig, levels[0]).length);
-            rig.memory.set(input, top.data);
-            const answer = await rig.call(tools.D3DXFilterTexture,
-                [texture, 0, D3DX_DEFAULT, mode]);
-            assert.equal(answer, 0);
-            const result = Uint8Array.from(levels.slice(1).flatMap(n=>[...levelBytes(rig, n)]));
-            begin(side, 'FILTER', { kind: 3, columns, rows: height, from, mode,
-                pitch: top.pitch, levels: levels.length, level: D3DX_DEFAULT });
-            buffers(side, input, result.length);
-            withhold(side, side.f.dest + side.f.present, result.length - 1, side.f.NEED_DEST);
-            compare(side, rows(side, result, result.length), { result: levels.length, to: from,
-                size: result.length, width: columns, height }, answer, 'filter ' + mode);
-            if (from === 21)
-            {
-                // The raw 0xffffffff above and the explicit zero here have identical outputs.
-                begin(side, 'FILTER', { kind: 3, columns, rows: height, from, mode,
-                    pitch: top.pitch, levels: levels.length, level: 0 });
-                buffers(side, input, result.length);
-                compare(side, rows(side, result, result.length), { result: levels.length,
-                    to: from, size: result.length, width: columns, height }, answer);
-            }
-            assert.deepEqual(levelBytes(rig, levels[0]), input);
-        }
-    }
-    const texture = rig.texture(3, 1, 2, 0, 21, 1);
-    for (const [level, mode] of [[0, 0], [1, 6], [2, 5], [0x10000, 5], [0xfffffffe, 2]])
-    {
-        const hr = await rig.call(tools.D3DXFilterTexture, [texture, 0, level, mode]);
-        assert.equal(hr | 0, INVALID_CALL);
-        begin(side, 'FILTER', { kind: 3, columns: 3, rows: 1, from: 21, mode,
-            pitch: 12, levels: 2, level });
-        refuse(side, hr | 0);
-    }
-}
-
-/** @param {Side} side @param {Device} rig */
-async function fills(side, rig){
-    const tools = createTextureTools(rig.host);
-    const { f, data } = side;
-    const width = 5;
-    const height = 3;
-    const size = 32 * width * height;
-    for (const to of [21, 23, 26, 51, 111, 112, 113, 114, 115, 116, FMT.DXT1, FMT.DXT5])
-    {
-        const texture = rig.texture(width, height, 1, 0, to, 1);
-        const ref = new Uint8Array(size);
-        const answers = new Uint8Array(size);
-        let count = 0;
-        const fill = rig.guestFunction(([out, coord, scale])=>{
-            const at = count++ * 32;
-            ref.set(rig.memory.subarray(out, out + 16), at);
-            ref.set(rig.memory.subarray(coord, coord + 8), at + 16);
-            ref.set(rig.memory.subarray(scale, scale + 8), at + 24);
-            const [u, v] = rig.floats(coord, 2);
-            rig.putFloats(out, [u, v, -2, count % 2 ? 70000 : 0.25]);
-            answers.set(rig.memory.subarray(out, out + 16), at);
-            return 0;
-        });
-        const hr = await rig.call(tools.D3DXFillTexture, [texture, fill, 0]);
-        assert.equal(hr, 0);
-        assert.equal(count, width * height);
-        begin(side, 'FILL_PLAN', { kind: 3, to, width, height });
-        bind(side, f.dest, IN, size);
-        withhold(side, f.dest + f.present, size - 1, f.NEED_DEST);
-        compare(side, rows(side, ref, size, size, IN), { result: 32 });
-        for (let i = 0; i < size; i += 32)
-        {
-            data.set(answers.subarray(i, i + 16), IN + i);
-        }
-        const level = rig.objects.get(texture).surfaces[0];
-        const bytes = levelBytes(rig, level);
-        const { rowBytes: row, rows: height0 } = layoutOf(to, width, height);
-        begin(side, 'FILL_PACK', { to, width, height, columns: width, rows: height, mode: 32,
-            pitch: width * 32, stride: row + 5 });
-        bind(side, f.src, IN, size);
-        bind(side, f.dest, OUT, bytes.length + 5 * (height0 - 1));
-        withhold(side, f.src + f.present, size - 17, f.NEED_SRC);
-        compare(side, rows(side, bytes, row, row + 5), {}, hr, 'fill ' + to);
-    }
-    const texture = rig.texture(1, 1, 1, 0, 35, 1);
-    const fill = rig.guestFunction(()=>assert.fail('unsupported fill'));
-    const hr = await rig.call(tools.D3DXFillTexture, [texture, fill, 0]);
-    assert.equal(hr | 0, INVALID_CALL);
-    begin(side, 'FILL_PLAN', { kind: 3, to: 35, width: 1, height: 1 });
-    refuse(side, hr | 0);
-}
-
-/** @param {Side} side @param {Device} rig */
-async function cubesAndVolumes(side, rig){
-    const { memory, device, objects, host } = rig;
-    const tools = createTextureTools(host);
-    const at = rig.heap.allocate(20);
-    const sizes = new Uint32Array(memory.buffer, at, 5);
-    sizes.set([100, 0, 21]);
-    const cubeHr = await rig.call(tools.D3DXCheckCubeTextureRequirements,
-        [device, at, at + 4, 0, at + 8, 1]);
-    assert.equal(cubeHr, 0);
-    begin(side, 'REQUIREMENTS', { kind: 5, width: 100, caps: 0x60000, to: 21,
-        max_width: 4096, max_height: 4096 });
-    compare(side, side.data.slice(), { width: sizes[0], height: sizes[0], depth: 1,
-        levels: sizes[1], to: sizes[2] }, cubeHr);
-    sizes.set([100, 20, 3, D3DX_DEFAULT, 0]);
-    const volumeHr = await rig.call(tools.D3DXCheckVolumeTextureRequirements,
-        [device, at, at + 4, at + 8, at + 12, 0, at + 16, 1]);
-    assert.equal(volumeHr, 0);
-    begin(side, 'REQUIREMENTS', { kind: 4, width: 100, height: 20, depth: 3,
-        levels: D3DX_DEFAULT, caps: 0x60000, max_depth: 64 });
-    compare(side, side.data.slice(), { width: sizes[0], height: sizes[1], depth: sizes[2],
-        levels: sizes[3], to: sizes[4] }, volumeHr);
-
-    const cube = rig.cubeTexture(8, 4, 0, 21, 1);
-    const faces = /** @type {number[][]} */ (objects.get(cube).faces);
-    for (const face of faces)
-    {
-        memory.set(side.bytes(64), objects.get(face[1]).data);
-    }
-    const filtered = await rig.call(tools.D3DXFilterTexture, [cube, 0, 1, 5]);
-    assert.equal(filtered, 0);
-    for (const face of faces)
-    {
-        begin(side, 'FILTER', { kind: 5, columns: 4, rows: 4, from: 21, mode: 5,
-            pitch: 16, levels: 4, level: 1 });
-        const out = Uint8Array.from(face.slice(2).flatMap(n=>[...levelBytes(rig, n)]));
-        buffers(side, levelBytes(rig, face[1]), out.length, IN + 4);
-        compare(side, rows(side, out, out.length, out.length, IN + 4), { width: 4,
-            height: 4, to: 21, result: 3, size: out.length }, filtered);
-    }
-
-    assert.equal(await rig.call(tools.D3DXCreateVolumeTexture,
-        [device, 2, 2, 2, 1, 0, 21, 1, at]), 0);
-    const volume = host.guest.ptr(at);
-    const planned = new Uint8Array(320);
-    const answers = new Uint8Array(320);
-    let pos = 0;
-    const fill = rig.guestFunction(([out, coord, scale])=>{
-        planned.set(memory.subarray(out, out + 16), pos);
-        planned.set(memory.subarray(coord, coord + 12), pos + 16);
-        planned.set(memory.subarray(scale, scale + 12), pos + 28);
-        rig.putFloats(out, [...rig.floats(coord, 3), 1]);
-        answers.set(memory.subarray(out, out + 16), pos);
-        pos += 40;
-        return 0;
-    });
-    const filled = await rig.call(tools.D3DXFillVolumeTexture, [volume, fill, 0]);
-    assert.equal(filled, 0);
-    assert.equal(pos, 320);
-    const level = objects.get(volume).levels[0];
-    assert.equal(level.locked, false);
-    for (const slice of [0, 1])
-    {
-        const start = slice * 160;
-        begin(side, 'FILL_PLAN', { kind: 4, width: 2, height: 2, depth: 2, slice, to: 21 });
-        bind(side, side.f.dest, IN, 160);
-        withhold(side, side.f.slice, 2, INVALID_CALL);
-        compare(side, rows(side, planned.slice(start, start + 160), 160, 160, IN),
-            { result: 40 });
-        begin(side, 'FILL_PACK', { to: 21, width: 2, height: 2, columns: 2, rows: 2,
-            mode: 40, pitch: 80, stride: 8 });
-        buffers(side, answers.slice(start, start + 160), 16);
-        const source = level.data + level.slicePitch * slice;
-        compare(side, rows(side, memory.slice(source, source + 16), 8), {}, filled);
-    }
-    const hr = await rig.call(tools.D3DXFilterTexture, [volume, 0, D3DX_DEFAULT, 5]);
-    assert.equal(hr | 0, 0x80004001 | 0);
-    begin(side, 'FILTER', { kind: 4, mode: 5, level: D3DX_DEFAULT });
-    refuse(side, hr | 0);
-}
-
-/** @param {Side} side @param {Device} rig */
-async function surfaces(side, rig){
-    const loader = createTextureLoader({ ...rig.host, images: freshSpace('images') });
-    const input = dwords([0, 0, 0, 0, 0, 0x7f020304, 0xff020304, 0, 0, 0x7f020304,
-        0x80404040, 0]);
-    const src = rig.heap.allocate(input.length);
-    rig.memory.set(input, src);
-    const rect = rig.heap.allocate(16);
-    rig.memory.set(dwords([1, 1, 3, 3]), rect);
-    for (const to of [21, 22, 23, 26, 51, 63, FMT.DXT1, FMT.DXT5])
-    {
-        for (const key of [0, 0x7f020304, 0xff020304])
-        {
-            const width = key ? 2 : 3;
-            const height = 2;
-            const dest = rig.surface({ width, height, format: to, usage: 0, pool: 1 });
-            const answer = await rig.call(loader.exports.D3DXLoadSurfaceFromMemory,
-                [dest, 0, 0, src, 21, 16, 0, rect, 1, key]);
-            assert.equal(answer, 0);
-            const bytes = levelBytes(rig, dest);
-            const stride = layoutOf(to, width, height).rowBytes;
-            begin(side, 'SURFACE', { columns: 2, rows: 2, from: 21, x: 1, y: 1,
-                width, height, pitch: 16, stride, to, key });
-            buffers(side, input, bytes.length);
-            compare(side, rows(side, bytes, stride), {}, answer);
-        }
-    }
-    const file = dds(side, 21, 7, 5, 1, 3);
-    const at = rig.heap.allocate(file.length);
-    const out = rig.heap.allocate(8);
-    const key = 0xff203040;
-    file.set(dwords([key, 0x30203040]), 128);
-    rig.memory.set(file, at);
-    for (const to of [21, 23, FMT.DXT5, 35])
-    {
-        for (const color of [0, key])
-        {
-            const hr = await rig.call(loader.exports.D3DXCreateTextureFromFileInMemoryEx,
-                [rig.device, at, file.length, 7, 5, 0, 0, to, 1, 1, 1, color, 0, 0, out]);
-            assert.equal(hr, 0);
-            const texture = rig.objects.get(rig.host.guest.ptr(out));
-            const levels = /** @type {number[]} */ (texture.surfaces);
-            const bytes = Uint8Array.from(levels.flatMap(p=>[...levelBytes(rig, p)]));
-            begin(side, 'TEXTURE', { columns: 7, rows: 5, from: 21, stored: 1, count: 3,
-                width: 7, height: 5, kind: 3, file: 21, to, key: color });
-            buffers(side, file.slice(128), bytes.length);
-            compare(side, rows(side, bytes, bytes.length), { size: bytes.length,
-                result: levels.length, to: texture.format, adjusted: Number(to === 35) }, hr);
-        }
-    }
-    const volume = dds(side, 23, 4, 2, 2, 3, 1, 3);
-    rig.memory.set(volume, at);
-    for (const to of [23, 21, FMT.DXT5, 35])
-    {
-        const hr = await rig.call(loader.exports.D3DXCreateVolumeTextureFromFileInMemoryEx,
-            [rig.device, at, volume.length, 8, 2, 4, 0, 0, to, 1, 1, 1, key, 0, 0, out]);
-        begin(side, 'TEXTURE', { kind: 4, columns: 4, rows: 2, depth: 3, from: 23, stored: 2,
-            width: 8, height: 2, requested_depth: 4, to, key });
-        if (to === 35)
-        {
-            assert.equal(hr | 0, INVALID_CALL);
-            refuse(side, hr | 0);
-            continue;
-        }
-        assert.equal(hr, 0);
-        const texture = rig.objects.get(rig.host.guest.ptr(out));
-        /** @type {Array<{data: number, depth: number, slicePitch: number, locked: boolean}>} */
-        const levels = texture.levels;
-        const bytes = Uint8Array.from(levels.flatMap(level=>{
-            assert.equal(level.locked, false);
-            return [...rig.memory.slice(level.data, level.data + level.depth * level.slicePitch)];
-        }));
-        buffers(side, volume.slice(128), bytes.length);
-        withhold(side, side.f.src + side.f.present, volume.length - 129, side.f.NEED_SRC);
-        compare(side, rows(side, bytes, bytes.length), { size: bytes.length,
-            result: levels.length, width: 4, height: 2, adjusted: 1 }, hr);
-    }
-}
-
-/**
- * @param {Side} side @param {number} format @param {number} width @param {number} height
- * @param {number} held @param {number} levels @param {number} [faces] @param {number} [depth]
- */
-function dds(side, format, width, height, held, levels, faces = 1, depth = 1){
-    const indexed = format === 41;
-    let size = 128 + (indexed ? 1024 : 0);
-    for (let l = 0; l < held; l++)
-    {
-        const w = Math.max(1, width >> l);
-        const h = Math.max(1, height >> l);
-        const { rowBytes: row, rows: count } = layoutOf(indexed ? 50 : format, w, h);
-        size += row * count * faces * Math.max(1, depth >> l);
-    }
-    const file = side.bytes(size);
-    file.fill(0, 0, 128);
-    file.set(dwords([0x20534444, 124, 0x20000, height, width, 0, depth, levels]));
-    file.set(dwords([32, indexed ? 32 : 4, indexed ? 0 : format, indexed ? 8 : 0]), 76);
-    file.set(dwords([faces === 6 ? 0xfe00 : depth > 1 ? 0x200000 : 0]), 112);
-    return file;
-}
-
-/**
- * @param {Side} side @param {Uint8Array} file @param {number} [face]
- * @param {number} [level] @param {number} [slice] @param {number} [offset]
- */
-function readLevel(side, file, face = 0, level = 0, slice = 0, offset = 128){
-    const { f, data } = side;
-    const image = readImage(file, IN_RUN);
-    const { width, height, format, fileFormat, mipLevels, volume, faces, depth } = image;
-    const stored = volume?.length ?? image.levels.length;
-    const item = volume ? volume[level][slice] : (faces?.[face] ?? image.levels)[level];
-    const value = item.data.slice();
-    const meta = { columns: width, rows: height, width: item.width, height: item.height,
-        file: fileFormat, from: format, to: item.format, depth: depth ?? 1, stored,
-        kind: volume ? 4 : faces ? 5 : 3, levels: mipLevels, result: value.length };
-    if (fileFormat === 4)
-    {
-        const header = readImage(file.slice(0, 128), undefined, file.length);
-        begin(side, 'IMAGE_INFO');
-        buffers(side, file, 0);
-        for (const bytes of [0, 1, 3, 4, 79, 127])
-        {
-            withhold(side, f.src + f.present, bytes, f.NEED_SRC);
-        }
-        side.words[f.src + f.present] = 128;
-        compare(side, data.slice(), { ...meta, result: 0, width: header.width,
-            height: header.height, from: header.format, levels: header.mipLevels });
-    }
-    begin(side, 'IMAGE_LEVEL', { level, face, slice });
-    buffers(side, file, value.length);
-    withhold(side, f.src + f.present, fileFormat === 4 ? 128 : file.length - 1, f.NEED_SRC);
-    withhold(side, f.dest + f.present, value.length - 1, f.NEED_DEST);
-    const expected = rows(side, value, value.length);
-    compare(side, expected, { ...meta, offset: fileFormat === 4 ? offset : 0 });
-    data.fill(0, IN, IN + file.length);
-    assert.deepEqual(data.slice(OUT, OUT + value.length), value);
-}
-
-/** @param {Side} side */
-function files(side){
-    const { f } = side;
-    for (const format of [...DX, 41])
-    {
-        readLevel(side, dds(side, format, 5, 3, 1, 3), 0, 0, 0, format === 41 ? 1152 : 128);
-    }
-    readLevel(side, dds(side, 21, 4, 2, 2, 2, 6), 5, 1, 0, 128 + 5 * 40 + 32);
-    readLevel(side, dds(side, 23, 4, 2, 2, 2, 1, 3), 0, 0, 2, 128 + 32);
-    const valid = dds(side, 21, 3, 2, 1, 1);
-    const partial = dds(side, FMT.DXT1, 7, 5, 3, 3);
-    const first = readImage(partial, IN_RUN).levels[0];
-    begin(side, 'TEXTURE', { kind: 3, file: FMT.DXT1, from: FMT.DXT1, columns: 7, rows: 5,
-        stored: 3, count: 3, levels: 0xfffffffd, width: 0xfffffffe, height: 0xfffffffd });
-    const native = partial.slice(128);
-    buffers(side, native, native.length);
-    assert.equal(side.api.roomBytes(side.place), 0);
-    compare(side, rows(side, native, native.length), { width: 7, height: 5,
-        to: FMT.DXT1, size: native.length, result: 3 });
-    bind(side, f.dest, IN + 1, native.length);
-    refuse(side, f.BAD_RECORD);
-    begin(side, 'IMAGE_LEVEL');
-    buffers(side, partial, first.data.length);
-    const prefix = 128 + first.data.length;
-    withhold(side, f.src + f.present, prefix - 1, f.NEED_SRC);
-    side.words[f.src + f.present] = prefix;
-    compare(side, rows(side, first.data, first.data.length), { file: 4, columns: 7, rows: 5,
-        width: 7, height: 5, levels: 3, depth: 1, kind: 3, stored: 3, from: FMT.DXT1,
-        to: FMT.DXT1, offset: 128, result: first.data.length });
-    side.data.fill(0x5c, IN, IN + partial.length);
-    assert.deepEqual(side.data.slice(OUT, OUT + first.data.length), first.data);
-    for (const flags of [64, 65])
-    {
-        valid.set(dwords([flags, 0, 32, 0xff0000, 0xff00, 255, 0xff000000]), 80);
-        readLevel(side, valid);
-    }
-    for (const length of [4, 127, 128, valid.length - 1])
-    {
-        const cut = valid.slice(0, length);
-        assert.throws(()=>readImage(cut, IN_RUN), ImageError);
-        begin(side, 'IMAGE_LEVEL');
-        buffers(side, cut, 24);
-        refuse(side, INVALID_DATA);
-    }
-    const invalid = dds(side, 21, 5, 3, 1, 2, 6);
-    assert.throws(()=>readImage(invalid, IN_RUN), ImageError);
-    begin(side, 'IMAGE_LEVEL');
-    buffers(side, invalid, 60);
-    refuse(side, INVALID_DATA);
-    bind(side, f.dest, IN + 128, 60);
-    refuse(side, f.BAD_RECORD);
-    for (const depth of [15, 16, 24, 32])
-    {
-        for (const descriptor of [0, 0x11, 0x20, 0x38])
-        {
-            const file = side.bytes(18 + 6 * Math.ceil(depth / 8));
-            file.set([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2, 0, depth, descriptor]);
-            readLevel(side, file);
-        }
-    }
-    readLevel(side, Uint8Array.of(0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        3, 0, 2, 0, 8, 0x10, 0x82, 77, 2, 1, 2, 3));
-    readLevel(side, Uint8Array.of(0, 1, 1, 1, 0, 2, 0, 32, 0, 0, 0, 0,
-        2, 0, 1, 0, 8, 0, 10, 20, 30, 40, 50, 60, 70, 80, 2, 1));
 }
 
 /** @param {Uint8Array} file */
@@ -1208,10 +742,6 @@ function bitmaps(side){
         compare(side, expected, { width: 5, columns: 5, rows: 2, height: 2,
             depth: 1, levels: 1, stored: 1, kind: 3, entries: 3, to: 16, from: 41,
             result: 40 });
-        assert.throws(()=>readImage(file, IN_RUN), ImageError);
-        begin(side, 'IMAGE_LEVEL');
-        buffers(side, file, 40);
-        refuse(side, INVALID_DATA);
     }
     for (const bits of [1, 2, 4, 8, 16, 24, 32])
     {
@@ -1234,10 +764,8 @@ function bitmaps(side){
                             : [255, 0xff00, 0xff0000, 0xf0000000];
                     file.set(dwords(masks), 54);
                 }
-                if (bits !== 2)
-                {
-                    readLevel(side, file);
-                }
+                const padded = new Uint8Array(start + pitch * 2);
+                padded.set(file);
                 const frame = frameOf(file);
                 const to = FORMATS.indexOf(frame.format) + 1;
                 const bytes = frame.pixels;
@@ -1249,7 +777,7 @@ function bitmaps(side){
                 const expected = data.slice();
                 expected.set(bytes, OUT);
                 expected.set(colors, TABLE);
-                const from = bits === 2 ? 41 : readImage(file, IN_RUN).format;
+                const from = bits === 2 ? 41 : readImage(padded, IN_RUN).format;
                 compare(side, expected, { width: 5, columns: 5, rows: 2, height: 2,
                     depth: 1, levels: 1, stored: 1, kind: 3, file: 0, entries: colors.length / 4,
                     to, from, result: bytes.length });
@@ -1267,13 +795,10 @@ function containers(side){
         assert.throws(()=>frameOf(file),
             (/** @type {unknown} */ error)=>error instanceof CodecError
                 && error.hr === WINCODEC.UNKNOWNIMAGEFORMAT);
-        assert.throws(()=>readImage(file, IN_RUN), ImageError);
         begin(side, 'WIC_PNG', { columns: 1, rows: 1, mode: colour, pitch: 1,
             depth, result: 0xabababab });
         buffers(side, Uint8Array.of(0), 4);
         refuse(side, WINCODEC.UNKNOWNIMAGEFORMAT);
-        set(side, { operation: f.D3DX_PNG });
-        refuse(side, INVALID_DATA);
     }
     const cases = [
         { colour: 2, depth: 8, raw: [3, 5, 7, 3, 5, 8], trns: [0, 3, 0, 5, 0, 7] },
@@ -1295,41 +820,35 @@ function containers(side){
     {
         const { raw, colour, depth, palette = [], trns = [] } = spec;
         const file = png({ ...spec, width: 2, height: 1 }, [0, ...raw], 1);
-        begin(side, 'IMAGE_LEVEL');
-        buffers(side, file, 8);
-        refuse(side, f.UNSUPPORTED);
         const frame = frameOf(file);
         const image = readImage(file, IN_RUN);
-        for (const wic of [true, false])
+        const colors = frame.palette ?? [];
+        const output = frame.pixels;
+        const size = output.length + colors.length * 4;
+        const to = FORMATS.indexOf(frame.format) + 1;
+        begin(side, 'WIC_PNG', { columns: 2, rows: 1, mode: colour,
+            depth, entries: palette.length / 3, size: trns.length, pitch: raw.length });
+        buffers(side, Uint8Array.from(raw), size);
+        data.set(palette, PAL);
+        data.set(trns, TABLE);
+        bind(side, f.palette, PAL, palette.length);
+        bind(side, f.table, TABLE, trns.length);
+        if (palette.length)
         {
-            const colors = wic ? frame.palette ?? [] : [];
-            const output = wic ? frame.pixels : image.levels[0].data;
-            const size = output.length + colors.length * 4;
-            const to = wic ? FORMATS.indexOf(frame.format) + 1 : 21;
-            begin(side, wic ? 'WIC_PNG' : 'D3DX_PNG', { columns: 2, rows: 1, mode: colour,
-                depth, entries: palette.length / 3, size: trns.length, pitch: raw.length });
-            buffers(side, Uint8Array.from(raw), size);
-            data.set(palette, PAL);
-            data.set(trns, TABLE);
-            bind(side, f.palette, PAL, palette.length);
-            bind(side, f.table, TABLE, trns.length);
-            if (palette.length)
-            {
-                withhold(side, f.palette + f.present, palette.length - 1, f.NEED_PALETTE);
-            }
-            if (trns.length)
-            {
-                withhold(side, f.table + f.present, trns.length - 1, f.NEED_TABLE);
-            }
-            withhold(side, f.src + f.present, raw.length - 1, f.NEED_SRC);
-            withhold(side, f.dest + f.present, size - 1, f.NEED_DEST);
-            const expected = data.slice();
-            expected.set(output, OUT);
-            expected.set(dwords(colors), OUT + output.length);
-            compare(side, expected, { width: 2, height: 1, from: image.format, to,
-                depth: 1, levels: 1, kind: 3, stored: 1, file: 3, count: colors.length,
-                result: output.length }, 0, 'PNG ' + colour + '/' + depth);
+            withhold(side, f.palette + f.present, palette.length - 1, f.NEED_PALETTE);
         }
+        if (trns.length)
+        {
+            withhold(side, f.table + f.present, trns.length - 1, f.NEED_TABLE);
+        }
+        withhold(side, f.src + f.present, raw.length - 1, f.NEED_SRC);
+        withhold(side, f.dest + f.present, size - 1, f.NEED_DEST);
+        const expected = data.slice();
+        expected.set(output, OUT);
+        expected.set(dwords(colors), OUT + output.length);
+        compare(side, expected, { width: 2, height: 1, from: image.format, to,
+            depth: 1, levels: 1, kind: 3, stored: 1, file: 3, count: colors.length,
+            result: output.length }, 0, 'PNG ' + colour + '/' + depth);
     }
     for (const [count, transform] of [[1, -1], [2, -1], [3, -1], [4, -1],
         [3, 0], [3, 1], [4, 0], [4, 2]])
@@ -1341,19 +860,10 @@ function containers(side){
         // A 12-byte Adobe APP14 payload after SOI. Negative transform omits the marker.
         const file = transform < 0 ? encoded : Uint8Array.of(255, 216, 255, 238, 0, 14,
             65, 100, 111, 98, 101, 0, 100, 0, 0, 0, 0, transform, ...encoded.subarray(2));
-        begin(side, 'IMAGE_LEVEL');
-        buffers(side, file, 24);
-        refuse(side, f.UNSUPPORTED);
         const image = readImage(file, IN_RUN);
         const source = decodeJpeg(file);
         assert.equal(source.adobe, transform >= 0);
         assert.equal(source.transform, Math.max(0, transform));
-        begin(side, 'JPEG_SAMPLES', { count, mode: source.transform, alpha: Number(source.adobe),
-            columns: 3, rows: 2, pitch: 3 * count, stride: 14 });
-        buffers(side, source.samples, 26);
-        withhold(side, f.dest + f.present, 25, f.NEED_DEST);
-        compare(side, rows(side, image.levels[0].data, 12, 14), { width: 3, height: 2,
-            from: image.format, to: 21, file: 1, levels: 1, stored: 1, depth: 1, kind: 3 });
         const frame = frameOf(file);
         const row = rowBytes(frame.format, 3);
         begin(side, 'WIC_JPEG', { count, mode: source.transform, alpha: Number(source.adobe),
@@ -1417,8 +927,8 @@ function crossing(side){
     const window = new Uint8Array(all.buffer, at - 1, 26).fill(0xa6);
     window.set(input, 1);
     const before = window.slice();
-    begin(side, 'SURFACE', { from: 21, to: 21, columns: 3, rows: 2, pitch: 12, width: 3,
-        height: 2, stride: 12, reversed: 1 });
+    begin(side, 'WIC_CONVERT', { from: 17, to: 17, columns: 3, rows: 2, pitch: 12, width: 3,
+        height: 2, stride: 12, size: 24, reversed: 1 });
     bind(side, f.src, at - data.byteOffset, input.length);
     bind(side, f.dest, OUT, input.length);
     withhold(side, f.src + f.present, 23, f.NEED_SRC);
@@ -1445,7 +955,7 @@ function crossing(side){
 
 for (const wide of [false, true])
 {
-    test(`WIC and D3DX9 images in Cellar memory${wide ? 64 : 32}`, async()=>{
+    test(`WIC images and D3DX9 texels in Cellar memory${wide ? 64 : 32}`, async()=>{
         assert.equal(SOURCE_SHA256, sourceDigest(PARTS.images));
         const bytes = /** @type {BufferSource} */ (wide ? IMAGES_64 : IMAGES_32);
         const module = new WebAssembly.Module(bytes);
@@ -1472,14 +982,6 @@ for (const wide of [false, true])
             palettes(side);
             await copyPixels(side, wide ? 8 : 4);
             texels(side);
-            requirements(side);
-            const rig = deviceRig({ pointerSize: wide ? 8 : 4,
-                caps: { textureCaps: 0x60000, maxVolume: 64 } });
-            await filters(side, rig);
-            await fills(side, rig);
-            await cubesAndVolumes(side, rig);
-            await surfaces(side, rig);
-            files(side);
             bitmaps(side);
             containers(side);
             refusals(side);

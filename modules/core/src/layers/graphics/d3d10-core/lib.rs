@@ -167,7 +167,7 @@ requests! {
     }
 
     link_hull(request, reply) {
-        let (module, patch) = stages::hull(&request.container()?)?;
+        let (module, patch) = stages::hull(&request.container()?, &shader::Options::default())?;
         reply.module(&module);
         reply.patch(&patch);
     }

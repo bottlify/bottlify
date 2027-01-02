@@ -97,6 +97,23 @@ const isSamplerType = type=>type >= PT.SAMPLER && type <= PT.SAMPLERCUBE;
  * @typedef {{ model: StateModel, param: ParamModel, objectId: number, label: string }} RawState
  */
 
+/** An object's bytes as words. @param {Uint8Array} data @param {number} [from] */
+const wordsOf = (data, from = 0)=>new Uint32Array(data.buffer, data.byteOffset + from,
+    (data.length - from) >>> 2);
+
+/**
+ * An element of an array parameter an expression picks: the array's name, its length
+ * before it, then the expression.
+ *
+ * @param {Uint8Array} data
+ * @returns {import('./effect-model.js').ValueSource}
+ */
+function elementOf(data){
+    const length = new DataView(data.buffer, data.byteOffset, data.length).getUint32(0, true);
+    return { kind: 'element', path: cText(data.subarray(4, 4 + length)),
+        program: readPreshader(wordsOf(data, 4 + ((length + 3) & ~3))) };
+}
+
 /**
  * Reads a compiled effect. Null with a message when it is not one or does not
  * hold together; a state or preshader this does not read is a warning.
@@ -314,6 +331,14 @@ function read(bytes, messages, pointerSize){
         const model = { name, kind: entry.kind, op: entry.op, index, value: entry.value,
             source: entry.kind === 'vs' || entry.kind === 'ps'
                 ? { kind: 'shader', shader: null } : constOf(param) };
+        if (entry.kind.startsWith('vsconst') || entry.kind.startsWith('psconst'))
+        {
+            // A list of numbers is a column, and one register of it is set however long
+            // it is: what Windows' D3DX does with VertexShaderConstant4[4] = {nine}.
+            const registers = param.cls === PC.MATRIX_COLUMNS ? param.columns : param.rows;
+            model.source = { kind: 'const', words: constOf(param).words.slice(0,
+                Math.max(1, registers) * Math.max(1, param.elements) * 4) };
+        }
         return { model, param, objectId, label: `${label} ${name}` };
     };
 
@@ -455,6 +480,10 @@ function read(bytes, messages, pointerSize){
             throw new FxError(`resource ${i} names a state the effect does not have`);
         }
         const data = copy(state.objectId < 0 ? -1 - i : state.objectId);
+        // What a state's own object is, `usage` says: it is no shader or string besides.
+        const own = state.param;
+        objectUsers.set(state.objectId, (objectUsers.get(state.objectId) ?? [])
+            .filter(({ param })=>param !== own));
         if (usage === 1)
         {
             state.model.source = { kind: 'param', path: cText(data) };
@@ -464,13 +493,13 @@ function read(bytes, messages, pointerSize){
         {
             state.model.source = { kind: 'shader', shader: addShader(data, state.label) };
         }
-        else if (usage === 0)
+        else if (usage === 0 || usage === 2)
         {
             try
             {
-                const words = new Uint32Array(data.buffer, data.byteOffset, data.byteLength >>> 2);
-                state.model.source = { kind: 'expression', program: readPreshader(words),
-                    type: state.param.type, count: Math.max(1, state.param.bytes >>> 2) };
+                state.model.source = usage === 2 ? elementOf(data)
+                    : { kind: 'expression', program: readPreshader(wordsOf(data)),
+                        type: state.param.type, count: Math.max(1, state.param.bytes >>> 2) };
             }
             catch (e){
                 if (!(e instanceof PreshaderError))
@@ -484,8 +513,8 @@ function read(bytes, messages, pointerSize){
         }
         else
         {
-            messages.push(`warning: ${state.label}: an element chosen by an expression is not `
-                + 'evaluated; the state is left out');
+            messages.push(`warning: ${state.label}: a value of kind ${usage} is not read; the `
+                + 'state is left out');
             state.model.name = '';
         }
     }
@@ -544,7 +573,7 @@ function cloneType(param){
  * A state's value as its default gives it.
  *
  * @param {ParamModel} param
- * @returns {import('./effect-model.js').ValueSource}
+ * @returns {{ kind: 'const', words: number[] }}
  */
 function constOf(param){
     return { kind: 'const', words: param.init.map(slot=>'word' in slot ? slot.word : 0) };

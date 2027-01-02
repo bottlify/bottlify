@@ -61,6 +61,16 @@ test('a caller still waiting for its answer has such a draw refused, and nothing
     assert.equal(probe.stats.draws, 0);
 });
 
+test('a buffer is locked with each flag Direct3D 9 has', ()=>{
+    const { probe } = probeWith(true);
+    // READONLY, NOSYSLOCK, NOOVERWRITE, DISCARD, DONOTWAIT and NO_DIRTY_UPDATE.
+    for (const flags of [0x10, 0x800, 0x1000, 0x2000, 0x4000, 0x8000])
+    {
+        assert.equal(probe.lock(BUFFER, 0, 96, flags).byteLength, 96, flags.toString(16));
+        probe.unlock(BUFFER);
+    }
+});
+
 /*
  * A Safari draw with one index past the vertices goes with every draw after it in the pass, and
  * nothing is said (`tools/run/webkit-probe/index-order.html`).

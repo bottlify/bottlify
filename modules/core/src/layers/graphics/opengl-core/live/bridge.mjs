@@ -316,6 +316,9 @@ export function createRustRoot(given, module, createDevice, local){
              * @param {number} mode
              */
             emit(op, address, length, mode){
+                // The core's own lists lie in memory it grew within the call too.
+                packets.byteLength < memory.buffer.byteLength
+                    && (packets = new Uint32Array(memory.buffer));
                 if (op === 92)
                 {
                     // Snapshot the packed result before Rust releases its scratch space.
@@ -337,8 +340,6 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     if (twin ? given.occlusionCounted : !local)
                     {
-                        (address >>> 0) < packets.byteLength
-                            || (packets = new Uint32Array(memory.buffer));
                         counts.push([packets[address >>> 2], (length >>> 0) + (mode >>> 0)*2**32]);
                         given.occlusionCounted?.();
                     }
@@ -481,11 +482,6 @@ export function createRustRoot(given, module, createDevice, local){
             {
                 throw unreadable(failure);
             }
-            if (pagedAt >= 0 ? packets.buffer !== memory.buffer
-                : address + length*4 > packets.byteLength)
-            {
-                packets = new Uint32Array(memory.buffer);
-            }
             const started = local ? performance.now() : 0;
             let calls = 0;
             // A call that stops the core is over with, and those after it in the run are made.
@@ -500,7 +496,8 @@ export function createRustRoot(given, module, createDevice, local){
                 catch (e){
                     top.value = state;
                     abort(e);
-                    made = pagedAt < 0 ? wasm.played() : length;
+                    // None was begun where it says 0: the run is given up, not begun again.
+                    made = pagedAt < 0 && wasm.played() || length;
                 }
                 address += made*4;
                 length -= made;
@@ -1225,19 +1222,6 @@ export function createRustRoot(given, module, createDevice, local){
             /** @param {any} entry @param {any} param */
             debugMessageCallback(entry, param){ wasm.debug_callback(state, entry, param); },
             debugCallback,
-            /**
-             * @param {any} source @param {any} type @param {any} id @param {any} severity
-             * @param {any} text
-             */
-            glDebugMessageInsert(source, type, id, severity, text){
-                return wasm.debug_message(state, source, type, id, severity,
-                    textBytes(text, 20), at) ? delivery() : null;
-            },
-            /** @param {any} source @param {any} id @param {any} text */
-            glPushDebugGroup(source, id, text){
-                return wasm.push_debug_group(state, source, id, textBytes(text, 20), at)
-                    ? delivery() : null;
-            },
             glPopDebugGroup(){ return wasm.pop_debug_group(state, at) ? delivery() : null; },
             /** @param {any} count @param {any} room */
             glGetDebugMessageLog(count, room){
@@ -1273,8 +1257,7 @@ export function createRustRoot(given, module, createDevice, local){
             glDeleteSync: (/** @type {any} */ id)=>wasm.delete_sync(state, id),
             /** @param {any} id @param {any} flags @param {number} timeout */
             glClientWaitSync(id, flags, timeout){
-                const value = wasm.client_wait_sync(state, id, flags, timeout > 0,
-                    device.replayed());
+                const value = wasm.client_wait_sync(state, id, flags, timeout > 0);
                 return value === 0x911c ? replaySatisfied : value;
             },
             glFlush(){ direct(1043, noArgs); },
@@ -1320,10 +1303,7 @@ export function createRustRoot(given, module, createDevice, local){
             /** @param {any} v */
             glPointSizev(v){ return direct(slot('glPointSize'), v, 1); },
             glPointParameterfv: handed(1038),
-            /** @param {any} key @param {any} index */
-            glGetMultisamplefv(key, index){
-                return replies[wasm.sample_position(state, key, index)];
-            },
+            glGetMultisamplefv: plain(wasm.sample_position, reply),
             glFogfv: handed(1022),
             glNormal3fv: handed(1016),
             glVertex4f: handed(1047),
@@ -1332,15 +1312,11 @@ export function createRustRoot(given, module, createDevice, local){
             glTexCoord4fv: handed(1017),
             glMultiTexCoord4fvARB: handed(1018),
             /** @param {...any} args */
-            glProgramEnvParameter4fARB(...args){
-                return direct(args.length === 3 ? slot('glProgramEnvParameter4fvARB')
-                    : slot('glProgramEnvParameter4fARB'), args);
-            },
+            glProgramEnvParameter4fARB: (...args)=>direct(slot(args.length === 3
+                ? 'glProgramEnvParameter4fvARB' : 'glProgramEnvParameter4fARB'), args),
             /** @param {...any} args */
-            glProgramLocalParameter4fARB(...args){
-                return direct(args.length === 3 ? slot('glProgramLocalParameter4fvARB')
-                    : slot('glProgramLocalParameter4fARB'), args);
-            },
+            glProgramLocalParameter4fARB: (...args)=>direct(slot(args.length === 3
+                ? 'glProgramLocalParameter4fvARB' : 'glProgramLocalParameter4fARB'), args),
             /**
              * The direct transport normalises scalar texture calls to vector methods.
              *
@@ -1354,50 +1330,16 @@ export function createRustRoot(given, module, createDevice, local){
             bindFramebuffer(target, id, ext){ wasm.bind_target(state, false, target, id, ext); },
             /** @param {any} target @param {any} id @param {any} ext */
             bindRenderbuffer(target, id, ext){ wasm.bind_target(state, true, target, id, ext); },
-            /**
-             * @param {any} target @param {any} point @param {any} type @param {any} id
-             * @param {any} level
-             */
-            framebufferTexture(target, point, type, id, level){
-                wasm.attach_image(state, target, point, type, id, level, false);
-            },
-            /** @param {any} target @param {any} point @param {any} type @param {any} id */
-            glFramebufferRenderbuffer(target, point, type, id){
-                wasm.attach_image(state, target, point, type, id, 0, true);
-            },
-            /**
-             * @param {any} target @param {any} samples @param {any} format @param {any} width
-             * @param {any} height
-             */
-            glRenderbufferStorageMultisample(target, samples, format, width, height){
-                wasm.render_storage(state, target, samples, format, width, height);
-            },
+            framebufferTexture: plain(wasm.attach_image),
+            glRenderbufferStorageMultisample: plain(wasm.render_storage),
             /** @param {any} buffer @param {any} index @param {any} values @param {string} kind */
             clearBuffer(buffer, index, values, kind){
                 wasm.clear_output(state, buffer, index, kind === 'float' ? 0
                     : kind === 'int' ? 1 : 2, values[0], values[1], values[2], values[3]);
             },
-            /** @param {any} buffer @param {any} index @param {any} depth @param {any} stencil */
-            glClearBufferfi(buffer, index, depth, stencil){
-                wasm.clear_output(state, buffer, index, 3, depth, stencil, 0, 0);
-            },
-            /** @param {...any} args */
-            glBlitFramebuffer(...args){
-                wasm.blit_frame(state, ...args);
-            },
+            glBlitFramebuffer: plain(wasm.blit_frame),
             glGenerateMipmap: (/** @type {any} */ target)=>
                 void (wasm.mipmap(state, target, false) || leftOut('glGenerateMipmap')),
-            /** @param {any} target @param {any} point @param {any} id @param {any} level */
-            glFramebufferTexture(target, point, id, level){
-                wasm.attach_level(state, target, point, id, level, 0, true, false);
-            },
-            /**
-             * @param {any} target @param {any} point @param {any} id @param {any} level
-             * @param {any} layer
-             */
-            glFramebufferTextureLayer(target, point, id, level, layer, named = false){
-                wasm.attach_level(state, target, point, id, level, layer, false, named);
-            },
             /** @param {any} ids @param {any} priorities */
             glPrioritizeTextures(ids, priorities){
                 if (!ids || !priorities)
@@ -1850,9 +1792,27 @@ export function createRustRoot(given, module, createDevice, local){
             queryIntoBuffer: (id, key, offset, wide, signed, buffer)=>
                 result(id, key, true, offset, wide, signed, buffer),
             glGetObjectLabel: (kind, name)=>textResult(wasm.get_debug_label(state, kind, name, at)),
-            glGetSynciv: (id, key)=>wasm.get_sync(state, id, key, device.replayed()) ? info : null,
+            glGetSynciv: (id, key)=>wasm.get_sync(state, id, key) ? info : null,
             glWaitSync: (id, flags, timeout)=>
                 wasm.wait_sync(state, id, flags, timeout === Number.MAX_SAFE_INTEGER),
+            glDebugMessageInsert: (source, type, id, severity, text)=>
+                (wasm.debug_message(state, source, type, id, severity, textBytes(text, 20), at)
+                    ? delivery() : null),
+            glPushDebugGroup: (source, id, text)=>
+                (wasm.push_debug_group(state, source, id, textBytes(text, 20), at)
+                    ? delivery() : null),
+            glFramebufferRenderbuffer: (target, point, type, id)=>
+                wasm.attach_image(state, target, point, type, id, 0, true),
+            glFramebufferTexture: (target, point, id, level)=>
+                wasm.attach_level(state, target, point, id, level, 0, true, false),
+            glFramebufferTextureLayer: (target, point, id, level, layer, named = false)=>
+                wasm.attach_level(state, target, point, id, level, layer, false, named),
+            glClearBufferfi: (buffer, index, depth, stencil)=>
+                wasm.clear_output(state, buffer, index, 3, depth, stencil, 0, 0),
+            glVertexAttribIPointer: (i, extent, type, stride, ptr)=>
+                void wasm.attrib_pointer(state, i, extent, type, 0, stride, reach(words, ptr), 2),
+            glVertexAttribLPointer: (i, extent, type, stride, ptr)=>
+                void wasm.attrib_pointer(state, i, extent, type, 0, stride, reach(words, ptr), 1),
             glInvalidateBufferData: (id, offset, length)=>
                 wasm.invalidate_buffer(state, id, offset !== null, offset, length),
             glInvalidateTexImage: (id, level, box)=>
@@ -2203,10 +2163,7 @@ export function createRustRoot(given, module, createDevice, local){
             glGetActiveUniformBlockiv: (id, index, key)=>
                 wordsLeft(wasm.glsl_block_query(state, id, index, key, at) || -1),
             glShaderStorageBlockBinding: plain(wasm.glsl_storage_binding),
-            /** @param {any} id @param {any} index @param {any} binding */
-            glUniformBlockBinding(id, index, binding){
-                wasm.glsl_block_binding(state, id, index, binding);
-            },
+            glUniformBlockBinding: plain(wasm.glsl_block_binding),
             /** @param {any} id @param {any} strings */
             glGetUniformIndices(id, strings){
                 const indices = [];
@@ -2398,20 +2355,6 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     wasm.set_attrib(state, i, x|0, y|0, z|0, w|0);
                 }
-            },
-            /**
-             * @param {any} i @param {any} extent @param {any} ty @param {any} stride
-             * @param {any} ptr
-             */
-            glVertexAttribIPointer(i, extent, ty, stride, ptr){
-                wasm.attrib_pointer(state, i, extent, ty, 0, stride, reach(words, ptr), 2);
-            },
-            /**
-             * @param {any} i @param {any} extent @param {any} ty @param {any} stride
-             * @param {any} ptr
-             */
-            glVertexAttribLPointer(i, extent, ty, stride, ptr){
-                wasm.attrib_pointer(state, i, extent, ty, 0, stride, reach(words, ptr), 1);
             },
             /**
              * @param {any} i @param {any} extent @param {any} ty @param {any} norm

@@ -22,14 +22,21 @@
  *
  *     node tools/checks/check-struct-tables.mjs [--write] [--list]
  *
+ * Fails too when a handler reads or writes its own structure by a number (`guest.u32(info + 4)`,
+ * struct-fields.mjs) past what is at one place at both widths: PLAIN has the structures with no
+ * pointer in them, and how far the others are the same. A 64-bit program's DISPPARAMS, QITAB and
+ * COSERVERINFO were misread so.
+ *
  * What it cannot see: a table without a SIZE whose fields' names say nothing,
- * an offset written at the read (`u32(at + 8)`), or one made by arithmetic on
- * a width (`2 * word + 8`). Those are found by reading, not by this check.
+ * one made by arithmetic on a width (`2 * word + 8`), and a field read in a helper the address
+ * is handed to. The handlers it cannot take apart and the bytes with no structure's name are
+ * counted as not measured. Those are found by reading, not by this check.
  */
 
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
+import { fieldsByNumber, structureOf } from './struct-fields.mjs';
 
 const SRC = join(REPO_ROOT, 'modules', 'core', 'src');
 const BASELINE = new URL('./struct-tables-baseline.json', import.meta.url);
@@ -45,6 +52,49 @@ const DECLARED = /\['(\w+)',\s*'(ptr|handle|iptr|[a-z]+\d*)'/g;
 const NAMED = /^(?:lp|p|psz|lpsz|lpcsz|pfn|lpfn|h|hwnd|hbr)[A-Z]/;
 /** A name long enough to be one structure's own: `InternalHigh`, `ai_next`, not `data`. */
 const OWN = /[a-z][A-Z]|[a-z]_[a-z]/;
+
+/**
+ * The structures whose fields may be reached by a number: Infinity for one with no pointer, handle
+ * or size in it, else where the last field begins that is at one place at both widths.
+ *
+ * @type {Readonly<Record<string, number>>}
+ */
+export const PLAIN = Object.freeze({
+    CERT_CHAIN_POLICY_PARA: 8, CERT_CHAIN_POLICY_STATUS: 12, CHANGEFILTERSTRUCT: Infinity,
+    CREATEFILE2_EXTENDED_PARAMETERS: 12, D3DXCONSTANTTABLE_DESC: Infinity, // pointerWords' own
+    D3DXRTE_DESC: Infinity, D3DXRTS_DESC: Infinity, DATABLOCK_HEADER: Infinity,
+    DXDIAG_INIT_PARAMS: 4,
+    FILEMUIINFO: Infinity, FILETIME: Infinity, GLYPHSET: Infinity, GUID: Infinity, HEAP_SUMMARY: 4,
+    IO_STATUS_BLOCK: 12, // both halves of each, under the width
+    LARGE_INTEGER: Infinity, LDT_ENTRY: Infinity, LUID: Infinity, METAFILEPICT: 8, MMTIME: Infinity,
+    OFSTRUCT: Infinity, ACL: Infinity, PERFORMANCE_INFORMATION: Infinity, // its tail by its width
+    PERF_COUNTERSET_INFO: Infinity, POINT: Infinity, PRIVILEGE_SET: Infinity,
+    PROCESSOR_NUMBER: Infinity, PROCESS_MEMORY_COUNTERS: 8, RECT: Infinity, REGHANDLE: Infinity,
+    RGNDATA: Infinity, SAFEARRAY: 8, SCROLLBARINFO: Infinity, SID: Infinity, SIZE: Infinity,
+    SIZEL: Infinity, STATPROPSETSTG: Infinity, STGOPTIONS: 4, SYSTEM_POWER_STATUS: Infinity,
+    TIMECAPS: Infinity, TIME_FIELDS: Infinity, TRACEHANDLE: Infinity, UINT64: Infinity,
+    ULARGE_INTEGER: Infinity, UNICODE_STRING: 2, VARIANT: 8,
+    jmp_buf: Infinity, // i386's, whose unwinder this is
+});
+/** Bytes a signature gives no structure: what they hold is not measured. */
+const UNTYPED = /^(?:LP|P)?(?:BYTE|UCHAR|VOID|FORMAT_STRING)$|^(?:void|char|unsigned)$/i;
+
+/**
+ * What is wrong in a source's fields by number, and how much of it is not measured.
+ *
+ * @param {string} file @param {string} text
+ * @returns {{ wrong: string[], unread: number, untyped: number }}
+ */
+export function strayFields(file, text){
+    const { fields, unread } = fieldsByNumber(file, text);
+    const named = fields.map(field=>({ ...field,
+        structure: structureOf(field.type, name=>Object.hasOwn(PLAIN, name)) }));
+    const typed = named.filter(({ structure })=>!UNTYPED.test(structure));
+    return { unread, untyped: named.length - typed.length,
+        wrong: typed.filter(({ structure, last })=>last > (PLAIN[structure] ?? -1))
+            .map(({ line, code, structure })=>`${file}:${line}: ${code}: ${structure} by a number;`
+                + ' declare it with system/layout.js, or add it to PLAIN if it has no pointer') };
+}
 
 /** The fields declarations call pointers and nothing calls anything else.
  * @param {string[]} sources @returns {Set<string>} */
@@ -97,8 +147,18 @@ if (isMain(import.meta.url))
     const pointers = pointerFields([...texts.values()]);
     /** @type {Record<string, number>} */
     const found = {};
+    /** @type {string[]} */
+    const stray = [];
+    let [unread, untyped] = [0, 0];
     for (const [file, text] of texts)
     {
+        if (file.startsWith('layers/') && !/\.(?:x86|x64|calls)\.js$/.test(file))
+        {
+            const read = strayFields(file, text);
+            stray.push(...read.wrong);
+            unread += read.unread;
+            untyped += read.untyped;
+        }
         const tables = handTables(text, pointers);
         if (tables.length > 0)
         {
@@ -119,7 +179,7 @@ if (isMain(import.meta.url))
     }
     /** @type {Record<string, number>} */
     const baseline = JSON.parse(readFileSync(BASELINE, 'utf8'));
-    const problems = [];
+    const problems = stray;
     for (const file of new Set([...Object.keys(found), ...Object.keys(baseline)]))
     {
         const [count, allowed] = [found[file] ?? 0, baseline[file] ?? 0];
@@ -142,5 +202,6 @@ if (isMain(import.meta.url))
     }
     const total = Object.values(found).reduce((sum, count)=>sum + count, 0);
     console.log(`check-struct-tables: ${total} offset tables kept by hand in`
-        + ` ${Object.keys(found).length} files, none past the baseline`);
+        + ` ${Object.keys(found).length} files, none past the baseline; no structure's pointer by a`
+        + ` number, not measured ${unread} handlers and ${untyped} reads of bytes with no type`);
 }

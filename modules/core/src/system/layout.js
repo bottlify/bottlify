@@ -394,3 +394,6 @@ export const WNDCLASSA = struct(WNDCLASS_FIELDS);
 /** guiddef.h's GUID: a DWORD, two WORDs and eight bytes, on a four-byte boundary. */
 export const GUID = struct([['Data1', 'u32'], ['Data2', 'u16'], ['Data3', 'u16'],
     ['Data4', 'u8', 8]]);
+
+/** wincrypt.h's DATA_BLOB, which every CRYPT_*_BLOB and CERT_*_BLOB is too. */
+export const DATA_BLOB = struct([['cbData', 'u32'], ['pbData', 'ptr']]);

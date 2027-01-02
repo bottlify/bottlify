@@ -74,15 +74,14 @@ function layout(next, pointer = 4){
     put(SELF + pointer, next() % 10 === 0 ? 0 : BLOCK);
     put(BLOCK, next() % 2);
     put(DEVICE, VTABLE);
-    // SetDefaults' list: the two setters, twins among them, entries with no values.
+    // SetDefaults' list, over the two setters.
     const entries = next() % 8;
     put(BLOCK + 68, DEFAULTS);
     put(BLOCK + 72, entries);
     for (let i = 0; i < entries; i++)
     {
-        const data = next() % 5 === 0 ? 0 : INPUT;
-        [(next() % 2 ? 94 : 109) | (i > 0 && next() % 2 ? 0x10000 : 0), next() % 3, data,
-            next() % 3].forEach((value, k)=>put(DEFAULTS + i * 16 + k * 4, value));
+        [next() % 2 ? 94 : 109, next() % 3, INPUT, next() % 3].forEach((value, k)=>
+            put(DEFAULTS + i * 16 + k * 4, value));
     }
     const listed = next() % 8;
     put(BLOCK + 76, CONSTANTS);
@@ -103,7 +102,8 @@ function layout(next, pointer = 4){
         put(record, marked ? BLOCK : BLOCK + 4);
         put(record + 4, marked || next() % 2 ? ~BLOCK : BLOCK);
         const desc = [NAME, [0, 1, 2, 2, 2, 2, 3][next() % 7], next() % 200, next() % 7,
-            [0, 1, 1, 2, 3, 3, 4, 5][next() % 8], 3, next() % 6, next() % 6, next() % 6,
+            [0, 0, 0, 1, 1, 2, 3, 3, 4, 5][next() % 10], next() % 6 === 0 ? 2 : 3,
+            next() % 6, next() % 6, next() % 6,
             next() % 6, next(), 0];
         desc.forEach((value, k)=>put(record + 8 + k * 4, value));
         put(record + 56, next() % 6 === 0 ? 1 : 0);

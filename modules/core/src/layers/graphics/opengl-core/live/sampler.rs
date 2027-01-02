@@ -9,7 +9,7 @@
 use super::*;
 
 const BOUND: usize = texture::VOLUME_END;
-const TABLE: usize = BOUND + 16;
+pub(super) const TABLE: usize = BOUND + 16;
 const CAPACITY: usize = TABLE + 1;
 const COUNT: usize = TABLE + 2;
 const KEYS: usize = TABLE + 3;
@@ -24,12 +24,14 @@ const KEYS_GL: [u32; 10] = [
 #[derive(Clone, Copy)]
 struct Object {
     active: bool,
+    deleted: bool,
     flags: u32,
     values: [f64; 10],
     border: [f64; 4],
 }
 const INITIAL: Object = Object {
     active: false,
+    deleted: false,
     flags: texture::DEFAULT,
     values: [
         10497., 10497., 10497., 9986., 9729., -1000., 1000., 0., 515., 1.,
@@ -43,8 +45,11 @@ unsafe fn object(s: &State, name: usize) -> Option<*mut Object> {
     let p = (s[TABLE] as *mut Object).add(name - 1);
     (*p).active.then_some(p)
 }
+unsafe fn live(s: &State, name: usize) -> Option<*mut Object> {
+    object(s, name).filter(|&p| !(*p).deleted)
+}
 unsafe fn named(s: &mut State, name: usize) -> Option<*mut Object> {
-    let found = object(s, name);
+    let found = live(s, name);
     if found.is_none() {
         fail(s, 0x502);
     }
@@ -59,11 +64,24 @@ pub unsafe fn release(s: &mut State) {
         s[BOUND..TABLE].fill(0);
     }
 }
+pub(super) fn let_all_go(s: &mut State) { s[BOUND..TABLE].fill(0); }
+/// The deleted that no unit of any context has go: looked for where room is wanted.
+unsafe fn sweep(s: &mut State) {
+    let units: [usize; 16] = core::array::from_fn(|k| BOUND + k);
+    for name in 1..=s[CAPACITY] as usize {
+        let p = (s[TABLE] as *mut Object).add(name - 1);
+        if (*p).deleted && !shared::held(s, &units, name) {
+            p.write(INITIAL);
+            s[COUNT] -= 1;
+        }
+    }
+}
 #[no_mangle]
 pub unsafe extern "C" fn gen_samplers(s: &mut State, n: i32, out: *mut u32) -> bool {
     if !texture::checked(s) {
         return false;
     }
+    sweep(s);
     if n < 0 || n as usize > LIMIT - s[COUNT] as usize {
         fail(s, if n < 0 { 0x501 } else { 0x505 });
         return false;
@@ -71,6 +89,7 @@ pub unsafe extern "C" fn gen_samplers(s: &mut State, n: i32, out: *mut u32) -> b
     if n == 0 {
         return false;
     }
+    texture::mark_group_used(s);
     let cap = s[CAPACITY] as usize;
     let total = s[COUNT] as usize + n as usize;
     if total > cap {
@@ -108,6 +127,7 @@ pub unsafe extern "C" fn gen_samplers(s: &mut State, n: i32, out: *mut u32) -> b
         }
     }
     s[COUNT] = total as u32;
+    shared::tell(s);
     true
 }
 #[no_mangle]
@@ -117,20 +137,19 @@ pub unsafe extern "C" fn delete_samplers(s: &mut State, names: *const u32, n: us
     }
     for i in 0..n {
         let name = *names.add(i);
-        if let Some(p) = object(s, name as usize) {
+        if let Some(p) = live(s, name as usize) {
             for id in &mut s[BOUND..TABLE] {
                 if *id == name {
                     *id = 0;
                 }
             }
-            (*p).active = false;
-            s[COUNT] -= 1;
+            (*p).deleted = true;
         }
     }
 }
 #[no_mangle]
 pub unsafe extern "C" fn is_sampler(s: &mut State, name: usize) -> bool {
-    texture::checked(s) && object(s, name).is_some()
+    texture::checked(s) && live(s, name).is_some()
 }
 pub fn bound(s: &State, unit: usize) -> u32 {
     s[BOUND + unit]
@@ -247,13 +266,16 @@ pub(super) fn comparison(s: &State, unit: usize, id: usize, always: bool) -> u32
     let p = unsafe { &*object(s, name as usize).unwrap() };
     if p.values[7] == 0. && !always { 0 } else { p.values[8] as u32 - 0x1ff }
 }
-/// Whether a unit's filter reads smaller levels: its sampler object's, or the texture's.
-pub unsafe fn mips(s: &State, unit: usize, id: usize) -> bool {
-    let flags = match bound(s, unit) {
+/// How a unit's texture is sampled: its sampler object's filters and wraps, or the texture's.
+pub unsafe fn flags(s: &State, unit: usize, id: usize) -> u32 {
+    match bound(s, unit) {
         0 => texture::sampler_flags(s, id),
         name => (*object(s, name as usize).unwrap()).flags,
-    };
-    flags & 4 != 0
+    }
+}
+/// Whether its filter reads smaller levels.
+pub unsafe fn mips(s: &State, unit: usize, id: usize) -> bool {
+    flags(s, unit, id) & 4 != 0
 }
 // `shadow`: read by a shadow sampler of GLSL (`shader::shadow`).
 pub unsafe fn revision(

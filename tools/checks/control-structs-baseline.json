@@ -36,10 +36,13 @@
         },
         "gdi32/functions.js": {
             "named": 5,
-            "pointer": 1,
+            "pointer": 2,
             "value": 12,
             "pixel": 2,
             "flat": 15
+        },
+        "gdi32/outline-metrics.js": {
+            "flat": 1
         },
         "gdi32/metafiles.js": {
             "value": 2,

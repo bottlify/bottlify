@@ -1128,6 +1128,7 @@ test('D3DX saving over a texture on a full disk fails and leaves it, and saves o
         const { bytes, libraries } = await build({ filesystem, bridge: {
             /** @param {{ entry: number, args: number[] }} call */
             callGuest: call=>/** @type {NonNullable<typeof rig>} */ (rig).host.callGuest(call),
+            callerThread: ()=>rig?.caller,
         } });
         rig = deviceRig({ memory: bytes });
         const WIDTH = 64;

@@ -3659,6 +3659,11 @@ export function createRenderer(services){
         {
             command.color[3] = 1;
         }
+        // One of alpha alone is read as black.
+        for (let channel = 0; channel < 3 && target.writeMask === 8; channel++)
+        {
+            command.color[channel] = 0;
+        }
         record(command);
     };
     /** What a draw's targets are found in: read into its record before the next. @type {any[]} */
@@ -4193,13 +4198,15 @@ export function createRenderer(services){
         return entries;
     };
 
+    /** A stage's shader as what is bound to it has it. @param {any} stage */
+    const translatedFor = stage=>translationOf(stage.shader, variantOf(stage));
     /** @type {ReturnType<typeof createGeometry> | null} */
     let geometryPasses = null;
     /** What draws through a geometry shader and stream output are recorded with. */
     const geometryOf = ()=>{
         geometryPasses ??= createGeometry({
             shaders, backend, BufferUsage, records: drawRecords, lose, diverge, computeFor,
-            computed, idOf, translationOf,
+            computed, idOf, translatedFor,
             bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides, [], diverge),
@@ -4215,7 +4222,7 @@ export function createRenderer(services){
     const tessellationOf = ()=>{
         tessellation ??= createTessellation({
             shaders, backend, BufferUsage, records: drawRecords, lose, computeFor, computed, idOf,
-            translationOf,
+            translatedFor,
             bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides, [], diverge),

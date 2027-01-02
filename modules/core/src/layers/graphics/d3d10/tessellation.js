@@ -323,9 +323,9 @@ export function createTessellation(services){
 
         // 1. the vertex shader over every control point
         const stage = hull.stage;
-        const vertex = vertexPass(vertexShader, pipeline.inputLayout, pipeline.vertexStrides, {
-            shader: hullShader, inputs: hullShader.container.inputs,
-            registers: stage.inputRegisters, vertices: points });
+        const vertex = vertexPass(pipeline.stages.vs, pipeline.inputLayout,
+            pipeline.vertexStrides, { shader: hullShader, inputs: hullShader.container.inputs,
+                registers: stage.inputRegisters, vertices: points });
         if (typeof vertex === 'string')
         {
             lose(`a draw through the tessellator is not drawn: ${vertex}`);
