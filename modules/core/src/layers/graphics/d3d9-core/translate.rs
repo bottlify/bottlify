@@ -346,7 +346,7 @@ impl Info {
         let ctl = (i.token >> 16) & 255;
         let one = matches!(opcode, 34 | 37) && self.version.major >= 3 && i.count == 1;
         if i.token & (1 << 28) != 0 {
-            if !i.has_dest || matches!(opcode, 31 | 47 | 48 | 65 | 81 | 87 | 94) {
+            if !i.has_dest || matches!(opcode, 31 | 47 | 48 | 81 | 87 | 94) {
                 return Err(Error::Opcode);
             }
             self.read_predicate(i.predicate)?;
@@ -555,7 +555,8 @@ impl Info {
                     && self.sampler[index] != 0
                     && j == 1
                     && samples_texture(opcode)
-                    && s.register & 4095 == 228 =>
+                    && (s.register & 4095 == 228
+                        || self.version.major >= 2 && s.register & 0xf00 == 0) =>
                 {
                     if opcode == 95 {
                         self.explicit_lod |= 1 << index;
@@ -1473,6 +1474,16 @@ impl Flow {
                 // TEXKILL reads xyz on SM1 and only the named lanes on SM2+.
                 // A scalar comparison already yields bool. Only vectors need any().
                 let tested = if info.version.major == 1 { 7 } else { mask };
+                if i.token & (1 << 28) != 0 {
+                    // Of the lanes named, those the predicate lets be tested.
+                    t.write_str("if(any((")?;
+                    target(t, info, d)?;
+                    t.write_str("<vec4f(0.0))&")?;
+                    predicate(t, i.predicate, false)?;
+                    writeln!(t, "&vec4<bool>({},{},{},{}))){{discard;}}", tested & 1 != 0,
+                        tested & 2 != 0, tested & 4 != 0, tested & 8 != 0)?;
+                    return Ok(());
+                }
                 let width = tested.count_ones();
                 t.write_str(if width == 1 { "if(" } else { "if(any(" })?;
                 if kind(d) == 3 {
@@ -1550,7 +1561,18 @@ impl Flow {
                 if scale.is_some() {
                     t.write_char('(')?;
                 }
+                let lanes = i.sources[1].register & 255;
+                let turned = samples_texture(op) && lanes != 228;
+                if turned {
+                    t.write_char('(')?;
+                }
                 expression(t, info, i)?;
+                if turned {
+                    t.write_str(").")?;
+                    for at in 0..4 {
+                        t.write_char(lane(lanes, at))?;
+                    }
+                }
                 if let Some(factor) = scale {
                     write!(t, ")*{factor}")?;
                 }
