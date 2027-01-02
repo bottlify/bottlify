@@ -33,7 +33,7 @@ const PAGE: usize = 65536;
 /// The least room of a buffer that bytes go through, and the most of them held for the next call.
 const STAGING: u32 = 1 << 18;
 const HELD: usize = 1 << 16;
-const ALIGNED: usize = 256;
+pub const ALIGNED: usize = 256;
 /// The frames a buffer waits to be used again before it is let go of.
 const RESTS: u32 = 60;
 

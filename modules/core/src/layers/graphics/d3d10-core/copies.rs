@@ -378,7 +378,19 @@ impl Device {
                 {}; {} to {}", source.shape, image.shape, source.sides(), image.sides()));
             return;
         }
-        if copied.alike {
+        if kept.depth() != image.kept.depth() {
+            let tools = (&mut self.blits, &mut self.pipelines, &mut self.groups, &mut self.frame);
+            if kept.depth() {
+                let (words, room, row) = self.depths.read(source, &copied.from, true, tools,
+                    &mut self.said);
+                let rows = Rows { offset: 0, bytes: row, rows: height };
+                self.frame.write_image(words, &rows, &place, size);
+                self.frame.rest(words, room);
+            } else {
+                self.depths.copy((source, &source_place), (image, &copied.to), tools,
+                    &mut self.said);
+            }
+        } else if copied.alike {
             self.frame.copy_image(&source_place, &place, size);
         } else {
             self.frame.copy_bytes(&source_place, &place,
@@ -633,9 +645,8 @@ impl Device {
         }
         let Part { level, corner: [x, y, z], size } = *from.1;
         if image.kept.depth() {
-            let (words, room) = self.depths.read(image, from.1, (&mut self.blits,
+            let (words, room, pitch) = self.depths.read(image, from.1, false, (&mut self.blits,
                 &mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
-            let pitch = image.rows(level).0;
             let bytes = (pitch * size[1]).next_multiple_of(4);
             let buffer = self.landing(to.0, to.1, bytes, From::Bytes { skip: 0, pitch, made });
             self.frame.copy_part((words, 0), (buffer, 0), bytes);

@@ -1097,6 +1097,37 @@ test('a depth texture is read after what was drawn into it, and before what is d
         assert.deepEqual(gpu.errors, []);
     });
 
+test('a depth texture is copied into one of colours and back as its words, whatever its rows take',
+    async()=>{
+        // A row of ten texels is no whole number of a copy's 256 bytes, one of sixty-four is.
+        for (const side of [10, 64])
+        {
+            const world = ready();
+            const { gpu } = world;
+            const copied = (/** @type {number} */ to, /** @type {number} */ from)=>{
+                const at = gpu.calls.length;
+                world.copyAll(to, from);
+                return ()=>gpu.calls.slice(at).filter((/** @type {any} */ { op })=>
+                    ['draw', 'dispatchWorkgroups', 'copyBufferToTexture', 'copyTextureToBuffer']
+                        .includes(op));
+            };
+            world.texture(IMAGE, 'plain', described(DXGI_FORMAT.R32_FLOAT, 8, side));
+            world.texture(OTHER, 'depth', described(DXGI_FORMAT.D32_FLOAT, 64, side));
+            const out = copied(IMAGE, OTHER);
+            await world.frame();
+            const [read, written, ...more] = out();
+            assert.deepEqual([read.op, written.op, more.length],
+                ['dispatchWorkgroups', 'copyBufferToTexture', 0]);
+            assert.equal(written.source.bytesPerRow, 256);
+            assert.equal(read.grid[0], side, 'a group for each row of sixty-four words');
+            const back = copied(OTHER, IMAGE);
+            await world.frame();
+            assert.deepEqual(back().map((/** @type {any} */ { op })=>op),
+                ['copyTextureToBuffer', 'draw']);
+            assert.deepEqual(gpu.errors, []);
+        }
+    });
+
 test('a depth texture is drawn into by the words of its format, as the JavaScript reads them',
     async()=>{
         const F = DXGI_FORMAT;
@@ -1226,11 +1257,11 @@ test('what the core cannot draw stops it, by name', ()=>{
                 side.view(VIEW + at, { of: OTHER, whole: null, desc: { Format, ViewDimension: 6,
                     MostDetailedMip: 0, MipLevels: 1 } }));
         }],
-        [new RegExp('a depth texture and another, or a part of one: from DXGI format 41 kept in '
-            + 'r32float, bound as 0x8, samples 1 to DXGI format 40 kept in depth32float, bound as '
-            + '0x40, samples 1; of 8x8x1, levels 1 subresource 0 None to 16x16x1, levels 1 '
-            + 'subresource 0 at 0,0,0'), side=>{
-            side.texture(OTHER, 'plain', described(DXGI_FORMAT.R32_FLOAT, 8));
+        [new RegExp('a depth texture and another, or a part of one: from DXGI format 45 kept in '
+            + 'depth24plus-stencil8, bound as 0x40, samples 1 to DXGI format 40 kept in '
+            + 'depth32float, bound as 0x40, samples 1; of 8x8x1, levels 1 subresource 0 None to '
+            + '16x16x1, levels 1 subresource 0 at 0,0,0'), side=>{
+            side.texture(OTHER, 'plain', described(DXGI_FORMAT.D24_UNORM_S8_UINT, 64, 8));
             side.copyAll(DEPTH_IMAGE, OTHER);
         }],
         [/made for something else/, side=>play(side,
