@@ -65,6 +65,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { ROOM, ringWalks } from './ring-walk.js';
+import { ringInPlace } from './ring-reads.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
@@ -92,11 +93,14 @@ const FACE_NEGATIVE_X = 1;
  *   the twin may play them;
  * - `ring`: the same rings read as their bells ring, as the worker reads them;
  *   `small` with a ring of 32 KiB, which records of addresses never outgrow;
+ * - `in place`: the runs of the program's ring go as where they lie, and the twin plays them
+ *   there (`ring-reads.js`);
  * - `watched`: held, with an engine's write watch (`watchWrites`) that says
  *   every page of a range was written at every look -- the most it may say --
  *   so the recording sends pages as they are and compares nothing.
  */
-const WAYS = /** @type {const} */ (['held', 'held, watched', 'ring', 'ring, small']);
+const WAYS = /** @type {const} */ (['held', 'held, watched', 'ring', 'ring, small',
+    'ring, in place']);
 
 /** The rings of the ways through them: the engine's own, and a small one. */
 const RING_BYTES = { calls: CALLS_BYTES, replies: REPLIES_BYTES };
@@ -353,6 +357,9 @@ async function rig(version, way, caps = {}){
     /** Plays what was sent, on this thread: what a fence waits on (`serveWhileWaiting`). */
     let meanwhile = ()=>{};
     let close = ()=>{};
+    /** A run of the program's ring handed to the device. */
+    let commands = (/** @type {any} */ device, /** @type {Uint8Array} */ records,
+        /** @type {any[]} */ objects = [])=>device.commands(records, objects);
     /** The calls the played device was given, as text, since the last look. @type {string[]} */
     const given = [];
     /** The guest bytes the batches lent, by what for; null where nothing is batched. @type {() => Record<string, number> | null} */
@@ -485,10 +492,18 @@ async function rig(version, way, caps = {}){
                         void losses.push(detail) },
                 lending: over?.lent,
             });
-            const receiver = createReceiver({ played, rings });
+            const receiver = createReceiver({ played, rings,
+                run: way.endsWith('in place') ? over?.run : null });
             meanwhile = ()=>{
                 receiver.take();
             };
+            if (way.endsWith('in place') && over)
+            {
+                ({ commands } = ringInPlace(over.run, ()=>{
+                    sender.flush();
+                    receiver.take();
+                }));
+            }
             counted = ()=>receiver.counted();
             writeBack = receiver.writeBack;
             // A small ring's records wait for room a turn at a time.
@@ -517,7 +532,7 @@ async function rig(version, way, caps = {}){
         }
     }
     return { version, way, early, walked, d3d, gpu, memory, settle, release, meanwhile, close, lent,
-        given,
+        given, commands,
         losses, numbered, textures };
 }
 
@@ -1306,7 +1321,7 @@ const writtenAfterUnlock = version=>async(/** @type {ReturnType<typeof runner>} 
                 ...record(commandSlot('DrawIndexedPrimitive'), [D3DPT.TRIANGLELIST, quads[3], 0,
                     4, 0, 2]),
             ]);
-            await run.call(`commands ${frame}`, ()=>device.commands(new Uint8Array(
+            await run.call(`commands ${frame}`, ()=>run.on.commands(device, new Uint8Array(
                 records.buffer)));
         }
         else
@@ -1903,7 +1918,7 @@ async()=>{
                 commandSlot('SetViewport'), 36, 0, 1, 2, 24, 20, 0, one,
                 commandSlot('LightEnable'), 16, 0, frame,
             ]);
-            await run.call('commands', ()=>device.commands(new Uint8Array(records.buffer)));
+            await run.call('commands', ()=>run.on.commands(device, new Uint8Array(records.buffer)));
             await drawQuad9(run, device, `after the ring ${frame}`, tex, 0.25);
             await run.call('Apply captured block', ()=>captured.block.Apply());
             await drawQuad9(run, device, `captured ${frame}`, tex, 0.5);
@@ -2242,7 +2257,8 @@ test('seeded D3D8 rings retain vertices and refused texture writes through Rust'
                     ...record(slot('EndScene'), []),
                 ]);
                 await fillLevel(run, tex, 'tex', 0, pick(200));
-                await run.call('commands', ()=>device.commands(new Uint8Array(records.buffer),
+                await run.call('commands', ()=>run.on.commands(device,
+                    new Uint8Array(records.buffer),
                     [tex, vertices, indices]));
                 await run.call('Present', ()=>device.Present(null, null, 0, null));
                 await run.call('idle', ()=>device.idle());
@@ -2307,7 +2323,7 @@ test('Direct3D 9 and 8: runs of the command ring that bind objects and draw play
                 ...record(commandSlot('EndScene'), []),
             ]);
             await fillLevel(run, tex, `tex ${frame}`, 0, 34 + frame);
-            await run.call('commands', ()=>device.commands(new Uint8Array(records.buffer),
+            await run.call('commands', ()=>run.on.commands(device, new Uint8Array(records.buffer),
                 [tex, vertices, indices, block.block, vertices, indices, tex]));
             await run.call('Present', ()=>device.Present());
             await run.call('idle', ()=>device.idle());
@@ -2337,7 +2353,7 @@ test('Direct3D 9 and 8: runs of the command ring that bind objects and draw play
                 ...record(slot('EndScene'), []),
             ]);
             await fillLevel(run, tex, `tex ${frame}`, 0, 37 + frame);
-            await run.call('commands', ()=>device.commands(new Uint8Array(records.buffer),
+            await run.call('commands', ()=>run.on.commands(device, new Uint8Array(records.buffer),
                 [tex, vertices, indices]));
             await run.call('Present', ()=>device.Present(null, null, 0, null));
             await run.call('idle', ()=>device.idle());
@@ -2420,7 +2436,7 @@ test('Direct3D 9: a picture put into a target texture by UpdateSurface is what i
             // By the call, and as the guest records it.
             await run.call('StretchRect', ()=>(step % 2 === 0 || rect || source !== from
                 ? device.StretchRect(source, rect, into, null, 0)
-                : device.commands(new Uint8Array(new Uint32Array(record(
+                : run.on.commands(device, new Uint8Array(new Uint32Array(record(
                     commandSlot('StretchRect'), [0x1000, 0, 0x2000, 0, 0],
                     [0, 0, 0, 0, 0, 0, 0, 0])).buffer), [source, into])));
             await run.call('GetRenderTargetData', ()=>device.GetRenderTargetData(into,
@@ -2466,7 +2482,7 @@ test('Direct3D 8: a texture written, then bound by a state block applied by its 
                 ...record(slot('EndScene'), []),
             ]);
             await fillLevel(run, tex, `tex ${frame}`, 0, 191 + frame);
-            await run.call('commands', ()=>device.commands(new Uint8Array(records.buffer),
+            await run.call('commands', ()=>run.on.commands(device, new Uint8Array(records.buffer),
                 [vertices, indices]));
             await run.call('Present', ()=>device.Present(null, null, 0, null));
             await run.call('idle', ()=>device.idle());
@@ -4997,7 +5013,7 @@ const ringed = (version, seed, entries, turnings = 0, rounds = 0)=>async run=>{
         const lies = byteAt(run, at, words.length * 4);
         const records = new Uint8Array(run.on.memory.ram.buffer, lies, words.length * 4);
         new Int32Array(run.on.memory.ram.buffer, lies, words.length).set(words);
-        await run.call(`commands ${label}`, ()=>device.commands(records,
+        await run.call(`commands ${label}`, ()=>run.on.commands(device, records,
             commands.flatMap(one=>one.objects ?? [])));
     };
     await play([
@@ -5780,9 +5796,10 @@ test('a texture of the system\'s memory, which nothing samples, has none of the 
             {
                 await fillLevel(run, filled[frame % 2], 'picture', 0, frame + 1);
                 // By the ring, as a program's goes: the command names the texture.
-                await run.call('AddDirtyRect', ()=>device.commands(new Uint8Array(Uint32Array.of(
-                    commandSlot('Texture.AddDirtyRect'), 32, 0, 1, 0, 0, EDGE, EDGE).buffer),
-                [filled[frame % 2]]));
+                await run.call('AddDirtyRect', ()=>run.on.commands(device,
+                    new Uint8Array(Uint32Array.of(
+                        commandSlot('Texture.AddDirtyRect'), 32, 0, 1, 0, 0, EDGE, EDGE).buffer),
+                    [filled[frame % 2]]));
                 await run.call('UpdateTexture', ()=>device.UpdateTexture(filled[frame % 2], shown));
                 await run.call('BeginScene', ()=>device.BeginScene());
                 await drawQuad9(run, device, 'shown', shown, 0);
