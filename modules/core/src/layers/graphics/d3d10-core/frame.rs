@@ -68,6 +68,8 @@ impl Numbers {
 #[derive(Clone, Copy)]
 pub enum Grid {
     Of(Size),
+    /// As many as a buffer says at a byte of it.
+    At(Number, u32),
 }
 
 pub struct Clear {
@@ -360,6 +362,7 @@ impl Frame {
             }
             match grid {
                 Grid::Of(size) => commands.dispatch(size),
+                Grid::At(buffer, offset) => commands.dispatch_indirect(buffer, offset),
             }
             commands.end();
         });

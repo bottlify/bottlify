@@ -99,6 +99,9 @@ impl Device {
             buffer.laid.frame = 0;
             return;
         }
+        if buffer.known {
+            bytes.read(0, &mut buffer.kept[offset as usize..][..count as usize]);
+        }
         // A queue takes whole words. Past a buffer's end there is nobody's byte.
         let ends = offset + count == buffer.size;
         let whole = offset % 4 == 0 && (count % 4 == 0 || ends);
@@ -143,7 +146,7 @@ impl Device {
             return;
         }
         let gpu = buffer.gpu;
-        self.write(number);
+        self.write_unknown(number);
         self.frame.clear_buffer(gpu, offset, count);
     }
 
@@ -240,6 +243,13 @@ impl Device {
         }
     }
 
+    /// The GPU alone knows what a buffer holds from here on.
+    pub fn write_unknown(&mut self, number: u32) {
+        self.write(number);
+        if let Object::Buffer(buffer) = &mut self.objects[number as usize].object {
+            buffer.known = false;
+        }
+    }
     /// A buffer a command of the frame writes into.
     pub fn write(&mut self, number: u32) {
         if let Object::Buffer(buffer) = &mut self.objects[number as usize].object {
@@ -407,7 +417,7 @@ impl Device {
         self.touch(from);
         self.rename_indices(to);
         let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
-        (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
+        buffer.write_unknown(self.frame.number);
         let into = (buffer.gpu, offset);
         if whole {
             self.frame.copy_part(source, into, bytes.next_multiple_of(4));
@@ -437,7 +447,7 @@ impl Device {
             return;
         }
         let into = (buffer.gpu, offset);
-        self.write(to);
+        self.write_unknown(to);
         if offset % 4 == 0 {
             self.frame.copy_part((from, 0), into, 4);
         } else {
@@ -599,7 +609,7 @@ impl Device {
             return;
         }
         let (into, ends) = ((buffer.gpu, offset), offset + lines.row == buffer.size);
-        (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
+        buffer.write_unknown(self.frame.number);
         let staged = self.frame.fill(lines);
         if offset % 4 == 0 && (lines.row % 4 == 0 || ends) {
             self.frame.copy_part(staged, into, lines.row.next_multiple_of(4));

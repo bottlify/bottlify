@@ -19,6 +19,8 @@ import { WRITTEN_SPANS, unsentOf, writtenSpans } from '../webgpu/internal/change
 export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, RASTER: 5,
     SAMPLER: 6, BUFFER: 7, BUFFER_VIEW: 10,
     TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14, WRITTEN: 15 });
+/** Of a buffer's flags, beside D3D10_BIND_FLAG's: draws may have their counts in it. */
+export const HOLDS_COUNTS = 1 << 31;
 /** What a compute shader is bound, as `setCompute` names it. */
 export const COMPUTE = Object.freeze({ SHADER: 0, CONSTANTS: 1, VIEWS: 2, SAMPLERS: 3 });
 
@@ -341,6 +343,10 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         },
         /** @param {number} x @param {number} y @param {number} z */
         dispatch: (x, y, z)=>core.dispatch(x, y, z),
+        /** @param {number} buffer @param {number} offset */
+        dispatchIndirect: (buffer, offset)=>core.dispatch_indirect(buffer, offset),
+        /** @param {boolean} indexed @param {number} buffer @param {number} offset */
+        drawIndirect: (indexed, buffer, offset)=>core.draw_indirect(indexed, buffer, offset),
         /** All a view written through reaches, to four values. @param {number} view
          * @param {ArrayLike<number>} values @param {boolean} float */
         clearWritten(view, values, float){

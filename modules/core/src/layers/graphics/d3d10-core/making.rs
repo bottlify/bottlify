@@ -81,6 +81,8 @@ pub struct State<'a> {
     /// The test a pixel shader makes itself ahead of what it writes through views, and the samples of
     /// the depth it reads for it.
     pub early: Option<(&'static str, u32)>,
+    /// Its counts are the GPU's alone.
+    pub indirect: bool,
 }
 /// A geometry shader's stream, and the registers of a vertex.
 #[derive(Clone, Copy)]
@@ -103,6 +105,7 @@ pub struct Pipeline {
     pub streams: Vec<Stream>,
     /// The slots the vertex stage reads itself, and whether it is told the draw's first vertex.
     pub pulled: Vec<u32>,
+    pub instanced: Vec<bool>,
     pub based: bool,
 }
 
@@ -192,7 +195,7 @@ impl State<'_> {
             Some(drawn) => (drawn.program, 0),
             None => (self.vertex.program, self.layout),
         };
-        key.push(self.drawn.is_some() as u32);
+        key.push(self.drawn.is_some() as u32 | (self.indirect as u32) << 1);
         for number in [first, self.pixel.program, layout, self.blending, self.depth, self.raster] {
             key.push(self.objects[number as usize].serial);
         }
@@ -398,6 +401,7 @@ impl Pipelines {
                 instanced: of.instanced }).collect(),
             based: made.based,
             pulled: made.pulled,
+            instanced: made.instanced,
         })
     }
 }
@@ -421,7 +425,7 @@ fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
     Asked {
         elements,
         strides: state.streams.iter().map(|one| one.stride).collect(),
-        indirect: false,
+        indirect: state.indirect,
         targets: state.colours.iter().map(|one| {
             one.as_ref().map_or((None, 0), |one| (Some(named(one.format)), one.mask))
         }).collect(),

@@ -15,13 +15,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { D3D10_SRV_DIMENSION, D3D11_RESOURCE_MISC, DXGI_FORMAT } from '../d3d10/constants.js';
-import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
+import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    assemble, atomicIadd, cb, colouredVertexShader, dclConstantBuffer, dclGlobalFlags, dclInputPs,
-    dclOutput, dclResource,
-    dclResourceRaw, dclResourceStructured, dclTemps, dclThreadGroup, dclUavRaw, dclUavStructured,
+    add, assemble, atomicIadd, cb, colouredVertexShader, dclConstantBuffer, dclGlobalFlags,
+    dclInput, dclInputPs, dclInputSiv, dclOutput, dclOutputSiv, dclResource, dclResourceRaw,
+    dclResourceStructured, dclTemps, dclThreadGroup, dclUavRaw, dclUavStructured,
     dclUavTyped, immAtomicAlloc, ld, ldRaw, ldStructured, ldUavTyped, lu, mov, o, r, ret, storeRaw,
-    storeStructured, storeUavTyped, t, u, v, vThreadID,
+    storeStructured, storeUavTyped, t, u, utof, v, vThreadID,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { clearsAsSeen } from './drawn.fixture.js';
@@ -120,14 +120,18 @@ const BUFFERS = [
         count: 30, bytes: 16, flags: 0, bind: VERTICES },
     { misc: { MiscFlags11: 0, StructureByteStride: 0 }, format: F.R8G8B8A8_UNORM, first: 0,
         count: 128, bytes: 4, flags: 0 },
+    // Counts of draws and of runs, that shaders write and that the program does.
+    { misc: { MiscFlags11: D3D11_RESOURCE_MISC.DRAWINDIRECT_ARGS, StructureByteStride: 0 },
+        format: F.R32_UINT, first: 0, count: 64, bytes: 4, flags: 0 },
 ];
+const COUNTS = 5;
 /** What each compute shader has in its slots, by the places of the views: to read, and to write. */
 const [READ_BUFFERS, WRITTEN_BUFFERS] = [READ_VIEWS.length, WRITTEN_VIEWS.length];
 const SLOTS = [{ reads: [[], []], writes: [[WRITTEN_BUFFERS + 2], [], []] },
     { reads: [[READ_BUFFERS, READ_BUFFERS + 1], []], writes: [[], [WRITTEN_BUFFERS,
         WRITTEN_BUFFERS + 1], []], always: [1] },
     { reads: [[], [READ_BUFFERS + 3, READ_BUFFERS + 4]], writes: [[WRITTEN_BUFFERS + 3,
-        WRITTEN_BUFFERS + 4], [], []] },
+        WRITTEN_BUFFERS + 4, WRITTEN_BUFFERS + COUNTS], [], []] },
     { reads: [[1, 4, 5, 6, 7], []], writes: [[0, 5], [], []], always: [0] },
     { reads: [[], [READ_BUFFERS + 2]], writes: [[], [4], [3]], always: [1, 2] },
     { reads: [[], []], writes: [[0], [1, 2, 6], []], always: [0, 1] },
@@ -168,8 +172,19 @@ const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, 
     Format: F.R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: at * 16, InputSlotClass: 0,
     InstanceDataStepRate: 0 }));
 
-const came = { drawn: 0, early: 0, blind: 0, words: 0, runs: 0, clears: 0, draws: 0, texels: 0,
-    counts: 0, found: 0 };
+/** A vertex shader of the vertex's and the instance's numbers, and of a stream by instance. */
+const COUNTING = assemble({ kind: SHADER_KIND.VERTEX, inputs: [
+    { name: 'SV_VertexID', systemValue: SYSTEM_VALUE.VERTEX_ID, register: 0,
+        componentType: COMPONENT_TYPE.UINT }, { name: 'POSITION', register: 1 },
+    { name: 'COLOR', register: 2 }], outputs: [POSITION, { name: 'COLOR', register: 1 }],
+instructions: [dclInputSiv(v(0, 'x'), SYSTEM_VALUE.VERTEX_ID), dclInput(v(1)), dclInput(v(2)),
+    dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), dclTemps(1),
+    utof(r(0), v(0, 'xxxx')), add(o(0), r(0), v(1)), mov(o(1), v(2)), ret()] });
+const STEPPED = ELEMENTS.map((one, at)=>({ ...one, InputSlot: at, AlignedByteOffset: 0,
+    InputSlotClass: at, InstanceDataStepRate: at }));
+
+const came = { indirect: 0, drawn: 0, early: 0, blind: 0, words: 0, runs: 0, clears: 0, draws: 0,
+    texels: 0, counts: 0, found: 0 };
 
 /** The objects of a program, made alike on both sides.
  * @param {ReturnType<typeof diceOf>} dice @param {readonly Side[]} sides
@@ -213,6 +228,10 @@ function worldOf(dice, sides, numbered){
         number: both((side, number)=>side.bufferView(number, { ...one, of: buffers[at],
             raw: one.flags === 1 })) }))];
     const constants = bytes(64);
+    /** The program's own, small ones. */
+    const counts = new Uint8Array(Uint32Array.from({ length: 32 }, ()=>dice.roll(4)).buffer);
+    const known = both((side, at)=>side.buffer(at, counts, 0, { ...BUFFERS[COUNTS].misc }));
+    const indices = new Uint8Array(Uint16Array.from({ length: 64 }, ()=>dice.roll(6)).buffer);
     const depth = both((side, at)=>side.texture(at, 'depth', DEPTH));
     const staged = [{ of: buffers, desc: { ByteWidth: BYTES, BindFlags: 0 }, bytes: BYTES },
         ...['whole', 'cast', 'layers'].map(name=>({ of: [of({ of: name, desc: null }).of],
@@ -232,7 +251,11 @@ function worldOf(dice, sides, numbered){
             desc: null, whole: DEPTH })))[0],
         vertex: both((side, at)=>side.shader(at, colouredVertexShader(), false)),
         layout: both((side, at)=>side.layout(at, ELEMENTS, colouredVertexShader())),
-        constants: both((side, at)=>side.buffer(at, constants, 4)),
+        constants: both((side, at)=>side.buffer(at, constants, 4)), known,
+        indices: both((side, at)=>side.buffer(at, indices, 2)),
+        // One that reads what draw it is of, and a stream by instance.
+        counting: both((side, at)=>side.shader(at, COUNTING, false)),
+        stepped: both((side, at)=>side.layout(at, STEPPED, COUNTING)),
         targets: ['colour', 'cast'].map(name=>both((side, at)=>side.target(at, { ...of({ of: name,
             desc: { Format: F.R8G8B8A8_UNORM, ViewDimension: 4, MipSlice: 0 } }), depth: false }))),
         textureOf: (/** @type {string} */ name)=>of({ of: name, desc: null }).of };
@@ -292,7 +315,8 @@ function callsOf({ roll, once, pick }, world, both){
         },
         ()=>{
             const view = pick(world.written.filter(one=>'counts' in one && one.counts));
-            const [to, offset] = [pick([...world.buffers, world.staged[0].number]), 4 * roll(8)];
+            const offset = 4 * roll(8);
+            const to = once(3) ? world.known : pick([...world.buffers, world.staged[0].number]);
             both(side=>side.copyCount(to, offset, view.number));
             came.counts++;
         },
@@ -341,6 +365,35 @@ function callsOf({ roll, once, pick }, world, both){
                 right: 16, top: 0, bottom: 1, front: 0, back: 1 }));
             came.drawn++;
         }),
+        ...[0, 1, 2].map(()=>()=>{
+            // Counts known here, or what a shader or a copy left.
+            const from = once(2) ? world.known : world.buffers[COUNTS];
+            const at = 4 * roll(20);
+            came.indirect++;
+            if (once(3))
+            {
+                both(side=>side.dispatchIndirect(from, at));
+                return;
+            }
+            const [indexed, counting] = [once(2), once(2)];
+            play(record('OMSetRenderTargets', 1, 0, world.targets[0]),
+                record('PSSetShaderResources', 0, 1, 0), record('PSSetShader', world.pixel[0]),
+                record('VSSetShader', counting ? world.counting : world.vertex),
+                record('IASetInputLayout', counting ? world.stepped : world.layout),
+                record('IASetIndexBuffer', world.indices, F.R16_UINT, 0),
+                record('IASetVertexBuffers', 0, 2, world.buffers[3], world.buffers[3], 32, 16, 0,
+                    8));
+            both(side=>side.drawIndirect(indexed, from, at));
+            play(record('VSSetShader', world.vertex), record('IASetInputLayout', world.layout));
+        }),
+        ()=>{
+            const at = 4 * roll(16);
+            const counts = new Uint8Array(Uint32Array.of(3, 1, 0, 0).buffer);
+            both(side=>side.update(world.known, at, counts));
+        },
+        // From here the program does not know them.
+        ()=>once(2) && both(side=>side.copy(world.known, 0, [16, 0, 0], world.buffers[2], 0, {
+            left: 0, right: 64, top: 0, bottom: 1, front: 0, back: 1 })),
         ()=>play(record('ClearDepthStencilView', world.over, 1, bits(roll(3) / 2), 0)),
         ()=>{
             const at = roll(2);
@@ -409,7 +462,7 @@ test('what shaders write is there for what reads it, alike on both', async()=>{
 test('the programs wrote, and what they wrote was read', ()=>{
     for (const [what, times] of Object.entries(came))
     {
-        assert.ok(times > ROUNDS / 4, `${what}: ${times}`);
+        assert.ok(times > ROUNDS / 5, `${what}: ${times}`);
     }
 });
 

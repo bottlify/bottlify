@@ -228,9 +228,7 @@ export function watchDraws(gpu, nameOf){
         const compute = encoder.beginComputePass;
         encoder.beginComputePass = (/** @type {any} */ asked)=>{
             const pass = compute(asked);
-            const dispatch = pass.dispatchWorkgroups;
-            pass.dispatchWorkgroups = (/** @type {number[]} */ ...grid)=>{
-                dispatch(...grid);
+            const told = ()=>{
                 const call = gpu.calls.at(-1);
                 copiesBytes(call) && encoder.deferred.push(()=>
                     copyBytes(call, buffer=>buffer.bytes));
@@ -245,6 +243,14 @@ export function watchDraws(gpu, nameOf){
                     });
                 }
             };
+            for (const name of ['dispatchWorkgroups', 'dispatchWorkgroupsIndirect'])
+            {
+                const dispatch = pass[name];
+                pass[name] = (/** @type {any[]} */ ...args)=>{
+                    dispatch(...args);
+                    told();
+                };
+            }
             return pass;
         };
         return encoder;
@@ -302,6 +308,8 @@ export function watchDraws(gpu, nameOf){
  * @param {(() => void)[]} late  what is to be said once the submit is made
  */
 function readCalls(calls, bytesOf, viewed, sampled, made, late){
+    /** The buffers copied into, whose words are known here. */
+    const copied = new Set();
     /** @type {any[]} */
     const said = [];
     /** A colour attachment, by what it is a view of. @param {any} one */
@@ -438,6 +446,11 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
         });
         return one;
     };
+    /** So many words at a byte of a buffer. @param {any} of @param {number} count */
+    const wordsAt = ({ buffer, offset }, count)=>{
+        const bytes = bytesOf(buffer).slice(offset, offset + count * 4);
+        return [...new Uint32Array(bytes.buffer)];
+    };
     /** What a call's shaders leave in buffers. @param {any} call */
     const left = call=>{
         leaves(call, bytesOf);
@@ -445,7 +458,8 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
     };
     /** A compute shader of the program's: all it is given, and then what it leaves. */
     const runOf = (/** @type {any} */ call)=>{
-        const { grid, pipeline, bound: groups } = call;
+        const { pipeline, bound: groups, indirect } = call;
+        const grid = indirect ? wordsAt(indirect, 3) : call.grid;
         /** @type {any} */
         const one = { dispatch: [...grid, 1, 1].slice(0, 3), targets: [],
             code: textHash(entryOf(pipeline.descriptor.compute.module.descriptor.code)),
@@ -467,6 +481,7 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
         {
             case 'copyBufferToBuffer':
                 made.delete(call.destination);
+                copied.add(call.destination);
                 bytesOf(call.destination).set(bytesOf(call.source).slice(call.sourceOffset,
                     call.sourceOffset + call.size), call.destinationOffset);
                 break;
@@ -551,7 +566,9 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
             case 'drawIndirect':
             case 'drawIndexedIndirect':
                 // Each draw's counts may lie apart: where of them its stream's do is said.
-                draw([call.op.length, call.offset % COUNTS], [], 0, 0);
+                // Those a pass made are not known here, and where they lie is the renderer's own.
+                draw([call.op.length, ...copied.has(call.buffer) ? wordsAt(call, call.op
+                    === 'drawIndirect' ? 4 : 5) : [call.offset % COUNTS]], [], 0, 0);
                 call.turn && left(call);
                 break;
             case 'drawIndexed': {
