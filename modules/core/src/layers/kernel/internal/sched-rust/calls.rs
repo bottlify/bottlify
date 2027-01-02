@@ -30,8 +30,10 @@ const THREAD: u32 = 0;
 const TRAP: u32 = 1;
 const ANSWER: u32 = 2;
 const ARGUMENTS: u32 = 4;
-/// Past them, the row by which its thread may sleep where it is, 0 for none.
-const SLEEPER: u32 = 10;
+/// Past them, the row by which its thread may sleep where it is, 0 for none; and the handles of a
+/// set, which lie in the program's memory and are read by the executor.
+const SLEEPER: u32 = 12;
+const SET: u32 = 13;
 
 /// Handles with a word of their own; the word past them says something is posted.
 const HANDLE_WORDS: u32 = 0x4000;
@@ -136,11 +138,19 @@ unsafe fn mutex_released(ring: u32, tables: u32, call: u32) -> bool {
     taken
 }
 
-/// WaitForSingleObject of what cannot be had now. With something posted it is the process's, which
-/// does that first.
-unsafe fn falls_asleep(ring: u32, tables: u32, call: u32) -> bool {
-    let (sleeper, ms) = (get(call + SLEEPER), argument(call, 1));
-    sleeper != 0 && ms != 0 && !posts::waiting(ring) && sleeps::falls(tables, sleeper, argument(call, 0))
+/// WaitForSingleObject, and WaitForMultipleObjects of a few, of what cannot be had now. With
+/// something posted it is the process's, which does that first.
+unsafe fn falls_asleep(ring: u32, tables: u32, call: u32, set: bool) -> bool {
+    let sleeper = get(call + SLEEPER);
+    let (handles, count, all, ms) = if set {
+        (call + SET, argument(call, 0), argument(call, 2) != 0, argument(call, 3))
+    } else {
+        (call + ARGUMENTS, 1, false, argument(call, 1))
+    };
+    sleeper != 0
+        && ms != 0
+        && !posts::waiting(ring)
+        && sleeps::falls(tables, sleeper, handles, count, all)
 }
 
 /// The call at `call`, by the table beside `ring`.
@@ -152,10 +162,12 @@ pub unsafe extern "C" fn answers(ring: u32, call: u32) -> i32 {
         if shared(row + KEY).load(SeqCst) != key {
             continue;
         }
-        if get(row + WHAT) == posts::WAIT {
-            return if falls_asleep(ring, tables, call) { ASLEEP } else { ASKED };
+        let what = get(row + WHAT);
+        if what == posts::WAIT || what == posts::WAIT_SET {
+            let asleep = falls_asleep(ring, tables, call, what == posts::WAIT_SET);
+            return if asleep { ASLEEP } else { ASKED };
         }
-        let answered = match get(row + WHAT) {
+        let answered = match what {
             posts::EVENT => event_set(ring, tables, call),
             posts::SEMAPHORE => semaphore_released(ring, tables, call),
             posts::MUTEX => mutex_released(ring, tables, call),

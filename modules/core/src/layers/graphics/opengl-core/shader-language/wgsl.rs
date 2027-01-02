@@ -277,7 +277,16 @@ pub(super) fn number(value: f64) -> String {
         Some(rest) => ("-", rest),
         None => ("", mantissa),
     };
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let mut digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    // Halfway between two as short, JavaScript takes the even one.
+    let exact: String = format!("{:.40e}", value.abs()).chars().filter(char::is_ascii_digit).collect();
+    if let Some((kept, rest)) = exact.split_at_checked(digits.len()) {
+        let half = rest.starts_with('5') && rest[1..41 - digits.len()].bytes().all(|c| c == b'0');
+        let even = kept.ends_with(['0', '2', '4', '6', '8']);
+        if half && even && format!("{}.{}e{power}", &kept[..1], &kept[1..]).parse() == Ok(value.abs()) {
+            digits = kept.into();
+        }
+    }
     let count = digits.len() as i32;
     let zeros = |n: i32| "0".repeat(n.max(0) as usize);
     if !(-7..21).contains(&power) {
