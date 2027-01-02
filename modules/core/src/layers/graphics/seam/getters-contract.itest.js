@@ -58,6 +58,7 @@ import {
 } from '../d3d9/interfaces.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
+import { valuesInCrate } from '../d3d9/values-in-crate.js';
 import { lendPlay, lendTally } from '../remote/lend-tally.js';
 import { loopbackDirect3D } from '../remote/loopback.js';
 import { spaceLending } from '../remote/lending.fixture.js';
@@ -140,11 +141,16 @@ const hex = value=>(value >>> 0).toString(16).padStart(8, '0');
  * @property {boolean} nine  whether this is Direct3D 9
  */
 
+/** Where every machine's device keeps what it is set to: none of them is let go of. */
+const valuesRun = await createMemory({ memory: { hot: 1 << 30 } });
+
 /** @type {Version} */
 const D3D9 = {
     dll: 'D3D9.dll',
     entry: 'Direct3DCreate9',
-    factory: createDirect3D9,
+    // What it is set to is kept as a program's is.
+    factory: (/** @type {any} */ options)=>createDirect3D9({
+        direct3dValues: valuesInCrate(valuesRun), ...options }),
     slots: {
         root: IDIRECT3D9_SLOTS, device: IDIRECT3DDEVICE9_SLOTS, surface: IDIRECT3DSURFACE9_SLOTS,
         texture: IDIRECT3DTEXTURE9_SLOTS, block: IDIRECT3DSTATEBLOCK9_SLOTS,

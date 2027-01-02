@@ -40,7 +40,8 @@ const NO_DECLARATION = Object.freeze({ declaration: null, fvf: 0 });
  */
 /** @typedef {ReturnType<typeof import('./values-in-script.js').createValuesInScript>['methods']}
  *     ValueMethods */
-/** @typedef {StatesOf & { pastHardware: () => void }} ValuesOf  `pastHardware` says that a vertex
+/** @typedef {StatesOf & { pastHardware: () => void,
+ *     viewportRefused: (value: any) => void }} ValuesOf  `pastHardware` says that a vertex
  *     constant past the hardware's was refused */
 /**
  * @typedef {Object} Values  who keeps what is set and is no object: numbers, matrices, lights
@@ -109,6 +110,11 @@ export function createStates(of){
     /** What of a block being recorded is a binding. @type {BoundRecord | null} */
     let recording = null;
     const values = of.values({ ...of,
+        // Which rectangle: a program that keeps asking draws nowhere.
+        viewportRefused: value=>report(
+            `viewport:${value?.X},${value?.Y},${value?.Width},${value?.Height}`,
+            `SetViewport refused X=${value?.X} Y=${value?.Y} Width=${value?.Width} Height=${
+                value?.Height}`),
         pastHardware: ()=>of.software && report('swvp-constants', 'vertex shader constants past'
             + ' the hardware\'s were set on a software-processing device, which has 8192 on'
             + ' Windows: refused (decision A86)') });

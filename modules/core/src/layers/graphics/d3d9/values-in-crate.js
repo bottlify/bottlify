@@ -319,9 +319,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             }
             if (hr !== D3D_OK)
             {
-                // Which rectangle: a program that keeps asking draws nowhere.
-                const said = `${value?.X},${value?.Y},${value?.Width},${value?.Height}`;
-                of.report(`viewport:${said}`, `SetViewport refused X,Y,Width,Height=${said}`);
+                of.viewportRefused(value);
             }
             else if (noted)
             {

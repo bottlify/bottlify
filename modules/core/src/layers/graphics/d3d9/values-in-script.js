@@ -1087,10 +1087,7 @@ export function createValuesInScript(of){
             // Direct3D 8 refuses the same rectangle; this version takes it.
             if (!value || !(value.Width > 0) || !(value.Height > 0) || value.X < 0 || value.Y < 0)
             {
-                // Which rectangle: a program that keeps asking draws nowhere.
-                of.report(`viewport:${value?.X},${value?.Y},${value?.Width},${value?.Height}`,
-                    `SetViewport refused X=${value?.X} Y=${value?.Y} Width=${value?.Width} Height=${
-                        value?.Height}`);
+                of.viewportRefused(value);
                 return D3DERR_INVALIDCALL;
             }
             // The same rectangle again keeps the object a renderer names the
