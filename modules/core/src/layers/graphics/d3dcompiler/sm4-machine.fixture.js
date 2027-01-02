@@ -38,6 +38,9 @@ const TRUE = 0xffffffff;
 /**
  * @typedef {Object} MachineEnv
  * @property {Map<number, number[]>} [inputs]     v# as four dwords.
+ * @property {Map<number, number[]>[]} [vertices]   A geometry shader's, each a vertex's v#.
+ * @property {number} [primitive]   SV_PrimitiveID.
+ * @property {number} [instance]   SV_GSInstanceID.
  * @property {Map<number, Uint32Array>} [buffers]  cb# as dwords.
  * @property {(op: string, resource: number, sampler: number | null, args: number[][],
  *     offset: number[]) => number[]} [texture]   Four dwords.
@@ -52,6 +55,8 @@ const TRUE = 0xffffffff;
  * @property {number | undefined} depth
  * @property {boolean} killed
  * @property {number} steps
+ * @property {(Map<number, number[]> | null)[]} stream   The vertices a geometry shader appended,
+ *     null where a strip ends.
  */
 
 /** The kind of the operands of each opcode: how its modifiers read. */
@@ -94,6 +99,8 @@ export function runSm4(bytes, env){
     /** @type {number | undefined} */
     let depth;
     let killed = false;
+    /** @type {(Map<number, number[]> | null)[]} */
+    const stream = [];
 
     /**
      * The four dwords an operand names, swizzled and modified.
@@ -115,7 +122,9 @@ export function runSm4(bytes, env){
                 break;
             }
             case OPERAND.INPUT: {
-                const reg = env.inputs?.get(op.indices[0].value);
+                const place = op.indices.at(-1)?.value ?? 0;
+                const reg = (op.indices.length > 1 ? env.vertices?.[op.indices[0].value]
+                    : env.inputs)?.get(place);
                 if (!reg)
                 {
                     throw new Error(`v${op.indices[0].value} has no value`);
@@ -123,6 +132,12 @@ export function runSm4(bytes, env){
                 raw = reg.slice(0, 4);
                 break;
             }
+            case OPERAND.INPUT_PRIMITIVE_ID:
+                raw = new Array(4).fill(env.primitive);
+                break;
+            case OPERAND.INPUT_GS_INSTANCE_ID:
+                raw = new Array(4).fill(env.instance);
+                break;
             case OPERAND.CONSTANT_BUFFER: {
                 const [slot, row] = op.indices;
                 let at = row.value;
@@ -171,7 +186,8 @@ export function runSm4(bytes, env){
         return lanes;
     };
 
-    /** Throws on a lane read before it was written. @param {number[]} lanes @param {number[]} used */
+    /** Throws on a lane read before it was written: of the bits, for a float may be NaN.
+     * @param {number[]} lanes @param {number[]} used */
     const defined = (lanes, used)=>{
         for (const c of used)
         {
@@ -288,8 +304,8 @@ export function runSm4(bytes, env){
         const ops = ins.operands;
         /** @param {number} i */
         const src = i=>read(ops[i], integer);
-        /** @param {number} i */
-        const f = i=>src(i).map(asFloat);
+        /** @param {number} i @param {number[]} [lanes]  those that must hold something */
+        const f = (i, lanes = used)=>defined(src(i), lanes).map(asFloat);
         /** @param {number} i */
         const u = i=>src(i).map(x=>x >>> 0);
         /** @param {number} i */
@@ -302,7 +318,7 @@ export function runSm4(bytes, env){
         const putU = values=>write(dest, values.map(x=>x >>> 0), false);
         /** @param {(...x: number[]) => number} fn @param {number} n */
         const floats = (fn, n)=>{
-            const args = Array.from({ length: n }, (_, i)=>defined(f(i + 1), used));
+            const args = Array.from({ length: n }, (_, i)=>f(i + 1));
             putF([0, 1, 2, 3].map(c=>fn(...args.map(a=>a[c]))));
         };
         /** @param {(...x: number[]) => number} fn @param {number} n @param {boolean} signed */
@@ -313,8 +329,8 @@ export function runSm4(bytes, env){
         };
         /** @param {(a: number, b: number) => boolean} fn */
         const compareF = fn=>{
-            const a = defined(f(1), used);
-            const b = defined(f(2), used);
+            const a = f(1);
+            const b = f(2);
             putU([0, 1, 2, 3].map(c=>(fn(a[c], b[c]) ? TRUE : 0)));
         };
         /** @param {(a: number, b: number) => boolean} fn @param {boolean} signed */
@@ -325,8 +341,8 @@ export function runSm4(bytes, env){
         };
         /** @param {number} n */
         const dot = n=>{
-            const a = defined(f(1), [0, 1, 2, 3].slice(0, n));
-            const b = defined(f(2), [0, 1, 2, 3].slice(0, n));
+            const a = f(1, [0, 1, 2, 3].slice(0, n));
+            const b = f(2, [0, 1, 2, 3].slice(0, n));
             let acc = 0;
             for (let c = 0; c < n; c++)
             {
@@ -380,15 +396,14 @@ export function runSm4(bytes, env){
             case OPCODE.RSQ: floats(a=>1 / Math.sqrt(a), 1); break;
             case OPCODE.SQRT: floats(Math.sqrt, 1); break;
             case OPCODE.SINCOS: {
-                const x = f(2);
                 if (ops[0].type !== OPERAND.NULL)
                 {
-                    write(ops[0], defined(x, maskOf(ops[0])).map(v=>asBits(f32(Math.sin(v)))),
+                    write(ops[0], f(2, maskOf(ops[0])).map(v=>asBits(f32(Math.sin(v)))),
                         ins.saturate);
                 }
                 if (ops[1].type !== OPERAND.NULL)
                 {
-                    write(ops[1], defined(x, maskOf(ops[1])).map(v=>asBits(f32(Math.cos(v)))),
+                    write(ops[1], f(2, maskOf(ops[1])).map(v=>asBits(f32(Math.cos(v)))),
                         ins.saturate);
                 }
                 break;
@@ -423,8 +438,8 @@ export function runSm4(bytes, env){
             case OPCODE.NOT: ints(a=>~a, 1, false); break;
             case OPCODE.ITOF: { const a = defined(s(1), used); putF(a.map(x=>x)); break; }
             case OPCODE.UTOF: { const a = defined(u(1), used); putF(a.map(x=>x)); break; }
-            case OPCODE.FTOI: { const a = defined(f(1), used); putU(a.map(ftoi)); break; }
-            case OPCODE.FTOU: { const a = defined(f(1), used); putU(a.map(ftou)); break; }
+            case OPCODE.FTOI: { const a = f(1); putU(a.map(ftoi)); break; }
+            case OPCODE.FTOU: { const a = f(1); putU(a.map(ftou)); break; }
             case OPCODE.IMUL:
             case OPCODE.UMUL: {
                 const signed = op === OPCODE.IMUL;
@@ -519,6 +534,16 @@ export function runSm4(bytes, env){
             }
             case OPCODE.ELSE: pc = /** @type {number} */ (match.get(pc)); break;
             case OPCODE.ENDIF: break;
+            case OPCODE.EMIT:
+            case OPCODE.EMIT_STREAM:
+                // What the outputs held is the vertex's alone: the next writes its own.
+                stream.push(new Map(outputs));
+                outputs.clear();
+                break;
+            case OPCODE.CUT:
+            case OPCODE.CUT_STREAM: stream.push(null); break;
+            case OPCODE.DCL_STREAM:
+            case OPCODE.DCL_GS_INSTANCE_COUNT: break;
             case OPCODE.RET: pc = code.length; break;
             default:
                 if (op >= OPCODE.DCL_RESOURCE && op <= OPCODE.DCL_GLOBAL_FLAGS)
@@ -554,5 +579,5 @@ export function runSm4(bytes, env){
                 }
         }
     }
-    return { outputs, depth, killed, steps };
+    return { outputs, depth, killed, steps, stream };
 }
