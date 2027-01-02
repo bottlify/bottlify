@@ -71,7 +71,7 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing, pointThread } from '../seam/shadow.js';
 import { COMMAND_SLACK, DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DEBUG_CALLBACK, GL_NO_ERROR_KEPT,
-    GL_DOUBT, GL_POINTERS, GL_PROOFS, GL_RECORD_BYTES, GL_REPEATS, SHADOW
+    GL_DOUBT, GL_POINTERS, GL_PROOFS, GL_READER, GL_RECORD_BYTES, GL_REPEATS, SHADOW
 } from '../seam/block.js';
 import { verifyWords } from './block-words.js';
 import { keepStore } from '../seam/routines/proof.js';
@@ -495,6 +495,7 @@ const LIST_TYPES = new Map([
  * @typedef {Object} OpenglServices
  * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
+ * @property {() => WebAssembly.Memory | null} [ringMemory]  the memory the RAM is a part of
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM, or -1 (the frame table's place)
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0
@@ -890,7 +891,7 @@ export function createOpengl(services){
             block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
             slack: GL_RECORD_BYTES + COMMAND_SLACK,
             shared: services.sharedMemory, placedRun: services.placedRun,
-            unpinRun: services.unpinRun,
+            unpinRun: services.unpinRun, ringMemory: services.ringMemory, marks: GL_READER,
             take: records=>{
                 // With no doubt no call of the run is an error: those whose effect is known
                 // here by other means are the drawing side's alone.

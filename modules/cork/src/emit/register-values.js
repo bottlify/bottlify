@@ -306,6 +306,27 @@ export function effect(ins, values, forward = false, word = 4){
     }
 }
 
+/** What writes its first operand and no register else, every set and cmov beside. */
+const FIRST_ALONE = new Set([...INT_RW, ...INT_PURE, 'mov', 'movzx', 'movsx', 'movsxd', 'lea',
+    'bsf', 'bsr', 'bswap', 'imul']);
+
+/**
+ * Whether an instruction is known to leave a register as it was. Of few operations, and the same
+ * in both emitters (`plan.rs`): of any other the answer is no.
+ *
+ * @param {import('../decode/decoder.js').Instruction} ins @param {number} r  not the stack's
+ */
+export function leavesAlone({ op, operands }, r){
+    if (op === 'push')
+    {
+        return true;
+    }
+    const dst = operands[0];
+    return (FIRST_ALONE.has(op) ? op !== 'imul' || operands.length > 1
+        : op.startsWith('set') || op.startsWith('cmov'))
+        && (dst?.kind !== 'reg' || dst.reg !== r || INT_PURE.has(op));
+}
+
 /** Of a few instructions looked at (`registersChanged`). */
 const CHANGED = new RegisterValues();
 

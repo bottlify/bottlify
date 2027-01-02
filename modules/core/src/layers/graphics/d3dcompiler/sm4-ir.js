@@ -88,7 +88,7 @@
  *   | { kind: 'imm', values: number[], t: 'f' | 'i' | 'u' | 'b' }
  *   | { kind: 'cb', buffer: ConstantBuffer, variable: CbVariable | null, row: number,
  *       rel?: Src | null, swz: number[], neg?: boolean, abs?: boolean }
- *   | { kind: 'input', input: Input, swz: number[], neg?: boolean, abs?: boolean }
+ *   | { kind: 'input', input: Input, vertex?: number, swz: number[], neg?: boolean, abs?: boolean }
  *   | { kind: 'resource', resource: Resource, element: number }
  *   | { kind: 'sampler', sampler: SamplerBinding, element: number }} Src
  */
@@ -120,6 +120,8 @@
  * @property {'f' | 'i' | 'u'} kind
  * @property {number} sv         D3D_NAME of a system value, 0 for none.
  * @property {'linear' | 'constant' | 'noperspective'} interpolation
+ * @property {number} [operand]   The D3D10_SB_OPERAND_TYPE of one that is no v#: a geometry
+ *     shader's primitive or instance.
  * @property {number} [used]     Components read; filled by the back end.
  * @property {number} [reg]
  */
@@ -160,12 +162,23 @@
  * @property {Resource[]} resources
  * @property {SamplerBinding[]} samplers
  * @property {number} vregCount
+ * @property {Geometry | null} [geometry]   A geometry shader's.
+ */
+
+/**
+ * @typedef {Object} Geometry
+ * @property {number} vertices    Of a primitive it is given.
+ * @property {number} primitive   D3D10_SB_PRIMITIVE.
+ * @property {number} topology    D3D10_SB_PRIMITIVE_TOPOLOGY of what it makes.
+ * @property {number} most        The vertices it may append.
+ * @property {number} instances
  */
 
 /** The shader models this compiler writes, by profile name. */
 const PROFILES = Object.freeze({
     vs_4_0: ['vs', 4, 0], vs_4_1: ['vs', 4, 1], ps_4_0: ['ps', 4, 0], ps_4_1: ['ps', 4, 1],
     gs_4_0: ['gs', 4, 0], gs_4_1: ['gs', 4, 1], vs_5_0: ['vs', 5, 0], ps_5_0: ['ps', 5, 0],
+    gs_5_0: ['gs', 5, 0], cs_4_0: ['cs', 4, 0], cs_4_1: ['cs', 4, 1], cs_5_0: ['cs', 5, 0],
     // The feature level 9 profiles write model 4 code for a lesser device.
     vs_4_0_level_9_1: ['vs', 4, 0], vs_4_0_level_9_3: ['vs', 4, 0],
     ps_4_0_level_9_1: ['ps', 4, 0], ps_4_0_level_9_3: ['ps', 4, 0],

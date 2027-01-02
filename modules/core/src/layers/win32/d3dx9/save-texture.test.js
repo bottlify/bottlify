@@ -10,7 +10,9 @@ import { createTextureSaver } from './save-texture.js';
 import { writeBmp, writeDds } from './save-texture.fixture.js';
 import { deviceRig } from './device.fixture.js';
 import { readImage } from './images.js';
-import { FMT, decodeTexels, layoutOf } from './pixels.js';
+import { FMT, layoutOf } from './formats.js';
+import { decodeTexels } from './reference/pixels.js';
+import { texelsOf } from '../images-rust/texels.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { createD3dxFunctions } from './functions.js';
@@ -258,6 +260,9 @@ test('a bitmap converts one pitched pixel or block row at a time, including its 
     Object.assign(r.host.guest, { run });
     const width = 7;
     const height = 5;
+    // What the run's texels keep for its life: their command.
+    texelsOf(run);
+    const kept = run.count();
     for (const format of [FMT.R5G6B5, FMT.A8R8G8B8, FMT.DXT1, FMT.DXT5])
     {
         const texture = r.texture(width, height, 1, 0, format, 1);
@@ -276,8 +281,9 @@ test('a bitmap converts one pitched pixel or block row at a time, including its 
         const expected = writeBmp(decodeTexels(format, encoded, width, height), width, height,
             format === FMT.A8R8G8B8 || format === FMT.DXT5);
         assert.deepEqual(given.pop(), expected);
-        assert.equal(run.count(), 0);
+        assert.equal(run.count(), kept);
     }
+    texelsOf(run).dispose();
     run.close();
 });
 

@@ -6,8 +6,8 @@
 
 import { roomDenied } from '../../../system/byte-range.js';
 import { asyncImageWork } from '../common/image-work.js';
-import { visitRecords } from '../../../system/byte-source.js';
-import { FMT, layoutOf, levelDecoder } from './pixels.js';
+import { FMT, layoutOf } from './formats.js';
+import { texelsOf } from '../images-rust/texels.js';
 
 /** @typedef {import('../common/image-work.js').Work} Work */
 /** @typedef {import('../common/guest.js').Guest} Guest */
@@ -79,19 +79,19 @@ export function readLevel(guest, work, bits, pitch, { format, width, height }, c
         return readRows(guest, bits, pitch, layout, work.allocate(rows * rowBytes));
     }
     const pixels = work.allocate(width * height * 4);
-    const { size, take } = levelDecoder(format, width, height, pixels);
-    if (pitch === rowBytes)
+    const level = { format, width, height };
+    const to = { format: FMT.A8R8G8B8, width, height };
+    const length = pitch * (rows - 1) + rowBytes;
+    const there = pitch >= rowBytes ? guest.contiguous(bits, length) : null;
+    const texels = texelsOf(guest.run);
+    if (there)
     {
-        visitRecords(guest.foldBytes, bits, rows * rowBytes / size, size, take);
+        return texels.transfer(there, level, pitch, pixels, to, width * 4);
     }
-    else
-    {
-        const across = rowBytes / size;
-        for (let row = 0; row < rows; row++)
-        {
-            visitRecords(guest.foldBytes, bits + row * pitch, across, size,
-                (part, first)=>take(part, first + row * across));
-        }
-    }
+    // Its pages lie apart, or its rows run upwards: packed first.
+    const mark = work.head;
+    const packed = readRows(guest, bits, pitch, layout, work.allocate(rows * rowBytes));
+    texels.transfer(packed, level, rowBytes, pixels, to, width * 4);
+    work.rewind(mark);
     return pixels;
 }

@@ -230,8 +230,11 @@ export function engineContractProblem(engineModule, url){
  *     regions because another executor runs it so; 0 cuts all. Default 10 MiB.
  * @property {number} [sharedModulePart]  The part of such a module an executor is charged where
  *     another pays for it: one in so many. Default 3.
- * @property {number} [hotDecay]  Instructions a host retires between two halvings of every
- *     hot count, which makes a count a rate (0: counts only grow). Default 134217728.
+ * @property {number} [hotDecay]  Instructions a host retires, or with `warmCode` interprets,
+ *     between two halvings of every hot count, which makes a count a rate (0: counts only grow).
+ *     Default 134217728.
+ * @property {boolean} [warmCode]  Code a program comes to a few times a frame is translated, for
+ *     the memory it takes. Default false.
  * @property {number} [maxRegionBlocks]  Default 128.
  * @property {number} [hashSlots]  The entry hash's slots, a power of two: a block start
  *     past three quarters of them is reached from translated code only through the host.
@@ -570,6 +573,9 @@ export function engineContractProblem(engineModule, url){
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not
  * @property {SliceEnds} sliceEnds  how the last slices ended, whoever ran them
+ * @property {Float64Array} clock  as a slice read it last, and till when slices are made one after
+ *     another, in milliseconds
+ * @property {Int32Array} slices  what the host and wasm tell each other of slices (`Slices`)
  * @property {() => any} module  its exports, which the runtime's tables are kept by (`mapIn`)
  * @property {(range?: number, interrupt?: number, runsFrom?: number) => RegionTurns | null}
  *     [turnsOf]  turns of translated regions (`wasmRuntime`), null where the module has none;

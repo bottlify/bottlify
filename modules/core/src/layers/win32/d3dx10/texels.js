@@ -24,7 +24,8 @@
  * piecewise sRGB one.
  */
 
-import { FMT, decodeTexels, encodeTexels } from '../d3dx9/pixels.js';
+import { FMT } from '../d3dx9/formats.js';
+import { texelsOf } from '../images-rust/texels.js';
 import { decodeAlphaBlock, encodeAlphaBlock } from '../../media/internal/s3tc.js';
 import { fromHalf, toHalf } from '../../../system/floats.js';
 
@@ -174,11 +175,12 @@ const quantise = (value, max)=>Math.floor(Math.min(1, Math.max(0, Number.isNaN(v
 /**
  * A level read into red, green, blue, alpha a texel.
  *
+ * @param {import('../images-rust/commands.js').Run | undefined} run
  * @param {number} format @param {Uint8Array} data
  * @param {number} width @param {number} height @param {number} [depth]
  * @returns {Float32Array}
  */
-export function decodeLevel(format, data, width, height, depth = 1){
+export function decodeLevel(run, format, data, width, height, depth = 1){
     const texels = width * height * depth;
     const out = new Float32Array(texels * 4);
     const blocks = BLOCKS.get(format);
@@ -192,7 +194,7 @@ export function decodeLevel(format, data, width, height, depth = 1){
             const plane = width * height;
             if (blocks !== undefined)
             {
-                const bgra = decodeTexels(blocks, part, width, height);
+                const bgra = texelsOf(run).decode(blocks, part, width, height);
                 for (let t = 0; t < plane; t++)
                 {
                     const o = (z * plane + t) * 4;
@@ -250,11 +252,12 @@ export function decodeLevel(format, data, width, height, depth = 1){
 /**
  * Red, green, blue, alpha a texel written as a level of a format.
  *
+ * @param {import('../images-rust/commands.js').Run | undefined} run
  * @param {number} format @param {Float32Array} rgba
  * @param {number} width @param {number} height @param {number} [depth]
  * @returns {Uint8Array}
  */
-export function encodeLevel(format, rgba, width, height, depth = 1){
+export function encodeLevel(run, format, rgba, width, height, depth = 1){
     const texels = width * height * depth;
     const blocks = BLOCKS.get(format);
     const channels = CHANNEL_BLOCKS.get(format);
@@ -276,7 +279,7 @@ export function encodeLevel(format, rgba, width, height, depth = 1){
                     bgra[t * 4 + 2] = quantise(rgba[o], 255);
                     bgra[t * 4 + 3] = quantise(rgba[o + 3], 255);
                 }
-                parts.push(encodeTexels(blocks, bgra, width, height));
+                parts.push(texelsOf(run).encode(blocks, bgra, width, height));
                 continue;
             }
             const n = /** @type {number} */ (channels);

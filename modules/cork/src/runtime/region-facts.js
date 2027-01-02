@@ -134,6 +134,25 @@ export function createRegionFacts(run){
             const at = facts & PAGE_MASK;
             return spansOf(wordsAt(facts), at, at + HEADER);
         },
+        /** Its closed starts and then its blocks, each a start and an end as it is kept (`endAt`),
+         * written to `into` from `to` on: where they end. The blocks are the last `2 * blocks`.
+         * @param {number} facts @param {Uint32Array} into @param {number} to */
+        copyParts(facts, into, to){
+            const words = wordsAt(facts);
+            const at = facts & PAGE_MASK;
+            const closed = labelsAt(words, at) + 2 * words[at + LABELS];
+            for (let i = 0; i < words[at + CLOSED]; i++)
+            {
+                into[to++] = words[closed + i];
+            }
+            for (let i = 0; i < 2 * words[at + BLOCKS]; i++)
+            {
+                into[to++] = words[at + HEADER + i];
+            }
+            return to;
+        },
+        /** How many of its blocks have no entry. @param {number} facts */
+        closedCount: facts=>wordsAt(facts)[(facts & PAGE_MASK) + CLOSED],
         /** The guest bytes in its blocks, those in two of them twice. @param {number} facts */
         guestBytes(facts){
             const words = wordsAt(facts);

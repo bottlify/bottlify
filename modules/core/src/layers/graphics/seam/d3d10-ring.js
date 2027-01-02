@@ -54,8 +54,8 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * @property {import('../remote/read-back.js').Outside} [outsideFrames]  the memory layer's
  * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
- * @property {(address: number, length: number) => number} [placedRun]  where a span
- *     lies whole in the shared RAM, or -1 (the frame table's place)
+ * @property {() => WebAssembly.Memory | null} [ringMemory]  the memory the RAM is a part of
+ * @property {(address: number, length: number) => number} [placedRun]  where one lies, or -1
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM shared, from address 0
  */
 
@@ -133,7 +133,7 @@ export function createDeviceRing(deps){
         bytes: ringBytes,
         guest: guest,
         shared: memory.sharedMemory, placedRun: memory.placedRun,
-        unpinRun: memory.unpinRun,
+        unpinRun: memory.unpinRun, ringMemory: memory.ringMemory, marks: SHADOW.READER,
         take: records=>device.commands(records,
             D3D10_COMMANDS.commandObjects(records, objectAt, noteUnmap, runObjects)),
         refuse,

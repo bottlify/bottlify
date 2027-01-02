@@ -7,7 +7,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IFF, ImageError, readImage } from './images.js';
-import { FMT } from './pixels.js';
+import { FMT } from './formats.js';
+import { ImageBytes } from '../../media/internal/encoded-image.js';
+import { testRun } from '../../log/testing.fixture.js';
 import { FLAT, block, encode } from '../../media/internal/jpeg.fixture.js';
 
 /** @param {number[]} bytes @param {number} at @param {number} value @param {number} size */
@@ -188,7 +190,8 @@ test('an uncompressed DDS is named by its masks and read into texels', ()=>{
     assert.equal(image.format, FMT.A8R8G8B8);
     assert.deepEqual([...image.levels[0].data], [1, 2, 3, 4]);
     const luminance = ddsHeader({ width: 1, height: 1, pfFlags: 0x20000, bits: 8, r: 0xff });
-    assert.equal(readImage(Uint8Array.from([...luminance, 9])).format, FMT.L8);
+    assert.equal(readImage(Uint8Array.from([...luminance, 9]), new ImageBytes(testRun)).format,
+        FMT.L8);
 });
 
 test('a sixteen-bit luminance DDS is D3DFMT_L16, its texels kept whole', ()=>{
