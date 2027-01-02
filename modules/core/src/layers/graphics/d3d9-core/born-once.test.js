@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { random } from '../../../../../cork/src/testing/sequences.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
+import { readyPipelines } from '../webgpu/ready-pipelines.js';
 import { D3DRS } from '../d3d9/constants.js';
 import { commandSlot } from '../d3d9/commands.js';
 import { spentLine } from './adapter.mjs';
@@ -45,9 +46,12 @@ const TEXTURES = [601, 602, 603];
 const A8R8G8B8 = 21;
 const A16B16G16R16F = 113;
 
-function device(){
+/** @param {string} [translator]  the build, and its pipelines are kept and made ahead */
+function device(translator){
     const gpu = createFakeDevice();
-    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64, {});
+    const ready = readyPipelines(gpu.device, { turn: async()=>{} });
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { translator });
     const shaders = ()=>{
         probe.createVertexShader(VS, VERTEX);
         probe.createPixelShader(PS, pixelOf(MULTIPLY));
@@ -69,7 +73,7 @@ function device(){
     const made = ()=>['createShaderModule', 'createRenderPipeline', 'createRenderPipelineAsync',
         'createComputePipeline', 'createBindGroupLayout', 'createPipelineLayout']
         .map(name=>`${name} ${gpu.count(name)}`);
-    return { gpu, probe, play, made, shaders, unmake(){
+    return { gpu, ready, probe, play, made, shaders, unmake(){
         play([record('SetVertexShader', 0), record('SetPixelShader', 0),
             record('SetVertexDeclaration', 0)]);
         probe.releaseVertexShader(VS);
@@ -280,4 +284,37 @@ test('the report says which pipelines were asked for last, of what and at which 
     }
     assert.equal(lately().length, 10);
     probe.destroy();
+});
+
+test('another build and another machine have the pipelines made before the first draw', async()=>{
+    const first = device('build 1');
+    const frames = [1, 2, 3].map(seed=>sceneOf(random(seed)));
+    const played = (/** @type {typeof first} */ run)=>{
+        frames.forEach(frame=>{
+            run.play(frame());
+            run.probe.flush();
+        });
+        run.probe.destroy();
+        assert.deepEqual(run.gpu.errors, []);
+        return run.ready.figures();
+    };
+    /** A run that begins with what another kept. @param {Uint8Array | null} bytes */
+    const after = async bytes=>{
+        const run = device('build 2');
+        void run.ready.begin(bytes);
+        for (let turn = 0; run.ready.figures().making > 0; turn++)
+        {
+            assert.ok(turn < 1000, `${run.ready.figures().making} are never made`);
+            await new Promise(done=>setImmediate(done));
+        }
+        return played(run);
+    };
+    const { asked } = played(first);
+    assert.ok(asked > 40, `${asked} pipelines`);
+    const next = await after(first.ready.kept());
+    assert.deepEqual([next.asked, next.ready, next.refused], [asked, asked, 0]);
+    // Recipes alone have those of the program's own shaders, the most of them.
+    const given = await after(first.ready.recipes());
+    assert.equal(given.refused, 0);
+    assert.ok(given.ready >= asked / 2 && given.ready < asked, `${given.ready} of ${asked}`);
 });

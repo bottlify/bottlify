@@ -53,6 +53,12 @@ const D3DFMT_R5G6B5 = 23;
 /** Six vertices of 20 bytes. */
 const VERTEX_BYTES = 120;
 
+/** The first vertex's colour of each draw of `fills`, and the two words after it.
+ * @param {number} frames @param {number} draws */
+export const filledOf = (frames, draws)=>Array.from({ length: frames * draws }, (_, k)=>
+    Uint8Array.from([...u32((frames - Math.floor(k / draws)) << 16 | (draws - k % draws)),
+        ...f32(60), ...f32(0)]));
+
 /**
  * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
  *     makes?: boolean, readsBack?: boolean, looks?: number, onStack?: boolean,
@@ -65,7 +71,8 @@ const VERTEX_BYTES = 120;
  *     where the last four are the same; the counter's rate is after them. It looks at the
  *     pixels where its number from the end has none of the bits of `looks`, and has the
  *     lock's answer on its stack or, without `onStack`, elsewhere. `format` is a D3DFMT;
- *     `fills`: its buffer filled anew for each draw, the ring holding draws of it before
+ *     `fills`: its buffer filled anew for each draw, the ring holding draws of it before, its first
+ *     vertex of a colour that says which draw of which frame (`filledOf`)
  * @returns {Uint8Array}
  */
 export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high = false,
@@ -127,6 +134,9 @@ export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0, high
                 0xbe, ...u32(at('vertices')), //                        mov esi, vertices
                 0xb9, ...u32(VERTEX_BYTES / 4), //                      mov ecx, dwords
                 0xf3, 0xa5, //                                          rep movsd
+                ...fills ? [0xa1, ...u32(at('frames')), 0xc1, 0xe0, 16,
+                    0x09, 0xd8, //                                     frames << 16 | ebx
+                    0x89, 0x47, (16 - VERTEX_BYTES) & 0xff] : [],
                 ...buffer('Unlock'),
             ];
             const draw = makes ? madeDraw({ at, call, device, nine: false,

@@ -56,7 +56,8 @@ if (workerData?.look)
                 // Of a run of one word, the last could begin it too.
                 for (let from = at; !seen[i] && words[from] === word; from++)
                 {
-                    seen[i] = look[i].compare(held, from * 4, from * 4 + look[i].length) === 0;
+                    const end = from * 4 + look[i].length;
+                    seen[i] = end <= held.length && look[i].compare(held, from * 4, end) === 0;
                 }
             }
         }

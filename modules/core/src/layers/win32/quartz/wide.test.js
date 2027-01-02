@@ -16,6 +16,11 @@ import { processAt, wrongAddresses } from '../../graphics/seam/wide.fixture.js';
 import { guestOf, methodsOf, oleEnv, programOf, slotOf } from '../ole32/wide-ole.fixture.js';
 import { createMemoryAllocator } from './allocator.js';
 import { createFilterStore } from '../devenum/devenum.js';
+import { VIDEOINFOHEADER } from '../common/media-type.js';
+import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
+import { MEDIASUBTYPE } from './colorspace.js';
+import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, mediaType } from './filter.js';
+import { connectVideo } from './video.js';
 import { registerQuartzClasses } from './graph.js';
 import { IID_IAM_FILTER_DATA } from './mapper.js';
 import {
@@ -58,6 +63,13 @@ const quartz = (clsid, iid)=>/** @type {(process: WideProcess) => number} */ (pr
             divergence: ()=>{}, video: { open: ()=>null },
             devices: { ...memory, allocateString: ()=>0, createInstance: ()=>0,
                 store: createFilterStore() },
+            // The mapper tests register their own filters in an empty catalogue.
+            filters: clsid === CLSID_FILTER_GRAPH ? {
+                ...memory, callGuest: call, currentThread: ()=>null,
+                createInstance: (/** @type {string} */ id, /** @type {string} */ face)=>
+                    ole.publish(ole.registry.create(id), face),
+                files: { open: async()=>({ size: 0, read: async()=>new Uint8Array(0),
+                    close: ()=>{} }) } } : undefined,
             stream: { ...memory, callGuest: call, currentThread: ()=>null } }));
     }
     return ole.publish(ole.registry.create(clsid), iid);
@@ -126,13 +138,40 @@ const registered = async(/** @type {WideProcess} */ process, /** @type {number} 
         [0, 0, 0, 0, process.base, 0]) | 0, 0);
 
 const INTERFACES = [
-    interfaceOf('IFilterGraph2', graph(IID_IFILTER_GRAPH2), { before: { RenderFile: film } }),
+    interfaceOf('IFilterGraph2', graph(IID_IFILTER_GRAPH2), {
+        before: { RenderFile: film, AddSourceFilter: film },
+    }),
     interfaceOf('IMediaControl', graph(IID_IMEDIA_CONTROL),
         { before: { RenderFile: film, AddSourceFilter: film } }),
     interfaceOf('IMediaEventEx', graph(IID_IMEDIA_EVENT_EX),
         { before: { GetEvent: ended, WaitForCompletion: ranOut } }),
-    interfaceOf('IVideoWindow', graph(IID_IVIDEO_WINDOW)),
-    interfaceOf('IBasicVideo2', graph(IID_IBASIC_VIDEO2)),
+    interfaceOf('IVideoWindow', graph(IID_IVIDEO_WINDOW), { before: {
+        put_Caption: (process, self, part)=>{
+            const object = process.vtables.objectAt(self);
+            assert.ok(object);
+            object.state.loaded = true;
+            film(process, self, part);
+        },
+    } }),
+    interfaceOf('IBasicVideo2', graph(IID_IBASIC_VIDEO2), { before: {
+        GetVideoPaletteEntries: (process, self)=>{
+            // Entry one is present, so the sweep must see both output addresses.
+            const format = new Uint8Array(VIDEOINFOHEADER.SIZE + 8);
+            const view = new DataView(format.buffer, VIDEOINFOHEADER.bmiHeader);
+            view.setUint32(B.biSize, B.SIZE, true);
+            view.setUint32(B.biWidth, 32, true);
+            view.setUint32(B.biHeight, 24, true);
+            view.setUint16(B.biPlanes, 1, true);
+            view.setUint16(B.biBitCount, 8, true);
+            view.setUint32(B.biClrUsed, 2, true);
+            const object = process.vtables.objectAt(self);
+            assert.ok(object);
+            assert.equal(connectVideo(object.state.video, mediaType({
+                major: MEDIATYPE_VIDEO, sub: MEDIASUBTYPE.RGB8, formatType: FORMAT_VIDEO_INFO,
+                format,
+            })), 0);
+        },
+    } }),
     interfaceOf('IBasicAudio', graph(IID_IBASIC_AUDIO)),
     interfaceOf('IMediaPosition', graph(IID_IMEDIA_POSITION)),
     interfaceOf('IMediaSeeking', graph(IID_IMEDIA_SEEKING)),
@@ -158,7 +197,7 @@ const of = (/** @type {string} */ one, /** @type {string[]} */ ...names)=>
 const UNREAD = Object.fromEntries(/** @type {[string, string[]][]} */ ([
     ['looked for among the graph\'s own, by its whole address', of('IFilterGraph2',
         'RemoveFilter pFilter', 'Render ppinOut')],
-    ['no filter is found by name, and no list of files is read', of('IFilterGraph2',
+    ['the graph is empty and no list of files is read', of('IFilterGraph2',
         'FindFilterByName pName', 'RenderFile lpcwstrPlayList')],
     ['known by its whole address, and a buffer is handed out whatever its times',
         of('IMemAllocator', 'ReleaseBuffer pBuffer', 'GetBuffer pStartTime',
@@ -166,8 +205,7 @@ const UNREAD = Object.fromEntries(/** @type {[string, string[]][]} */ ([
     ['refused: a graph makes no source for a script',
         ['IMediaControl.AddSourceFilter strFilename']],
     ['accepted and not kept', ['IFilterMapper.RegisterFilterInstance Name',
-        'IFilterMapper.RegisterPin ConnectsToPin', 'IMediaSeeking.SetPositions pStop',
-        'IVideoWindow.put_Caption strCaption',
+        'IFilterMapper.RegisterPin ConnectsToPin',
         ...of('IFilterMapper3', 'CreateCategory clsidCategory', 'CreateCategory Description')]],
     ['no filter here is of a medium or a pin category', of('IFilterMapper3',
         'EnumMatchingFilters pMedIn', 'EnumMatchingFilters pMedOut',

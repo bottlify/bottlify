@@ -7,25 +7,17 @@
 import { stageRecords } from '../../../system/records.js';
 import { verifyGuestRange } from '../../../system/port.js';
 /**
- * quartz's Color Space Converter on the filter base: it takes one uncompressed
- * RGB video type and passes the frames on as another, as the documentation
- * describes it - between 8-bit palettised, 555, 565, 24-bit and 32-bit RGB. A
- * graph puts it between a decompressor that makes one depth and a renderer
- * that takes another.
- *
- * The output pin offers the input's own type first, which passes the frames
- * through unchanged, then 32-bit, 24-bit, 565 and 555 RGB of the same size; it
- * makes no palettised output, which would need a palette chosen and the frame
- * dithered to it. A frame is converted a row at a time, in the order of the
- * input's rows: a bottom-up input to a top-down output (a negative height) is
- * turned over.
+ * A Color Space Converter joins two RGB pins of different depths.
+ * The sign of each height determines which end holds the first row.
  */
 
-import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO } from './filter.js';
+import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, mediaType, serialReceiver } from './filter.js';
 import { VIDEOINFOHEADER } from '../common/media-type.js';
 import { BITMAPINFOHEADER } from '../gdi32/structs.js';
 
 const S_OK = 0x00000000;
+const E_OUTOFMEMORY = 0x8007000e | 0;
+const VFW_E_INVALIDMEDIATYPE = 0x80040200 | 0;
 const VFW_E_TYPE_NOT_ACCEPTED = 0x8004022a | 0;
 const VFW_E_NOT_CONNECTED = 0x80040209 | 0;
 const VFW_S_NO_STOP_TIME = 0x00040270;
@@ -48,6 +40,9 @@ const KIND_OF_SUBTYPE = /** @type {Record<string, '8' | '555' | '565' | '24' | '
 });
 const BITS_OF_KIND = { 8: 8, 555: 16, 565: 16, 24: 24, 32: 32 };
 
+const OUTPUTS = [MEDIASUBTYPE.ARGB32, MEDIASUBTYPE.RGB32, MEDIASUBTYPE.RGB24,
+    MEDIASUBTYPE.RGB565, MEDIASUBTYPE.RGB555, MEDIASUBTYPE.RGB8];
+const MASKS_555 = [0x7c00, 0x03e0, 0x001f];
 const BI_RGB = 0;
 const BI_BITFIELDS = 3;
 /** VIDEOINFOHEADER's BITMAPINFOHEADER, at its end, and the fields read and written of it. */
@@ -55,14 +50,18 @@ const BITMAP_AT = VIDEOINFOHEADER.bmiHeader;
 const BITMAP_BYTES = BITMAPINFOHEADER.SIZE;
 const B = BITMAPINFOHEADER;
 /** The 565 masks a BI_BITFIELDS 16-bit frame carries after its header. */
-const MASKS_565 = [0xf800, 0x07e0, 0x001f];
+export const MASKS_565 = [0xf800, 0x07e0, 0x001f];
 
 /** IMediaSample's slots the converter reads. */
 const SAMPLE = { GetPointer: 3, GetTime: 5, IsSyncPoint: 7, GetActualDataLength: 11,
     IsDiscontinuity: 15, GetMediaTime: 17 };
 
-/** @param {Uint8Array} bytes */
-const viewOf = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+/** @param {import('./filter.js').MediaType} type */
+const viewOf = type=>type.generate?.view
+    ?? new DataView(type.format.buffer, type.format.byteOffset, type.format.length);
+
+/** @param {import('./filter.js').MediaType} type */
+const sizeOf = type=>type.generate?.bytes ?? type.format.length;
 
 /**
  * The layout of one RGB frame, read off its media type; null for a type the
@@ -74,50 +73,58 @@ const viewOf = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
  * @property {boolean} topDown
  * @property {'8' | '555' | '565' | '24' | '32'} kind
  * @property {number} stride
- * @property {Uint32Array | null} palette  0x00RRGGBB for each index of an 8-bit frame.
+ * @property {Pick<DataView, 'getUint32'> | null} palette  The header containing the RGBQUADs.
+ * @property {number} entries
+ * @property {number} [table]  Candidate indices for each cell of a custom output palette.
+ * @property {(address: number) => number} [read]
  *
  * @param {import('./filter.js').MediaType} type
+ * @param {boolean} bitmap  A renderer reads the DIB as described by its header.
  * @returns {Layout | null}
  */
-export function layoutOf(type){
+export function rgbLayout(type, bitmap){
     if (type.major !== MEDIATYPE_VIDEO || type.formatType !== FORMAT_VIDEO_INFO
-        || type.format.length < BITMAP_AT + BITMAP_BYTES)
+        || sizeOf(type) < BITMAP_AT + BITMAP_BYTES)
     {
         return null;
     }
-    const view = viewOf(type.format);
+    const view = viewOf(type);
     const width = view.getInt32(BITMAP_AT + B.biWidth, true);
     const signed = view.getInt32(BITMAP_AT + B.biHeight, true);
-    const bits = view.getUint16(BITMAP_AT + B.biBitCount, true);
+    const depth = view.getUint16(BITMAP_AT + B.biBitCount, true);
     const compression = view.getUint32(BITMAP_AT + B.biCompression, true);
     if (width <= 0 || signed === 0)
     {
         return null;
     }
-    // The subtype names the kind; the header must agree with it on the depth,
-    // and is BI_RGB or, for the masked kinds, BI_BITFIELDS.
-    const kind = KIND_OF_SUBTYPE[type.sub.toUpperCase()] ?? null;
-    if (kind === null || bits !== BITS_OF_KIND[kind]
+    // The subtype supplies the depth when the sender leaves it unset.
+    /** @type {Layout['kind'] | null} */
+    let kind = KIND_OF_SUBTYPE[type.sub.toUpperCase()] ?? null;
+    if (bitmap && kind && depth && depth !== BITS_OF_KIND[kind])
+    {
+        kind = depth === 8 ? '8' : depth === 24 ? '24' : depth === 32 ? '32'
+            : depth === 16 ? compression === BI_BITFIELDS ? '565' : '555' : null;
+    }
+    if (kind === null || (depth && depth !== BITS_OF_KIND[kind])
         || (compression !== BI_RGB
             && !(compression === BI_BITFIELDS && kind !== '8' && kind !== '24')))
     {
         return null;
     }
-    let palette = null;
-    if (kind === '8')
+    const bits = BITS_OF_KIND[kind];
+    if (width > Math.floor((0xffffffff - 31) / bits))
     {
-        const used = view.getUint32(BITMAP_AT + B.biClrUsed, true) || 256;
-        const room = Math.floor((type.format.length - BITMAP_AT - BITMAP_BYTES) / 4);
-        const entries = Math.min(used, 256, room);
-        palette = new Uint32Array(256);
-        for (let index = 0; index < entries; index++)
-        {
-            palette[index] = view.getUint32(BITMAP_AT + BITMAP_BYTES + index * 4, true) & 0xffffff;
-        }
+        return null;
     }
+    const used = view.getUint32(BITMAP_AT + B.biClrUsed, true) || 256;
+    const room = Math.floor((sizeOf(type) - BITMAP_AT - BITMAP_BYTES) / 4);
     return { width, height: Math.abs(signed), topDown: signed < 0, kind,
-        stride: (width * bits + 31 >>> 5) * 4, palette };
+        stride: (width * bits + 31 >>> 5) * 4, palette: kind === '8' ? view : null,
+        entries: kind === '8' ? Math.min(used, 256, room) : 0 };
 }
+
+/** @param {import('./filter.js').MediaType} type */
+export const layoutOf = type=>rgbLayout(type, false);
 
 /**
  * Converts one frame between two layouts of the same size.
@@ -196,6 +203,182 @@ function convertPixels(source, at, from, out, into, to, width, partial = 0){
     }
 }
 
+const SYSTEM_COLORS = [0, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080,
+    0xc0c0c0, 0xc0dcc0, 0xa6caf0];
+const LEVELS = [1, 51, 102, 153, 204, 254];
+const COLORS = SYSTEM_COLORS.length + LEVELS.length ** 3;
+
+/** The converter's color cube leaves pure black and white to the system. @param {number} index */
+function defaultColor(index){
+    const slot = index - SYSTEM_COLORS.length;
+    return slot < 0 ? SYSTEM_COLORS[index] : LEVELS[slot % 6] << 16
+        | LEVELS[Math.floor(slot / 6) % 6] << 8 | LEVELS[Math.floor(slot / 36)];
+}
+
+/** @param {Layout} layout @param {number} index */
+export function colorAt(layout, index){
+    if (index >= layout.entries)
+    {
+        return 0;
+    }
+    return layout.palette
+        ? layout.palette.getUint32(BITMAP_AT + BITMAP_BYTES + index * 4, true) & 0xffffff
+        : defaultColor(index);
+}
+
+/** The first two cube levels are 1 and 51. A tie at 26 goes to the first.
+ * @param {number} component */
+const level = component=>component <= 26 ? 0 : Math.round(component / 51);
+
+/**
+ * A colour can beat the centre's nearest neighbour somewhere in a cell
+ * only if it can do so at its most favourable corner. The difference of
+ * squared distances is linear along each axis.
+ * @param {number} a @param {number} b @param {number} low
+ */
+const closest = (a, b, low)=>(a - b) * (a + b - 2 * (a > b ? low + 15 : low));
+
+/**
+ * Index the negotiated palette by the top four bits of each component.
+ * The table holds indices in palette order so ties still go to the first.
+ * @param {import('./filter.js').FilterHost} host @param {Layout} layout
+ */
+function indexPalette(host, layout){
+    if (!layout.palette)
+    {
+        return S_OK;
+    }
+    const count = layout.entries;
+    if (count === COLORS)
+    {
+        let i = 0;
+        while (i < count && colorAt(layout, i) === defaultColor(i))
+        {
+            i++;
+        }
+        if (i === count)
+        {
+            layout.palette = null;
+            return S_OK;
+        }
+    }
+    const table = host.allocate(4096 * 32);
+    if (!table)
+    {
+        return E_OUTOFMEMORY;
+    }
+    const { guest } = host;
+    try
+    {
+        for (let cell = 0; cell < 4096; cell++)
+        {
+            const red = cell >> 8 << 4;
+            const green = (cell >> 4 & 15) << 4;
+            const blue = (cell & 15) << 4;
+            const centre = (red + 8) << 16 | (green + 8) << 8 | (blue + 8);
+            const best = colorAt(layout, nearestIndex(layout, centre));
+            const at = table + cell * 32;
+            let used = 0;
+            for (let i = 0; i < count; i++)
+            {
+                const c = colorAt(layout, i);
+                if (closest(c >>> 16, best >>> 16, red)
+                    + closest(c >>> 8 & 255, best >>> 8 & 255, green)
+                    + closest(c & 255, best & 255, blue) <= 0)
+                {
+                    if (used === 31)
+                    {
+                        // A crowded cell falls back to the whole palette.
+                        used = 0;
+                        break;
+                    }
+                    guest.set8(at + ++used, i);
+                }
+            }
+            guest.set8(at, used);
+        }
+        layout.table = table;
+        layout.read = guest.u32;
+        return S_OK;
+    }
+    finally
+    {
+        if (!layout.table)
+        {
+            host.free(table);
+        }
+    }
+}
+
+/** @param {Layout} layout @param {number} rgb */
+function nearestIndex(layout, rgb){
+    const red = rgb >>> 16;
+    const green = rgb >>> 8 & 255;
+    const blue = rgb & 255;
+    let best = 0;
+    let least = Infinity;
+    if (!layout.palette)
+    {
+        const r = level(red);
+        const g = level(green);
+        const b = level(blue);
+        best = SYSTEM_COLORS.length + r + 6 * g + 36 * b;
+        const dr = red - LEVELS[r];
+        const dg = green - LEVELS[g];
+        const db = blue - LEVELS[b];
+        least = dr * dr + dg * dg + db * db;
+        // Every cube component is within 25. Only the nearest 0/128 corner
+        // or, in the high corner, the three light colours can beat the cube.
+        const corner = (red >> 6 ? 1 : 0) | (green >> 6 ? 2 : 0) | (blue >> 6 ? 4 : 0);
+        const last = corner === 7 ? SYSTEM_COLORS.length - 1 : corner;
+        for (let i = last; i >= corner; i--)
+        {
+            const color = SYSTEM_COLORS[i];
+            const x = red - (color >>> 16);
+            const y = green - (color >>> 8 & 255);
+            const z = blue - (color & 255);
+            const distance = x * x + y * y + z * z;
+            if (distance <= least)
+            {
+                least = distance;
+                best = i;
+            }
+        }
+        return best;
+    }
+    const read = layout.read;
+    const cell = (red >> 4) << 8 | (green >> 4) << 4 | (blue >> 4);
+    const at = (layout.table ?? 0) + cell * 32;
+    let word = read ? read(at) : 0;
+    const indexed = word & 255;
+    const count = indexed || layout.entries;
+    for (let n = 0; n < count; n++)
+    {
+        let index = n;
+        if (indexed && read)
+        {
+            // The first word holds the count and up to three palette indices.
+            word = (n & 3) === 3 ? read(at + n + 1) : word >>> 8;
+            index = word & 255;
+        }
+        const color = colorAt(layout, index);
+        const r = (color >>> 16) - red;
+        const g = (color >>> 8 & 255) - green;
+        const b = (color & 255) - blue;
+        const distance = r * r + g * g + b * b;
+        if (distance < least)
+        {
+            least = distance;
+            best = index;
+            if (least === 0)
+            {
+                break;
+            }
+        }
+    }
+    return best;
+}
+
 /**
  * Convert a little-endian pixel. An incomplete input pixel has zeroes
  * above the last supplied byte, including index zero in palettised video.
@@ -205,7 +388,7 @@ function converted(value, from, to){
     let rgb = value & 0xffffff;
     if (from.kind === '8')
     {
-        rgb = /** @type {Uint32Array} */ (from.palette)[value] & 0xffffff;
+        rgb = colorAt(from, value);
     }
     else if (from.kind === '555' || from.kind === '565')
     {
@@ -222,7 +405,7 @@ function converted(value, from, to){
         return rgb >>> 19 << (six ? 11 : 10)
             | (rgb >>> (six ? 10 : 11) & (six ? 63 : 31)) << 5 | (rgb & 255) >>> 3;
     }
-    return rgb;
+    return to.kind === '8' ? nearestIndex(to, rgb) : rgb;
 }
 
 /**
@@ -381,36 +564,67 @@ export function writeConverted(host, data, length, buffer, from, to){
 }
 
 /**
- * A VIDEOINFOHEADER type of this size in one of the converter's output kinds,
- * the rectangles and frame time of `like` kept.
- *
- * @param {Layout} size @param {'555' | '565' | '24' | '32'} kind
- * @param {Uint8Array} like  The input's VIDEOINFOHEADER.
- * @returns {import('./filter.js').MediaType}
+ * A proposal keeps the input rectangles, orientation and frame time.
+ * The caller owns the format block and its masks or palette.
+ * @param {import('../common/guest.js').Guest} guest @param {Layout} size
+ * @param {string} sub @param {import('./filter.js').MediaType} like
  */
-export function rgbType(size, kind, like){
-    const bits = kind === '24' ? 24 : kind === '32' ? 32 : 16;
-    const masks = kind === '565';
-    const format = new Uint8Array(BITMAP_AT + BITMAP_BYTES + (masks ? 12 : 0));
-    format.set(like.subarray(0, BITMAP_AT));
-    const view = viewOf(format);
+export function rgbType(guest, size, sub, like){
+    const kind = KIND_OF_SUBTYPE[sub];
+    const bits = BITS_OF_KIND[kind];
+    const masks = kind === '565' ? MASKS_565 : kind === '555' ? MASKS_555 : null;
     const stride = (size.width * bits + 31 >>> 5) * 4;
-    view.setUint32(BITMAP_AT + B.biSize, BITMAP_BYTES, true);
-    view.setInt32(BITMAP_AT + B.biWidth, size.width, true);
-    view.setInt32(BITMAP_AT + B.biHeight, size.topDown ? -size.height : size.height, true);
-    view.setUint16(BITMAP_AT + B.biPlanes, 1, true);
-    view.setUint16(BITMAP_AT + B.biBitCount, bits, true);
-    view.setUint32(BITMAP_AT + B.biCompression, masks ? BI_BITFIELDS : BI_RGB, true);
-    view.setUint32(BITMAP_AT + B.biSizeImage, stride * size.height, true);
-    if (masks)
+    const sampleSize = stride * size.height;
+    const extra = masks ? 12 : bits === 8 ? 1024 : 0;
+    const bytes = Math.max(sizeOf(like), VIDEOINFOHEADER.SIZE + extra);
+    const source = viewOf(like);
+    return mediaType({
+        major: MEDIATYPE_VIDEO, sub, sampleSize, formatType: FORMAT_VIDEO_INFO,
+        generate: { bytes, write: block=>{
+            guest.fill(block, 0, bytes);
+            for (let i = 0; i < VIDEOINFOHEADER.SIZE; i += 4)
+            {
+                guest.set32(block + i, source.getUint32(i, true));
+            }
+            const at = block + BITMAP_AT;
+            guest.set16(at + B.biBitCount, bits);
+            guest.set32(at + B.biCompression, masks ? BI_BITFIELDS : BI_RGB);
+            guest.set32(at + B.biSizeImage, sampleSize);
+            guest.set32(at + B.biClrUsed, bits === 8 ? COLORS : 0);
+            guest.set32(at + B.biClrImportant, bits === 8 ? COLORS : 0);
+            const table = at + BITMAP_BYTES;
+            if (masks)
+            {
+                for (let i = 0; i < masks.length; i++)
+                {
+                    guest.set32(table + i * 4, masks[i]);
+                }
+            }
+            if (bits === 8)
+            {
+                for (let i = 0; i < COLORS; i++)
+                {
+                    guest.set32(table + i * 4, defaultColor(i));
+                }
+            }
+        } },
+    });
+}
+
+/**
+ * A proposal has no format block until the receiving pin asks for it.
+ * @param {import('./filter.js').MediaType} type @param {Layout | null} from
+ * @returns {Layout | null}
+ */
+function outputLayout(type, from){
+    if (!type.generate || type.generate.view || !from)
     {
-        MASKS_565.forEach((mask, index)=>
-            view.setUint32(BITMAP_AT + BITMAP_BYTES + index * 4, mask, true));
+        const layout = layoutOf(type);
+        return layout?.kind === '8' && !layout.entries ? null : layout;
     }
-    const sub = kind === '24' ? MEDIASUBTYPE.RGB24 : kind === '32' ? MEDIASUBTYPE.RGB32
-        : kind === '565' ? MEDIASUBTYPE.RGB565 : MEDIASUBTYPE.RGB555;
-    return { major: MEDIATYPE_VIDEO, sub, fixed: true, temporal: false,
-        sampleSize: stride * size.height, formatType: FORMAT_VIDEO_INFO, format };
+    const kind = KIND_OF_SUBTYPE[type.sub];
+    return { width: from.width, height: from.height, topDown: from.topDown, kind,
+        stride: type.sampleSize / from.height, palette: null, entries: kind === '8' ? COLORS : 0 };
 }
 
 /**
@@ -420,8 +634,9 @@ export function rgbType(size, kind, like){
  * @param {import('./filter.js').FilterHost} host
  * @param {ReturnType<typeof import('./passthru.js').createPassThru>} passThru
  * @returns {Map<string, () => import('../ole32/objects.js').ComClassDefinition>}
+ * @param {(pointer: number) => any} [objectAt]
  */
-export function createColorSpaceConverter(base, host, passThru){
+export function createColorSpaceConverter(base, host, passThru, objectAt){
     const { guest } = host;
     /**
      * @typedef {Object} ConverterState
@@ -438,97 +653,202 @@ export function createColorSpaceConverter(base, host, passThru){
     /** @param {import('./filter.js').Filter} filter */
     const inputOf = filter=>filter.pins.find(pin=>pin.spec.direction === 'input');
 
-    /**
-     * What the output offers once the input is connected: the input's own
-     * type, then each RGB kind it is not already.
-     *
-     * @param {import('./filter.js').Filter} filter
-     * @returns {import('./filter.js').MediaType[]}
-     */
+    /** @param {import('./filter.js').Filter} filter */
     const offers = filter=>{
         const { source, from } = stateOf(filter);
-        if (!source || !from)
+        return source && from ? OUTPUTS.map(sub=>rgbType(guest, from, sub, source)) : [];
+    };
+
+    /** @param {import('./filter.js').Filter} filter @param {import('./filter.js').MediaType} type */
+    const setInput = (filter, type)=>{
+        const layout = layoutOf(type);
+        if (!layout)
         {
-            return [];
+            return VFW_E_TYPE_NOT_ACCEPTED;
         }
-        /** @type {('32' | '24' | '565' | '555')[]} */
-        const kinds = ['32', '24', '565', '555'];
-        return [source, ...kinds.filter(kind=>kind !== from.kind)
-            .map(kind=>rgbType(from, kind, source.format))];
+        const view = viewOf(type);
+        const colors = view.getUint32(BITMAP_AT + B.biClrUsed, true);
+        const compression = view.getUint32(BITMAP_AT + B.biCompression, true);
+        const masked = compression === BI_BITFIELDS;
+        const bits = view.getUint16(BITMAP_AT + B.biBitCount, true);
+        const needed = VIDEOINFOHEADER.SIZE + (masked ? 12 : 0) + colors * 4;
+        if (sizeOf(type) < needed || (masked && !bits))
+        {
+            return VFW_E_INVALIDMEDIATYPE;
+        }
+        Object.assign(stateOf(filter), { source: type, from: layout });
+        return S_OK;
+    };
+
+    /** @param {import('./filter.js').Filter} filter */
+    const clearOutput = filter=>{
+        const state = stateOf(filter);
+        if (state.to?.table)
+        {
+            host.free(state.to.table);
+        }
+        state.to = null;
+    };
+
+    /** @param {import('./filter.js').Filter} filter */
+    const outputType = filter=>{
+        const state = stateOf(filter);
+        /** @param {import('./filter.js').MediaType} type */
+        return type=>{
+            const layout = outputLayout(type, state.from);
+            if (!layout)
+            {
+                return VFW_E_TYPE_NOT_ACCEPTED;
+            }
+            const result = indexPalette(host, layout);
+            if (result !== S_OK)
+            {
+                return result;
+            }
+            clearOutput(filter);
+            state.to = layout;
+            return S_OK;
+        };
     };
 
     /**
-     * Converts one sample and pushes it on, on the thread that pushed it.
-     *
-     * @param {import('./filter.js').Pin} pin @param {number} sample
+     * The upstream writer can ask for its buffer before Receive. Reserve the
+     * destination now so that changes of format precede the write.
+     * @param {import('./filter.js').Pin} input
+     * @returns {import('./allocator.js').Partner}
      */
-    const receive = async(pin, sample)=>{
-        const { from, to } = stateOf(pin.filter);
-        const out = outputOf(pin.filter);
-        if (!out || out.peer === 0 || !from || !to)
-        {
-            return VFW_E_NOT_CONNECTED;
-        }
-        const scratch = host.allocate(36);
-        await base.call(sample, SAMPLE.GetPointer, [scratch]);
-        const data = guest.ptr(scratch);
-        const length = await base.call(sample, SAMPLE.GetActualDataLength) | 0;
-        const timed = await base.call(sample, SAMPLE.GetTime, [scratch + 4, scratch + 12]);
-        const mediaTimed = await base.call(sample, SAMPLE.GetMediaTime,
-            [scratch + 20, scratch + 28]);
-        // What is said of the sample passes on with it, as the base transform
-        // copies it; a preroll sample's flag does not.
-        const sync = await base.call(sample, SAMPLE.IsSyncPoint) === S_OK;
-        const discontinuity = await base.call(sample, SAMPLE.IsDiscontinuity) === S_OK;
-        const start = Number(guest.i64(scratch + 4));
-        const stop = Number(guest.i64(scratch + 12));
-        const media = mediaTimed === S_OK
-            ? { start: Number(guest.i64(scratch + 20)), stop: Number(guest.i64(scratch + 28)) }
-            : undefined;
-        host.free(scratch);
-        // A sample with a start alone reads its stop as one past it (GetTime's
-        // answer), and the output carries both.
-        const times = timed === S_OK || timed === VFW_S_NO_STOP_TIME ? { start, stop } : {};
-        let into = to;
-        /** @type {import('./filter.js').Outgoing} */
-        const outgoing = { length: to.stride * to.height,
-            write: address=>writeConverted(host, data, length, address, from, into),
-            retype: type=>{
-                const layout = layoutOf(type);
-                if (!layout || layout.kind === '8')
+    const partner = input=>{
+        const retype = outputType(input.filter);
+        return {
+            acquire: async(buffer, flags)=>{
+                const output = outputOf(input.filter);
+                if (!output?.allocator)
                 {
-                    return VFW_E_TYPE_NOT_ACCEPTED;
+                    return S_OK;
                 }
-                into = stateOf(pin.filter).to = layout;
-                outgoing.length = layout.stride * layout.height;
-                return S_OK;
+                const scratch = host.allocate(guest.pointerSize);
+                if (!scratch)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                try
+                {
+                    const answer = await base.acquire(output, scratch, flags, base.call, retype);
+                    if (answer === S_OK)
+                    {
+                        buffer.reserved = guest.ptr(scratch);
+                    }
+                    return answer;
+                }
+                finally
+                {
+                    host.free(scratch);
+                }
             },
-            ...times, sync, discontinuity, media };
-        return base.deliver(out, outgoing, true);
+            release: base.release,
+        };
+    };
+
+    /** @param {import('./filter.js').Filter} filter */
+    const receiver = filter=>{
+        const state = stateOf(filter);
+        const retype = outputType(filter);
+        /** @param {import('./filter.js').MediaType} type */
+        const changeInput = type=>setInput(filter, type);
+        const pointer = [0];
+        const times = [0, 0];
+        const media = { start: 0, stop: 0 };
+        let data = 0;
+        let length = 0;
+        /** @type {import('./filter.js').Outgoing} */
+        const outgoing = {
+            write: address=>state.from && state.to
+                ? writeConverted(host, data, length, address, state.from, state.to)
+                : VFW_E_NOT_CONNECTED,
+            retype: type=>{
+                const answer = retype(type);
+                if (answer === S_OK && state.to)
+                {
+                    outgoing.length = state.to.stride * state.to.height;
+                }
+                return answer;
+            },
+        };
+        return serialReceiver(async sample=>{
+            const out = outputOf(filter);
+            const input = inputOf(filter);
+            if (!out?.peer || !input || !state.from || !state.to)
+            {
+                return VFW_E_NOT_CONNECTED;
+            }
+            const scratch = host.allocate(16);
+            if (!scratch)
+            {
+                return E_OUTOFMEMORY;
+            }
+            try
+            {
+                pointer[0] = scratch;
+                const changed = await base.checkType(input, sample, pointer, base.call,
+                    changeInput);
+                if (changed !== S_OK)
+                {
+                    return changed;
+                }
+                const borrowed = objectAt?.(sample)?.state;
+                outgoing.inputBuffer = borrowed?.pool
+                    && borrowed.pool === objectAt?.(input.allocator)?.state
+                    ? borrowed.buffer : undefined;
+                const got = await base.call(sample, SAMPLE.GetPointer, pointer);
+                if (got !== S_OK)
+                {
+                    return got;
+                }
+                data = guest.ptr(scratch);
+                length = await base.call(sample, SAMPLE.GetActualDataLength) | 0;
+                times[0] = scratch;
+                times[1] = scratch + 8;
+                const timed = await base.call(sample, SAMPLE.GetTime, times);
+                const valid = timed === S_OK || timed === VFW_S_NO_STOP_TIME;
+                outgoing.start = valid ? Number(guest.i64(scratch)) : undefined;
+                outgoing.stop = valid ? Number(guest.i64(scratch + 8)) : undefined;
+                const result = await base.call(sample, SAMPLE.GetMediaTime, times);
+                if (result === S_OK)
+                {
+                    media.start = Number(guest.i64(scratch));
+                    media.stop = Number(guest.i64(scratch + 8));
+                }
+                outgoing.media = result === S_OK ? media : undefined;
+                outgoing.sync = await base.call(sample, SAMPLE.IsSyncPoint) === S_OK;
+                outgoing.discontinuity = await base.call(sample, SAMPLE.IsDiscontinuity) === S_OK;
+                outgoing.length = state.to.stride * state.to.height;
+                return await base.deliver(out, outgoing, true);
+            }
+            finally
+            {
+                data = length = times[0] = times[1] = pointer[0] = 0;
+                outgoing.inputBuffer = undefined;
+                host.free(scratch);
+            }
+        });
     };
 
     const define = base.defineFilter({
         clsid: CLSID_COLOR_SPACE_CONVERTER,
         state: ()=>({ source: null, from: null, to: null }),
+        destroy: clearOutput,
         pins: filter=>[
             {
                 name: 'Input',
                 id: 'In',
                 direction: 'input',
+                partner,
                 accepts: (_pin, type)=>layoutOf(type) !== null,
-                connected: (pin, type)=>{
-                    const layout = layoutOf(type);
-                    if (!layout)
-                    {
-                        return VFW_E_TYPE_NOT_ACCEPTED;
-                    }
-                    Object.assign(stateOf(pin.filter), { source: type, from: layout });
-                    return S_OK;
-                },
+                connected: (pin, type)=>setInput(filter, type),
                 disconnected: pin=>{
                     Object.assign(stateOf(pin.filter), { source: null, from: null });
                 },
-                receive,
+                receive: receiver(filter),
                 endOfStream: pin=>{
                     const out = outputOf(pin.filter);
                     return out ? base.deliverEndOfStream(out, true) : S_OK;
@@ -551,27 +871,17 @@ export function createColorSpaceConverter(base, host, passThru){
                 // input is connected.
                 accepts: (pin, type)=>{
                     const { from } = stateOf(pin.filter);
-                    const layout = layoutOf(type);
-                    return !!from && !!layout && layout.kind !== '8'
+                    const layout = outputLayout(type, from);
+                    return !!from && !!layout
                         && layout.width === from.width && layout.height === from.height;
                 },
                 allocator: pin=>({ buffers: 1, size: Math.max(1, pin.type?.sampleSize ?? 1),
                     align: 1, prefix: 0 }),
                 interfaces: passThru.seekingFaces(()=>inputOf(filter)?.peer ?? 0,
                     VFW_E_NOT_CONNECTED),
-                connected: (pin, type)=>{
-                    const state = stateOf(pin.filter);
-                    const layout = layoutOf(type);
-                    if (!state.from || !layout || layout.kind === '8')
-                    {
-                        return state.from ? VFW_E_TYPE_NOT_ACCEPTED : VFW_E_NOT_CONNECTED;
-                    }
-                    state.to = layout;
-                    return S_OK;
-                },
-                disconnected: pin=>{
-                    stateOf(pin.filter).to = null;
-                },
+                connected: (pin, type)=>stateOf(pin.filter).from
+                    ? outputType(pin.filter)(type) : VFW_E_NOT_CONNECTED,
+                disconnected: pin=>clearOutput(pin.filter),
             },
         ],
     });

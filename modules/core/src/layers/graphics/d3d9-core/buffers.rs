@@ -485,6 +485,37 @@ impl Resources {
         }
         Ok(())
     }
+    // Moved between two runs, by a call and no record of a ring.
+    fn rename(&mut self, id: u32, address: f64) -> Checked<()> {
+        let owner = self.lookup(id)?;
+        if !(address > 0.) {
+            return Err(INVALID);
+        }
+        let slot = self.storage(owner, address)?;
+        let left = self.activate(owner, slot);
+        self.left(owner, left);
+        Ok(())
+    }
+    // A storage the program's side gave back to its heap: another may come at its address, of this
+    // buffer or not. One the draws are still on goes with the buffer, named by nobody.
+    fn drop_storage(&mut self, id: u32, address: f64) -> Checked<()> {
+        let owner = self.lookup(id)?;
+        let slot = self.storage(owner, address)?;
+        if slot == owner || self.entries[slot].locks != 0 {
+            return Err(INVALID);
+        }
+        if self.entries[owner].active == slot {
+            self.entries[slot].address = 0.;
+            return Ok(());
+        }
+        let mut before = owner;
+        while self.entries[before].sibling != slot {
+            before = self.entries[before].sibling;
+        }
+        self.entries[before].sibling = self.entries[slot].sibling;
+        self.free(slot);
+        Ok(())
+    }
     /// What a run moves is moved for that run alone until it is found sound.
     pub fn begin_run(&mut self) {
         self.run = self.run.wrapping_add(1).max(1);
@@ -749,4 +780,12 @@ pub unsafe extern "C" fn release_buffer(id: u32) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn add_storage(id: u32, address: f64, initial: u32) -> i32 {
     status((*addr_of_mut!(BUFFERS)).add_storage(id, address, initial != 0))
+}
+#[no_mangle]
+pub unsafe extern "C" fn rename_buffer(id: u32, address: f64) -> i32 {
+    status((*addr_of_mut!(BUFFERS)).rename(id, address))
+}
+#[no_mangle]
+pub unsafe extern "C" fn drop_storage(id: u32, address: f64) -> i32 {
+    status((*addr_of_mut!(BUFFERS)).drop_storage(id, address))
 }

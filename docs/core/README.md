@@ -75,6 +75,14 @@ A page needs three things served from one origin:
 | `/bundles/<id>/bundle.btl`, `manifest.json` | the bottle, read a block at a time | `make-btl pack` |
 | `/bundles/<id>/entry` | the program's image, which `createApp` takes as bytes | `node tools/bundles/make-btl.mjs extract <id>` |
 
+A fourth is optional: `/bundles/<id>/pipelines`, the list of render pipelines other runs of the
+program asked for. The page hands its bytes to `createApp` as
+[`graphics.pipelines`](configuration.md#graphics), and a first run has them made while the program
+loads, where a frame that needs a new one waits for it. It is made by playing:
+`await app.debug.pipelines()`, or `node tools/run/game.mjs <id> --coi --worker --graphics-worker --keep-pipelines`.
+It holds no code or data of the program (`node tools/read/pipeline-recipes.mjs <file>` checks that),
+and a bottle without one runs as before.
+
 A bundle whose manifest says `"kind": "layer"` is no bottle but a runtime bottles stand on (the
 .NET Framework, which `layer-needed` asks for by its id): it has no `entry`, is not listed among
 the bottles, and is mounted under one through `createApp`'s `bundle.layers`, its manifest's
