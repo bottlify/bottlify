@@ -50,7 +50,6 @@ import {
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
 import { DEFAULT_FONT } from '../fonts.js';
 import { extTextOut } from './text.js';
-import { textExtent } from '../glyphs.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
 import { gradientFill, meshBounds } from './gradient.js';
 import { paletteEntryToPixel } from '../../../win32/gdi32/structs.js';
@@ -1395,24 +1394,6 @@ export function createGdiDrawing(options = {}){
                 context.state.position = { x: origin.x + result.width, y: origin.y };
             }
             return result.ok;
-        },
-
-        /**
-         * How wide a string is with the context's current font, which is what a
-         * caller needs before it can align anything.
-         *
-         * @param {number} hdc
-         * @param {string} text
-         * @returns {{ cx: number, cy: number } | null}
-         */
-        textExtent(hdc, text){
-            const context = contextOf(hdc);
-            if (!context)
-            {
-                return null;
-            }
-            const metrics = metricsOf(context);
-            return { cx: textExtent(text, metrics), cy: metrics.cellHeight };
         },
 
         /**

@@ -101,6 +101,7 @@ if (isMain(import.meta.url))
             'copyBytes', ROUNDS)).wrong;
         otherwise['compute shaders and clears'] = sound(await call('wrongOf',
             'computing.fixture.js', 'compute')).wrong;
+        otherwise.patches = sound(await call('wrongOf', 'dividing.fixture.js', 'divide')).wrong;
         for (const way of ways)
         {
             all.push(sound(await call('drawTriangle', SIDE, way)));

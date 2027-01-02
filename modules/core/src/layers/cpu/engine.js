@@ -533,11 +533,11 @@ export function engineContractProblem(engineModule, url){
 
 /**
  * @typedef {{ enter: (label: number, budget: number, index: number) => number, at: number,
- *     rounds: () => number, words: Int32Array, slices: Int32Array, ends: SliceEnds }}
- *     RegionTurns  what enters the region at a place in
- *     the functions' table, answering its way out, and where its words lie (`Turn` in cork's
- *     interp-wasm.js); what makes the rounds of a slice, answering a `Round`, and the words the
- *     two tell each other (`Rounds`, `Slices`), and the ends of slices that ran whole there
+ *     rounds: () => number, words: Int32Array, slices: Int32Array, ends: SliceEnds,
+ *     calls: { read: () => void, at: number, told: Int32Array } }}
+ *     RegionTurns  what enters the region at a place in the functions' table, answering its way
+ *     out, and where its words lie (`Turn` of interp-wasm.js); what makes a slice's rounds and the
+ *     words told of them (`Rounds`, `Slices`, `SliceEnds`); the calls noted (`call_pairs.rs`)
  */
 
 /**
@@ -1170,7 +1170,7 @@ export function engineContractProblem(engineModule, url){
  *     running it: true once it is here, false where it is not to be had, null till then.
  * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
  *     walk of what it holds, so it may be asked while the program plays.
- * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
+ * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations' | 'heldBytes'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
  *     & { timed: boolean, translateUs: number }} counters
  *     The slice-cheap subset, read by the frame counters every slice: one record the

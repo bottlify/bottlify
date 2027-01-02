@@ -23,6 +23,8 @@ pub enum What {
     /// What vertices streamed out are counted by, for a number of the host's.
     Streams(u32),
     Landing(Landing),
+    /// What draws through the tessellator asked for, and the room they had.
+    Divided([u32; 3]),
 }
 
 pub struct Returned {

@@ -23,7 +23,8 @@
 import { writeFileSync } from 'node:fs';
 import { IID } from '../../modules/core/src/layers/graphics/d3d10/constants.js';
 import {
-    colouredPixelShader, colouredVertexShader, solidPixelShader, triangleGeometryShader,
+    colouredPixelShader, colouredVertexShader, solidPixelShader, storingVertexShader,
+    triangleGeometryShader,
 } from '../../modules/core/src/layers/graphics/d3d10/shader-fixtures.js';
 import { IDXGISWAPCHAIN_SLOTS } from '../../modules/core/src/layers/graphics/seam/d3d10.js';
 import {
@@ -59,7 +60,6 @@ const [VERTEX, INDEX, CONSTANT, RESOURCE, DEPTH] = [1, 2, 4, 8, 0x40];
 const CPU_WRITE = 0x10000;
 const WRITE_DISCARD = 4;
 const TRIANGLES = 4;
-const PATCHES_OF_THREE = 35;
 const [WIDTH, HEIGHT, STRIDE] = [64, 32, 32];
 /** D3D11_QUERY_OCCLUSION. */
 const OCCLUSION = 1;
@@ -101,20 +101,20 @@ export const constantsOf = draw=>new Uint8Array(Uint32Array.from({ length: 16 },
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, saves?: number,
  *     bits?: 32 | 64, clipsDepth?: boolean, geometry?: boolean,
- *     makes?: boolean, patches?: boolean, another?: boolean,
+ *     makes?: boolean, stores?: boolean, another?: boolean,
  *     reads?: boolean }} [shape]  `clipsDepth`, its
  *     DepthClipEnable; `geometry`, every draw through a geometry shader that passes it on; `makes`,
- *     of a buffer and a texture of its own; `patches`, of patches of three, with no stage that
- *     takes them; `another`, beside a device made after its own and let go of;
+ *     of a buffer and a texture of its own; `stores`, by a vertex shader that writes
+ *     through a view too; `another`, beside a device made after its own and let go of;
  *     `reads`, its vertex shader reads what each draw maps
  * @returns {Uint8Array}
  */
 export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, saves = 1,
     bits = 32, clipsDepth = true, geometry = false, makes = false,
-    patches = false, another = false, reads = false } = {})
+    stores = false, another = false, reads = false } = {})
 {
     const width = bits / 8;
-    const vertexCode = colouredVertexShader(reads ? 4 : 0);
+    const vertexCode = stores ? storingVertexShader() : colouredVertexShader(reads ? 4 : 0);
     const pixelCode = geometry ? solidPixelShader([1, 0, 0, 1]) : colouredPixelShader();
     const geometryCode = triangleGeometryShader();
     /** Structures with a pointer in them, filled as the program starts: their dwords at 32 bits. */
@@ -262,7 +262,7 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         context('OMSetBlendState', held('blend'), 0, -1);
         context('OMSetDepthStencilState', held('depthState'), 0);
         context('IASetInputLayout', held('layout'));
-        context('IASetPrimitiveTopology', patches ? PATCHES_OF_THREE : TRIANGLES);
+        context('IASetPrimitiveTopology', TRIANGLES);
         context('VSSetShader', held('vs'), 0, 0);
         context('PSSetShader', held('ps'), 0, 0);
         if (geometry)

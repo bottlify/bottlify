@@ -280,10 +280,7 @@ test('indices rewritten in the ring reach the vertices they name at the next dra
     assert.deepEqual(outcome.wrong, []);
     assert.ok(outcome.trapped > 0, 'the host made the draws');
     // Fetched once, and kept as the ring rewrites it from then on.
-    // The core in Rust keeps every store on the engine's side too, until it asks for them
-    // (roadmap/opengl-one-core.md, piece 3).
-    assert.deepEqual(outcome.stores, process.env.BOTTLIFY_GL_MODELS === 'both' ? {}
-        : { glDrawElements: 1 });
+    assert.deepEqual(outcome.stores, { glDrawElements: 1 });
 });
 
 /**

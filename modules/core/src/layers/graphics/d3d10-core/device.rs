@@ -23,6 +23,7 @@ use crate::shown::Shown;
 use crate::staged::Bytes;
 use crate::standins::StandIns;
 use crate::table::*;
+use crate::tessellation::{Patches, Tessellation, DOMAIN_STAGE};
 use crate::textures;
 use crate::wire::Request;
 use crate::writes::PIXEL;
@@ -71,11 +72,10 @@ const PAST: u32 = 2048 + 16;
 /// The streams a GPU takes, and the rectangles Direct3D does.
 pub const STREAMS: usize = 8;
 const RECTANGLES: usize = 16;
-const FIRST_PATCH_LIST: u32 = 33;
 /// D3D10_USAGE_DEFAULT.
 const DEFAULT: u32 = 0;
-/// The vertex, the pixel, the geometry and the compute stage.
-const STAGES: usize = 4;
+/// The vertex, the pixel, the geometry, the compute, the hull and the domain stage.
+pub const STAGES: usize = 6;
 
 pub struct Device {
     pub objects: Vec<Held>,
@@ -96,6 +96,7 @@ pub struct Device {
     /// The compute passes, and what lies between those of a geometry shader.
     pub passes: crate::passes::Made,
     pub geometry: Rooms,
+    pub tessellation: Tessellation,
     pub indirect: Indirect,
     /// What the streams had counted, by the host's number; none of what was lost.
     pub streamed: BTreeMap<u32, Option<[u32; STREAMED as usize]>>,
@@ -130,6 +131,7 @@ impl Device {
             depths: Depths::default(),
             passes: Default::default(),
             geometry: Rooms::default(),
+            tessellation: Tessellation::default(),
             indirect: Indirect::default(),
             streamed: BTreeMap::new(),
             counts: Counts::default(),
@@ -501,14 +503,14 @@ impl Device {
             }
         }
     }
-    /// What a compute shader is bound: itself, its constants, views or samplers, as a record has
-    /// them.
-    pub fn set_compute(&mut self, what: u32, w: &[u32]) {
+    /// What a stage is bound that no record names: its shader, its constants, views or samplers, as
+    /// a record has them.
+    pub fn set_stage(&mut self, stage: usize, what: u32, w: &[u32]) {
         match what {
-            0 => self.now.compute.program = w[2],
-            1 => set(&mut self.now.compute.constants, w),
-            2 => self.set_views(3, w),
-            _ => set(&mut self.now.compute.samplers, w),
+            0 => self.now.stage(stage).program = w[2],
+            1 => set(&mut self.now.stage(stage).constants, w),
+            2 => self.set_views(stage, w),
+            _ => set(&mut self.now.stage(stage).samplers, w),
         }
     }
     fn set_views(&mut self, stage: usize, w: &[u32]) {
@@ -559,12 +561,10 @@ impl Device {
                 self.now.index_offset, if width == 4 { "uint32" } else { "uint16" }));
             return;
         }
-        if self.now.topology >= FIRST_PATCH_LIST {
-            // Counted, the draw goes on without it: it may ask for more that there is not.
-            lacks("a draw through the tessellator");
-        }
+        let divides = self.divides();
+        let last = if divides { self.now.domain.program } else { self.now.vertex.program };
         let Some(program) = self.program(self.now.geometry.program) else {
-            self.draw_stage(&draw, format, self.now.vertex.program, source);
+            self.draw_stage(&draw, format, last, source);
             return;
         };
         let own = program.geometry.is_ok();
@@ -576,13 +576,28 @@ impl Device {
         // It runs, and streams out, whether or not anything is drawn then. One that only streams
         // out what the vertex shader wrote is drawn as if there were none.
         let limit = if let Source::Indirect(counts) = &source { Some(counts) } else { None };
-        self.through(&draw, format, limit, &mut |device, draw, made| {
-            if let (true, Some(made)) = (own, made) {
-                device.draw_stage(draw, format, made.drawn.program, Source::Made(made));
+        let mut patches = None;
+        let mut runs = true;
+        if divides {
+            let Some(of) = self.divisible(&draw, limit.map(|one| one.from)) else { return };
+            runs = limit.is_none();
+            if runs {
+                patches = Some(self.divide(of, &draw, format, None));
+            } else {
+                self.said.lose("an indirect draw of patches through a geometry shader is not drawn: \
+                    how many primitives it draws is on the GPU, and the passes before it are sized \
+                    by it");
             }
-        });
+        }
+        if runs {
+            self.through(&draw, format, limit, patches.as_ref(), &mut |device, draw, made| {
+                if let (true, Some(made)) = (own, made) {
+                    device.draw_stage(draw, format, made.drawn.program, Source::Made(made));
+                }
+            });
+        }
         if !own && !dropped {
-            self.draw_stage(&draw, format, self.now.vertex.program, source);
+            self.draw_stage(&draw, format, last, source);
         }
     }
     /// A draw of what was last streamed into the first stream's buffer, as many as it has.
@@ -598,10 +613,8 @@ impl Device {
                 return;
             }
         }
-        if self.now.topology >= FIRST_PATCH_LIST {
-            lacks("a draw through the tessellator");
-        }
-        self.draw_stage(&draw, IndexFormat::None, self.now.vertex.program, Source::Counted(counts));
+        let last = if self.divides() { self.now.domain.program } else { self.now.vertex.program };
+        self.draw_stage(&draw, IndexFormat::None, last, Source::Counted(counts));
     }
     /// What the streams have counted until here, for a query of the host's.
     pub fn stream_counts(&mut self, number: u32) {
@@ -713,9 +726,19 @@ impl Device {
         if self.program(self.now.vertex.program).is_none() {
             return;
         }
-        let topology = match source {
-            Source::Made(made) => Some(made.topology),
-            _ if self.now.topology >= FIRST_PATCH_LIST => Some(Topology::Triangles),
+        let mut patches: Option<Patches> = None;
+        if self.divides() && !matches!(source, Source::Made(_)) {
+            let from = match source {
+                Source::Indirect(counts) => Some(counts.from),
+                Source::Counted(counts) => Some((counts, 0)),
+                _ => None,
+            };
+            let Some(of) = self.divisible(draw, from) else { return };
+            patches = Some(self.divide(of, draw, format, from));
+        }
+        let topology = match (&patches, source) {
+            (Some(patches), _) => Some(patches.topology),
+            (_, Source::Made(made)) => Some(made.topology),
             _ => self.now.topology.checked_sub(1).and_then(Topology::at),
         };
         let Some(topology) = topology else {
@@ -734,7 +757,12 @@ impl Device {
         let scissor = scissor.filter(|_| scissors);
 
         let made = if let Source::Made(made) = source { Some(made) } else { None };
-        self.ready_textures(if made.is_some() { &[1] } else { &[0, 1] });
+        // What a hull shader and the one before it read was ready ahead of their passes.
+        self.ready_textures(match (&patches, made) {
+            (Some(_), _) => &[DOMAIN_STAGE, 1],
+            (_, Some(_)) => &[1],
+            _ => &[0, 1],
+        });
         self.ready_written(PIXEL);
         let early = self.early_depth(&mut depth);
         let writes = self.written_by(PIXEL);
@@ -742,17 +770,24 @@ impl Device {
             self.reach(target.from, &target.of, true, false);
             self.touch(target.from);
         }
-        let made_group = made.map(|made| self.made_group(made.vertices));
+        // What the vertices are read by that a pass made, and where its words begin.
+        let made_group = match (&patches, made) {
+            (Some(patches), _) => Some((self.divided_group(patches), Some(patches.told.1))),
+            (_, Some(made)) => Some((self.made_group(made.vertices), None)),
+            _ => None,
+        };
+        let divided = patches.as_ref().map(|one| one.divided);
+        let streamed = made.is_none() && patches.is_none();
         let pipeline = self.pipelines.of(&State {
             objects: &self.objects,
-            vertex: &self.now.vertex,
+            vertex: if divided.is_some() { &self.now.domain } else { &self.now.vertex },
             pixel: &self.now.pixel,
             layout: self.now.layout,
             blending: self.now.blending,
             depth: self.now.depth,
             raster: self.now.raster,
             topology,
-            strip: if draw.indexed && made.is_none() { format } else { IndexFormat::None },
+            strip: if draw.indexed && streamed { format } else { IndexFormat::None },
             streams: &self.now.streams,
             colours,
             over: depth.as_ref(),
@@ -761,8 +796,9 @@ impl Device {
             layer: layer.map(|(index, count)| Pass { index, count }),
             viewport: route.map(|(index, count)| Pass { index, count }),
             drawn: made.map(|made| made.drawn),
+            divided,
             early: early.as_ref().map(|one| (one.0, one.1)),
-            indirect: matches!(source, Source::Indirect(_)),
+            indirect: streamed && matches!(source, Source::Indirect(_)),
         }, &self.can, &mut self.groups, &mut self.frame, &mut self.said);
         let pipeline = match pipeline {
             Ok(pipeline) => pipeline,
@@ -790,7 +826,7 @@ impl Device {
         let all = (pulled + pipeline.based as usize).max(1) * 4;
         // What the GPU knows is brought where it reads it before the pass.
         let (mut laid, mut indirect) = (None, NONE);
-        if let Source::Indirect(counts) = &source {
+        if let (true, Source::Indirect(counts)) = (streamed, &source) {
             indirect = self.indirect.take(counts, &mut self.frame);
             laid = (pulled > 0 || pipeline.based).then(|| indirect::tell(counts, &words[..all],
                 &pipeline.instanced, pipeline.based, &mut self.frame));
@@ -839,12 +875,13 @@ impl Device {
 
         let pulls = Pulls { words: &words[..all], buffers: &buffers[..pulled], laid,
             early: early.map_or(NONE, |one| one.2) };
-        for (slot, bound) in [&self.now.vertex, &self.now.pixel].into_iter().enumerate() {
+        let first = if divided.is_some() { &self.now.domain } else { &self.now.vertex };
+        for (slot, bound) in [first, &self.now.pixel].into_iter().enumerate() {
             self.groups.bind(slot, &pipeline.bindings[slot], bound, &pulls, &mut self.objects,
                 &mut self.frame, &mut self.said);
         }
-        if let Some(group) = made_group {
-            self.frame.group(2, group, &[]);
+        if let Some((group, words)) = made_group {
+            self.frame.group(2, group, words.as_slice());
         }
 
         for (at, of) in pipeline.streams.iter().enumerate() {
@@ -878,7 +915,7 @@ impl Device {
         }
         if let Some(made) = made {
             self.frame.indices(made.indices, IndexFormat::Uint32, 0, made.room);
-        } else if draw.indexed {
+        } else if draw.indexed && streamed {
             let Object::Buffer(buffer) = &mut self.objects[self.now.indices as usize].object else {
                 self.said.lose("an indexed draw with no index buffer is skipped");
                 return;
@@ -908,6 +945,10 @@ impl Device {
                 commands.count(place);
             }
             match source {
+                _ if divided.is_some() => {
+                    let counts = patches.as_ref().map_or(NONE, |one| one.counts);
+                    commands.draw_indirect(false, counts, 0);
+                }
                 Source::Made(made) => commands.draw_indirect(true, made.counts.0, made.counts.1),
                 Source::Counted(counts) => commands.draw_indirect(false, counts, 0),
                 Source::Indirect(of) => commands.draw_indirect(of.indexed, indirect, 0),
@@ -1041,6 +1082,12 @@ impl Device {
         let came = one.came == Some(true);
         match &one.what {
             What::Counts(draws) => self.counts.answered(draws, &one.bytes, came, &mut self.said),
+            What::Divided(had) => {
+                let had = *had;
+                if came {
+                    self.divided(had, &one.bytes);
+                }
+            }
             What::Streams(number) => {
                 let words = core::array::from_fn(|at| {
                     u32::from_le_bytes(core::array::from_fn(|byte| one.bytes[at * 4 + byte]))

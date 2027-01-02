@@ -37,6 +37,10 @@
  * was entered, as the system's consolidation frame makes it.
  */
 
+import {
+    CONTEXT_DEBUG_REGISTERS64, SINGLE_STEP, debugGroupOf, noteStep, setDebugRegisters,
+    writeDebugGroup,
+} from './debug-registers.js';
 import { DEBUG_SERVICE, createDebugStop, debugService } from './debug-stop.js';
 import { guestFields } from '../../../system/port.js';
 import { stepsThroughPromises } from '../../../system/steps.js';
@@ -364,6 +368,7 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {(thread: any) => number} callbackFrame  Where the frame of the last call made on
  *     the thread by `callGuest` begins.
  * @property {() => any} currentThread
+ * @property {(api: string, detail: string) => void} [divergence]
  * @property {{ exception: { entry: number }[], continue: { entry: number }[] }} [vectored]
  *     The process's vectored handlers, first in line first (`createSeh`'s).
  * @property {(address: number, length: number) => boolean} writable  Whether the process may
@@ -908,6 +913,8 @@ export function createSeh64(host){
         const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
         writeRecord(scratch.record, record);
         writeContext(scratch.context, faultContext);
+        guest.set32(scratch.context + CONTEXT64.FLAGS, CONTEXT_FULL64 | CONTEXT_DEBUG_REGISTERS64);
+        writeDebugGroup(thread, guest, scratch.context, CONTEXT_DEBUG_REGISTERS64);
         guest.setPtr(scratch.pointers, scratch.record);
         guest.setPtr(scratch.pointers + 8, scratch.context);
         return { pointers: scratch.pointers, floor: scratch.top, thread,
@@ -916,7 +923,11 @@ export function createSeh64(host){
     /** Where the exception's context lies in the guest. @param {LaidException} laid */
     const contextOf = laid=>guest.ptr(laid.pointers + 8);
     /** On from that context as whoever was asked left it. @param {LaidException} laid */
-    const goesOnAs = laid=>resumeOwned(readContext(contextOf(laid)));
+    const goesOnAs = laid=>{
+        const debug = debugGroupOf(guest, contextOf(laid));
+        debug !== null && setDebugRegisters(laid.thread, debug, host.divergence, 'exception');
+        return resumeOwned(readContext(contextOf(laid)));
+    };
 
     /**
      * The process's vectored handlers in `list` offered an exception in order, over a copy as
@@ -1519,6 +1530,7 @@ export function createSeh64(host){
          * @returns {Promise<{ handled: boolean, continuation?: any }>}
          */
         async onFault(fault, faultContext){
+            fault.vector === SINGLE_STEP && noteStep(host.currentThread());
             const [rax, rcx, rdx] = faultContext.gpr;
             const service = fault.vector === DEBUG_SERVICE
                 ? debugService(valueOf(rax), valueOf(rcx), valueOf(rdx)) : [];

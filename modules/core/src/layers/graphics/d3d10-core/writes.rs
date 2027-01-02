@@ -8,7 +8,7 @@
 //! texture as a GPU stores it, or as words too where it makes atomic operations or packs a format no
 //! GPU stores: its texels are copied out before and back after. Where nothing is bound what is
 //! written goes nowhere.
-use crate::device::{Device, Held};
+use crate::device::{Device, Held, STAGES};
 use crate::bindings::Bound;
 use crate::frame::{Frame, Grid, Numbers};
 use crate::library::texel;
@@ -252,7 +252,7 @@ impl Device {
                 one.count = Some(count);
             }
         }
-        for reader in (0..=COMPUTE).filter(|&one| writer(one) == stage) {
+        for reader in (0..STAGES).filter(|&one| writer(one) == stage) {
             for slot in 0..128 {
                 let view = self.now.stage(reader).views[slot];
                 if view != 0 && self.is_written(reader, view) {
