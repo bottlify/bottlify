@@ -33,6 +33,7 @@ pub struct Can {
     pub clips: bool,
     pub blends_floats: bool,
     pub unclips: bool,
+    pub numbers: bool,
     /// A viewport's corner past the edge is a whole pixel's, as at feature level 11.
     pub floors: bool,
     /// What is bound is kept by that alone, as by Direct3D 11.
@@ -475,6 +476,7 @@ fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
         clips: can.clips,
         blends_floats: can.blends_floats,
         unclips: can.unclips,
+        numbers: can.numbers,
     }
 }
 

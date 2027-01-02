@@ -10,6 +10,9 @@
  * and saturation, a compute shader of that one command is translated by the core in Rust and run on
  * the GPU over values chosen for its edges, and each lane is held to the number worked out here.
  *
+ * Then a shader of each form a command of textures or memory has, and of each system value
+ * (`sm5-forms.mjs`): translated, and taken by the browser. What they compute is not looked at.
+ *
  *   node tools/gates/sm5-gate.mjs [--headed]
  *
  * Exits 1 on any difference, and on a command refused.
@@ -17,12 +20,14 @@
 
 import { assemble, dclTemps, dclThreadGroup, dclUavRaw, ishl, ldRaw, lu, modified, r, ret, storeRaw,
     u, vThreadID } from '../../modules/core/src/layers/graphics/d3d10/shader-fixtures.js';
+// reference: the values the gate compares are worked out here, and no renderer is run
 import { parseDxbc, SHADER_KIND } from '../../modules/core/src/layers/graphics/d3d10/dxbc.js';
 import { MODIFIER, OPCODE } from '../../modules/core/src/layers/graphics/d3d10/sm4.js';
 import { rustShaders } from
     '../../modules/core/src/layers/graphics/d3d10-core/rust-shaders.fixture.js';
 import { isMain } from '../lib/common.mjs';
 import { onGatePage } from './gate-page.mjs';
+import { forms } from './sm5-forms.mjs';
 
 const held = new DataView(new ArrayBuffer(8));
 /** @param {number} value */
@@ -277,7 +282,7 @@ function programs(){
                         ...into.flatMap((_, at)=>[{ opcode: OPCODE.IADD, operands: [r(0, 'y'),
                             r(0, 'xxxx'), lu(at * 16)] }, storeRaw(u(1), r(0, 'yyyy'), r(5 + at))]),
                         ret()] }));
-                const shader = rustShaders.translateShader(parseDxbc(bytes), {});
+                const shader = rustShaders.translateShader(/** @type {any} */ (parseDxbc(bytes)), {});
                 const { code, entries } = rustShaders.linkCompute(shader);
                 all.push({ name: `${saturate ? `${name}_SAT` : name} ${said}`.trim(), command, code,
                     entries, refused: shader.unsupported, input: inputs(command), modifier,
@@ -348,7 +353,7 @@ function wrong({ command, input, modifier, saturate }, output){
                 continue;
             }
             // WGSL leaves to the card the half of what is past the largest.
-            if (gives === 'h' && Math.abs(given[0]) >= 65520)
+            if (gives === 'h' && Math.abs(Number(given[0])) >= 65520)
             {
                 continue;
             }
@@ -409,14 +414,42 @@ function wrong({ command, input, modifier, saturate }, output){
 
 /** In the page: a shader of commands over the words given, and the words it leaves. */
 function runner(){
-    /** @type {GPUDevice | null} */
+    /** @type {any} */
     let device = null;
-    /** @param {string} code @param {GPUBindGroupLayoutEntry[]} entries @param {number[]} input
+    /** A device of all the adapter has. */
+    const opened = async()=>{
+        const adapter = /** @type {any} */ (await navigator.gpu.requestAdapter());
+        device ??= await adapter.requestDevice({
+            requiredFeatures: [...adapter.features].filter(name=>!/experimental/.test(name)) });
+        return device;
+    };
+    /** Whether the browser takes a form: what it says against it. @param {any} form */
+    const take = async form=>{
+        const gpu = await opened();
+        const module = (/** @type {string} */ code)=>gpu.createShaderModule({ code });
+        const layout = (/** @type {any[][]} */ groups)=>gpu.createPipelineLayout({
+            bindGroupLayouts: groups.map(entries=>gpu.createBindGroupLayout({ entries })) });
+        gpu.pushErrorScope('validation');
+        if (form.entries)
+        {
+            gpu.createComputePipeline({ layout: layout([form.entries]),
+                compute: { module: module(form.code) } });
+        }
+        else
+        {
+            gpu.createRenderPipeline({ layout: layout(form.groups),
+                vertex: { module: module(form.vertex), buffers: [{ arrayStride: 16,
+                    attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }] }] },
+                depthStencil: { format: 'depth32float', depthWriteEnabled: true,
+                    depthCompare: 'always' },
+                fragment: { module: module(form.code), targets: [{ format: 'rgba32float' }] } });
+        }
+        return (await gpu.popErrorScope())?.message ?? null;
+    };
+    /** @param {string} code @param {any[]} entries @param {number[]} input
      * @param {number} groups */
     const run = async(code, entries, input, groups)=>{
-        device ??= await /** @type {GPUAdapter} */ (await navigator.gpu.requestAdapter())
-            .requestDevice();
-        const [gpu, size] = [device, input.length * 4];
+        const [gpu, size] = [await opened(), input.length * 4];
         gpu.pushErrorScope('validation');
         const made = (/** @type {number} */ usage, /** @type {number[]} */ words)=>{
             const buffer = gpu.createBuffer({ size: words.length * 4, usage });
@@ -456,12 +489,13 @@ function runner(){
         [from, into, view, back].forEach(buffer=>buffer.destroy());
         return { words };
     };
-    Object.assign(globalThis, { commandRun: run });
+    Object.assign(globalThis, { commandRun: run, formTake: take });
 }
 
 async function main(){
     const all = programs();
-    let fine = 0;
+    const shapes = forms();
+    let fine = 0, taken = 0;
     await onGatePage([runner], async call=>{
         for (const program of all)
         {
@@ -472,10 +506,19 @@ async function main(){
             fine += said ? 0 : 1;
             said && console.log(`${name}: ${said}`);
         }
+        for (const form of shapes)
+        {
+            const said = form.refused.length ? `refused: ${form.refused.join()}`
+                : await call('formTake', form);
+            taken += said ? 0 : 1;
+            said && console.log(`${form.name}: ${said}`);
+        }
     });
     console.log(`${fine} of ${all.length} shaders of one command answer as the specification has`
         + ` them, over ${CASES * 4} values of each source`);
-    process.exit(fine === all.length ? 0 : 1);
+    console.log(`${taken} of ${shapes.length} forms of textures, memory and system values are`
+        + ' translated, and taken by the browser');
+    process.exit(fine === all.length && taken === shapes.length ? 0 : 1);
 }
 
 if (isMain(import.meta.url))

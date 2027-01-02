@@ -66,7 +66,7 @@ function linking({ roll, once, pick }, vs){
         ...once(4) ? { earlyDepth: { compare: pick(['<', '>=', '==']), multisampled: once(2) } }
             : {},
         alphaCoverage: once(3), sampleCount: pick([1, 4]), dualSource: once(4),
-        clipDistances: once(2),
+        clipDistances: once(2), primitiveIndex: once(2),
     };
 }
 

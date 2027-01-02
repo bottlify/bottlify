@@ -623,6 +623,9 @@ function rowsOf(dice, kind, side){
         some(()=>add(SYSTEM_VALUE.POSITION, 'SV_Position', { ...float, mask: 15 }));
         some(()=>add(SYSTEM_VALUE.IS_FRONT_FACE, 'SV_IsFrontFace'));
         some(()=>add(SYSTEM_VALUE.SAMPLE_INDEX, 'SV_SampleIndex', { mask: dice.pick([1, 2]) }));
+        some(()=>add(SYSTEM_VALUE.PRIMITIVE_ID, 'SV_PrimitiveID', { mask: dice.pick([1, 2]) }));
+        some(()=>add(SYSTEM_VALUE.INSTANCE_ID, 'SV_InstanceID'));
+        some(()=>add(SYSTEM_VALUE.CLIP_DISTANCE, 'SV_ClipDistance', { ...float, mask: 3 }));
         routes();
     }
     else if (kind === PIXEL)
@@ -646,6 +649,8 @@ function rowsOf(dice, kind, side){
             mask: 1 + dice.roll(15) }));
         some(()=>add(SYSTEM_VALUE.CULL_DISTANCE, 'SV_CullDistance', { ...float,
             mask: 1 + dice.roll(15) }));
+        some(()=>add(SYSTEM_VALUE.INSTANCE_ID, 'SV_InstanceID'));
+        some(()=>add(SYSTEM_VALUE.PRIMITIVE_ID, 'SV_PrimitiveID'));
         routes();
     }
     if (dice.once(40))

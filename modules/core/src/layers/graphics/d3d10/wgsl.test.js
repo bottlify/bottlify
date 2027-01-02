@@ -769,8 +769,8 @@ test('gather4 gathers the first component of four texels', ()=>{
         declarations: [dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
             dclSampler(0)],
     });
-    assert.deepEqual(integer.unsupported,
-        ['gather4 on an integer, one- or three-dimensional texture']);
+    assert.deepEqual(integer.unsupported, []);
+    assert.match(bodyOf(integer), /r0 = .*textureGather\(0, t0, s0, /);
 });
 
 test('a gather takes the channel its sampler selects, an immediate offset as WGSL\'s, a'
@@ -933,11 +933,13 @@ test('a pixel input at a register the vertex shader did not write is looked for 
     assert.match(linked.fragment, /v3 = bitcast<vec4<u32>>\(in.v3\);/);
 });
 
-test('a pixel input the vertex shader never writes is reported', ()=>{
+test('a pixel input the vertex shader never writes is zero, and named', ()=>{
     const vs = translateShader(/** @type {any} */ (parseDxbc(passThroughVertexShader())));
     const ps = translateShader(/** @type {any} */ (parseDxbc(colouredPixelShader())));
-    assert.deepEqual(linkProgram(vs, ps).unsupported,
-        ['pixel input COLOR0 has no vertex output']);
+    const without = linkProgram(vs, ps);
+    assert.deepEqual([without.unsupported, without.unwritten], [[], ['COLOR0']]);
+    assert.match(without.fragment, /var v1: vec4<u32> = vec4<u32>\(0u\);/);
+    assert.doesNotMatch(without.fragment, /v1 = /);
     // One the pixel shader declares and never reads needs none
     // (test_input_assembler, d3d11.c:19498).
     const unread = translateShader(/** @type {any} */ (parseDxbc(assemble({
