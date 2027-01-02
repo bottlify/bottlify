@@ -488,7 +488,7 @@
  "modules/core/src/layers/win32/d3dx10/texels.js": 1,
  "modules/core/src/layers/win32/d3dx9/compile-cache.js": 1,
  "modules/core/src/layers/win32/d3dx9/constants-setters.js": 1,
- "modules/core/src/layers/win32/d3dx9/constants.js": 4,
+ "modules/core/src/layers/win32/d3dx9/constants.js": 3,
  "modules/core/src/layers/win32/d3dx9/device.js": 1,
  "modules/core/src/layers/win32/d3dx9/effect-binary.js": 1,
  "modules/core/src/layers/win32/d3dx9/effect-commit.js": 3,
