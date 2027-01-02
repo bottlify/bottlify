@@ -93,7 +93,7 @@ import { createConsoleIoFunctions } from './kernel32/consoleio.js';
 import { createVolume, readIntoHeap, withFile, withHeldFile } from './kernel32/vfs.js';
 import { saveFile } from './common/save-file.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
-import { NullDevice, nullFile } from './msvcrt/own-nodes.js';
+import { HandlePipe, NullDevice, nullFile } from './msvcrt/own-nodes.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
 import { createCallsHanded } from './msvcrt/calls-handed.js';
@@ -1848,6 +1848,23 @@ export function createWin32Module(){
                     ()=>/** @type {any} */ (libraries['KERNEL32.dll'])[name].handler(args)),
                 divergence: config?.divergence,
             });
+
+            /** The C runtime's file on a pipe's end it was handed: one, whatever handles name it.
+             * @type {WeakMap<object, any>} */
+            const pipeFiles = new WeakMap();
+            /** @param {number} handle */
+            const pipeFile = handle=>{
+                const transfers = pipes.transfersOf(handle);
+                if (!transfers)
+                {
+                    return null;
+                }
+                const { end, canRead: read, canWrite: write } = transfers;
+                const file = pipeFiles.get(end)
+                    ?? { node: new HandlePipe(transfers), path: '', position: 0, read, write };
+                pipeFiles.set(end, file);
+                return file;
+            };
 
             // Its pipe I/O ends with it; its handles close with every other.
             endTasks.push(()=>pipes.processEnded());
@@ -5064,7 +5081,8 @@ export function createWin32Module(){
                                         return device.device === 'nul' ? device.file ??= nullFile()
                                             : null;
                                     }
-                                    return handles.resolve(handle, 'file') ?? null;
+                                    return handles.typeOf(handle) === 'pipe' ? pipeFile(handle)
+                                        : handles.resolve(handle, 'file') ?? null;
                                 }
                                 catch (e){
                                     void e;

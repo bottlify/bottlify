@@ -3961,6 +3961,12 @@ with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL alone),
 `driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
 *2027-01-02.*
 
+**A397. A write through the C runtime to a pipe of CreatePipe's does not wait for its reader.** `_write` and
+`fwrite` on a descriptor made of the pipe's handle queue all their bytes, past the pipe's size, where
+Windows waits until the reader has taken enough. The runtime's writes answer at once by what they stored,
+in every road of its output; a program sees only that a writer runs ahead, and the bytes waiting are the
+run's memory. WriteFile on the same handle waits as there. *2027-01-02.*
+
 **A391. Direct3D 10 and 11 are drawn in Rust or not at all.** As Direct3D 7 to 9 are (A388), with the
 graphics worker and without one. The renderer in JavaScript, 268 KB of a package, is the gates'
 reference and in no package. What the core has not is a loss each time it is asked for, and the call
