@@ -5,6 +5,7 @@
  */
 
 import { storesOnCode } from '../../modules/cork/src/runtime/code-granules.js';
+import { heldCalls } from './long-calls.mjs';
 
 /**
  * The run-level lines of a game report (`tools/run/game.mjs`): which process
@@ -319,6 +320,52 @@ export function describeAwaitedAnswers(rows, most = 20){
     ...rows.slice(0, most).map(({ name, count, ms, worstMs, long })=>
         `  ${name} ${count} ${ms.toFixed(1)} ${worstMs.toFixed(2)} ${long}`),
     ...rows.length > most ? [`  and ${rows.length - most} calls more`] : []];
+}
+
+/**
+ * The calls that held the program for 8 ms or more, the longest first, each with what held it: a
+ * frame that stands has one of them in it, which the sums by call do not show.
+ *
+ * @param {({ count: number } & Parameters<typeof heldCalls>[0]) | null | undefined}
+ *     told  the bridge's `longCalls`
+ * @param {number | null} [playsFrom]  when the level began, by the engine's clock: those after it
+ *     alone; null where the load is not told from the play
+ * @param {number} [most]  calls told
+ * @returns {string[]}
+ */
+export function describeLongCalls(told, playsFrom = null, most = 20){
+    if (!told)
+    {
+        return [`calls of 8 ms or more: not measured (${told === null
+            ? 'a build without diagnostics' : 'the report has none'})`];
+    }
+    const from = playsFrom ?? 0;
+    const held = heldCalls(told);
+    const calls = held.filter(({ at })=>at >= from).sort((one, two)=>two.ms - one.ms);
+    const when = playsFrom === null ? 'in the whole run, its load not told from its play'
+        : 'once it played';
+    const lost = told.count > told.calls.length && held.every(({ at })=>at >= from)
+        ? `, the last ${told.calls.length} of ${told.count} known` : '';
+    if (calls.length === 0)
+    {
+        return [`calls of 8 ms or more ${when}: none, ${told.count} in the run`];
+    }
+    const ms = (/** @type {number} */ value)=>value.toFixed(1);
+    /** @param {import('./long-calls.mjs').HeldCall} one */
+    const why = one=>{
+        const rest = one.ms - one.engineMs - one.laterMs;
+        return [one.engineMs > 0 ? `the engine at work ${ms(one.engineMs)}` : '',
+            one.laterMs > 0 ? `an answer that came later ${ms(one.laterMs)}` : '',
+            rest >= 1 ? `the engine at something else ${ms(rest)}${
+                one.busyWith === '' ? '' : ` (${one.busyWith})`}` : ''].filter(Boolean).join(', ');
+    };
+    return [`calls of 8 ms or more ${when}: ${calls.length}, ${(calls.reduce((sum, one)=>
+        sum + one.ms, 0) / 1000).toFixed(2)} s, ${told.count} in the run${lost} (second, call, ms,`
+            + ' by what):',
+    ...calls.slice(0, most).map(one=>
+        `  ${((one.at - from) / 1000).toFixed(1)} ${one.name} ${ms(one.ms)}: ${why(one)}`),
+    ...calls.length > most ? [`  and ${calls.length - most} more, the longest ${
+        ms(calls[most].ms)}`] : []];
 }
 
 /**

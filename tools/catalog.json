@@ -2101,6 +2101,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-core-tables.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "What does each table of a fixed length in OpenGL's core in Rust do with one thing more than it holds?",
+   "command": "node tools/checks/check-core-tables.mjs [--list]",
+   "tests": [
+    "tools/checks/check-core-tables.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-block-words.mjs",
    "category": "checks",
    "kind": "check",
@@ -3669,6 +3680,16 @@
    "browser": true,
    "question": "Who holds the memory a program goes wrong over, at the moment it does: every pointer to it in all of the program's memory, by the kind of place each is in, the managed array that held a bad one, and where each thread stands; or stop it at an address where a value is out of its bounds (`game.mjs --fault-report JSON`, off unless asked for)",
    "tests": []
+  },
+  {
+   "path": "tools/lib/long-calls.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Which single call of Windows held the program for 8 ms or more, when, and was the engine at work on it, at something else, or waiting for its answer? In the report of `game.mjs`, from the second the level began",
+   "tests": [
+    "tools/lib/long-calls.test.js"
+   ]
   },
   {
    "path": "tools/lib/run-opening.mjs",
