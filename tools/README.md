@@ -2297,6 +2297,7 @@ From `held-for-room.itest.js with the cure of 147c385a2 taken out, Node 24.24.0,
 - [`gates/tess-gate.mjs`](gates/tess-gate.mjs) - Does the WGSL tessellator agree with the reference one? (CI) (`npm run cdp:tess`)
 - [`gates/gate-page.mjs`](gates/gate-page.mjs) - The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives
 - [`gates/gs-gate.mjs`](gates/gs-gate.mjs) - Do geometry shaders and stream output write what Direct3D writes? (CI) (`npm run cdp:gs`)
+- [`gates/sm5-gate.mjs`](gates/sm5-gate.mjs) - Does every command of Shader Model 4 to 5 that computes answer the specification's number, by each modifier and saturated, and is every form of texture, memory and system value taken? (`npm run cdp:sm5`)
 - [`gates/vertex-pull-gate.mjs`](gates/vertex-pull-gate.mjs) - Do vertex streams a stage pulls itself match WebGPU's own fetch, and is a normalised number the nearest float? (CI) (`npm run cdp:pull`)
 - [`gates/arb-frames-gate.mjs`](gates/arb-frames-gate.mjs) - Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI) (`npm run cdp:arb`)
 - [`gates/large-bottle-gate.mjs`](gates/large-bottle-gate.mjs) - Does a bottle past 4 GiB, whose memory is a memory64, run in a real browser at both widths? (`npm run cdp:bottle`)

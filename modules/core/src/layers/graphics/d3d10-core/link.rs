@@ -79,6 +79,8 @@ pub struct Linking<'a> {
     pub dual_source: bool,
     /// The device clips by the distances a vertex writes.
     pub clips: bool,
+    /// The device numbers a draw's primitives for the fragment stage (`primitive-index`).
+    pub numbers: bool,
 }
 
 /// How the vertex stage fills its registers where no vertex buffer does.
@@ -86,6 +88,8 @@ pub struct Load {
     pub text: Text,
     pub params: &'static str,
     pub load: Text,
+    /// The primitive the vertex is of, where what is drawn is not what the program has: a patch.
+    pub primitive: Option<&'static str>,
 }
 
 pub struct Attribute<'a> {
@@ -102,6 +106,8 @@ pub struct Linked<'a> {
     pub attributes: Vec<Attribute<'a>>,
     pub targets: Vec<u32>,
     pub unsupported: Vec<String>,
+    /// What the pixel shader reads and no stage before it writes: it is zero.
+    pub unwritten: Vec<String>,
 }
 
 pub fn base_of(component: u32) -> Base {
@@ -140,6 +146,12 @@ fn add(list: &mut String, value: &str) {
 }
 
 /// The member a primitive's layer or viewport travels as.
+/// What one stage may hand the next as it does any value of its own.
+fn handed(value: u32) -> bool {
+    matches!(value, system::NONE | system::CLIP_DISTANCE | system::CULL_DISTANCE
+        | system::VERTEX_ID | system::PRIMITIVE_ID | system::INSTANCE_ID | system::FRONT_FACE)
+}
+
 fn route(value: u32) -> Option<&'static str> {
     match value {
         system::TARGET_LAYER => Some("rtLayer"),
@@ -209,6 +221,11 @@ struct Pair<'a, 's> {
     cut_in: Text,
     cut_load: Text,
     clip_count: usize,
+    /// The primitive a patch's vertex is of.
+    primitive: Option<&'static str>,
+    /// The fragment stage reads the device's own number of it.
+    numbered: bool,
+    unwritten: Vec<String>,
     pixel_in: Text,
     pixel_load: Text,
     /// The member the fragment's position comes as.
@@ -357,7 +374,12 @@ impl<'a> Pair<'a, '_> {
                 let into = if clips_it { &mut clips } else { &mut culls };
                 into.extend((0..4).filter(|lane| element.mask >> lane & 1 != 0)
                     .map(|lane| format!("bitcast<f32>({value}.{})", LANES[lane])));
-                continue;
+                // Read by the pixel shader, it is handed on as well.
+                if !self.ps.inputs.iter().any(|one| one.system == element.system
+                    && one.index == element.index)
+                {
+                    continue;
+                }
             }
             if element.system == system::POSITION {
                 positioned = true;
@@ -375,7 +397,7 @@ impl<'a> Pair<'a, '_> {
                 }
                 continue;
             }
-            if element.system != system::NONE {
+            if !handed(element.system) {
                 self.unsupported.push(format!("vertex output system value {}", element.system));
                 continue;
             }
@@ -423,6 +445,12 @@ impl<'a> Pair<'a, '_> {
         let kept: Vec<String> =
             culls.iter().map(|value| format!("select(0.0, 1.0, {value} >= 0.0)")).collect();
         self.travelling(&kept, "cullKept", "== vec4<f32>(0.0)");
+        let patch = self.primitive.filter(|_| {
+            self.ps.inputs.iter().any(|one| one.system == system::PRIMITIVE_ID)
+        });
+        if let Some(value) = patch {
+            self.routes.push(("primitive", value.into()));
+        }
         self.vertex_routes();
     }
 
@@ -469,6 +497,8 @@ impl<'a> Pair<'a, '_> {
                 continue;
             }
             let lane = LANES[element.first() as usize];
+            let passed = self.semantics.iter().any(|one| one.0.same(element));
+            let of_patch = self.routed("primitive");
             let (input, load) = (&mut self.pixel_in, &mut self.pixel_load);
             match element.system {
                 system::POSITION => {
@@ -477,9 +507,9 @@ impl<'a> Pair<'a, '_> {
                     self.position.get_or_insert_with(|| format!("v{register}"));
                     continue;
                 }
-                system::FRONT_FACE => {
+                system::FRONT_FACE if !passed => {
                     line!(*input, "    @builtin(front_facing) v{register}: bool,");
-                    line!(*load, "    v{register}.x = select(0u, 0xffffffffu, in.v{register});");
+                    line!(*load, "    v{register}.{lane} = select(0u, 0xffffffffu, in.v{register});");
                     continue;
                 }
                 // Reading it runs the shader once a sample, as in Direct3D.
@@ -488,7 +518,20 @@ impl<'a> Pair<'a, '_> {
                     line!(*load, "    v{register}.{lane} = in.v{register};");
                     continue;
                 }
-                system::NONE => (),
+                system::PRIMITIVE_ID if !passed => {
+                    if of_patch {
+                        line!(*load, "    v{register}.{lane} = in.primitive;");
+                    } else if self.linking.numbers {
+                        self.numbered = true;
+                        line!(*input, "    @builtin(primitive_index) v{register}: u32,");
+                        line!(*load, "    v{register}.{lane} = in.v{register};");
+                    } else {
+                        self.unsupported.push("SV_PrimitiveID in a pixel shader without \
+                            primitive-index".into());
+                    }
+                    continue;
+                }
+                other if handed(other) => (),
                 other => {
                     if let Some(name) = route(other) {
                         // What the vertices did not write reads zero.
@@ -508,10 +551,9 @@ impl<'a> Pair<'a, '_> {
             let varying = self.registers.iter().find(|one| one.0 == register).map(|one| one.1)
                 .or_else(|| self.semantics.iter().find(|one| one.0.same(element)).map(|one| one.1));
             let Some(varying) = varying else {
-                // One the shader never reads needs no output.
+                // One the shader never reads needs no output; one it reads is zero.
                 if element.used != 0 {
-                    self.unsupported.push(format!("pixel input {} has no vertex output",
-                        semantic(element)));
+                    self.unwritten.push(semantic(element));
                 }
                 continue;
             };
@@ -665,6 +707,9 @@ pub fn program<'a>(vs: &Shader<'a>, ps: &Shader<'a>, linking: &Linking<'a>, load
         cut_in: Text::default(),
         cut_load: Text::default(),
         clip_count: 0,
+        primitive: load.and_then(|load| load.primitive),
+        numbered: false,
+        unwritten: Vec::new(),
         pixel_in: Text::default(),
         pixel_load: Text::default(),
         position: None,
@@ -729,6 +774,9 @@ pub fn program<'a>(vs: &Shader<'a>, ps: &Shader<'a>, linking: &Linking<'a>, load
     if linking.dual_source {
         fragment.add("enable dual_source_blending;\n");
     }
+    if pair.numbered {
+        fragment.add("enable primitive_index;\n");
+    }
     // Direct3D leaves a slope taken in divergent flow undefined and does not refuse the shader;
     // compilers sample inside branches WGSL's analysis would reject.
     fragment.add("diagnostic(off, derivative_uniformity);\n");
@@ -764,5 +812,6 @@ pub fn program<'a>(vs: &Shader<'a>, ps: &Shader<'a>, linking: &Linking<'a>, load
         attributes: pair.attributes,
         targets: pair.targets,
         unsupported: pair.unsupported,
+        unwritten: pair.unwritten,
     }
 }

@@ -88,14 +88,19 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
   triangles with their neighbours, `DrawAuto`, an indirect draw of patches, and a strip too long for
   the buffers between its passes, each said as lost; a predicate, which neither renderer asks: every
   draw runs, and that is said;
+- a pixel shader's `SV_PrimitiveID` with no geometry or domain shader before it, on a GPU without
+  `primitive-index`;
 - a shared texture seen in a second format;
 - blocks out of a texture whose GPU has none of them: it is kept as the texels they make
   (`../d3d10/blocks-rust/decode.rs`), which are never made blocks again; B5G6R5 and its like, which
   the JavaScript has not either; a copy between two textures whose texels are kept in other ways;
 - a typeless texture of many samples, or kept as wider texels, seen in a second format;
-- a copy between textures of other samples, or between a depth texture and another; of a buffer's
-  constants out of what only the GPU has;
-- levels generated in a format a GPU filters none of, or of a texture that is no target.
+- a copy between textures of other samples, or into a depth texture out of one that is none; of a
+  buffer's constants out of what only the GPU has;
+- levels of a volume in a format a GPU does not filter;
+- a comparison with a copy of a D16 or a D32 depth buffer, which is kept as the floats it is read as:
+  it reads an empty texture. A copy of a D24S8 or D32S8 one is a depth's, and is compared with;
+- on a GPU that filters no 32-bit floats, those read through a sampler, a point sampler too.
 
 **It answers otherwise than the JavaScript, and right**, so the gates do not hold it to that:
 
@@ -112,6 +117,10 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
   JavaScript has both in one and the GPU refuses it (`writes.itest.js`);
 - a clear that waits, of a texture the vertex shader reads ahead of a geometry shader: it is made
   first (`drawing-edges.itest.js`).
+
+**What a device promises it draws**: `../remote/promised.itest.js` asks of every format what
+`CheckFormatSupport` says and uses it for all of that, on a desktop's GPU and on a phone's, with no
+other renderer to compare with: the JavaScript lacked most of what was found so.
 
 **A swap chain's back buffers** are textures of the core's like any other. `present` ends the frame and
 hands the host the texture a canvas takes: the back buffer, or one it is copied or drawn into.
