@@ -73,6 +73,7 @@ import { createRingHand, ringReads } from '../remote/ring-reads.js';
 import { TEB64_GL_CONTEXT, TEB_GL_CONTEXT } from './routines/assemble.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
 import { transformInto } from './structs.js';
+import { createUpdateFates } from './update-fates.js';
 
 /** @typedef {import('../../../system/port.js').Port} GuestPort */
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
@@ -2239,6 +2240,7 @@ export function createShadow(deps){
         }
         const why = asking;
         asking = UNNAMED;
+        taking || why === 'UpdateTexture' || updates.played();
         if (bufferRules.on !== slowed)
         {
             slowBuffers();
@@ -2283,6 +2285,7 @@ export function createShadow(deps){
     };
     /** What asks for the next play of the ring, for the tally. */
     let asking = UNNAMED;
+    const updates = createUpdateFates();
     /**
      * Before the host writes a mirror from what the device holds: the calls
      * other threads' routines recorded meanwhile made first, so the mirror is
@@ -2602,6 +2605,7 @@ export function createShadow(deps){
             {
                 return;
             }
+            updates.letGo(object.container ?? object);
             const free = pointers !== undefined && pointers.size > 0
                 && object.container === undefined && object.counter?.held === 0
                 && (guest.u32(address + SHADOW.FLAGS) & FLAG_STALE) === 0
@@ -2720,6 +2724,9 @@ export function createShadow(deps){
                 holding(syncAll);
             }
         },
+
+        /** What comes after each UpdateTexture (`update-fates.js`). */
+        updates,
 
         /** Whether the device is over (`close`). */
         over: ()=>closed,
@@ -3103,6 +3110,7 @@ export function createShadow(deps){
                 : guest.u32(address + SHADOW.MOVE_COPIED)
                     + guest.u32(address + SHADOW.MOVE_COPIED + 4) * 2 ** 32 },
             held: { ...heldReplays },
+            updates: updates.fates(),
             hostLevelLocks: { ...hostLevelLocks },
             hostLevelKinds: Object.fromEntries([...hostLevelKinds].sort((a, b)=>b[1] - a[1])
                 .slice(0, 12)),

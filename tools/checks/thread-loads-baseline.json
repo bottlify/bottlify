@@ -1608,6 +1608,7 @@
   "core/src/layers/graphics/seam/routines/volatile.js",
   "core/src/layers/graphics/seam/shadow.js",
   "core/src/layers/graphics/seam/structs.js",
+  "core/src/layers/graphics/seam/update-fates.js",
   "core/src/layers/graphics/seam/vtables.js",
   "core/src/layers/graphics/webgpu/internal/astc.js",
   "core/src/layers/graphics/webgpu/internal/changed.js",

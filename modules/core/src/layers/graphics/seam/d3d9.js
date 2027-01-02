@@ -449,6 +449,7 @@ export function createDirect3D9Seam(
                 }
                 if (name === 'LockRect')
                 {
+                    shadow?.updates.locked(object.container ?? object);
                     return timedLock(method, object, args, shadow);
                 }
                 if (!APART.has(name))
@@ -1032,6 +1033,23 @@ export function createDirect3D9Seam(
             publishOwned(surface, surfaceInterfaces, IID_IDirect3DSurface9, owner));
     };
 
+    /** A flat texture's top level: its width, height, format and how many are below; '' for any
+     * other. cold: for a report. @param {any} texture */
+    const shapeOf = texture=>{
+        /** @type {{ surface?: any, desc?: any }} */
+        const held = {};
+        if (texture.cube || texture.volume || texture.autoGen
+            || texture.GetSurfaceLevel?.(0, held) !== D3D_OK || !held.surface)
+        {
+            return '';
+        }
+        held.surface.GetDesc(held);
+        held.surface.release();
+        const { Width, Height, Format } = held.desc;
+        return `${Width} ${Height} ${Format} ${texture.levels}`;
+    };
+    /** Whether two textures are flat and of one shape. @param {any} one @param {any} other */
+    const sameShape = (one, other)=>shapeOf(one) !== '' && shapeOf(one) === shapeOf(other);
     /**
      * A level's description is the description of its surface, which is also
      * the only way to reach one; the reference that reaching it took is given
@@ -2443,8 +2461,16 @@ export function createDirect3D9Seam(
             point === 0 ? null : fields.readStruct(point, POINT)),
 
         /** @param {any} device @param {number[]} args */
-        UpdateTexture: (device, [source, destination])=>device.UpdateTexture(
-            publisher.objectAt(source), publisher.objectAt(destination)),
+        UpdateTexture: (device, [source, destination])=>{
+            const from = publisher.objectAt(source);
+            const into = publisher.objectAt(destination);
+            const hr = device.UpdateTexture(from, into);
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && hr === D3D_OK)
+            {
+                shadowOf(device)?.updates.sent(from, sameShape(from, into));
+            }
+            return hr;
+        },
 
         /** @param {any} device @param {number[]} args */
         GetRenderTargetData: (device, [target, destination])=>{
