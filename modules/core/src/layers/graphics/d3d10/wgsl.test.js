@@ -592,7 +592,7 @@ test('a 3D texture samples with three coordinates and an array with a layer', ()
             dclSampler(0)],
     });
     assert.match(bodyOf(array),
-        /textureSample\(t0, s0, bitcast<vec4<f32>>\(v0.xyzw\).xy, i32\(bitcast<vec4<f32>>\(v0.xyzw\).z\)\)/);
+        /textureSample\(t0, s0, bitcast<vec4<f32>>\(v0.xyzw\).xy, i32\(round\(bitcast<vec4<f32>>\(v0.xyzw\).z\)\)\)/);
 });
 
 test('resinfo answers the size and level count, as floats or as integers', ()=>{
@@ -631,7 +631,7 @@ test('resinfo answers every shape: depth, array size, and reciprocals when asked
         + 'textureNumLevels(t0))).xyzw;');
     const width = `select(0u, held0.x, ${inRange})`;
     assert.equal(resinfoOf(RESOURCE_DIMENSION.TEXTURE1D, resinfoRcp(r(0), lu(0), t(0))),
-        `r0 = (${U}(vec4<f32>(select(0.0, 1.0 / f32(${width}), ${width} != 0u), f32(0u), `
+        `r0 = (${U}(vec4<f32>(1.0 / f32(${width}), f32(0u), `
         + 'f32(0u), f32(textureNumLevels(t0))))).xyzw;');
 });
 

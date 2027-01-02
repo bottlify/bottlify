@@ -1911,7 +1911,8 @@
    "tests": [],
    "parts": [
     "tools/gates/sm5-forms.mjs",
-    "tools/gates/sm5-memory.mjs"
+    "tools/gates/sm5-memory.mjs",
+    "tools/gates/sm5-texels.mjs"
    ]
   },
   {

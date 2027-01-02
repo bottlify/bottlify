@@ -1201,7 +1201,8 @@ export function translateShader(container, options = {}){
                 : `, vec2<i32>(${offset[0]}, ${found.row ? 0 : offset[1]})` };
         if (shaped.layer !== null)
         {
-            shaped.layer = `i32(${shaped.layer})`;
+            // Direct3D takes the nearest layer, and an even one of two as near.
+            shaped.layer = `i32(round(${shaped.layer}))`;
         }
         const samplerName = sampler ? `s${sampler.indices[0].value}` : '';
         // WebGPU reads a depth texture through no filtering sampler but a comparing one, and
@@ -2641,12 +2642,11 @@ export function translateShader(container, options = {}){
                 }
                 else
                 {
-                    // resinfo_rcpFloat answers the reciprocal of each size,
-                    // and zero where there is no size to take it of.
+                    // resinfo_rcpFloat answers the reciprocal of each size: infinity past the
+                    // last level.
                     const floated = components.map((component, index)=>(mode === 1
                         && index < sizes.length
-                        ? `select(0.0, 1.0 / f32(${component}), ${component} != 0u)`
-                        : `f32(${component})`));
+                        ? `1.0 / f32(${component})` : `f32(${component})`));
                     value = `bitcast<${REG}>(vec4<f32>(${floated.join(', ')}))`;
                 }
                 store(target, `(${value}).${swizzleText(resource.swizzle)}`);
@@ -3254,13 +3254,14 @@ function packedElement(name, format, atomic){
     const { bytes, pack } = PACKED_TEXELS[format];
     const lanes = 4 / bytes;
     const mask = lanes === 1 ? '0xffffffffu' : `${(1 << (bytes * 8)) - 1}u`;
-    return [
+    return [ // cold: once a shader.
         `fn ${name}_storeElement(index: u32, v: ${REG}) {`,
         `    if (index >= ${name}view.z) { return; }`,
         `    let i = ${name}view.y + index;`,
         `    let w = i / ${lanes}u;`,
         `    if (w >= arrayLength(&${name})) { return; }`,
         `    let bits = (${pack}) & ${mask};`,
+        // cold: once a shader.
         ...(lanes === 1 ? [atomic ? `    atomicStore(&${name}[w], bits);`
             : `    ${name}[w] = bits;`]
             : [`    let shift = (i % ${lanes}u) * ${bytes * 8}u;`,

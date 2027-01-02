@@ -11,7 +11,9 @@
  * the GPU over values chosen for its edges, and each lane is held to the number worked out here.
  *
  * Then a shader of each form a command of textures or memory has, and of each system value
- * (`sm5-forms.mjs`): translated, and taken by the browser. What they compute is not looked at.
+ * (`sm5-forms.mjs`): translated, and taken by the browser. What typed buffers and atomic operations
+ * leave (`sm5-memory.mjs`), and what textures are read as (`sm5-texels.mjs`), is held to numbers
+ * too.
  *
  *   node tools/gates/sm5-gate.mjs [--headed]
  *
@@ -29,6 +31,7 @@ import { isMain } from '../lib/common.mjs';
 import { onGatePage } from './gate-page.mjs';
 import { forms } from './sm5-forms.mjs';
 import { differs, ELEMENTS, memoryRuns } from './sm5-memory.mjs';
+import { misread, READS, textureReads } from './sm5-texels.mjs';
 
 const held = new DataView(new ArrayBuffer(8));
 /** @param {number} value */
@@ -454,9 +457,10 @@ function runner(){
     };
     /** @param {string} code @param {any[]} entries @param {number[]} input  the first view's
      * @param {number} groups @param {number[]} [before]  what the second holds: nought without
-     * @param {number[]} [seen]  what the second is of: its format, first, count and stride */
-    const run = async(code, entries, input, groups, before, seen)=>{
-        before ??= input.map(()=>0);
+     * @param {number[]} [seen]  what the second is of: its format, first, count and stride
+     * @param {any} [texture] @param {boolean} [compares]  what its sampler does */
+    const run = async(code, entries, input, groups, before, seen, texture, compares)=>{
+        before ??= Array(texture ? groups * 4 : input.length).fill(0);
         const [gpu, size] = [await opened(), before.length * 4];
         gpu.pushErrorScope('validation');
         const made = (/** @type {number} */ usage, /** @type {number[]} */ words)=>{
@@ -477,10 +481,16 @@ function runner(){
             compute: { module: gpu.createShaderModule({ code }) } });
         const [read, written] = entries.filter(entry=>entry.buffer?.type === 'storage')
             .map(entry=>entry.binding);
+        const image = texture && filled(gpu, texture);
+        const sampler = texture && gpu.createSampler(compares ? { compare: 'less' } : {});
         const told = entries.find(entry=>entry.buffer?.type === 'uniform')?.binding;
-        const group = gpu.createBindGroup({ layout, entries: entries.map(({ binding })=>({ binding,
-            resource: { buffer: binding === read ? from : binding === written ? into
-                : views[binding === told ? 0 : 1] } })) });
+        const group = gpu.createBindGroup({ layout, entries: entries.map(entry=>{
+            const { binding } = entry;
+            return { binding, resource: entry.texture
+                ? image.createView({ dimension: entry.texture.viewDimension })
+                : entry.sampler ? sampler : { buffer: binding === read ? from
+                    : binding === written ? into : views[binding === told ? 0 : 1] } };
+        }) });
         const commands = gpu.createCommandEncoder();
         const pass = commands.beginComputePass();
         pass.setPipeline(pipeline);
@@ -496,8 +506,35 @@ function runner(){
         }
         await back.mapAsync(GPUMapMode.READ);
         const words = [...new Uint32Array(back.getMappedRange())];
-        [from, into, ...views, back].forEach(buffer=>buffer.destroy());
+        [from, into, ...views, back, ...image ? [image] : []].forEach(one=>one.destroy());
         return { words };
+    };
+    /** A texture whose texels say where they are, as `sm5-texels.mjs` reckons them.
+     * @param {any} gpu @param {any} of */
+    const filled = (gpu, { format, width, height, deep, levels, volume })=>{
+        const texture = gpu.createTexture({ size: [width, height, deep], mipLevelCount: levels,
+            format, dimension: volume ? '3d' : '2d',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+        const depth = format === 'depth16unorm';
+        const Texels = depth ? Uint16Array : format === 'rgba32uint' ? Uint32Array : Float32Array;
+        for (let level = 0; level < levels; level++)
+        {
+            const [across, down] = [width >> level, Math.max(height >> level, 1)];
+            const layers = volume ? deep >> level : deep;
+            const channels = depth ? 1 : 4;
+            const data = new Texels(across * down * layers * channels);
+            data.forEach((_, at)=>{
+                const [place, channel] = [Math.floor(at / channels), at % channels];
+                const x = place % across, y = Math.floor(place / across) % down;
+                const z = Math.floor(place / across / down);
+                data[at] = depth ? (x * 7 + y * 13 + z * 5) % 16 * 4096
+                    : x + y * 8 + z * 64 + level * 2048 + channel * 16384;
+            });
+            gpu.queue.writeTexture({ texture, mipLevel: level }, data,
+                { bytesPerRow: across * channels * data.BYTES_PER_ELEMENT, rowsPerImage: down },
+                [across, down, layers]);
+        }
+        return texture;
     };
     Object.assign(globalThis, { commandRun: run, formTake: take });
 }
@@ -505,8 +542,8 @@ function runner(){
 async function main(){
     const all = programs();
     const shapes = forms();
-    const runs = memoryRuns();
-    let fine = 0, taken = 0, left = 0;
+    const runs = memoryRuns(), reads = textureReads();
+    let fine = 0, taken = 0, left = 0, seen = 0;
     await onGatePage([runner], async call=>{
         for (const program of all)
         {
@@ -526,6 +563,15 @@ async function main(){
             left += said ? 0 : 1;
             said && console.log(`${one.name}: ${said}`);
         }
+        for (const one of reads)
+        {
+            const got = one.refused.length ? { error: `refused: ${one.refused.join()}` }
+                : await call('commandRun', one.code, one.entries, one.input, READS, null, null,
+                    one.texture, one.compares);
+            const said = got.error ?? misread(one, got.words);
+            seen += said ? 0 : 1;
+            said && console.log(`${one.name}: ${said}`);
+        }
         for (const form of shapes)
         {
             const said = form.refused.length ? `refused: ${form.refused.join()}`
@@ -538,9 +584,12 @@ async function main(){
         + ` them, over ${CASES * 4} values of each source`);
     console.log(`${left} of ${runs.length} stores and atomic operations leave what the`
         + ' specification has');
+    console.log(`${seen} of ${reads.length} reads of textures, over ${READS} places each, answer`
+        + ' the texels the specification has');
     console.log(`${taken} of ${shapes.length} forms of textures, memory and system values are`
         + ' translated, and taken by the browser');
-    process.exit(fine === all.length && left === runs.length && taken === shapes.length ? 0 : 1);
+    process.exit(fine === all.length && left === runs.length
+        && seen === reads.length && taken === shapes.length ? 0 : 1);
 }
 
 if (isMain(import.meta.url))
