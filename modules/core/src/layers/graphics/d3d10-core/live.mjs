@@ -121,8 +121,6 @@ export function createLive(module, options, eleven){
         options.divergence?.('Direct3D 10', `the core in Rust has not: ${what}`, 'loss');
         return null;
     };
-    /** Calls of the ring by slot, and unmaps by how. */
-    const calls = new Uint32Array(128), unmaps = new Uint32Array(8);
 
     const drawing = createDrawing(module, gpuDevice, {
         say: (detail, what)=>(what === SAID.LACKS ? lacks(detail)
@@ -354,15 +352,13 @@ export function createLive(module, options, eleven){
         /** @param {any} resource @param {number} subresource @param {boolean} discard
          * @param {boolean} noOverwrite */
         unmap(resource, subresource, discard, noOverwrite){
-            const how = discard ? WRITE_DISCARD : noOverwrite ? WRITE_NO_OVERWRITE : WRITE;
-            unmaps[how]++;
             if (resource.desc.Usage !== D3D10_USAGE.DYNAMIC || !storages.has(resource))
             {
                 return;
             }
             if (resource.dimension === BUFFER)
             {
-                drawing.unmap(numberOf(resource), 0, how);
+                this.unmapStorage(resource, 0, discard, noOverwrite);
                 return;
             }
             drawing.unmapTexture(numberOf(resource), subresource,
@@ -485,9 +481,9 @@ export function createLive(module, options, eleven){
             lacks: [...lacking.values()].map(one=>`${one.times} times, frames ${one.from} to ${
                 one.to}: ${one.what}`),
             // cold: for a report.
-            ring: Object.fromEntries([...calls.entries()].filter(([, count])=>count > 0)
-                .map(([slot, count])=>[D3D10_COMMANDS.commandName(slot), count])),
-            unmaps: Object.fromEntries([...unmaps.entries()].filter(([, count])=>count > 0)) }),
+            // And its buffers' unmaps, past the last slot by how each was mapped.
+            ring: Object.fromEntries(Array.from({ length: 136 }, (_, slot)=>
+                [D3D10_COMMANDS.commandName(slot), drawing.callsOf(slot)]).filter(one=>one[1])) }),
         /** Once its frames have gone. @returns {Promise<void>} */
         dispose: ()=>drawing.gone().then(drawing.close),
         /** The GPU's device goes too, and what waits with it. */
@@ -541,8 +537,7 @@ export function createLive(module, options, eleven){
          * @param {readonly any[]} objects @param {number} [from] @param {number} [to] */
         commands(records, objects, from = 0, to = records.byteLength){
             figures.rings++;
-            return drawing.ring(records, from, to, words=>
-                D3D10_COMMANDS.numbered(words, objects, numberOf, calls));
+            return drawing.ring(records, from, to, objects, numberOf);
         } };
 }
 

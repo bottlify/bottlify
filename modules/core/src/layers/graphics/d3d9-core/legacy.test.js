@@ -56,6 +56,52 @@ test('bad tails never issue a partial vector or replay the prefix', ()=>{
     eight.release();
 });
 
+test('a shader of version 8 that is refused is a loss that says why', ()=>{
+    const { gpu, services } = machine({});
+    /** @type {any[]} */
+    const said = [];
+    /** @type {any} */
+    let asked;
+    eightRoot({ ...services, divergence: (/** @type {any[]} */ ...args)=>said.push(args),
+        gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }),
+        watchWrites: ()=>({ sets: testSpanSets, brought: ()=>0 }) },
+    (/** @type {any[]} */ ...args)=>{
+        asked = args.find(one=>one?.shaderRefused);
+        return /** @type {any} */ (createHere)(...args);
+    }).CreateDevice(PARAMETERS, {});
+    asked.shaderRefused({ id: 9, pixel: true, code: -5, word: 12, opcode: 66 });
+    assert.deepEqual(said, [['Direct3D 8',
+        'pixel shader 9 was not drawn (compiler error -5 at word 12, opcode 66)', 'loss']]);
+});
+
+test('a shader of every version 8 has is compiled, its inputs those of its declaration', ()=>{
+    const { eight } = devices();
+    const made = { handle: 0 };
+    const position = [0x20000000, 0x40020000, 0xffffffff];
+    const coloured = [0x20000000, 0x40020000, 0x40040005, 0x40010007, 0xffffffff];
+    const coords = [1, 0xe00f0000, 0x90e40007];
+    for (const version of [0xfffe0100, 0xfffe0101])
+    {
+        // mov oPos, v0; and with mov oD0, v5 and mov oT0, v7 after it.
+        const place = [version, 1, 0xc00f0000, 0x90e40000];
+        assert.equal(eight.CreateVertexShader(position, [...place, 0xffff], made), 0);
+        assert.equal(eight.CreateVertexShader(coloured,
+            [...place, 1, 0xd00f0000, 0x90e40005, ...coords, 0xffff], made), 0);
+        // A declaration of the function's own says nothing: v0 is called a normal here.
+        assert.equal(eight.CreateVertexShader(position,
+            [version, 31, 0x80000003, 0x900f0000, ...place.slice(1), 0xffff], made), 0);
+    }
+    for (let minor = 0; minor <= 4; minor++)
+    {
+        // mov r0, v0
+        assert.equal(eight.CreatePixelShader(
+            [0xffff0100 + minor, 1, 0x800f0000, 0x90e40000, 0xffff], made), 0);
+    }
+    const { lastShaderError, unavailableShaders } = eight.diagnostics().rustD3D8;
+    assert.deepEqual([lastShaderError, unavailableShaders], [undefined, undefined]);
+    eight.release();
+});
+
 test('idle Rust devices create no buffers, textures or JS garbage', async()=>{
     const { seven, eight, gpu } = devices();
     const empty = new Uint8Array(0);
