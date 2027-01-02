@@ -7,9 +7,10 @@
 /** The page of `d3d9-shader-kinds.mjs`. */
 
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
-import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { FILE, from, indexed, to, writer }
     from '../../modules/core/src/layers/graphics/d3d9-core/shader-kinds.fixture.js';
+import { reads } from './d3d9-reads-page.mjs';
+import { record } from './d3d9-record.mjs';
 
 const { r, v, c, t, a, oPos, o, i, oC, s, b, aL, l, p } = FILE;
 const word = new DataView(new ArrayBuffer(4));
@@ -63,6 +64,10 @@ const PICTURES = [
         op(64, [to(r, 1, XY), from(t, 0, 0xf4, 10)]), op(0xfffd, []),
         op(MOV, [to(r, 0), from(r, 1)]), op(MOV, [to(r, 0, 12), from(c, 0)])]),
     [HALF, 64, 32, FULL]],
+    // c1 has nothing in its third: each of the two is 1.0 there.
+    ['ps_1_4: texld r1, r0_dz, over zero', OLDER, pixel14(op=>[op(MOV, [to(r, 0), from(c, 1)]),
+        op(0xfffd, []), op(66, [to(r, 1), from(r, 0, 0xa4, 9)]), op(MOV, [to(r, 0), from(r, 1)])]),
+    [0, 0, HALF, FULL]],
     ['ps_1_4: texld r1, t0_dw.xyw', OLDER, pixel14(op=>[op(66, [to(r, 1), from(t, 0, 0xf4, 10)]),
         op(MOV, [to(r, 0), from(r, 1)])]), [HALF, 0, HALF, FULL]],
     ['ps_1_4: texld r1, r0_dz', OLDER, pixel14(op=>[op(MOV, [to(r, 0), from(c, 0)]),
@@ -84,6 +89,21 @@ const PICTURES = [
         op(30, [from(l, 0)]), op(ADD, [to(r, 0), from(r, 0), from(c, 1)]), op(28, []),
         op(30, [from(l, 1)]), op(25, [from(l, 0)]), op(ADD, [to(r, 0), from(r, 0), from(c, 2)]),
         op(28, [])]), [191, 191, 32, FULL]],
+    // b0 is set and b1 is not; i0 goes round twice. Each that is left adds no more after it.
+    ['ret in an if', PLAIN, pixel3(op=>[op(MOV, [to(r, 0), from(c, 0)]), op(25, [from(l, 0)]),
+        op(25, [from(l, 1)]), op(MOV, [to(oC, 0), from(r, 0)]), op(28, []),
+        op(30, [from(l, 0)]), op(40, [from(b, 0)]), op(28, []), op(43, []),
+        op(ADD, [to(r, 0), from(r, 0), from(c, 1)]), op(28, []),
+        op(30, [from(l, 1)]), op(40, [from(b, 1)]), op(28, []), op(43, []),
+        op(ADD, [to(r, 0), from(r, 0), from(c, 2)]), op(28, [])]), [HALF, 191, 32, FULL]],
+    ['ret in an if of a rep, past both', PLAIN, pixel3(op=>[op(MOV, [to(r, 0), from(c, 0)]),
+        op(25, [from(l, 0)]), op(MOV, [to(oC, 0), from(r, 0)]), op(28, []),
+        op(30, [from(l, 0)]), op(38, [from(i, 0)]), op(ADD, [to(r, 0), from(r, 0), from(c, 1)]),
+        op(40, [from(b, 0)]), op(28, []), op(43, []), op(39, []),
+        op(ADD, [to(r, 0), from(r, 0), from(c, 2)]), op(28, [])]), [191, 64, 32, FULL]],
+    ['the program left in an if', PLAIN, pixel3(op=>[op(MOV, [to(oC, 0), from(c, 0)]),
+        op(40, [from(b, 0)]), op(28, []), op(43, []), op(MOV, [to(oC, 0), from(c, 3)]),
+        op(28, [])]), [HALF, 64, 32, FULL]],
     ['v[aL], the sum of two', passing(op=>[op(DCL, [as(TEXCOORD), to(o, 1)]),
         op(DCL, [as(TEXCOORD, 1), to(o, 2)]), op(MOV, [to(o, 1), from(c, 0)]),
         op(MOV, [to(o, 2), from(c, 1)])]), pixel3(op=>[op(DCL, [as(TEXCOORD, 1), to(v, 1)]),
@@ -137,9 +157,6 @@ const PICTURES = [
         [HALF, 64, 32, FULL]],
 ];
 
-/** @param {string} name @param {number[]} args */
-const record = (name, ...args)=>[commandSlot(name), (args.length + 2) * 4, ...args];
-
 /** Every text there can be, as the GPU takes it. @param {[string, string][]} texts */
 export async function compiled(texts){
     const gpu = await (await /** @type {any} */ (navigator).gpu.requestAdapter()).requestDevice();
@@ -156,45 +173,65 @@ export async function compiled(texts){
     return failures;
 }
 
-/** Draws each picture. */
+const [LAYOUT, BUFFER, TEXTURE] = [901, 902, 903];
+/** Draws each picture, and a texel of each format and a vertex of each type. */
 export async function run(){
-    const adapter = /** @type {any} */ (navigator).gpu && await /** @type {any} */ (navigator).gpu
-        .requestAdapter();
+    const adapter = await /** @type {any} */ (navigator).gpu.requestAdapter();
     const gpu = await adapter.requestDevice({ requiredLimits: {
         maxInterStageShaderVariables: adapter.limits.maxInterStageShaderVariables } });
     const module = await WebAssembly.compile(await (await fetch('/d3d9.wasm')).arrayBuffer());
-    /** @type {string[]} */
-    const failures = [];
-    const [WIDTH, LAYOUT, BUFFER, TEXTURE] = [4, 901, 902, 903];
-    let drawn = 0;
+    const all = drawing(gpu, module);
+    const carrying = [[-1, -1], [-1, 3], [3, -1]].map(([x, y])=>
+        [...new Uint8Array(Float32Array.of(x, y, 0.5, 1, ...CARRIED).buffer)]);
     for (const [name, vertex, pixel, want] of PICTURES)
     {
-        gpu.pushErrorScope('validation');
-        const probe = createProbeSync(gpu, module, WIDTH, WIDTH, {});
-        try
-        {
-            probe.createVertexShader(1, vertex);
+        await all.shown(name, { vertex, vertices: carrying, want, make: probe=>{
             probe.createPixelShader(2, pixel);
-            probe.createVertexDeclaration(LAYOUT, new Uint8Array(Uint32Array.of(
-                0, 3, 16 << 16, 3 | 5 << 16).buffer));
-            probe.createVertexBuffer(BUFFER, 96, 8, 0, 0);
-            const bytes = probe.lock(BUFFER);
-            bytes.set(new Uint8Array(Float32Array.of(...[[-1, -1], [-1, 3], [3, -1]].flatMap(
-                ([x, y])=>[x, y, 0.5, 1, ...CARRIED])).buffer));
-            probe.unlock(BUFFER);
             probe.createTexture(TEXTURE, 4, 1, 1, 0, 21, 1);
             probe.uploadTexture(TEXTURE, 0, new Uint8Array(Uint32Array.from(TEXELS).buffer), 16, 0);
-            const calls = [record('BeginScene'), record('Clear', 0, 0, 1, 0xcc336699, float(1), 0),
-                record('SetRenderState', 22, 1), record('SetRenderState', 7, 0),
-                record('SetVertexDeclaration', LAYOUT), record('SetStreamSource', 0, BUFFER, 0, 32),
-                record('SetVertexShader', 1), record('SetPixelShader', 2),
+            return [record('SetPixelShader', 2),
                 // ps_1_4 reads the stage of the register it writes.
                 record('SetTexture', 0, TEXTURE), record('SetTexture', 1, TEXTURE),
                 ...['Vertex', 'Pixel'].flatMap(stage=>[
                     record(`Set${stage}ShaderConstantF`, 0, 0, 4, ...CONSTANTS.flat().map(float)),
                     record(`Set${stage}ShaderConstantI`, 0, 0, 1, 2, 0, 1, 0),
-                    record(`Set${stage}ShaderConstantB`, 0, 0, 2, 1, 0)]),
-                record('DrawPrimitive', 4, 0, 1), record('EndScene')];
+                    record(`Set${stage}ShaderConstantB`, 0, 0, 2, 1, 0)])];
+        } });
+    }
+    await reads(all.shown);
+    return all.figures;
+}
+
+/**
+ * @typedef {{ vertex: Uint32Array, vertices: number[][], want: number[], type?: number, near?: number,
+ *     make: (probe: any) => number[][] }} Picture  `vertices`: three of the same length, their
+ *     place in the first 16 bytes and a TEXCOORD0 of `type` after it; `make`: makes what the draw
+ *     reads and answers the records that bind it; `want`: rgba in bytes, and how `near`
+ */
+/** A target drawn into a picture at a time, by the core. @param {any} gpu @param {any} module */
+function drawing(gpu, module){
+    const figures = { failures: /** @type {string[]} */ ([]), drawn: 0 };
+    const WIDTH = 4;
+    const { failures } = figures;
+    /** @param {string} name @param {Picture} picture */
+    const shown = async(name, { vertex, vertices, want, type = 3, near = 1, make })=>{
+        gpu.pushErrorScope('validation');
+        const probe = createProbeSync(gpu, module, WIDTH, WIDTH, {});
+        try
+        {
+            probe.createVertexShader(1, vertex);
+            probe.createVertexDeclaration(LAYOUT, new Uint8Array(Uint32Array.from(type < 0
+                ? [0, 3] : [0, 3, 16 << 16, type | 5 << 16]).buffer));
+            const stride = vertices[0].length;
+            probe.createVertexBuffer(BUFFER, 3 * stride, 8, 0, 0);
+            probe.lock(BUFFER).set(vertices.flat());
+            probe.unlock(BUFFER);
+            const made = make(probe);
+            const calls = [record('BeginScene'), record('Clear', 0, 0, 1, 0xcc336699, float(1), 0),
+                record('SetRenderState', 22, 1), record('SetRenderState', 7, 0),
+                record('SetVertexDeclaration', LAYOUT),
+                record('SetStreamSource', 0, BUFFER, 0, stride), record('SetVertexShader', 1),
+                ...made, record('DrawPrimitive', 4, 0, 1), record('EndScene')];
             const words = Uint32Array.from(calls.flat());
             probe.input.set(new Uint8Array(words.buffer));
             probe.replay(words.byteLength);
@@ -208,9 +245,9 @@ export async function run(){
             const [blue, green, red, alpha] = new Uint8Array(back.getMappedRange(), 256 + 4, 4);
             const got = picture.format.startsWith('bgra') ? [red, green, blue, alpha]
                 : [blue, green, red, alpha];
-            got.some((n, k)=>Math.abs(n - want[k]) > 1)
+            got.some((n, k)=>Math.abs(n - want[k]) > near)
                 && failures.push(`${name}: drew ${got}, and by the specification ${want}`);
-            drawn++;
+            figures.drawn++;
         }
         catch (e){
             failures.push(`${name}: ${/** @type {Error} */ (e).message}`);
@@ -218,6 +255,6 @@ export async function run(){
         probe.destroy();
         const error = await gpu.popErrorScope();
         error && failures.push(`${name}: ${error.message}`);
-    }
-    return { failures, drawn };
+    };
+    return { figures, shown };
 }

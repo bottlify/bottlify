@@ -1803,11 +1803,13 @@
    "category": "gates",
    "kind": "gate",
    "browser": true,
-   "question": "Does the core in Rust take every kind of shader Direct3D 8 and 9 allow, does a browser compile what it writes, and do those once refused draw what the specification says?",
+   "question": "Does the core in Rust take every kind of shader Direct3D 8 and 9 allow, does a browser compile what it writes, and are the shaders once refused, each texture format and each vertex type read as the specification says?",
    "command": "npm run cdp:kinds",
    "tests": [],
    "parts": [
-    "tools/gates/d3d9-shader-kinds-page.mjs"
+    "tools/gates/d3d9-shader-kinds-page.mjs",
+    "tools/gates/d3d9-reads-page.mjs",
+    "tools/gates/d3d9-record.mjs"
    ]
   },
   {

@@ -189,6 +189,9 @@ struct Info {
     // The subroutines: a label's number, and where its first instruction is.
     labels: [(usize, usize); 64],
     labelled: usize,
+    // One of them, or the program, is left from inside a block. Each is then a loop that goes round
+    // once, which a `ret` breaks: out of the loops in it too, by a word of its own (`gone`).
+    left_early: bool,
     texcoords: u32,
     temp: u32,
     colors: u32,
@@ -237,6 +240,7 @@ impl Info {
             divided: false,
             labels: [(0, 0); 64],
             labelled: 0,
+            left_early: false,
             texcoords: 0,
             temp: 0,
             colors: 0,
@@ -1325,6 +1329,10 @@ impl Flow {
         self.depth += 1;
         Ok(())
     }
+    // Of the program or of a subroutine, and not in a block of it.
+    fn at_the_end(&self) -> bool {
+        self.depth == 0 || self.blocks[self.depth - 1] == 25
+    }
     fn close(&mut self) -> Result<u8> {
         self.depth = self.depth.checked_sub(1).ok_or(Error::Control)?;
         Ok(self.blocks[self.depth])
@@ -1901,6 +1909,7 @@ fn translate(
     t.write_str(MATH)?;
     let mut end = 1;
     let mut legacy = Legacy::default();
+    let mut inside = 0usize;
     while let Some(i) = decoder.next().map_err(|error| {
         meta[0] = error.at as u32;
         meta[1] = words.get(error.at).copied().unwrap_or_default() & 65535;
@@ -1920,6 +1929,12 @@ fn translate(
             legacy.lower(&mut i, &mut info)?;
         }
         info.inspect(&i)?;
+        match i.token & 65535 {
+            27 | 38 | 40 | 41 => inside += 1,
+            29 | 39 | 43 => inside = inside.saturating_sub(1),
+            28 => info.left_early |= inside > 0,
+            _ => {}
+        }
         if i.token & 65535 == 30 {
             *info.labels.get_mut(info.labelled).ok_or(Error::Limit)? = (index(i.sources[0]), decoder.place());
             info.labelled += 1;
@@ -2015,17 +2030,29 @@ fn translate(
     // A subroutine is written out at each of its calls, as none calls itself.
     let mut callers = [decoder; 8];
     let mut calls = 0;
+    let early = info.left_early;
+    let once = |t: &mut Text, calls: usize| match early {
+        true => write!(t, "var gone{calls}=false;loop{{\n"),
+        false => Ok(()),
+    };
+    let done = |t: &mut Text| t.write_str(if early { "break;}\n" } else { "" });
+    once(t, 0)?;
     while let Some(i) = decoder.next()? {
         meta[0] = i.at as u32;
         meta[1] = i.token & 65535;
         let mut i = i;
         match i.token & 65535 {
+            28 if !flow.at_the_end() => {
+                writeln!(t, "gone{calls}=true;break;")?;
+                continue;
+            }
             // The first past the program's own instructions is a subroutine's.
             28 | 30 if calls == 0 => break,
             28 | 30 => {
                 if flow.close()? != 25 {
                     return Err(Error::Control);
                 }
+                done(t)?;
                 t.write_str("}\n")?;
                 calls -= 1;
                 decoder = callers[calls];
@@ -2042,6 +2069,7 @@ fn translate(
                 flow.open(25)?;
                 *callers.get_mut(calls).ok_or(Error::Limit)? = decoder;
                 calls += 1;
+                once(t, calls)?;
                 decoder.goes_to(place);
                 continue;
             }
@@ -2051,7 +2079,11 @@ fn translate(
             legacy.lower(&mut i, &mut info)?;
         }
         flow.next(t, &info, &i)?;
+        if early && matches!(i.token & 65535, 29 | 39) {
+            writeln!(t, "if(gone{calls}){{break;}}")?;
+        }
     }
+    done(t)?;
     if calls != 0 {
         return Err(Error::Control);
     }
