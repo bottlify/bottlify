@@ -129,6 +129,7 @@ async function play(){
         // Saves and settings are kept in this browser, per bottle.
         storage: 'opfs',
         id,
+        media: { wasmUrl: new URL('/bottlify/vendor/video-decoder.wasm', location.href).href },
         ...options,
         graphics: { ...options.graphics, pipelines },
         ...running ? { audio: speaker.audioOptions() } : {},

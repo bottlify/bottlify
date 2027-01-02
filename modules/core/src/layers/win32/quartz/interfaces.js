@@ -46,6 +46,7 @@ export const IID_IBASIC_VIDEO = '{56A868B5-0AD4-11CE-B03A-0020AF0BA770}';
 export const IID_IMEDIA_EVENT = '{56A868B6-0AD4-11CE-B03A-0020AF0BA770}';
 export const IID_IMEDIA_EVENT_EX = '{56A868C0-0AD4-11CE-B03A-0020AF0BA770}';
 export const IID_IMEDIA_SEEKING = '{36B73880-C2C8-11CF-8B46-00805F6CEF60}';
+export const IID_IAM_FILTER_MISC_FLAGS = '{2DD74950-A890-11D1-ABE8-00A0C905F375}';
 export const IID_IFILTER_MAPPER2 = '{B79BB0B0-33C1-11D1-ABE1-00A0C905F375}';
 
 /**
@@ -414,6 +415,7 @@ export const IPIN_SLOTS = [
 
 /** FILTER_INFO and PIN_INFO hold their names inline, this many wide characters. */
 export const MAX_NAME = 128;
+export const FILTER_INFO = struct([['achName', 'u16', MAX_NAME], ['pGraph', 'ptr']]);
 export const PIN_INFO = struct([['pFilter', 'ptr'], ['dir', 'u32'], ['achName', 'u16', MAX_NAME]]);
 
 /** Slot numbers in a vtable, IUnknown's three counted, for calling a program's own objects. */
@@ -421,20 +423,38 @@ export const VTABLE = {
     AddRef: 1,
     Release: 2,
     QueryInterface: 0,
+    /** IReferenceClock */
+    ClockGetTime: 3,
+    /** IAMFilterMiscFlags */
+    GetMiscFlags: 3,
+    /** IMediaSeeking */
+    SeekingGetCapabilities: 3,
+    SeekingGetDuration: 10,
+    SeekingGetStopPosition: 11,
+    SeekingSetPositions: 14,
+    /** IFilterGraph, IFilterMapper2 and IMoniker */
+    GraphAddFilter: 3,
+    GraphRemoveFilter: 4,
+    MapperEnumMatchingFilters: 6,
+    MonikerBindToObject: 8,
     /** IBaseFilter */
     FilterStop: 4,
     FilterPause: 5,
     FilterRun: 6,
     FilterSetSyncSource: 8,
     FilterEnumPins: 10,
+    FilterQueryInfo: 12,
     FilterJoinGraph: 13,
     /** IEnumPins */
     EnumNext: 3,
     /** IPin */
+    PinConnect: 3,
     PinReceiveConnection: 4,
     PinDisconnect: 5,
     PinConnectedTo: 6,
+    PinQueryPinInfo: 8,
     PinQueryDirection: 9,
+    PinEnumMediaTypes: 12,
     PinEndOfStream: 14,
     PinBeginFlush: 15,
     PinEndFlush: 16,

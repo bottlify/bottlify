@@ -5,48 +5,22 @@
  */
 
 /**
- * quartz.dll's filter graph: the object a program gets from
- * `CoCreateInstance(CLSID_FilterGraph, ...)` and drives a cinematic with.
- *
- * **Why a graph that refuses is the implementation and not a stub.** A filter
- * graph builds a chain of filters for a file and cannot do it when the machine
- * has no filter for the format -- a codec that was never installed, a decoder
- * shipped with something else. That is an ordinary state of a Windows machine,
- * and quartz has an exact vocabulary for it: `RenderFile` answers
- * VFW_E_CANNOT_RENDER, and a graph told to `Run` that cannot produce a frame
- * raises EC_ERRORABORT. Every program that plays optional media already handles
- * it, because on real hardware it happens. So this is not "a stub that returns
- * an error until the real thing exists" -- it is one of the two answers the real
- * thing gives, given honestly, and a program that takes the failing path takes
- * the path it was written to take rather than one we invented for it.
- *
- * The alternative -- succeeding and then never signalling anything -- is what
- * hangs a modal player loop forever, because a loop that exits on a completion
- * event is owed a completion event whichever way the graph ends.
- *
- * There is exactly one place that decides whether media can be opened, and
- * everything else reads its answer: `openMedia`. Handed a decoder it opens the
- * file and the graph carries a real clip -- its size, its length, its position;
- * handed none it keeps answering the way a machine with no filter for the
- * format answers, which is the paragraph above.
- *
- * Nothing here presents anything. `tick` decodes as far as the clock says and
- * hands the frame back; where it goes is the caller's business, because win32
- * may not reach the graphics layer and a filter graph has no opinion about
- * where a window's pixels live.
+ * A DirectShow graph joins filters and drives them on one clock. A program
+ * may supply its own parser, so a source can serve bytes without a decoder.
+ * For decoded clips, tick leaves presentation to the caller outside win32.
  */
 
 import {
     CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, CLSID_FILTER_MAPPER, CLSID_FILTER_MAPPER2,
     IFILTER_MAPPER_SLOTS, IID_IFILTER_MAPPER,
-    IBASIC_AUDIO_SLOTS, IBASIC_VIDEO_SLOTS, IFILTER_GRAPH_SLOTS, IFILTER_MAPPER2_SLOTS,
-    IGRAPH_BUILDER_SLOTS, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO, IID_IFILTER_GRAPH,
+    IFILTER_GRAPH_SLOTS, IFILTER_MAPPER2_SLOTS,
+    IGRAPH_BUILDER_SLOTS, IID_IFILTER_GRAPH,
     IID_IFILTER_MAPPER2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
-    IID_IMEDIA_EVENT_EX, IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IID_IVIDEO_WINDOW,
-    IMEDIA_CONTROL_SLOTS, IMEDIA_EVENT_EX_SLOTS, IMEDIA_EVENT_SLOTS, IMEDIA_POSITION_SLOTS,
-    IMEDIA_SEEKING_SLOTS, IVIDEO_WINDOW_SLOTS, IID_IMEDIA_EVENT_SINK, IMEDIA_EVENT_SINK_SLOTS,
+    IID_IMEDIA_EVENT_EX, IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING,
+    IMEDIA_CONTROL_SLOTS, IMEDIA_EVENT_EX_SLOTS, IMEDIA_POSITION_SLOTS,
+    IMEDIA_SEEKING_SLOTS, IID_IMEDIA_EVENT_SINK, IMEDIA_EVENT_SINK_SLOTS,
     IID_IBASE_FILTER, VTABLE,
-    IID_IFILTER_GRAPH2, IFILTER_GRAPH2_SLOTS, IID_IBASIC_VIDEO2, IBASIC_VIDEO2_SLOTS,
+    IID_IFILTER_GRAPH2, IFILTER_GRAPH2_SLOTS,
     IID_IFILTER_MAPPER3, IFILTER_MAPPER3_SLOTS, IID_IGRAPH_CONFIG, IGRAPH_CONFIG_SLOTS,
     IID_IGRAPH_VERSION, IGRAPH_VERSION_SLOTS, IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS,
     IID_IOBJECT_WITH_SITE, IOBJECT_WITH_SITE_SLOTS, IID_IVIDEO_FRAME_STEP, IVIDEO_FRAME_STEP_SLOTS,
@@ -65,11 +39,17 @@ import { CLSID_SEEKING_PASS_THRU, createPassThru } from './passthru.js';
 import {
     CLSID_SYSTEM_DEVICE_ENUM, CLSID_DEVICE_MONIKER, createDeviceEnumeration,
 } from '../devenum/devenum.js';
-import { CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR, CLSID_SYSTEM_CLOCK } from './interfaces.js';
-import { createFilterBase } from './filter.js';
-import { createFileSource } from './filesource.js';
+import {
+    CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR, CLSID_SYSTEM_CLOCK, IID_IREFERENCE_CLOCK,
+} from './interfaces.js';
+import { createFilterBase, IID_IENUM_FILTERS, waitForFilter, wakeFilter } from './filter.js';
+import { createFileSource, IID_IFILE_SOURCE_FILTER } from './filesource.js';
+import { dispatch } from './automation.js';
+import { audioControls, basicAudio, levelAudio } from './controls.js';
+import { videoWindow, windowControls } from './video-window.js';
+import { basicVideo, videoControls } from './video.js';
 import { createRenderers } from './renderers.js';
-import { createParsers } from './splitters.js';
+import { checkCapabilities, createParsers } from './splitters.js';
 import { createTransforms } from './transforms.js';
 import { createColorSpaceConverter } from './colorspace.js';
 import { createAcmWrapper } from './acmwrapper.js';
@@ -83,6 +63,9 @@ const WHOLE_NAME = 32767;
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const E_NOTIMPL = 0x80004001;
+const E_OUTOFMEMORY = 0x8007000e;
+const E_NOINTERFACE = 0x80004002;
+const E_FAIL = 0x80004005;
 const E_POINTER = 0x80004003;
 const E_ABORT = 0x80004004;
 const E_INVALIDARG = 0x80070057;
@@ -102,12 +85,11 @@ const STATE_STOPPED = 0;
 const STATE_PAUSED = 1;
 const STATE_RUNNING = 2;
 
+/** Give all filters 50 ms to enter Run before the first timestamp is due. */
+const RUN_LEAD = 500000n;
+
 /** SetNotifyFlags' one flag: notifications are registered but not posted. */
 const AM_MEDIAEVENT_NONOTIFY = 0x01;
-
-/** The volume range IBasicAudio is defined over: hundredths of a decibel. */
-const VOLUME_MIN = -10000;
-const VOLUME_MAX = 0;
 
 /**
  * What IBasicVideo reports for a stream nothing decoded.
@@ -130,7 +112,8 @@ const DEFAULT_VIDEO_HEIGHT = 480;
 
 /** IMediaSeeking's positioning flags: the low two bits say how to read the position. */
 const AM_SEEKING_POSITIONING_MASK = 0x03;
-const AM_SEEKING_ABSOLUTE = 0x01;
+const AM_SEEKING_RELATIVE = 0x02;
+const AM_SEEKING_RETURN_TIME = 0x08;
 
 /**
  * How many frames one tick may decode, and how many times it may advance the
@@ -168,19 +151,6 @@ const SOUND_STALL_MS = 500;
 /** A REFERENCE_TIME is a hundred nanoseconds. */
 const TICKS_PER_SECOND = 10_000_000;
 
-/** IVideoWindow's long properties, each with a put_ and a get_ slot. */
-const WINDOW_PROPERTIES = [
-    'WindowStyle', 'WindowStyleEx', 'AutoShow', 'WindowState', 'BackgroundPalette',
-    'Visible', 'Left', 'Width', 'Top', 'Height', 'Owner', 'MessageDrain',
-    'BorderColor', 'FullScreenMode',
-];
-
-/** Those of them that are an OAHWND: a window's handle in a LONG_PTR. */
-const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
-
-/** IBasicAudio's, the same shape. */
-const AUDIO_PROPERTIES = ['Volume', 'Balance'];
-
 /** @typedef {import('./clip.js').VideoClip} VideoClip */
 
 /**
@@ -205,16 +175,17 @@ const AUDIO_PROPERTIES = ['Volume', 'Balance'];
  * @property {number} failure       Why not, for the event Run raises.
  * @property {NotifyTarget} notify
  * @property {GraphEvent[]} events
+ * @property {(() => void)[]} readers
  * @property {Record<string, number>} window
- * @property {Record<string, number>} audio
- * @property {{ width: number, height: number }} video
- * @property {{ source: [number, number, number, number] | null,
- *     destination: [number, number, number, number] | null }} placement
- *           IBasicVideo's rectangles, left, top, width, height; null for the default.
+ * @property {import('./controls.js').AudioControls} audio
+ * @property {ReturnType<typeof videoControls>} video
  * @property {VideoClip | null} clip   What RenderFile opened, when it opened one.
+ * @property {string} path             The film's file, opened again to go back to its start.
  * @property {number} film             Which clip this is, so that whoever plays
  *                                     the sound can tell one from the next.
  * @property {number} shown            Frames handed over so far: the film's position.
+ * @property {boolean} cued             Its first frame stands on the screen, not counted as
+ *           shown yet: the film is paused at its start.
  * @property {boolean} pictureDone     Whether the picture has said `end`.
  * @property {boolean} soundDone       Whether the sound has said `end`.
  * @property {number} soundMs
@@ -233,11 +204,20 @@ const AUDIO_PROPERTIES = ['Volume', 'Balance'];
  *           a pause or a decode that could not keep up cost. Null until the
  *           first tick after Run, so that Run needs no clock of its own.
  * @property {boolean} finished        Whether EC_COMPLETE has been raised.
+ * @property {number} renderers       Renderers expected to report each end of stream.
+ * @property {number} completed       End notifications received for this segment.
+ * @property {boolean} individual     The program wants each renderer's own EC_COMPLETE.
  * @property {number} eventHandle  The kernel event GetEventHandle hands out, made with the
  *           graph's first ask; zero until then.
  * @property {number} version   IGraphVersion's: one more each time a filter joins or leaves.
+ * @property {bigint} runStart  Reference time corresponding to stream time zero.
+ * @property {bigint} segment  Media position accepted on the most recent seek.
+ * @property {bigint} seekTime  Stream time when the segment started.
+ * @property {bigint | null} pausedTime  Stream time frozen by Pause, null before the first Run.
+ * @property {boolean} autoClock
  * @property {number} syncSource  The reference clock IMediaFilter was given, one reference held.
  * @property {number} site        The site IObjectWithSite was given, one reference held.
+ * @property {number} sourceAt  Where the decoded source joined the list.
  * @property {number[]} filters
  *           Filters the program added itself, one reference held on each: a
  *           renderer it wrote, which the graph starts and stops with itself.
@@ -281,34 +261,10 @@ const AUDIO_PROPERTIES = ['Volume', 'Balance'];
  */
 
 /**
- * The one decision about whether media can be played.
- *
- * Nothing here decodes anything yet, so a graph is built with no filters in it
- * at all: it renders a presentation of no length, which finishes the instant it
- * is run. That is a real state, not a pretence -- an empty graph is exactly
- * what Windows leaves you with when every stream in a file has been rendered to
- * nothing -- and `Run` reports it the way that state is reported, with
- * EC_COMPLETE.
- *
- * Refusing outright was tried first and is worse, for a reason worth recording.
- * A program that plays optional media checks RenderFile, releases the graph it
- * cannot use, and carries on -- and then its own hundred-millisecond caption
- * timer, armed unconditionally a moment earlier, reads the pointer it has just
- * released. A refusal that is handled correctly by the program still ends in
- * the program dereferencing nothing. Completing at once takes the same path
- * that finishing a real film takes, which is a path the program is written for.
- *
- * With a decoder the answer is a real one, and the empty-graph reasoning above
- * applies only to what it cannot open.
- *
- * @param {QuartzHost} host
- * @param {number} path  Guest address of the wide file name, or zero.
- * @returns {VideoClip | Promise<VideoClip | null> | null}
+ * Only a decoded clip can feed a video pin directly.
+ * @param {QuartzHost} host @param {string} name
  */
-function openMedia(host, path){
-    const name = host.video && path !== 0
-        ? host.guest.wstr(path, WHOLE_NAME * 2)
-        : '';
+function openMedia(host, name){
     return name === '' ? null : host.video?.open(name) ?? null;
 }
 
@@ -319,24 +275,15 @@ function newGraphState(){
         loaded: false,
         failure: VFW_E_CANNOT_RENDER,
         notify: { hwnd: 0, message: 0, instance: 0, flags: 0 },
-        events: [],
-        window: {
-            ...Object.fromEntries(WINDOW_PROPERTIES.map(name=>[name, 0])),
-            // A video window starts hidden, sized to the stream, and shows
-            // itself when the graph first pauses or runs; a program reads
-            // these back before it has set anything.
-            AutoShow: OATRUE,
-            Visible: OAFALSE,
-            WindowState: SW_HIDE,
-            Width: DEFAULT_VIDEO_WIDTH,
-            Height: DEFAULT_VIDEO_HEIGHT,
-        },
-        audio: Object.fromEntries(AUDIO_PROPERTIES.map(name=>[name, 0])),
-        video: { width: DEFAULT_VIDEO_WIDTH, height: DEFAULT_VIDEO_HEIGHT },
-        placement: { source: null, destination: null },
+        events: [], readers: [],
+        window: windowControls(DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT),
+        audio: audioControls(),
+        video: videoControls(DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT),
         clip: null,
+        path: '',
         film: 0,
         shown: 0,
+        cued: false,
         pictureDone: false,
         soundDone: false,
         soundMs: 0,
@@ -344,11 +291,14 @@ function newGraphState(){
         soundMovedAt: null,
         startedAt: null,
         finished: false,
+        renderers: 0, completed: 0, individual: false,
         filters: [],
+        sourceAt: 0,
         source: null,
         version: 0,
         eventHandle: 0,
-        syncSource: 0,
+        syncSource: 0, autoClock: true, runStart: 0n, pausedTime: null,
+        segment: 0n, seekTime: 0n,
         site: 0,
     };
 }
@@ -362,8 +312,7 @@ function newGraphState(){
  *           the window a program gave it.
  * @property {{ open: (path: string) => VideoClip | Promise<VideoClip | null> | null }
  *           | undefined} [video]
- *           Where a file becomes a clip. Absent in a build assembled without a
- *           decoder, and then every graph is the empty one.
+ *           Where a file becomes a decoded clip, if a decoder is installed.
  * @property {((api: string, detail: string) => void) | undefined} [divergence]
  *           Where "this call succeeded and did not do all of what it promises"
  *           goes, once per distinct difference.
@@ -396,8 +345,9 @@ function newGraphState(){
  * Every class quartz.dll implements, ready to be registered.
  *
  * @param {QuartzHost} host
+ * @param {ReturnType<typeof createFilterBase> | null} base
  */
-function createQuartz(host){
+function createQuartz(host, base){
     const { guest } = host;
     // The mappers' registrations and the device enumerator over them (`mapper.js`).
     const devices = host.devices
@@ -429,20 +379,6 @@ function createQuartz(host){
 
     /** @param {number} seconds @returns {number} the same in REFERENCE_TIME units */
     const reference = seconds=>Math.round(seconds * TICKS_PER_SECOND);
-
-    /**
-     * Several out-parameters at once, the shape most of the getters below have.
-     * Every one is filled even if an earlier one could not be, because a caller
-     * that passed four pointers reads all four; the answer is the first failure.
-     *
-     * @param {(address: number, value: number) => number} write
-     * @param {[number, number][]} outputs  address and value, in argument order.
-     */
-    const writeEach = (write, outputs)=>outputs.reduce(
-        (result, [address, value])=>{
-            const written = write(address, value);
-            return result === S_OK ? written : result;
-        }, S_OK);
 
     /**
      * Reports a failure having zeroed the pointer it refused to fill: a program
@@ -482,7 +418,8 @@ function createQuartz(host){
             }
             return;
         }
-        graph.events.push({ code, param1: param1 >>> 0, param2: param2 >>> 0 });
+        graph.events.push({ code, param1, param2 });
+        graph.readers.shift()?.();
         if (graph.eventHandle !== 0)
         {
             host.events?.set(graph.eventHandle);
@@ -566,12 +503,12 @@ function createQuartz(host){
      * it failed earlier, and a program that ignored that HRESULT is still owed
      * the event its playback loop waits for.
      *
-     * @param {FilterGraphState} graph
+     * @param {FilterGraphState} graph @param {bigint} [start]
      */
-    const run = graph=>{
+    const run = (graph, start = 0n)=>{
         if (streaming && graph.filters.length > 0)
         {
-            return startFilters(graph);
+            return startFilters(graph, start);
         }
         graph.state = STATE_RUNNING;
         autoShow(graph);
@@ -589,29 +526,138 @@ function createQuartz(host){
             playing.add(graph);
             return S_OK;
         }
-        // A graph with nothing in it has already reached the end of what it
-        // had to present, so it says so at once -- the same event a whole film
-        // ends with, and the path every program is written for.
+        // A25 keeps the playback loop safe when no decoder could open the film.
         complete(graph);
         return S_OK;
     };
 
     /**
-     * Running a graph that holds the program's own filters runs them too:
-     * paused first if they were stopped, then run, which is the order a graph
-     * takes its filters through. Their source is fed from then on.
-     *
-     * @param {FilterGraphState} graph
+     * SetSyncSource(NULL) explicitly disables scheduling. Only a graph left
+     * on automatic selection can pick a clock on the way out of Stopped.
+     * @param {FilterGraphState} graph @param {any} thread @param {number} [given]
      */
-    const startFilters = async graph=>{
-        const filters = /** @type {NonNullable<typeof streaming>} */ (streaming);
-        if (graph.state === STATE_STOPPED)
+    const selectClock = async(graph, thread, given)=>{
+        if (!streaming)
         {
-            await filters.each(graph.filters, VTABLE.FilterPause);
+            return E_NOTIMPL;
         }
-        const result = await filters.each(graph.filters, VTABLE.FilterRun, [0, 0]);
-        graph.state = STATE_RUNNING;
-        if (graph.source)
+        let clock = given;
+        if (clock === undefined)
+        {
+            clock = await streaming.connectedClock(thread, graph.filters);
+            if (!clock && host.filters)
+            {
+                clock = await host.filters.createInstance(CLSID_SYSTEM_CLOCK, IID_IREFERENCE_CLOCK);
+            }
+            if (!clock)
+            {
+                return E_FAIL;
+            }
+        }
+        else if (clock)
+        {
+            await streaming.call(thread, clock, VTABLE.AddRef);
+        }
+        const before = graph.syncSource;
+        let release = clock;
+        try
+        {
+            const result = await streaming.setClock(thread, graph.filters, clock, before);
+            if ((result | 0) >= 0)
+            {
+                graph.syncSource = clock;
+                graph.autoClock = given === undefined;
+                release = before;
+            }
+            return result;
+        }
+        finally
+        {
+            if (release)
+            {
+                await streaming.call(thread, release, VTABLE.Release);
+            }
+        }
+    };
+
+    /**
+     * @param {FilterGraphState} graph @param {number} slot @param {number} state
+     * @param {any} [thread] @param {bigint} [start]
+     */
+    const moveFilters = async(graph, slot, state, thread = host.stream?.currentThread(),
+        start = 0n)=>
+    {
+        playing.delete(graph);
+        const filters = /** @type {NonNullable<typeof streaming>} */ (streaming);
+        if (graph.state === STATE_STOPPED && state === STATE_PAUSED && !graph.loaded)
+        {
+            // A short stream can end before the last renderer has entered Run.
+            const count = await filters.rendererCount(thread, graph.filters);
+            if ((count | 0) < 0)
+            {
+                return count;
+            }
+            graph.renderers = count;
+            graph.completed = 0;
+        }
+        if (slot === VTABLE.FilterPause && graph.autoClock && !graph.syncSource && host.filters)
+        {
+            const selected = await selectClock(graph, thread);
+            if ((selected | 0) < 0)
+            {
+                return selected;
+            }
+        }
+        let result = S_OK;
+        if (state === STATE_STOPPED || !graph.syncSource)
+        {
+            graph.runStart = 0n;
+            graph.pausedTime = null;
+        }
+        else if (start)
+        {
+            graph.runStart = start;
+        }
+        else if ((state === STATE_RUNNING) !== (graph.state === STATE_RUNNING))
+        {
+            const now = await filters.referenceTime(thread, graph.syncSource);
+            if (typeof now === 'number')
+            {
+                result = now;
+            }
+            else if (state === STATE_RUNNING)
+            {
+                graph.runStart = graph.pausedTime === null ? now + RUN_LEAD
+                    : now - graph.pausedTime;
+            }
+            else
+            {
+                graph.pausedTime = now - graph.runStart;
+            }
+        }
+        if (result === S_OK)
+        {
+            result = state === STATE_STOPPED
+                ? await filters.stop(thread, graph.filters, graph.state)
+                : await filters.each(thread, graph.filters, slot, graph.runStart);
+        }
+        if ((result | 0) < 0 && state !== STATE_STOPPED)
+        {
+            // A failed transition may have left another filter holding its allocator.
+            await filters.each(thread, graph.filters, VTABLE.FilterStop);
+            graph.state = STATE_STOPPED;
+            graph.pausedTime = null;
+            graph.seekTime = 0n;
+            graph.finished = false;
+            return result;
+        }
+        graph.state = state;
+        if (state === STATE_STOPPED)
+        {
+            graph.seekTime = 0n;
+            graph.finished = false;
+        }
+        if (state === STATE_RUNNING && graph.source)
         {
             graph.source.startedAt = null;
             graph.startedAt = null;
@@ -620,14 +666,19 @@ function createQuartz(host){
         return (result | 0) < 0 || result === S_FALSE ? result : S_OK;
     };
 
-    /** @param {FilterGraphState} graph @param {number} slot @param {number} state */
-    const moveFilters = async(graph, slot, state)=>{
-        playing.delete(graph);
-        const result = await /** @type {NonNullable<typeof streaming>} */ (streaming)
-            .each(graph.filters, slot);
-        graph.state = state;
-        // S_FALSE is a filter still on its way, a renderer with nothing to show yet.
-        return (result | 0) < 0 || result === S_FALSE ? result : S_OK;
+    /** @param {FilterGraphState} graph @param {bigint} start */
+    const startFilters = async(graph, start)=>{
+        // Pause can let the streaming thread run before we issue Run.
+        const thread = host.stream?.currentThread();
+        const paused = graph.state === STATE_STOPPED
+            ? await moveFilters(graph, VTABLE.FilterPause, STATE_PAUSED, thread) : S_OK;
+        if ((paused | 0) < 0)
+        {
+            return paused;
+        }
+        const running = await moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING, thread, start);
+        // A renderer may still be waiting for its first sample after Run returns.
+        return running === S_OK ? paused : running;
     };
 
     /** @param {FilterGraphState} graph @param {number} result */
@@ -644,31 +695,36 @@ function createQuartz(host){
      */
     let films = 0;
 
+    /** The picture IBasicVideo tells of: the film's, none keeping the size there was.
+     * @param {FilterGraphState} graph
+     * @param {{ width: number, height: number, fps: number } | null} clip */
+    const shows = (graph, clip)=>{
+        graph.video.seconds = clip?.fps ? 1 / clip.fps : 0;
+        if (clip)
+        {
+            graph.video.width = clip.width;
+            graph.video.height = clip.height;
+        }
+    };
+
     /**
      * A new film for the graph's own window: everything counted for the last
      * one starts again, and the clip, when there is one, sizes the window.
      *
-     * @param {FilterGraphState} graph @returns {(clip: VideoClip | null) => number}
+     * @param {FilterGraphState} graph @param {string} path
+     * @returns {(clip: VideoClip | null) => number}
      */
-    const present = graph=>{
+    const present = (graph, path)=>{
         graph.clip?.close();
         graph.loaded = true;
         graph.clip = null;
-        graph.film = ++films;
-        graph.shown = 0;
-        graph.pictureDone = false;
-        graph.soundDone = false;
-        graph.soundMs = 0;
-        graph.heardMs = 0;
-        graph.soundMovedAt = null;
-        graph.startedAt = null;
-        graph.finished = false;
+        graph.path = path;
+        fromStart(graph);
         return clip=>{
             graph.clip = clip;
+            shows(graph, clip);
             if (clip)
             {
-                graph.video.width = clip.width;
-                graph.video.height = clip.height;
                 graph.window.Width = clip.width;
                 graph.window.Height = clip.height;
             }
@@ -676,19 +732,33 @@ function createQuartz(host){
         };
     };
 
+    /** Nothing of the film is shown or heard yet. @param {FilterGraphState} graph */
+    const fromStart = graph=>{
+        graph.film = ++films;
+        graph.shown = 0;
+        graph.cued = false;
+        graph.pictureDone = false;
+        graph.soundDone = false;
+        graph.soundMs = 0;
+        graph.heardMs = 0;
+        graph.soundMovedAt = null;
+        graph.startedAt = null;
+        graph.finished = false;
+    };
+
     /**
      * @param {FilterGraphState} graph @param {number} path
      * @param {import('../ole32/objects.js').ComObject} self
      */
     const render = (graph, path, self)=>{
-        const took = present(graph);
+        const file = host.video && path ? guest.wstr(path, WHOLE_NAME * 2) : '';
+        const took = present(graph, file);
         const stream = host.stream;
         if (stream && streaming && graph.filters.length && !graph.source)
         {
             // Capture the caller before opening the file can park its thread.
             const thread = stream.currentThread();
-            const file = path ? guest.wstr(path, WHOLE_NAME * 2) : '';
-            return Promise.resolve(openMedia(host, path)).catch(()=>null).then(async clip=>{
+            return Promise.resolve(openMedia(host, file)).catch(()=>null).then(async clip=>{
                 const source = clip?.hasVideo ? streaming.createSource(clip, file, file, ()=>{
                     self.addRef();
                     return stream.publish(self, IID_IFILTER_GRAPH);
@@ -698,8 +768,7 @@ function createQuartz(host){
                 {
                     source.autoAudio = true;
                     graph.source = source;
-                    graph.video.width = source.width;
-                    graph.video.height = source.height;
+                    shows(graph, source.clip);
                     graph.window.Width = source.width;
                     graph.window.Height = source.height;
                     return S_OK;
@@ -718,7 +787,7 @@ function createQuartz(host){
         // calling thread on a promise the same way it does for any other call
         // that cannot answer yet, and a real graph is no quicker -- building
         // one opens the file and reads its headers before it returns.
-        const opened = openMedia(host, path);
+        const opened = openMedia(host, file);
         return typeof (/** @type {any} */ (opened))?.then === 'function'
             ? /** @type {Promise<VideoClip | null>} */ (opened).then(took, ()=>took(null))
             : took(/** @type {VideoClip | null} */ (opened));
@@ -787,6 +856,64 @@ function createQuartz(host){
         playing.size === 0 ? null : playFilms(nowMs, soundOwedMs, play));
 
     /**
+     * What a tick hands over of a film.
+     *
+     * @param {FilterGraphState} graph @param {VideoClip} clip
+     * @param {Uint8Array | null} frame @param {Int16Array[]} audio
+     */
+    const pictureOf = (graph, clip, frame, audio)=>{
+        return {
+            hwnd: graph.window.Owner,
+            width: clip.width,
+            height: clip.height,
+            // Where the program laid the video window out in its
+            // owner, and whether it is showing at all: the picture
+            // belongs there, not over the whole screen.
+            window: {
+                left: graph.window.Left | 0,
+                top: graph.window.Top | 0,
+                width: graph.window.Width | 0,
+                height: graph.window.Height | 0,
+                visible: graph.window.Visible !== OAFALSE,
+                // Full-screen mode covers the screen whatever the
+                // rectangle says, which is left as it was for after.
+                fullScreen: graph.window.FullScreenMode !== OAFALSE,
+            },
+            bgra: frame,
+            audio,
+            // Where this frame sits in the film, so that whoever plays
+            // the sound can say how far apart the two have got.
+            positionMs: graph.shown * 1000 / clip.fps,
+            // Which film it belongs to: the sound of the last one is
+            // not played over this one, and the clock the picture
+            // follows starts again at zero.
+            film: graph.film,
+            // The film's own rate, which is its own and not the
+            // device's: whoever plays it has to open a track for it
+            // rather than assume the mixer's.
+            sampleRate: clip.sampleRate,
+            channels: clip.channels,
+        };
+    };
+
+    /**
+     * The first frame of a film paused at its start, which stands there until it is run. It is
+     * in the playing set for as long as its bytes are on their way, and no longer.
+     *
+     * @param {FilterGraphState} graph @param {VideoClip} clip
+     */
+    const cue = (graph, clip)=>{
+        const what = clip.decode();
+        if (what === 'wait')
+        {
+            return null;
+        }
+        playing.delete(graph);
+        graph.cued = what === 'frame';
+        return graph.cued ? pictureOf(graph, clip, clip.frame(), []) : null;
+    };
+
+    /**
      * `tick` where a film plays. Apart from it, as its closures hold what it is given and that
      * costs a context at every call: asked at every turn, and most programs play no film.
      *
@@ -810,6 +937,11 @@ function createQuartz(host){
             if (!clip)
             {
                 playing.delete(graph);
+                continue;
+            }
+            if (!source && graph.state === STATE_PAUSED)
+            {
+                shown = cue(graph, clip) ?? shown;
                 continue;
             }
             if (graph.stopWhen?.() === true)
@@ -882,6 +1014,7 @@ function createQuartz(host){
             // picture or sound is shown. Keep their old selection order.
             const send = play && playing.size === 1
                 ? (/** @type {Int16Array} */ samples)=>{
+                    levelAudio(graph.audio, samples, clip.channels);
                     play(samples, graph.film, clip.sampleRate, clip.channels);
                     graph.soundMs += samples.length / clip.channels * 1000 / clip.sampleRate;
                     sent = true;
@@ -893,6 +1026,7 @@ function createQuartz(host){
                 const block = clip.readAudio(send);
                 if (block)
                 {
+                    levelAudio(graph.audio, block, clip.channels);
                     audio.push(block);
                     graph.soundMs += block.length / clip.channels * 1000 / clip.sampleRate;
                 }
@@ -915,6 +1049,12 @@ function createQuartz(host){
             {
                 while (!graph.pictureDone && graph.shown < want && decoded < FRAMES_PER_TICK)
                 {
+                    if (graph.cued)
+                    {
+                        graph.cued = false;
+                        graph.shown++;
+                        continue;
+                    }
                     const what = clip.decode();
                     if (what === 'wait')
                     {
@@ -946,106 +1086,86 @@ function createQuartz(host){
             }
             if (frame || sent || audio.length > 0)
             {
-                shown = {
-                    hwnd: graph.window.Owner >>> 0,
-                    width: clip.width,
-                    height: clip.height,
-                    // Where the program laid the video window out in its
-                    // owner, and whether it is showing at all: the picture
-                    // belongs there, not over the whole screen.
-                    window: {
-                        left: graph.window.Left | 0,
-                        top: graph.window.Top | 0,
-                        width: graph.window.Width | 0,
-                        height: graph.window.Height | 0,
-                        visible: graph.window.Visible !== OAFALSE,
-                        // Full-screen mode covers the screen whatever the
-                        // rectangle says, which is left as it was for after.
-                        fullScreen: graph.window.FullScreenMode !== OAFALSE,
-                    },
-                    bgra: frame,
-                    audio,
-                    // Where this frame sits in the film, so that whoever plays
-                    // the sound can say how far apart the two have got.
-                    positionMs: graph.shown * 1000 / clip.fps,
-                    // Which film it belongs to: the sound of the last one is
-                    // not played over this one, and the clock the picture
-                    // follows starts again at zero.
-                    film: graph.film,
-                    // The film's own rate, which is its own and not the
-                    // device's: whoever plays it has to open a track for it
-                    // rather than assume the mixer's.
-                    sampleRate: clip.sampleRate,
-                    channels: clip.channels,
-                };
+                shown = pictureOf(graph, clip, frame, audio);
             }
         }
         return shown;
     };
 
-    /**
-     * put_X and get_X over a record of longs, which is the whole of IBasicAudio
-     * and most of IVideoWindow.
-     *
-     * @param {string[]} names
-     * @param {(graph: FilterGraphState) => Record<string, number>} bag
-     * @param {(name: string, value: number) => number} [validate]
-     * @returns {Record<string,
-     *           (graph: FilterGraphState, args: number[]) => number | Promise<number>>}
-     */
-    const properties = (names, bag, validate)=>{
-        /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
-        const table = {};
-        for (const name of names)
+    /** A paused film stands still, with its first frame where it has shown none.
+     * @param {FilterGraphState} graph */
+    const hold = graph=>{
+        playing.delete(graph);
+        if (graph.clip?.hasVideo && graph.shown === 0 && !graph.cued && !graph.finished)
         {
-            table[`put_${name}`] = (graph, [value])=>{
-                const given = lowDword(value) | 0;
-                const refused = validate?.(name, given) ?? S_OK;
-                if (refused !== S_OK)
-                {
-                    return refused;
-                }
-                bag(graph)[name] = given;
-                return S_OK;
-            };
-            const answer = WINDOW_HANDLES.has(name) ? answerLongPtr : answerLong;
-            table[`get_${name}`] = (graph, [out])=>answer(out, bag(graph)[name]);
+            playing.add(graph);
         }
-        return table;
     };
 
     /**
-     * A seek on a graph whose source feeds the program's renderer. Back to the
-     * start is the one this decoder can do -- the file is opened again -- and
-     * it is the one a looping film asks for; anywhere else is said out loud.
+     * A place in the film of a graph that plays one. Its start is the one this decoder can go
+     * to: it reads forward only, so the file is opened again. Any other is refused, for the
+     * program to go on with what does happen.
      *
      * @param {FilterGraphState} graph @param {number} seconds
-     * @returns {number | Promise<number> | null} null for a graph with no such source
+     * @returns {number | Promise<number>}
      */
-    const seekSource = (graph, seconds)=>{
+    const seekFilm = (graph, seconds)=>{
         const source = graph.source;
-        if (!source || !streaming)
+        const clip = source?.clip ?? graph.clip;
+        if (!clip)
         {
-            return null;
-        }
-        if (seconds > 0)
-        {
-            host.divergence?.('DirectShow',
-                'a seek to anywhere but the start is accepted and does not move:'
-                + ' this decoder reads forward only');
             return S_OK;
         }
-        const restart = streaming.restart;
-        /** @param {VideoClip | null} clip */
-        const took = clip=>{
-            if (source.autoAudio)
+        const shown = source?.shown ?? graph.shown;
+        const to = clip.fps > 0 ? Math.round(seconds * clip.fps) : Math.ceil(seconds);
+        if (to > 0)
+        {
+            if (to === shown)
             {
-                present(graph);
+                return S_OK;
             }
-            restart(source, clip);
+            host.divergence?.('DirectShow', 'a seek is refused: this decoder reads forward only'
+                + ' and goes back only to the start of a film');
+            return E_NOTIMPL;
+        }
+        if (shown === 0 && graph.soundMs === 0 && !graph.finished)
+        {
+            return S_OK;
+        }
+        /** @param {VideoClip | null} again */
+        const took = again=>{
+            if ((source?.clip ?? graph.clip) !== clip)
+            {
+                // Another film came, or this one was let go, while the file was opened.
+                again?.close();
+                return S_OK;
+            }
+            if (!again)
+            {
+                return E_FAIL;
+            }
+            if (source)
+            {
+                streaming?.restart(source, again);
+            }
+            else
+            {
+                clip.close();
+                graph.clip = again;
+            }
+            fromStart(graph);
+            if (graph.state === STATE_RUNNING)
+            {
+                playing.add(graph);
+            }
+            else if (graph.state === STATE_PAUSED && !source)
+            {
+                hold(graph);
+            }
             return S_OK;
         };
-        const opened = host.video?.open(source.path) ?? null;
+        const opened = openMedia(host, source?.path ?? graph.path);
         return typeof (/** @type {any} */ (opened))?.then === 'function'
             ? /** @type {Promise<VideoClip | null>} */ (opened).then(took, ()=>took(null))
             : took(/** @type {VideoClip | null} */ (opened));
@@ -1060,8 +1180,63 @@ function createQuartz(host){
     };
 
     /**
-     * AddSourceFilter: the file opened behind a source filter whose pin the
-     * program connects to its own renderer.
+     * A parser can pull bytes even if no decoder can present the film.
+     *
+     * @param {FilterGraphState} graph @param {number} path @param {number} name
+     * @param {number} out @param {import('../ole32/objects.js').ComObject} self
+     */
+    const addReader = async(graph, path, name, out, self)=>{
+        guest.setPtr(out, 0);
+        if (!host.filters || !base)
+        {
+            return recordFailure(graph, VFW_E_CANNOT_LOAD_SOURCE_FILTER);
+        }
+        const reader = await host.filters.createInstance(CLSID_ASYNC_READER,
+            IID_IFILE_SOURCE_FILTER);
+        if (!reader)
+        {
+            return VFW_E_CANNOT_LOAD_SOURCE_FILTER;
+        }
+        let filter = 0;
+        try
+        {
+            const loaded = await base.call(reader, 3, [path, 0]);
+            if ((loaded | 0) < 0)
+            {
+                return loaded;
+            }
+            filter = await base.queryInterface(reader, IID_IBASE_FILTER);
+            if (!filter)
+            {
+                return VFW_E_CANNOT_LOAD_SOURCE_FILTER;
+            }
+            const joined = await graphBuilder.AddFilter(graph, [filter, name || path], self);
+            if ((joined | 0) < 0)
+            {
+                return joined;
+            }
+            guest.setPtr(out, filter);
+            filter = 0;
+            return joined;
+        }
+        finally
+        {
+            try
+            {
+                if (filter)
+                {
+                    await base.release(filter);
+                }
+            }
+            finally
+            {
+                await base.release(reader);
+            }
+        }
+    };
+
+    /**
+     * AddSourceFilter hands back the filter the caller connects downstream.
      *
      * @param {FilterGraphState} graph @param {number} path @param {number} name
      * @param {number} out @param {import('../ole32/objects.js').ComObject} self
@@ -1077,46 +1252,55 @@ function createQuartz(host){
             return E_POINTER;
         }
         const sources = streaming;
-        const file = path === 0 ? '' : guest.wstr(path, WHOLE_NAME * 2);
-        const label = name === 0 ? file : guest.wstr(name, WHOLE_NAME * 2);
+        if (!path)
+        {
+            return refuse(out, E_POINTER);
+        }
+        if (!host.video)
+        {
+            return addReader(graph, path, name, out, self);
+        }
+        const file = guest.wstr(path, WHOLE_NAME * 2);
         /** @param {VideoClip | null} clip */
         const took = clip=>{
             if (!clip || !clip.hasVideo)
             {
                 clip?.close();
-                return refuse(out, recordFailure(graph, VFW_E_CANNOT_LOAD_SOURCE_FILTER));
+                return addReader(graph, path, name, out, self);
             }
+            const label = name === 0 ? file : guest.wstr(name, WHOLE_NAME * 2);
             if (graph.source)
             {
                 sources.close(graph.source);
             }
             const source = sources.createSource(clip, file, label, ()=>{
                 self.addRef();
-                return stream.publish(self, IID_IFILTER_GRAPH);
+                return stream.publish(self, IID_IFILTER_GRAPH2);
             });
             graph.source = source;
+            graph.sourceAt = graph.filters.length;
+            graph.version++;
             graph.loaded = true;
-            graph.video.width = clip.width;
-            graph.video.height = clip.height;
+            shows(graph, clip);
             // The caller's reference; the graph keeps the one it was made with.
             source.filter.addRef();
             return answerPointer(out, stream.publish(source.filter, IID_IBASE_FILTER));
         };
-        const opened = openMedia(host, path);
+        const opened = openMedia(host, file);
         return typeof (/** @type {any} */ (opened))?.then === 'function'
             ? /** @type {Promise<VideoClip | null>} */ (opened).then(took, ()=>took(null))
             : took(/** @type {VideoClip | null} */ (opened));
     };
 
     /**
-     * Connect and ConnectDirect: the output pin's IPin::Connect with the input
-     * pin and the type, as the documentation has ConnectDirect do; the graph's
-     * own source pin connects through its streaming half.
+     * ConnectDirect leaves negotiation to the output pin. Connect can also
+     * use transforms the program has already added to the graph.
      *
      * @param {FilterGraphState} graph @param {number} out @param {number} into
-     * @param {number} [type]  The AM_MEDIA_TYPE, 0 for any.
+     * @param {number} [type]  ConnectDirect supplies an AM_MEDIA_TYPE or NULL.
+     * @param {import('../ole32/objects.js').ComObject} [self]
      */
-    const connectPins = async(graph, out, into, type = 0)=>{
+    const connectPins = async(graph, out, into, type, self)=>{
         const source = graph.source;
         if (streaming && source && host.stream?.objectAt(out) === source.pin)
         {
@@ -1127,9 +1311,15 @@ function createQuartz(host){
         {
             return out === 0 || into === 0 ? E_POINTER : VFW_E_CANNOT_CONNECT;
         }
-        // IPin::Connect, the vtable's fourth slot.
-        return (await stream.callGuest(guest.method(out, 3), [out, into, type],
-            stream.currentThread())) | 0;
+        const thread = stream.currentThread();
+        if (streaming && self)
+        {
+            return streaming.connectGraph(thread, graph.filters, out, into,
+                mapping ? stream.publish(self, IID_IFILTER_GRAPH2) : 0,
+                mapping ? stream.publish(self, IID_IFILTER_MAPPER2) : 0);
+        }
+        return (await stream.callGuest(guest.method(out, VTABLE.PinConnect),
+            [out, into, type ?? 0], thread)) | 0;
     };
 
     /**
@@ -1158,7 +1348,8 @@ function createQuartz(host){
             {
                 return S_OK;
             }
-            return streaming.join(filter, stream.publish(self, IID_IFILTER_GRAPH), name)
+            return streaming.join(graph.filters, graph.source, filter,
+                stream.publish(self, IID_IFILTER_GRAPH2), name, graph.syncSource)
                 .then(result=>{
                     if ((result | 0) >= 0)
                     {
@@ -1176,25 +1367,71 @@ function createQuartz(host){
             {
                 return VFW_E_NOT_FOUND;
             }
+            if (graph.source && at < graph.sourceAt)
+            {
+                graph.sourceAt--;
+            }
             graph.filters.splice(at, 1);
             graph.version++;
-            return streaming.remove(filter);
+            return streaming.remove(filter, graph.syncSource);
         },
 
         /** HRESULT ConnectDirect(IPin *ppinOut, IPin *ppinIn, const AM_MEDIA_TYPE *pmt) */
         ConnectDirect: (graph, [out, into, type])=>connectPins(graph, out, into, type),
 
         /** HRESULT EnumFilters(IEnumFilters **ppEnum) */
-        EnumFilters: (graph, [out])=>refuse(out, E_NOTIMPL),
+        EnumFilters: (graph, [out], self)=>{
+            if (!out)
+            {
+                return E_POINTER;
+            }
+            const stream = host.stream;
+            if (!base || !stream)
+            {
+                return refuse(out, E_NOTIMPL);
+            }
+            // The most recent filter comes first. The decoded source is driven
+            // separately, but retains its place among the graph's filters.
+            const list = {
+                get version(){ return graph.version; },
+                get length(){ return graph.filters.length + Number(!!graph.source); },
+                at(/** @type {number} */ index){
+                    let pos = this.length - 1 - index;
+                    if (graph.source && pos >= graph.sourceAt)
+                    {
+                        if (pos === graph.sourceAt)
+                        {
+                            return graph.source.filter;
+                        }
+                        pos--;
+                    }
+                    return graph.filters[pos];
+                },
+            };
+            /** @param {number | import('../ole32/objects.js').ComObject} filter */
+            const give = async filter=>{
+                if (typeof filter === 'number')
+                {
+                    await base.addRef(filter);
+                    return filter;
+                }
+                await filter.addRef(IID_IBASE_FILTER);
+                return stream.publish(filter, IID_IBASE_FILTER);
+            };
+            return answerPointer(out, base.enumerator(IID_IENUM_FILTERS, ()=>list, give,
+                list, 0, self));
+        },
 
         /** HRESULT FindFilterByName(LPCWSTR pName, IBaseFilter **ppFilter) */
-        FindFilterByName: (graph, [, out])=>refuse(out, VFW_E_NOT_FOUND),
+        FindFilterByName: (graph, [name, out])=>streaming
+            ? streaming.findByName(graph.filters, graph.source, name, out)
+            : refuse(out, VFW_E_NOT_FOUND),
 
         /** HRESULT SetDefaultSyncSource(void) */
-        SetDefaultSyncSource: ()=>S_OK,
+        SetDefaultSyncSource: graph=>selectClock(graph, host.stream?.currentThread()),
 
         /** HRESULT Connect(IPin *ppinOut, IPin *ppinIn) */
-        Connect: (graph, [out, into])=>connectPins(graph, out, into),
+        Connect: (graph, [out, into], self)=>connectPins(graph, out, into, undefined, self),
 
         /**
          * HRESULT Disconnect(IPin *ppin)
@@ -1229,8 +1466,9 @@ function createQuartz(host){
             const clip = source.clip;
             source.clip = null;
             graph.source = null;
+            graph.version++;
             streaming?.close(source);
-            return present(graph)(clip);
+            return present(graph, source.path)(clip);
         },
 
         /** HRESULT RenderFile(LPCWSTR lpcwstrFile, LPCWSTR lpcwstrPlayList) */
@@ -1261,7 +1499,8 @@ function createQuartz(host){
          * HRESULT Pause(void)
          *
          * Taken out of the playing set rather than flagged: what stops is the
-         * clock, and the frames already decoded stay where they are.
+         * clock, and the frames already decoded stay where they are. A film
+         * nothing was shown of yet shows its first.
          */
         Pause: graph=>{
             if (streaming && graph.filters.length > 0)
@@ -1270,7 +1509,7 @@ function createQuartz(host){
             }
             graph.state = STATE_PAUSED;
             autoShow(graph);
-            playing.delete(graph);
+            hold(graph);
             return S_OK;
         },
 
@@ -1293,7 +1532,7 @@ function createQuartz(host){
             {
                 return answer;
             }
-            return streaming.states(graph.filters, timeout);
+            return streaming.states(graph.filters, timeout, graph.state);
         },
 
         /** HRESULT RenderFile(BSTR strFilename) - a BSTR is wide, like the other one. */
@@ -1310,8 +1549,40 @@ function createQuartz(host){
         get_RegFilterCollection: (graph, [out])=>refuse(out, E_NOTIMPL),
     };
 
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
+    /**
+     * GetEvent can poll, wait up to the caller's deadline, or wait indefinitely.
+     * Each queued event wakes one reader.
+     * @param {FilterGraphState} graph @param {number} timeout
+     * @param {number} code @param {number} first @param {number} second
+     * @returns {number | Promise<number>}
+     */
+    const readEvent = (graph, timeout, code, first, second)=>{
+        if (!code)
+        {
+            return E_POINTER;
+        }
+        const event = takeEvent(graph);
+        if (!event)
+        {
+            if (!timeout)
+            {
+                return E_ABORT;
+            }
+            return waitForFilter(graph.readers, timeout)
+                .then(()=>readEvent(graph, 0, code, first, second));
+        }
+        answerLong(code, event.code);
+        if (first)
+        {
+            answerLongPtr(first, event.param1);
+            answerLongPtr(second, event.param2);
+        }
+        return S_OK;
+    };
+
+    /** @type {Record<string, import('../common/com-interface.js').Method<FilterGraphState>>} */
     const mediaEvent = {
+        ...dispatch(host.filters, IID_IMEDIA_EVENT),
         /**
          * HRESULT GetEventHandle(OAEVENT *hEvent)
          *
@@ -1341,60 +1612,32 @@ function createQuartz(host){
             return answerLongPtr(out, graph.eventHandle);
         },
 
-        /**
-         * HRESULT GetEvent(long *lEventCode, LONG_PTR *lParam1, LONG_PTR *lParam2,
-         *                  long msTimeout)
-         *
-         * E_ABORT for an empty queue is what quartz answers once the timeout has
-         * expired, and an event pump written against it treats that as "nothing
-         * more for now" rather than as an error. Nothing here waits, so the
-         * timeout is not consulted: every event this graph produces is already
-         * queued by the time the program is told to come and look.
-         */
-        GetEvent: (graph, [codeOut, firstOut, secondOut])=>{
-            if (codeOut === 0 || firstOut === 0 || secondOut === 0)
-            {
-                return E_POINTER;
-            }
-            const event = takeEvent(graph);
-            if (!event)
-            {
-                return E_ABORT;
-            }
-            answerLong(codeOut, event.code);
-            answerLongPtr(firstOut, event.param1);
-            answerLongPtr(secondOut, event.param2);
-            return S_OK;
-        },
-
-        /**
-         * HRESULT WaitForCompletion(long msTimeout, long *pEvCode)
-         *
-         * The alternative to a pump: a program blocks here instead of watching
-         * its message queue. Nothing waits, so this answers only from what is
-         * already queued.
-         */
-        WaitForCompletion: (graph, [, out])=>{
-            if (graph.state !== STATE_RUNNING)
-            {
-                return VFW_E_WRONG_STATE;
-            }
-            const event = takeEvent(graph);
-            if (!event)
-            {
-                return E_ABORT;
-            }
-            return answerLong(out, event.code);
-        },
+        GetEvent: (graph, [code, first, second, timeout])=>!first || !second ? E_POINTER
+            : readEvent(graph, timeout, code, first, second),
+        WaitForCompletion: (graph, [timeout, out])=>graph.state !== STATE_RUNNING
+            ? VFW_E_WRONG_STATE : readEvent(graph, timeout, out, 0, 0),
 
         /** HRESULT FreeEventParams(long lEvCode, LONG_PTR lParam1, LONG_PTR lParam2) */
         FreeEventParams: ()=>S_OK,
 
         /** HRESULT CancelDefaultHandling(long lEvCode) */
-        CancelDefaultHandling: ()=>S_OK,
+        CancelDefaultHandling: (graph, [code])=>{
+            if (code === EC_COMPLETE)
+            {
+                graph.individual = true;
+            }
+            return S_OK;
+        },
 
         /** HRESULT RestoreDefaultHandling(long lEvCode) */
-        RestoreDefaultHandling: ()=>S_OK,
+        RestoreDefaultHandling: (graph, [code])=>{
+            if (code === EC_COMPLETE)
+            {
+                graph.individual = false;
+                graph.completed = 0;
+            }
+            return S_OK;
+        },
 
         /** HRESULT SetNotifyWindow(OAHWND hwnd, long lMsg, LONG_PTR lInstanceData) */
         SetNotifyWindow: (graph, [hwnd, message, instance])=>{
@@ -1428,236 +1671,195 @@ function createQuartz(host){
         GetNotifyFlags: (graph, [out])=>answerLong(out, graph.notify.flags),
     };
 
-    /** @param {FilterGraphState} graph @param {number[]} outputs */
-    const windowPosition = (graph, [left, top, width, height])=>writeEach(answerLong, [
-        [left, graph.window.Left], [top, graph.window.Top],
-        [width, graph.window.Width], [height, graph.window.Height],
-    ]);
-
-    /** @param {FilterGraphState} graph @param {number[]} outputs */
-    const videoSize = (graph, [width, height])=>writeEach(answerLong, [
-        [width, graph.video.width], [height, graph.video.height],
-    ]);
-
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
-    const videoWindow = {
-        ...properties(WINDOW_PROPERTIES, graph=>graph.window),
-
-        /**
-         * HRESULT put_Caption(BSTR strCaption)
-         *
-         * Accepted and dropped. get_Caption is left unimplemented instead of
-         * handing the string back: the caller would own and free whatever it
-         * received, and there is no BSTR here to give it.
-         */
-        put_Caption: ()=>S_OK,
-
-        /** HRESULT SetWindowPosition(long Left, long Top, long Width, long Height) */
-        SetWindowPosition: (graph, [left, top, width, height])=>{
-            Object.assign(graph.window, {
-                Left: left | 0, Top: top | 0, Width: width | 0, Height: height | 0,
-            });
-            return S_OK;
-        },
-
-        /** HRESULT GetWindowPosition(long *pLeft, long *pTop, long *pWidth, long *pHeight) */
-        GetWindowPosition: (graph, args)=>windowPosition(graph, args),
-
-        /**
-         * HRESULT GetRestorePosition(long *pLeft, long *pTop, long *pWidth, long *pHeight)
-         *
-         * Where the window would go if it left full screen. Nothing here ever
-         * enters full screen, so that is where it already is.
-         */
-        GetRestorePosition: (graph, args)=>windowPosition(graph, args),
-
-        /** HRESULT GetMinIdealImageSize(long *pWidth, long *pHeight) */
-        GetMinIdealImageSize: (graph, args)=>videoSize(graph, args),
-
-        /** HRESULT GetMaxIdealImageSize(long *pWidth, long *pHeight) */
-        GetMaxIdealImageSize: (graph, args)=>videoSize(graph, args),
-
-        /** HRESULT SetWindowForeground(long Focus) */
-        SetWindowForeground: ()=>S_OK,
-
-        /** HRESULT NotifyOwnerMessage(OAHWND hwnd, long uMsg, LONG_PTR wParam, LONG_PTR lParam) */
-        NotifyOwnerMessage: ()=>S_OK,
-
-        /** HRESULT HideCursor(long HideCursor) */
-        HideCursor: ()=>S_OK,
-
-        /** HRESULT IsCursorHidden(long *CursorHidden) */
-        IsCursorHidden: (graph, [out])=>answerLong(out, 0),
-    };
-
     /**
-     * The rectangles IBasicVideo places: the part of the frame shown (the
-     * source, which must lie inside the frame) and where in the window it is
-     * shown (the destination, which only needs a size). Unset, each is its
-     * default - the whole frame, and the window's client area, which a video
-     * window keeps at the frame's size.
-     *
-     * @param {FilterGraphState} graph @param {'source' | 'destination'} which
-     * @returns {[number, number, number, number]} left, top, width, height
+     * The built-in player knows its length. A graph assembled by the program asks its filters.
+     * @param {FilterGraphState} graph @param {number} slot @param {number} out
+     * @param {boolean} [seconds]
      */
-    const placed = (graph, which)=>graph.placement[which]
-        ?? [0, 0, graph.video.width, graph.video.height];
-
-    /**
-     * Places a rectangle, as the documentation bounds it.
-     *
-     * @param {FilterGraphState} graph @param {'source' | 'destination'} which
-     * @param {[number, number, number, number]} rect
-     */
-    const placeRect = (graph, which, [left, top, width, height])=>{
-        if (width <= 0 || height <= 0)
+    const seekLimit = (graph, slot, out, seconds = false)=>{
+        if (!out)
         {
-            return E_INVALIDARG;
+            return E_POINTER;
         }
-        if (which === 'source' && (left < 0 || top < 0 || left + width > graph.video.width
-            || top + height > graph.video.height))
+        if (streaming && !graph.loaded)
         {
-            return E_INVALIDARG;
+            const thread = host.stream?.currentThread();
+            return streaming.seek(thread, graph.filters, slot, [out], seconds);
         }
-        graph.placement[which] = [left, top, width, height];
-        return S_OK;
+        const length = duration(graph);
+        return seconds ? answerDouble(out, length) : answerTime(out, reference(length));
     };
 
-    /**
-     * get_ and put_ for one side of a rectangle: a put keeps the other three.
-     *
-     * @param {'source' | 'destination'} which @param {string} prefix @returns {Record<string,
-     *     (graph: FilterGraphState, args: number[]) => number>}
-     */
-    const sides = (which, prefix)=>{
-        /** @param {number} index @param {FilterGraphState} graph @param {number} value */
-        const put = (index, graph, value)=>{
-            const rect = /** @type {[number, number, number, number]} */ (
-                [...placed(graph, which)]);
-            rect[index] = value | 0;
-            return placeRect(graph, which, rect);
-        };
-        return Object.fromEntries(['Left', 'Top', 'Width', 'Height'].flatMap((side, index)=>[
-            [`get_${prefix}${side}`, (/** @type {FilterGraphState} */ graph,
-                /** @type {number[]} */ [out])=>answerLong(out, placed(graph, which)[index])],
-            [`put_${prefix}${side}`, (/** @type {FilterGraphState} */ graph,
-                /** @type {number[]} */ [value])=>put(index, graph, value)],
-        ]));
-    };
-
-    /**
-     * SetSourcePosition and the like: four longs in, or four addresses out.
-     *
-     * @param {'source' | 'destination'} which
-     */
-    const position4 = which=>({
-        /** @param {FilterGraphState} graph @param {number[]} args */
-        set: (graph, args)=>placeRect(graph, which,
-            /** @type {[number, number, number, number]} */ (args.map(value=>value | 0))),
-        /** @param {FilterGraphState} graph @param {number[]} args */
-        get: (graph, args)=>{
-            if (args.some(out=>out === 0))
+    /** @param {FilterGraphState} graph @param {any} thread */
+    const streamTime = async(graph, thread)=>{
+        let time = graph.pausedTime ?? 0n;
+        if (graph.state === STATE_RUNNING && graph.syncSource && streaming)
+        {
+            const start = graph.runStart;
+            const now = await streaming.referenceTime(thread, graph.syncSource);
+            if (typeof now === 'number')
             {
-                return E_POINTER;
+                return now;
             }
-            const rect = placed(graph, which);
-            args.forEach((out, index)=>answerLong(out, rect[index]));
-            return S_OK;
-        },
-    });
-
-    /** @param {FilterGraphState} graph @param {'source' | 'destination'} which */
-    const isDefault = (graph, which)=>{
-        const rect = placed(graph, which);
-        return rect[0] === 0 && rect[1] === 0 && rect[2] === graph.video.width
-            && rect[3] === graph.video.height ? S_OK : S_FALSE;
+            time = now - start;
+        }
+        return time < 0n ? 0n : time;
     };
 
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
-    const basicVideo = {
-        /** HRESULT get_AvgTimePerFrame(REFTIME *pAvgTimePerFrame) */
-        get_AvgTimePerFrame: (graph, [out])=>answerDouble(out,
-            1 / (graph.source?.clip?.fps || graph.clip?.fps || Infinity)),
-
-        /** HRESULT get_VideoWidth(long *pVideoWidth) */
-        get_VideoWidth: (graph, [out])=>answerLong(out, graph.video.width),
-
-        /** HRESULT get_VideoHeight(long *pVideoHeight) */
-        get_VideoHeight: (graph, [out])=>answerLong(out, graph.video.height),
-
-        ...sides('source', 'Source'),
-        ...sides('destination', 'Destination'),
-
-        SetSourcePosition: position4('source').set,
-        GetSourcePosition: position4('source').get,
-        SetDefaultSourcePosition: graph=>{
-            graph.placement.source = null;
-            return S_OK;
-        },
-        SetDestinationPosition: position4('destination').set,
-        GetDestinationPosition: position4('destination').get,
-        SetDefaultDestinationPosition: graph=>{
-            graph.placement.destination = null;
-            return S_OK;
-        },
-
-        /** HRESULT GetVideoSize(long *pWidth, long *pHeight) */
-        GetVideoSize: (graph, args)=>videoSize(graph, args),
-
-        /** HRESULT IsUsingDefaultSource(void) */
-        IsUsingDefaultSource: graph=>isDefault(graph, 'source'),
-
-        /** HRESULT IsUsingDefaultDestination(void) */
-        IsUsingDefaultDestination: graph=>isDefault(graph, 'destination'),
+    /**
+     * The clock runs through the startup lead and past the last sample.
+     * Only the time in between belongs to the stream.
+     * @param {FilterGraphState} graph @param {number} out @param {number} stop
+     * @param {boolean} seconds
+     */
+    const streamPosition = async(graph, out, stop, seconds)=>{
+        const thread = host.stream?.currentThread();
+        if (graph.finished)
+        {
+            const hr = await seekLimit(graph, VTABLE.SeekingGetStopPosition, out, seconds);
+            if (hr === S_OK && stop)
+            {
+                guest.set64(stop, guest.i64(out));
+            }
+            if (hr !== E_NOTIMPL || stop)
+            {
+                return hr;
+            }
+        }
+        const elapsed = await streamTime(graph, thread);
+        if (typeof elapsed === 'number')
+        {
+            return elapsed;
+        }
+        const time = graph.segment + elapsed - graph.seekTime;
+        if (seconds)
+        {
+            return answerDouble(out, Number(time) / TICKS_PER_SECOND);
+        }
+        guest.set64(out, time);
+        return stop && streaming ? streaming.seek(thread, graph.filters,
+            VTABLE.SeekingGetStopPosition, [stop]) : S_OK;
     };
 
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
-    const basicAudio = properties(AUDIO_PROPERTIES, graph=>graph.audio,
-        // Both are defined over the same range, and a value outside it is the
-        // one documented failure either setter has.
-        (name, value)=>(value >= VOLUME_MIN && value <= VOLUME_MAX ? S_OK : E_INVALIDARG));
+    /** @param {FilterGraphState} graph @param {number[]} args */
+    const seekFilters = async(graph, args)=>{
+        const [current, flags, stop, stopFlags] = args;
+        const mode = flags & AM_SEEKING_POSITIONING_MASK;
+        if ((mode && !current) || ((stopFlags & AM_SEEKING_POSITIONING_MASK) && !stop))
+        {
+            return E_POINTER;
+        }
+        if (mode > AM_SEEKING_RELATIVE)
+        {
+            return E_INVALIDARG;
+        }
+        const stream = host.stream;
+        if (!stream || !streaming)
+        {
+            return E_NOTIMPL;
+        }
+        // A filter can write both actual times, even for an omitted position.
+        const scratch = stream.allocate(16);
+        if (!scratch)
+        {
+            return E_OUTOFMEMORY;
+        }
+        const thread = stream.currentThread();
+        const running = graph.state === STATE_RUNNING;
+        /** @type {number} */
+        let hr;
+        try
+        {
+            const startAt = current && (flags & AM_SEEKING_RETURN_TIME) ? current : scratch;
+            const endAt = stop && (stopFlags & AM_SEEKING_RETURN_TIME) ? stop : scratch + 8;
+            if (startAt === scratch)
+            {
+                guest.set64(startAt, mode ? guest.i64(current) : 0n);
+            }
+            if (endAt === scratch + 8)
+            {
+                guest.set64(endAt, stopFlags & AM_SEEKING_POSITIONING_MASK ? guest.i64(stop) : 0n);
+            }
+            if (running)
+            {
+                hr = await moveFilters(graph, VTABLE.FilterPause, STATE_PAUSED, thread);
+                if ((hr | 0) < 0)
+                {
+                    return hr;
+                }
+            }
+            hr = await streaming.seek(thread, graph.filters, VTABLE.SeekingSetPositions,
+                [startAt, flags, endAt, stopFlags]);
+            if (hr === S_OK && mode)
+            {
+                const elapsed = await streamTime(graph, thread);
+                if (typeof elapsed === 'number')
+                {
+                    return elapsed;
+                }
+                const relative = mode === AM_SEEKING_RELATIVE && !(flags & AM_SEEKING_RETURN_TIME);
+                const origin = relative ? graph.segment + elapsed - graph.seekTime : 0n;
+                graph.segment = origin + guest.i64(startAt);
+                graph.seekTime = elapsed;
+                graph.finished = false;
+                graph.completed = 0;
+            }
+        }
+        finally
+        {
+            stream.free(scratch);
+        }
+        if (running)
+        {
+            const resumed = await moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING, thread);
+            if (hr === S_OK && (resumed | 0) < 0)
+            {
+                return resumed;
+            }
+        }
+        return hr;
+    };
+
+    /**
+     * @param {FilterGraphState} graph @param {number} out @param {number} [stop]
+     * @param {boolean} [seconds]
+     */
+    const currentPosition = (graph, out, stop = 0, seconds = false)=>{
+        if (!out)
+        {
+            return E_POINTER;
+        }
+        if (streaming && graph.filters.length && !graph.loaded)
+        {
+            return streamPosition(graph, out, stop, seconds);
+        }
+        const shown = position(graph);
+        if (seconds)
+        {
+            return answerDouble(out, shown);
+        }
+        answerTime(out, reference(shown));
+        return stop ? seekLimit(graph, VTABLE.SeekingGetStopPosition, stop) : S_OK;
+    };
 
     /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
     const mediaPosition = {
         /** HRESULT get_Duration(REFTIME *plength) */
-        get_Duration: (graph, [out])=>answerDouble(out, duration(graph)),
+        get_Duration: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetDuration, out, true),
 
-        /**
-         * HRESULT get_CurrentPosition(REFTIME *pllTime)
-         *
-         * Counted in frames handed over rather than in wall clock: a program
-         * that waits for the position to reach the duration is waiting for the
-         * film to have been shown, not for the time to have passed.
-         */
-        get_CurrentPosition: (graph, [out])=>answerDouble(out, position(graph)),
+        /** HRESULT get_CurrentPosition(REFTIME *pllTime) */
+        get_CurrentPosition: (graph, [out])=>currentPosition(graph, out, 0, true),
 
         /** HRESULT get_StopTime(REFTIME *pllTime) */
-        get_StopTime: (graph, [out])=>answerDouble(out, duration(graph)),
+        get_StopTime: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetStopPosition, out, true),
 
         /** HRESULT get_PrerollTime(REFTIME *pllTime) */
         get_PrerollTime: (graph, [out])=>answerDouble(out, 0),
 
         /**
          * HRESULT put_CurrentPosition(REFTIME llTime)
-         *
-         * Accepted and not acted on: this decoder reads forward only. Refusing
-         * would be worse -- a program seeking to zero before playing is asking
-         * for what it is about to get anyway -- but it is not a seek.
          */
-        put_CurrentPosition: (graph, [low, high])=>{
-            const seeked = seekSource(graph, doubleOf(low, high));
-            if (seeked !== null)
-            {
-                return seeked;
-            }
-            if (graph.clip)
-            {
-                host.divergence?.('DirectShow',
-                    'IMediaPosition::put_CurrentPosition is accepted and does not seek:'
-                    + ' this decoder reads forward only');
-            }
-            return S_OK;
-        },
+        put_CurrentPosition: (graph, [low, high])=>seekFilm(graph, doubleOf(low, high)),
 
         /** HRESULT put_StopTime(REFTIME llTime) */
         put_StopTime: ()=>S_OK,
@@ -1712,6 +1914,16 @@ function createQuartz(host){
         return S_OK;
     };
 
+    /** @param {FilterGraphState} graph @param {number[]} args */
+    const capabilities = (graph, args)=>{
+        if (!args[0])
+        {
+            return E_POINTER;
+        }
+        return streaming && !graph.loaded ? streaming.seek(host.stream?.currentThread(),
+            graph.filters, VTABLE.SeekingGetCapabilities, args) : answerLong(args[0], 0);
+    };
+
     /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
     const mediaSeeking = {
         /** HRESULT IsFormatSupported(const GUID *pFormat) */
@@ -1745,45 +1957,72 @@ function createQuartz(host){
             }
             return answerTime(target, (high | 0) * 0x1_0000_0000 + (low >>> 0));
         },
-        /**
-         * HRESULT GetCapabilities(DWORD *pCapabilities)
-         *
-         * None. A program that reads this before seeking learns not to, which
-         * is why the time-format methods below it can stay unimplemented.
-         */
-        GetCapabilities: (graph, [out])=>answerLong(out, 0),
+        /** HRESULT GetCapabilities(DWORD *pCapabilities) */
+        GetCapabilities: capabilities,
+
+        /** HRESULT CheckCapabilities(DWORD *pCapabilities) */
+        CheckCapabilities: async(graph, args)=>{
+            const out = args[0];
+            if (!out)
+            {
+                return E_POINTER;
+            }
+            const asked = guest.u32(out);
+            const hr = await capabilities(graph, args);
+            return hr === S_OK ? checkCapabilities(guest, out, asked, guest.u32(out)) : hr;
+        },
 
         /** HRESULT GetDuration(LONGLONG *pDuration) */
-        GetDuration: (graph, [out])=>answerTime(out, reference(duration(graph))),
+        GetDuration: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetDuration, out),
 
         /** HRESULT GetStopPosition(LONGLONG *pStop) */
-        GetStopPosition: (graph, [out])=>answerTime(out, reference(duration(graph))),
+        GetStopPosition: (graph, [out])=>seekLimit(graph, VTABLE.SeekingGetStopPosition, out),
 
         /** HRESULT GetCurrentPosition(LONGLONG *pCurrent) */
-        GetCurrentPosition: (graph, [out])=>answerTime(out, reference(position(graph))),
+        GetCurrentPosition: (graph, [out])=>currentPosition(graph, out),
 
         /** HRESULT GetPreroll(LONGLONG *pllPreroll) */
         GetPreroll: (graph, [out])=>answerTime(out, 0),
 
         /** HRESULT GetPositions(LONGLONG *pCurrent, LONGLONG *pStop) */
-        GetPositions: (graph, [current, stop])=>writeEach(answerTime,
-            [[current, reference(position(graph))], [stop, reference(duration(graph))]]),
+        GetPositions: (graph, [current, stop])=>{
+            if (current)
+            {
+                return currentPosition(graph, current, stop);
+            }
+            return stop ? seekLimit(graph, VTABLE.SeekingGetStopPosition, stop) : S_OK;
+        },
 
         /**
          * HRESULT SetPositions(LONGLONG *pCurrent, DWORD dwCurrentFlags,
          *                      LONGLONG *pStop, DWORD dwStopFlags)
-         *
-         * Only an absolute current position moves anything, and only on a
-         * graph whose source can be opened again.
          */
-        SetPositions: (graph, [current, flags])=>{
-            const stream = host.stream;
-            if ((flags & AM_SEEKING_POSITIONING_MASK) !== AM_SEEKING_ABSOLUTE
-                || current === 0 || !stream)
+        SetPositions: (graph, args)=>{
+            if (streaming && !graph.loaded)
+            {
+                return seekFilters(graph, args);
+            }
+            const [current, flags] = args;
+            const mode = flags & AM_SEEKING_POSITIONING_MASK;
+            if (mode === 0)
             {
                 return S_OK;
             }
-            return seekSource(graph, Number(guest.i64(current)) / TICKS_PER_SECOND) ?? S_OK;
+            if (current === 0)
+            {
+                return E_POINTER;
+            }
+            if (mode > AM_SEEKING_RELATIVE)
+            {
+                return E_INVALIDARG;
+            }
+            const seconds = Number(guest.i64(current)) / TICKS_PER_SECOND
+                + (mode === AM_SEEKING_RELATIVE ? position(graph) : 0);
+            if (flags & AM_SEEKING_RETURN_TIME)
+            {
+                answerTime(current, reference(Math.max(0, seconds)));
+            }
+            return seekFilm(graph, seconds);
         },
 
         /** HRESULT SetRate(double dRate) */
@@ -1802,7 +2041,21 @@ function createQuartz(host){
      * @type {Record<string, (graph: FilterGraphState, args: number[]) => number>}
      */
     const eventSink = {
-        Notify: (graph, [code])=>{
+        Notify: (graph, [code, result, sender])=>{
+            if (code === EC_COMPLETE && graph.individual)
+            {
+                raise(graph, code, result, sender);
+                return S_OK;
+            }
+            if (code === EC_COMPLETE && graph.filters.length && !graph.loaded)
+            {
+                if (++graph.completed < graph.renderers)
+                {
+                    return S_OK;
+                }
+                graph.completed = 0;
+                graph.finished = true;
+            }
             if (code === EC_COMPLETE || code === EC_USERABORT || code === EC_ERRORABORT)
             {
                 raise(graph, code, S_OK, 0);
@@ -1842,28 +2095,8 @@ function createQuartz(host){
         },
     };
 
-    /**
-     * A method of an object the program gave the graph - a clock, a site -
-     * called through its own vtable, as the graph calls one.
-     *
-     * @param {number} self @param {number} slot @param {number[]} [args]
-     */
-    const callObject = async(self, slot, args = [])=>{
-        const stream = host.stream;
-        if (!stream || self === 0)
-        {
-            return E_NOTIMPL;
-        }
-        return (await stream.callGuest(guest.method(self, slot), [self, ...args],
-            stream.currentThread())) >>> 0;
-    };
-    /** IUnknown's slots, as callObject numbers them. */
-    const QUERY_INTERFACE = 0;
-    const ADD_REF = 1;
-    const RELEASE = 2;
     /** VFW_E_FRAME_STEP_UNSUPPORTED: no renderer in the graph steps a frame at a time. */
     const VFW_E_FRAME_STEP_UNSUPPORTED = 0x8004028e;
-    const E_FAIL = 0x80004005;
 
     /**
      * IMediaFilter on the graph: the graph's own state, as IMediaControl
@@ -1883,31 +2116,19 @@ function createQuartz(host){
         },
         Stop: (graph, args)=>mediaControl.Stop(graph, args),
         Pause: (graph, args)=>mediaControl.Pause(graph, args),
-        Run: (graph, args)=>mediaControl.Run(graph, args),
+        Run: (graph, [low, high])=>run(graph, BigInt(high | 0) << 32n | BigInt(low >>> 0)),
         GetState: (graph, [timeout, out])=>(out === 0 ? E_POINTER
             : mediaControl.GetState(graph, [timeout, out])),
-        SetSyncSource: async(graph, [clock])=>{
-            if (clock !== 0)
-            {
-                await callObject(clock, ADD_REF);
-            }
-            const before = graph.syncSource;
-            graph.syncSource = clock;
-            if (before)
-            {
-                await callObject(before, RELEASE);
-            }
-            return S_OK;
-        },
+        SetSyncSource: (graph, [clock])=>selectClock(graph, host.stream?.currentThread(), clock),
         GetSyncSource: async(graph, [out])=>{
             if (out === 0)
             {
                 return E_POINTER;
             }
             answerPointer(out, graph.syncSource);
-            if (graph.syncSource)
+            if (graph.syncSource && streaming)
             {
-                await callObject(graph.syncSource, ADD_REF);
+                await streaming.call(host.stream?.currentThread(), graph.syncSource, VTABLE.AddRef);
             }
             return graph.syncSource ? S_OK : S_FALSE;
         },
@@ -1924,15 +2145,20 @@ function createQuartz(host){
     const objectWithSite = {
         /** @param {FilterGraphState} graph @param {number[]} args */
         SetSite: async(graph, [site])=>{
-            if (site !== 0)
+            if (!streaming)
             {
-                await callObject(site, ADD_REF);
+                return site ? E_NOTIMPL : S_OK;
+            }
+            const thread = host.stream?.currentThread();
+            if (site)
+            {
+                await streaming.call(thread, site, VTABLE.AddRef);
             }
             const before = graph.site;
             graph.site = site;
             if (before)
             {
-                await callObject(before, RELEASE);
+                await streaming.call(thread, before, VTABLE.Release);
             }
             return S_OK;
         },
@@ -1942,12 +2168,12 @@ function createQuartz(host){
             {
                 return E_POINTER;
             }
-            if (!graph.site)
+            if (!graph.site || !streaming)
             {
-                answerPointer(out, 0);
-                return E_FAIL;
+                return refuse(out, E_NOINTERFACE);
             }
-            return callObject(graph.site, QUERY_INTERFACE, [iid, out]);
+            return streaming.call(host.stream?.currentThread(), graph.site, VTABLE.QueryInterface,
+                [iid, out]);
         },
     };
 
@@ -1958,37 +2184,25 @@ function createQuartz(host){
         CancelStep: ()=>S_OK,
     };
 
-    /** IBasicVideo2's one addition: the picture's own aspect, its size. */
-    const basicVideo2 = {
-        ...basicVideo,
-        /** @param {FilterGraphState} graph @param {number[]} args */
-        GetPreferredAspectRatio: (graph, [x, y])=>{
-            if (x === 0 || y === 0)
-            {
-                return E_POINTER;
-            }
-            answerLong(x, graph.video.width);
-            answerLong(y, graph.video.height);
-            return S_OK;
-        },
-    };
+    const videoInterface = basicVideo(guest, host.filters, (/** @type {FilterGraphState} */ graph)=>
+        graph.video);
 
     /** @returns {import('../ole32/objects.js').ComClassDefinition} */
     const filterGraph = ()=>{
         const state = newGraphState();
         return {
+            aggregatable: true,
             state,
-            /**
-             * Releasing the last reference tears the graph down, and tearing a
-             * graph down stops it: a program that skips a film by dropping the
-             * graph rather than stopping it first must not leave the film
-             * decoding. What was left running kept being ticked and kept being
-             * presented, so its frames went on covering whatever the program
-             * drew next -- and the file it was reading stayed open for the rest
-             * of the run.
-             */
+            // The clock must stop presenting frames when the caller drops
+            // the graph without first calling Stop.
             destroy: ()=>{
                 playing.delete(state);
+                wakeFilter(state.readers);
+                if (state.window.caption)
+                {
+                    host.filters?.free(state.window.caption);
+                    state.window.caption = 0;
+                }
                 if (state.eventHandle !== 0)
                 {
                     host.events?.close(state.eventHandle);
@@ -2006,45 +2220,64 @@ function createQuartz(host){
                         streaming.close(state.source);
                         state.source = null;
                     }
+                    if (state.state === STATE_RUNNING)
+                    {
+                        for (const filter of state.filters)
+                        {
+                            streaming.later(filter, VTABLE.FilterPause);
+                        }
+                    }
                     for (const filter of state.filters)
                     {
                         streaming.leave(filter, state.state !== STATE_STOPPED);
                     }
                     state.filters = [];
+                    if (state.syncSource)
+                    {
+                        streaming.later(state.syncSource, VTABLE.Release);
+                        state.syncSource = 0;
+                    }
+                    if (state.site)
+                    {
+                        streaming.later(state.site, VTABLE.Release);
+                        state.site = 0;
+                    }
                 }
             },
             // The program's own filters are told the graph is gone inside the
             // Release that ends it, as quartz tells them: the program frees them
             // right after, and anything left for later would reach freed memory.
             lastRelease: ()=>{
-                if (!streaming || (state.filters.length === 0 && !state.source))
+                if (!streaming || !(state.filters.length || state.source || state.syncSource
+                    || state.site))
                 {
                     return;
                 }
                 playing.delete(state);
-                const { source, filters } = state;
+                const { source, filters, syncSource, site } = state;
+                state.site = 0;
+                state.syncSource = 0;
                 state.source = null;
                 state.filters = [];
-                return streaming.teardown(source, filters, state.state !== STATE_STOPPED);
+                return streaming.teardown(source, filters, state.state, syncSource, site);
             },
             interfaces: [
                 describe(IID_IFILTER_GRAPH, IFILTER_GRAPH_SLOTS,
                     handlersOf(IFILTER_GRAPH_SLOTS, graphBuilder)),
                 describe(IID_IGRAPH_BUILDER, IGRAPH_BUILDER_SLOTS, graphBuilder),
                 describe(IID_IMEDIA_CONTROL, IMEDIA_CONTROL_SLOTS, mediaControl),
-                describe(IID_IMEDIA_EVENT, IMEDIA_EVENT_SLOTS,
-                    handlersOf(IMEDIA_EVENT_SLOTS, mediaEvent)),
-                describe(IID_IMEDIA_EVENT_EX, IMEDIA_EVENT_EX_SLOTS, mediaEvent),
-                describe(IID_IVIDEO_WINDOW, IVIDEO_WINDOW_SLOTS, videoWindow),
-                describe(IID_IBASIC_VIDEO, IBASIC_VIDEO_SLOTS, basicVideo),
-                describe(IID_IBASIC_AUDIO, IBASIC_AUDIO_SLOTS, basicAudio),
+                { ...describe(IID_IMEDIA_EVENT_EX, IMEDIA_EVENT_EX_SLOTS, mediaEvent),
+                    also: [IID_IMEDIA_EVENT] },
+                videoWindow(guest, host.filters, graph=>graph),
+                videoInterface,
+                basicAudio(guest, (/** @type {FilterGraphState} */ graph)=>graph.audio,
+                    host.filters),
                 describe(IID_IMEDIA_POSITION, IMEDIA_POSITION_SLOTS, mediaPosition),
                 describe(IID_IMEDIA_SEEKING, IMEDIA_SEEKING_SLOTS, mediaSeeking),
                 describe(IID_IMEDIA_EVENT_SINK, IMEDIA_EVENT_SINK_SLOTS, eventSink),
                 // The graph is also the system's filter mapper, as quartz's is,
                 // and answers for the faces Windows' graph has.
                 describe(IID_IFILTER_GRAPH2, IFILTER_GRAPH2_SLOTS, graphBuilder),
-                describe(IID_IBASIC_VIDEO2, IBASIC_VIDEO2_SLOTS, basicVideo2),
                 describe(IID_IFILTER_MAPPER, IFILTER_MAPPER_SLOTS, firstMapper),
                 describe(IID_IFILTER_MAPPER2, IFILTER_MAPPER2_SLOTS,
                     handlersOf(IFILTER_MAPPER2_SLOTS, filterMapper)),
@@ -2135,12 +2368,12 @@ function createQuartz(host){
         const video = host.video;
         return {
             open: async name=>{
-                const took = present(graph);
+                const took = present(graph, name);
                 const clip = await Promise.resolve(video.open(name)).catch(()=>null);
                 took(clip);
                 return clip !== null;
             },
-            size: ()=>({ ...graph.video }),
+            size: ()=>({ width: graph.video.width, height: graph.video.height }),
             place: place=>{
                 const window = graph.window;
                 window.Owner = place.owner ?? window.Owner;
@@ -2159,7 +2392,7 @@ function createQuartz(host){
                 }
             },
             placement: ()=>({
-                owner: graph.window.Owner >>> 0,
+                owner: graph.window.Owner,
                 left: graph.window.Left | 0,
                 top: graph.window.Top | 0,
                 width: graph.window.Width | 0,
@@ -2227,7 +2460,8 @@ function createQuartz(host){
  *             film: () => Film | null }}
  */
 export function registerQuartzClasses(registry, host){
-    const quartz = createQuartz(host);
+    const base = host.filters ? createFilterBase(host.filters) : null;
+    const quartz = createQuartz(host, base);
     registry.registerClass(CLSID_FILTER_GRAPH, quartz.filterGraph);
     registry.registerClass(CLSID_FILTER_GRAPH_NO_THREAD, quartz.filterGraph);
     registry.registerClass(CLSID_FILTER_MAPPER2, quartz.filterMapper2);
@@ -2248,16 +2482,15 @@ export function registerQuartzClasses(registry, host){
     {
         registry.registerClass(CLSID_MEMORY_ALLOCATOR, createMemoryAllocator(host.stream));
     }
-    if (host.filters)
+    if (host.filters && base)
     {
-        const base = createFilterBase(host.filters);
         const passThru = createPassThru(base, host.filters);
         registry.registerClass(CLSID_ASYNC_READER, createFileSource(base, host.filters,
             host.filters.files));
         registry.registerClass(CLSID_SEEKING_PASS_THRU, passThru.seekingPassThru);
-        for (const [clsid, define] of [...createRenderers(base, host.filters, passThru),
+        for (const [clsid, define] of [...createRenderers(base, host.filters, passThru, host.clock),
             ...createParsers(base, host.filters),
-            ...createColorSpaceConverter(base, host.filters, passThru),
+            ...createColorSpaceConverter(base, host.filters, passThru, host.stream?.objectAt),
             ...host.filters.acm
                 ? createAcmWrapper(base, host.filters, host.filters.acm, passThru) : [],
             ...host.filters.icm

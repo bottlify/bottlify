@@ -14,6 +14,7 @@ import {
 } from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { callProgram, le } from './call-program.mjs';
 import { DDRAW_SAMPLES, ddrawStillProgram } from './ddraw-still-program.mjs';
+import { FILM_STILL } from './film-programs.mjs';
 import { GDI, PICTURE, onceProgram } from './once-programs.mjs';
 import { vulkanProgram } from './vulkan-program.mjs';
 
@@ -318,11 +319,13 @@ const ddraw = how=>({ program: ()=>ddrawStillProgram(how), samples: [...DDRAW_SA
  * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's, and
  * `executors`, its process's; one each where not named; `later`: what it shows by a frame drawn
  * while the page is hidden; `falls`: played again in the same canvas once its engine's thread
- * failed.
+ * failed; `files`: what lies beside it; `says`: what it writes to its standard output once
+ * it is where it is to be looked at; `needs`: a file of the build's it is not played without.
  *
  * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean,
  *     ownDevice?: boolean, concurrency?: number, executors?: number, later?: Sample[],
- *     falls?: boolean }>}
+ *     falls?: boolean, files?: () => Record<string, Uint8Array>, says?: string,
+ *     needs?: string }>}
  */
 export const STILL = {
     d3d8: { program: ()=>direct3d8({ after: stay }), samples: DRAWN },
@@ -359,4 +362,5 @@ export const STILL = {
     'gone-gl': once('gl', { letsGo: true, executors: 2 }),
     'gone-gl-small': once('gl', { small: true, letsGo: true }),
     'gone-d3d9': once('d3d9', { letsGo: true, concurrency: 2 }),
+    ...FILM_STILL,
 };
