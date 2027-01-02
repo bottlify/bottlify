@@ -46,6 +46,9 @@ const PROGRAMS = {
     'Direct3D 9': ()=>framesProgram({ ...SHAPE, queries: 0, immediate: true }),
     'Direct3D 11, 32 bits': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0 }),
     'Direct3D 11, 64 bits': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0, bits: 64 }),
+    // The worker so far behind that a map's bytes are never read by the next wait.
+    'Direct3D 11, the worker behind':
+        ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0 }),
     'Direct3D 11, a geometry shader': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0,
         geometry: true }),
     OpenGL: ()=>glFramesProgram({ ...SHAPE, stream: true }),
@@ -136,7 +139,8 @@ for (const [name, program] of Object.entries(PROGRAMS))
         const ran = await runInGraphicsThread(program(), eleven ? MAPPED : [], DRAWN,
             { memorySize: RAM, machineMemory: 2 * RAM, cpu: { cores: 1, whileOutside },
                 pageFile: { root: disk.root }, graphics: { ringBytes: 512,
-                    ...name.endsWith('copied') ? { ringReads: 'copy' } : {} } }, [mark]);
+                    ...name.endsWith('copied') ? { ringReads: 'copy' } : {} } }, [mark],
+            name.endsWith('behind') ? { lag: 30 } : undefined);
         const { by, code, divergences, draws, given, text } = ran;
         assert.equal(code, 0, text);
         // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.

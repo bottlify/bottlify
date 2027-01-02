@@ -458,7 +458,9 @@ flowchart TB
   16 KiB. It is 256 KB long. What a resource maps lives in the program's memory: a map is the
   address, and an unmap reads the pages written since (`d3d10/kept.js`, `GuestStorage`). What was
   written under WRITE_DISCARD or WRITE_NO_OVERWRITE is lent to the graphics worker with no page
-  held and no copy made (`remote/promised.js`): a DISCARD is given no storage of the buffer before
+  held and no copy made (`remote/promised.js`), its frames alone kept in the memory until the worker
+  has read it (`keep` in the memory layer's `page-holds.js`): a DISCARD is given no storage of the
+  buffer before
   the worker has read what was left there, and where none is left and no more may be had it waits
   for one. A program that writes under NO_OVERWRITE over what is not read yet has the draw take
   the new bytes, as a real driver's does; with the draw check on (`checkDraws`) that is found and
