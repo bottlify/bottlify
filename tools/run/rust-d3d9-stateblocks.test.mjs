@@ -165,7 +165,8 @@ test('additional chains present their own images once and respect hidden windows
     assert.equal(await d.Present(), 0);
     assert.equal(await b.Present(), 0);
     assert.equal(await a.Present(), 0);
-    assert.deepEqual(submitted, [0, 1, 2, 3]);
+    // One kept and not shown is a frame too.
+    assert.deepEqual(submitted, [0, 0, 1, 2, 3]);
     assert.equal(new Set(shown).size, 3);
     assert.equal(shown[0], shown[3]);
     assert.equal(d.diagnostics().rustD3D9.presents, 5);

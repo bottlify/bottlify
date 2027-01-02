@@ -40,6 +40,7 @@
  * legal one reaches the renderer.
  */
 
+import { rendererOf } from '../internal/renderer-of.js';
 import { saysLost } from './kept-format.js';
 import {
     D3DCLEAR, D3DCREATE, D3DDEVTYPE, D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET,
@@ -47,6 +48,7 @@ import {
     D3DPOOL, D3DFMT_VERTEXDATA, D3DPRESENTFLAG, D3DRTYPE, D3DSBT, D3DTS, D3DUSAGE,
     D3D_OK, FORMAT_INFO, blockAligned, isCompressed, isShaderHandle,
     surfaceBytes, surfacePitch,
+    STAGE_COUNT,
 } from './constants.js';
 import { GAMMA_RAMP_ENTRIES } from './structs.js';
 import { DEFAULT_RENDER_STATES, createDefaultRenderStates } from './renderstates.js';
@@ -55,7 +57,6 @@ import { createStageProcessing } from './stage-processing.js';
 import { createDefaultStageStates } from './stagestates.js';
 import { IDENTITY } from './matrix.js';
 import { vertexCountOf } from './primitives.js';
-import { STAGE_COUNT, createRenderer } from './render.js';
 import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, samePlane,
     writeLight, writeMaterial } from './state-values.js';
 import {
@@ -287,6 +288,9 @@ function isTransformType(type){
  * @property {() => void} [gone]  told as the object that makes devices is let go of for
  *     good, by the program and by every device of it
  * @property {any} [backend]         The rendering backend.
+ * @property {typeof import('./render.js').createRenderer} [direct3dRenderer]
+ *     What draws through the backend, required with one: a device whose drawing is another's
+ *     has neither.
  * @property {import('../../../system/port.js').Port} [guest]
  *     The program's memory: what a draw reads and a lock of a render target
  *     brings the drawn pixels into.
@@ -496,7 +500,7 @@ const bufferTakes = (usage, pool)=>pool !== D3DPOOL.SCRATCH
  */
 export function createDirect3D8(options = {}){
     const {
-        backend, guest, createSampler, allocate: guestMemory,
+        backend, direct3dRenderer, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, keepsFloat32,
         skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
@@ -511,7 +515,7 @@ export function createDirect3D8(options = {}){
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
     /** @type {HeldServices} */
     const services = {
-        backend, guest, createSampler, allocate: guestMemory,
+        backend, direct3dRenderer, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, keepsFloat32,
         skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
@@ -941,7 +945,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     const indexedRead = services.guest
         ? { guest: services.guest, base: 0, ranges: indexRanges } : undefined;
     const renderer = services.backend
-        ? createRenderer({
+        ? rendererOf(services)({
             backend: services.backend,
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,

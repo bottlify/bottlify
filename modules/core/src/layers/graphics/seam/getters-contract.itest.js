@@ -33,7 +33,8 @@
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import * as cork from '../../../../../cork/src/index.js';

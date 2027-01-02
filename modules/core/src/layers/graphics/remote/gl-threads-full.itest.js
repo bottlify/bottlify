@@ -26,9 +26,10 @@ const at = path=>import(new URL(path, workerData.here).href);
 Promise.all([at('./opengl.js'), at('./channel.js'), at('./lending.js'), at('./ring.js'),
     at('../opengl/root.js'), at('../webgpu/backend.js'), at('../webgpu/internal/fake-device.fixture.js'),
     at('../../cache/testing.fixture.js'), import(workerData.cellar),
-    at('../opengl/gpu.js')]).then(([{ playedOpengl },
+    at('../opengl/gpu.js'), at('../device-rooms.fixture.js')]).then(([{ playedOpengl },
     { createReceiver }, { createBorrower }, { ringsAt }, { createOpenglRoot }, { createBackend },
-    { createFakeDevice }, { deviceRooms, testScratch }, { openMemory }, { createGpuRenderer }])=>{
+    { createFakeDevice }, { testScratch }, { openMemory }, { createGpuRenderer },
+    { deviceRooms }])=>{
     const { memory, lending, places, ramAt } = workerData;
     const run = openMemory(memory);
     const gpu = createFakeDevice({ quiet: true });

@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { serveWhileWaiting } from '@bottlify/cellar';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { D3D_OK } from '../d3d9/constants.js';

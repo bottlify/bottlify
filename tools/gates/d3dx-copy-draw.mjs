@@ -12,7 +12,7 @@
  */
 
 import { createMemory } from '@bottlify/cellar';
-import { deviceRooms } from '/src/layers/cache/testing.fixture.js';
+import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '/src/layers/graphics/d3d9/constants.js';
 import { createDirect3D9 } from '/src/layers/graphics/d3d9/device.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
