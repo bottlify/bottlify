@@ -77,11 +77,29 @@ export function machineHere({ gpu, ramBytes = 4 << 20, base = FRAME, pointerSize
         pin: ()=>true, unpin(){}, lost: (/** @type {string} */ detail)=>
             divergence('the test\'s memory', detail, 'loss') }));
     const stamps = createWriteStamps(run);
+    /** @type {Map<number, number>} */
+    const storedAt = new Map();
+    let stores = 0;
     /** A store: after the holds over it, and seen by the watch. @param {number} address
      * @param {number} length */
     const writing = (address, length)=>{
         holds.writing(address, length);
         stamps.mark(address, length);
+        stores++;
+        for (let page = Math.floor(address / 4096); page * 4096 < address + length; page++)
+        {
+            storedAt.set(page, stores);
+        }
+    };
+    /** As the engine numbers the last write to a range's pages. @param {number} address
+     * @param {number} length */
+    const lastWrite = (address, length)=>{
+        let last = 0;
+        for (let page = Math.floor(address / 4096); page * 4096 < address + length; page++)
+        {
+            last = Math.max(last, storedAt.get(page) ?? 0);
+        }
+        return last;
     };
     const guest = createPort(observed(portOver(ram, {}, pointerSize, base), { writing }),
         pointerSize);
@@ -102,7 +120,7 @@ export function machineHere({ gpu, ramBytes = 4 << 20, base = FRAME, pointerSize
     /** What a root is given beside the test's own. @param {any} services */
     const given = services=>{
         return { ...deviceCaches(), divergence, allocate, ...services, guest,
-            watchWrites: stamps.watch,
+            watchWrites: stamps.watch, lastWrite,
             // One that would be drawn by the old code says that it has none.
             direct3dRenderer: undefined, direct3d10Renderer: undefined,
             direct3d10Bindings: undefined };

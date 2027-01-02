@@ -1569,8 +1569,8 @@ test('a buffer locked a few bytes at a time lends those bytes at each unlock, no
         assert.equal(lentBytes() - before, 50 * 256, 'each unlock its own 256 bytes');
     });
 
-test('what a program writes past what it locked is sent too, where the pool has Windows take it, and'
-    + ' no more than the pages written', async()=>{
+test('what a program writes past what it locked is sent too, where the pool has Windows take it,'
+    + ' and no more than the pages written', async()=>{
     const DYNAMIC = 0x200, PAGE = 4096, LENGTH = 64 * PAGE;
     for (const [name, usage, pool, past] of /** @type {[string, number, number, boolean][]} */ ([
         ['the card\'s', 0, D3DPOOL.DEFAULT, true], ['the system\'s', 0, D3DPOOL.SYSTEMMEM, true],

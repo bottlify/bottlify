@@ -199,12 +199,10 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
             }
         };
         owner.unlocked = ()=>{
-            if (!size)
-            {
-                return;
-            }
-            const address = owner.base;
-            const count = gather(id, address, owner.length, offset, size, offset, offset+size);
+            // Of a managed one what was locked alone goes up: of any other all that was brought.
+            const managed = owner.pool === 1, address = owner.base;
+            const count = size && gather(id, address, owner.length, offset, size,
+                managed ? offset : 0, managed ? offset + size : owner.length);
             if (count)
             {
                 bring(probe, id, address, count);
