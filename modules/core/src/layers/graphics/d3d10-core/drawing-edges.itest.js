@@ -280,6 +280,7 @@ test('a buffer filled at rising places between its draws sends the frame in no m
     + ' JavaScript\'s', async()=>{
     // A program's buffer of a frame's vertices, and one of indices: no overwrite, a part a draw.
     const [LENGTH, DRAWS, place, indices] = [3 * 32, 120, 0x10000, 0x20000];
+    /** @type {number[][]} */
     const frames = [];
     for (const make of [inRust, inJavaScript])
     {
@@ -309,7 +310,7 @@ test('a buffer filled at rising places between its draws sends the frame in no m
                 .map((op, n)=>side.gpu.count(op) - before[n])]);
         }
         assert.deepEqual(side.gpu.errors, []);
-        frames.push(counted.at(-1));
+        frames.push(counted[2]);
     }
     const [core, reference] = frames;
     assert.ok(core.every((count, n)=>count <= reference[n]), `${core} and ${reference}`);
