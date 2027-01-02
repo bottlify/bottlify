@@ -106,7 +106,8 @@ import {
     describeOnHomes, describeFootprint,
     describeMappings, describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeAccounts, describeAwaitedAnswers, describePageWaits, describeReadSwitches,
+    describeAccounts, describeAwaitedAnswers, describeLongCalls, describePageWaits,
+    describeReadSwitches,
     liveWriteWatch,
     parseWriteWatches,
 } from '../lib/run-report.mjs';
@@ -2422,6 +2423,11 @@ function describe(result, context, calls, symbols){
     }
     // Every frame the profiler recorded, each drop told why (frame-drops.js).
     // Those of the play alone where the load is told from it.
+    for (const line of describeLongCalls(result.bridge?.longCalls,
+        opening === null ? null : (result.began ?? 0) + opening.at))
+    {
+        say(`  ${line}`);
+    }
     const evenly = frameDrops((result.frameRecords ?? []).filter((/** @type {any} */ frame)=>
         !opening || frame.startedAt - (result.began ?? 0) >= opening.at));
     if (evenly.frames > 0)

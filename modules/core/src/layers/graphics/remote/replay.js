@@ -32,6 +32,8 @@ import {
 } from '../webgpu/internal/changed.js';
 import { bufferRules } from '../seam/buffer-rules.js';
 import { RING, ringReads } from './ring-reads.js';
+import { createDrawPlaces } from './draw-places.js';
+import { createBreaches } from './breaches.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
@@ -564,6 +566,7 @@ function visit(value, bind){
  * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => string | null} [stopped]  why it stopped before its end, or null
  * @property {() => void} recorded  a record that is not a call was written
+ * @property {import('./read-back.js').KeepFrames} [keepFrames]
  * @property {boolean} [readsRings]  whether the played side reads a command ring where it lies
  *     (`ring-reads.js`): a thread of its own, over the run's memory
  * @property {(heard: () => void) => void} [onUnkept]  whom to tell that the played side lacks
@@ -753,6 +756,25 @@ export function createRecording(options){
         }
     };
 
+    /**
+     * What a run's draws read of dynamic buffers, told as where it lies: nothing is held or copied,
+     * as `draw-places.js` keeps what would write over it off.
+     *
+     * @param {NumberList} ranges @param {NumberList} into
+     */
+    const drawnInPlace = (ranges, into)=>{
+        let bytes = 0;
+        for (let at = 0; at < ranges.length; at += 2)
+        {
+            into.push(ranges.at(at));
+            into.push(ranges.at(at + 1));
+            into.push(READ_IN_PLACE);
+            bytes += ranges.at(at + 1);
+            drawPlaces?.told(ranges.at(at), ranges.at(at + 1));
+        }
+        transport.lent?.('dynamic, in place', bytes);
+    };
+
     /** @param {number} address @param {number} length @param {NumberList} into @param {string} kind */
     const lendBefore = (address, length, into, kind)=>{
         const bytes = lendRange(address, length, into, kind, true);
@@ -790,6 +812,7 @@ export function createRecording(options){
             fenceDue = false;
             transport.fence();
         }
+        writesDue.length > 0 && waitToWrite();
         return answer;
     };
     /**
@@ -1852,8 +1875,45 @@ export function createRecording(options){
         quiet.length = left;
     };
 
+    /** What the draws of a ring's runs read where it lies, null where all is lent. */
+    const drawPlaces = transport.readsRings && transport.keepFrames
+        ? createDrawPlaces(transport.keepFrames, ms=>{
+            ringReads.waits++;
+            ringReads.waitedMs += ms;
+        }, createBreaches(guest, detail=>{
+            ringReads.breaches++;
+            transport.lost?.(detail);
+        })) : null;
+    /** Ranges the call being recorded lets the program write, waited for once its record ended:
+     * the worker may have to be sent what it is to read. */
+    const writesDue = new NumberList();
+    const waitToWrite = ()=>{
+        for (let at = 0; at < writesDue.length; at += 2)
+        {
+            drawPlaces?.beforeWrite(writesDue.at(at), writesDue.at(at + 1));
+        }
+        writesDue.clear();
+    };
+    /** Whether the run being made has its draws read where they lie, and a storage of it cannot be. */
+    let inPlaceNow = false;
+    let lentNow = false;
+    /** Once no draw reads it where it lies. @param {number} address @param {number} length
+     * @param {() => void} give */
+    const givenOnceDrawn = (address, length, give)=>{
+        // cold: as an object is let go of.
+        drawPlaces?.whenRead(address, ()=>givenBack(address, length, give));
+    };
     /** @param {number} address @param {number} length @param {() => void} give */
     const giveWhenRead = (address, length, give)=>{
+        if (drawPlaces === null || drawPlaces.size() === 0)
+        {
+            givenBack(address, length, give);
+            return;
+        }
+        givenOnceDrawn(address, length, give);
+    };
+    /** @param {number} address @param {number} length @param {() => void} give */
+    const givenBack = (address, length, give)=>{
         if (lender)
         {
             lender.whenRead(address, length, give);
@@ -1949,6 +2009,12 @@ export function createRecording(options){
             & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) !== D3DLOCK_NOOVERWRITE)
         {
             claimAtEnd(bits - (args[0] ?? 0), null);
+            if (drawPlaces !== null && drawPlaces.size() > 0)
+            {
+                const at = bits - (args[0] ?? 0);
+                writesDue.push(at);
+                writesDue.push(extentOf(at, null));
+            }
         }
         else
         {
@@ -2598,6 +2664,7 @@ export function createRecording(options){
         const hears = counting.hears?.has(name) ?? false;
         const resetting = name === 'Reset' || name === 'ResetEx';
         const running = name === RUN;
+        const processes = name === 'ProcessVertices';
         /** What it reads the program's memory for, asked by its name once. */
         const reading = readsAs?.(name) ?? String(name);
         /** The method's number in the writer's table, once it has one. */
@@ -2686,6 +2753,8 @@ export function createRecording(options){
             {
                 sendCrossings();
             }
+            // What the device writes into a buffer itself.
+            processes && depth === 0 && drawPlaces?.beforeAny();
             if (givenLocks !== null && depth === 0 && !pure)
             {
                 const answer = lockGiven(target, args);
@@ -2940,6 +3009,8 @@ export function createRecording(options){
                 if (running)
                 {
                     runNow = ++runs;
+                    inPlaceNow = ring !== null && ringReads.draws && drawPlaces !== null;
+                    lentNow = false;
                 }
                 result = method.apply(target, applied);
                 failed = false;
@@ -2948,6 +3019,7 @@ export function createRecording(options){
             {
                 depth--;
                 runNow = 0;
+                const placedRun = inPlaceNow;
                 const lent = callLent;
                 lent.clear();
                 if (reads.length)
@@ -2971,7 +3043,8 @@ export function createRecording(options){
                     }
                     if (drawn.length)
                     {
-                        lendHeld(drawn, lent, 'dynamic');
+                        inPlaceNow && !lentNow ? drawnInPlace(drawn, lent)
+                            : lendHeld(drawn, lent, 'dynamic');
                     }
                     if (writes.length)
                     {
@@ -3015,8 +3088,9 @@ export function createRecording(options){
                     }
                 }
                 open = '';
+                inPlaceNow = false;
                 freeInside();
-                ring?.recorded(throughRing, transport);
+                ring?.recorded(throughRing, transport, placedRun ? drawPlaces : null);
                 // Which calls the batches are made of, for a report; a batch
                 // sent while the record was written leaves it uncounted.
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && writer.size() >= start)
@@ -3789,6 +3863,7 @@ export function createRecording(options){
                 return true;
             }
             bufferRules.on && bufferRules.drew(buffer, from, to, guest, watchWrites);
+            lentNow ||= inPlaceNow && /** @type {any} */ (drawPlaces).reads(buffer) === false;
             const sent = sentTo(buffer);
             if (!sent)
             {
