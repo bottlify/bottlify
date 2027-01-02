@@ -10,7 +10,7 @@ second executor 16.8 and 17.5 s, that is 180 us each, where the answer itself ta
 
 | Call | Times | Seconds | What it is |
 | --- | --- | --- | --- |
-| `PeekMessageA` | 16,845 and 17,685 | 6.0 and 6.7, of it one stop of 1.1 to 1.4 at a level's load | nearly always an empty queue: the guest's own code answers that already (`userWords`), off till its runs in pairs |
+| `PeekMessageA` | 16,845 and 17,685 | 6.0 and 6.7, of it one stop of 1.1 to 1.4 at a level's load | nearly always an empty queue: the guest's own code answers that since 2027-01-02, by default (A386) |
 | `WaitForSingleObject` | 33,679 and 32,196 | 4.3 | nearly all have to sleep: 115,527 of 116,365 in an earlier run on one executor |
 | `UpdateTexture` | 1,813 and 2,145 | 1.1 and 1.2 | Direct3D's |
 | the rest | some 43,000 | some 5 | **not told yet**: the list is asked of the stand |
@@ -77,7 +77,7 @@ and one that ran out costs 42 to 58 us today (the scheduler's measurements, in n
 
 ## Order
 
-1. `PeekMessage`: nothing to write, runs in pairs of what there is.
+1. `PeekMessage`: done, in the guest's own code.
 2. The table, by three calls whose answer is known before whom they wake: done. *Gate:* `posted-words.test.js`,
    3,000 seeded programs of three threads whose calls are the guest's, the table's or the host's, played
    again with the host alone; `posted-wakes.itest.js`, programs on two executors. It found one loss as it was

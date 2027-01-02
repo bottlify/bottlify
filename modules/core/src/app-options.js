@@ -253,7 +253,7 @@
  *     GetForegroundWindow, GetWindowRect, GetClientRect, ClientToScreen,
  *     ScreenToClient, GetFocus, GetActiveWindow and PeekMessage are answered in
  *     the guest from words of their own: all (`true`), none (`false`) or a list of
- *     names; all but PeekMessage by default.
+ *     names; all by default.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's

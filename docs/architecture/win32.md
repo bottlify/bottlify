@@ -310,7 +310,7 @@ sequenceDiagram
   runs before the object is looked at. All of these run in 32-bit and
   64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
   keeps. user32 has words of its own there (`win32.userWords` says which calls they answer, all
-  below but PeekMessage by default). GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
+  below by default). GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
   changes its count there, and the host sees whether the cursor shows by it as its next turn begins, before
   the page goes on: a cursor hidden and shown again in between is told of to no one. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
