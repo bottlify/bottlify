@@ -49,7 +49,9 @@ pub struct Preprocessed {
     text: String,
     /// Ends in an `End` token.
     pub tokens: Vec<Token>,
+    /// The desktop version it is read as, and the number `__VERSION__` is: another for OpenGL ES.
     pub version: u32,
+    named: u32,
     pub profile: Option<Profile>,
     /// The extensions `#extension` named, and whether each is on.
     pub extensions: Vec<(&'static str, bool)>,
@@ -246,6 +248,7 @@ pub fn preprocess(
             text: String::new(),
             tokens: Vec::new(),
             version: 110,
+            named: 110,
             profile: None,
             extensions: Vec::new(),
             diagnostics: Vec::new(),
@@ -302,7 +305,8 @@ fn blank(source: &str) -> (String, Option<usize>) {
         at = start + end;
     }
     out.push_str(&source[at..]);
-    let mut joined = out.replace("\\\n", "  ");
+    // A line ends as Windows writes it too.
+    let mut joined = out.replace("\\\r\n", "   ").replace("\\\n", "  ");
     if joined.ends_with('\\') {
         joined.pop();
         joined.push(' ');
@@ -465,7 +469,7 @@ impl Preprocessor<'_> {
             }
             let number = match self.str(token) {
                 "__LINE__" => Some(token.at.line),
-                "__VERSION__" => Some(self.out.version as i64),
+                "__VERSION__" => Some(self.out.named as i64),
                 "__FILE__" => Some(token.at.string),
                 _ => None,
             };
@@ -710,6 +714,7 @@ impl Preprocessor<'_> {
             return self.error(hash, "#version needs a number".into());
         }
         let asked = decimal(self.str(rest[0]));
+        if self.version_of_es(rest, asked, hash) { return; }
         let Some(&version) = versions.iter().find(|&&one| one as i64 == asked) else {
             let known: Vec<String> =
                 versions.iter().map(|v| format!("{}.{:02}", v / 100, v % 100)).collect();
@@ -721,7 +726,7 @@ impl Preprocessor<'_> {
                 ),
             );
         };
-        self.out.version = version;
+        (self.out.version, self.out.named) = (version, version);
         let mut profile = Profile::Core;
         if let Some(&named) = rest.get(1) {
             let text = self.str(named);
@@ -750,6 +755,25 @@ impl Preprocessor<'_> {
                 self.macros.insert(name.into(), Macro { params: None, predefined: true, body });
             }
         }
+    }
+
+    /// A version of OpenGL ES, which 4.1, 4.3 and 4.5 take beside their own: read as the desktop's
+    /// that has all of it.
+    fn version_of_es(&mut self, rest: &[Raw], asked: i64, hash: Pos) -> bool {
+        let named = rest.get(1).is_some_and(|&one| self.str(one) == "es");
+        let version = match asked {
+            100 if rest.len() == 1 => 120,
+            300 if named => 420,
+            310 | 320 if named => 450,
+            _ => return false,
+        };
+        (self.out.version, self.out.named) = (version, asked as u32);
+        self.out.profile = Some(Profile::Es);
+        for name in ["GL_ES", "GL_FRAGMENT_PRECISION_HIGH"] {
+            let body = vec![self.made(1, hash)];
+            self.macros.insert(name.into(), Macro { params: None, predefined: true, body });
+        }
+        true
     }
 
     fn define(&mut self, rest: &[Raw], hash: Pos) {
