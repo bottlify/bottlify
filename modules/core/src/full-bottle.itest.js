@@ -7,7 +7,8 @@
 /**
  * A program grown to near the end of its bottle beside what the run's cache holds in place: each
  * of its pages goes to its own home while the bottle has room elsewhere. One that did not had all
- * the program's flat code dropped, and nothing but its speed told of it.
+ * the program's flat code dropped, and nothing but its speed told of it. What its executors were
+ * lent of the bottle while it was small (`lent-room.js`) is back by then.
  */
 
 import { test } from 'node:test';
@@ -34,6 +35,11 @@ const HELD_MOST = 2000;
 // L: add eax, [ebx]; dec ecx; jnz L; hlt
 const READS = [0x03, 0x03, 0xff, 0xc9, 0x75, 0xfa, 0xf4];
 const TURNS = 1000;
+/** Past what the interpreter always keeps read, and under what it keeps where it is lent room. */
+const LONG_AT = 2 * FRAME, LONG = 24_000;
+// add eax, 1 over and over; dec ecx; jnz to the first; hlt
+const LONG_LOOP = [...new Array(LONG).fill([0x83, 0xc0, 0x01]).flat(), 0xff, 0xc9, 0x0f, 0x85,
+    ...new Uint8Array(Int32Array.of(-LONG * 3 - 8).buffer), 0xf4];
 
 /** The page every Windows process reads without a call (KUSER_SHARED_DATA): past the bottle's RAM,
  * so it has no home of its own. */
@@ -54,8 +60,8 @@ for (const [bits, executors] of /** @type {const} */ (
         const run = await createMemory({ memory: { hot: RAM, window: 2 ** 31 }, threads: 8 });
         const home = await openRunCache({ memory: run.arena, pages: run.pages,
             store: fakeOpfs().root, sweepMs: Infinity });
-        const config = { ...configOf(bits), cork: { ...configOf(bits).cork, sliceMs: Infinity },
-            memorySize: RAM, executors };
+        const config = { ...configOf(bits), cork: { ...configOf(bits).cork, sliceMs: Infinity,
+            hotDecay: 2 ** 17 }, memorySize: RAM, executors };
         await loadHostEngine({ ...config, engine, run });
         const opened = { ...config, engine, memoryBudget: testAccount(), run,
             pageFile: home.pageFile };
@@ -94,6 +100,18 @@ for (const [bits, executors] of /** @type {const} */ (
             assert.ok(host.cork().entryOf(CODE, 0) >= 0, 'its loop is translated');
         }
 
+        first.writePhysical(LONG_AT, Uint8Array.from(LONG_LOOP));
+        for (const host of hosts)
+        {
+            host.writeReg32('ecx', 20);
+            host.writeReg32('eip', LONG_AT);
+            while (host.readReg32('ecx') !== 0)
+            {
+                host.runSlice(50_000);
+            }
+            assert.equal(host.corkDiagnostics().lentRecords.lent, 1);
+        }
+
         const { space } = ownedSpace(home.reader, home.own('stores'));
         const length = lengths();
         /** @type {{ release: () => void }[]} */
@@ -122,6 +140,9 @@ for (const [bits, executors] of /** @type {const} */ (
             hosts.forEach((host, index)=>reads(host, end - (index + 1) * FRAME));
         }
         assert.ok(end >= GROWN_LEAST, `it grew to ${end / MIB} MiB`);
+        assert.deepEqual(hosts.map(host=>host.corkDiagnostics().lentRecords)
+            .reduce((sum, one)=>[sum[0] + one.lent, sum[1] + one.back], [0, 0]),
+        [executors, executors], 'lent once and given back');
         for (const host of hosts)
         {
             const { runHomes, runLeft, readSwitchesBy, formChanges } = host.corkDiagnostics();

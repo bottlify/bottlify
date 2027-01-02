@@ -48,6 +48,7 @@ import { createDirect3D7 } from '../d3d7/device.js';
 import { D3D7_COMMANDS, clippedBy } from '../d3d7/commands.js';
 import { D3DTSS_ADDRESS, D3DTSS_MAX } from '../d3d7/constants.js';
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
+import { createRingNames } from './ring-names.js';
 import { createShadow, settledAfter } from './shadow.js';
 import { BUFFER, COMMAND, VERTEX_BUFFER7 } from './block.js';
 import {
@@ -204,6 +205,8 @@ const STRIDED_STREAMS = Object.freeze({
  *     (`getters`, `ring`).
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {number} [ringBytes]  A device's command ring's size (`shadow.js`).
+ * @property {ReturnType<typeof import('./ring-names.js').createRingNames>} [ringNames]
+ *           The objects a run of the ring names.
  */
 
 /**
@@ -211,7 +214,7 @@ const STRIDED_STREAMS = Object.freeze({
  */
 export function createDirect3D7Seam(
     { publisher, memory, render, callGuest, currentThread, scratch, allocate, free, allocateCode,
-        traps = new Set(), divergence, ringBytes })
+        traps = new Set(), divergence, ringBytes, ringNames = createRingNames({ publisher }) })
 {
     const kept = createTrapFilter(traps);
     const fields = createFields(memory);
@@ -484,7 +487,7 @@ export function createDirect3D7Seam(
      *     taken: (name: string, args: number[]) => void } | null} [legacy]
      */
     const shade = (device, legacy = null)=>{
-        /** The lists the objects each run names go into, the device's own (`commandObjects`). */
+        /** The lists the objects each run names go into, the device's own (`ring-names.js`). */
         const runObjects = /** @type {any[][]} */ ([]);
         const shadow = createShadow({
             ringBytes,
@@ -499,8 +502,7 @@ export function createDirect3D7Seam(
             divergence,
             name: legacy ? 'IDirect3DDevice3' : 'IDirect3DDevice7',
             commands: { take: records=>{
-                const named = D3D7_COMMANDS.commandObjects(records, publisher.objectAt, null,
-                    runObjects);
+                const named = ringNames.of(D3D7_COMMANDS, records, runObjects);
                 // A buffer a draw in the run reads is readied as the draw
                 // made on the host readies it: nothing it reads changes
                 // between the draw and here, every call that may is the

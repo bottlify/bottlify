@@ -554,6 +554,9 @@ export function engineContractProblem(engineModule, url){
  *     the module is instantiated if it was not
  * @property {() => number} entered     instructions those calls have retired, all told
  * @property {() => number} [instructionsRead]  read anew, having no record of them
+ * @property {() => number} readAgain  of these, the ones it had a record of that was pushed out
+ * @property {(at: number) => void} useRecords  between runs: the instructions it reads are kept
+ *     from now on at `at`, `MANY_RECORDS_BYTES` of zeros, or where they are kept always, for 0
  * @property {(read: (address: number) => number, address: number) => any} instructionAt  what the
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not

@@ -57,12 +57,8 @@
   "(anonymous)",
   "ready"
  ],
- "modules/core/src/layers/audio/asi/layer3.js": [
-  "decode"
- ],
  "modules/core/src/layers/audio/asi/provider.js": [
-  "ensureGuestData",
-  "handler"
+  "ensureGuestData"
  ],
  "modules/core/src/layers/audio/dmusic/objects.js": [
   "(anonymous)",
@@ -79,7 +75,6 @@
   "an empty default of wavFile"
  ],
  "modules/core/src/layers/audio/dsound/buffer-rows.js": [
-  "a list to set variables from",
   "an empty default of asked",
   "inGuest"
  ],
@@ -259,18 +254,15 @@
   "(anonymous)",
   "an empty default of builtCompute",
   "an empty default of computeFor",
-  "an empty default of vertexLayouts",
   "asProgramTexels",
   "blitPipelineFor",
   "clearUnorderedAccessView",
-  "colourTarget",
   "depthReadback",
   "depthWritePipelines",
   "fillDepthFloats",
   "gpuCopy",
   "mipPipelineFor",
-  "readBack",
-  "vertexLayouts"
+  "readBack"
  ],
  "modules/core/src/layers/graphics/d3d10/resources.js": [
   "resolveViewDesc"
@@ -378,7 +370,6 @@
   "drawText",
   "handSnapshots",
   "mixedPiecesOf",
-  "narrowed",
   "own",
   "programPiecesOf",
   "replayLast",
@@ -1666,10 +1657,7 @@
   "an empty default of formatToString"
  ],
  "modules/core/src/layers/win32/msvcrt/guest-code.js": [
-  "a list to set variables from",
-  "code",
-  "joined",
-  "long"
+  "a list to set variables from"
  ],
  "modules/core/src/layers/win32/msvcrt/heap.js": [
   "rescue",
