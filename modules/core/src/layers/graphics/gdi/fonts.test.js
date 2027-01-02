@@ -10,10 +10,11 @@ import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { freshSpace, testScratch } from '../../cache/testing.fixture.js';
 import { NONANTIALIASED_QUALITY } from '../../win32/gdi32/faces.js';
 import { createFontEngine, familyOf } from './fonts.js';
-import { extTextOut, textExtent } from './text.js';
-import { createGdiDrawing } from './context.js';
-import { TRANSPARENT } from './brush.js';
-import { createPainter } from './shapes.js';
+import { extTextOut } from './reference/text.js';
+import { textExtent } from './glyphs.js';
+import { createGdiDrawing } from './drawing.fixture.js';
+import { TRANSPARENT } from './reference/brush.js';
+import { createPainter } from './reference/shapes.js';
 import { clearSurface, colorToPixel, createSurface } from './surface.js';
 
 /**
@@ -272,7 +273,7 @@ test('a drawing with an engine that has no canvas draws exactly as one without',
 test('a drawing with an engine draws its glyphs for the selected font', ()=>{
     const fake = fakeCanvas();
     const engine = createFontEngine({ ...glyphRooms(), canvas: fake.canvas });
-    /** @type {import('./context.js').GdiObjectTable} */
+    /** @type {import('./reference/context.js').GdiObjectTable} */
     const objects = {
         get: handle=>(handle === 7
             ? { handle, type: 'font', attributes: font({ height: -10 }), selectCount: 0,
@@ -283,7 +284,7 @@ test('a drawing with an engine draws its glyphs for the selected font', ()=>{
     clearSurface(surface, BACKGROUND);
     const drawing = createGdiDrawing({ objects, fonts: engine });
     drawing.bind(1, surface, { font: 7, textColor: INK_COLOR, bkColor: 0, bkMode: TRANSPARENT,
-        position: { x: 0, y: 0 } });
+        rop2: 13, position: { x: 0, y: 0 } });
     assert.deepEqual(drawing.textExtent(1, 'AB'), { cx: 10, cy: 16 },
         'the width is the glyph advances; the height the injected cell');
     drawing.textOutA(1, 0, 0, 'AB');
@@ -300,7 +301,7 @@ test('on eight bits a pixel and fewer the font\'s unsmoothed glyphs are drawn', 
         return /** @type {any} */ (engine).string(...args);
     } };
     const attributes = font({ height: -10 });
-    const drawing = createGdiDrawing({ fonts: watched, objects: { get: handle=>(handle === 7
+    const drawing = createGdiDrawing({ fonts: watched, objects: { get: (/** @type {number} */ handle)=>(handle === 7
         ? { handle, type: 'font', attributes, selectCount: 0, stock: false } : null) } });
     const palette = Array.from({ length: 256 }, (_, index)=>index * 0x010101);
     for (const [bitCount, quality] of [[32, undefined], [16, undefined], [8, 3], [4, 3], [1, 3]])
@@ -309,7 +310,7 @@ test('on eight bits a pixel and fewer the font\'s unsmoothed glyphs are drawn', 
         drawing.bind(1, createSurface({ width: 40, height: 16, bitCount,
             palette: Number(bitCount) <= 8 ? palette.slice(0, 2 ** Number(bitCount)) : undefined }),
         { font: 7, textColor: INK_COLOR, bkColor: 0, bkMode: TRANSPARENT,
-            position: { x: 0, y: 0 } });
+            rop2: 13, position: { x: 0, y: 0 } });
         drawing.textOutA(1, 0, 0, 'A');
         drawing.textOutA(1, 9, 0, 'B');
         assert.equal(asked.at(-1).quality, quality, `${bitCount} bits`);

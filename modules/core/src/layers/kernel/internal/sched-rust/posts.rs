@@ -32,17 +32,25 @@ pub const NOTHING: u32 = 0;
 pub const SEMAPHORE: u32 = 1;
 pub const EVENT: u32 = 2;
 pub const MUTEX: u32 = 3;
+/// Of the table alone, never in the ring: a wait its executor sleeps through (`sleeps.rs`).
+pub const WAIT: u32 = 4;
 
 /// Where things lie, by word: the handles' words, then two spans of objects' words, the events'
 /// with the semaphores' and the mutexes'.
 pub const HANDLES: u32 = 0;
 pub const FIRST_SPAN: u32 = 1;
 pub const MUTEX_SPAN: u32 = 5;
+/// The rows of the events' and the semaphores' words (`owned.rs`), how many handles have a word, and
+/// the list of who is woken, which the lock goes by (`lock.rs`).
+pub const EVENTS: u32 = 9;
+pub const SEMAPHORES: u32 = 10;
+pub const HANDLED: u32 = 11;
+pub const LOCKED_BY: u32 = 12;
 /// A span: its words, which address of the program's the first of those is at, the place of each
 /// that is waited for, and how many they are.
 pub const WORDS: u32 = 0;
 pub const FROM: u32 = 1;
-const PLACES: u32 = 2;
+pub const PLACES: u32 = 2;
 pub const COUNT: u32 = 3;
 /// What a handle's word says its object is, in its two lowest bits.
 pub const EVENT_TAG: u32 = 1;
@@ -90,6 +98,10 @@ pub unsafe fn claim(ring: u32) -> Option<u32> {
             return Some(turn as u32);
         }
     }
+}
+/// Whether anything is posted and not done yet.
+pub unsafe fn waiting(ring: u32) -> bool {
+    shared(ring + HEAD).load(SeqCst) != ((shared(ring + TAIL).load(SeqCst) as i32) >> 1) as u32
 }
 pub unsafe fn publish(ring: u32, turn: u32, kind: u32, handle: u32, amount: u32) {
     let entry = ring + ENTRY + turn % ENTRIES * WIDTH;

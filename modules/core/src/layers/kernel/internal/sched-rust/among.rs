@@ -45,6 +45,8 @@ const SENT: u32 = 84;
 const ASKED: u32 = 15;
 const FREES: u32 = 148;
 const FREE_LIST: u32 = FREES + 1;
+/// Those whose thread sleeps there by itself: it has nothing to come here for.
+const ASLEEP: u32 = 181;
 
 /// How threads are placed: all here (`concentrate`); all beside, for the suites; executors by need,
 /// and one more is wanted.
@@ -541,7 +543,10 @@ unsafe fn calls_back(block: u32, here: u32) -> bool {
     for which in 1..EXECUTORS + get(block + COUNT) {
         let thread = away_at(block, which);
         // One that ended comes to nobody, and has given its row back.
-        if thread == 0 || get(thread + STATE) == TERMINATED {
+        if thread == 0
+            || get(thread + STATE) == TERMINATED
+            || which < EXECUTORS && get(block + ASLEEP) >> which & 1 == 1
+        {
             continue;
         }
         may_come |= thread != get(block + DWELLER) && allowed(block, thread, 0);

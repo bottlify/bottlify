@@ -93,6 +93,28 @@ export function surfaceByRows(memory, bits, attributes){
         height,
         topDown,
         words: null,
+        // A rectangle's bytes brought to a copy of the whole surface or taken back from it, for a
+        // draw that wants it in one piece.
+        /** @param {Uint8Array} into @param {import('./contract.js').Rect} rect */
+        gather(into, { left, top, right, bottom }){
+            const from = left * depth >>> 3;
+            const past = right * depth + 7 >>> 3;
+            for (let y = top; y < bottom; y++)
+            {
+                const at = rowAt(y) - bits + from;
+                memory.readInto(bits + at, past - from, into, at);
+            }
+        },
+        /** @param {Uint8Array} from @param {import('./contract.js').Rect} rect */
+        scatter(from, { left, top, right, bottom }){
+            const first = left * depth >>> 3;
+            const past = right * depth + 7 >>> 3;
+            for (let y = top; y < bottom; y++)
+            {
+                const at = rowAt(y) - bits + first;
+                memory.writeFrom(bits + at, from, at, past - first);
+            }
+        },
         // It keeps no view that could be gone, but gives way to one once the memory lies in one
         // piece again: looked at only when something moved since the last look.
         stands(){

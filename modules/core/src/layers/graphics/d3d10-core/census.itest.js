@@ -117,6 +117,7 @@ test('what else a draw asks for is said beside what it is refused for first', as
     await device.idle();
     const told = said.filter(one=>one.startsWith('the core has not')).map(one=>one.replace(
         'the core has not, frame 0: ', ''));
-    assert.deepEqual(told.filter(one=>!one.startsWith('lost')), ['a texture written through a view, '
-        + 'kept in bgra8unorm', 'a vertex shader that writes through views']);
+    assert.deepEqual(told.filter(one=>!one.startsWith('lost')), [
+        'a texture written through a view, kept in bgra8unorm',
+        'a vertex shader that writes through views']);
 });

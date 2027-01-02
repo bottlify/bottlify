@@ -11,7 +11,7 @@
  * and a channel's low bits would be lost (Wine's dib.c, every operation in every format).
  */
 
-import { INDEXED, MONOCHROME, TRANSPARENT_PIXEL } from './surface.js';
+import { INDEXED, MONOCHROME, TRANSPARENT_PIXEL } from '../surface.js';
 import {
     combineRow, combineWord, ropUsesDestination, ropUsesPattern, ropUsesSource,
 } from './rop.js';
@@ -28,7 +28,7 @@ let draw = 0;
  * The word a surface holds for a pixel, for the length of one draw. In a palette it is a search
  * of the table, asked once for a colour; at any other depth a few shifts, not worth keeping.
  *
- * @param {import("./contract.js").Surface} surface
+ * @param {import("../contract.js").Surface} surface
  * @returns {(pixel: number) => number}
  */
 export function wordsOf(surface){
@@ -69,7 +69,7 @@ export const fiveBits = pixel=>(pixel & 0xf8f8f8) | 0x040404;
 /**
  * Whether a blit between the two looks its colours up so.
  *
- * @param {import("./contract.js").Surface} dest @param {import("./contract.js").Surface} src
+ * @param {import("../contract.js").Surface} dest @param {import("../contract.js").Surface} src
  */
 export const cutsColours = (dest, src)=>dest.bitCount === 8
     && (src.depth ?? src.bitCount ?? 32) > 8;
@@ -90,7 +90,7 @@ export const monoWhere = (match, word)=>Object.assign((/** @type {number} */ pix
  * Whether two surfaces' words mean the same colours, so that one's are the other's: the same
  * layout and, for indices, the same table.
  *
- * @param {import("./contract.js").Surface} a @param {import("./contract.js").Surface} b
+ * @param {import("../contract.js").Surface} a @param {import("../contract.js").Surface} b
  */
 export function sameWords(a, b){
     if (!a.layout || a.layout !== b.layout || !a.loadWords)
@@ -110,7 +110,7 @@ const one = new Uint32Array(1);
  * One pixel through an operation, for what is drawn a pixel at a time. The pattern and the
  * source are pixels.
  *
- * @param {import("./contract.js").Surface} surface
+ * @param {import("../contract.js").Surface} surface
  * @param {((pixel: number) => number) | undefined} toWord  The surface's, or `wordsOf` it.
  * @param {number} table @param {number} x @param {number} y
  * @param {number} pattern @param {number} source
@@ -144,14 +144,14 @@ const room = (index, length)=>{
     return rooms[index];
 };
 
-/** @typedef {import("./contract.js").Surface} Surface */
+/** @typedef {import("../contract.js").Surface} Surface */
 /**
  * `area` is inside both surfaces, a shift leads from a pixel to its source, `backward` takes the
  * last row first, `background` is the operation where the mask says no.
  *
- * @typedef {{ dest: Surface, area: import("./contract.js").Rect, src: Surface | null,
+ * @typedef {{ dest: Surface, area: import("../contract.js").Rect, src: Surface | null,
  *     shiftX: number, shiftY: number, backward: boolean, table: number, background: number,
- *     pattern: import("./contract.js").PatternSource | null,
+ *     pattern: import("../contract.js").PatternSource | null,
  *     convert: Conversion | null,
  *     mask: ((x: number, y: number) => boolean) | null }} RowBlit
  */

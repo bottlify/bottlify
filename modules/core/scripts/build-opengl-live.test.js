@@ -1144,10 +1144,6 @@ test('host matrices and typed vector arguments preserve double precision', ()=>{
 
 /** With the core as the engine's context too, where a test does not say (`model` beside this). */
 const MODELS = process.env.BOTTLIFY_GL_MODELS === '1' ? ()=>{} : false;
-/** What the model has no answer for yet, a buffer's bytes asked of the thread that draws
- * (roadmap/opengl-one-core.md, piece 3); and a draw of JavaScript's player, which keeps the ranges
- * it is lent in a way of its own. */
-const ASKS_BACK = { rustModel: false };
 /** A model draws nothing. */
 const noDevice = ()=>assert.fail('a model made a device');
 function library(t, directRoot, free, shared, attributes, deviceOptions, callGuest){
@@ -6200,7 +6196,7 @@ test('a texture lies in what holds its format, and packed floats in halves where
 test('glRenderMode keeps custom restart draws and reports zero hits like JS', async t=>{
     let played;
     const messages = [];
-    const options = { ...ASKS_BACK, recordDraws: true, onPlayedContext(gl){ played = gl; },
+    const options = { recordDraws: true, onPlayedContext(gl){ played = gl; },
         divergence(api, detail){
             if (detail.includes('selection and feedback'))
             {
@@ -12505,6 +12501,12 @@ test('JS and live twin queries wait by measurement across reuse and deletion', a
         assert.equal(first, ctx.countWaited(timer));
         assert.deepEqual(ctx.glGetQueryObject(timer, Q.QUERY_RESULT_AVAILABLE), [0]);
         assert.equal(ctx.glGetQueryObject(timer, Q.QUERY_RESULT_NO_WAIT), null);
+        if (ctx === gl)
+        {
+            // Its bytes are the other side's until they are asked for, as a getter does.
+            assert.deepEqual(ctx.storesAsked('glGetBufferSubData', GL.QUERY_BUFFER, 0), [1]);
+            ctx.takeStore(1, new Uint8Array(data.buffer), ctx.storeVersion(1));
+        }
         const read = ()=>new DataView(ctx.bufferStore(1).slice().buffer).getBigUint64(0, true);
         ctx.queryIntoBuffer(timer, Q.QUERY_RESULT_NO_WAIT, 0, true, false, null);
         assert.equal(read(), 0xcdcdcdcdababababn);
@@ -12721,7 +12723,7 @@ test('compressed reads match JS through direct and recorded GL for BC levels and
 
 test('compressed reads preserve pack buffer guards, offsets and cached worker stores', async t=>{
     const contexts = await libraries(t, undefined, [],
-        { ...ASKS_BACK, features: ['texture-compression-bc'] });
+        { features: ['texture-compression-bc'] });
     for (const { call, bytes } of contexts.slice(1))
     {
         const target = GL.TEXTURE_2D;
@@ -18681,7 +18683,7 @@ test('compute dispatch reflects compute SSBO usage and validates mapped grids', 
 
 test('compute dispatch asks the worker once for each exact SSBO read and retries CPU writes',
     async t=>{
-        const contexts = await libraries(t, undefined, [], ASKS_BACK);
+        const contexts = await libraries(t);
         const client = contexts[2];
         const { words, query, compile, link } = computeHandles(client);
         const { call, bytes, fake } = client;

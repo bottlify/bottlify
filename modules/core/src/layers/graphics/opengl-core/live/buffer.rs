@@ -10,6 +10,8 @@
 use super::*;
 #[path = "clear_buffer.rs"]
 pub(crate) mod clear_buffer;
+#[path = "away.rs"]
+mod away;
 #[path = "mapped.rs"]
 pub(crate) mod mapped;
 #[path = "pixels.rs"]
@@ -297,6 +299,10 @@ pub unsafe extern "C" fn bind_indexed_buffer(
     bind(s, target, name);
     let e = &mut *(s[PLAN] as *mut Encoder);
     e.indexed_points[row.first + index] = point;
+    // A shader or a capture may write it from now on, which is known where it is drawn alone.
+    if e.models && name != 0 && matches!(target, 0x90d2 | 0x92c0 | 0x8c8e) {
+        e.stores[name as usize].flags |= DEVICE_NEWER;
+    }
 }
 
 #[no_mangle]
@@ -680,7 +686,8 @@ pub unsafe extern "C" fn buffer_store(s: &mut State, id: usize) -> u32 {
         return 0;
     }
     let e = &*(s[PLAN] as *const Encoder);
-    if e.stores[id].usage <= RESERVED || e.stores[id].exclusive() {
+    // A question of the other side is put to this one too, which has nothing to answer.
+    if e.stores[id].usage <= RESERVED || e.stores[id].exclusive() || e.stores[id].away() {
         return 0;
     }
     let length = e.logical[id];
@@ -700,6 +707,8 @@ pub unsafe extern "C" fn read_buffer(s: &mut State, target: u32, offset: u32, le
     mapped::refresh_all(s);
     s[read_state::RESULT]=id as u32;
     s[read_state::RESULT+1]=store_length(s,id).unwrap_or(0);
+    // Its bytes came with the question, for this call alone.
+    if (&*(s[PLAN] as *const Encoder)).stores[id].away() { return s.as_ptr() as u32; }
     bytes_at(s, id, offset, len)
 }
 
@@ -780,6 +789,11 @@ unsafe fn bytes_at(s: &mut State, id: usize, offset: u32, len: u32) -> u32 {
     if len == 0 {
         return s.as_ptr() as u32;
     }
+    if e.stores[id].away() && !e.stores[id].blank() {
+        // Not asked for before the call (`stores_asked`).
+        fail(s, 0x505);
+        return 0;
+    }
     let Some(at) = materialize(e, id, offset + len, u32::MAX) else {
         fail(s, 0x505);
         return 0;
@@ -840,7 +854,11 @@ pub unsafe extern "C" fn store(
         e.written(id);
         e.stores[id].ready = 0;
         e.stores[id].usage = words[3] as u16;
-        e.stores[id].flags = mapped::MUTABLE;
+        // What the device may write it may write in the new store too.
+        let asked = e.stores[id].flags & away::ASKED;
+        let device = if e.models { e.stores[id].flags & DEVICE_NEWER } else { 0 };
+        e.stores[id].flags = mapped::MUTABLE | device;
+        e.defined(id, asked);
         if address == 0 || !e.submitted || e.buffers[id] != needed {
             let packet = [name, needed, (address != 0 && size == needed) as u32];
             let old = if made { e.buffers[id] } else { 0 };
@@ -859,6 +877,9 @@ pub unsafe extern "C" fn store(
     let inline = (n - 4) >= ((size + 3) / 4) as usize;
     if !inline && (address == 0 || address.checked_add(size - 1).is_none()) {
         return false;
+    }
+    if e.given(id, [if inline { 0 } else { address }, origin], size) {
+        return true;
     }
     let ready = e.stores[id].ready;
     let Some(base) = materialize(e, id, padded, offset) else {
@@ -889,6 +910,7 @@ pub unsafe extern "C" fn store(
 // Ordinary buffers keep the existing coalesced upload path.
 unsafe fn publish(e: &mut Encoder, id: usize, offset: u32, end: u32) {
     e.written(id);
+    if e.models { return; }
     if e.stores[id].flags & DEVICE_NEWER != 0 {
         if offset == 0 && end == e.logical[id] {
             e.stores[id].flags &= !DEVICE_NEWER;
@@ -1000,6 +1022,10 @@ pub unsafe extern "C" fn copy_buffer(
     }
     before_update(s, dst);
     let e = &mut *(s[PLAN] as *mut Encoder);
+    if e.stores[src].away() || e.stores[dst].away() {
+        e.leave(dst);
+        return;
+    }
     if e.stores[src].flags & DEVICE_NEWER != 0 {
         // Device-to-device copies preserve the source bytes without forcing
         // a readback. The next CPU read of the destination must synchronize.
@@ -1042,6 +1068,7 @@ pub(crate) unsafe fn write_query(s: &mut State, id: usize, offset: u32, bytes: &
     mapped::refresh(s, id);
     before_update(s, id);
     let e = &mut *(s[PLAN] as *mut Encoder);
+    if e.given(id, [0; 2], 0) { return; }
     let stop = offset + bytes.len() as u32;
     let end = (stop + 3) & !3;
     let Some(at) = materialize(e, id, end, u32::MAX) else {
@@ -1199,6 +1226,9 @@ pub unsafe extern "C" fn begin_feedback(s: &mut State, primitive: u32) {
         active: true, primitive: primitive as u8, capacity,
         completed: e.feedback.session.completed, ..Session::default()
     };
+    for k in 0..row.count {
+        if strides[k] != 0 { e.leave(e.indexed_points[row.first + k][0] as usize); }
+    }
 }
 
 #[no_mangle]

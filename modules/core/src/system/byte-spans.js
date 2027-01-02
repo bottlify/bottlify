@@ -23,7 +23,7 @@ const NO_ROOM = -1;
 /** What is taken of the run at once: 128 of the shortest. */
 const CHUNK_BYTES = 4096;
 /** Asked inside a draw, which waits for no room: a set does with what it has (`loosely`). */
-const ASKED = Object.freeze({ wait: false, name: 'writes' });
+const NAMED = Object.freeze({ wait: false, name: 'writes' });
 
 /** @param {number} order  a set's: it is `LEAST_WORDS << order` words long */
 const roomOf = order=>((LEAST_WORDS << order) - HEAD_WORDS) / 2;
@@ -56,7 +56,7 @@ export function createSpanSets(run){
         if (words > left)
         {
             const bytes = Math.max(CHUNK_BYTES, words * 4);
-            const at = run.place(bytes, ASKED);
+            const at = run.place(bytes, NAMED);
             if (at < 0)
             {
                 return -1;

@@ -10,14 +10,18 @@ import { createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs';
 import { lineDdaPoints } from '../../../win32/gdi32/drawing.js';
 import { painted } from '../../../win32/gdi32/fixtures.test.js';
-import { createGdiDrawing } from '../context.js';
-import { encodeDib, stretchDIBits } from '../dib.js';
-import { SRCCOPY } from '../rop.js';
-import { createPainter } from '../shapes.js';
+import { createGdiDrawing } from '../reference/context.js';
+import { encodeDib, stretchDIBits } from '../reference/dib.js';
+import { SRCCOPY } from '../reference/rop.js';
+import { createPainter } from '../reference/shapes.js';
 import { createSurface, dibPitch } from '../surface.js';
-import { extTextOut, textExtent } from '../text.js';
+import { extTextOut } from '../reference/text.js';
+import { textExtent } from '../glyphs.js';
 import { SOURCE_SHA256 } from './raster.bytes.js';
 import { createGdiRaster } from './raster.js';
+
+/** gdi32 over the JavaScript the crate is compared with. */
+const JAVASCRIPT = { draws: createGdiDrawing };
 
 const HIGH = 2 ** 32;
 const SIZE = 196608;
@@ -588,7 +592,7 @@ function patterns(side, pick){
 /** @param {Side} side */
 function palettes(side){
     const { data, f, words, view } = side;
-    const { fns, bytes, dc, at, view: guest } = painted(W, H);
+    const { fns, bytes, dc, at, view: guest } = painted(W, H, JAVASCRIPT);
     const handle = fns.CreateHalftonePalette.handler([dc]);
     begin(side, 'HALFTONE_PALETTE');
     bind(side, 'logical', LOG, 1024);
@@ -683,7 +687,7 @@ function palettes(side){
 /** @param {Side} side */
 function tables(side){
     const { data, f, view } = side;
-    const { fns, dc, bytes, errors } = painted(W, H);
+    const { fns, dc, bytes, errors } = painted(W, H, JAVASCRIPT);
     const entries = [0x102030, 0x412601, 0xabc876];
     put(side, INFO, [0x30300, ...entries]);
     bytes.set(data.subarray(INFO, INFO + 16), INFO);
@@ -802,7 +806,7 @@ function lines(side, pick){
 /** @param {Side} side */
 function longStroke(side){
     const { f, data } = side;
-    const { fns, dc, at, bytes } = painted(W, H);
+    const { fns, dc, at, bytes } = painted(W, H, JAVASCRIPT);
     const pen = 0x2255ce;
     fns.SelectObject.handler([dc, fns.CreatePen.handler([0, 1, pen])]);
     // Clip the 45-degree reference line to its visible start. The JS loop
@@ -830,7 +834,7 @@ function narrowFlood(side){
     const color = 0x72a1cc;
     for (const width of [1, 0])
     {
-        const { fns, dc, at, bytes } = painted(W, H);
+        const { fns, dc, at, bytes } = painted(W, H, JAVASCRIPT);
         fns.SelectObject.handler([dc, fns.CreateSolidBrush.handler([color])]);
         fns.IntersectClipRect.handler([dc, 3, 2, 3 + width, 9]);
         const answer = fns.ExtFloodFill.handler([dc, 3, 4, 0, 1]);
@@ -867,7 +871,7 @@ function textEdges(side){
         [2, 1, 0, 6, far, 2, far + 10, 4, 0, 0, 0, 0],
     ])
     {
-        const { fns, dc, at, bytes, view, pixel } = painted(W, H);
+        const { fns, dc, at, bytes, view, pixel } = painted(W, H, JAVASCRIPT);
         if (flags === 6)
         {
             fns.IntersectClipRect.handler([dc, 2, 2, W - 2, H - 2]);
@@ -929,7 +933,7 @@ function textEdges(side){
 /** @param {Side} side */
 function mapped(side){
     const { f, data, words, raster, word, room } = side;
-    const { fns, dc, at, bytes, view, errors } = painted(W, H);
+    const { fns, dc, at, bytes, view, errors } = painted(W, H, JAVASCRIPT);
     const mapping = { mapped_dc: 1, window_cx: 1, window_cy: 1, viewport_cx: 2,
         viewport_cy: 2, viewport_x: 1, viewport_y: -1 };
     fns.SetMapMode.handler([dc, 8]);
@@ -1067,7 +1071,7 @@ function mapped(side){
 /** @param {Side} side @param {Pick} pick */
 function exchange(side, pick){
     const { data, f } = side;
-    const { fns, bitmap: handle, at, dc, bytes } = painted(W, H);
+    const { fns, bitmap: handle, at, dc, bytes } = painted(W, H, JAVASCRIPT);
     const size = W * H * 4;
     for (const bitCount of [1, 4, 8, 16, 24, 32])
     {
@@ -1168,7 +1172,7 @@ function floatWord(value){
 /** @param {Side} side @param {Pick} pick */
 function reflectedBlits(side, pick){
     const { data, f } = side;
-    const { fns, dc, at, section, bytes, errors } = painted(8, 1);
+    const { fns, dc, at, section, bytes, errors } = painted(8, 1, JAVASCRIPT);
     const mask = section(8, 1, { bitCount: 1 });
     const color = 0xffffff;
     fns.SelectObject.handler([dc, fns.CreateSolidBrush.handler([color])]);
@@ -1219,7 +1223,7 @@ function reflectedBlits(side, pick){
 /** @param {Side} side @param {Pick} pick */
 function blendEdges(side, pick){
     const { data, f } = side;
-    const { dc, section, fns, at, bytes, errors } = painted(4, 1);
+    const { dc, section, fns, at, bytes, errors } = painted(4, 1, JAVASCRIPT);
     const src = section(4, 1);
     const surface = createSurface({ width: 4, height: 1 });
     fns.SetMapMode.handler([src.dc, 8]);
@@ -1289,7 +1293,7 @@ function blendEdges(side, pick){
 /** @param {Side} side @param {Pick} pick */
 function mappedOverlap(side, pick){
     const { f, data, words } = side;
-    const { dc, fns, at, bytes, errors } = painted(4, 1);
+    const { dc, fns, at, bytes, errors } = painted(4, 1, JAVASCRIPT);
     const surface = createSurface({ width: 4, height: 1 });
     const right = 0x7fffffff;
     const blend = 0x800000;
@@ -1324,7 +1328,7 @@ function mappedOverlap(side, pick){
 /** @param {Side} side */
 function liveMask(side){
     const { f, data, words } = side;
-    const { fns, bytes, section } = painted(1, 1);
+    const { fns, bytes, section } = painted(1, 1, JAVASCRIPT);
     const { dc, bitmap: handle, at } = section(8, 1, { bitCount: 1 });
     const surface = createSurface({ width: 8, height: 1, bitCount: 1, palette: [0, 0xffffff] });
     for (const shift of [0, -1, -2, 1])
@@ -1374,7 +1378,7 @@ function transformedFrames(side){
     const { data, f } = side;
     const max = 0x7fffffff;
     const dest = createSurface({ width: 12, height: 5 });
-    const machine = painted(12, 5);
+    const machine = painted(12, 5, JAVASCRIPT);
     const { dc, fns, at, bytes } = machine;
     const brush = fns.CreateSolidBrush.handler([0xffffff]);
     const cases = [
@@ -1418,7 +1422,7 @@ function independentTiles(side){
     const entries = [0xff, 0xff0000];
     for (const relative of [-1, 0, 1])
     {
-        const { dc, fns, at, bytes, view, pixel } = painted(9, 9);
+        const { dc, fns, at, bytes, view, pixel } = painted(9, 9, JAVASCRIPT);
         const indexed = relative >= 0;
         const bitCount = indexed ? 4 : 16;
         const first = (data.byteOffset + TILE) / 4;
@@ -1493,7 +1497,7 @@ function largeAngles(side){
     const { data, f, raster, word } = side;
     for (const degrees of [72000000, -72000000, 2 ** 80, 3e38])
     {
-        const { fns, dc, at, bytes, view } = painted(9, 9);
+        const { fns, dc, at, bytes, view } = painted(9, 9, JAVASCRIPT);
         const pen = 0x135c7f;
         fns.SelectObject.handler([dc, fns.CreatePen.handler([0, 1, pen])]);
         const start = floatWord(degrees);
@@ -1568,7 +1572,7 @@ function pathGrants(side, run, pick){
     const small = 256;
     for (const kind of ['arc', 'diagonal', 'limit', 'shear', 'rotation', 'cubic'])
     {
-        const machine = painted(12, 8);
+        const machine = painted(12, 8, JAVASCRIPT);
         const { dc, fns, errors } = machine;
         const matrix = kind === 'shear' ? [1, 1, 1, 2, -15, 2]
             : kind === 'rotation' ? [0, -2, 1, 0, 8, 41] : null;

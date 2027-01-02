@@ -29,6 +29,7 @@ import { PLAY } from '../remote/plays-opengl-rust.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { plain } from '../remote/plain.fixture.js';
 import { createGpuRenderer } from './gpu.js';
+import { MODELS, modelRoot } from '../opengl-core/live/model.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 
 const RAM = 0x80000;
@@ -115,7 +116,8 @@ async function run(seed, base, by){
                     run: by === 'rust' ? shared.run : glRun, gpuDevice: gpu.device,
                     writeBack: services.guest.setBytes, borrower: shared.borrower,
                     divergence: (/** @type {string} */ detail)=>said.push(detail) };
-                return recordedOpengl(factory, services, playedAtOnce(by === 'rust'
+                return recordedOpengl(MODELS && by === 'rust' ? (/** @type {any} */ own)=>
+                    modelRoot(own, shared.run, true) : factory, services, playedAtOnce(by === 'rust'
                     ? PLAY.opengl(given) : playedOpengl(factory, given), shared),
                 shared.holdPages);
             },

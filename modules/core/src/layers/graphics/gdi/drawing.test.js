@@ -7,14 +7,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
-import { CLR_INVALID, createGdiDrawing } from './context.js';
-import { COLORONCOLOR, HALFTONE } from './blit.js';
+import { CLR_INVALID, createGdiDrawing, inRun } from './drawing.fixture.js';
+import { COLORONCOLOR, HALFTONE } from './reference/blit.js';
 import {
     DSTINVERT, PATCOPY, R2_BLACK, R2_COPYPEN, R2_NOT, R2_XORPEN, SRCCOPY,
-} from './rop.js';
-import { BS_HATCHED, BS_SOLID, HS_HORIZONTAL, OPAQUE, TRANSPARENT } from './brush.js';
-import { PS_NULL, PS_SOLID } from './shapes.js';
-import { TA_CENTER, TA_UPDATECP } from './text.js';
+} from './reference/rop.js';
+import { BS_HATCHED, BS_SOLID, HS_HORIZONTAL, OPAQUE, TRANSPARENT } from './reference/brush.js';
+import { PS_NULL, PS_SOLID } from './reference/shapes.js';
+import { TA_CENTER, TA_UPDATECP } from './reference/text.js';
 import {
     clearSurface, createSurface, surfaceForDdb, surfaceForDibSection,
 } from './surface.js';
@@ -2108,8 +2108,9 @@ const MASK_HDC = 0x3000;
 
 test('MaskBlt reads its mask\'s bits from the mask\'s own corner', ()=>{
     const { drawing, surface } = fixture({ width: 8, height: 1 });
-    drawing.bind(SOURCE_HDC, createSurface({ width: 8, height: 1 }));
-    drawing.clear(SOURCE_HDC, RED_COLOR);
+    const red = createSurface({ width: 8, height: 1 });
+    clearSurface(red, RED_PIXEL);
+    drawing.bind(SOURCE_HDC, red);
     // A monochrome bitmap: the bits 0xa5, white where they are set.
     const mask = surfaceForDdb({ width: 8, height: 1, bitCount: 1,
         pixels: Uint8Array.of(0xa5, 0) });
@@ -2130,8 +2131,9 @@ test('MaskBlt reads its mask\'s bits from the mask\'s own corner', ()=>{
 
 test('AlphaBlend between two contexts blends under the destination\'s clip', ()=>{
     const { drawing, surface } = fixture({ width: 4, height: 1 });
-    drawing.bind(SOURCE_HDC, createSurface({ width: 2, height: 1 }));
-    drawing.clear(SOURCE_HDC, RED_COLOR);
+    const red = createSurface({ width: 2, height: 1 });
+    clearSurface(red, RED_PIXEL);
+    drawing.bind(SOURCE_HDC, red);
     drawing.setClipRect(HDC, { left: 0, top: 0, right: 3, bottom: 1 });
     assert.equal(drawing.alphaBlend(HDC, 0, 0, 4, 1, SOURCE_HDC, 0, 0, 2, 1,
         { constantAlpha: 255, perPixel: false }), true);
@@ -2378,8 +2380,9 @@ test('SetPixel draws its pixel once under a clip of several pieces, and widens t
 
 test('SetPixel makes nothing', async()=>{
     const PIXELS = 16_000;
-    const { drawing } = fixture();
-    const made = await bytesMadeIn('gdi/context.js', ()=>{
+    const drawing = createGdiDrawing({ inRun: ()=>true });
+    drawing.bind(HDC, createSurface({ width: 16, height: 16, bytes: inRun(1024) }));
+    const made = await bytesMadeIn('gdi/drawing.js', ()=>{
         for (let i = 0; i < PIXELS; i++)
         {
             drawing.setPixel(HDC, i & 15, i >> 4 & 15, i & 0xff);

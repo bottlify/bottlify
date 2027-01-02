@@ -254,7 +254,7 @@ export function nearestEntry(entries, pixel){
  *
  * @typedef {import("./contract.js").Surface & {
  *     bitCount: number, palette: number[] | null, format: string, mono: boolean, alpha: boolean,
- *     layout: string,
+ *     layout: string, masks?: number[] | null,
  *     nearest: (pixel: number) => number }} DepthSurface
  */
 
@@ -406,6 +406,7 @@ export function createSurface(options){
         bitCount,
         palette,
         format,
+        masks: channels ? /** @type {number[]} */ (options.masks) : null,
         mono: options.mono === true,
         alpha: options.alpha !== false,
         // Its pixels as words, a row `pitch / 4` apart from the first stored
@@ -764,6 +765,11 @@ export function viewOf(parent, rect){
         mono: parent.mono,
         alpha: parent.alpha,
         layout: parent.layout,
+        // Where it lies, for whoever draws on the parent in its place: a view of a view names the
+        // one under both, and `over` says it hangs past an edge of it.
+        of: parent.of ? { root: parent.of.root, left: parent.of.left + left,
+            top: parent.of.top + top, over: parent.of.over || !within }
+            : { root: parent, left, top, over: !within },
         nearest: parent.nearest,
         toWord: parent.toWord,
         loadWords: parent.loadWords && ((y, x, count, into, at)=>{

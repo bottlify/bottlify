@@ -10,7 +10,7 @@ import { createImageLists } from './imagelist.js';
 import { createImageListIcons } from './imagelist-icon.js';
 import { IID_IIMAGELIST2 } from './imagelist-com.js';
 import { createGdiFunctions } from '../gdi32/functions.js';
-import { createGdiDrawing } from '../../graphics/gdi/context.js';
+import { createGdiDrawing } from '../../graphics/gdi/drawing.fixture.js';
 import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import * as structs from './structs.js';
 import { guestOver } from '../common/guest.fixture.js';
