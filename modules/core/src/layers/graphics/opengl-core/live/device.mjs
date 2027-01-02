@@ -42,7 +42,7 @@ const A = 4880;
 const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
 /** The first name of the core's own stores (named.rs OWN). */
-const SCRATCH = -256;
+const SCRATCH = 0xd5c05a00 | 0;
 const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2598];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
@@ -67,8 +67,9 @@ export function createDevice(services, s, f, wasm, holder){
     const backend = services.backend();
     const textures = new Map();
     /**
-     * Name-zero objects and renderbuffers are context-local. The encoded
-     * mutable 1D and volume mip keys follow their owning texture's slot.
+     * Name-zero objects are context-local, a renderbuffer (bit 16 and its place, one of
+     * 65535) is the group's. The encoded mutable 1D and volume mip keys follow their owning
+     * texture's slot.
      *
      * @param {number} key
      */
@@ -79,7 +80,8 @@ export function createDevice(services, s, f, wasm, holder){
         }
         const id = key & (1 << 18) ? key & 0x3fff
             : key & (1 << 17) ? (key - (1 << 17)) % 8194 : key;
-        return id > 0 && id < 8192 ? holder.group.images : textures;
+        return (id > 0 && id < 8192) || (id > 65536 && id < 131071)
+            ? holder.group.images : textures;
     }
     /** @param {any} key */
     const imageOf = key=>imagesFor(key).get(key);
@@ -171,9 +173,9 @@ export function createDevice(services, s, f, wasm, holder){
         }
         if (!item)
         {
-            const surface = backend.createSurface({ label: 'gl-rust', format: colourFormat,
-                width, height });
-            item = { key, surface, backend, width, height, users: 0, retired: key === undefined };
+            // `swapped`: shown, and its buffers to change places yet (`backOf`).
+            item = { key, surface: pictureOf(width, height), front: null, swapped: false, swaps: 0,
+                backend, width, height, users: 0, retired: key === undefined };
             if (key !== undefined)
             {
                 holder.drawables.set(key, item);
@@ -183,6 +185,33 @@ export function createDevice(services, s, f, wasm, holder){
         item.users++;
         return item;
     }
+    /** @param {number} width @param {number} height @param {string} [label]  for a report */
+    const pictureOf = (width, height, label = 'gl-window')=>
+        backend.createSurface({ label, format: colourFormat, width, height });
+    /**
+     * What a window is drawn into. After a swap that is the picture before the one shown
+     * (PFD_SWAP_EXCHANGE); a program that clears all of it first cannot tell, and has one picture
+     * for both until it once draws over the last or reads it.
+     *
+     * @param {any} item @param {any} [cleared]
+     */
+    function backOf(item, cleared){
+        const shown = item.surface;
+        if (item.swapped && (!cleared || item.front))
+        {
+            item.surface = item.front ?? pictureOf(item.width, item.height, 'gl-window-second');
+            // The one before is gone: the last, this once. Before the first there was none.
+            item.front || (item.second = item.swaps) < 2 || commands().copyTextureToTexture(
+                { texture: shown.texture }, { texture: item.surface.texture },
+                [item.width, item.height]);
+            item.front = shown;
+        }
+        item.swapped = false;
+        return item.surface;
+    }
+    /** What is read of the window read from: its front buffer where that is asked for. */
+    const readOf = ()=>(!wasm.reads_front(s.byteOffset) ? backOf(reader)
+        : reader.swapped ? reader.surface : reader.front ?? reader.surface);
     /** @param {any} item */
     function release(item){
         if (--item.users || !item.retired)
@@ -191,6 +220,7 @@ export function createDevice(services, s, f, wasm, holder){
         }
         item.depth?.destroy();
         item.backend.destroyTexture(item.surface.texture);
+        item.front && item.backend.destroyTexture(item.front.texture);
     }
     /** @param {any} draw */
     function readTarget(draw){
@@ -200,7 +230,7 @@ export function createDevice(services, s, f, wasm, holder){
     }
     let target = acquire(holder?.drawKey, s[0], s[1], true);
     let reader = readTarget(target);
-    let { surface, depthView } = target;
+    let { depthView } = target;
     // Keep virtual offsets in the original CPU arenas. Native buffers
     // are allocated independently on the first draw that needs them.
     /** @type {any} */
@@ -260,9 +290,12 @@ export function createDevice(services, s, f, wasm, holder){
     /** @type {any} */
     let error = null;
     const stats = ()=>({ indexHits: wasm.hit_count(plan), submitted: issued, lists,
-        pipelines: pipelines.size, clipped: s[5805],
-        programs: s[5844], bufferBytes: wasm.buffer_bytes(plan),
-        images: textures.size + (holder?.group.images.size ?? 0),
+        // The swap after which the window came to have two pictures (`backOf`), 0 while it has one.
+        // The ledger has the bytes of the second, `gl-window-second`.
+        secondPictureAt: target.front ? target.second : 0,
+        pipelines: pipelines.size, clipped: s[5805], programs: s[5844],
+        bufferBytes: wasm.buffer_bytes(plan), images: textures.size
+            + (holder?.group.images.size ?? 0),
         buffers: stores.size + (holder?.group.buffers.size ?? 0),
         limitedRasterDraws: wasm.limited_raster_draws(s.byteOffset),
         unsupportedBlits: wasm.unsupported_blits(s.byteOffset), error });
@@ -278,11 +311,12 @@ export function createDevice(services, s, f, wasm, holder){
     // JS GL signals fences at replay, before hardware completion. Once a
     // frame has been submitted all earlier names are satisfied. An empty
     // fence has no pending replay and becomes visible on the next microtask.
+    // The core finds the last of them in the state, whichever context waits (`sync.rs`).
     let pendingSync = 0;
-    let replayedSync = 0;
+    const replayedSync = wasm.replayed_word();
     let queuedSync = 0;
     function finishReplay(){
-        replayedSync = queuedSync;
+        s[replayedSync] = queuedSync;
         queuedSync = 0;
     }
     function queueReplay(){
@@ -376,16 +410,16 @@ export function createDevice(services, s, f, wasm, holder){
     }
     /** @param {string} why  for a report, as the pass is one more to load and store */
     function end(why){
-        pass && passEnded(why);
-        copyPass?.end();
-        copyPass = copyTarget = null;
-        pass && measuring && pass.endOcclusionQuery();
-        pass?.end();
-        pass = null;
-        last = null;
+        // None is open from here on, whatever the device says of its end.
+        const [drawing, copying] = [pass, copyPass];
+        pass = last = copyPass = copyTarget = null;
+        drawing && passEnded(why);
+        copying?.end();
+        drawing && measuring && drawing.endOcclusionQuery();
+        drawing?.end();
     }
     // WebGPU consumes the descriptors synchronously. Keep their shape stable.
-    const color = { view: surface.view, loadOp: 'load', storeOp: 'store',
+    const color = { view: target.surface.view, loadOp: 'load', storeOp: 'store',
         clearValue: [0, 0, 0, 0] };
     /** @type {any} */
     const z = { view: depthView, depthLoadOp: 'load', depthStoreOp: 'store',
@@ -468,11 +502,9 @@ export function createDevice(services, s, f, wasm, holder){
         release(target);
         target = draw;
         reader = readBack;
-        ({ surface, depthView } = target);
-        frameGroup = null;
+        ({ depthView } = target);
         if (!drawingOffscreen)
         {
-            color.view = surface.view;
             z.view = depthView;
             drawWidth = width;
             drawHeight = height;
@@ -490,7 +522,7 @@ export function createDevice(services, s, f, wasm, holder){
         drawHeight = w[i+3];
         attached.length = 0;
         targetForms = w[i+7];
-        color.view = offscreen && w[i] ? imageView(w[i], attached) : surface.view;
+        color.view = offscreen && w[i] ? imageView(w[i], attached) : null;
         z.view = offscreen && w[i+1] ? imageView(w[i+1], attached) : depthView;
         const count = bits>>3;
         for (let k = 1; k < count; k++)
@@ -514,6 +546,8 @@ export function createDevice(services, s, f, wasm, holder){
             return pass;
         }
         end('a clear');
+        // Another context of the window may have drawn since.
+        drawingOffscreen || (color.view = backOf(target, mask & 0x4000).view);
         color.loadOp = mask & 0x4000 ? 'clear' : 'load';
         if (mask & 0x4000)
         {
@@ -541,6 +575,7 @@ export function createDevice(services, s, f, wasm, holder){
         frame && sentEarly(why);
         flush(false, false, why);
     }
+    /** @param {boolean | 'exchanged'} present  and of a window of two buffers */
     function flush(present = false, wrap = false, why = present ? 'the frame\'s end' : 'a submit'){
         if (immediateEnd > immediateSent)
         {
@@ -559,14 +594,17 @@ export function createDevice(services, s, f, wasm, holder){
         if (present)
         {
             commands();
-            frame.present(surface);
+            frame.present(backOf(target));
+            target.swapped = present === 'exchanged';
+            target.swaps++;
         }
         if (frame)
         {
             active.set(gpu, null);
-            frame.end();
+            const made = frame;
             frame = encoder = null;
             making++;
+            made.end();
             // By index: an empty list's iterator was half of what a frame left.
             for (let k = 0; k < resolves.length; k++)
             {
@@ -576,7 +614,7 @@ export function createDevice(services, s, f, wasm, holder){
             }
             resolves.length = 0;
         }
-        pendingSync !== replayedSync && queueReplay();
+        pendingSync !== s[replayedSync] && queueReplay();
         while (recycling.count)
         {
             const b = recycling.pop();
@@ -1255,7 +1293,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
 
     // A copy observes the old framebuffer even when subsequent draws overwrite it.
     // Read it directly in the shader. Consecutive rectangles share one render pass.
-    let frameGroup = null;
+    let frameGroup = /** @type {any} */ (null), frameView = /** @type {any} */ (null);
     /** @param {any} w @param {number} i @param {any} face @param {any} readSource */
     function copy(w, i, face, readSource){
         let t = imageOf(w[i]), level = w[i+1];
@@ -1275,8 +1313,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         if (copyTarget !== view || destination.depthSlice !== slice)
         {
             end('a copy');
-            frameGroup ??= gpu.createBindGroup({ layout: transfers.layouts[5],
-                entries: [{ binding: 0, resource: reader.surface.view }] });
+            const from = readOf().view;
+            frameView === from || (frameGroup = gpu.createBindGroup({
+                layout: transfers.layouts[5], entries: [{ binding: 0, resource: from }] }));
+            frameView = from;
             destination.view = view;
             destination.depthSlice = slice;
             copyPass = commands().beginRenderPass(blitPass);
@@ -1345,8 +1385,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         ends.length = 0;
         // The window's colour is filtered, so what is loaded of it is its depth.
         const src = w[i] ? imageView(w[i], ends, how > 1)
-            : how > 1 ? deepen(reader).depthRead : reader.surface.view;
-        const dst = w[i+1] ? imageView(w[i+1], ends) : deep ? depthView : surface.view;
+            : how > 1 ? deepen(reader).depthRead : readOf().view;
+        // A picture drawn elsewhere and laid over all of the window leaves nothing of it.
+        const dst = w[i+1] ? imageView(w[i+1], ends) : deep ? depthView : backOf(target,
+            !w[i+2] && !w[i+3] && w[i+4] === target.width && w[i+5] === target.height).view;
         destination.depthSlice = w[i+1] && spot.image.solid ? spot.layer : undefined;
         ends.forEach(note);
         let entries = transferGroups.get(src);
@@ -1369,9 +1411,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         transferOffset += 256;
     }
     /** @param {number} key @param {any} x @param {any} y */
-    function readImage(key, x, y, window = reader.surface, part = readPart){
+    function readImage(key, x, y, from = null, part = readPart){
         if (!key)
         {
+            const window = from ? backOf(from) : readOf();
             subresource(window, 0, x, y, 0, part).texture = window.texture;
             return part;
         }
@@ -1385,7 +1428,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     function copyImage(w, i, from, to){
         end('a copy');
         const source = readImage(from, w[i], w[i+1]);
-        readImage(to, w[i+2], w[i+3], surface, writePart);
+        readImage(to, w[i+2], w[i+3], target, writePart);
         const size = [w[i+4], w[i+5], w[i+6]];
         const command = commands();
         if (w[i+7])
@@ -1766,14 +1809,17 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
         {
             // The blit group retains the view used for glCopyTex(Sub)Image.
             early('read target changed');
-            frameGroup = null;
         }
         reader !== target && release(reader);
         reader = next;
     }
-    return { stats, flush, fence, computeRead, readDrawable, selectDrawable,
+    /** After a refusal: no bind group is known to be there, as one may not have been made. */
+    const forget = ()=>{
+        wasm.forget_groups(s.byteOffset);
+        groups.clear();
+    };
+    return { stats, forget, flush, fence, computeRead, readDrawable, selectDrawable,
         submitQueries, waitQueries: ()=>Promise.all(mapping),
-        replayed: ()=>replayedSync,
         close(){
             closed = true;
             flush();
@@ -1841,6 +1887,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         early('parameters grew');
                         groups.clear();
                         params.destroy();
+                        params = null;
                     }
                     params = gpu.createBuffer({ size: length, usage: 72 });
                     break;
@@ -1984,7 +2031,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         w[i+1], heap, w[i+2], w[i+3]);
                     break;
                 case 45:
-                    early(mode ? 'as much waits as may' : 'buffer updated under draws (list)');
+                    // Another context's fence is waited for: whose frame is open goes.
+                    mode === 2 ? active.get(gpu)?.()
+                        : early(mode ? 'as much waits as may'
+                            : 'buffer updated under draws (list)');
                     length && (immediateSent = immediateEnd = 0);
                     break;
                 case 44:
@@ -2055,8 +2105,8 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 41: writeTexture(w, i); break;
                 case 42: copy(w, i, mode, length); break;
                 case 11:
-                    flush(true, !!mode);
-                    mode && generation++;
+                    flush(mode & 2 ? 'exchanged' : true, !!(mode & 1));
+                    mode & 1 && generation++;
                     break;
                 case 12: return read(w[i], w[i+1], w[i+2], w[i+3], w[i+4], w[i+5],
                     w[i+6], w[i+7], mode, length === 9 ? w[i+8] : undefined);

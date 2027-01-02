@@ -9,6 +9,7 @@
 //! ring was played without the calls that made them so.
 
 use super::*;
+use core::sync::atomic::Ordering::Relaxed;
 
 const BOUND: usize = MIRROR + 9;
 const ROW: usize = 8;
@@ -184,10 +185,11 @@ const STILL: u32 = 102;
 
 /// Plays a run of the ring. `marks`: how many lists are named by the program's address, and a pair
 /// each, its record's first word and how: told of, or found and written where this context answers
-/// for one that draws (`leaves`), in the one pass it makes.
+/// for one that draws (`leaves`), in the one pass it makes. `from`: where it goes on after a call
+/// that stopped the core (`played`), in words.
 #[no_mangle]
-pub unsafe extern "C" fn play_ring(state: *mut State, data: *const u32, words: u32, marks: *mut u32)
-    -> i32 {
+pub unsafe extern "C" fn play_ring(state: *mut State, data: *const u32, words: u32, marks: *mut u32,
+    from: u32) -> i32 {
     let input = core::slice::from_raw_parts(data, words as usize);
     let (table, slots, step, least) = {
         let s = &*state;
@@ -197,7 +199,12 @@ pub unsafe extern "C" fn play_ring(state: *mut State, data: *const u32, words: u
         else { *((table + woken * step + op) as *const u8) };
     let told = if table == 0 { *marks as usize } else { 0 };
     let pairs = marks.add(1);
-    let (mut at, mut calls, mut mark, mut woken) = (0, 0, 0, 0);
+    let from = from as usize;
+    let (mut at, mut calls, mut mark, mut woken) = (from, 0, 0, 0);
+    if from != 0 {
+        mark = *marks as usize;
+        if table == 0 { mark = (0..told).find(|&k| *pairs.add(2 * k) as usize >= from).unwrap_or(told); }
+    }
     let mut waiting = None;
     let unit = (*state)[UNIT];
     while at < input.len() {
@@ -205,6 +212,7 @@ pub unsafe extern "C" fn play_ring(state: *mut State, data: *const u32, words: u
         let length = input[at + 1] as usize;
         let next = at + length / 4;
         if length < 8 || length & 3 != 0 || next > input.len() { return -1; }
+        PLAYED.store((next - from) as u32, Relaxed);
         let op = input[at];
         let kind = of(op, woken);
         let writes = (kind >> 2 & WRITES) as u32;
@@ -229,12 +237,18 @@ pub unsafe extern "C" fn play_ring(state: *mut State, data: *const u32, words: u
                 *pairs.add(2 * mark) = at as u32;
                 *pairs.add(2 * mark + 1) = mode;
                 mark += 1;
+                *marks = mark as u32;
             }
         }
         let left = kind & LEFT;
         if left == UNDONE { waiting = Some(at); }
         if left == 0 {
-            if let Some(from) = waiting.take() { make(&mut *state, input, from); }
+            if let Some(before) = waiting.take() {
+                // Lost alone, if it stops the core: this one is still to be made.
+                if at > from { PLAYED.store((at - from) as u32, Relaxed); }
+                make(&mut *state, input, before);
+                PLAYED.store((next - from) as u32, Relaxed);
+            }
         }
         if (left == 0 || checked(op)) && !apply(&mut *state, op, p, mode) {
             left_out(&mut *state, op);
@@ -244,6 +258,7 @@ pub unsafe extern "C" fn play_ring(state: *mut State, data: *const u32, words: u
     }
     if table != 0 { *marks = mark as u32; }
     if (*state)[DEFER] == 0 { drain(&mut *state); }
+    PLAYED.store(0, Relaxed);
     calls
 }
 

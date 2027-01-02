@@ -1043,8 +1043,9 @@ is read back from its buffer. *2026-11-06.*
 
 **A100. Framebuffer objects are shared between contexts wglShareLists joins.** GL 3.0 core keeps
 framebuffer objects per context; GL_EXT_framebuffer_object, which predates it, shares them with
-the other objects, and Windows drivers share both kinds. Here every framebuffer object is in the
-share group. A core-profile context may need the specification's rule; revisit when they exist.
+the other objects, and Windows drivers share both kinds, as they do renderbuffers, samplers, ARB
+programs and syncs (Wine's test_sharelists). Here every one of them is in the share group, and one
+deleted while another context has it bound is that one's until it binds another. A core-profile context may need the specification's rule; revisit when they exist.
 *2026-11-06.*
 
 **A101. wglChoosePixelFormatARB's best format comes first in the format list's own order.** The
@@ -1157,7 +1158,11 @@ flush, without a replay at every glFlush a program issues each frame. *2026-11-0
 that set it; a window starts at 1. *2026-11-07.*
 
 **A125. Every double-buffered pixel format exchanges its buffers on a swap**
-(PFD_SWAP_EXCHANGE): after a swap the back buffer holds what the front held. *2026-11-07.*
+(PFD_SWAP_EXCHANGE): after a swap the back buffer holds what the front held. A program that clears
+the whole window before anything else cannot tell, and has one picture for both; the second (width
+x height x 4 bytes) is made when one first draws over the last picture or reads it. What was there
+before the last is not kept until then, so that first time it gets the last. *2026-11-07, the
+second picture on demand 2027-01-02.*
 
 **A126. A mapped buffer's pointer is on a 64-byte boundary,** offset by the mapped range's own
 offset within one (`address % 64 == offset % 64`), as drivers give, which programs writing it

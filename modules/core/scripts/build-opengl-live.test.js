@@ -754,6 +754,79 @@ test('frame and edge copies read the surface in one pass without row copies', ()
     target.close();
 });
 
+test('a run goes on after a call that stops the core, wherever in the run that is', ()=>{
+    const text = new TextEncoder().encode('!!ARBvp1.0\n' + 'TEMP a;\nMOV a, 1;\n'.repeat(3000)
+        + 'END').subarray(0, 48000);
+    const words = new Uint32Array(text.length / 4);
+    new Uint8Array(words.buffer).set(text);
+    const stops = record(1002, 0x8620, 0x8875, text.length, ...words);
+    const clears = record('glClear', 0x4000);
+    // The first, the last, the only one, and two together.
+    for (const order of ['xcc', 'cxc', 'ccx', 'x', 'xxc', 'cxxc'])
+    {
+        const memory = new WebAssembly.Memory({ initial: 512, maximum: 32768, shared: true });
+        let [cursor, most] = [131072, Infinity];
+        let asked = 0;
+        const run = { memory, place(size){
+            // The text has its block, and what it is read into has none.
+            if (most === 0 && asked++ % 2 === 1)
+            {
+                return 0;
+            }
+            const address = cursor;
+            cursor += (size+15)&~15;
+            return address;
+        }, give(){} };
+        let cleared = 0;
+        const said = [];
+        const { root } = rustPlayer({ run, borrower: {}, writeBack(){},
+            divergence: detail=>said.push(detail) }, module, ()=>({
+            issue(op){ cleared += op === 1; },
+            close(){},
+        }));
+        const drawable = root.CreateContext();
+        drawable.attach({ width: 640, height: 480 });
+        const play = list=>{
+            const bytes = new Uint8Array(Uint32Array.from(list.flat()).buffer);
+            drawable.commands(bytes, null);
+        };
+        play([clears]);
+        assert.equal(cleared, 1);
+        most = 0;
+        play([...order].map(one=>(one === 'x' ? stops : clears)));
+        const stopped = order.split('x').length - 1;
+        assert.equal(said.length, stopped, `${order}: ${said}`);
+        assert.ok(said.every(one=>one.startsWith('a call stopped the core')), said.join());
+        assert.equal(cleared, 1 + order.length - stopped, order);
+        most = Infinity;
+        play([clears]);
+        assert.equal(cleared, 2 + order.length - stopped, order);
+        root.close();
+    }
+});
+
+test('a report says since which swap a window has two pictures', async t=>{
+    const { gl } = await glslPair(t);
+    gl.attach({ width: 64, height: 32, depthBits: 24, doubleBuffered: true });
+    const frame = clears=>{
+        gl.takeRing(new Uint8Array(Uint32Array.from([...clears ? record('glClear', 0x4000) : [],
+            ...record('glRectf', ...[-1, -1, 1, 1].map(value=>floats(value)[0]))]).buffer));
+        gl.swap();
+    };
+    frame(true);
+    frame(true);
+    assert.equal(gl.stats().secondPictureAt, 0);
+    frame(false);
+    frame(true);
+    assert.equal(gl.stats().secondPictureAt, 2);
+});
+
+test('a run that is whole leaves no place to go on from', ()=>{
+    const { play, wasm } = sink({ mapping: null }, true);
+    play(0, record('glClear', 0x4000), record('glClear', 0x4000));
+    assert.equal(wasm.played(), 0);
+});
+
 test('a copy of an index list let go of is the next one\'s, and given back once on close', ()=>{
     const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
     const released = [];
@@ -8293,7 +8366,8 @@ test('VAO switching, deletion, reservation and named calls preserve the bound st
     for (let k = 0; k<1000; k++) gl.glBindVertexArray(k%2 ? 1 : 3);
     assert.equal(allocated(), cursor);
     assert.deepEqual([...owned], before);
-    assert.throws(()=>gl.namedVertexArray('notACall', 3, []), TypeError);
+    // What is no call is that one's loss, and the context goes on.
+    assert.equal(gl.namedVertexArray('notACall', 3, []), 0);
     assert.deepEqual(call('glGetIntegerv', 0x85b5), [[1], 0]);
     call('glDeleteVertexArrays', [1, 0, 7, 1]);
     call('glIsVertexArray', 1);
