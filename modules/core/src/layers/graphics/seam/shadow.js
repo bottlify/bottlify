@@ -1709,8 +1709,8 @@ export function createShadow(deps){
     const moveOff = (block, entry, offset, size)=>{
         const { buffer } = entry;
         const left = buffer.base;
-        const slot = [0, 1].findIndex(one=>
-            guest.u32(block + BUFFER.SPARE_FREE + one * 4) !== 0);
+        const slot = guest.u32(block + BUFFER.SPARE_FREE) !== 0 ? 0
+            : guest.u32(block + BUFFER.SPARE_FREE + 4) !== 0 ? 1 : -1;
         const to = slot >= 0 ? guest.u32(block + BUFFER.SPARES + slot * 4)
             : entry.spares?.shift() ?? buffer.AddStorage?.() ?? 0;
         if (to === 0)
@@ -1731,6 +1731,11 @@ export function createShadow(deps){
         buffer.Rename?.(to);
         noteHostHolds(block, entry.hostLocked);
         moved.host++;
+    };
+    /** `moveOff`, the device's lock held. @type {typeof moveOff} */
+    const movedOff = (block, entry, offset, size)=>{
+        // cold: a DISCARD the guest found no storage for.
+        holding(()=>moveOff(block, entry, offset, size));
     };
 
     /**
@@ -2993,7 +2998,7 @@ export function createShadow(deps){
                     === D3DLOCK_DISCARD && offset + size <= buffer.length
                 && guest.u32(block + BUFFER.LOCKED) === 0)
             {
-                holding(()=>moveOff(block, entry, offset, size));
+                movedOff(block, entry, offset, size);
             }
         },
 
