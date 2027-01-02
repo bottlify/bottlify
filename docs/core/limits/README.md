@@ -46,9 +46,11 @@ event, an error. Neither stops the program.
 - With less RAM than 2 GiB the system's shared page (`0x7FFE0000`) is there all the same, kept in
   RAM's last 128 KiB, and the heap ends below it.
 - The C runtime's `_popen` and `system` start nothing and answer a failure: there is no command
-  interpreter to run. `_open_osfhandle` makes a descriptor of a file's, the console's or the null
-  device's handle; for a pipe of `CreatePipe`'s or a socket it answers -1 with EBADF, where Windows
-  makes one. A read of the console finds the end at once: it has no input.
+  interpreter to run. `_open_osfhandle` makes a descriptor of a file's, a pipe's, the console's or
+  the null device's handle; for a socket it answers -1 with EBADF, and for a pipe in a Unicode
+  translation -1 with EINVAL, where Windows makes one. A write through the runtime to a pipe of
+  `CreatePipe`'s is queued whole and never waits for its reader (`roadmap/decisions.md` A395). A read of
+  the console finds the end at once: it has no input.
 - shlwapi looks up no file association: AssocQueryString, AssocQueryKey and AssocQueryStringByKey
   answer that nothing is associated, AssocCreate makes no IQueryAssociations object, and
   AssocIsDangerous answers from a fixed list of types (`roadmap/decisions.md` A260). UrlFixupW
