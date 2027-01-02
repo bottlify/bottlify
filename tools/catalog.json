@@ -1375,6 +1375,18 @@
    "read": "Build first (npm run build). --chrome starts a fresh headless Chrome with the project V8 defaults and engine diagnostics switched off as for release. --chrome --diagnostics enables them for comparison with the source runs. --safari PORT uses a running safaridriver -p PORT. --capture adds the marked game.mjs recording to the three generated scenes. Each stream has two checked replays with identical GPU commands and complete memory, then three fresh timed replays and three separate splits. Times are worker microseconds per GL draw call (including rejected calls), with a fake GPU and no engine thread. Renderer time covers synchronous drawing, clear, blit and present. The rest includes state, dispatch and waiting. Node and Chrome sample graphics allocations including garbage on separate runs (256-byte interval, fake device and capture files excluded). Chrome maps the worker profile to the source files, checks a deliberate allocation and excludes it. allocationProfiles contains bytes per window by site. workerHeapAtMark and workerHeapAfterGC cover the whole worker after forced GC at each boundary. workerHeapBeforeGC is taken after the profiler stops and before the final forced collection. Node reports the whole process JS heap after GC. These heap readings include the open replay. Missing measurements are null. Chunk sizes include shader translation. The hashes of commands and of queue write payloads are separate. Compare counts and bytes across runtimes before reading the times."
   },
   {
+   "path": "tools/bench/gl-executor-waits.mjs",
+   "category": "bench",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does an OpenGL program on another executor wait for the process's thread, by the call, when that thread has a computing thread of its own?",
+   "command": "node --import ./modules/cork/src/testing/workspace.preload.js tools/bench/gl-executor-waits.mjs [FRAMES] [DRAWS] [lists]",
+   "tests": [],
+   "sample": "2000 frames of 60 draws in 2232 ms, exit code 0\ncalls executors waited on: 5081, 1.34 s waited, 5 for 5 ms or more (call, times, ms in all, the longest, of 5 ms or more):\n  OPENGL32.dll!glDrawElements 2640 720.5 6.54 1\n  GDI32.dll!SwapBuffers 2000 477.8 5.11 1\n  (a held page) 406 52.1 3.61 0\n  GDI32.dll!SetPixelFormat 1 30.1 30.14 1\n  GDI32.dll!ChoosePixelFormat 1 25.7 25.72 1\n  OPENGL32.dll!wglCreateContext 1 6.4 6.43 1\n  OPENGL32.dll!wglMakeCurrent 1 5.0 4.99 0\n  OPENGL32.dll!wglGetProcAddress 9 4.6 2.18 0\n  and 11 calls more",
+   "source": "node tools/bench/gl-executor-waits.mjs 2000 60 lists on dc63b10ee4, node 24.24.0, a shared Xeon at 2.30 GHz with 4 cores, a fake GPU, one run, 2027-01-02",
+   "read": "The same list a game's report has (calls executors waited on). SwapBuffers waits once a frame; any other call of a frame is one that found the command ring full, whichever it was, so simple calls are there as often as they are made, each as long as a draw. In both the ring is played before the call is answered. With lists a frame writes about 1.5 MB into the ring of one; without, a frame fits."
+  },
+  {
    "path": "tools/bench/gl-ring-draws.mjs",
    "category": "bench",
    "browser": false,
