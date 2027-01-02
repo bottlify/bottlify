@@ -400,6 +400,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
             // or a newer one starts. Read only the gaps from the frame.
             let end = past;
             let source = -1;
+            let wasLent = false;
             /** The lend that owns the run, where its copy lies in pieces. */
             let pieced = null;
             for (let t = newest; t >= 0; t--)
@@ -413,6 +414,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
                 {
                     end = Math.min(end, one.address + one.length);
                     const where = whereOf(one);
+                    wasLent = true;
                     pieced = where === IN_PIECES ? one : null;
                     source = where >= 0 ? where + at - one.address
                         : pieced ? -1 : placed(at, end - at);
@@ -435,7 +437,8 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
             {
                 out.fill(0, into, into + (end - at));
                 const why = borrower.putOut(at, end - at)
-                    ? 'are out on the disk, and no call was lent them'
+                    ? wasLent ? 'were lent to it, and are out on the disk: nothing kept them'
+                        : 'are out on the disk, and no call was lent them'
                     : 'lie in no memory of the program';
                 const who = playedNow === '' ? 'a call' : `a ${playedNow}`;
                 // cold: a read that is lost.

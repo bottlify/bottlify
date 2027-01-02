@@ -1017,6 +1017,16 @@ test('a read of a frame out on the disk no call was lent is said apart from one 
     ]);
 });
 
+test('a read of what was lent and lies nowhere says that it was lent', async()=>{
+    const { memory, borrower, lost, lender } = await inPlaceOver(0x10000);
+    memory.take(lender.lend(0x1000, 16), 0x1000, 16);
+    borrower.placed = ()=>-1;
+    borrower.putOut = ()=>true;
+    memory.readBytes(0x1000, 4);
+    assert.deepEqual(lost, ['4 bytes at 0x1000 a call reads were lent to it, and are out on the'
+        + ' disk: nothing kept them: read as zeros']);
+});
+
 /**
  * A played memory whose lends are numbers alone, for what a call costs of its own.
  * @param {number} base

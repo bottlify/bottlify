@@ -45,8 +45,6 @@ fn place(number: u32) -> Option<usize> {
         20 => framebuffer::SLOTS,
         21 => framebuffer::FORMATS,
         22 => framebuffer::DRAW,
-        23 => framebuffer::H,
-        24 => HEIGHT,
         25 => raster::BITS,
         SIZES..46 => ATTR + (number - SIZES) as usize * 8 + 3,
         FIXED_UNITS..PLACES => UNITS + (number - FIXED_UNITS) as usize,
@@ -61,7 +59,7 @@ fn usual(number: u32) -> u32 {
 }
 
 /// A word as the text depends on it: the usual one where the translator does not look.
-fn read(s: &State, number: u32, tall: bool) -> u32 {
+fn read(s: &State, number: u32) -> u32 {
     let Some(at) = place(number) else { return 0 };
     let word = s[at];
     let flags = s[FLAGS];
@@ -76,7 +74,6 @@ fn read(s: &State, number: u32, tall: bool) -> u32 {
         9..=13 => lighting::active(s),
         15..=17 => return word & s[GENERATED],
         22 => return (word != 0) as u32,
-        23 | 24 => tall,
         25 => return word & raster::TWO_SIDE,
         FIXED_UNITS..PLACES => {
             let (unit, at) = ((number - FIXED_UNITS) as usize / 32, (number - FIXED_UNITS) % 32);
@@ -100,9 +97,8 @@ fn digits(mut value: u32, out: &mut String) {
     }
 }
 
-/// The name of the text just made, '' for one of a kind that has none. `tall`: the window's height
-/// is in it.
-pub unsafe fn name(s: &State, slots: &[u32], tall: bool) -> String {
+/// The name of the text just made, '' for one of a kind that has none.
+pub unsafe fn name(s: &State, slots: &[u32]) -> String {
     let mut out = String::new();
     if s[PIPE + 7] & OTHERS != 0 { return out; }
     let Some(programs) = programs(s) else { return out };
@@ -117,7 +113,7 @@ pub unsafe fn name(s: &State, slots: &[u32], tall: bool) -> String {
         out.push('-');
         digits(value, &mut out);
     };
-    for number in 0..PLACES { put(number, read(s, number, tall) ^ usual(number)); }
+    for number in 0..PLACES { put(number, read(s, number) ^ usual(number)); }
     for (k, &word) in slots[shader::TEXTURES_AT..][..shader::TEXTURES].iter().enumerate() {
         if word != 0 { put(texture(shader::unit_of(k, word), word), word >> 8 & texture::KEY_BITS); }
     }
