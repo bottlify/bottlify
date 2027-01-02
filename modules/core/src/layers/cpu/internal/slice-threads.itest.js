@@ -17,6 +17,7 @@ import { createMemory } from '@bottlify/cellar';
 import { random } from '../../../../../cork/src/testing/sequences.js';
 import { createCorkHost } from './cork-host.js';
 import { contextStore } from './context.js';
+import { liesIn } from '../../../system/buffer-now.js';
 import { testAccount, testPageFile } from '../testing.fixture.js';
 import * as engine from '../../../../../cork/src/index.js';
 
@@ -72,30 +73,48 @@ async function machine(bits){
     } };
 }
 
-/** @param {32 | 64} bits @param {number} seed @param {boolean} inside */
-async function run(bits, seed, inside){
+/**
+ * @param {32 | 64} bits @param {number} seed
+ * @param {'copied' | 'host' | 'wasm'} how  the threads' registers copied in JavaScript, as the host
+ *     does where they lie outside the machine's memory; changed by the host there; or by a loop
+ *     of slices in wasm
+ */
+async function run(bits, seed, how){
     const { h, memory, out, told, close } = await machine(bits);
     let traps = 0;
+    /** @type {any[]} */
+    let threads = [];
+    let running = 0;
     h.onTrap((/** @type {number} */ value)=>{
         h.writeReg32('ebx', Math.imul(value, 31) + ++traps | 0);
+        if (traps % 3 === 0 && threads.length > 0)
+        {
+            // Amid its slice a stopped thread is read, and goes on as it was read and changed.
+            const own = h.captureContext(threads[running]);
+            own.reg32[3] ^= 0x1234567;
+            h.restoreContext(own);
+        }
     });
     const store = contextStore(memory);
-    const threads = Array.from({ length: THREADS }, (_, k)=>{
+    threads = Array.from({ length: THREADS }, (_, k)=>{
         h.writeReg32('esp', STACK[1] - 0x100 - k * 0x1000);
         h.writeReg32('eip', CODE);
         h.writeReg32('eax', seed * 7919 + k);
         h.writeReg32('esi', seed + k);
-        return store.capture(h);
+        return how === 'copied' ? h.captureContext() : store.capture(h);
     });
+    // By which of its two ways the host changes them.
+    assert.equal(liesIn(threads[0].block, h.block()), how !== 'copied');
+    assert.ok(how === 'copied' || h.sliceModule().switch_to !== undefined);
     h.restoreContext(threads[0]);
     const next = random(seed + 5);
     const seen = [];
     const met = { inside: 0, host: 0, changed: 0 };
-    let running = 0, opened = 0;
+    let opened = 0;
     for (let n = 0; n < SLICES; n++)
     {
         const asked = 1 + Math.floor(next() * 600), to = Math.floor(next() * THREADS);
-        if (inside && opened === 0 && h.openSlices())
+        if (how === 'wasm' && opened === 0 && h.openSlices())
         {
             opened = 1 + n % 7;
         }
@@ -108,13 +127,12 @@ async function run(bits, seed, inside){
             ran = why === 0 ? told[0] : h.goOnSlice(asked);
             module.switch_to(threads[running].block.byteOffset, threads[to].block.byteOffset);
             met.changed++;
-            h.contextRead(threads[running]);
             --opened === 0 && h.closeSlices();
         }
         else
         {
             ran = h.runSlice(asked);
-            store.capture(h, threads[running]);
+            h.captureContext(threads[running]);
             h.restoreContext(threads[to]);
         }
         const { block, layout, reg32, eip } = threads[running];
@@ -130,7 +148,7 @@ async function run(bits, seed, inside){
     const { translatedShare } = h.corkDiagnostics();
     store.close();
     await close();
-    return { seen, met, translatedShare };
+    return { seen, met, translatedShare, traps };
 }
 
 test('a slice is the host\'s to begin where what others write has changed', async()=>{
@@ -175,9 +193,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
         async()=>{
             for (let seed = 1; seed <= 6; seed++)
             {
-                const host = await run(bits, seed, false), wasm = await run(bits, seed, true);
-                wasm.seen.forEach((one, k)=>assert.equal(one, host.seen[k],
-                    `seed ${seed}, slice ${k}`));
+                const copied = await run(bits, seed, 'copied');
+                const host = await run(bits, seed, 'host'), wasm = await run(bits, seed, 'wasm');
+                copied.seen.forEach((one, k)=>{
+                    assert.equal(host.seen[k], one, `seed ${seed}, slice ${k}, by the host`);
+                    assert.equal(wasm.seen[k], one, `seed ${seed}, slice ${k}, in wasm`);
+                });
+                assert.ok(copied.traps > 30, `${copied.traps} calls`);
                 assert.ok(wasm.met.inside > 200 && wasm.met.host > 20 && wasm.met.changed > 400,
                     JSON.stringify(wasm.met));
                 assert.ok(wasm.translatedShare > 0.5, `${wasm.translatedShare}`);

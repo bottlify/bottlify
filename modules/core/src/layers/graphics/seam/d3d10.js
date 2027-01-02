@@ -969,6 +969,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const outOfDate = ring=>ring.bound();
     /** The object said to be gone last: each of its interfaces' descriptions says it. @type {any} */
     let gone = null;
+    const drains = { least: 0, played: 0 };
+    /** @param {NonNullable<ReturnType<typeof createDeviceRing>>} ring */
+    const drainOne = ring=>{
+        drains.played += ring.drain(drains.least) ? 1 : 0;
+    };
     /**
      * What the guest's routines wrote, made on the devices: before any call
      * the host makes, so that a call the program made after them meets them
@@ -2426,7 +2431,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         if (buffer)
         {
             countUnattached(resource);
-            ringOf(resource)?.hostMap(resource, mapType);
+            const storage = ringOf(resource)?.hostMap(resource, mapType) ?? 0;
+            if (storage !== 0)
+            {
+                countMap(resource, mapType, resource.desc.ByteWidth);
+                return answer(mappedAt(S_OK, storage, resource.desc.ByteWidth,
+                    resource.desc.ByteWidth), out, resource);
+            }
         }
         // Empty, and its own: a device drawn elsewhere is sent what it holds.
         /** @type {any} */
@@ -5424,6 +5435,14 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             },
         },
 
+        /** The rings that hold `least` bytes of calls or more played: how many.
+         * @param {number} least */
+        drainRings(least){
+            drains.least = least;
+            drains.played = 0;
+            rings.forEach(drainOne);
+            return drains.played;
+        },
         diagnostics: ()=>({
             devices: created.length,
             // The last the program has: one it made to see what there is draws nothing.

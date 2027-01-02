@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory, RoomRefused } from '@bottlify/cellar';
 import {
-    THREAD_CONTROL_WORD, THREAD_MXCSR, captureBlockContext, contextStore, freshThreadFpu,
-    releaseContext, setContextEflags, setStackOf, setThreadBase, stackOf,
+    BlockContext, THREAD_CONTROL_WORD, THREAD_MXCSR, captureBlockContext, contextStore,
+    freshThreadFpu, releaseContext, setContextEflags, setStackOf, setThreadBase, stackOf,
 } from './context.js';
 import { liesIn } from '../../../system/buffer-now.js';
 
@@ -27,10 +27,10 @@ const LAYOUT = /** @type {any} */ (Object.freeze({
  * @param {any} [layout]
  * @returns {import('./context.js').BlockContext}
  */
-const context = (layout = LAYOUT)=>({
-    block: new Uint8Array(512).fill(0x5a), reg32: [1, 2, 3, 4, 5, 6, 7, 8], eip: 0x401000,
-    previousIp: 0, inHlt: 0, fsBase: 0x7ffde000, gsBase: 0, layout,
-});
+const context = (layout = LAYOUT)=>new BlockContext(new Uint8Array(512).fill(0x5a), layout);
+/** Of a long-mode block, whose first eight registers take sixteen words. */
+const LONG = Object.freeze({ ...LAYOUT, bits: 64, eip: 400, previousIp: -1, fsBase: -1,
+    gsBase: 408 });
 
 test('a new thread starts with Windows\' floating-point environment, not its creator\'s', ()=>{
     // Wine's thread tests: a thread starts at 0x27f whatever precision the
@@ -48,7 +48,6 @@ test('a new thread starts with Windows\' floating-point environment, not its cre
     assert.equal(view.getUint32(LAYOUT.mxcsr, true), THREAD_MXCSR);
     assert.ok(record.block.subarray(LAYOUT.regs, LAYOUT.regs + 32).every(byte=>byte === 0x5a),
         'the rest of the template stays');
-    assert.deepEqual(record.reg32, [1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
 test('the thread base is part of the context, not the caller of the switch', ()=>{
@@ -57,14 +56,14 @@ test('the thread base is part of the context, not the caller of the switch', ()=
     assert.equal(record.fsBase, 0x7ffdf000,
         'FS follows the thread; forgetting it is how a thread reads another thread TEB');
     // Long mode reaches the TEB through GS.
-    const long = context({ ...LAYOUT, bits: 64 });
+    const long = context(LONG);
     setThreadBase(long, 0x7ffdf000);
     assert.equal(long.gsBase, 0x7ffdf000);
-    assert.equal(long.fsBase, 0x7ffde000, 'FS has no base of its own there');
+    assert.equal(long.fsBase, 0, 'FS has no base of its own there');
 });
 
 test('a saved stack pointer is whole at both widths, a context given back read no more', ()=>{
-    const long = context({ ...LAYOUT, bits: 64 });
+    const long = context(LONG);
     for (const at of [0x20fefd8, 0x1020fefd8, 0xfffffff8])
     {
         setStackOf(long, at);
@@ -77,6 +76,32 @@ test('a saved stack pointer is whole at both widths, a context given back read n
     const short = context();
     setStackOf(short, 0xfffffff8);
     assert.equal(stackOf(short), 0xfffffff8);
+});
+
+test('the fields of a context are its block, at both widths', ()=>{
+    const short = context();
+    Object.assign(short, { eip: 0xfffffffe, previousIp: 7, fsBase: 0x7ffde000, gsBase: 9 });
+    short.reg32[5] = -2;
+    const view = new DataView(short.block.buffer);
+    assert.deepEqual([view.getUint32(LAYOUT.eip, true), view.getUint32(LAYOUT.previousIp, true),
+        view.getUint32(LAYOUT.fsBase, true), view.getInt32(LAYOUT.regs + 20, true)],
+    [0xfffffffe, 7, 0x7ffde000, -2]);
+    assert.deepEqual([short.eip, short.previousIp, short.fsBase, short.gsBase],
+        [0xfffffffe, 7, 0x7ffde000, 0]);
+    const long = context(LONG);
+    long.reg32.fill(0);
+    Object.assign(long, { eip: 0x7ff612345678, previousIp: 7, fsBase: 9, gsBase: 0x7ffde000 });
+    long.reg32[3] = -1;
+    const words = new DataView(long.block.buffer);
+    assert.equal(words.getBigUint64(LONG.eip, true), 0x7ff612345678n);
+    assert.equal(words.getBigUint64(LONG.gsBase, true), 0x7ffde000n);
+    assert.equal(words.getBigUint64(LONG.regs + 24, true), 0x5a5a5a5affffffffn, 'its upper half');
+    assert.deepEqual([...long.reg32], [0, 0, 0, -1, 0, 0, 0, 0]);
+    assert.deepEqual([long.eip, long.previousIp, long.fsBase, long.gsBase, long.reg32.length],
+        [0x7ff612345678, 0, 0, 0x7ffde000, 8]);
+    // No register's upper half, and nothing past the block's own fields.
+    long.eip = -1;
+    assert.equal(long.eip, 0xffffffff);
 });
 
 test('a context given a flags word whole keeps no arithmetic record beside it', ()=>{

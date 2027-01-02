@@ -21,11 +21,11 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/gl-ring-draws
     import.meta.url));
 
 /**
- * The worker's KB a frame of 690 draws by the core in Rust, at most: 16 to 18 now. Counted after
+ * The worker's KB a frame of 690 draws by the core in Rust, at most: 9 to 10 now. Counted after
  * twelve frames, once compiling has settled: counted after three, the code tiered later beside
  * other work and the number moved with the load.
  */
-const FRAME_KB = 22;
+const FRAME_KB = 14;
 
 /** The engine's, in the GL calls, which the core answers, watching the program's writes by the
  * processor's write clock as a run does: 17 to 19. */

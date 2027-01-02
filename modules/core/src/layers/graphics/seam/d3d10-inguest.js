@@ -177,7 +177,7 @@ const MOST_RESOURCES = 128;
 /**
  * The most bytes a buffer's update copies into the ring: constant buffers,
  * which programs update whole every draw, are a few hundred bytes; a larger
- * update is rarer and would crowd the ring's 64 KiB.
+ * update is rarer and would crowd the ring.
  */
 const MOST_UPDATE = 4096;
 
@@ -842,10 +842,13 @@ export function OMSetRenderTargets({ u32, setU32, compareExchange, host, pointer
     setU32(record + ARGS, count);
     setU32(record + ARGS + 4, depth);
     const block = u32(self + pointerBytes);
+    const turn = u32(block + TURN);
+    const targets = (block + ENTRIES + TARGETS * 8) >>> 0;
     for (let index = 0; index < 8; index++)
     {
         const view = index < (count | 0) ? u32(views + index * pointerBytes) : 0;
-        keep({ u32, setU32 }, block, (TARGETS + index) >>> 0, view);
+        setU32(targets + index * 8, view);
+        setU32(targets + index * 8 + 4, turn);
         if (index < (count | 0))
         {
             setU32(record + ARGS + 8 + index * 4, view);

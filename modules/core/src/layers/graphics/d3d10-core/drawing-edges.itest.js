@@ -276,6 +276,46 @@ test('a buffer mapped between two draws is read by each as it was, and the pass 
         [op, bufferOffset, size]), [['writeBuffer', 0, PAGE], ['writeBuffer', PAGE * 2, PAGE]]);
 });
 
+test('a buffer filled at rising places between its draws sends the frame in no more parts than'
+    + ' JavaScript\'s', async()=>{
+    // A program's buffer of a frame's vertices, and one of indices: no overwrite, a part a draw.
+    const [LENGTH, DRAWS, place, indices] = [3 * 32, 120, 0x10000, 0x20000];
+    /** @type {number[][]} */
+    const frames = [];
+    for (const make of [inRust, inJavaScript])
+    {
+        const side = make(PLAIN);
+        scene(side);
+        side.mapped(MAPPED, LENGTH * DRAWS, 1, [place]);
+        side.mapped(OTHER, 6 * DRAWS, 2, [indices]);
+        play(side, record('IASetVertexBuffers', 0, 1, MAPPED, 32, 0),
+            record('IASetIndexBuffer', OTHER, DXGI_FORMAT.R16_UINT, 0));
+        const counted = [];
+        for (let frame = 0; frame < 3; frame++)
+        {
+            const before = ['submit', 'beginRenderPass', 'copyBufferToBuffer']
+                .map(op=>side.gpu.count(op));
+            for (let at = 0; at < DRAWS; at++)
+            {
+                // The first of a frame takes the buffer anew, as programs do.
+                side.store(place + at * LENGTH, vertices(at + frame).subarray(0, LENGTH));
+                side.store(indices + at * 6,
+                    new Uint8Array(Uint16Array.of(at * 3, at * 3 + 1, at * 3 + 2).buffer));
+                play(side, record('Buffer.Unmap', MAPPED, place, at === 0 ? 4 : 5),
+                    record('Buffer.Unmap', OTHER, indices, at === 0 ? 4 : 5),
+                    record('DrawIndexed', 3, at * 3, 0));
+            }
+            const drawn = await side.frame();
+            counted.push([drawn.length, ...['submit', 'beginRenderPass', 'copyBufferToBuffer']
+                .map((op, n)=>side.gpu.count(op) - before[n])]);
+        }
+        assert.deepEqual(side.gpu.errors, []);
+        frames.push(counted[2]);
+    }
+    const [core, reference] = frames;
+    assert.ok(core.every((count, n)=>count <= reference[n]), `${core} and ${reference}`);
+});
+
 test('of a buffer written in many places no page between them is read', async()=>{
     // One that was not written may be on a disk, and read as zeros.
     const [PAGE, PLACES, place] = [4096, 40, 0x10000];
@@ -1537,4 +1577,57 @@ test('a texture written twice in a frame has the second, though what read it wen
         assert.deepEqual(texels.map((/** @type {string} */ one)=>one.split('=')[1]),
             [1, 3].map(of=>hash(image(of).bytes)));
         assert.deepEqual(side.gpu.errors, []);
+    });
+
+/**
+ * So many draws in one pass over a depth image with a stencil, tested against a reference.
+ *
+ * @param {number} draws @param {number} reference @param {boolean} [indexed]
+ */
+async function longPass(draws, reference, indexed = true){
+    const side = inRust(PLAIN);
+    scene(side);
+    const whole = { ...described(DXGI_FORMAT.D24_UNORM_S8_UINT, 64, 16), Width: 16, Height: 16 };
+    side.texture(70, 'stencilled', whole);
+    side.target(71, { of: 70, depth: true, desc: null, whole });
+    side.depth(72, { DepthEnable: false, DepthWriteMask: 1, DepthFunc: 2, StencilEnable: true,
+        StencilReadMask: 255, StencilWriteMask: 255, FrontFace: FACE, BackFace: FACE });
+    side.buffer(73, new Uint8Array(Uint16Array.of(0, 1, 2).buffer), 2);
+    play(side, record('OMSetRenderTargets', 1, 71, COLOUR), record('IASetIndexBuffer', 73, 57, 0),
+        record('OMSetDepthStencilState', 72, reference));
+    const draw = indexed ? record('DrawIndexed', 3, 0, 0) : record('Draw', 3, 0);
+    for (let at = 0; at < draws; at++)
+    {
+        play(side, draw);
+    }
+    await side.frame();
+    // The stand-in GPU refuses what Safari's forgets.
+    assert.deepEqual(side.gpu.errors, []);
+    /** The draws of each pass, and whether each was told the reference before its first. */
+    const passes = [];
+    for (const { op, reference: told } of side.gpu.calls)
+    {
+        op === 'beginRenderPass' && passes.push({ draws: 0, told: false });
+        const last = passes.at(-1);
+        if (last && op === 'setStencilReference')
+        {
+            last.told ||= last.draws === 0 && told === reference;
+        }
+        if (last && (op === 'draw' || op === 'drawIndexed'))
+        {
+            last.draws++;
+        }
+    }
+    return passes.filter(one=>one.draws > 0);
+}
+
+test('a pass of more draws by index than Safari keeps a stencil reference for is made of several',
+    async()=>{
+        const long = await longPass(1300, 128);
+        assert.deepEqual(long.map(one=>one.draws), [480, 480, 340]);
+        assert.ok(long.every(one=>one.told), 'each is told the reference');
+        // What a pass begun anew has is 0, and draws by no index begin none.
+        assert.deepEqual((await longPass(1300, 0)).map(one=>one.draws), [1300]);
+        assert.deepEqual((await longPass(1300, 128, false)).map(one=>one.draws), [1300]);
+        assert.deepEqual((await longPass(480, 128)).map(one=>one.draws), [480]);
     });

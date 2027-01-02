@@ -114,6 +114,7 @@ export function createGraphicsLibraries(deps){
          * @param {number} least
          */
         drainRings: least=>(parts.direct3d.made()?.drainRings(least) ?? 0)
+            + (parts.direct3d10.made()?.drainRings(least) ?? 0)
             + (parts.opengl.made()?.drainRings(least) ?? 0),
 
         diagnostics(){
@@ -133,6 +134,7 @@ export function createGraphicsLibraries(deps){
                 imageTimes: gl ? gl.imageTimes : [],
                 // OpenGL calls the command ring carried past the bridge.
                 openglLevels: gl?.gpu?.heldTexels ?? null,
+                openglBlockAt: gl ? gl.blockAt : 0,
                 openglCommandCalls: gl ? gl.commandCalls : 0,
                 // Of those, the ones of runs in no doubt: played without what the engine knows.
                 openglCallsUndoubted: gl ? gl.ringLeft : 0,
