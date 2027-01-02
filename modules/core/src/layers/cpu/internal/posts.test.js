@@ -8,181 +8,99 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { placeWords, wordsAt } from '../../../system/placed-words.js';
-import { PLACE, schedKernelOf } from '../../kernel/internal/sched-kernel.js';
+import { schedKernelOf } from '../../kernel/internal/sched-kernel.js';
 import { testRun } from '../../../system/byte-run.fixture.js';
-import { MOST_ARGUMENTS, Word } from './executor-channel.js';
-import { FLAG, POST_WORDS, openPosts } from './posts.js';
+import { POST_WORDS, Posted, openPosts } from './posts.js';
 import { referenceTaker } from './posts.reference.fixture.js';
 
-/** Where things lie in a guest's memory of 128 KiB. */
 const HANDLES = 0x1000;
-const EVENT = 0x12000;
-const SEMAPHORE = 0x12010;
-const MUTEX = 0x13000;
-const [EVENT_HANDLE, SEMAPHORE_HANDLE, MUTEX_HANDLE] = [4, 8, 12];
-const [RELEASE_SEMAPHORE, SET_EVENT, RELEASE_MUTEX] = [41, 42, 43];
-/** The thread that calls, by its id, and another. */
-const [MINE, OTHERS] = [0x104, 0x108];
-const RAM = 0x20000;
-const THREAD_WORD = Word.THREAD;
-const TABLES = 0x400;
-/** Past the tables: a list of the woken. */
-const WOKEN = 0x3f0;
-const kernel = schedKernelOf(testRun.memory);
-
-/** An executor's record of a call, and the call. @param {number} ring  by word
- * @param {number} record  by word @param {Int32Array} view  its words */
-const caller = (ring, record, view)=>(/** @type {number} */ trap,
-    /** @type {number[]} */ ...given)=>
-{
-    view[Word.TRAP - THREAD_WORD] = trap;
-    for (let at = 0; at < MOST_ARGUMENTS * 2; at++)
-    {
-        view[Word.ARGUMENTS - THREAD_WORD + at] = given[at] ?? 0;
-    }
-    return kernel.answers(ring, record) === 1;
-};
-/** Handle 4 names an event, 8 a semaphore and 12 a mutex, all the host's. @param {Int32Array} words */
-const fill = words=>{
-    words.fill(0);
+const EVENT = 0x2000;
+const SEMAPHORE = 0x2010;
+const flag = ()=>{};
+/** Handles 4 and 8: an event and a semaphore the host keeps, its count and its maximum. */
+const guest = ()=>{
+    const words = new Int32Array(0x4000);
     words[HANDLES / 4 + 1] = EVENT + 1;
     words[HANDLES / 4 + 2] = SEMAPHORE + 3;
-    words[HANDLES / 4 + 3] = MUTEX + 2;
     words[EVENT / 4] = 0x80;
     words[SEMAPHORE / 4] = 0 << 1 | 1;
     words[SEMAPHORE / 4 + 1] = 5;
-    words[MUTEX / 4] = MINE << 8 | 0x80 | 1;
+    return words;
 };
 
-/** A ring over a guest's memory in the run's, its calls and what was done of them.
- * @param {(placed: any, tables: number) => (ring: number) => number} [takerOf] */
-function served(takerOf){
-    const ram = placeWords(testRun, RAM / 4, 'ram');
-    const words = new Int32Array(wordsAt(ram).buffer, ram.at, RAM / 4);
-    fill(words);
+/** @param {Int32Array} words @param {() => void} [beforeClaim] */
+function served(words, beforeClaim){
     const placed = placeWords(testRun, POST_WORDS, 'posts');
-    const tables = placeWords(testRun, TABLES, 'posted');
-    const at = (/** @type {number} */ address)=>(ram.at + address) / 4;
-    // Nobody waits: no object has a place.
-    wordsAt(tables).fill(0).set([at(HANDLES), at(EVENT), EVENT, tables.at / 4 + 9, 0x100,
-        at(MUTEX), MUTEX, tables.at / 4 + 9, 0x100]);
-    const posts = openPosts(placed);
+    const posts = openPosts(placed, beforeClaim);
     /** @type {any[]} */
     const did = [];
-    const taker = takerOf?.(placed, tables.at / 4) ?? referenceTaker(placed, {
-        1: (handle, amount)=>{
+    posts.takenBy(referenceTaker(placed, {
+        [Posted.SEMAPHORE]: (handle, amount)=>{
             did.push(['semaphore', handle, amount]);
             Atomics.add(words, SEMAPHORE / 4, amount << 1);
         },
-        2: handle=>did.push(['event', handle]),
-        3: (_, index)=>did.push(['mutex', index]),
-    });
-    posts.takenBy(taker, tables.at / 4);
-    posts.serves(RELEASE_SEMAPHORE, 'semaphore', HANDLES, (to, value)=>{
-        words[to / 4] = value;
-    });
-    posts.serves(SET_EVENT, 'event', HANDLES, (to, value)=>{
-        words[to / 4] = value;
-    });
-    posts.serves(RELEASE_MUTEX, 'mutex', HANDLES, (to, value)=>{
-        words[to / 4] = value;
-    });
-    const record = placeWords(testRun, 64, 'call');
-    const thread = placeWords(testRun, PLACE.WORDS, 'thread');
-    wordsAt(thread)[PLACE.ID] = MINE;
-    const view = wordsAt(record).fill(0);
-    view[0] = thread.at / 4;
-    return { posts, placed, did, words, thread: wordsAt(thread), view,
-        call: caller(placed.at / 4, record.at / 4, view) };
+        [Posted.EVENT]: handle=>did.push(['event', handle]),
+    }));
+    posts.serves(41, 'semaphore', HANDLES, ()=>{});
+    posts.serves(42, 'event', HANDLES, ()=>{});
+    return { posts, placed, did, word: (/** @type {number} */ at)=>Atomics.load(words, at / 4) };
 }
-/** Taken by the Rust, whoever is woken on a list past the tables. */
-const byRust = (/** @type {any} */ _, /** @type {number} */ tables)=>
-    (/** @type {number} */ ring)=>kernel.posts_take(ring, tables, tables + WOKEN);
 
 if (isMainThread)
 {
-    test('a call is answered where the host keeps its object and has room, and done in order', ()=>{
-        const { posts, did, call, view, words } = served();
-        assert.deepEqual([40, 41, 42, 43].map(posts.argumentsOf), [-1, 3, 1, 1]);
+    test('a call is posted where the host keeps its object and has room, and done in order', ()=>{
+        const words = guest();
+        const { posts, did, word } = served(words);
+        assert.deepEqual([40, 41, 42].map(posts.kindOf),
+            [Posted.NOTHING, Posted.SEMAPHORE, Posted.EVENT]);
         assert.equal(posts.waiting(), false);
-        assert.ok(call(RELEASE_SEMAPHORE, SEMAPHORE_HANDLE, 0, 2));
-        assert.deepEqual([view[Word.ANSWER - THREAD_WORD], view[Word.ANSWER - THREAD_WORD + 1]],
-            [1, 0], 'TRUE');
-        assert.equal(words[(HANDLES + FLAG) / 4], 1, 'and the guest is told to ask');
-        assert.ok(call(SET_EVENT, EVENT_HANDLE));
-        assert.ok(call(RELEASE_SEMAPHORE, SEMAPHORE_HANDLE, 0, 3), 'up to its maximum');
-        assert.equal(call(RELEASE_SEMAPHORE, SEMAPHORE_HANDLE, 0, 1), false, 'not past it');
-        assert.ok(call(RELEASE_MUTEX, MUTEX_HANDLE));
+        assert.ok(posts.post(Posted.SEMAPHORE, 8, 2, word, flag));
+        assert.ok(posts.post(Posted.EVENT, 4, 0, word, flag));
+        assert.ok(posts.post(Posted.SEMAPHORE, 8, 3, word, flag), 'up to its maximum');
+        assert.equal(posts.post(Posted.SEMAPHORE, 8, 1, word, flag), false, 'not past it');
         assert.deepEqual(did, [], 'nothing before it is taken');
         assert.ok(posts.waiting());
-        assert.equal(posts.take(), 4);
-        assert.deepEqual(did, [['semaphore', 8, 2], ['event', 4], ['semaphore', 8, 3],
-            ['mutex', 0]]);
-        assert.deepEqual(posts.answered(), { semaphore: 2, event: 1, mutex: 1 });
-        assert.equal(words[(HANDLES + FLAG) / 4], 0, 'nothing is posted');
+        assert.equal(posts.take(), 3);
+        assert.deepEqual(did, [['semaphore', 8, 2], ['event', 4], ['semaphore', 8, 3]]);
         assert.equal(posts.waiting(), false);
-        assert.equal(call(RELEASE_SEMAPHORE, SEMAPHORE_HANDLE, 0, 1), false, 'it is there by now');
-        assert.equal(call(40, EVENT_HANDLE), false, 'a call of no row');
+        assert.equal(posts.post(Posted.SEMAPHORE, 8, 1, word, flag), false, 'it is there by now');
 
-        for (const [given, why] of /** @type {[number[], string][]} */ ([
-            [[16, 0, 1], 'no such handle'], [[EVENT_HANDLE, 0, 1], 'of another kind'],
-            [[0x10000, 0, 1], 'past the words'], [[8, 0, 0], 'no amount'],
-            [[8, 0, -1], 'a negative one'], [[8, 0, 0x10000], 'one too large'],
-            [[8, 0, 1, 0, 0x5000], 'its count before asked for'],
-            [[8, 0, 1, 0, 0, 1], 'asked for past 4 GiB']]))
+        for (const [handle, amount, why] of /** @type {[number, number, string][]} */ ([
+            [12, 1, 'no such handle'], [4, 1, 'of another kind'], [0x10000, 1, 'past the words'],
+            [8, 0, 'no amount'], [8, -1, 'a negative one'], [8, 0x10000, 'one too large']]))
         {
-            words[SEMAPHORE / 4] = 1;
-            assert.equal(call(RELEASE_SEMAPHORE, ...given), false, why);
+            assert.equal(posts.post(Posted.SEMAPHORE, handle, amount, word, flag), false, why);
         }
         words[EVENT / 4] = 0;
-        assert.equal(call(SET_EVENT, EVENT_HANDLE), false, 'the guest has its word');
+        assert.equal(posts.post(Posted.EVENT, 4, 0, word, flag), false, 'the guest has its word');
         assert.equal(posts.take(), 0, 'what was refused is none');
     });
 
-    test('a mutex is given up by its owner alone, once for each time it was taken', ()=>{
-        const { posts, call, words, thread, did } = served();
-        const at = MUTEX / 4;
-        words[at] = MINE << 8 | 0x80 | 3;
-        assert.ok(call(RELEASE_MUTEX, MUTEX_HANDLE) && call(RELEASE_MUTEX, MUTEX_HANDLE));
-        assert.equal(words[at], MINE << 8 | 0x80 | 1, 'its own still');
-        assert.equal(posts.waiting(), false, 'nobody is to be woken');
-        assert.ok(call(RELEASE_MUTEX, MUTEX_HANDLE));
-        assert.equal(words[at], 0x80, 'nobody\'s, and the host\'s word');
-        assert.equal(call(RELEASE_MUTEX, MUTEX_HANDLE), false, 'not its own before it is taken');
-        assert.equal(posts.take(), 1);
-        assert.deepEqual(did, [['mutex', 0]]);
-        for (const [word, why] of /** @type {[number, string][]} */ ([
-            [OTHERS << 8 | 0x80 | 1, 'another\'s'], [MINE << 8 | 1, 'the guest has its word'],
-            [0x81, 'abandoned'], [0xffffff00 | 0x80, 'whose owner the word does not name']]))
-        {
-            words[at] = word;
-            assert.equal(call(RELEASE_MUTEX, MUTEX_HANDLE), false, why);
-            assert.equal(words[at], word | 0, `${why}: left as it was`);
-        }
-        words[at] = MINE << 8 | 0x80 | 1;
-        thread[PLACE.ID] = OTHERS;
-        assert.equal(call(RELEASE_MUTEX, MUTEX_HANDLE), false, 'by another thread');
-        assert.equal(posts.take(), 0);
-    });
-
     test('a word goes back to the guest while nothing is posted, and nothing is meanwhile', ()=>{
-        const { posts, call, words } = served();
-        assert.ok(call(SET_EVENT, EVENT_HANDLE));
+        const words = guest();
+        let between = ()=>{};
+        const { posts, word } = served(words, ()=>between());
+        assert.ok(posts.post(Posted.EVENT, 4, 0, word, flag));
         assert.equal(posts.whileEmpty(()=>assert.fail('something waits')), false);
         posts.take();
         assert.ok(posts.whileEmpty(()=>{
-            assert.equal(call(SET_EVENT, EVENT_HANDLE), false, 'shut');
-            assert.equal(call(RELEASE_MUTEX, MUTEX_HANDLE), false, 'shut');
-            assert.equal(words[MUTEX / 4], MINE << 8 | 0x80 | 1, 'and its own still');
+            assert.equal(posts.post(Posted.EVENT, 4, 0, word, flag), false, 'shut');
         }));
-        assert.ok(call(SET_EVENT, EVENT_HANDLE), 'open again');
-        assert.equal(posts.take(), 1);
+        // Handed back between a look at the ring and the claim of a place in it.
+        between = ()=>{
+            between = ()=>{};
+            assert.ok(posts.whileEmpty(()=>{
+                words[EVENT / 4] = 0;
+            }));
+        };
+        assert.equal(posts.post(Posted.EVENT, 4, 0, word, flag), false, 'looked at after');
+        assert.equal(posts.take(), 0);
     });
 
     test('the ring holds no more than it has room for, and goes round', ()=>{
-        const { posts, did, call } = served();
+        const { posts, did, word } = served(guest());
         let sent = 0;
-        while (call(SET_EVENT, EVENT_HANDLE))
+        while (posts.post(Posted.EVENT, 4, 0, word, flag))
         {
             sent++;
         }
@@ -192,20 +110,31 @@ if (isMainThread)
             assert.equal(posts.take(), sent);
             for (let n = 0; n < sent; n++)
             {
-                assert.ok(call(SET_EVENT, EVENT_HANDLE));
+                assert.ok(posts.post(Posted.EVENT, 4, 0, word, flag));
             }
         }
         assert.equal(did.length, sent * 5);
     });
 
     test('what is posted of a handle closed meanwhile does nothing, and is off the ring', ()=>{
-        const { posts, placed, call, words } = served(byRust);
+        const ram = placeWords(testRun, 0x10000 / 4, 'ram');
+        const words = new Int32Array(wordsAt(ram).buffer, ram.at, 0x10000 / 4);
+        words.fill(0).set(guest());
+        const placed = placeWords(testRun, POST_WORDS, 'posts');
+        const tables = placeWords(testRun, 0x400, 'posted');
+        const posts = openPosts(placed);
+        const own = wordsAt(tables).fill(0);
+        own.set([(ram.at + HANDLES) / 4, (ram.at + EVENT) / 4, EVENT, tables.at / 4 + 5, 0x300]);
+        const { posts_take: take } = schedKernelOf(testRun.memory);
+        posts.takenBy(ring=>take(ring, tables.at / 4, tables.at / 4 + 0x3f0));
+        posts.serves(41, 'semaphore', HANDLES, ()=>{});
+        const word = (/** @type {number} */ at)=>Number(Atomics.load(words, at / 4));
         // Closed, and another kind's since; past the objects' words; of less room than asked.
-        for (const [said, most] of [[0, 5], [EVENT + 1, 5], [0x1f000 + 3, 5], [SEMAPHORE + 3, 1]])
+        for (const [said, most] of [[0, 5], [EVENT + 1, 5], [0xf000 + 3, 5], [SEMAPHORE + 3, 1]])
         {
-            fill(words);
-            assert.ok(call(RELEASE_SEMAPHORE, SEMAPHORE_HANDLE, 0, 2));
-            assert.ok(call(SET_EVENT, EVENT_HANDLE));
+            words.set(guest());
+            assert.ok(posts.post(Posted.SEMAPHORE, 8, 2, word, flag));
+            assert.ok(posts.post(Posted.EVENT, 4, 0, word, flag));
             words[HANDLES / 4 + 2] = said;
             words[HANDLES / 4 + 1] = said === EVENT + 1 ? SEMAPHORE + 3 : 0;
             words[SEMAPHORE / 4 + 1] = most;
@@ -220,30 +149,42 @@ if (isMainThread)
         test('of three threads that post at once nothing is lost, nothing is done twice and each'
             + ` one's is in its order, taken by ${rust ? 'the Rust' : 'the reference'}`,
         { timeout: 60_000 }, async()=>{
+            const ram = placeWords(testRun, 0x10000 / 4, 'ram');
+            const shared = new Int32Array(wordsAt(ram).buffer, ram.at, 0x10000 / 4);
+            shared.fill(0).set(guest());
+            shared[SEMAPHORE / 4 + 1] = 0x3fffffff;
+            const placed = placeWords(testRun, POST_WORDS, 'posts');
+            const posts = openPosts(placed);
             const SENT = 5000;
             /** What each has sent so far, by the amount: its number in the low two bits. */
             const last = [0, 0, 0];
             let released = 0;
-            const { posts, placed, words } = served((ring, tables)=>{
-                if (rust)
-                {
-                    return at=>{
-                        const did = kernel.posts_take(at, tables, tables + WOKEN);
-                        released += did & 0x7fffffff;
-                        return did;
-                    };
-                }
-                return referenceTaker(ring, { 1: (_, amount)=>{
+            if (rust)
+            {
+                const { posts_take: take } = schedKernelOf(testRun.memory);
+                const tables = placeWords(testRun, 0x400, 'posted');
+                // Nobody waits: the count is all there is.
+                wordsAt(tables).fill(0).set([(ram.at + HANDLES) / 4, (ram.at + EVENT) / 4, EVENT,
+                    tables.at / 4 + 5, 0x300]);
+                posts.takenBy(ring=>{
+                    const did = take(ring, tables.at / 4, tables.at / 4 + 0x3f0);
+                    released += did & 0x7fffffff;
+                    return did;
+                });
+            }
+            else
+            {
+                posts.takenBy(referenceTaker(placed, { [Posted.SEMAPHORE]: (_, amount)=>{
                     assert.equal(amount >> 2, last[amount & 3] + 1, `of ${amount & 3}, in order`);
                     last[amount & 3]++;
-                    Atomics.add(words, SEMAPHORE / 4, amount << 1);
+                    Atomics.add(shared, SEMAPHORE / 4, amount << 1);
                     released++;
-                } });
-            });
-            words[SEMAPHORE / 4 + 1] = 0x3fffffff;
+                } }));
+            }
+            posts.serves(41, 'semaphore', HANDLES, ()=>{});
             const workers = last.map((_, which)=>new Worker(new URL(import.meta.url),
-                { workerData: { which, memory: testRun.memory, ring: placed.at / 4,
-                    record: placeWords(testRun, 64, 'call'), sent: SENT } }));
+                { workerData: { which, memory: testRun.memory, at: placed.at, count: placed.count,
+                    shared, sent: SENT } }));
             const ended = Promise.all(workers.map(worker=>new Promise((resolve, reject)=>{
                 worker.on('message', resolve);
                 worker.on('error', reject);
@@ -262,7 +203,7 @@ if (isMainThread)
             rust || assert.deepEqual(last, [SENT, SENT, SENT]);
             assert.equal(released, 3 * SENT);
             // Each amount is four times its turn and its thread's number.
-            assert.equal(words[SEMAPHORE / 4] >>> 1,
+            assert.equal(shared[SEMAPHORE / 4] >>> 1,
                 last.reduce((sum, _, which)=>sum + 2 * SENT * (SENT + 1) + which * SENT, 0));
             assert.equal(wordsAt(placed)[2], 0, 'nothing is still said to be posted');
         });
@@ -270,15 +211,12 @@ if (isMainThread)
 }
 else
 {
-    const { which, memory, ring, record, sent } = workerData;
-    const { answers } = schedKernelOf(memory);
-    const view = wordsAt(record).fill(0);
-    view[Word.TRAP - THREAD_WORD] = RELEASE_SEMAPHORE;
-    view[Word.ARGUMENTS - THREAD_WORD] = SEMAPHORE_HANDLE;
+    const { which, memory, at, count, shared, sent } = workerData;
+    const posts = openPosts({ memory, at, count });
+    const word = (/** @type {number} */ where)=>Number(Atomics.load(shared, where / 4));
     for (let n = 1; n <= sent;)
     {
-        view[Word.ARGUMENTS - THREAD_WORD + 2] = n << 2 | which;
-        n += answers(ring, record.at / 4);
+        n += posts.post(Posted.SEMAPHORE, 8, n << 2 | which, word, flag) ? 1 : 0;
     }
     parentPort?.postMessage('sent');
     parentPort?.close();
