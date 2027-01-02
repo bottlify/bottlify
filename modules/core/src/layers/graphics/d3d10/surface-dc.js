@@ -60,6 +60,7 @@ export function openSurface(texture, discard){
     open.set(texture, { device, staging });
     discard || device.CopyResource(staging, texture);
     const waiting = discard ? null : staging.pendingReadback?.() ?? null;
+    // cold: as above.
     return waiting ? waiting.then(()=>mapped(texture, staging)) : mapped(texture, staging);
 }
 
@@ -70,6 +71,7 @@ function mapped(texture, staging){
     const answer = (/** @type {number} */ hr)=>{
         if (hr === S_OK && typeof held.pData === 'number')
         {
+            // cold: as above.
             return { hr, address: held.pData, rowPitch: held.rowPitch ?? 0 };
         }
         ended(texture);
