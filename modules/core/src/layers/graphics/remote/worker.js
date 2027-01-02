@@ -270,25 +270,18 @@ export function serveGraphics(scope, deps){
     let featuresOf = '';
     /** What one body of them is kept under. @param {number} part  0 for the first, of all */
     const partOf = part=>(part === 0 ? featuresOf : `${featuresOf} and ${part}`);
-    /** Takes the last run's, a part after another, then begins. @param {import('../../cache/module.js').CacheSpace} space @param {number} part */
-    const takePart = (space, part)=>{
-        // cold: once a part of the last run's, as a device opens.
-        space.with(partOf(part), body=>{
-            if (ready?.take(body, part))
-            {
-                takePart(space, part + 1);
-                return;
-            }
-            void ready?.begin();
-        }, WAITED);
-    };
     /** Once there are both the device and the cache. */
     const beginReady = ()=>{
         noStore && ready?.close('no store');
         if (ready && pipelinesKept)
         {
             // cold: once a run. Read before it answers: the body is on loan till then.
-            takePart(pipelinesKept, 0);
+            let part = 0;
+            while (pipelinesKept.with(partOf(part), body=>ready?.take(body, part), WAITED))
+            {
+                part++;
+            }
+            void ready.begin();
         }
     };
     /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
