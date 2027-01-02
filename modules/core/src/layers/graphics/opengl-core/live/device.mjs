@@ -41,6 +41,8 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
+/** The first name of the core's own stores (named.rs OWN). */
+const SCRATCH = -256;
 const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2597];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
@@ -84,7 +86,7 @@ export function createDevice(services, s, f, wasm, holder){
     // Only the immediate-mode stream belongs to a single context.
     // Re-read the holder on use: WGL can join a group after attachment.
     const stores = new Map();
-    /** @param {any} id */
+    /** By a name as 32 bits with a sign, however it came. @param {number} id */
     const storesFor = id=>holder && id !== immediateName ? holder.group.buffers : stores;
     const pipelines = new Map();
     const samplers = new Map();
@@ -124,18 +126,18 @@ export function createDevice(services, s, f, wasm, holder){
      * @param {number} id @param {boolean} [whole]
      */
     function storeOf(id, whole = false){
-        const named = storesFor(id);
-        let store = named.get(id);
+        const named = storesFor(id | 0);
+        let store = named.get(id | 0);
         if (typeof store === 'number')
         {
             store = bufferOf(store, whole);
-            named.set(id, store);
+            named.set(id | 0, store);
         }
         return store;
     }
     /** What a name had goes once what draws with it is sent. @param {number} id */
     function leaveStore(id){
-        const old = storesFor(id).get(id);
+        const old = storesFor(id | 0).get(id | 0);
         typeof old === 'object' && recycling.push(old);
     }
     const colourFormat = 'rgba8unorm';
@@ -1477,7 +1479,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         }
         const next = gpu.createBuffer({ size: old.size, usage: 444 });
         commands().copyBufferToBuffer(old, 0, next, 0, old.size);
-        storesFor(id).set(id, next);
+        storesFor(id | 0).set(id | 0, next);
         return next;
     }
     /** What a packet names of them (`glsl_compute.rs` stored).
@@ -1675,7 +1677,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     return null;
                 }
                 const data = new Uint8Array(into.getMappedRange(), skip, count);
-                const addr = count === size && storesFor(id).get(id) === source
+                const addr = count === size && storesFor(id | 0).get(id | 0) === source
                     ? wasm.compute_received(s.byteOffset, id, revision) >>> 0 : 0;
                 // A later dispatch, reallocation or CPU update must not be
                 // overwritten by an older snapshot returning from mapAsync.
@@ -1889,13 +1891,13 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 }
                 case 23: pass.setScissorRect(w[i+12], w[i+13], w[i+14], w[i+15]); break;
                 case 24: pass.setStencilReference(length); break;
-                case 25: pass.setVertexBuffer(length, storeOf(w[i] | 0), w[i+1]); break;
+                case 25: pass.setVertexBuffer(length, storeOf(w[i]), w[i+1]); break;
                 case 26:
                     offsets[0] = w[i+2];
                     pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
                     last.written && pass.setBindGroup(1, writtenHere);
                     // A count only the device knows is in the arguments (`glsl_keep.rs`).
-                    mode === 1 ? pass.drawIndexedIndirect(storeOf(8210), 16)
+                    mode === 1 ? pass.drawIndexedIndirect(storeOf(SCRATCH + 18), 16)
                         : mode ? pass.drawIndexed(w[i+4], w[mode >>> 2], w[i+3],
                             w[(mode >>> 2)+1] | 0) : pass.drawIndexed(w[i+4], 1, w[i+3]);
                     issued++;
@@ -1907,14 +1909,14 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     // What a geometry shader made (`glsl_geometry.rs` Between).
                     if (last.through)
                     {
-                        last.through > 8192 ? pass.drawIndirect(storeOf(8206), 0)
-                            : (pass.setIndexBuffer(storeOf(8198), 'uint32'),
-                            pass.drawIndexedIndirect(storeOf(8197), 0));
+                        last.through > 8192 ? pass.drawIndirect(storeOf(SCRATCH + 14), 0)
+                            : (pass.setIndexBuffer(storeOf(SCRATCH + 6), 'uint32'),
+                            pass.drawIndexedIndirect(storeOf(SCRATCH + 5), 0));
                         break;
                     }
                     if (mode === 1)
                     {
-                        pass.drawIndirect(storeOf(8210), last.points ? 36 : 0);
+                        pass.drawIndirect(storeOf(SCRATCH + 18), last.points ? 36 : 0);
                     }
                     else if (last.points)
                     {
@@ -1965,13 +1967,13 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 28: queue.writeBuffer(params, length, paramBytes, length, mode); break;
                 case 30:
                     leaveStore(w[i]);
-                    storesFor(w[i]).set(w[i], w[i+1]);
+                    storesFor(w[i] | 0).set(w[i] | 0, w[i+1]);
                     break;
                 case 31:
                     w[i+2]+w[i+3] > heap.byteLength && (heap = new Uint8Array(run.memory.buffer));
                     // A store's size while none is made: `storeOf`.
-                    queue.writeBuffer(storeOf(w[i], w[i+3] === storesFor(w[i]).get(w[i])), w[i+1],
-                        heap, w[i+2], w[i+3]);
+                    queue.writeBuffer(storeOf(w[i], w[i+3] === storesFor(w[i] | 0).get(w[i] | 0)),
+                        w[i+1], heap, w[i+2], w[i+3]);
                     break;
                 case 45:
                     early(mode ? 'as much waits as may' : 'buffer updated under draws (list)');

@@ -205,7 +205,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     ...(watching ? { watchWrites: WATCH } : {}) } });
             load(host, code);
             const context = host.captureContext();
-            host.restoreContext({ ...context, eip: CODE, fsBase: 0x70000, gsBase: 0x80000 });
+            host.restoreContext(Object.assign(context,
+                { eip: CODE, fsBase: 0x70000, gsBase: 0x80000 }));
             await translate(host);
             finish(host);
             const { block, layout, reg32, eip } = host.captureContext();

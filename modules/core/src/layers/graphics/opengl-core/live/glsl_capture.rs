@@ -18,7 +18,7 @@ use shader_language::wgsl::StageText;
 use shader_language::wgsl_passes::{leaves, vertex_registers, width};
 
 /// The scratch's name among the page's buffers, past any of the program's.
-pub const SCRATCH: u32 = 8192;
+pub const SCRATCH: u32 = named::OWN as u32;
 /// What a device binds at the least.
 pub const MOST_BYTES: u64 = 1 << 27;
 /// Vertices a workgroup runs.
