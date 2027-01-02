@@ -3537,7 +3537,11 @@ executors from the start Call of Duty 4's load showed no stop of 4.5 s but two o
 and several seconds of need were nearly all of it. Nine tenths were asked for at first, which no
 load comes to: of two threads that only compute, one stands for 0.77 to 0.82 of the time, the rest
 being the turns' own; then six, which one load of that game in six stayed under for two seconds.
-Warcraft 3, which one executor is enough for, comes to 0.35 at the most. *2026-12-24.*
+Warcraft 3, which one executor is enough for, comes to 0.35 at the most. One that opens as the program
+runs takes the code it ran lately before a thread is put on it, 2 s at most (`cpu.takeCode`). Doom 3's
+demo, its second opened at 52 s (by a need lowered for it), two runs each by turns, fake GPU, 4-core VM:
+the longest frame in the 10 s after 739 and 684 ms without, 320 and 267 with; threads let on it 0.9 and
+1.0 s later; the renderer 961 and 895 MB, and 950 and 920. *2026-12-24, 2027-01-02.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
