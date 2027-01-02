@@ -363,3 +363,12 @@ export const forwarded = (args, index, signed = false)=>{
  * @param {number} answer
  */
 export const answered = answer=>(answer >= 2 ** 32 ? answer : answer | 0);
+
+/**
+ * user32's call on a window's long of a pointer's size: a 64-bit process has it apart from the
+ * LONG one, which refuses the procedure, the instance and the parent there.
+ *
+ * @param {number | undefined} pointerSize @param {'Get' | 'Set'} verb @param {'A' | 'W'} width
+ */
+export const windowLongCall = (pointerSize, verb, width)=>
+    `${verb}WindowLong${pointerSize === 8 ? 'Ptr' : ''}${width}`;

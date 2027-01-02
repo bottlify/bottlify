@@ -6,7 +6,7 @@
 
 import { write } from '../../../system/layout.js';
 import { PROGRAM_WORD } from './structs.js';
-import { forwarded, lowDword, passedOn, wholeAddress } from '../common/pointers.js';
+import { forwarded, lowDword, passedOn, wholeAddress, windowLongCall } from '../common/pointers.js';
 
 /**
  * comctl32's window subclassing: SetWindowSubclass (#410),
@@ -87,6 +87,9 @@ export function createSubclassFunctions(host){
     /** comctl32's procedure, made once, the first time a window is subclassed. */
     let stub = 0;
 
+    const GET_LONG = windowLongCall(guest.pointerSize, 'Get', 'W');
+    const SET_LONG = windowLongCall(guest.pointerSize, 'Set', 'W');
+
     /** @param {string} name @param {number[]} args */
     const user32 = (name, args)=>host.user32?.(name)?.handler(args) ?? 0;
 
@@ -142,9 +145,9 @@ export function createSubclassFunctions(host){
         {
             return;
         }
-        if ((user32('GetWindowLongW', [hwnd, GWLP_WNDPROC]) >>> 0) === stub)
+        if (Number(user32(GET_LONG, [hwnd, GWLP_WNDPROC])) === stub)
         {
-            user32('SetWindowLongW', [hwnd, GWLP_WNDPROC, held.original]);
+            user32(SET_LONG, [hwnd, GWLP_WNDPROC, held.original]);
             property('RemovePropA', hwnd);
             windows.delete(hwnd);
         }
@@ -196,8 +199,8 @@ export function createSubclassFunctions(host){
                     stub ||= host.procedure('comctl32 subclass', dispatch);
                     held = {
                         chain: [], running: [],
-                        original: wholeAddress(user32('SetWindowLongW',
-                            [hwnd, GWLP_WNDPROC, stub])),
+                        original: wholeAddress(Number(user32(SET_LONG,
+                            [hwnd, GWLP_WNDPROC, stub]))),
                     };
                     windows.set(hwnd >>> 0, held);
                     property('SetPropA', hwnd, [1]);

@@ -128,6 +128,10 @@ const SWP_SHOWWINDOW = 0x0040;
 export function createFocusWindows({ user32, procedure, cover, states, currentThread, answering }){
     /** @param {string} name @param {number[]} args */
     const call = (name, args)=>user32(name)?.handler(args) ?? 0;
+    /** A window's procedure set or read: a 64-bit user32 has the calls of a pointer's size apart. */
+    const procedureLong = (/** @type {'Get' | 'Set'} */ verb, /** @type {number[]} */ args)=>
+        wholeAddress(Number(call(`${verb}WindowLong${user32('SetWindowLongPtrA') ? 'Ptr' : ''}A`,
+            args)));
     /**
      * `then` once `value` is there; when it waited, as the call of the thread
      * whose call it was, since a message the windows are sent then runs that
@@ -418,8 +422,7 @@ export function createFocusWindows({ user32, procedure, cover, states, currentTh
             entry = { original: 0, devices: new Set(), filtering: 0 };
             hooked.set(focus, entry);
             // Whole: a 64-bit image at its own base has its procedure past 4 GiB.
-            entry.original = wholeAddress(Number(
-                call('SetWindowLongA', [focus, GWLP_WNDPROC, stub])));
+            entry.original = procedureLong('Set', [focus, GWLP_WNDPROC, stub]);
         }
         return entry;
     };
@@ -437,10 +440,10 @@ export function createFocusWindows({ user32, procedure, cover, states, currentTh
             return;
         }
         // The program's procedure back, unless it set another meanwhile.
-        if (wholeAddress(Number(call('GetWindowLongA', [one.focus, GWLP_WNDPROC]))) === stub)
+        if (procedureLong('Get', [one.focus, GWLP_WNDPROC]) === stub)
         {
             hooked.delete(one.focus);
-            call('SetWindowLongA', [one.focus, GWLP_WNDPROC, entry.original]);
+            procedureLong('Set', [one.focus, GWLP_WNDPROC, entry.original]);
         }
         // DirectDraw remembers the procedure it found, and holds the window
         // again later without setting its own over the program's: the one it

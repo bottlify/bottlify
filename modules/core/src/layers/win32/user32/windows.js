@@ -643,6 +643,9 @@ const GWL_ID = -12;
 const GWL_STYLE = -16;
 const GWL_EXSTYLE = -20;
 const GWL_USERDATA = -21;
+/** Those a 64-bit process reads and sets by the LongPtr calls alone: each is a pointer's size. */
+const GWLP_ALONE = new Set([GWL_WNDPROC, GWL_HINSTANCE, GWL_HWNDPARENT]);
+const WINDOW_FIELDS = new Set([...GWLP_ALONE, GWL_ID, GWL_STYLE, GWL_EXSTYLE, GWL_USERDATA]);
 
 /** PeekMessage's wRemoveMsg is a flag word; PM_NOREMOVE is the absence of this. */
 const PM_REMOVE = 1;
@@ -697,6 +700,7 @@ const ERROR_NOACCESS = 998;
 /** Another thread's window, which only its own may destroy. */
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_INVALID_WINDOW_HANDLE = 1400;
+const ERROR_INVALID_INDEX = 1413;
 const ERROR_TLW_WITH_WSCHILD = 1406;
 
 /**
@@ -3769,6 +3773,24 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * Whether a window has a word of `size` bytes at an index, by a call that takes that size:
+     * in the bytes its class asked for, or of a field. ERROR_INVALID_INDEX where not.
+     *
+     * @param {any} record @param {number} index @param {2 | 4 | 8} size
+     */
+    const hasLong = (record, index, size)=>{
+        const at = index | 0;
+        const has = at >= 0 ? at + size <= record.extra.byteLength
+            : size === 2 ? at === GWL_USERDATA
+                : WINDOW_FIELDS.has(at) && (size === L.pointerSize || !GWLP_ALONE.has(at));
+        if (!has)
+        {
+            host.setLastError?.(ERROR_INVALID_INDEX);
+        }
+        return has;
+    };
+
+    /**
      * @param {any} record @param {number} index
      * @param {boolean} [unicode]  Read through GetWindowLongW.
      */
@@ -3848,8 +3870,8 @@ export function createWindowFunctions(host){
      */
     const changeWindowLongPtr = (hwnd, index, value, unicode)=>{
         const [low, high] = halvesOf(value);
-        const record = live(hwnd);
-        if (!record)
+        const record = windowNamed(hwnd);
+        if (!record || !hasLong(record, index, 8))
         {
             return 0n;
         }
@@ -9839,7 +9861,8 @@ export function createWindowFunctions(host){
             sig: 'LONG GetWindowLong(HWND hWnd, int nIndex)',
             handler: ([hwnd, index], text)=>{
                 const record = windowNamed(hwnd);
-                return record ? windowLong(record, index, text.wide) : 0;
+                return record && hasLong(record, index, 4)
+                    ? windowLong(record, index, text.wide) : 0;
             },
         },
 
@@ -9848,7 +9871,7 @@ export function createWindowFunctions(host){
             sig: 'LONG SetWindowLong(HWND hWnd, int nIndex, LONG dwNewLong)',
             handler: ([hwnd, index, value], text)=>{
                 const record = windowNamed(hwnd);
-                if (!record)
+                if (!record || !hasLong(record, index, 4))
                 {
                     return 0;
                 }
@@ -9866,8 +9889,9 @@ export function createWindowFunctions(host){
                 text: true,
                 sig: 'LONG_PTR GetWindowLongPtr(HWND hWnd, int nIndex)',
                 handler: ([hwnd, index], text)=>{
-                    const record = live(hwnd);
-                    return record ? windowLongPtr(record, index, text.wide) : 0n;
+                    const record = windowNamed(hwnd);
+                    return record && hasLong(record, index, 8)
+                        ? windowLongPtr(record, index, text.wide) : 0n;
                 },
             },
             SetWindowLongPtr: {
@@ -10093,9 +10117,8 @@ export function createWindowFunctions(host){
             handler: ([hwnd, index])=>{
                 const record = windowNamed(hwnd);
                 const at = index | 0;
-                return record && at >= 0 && at + 2 <= record.extra.byteLength
-                    ? record.extra.getUint16(at, true)
-                    : 0;
+                return !record || !hasLong(record, at, 2) ? 0
+                    : at < 0 ? record.userData & 0xffff : record.extra.getUint16(at, true);
             },
         },
 
@@ -10105,9 +10128,15 @@ export function createWindowFunctions(host){
             handler: ([hwnd, index, value])=>{
                 const record = windowNamed(hwnd);
                 const at = index | 0;
-                if (!record || at < 0 || at + 2 > record.extra.byteLength)
+                if (!record || !hasLong(record, at, 2))
                 {
                     return 0;
+                }
+                if (at < 0)
+                {
+                    const held = record.userData >>> 0;
+                    storeWindowLong(record, at, (held & 0xffff0000) | (value & 0xffff));
+                    return held & 0xffff;
                 }
                 const previous = record.extra.getUint16(at, true);
                 record.extra.setUint16(at, value & 0xffff, true);
