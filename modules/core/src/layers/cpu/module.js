@@ -2277,6 +2277,8 @@ export function createCpuModule(){
                 /** What the executors waited long for this thread to answer, by its trap or
                  * `Asked`; null where the process runs on this thread alone. */
                 awaitedAnswers: ()=>state.awaitedAnswers?.rows() ?? null,
+                /** Those of them that hold a frame, one by one. */
+                longAnswers: ()=>state.awaitedAnswers?.latest() ?? [],
                 /**
                  * Tells this executor's translator when another executor waits
                  * for this one's answer: it stops forming at the next region and
