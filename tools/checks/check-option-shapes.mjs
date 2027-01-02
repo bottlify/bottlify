@@ -117,9 +117,10 @@ const written = (shape, pad = '    ')=>Object.entries(shape).map(([key, kinds])=
     const quoted = (/** @type {string} */ text)=>`'${text}'`;
     return Array.isArray(kinds) ? `${pad}${key}: [${quoted(kinds[0])}, {\n${
         written(kinds[1], `${pad}    `)}${pad}}],\n`
-        // A long one goes on a line of its own.
+        // A long choice goes on in a second string.
         : pad.length + key.length + kinds.length + 5 <= 100 ? `${pad}${key}: ${quoted(kinds)},\n`
-            : `${pad}${key}:\n${pad}    ${quoted(kinds)},\n`;
+            : `${pad}${key}: ${quoted(kinds.slice(0, kinds.lastIndexOf('|', 70)))}\n${pad}    + ${
+                quoted(kinds.slice(kinds.lastIndexOf('|', 70)))},\n`;
 }).join('');
 
 /** The files as they should be, by path. @returns {Map<string, string>} */
