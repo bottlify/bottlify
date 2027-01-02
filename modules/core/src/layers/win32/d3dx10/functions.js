@@ -927,13 +927,12 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      * D3DCompile's work, as the library hands it to d3dcompiler_43: the source,
      * its name, defines, include handler, entry point, profile and flags, the
      * code and the messages. Asked of the D3DCompile this process finds, so the
-     * compiler is whichever the process has. With none to ask, the program is
-     * told the compile failed, with the reason in its error blob. A thread pump
-     * is not used: the compile is done by the time the call returns, its answer
-     * in pHResult as well.
+     * compiler is whichever the process has; with none, the error blob says so. A thread pump is
+     * not used: the compile is done by the time the call returns, its answer in pHResult as well.
+     *
+     * @param {number[]} args @param {any} [thread]  Whose call it answers, given past an await.
      */
-    const compile = async(/** @type {number[]} */ args)=>{
-        const thread = host.currentThread?.();
+    const compile = async(args, thread = host.currentThread?.())=>{
         const [data, size, file, defines, include, entryAt, profileAt, flags1, flags2, ,
             shaderOut, errorsOut, hrAt] = args.map(wholeAddress);
         const compiler = host.callGuest ? await host.compiler?.() ?? 0 : 0;
@@ -1060,7 +1059,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 + 'LPCSTR pFunctionName, LPCSTR pProfile, UINT Flags1, UINT Flags2, '
                 + 'ID3DX10ThreadPump*, ID3D10Blob **ppShader, ID3D10Blob **ppErrorMsgs, '
                 + 'HRESULT *pHResult)',
-            handler: compile,
+            handler: (/** @type {number[]} */ args)=>compile(args),
         },
         /**
          * The file read and compiled as CompileFromMemory compiles its bytes, the
@@ -1077,6 +1076,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 handler: async(/** @type {number[]} */ args)=>{
                     const [file, defines, include, entry, target, flags1, flags2, pump, shaderOut,
                         errorsOut, hrAt] = args.map(wholeAddress);
+                    const thread = host.currentThread?.();
                     if (shaderOut !== 0)
                     {
                         guest.setPtr(shaderOut, 0);
@@ -1108,7 +1108,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                         guest.writeAnsi(name, path, path.length * 2 + 1);
                         return await compile([source.at, source.size, name, defines,
                             files ? files.pointer : include, entry, target, flags1, flags2, pump,
-                            shaderOut, errorsOut, hrAt]);
+                            shaderOut, errorsOut, hrAt], thread);
                     }
                     finally
                     {
