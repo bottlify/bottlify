@@ -105,11 +105,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         const isDepth = format.startsWith('depth');
         // Whole depth copies use COPY_DST. Never upload depth24plus guest
         // bytes using writeTexture, which WebGPU does not permit.
-        let flags = TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_SRC | TextureUsage.COPY_DST;
-        if (usage & 3 || autoGen)
-        {
-            flags |= TextureUsage.RENDER_ATTACHMENT;
-        }
+        const flags = TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_SRC | TextureUsage.COPY_DST
+            | (usage & 3 || autoGen ? TextureUsage.RENDER_ATTACHMENT : 0);
         const image = { id, width, height, d, gpu: null, view: null, kind, levels, faces,
             gpuLevels, autoGen, mipFilter,
             usage, pool, fmt, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
@@ -188,10 +185,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     }
     /** @param {any} t @param {number} level @param {number} face */
     function checkLevel(t, level, face){
-        if (word(level) >= t.levels || word(face) >= t.faces)
-        {
-            invalid();
-        }
+        (word(level) >= t.levels || word(face) >= t.faces) && invalid();
     }
     /**
      * The queue's write goes ahead of every kept command, so an image one of
@@ -478,21 +472,17 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     }
     /** @param {any} t */
     function destroyTexture(t){
-        options.onScreen?.overwriting(t);
-        t.destroy();
+        if (!options.sharing?.leave(t))
+        {
+            options.onScreen?.overwriting(t);
+            t.destroy();
+        }
     }
     /** @param {any} t */
     function drop(t){
         if (!--t.refs)
         {
-            if (t.read === kept && t.gpu)
-            {
-                superseded.push(t.gpu);
-            }
-            else if (t.gpu)
-            {
-                destroyTexture(t.gpu);
-            }
+            t.gpu && (t.read === kept ? superseded.push(t.gpu) : destroyTexture(t.gpu));
             stats.liveImages--;
         }
     }
@@ -879,10 +869,25 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         /** @param {number} id */
         generateMipSubLevels(id){
             const t = get(id);
-            if (t.autoGen)
-            {
-                t.dirty = true;
-            }
+            t.dirty ||= t.autoGen;
+        },
+        /**
+         * One just made is drawn with as a share's from now on: with the texture another device
+         * gave the share, or its own, which the share is given.
+         *
+         * @param {number} id @param {any} share
+         */
+        share(id, share){
+            const t = images.get(id) ?? surfaces.get(id) ?? invalid();
+            t.flags |= TextureUsage.RENDER_ATTACHMENT;
+            t.gpu && destroyTexture(t.gpu);
+            t.gpu = share.texture;
+            t.gpu ? view(t) : allocate(t, 0);
+            options.sharing.use(share, t.gpu);
+            // What it holds is whoever's that writes it, and not this device's memory.
+            t.pending.fill(0);
+            t.dirty = false;
+            stats.shares = (stats.shares ?? 0) + 1;
         },
         /**
          * @param {number} id @param {number} w @param {number} h @param {number} levels
@@ -918,10 +923,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         /** @param {number} id */
         invalidatePlainSurface(id){
             const t = surfaces.get(id);
-            if (!t?.plain)
-            {
-                invalid();
-            }
+            t?.plain || invalid();
             t.pending[0] = 1;
         },
         /**

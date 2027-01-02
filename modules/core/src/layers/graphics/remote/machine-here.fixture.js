@@ -21,6 +21,7 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { bringPlayer as bringDirect3D, direct3dHere } from './direct3d-here.js';
 import { bringPlayer as bringDirect3D10, direct3d10Here } from './direct3d10-here.js';
+import { createShares } from '../internal/sharing.js';
 import { LOW_FRAMES } from './lending.js';
 import { createWriteStamps } from './write-stamps.js';
 
@@ -100,6 +101,15 @@ export function machineHere({ gpu, ramBytes = 4 << 20, base = FRAME, pointerSize
         closing(close);
         return root;
     };
+    // As `module.js` has them: what each root shares where it is played, and where it is recorded.
+    const shares = createShares(), sharesRecorded = createShares();
+    let sharers = 0;
+    /** @param {(play: any, services: any) => any} play @param {any} factory @param {any} services */
+    const sharer = (play, factory, services)=>{
+        const sharing = sharesRecorded.of(++sharers);
+        return rootOf(play((/** @type {any} */ recorded)=>factory({ ...recorded, sharing }),
+            { ...services, sharing: shares.of(sharers, services.backend) }));
+    };
     return {
         guest, ram, writing,
         watchWrites: stamps.watch,
@@ -119,17 +129,17 @@ export function machineHere({ gpu, ramBytes = 4 << 20, base = FRAME, pointerSize
         createDirect3D8: services=>rootOf(
             direct3dHere('d3d8', createDirect3D8, given(services), process)),
         /** @param {any} services */
-        createDirect3D9: services=>rootOf(
-            direct3dHere('d3d9', createDirect3D9, given(services), process)),
+        createDirect3D9: services=>sharer((factory, own)=>
+            direct3dHere('d3d9', factory, own, process), createDirect3D9, given(services)),
         /** @param {any} ddraw @param {any} services */
         createDirect3D7: (ddraw, services)=>rootOf(
             direct3dHere('d3d7', ()=>null, { ...given(services), ddraw }, process)),
         /** @param {any} options */
         createDirect3D10: options=>{
             const { allocate: take, ...rest } = given(options);
-            return rootOf(direct3d10Here(createDirect3D10, { ...rest, guest: { memory: guest,
-                allocate: take, free(){}, watchWrites: stamps.watch, ...options.guest } },
-            process));
+            return sharer((factory, own)=>direct3d10Here(factory, own, process), createDirect3D10,
+                { ...rest, guest: { memory: guest, allocate: take, free(){},
+                    watchWrites: stamps.watch, ...options.guest } });
         },
     };
 }

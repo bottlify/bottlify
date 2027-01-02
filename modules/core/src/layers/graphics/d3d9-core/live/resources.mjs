@@ -978,7 +978,9 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 Math.floor(place / container.levels), parts[k], moves[k], guest, scratch);
         }
     }
-    device.drawnBy = { takeFrom };
+    device.drawnBy = { takeFrom,
+        /** @param {any} owner @param {any} share */
+        share: (owner, share)=>probe.share(identify(owner), share) };
     return { identify, sweep, readTexture, reset, rotate,
         resolve: (id = 0)=>byId?.get(id),
         close(){
