@@ -16,6 +16,7 @@ import { random } from '../../../../../cork/src/testing/sequences.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { D3DRS } from '../d3d9/constants.js';
 import { commandSlot } from '../d3d9/commands.js';
+import { spentLine } from './adapter.mjs';
 import { createHere } from './live/twin.fixture.mjs';
 
 const word = new DataView(new ArrayBuffer(4));
@@ -211,5 +212,36 @@ test('a depth bias is a pipeline by the steps it comes to, whichever number says
     }
     assert.deepEqual([drawn(-3 * STEP), drawn(-3.2 * STEP), drawn(-4 * STEP)], [[-3], [], [-4]]);
     assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+});
+
+test('the report says which pipelines were asked for last, of what and at which frame', ()=>{
+    const { probe, play } = device();
+    const lately = ()=>/pipelines lately: ([^;]*)/.exec(spentLine())?.[1].split(', ') ?? [];
+    /** @param {number} cull @param {boolean} shaded */
+    const drawn = (cull, shaded)=>play([record('BeginScene'), record('SetRenderTarget', 0, 1),
+        record('SetTexture', 0, TEXTURES[0]), record('SetStreamSource', 0, BUFFER, 0, 20),
+        ...shaded ? [record('SetVertexDeclaration', LAYOUT), record('SetVertexShader', VS),
+            record('SetPixelShader', PS)] : [record('SetFVF', 0x102)],
+        state(D3DRS.CULLMODE, cull), record('DrawPrimitive', 5, 0, 2), record('EndScene')]);
+    drawn(1, false);
+    drawn(1, true);
+    const shown = Number(/a frame shown (\d+)/.exec(spentLine())?.[1] ?? 0);
+    assert.match(lately().at(-2) ?? '', new RegExp(`^textured with \\w+ and 2 modules at frame ${
+        shown}$`));
+    // A shader of the program's is said by what names its bytecode, in any run and build.
+    const both = `^[\\da-f]{16}-\\w+ with [\\da-f]{16}-\\w+ and`;
+    assert.match(lately().at(-1) ?? '', new RegExp(`${both} 2 modules at frame ${shown}$`));
+    drawn(2, true);
+    assert.match(lately().at(-1) ?? '', new RegExp(`${both} 0 modules at frame ${shown}$`));
+    const before = lately();
+    drawn(2, true);
+    assert.deepEqual(lately(), before, 'what was there is not said');
+    for (const blend of [1, 2, 3, 4, 5, 6, 7, 8, 9])
+    {
+        play([state(D3DRS.ALPHABLENDENABLE, 1), state(D3DRS.SRCBLEND, blend)]);
+        drawn(2, true);
+    }
+    assert.equal(lately().length, 10);
     probe.destroy();
 });
