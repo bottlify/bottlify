@@ -344,6 +344,17 @@ the price of 35.1 MB of wasm let go of: 66 MB of malloc (1.9 a byte), 1 MB of ma
 
 From `node tools/run/jsc-owners.mjs --bun <bun 1.5.0 from npm> --bundle doom3 --calls 340000 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo as its level begins, on 22530b96b with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-24 (the checkout's path shortened)`. Three readings at one place of the program. From `as it stopped` to `collected` is garbage; from there to `its modules let go of` is what the translated code cost, which the last line gives a byte of wasm. The parts of a reading add up to what is resident. `alive` far over `held` is modules a relink replaced and nothing collected. Extra is what JavaScriptCore counts as alive outside its heap and puts its collections off by: twice the bottle at rest, and once more for every older length of it something still holds. Two arms are compared at the same --calls, never at the same second; one run differs from the next by some 50 MB. No page, no network and no GPU are in it, and Linux is not macOS.
 
+### What does a WebKit, a Safari on a Mac too, hold of wasm: code that better code took the place of while a thread sleeps, and a record for each constant?
+
+[`run/replaced-code.mjs`](run/replaced-code.mjs): `node tools/run/replaced-code.mjs [code | records] [--runs 1] | --serve [--port 8123]`
+
+```
+machine code at the end, MB: 0.2 alone, 8.7 beside: replaced code is kept while a thread sleeps
+private memory at the end, MB: 54.0 locals, 94.3 constants: a constant has a record
+```
+
+From ``node tools/run/replaced-code.mjs code`, then `records`, in WebKitGTK 2.52.6 on Linux`. 48 modules of 10 functions, 8 MB of first code, each let go of. Alone, all of it is freed. With one worker asleep in Atomics.wait it stays: no thread of a page may go without a collection of its own. The second page holds two modules of one length, 8 million instructions each: 38 MB apart are five bytes a constant, and none is an engine that keeps no record of it.
+
 ### How much memory does a program's tab take in WebKit, Safari's engine, without a Mac: over time, of what, and whose JavaScript heap grows?
 
 [`run/webkit.mjs`](run/webkit.mjs): `node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5] [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json] [--browser webkit|chrome] [--stands S] [--simd-interpreted]`
@@ -371,6 +382,38 @@ no losses
 ```
 
 From `node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --gc, Doom 3's demo in its first level, a bottle of 512 MB, WebKitGTK 2.52.6, the minified dist of 549f04d74 with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-25; the page answered after the tool had stopped waiting for its wasm, which it now waits longer for`. Until 2026-12-25 every run had the SIMD interpreter on, now --simd-interpreted: figures from before are to be compared with runs that ask for it. The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. A byte of wasm held costs the tab some 3.9 in a game (webkit-holds.mjs), 2.6 compiled and never run, 7.5 where all of it is hot. The program's memory is told apart: a page of zeros in it costs what any page does, and WebKit writes them itself over all that a memory grows by. With --gc a heap is a thread: the log has a line for a collection that was, none for one that does not come, so what was made since the last is in neither figure: the engine puts a collection off by the length of every buffer alive. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, a disk's speed (its files are the tool's, hundreds of times slower than Chrome's own), and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside.
+
+### What does each thread of a program's tab in WebKit do, by time: translated code by its tier, the interpreter, a function of ours, and what of the engine runs under that function?
+
+[`run/webkit-samples.mjs`](run/webkit-samples.mjs): `node tools/run/webkit-samples.mjs <program.exe | bundle-id> --symbols DIR [--seconds 60] [--windows 20-30,45-60] [--from r3ee0000-r4300000 --for 11.5] [--under NAME] [--args '...'] [--dist DIR] [--memory MB] [--top 15] [--times 50] [--threads 3]`
+
+```
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15
+from 15.4 to 26.9 s, a sample each 20 ms
+thread 32764: 474 samples
+    165  34.8 %  translated code, OMG
+    141  29.7 %  our JavaScript
+     71  15.0 %  the interpreter
+     50  10.5 %  translated code, BBQ
+     26   5.5 %  other wasm: .wasm-function[]
+     11   2.3 %  the engine alone
+     10   2.1 %  other wasm: .wasm-function[r*-copies]
+ our functions:
+     11   2.3 %  enterAbove#Byr8nS
+      9   1.9 %  ask#CgKePR
+      9   1.9 %  entryOf#A0BsL2
+      5   1.1 %  halveCounts#ElaGvc
+      4   0.8 %  crc32#AAZ2v7
+      4   0.8 %  run#Cw5xlt
+      4   0.8 %  applyBuilt#BXaboJ
+      3   0.6 %  (no name)#BOHPoc
+ under runSlice:
+      1   0.2 %  InlineCache: get_by_id_slow > operationGetByIdGaveUp (JITOperations.cpp:520) > get (JSCJSValueInlines.h:357) > getPropertySlot (JSCJS
+      1   0.2 %  InlineCache: get_by_id_slow > operationGetByIdGaveUp (JITOperations.cpp:520) > get (JSCJSValueInlines.h:357) > getPropertySlot (JSCJS
+no losses
+```
+
+From `node tools/run/webkit-samples.mjs doom3 --symbols DIR --seconds 35 --from r3ee0000-r4300000 --for 11.5 --under runSlice --top 8 --threads 1 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' on a build with names of dev ddb230591, Cellar ea3a2026, WebKitGTK 2.52.6, 4 cores, 2026-12-25; lines cut at 150`. A sample is a thread that ran or was ready to: 575 samples is a full core for these 11.5 s, and what is missing slept. The share of a function is its own time with the engine's under it, not its callees'; one the compiler took into a caller wears the caller's name, as performance.now() did under runSlice. `under` gives the engine's stack from our function down: get_by_id_slow there is a property lookup whose cache gave up, WasmThunk is only the way into wasm. A few samples show that a thing is there, not how long it takes.
 
 ### Whose is the memory of a program's tab in WebKit, by the function that asked for it: our JavaScript, its compilers, wasm's records, machine code?
 
@@ -467,7 +510,7 @@ machine code: 182.7 MB
 no losses
 ```
 
-From `node tools/run/webkit-holds.mjs doom3 --symbols DIR --seconds 180 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --places 1, the run of webkit.mjs's sample again, 2026-12-25`. Rows are what was asked for and is held at one moment, the process standing still; the first line's exact count checks the estimate, small pieces being drawn. The system's malloc keeps about as much again for itself, which is not in the table and not Safari's; the run goes slower for it, so compare tables with tables, never with webkit.mjs's megabytes. `a compile's own` holds much that stays after the compile (stack maps, exits): the allocation is told by who made it, not by who keeps it. The heap's cells are blocks, live cells and dead alike. Of the array buffers some are the stand-in card's. Two runs reach different places of the program: set the frames beside.
+From `node tools/run/webkit-holds.mjs doom3 --symbols DIR --seconds 180 --dist <549f04d74's> --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --places 1, the run of webkit.mjs's sample again, 2026-12-25`. Rows are what was asked for and is held at one moment, the process standing still; the first line's exact count checks the estimate, small pieces being drawn. The system's malloc keeps about as much again for itself, which is not in the table and not Safari's; the run goes slower for it, so compare tables with tables, never with webkit.mjs's megabytes. `a compile's own` holds much that stays after the compile (stack maps, exits): the allocation is told by who made it, not by who keeps it. The heap's cells are blocks, live cells and dead alike. A thread is the one that asked, not the one it serves: what the compilers' threads hold is of a worker's code. The pool of machine code is told by its resident pages, beside the pieces in it. Of the array buffers some are the stand-in card's. Two runs reach different places of the program: set the frames beside.
 
 ### What garbage does our JavaScript make in WebKit, by thread and by the place in our code that makes it, over a stretch of a run?
 
