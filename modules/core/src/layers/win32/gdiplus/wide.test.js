@@ -14,7 +14,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { encoders } from './codecs.js';
-import { encodeBmp, encodePng as savePng, encodedFile } from '../windowscodecs/encode.js';
+import { bmpEncoding, encodedFile } from '../windowscodecs/encode.js';
+import { pngEncoding } from '../windowscodecs/png.js';
 import { jpegEncoding } from '../windowscodecs/jpeg.js';
 import { testRun } from '../../log/testing.fixture.js';
 import { gdiplusMachine } from './machine.fixture.js';
@@ -322,8 +323,9 @@ test('SaveImageToStream fills one high guest block across the 64 KiB boundary', 
         const width = 20000;
         const row = Uint8Array.from({ length: width * 4 }, (_, i)=>i * 13);
         const source = { width, height: 1, bpp: 32, rows: [row], palette: [], alpha: true };
-        const file = codec.name === 'Bmp' ? encodeBmp(source) : codec.name === 'Png'
-            ? savePng(source) : encodedFile(jpegEncoding(source, testRun, { quality: 0.75 }));
+        const file = encodedFile(codec.name === 'Bmp' ? bmpEncoding(source)
+            : codec.name === 'Png' ? pngEncoding(source, testRun)
+                : jpegEncoding(source, testRun, { quality: 0.75 }));
         const write = HIGH + 0x9000;
         let calls = 0;
         /** @type {number[]} */

@@ -2662,14 +2662,15 @@ XP's own documentation of the time described them as the versions they name. Win
 ask. OS_HOME is always no, OS_WIN2000PRO answers as OS_PROFESSIONAL, which the documentation
 sends it to. *2026-11-17.*
 
-**A263. GDI+ and WIC write BMP, PNG and JPEG, a PNG's data in stored deflate blocks.**
+**A263. GDI+ and WIC write BMP, PNG and JPEG, not with the bytes of Windows' own encoders.**
 GDI+ lists BMP, JPEG, GIF, TIFF and PNG encoders. The engine writes three of them, one code for
-GDI+ and WIC (`windowscodecs/encode.js`, `jpeg.js`): GdipGetImageEncoders lists those, and a save
-asked of GIF or TIFF is UnknownImageFormat, as for an encoder GDI+ does not have. A PNG's IDAT is
-stored, not compressed: a valid file every reader opens, larger than Windows' own. BMP keeps an
+GDI+ and WIC (`windowscodecs/encode.js`, `png.js`, `jpeg.js`): GdipGetImageEncoders lists those, and a save
+asked of GIF or TIFF is UnknownImageFormat, as for an encoder GDI+ does not have. A PNG's rows
+are filtered and compressed by our own deflate, which looks for a repeat in four places: within a
+tenth of zlib's usual size, for two fifths of the time that looking in 24 takes. BMP keeps an
 indexed, 24 or 32-bit image's depth and writes the rest as 32 bits. A JPEG is baseline with T.81's
-example tables, so its bytes are not those Windows' encoder makes. *2026-11-17, JPEG and WIC
-2027-01-02.*
+example tables, so its bytes are not those Windows' encoder makes. *2026-11-17, JPEG, WIC
+and the compression 2027-01-02.*
 
 **A264. Temporary: DirectSound's standard effects keep their parameters and pass the sound through
 unchanged.** SetFX makes each effect a buffer names through COM, gives it the buffer's format in

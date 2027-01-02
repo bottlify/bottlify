@@ -29,7 +29,8 @@ import {
     writeCodecInfos,
     formatOfContainer, gifTiming,
 } from './codecs.js';
-import { bmpEncoding, encodedFile, pngEncoding } from '../windowscodecs/encode.js';
+import { bmpEncoding, encodedFile } from '../windowscodecs/encode.js';
+import { pngEncoding } from '../windowscodecs/png.js';
 import { jpegEncoding } from '../windowscodecs/jpeg.js';
 import { writePacked } from '../common/packed.js';
 import { MADE_BYTES, guestFields } from '../../../system/port.js';
@@ -1104,7 +1105,8 @@ export function createImageFunctions(kit, host){
             : bgraRows(image, 0, image.width);
         const encodable = { width: image.width, height: image.height, bpp, rows,
             palette: image.palette.entries, alpha };
-        return codec.name === 'Bmp' ? bmpEncoding(encodable) : pngEncoding(encodable);
+        return codec.name === 'Bmp' ? bmpEncoding(encodable)
+            : pngEncoding(encodable, guest.run);
     };
 
     /**

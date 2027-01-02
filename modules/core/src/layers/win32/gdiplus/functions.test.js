@@ -18,10 +18,12 @@ import { createGdiplusFunctions } from './functions.js';
 import { encodePng } from '../user32/png.fixture.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
 import { encoders } from './codecs.js';
-import { encodeBmp, encodePng as savePng } from '../windowscodecs/encode.js';
+import { encodeBmp, encodedFile } from '../windowscodecs/encode.js';
+import { pngEncoding } from '../windowscodecs/png.js';
+import { pngParts, unfiltered } from '../windowscodecs/png.fixture.js';
+import { testRun } from '../../log/testing.fixture.js';
 import { inflateSync } from 'node:zlib';
 import { MADE_BYTES } from '../../../system/port.js';
-import { crc32 } from '../../../system/hash.js';
 import { parseGuid } from '../../../system/guid.js';
 import { fontWithNames } from '../gdi32/faces.test.js';
 import { NO_ROOM, withFile } from '../kernel32/vfs.js';
@@ -627,56 +629,36 @@ test('RotateFlip releases an unpublished destination on a failed source read', (
     assert.deepEqual(freed, [0x10000]);
 });
 
-/** @param {Uint8Array} png */
-function pngChunks(png){
-    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
-    /** @type {Record<string, Uint8Array>} */
-    const chunks = {};
-    let at = 8;
-    while (at < png.length)
-    {
-        const end = at + 8 + view.getUint32(at);
-        const type = String.fromCharCode(...png.subarray(at + 4, at + 8));
-        assert.equal(view.getUint32(end), crc32(png.subarray(at + 4, end)), type);
-        chunks[type] = png.subarray(at + 8, end);
-        at = end + 4;
-    }
-    assert.equal(at, png.length);
-    return chunks;
-}
-
-test('PNG crosses a stored block mid-pixel and borrows just one row at a time', ()=>{
+test('PNG borrows just one row at a time', ()=>{
     const width = 21845;
     const row = new Uint8Array(width * 3);
-    const png = savePng({ width, height: 2, bpp: 24, alpha: false, palette: [], rows: y=>{
-        for (let x = 0; x < width; x++)
-        {
-            row[x * 3] = y + 1;
-            row[x * 3 + 1] = 2;
-            row[x * 3 + 2] = x;
-        }
-        return row;
-    } });
-    const data = inflateSync(pngChunks(png).IDAT);
-    assert.equal(data.length, 131072);
+    const png = encodedFile(pngEncoding({ width, height: 2, bpp: 24, alpha: false, palette: [],
+        rows: y=>{
+            for (let x = 0; x < width; x++)
+            {
+                row[x * 3] = y + 1;
+                row[x * 3 + 1] = 2;
+                row[x * 3 + 2] = x;
+            }
+            return row;
+        } }, testRun));
+    const data = unfiltered(inflateSync(pngParts(png).IDAT), width * 3, 3);
     for (let y = 0; y < 2; y++)
     {
-        const at = y * 65536;
-        assert.equal(data[at], 0);
-        assert.deepEqual([...data.subarray(at + 1, at + 4)], [0, 2, y + 1]);
-        assert.deepEqual([...data.subarray(at + 65533, at + 65536)], [84, 2, y + 1]);
+        const at = y * 65535;
+        assert.deepEqual([...data.subarray(at, at + 3)], [0, 2, y + 1]);
+        assert.deepEqual([...data.subarray(at + 65532, at + 65535)], [84, 2, y + 1]);
     }
 });
 
-test('indexed PNG preserves transparency and an exact final deflate block', ()=>{
+test('indexed PNG preserves transparency', ()=>{
     const row = new Uint8Array(65534);
     row[65533] = 1;
-    const png = savePng({ width: row.length, height: 1, bpp: 8, rows: [row],
-        palette: [0xff123456, 0x00887766], alpha: false });
-    const chunks = pngChunks(png);
+    const png = encodedFile(pngEncoding({ width: row.length, height: 1, bpp: 8, rows: [row],
+        palette: [0xff123456, 0x00887766], alpha: false }, testRun));
+    const chunks = pngParts(png);
     assert.deepEqual([...chunks.PLTE], [18, 52, 86, 136, 119, 102]);
     assert.deepEqual([...chunks.tRNS], [255, 0]);
-    assert.equal(chunks.IDAT.length, 65535 + 11);
     assert.equal(inflateSync(chunks.IDAT)[65534], 1);
 });
 
@@ -699,8 +681,8 @@ test('GDI+ saves a negative-stride PARGB image to BMP and PNG without retaining 
     }
     assert.deepEqual([...files[0].subarray(54)], [0, 0, 255, 255, 255, 0, 0, 128]);
     const png = encoders().findIndex(({ mime })=>mime === 'image/png');
-    assert.deepEqual([...inflateSync(pngChunks(files[png]).IDAT)],
-        [0, 0, 0, 255, 128, 0, 255, 0, 0, 255]);
+    assert.deepEqual([...unfiltered(inflateSync(pngParts(files[png]).IDAT), 4, 4)],
+        [0, 0, 255, 128, 255, 0, 0, 255]);
 });
 
 test('a JPEG is saved at the quality the encoder\'s parameters say, 75 without', ()=>{

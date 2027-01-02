@@ -2137,6 +2137,7 @@
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/windowscodecs/encode.js": {
+   "block copied (.slice)": 1,
    "block into block (.set)": 1
   },
   "src/layers/win32/windowscodecs/encoders.js": {
@@ -2156,6 +2157,9 @@
   "src/layers/win32/windowscodecs/objects.js": {
    "guest -> host, string": 3,
    "host -> guest (writeMemory)": 3
+  },
+  "src/layers/win32/windowscodecs/png.js": {
+   "block into block (.set)": 2
   },
   "src/layers/win32/windowscodecs/reference/codecs.js": {
    "block into block (.set)": 1
