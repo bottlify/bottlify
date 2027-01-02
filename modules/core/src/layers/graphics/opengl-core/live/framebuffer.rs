@@ -100,6 +100,12 @@ pub extern "C" fn read_drawable_size(s: &mut State, width: u32, height: u32) {
     s[READ_W] = width;
     s[READ_H] = height;
 }
+pub fn double(s: &State) -> u32 { s[DOUBLE] }
+/// Whether the window's front buffer is read, and not the one drawn into.
+#[no_mangle]
+pub extern "C" fn reads_front(s: &State) -> bool {
+    s[DOUBLE] != 0 && matches!(s[WINDOW_READ], 0x400 | 0x404 | 0x406 | 0x408)
+}
 pub fn offscreen(s: &State) -> bool {
     s[DRAW] != 0
 }
