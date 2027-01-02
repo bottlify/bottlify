@@ -88,7 +88,7 @@ for (const name of ['archive', 'archive64', HIGH])
                         assert.equal(said.opened, 3000);
                         wrong.push(said.wrong);
                     }
-                    assert.ok(wrong.toSorted((a, b)=>a - b)[1] <= 150,
+                    assert.ok(wrong.sort((a, b)=>a - b)[1] <= 150,
                         `${wrong} of 3000 read another entry's header`);
                 });
             // On several processors some are lost to the program's own race, as natively.
