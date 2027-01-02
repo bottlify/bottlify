@@ -184,6 +184,8 @@ const TICKS_PER_SECOND = 10_000_000;
  * @property {number} film             Which clip this is, so that whoever plays
  *                                     the sound can tell one from the next.
  * @property {number} shown            Frames handed over so far: the film's position.
+ * @property {boolean} cued             Its first frame stands on the screen, not counted as
+ *           shown yet: the film is paused at its start.
  * @property {boolean} pictureDone     Whether the picture has said `end`.
  * @property {boolean} soundDone       Whether the sound has said `end`.
  * @property {number} soundMs
@@ -281,6 +283,7 @@ function newGraphState(){
         path: '',
         film: 0,
         shown: 0,
+        cued: false,
         pictureDone: false,
         soundDone: false,
         soundMs: 0,
@@ -733,6 +736,7 @@ function createQuartz(host, base){
     const fromStart = graph=>{
         graph.film = ++films;
         graph.shown = 0;
+        graph.cued = false;
         graph.pictureDone = false;
         graph.soundDone = false;
         graph.soundMs = 0;
@@ -852,6 +856,64 @@ function createQuartz(host, base){
         playing.size === 0 ? null : playFilms(nowMs, soundOwedMs, play));
 
     /**
+     * What a tick hands over of a film.
+     *
+     * @param {FilterGraphState} graph @param {VideoClip} clip
+     * @param {Uint8Array | null} frame @param {Int16Array[]} audio
+     */
+    const pictureOf = (graph, clip, frame, audio)=>{
+        return {
+            hwnd: graph.window.Owner,
+            width: clip.width,
+            height: clip.height,
+            // Where the program laid the video window out in its
+            // owner, and whether it is showing at all: the picture
+            // belongs there, not over the whole screen.
+            window: {
+                left: graph.window.Left | 0,
+                top: graph.window.Top | 0,
+                width: graph.window.Width | 0,
+                height: graph.window.Height | 0,
+                visible: graph.window.Visible !== OAFALSE,
+                // Full-screen mode covers the screen whatever the
+                // rectangle says, which is left as it was for after.
+                fullScreen: graph.window.FullScreenMode !== OAFALSE,
+            },
+            bgra: frame,
+            audio,
+            // Where this frame sits in the film, so that whoever plays
+            // the sound can say how far apart the two have got.
+            positionMs: graph.shown * 1000 / clip.fps,
+            // Which film it belongs to: the sound of the last one is
+            // not played over this one, and the clock the picture
+            // follows starts again at zero.
+            film: graph.film,
+            // The film's own rate, which is its own and not the
+            // device's: whoever plays it has to open a track for it
+            // rather than assume the mixer's.
+            sampleRate: clip.sampleRate,
+            channels: clip.channels,
+        };
+    };
+
+    /**
+     * The first frame of a film paused at its start, which stands there until it is run. It is
+     * in the playing set for as long as its bytes are on their way, and no longer.
+     *
+     * @param {FilterGraphState} graph @param {VideoClip} clip
+     */
+    const cue = (graph, clip)=>{
+        const what = clip.decode();
+        if (what === 'wait')
+        {
+            return null;
+        }
+        playing.delete(graph);
+        graph.cued = what === 'frame';
+        return graph.cued ? pictureOf(graph, clip, clip.frame(), []) : null;
+    };
+
+    /**
      * `tick` where a film plays. Apart from it, as its closures hold what it is given and that
      * costs a context at every call: asked at every turn, and most programs play no film.
      *
@@ -875,6 +937,11 @@ function createQuartz(host, base){
             if (!clip)
             {
                 playing.delete(graph);
+                continue;
+            }
+            if (!source && graph.state === STATE_PAUSED)
+            {
+                shown = cue(graph, clip) ?? shown;
                 continue;
             }
             if (graph.stopWhen?.() === true)
@@ -982,6 +1049,12 @@ function createQuartz(host, base){
             {
                 while (!graph.pictureDone && graph.shown < want && decoded < FRAMES_PER_TICK)
                 {
+                    if (graph.cued)
+                    {
+                        graph.cued = false;
+                        graph.shown++;
+                        continue;
+                    }
                     const what = clip.decode();
                     if (what === 'wait')
                     {
@@ -1013,41 +1086,20 @@ function createQuartz(host, base){
             }
             if (frame || sent || audio.length > 0)
             {
-                shown = {
-                    hwnd: graph.window.Owner,
-                    width: clip.width,
-                    height: clip.height,
-                    // Where the program laid the video window out in its
-                    // owner, and whether it is showing at all: the picture
-                    // belongs there, not over the whole screen.
-                    window: {
-                        left: graph.window.Left | 0,
-                        top: graph.window.Top | 0,
-                        width: graph.window.Width | 0,
-                        height: graph.window.Height | 0,
-                        visible: graph.window.Visible !== OAFALSE,
-                        // Full-screen mode covers the screen whatever the
-                        // rectangle says, which is left as it was for after.
-                        fullScreen: graph.window.FullScreenMode !== OAFALSE,
-                    },
-                    bgra: frame,
-                    audio,
-                    // Where this frame sits in the film, so that whoever plays
-                    // the sound can say how far apart the two have got.
-                    positionMs: graph.shown * 1000 / clip.fps,
-                    // Which film it belongs to: the sound of the last one is
-                    // not played over this one, and the clock the picture
-                    // follows starts again at zero.
-                    film: graph.film,
-                    // The film's own rate, which is its own and not the
-                    // device's: whoever plays it has to open a track for it
-                    // rather than assume the mixer's.
-                    sampleRate: clip.sampleRate,
-                    channels: clip.channels,
-                };
+                shown = pictureOf(graph, clip, frame, audio);
             }
         }
         return shown;
+    };
+
+    /** A paused film stands still, with its first frame where it has shown none.
+     * @param {FilterGraphState} graph */
+    const hold = graph=>{
+        playing.delete(graph);
+        if (graph.clip?.hasVideo && graph.shown === 0 && !graph.cued && !graph.finished)
+        {
+            playing.add(graph);
+        }
     };
 
     /**
@@ -1106,6 +1158,10 @@ function createQuartz(host, base){
             if (graph.state === STATE_RUNNING)
             {
                 playing.add(graph);
+            }
+            else if (graph.state === STATE_PAUSED && !source)
+            {
+                hold(graph);
             }
             return S_OK;
         };
@@ -1443,7 +1499,8 @@ function createQuartz(host, base){
          * HRESULT Pause(void)
          *
          * Taken out of the playing set rather than flagged: what stops is the
-         * clock, and the frames already decoded stay where they are.
+         * clock, and the frames already decoded stay where they are. A film
+         * nothing was shown of yet shows its first.
          */
         Pause: graph=>{
             if (streaming && graph.filters.length > 0)
@@ -1452,7 +1509,7 @@ function createQuartz(host, base){
             }
             graph.state = STATE_PAUSED;
             autoShow(graph);
-            playing.delete(graph);
+            hold(graph);
             return S_OK;
         },
 

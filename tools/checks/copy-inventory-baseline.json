@@ -1873,7 +1873,7 @@
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/quartz/graph.js": {
-   "guest -> host, string": 4,
+   "guest -> host, string": 3,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/quartz/mapper.js": {

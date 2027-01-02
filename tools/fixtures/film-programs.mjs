@@ -117,7 +117,8 @@ const highHalf = value=>new DataView(new Float64Array([value]).buffer).getInt32(
 
 /**
  * @typedef {Object} Scene  what a program does with its film once it runs
- * @property {(number | 'end')} until  the seconds to play, or to EC_COMPLETE
+ * @property {(number | 'end')} until  the seconds to play, or to EC_COMPLETE;
+ *     0: it is paused and never run
  * @property {boolean} [again]  once played out, sent back to its start and played `until` there
  * @property {number} [moveAt]  the seconds at which the picture is moved
  *
@@ -204,7 +205,7 @@ function filmProgram(bits, { until, again, moveAt }){
             video('put_Owner', { of: 'window' });
             video('put_WindowStyle', WS_CHILD_VISIBLE);
             lay(PLACE);
-            ask('control', RUN);
+            until !== 0 && ask('control', RUN);
             if (moveAt !== undefined)
             {
                 playedTo(moveAt);
@@ -223,7 +224,7 @@ function filmProgram(bits, { until, again, moveAt }){
             }
             if (until !== 'end')
             {
-                playedTo(until);
+                until !== 0 && playedTo(until);
                 ask('control', PAUSE);
                 ask('control', GET_STATE, INFINITE, p.at('asked'));
                 expect(p.at('asked'), STATE_PAUSED);
@@ -265,14 +266,16 @@ const both = (place, part, scene)=>/** @type {const} */ ([32, 64]).map(bits=>({
     program: ()=>filmProgram(bits, scene), samples: samplesAt(place, PARTS[part].rgb),
     files: ()=>({ 'film.avi': film() }), says: THERE, needs: 'vendor/video-decoder.wasm' }));
 
+const [cued32, cued64] = both(PLACE, 0, { until: 0 });
 const [first32, first64] = both(PLACE, 0, { until: 0.05 });
 const [paused32, paused64] = both(PLACE, 1, { until: 1.5 });
 const [again32, again64] = both(PLACE, 1, { until: 1.5, again: true });
 const [ended32, ended64] = both(MOVED, 2, { until: 'end', moveAt: 2.1 });
 
-/** Paused at its first picture, in its middle, and there once played again from its end; played
- * out, moved on the way. */
+/** Paused before it is run, at its first picture, in its middle, and there once played again
+ * from its end; played out, moved on the way. */
 export const FILM_STILL = {
+    'film-cued': cued32, 'film-cued-64': cued64,
     'film-first': first32, 'film-first-64': first64,
     'film-paused': paused32, 'film-paused-64': paused64,
     'film-again': again32, 'film-again-64': again64,

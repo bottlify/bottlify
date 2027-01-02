@@ -1058,8 +1058,60 @@ test('a paused or stopped film sent to its start stays so until it is run', ()=>
         assert.equal(position(), 0, halt);
         call(object, IID_IMEDIA_CONTROL, 'Run');
         tick(10000);
-        assert.equal(tick(10100)?.bgra?.[0], 1, halt);
+        // Paused, its first picture stands already.
+        assert.equal(tick(10100)?.bgra?.[0], halt === 'Pause' ? undefined : 1, halt);
+        assert.equal(tick(10200)?.bgra?.[0], 2, halt);
     }
+});
+
+test('a film paused before it is run shows its first picture and no more, and plays on', ()=>{
+    const plain = rendered();
+    const cued = rendered();
+    call(cued.object, IID_IMEDIA_CONTROL, 'Pause');
+    const first = cued.tick(0);
+    assert.equal(first?.bgra?.[0], 1);
+    assert.deepEqual([first?.positionMs, first?.audio.length], [0, 0], 'nothing has passed');
+    assert.equal(cued.tick(5000), null);
+    assert.equal(cued.position(), 0);
+    /** @param {ReturnType<typeof rendered>} made */
+    const played = made=>{
+        call(made.object, IID_IMEDIA_CONTROL, 'Run');
+        return [0, 100, 200, 300, 400].map(at=>{
+            const shown = made.tick(10_000 + at);
+            return [shown?.bgra?.[0], made.position(), soundMs(shown?.audio ?? []), made.event()];
+        });
+    };
+    const [expected, got] = [played(plain), played(cued)];
+    // The picture that stands already is not sent again; all else is as without the pause.
+    expected[1][0] = undefined;
+    assert.deepEqual(got, expected);
+});
+
+test('a first picture still on its way is shown once it comes, unless the film is stopped', ()=>{
+    for (const stopped of [false, true])
+    {
+        const { object, tick, clips } = rendered();
+        const { decode } = clips[0];
+        clips[0].decode = ()=>/** @type {any} */ ('wait');
+        call(object, IID_IMEDIA_CONTROL, 'Pause');
+        assert.equal(tick(0), null);
+        stopped && call(object, IID_IMEDIA_CONTROL, 'Stop');
+        clips[0].decode = decode;
+        assert.equal(tick(100)?.bgra?.[0], stopped ? undefined : 1);
+    }
+});
+
+test('a paused film sent back to its start shows its first picture', ()=>{
+    const made = rendered();
+    const { object, tick } = made;
+    call(object, IID_IMEDIA_CONTROL, 'Run');
+    tick(0);
+    tick(200);
+    call(object, IID_IMEDIA_CONTROL, 'Pause');
+    assert.equal(tick(300), null, 'paused in its middle it stands as it is');
+    SEEKS.SetPositions(made, 0);
+    assert.equal(tick(400)?.bgra?.[0], 1);
+    assert.equal(tick(500), null);
 });
 
 test('a file that does not open again leaves the film where it was and says so', ()=>{
