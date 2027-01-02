@@ -190,7 +190,7 @@ export function createApcs(host){
         moved(1);
         queued++;
         // Asleep by itself on another executor it looks at the word that has just moved.
-        kernel.rouse?.(thread);
+        kernel.rouse(thread);
         const returnTo = thread.parkedReturn;
         const resting = thread.resumeStack;
         if (returnTo === null || returnTo === undefined || resting === null

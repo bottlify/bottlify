@@ -26,7 +26,7 @@ import { NOBODY, signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { ASKED, BEGAN, CLEAR, FROM, HELD, TO, createScheduling } from './scheduling.js';
-import { OUTRANKS } from './sched-kernel.js';
+import { ENDS, OUTRANKS } from './sched-kernel.js';
 import { UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { HOST_MS, readHost } from '../../../system/host-clock.js';
 import { noteRing } from '../../../system/note-ring.js';
@@ -197,14 +197,6 @@ const COUPLED_WORK = 0.5;
  * executor. Chosen, not measured.
  */
 const VISIT_MS = 2;
-
-/**
- * The share of what a thread runs that it stands for visitors before it goes to another
- * executor after all: one ms for ten. Short visits can fill an executor: beside a thread of 0.5 ms
- * of work and 0.25 of wait the one that stayed had a fifth of it, and the other executor idled. A
- * game's sound thread takes a hundredth. Chosen, not measured.
- */
-const VISIT_SHARE = 1 / 10;
 
 /**
  * The longest this executor waits, in host ms, for the others with nothing of its
@@ -1084,32 +1076,6 @@ export function createScheduler(options){
         }
         slowSliceTable.use(slowSlices.length);
     };
-    /** What it called in the slice, for its rate of calls. @param {any} next
-     * @param {number} instructions */
-    const countCalls = (next, instructions)=>{
-        const crossed = next.crossings - next.crossingsAt;
-        next.crossingsAt = next.crossings;
-        if (instructions > 0 || crossed > 0)
-        {
-            // Each call adds its share of the window, the slice's instructions age what was there:
-            // a short slice ending in a call weighs as little as its few instructions.
-            next.crossSeen = true;
-            next.crossings > 0 && slices.calledIn(next, instructions, crossed);
-        }
-    };
-    /** What visits may still cost it, earned by what it runs, wherever (`waitsHere`); and of the
-     * one that waits for it here, spent. @param {any} next @param {boolean} away */
-    const payVisits = (next, away)=>{
-        const held = slices.of[HELD];
-        const patience = next.patience + held * VISIT_SHARE;
-        next.patience = patience < VISIT_MS ? patience : VISIT_MS;
-        const staying = away ? null : among.staying();
-        if (staying !== null && staying !== next)
-        {
-            staying.patience -= held;
-        }
-    };
-
     /**
      * What a slice of `next` came to, told of in `slices.of` (`scheduling.js`, which counts it):
      * the thread to the back of the queue if it used its quantum and is still runnable. What a
@@ -1117,41 +1083,34 @@ export function createScheduler(options){
      * at every turn, and what an engine keeps of it compiled goes by its variables and ways out.
      *
      * @param {any} next @param {number} instructions
+     * @param {number} did  with its work past them
      * @param {Placement | null} on  the executor it ran on, null for this one
      */
-    const account = (next, instructions, on)=>{
+    const account = (next, instructions, did, on)=>{
         const away = on !== null;
-        next.ranHere = !away && next !== dweller;
+        // One that gave its turn away did not compute beside them.
+        const could = next.gaveTurn ? 0 : standing.length < 3 ? standing.length : 3;
+        const crossed = next.crossings - next.crossingsAt;
+        next.crossingsAt = next.crossings;
+        readNow();
+        const isLong = slices.closes(next, instructions, did, crossed,
+            (away ? ENDS.ELSEWHERE : 0) | (next === dweller ? ENDS.DWELLS : 0)
+            | (next.crossings > 0 ? ENDS.CALLS : 0) | could * ENDS.COULD);
         // Resumed during the slice and suspended again by its end: passed over at a choice it
         // could have had (`resume`).
         next.passedSuspended = 0;
-        queue.resumed(next, false);
         passOver();
         if (away && next.home !== on.remote.index)
         {
             need.used(on.remote.index, slices.of[HELD]);
         }
-        countCalls(next, instructions);
-        // One that gave its turn away did not compute beside them.
-        const could = next.gaveTurn ? 0 : standing.length < 3 ? standing.length : 3;
         if (!away && standing.length > 0)
         {
             stoodBy(next, could);
         }
         creditPage(slices.of[FROM], instructions);
         counters.add(0, 1, 1);
-        next.boosted = false;
-        next.takesTurn = false;
-        payVisits(next, away);
-        const runs = queue.state(next) === ThreadState.RUNNING;
-        if (runs)
-        {
-            next.state = ThreadState.READY;
-            readNow();
-            threadFields.numbers(next)[READY_SINCE] = guestMs[UPTIME_MS];
-            next.rejoined = false;
-        }
-        if (slices.ended(next, instructions, away, runs, could))
+        if (isLong)
         {
             tellLong(next, instructions, away);
         }
@@ -2109,7 +2068,7 @@ export function createScheduler(options){
                 of[FROM] = on.from;
                 of[TO] = at;
                 of[ASKED] = quantum;
-                account(on.thread, ended.instructions, on);
+                account(on.thread, ended.instructions, ended.instructions, on);
                 // Called back after little beside what this executor did
                 // meanwhile, or nothing: the two take turns. Called back after
                 // as much, the two ran at once and are to go on doing so.
@@ -2304,13 +2263,7 @@ export function createScheduler(options){
         of[HELD] = wallMs[0] - of[BEGAN];
         of[TO] = cpu.eip();
         of[ASKED] = asked;
-        slices.rated(next, did, asked);
-        if (choice.isRaised(next))
-        {
-            // A fraction handed over is a number made: for the one it is of.
-            choice.ran(next, of[HELD]);
-        }
-        account(next, instructions, null);
+        account(next, instructions, did, null);
     };
 
     /**

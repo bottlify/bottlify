@@ -53,6 +53,8 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
     SHORT_WAIT: 1 << 17, STOOD_WOKEN: 1 << 18 });
 /** Of `wakes`, past the count's number: it outranks who woke it. */
 export const OUTRANKS = 16;
+/** What `closes` is told of a slice, and from where up how many stood beside it. */
+export const ENDS = Object.freeze({ ELSEWHERE: 1, DWELLS: 2, CALLS: 4, COULD: 8 });
 
 /** @typedef {(head: number, place: number) => void} OfPlace */
 /** @typedef {(head: number, place: number, ms: number) => number} OfPlaceAndTime */
@@ -65,13 +67,8 @@ export const OUTRANKS = 16;
  *     answered_before: (one: number, other: number) => number,
  *     continues_late: (head: number) => number }} OfQueue
  */
-/**
- * @typedef {{ asked: (head: number, place: number, solo: number, others: number) => number,
- *     rated: (head: number, place: number, did: number, asked: number) => void,
- *     called_in: (place: number, instructions: number, calls: number) => void,
- *     ended: (head: number, place: number, instructions: number, away: number, runs: number,
- *         could: number) => number }} OfSlice
- */
+/** @typedef {{ asked: (head: number, place: number, solo: number, others: number) => number }}
+ *     OfSlice */
 /**
  * @typedef {{ due_open: (of: number, room: number) => void,
  *     due_grown: (from: number, to: number) => void, due_claim: (of: number) => number,
@@ -91,6 +88,11 @@ export const OUTRANKS = 16;
  *     woken_next: (woken: number) => number,
  *     posts_take: (ring: number, tables: number, woken: number) => number,
  *     answers: (ring: number, call: number) => number }} OfWaits
+ */
+/** A slice is over (`turn.rs`): of a place, and who waits for its visit to end; the instructions,
+ * with the work past them, and those it was given; its calls, the guest's time, and how it ran.
+ * @typedef {{ closes: (head: number, place: number, staying: number, instructions: number,
+ *     did: number, asked: number, crossed: number, now: number, how: number) => number }} OfTurns
  */
 /** A thread stops to wait, and is woken (`stops.rs`).
  * @typedef {{ blocks: (head: number, place: number, dues: number, wait: number, now: number,
@@ -124,12 +126,11 @@ export const OUTRANKS = 16;
  */
 /**
  * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfLooks & OfSleeps & OfWords
- *     & OfStops & OfExecutors & { join: OfPlace,
+ *     & OfStops & OfTurns & OfExecutors & { join: OfPlace,
  *     to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
  *     pick: (head: number, at: number) => number,
  *     next: (head: number, processor: number, asks: number, at: number) => number,
- *     ran: OfPlaceAndTime,
  *     outranked: OfPlaceAndTime }} SchedKernel
  */
 

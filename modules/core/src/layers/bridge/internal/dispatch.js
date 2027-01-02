@@ -618,6 +618,7 @@ class Dispatcher {
         this.now = deps.now ?? hostNow;
         /** The same by a cell, for what calls in their thousands ask (`host-clock.js`). */
         this.nowMs = deps.now ? new Float64Array(1) : HOST_MS;
+        // cold: once a process.
         this.readNow = deps.now ? ()=>{
             this.nowMs[0] = this.now();
         } : readHost;

@@ -466,9 +466,6 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
         settle: ()=>kernel.settle(head),
         /** A new thread has had as much as its equals. @param {any} thread */
         begins: thread=>kernel.begins(head, thread.seat.place),
-        /** A slice of it here took `held` ms, its boost's. @param {any} thread
-         * @param {number} held */
-        ran: (thread, held)=>kernel.ran(head, thread.seat.place, held),
         /** Whether its boost lasts. @param {any} thread */
         isRaised: thread=>own[HEAD.RAISED] !== 0 && own[HEAD.RAISED] === thread.seat.place,
         /** Whether a ready thread would be chosen before the one that runs. @param {any} thread */
@@ -498,26 +495,19 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
          */
         asked: (thread, solo, others)=>
             kernel.asked(head, thread.seat.place, solo ? 1 : 0, others ? 1 : 0),
-        /** Its rate, of a slice that ran its length: `did` instructions of `asked` in `of[HELD]`.
-         * @param {any} thread @param {number} did @param {number} asked */
-        rated: (thread, did, asked)=>kernel.rated(head, thread.seat.place, did, asked),
-        /** Its rate of calls, once it ran `instructions` more and called `calls` times in them:
-         * before the slice is counted (`ended`).
-         * @param {any} thread @param {number} instructions @param {number} calls */
-        calledIn: (thread, instructions, calls)=>
-            kernel.called_in(thread.seat.place, instructions, calls),
         /**
-         * Its slice ended, all of `of` told but how far the deadline was; one that `runs` on and
-         * used its quantum gives way.
-         * @param {any} thread @param {number} instructions @param {boolean} away  on another
-         *     executor @param {boolean} runs
-         * @param {number} could  how many stood ready beside it, to three
+         * Its slice is over, all of `of` told but how far the deadline was: its rates, what it had
+         * and may still give its visits, and, where it runs on, its place among the ready.
+         * @param {any} thread @param {number} instructions
+         * @param {number} did  with its work past them
+         * @param {number} crossed  its calls into the host in it
+         * @param {number} how  `ENDS`, and above them how many stood ready beside it, to three
          * @returns {boolean} whether it was a long one
          */
-        ended(thread, instructions, away, runs, could){
+        closes(thread, instructions, did, crossed, how){
             read = false;
-            return kernel.ended(head, thread.seat.place, instructions, away ? 1 : 0, runs ? 1 : 0,
-                could) === 1;
+            return kernel.closes(head, thread.seat.place, among.stays(), instructions, did,
+                slices.of[ASKED], crossed, clock[UPTIME_MS], how) === 1;
         },
 
         // For a report, all of it read where it lies.
