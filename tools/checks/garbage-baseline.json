@@ -943,7 +943,6 @@
      "nextTurn cellar/src/bell.js": 2.21,
      "offeredLater modules/core/src/layers/win32/user32/windows.js": 2.77,
      "onTrace modules/core/src/process/layer-config.js": 0.776,
-     "originOf modules/core/src/layers/input/router.js": 2.98,
      "paramsOf modules/core/src/layers/win32/common/pointers.js": 6.22,
      "parentOf modules/core/src/layers/win32/kernel32/files.js": 0.676,
      "peek modules/core/src/layers/win32/user32/messages.js": 2.13,
