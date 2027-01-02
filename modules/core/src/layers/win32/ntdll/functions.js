@@ -900,6 +900,16 @@ export function createNtdllFunctions(host){
             },
         },
 
+        /** A program has no local descriptor table here: what a 64-bit Windows answers too. */
+        NtSetLdtEntries: {
+            sig: 'NTSTATUS NtSetLdtEntries(ULONG Selector0, LDT_ENTRY Entry0, ULONG Selector1, '
+                + 'LDT_ENTRY Entry1)',
+            handler: ()=>{
+                host.divergence?.('NtSetLdtEntries', 'there is no local descriptor table');
+                return STATUS.NOT_IMPLEMENTED;
+            },
+        },
+
         /**
          * kernel32's, which CloseHandle answers from: one handle table, so
          * whatever the handle names it closes the same way. A registry key
