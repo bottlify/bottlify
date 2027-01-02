@@ -46,6 +46,8 @@ export const held = (/** @type {string} */ name)=>({ of: name });
  *     COM object a data entry points at.
  * @property {(name: string, offset: number, value: number) => void} storeThrough  A dword past
  *     the address a data entry holds.
+ * @property {(name: string, offset: number, from: string) => void} copyThrough  A data entry's
+ *     dword there.
  * @property {(...bytes: number[]) => void} put  Instructions as they are, of the width's own.
  * @property {() => void} fold  EAX into the exit code.
  * @property {(place: Place, offset?: number) => void} foldWord  A dword there into it.
@@ -119,6 +121,11 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                     storeThrough(name, offset, value){
                         load(1, held(name));
                         put(0xc7, 0x81, ...u32(offset), ...u32(value)); // mov [ecx+offset], value
+                    },
+                    copyThrough(name, offset, from){
+                        on(spot(from, 0), MOVE, 0);
+                        load(1, held(name));
+                        put(0x89, 0x81, ...u32(offset)); // mov [ecx+offset], eax
                     },
                     // imul edi, edi, 31; add edi, eax
                     fold: ()=>put(0x6b, 0xff, 0x1f, 0x01, 0xc7),

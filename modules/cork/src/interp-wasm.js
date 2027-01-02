@@ -95,10 +95,74 @@ export const Rounds = Object.freeze({ MAP: 0, LEFT: 1, RAN: 2, INTERPRETED: 3, U
 /** What a loop of Rust's own that runs slices and the host tell each other of them (`Slices` of
  * `run_slice.rs`). */
 export const Slices = Object.freeze({ HOSTS: 0, BEGUN: 1, PENDING: 2, PAGES: 3, COOL: 4, RAN: 5,
-    INTERPRETED: 6, STRETCHES: 7, WATCHED: 8, WATCHES: 4, WORDS: 16 });
-/** Where an instruction asked about lies, and what it is (`instructionBy`). */
+    INTERPRETED: 6, STRETCHES: 7, WATCHED: 8, WATCHES: 5, CALLED: 18, TIMED: 19, ENDS: 20,
+    TAKEN: 21, MADE: 22, RAN_ALL: 23, WORKED: 24, STRETCHED: 25, TINY: 26, EPOCH: 27,
+    RETIRED: 28, GO: 29, WORDS: 30 });
+/** How the last slice asked of `whole_slices` went (`run_slice.rs`): it is the host's from its
+ * begin; it ran; the host goes on with it, this thread inside the section of the frames; it ran,
+ * and the section is the host's to leave. */
+export const WholeSlice = Object.freeze({ NOT_BEGUN: 0, WHOLE: 1, HOSTS_ON: 2, INSIDE: 3 });
+/** A slice's end as it is kept (`End` of `run_slice.rs`), and how many are. */
+const END_WORDS = 9, KEPT_ENDS = 64, HALTED = 1 << 31;
 const SLICES_AT = TURN_AT + 48 + 128;
-const INSTRUCTION_AT = SLICES_AT + 64;
+const ENDS_AT = SLICES_AT + 4 * Slices.WORDS;
+/** Where an instruction asked about lies, and what it is (`instructionBy`). */
+const INSTRUCTION_AT = ENDS_AT + 4 * END_WORDS * KEPT_ENDS;
+/**
+ * How the last slices ended, those run whole in wasm and the host's own in one row.
+ * @param {ArrayBufferLike} buffer @param {number} at @param {Int32Array} slices
+ */
+const createSliceEnds = (buffer, at, slices)=>{
+    const words = new Int32Array(buffer, at, END_WORDS * KEPT_ENDS);
+    const took = new Float32Array(buffer, at, END_WORDS * KEPT_ENDS);
+    /** Where the one counted `k` lies. @param {number} k */
+    const rowOf = k=>(k & KEPT_ENDS - 1) * END_WORDS;
+    /** @param {number} from */
+    const address = from=>(words[from] >>> 0) + (words[from + 1] >>> 0) * 2 ** 32;
+    return {
+        full: ()=>(slices[Slices.ENDS] - slices[Slices.TAKEN] | 0) >= KEPT_ENDS,
+        /** Those of wasm the host has not seen, each told once.
+         * @param {(entry: number, ran: number, interpreted: number, took: number) => void} tell
+         *     `entry`: of the region it ended in, -1 for none; `took`: milliseconds, or 0 */
+        take(tell){
+            for (; slices[Slices.TAKEN] !== slices[Slices.ENDS]; slices[Slices.TAKEN]++)
+            {
+                const from = rowOf(slices[Slices.TAKEN]);
+                took[from + 3] < 0 || tell(words[from], words[from + 1] >>> 0,
+                    words[from + 2] >>> 0, took[from + 3]);
+            }
+        },
+        /** One the host ran, and counted; not where as many wait as are kept.
+         * @param {number} began @param {number} ended
+         * @param {number} ran @param {number} traps @param {boolean} halted */
+        note(began, ended, ran, traps, halted){
+            const from = rowOf(slices[Slices.ENDS]);
+            // Nothing to take of it: where none waits before it, none does after.
+            slices[Slices.TAKEN] += slices[Slices.TAKEN] === slices[Slices.ENDS] ? 1 : 0;
+            words[from] = -1;
+            words[from + 1] = ran;
+            took[from + 3] = -1;
+            words[from + 4] = began;
+            words[from + 5] = began / 2 ** 32;
+            words[from + 6] = ended;
+            words[from + 7] = ended / 2 ** 32;
+            words[from + 8] = traps | (halted ? HALTED : 0);
+            slices[Slices.ENDS]++;
+        },
+        /** The last ones, newest last: for a report. */
+        recent(){
+            const ended = slices[Slices.ENDS];
+            return Array.from({ length: Math.min(16, ended >>> 0) }, (_, k)=>{
+                const from = rowOf(ended - Math.min(16, ended >>> 0) + k);
+                const traps = words[from + 8];
+                return { at: address(from + 4), end: address(from + 6), retired: words[from + 1],
+                    traps: traps & ~HALTED, halted: (traps & HALTED) !== 0 };
+            });
+        },
+        /** Where the last one began. */
+        began: ()=>address(rowOf(slices[Slices.ENDS] - 1) + 4),
+    };
+};
 /** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
  * eleven a place, 4,096 places). */
 const HOT_STARTS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
@@ -308,6 +372,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
                 rdtsc,
                 cpuid: answerCpuid,
                 random: ()=>crypto.getRandomValues(RANDOM)[0],
+                clock: ()=>performance.now(),
                 portIn: (/** @type {number} */ port, /** @type {number} */ size)=>
                     ports?.read(port, size) ?? -1,
                 portOut: (/** @type {number} */ port, /** @type {number} */ size,
@@ -362,6 +427,8 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     };
     const buffer = bufferReaching(memory, Math.max(area + WASM_INTERPRETER_AREA,
         layout.regs + stateBlockSize(layout)));
+    const slices = new Int32Array(buffer, area + SLICES_AT, Slices.WORDS).fill(0);
+    const sliceEnds = createSliceEnds(buffer, area + ENDS_AT, slices);
     const view = new DataView(buffer);
     /** What the last fault was for: one, told again by the next. */
     const access = { write: false, address: 0.5 };
@@ -433,13 +500,14 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             configureRounds?.(words, Math.max(layout.flagRecord ?? 0, 0), stale,
                 layout.staleSpan === undefined ? stale : stale + 4, interrupt,
                 layout.stackLo ?? 0, layout.stackHi ?? 0, runsFrom);
-            const slices = new Int32Array(buffer, area + SLICES_AT, Slices.WORDS);
-            slices.fill(0);
             slices[Slices.HOSTS] = 1;
-            configureSlices?.(area + SLICES_AT, layout.regs, stateBlockSize(layout));
+            configureSlices?.(area + SLICES_AT, area + ENDS_AT, layout.regs,
+                stateBlockSize(layout));
             return { enter: turn, at: area + TURN_AT, rounds,
-                words: new Int32Array(buffer, words, Rounds.WORDS), slices };
+                words: new Int32Array(buffer, words, Rounds.WORDS), slices,
+                ends: sliceEnds };
         },
+        sliceEnds,
         instructionsRead: ()=>view.getUint32(index + 8, true),
         readAgain: ()=>(hot?.readAgain?.() ?? 0) >>> 0,
         useRecords(at){

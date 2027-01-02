@@ -30,16 +30,17 @@ export function createTinyFloats({ word, eip, executor, say }){
     /** The modes met, where first, and how many slices ended with one. */
     const met = { modes: 0, at: 0, slices: 0 };
     return {
-        /** At a slice's end. */
-        note(){
+        /** At the end of so many slices that ended with one or may have. @param {number} ended */
+        note(ended){
             const modes = word() & (FTZ | DAZ);
             if (modes === 0)
             {
                 return;
             }
-            met.slices++;
+            const first = met.slices === 0;
+            met.slices += ended;
             met.modes |= modes;
-            if (met.slices > 1)
+            if (!first)
             {
                 return;
             }
