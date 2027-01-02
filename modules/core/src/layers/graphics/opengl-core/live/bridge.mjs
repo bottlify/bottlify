@@ -1415,6 +1415,7 @@ export function createRustRoot(given, module, createDevice, local){
             },
             /** @param {number} count */
             glGenProgramsARB(count){
+                grow(Math.min(count, MOST_NAMES) * 4);
                 const address = input.byteOffset;
                 return wasm.reserve_programs(state, count, address)
                     ? new Uint32Array(run.memory.buffer, address, count) : [];

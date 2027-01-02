@@ -1315,7 +1315,7 @@ pub unsafe extern "C" fn invalidate_attachments(
 
 const BLIT_READY: usize = READ_H + 1;
 const SKIPPED: usize = BLIT_READY + 1;
-const _: () = assert!(SKIPPED < assembly::FOG_INPUT);
+const _: () = assert!(SKIPPED < assembly::WORDS_END);
 const TRANSFER: &str = r#"
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var filtering: sampler;

@@ -1081,6 +1081,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         return slot;
     }
 
+    const letPipelinesGo = ()=>pipelines.forEach((p, id)=>run.give(p.slot, pipelines.delete(id)));
     /** A bind group a draw is about to use. @param {number} id */
     function groupFor(id){
         const bound = groups.get(id);
@@ -1752,10 +1753,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             closed = true;
             flush();
             wasm.release_context(s.byteOffset);
-            for (const p of pipelines.values())
-            {
-                run.give(p.slot);
-            }
+            letPipelinesGo();
             for (const t of textures.values())
             {
                 t.gpu?.destroy();
@@ -1984,7 +1982,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 case 13: return madeOf(s[P+7] & 2048 ? createKernel : createPipeline, mode);
                 case 14: bind(pipelines.get(length), mode); break;
-                case 15: groups.clear(); break;
+                case 15: groups.clear(); mode && letPipelinesGo(); break;
                 case 55: createTransfer(i*4+mode, length); break;
                 case 56: transfer(w, i, mode); break;
                 case 57: copyImage(w, i, length, mode); break;
