@@ -173,8 +173,8 @@ export function tellKnown(storeOf, streams, indices, states, of){
     return true;
 }
 
-/** What a buffer just moved onto another storage is known by, before any draw of it: null where that
- * is looked at draw by draw. @param {((buffer: any) => Store | null) | undefined} storeOf
+/** What a buffer just moved onto another storage is known by, before any draw of it: null where
+ * that is looked at draw by draw. @param {((buffer: any) => Store | null) | undefined} storeOf
  * @param {any} buffer */
 export const movedTo = (storeOf, buffer)=>(buffer && mayBeWritten(buffer)
     ? storeOf?.(buffer) ?? null : null);
