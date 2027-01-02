@@ -31,6 +31,8 @@ import { sourcesOfRoot } from '../../../tools/lib/wasm-atomics.mjs';
 const SRC = new URL('../src/', import.meta.url);
 /** The modules: the source and the bytes, from `src`, and what the two arrays are called. */
 export const PARTS = Object.freeze({
+    clock: { source: 'layers/kernel/internal/clock-rust/lib.rs',
+        target: 'layers/kernel/internal/clock.bytes.js', name: 'CLOCK' },
     blocks: { source: 'layers/graphics/d3d10/blocks-rust/lib.rs',
         target: 'layers/graphics/d3d10/blocks-rust/blocks.bytes.js', name: 'BLOCKS' },
     tessellator: { source: 'layers/graphics/d3d10/tessellator-rust/lib.rs',

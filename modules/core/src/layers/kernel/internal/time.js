@@ -14,12 +14,16 @@
  * long host-side operation must not appear to the guest as a single enormous
  * jump, because code that divides by elapsed time will produce something absurd.
  *
- * So virtual time advances with the guest, and host-side intervals are credited
- * with a floor and a ceiling (§12.6).
+ * So virtual time advances with the guest, and host-side intervals are credited up to a
+ * ceiling. The numbers lie in the run's memory, in one block its thread alone moves, and Rust
+ * counts them (`clock-rust/clock.rs`): a fraction made in JavaScript is an object each time.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { UPTIME_MS, SYSTEM_MS, MACHINE_MS } from '../../../system/guest-time.js';
-import { HOST_MS, hostWhole, readHost } from '../../../system/host-clock.js';
+import { HOST_HALVES, hostWhole, readHost } from '../../../system/host-clock.js';
+import { rustModule } from '../../../system/rust-module.js';
+import { CLOCK_32, CLOCK_64 } from './clock.bytes.js';
 
 /** @typedef {import('../../../system/guest-time.js').ClockReading} ClockReading */
 
@@ -34,7 +38,7 @@ const ORIGIN_MS = performance.timeOrigin;
  * woke a sleep up to one early and told a frame's length one off; and it is set back when
  * the machine's date is. Where a browser coarsens this clock, it coarsens that one as much.
  */
-const machineNow = ()=>ORIGIN_MS + performance.now();
+export const machineNow = ()=>ORIGIN_MS + performance.now();
 
 /**
  * The clock the guest's is credited from. The machine's; or, on `clock: 'virtual'`,
@@ -61,67 +65,56 @@ export function createHostClock(virtualNow){
     };
 }
 
-/** A jump this short passes only what the last credit had not reached: no wait is cut by it. */
-const SMALL_JUMP_MS = 1;
+/** The block past what `guest-time.js` names, by doubles (`clock.rs`), and its length. */
+const WALL = 3, EPOCH = 4, HELD = 5, SKIPPED = 6, LAST = 7, AT = 8, STARTED = 9, ORIGIN = 10;
+const CELLS = 11;
+/** What a jump answers. */
+const MOVED = 1, HELD_BACK = 2;
 
-/** How far the guest's date may be off the host's, and how much guest time goes between looks. */
-const DATE_OFF_MS = 1000;
-const DATE_LOOK_MS = 100;
-/** The most of a millisecond a date carries: a number as large as one rounds more to the next. */
-const MOST_OF_A_TICK = 0.9995;
+/** @typedef {Record<'credit' | 'advance' | 'skip' | 'date' | 'hold',
+ *     (...args: number[]) => number>} Counting */
 
 /**
- * @param {Object} [options]
+ * The guest's clock, in the run's memory.
+ *
+ * @param {Object} options
+ * @param {import('../../../system/slot-rows.js').Run} options.run
  * @param {() => number} [options.now]      Host clock, in milliseconds.
  * @param {(() => number) | null} [options.date]  The host's date, which the guest's is held to
  *     (`wallClock`); null, it is carried from the start by guest time alone.
- * @param {number} [options.floorMs]        Below this, an interval is not worth crediting.
- * @param {number} [options.ceilingMs]      No single credit exceeds this.
  */
-export function createClock({
-    now = machineNow,
-    date = null,
-    floorMs = 0.5,
-    ceilingMs = 16,
-} = {})
-{
-    const startedAt = now();
-    /** The date at guest time 0, whole, so that both move at the same ticks, which the end of a
-     * wait is at too; and the guest time it was last held to the host's at. */
-    const dated = new Float64Array([Math.floor(startedAt), -Infinity]);
-    const [EPOCH, HELD] = [0, 1];
-    // A move and its host reading go to every mirror together.
-    const ms = new Float64Array(5);
+export function createClock({ run, now = machineNow, date = null }){
+    const place = run.place(CELLS * 8, { name: 'clock' });
+    const buffer = bufferReaching(run.memory, place + CELLS * 8);
+    /** The block; a copy of it once it is given back. */
+    let ms = new Float64Array(buffer, place, CELLS).fill(0);
+    const wallHalves = new Uint16Array(buffer, place + WALL * 8, 4);
+    const counting = /** @type {Counting} */ (/** @type {unknown} */ (
+        rustModule(run.memory, CLOCK_32, CLOCK_64)));
+    const clock = place / 4;
+    ms[STARTED] = now();
+    ms[EPOCH] = Math.floor(ms[STARTED]);
+    ms[HELD] = -Infinity;
     ms[MACHINE_MS] = NaN;
-    const [CREDITED, SKIPPED] = [3, 4];
-    let capped = 0;
-    let ignored = 0;
+    ms[ORIGIN] = ORIGIN_MS;
+    const held = date === null ? 0 : 1;
+    let disposed = false;
     let overtaken = 0;
     /** The program ran, and the host's event loop, where its calls are answered, has had no
      * turn since; and a jump was refused for that. */
     let answerDue = false;
     let heldBack = false;
     let heldJumps = 0;
-    /** @type {number | null} */
-    let suspendedAt = null;
     /**
      * The guest's date follows its uptime. On a sleep or a clock adjustment
      * only the date returns to the host's, even if it went back.
      * @returns {ClockReading}
      */
     const reading = ()=>{
-        const at = ms[UPTIME_MS];
-        if (date !== null && at - dated[HELD] >= DATE_LOOK_MS)
+        if (!disposed && counting.date(clock, held) === 1 && date !== null)
         {
-            dated[HELD] = at;
-            const off = date() - (dated[EPOCH] + at);
-            if (Math.abs(off) > DATE_OFF_MS)
-            {
-                dated[EPOCH] += Math.round(off);
-            }
+            counting.hold(clock, date());
         }
-        const whole = Math.floor(at);
-        ms[SYSTEM_MS] = dated[EPOCH] + whole + Math.min(at - whole, MOST_OF_A_TICK);
         return ms;
     };
     /** @type {((times: ClockReading) => void)[]} */
@@ -147,8 +140,8 @@ export function createClock({
 
         /**
          * Time between slices counts too, or the guest falls behind its sound
-         * device. Cap a stall but credit an intentional wait in full. Apply
-         * fractions here so no boxed interval crosses a call every turn.
+         * device. Cap a stall but credit an intentional wait in full. One
+         * crediting a clock: where it was credited to is the block's.
          * @param {() => number} source @param {number} cap  milliseconds
          * @returns {(limit?: number, fresh?: boolean, told?: boolean) => void} Credit the clock up
          *     to the given limit. A fresh one reads the machine's clock, on any clock; another
@@ -156,38 +149,29 @@ export function createClock({
          *     it with the next credit, which has to come before the program runs on.
          */
         creditFrom(source, cap){
-            const last = new Float64Array([source()]);
-            const read = new Float64Array(1);
+            const machine = source === machineNow ? 1 : 0;
+            ms[LAST] = source();
             let owed = false;
             return (limit = cap, fresh = true, told = true)=>{
-                // Read here where it is the machine's: a fraction handed back is a number made.
                 if (fresh)
                 {
                     readHost();
                 }
-                if (source === machineNow)
+                if (disposed)
                 {
-                    read[0] = ORIGIN_MS + HOST_MS[0];
+                    return;
                 }
-                else
+                // By halves, small integers: the fraction itself is a number made.
+                for (let half = 0; half < 4; half++)
                 {
-                    read[0] = source();
+                    wallHalves[half] = HOST_HALVES[half];
                 }
-                const at = read[0];
-                const passed = at - last[0];
-                last[0] = at;
-                if (passed > 0 && limit > 0)
+                if (machine === 0)
                 {
-                    // Each added where it is known: the lesser of the two is a number made.
-                    if (passed < limit)
-                    {
-                        ms[UPTIME_MS] += passed;
-                    }
-                    else
-                    {
-                        ms[UPTIME_MS] += limit;
-                    }
-                    ms[MACHINE_MS] = source === machineNow ? at : NaN;
+                    ms[AT] = source();
+                }
+                if (counting.credit(clock, limit, machine) === 1)
+                {
                     owed = true;
                 }
                 if (owed && told)
@@ -222,9 +206,11 @@ export function createClock({
          * @param {number} elapsedMs
          */
         advance(elapsedMs){
-            ms[UPTIME_MS] += elapsedMs;
-            ms[MACHINE_MS] = NaN;
-            tell();
+            if (!disposed)
+            {
+                counting.advance(clock, elapsedMs);
+                tell();
+            }
         },
 
         /**
@@ -248,78 +234,51 @@ export function createClock({
          * @returns {boolean} whether the clock moved
          */
         skipTo(targetMs){
-            const at = now();
-            const passed = at - startedAt;
-            const jump = (targetMs < passed ? targetMs : passed) - ms[UPTIME_MS];
-            if (!(jump > 0))
+            if (disposed)
             {
-                overtaken++;
                 return false;
             }
-            if (answerDue && jump > SMALL_JUMP_MS)
+            const machine = now === machineNow;
+            if (machine)
+            {
+                ms[WALL] = performance.now();
+            }
+            else
+            {
+                ms[AT] = now();
+            }
+            const jump = counting.skip(clock, targetMs, answerDue ? 1 : 0, machine ? 1 : 0);
+            if (jump === MOVED)
+            {
+                tell();
+                return true;
+            }
+            if (jump === HELD_BACK)
             {
                 heldBack = true;
                 heldJumps++;
-                return false;
             }
-            ms[UPTIME_MS] += jump;
-            ms[MACHINE_MS] = now === machineNow ? at : NaN;
-            tell();
-            ms[SKIPPED] += jump;
-            return true;
+            else
+            {
+                overtaken++;
+            }
+            return false;
         },
 
-        /** Our code is about to run; the guest is not executing from here. */
-        suspend(){
-            suspendedAt = now();
-        },
-
-        /**
-         * Our code is done. Credits the guest for the interval, bounded.
-         *
-         * @returns {number} the milliseconds actually credited
-         */
-        resume(){
-            if (suspendedAt === null)
+        /** Gives the block back: the clock stands, and says what it said. */
+        dispose(){
+            if (!disposed)
             {
-                return 0;
+                disposed = true;
+                ms = ms.slice();
+                run.give(place);
             }
-            const at = now();
-            const elapsed = at - suspendedAt;
-            suspendedAt = null;
-
-            // Too short to matter: crediting sub-millisecond noise on every trap
-            // would make the guest's clock drift ahead of anything real.
-            if (elapsed < floorMs)
-            {
-                ignored++;
-                return 0;
-            }
-
-            // Too long to hand over at once. A one-second stall delivered whole
-            // would make a frame look a thousand times slower than any real one,
-            // and code that scales by elapsed time reacts to that violently.
-            const credit = Math.min(elapsed, ceilingMs);
-            if (elapsed > ceilingMs)
-            {
-                capped++;
-            }
-            ms[UPTIME_MS] += credit;
-            ms[CREDITED] += credit;
-            ms[MACHINE_MS] = now === machineNow ? at : NaN;
-            tell();
-            return credit;
         },
 
         diagnostics(){
             return {
                 virtualMs: Math.round(ms[UPTIME_MS]),
-                wallMs: Math.round(now() - startedAt),
-                creditedMs: Math.round(ms[CREDITED]),
-                // Frequent capping means the host is stalling for longer than the
-                // guest can be told about, and the two clocks are drifting apart.
-                capped,
-                ignored,
+                wallMs: Math.round(now() - ms[STARTED]),
                 // Guest time handed over for a wait nobody had to sit through,
                 // and the times that was refused because the clock had already
                 // caught up with the host's.
