@@ -48,7 +48,6 @@ export function linkedGraphics(lent){
         refused: (message, seen)=>told.push({ type: 'refused', message, seen }),
         /** @param {string} message */
         unshown: message=>told.push({ type: 'unshown', message }),
-        unloaded: (/** @type {string} */ message)=>told.push({ type: 'unloaded', message }),
         late: (/** @type {string} */ message)=>told.push({ type: 'late', message }),
     };
     /** @type {Record<string, Record<string, (...args: any[]) => any>>} */

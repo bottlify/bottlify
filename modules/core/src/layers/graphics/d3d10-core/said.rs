@@ -7,7 +7,6 @@
 //! What the core tells its host. Each departure is told once: a draw that makes it again crosses
 //! for nothing.
 use alloc::collections::BTreeSet;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 #[link(wasm_import_module = "host")]
 extern "C" {
@@ -18,11 +17,6 @@ const DIVERGED: u32 = 0;
 const LOST: u32 = 1;
 const CANNOT: u32 = 2;
 const LACKS: u32 = 3;
-/// Whether what there is no part for is counted (`census.mjs`), and does not stop the core.
-static COUNTED: AtomicBool = AtomicBool::new(false);
-pub fn count() {
-    COUNTED.store(true, Ordering::Relaxed);
-}
 
 /// What was told, by a hash of its text.
 #[derive(Default)]
@@ -44,16 +38,11 @@ impl Said {
     }
 }
 
-/// What the core has no part for yet (`README.md`). A program that needs it is drawn wholly the
-/// other way, so the core stops. Where such calls are only counted it comes back, and the caller
-/// leaves the call out.
+/// What the core has no part for (`README.md`): the call is left out, and told each time.
 pub fn lacks(what: &str) {
-    if !COUNTED.load(Ordering::Relaxed) {
-        cannot(what);
-    }
     tell(LACKS, what);
 }
-/// What no count goes on past: a mistake of the core's own.
+/// A mistake of the core's own, which stops it.
 pub fn cannot(what: &str) -> ! {
     tell(CANNOT, what);
     core::arch::wasm32::unreachable()

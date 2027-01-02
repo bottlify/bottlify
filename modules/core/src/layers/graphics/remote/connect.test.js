@@ -11,7 +11,7 @@ import { createPresenter } from '../webgpu/internal/presenter.js';
 import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
 import { OWNS_NAMES, connectGraphicsWorker, lendBackend, lentOf, toldFrames } from './connect.js';
-import { PLAYED_APIS } from './apis.js';
+import { RUST_APIS } from './apis.js';
 import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { processDisplay } from './pictures.js';
 import { staleMemory } from '../../../system/stale-memory.fixture.js';
@@ -1086,7 +1086,7 @@ test('the root of every API a worker plays is joined to the run\'s cache: it hol
     try
     {
         assert.deepEqual(Object.keys(OWNS_NAMES).sort(),
-            ['opengl', ...Object.keys(PLAYED_APIS)].sort());
+            Object.keys(RUST_APIS).sort());
         for (const api of Object.keys(OWNS_NAMES))
         {
             const guest = portOver(new Uint8Array(0x10000));
