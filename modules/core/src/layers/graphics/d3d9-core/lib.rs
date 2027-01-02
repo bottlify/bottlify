@@ -1951,12 +1951,7 @@ impl Batch<'_> {
                     (self.vertex_constants()?, self.pixel_constants()?)
                 }
             }
-            (0, _) if s.custom_transformed() => {
-                if topology == 4 {
-                    return Err(UNSUPPORTED);
-                }
-                (self.vertex_constants()?, self.pixel_constants()?)
-            }
+            (0, _) if s.custom_transformed() => (self.vertex_constants()?, self.pixel_constants()?),
             (0, _) => (self.globals(topology == 4, chain)?, self.pixel_constants()?),
             (_, 0) => return Err(UNSUPPORTED),
             _ => (self.vertex_constants()?, self.pixel_constants()?),

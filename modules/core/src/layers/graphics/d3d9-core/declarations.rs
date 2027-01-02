@@ -117,8 +117,9 @@ fn fixed_ignores(element: u32) -> bool {
 pub fn texcoord_width(kind: u32) -> u32 {
     match kind {
         0..=3 => kind + 1,
-        15 => 2,
-        16 => 4,
+        9 | 11 | 15 => 2,
+        8 | 10 | 12 | 16 => 4,
+        // Integers reach the GPU as such, and a D3DCOLOR blue first: the fixed stages read neither.
         _ => 0,
     }
 }
@@ -138,7 +139,7 @@ fn fixed_fvf(words: &[u32]) -> u32 {
             // the same vec4 input. Only D3DCOLOR has blue first.
             0xa0000..=0xa0004 | 0xa0008..=0xa000c | 0xa000f | 0xa0010 => 64,
             0x10a0000..=0x10a0004 | 0x10a0008..=0x10a000c | 0x10a000f | 0x10a0010 => 128,
-            0x30002 => 16,
+            0x30002 | 0x30003 | 0x30008 | 0x3000a | 0x3000c | 0x30010 => 16,
             0x40000 => 32,
             kind if (kind >> 16) & 255 == 5 && kind >> 24 < 8
                 && texcoord_width(kind & 65535) != 0 => {

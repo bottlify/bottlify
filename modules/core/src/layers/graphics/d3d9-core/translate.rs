@@ -1664,14 +1664,11 @@ fn transformed(
     requested: u32,
     meta: &mut [u32; 72],
 ) -> Result {
-    if info.points != 0 {
-        return Err(Error::Layout);
-    }
-    let highest = info.highest;
-    let fog = info.fog;
+    let Info { highest, fog, points, .. } = *info;
     let requested = requested | if fog { 2 } else { 0 };
     *info = Info::new(info.version, u32::MAX);
     info.highest = highest;
+    info.points = points;
     info.link(4, 0, POSITION)?;
     if decl.attribute(9)[1] != 3 {
         return Err(Error::Layout);
@@ -2208,7 +2205,7 @@ pub unsafe extern "C" fn compile_vertex(
 // A pre-transformed declaration need not have any vertex shader bound.
 // Use the same linker, with no shader registers before the viewport.
 #[no_mangle]
-pub unsafe extern "C" fn compile_transformed(decl: u32, requested: u32) -> i32 {
+pub unsafe extern "C" fn compile_transformed(decl: u32, requested: u32, points: u32) -> i32 {
     let Ok(d) = crate::declarations::declaration(decl) else {
         return -(Error::Layout as i32);
     };
@@ -2224,6 +2221,7 @@ pub unsafe extern "C" fn compile_transformed(decl: u32, requested: u32) -> i32 {
         minor: 0,
     };
     let mut info = Info::new(version, u32::MAX);
+    info.points = points & 3;
     match transformed(&mut text, &mut info, d, false, requested, meta) {
         Ok(()) => text.len as i32,
         Err(e) => -(e as i32),
