@@ -42,11 +42,10 @@ const D3DPT_TRIANGLELIST = 4;
  * The render, stage and sampler states Begin's page lists, as [state, value]. The
  * depth states are not among them: a program draws its sprites under its own.
  */
-const RENDER_STATES = [[8, 3], [9, 2], [19, 5], [20, 6], [22, 1], [24, 0], [25, 5], [28, 0],
-    [29, 0], [48, 0], [52, 0], [128, 0], [136, 1], [137, 0], [145, 1], [151, 0], [152, 0],
+const RENDER_STATES = [[8, 3], [9, 2], [15, 1], [19, 5], [20, 6], [22, 1], [24, 0], [25, 5],
+    [28, 0], [29, 0], [48, 0], [52, 0], [128, 0], [136, 1], [137, 0], [145, 1], [151, 0], [152, 0],
     [167, 0], [168, 0xf], [171, 1], [184, 0], [194, 0], [206, 0]];
 const ALPHABLENDENABLE = 27;
-const ALPHATESTENABLE = 15;
 const STAGE_STATES = [[0, 1, 4], [0, 2, 2], [0, 3, 0], [0, 4, 4], [0, 5, 2], [0, 6, 0],
     [0, 11, 0], [0, 24, 0], [1, 1, 1], [1, 4, 1]];
 /** Clamped, and filtered linearly within a level and between two. */
@@ -246,8 +245,7 @@ export function createSprites(host){
             yield* methodStep(thread, device, DEVICE.SetVertexShader, [0]);
             yield* methodStep(thread, device, DEVICE.SetPixelShader, [0]);
             const blend = state.flags & SPRITE.ALPHABLEND ? 1 : 0;
-            for (const [name, value] of [...RENDER_STATES, [ALPHABLENDENABLE, blend],
-                [ALPHATESTENABLE, blend]])
+            for (const [name, value] of [...RENDER_STATES, [ALPHABLENDENABLE, blend]])
             {
                 yield* methodStep(thread, device, DEVICE.SetRenderState, [name, value]);
             }
@@ -418,15 +416,17 @@ export function createSprites(host){
  * @returns {Queued[]}
  */
 function sorted(queue, flags){
+    // Asked for with an order by depth, it is the second of the two.
+    const byTexture = (/** @type {Queued} */ a, /** @type {Queued} */ b)=>
+        (flags & SPRITE.SORT_TEXTURE ? a.texture - b.texture : 0);
     const depthOf = (/** @type {Queued} */ { position: [x, y, z], transform: m })=>
         x * m[2] + y * m[6] + z * m[10] + m[14];
     if (flags & (SPRITE.SORT_DEPTH_FRONTTOBACK | SPRITE.SORT_DEPTH_BACKTOFRONT))
     {
         const way = flags & SPRITE.SORT_DEPTH_FRONTTOBACK ? 1 : -1;
-        return [...queue].sort((a, b)=>way * (depthOf(a) - depthOf(b)) || 0);
+        return [...queue].sort((a, b)=>way * (depthOf(a) - depthOf(b)) || byTexture(a, b));
     }
-    return flags & SPRITE.SORT_TEXTURE
-        ? [...queue].sort((a, b)=>a.texture - b.texture) : queue;
+    return flags & SPRITE.SORT_TEXTURE ? [...queue].sort(byTexture) : queue;
 }
 
 /**

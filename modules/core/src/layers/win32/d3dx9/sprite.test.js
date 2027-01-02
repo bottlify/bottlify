@@ -110,6 +110,11 @@ test('a batch saves the device\'s state, sets its own once, draws a run of one t
         'blended, alpha tested, culled nowhere');
     assert.deepEqual([states.has(7), states.has(14)], [false, false],
         'the depth states stay the program\'s');
+    await invoke('End');
+    r.calls.length = 0;
+    await invoke('Begin', [0]);
+    assert.deepEqual(r.calls.filter(c=>c[0] === 'SetRenderState' && [15, 27].includes(c[1]))
+        .map(c=>[c[1], c[2]]), [[15, 1], [27, 0]], 'tested by alpha, blended or not');
     const center = floatsAt([32, 16, 0]);
     const position = floatsAt([100, 50, 0]);
     assert.equal(await invoke('Draw', [texture, 0, center, position, 0xff112233]), 0);
@@ -179,13 +184,17 @@ test('the sort flags order the queue by texture or by depth, equals as they were
     async()=>{
         const { r, texture, other, invoke, floatsAt, draws } = await setup();
         const queue = [[texture, 0.5, 1], [other, 0.25, 2], [texture, 0.75, 3], [other, 0.5, 4]];
+        const more = [texture, 0.5, 5];
         const orders = [[SPRITE.SORT_TEXTURE, [1, 3, 2, 4]],
             [SPRITE.SORT_DEPTH_FRONTTOBACK, [2, 1, 4, 3]],
-            [SPRITE.SORT_DEPTH_BACKTOFRONT, [3, 1, 4, 2]], [0, [1, 2, 3, 4]]];
+            [SPRITE.SORT_DEPTH_BACKTOFRONT, [3, 1, 4, 2]], [0, [1, 2, 3, 4]],
+            // By texture beside a depth: among those of one depth alone.
+            [SPRITE.SORT_DEPTH_FRONTTOBACK | SPRITE.SORT_TEXTURE, [2, 1, 5, 4, 3]]];
         for (const [flags, expected] of /** @type {[number, number[]][]} */ (orders))
         {
             await invoke('Begin', [flags]);
-            for (const [drawn, z, color] of queue)
+            const both = (flags & SPRITE.SORT_TEXTURE) !== 0 && flags !== SPRITE.SORT_TEXTURE;
+            for (const [drawn, z, color] of both ? [...queue, more] : queue)
             {
                 await invoke('Draw', [drawn, 0, 0, floatsAt([0, 0, z]), color]);
             }
