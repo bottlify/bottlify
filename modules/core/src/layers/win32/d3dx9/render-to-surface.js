@@ -46,7 +46,7 @@ const SCRATCH_BYTES = 32 + 3 * 8 + 24;
 
 /**
  * @param {RenderToSurfaceHost} host
- * @param {{ loadSurface: (args: number[]) => number | Promise<number> }} textures
+ * @param {{ loadSurface: (args: number[], thread?: any) => number | Promise<number> }} textures
  *     D3DXLoadSurfaceFromSurface, for a surface drawn through a target of D3DX's own.
  */
 export function createRenderToSurface(host, textures){
@@ -188,7 +188,7 @@ export function createRenderToSurface(host, textures){
         if (state.ownTarget !== 0)
         {
             const copied = await textures.loadSurface([state.surface, 0, 0, state.ownTarget, 0, 0,
-                D3DX_FILTER_NONE, 0]);
+                D3DX_FILTER_NONE, 0], thread);
             answer = answer === D3D_OK ? copied >>> 0 : answer;
         }
         await restore(state, thread);

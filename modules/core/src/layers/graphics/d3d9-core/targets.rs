@@ -40,12 +40,17 @@ pub struct Bindings {
     // What the fixed stages' pixels are shaded by (`combiner::number`), 0 for none.
     pub shape: u32,
 }
-// Of a sampler's word: a level bias (`sampler`).
+// Of a sampler's word: a level bias, and an axis mirrored once or ending in a colour, which no
+// sampler of WebGPU does. The numbers go with the constants of the stage that reads (`samplings`).
 pub const BIASED: u32 = 1 << 30;
+pub const AIMED: u32 = 1 << 31;
+// Words of one sampler there: its border's colour, which axes mirror once, its bias.
+pub const SAMPLING: usize = 8;
 impl Bindings {
-    // Whether the pixel shader may read a texture with a bias to its level.
-    pub fn biased(&self) -> bool {
-        self.samplers[..16].iter().any(|s| s & BIASED != 0)
+    // How many of a stage's samplers go with its constants: up to the last that has to.
+    pub fn sampled(&self, vertex: bool) -> usize {
+        let slots = if vertex { 16..20 } else { 0..16 };
+        self.samplers[slots].iter().rposition(|s| s & (BIASED | AIMED) != 0).map_or(0, |i| i + 1)
     }
     pub const NEW: Self = Self {
         colors: [0; 4],
@@ -103,11 +108,20 @@ impl Bindings {
         self.textures[slot] = texture;
         Ok(())
     }
-    pub fn sampler(&mut self, stage: u32, kind: u32, value: u32) -> Checked<()> {
+    // `row`: the sampler's states, this one among them. Whether its stage's constants change.
+    pub fn sampler(&mut self, stage: u32, kind: u32, value: u32, row: &[u32]) -> Checked<bool> {
         let slot = sampler_slot(stage)?;
         if slot == 20 {
-            return Ok(());
+            return Ok(false);
         }
+        let before = self.samplers[slot];
+        self.sampler_word(slot, kind, value)?;
+        let aimed = row[1..=3].contains(&5) || row[4] != 0 && row[1..=3].contains(&4);
+        let word = &mut self.samplers[slot];
+        *word = *word & !AIMED | aimed as u32 * AIMED;
+        Ok((before | *word) & (BIASED | AIMED) != 0 && matches!(kind, 1..=4 | 8))
+    }
+    fn sampler_word(&mut self, slot: usize, kind: u32, value: u32) -> Checked<()> {
         let target = &mut self.samplers[slot];
         let value = match kind {
             1..=3 if value == 5 => 3,
@@ -115,7 +129,7 @@ impl Bindings {
             5 | 6 if !(1..=3).contains(&value) => 1,
             7 if value > 2 => 1,
             10 => (value as i32).clamp(1, 16) as u32,
-            // Whether there is a level bias: how much goes with the pixel's constants.
+            // Whether there is a level bias: how much goes with the stage's constants.
             8 => (f32::from_bits(value).is_finite() && f32::from_bits(value) != 0.) as u32,
             4 | 12 | 13 => return Ok(()),
             11 => (value != 0) as u32,
