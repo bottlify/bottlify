@@ -40,6 +40,7 @@ const GL_QUERY_RESULT = 0x8866;
  * @property {(name: string, args: any[], answer: any) => boolean} ends  whether it closed one
  * @property {(target: any) => number} measurement  the one it is on
  * @property {(target: any, sent: number | undefined) => Count[]} held  counted since `sent`
+ * @property {(target: any) => boolean} [never]  whether it has measured nothing yet
  */
 
 /**
@@ -68,6 +69,7 @@ export const D3D_COUNTS = {
     counts: target=>target?.type === D3DQUERYTYPE_OCCLUSION,
     ends: (_name, args, answer)=>(args[0] & D3DISSUE_END) !== 0 && answer === 0,
     measurement: target=>target.measurement,
+    never: target=>target.measurement === 0,
     held(target, sent){
         const { measurement } = target;
         if (measurement === 0 || measurement === sent)

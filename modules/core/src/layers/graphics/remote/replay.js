@@ -2749,9 +2749,9 @@ export function createRecording(options){
                     return method.apply(target, args);
                 }
             }
-            if (polling && counting.measurement(target) === 0)
+            if (polling && counting.never?.(target))
             {
-                // Never begun, there is no count to come: this side knows the answer.
+                // No count is to come: this side knows the answer.
                 return method.apply(target, args);
             }
             if (polling && countOf(target)?.told === false)
