@@ -1213,9 +1213,10 @@ class ResourceSurface {
         return coming ? coming.then(answer) : answer();
     }
 
-    /** Whether the last lock or context waited for the GPU's pixels, where one is a target's. */
+    /** Whether the last lock or context waited for the GPU's pixels: a target that keeps none
+     * (D3DFMT_NULL) has nothing to wait for. */
     get pixelsAsked(){
-        return this.#how.pixels?.asked(this) ?? true;
+        return this.#how.pixels?.asked(this) === true;
     }
 
     /** They were asked for and did not come. */

@@ -157,7 +157,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const began = performance.now(), count = tokens?.length;
         tokens && new Uint32Array(core.memory.buffer, core.token_input(), count).set(tokens);
         styles && new Uint32Array(core.memory.buffer, core.style_input(), 16).set(styles);
-        const length = !tokens ? core.compile_transformed(decl, requested)
+        const length = !tokens ? core.compile_transformed(decl, requested, points)
             : points === undefined ? core.compile_shader(count, flags)
                 : decl ? core.compile_vertex(count, decl, points, requested)
                     : core.compile_fvf(count, fvf, points, requested);

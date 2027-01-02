@@ -156,7 +156,7 @@ test('Wine test_color_vertex distinguishes missing streams from absent FVF color
     assert.equal(p.stats.draws, cases.length);
 });
 
-test('UP uses a sufficiently large zero buffer only for absent fixed streams', t=>{
+test('UP reads zeros for a stream that has no buffer, and the buffer of one that has', t=>{
     const { p, batch, calls } = fixture(t);
     const indexed = record('DrawIndexedPrimitiveUP', 5, 0, 4, 2, 1, 101, 1, 20,
         0x10000, 0x30002, ...quad);
@@ -185,11 +185,14 @@ test('UP uses a sufficiently large zero buffer only for absent fixed streams', t
     p.createVertexBuffer(50, 16, 0, 0, 0);
     for (const geometry of [up, indexed])
     {
+        batch(record('SetStreamSource', 1, 0, 0, 0));
         assert.throws(()=>batch(record('SetVertexDeclaration', 30), geometry), /D3D9 error -2/);
-        assert.throws(()=>batch(record('SetVertexDeclaration', 31),
-            record('SetStreamSource', 1, 50, 0, 4), geometry), /D3D9 error -2/);
+        const start = calls.length;
+        batch(record('SetVertexDeclaration', 31), record('SetStreamSource', 1, 50, 0, 4), geometry);
+        const second = calls.slice(start).find(c=>c.op === 'setVertexBuffer' && c.slot);
+        assert.equal(second.buffer.bytes.length, 16);
     }
-    assert.equal(p.stats.draws, 12);
+    assert.equal(p.stats.draws, 14);
 });
 
 /** @param {number} stream @param {number} id @param {number} stride */
