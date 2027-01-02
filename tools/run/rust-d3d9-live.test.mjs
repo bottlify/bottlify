@@ -219,15 +219,13 @@ test('the Rust batch publishes only surviving bindings and preserves storage cha
     /** @type {any[]} */
     const seen = [];
     let refs = 0;
-    const vb = {
-        hold(){ refs++; },
-        letGo(){ refs--; },
-        // A buffer's own, of its class: the object's tells the core, which knows of this one.
-        __proto__: {
-            /** @param {any} address */
-            Rename(address){ seen.push(['rename', address]); return 0; },
-        },
-    };
+    // A buffer's calls are its class's, which the bindings go by.
+    const vb = new class {
+        hold(){ refs++; }
+        letGo(){ refs--; }
+        /** @param {any} address */
+        Rename(address){ seen.push(['rename', address]); return 0; }
+    }();
     const apply = bindings({
         /** @param {any} slot @param {any} buffer @param {any} at @param {any} stride */
         SetStreamSource(slot, buffer, at, stride){
