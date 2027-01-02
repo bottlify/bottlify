@@ -18,8 +18,7 @@
  *
  * What only the renderer can answer is asked of the played device: what an
  * occlusion query counted, what a read map of a staging resource holds when
- * the GPU copied into it, the pixels a DC is opened over, and what the
- * renderer itself says it did.
+ * the GPU copied into it, and what the renderer itself says it did.
  */
 
 import { createRecording, playedInPlace } from './replay.js';
@@ -36,7 +35,7 @@ const MAP_READ_WRITE = 3;
 const PLACED_BYTES = 0x10000;
 
 /** Every method `answered` may say yes to. */
-const ANSWERS = new Set(['diagnostics', 'idle', 'GetData', 'Map', 'OpenDC']);
+const ANSWERS = new Set(['diagnostics', 'idle', 'GetData', 'Map']);
 
 /**
  * Whether a call's answer is the played device's.
@@ -57,9 +56,6 @@ export function answeredByRenderer10(target, name, args){
             return target?.desc?.Usage === USAGE_STAGING
                 && (args[1] === MAP_READ || args[1] === MAP_READ_WRITE
                     || target.playedHolds === true);
-        case 'OpenDC':
-            // Unless the program discards them, the pixels are what the GPU drew.
-            return args[0] !== true;
         default:
             return false;
     }
