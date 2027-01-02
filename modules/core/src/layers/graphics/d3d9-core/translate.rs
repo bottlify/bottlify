@@ -94,9 +94,9 @@ fn lane(swizzle: u32, i: usize) -> char {
 }
 fn arity(op: u32) -> Result<u8> {
     Ok(match op {
-        0 | 29 | 31 | 39 | 42..=44 | 47 | 48 | 65 | 81 | 87 => 0,
+        0 | 28 | 29 | 31 | 39 | 42..=44 | 47 | 48 | 65 | 81 | 87 => 0,
         1 | 6 | 7 | 14..=16 | 19 | 35 | 36 | 38 | 40 | 46 | 64 | 71 | 73 | 78 | 79 | 84..=86
-        | 91 | 92 | 96 => 1,
+        | 91 | 92 | 96 | 25 | 30 => 1,
         2
         | 3
         | 5
@@ -108,6 +108,7 @@ fn arity(op: u32) -> Result<u8> {
         | 13
         | 17
         | 20..=24
+        | 26
         | 27
         | 32
         | 33
@@ -173,6 +174,9 @@ struct Info {
     out: [u32; 16],
     // Coordinates divided by their third or fourth, of ps_1_4.
     divided: bool,
+    // The subroutines: a label's number, and where its first instruction is.
+    labels: [(usize, usize); 64],
+    labelled: usize,
     texcoords: u32,
     temp: u32,
     colors: u32,
@@ -215,6 +219,8 @@ impl Info {
             inputs: 0,
             out: [NONE; 16],
             divided: false,
+            labels: [(0, 0); 64],
+            labelled: 0,
             texcoords: 0,
             temp: 0,
             colors: 0,
@@ -428,11 +434,18 @@ impl Info {
         {
             return Err(Error::Operand);
         }
-        if opcode == 96 || (opcode == 40 && kind(i.sources[0]) == 19) {
-            return self.read_predicate(i.sources[0]);
+        if matches!(opcode, 25 | 26 | 30) && (kind(i.sources[0]) != 18 || relative(i.sources[0])) {
+            return Err(Error::Operand);
         }
-        if opcode == 40 {
-            let b = i.sources[0];
+        if matches!(opcode, 25 | 30) {
+            return Ok(());
+        }
+        let asked = i.sources[usize::from(opcode == 26)];
+        if opcode == 96 || (matches!(opcode, 26 | 40) && kind(asked) == 19) {
+            return self.read_predicate(asked);
+        }
+        if matches!(opcode, 26 | 40) {
+            let b = asked;
             if relative(b)
                 || kind(b) != 14
                 || index(b) >= 16
@@ -1157,6 +1170,25 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
     }
     Ok(())
 }
+/// `if(...)` of a boolean register or of a lane of the predicate.
+fn condition(t: &mut Text, info: &Info, b: Operand) -> Result {
+    t.write_str("if(")?;
+    if kind(b) == 19 {
+        predicate(t, b, true)?;
+    } else {
+        let n = index(b);
+        if (b.register >> 8) & 15 == 13 {
+            t.write_char('!')?;
+        }
+        if info.bool_defs[n] {
+            write!(t, "bdef{n}")?;
+        } else {
+            write!(t, "(bank.bools[{}][{}]!=0u)", n / 4, n % 4)?;
+        }
+    }
+    t.write_char(')')?;
+    Ok(())
+}
 #[derive(Default)]
 struct Flow {
     // PAD rows retain both the instruction offset (unique WGSL name) and
@@ -1278,18 +1310,8 @@ impl Flow {
             }
             40 => {
                 self.open(40)?;
-                let b = i.sources[0];
-                let n = index(b);
-                t.write_str("if(")?;
-                if (b.register >> 8) & 15 == 13 {
-                    t.write_char('!')?;
-                }
-                if info.bool_defs[n] {
-                    write!(t, "bdef{n}")?;
-                } else {
-                    write!(t, "(bank.bools[{}][{}]!=0u)", n / 4, n % 4)?;
-                }
-                t.write_str("){\n")?;
+                condition(t, info, i.sources[0])?;
+                t.write_str("{\n")?;
             }
             41 | 45 => {
                 let compare = COMPARISON[((i.token >> 16) & 255) as usize];
@@ -1755,6 +1777,10 @@ fn translate(
             legacy.lower(&mut i, &mut info)?;
         }
         info.inspect(&i)?;
+        if i.token & 65535 == 30 {
+            *info.labels.get_mut(info.labelled).ok_or(Error::Limit)? = (index(i.sources[0]), decoder.place());
+            info.labelled += 1;
+        }
         if matches!(i.token & 65535, 47 | 48 | 81) {
             declaration(t, &i)?;
         }
@@ -1843,14 +1869,48 @@ fn translate(
     let mut flow = Flow::default();
     let mut legacy = Legacy::default();
     let mut decoder = Decoder::new(words)?;
+    // A subroutine is written out at each of its calls, as none calls itself.
+    let mut callers = [decoder; 8];
+    let mut calls = 0;
     while let Some(i) = decoder.next()? {
         meta[0] = i.at as u32;
         meta[1] = i.token & 65535;
         let mut i = i;
+        match i.token & 65535 {
+            // The first past the program's own instructions is a subroutine's.
+            28 | 30 if calls == 0 => break,
+            28 | 30 => {
+                if flow.close()? != 25 {
+                    return Err(Error::Control);
+                }
+                t.write_str("}\n")?;
+                calls -= 1;
+                decoder = callers[calls];
+                continue;
+            }
+            25 | 26 => {
+                let label = index(i.sources[0]);
+                let place = info.labels[..info.labelled].iter().find(|one| one.0 == label)
+                    .ok_or(Error::Control)?.1;
+                if i.token & 65535 == 26 {
+                    condition(t, &info, i.sources[1])?;
+                }
+                t.write_str("{\n")?;
+                flow.open(25)?;
+                *callers.get_mut(calls).ok_or(Error::Limit)? = decoder;
+                calls += 1;
+                decoder.goes_to(place);
+                continue;
+            }
+            _ => {}
+        }
         if v.major == 1 {
             legacy.lower(&mut i, &mut info)?;
         }
         flow.next(t, &info, &i)?;
+    }
+    if calls != 0 {
+        return Err(Error::Control);
     }
     if flow.pad_count != 0 {
         return Err(Error::Opcode);
