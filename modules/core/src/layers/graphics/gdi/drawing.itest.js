@@ -335,7 +335,7 @@ function compared(seed){
                 bounds: state.boundingRect };
         });
         if (name === 'stretchBlt' && is.answer === true && was.answer === false
-            && args[2] === args[7] && args[3] === args[8] 
+            && args[2] === args[7] && args[3] === args[8]
             && (apart(world.kinds[args[4] - 1]) || apart(world.kinds[hdc - 1])))
         {
             // At its own size between such surfaces the JavaScript looked at the source first, and
