@@ -28,9 +28,9 @@ import {
     D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults, isSampler,
 } from './samplerstates.js';
 
-/** @typedef {import('./device.js').Light} Light */
-/** @typedef {import('./device.js').Material} Material */
-/** @typedef {import('./device.js').Rect} Rect */
+/** @typedef {import('../d3d8/state-values.js').Light} Light */
+/** @typedef {import('../d3d8/state-values.js').Material} Material */
+/** @typedef {import('./states.js').Rect} Rect */
 /** @typedef {import('./stateblock.js').ValueRecord} ValueRecord */
 
 /** A clip plane never set. */
@@ -342,7 +342,10 @@ function applyValues(record, view){
     }
 }
 
-/** @param {import('./states.js').ValuesOf} of */
+/** @param {{ caps: { maxPointSize: number, maxUserClipPlanes: number }, extended: boolean,
+ *     software: boolean, marks: import('../d3d8/draw-marks.js').DrawMarks,
+ *     present: () => import('./validity.js').PresentParameters, pastHardware: () => void,
+ *     viewportRefused: (value: any) => void }} of  as `states.js` says of each */
 export function createValuesInScript(of){
     const { caps, marks } = of;
 
@@ -558,7 +561,7 @@ export function createValuesInScript(of){
         vertexConstants.clear();
         pixelConstants.clear();
     };
-    /** @param {ValueRecord} record @returns {import('./states.js').ValueBlock} */
+    /** @param {ValueRecord} record @returns {import('./stateblock.js').ValueBlock} */
     const blockOf = record=>({
         record,
         capture: ()=>captureValues(record, view),

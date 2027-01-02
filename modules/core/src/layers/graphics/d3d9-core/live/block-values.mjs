@@ -12,22 +12,18 @@
 
 import { commandSlot } from '../../d3d9/commands.js';
 import { CONSTANT_FILE, constantLengths } from '../../d3d9/shader.js';
-import { D3DSBT, statesOfKind } from '../../d3d9/stateblock.js';
-import { packets } from './packets.mjs';
+import { constants, packets } from './packets.mjs';
 
 /** The calls that set a value, as a block records them; a light's are kept by its index. */
 const VALUES = Object.freeze(['SetRenderState', 'SetTextureStageState', 'SetSamplerState',
     'SetTransform', 'SetMaterial', 'SetClipPlane', 'SetScissorRect', 'SetViewport', 'SetLight',
-    'LightEnable']);
-const CONSTANTS = Object.freeze(['SetVertexShaderConstantF', 'SetVertexShaderConstantI',
-    'SetVertexShaderConstantB', 'SetPixelShaderConstantF', 'SetPixelShaderConstantI',
-    'SetPixelShaderConstantB']);
+    'LightEnable', ...constants]);
 const SET_LIGHT = commandSlot('SetLight');
 const ENABLE = commandSlot('LightEnable');
 /** The slots of the records a block keeps as they are. */
-export const VALUE_SLOTS = new Set([...VALUES, ...CONSTANTS].map(commandSlot));
-/** What a call's own words may take: a matrix or a light, and what comes before. */
-const LONGEST = 128;
+export const VALUE_SLOTS = new Set(VALUES.map(commandSlot));
+/** What a call may take: every vertex constant of a software device, and what comes before. */
+const LONGEST = 20 + 2048 * 16;
 
 /** The values of one block: the records that set them. */
 export class RecordedValues {
@@ -41,30 +37,16 @@ export class RecordedValues {
 
     /** @param {ArrayLike<number>} record  a whole one: its slot, its length, its arguments */
     take(record){
-        if (record[0] !== SET_LIGHT && record[0] !== ENABLE)
+        const sets = record[0] === SET_LIGHT;
+        if (!sets && record[0] !== ENABLE)
         {
-            for (let k = 0; k < record.length; k++)
-            {
-                this.words.push(record[k]);
-            }
+            this.words.push(...Array.from(record));
             return;
         }
         // A light set and never enabled is one the block disables.
-        const held = this.lights.get(record[2]);
-        this.lights.set(record[2], record[0] === SET_LIGHT
-            ? { light: Array.from(record), enabled: held?.enabled ?? 0 }
-            : { light: held?.light ?? null, enabled: record[3] });
-    }
-
-    /** One of nothing but zeros, for the core to fill (`captureBlock`). @param {string} name
-     * @param {number[]} args @param {number} [after]  the words copied after them */
-    name(name, args, after = 0){
-        const length = 2 + args.length + after;
-        this.words.push(commandSlot(name), length * 4, ...args);
-        for (let k = 0; k < after; k++)
-        {
-            this.words.push(0);
-        }
+        const held = this.lights.get(record[2]) ?? { light: null, enabled: 0 };
+        this.lights.set(record[2], { light: sets ? Array.from(record) : held.light,
+            enabled: sets ? held.enabled : record[3] });
     }
 
     capture(){}
@@ -75,39 +57,31 @@ export class RecordedValues {
 }
 
 /**
- * @param {import('../../d3d9/states.js').ValuesOf} of
  * @returns {import('../../d3d9/states.js').Values & { take: (record: ArrayLike<number>) => void }}
  *     `take` keeps a record for the block being recorded
  */
-export function createBlockValues(of){
-    /** @type {RecordedValues | null} */
-    let recording = null;
+export function createBlockValues(){
+    let recording = /** @type {RecordedValues | null} */ (null);
     const take = (/** @type {ArrayLike<number>} */ record)=>recording?.take(record);
-    const input = new Uint8Array(LONGEST);
-    /** Writes a call as the ring has it. */
-    const replay = (/** @type {number} */ bytes)=>{
-        take(new Uint32Array(input.buffer, 0, bytes / 4));
-        return 1;
+    /** Writes a call made by itself as the ring has it: none is, in a program's run. */
+    const write = (/** @type {string} */ name, /** @type {any[]} */ args)=>{
+        // cold: a call recorded by itself.
+        const input = new Uint8Array(LONGEST);
+        packets({ input, replay: (/** @type {number} */ bytes)=>
+            take(new Uint32Array(input.buffer, 0, bytes / 4)) }).single(name, args);
+        return 0;
     };
-    const writer = packets({ input, replay });
-    const methods = Object.fromEntries([
-        // Nothing is tessellated, and the thread the program runs on answers what was set.
-        ['SetNPatchMode', ()=>0],
-        ...VALUES.map(name=>[name, (/** @type {any[]} */ ...args)=>{
-            writer.single(name, args);
-            return 0;
-        }]),
-        ...CONSTANTS.map(name=>[name, (/** @type {any[]} */ ...[start, values, count])=>{
-            const words = name.endsWith('B') ? count : count * 4;
-            take([commandSlot(name), 20 + words * 4, start, 0, count,
-                ...new Uint32Array(values.buffer, values.byteOffset, words)]);
-            return 0;
-        }]),
-    ]);
-    const vertex = of.extended && of.software ? { ...CONSTANT_FILE.vertex, floats: 2048 }
-        : CONSTANT_FILE.vertex;
+    const methods = Object.fromEntries(VALUES.map(name=>
+        [name, (/** @type {any[]} */ ...args)=>write(name, args)]));
+    // Nothing is tessellated, and the thread the program runs on answers what was set.
+    methods.SetNPatchMode = ()=>0;
+    const end = ()=>{
+        const made = recording;
+        recording = null;
+        return made;
+    };
     return {
-        now: { vertexConstants: constantLengths(vertex),
+        now: { vertexConstants: constantLengths(CONSTANT_FILE.vertex),
             pixelConstants: constantLengths(CONSTANT_FILE.pixel) },
         take,
         methods: /** @type {any} */ (methods),
@@ -116,44 +90,10 @@ export function createBlockValues(of){
         begin(){
             recording = new RecordedValues();
         },
-        end(){
-            const made = recording;
-            recording = null;
-            return made;
-        },
-        cancel(){
-            recording = null;
-        },
-        create(type){
-            const made = new RecordedValues();
-            const { renderStates, stageStates, samplerStates } = statesOfKind(type);
-            renderStates.forEach(state=>made.name('SetRenderState', [state, 0]));
-            stageStates.forEach(key=>made.name('SetTextureStageState', [key >>> 8, key & 255, 0]));
-            samplerStates.forEach(key=>made.name('SetSamplerState', [key >>> 8, key & 255, 0]));
-            for (const [stage, sizes] of /** @type {const} */ ([
-                [type !== D3DSBT.PIXELSTATE && 'Vertex', vertex],
-                [type !== D3DSBT.VERTEXSTATE && 'Pixel', CONSTANT_FILE.pixel]]))
-            {
-                if (stage)
-                {
-                    const set = `Set${stage}ShaderConstant`;
-                    made.name(`${set}F`, [0, 0, sizes.floats], sizes.floats * 4);
-                    made.name(`${set}I`, [0, 0, sizes.ints], sizes.ints * 4);
-                    made.name(`${set}B`, [0, 0, sizes.bools], sizes.bools);
-                }
-            }
-            if (type === D3DSBT.ALL)
-            {
-                made.name('SetMaterial', [0], 17);
-                made.name('SetViewport', [0], 6);
-                made.name('SetScissorRect', [0], 4);
-                for (let plane = 0; plane < of.caps.maxUserClipPlanes; plane++)
-                {
-                    made.name('SetClipPlane', [plane, 0], 4);
-                }
-            }
-            return made;
-        },
+        end,
+        cancel: end,
+        // A kind's values are the core's to list (`kindBlock`).
+        create: ()=>new RecordedValues(),
         letGo(){},
     };
 }

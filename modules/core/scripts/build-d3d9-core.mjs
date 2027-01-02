@@ -16,6 +16,7 @@ import { COMMANDS, commandSlot } from '../src/layers/graphics/d3d9/commands.js';
 import { stampOf } from '../src/layers/graphics/internal/command-table.js';
 import { stamped } from './stamped.mjs';
 import { D3DRS } from '../src/layers/graphics/d3d9/constants.js';
+import { D3DSBT, statesOfKind } from '../src/layers/graphics/d3d9/stateblock.js';
 import { DEFAULT_RENDER_STATES } from '../src/layers/graphics/d3d9/renderstates.js';
 import { D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults }
     from '../src/layers/graphics/d3d9/samplerstates.js';
@@ -106,6 +107,16 @@ try
         'const VALID_TSS: [bool; 33] = [' + known + '];',
         'const DEFAULT_TSS: [[u32; 33]; 8] = ' + JSON.stringify(stages) + ';',
         'const DEFAULT_SAMPLER: [u32; 14] = [' + sampler + '];');
+    // What a state block of each predefined kind holds of the states with a number each.
+    for (const [name, kind] of Object.entries(D3DSBT))
+    {
+        const { renderStates, stageStates, samplerStates } = statesOfKind(kind);
+        for (const [what, keys] of Object.entries({ RENDER: renderStates, STAGES: stageStates,
+            SAMPLERS: samplerStates }))
+        {
+            codes.push(`const ${name}_${what}: &[u32] = &[${[...keys]}];`);
+        }
+    }
     const shapes = Array(256).fill('(255, 0)');
     for (const [name, entry] of Object.entries(COMMANDS))
     {

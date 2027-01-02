@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testHold } from '../../cache/testing.fixture.js';
 import { deviceRooms } from '../device-rooms.fixture.js';
-import { createValuesInScript } from './values-in-script.js';
+import { createValuesInScript } from './values-in-script.fixture.js';
 import { NoRoom } from '../../cache/scratch.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { createDirect3D8 } from '../d3d8/device.js';

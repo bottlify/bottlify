@@ -8,7 +8,7 @@ import { devicesRun, roomy, testScratch } from '../cache/testing.fixture.js';
 import { createPipelineState as direct3d10Bindings } from './d3d10/pipeline.fixture.js';
 import { createRenderer as direct3d10Renderer } from './d3d10/render.js';
 import { createRenderer } from './d3d8/render.js';
-import { createValuesInScript } from './d3d9/values-in-script.js';
+import { createValuesInScript } from './d3d9/values-in-script.fixture.js';
 
 /** Direct3D 10's and 11's renderer in JavaScript with its bindings, for a device no core draws. */
 export const drawnInJavaScript = Object.freeze({ direct3d10Renderer, direct3d10Bindings });

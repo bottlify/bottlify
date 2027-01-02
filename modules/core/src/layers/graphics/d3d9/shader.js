@@ -797,8 +797,9 @@ export const CONSTANT_FILE = Object.freeze({
  *
  * @param {{ floats: number, ints: number, bools: number }} sizes
  */
-export const constantLengths = ({ floats, ints, bools })=>({ floats: { length: 4 * floats },
-    ints: { length: 4 * ints }, bools: { length: bools } });
+export const constantLengths = ({ floats, ints, bools })=>
+    // cold: twice a device.
+    ({ floats: { length: 4 * floats }, ints: { length: 4 * ints }, bools: { length: bools } });
 
 /**
  * @param {{ floats: number, ints: number, bools: number }} sizes

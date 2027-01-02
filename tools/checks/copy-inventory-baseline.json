@@ -276,7 +276,6 @@
   },
   "src/layers/graphics/d3d9/device.js": {
    "block copied (TypedArray.from)": 7,
-   "block copied (new TypedArray)": 2,
    "block into block (.set)": 3,
    "host -> guest (writeMemory)": 1
   },
@@ -292,8 +291,8 @@
    "block copied (.slice)": 1,
    "block into block (.set)": 3
   },
-  "src/layers/graphics/d3d9/stateblock.js": {
-   "block copied (new TypedArray)": 2
+  "src/layers/graphics/d3d9/values-in-crate.js": {
+   "block copied (.slice)": 4
   },
   "src/layers/graphics/d3d9/wgsl.js": {
    "block into a JS array ([...])": 2

@@ -17,7 +17,7 @@ const simple = new Set(['DrawPrimitiveUP', 'DrawIndexedPrimitiveUP',
     'SetTransform', 'MultiplyTransform', 'SetMaterial', 'SetClipPlane', 'SetLight',
     'LightEnable', 'SetFVF', 'SetViewport', 'SetScissorRect',
     'SetTextureStageState', 'SetRenderTarget', 'SetDepthStencilSurface', 'BeginScene', 'EndScene']);
-const constants = new Set(['SetVertexShaderConstantF', 'SetPixelShaderConstantF',
+export const constants = new Set(['SetVertexShaderConstantF', 'SetPixelShaderConstantF',
     'SetVertexShaderConstantI', 'SetPixelShaderConstantI', 'SetVertexShaderConstantB',
     'SetPixelShaderConstantB']);
 /** @param {string} name */

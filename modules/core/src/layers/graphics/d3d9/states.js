@@ -30,42 +30,50 @@ import { isSampler } from './samplerstates.js';
 /** No declaration bound: neither one nor a format it was made from. */
 const NO_DECLARATION = Object.freeze({ declaration: null, fvf: 0 });
 
-/**
- * @typedef {Object} ValueBlock  what of a state block is values
- * @property {() => void} capture @property {() => void} apply @property {() => void} letGo
- * @property {import('./stateblock.js').ValueRecord} [record]
- * @property {{ renderStates: Iterable<number>, transforms: Iterable<number>,
- *     stageStates: Iterable<number>, samplerStates: Iterable<number>, viewport: boolean,
- *     scissor: boolean }} holds  which it holds of what the guest's own getters read
- */
-/** @typedef {ReturnType<typeof import('./values-in-script.js').createValuesInScript>['methods']}
+/** @typedef {import('./stateblock.js').ValueBlock} ValueBlock */
+/** @typedef {{ left: number, top: number, right: number, bottom: number }} Rect */
+/** @typedef {ReturnType<typeof import('./values-in-script.fixture.js').createValuesInScript>['methods']}
  *     ValueMethods */
 /** @typedef {StatesOf & { pastHardware: () => void,
  *     viewportRefused: (value: any) => void }} ValuesOf  `pastHardware` says that a vertex
  *     constant past the hardware's was refused */
 /**
- * @typedef {Object} Values  who keeps what is set and is no object: numbers, matrices, lights
+ * Who keeps what is set and is no object: numbers, matrices, lights.
+ * @typedef {ValuesSet & ValuesRecorded} Values
+ */
+/**
+ * @typedef {Object} ValuesSet
  * @property {any} now  read by what draws
  * @property {{ [K in keyof ValueMethods]: (...args: Parameters<ValueMethods[K]>) => number }}
  *     methods  the device's own of them
  * @property {() => void} reset  everything as a new device has it, but the viewport and the scissor
  * @property {(width: number, height: number, keepsDepth?: boolean) => void} wholeOf  the viewport
  *     and the scissor are all of a target
+ * @property {() => void} letGo
+ */
+/**
+ * @typedef {Object} ValuesRecorded  a block of them
  * @property {() => void} begin  what is set from here is a block's, until `end` or `cancel`
  * @property {() => ValueBlock | null} end  null where there is no room, the block still recorded
  * @property {() => void} cancel
  * @property {(type: number) => ValueBlock | null} create  null where there is no room
- * @property {() => void} letGo
  */
 /**
- * @typedef {Object} StatesOf  what the states are of
+ * What the states are of.
+ * @typedef {StatesDevice & StatesTold} StatesOf
+ */
+/**
+ * @typedef {Object} StatesDevice
  * @property {(of: ValuesOf) => Values} values
- * @property {import('./device.js').DeviceCaps} caps
+ * @property {{ maxPointSize: number, maxUserClipPlanes: number }} caps
  * @property {() => import('./validity.js').PresentParameters} present
  * @property {import('../d3d8/draw-marks.js').DrawMarks} marks  what of the state changed, raised
  *     where a value differs
  * @property {boolean} extended  a software device's vertex constants past the hardware's are kept
  * @property {boolean} software  the device processes vertices in software, or may
+ */
+/**
+ * @typedef {Object} StatesTold  what of the device they use
  * @property {(pool?: number, onGone?: () => void, bytes?: number) => ReferenceCount} explicitCount
  * @property {() => ReferenceCount} implicitCount
  * @property {(resource: any, what: string) => any} handOut  a bound resource as a getter answers it
@@ -205,7 +213,7 @@ export function createStates(of){
             {
                 return D3DERR_INVALIDCALL;
             }
-            captureBound(bound, view, { keepOffsets: true });
+            captureBound(bound, view, true);
             held.capture();
             return D3D_OK;
         },
@@ -244,6 +252,7 @@ export function createStates(of){
     /** Everything as a new device has it, but the viewport and the scissor. */
     const reset = ()=>{
         values.reset();
+        // cold: a device's reset.
         streamFrequencies.clear();
         letGo();
     };

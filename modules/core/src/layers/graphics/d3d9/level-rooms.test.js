@@ -22,7 +22,7 @@ import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { createDirect3D9 } from './device.js';
 import { createRenderer } from '../d3d8/render.js';
-import { createValuesInScript } from './values-in-script.js';
+import { createValuesInScript } from './values-in-script.fixture.js';
 
 /** vs_2_0: dcl_position v0, dcl_texcoord v1, m4x4 oPos, v0, c0, mov oT0, v1. */
 const VERTEX_SHADER = [0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x80000005,

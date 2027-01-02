@@ -2247,6 +2247,12 @@ export function createProbeSync(device, compiledModule, width, height,
             return new Uint32Array(core.memory.buffer, core.fixed_keys(+lights),
                 core.fixed_count(+lights)).slice();
         },
+        /** The values of a predefined kind of state block, as commands. @param {number} kind */
+        kindBlock(kind){
+            const bytes = core.kind_block(kind);
+            checked(Math.min(bytes, 0));
+            return new Uint32Array(core.memory.buffer, core.input(), bytes / 4);
+        },
         /** @param {any} bytes */
         captureBlock(bytes){
             if (bytes.length > input.length)

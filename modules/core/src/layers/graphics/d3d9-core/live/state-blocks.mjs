@@ -5,7 +5,6 @@
  */
 
 import { COMMANDS, commandSlot, runCommands } from '../../d3d9/commands.js';
-import { D3DSBT } from '../../d3d9/stateblock.js';
 import { putBytes } from '../../internal/guest-span.js';
 import { VALUE_SLOTS } from './block-values.mjs';
 
@@ -77,21 +76,18 @@ function compile(probe, values, bound, current){
     }
     for (const [index, { light, enabled }] of values.lights)
     {
-        if (current && probe.fixedWords(3, index))
+        if (current)
         {
             add('SetLight', index, 0, ...Array(26).fill(0));
         }
-        else if (!current && light)
+        else if (light)
         {
             words.push(...light);
         }
         add('LightEnable', index, enabled);
     }
     const bytes = new Uint8Array(Uint32Array.from(words).buffer);
-    if (current)
-    {
-        probe.captureBlock(bytes);
-    }
+    current && probe.captureBlock(bytes);
     return { bytes, refs };
 }
 
@@ -114,24 +110,11 @@ export function stateBlocks(device, probe, pipe, individual, take){
     }
     const { CreateStateBlock, BeginStateBlock, EndStateBlock, commands } = device;
     let recording = false;
-    /** @param {any} block @param {boolean} current @param {number} [type] */
-    function wrap(block, current, type){
+    /** @param {any} block @param {number} [type]  a predefined kind's */
+    function wrap(block, type){
         const { bound, values, Capture, Apply } = block;
-        if (type === D3DSBT.ALL)
-        {
-            for (const key of probe.fixedKeys(false))
-            {
-                values.name('SetTransform', [key, 0], 16);
-            }
-        }
-        if (type === D3DSBT.ALL || type === D3DSBT.VERTEXSTATE)
-        {
-            for (const index of probe.fixedKeys(true))
-            {
-                values.lights.set(index, { light: null, enabled: 0 });
-            }
-        }
-        let packet = compile(probe, values, bound, current);
+        type && values.words.push(...probe.kindBlock(type));
+        let packet = compile(probe, values, bound, type !== undefined);
         block.Capture = ()=>{
             const hr = Capture();
             if (hr === 0)
@@ -242,7 +225,7 @@ export function stateBlocks(device, probe, pipe, individual, take){
             const hr = CreateStateBlock.call(device, type, out);
             if (hr === 0)
             {
-                wrap(out.block, true, type);
+                wrap(out.block, type);
             }
             return hr;
         };
@@ -262,7 +245,7 @@ export function stateBlocks(device, probe, pipe, individual, take){
             {
                 recording = false;
                 active.forEach((f, name)=>{ device[name] = f; });
-                wrap(out.block, false);
+                wrap(out.block);
             }
             return hr;
         };

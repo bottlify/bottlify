@@ -20,7 +20,7 @@ import { IDENTITY } from '../d3d8/matrix.js';
 import { D3DFMT, D3DRS, D3DSWAPEFFECT } from './constants.js';
 import { D3DCREATE, createDirect3D9 } from './device.js';
 import { D3DSAMP, D3DTSS9 } from './samplerstates.js';
-import { createValuesInScript } from './values-in-script.js';
+import { createValuesInScript } from './values-in-script.fixture.js';
 import { valuesInCrate } from './values-in-crate.js';
 
 const RENDER = [...Object.values(D3DRS), 0, 13, 165, 210, 400];

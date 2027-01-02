@@ -95,7 +95,12 @@ fn capture(words: &mut [u32]) -> Checked<()> {
             (SETTRANSFORM, [id, _, v @ ..]) if v.len() == 16 => fixed(0, *id, v)?,
             (SETCLIPPLANE, [id, _, v @ ..]) if v.len() == 4 => fixed(1, *id, v)?,
             (SETMATERIAL, [_, v @ ..]) if v.len() == 17 => fixed(2, 0, v)?,
-            (SETLIGHT, [id, _, v @ ..]) if v.len() == 26 => fixed(3, *id, v)?,
+            // One there is none of is what enabling it would make.
+            (SETLIGHT, [id, _, v @ ..]) if v.len() == 26 => {
+                if fixed(3, *id, v).is_err() {
+                    v.copy_from_slice(&fixed::LIGHT[..26]);
+                }
+            }
             (LIGHTENABLE, [id, v]) => {
                 let ptr = unsafe { fixed::fixed_words(3, *id) };
                 *v = if ptr.is_null() {
@@ -132,4 +137,87 @@ pub unsafe extern "C" fn capture_block(bytes: usize) -> i32 {
         return INVALID;
     }
     capture(&mut (&mut *addr_of_mut!(WORD_ARENA))[..bytes / 4]).map_or_else(|e| e, |_| 0)
+}
+
+/// A list of commands as it is written, each with nothing but its keys: `capture` fills it.
+struct List<'a> {
+    words: &'a mut [u32],
+    at: usize,
+}
+impl List<'_> {
+    fn add(&mut self, slot: u32, keys: &[u32], after: usize) -> Checked<()> {
+        let end = self.at + 2 + keys.len() + after;
+        let to = self.words.get_mut(self.at..end).ok_or(INVALID)?;
+        to.fill(0);
+        to[0] = slot;
+        to[1] = (end - self.at) as u32 * 4;
+        to[2..2 + keys.len()].copy_from_slice(keys);
+        self.at = end;
+        Ok(())
+    }
+}
+
+fn of_kind(kind: u32, words: &mut [u32]) -> Checked<usize> {
+    let (render, stages, samplers) = match kind {
+        1 => (ALL_RENDER, ALL_STAGES, ALL_SAMPLERS),
+        2 => (PIXELSTATE_RENDER, PIXELSTATE_STAGES, PIXELSTATE_SAMPLERS),
+        3 => (VERTEXSTATE_RENDER, VERTEXSTATE_STAGES, VERTEXSTATE_SAMPLERS),
+        _ => return Err(INVALID),
+    };
+    let mut list = List { words, at: 0 };
+    for &state in render {
+        list.add(SETRENDERSTATE, &[state, 0], 0)?;
+    }
+    for &key in stages {
+        list.add(SETTEXTURESTAGESTATE, &[key >> 8, key & 255, 0], 0)?;
+    }
+    for &key in samplers {
+        list.add(SETSAMPLERSTATE, &[key >> 8, key & 255, 0], 0)?;
+    }
+    if kind != 2 {
+        let floats = self::stages::vertex_limit() as u32;
+        list.add(SETVERTEXSHADERCONSTANTF, &[0, 0, floats], floats as usize * 4)?;
+        list.add(SETVERTEXSHADERCONSTANTI, &[0, 0, 16], 64)?;
+        list.add(SETVERTEXSHADERCONSTANTB, &[0, 0, 16], 16)?;
+        for index in keys_of(1) {
+            list.add(SETLIGHT, &[*index, 0], 26)?;
+            list.add(LIGHTENABLE, &[*index, 0], 0)?;
+        }
+    }
+    if kind != 3 {
+        list.add(SETPIXELSHADERCONSTANTF, &[0, 0, 224], 224 * 4)?;
+        list.add(SETPIXELSHADERCONSTANTI, &[0, 0, 16], 64)?;
+        list.add(SETPIXELSHADERCONSTANTB, &[0, 0, 16], 16)?;
+    }
+    if kind == 1 {
+        list.add(SETMATERIAL, &[0], 17)?;
+        list.add(SETVIEWPORT, &[0], 6)?;
+        list.add(SETSCISSORRECT, &[0], 4)?;
+        for plane in 0..fixed::PLANES {
+            list.add(SETCLIPPLANE, &[plane as u32, 0], 4)?;
+        }
+        for id in keys_of(0) {
+            list.add(SETTRANSFORM, &[*id, 0], 16)?;
+        }
+    }
+    let end = list.at;
+    capture(&mut words[..end])?;
+    Ok(end)
+}
+
+/// The matrices or the lights there are, by what names them.
+fn keys_of(lights: u32) -> &'static [u32] {
+    unsafe { core::slice::from_raw_parts(fixed::fixed_keys(lights), fixed::fixed_count(lights)) }
+}
+
+/// Writes the values of a predefined kind of block where commands are read from, each by the
+/// command that sets it: how many bytes, or the refusal.
+#[no_mangle]
+pub unsafe extern "C" fn kind_block(kind: u32) -> i32 {
+    if DEVICE.size[0] == 0 {
+        return INVALID;
+    }
+    let most = capacity() / 4;
+    of_kind(kind, &mut (&mut *addr_of_mut!(WORD_ARENA))[..most])
+        .map_or_else(|e| e, |words| words as i32 * 4)
 }

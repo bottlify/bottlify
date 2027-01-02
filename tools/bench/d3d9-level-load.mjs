@@ -25,7 +25,7 @@ const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
 const { createDirect3D9 } = await import(inGraphics('d3d9/device.js'));
 const { createRenderer: direct3dRenderer } = await import(inGraphics('d3d8/render.js'));
 const { createValuesInScript: direct3dValues } =
-    await import(inGraphics('d3d9/values-in-script.js'));
+    await import(inGraphics('d3d9/values-in-script.fixture.js'));
 const { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK, surfaceBytes } =
     await import(inGraphics('d3d9/constants.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));

@@ -35,7 +35,7 @@ import { playedOpengl, recordedOpengl } from './layers/graphics/remote/opengl.js
 import { createBackend } from './layers/graphics/webgpu/backend.js';
 import { createGpuRenderer } from './layers/graphics/opengl/gpu.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
-import { createValuesInScript } from './layers/graphics/d3d9/values-in-script.js';
+import { createValuesInScript } from './layers/graphics/d3d9/values-in-script.fixture.js';
 import { valuesInCrate } from './layers/graphics/d3d9/values-in-crate.js';
 import { drawnInJavaScript } from './layers/graphics/device-rooms.fixture.js';
 

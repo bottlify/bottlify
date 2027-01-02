@@ -40,7 +40,7 @@ import { sharedGuest } from './lending.fixture.js';
 import { constantPixelShader, guestMemory } from './played-fixtures.js';
 import { refusingRooms } from './refused-rooms.fixture.js';
 import { placeRings } from './ring.js';
-import { createValuesInScript } from '../d3d9/values-in-script.js';
+import { createValuesInScript } from '../d3d9/values-in-script.fixture.js';
 import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 const FRAMES = 6;

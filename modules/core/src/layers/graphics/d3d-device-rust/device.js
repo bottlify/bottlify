@@ -151,15 +151,15 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     submit: (...args: [...Sequence, kind: number, slot: number, a: number, b: number,
  *     c: number, x: number, y: number, z: number, stride: number, format: number,
  *     current: number, ...Span, ...Span, resident: number, ...Span]) => number }} Receipts */
+/** @typedef {{ larger: Entry, grow: Entry, working_bytes: Entry, cancel_block: Entry,
+ *     reset_values: Entry, whole_view: Entry }} Later */
 /** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry, count_at: Entry, play: Entry,
- *     create_configured: Entry, device_args: Entry, larger: Entry, grow: Entry,
- *     working_bytes: Entry, cancel_block: Entry, reset_values: Entry, whole_view: Entry,
- *     block_span: Entry, recording: Entry, count_result: Entry,
- *     need_bytes: Entry, resource: Entry, object: Entry, counts: Entry, get_stream: Entry,
+ *     create_configured: Entry, device_args: Entry, block_span: Entry, recording: Entry,
+ *     count_result: Entry, need_bytes: Entry, resource: Entry, object: Entry, counts: Entry, get_stream: Entry,
  *     loss: Entry, make_resource: Entry, payload: Entry, payload_result: Entry,
  *     resource_info: Entry, update_surface: Entry, target_data: Entry, format_conversion: Entry,
  *     update_texture: Entry, color_fill: Entry, write_pixels: Entry,
- *     front_pixels: Entry } & State9 & State8 & Draw8 & State7
+ *     front_pixels: Entry } & Later & State9 & State8 & Draw8 & State7
  *     & Buffers7 & Draw7 & Images7 & JoinedCalls & StorageCalls & ResourceCalls
  *     & RecordCalls & Shares9 & OldCalls & OldDraw & OldDrawAs & Receipts} Kernel */
 

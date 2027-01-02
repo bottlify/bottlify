@@ -12,6 +12,7 @@ use core::ptr::{addr_of, addr_of_mut};
 // Globals has eight coordinate descriptors, then eight texture matrices.
 pub const MATRICES: usize = 128 + 8 * 4;
 pub const COMBINERS: usize = MATRICES + 8 * 16;
+pub const PLANES: usize = 6;
 pub const LIGHTS: usize = COMBINERS + 8 * 4;
 pub const CLIP_WORDS: usize = 6 * 4;
 const ONE: u32 = 1f32.to_bits();
@@ -19,7 +20,7 @@ const MATERIAL: [u32; 17] = [
     ONE, ONE, ONE, ONE, ONE, ONE, ONE, ONE, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 // D3DLIGHT9, followed by GetLightEnable's 128 or zero.
-const LIGHT: [u32; 27] = [
+pub const LIGHT: [u32; 27] = [
     3, ONE, ONE, ONE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ONE, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
@@ -58,14 +59,14 @@ impl<const N: usize> File<N> {
 pub struct Fixed {
     matrices: File<16>,
     lights: File<27>,
-    planes: [[u32; 4]; 6],
+    planes: [[u32; 4]; PLANES],
     material: [u32; 17],
 }
 impl Fixed {
     const EMPTY: Self = Self {
         matrices: File::EMPTY,
         lights: File::EMPTY,
-        planes: [[0; 4]; 6],
+        planes: [[0; 4]; PLANES],
         material: MATERIAL,
     };
     pub fn matrix(&mut self, kind: u32, words: &[u32], compose: bool) -> Checked<&[u32; 16]> {
@@ -248,7 +249,7 @@ pub unsafe fn reset() {
     let current = &mut (*addr_of_mut!(TABLES))[LIVE];
     current.lights.count = 0;
     current.matrices.count = 0;
-    current.planes = [[0; 4]; 6];
+    current.planes = [[0; 4]; PLANES];
     current.material = MATERIAL;
 }
 

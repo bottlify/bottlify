@@ -3978,7 +3978,7 @@ either. Where the two part, in the JavaScript's mistakes, is in `directdraw-rust
 
 **A392. What a Direct3D 9 device is set to is the crate's alone.** Its states, transforms, lights, material,
 clip planes, viewport, scissor and constants, and the state blocks of them, lie in the run's memory and are
-answered by `d3d-device-rust`; the JavaScript that kept them (`d3d9/values-in-script.js`) is the gates'
+answered by `d3d-device-rust`; the JavaScript that kept them (`d3d9/values-in-script.fixture.js`) is the gates'
 reference, in no package. Textures, buffers, shaders and declarations are still bound in JavaScript. A device
 takes 256 lights by index, 512 matrices and 4,096 state blocks, where Windows has no such bound: past them a call
 answers E_OUTOFMEMORY, said as a loss. No program has met one.

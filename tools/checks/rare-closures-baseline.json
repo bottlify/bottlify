@@ -408,7 +408,6 @@
   "convertBytes",
   "fillPattern",
   "readFrontInto",
-  "recordConstants",
   "targetPixels"
  ],
  "modules/core/src/layers/graphics/d3d9/resources.js": [
@@ -418,9 +417,6 @@
  ],
  "modules/core/src/layers/graphics/d3d9/shader.js": [
   "parseShader"
- ],
- "modules/core/src/layers/graphics/d3d9/stateblock.js": [
-  "an empty default of captureRecord"
  ],
  "modules/core/src/layers/graphics/d3d9/validity.js": [
   "volumeCreateResult"

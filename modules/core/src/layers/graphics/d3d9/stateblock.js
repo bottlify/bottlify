@@ -121,12 +121,24 @@ const VERTEX_SAMPLER_KEYS = keysOf(VERTEX_SAMPLER_FIRST, VERTEX_SAMPLER_COUNT, D
 export function statesOfKind(type){
     const pixel = type !== D3DSBT.VERTEXSTATE;
     const vertex = type !== D3DSBT.PIXELSTATE;
+    // cold: once a block, as it is made.
     return {
+        // cold: the same.
         renderStates: new Set([...pixel ? PIXEL_STATES : [], ...vertex ? VERTEX_STATES : []]),
         stageStates: pixel ? STAGE_KEYS : [],
+        // cold: the same.
         samplerStates: [...pixel ? SAMPLER_KEYS : [], ...vertex ? VERTEX_SAMPLER_KEYS : []],
     };
 }
+
+/**
+ * @typedef {Object} ValueBlock  what of a state block is values
+ * @property {() => void} capture @property {() => void} apply @property {() => void} letGo
+ * @property {ValueRecord} [record]
+ * @property {{ renderStates: Iterable<number>, transforms: Iterable<number>,
+ *     stageStates: Iterable<number>, samplerStates: Iterable<number>, viewport: boolean,
+ *     scissor: boolean }} holds  which it holds of what the guest's own getters read
+ */
 
 /** What a block binds, each undefined where the block does not name it and null for none. */
 export class BoundRecord extends BlockResources {
@@ -229,17 +241,17 @@ export function fillBound(record, type, view){
  * The record takes what the device has bound. Which bindings it holds does not change.
  *
  * @param {BoundRecord} record @param {BoundView} view
- * @param {{ keepOffsets?: boolean }} [options]  keepOffsets: a stream keeps
+ * @param {boolean} [keepsOffsets]  a stream keeps
  *     the offset it had, as Capture does on Windows: it takes a stream's
  *     buffer and stride, not its offset (Wine's stateblock test, a block made
  *     with D3DSBT_ALL, captured, then applied).
  */
-export function captureBound(record, view, options = {}){
+export function captureBound(record, view, keepsOffsets = false){
     record.captureTextures(view.textures);
     for (const index of record.streams.keys())
     {
         const held = view.streams.get(index);
-        const offset = options.keepOffsets ? record.streams.get(index)?.offset ?? 0
+        const offset = keepsOffsets ? record.streams.get(index)?.offset ?? 0
             : held?.offset ?? 0;
         record.streams.set(index, held
             ? { buffer: held.buffer, offset, stride: held.stride }
@@ -251,7 +263,8 @@ export function captureBound(record, view, options = {}){
     }
     if (record.vertexDeclaration !== undefined)
     {
-        record.vertexDeclaration = { ...view.vertexDeclaration };
+        // Replaced when another is bound, never written into.
+        record.vertexDeclaration = view.vertexDeclaration;
     }
     if (record.vertexShader !== undefined)
     {
@@ -293,7 +306,7 @@ export function applyBound(record, view){
     if (record.vertexDeclaration !== undefined
         && (record.vertexDeclaration.declaration !== null || record.vertexDeclaration.fvf !== 0))
     {
-        view.vertexDeclaration = { ...record.vertexDeclaration };
+        view.vertexDeclaration = record.vertexDeclaration;
     }
     if (record.vertexShader !== undefined)
     {
@@ -312,7 +325,7 @@ export function applyBound(record, view){
 /**
  * @typedef {Object} StateBlock
  * @property {BoundRecord} bound
- * @property {import('./states.js').ValueBlock} values
+ * @property {ValueBlock} values
  * @property {number} refCount
  * @property {boolean} destroyed  whether its last reference has gone for good
  * @property {() => number} addRef
@@ -324,7 +337,7 @@ export function applyBound(record, view){
 /**
  * @param {Object} options
  * @param {BoundRecord} options.bound
- * @param {import('./states.js').ValueBlock} options.values
+ * @param {ValueBlock} options.values
  * @param {import('./resources.js').ReferenceCount} options.count
  * @param {() => number} options.capture   The device's, which knows whether it is recording.
  * @param {() => number} options.apply

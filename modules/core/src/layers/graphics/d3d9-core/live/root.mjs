@@ -33,8 +33,7 @@ export function rustFactory(services, create, notify, replayed = false){
         const root = createDirect3D9({ ...rest, guest, backend: undefined,
             createSampler: undefined, renderedElsewhere: true,
             extendedVertexFloats: true,
-            direct3dValues: (/** @type {import('../../d3d9/states.js').ValuesOf} */ of)=>
-                (values = createBlockValues(of)) });
+            direct3dValues: ()=>(values = createBlockValues()) });
         after(root, 'CreateDevice',
             (/** @type {any} */ parameters, /** @type {any} */ created, flags = 0)=>{
                 const { device } = created;

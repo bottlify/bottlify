@@ -16,7 +16,7 @@
 const REFERENCE = new RegExp('(?:^|/)(cork/src/(?:(?:emit|decode)/.+'
     + '|(?:interp|interp64|fast|ir|ir64|ir-\\w+'
     + '|region|region-module|region-switch\\w*)\\.js)'
-    + '|core/src/layers/graphics/(?:d3d8/render|d3d9/values-in-script|remote/plays-d3d|d3d10/(?:render|geometry'
+    + '|core/src/layers/graphics/(?:d3d8/render|d3d9/values-in-script\\.fixture|remote/plays-d3d|d3d10/(?:render|geometry'
     + '|linked-passes|draw-records|pipeline-description|pipeline-key|pipeline\\.fixture))\\.js)$');
 
 /** Names and widths others go by too: no code of a decoder. */

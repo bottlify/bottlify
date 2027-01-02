@@ -581,7 +581,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {any} [backend]
  * @property {import('./states.js').StatesOf['values']} [direct3dValues]
  *     Who keeps the values a device is set to, and each has to have: no program's device has the
- *     one in script (`values-in-script.js`), which only `direct3dRenderer` reads
+ *     one in script (`values-in-script.fixture.js`), which only `direct3dRenderer` reads
  * @property {typeof import('../d3d8/render.js').createRenderer} [direct3dRenderer]
  *     What draws through the backend, required with one: a device whose drawing is another's
  *     has neither.

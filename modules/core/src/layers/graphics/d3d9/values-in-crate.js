@@ -9,6 +9,7 @@
  * (`../d3d-device-rust/`), which decides what each call answers: here are only its arguments.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { createViewports, depthWordsOf } from '../d3d8/state-values.js';
 import { createD3DDevices } from '../d3d-device-rust/device.js';
 import { lightFromDwords, materialOf, putLight, putMaterial } from '../seam/structs.js';
@@ -20,7 +21,10 @@ import { D3DSBT, statesOfKind } from './stateblock.js';
 import { D3DTSS9 } from './samplerstates.js';
 
 /** @type {{ [name: string]: number }} */
-const SLOT = Object.fromEntries(IDIRECT3DDEVICE9_SLOTS.map(([name], k)=>[name, k + 3]));
+const SLOT = {};
+IDIRECT3DDEVICE9_SLOTS.forEach(([name], k)=>{
+    SLOT[name] = k + 3;
+});
 /** The states of a stage there are: one that is not is taken, and answers nothing. */
 const STAGE_TYPES = new Set(/** @type {number[]} */ (Object.values(D3DTSS9)));
 /** IDirect3DStateBlock9's. */
@@ -34,11 +38,13 @@ const ROOM = 4 * CONSTANT_FILE.vertex.floats;
 const HIGH = 2 ** 32;
 
 /** What a block holds of what the guest's own getters read, noted as it is recorded. */
-const nothingHeld = ()=>({ renderStates: /** @type {Set<number>} */ (new Set()),
-    transforms: /** @type {Set<number>} */ (new Set()),
-    lights: /** @type {Set<number>} */ (new Set()),
-    stageStates: /** @type {Set<number>} */ (new Set()),
-    samplerStates: /** @type {Set<number>} */ (new Set()), viewport: false, scissor: false });
+const nothingHeld = ()=>
+    // cold: once a block recorded.
+    ({ renderStates: /** @type {Set<number>} */ (new Set()),
+        transforms: /** @type {Set<number>} */ (new Set()),
+        lights: /** @type {Set<number>} */ (new Set()),
+        stageStates: /** @type {Set<number>} */ (new Set()),
+        samplerStates: /** @type {Set<number>} */ (new Set()), viewport: false, scissor: false });
 
 /**
  * @param {import('../../../system/slot-rows.js').Run} run  whose memory they lie in
@@ -46,19 +52,29 @@ const nothingHeld = ()=>({ renderStates: /** @type {Set<number>} */ (new Set()),
  *     there was no room for
  * @returns {(of: import('./states.js').ValuesOf) => import('./states.js').Values}  for one device
  */
-export const valuesInCrate = (run, divergence)=>of=>{
+export const valuesInCrate = (run, divergence)=>of=>createValues(run, divergence, of);
+
+/**
+ * @param {import('../../../system/slot-rows.js').Run} run
+ * @param {((api: string, detail: string, severity: 'loss') => unknown) | undefined} divergence
+ * @param {import('./states.js').ValuesOf} of
+ * @returns {import('./states.js').Values}
+ */
+function createValues(run, divergence, of){
     const { caps } = of;
     const engine = createD3DDevices(run, { devices: 1, blocks: BLOCKS,
         divergence });
     const place = run.place(ROOM * 4, { name: 'device' });
     const lo = place >>> 0;
     const hi = Math.floor(place / HIGH);
+    const memory = bufferReaching(run.memory, place + ROOM * 4);
     /** @type {Uint32Array} */
-    const words = new Uint32Array(run.memory.buffer, place, ROOM);
+    const words = new Uint32Array(memory, place, ROOM);
     /** @type {Int32Array} */
-    const ints = new Int32Array(run.memory.buffer, place, ROOM);
+    const ints = new Int32Array(memory, place, ROOM);
     /** @type {Float32Array} */
-    const floats = new Float32Array(run.memory.buffer, place, ROOM);
+    const floats = new Float32Array(memory, place, ROOM);
+    const lent = floats.subarray(0, 16);
     const depthOf = ()=>(of.present().enableAutoDepthStencil === true ? 1 : 0);
     const { backBufferWidth = 640, backBufferHeight = 480 } = of.present();
     if (engine.create(9, depthOf(), caps.maxPointSize, lo, hi, Math.max(backBufferWidth, 1),
@@ -75,6 +91,9 @@ export const valuesInCrate = (run, divergence)=>of=>{
     const matrices = new Set();
     /** And the lights, by index. @type {Set<number>} */
     const lights = new Set();
+
+    const setMatrices = (/** @type {number} */ type)=>void matrices.add(type);
+    const setLights = (/** @type {number} */ index)=>void lights.add(index);
 
     /** A call whose arguments are numbers. @param {string} name @param {number} [a]
      * @param {number} [b] @param {number} [c] */
@@ -147,9 +166,13 @@ export const valuesInCrate = (run, divergence)=>of=>{
         return get;
     };
     /** The viewport as the words it lies in say it. */
-    const viewportHere = ()=>({ X: words[0], Y: words[1], Width: words[2], Height: words[3],
-        MinZ: floats[4], MaxZ: floats[5], MinZWord: words[4], MaxZWord: words[5] });
-    const scissorHere = ()=>({ left: ints[0], top: ints[1], right: ints[2], bottom: ints[3] });
+    const viewportHere = ()=>
+        // cold: asked as it changed, where the guest does not answer it itself.
+        ({ X: words[0], Y: words[1], Width: words[2], Height: words[3],
+            MinZ: floats[4], MaxZ: floats[5], MinZWord: words[4], MaxZWord: words[5] });
+    const scissorHere = ()=>
+        // cold: the same.
+        ({ left: ints[0], top: ints[1], right: ints[2], bottom: ints[3] });
 
     const methods = {
         /** @param {number} state @param {number} value */
@@ -159,7 +182,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
         },
         /** @param {number} state @param {{ value?: number }} out */
         GetRenderState: (state, out)=>valueAt('GetRenderState', state, 0, out),
-        /** @param {number} index @param {import('./device.js').Light} light */
+        /** @param {number} index @param {import('../d3d8/state-values.js').Light} light */
         SetLight(index, light){
             if (!light)
             {
@@ -169,7 +192,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             putLight(floats, words, light);
             return callAt('SetLight', index);
         },
-        /** @param {number} index @param {{ light?: import('./device.js').Light }} out */
+        /** @param {number} index @param {{ light?: import('../d3d8/state-values.js').Light }} out */
         GetLight(index, out){
             const hr = callAt('GetLight', index);
             if (hr === D3D_OK)
@@ -219,7 +242,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
          *     before the next call */
         GetTransform(type, out){
             const hr = callAt('GetTransform', type);
-            out.matrix = out.borrow ? floats.subarray(0, 16) : floats.slice(0, 16);
+            out.matrix = out.borrow ? lent : floats.slice(0, 16);
             return hr;
         },
         /** @param {number} type @param {ArrayLike<number>} matrix */
@@ -227,7 +250,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             matrices.add(type);
             return setMatrix('MultiplyTransform', type, matrix);
         },
-        /** @param {import('./device.js').Material} value */
+        /** @param {import('../d3d8/state-values.js').Material} value */
         SetMaterial(value){
             if (!value)
             {
@@ -236,7 +259,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             putMaterial(floats, value);
             return callAt('SetMaterial');
         },
-        /** @param {{ material?: import('./device.js').Material }} out */
+        /** @param {{ material?: import('../d3d8/state-values.js').Material }} out */
         GetMaterial(out){
             const hr = callAt('GetMaterial');
             out.material = materialOf(floats);
@@ -260,7 +283,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             }
             return hr;
         },
-        /** @param {import('./device.js').Rect} rect */
+        /** @param {import('./states.js').Rect} rect */
         SetScissorRect(rect){
             if (!rect)
             {
@@ -276,7 +299,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             ints[3] = rect.bottom;
             return callAt('SetScissorRect');
         },
-        /** @param {{ rect?: import('./device.js').Rect }} out */
+        /** @param {{ rect?: import('./states.js').Rect }} out */
         GetScissorRect(out){
             const hr = callAt('GetScissorRect');
             out.rect = scissorHere();
@@ -338,13 +361,15 @@ export const valuesInCrate = (run, divergence)=>of=>{
     };
 
     /** A Map's reader of a state by its number. @param {(key: number) => number} read */
-    const reader = read=>({ get: read });
+    const createReader = read=>({ get: read });
     /** @param {string} name @param {number} a @param {number} [b] */
     const valueOf = (name, a, b = 0)=>(callAt(name, a, b) === D3D_OK ? words[0] : undefined);
-    const stages = Array.from({ length: 8 }, (_, stage)=>reader(type=>/** @type {number} */ (
-        valueOf('GetTextureStageState', stage, type))));
+    const stages = Array.from({ length: 8 }, (_, stage)=>createReader(
+        // cold: eight a device.
+        type=>/** @type {number} */ (valueOf('GetTextureStageState', stage, type))));
     const now = {
-        renderStates: reader(state=>/** @type {number} */ (valueOf('GetRenderState', state))),
+        // cold: once a device, as the next.
+        renderStates: createReader(state=>/** @type {number} */ (valueOf('GetRenderState', state))),
         stageStates: (/** @type {number} */ stage)=>stages[stage],
         // What vertices processed into a buffer of the program's are made by (`process.js`).
         transforms: { get(/** @type {number} */ type){
@@ -356,17 +381,18 @@ export const valuesInCrate = (run, divergence)=>of=>{
             return materialOf(floats);
         },
         get lights(){
-            /** @type {Map<number, { light: import('./device.js').Light, enabled: boolean }>} */
+            /** @type {Map<number, { light: import('../d3d8/state-values.js').Light, enabled: boolean }>} */
+            // cold: as a program has vertices processed.
             const all = new Map();
-            for (const index of lights)
-            {
+            // cold: the same.
+            lights.forEach(index=>{
                 if (callAt('GetLightEnable', index) === D3D_OK)
                 {
                     const enabled = words[0] !== 0;
                     callAt('GetLight', index);
                     all.set(index, { enabled, light: lightFromDwords(floats, words) });
                 }
-            }
+            });
             return all;
         },
         // How many there are is all that is read of them here.
@@ -382,26 +408,25 @@ export const valuesInCrate = (run, divergence)=>of=>{
         },
     };
 
+    /** @param {ReturnType<typeof nothingHeld>} holds @param {number} number
+     * @returns {import('./stateblock.js').ValueBlock} */
+    const createBlock = (holds, number)=>({ holds,
+        capture: ()=>void engine.block(id, number, CAPTURE),
+        apply(){
+            holds.transforms.forEach(setMatrices);
+            holds.lights.forEach(setLights);
+            engine.block(id, number, APPLY);
+        },
+        letGo: ()=>void engine.block(id, number, RELEASE) });
     /** @param {ReturnType<typeof nothingHeld>} holds @param {string} name @param {number} type
-     * @returns {import('./states.js').ValueBlock | null} */
-    const made = (holds, name, type)=>{
-        if (callAt(name, type) !== D3D_OK)
-        {
-            return null;
-        }
-        const number = words[0];
-        return { holds,
-            capture: ()=>void engine.block(id, number, CAPTURE),
-            apply(){
-                holds.transforms.forEach(held=>matrices.add(held));
-                holds.lights.forEach(held=>lights.add(held));
-                engine.block(id, number, APPLY);
-            },
-            letGo: ()=>void engine.block(id, number, RELEASE) };
-    };
+     * @returns {import('./stateblock.js').ValueBlock | null} */
+    const made = (holds, name, type)=>
+        (callAt(name, type) === D3D_OK ? createBlock(holds, words[0]) : null);
     return { now, methods,
         reset(){
+            // cold: a device's reset.
             matrices.clear();
+            // cold: the same.
             lights.clear();
             native.reset_values(engine.head, id, depthOf());
         },
@@ -422,6 +447,7 @@ export const valuesInCrate = (run, divergence)=>of=>{
             native.cancel_block(engine.head, id);
         },
         create(type){
+            // cold: once a block made.
             const all = type === D3DSBT.ALL;
             const { renderStates, stageStates, samplerStates } = statesOfKind(type);
             return made({ renderStates, stageStates: new Set(stageStates),
@@ -433,4 +459,4 @@ export const valuesInCrate = (run, divergence)=>of=>{
             engine.dispose();
             run.give(place);
         } };
-};
+}
