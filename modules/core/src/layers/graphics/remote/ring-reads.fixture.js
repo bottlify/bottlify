@@ -19,8 +19,9 @@ const SLACK = 4 << 10;
 /**
  * @param {import('@bottlify/cellar').MemoryHandle} run
  * @param {() => void} played  has the other side play what it was sent
+ * @param {boolean} [draws]  what its draws read of dynamic buffers is read where it lies too
  */
-export function ringInPlace(run, played){
+export function ringInPlace(run, played, draws = false){
     const at = run.place(BYTES + 24);
     const words = new Int32Array(run.memory.buffer, at, BYTES / 4 + 6);
     const within = new Uint8Array(run.memory.buffer, at, BYTES);
@@ -37,6 +38,10 @@ export function ringInPlace(run, played){
         throw new Error('no crate over the run\'s memory');
     }
     const hand = createRingHand(run.memory, tape, at, marks);
+    hand.waitsBy(wait=>{
+        played();
+        return wait();
+    });
     let from = 0;
     return {
         /**
@@ -62,6 +67,7 @@ export function ringInPlace(run, played){
             span.hand = hand;
             const was = ringReads.place;
             ringReads.place = true;
+            ringReads.draws = draws;
             try
             {
                 return device.commands(span, objects);
@@ -69,9 +75,17 @@ export function ringInPlace(run, played){
             finally
             {
                 ringReads.place = was;
+                ringReads.draws = false;
                 hand.ends();
                 from = tape.turn(end) & ~1;
+                hand.look();
             }
+        },
+        /** @param {number} base @param {() => void} then */
+        whenRead: (base, then)=>hand.whenRead(base, then),
+        playAll(){
+            played();
+            hand.look();
         },
         /** The runs read through so far, in bytes, and that the ring is clean behind them. */
         read: ()=>tape.seen(),

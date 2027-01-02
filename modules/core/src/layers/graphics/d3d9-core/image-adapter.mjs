@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { viewReaching } from '@bottlify/cellar';
+import { wholeView } from '../../../system/buffer-now.js';
 import { putBytes } from '../../../system/byte-source.js';
 import { ShaderStage, TextureUsage } from '../webgpu/gpu-flags.js';
 import { HANDED } from '../internal/handed.js';
@@ -226,13 +226,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         out[2] = z;
         return out;
     };
-    /** The core's memory whole, one view until it grows. */
-    let inMemory = new Uint8Array(0);
-    const memoryBytes = ()=>{
-        const end = core.texels() + core.texel_capacity();
-        inMemory = viewReaching(inMemory, core.memory, end);
-        return inMemory;
-    };
+    const memoryBytes = wholeView(Uint8Array, ()=>core.memory);
     /** @param {number} id @param {number} level @param {any} bytes @param {number} pitch */
     function write(id, level, bytes, pitch, face = 0, slicePitch = 0, t = get(id),
         left = 0, top = 0, width = 0, height = 0, slice = -1)

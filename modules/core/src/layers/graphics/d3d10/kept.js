@@ -308,14 +308,16 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         return backing.lent ? spanIn(backing, at, length) : backing.bytes.subarray(at, at + length);
     };
 
-    /** The same to be written: a map puts them where the program reads them first.
-     * @param {any} resource @param {number} subresource */
-    const writtenHere = (resource, subresource)=>{
-        const bytes = subresourceBytes(resource, subresource);
-        const backing = backingOf(resource);
+    /** @param {any} backing @param {Uint8Array} bytes  its own here, about to be written: a map
+     * puts them where the program reads them first */
+    const writtenIn = (backing, bytes)=>{
         backing.hostNewer = backing.guest !== null;
         return bytes;
     };
+    /** A subresource's bytes to be written, and no others. @param {any} resource
+     * @param {number} subresource */
+    const writtenHere = (resource, subresource)=>writtenIn(backingOf(resource),
+        /** @type {Uint8Array} */ (subresourceBytes(resource, subresource)));
 
     /** What a map hands out: an address, the bytes here put there first where they are newer.
      * @param {any} backing @param {number} at */
@@ -497,7 +499,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         }
         const bytes = from.lent ? spanIn(from, 0, from.size) : from.bytes;
         to.unkept ? noteRead(bytes)
-            : putBytes(writtenHere(destination, 0), offset, bytes, left, size);
+            : putBytes(writtenIn(to, to.bytes), offset, bytes, left, size);
     };
     /** The program's bytes into a box of a resource's here. @param {any} resource
      * @param {number} subresource @param {Box | null} box @param {any} data @param {number} from
@@ -511,8 +513,8 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             const length = !box ? backing.size
                 : box.top === 0 && box.front === 0 && box.bottom > 0 && box.back > 0
                     ? Math.max(0, Math.min(box.right, backing.size) - left) : 0;
-            length > 0 && putRows(writtenHere(resource, 0), left, length, data, from, rowPitch,
-                length, 1);
+            length > 0 && putRows(writtenIn(backing, backing.bytes), left, length, data, from,
+                rowPitch, length, 1);
             return;
         }
         const geometry = levelOf(resource, subresource);
