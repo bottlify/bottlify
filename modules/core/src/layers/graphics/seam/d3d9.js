@@ -3834,7 +3834,7 @@ export function createDirect3D9Seam(
                 free,
                 guest: memory.guest,
                 shared: memory.sharedMemory, placedRun: memory.placedRun,
-                unpinRun: memory.unpinRun,
+                unpinRun: memory.unpinRun, ringMemory: memory.ringMemory,
                 pumpMemory: memory.pumpMemory,
                 outsideFrames: memory.outsideFrames,
                 device: held.device,

@@ -196,6 +196,7 @@ test('Direct3D 9: the device and a swap chain beside it count against one bound'
 
 test('OpenGL: SwapBuffers, from GDI or from WGL, waits the same way', async()=>{
     const { gpu, api } = await build();
+    await api.bring('OPENGL32.dll');
     const gl = api.opengl();
     const hdc = 0x900d;
     const call = (/** @type {string} */ name, /** @type {number[]} */ args)=>{

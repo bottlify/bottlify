@@ -133,6 +133,10 @@ function ioSlots(type){
     }
 }
 
+/** What a geometry shader's input is made of, by the modifier: how many vertices. */
+export const PRIMITIVES = new Map([['point', 1], ['line', 2], ['triangle', 3], ['lineadj', 4],
+    ['triangleadj', 6]]);
+
 /** The semantic `offset` indices on: TEXCOORD1 and 2 give TEXCOORD3. @param {string} semantic @param {number} offset */
 function shiftSemantic(semantic, offset){
     const match = /^(.*?)(\d*)$/.exec(semantic);
@@ -164,6 +168,11 @@ function vecOf(v){
  * @property {(type: Type, semantic: string, name: string, pos: any) => any} input   The
  *     target's value of an input (its builder's operand, as all values here).
  * @property {(value: any, type: Type, semantic: string, name: string, pos: any) => void} output
+ * @property {(at: number, read: () => Value) => Value} ofVertex   An input of one vertex of a
+ *     geometry shader's primitive.
+ * @property {(type: Type, pos: any) => Value} stream   The stream a parameter is.
+ * @property {(append: boolean, pos: any) => void} emit   What the outputs hold, a vertex of the
+ *     stream; or the end of a strip.
  * @property {(array: any, index: any, ctx: LowerContext) => Value} relative
  *     An element of a uniform array at an index not known.
  * @property {(ctx: LowerContext, name: string, args: any[], result: Type, e: any,
@@ -1171,6 +1180,22 @@ export function lower(module, entry, profile, options = {}){
                     sampler: e.sampler ? ev(e.sampler, st) : null,
                     args: e.args.map((/** @type {any} */ a)=>ev(a, st)) }, st, ctx);
             }
+            case 'append':
+            case 'restart': {
+                if (!hooks)
+                {
+                    return fail('X3087', 'methods are not supported', e.pos);
+                }
+                const value = e.kind === 'append' ? ev(e.value, st) : null;
+                whereRun(st, ()=>{
+                    if (value)
+                    {
+                        outputOf(value, e.stream.type.elem, null, 'Append', e.pos);
+                    }
+                    hooks.emit(value !== null, e.pos);
+                });
+                return VOID;
+            }
             case 'combine': {
                 // fxc's sampler for a texture read through a sampler state: one for the pair,
                 // named `sampler+texture`, an element for each element of an array of textures.
@@ -1351,14 +1376,15 @@ export function lower(module, entry, profile, options = {}){
      * @param {any[]} items   Statements and the markers loops leave in them.
      * @param {State} st
      * @param {Jumps[]} [around]   The loops and switches the list is in, the innermost last.
+     * @param {number} [kept]   How many of them end outside the list; all when absent.
      * @returns {{ value?: Value }}
      */
-    function execList(items, st, around = []){
+    function execList(items, st, around = [], kept = around.length){
         const stack = items.slice().reverse();
         const loops = around.slice();
         /** Forgets the loops and switches this list has left. */
         const prune = ()=>{
-            while (loops.length > around.length
+            while (loops.length > kept
                 && !stack.includes(/** @type {Jumps} */ (loops.at(-1)).end))
             {
                 loops.pop();
@@ -1374,6 +1400,10 @@ export function lower(module, entry, profile, options = {}){
         /** @param {Vec | null} path @param {Vec | null} gone */
         const without = (path, gone)=>(!gone ? path
             : path ? b.and(path, b.not(gone)) : b.not(gone));
+        /** Where the code before this left a loop it is in, or went on to its next turn.
+         * @param {Jumps[]} inside @returns {Vec | null} */
+        const goneFrom = inside=>inside.flatMap(loop=>[loop.broke, loop.skipped])
+            .reduce((all, one)=>(all && one ? b.or(all, one) : all ?? one), null);
         /** At the end of an iteration, the variables of where it was continued. @param {Jumps} loop */
         const settle = loop=>{
             if (loop.skipped && loop.skippedEnv)
@@ -1427,6 +1457,13 @@ export function lower(module, entry, profile, options = {}){
                     ev(s.expr, st);
                     break;
                 case 'return':
+                    if (goneFrom(loops))
+                    {
+                        // Where a loop was left or continued the code goes on past this.
+                        stack.push({ kind: 'if', cond: /** @type {any} */ (b).num(1, 1, 'b'), then: s, else: null,
+                            pos: s.pos });
+                        break;
+                    }
                     return { value: s.value ? ev(s.value, st) : VOID };
                 case 'discard':
                     discard(st, b.num(-1), s.pos);
@@ -1488,7 +1525,11 @@ export function lower(module, entry, profile, options = {}){
                     break;
                 }
                 case 'if': {
-                    const c = s.cond ?? truth(ev(s.test, st));
+                    const asked = s.cond ?? truth(ev(s.test, st));
+                    const leaving = returns(s.then) || returns(s.else);
+                    // What comes of a return is for the code that gets to it alone.
+                    const gone = leaving ? goneFrom(loops) : null;
+                    const c = gone ? b.and(asked, b.not(gone)) : asked;
                     const test = known(c);
                     if (test)
                     {
@@ -1508,10 +1549,14 @@ export function lower(module, entry, profile, options = {}){
                     const rest = stack.slice().reverse();
                     const yes = fork(st, c);
                     const no = fork(st, b.not(c));
-                    if (returns(s.then) || returns(s.else))
+                    if (leaving)
                     {
-                        const a = execList([s.then, ...rest], yes, loops);
-                        const o = execList([...(s.else ? [s.else] : []), ...rest], no, loops);
+                        // Each goes to the end of the function, through its own ends of the loops.
+                        const a = execList([s.then, ...rest], yes, loops.map(loop=>({ ...loop,
+                            path: loop.path ? b.and(loop.path, c) : c, broke: null, brokeEnv: null,
+                            skipped: null, skippedEnv: null })), 0);
+                        const o = execList([...(s.else ? [s.else] : []), ...rest], no,
+                            loops.map(loop=>({ ...loop, path: without(loop.path, c) })), 0);
                         join(st, c, yes, no);
                         return { value: a.value && o.value ? choose(c, a.value, o.value)
                             : a.value ?? o.value };
@@ -1778,6 +1823,24 @@ export function lower(module, entry, profile, options = {}){
     };
 
     /**
+     * Writes instructions that do something besides giving a value: where the code runs only under
+     * a condition, they stand under it.
+     * @param {State} st @param {() => void} write
+     */
+    const whereRun = (st, write)=>{
+        const sure = st.path ? known(st.path) : [1];
+        if (sure)
+        {
+            sure[0] !== 0 && write();
+            return;
+        }
+        const where = /** @type {Vec} */ (st.path);
+        b.control('ifc', [where, b.num(0)], { cmp: 'ne' });
+        write();
+        b.control('endif');
+    };
+
+    /**
      * Kills the pixel where the code runs and the value is negative.
      *
      * @param {State} st @param {Vec} value @param {any} pos
@@ -1958,8 +2021,21 @@ export function lower(module, entry, profile, options = {}){
         {
             continue;
         }
-        st.env.set(p, dir === 'out' ? unset(zero(p.type))
-            : inputOf(p.type, p.semantic, p.name, p.decl.pos));
+        const type = p.type;
+        if (hooks && type.kind === 'stream')
+        {
+            st.env.set(p, hooks.stream(type, p.decl.pos));
+            continue;
+        }
+        if (hooks && type.kind === 'array' && p.mods.some(mod=>PRIMITIVES.has(mod)))
+        {
+            // Each element is a vertex: the same inputs of another.
+            st.env.set(p, { k: 'arr', elems: Array.from({ length: type.length }, (_, i)=>
+                hooks.ofVertex(i, ()=>inputOf(type.elem, p.semantic, p.name, p.decl.pos))) });
+            continue;
+        }
+        st.env.set(p, dir === 'out' ? unset(zero(type))
+            : inputOf(type, p.semantic, p.name, p.decl.pos));
     }
     const body = /** @type {any} */ (entry.decl.body);
     const finished = execList([body], st);
@@ -1970,7 +2046,7 @@ export function lower(module, entry, profile, options = {}){
     }
     for (const p of entry.params)
     {
-        if ((p.dir ?? 'in') !== 'in' && !p.isUniform)
+        if ((p.dir ?? 'in') !== 'in' && !p.isUniform && p.type.kind !== 'stream')
         {
             outputOf(st.env.get(p) ?? zero(p.type), p.type, p.semantic, p.name, p.decl.pos);
         }

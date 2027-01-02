@@ -94,7 +94,7 @@
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import {
-    DIRECT3D, PLAYED_APIS, RUST_APIS, drawnInRust,
+    PLAYED_APIS, RUST_APIS, drawnInRust,
 } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -283,8 +283,6 @@ export function serveGraphics(scope, deps){
     /** What the run asked to have drawn in Rust, if it said.
      * @type {import('./apis.js').RustAsked | undefined} */
     let rust;
-    /** The APIs whose Rust did not load. @type {Record<string, boolean>} */
-    const unloadable = {};
     /** The page's switches of the Direct3D 7 to 9 renderer, as it set them (`debug`).
      * @type {{ digits?: number, srgb?: boolean }} */
     const switched = {};
@@ -304,14 +302,13 @@ export function serveGraphics(scope, deps){
         }
     };
     /**
-     * Loads what plays an API's roots: the Rust where it is asked for, and the JavaScript where it
-     * is not or, of an API that still has one, where the Rust did not load.
+     * Loads what plays an API's roots. One that does not load is an error: nothing else draws it.
      *
-     * @param {any} api  one of `PLAYED_APIS`, else refused
+     * @param {any} api  one of `RUST_APIS`, else refused
      * @returns {Promise<import('./apis.js').PlayedPart>}
      */
     const bringPart = async api=>{
-        if (!unloadable[api] && drawnInRust(rust, api))
+        if (drawnInRust(rust, api))
         {
             try
             {
@@ -320,15 +317,8 @@ export function serveGraphics(scope, deps){
                 return inRust.get(api);
             }
             catch (e){
-                if (DIRECT3D.has(api))
-                {
-                    // There is no other renderer of theirs to go on with.
-                    throw new Error(`${api} is not drawn: its renderer in Rust did not load: ${
-                        e instanceof Error ? e.message : String(e)}`, { cause: e });
-                }
-                unloadable[api] = true;
-                tellDisplay('unloaded', [`${api} is drawn in JavaScript: its renderer in Rust`
-                    + ` did not load: ${e instanceof Error ? e.message : String(e)}`]);
+                throw new Error(`${api} is not drawn: its renderer in Rust did not load: ${
+                    e instanceof Error ? e.message : String(e)}`, { cause: e });
             }
         }
         // cold: once a library or a root.
@@ -1041,7 +1031,7 @@ export function serveGraphics(scope, deps){
         const [{ device, backend: shared }, part] = await Promise.all([
             /** @type {Promise<any>} */ (opened),
             bringPart(api)]);
-        const useRust = !unloadable[api] && drawnInRust(rust, api);
+        const useRust = drawnInRust(rust, api);
         const play = part.PLAY[api];
         // A root brings what was asked of DXT blocks; this device grants it, for every API.
         const blocks = blockTexturesOn(options.compressedTextures === true,
@@ -1269,7 +1259,7 @@ export function serveGraphics(scope, deps){
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
             });
         }
-        const by = `${api} in ${part.DRAWS ?? (useRust ? 'Rust' : 'JavaScript')}`;
+        const by = `${api} in ${useRust ? 'Rust' : 'JavaScript'}`;
         drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
@@ -1667,7 +1657,7 @@ export function serveGraphics(scope, deps){
                 // texels OpenGL was handed as read here, to set beside the recording's
                 // (`compressedTextures`, `imageDigests`).
                 const { compressedDigest, compressedDigests, pixelDigests, imageDigests }
-                    = { ...NO_TEXELS, ...apis.has('opengl') ? apis.get('opengl') : {} };
+                    = { ...NO_TEXELS, ...inRust.has('opengl') ? inRust.get('opengl') : {} };
                 return { devices: [...liveDump.devices]
                     .map(figures=>figures()),
                 compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`

@@ -5,13 +5,17 @@
  */
 
 /** What answers a program's OpenGL in Rust, its core as a model of the one that draws
- * (`../api-code.js`): brought where `graphics.rust` asks for it, and not otherwise. */
+ * (`../api-code.js`). */
 
 import { createRustRoot } from '../opengl-core/live/bridge.mjs';
+import { glslPrograms } from '../opengl/context-glsl.js';
 import { openglRust } from '../remote/opengl-rust.js';
 
 const noDevice = ()=>{
     throw new Error('OpenGL answered in Rust asked for a device of its own');
+};
+const linked = ()=>{
+    glslPrograms.linked++;
 };
 /**
  * What makes the contexts of a recorded root.
@@ -19,22 +23,20 @@ const noDevice = ()=>{
  * @param {any} run  whose memory they lie in
  * @param {(given: any) => any} factory  `createOpenglRoot`, for a context on a bitmap, which the
  *     processor draws
- * @param {{ answered: number }} told  counts each context it makes
  */
-export const openglModel = (run, factory, told)=>(/** @type {any} */ given)=>{
+export const openglModel = (run, factory)=>(/** @type {any} */ given)=>{
     // cold: once a process.
-    const root = createRustRoot({ ...given, run }, openglRust, noDevice);
+    const root = createRustRoot({ ...given, run, linked }, openglRust, noDevice);
     const { CreateContext, close } = root;
     /** @type {any} */
     let bitmaps = null;
     root.CreateContext = (/** @type {any} */ options)=>{
-        if (options?.processor)
+        if (!options?.processor)
         {
-            bitmaps ??= factory(given);
-            return bitmaps.CreateContext(options);
+            return CreateContext(options);
         }
-        told.answered++;
-        return CreateContext(options);
+        bitmaps ??= factory(given);
+        return bitmaps.CreateContext(options);
     };
     root.close = ()=>{
         close();

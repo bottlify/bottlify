@@ -15,7 +15,6 @@ import { createLive } from '../d3d10-core/live.mjs';
 import { playedDirect3D10 } from './d3d10.js';
 import { compiledAt } from './rust-module.js';
 
-export const DRAWS = 'Rust';
 /** A build names it with its digest. */
 const FILE = /** @type {{ BOTTLIFY_D3D10_DRAWING?: string }} */ (import.meta).BOTTLIFY_D3D10_DRAWING
     ?? '../d3d10-core/drawing.wasm';

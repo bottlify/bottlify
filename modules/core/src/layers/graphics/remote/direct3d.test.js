@@ -82,3 +82,34 @@ test('a batch the played side still keeps a view of is not written over: nothing
     assert.deepEqual(watched.read.map(one=>one.first), [1, 2, 3, 4],
         'given back, the batches after it are played in order');
 });
+
+test('a batch longer than a record of the ring is gathered whole in the run, and played', async()=>{
+    const shared = await sharedGuest();
+    /** @type {number[]} */
+    const played = [];
+    const transport = playedAtOnce(/** @type {any} */ ({
+        /** @param {ArrayBufferLike} buffer @param {any} _each @param {number} length
+         * @param {number} start */
+        read: (buffer, _each, length, start)=>{
+            const words = new DataView(buffer, start, length);
+            for (let at = 0; at + 4 <= length; at += 4)
+            {
+                played.push(words.getUint32(at, true));
+            }
+        },
+        play: ()=>undefined,
+        spent: (/** @type {ArrayBuffer} */ _buffer, /** @type {() => void} */ give)=>give(),
+    }), shared);
+    // The fixture's ring is 256 KiB, a record of it at most half.
+    const WORDS = 100_000;
+    for (let n = 0; n < WORDS; n++)
+    {
+        transport.writer.u32(n);
+    }
+    transport.called(WAIT.NONE, 'Test');
+    assert.equal(played.length, WORDS);
+    assert.ok(played.every((word, n)=>word === n), 'every word, in order');
+    transport.writer.u32(7);
+    transport.called(WAIT.NONE, 'Test');
+    assert.equal(played.at(-1), 7, 'and the ring goes on');
+});

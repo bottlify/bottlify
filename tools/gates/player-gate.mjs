@@ -15,8 +15,7 @@
  *         [--rust-as KEY] [--bitmap]
  *
  * `--bitmap` has the canvas stay the page's and each frame sent to it, as in Safari
- * (`device.shownBy`). Who draws is as in any run that says nothing; `--rust-as KEY` is any value
- * `graphics.rust` takes: `direct3d` has OpenGL in JavaScript.
+ * (`device.shownBy`). `--rust-as KEY` is any value `graphics.rust` takes, which choose nothing now.
  *
  * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
  * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them: the

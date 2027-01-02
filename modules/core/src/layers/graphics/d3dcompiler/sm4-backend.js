@@ -50,6 +50,8 @@ const OPCODES = /** @type {Record<string, number>} */ ({
     round_z: OPCODE.ROUND_Z, rsq: OPCODE.RSQ, sample: OPCODE.SAMPLE, sample_c: OPCODE.SAMPLE_C,
     sample_c_lz: OPCODE.SAMPLE_C_LZ, sample_l: OPCODE.SAMPLE_L, sample_d: OPCODE.SAMPLE_D,
     sample_b: OPCODE.SAMPLE_B, sqrt: OPCODE.SQRT, sincos: OPCODE.SINCOS, udiv: OPCODE.UDIV,
+    emit: OPCODE.EMIT, cut: OPCODE.CUT, emit_stream: OPCODE.EMIT_STREAM,
+    cut_stream: OPCODE.CUT_STREAM,
     ult: OPCODE.ULT, uge: OPCODE.UGE, umul: OPCODE.UMUL, umad: OPCODE.UMAD, umax: OPCODE.UMAX,
     umin: OPCODE.UMIN, ushr: OPCODE.USHR, utof: OPCODE.UTOF, xor: OPCODE.XOR,
     gather4: OPCODE.GATHER4, f32tof16: OPCODE5.F32TOF16, f16tof32: OPCODE5.F16TOF32,
@@ -71,6 +73,9 @@ const DIMENSIONS = /** @type {Record<string, [number, number]>} */ ({
     buffer: [1, 1], '1d': [2, 2], '2d': [3, 4], '2dms': [4, 6], '3d': [5, 8], cube: [6, 9],
     '1darray': [7, 3], '2darray': [8, 5], '2dmsarray': [9, 7], cubearray: [10, 10],
 });
+
+/** D3D_NAME_PRIMITIVE_ID. */
+const PRIMITIVE_ID = 7;
 
 /** The interpolation modes of dcl_input_ps. */
 const INTERPOLATION = { constant: 1, linear: 2, noperspective: 4 };
@@ -171,7 +176,9 @@ function lifetimes(instrs){
 
 /** Instructions that do something besides writing their registers. */
 const EFFECTS = new Set(['discard_nz', 'loop', 'endloop', 'break', 'breakc_nz', 'if_nz', 'else',
-    'endif', 'ret']);
+    'endif', 'ret', 'emit', 'cut', 'emit_stream', 'cut_stream']);
+/** Those that name the stream they append to. */
+const STREAMED = new Set(['emit_stream', 'cut_stream']);
 
 /**
  * The instructions whose results something reads: an instruction that writes only registers
@@ -372,9 +379,13 @@ export function writeProgram(program, options){
     bind(samplers, 16, 's');
 
     // ---- signatures ------------------------------------------------------------------
-    program.inputs.forEach((input, i)=>{
-        input.reg = i;
-    });
+    let nextIn = 0;
+    for (const input of program.inputs)
+    {
+        input.reg = input.operand === undefined ? nextIn++ : 0xffffffff;
+    }
+    // A geometry shader's instance is no element of its signature.
+    const signed = program.inputs.filter(input=>input.operand !== OPERAND.INPUT_GS_INSTANCE_ID);
     let nextOut = 0;
     for (const output of program.outputs)
     {
@@ -394,7 +405,7 @@ export function writeProgram(program, options){
     const widthMask = (/** @type {number} */ w)=>(1 << w) - 1;
     const componentType = (/** @type {'f' | 'i' | 'u'} */ kind)=>(kind === 'f' ? 3 : kind === 'i'
         ? 2 : 1);
-    const isgn = writeSignature(program.inputs.map(input=>({ name: input.name,
+    const isgn = writeSignature(signed.map(input=>({ name: input.name,
         index: input.index, sv: input.sv, componentType: componentType(input.kind),
         register: /** @type {number} */ (input.reg), mask: widthMask(input.width),
         rwMask: (input.used ?? 0) & widthMask(input.width) })));
@@ -497,8 +508,12 @@ export function writeProgram(program, options){
                 return operand(OPERAND.TEMP, [Number(home.get(src.reg))],
                     { ...lanes(src.swz), modifier });
             case 'input':
-                return operand(OPERAND.INPUT, [Number(src.input.reg)],
-                    { ...lanes(src.swz), modifier });
+                if (src.input.operand !== undefined)
+                {
+                    return operand(src.input.operand, [], { comps: 1, modifier });
+                }
+                return operand(OPERAND.INPUT, src.vertex === undefined ? [Number(src.input.reg)]
+                    : [src.vertex, Number(src.input.reg)], { ...lanes(src.swz), modifier });
             case 'cb': {
                 const relative = src.rel ? srcTokens(src.rel, { select1: true }) : null;
                 return operand(OPERAND.CONSTANT_BUFFER, [src.buffer.slot, src.row],
@@ -580,6 +595,9 @@ export function writeProgram(program, options){
         }
     }
     const ps = profile.kind === 'ps';
+    const geometry = program.geometry ?? null;
+    /** The one stream: m0. */
+    const STREAM = operand(OPERAND.STREAM, [0], { comps: 0 });
     for (const input of program.inputs)
     {
         const mask = input.used || 0;
@@ -587,10 +605,21 @@ export function writeProgram(program, options){
         {
             continue;
         }
-        const dest = operand(OPERAND.INPUT, [Number(input.reg)], { field: mask });
+        if (input.operand !== undefined)
+        {
+            put(OPCODE.DCL_INPUT, [operand(input.operand, [], { comps: 1 })]);
+            stats.dcl++;
+            continue;
+        }
+        const dest = operand(OPERAND.INPUT, geometry ? [geometry.vertices, Number(input.reg)]
+            : [Number(input.reg)], { field: mask });
         if (!ps)
         {
-            if (input.sv)
+            if (input.sv && geometry)
+            {
+                put(OPCODE.DCL_INPUT_SIV, [dest], { extra: [input.sv] });
+            }
+            else if (input.sv)
             {
                 put(OPCODE.DCL_INPUT_SGV, [dest], { extra: [input.sv] });
             }
@@ -615,6 +644,23 @@ export function writeProgram(program, options){
         }
         stats.dcl++;
     }
+    if (geometry)
+    {
+        put(OPCODE.DCL_GS_INPUT_PRIMITIVE, [], { control: geometry.primitive });
+        if (model5)
+        {
+            put(OPCODE.DCL_STREAM, [STREAM]);
+            stats.dcl++;
+        }
+        if (geometry.instances > 1)
+        {
+            put(OPCODE.DCL_GS_INSTANCE_COUNT, [], { extra: [geometry.instances] });
+            stats.dcl++;
+        }
+        put(OPCODE.DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY, [], { control: geometry.topology });
+        put(OPCODE.DCL_MAX_OUTPUT_VERTEX_COUNT, [], { extra: [geometry.most] });
+        stats.dcl += 3;
+    }
     for (const output of sortedOutputs)
     {
         if (output.depth)
@@ -625,7 +671,11 @@ export function writeProgram(program, options){
         {
             const dest = operand(OPERAND.OUTPUT, [Number(output.reg)],
                 { field: widthMask(output.width) << output.first });
-            if (output.sv)
+            if (output.sv === PRIMITIVE_ID)
+            {
+                put(OPCODE.DCL_OUTPUT_SGV, [dest], { extra: [output.sv] });
+            }
+            else if (output.sv)
             {
                 put(OPCODE.DCL_OUTPUT_SIV, [dest], { extra: [output.sv] });
             }
@@ -710,7 +760,7 @@ export function writeProgram(program, options){
             stats.dynamicFlow++;
         }
         /** @type {number[][]} */
-        const dests = instr.dests.map(destTokens);
+        const dests = STREAMED.has(instr.op) ? [STREAM] : instr.dests.map(destTokens);
         // imul and umul give the high half first, which nothing here wants.
         if ((instr.op === 'imul' || instr.op === 'umul') && dests.length === 1)
         {
