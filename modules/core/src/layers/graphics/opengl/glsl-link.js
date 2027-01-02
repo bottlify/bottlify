@@ -13,7 +13,8 @@
  *
  * What the GL leaves to the implementation, decided here:
  *
- * - **What is active is what `main` reaches.** A uniform or attribute named
+ * - **What is active is what `main` reaches**, but for blocks, which are
+ *   as they are declared (packed ones apart). A uniform or attribute named
  *   only by a function nothing calls is not active, has no location and is not
  *   listed.
  * - **Attribute locations** an application did not bind go, in the order the
@@ -1138,7 +1139,8 @@ function fragmentOutputsOf(fs, bindings, error){
  * vertex stage's first, each by its index; a block several stages declare
  * is one block and is declared alike in each. A shared or packed block is
  * laid out as a std140 one: where it lies is the implementation's to say,
- * and the program asks.
+ * and the program asks. One declared and read by no stage is active too,
+ * unless it is packed (4.6 section 7.6): those are last, and of no stage.
  *
  * @param {(LinkedStage | null)[]} stages  in the order the pipeline runs them
  * @param {(message: string) => void} error
@@ -1151,97 +1153,111 @@ function uniformBlocksOf(stages, error){
     const blockUniforms = [];
     /** @type {Map<string, { info: import('./glsl-check.js').InterfaceBlock, first: number }>} */
     const byName = new Map();
-    for (const stage of stages)
-    {
-        if (!stage)
+    /** @param {boolean} idle  those no stage reads, of which nothing is refused */
+    const list = idle=>{
+        for (const stage of stages)
         {
-            continue;
-        }
-        /** @type {Set<import('./glsl-check.js').InterfaceBlock>} */
-        const used = new Set();
-        /** @type {import('./glsl-check.js').InterfaceBlock[]} */
-        const order = [];
-        for (const symbol of stage.globals)
-        {
-            const info = symbol.block;
-            if (symbol.storage !== 'uniform' || !info)
+            if (!stage)
             {
                 continue;
             }
-            if (!order.includes(info))
+            /** @type {Set<import('./glsl-check.js').InterfaceBlock>} */
+            const used = new Set();
+            /** @type {import('./glsl-check.js').InterfaceBlock[]} */
+            const order = [];
+            for (const symbol of stage.globals)
             {
-                order.push(info);
-            }
-            if (stage.uses.has(symbol.name))
-            {
-                used.add(info);
-            }
-        }
-        const read = order.filter(info=>used.has(info));
-        if (read.reduce((n, info)=>n + (info.arrays[0] ?? 1), 0) > BLOCK_LIMITS.perStage)
-        {
-            error(`${stage.stage} shader: more than ${BLOCK_LIMITS.perStage} uniform blocks`);
-        }
-        for (const info of read)
-        {
-            const known = byName.get(info.name);
-            if (known)
-            {
-                if (shapeOf(known.info) !== shapeOf(info))
+                const info = symbol.block;
+                if (symbol.storage !== 'uniform' || !info)
                 {
-                    error(`uniform block '${info.name}' is declared differently in two`
-                        + ' shaders');
                     continue;
                 }
-                const count = known.info.arrays[0] ?? 1;
+                if (!order.includes(info))
+                {
+                    order.push(info);
+                }
+                if (stage.uses.has(symbol.name))
+                {
+                    used.add(info);
+                }
+            }
+            const read = order.filter(info=>(idle ? !used.has(info) && !info.layout.packed
+                : used.has(info)));
+            if (!idle && read.reduce((n, info)=>n + (info.arrays[0] ?? 1), 0)
+                > BLOCK_LIMITS.perStage)
+            {
+                error(`${stage.stage} shader: more than ${BLOCK_LIMITS.perStage} uniform blocks`);
+            }
+            for (const info of read)
+            {
+                const known = byName.get(info.name);
+                if (known)
+                {
+                    if (idle)
+                    {
+                        continue;
+                    }
+                    if (shapeOf(known.info) !== shapeOf(info))
+                    {
+                        error(`uniform block '${info.name}' is declared differently in two`
+                        + ' shaders');
+                        continue;
+                    }
+                    const count = known.info.arrays[0] ?? 1;
+                    for (let k = 0; k < count; k++)
+                    {
+                        blocks[known.first + k].stages[stage.stage] = true;
+                    }
+                    continue;
+                }
+                /** @type {'std140' | 'std430'} */
+                const packing = info.layout.std430 ? 'std430' : 'std140';
+                const laid = info.laid ?? blockLayout(info.members.map(m=>({ name: m.name,
+                    type: m.type, rowMajor: !!m.layout.row_major })), 'std140');
+                if (laid.size > BLOCK_LIMITS.size)
+                {
+                    idle || error(`uniform block '${info.name}' takes ${laid.size} bytes, more than`
+                    + ` ${BLOCK_LIMITS.size}`);
+                    continue;
+                }
+                const first = blocks.length;
+                byName.set(info.name, { info, first });
+                const count = info.arrays[0] ?? 1;
+                const binding = typeof info.layout.binding === 'number' ? info.layout.binding : 0;
+                const reader = idle ? null : stage.stage;
                 for (let k = 0; k < count; k++)
                 {
-                    blocks[known.first + k].stages[stage.stage] = true;
+                    blocks.push({
+                        name: info.arrays.length > 0 ? `${info.name}[${k}]` : info.name,
+                        blockName: info.name, element: k, instance: info.instance,
+                        size: laid.size, packing, members: laid.members,
+                        stages: {
+                            vertex: reader === 'vertex',
+                            geometry: reader === 'geometry',
+                            fragment: reader === 'fragment',
+                            tessControl: reader === 'tessControl',
+                            tessEvaluation: reader === 'tessEvaluation',
+                            compute: reader === 'compute' },
+                        binding: typeof info.layout.binding === 'number' ? binding + k : 0,
+                    });
                 }
-                continue;
-            }
-            /** @type {'std140' | 'std430'} */
-            const packing = info.layout.std430 ? 'std430' : 'std140';
-            const laid = info.laid ?? blockLayout(info.members.map(m=>({ name: m.name,
-                type: m.type, rowMajor: !!m.layout.row_major })), 'std140');
-            if (laid.size > BLOCK_LIMITS.size)
-            {
-                error(`uniform block '${info.name}' takes ${laid.size} bytes, more than`
-                    + ` ${BLOCK_LIMITS.size}`);
-                continue;
-            }
-            const first = blocks.length;
-            byName.set(info.name, { info, first });
-            const count = info.arrays[0] ?? 1;
-            const binding = typeof info.layout.binding === 'number' ? info.layout.binding : 0;
-            for (let k = 0; k < count; k++)
-            {
-                blocks.push({
-                    name: info.arrays.length > 0 ? `${info.name}[${k}]` : info.name,
-                    blockName: info.name, element: k, instance: info.instance,
-                    size: laid.size, packing, members: laid.members,
-                    stages: { vertex: stage.stage === 'vertex',
-                        geometry: stage.stage === 'geometry', fragment: stage.stage === 'fragment',
-                        tessControl: stage.stage === 'tessControl',
-                        tessEvaluation: stage.stage === 'tessEvaluation',
-                        compute: stage.stage === 'compute' },
-                    binding: typeof info.layout.binding === 'number' ? binding + k : 0,
-                });
-            }
-            const prefix = info.instance ? `${info.name}.` : '';
-            for (const variable of blockVariables(laid, packing))
-            {
-                blockUniforms.push({ name: `${prefix}${variable.name}`, type: variable.type,
-                    size: variable.arraySize, block: first, offset: variable.offset,
-                    arrayStride: variable.arrayStride, matrixStride: variable.matrixStride,
-                    rowMajor: variable.rowMajor });
+                const prefix = info.instance ? `${info.name}.` : '';
+                for (const variable of blockVariables(laid, packing))
+                {
+                    blockUniforms.push({ name: `${prefix}${variable.name}`, type: variable.type,
+                        size: variable.arraySize, block: first, offset: variable.offset,
+                        arrayStride: variable.arrayStride, matrixStride: variable.matrixStride,
+                        rowMajor: variable.rowMajor });
+                }
             }
         }
-    }
+    };
+    list(false);
     if (blocks.length > BLOCK_LIMITS.combined)
     {
         error(`more than ${BLOCK_LIMITS.combined} uniform blocks`);
     }
+    list(true);
     return { blocks, blockUniforms };
 }
 

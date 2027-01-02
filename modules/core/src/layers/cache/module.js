@@ -277,6 +277,8 @@ export function channelSpace(joined, { channel, prefix }, { pages, identity } = 
         space,
         /** This owner's names' prefix in the run's cache. */
         prefix,
+        /** The run's page file through this channel (`RunCache.pageFile`), null where it has none. */
+        pageFile: joined.pageFile ? client.pageFile : null,
         /**
          * Names of the run's that are no owner's, read and written through this channel: what
          * any of its threads makes for the others, or for the next run (`disk: 'kept'`).

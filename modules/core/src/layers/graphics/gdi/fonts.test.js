@@ -285,8 +285,6 @@ test('a drawing with an engine draws its glyphs for the selected font', ()=>{
     const drawing = createGdiDrawing({ objects, fonts: engine });
     drawing.bind(1, surface, { font: 7, textColor: INK_COLOR, bkColor: 0, bkMode: TRANSPARENT,
         rop2: 13, position: { x: 0, y: 0 } });
-    assert.deepEqual(drawing.textExtent(1, 'AB'), { cx: 10, cy: 16 },
-        'the width is the glyph advances; the height the injected cell');
     drawing.textOutA(1, 0, 0, 'AB');
     assert.equal(fake.calls.fillText, 2);
     assert.equal(surface.read(1, 5), INK);

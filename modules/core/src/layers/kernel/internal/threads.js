@@ -106,7 +106,7 @@ const { lastRanAt: LAST_RAN, readySince: READY_SINCE, perMs: RATE, cpuMs: CPU, c
     instructions: RETIRED, hostTotal: HOST_TOTAL, blockedAt: BLOCKED_AT, wokenAt: WOKEN_AT,
     publishedAt: PUBLISHED_AT, readyMs: READY_MS, windowCpu: WINDOW_CPU,
     windowCrossed: WINDOW_CROSSED, wokeHereAt: WOKE_HERE,
-    besideAt: BESIDE_AT } = threadFields.index;
+    besideAt: BESIDE_AT, patience: PATIENCE } = threadFields.index;
 
 /**
  * What `times` holds: when the last slice ended; the processor time the threads took;
@@ -1102,12 +1102,14 @@ export function createScheduler(options){
      * one that waits for it here, spent. @param {any} next @param {boolean} away */
     const payVisits = (next, away)=>{
         const held = slices.of[HELD];
-        const patience = next.patience + held * VISIT_SHARE;
-        next.patience = patience < VISIT_MS ? patience : VISIT_MS;
+        // By their row: a fraction the record answers is an object, at every slice.
+        const row = threadFields.numbers(next);
+        const patience = row[PATIENCE] + held * VISIT_SHARE;
+        row[PATIENCE] = patience < VISIT_MS ? patience : VISIT_MS;
         const staying = away ? null : among.staying();
         if (staying !== null && staying !== next)
         {
-            staying.patience -= held;
+            threadFields.numbers(staying)[PATIENCE] -= held;
         }
     };
 

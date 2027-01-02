@@ -118,7 +118,8 @@ if (isMainThread)
         assert.equal(posts.take(), 4);
         assert.deepEqual(did, [['semaphore', 8, 2], ['event', 4], ['semaphore', 8, 3],
             ['mutex', 0]]);
-        assert.deepEqual(posts.answered(), { semaphore: 2, event: 1, mutex: 1, wait: 0 });
+        assert.deepEqual(posts.answered(), { semaphore: 2, event: 1, mutex: 1, wait: 0,
+            waitSet: 0 });
         assert.equal(words[(HANDLES + FLAG) / 4], 0, 'nothing is posted');
         assert.equal(posts.waiting(), false);
         assert.equal(call(RELEASE_SEMAPHORE, SEMAPHORE_HANDLE, 0, 1), false, 'it is there by now');
