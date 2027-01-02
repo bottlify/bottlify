@@ -21,8 +21,8 @@ import { diceOf } from './random-shaders.fixture.js';
 import {
     add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer,
     dclGsInputPrimitive, dclGsOutputTopology, dclInput, dclInputSiv, dclMaxOutputVertexCount,
-    dclOutput, dclOutputSiv, dclResource, emit, ld, lu, mov, o, passThroughVertexShader, ret,
-    solidPixelShader, t, v, vgs,
+    dclOutput, dclOutputSiv, dclResource, emit, ld, lu, mov, o, passThroughVertexShader,
+    quadDomainShader, quadHullShader, ret, solidPixelShader, t, v, vgs,
 } from '../d3d10/shader-fixtures.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
@@ -1134,7 +1134,6 @@ test('a texture the program maps is read as it was last unmapped', async()=>{
 test('what the core cannot draw stops it, by name', ()=>{
     /** @type {[RegExp, (side: ReturnType<typeof inRust>) => void][]} */
     const stops = [
-        [/tessellator/, side=>play(side, record('IASetPrimitiveTopology', 35), TRIANGLE)],
         // A GPU carries no samples by way of a buffer.
         [new RegExp('a view as DXGI format 42 of a texture of DXGI format 39 kept in r32float, '
             + 'bound as 0x28, samples 4; 8x8x1, levels 1'), side=>{
@@ -1236,17 +1235,28 @@ test('the passes of shaders let go of go with them', async()=>{
     const { drawing } = side;
     /** @type {number[]} */
     const held = [];
-    for (let at = 0; at < 240; at++)
+    for (let at = 0; at < 900; at++)
     {
         const shader = drawing.name();
         side.geometry(shader, pointGeometryShader());
         play(side, record('GSSetShader', shader), record('IASetPrimitiveTopology', 1), TRIANGLE,
             record('GSSetShader', 0));
         drawing.letGo(shader);
+        // And a hull shader with its domain shader.
+        const [hull, domain] = [drawing.name(), drawing.name()];
+        side.hullShader(hull, quadHullShader());
+        side.domainShader(domain, quadDomainShader());
+        play(side, record('IASetPrimitiveTopology', 33));
+        side.setStage('HS', 'Shader', 0, [hull]);
+        side.setStage('DS', 'Shader', 0, [domain]);
+        play(side, TRIANGLE);
+        [hull, domain].forEach(drawing.letGo);
+        side.setStage('HS', 'Shader', 0, [0]);
+        side.setStage('DS', 'Shader', 0, [0]);
         await side.frame();
         held.push(drawing.memory());
     }
-    assert.equal(held.at(-1), held[120], held.filter((one, at)=>one !== held[at - 1]).join());
+    assert.equal(held.at(-1), held[300], held.filter((one, at)=>one !== held[at - 1]).join());
     assert.deepEqual(side.gpu.errors, []);
 });
 

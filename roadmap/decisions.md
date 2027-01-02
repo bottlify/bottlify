@@ -3847,17 +3847,6 @@ call, by a word in memory, sees what the memory held before. So does a pointer k
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
-**A376. OpenGL is drawn in Rust unless a GLSL program linked before the first draw has what it leaves
-undrawn. Temporary.** What that is, `opengl/left-by-rust.js` says: a SPIR-V shader, a geometry shader that
-chooses a layer, an image of one dimension and a few more (roadmap/opengl-rust-default.md). Where a run does
-not say (`graphics.rust`), who draws hangs on the programs linked by the time something has to reach
-the graphics worker: a draw, a present, an answer, 64 KB of calls. Until then the worker is not told of
-the root (`graphics/remote/channel.js` `opens`), so nothing waits on the choice.
-
-A program with such a shader sends all the process's OpenGL to JavaScript, for good: contexts share
-their objects, and a renderer cannot take over another's. One linked later is a loss, counted in the
-report's `glslLate`. It goes, with that renderer, once the list is empty. *2027-01-02.*
-
 **A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
 the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
 pixel shader, and the renderer in JavaScript does. The pixel's constants carry the bias in Rust; the
@@ -3942,3 +3931,12 @@ no call into the host (`win32.userWords`, its last name to be given by default).
 pairs of runs: its second executor asks the host 1,500 times for 17,200 and waits 13.7 and 13.6 s for 17.7
 and 16.3, at the same frames a second (22.7 and 22.1, 21.3 and 22.6). Keys, mouse moves and clicks came
 in full and in order, by hand. *2027-01-02.*
+
+**A387. What GDI draws is drawn in Rust alone, whatever `graphics.rust` says.** The crate
+(`graphics/gdi/raster-rust`) draws every call of a device context that has pixels; gdi32 keeps the
+handles, the mapping, the regions, the paths and the metafiles, and the browser's canvas the letters'
+coverage. The JavaScript is in `graphics/gdi/reference`, for the tests to compare with, and in no
+package. What the crate refuses - a coordinate past 2^52, a flood over more than 238 million pixels -
+is not drawn by another way: it is said as a loss. Where the two differed and Windows is known, the
+crate answers as Windows does: `PatBlt` of an extent below zero draws, a pixel off the screen has no
+colour, and an icon widens a context's bounds. *2027-01-02.*

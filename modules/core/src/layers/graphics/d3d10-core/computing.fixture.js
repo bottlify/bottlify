@@ -15,13 +15,13 @@ import { utf8 } from '../../../system/text.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    assemble, atomicIadd, colouredVertexShader, dclGsInputPrimitive, dclGsOutputTopology, dclInput,
-    dclInputPs, dclInputSiv, dclMaxOutputVertexCount, dclOutput, dclOutputSiv, dclTemps,
-    dclThreadGroup, dclUavRaw, dclUavStructured, dclUavTyped, emit, immAtomicAlloc, ishl, l, lu,
-    mov, o, r, ret, storeRaw, storeStructured, storeUavTyped, u, v, vThreadID, vgs,
+    assemble, atomicIadd, colouredVertexShader, dclInputPs, dclTemps, dclThreadGroup, dclUavRaw,
+    dclUavStructured, dclUavTyped, immAtomicAlloc, ishl, l, lu, mov, r, ret, storeRaw,
+    storeStructured, storeUavTyped, u, v, vThreadID,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
-import { COMPUTE, HOLDS_COUNTS, OBJECT, createDrawing } from './drawing.mjs';
+import { handsOn } from './handing.fixture.js';
+import { BINDS, HOLDS_COUNTS, OBJECT, STAGE, createDrawing } from './drawing.mjs';
 
 const PLACE = 256, SIDE = 8;
 const WRITTEN = 0x80, R32_UINT = 42, RGBA8 = 28, TYPELESS = 39, TEN_BITS = 24, FLOATS = 2;
@@ -44,16 +44,6 @@ const packed = ()=>shader([dclUavTyped(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_T
 /** A draw's counts past a word, and a run's. */
 const counts = ()=>shader([dclUavRaw(0), dclThreadGroup(1, 1, 1), storeRaw(u(0), lu(4),
     lu(3, 1, 0, 2)), storeRaw(u(0), lu(32), lu(1, 1, 1, 0))]);
-/** Each triangle as it is. */
-const handsOn = ()=>{
-    const both = [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
-        { name: 'COLOR', register: 1 }];
-    return assemble({ kind: SHADER_KIND.GEOMETRY, inputs: both, outputs: both, instructions: [
-        dclGsInputPrimitive(3), dclGsOutputTopology(5), dclMaxOutputVertexCount(3),
-        dclInputSiv(vgs(3, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(3, 1)),
-        dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), ...[0, 1, 2].flatMap(at=>[
-            mov(o(0), vgs(at, 0)), mov(o(1), vgs(at, 1)), emit()]), ret()] });
-};
 /** The colour of its vertices, past the first word. */
 const pixelWords = ()=>assemble({ kind: SHADER_KIND.PIXEL, major: 5,
     inputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
@@ -113,7 +103,7 @@ export async function compute(module, device){
     /** @param {number} program @param {number} view @param {number} count @param {number} x
      * @param {number} y */
     const run = (program, view, count, x, y)=>{
-        drawing.setCompute(COMPUTE.SHADER, 0, [program]);
+        drawing.setStage(STAGE.COMPUTE, BINDS.SHADER, 0, [program]);
         drawing.setWritten(3, 0, [view], [count]);
         drawing.dispatch(x, y, 1);
     };
@@ -187,7 +177,7 @@ export async function compute(module, device){
     await found('a draw by counts a shader wrote', RAW, [0, 0, 0, 0, 0, ...colour, 0]);
 
     // The same through a geometry shader, which stops at them, and begins where the program says.
-    drawing.make(OBJECT.SHADER, THROUGH, handsOn());
+    drawing.make(OBJECT.SHADER, THROUGH, handsOn(3));
     play(['IASetInputLayout', LAYOUT], ['GSSetShader', THROUGH]);
     drawing.update(RAW, 0, new Uint8Array(256));
     drawing.setWritten(1, 1, [RAW_VIEW], [-1]);
@@ -197,7 +187,7 @@ export async function compute(module, device){
 
     // And runs by them.
     drawing.clearWritten(RAW_VIEW, [5, 0, 0, 0], false);
-    drawing.setCompute(COMPUTE.SHADER, 0, [WORDS]);
+    drawing.setStage(STAGE.COMPUTE, BINDS.SHADER, 0, [WORDS]);
     drawing.setWritten(3, 0, [RAW_VIEW], [-1]);
     drawing.dispatchIndirect(DRAWS, 32);
     await found('a run by counts a shader wrote', RAW, [0, 0, 0, 0, ...[0, 1, 2, 3, 5].flatMap(

@@ -23,9 +23,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NONANTIALIASED_QUALITY } from '../../win32/gdi32/faces.js';
 import { PAGE_CODES, createFontEngine } from './fonts.js';
-import { extTextOut, textExtent } from './text.js';
-import { OPAQUE, TRANSPARENT } from './brush.js';
-import { createPainter } from './shapes.js';
+import { extTextOut } from './reference/text.js';
+import { textExtent } from './glyphs.js';
+import { OPAQUE, TRANSPARENT } from './reference/brush.js';
+import { createPainter } from './reference/shapes.js';
 import { clearSurface, createSurface } from './surface.js';
 import { testCache, testScratch } from '../../cache/testing.fixture.js';
 

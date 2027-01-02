@@ -18,8 +18,9 @@ use crate::objects::{translated, Blending, Object, Program, Target};
 use crate::pipeline::{self, describe, Asked, Blend, Depth, Made, Raster, Refused};
 use crate::said::{lacks, Said};
 use crate::shader::{dimension, returned, Options, Shader};
-use crate::stages;
+use crate::stages::{self, Patch};
 use crate::table::{self, *};
+use crate::tessellation::divided_layout;
 use crate::writes;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -78,6 +79,8 @@ pub struct State<'a> {
     pub viewport: Option<Pass>,
     /// What a geometry shader made is drawn, and not what the streams have.
     pub drawn: Option<Drawn>,
+    /// The patches are drawn that the tessellator divided, by the domain shader as `vertex`.
+    pub divided: Option<Divided>,
     /// The test a pixel shader makes itself ahead of what it writes through views, and the samples of
     /// the depth it reads for it.
     pub early: Option<(&'static str, u32)>,
@@ -90,6 +93,13 @@ pub struct Drawn {
     pub program: u32,
     pub stream: u32,
     pub registers: u32,
+}
+
+/// A hull shader, and what it makes of each patch.
+#[derive(Clone, Copy)]
+pub struct Divided {
+    pub hull: u32,
+    pub patch: Patch,
 }
 
 /// A stream a pipeline fetches.
@@ -193,9 +203,11 @@ impl State<'_> {
         // One drawn through a geometry shader is the same whatever made its vertices.
         let (first, layout) = match self.drawn {
             Some(drawn) => (drawn.program, 0),
-            None => (self.vertex.program, self.layout),
+            // A hull shader in the place of the layout, which divided patches have none of.
+            None => (self.vertex.program, self.divided.map_or(self.layout, |one| one.hull)),
         };
-        key.push(self.drawn.is_some() as u32 | (self.indirect as u32) << 1);
+        key.push(self.drawn.is_some() as u32 | (self.indirect as u32) << 1
+            | (self.divided.is_some() as u32) << 2);
         for number in [first, self.pixel.program, layout, self.blending, self.depth, self.raster] {
             key.push(self.objects[number as usize].serial);
         }
@@ -344,7 +356,13 @@ impl Pipelines {
             state.options(state.vertex)
         };
         let vs = translated(&vertex, &options).ok_or_else(damaged)?;
+        let hull = state.divided.map(|one| bytes_of(state, one.hull)).transpose()?;
         let (vs, load) = match state.drawn {
+            _ if hull.is_some() => {
+                let (divided, hull) = (state.divided.ok_or_else(damaged)?, hull.ok_or_else(damaged)?);
+                let load = stages::domain_load(&vs, &vertex, &read(hull)?, &divided.patch, 2);
+                (vs, Some(load))
+            }
             Some(drawn) => {
                 let (vs, load) = stages::drawn(&vs, drawn.stream, drawn.registers);
                 (vs, Some(load))
@@ -392,6 +410,8 @@ impl Pipelines {
         let mut layouts: Vec<Number> = bindings.iter().map(|one| one.layout).collect();
         if state.drawn.is_some() {
             layouts.push(groups.layout(made_layout(), &mut frame.numbers));
+        } else if state.divided.is_some() {
+            layouts.push(groups.layout(divided_layout(), &mut frame.numbers));
         }
         let number = compile(state, &made, &layouts, self, frame);
         Ok(Pipeline {
@@ -406,6 +426,12 @@ impl Pipelines {
     }
 }
 
+fn bytes_of<'a>(state: &State<'a>, number: u32) -> Result<&'a [u8], String> {
+    match &state.objects[number as usize].object {
+        Object::Program(program) => Ok(&program.bytes),
+        _ => Err("a shader that is gone".into()),
+    }
+}
 fn one_of(pass: &Pass) -> Pass {
     Pass { index: pass.index, count: pass.count }
 }
@@ -418,7 +444,7 @@ fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
         _ => &DEFAULT_BLENDING,
     };
     let elements = match object(state.layout) {
-        Object::Layout(layout) if state.drawn.is_none() => layout.named(),
+        Object::Layout(layout) if state.drawn.is_none() && state.divided.is_none() => layout.named(),
         _ => Vec::new(),
     };
     let named = |format: Format| Format::NAMES[format as usize];

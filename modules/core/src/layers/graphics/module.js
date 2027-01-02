@@ -19,20 +19,19 @@ import { ringPlay } from './seam/ring-tally.js';
 import { lendPlay } from './remote/lend-tally.js';
 import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
-import { drawnInRust } from './remote/apis.js';
+import { answersInRust, drawnInRust } from './remote/apis.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { createPresentedWindow } from './seam/present-window.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
-import { createGdiDrawing } from './gdi/context.js';
+import { createGdiDrawing } from './gdi/drawing.js';
 import { putBytes } from './internal/guest-span.js';
-import { blitPaths } from './gdi/blit.js';
 import { createFontEngine } from './gdi/fonts.js';
 import {
     dibPitch, intersectRect, isEmptyRect, surfaceForDdb,
 } from './gdi/surface.js';
 import { rowsAt, stillLies, surfaceAt } from './gdi/rows.js';
-import { textExtent } from './gdi/text.js';
+import { textExtent } from './gdi/glyphs.js';
 import { createScreen } from './gdi/screen.js';
 import { GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
 
@@ -491,7 +490,7 @@ export function createGraphicsModule(){
              * the run's: a given one is attached, never disposed here.
              *
              * @type {{ backend: any, factories: any, created: string[], seam: any,
-             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean,
+             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean, answered: number,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any,
              *     blockCompression: any,
@@ -507,6 +506,8 @@ export function createGraphicsModule(){
                 remote: null,
                 bring: ()=>null,
                 blockCompression: null,
+                /** The contexts of OpenGL answered in Rust (`parts/opengl-model.js`). */
+                answered: 0,
                 backend: null,
                 factories: null,
                 created: [],
@@ -724,11 +725,12 @@ export function createGraphicsModule(){
             const here = new Set();
             /** Whether OpenGL's contexts draw on this thread's device. */
             const drawsGl = Boolean(device) && !remote;
-            const glInRust = (/** @type {any} */ glsl)=>drawnInRust(config?.rust,
-                'opengl', glsl);
+            const glInRust = drawnInRust(config?.rust, 'opengl');
             /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
              * is here: where the memory is the run's, which that reads, and the Rust loaded. */
             let playsGl = false;
+            /** Whether by the core that draws it: with a run's memory to lie in alone. */
+            const answersGl = answersInRust(config?.rust) && Boolean(config?.run);
             /**
              * Has a library's part of the drawing APIs here, and what plays its devices
              * loaded in the graphics worker, before the program calls it: one that waits
@@ -748,8 +750,9 @@ export function createGraphicsModule(){
                     || inWorker.has(drawn.played)) ? null : broughtNow(drawn);
             };
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
-                state.glHere = apiCode.get('openglHere').openglHere(factory, rootServices, {
-                    run: config?.run, device: device?.device, rust: config?.rust,
+                const { openglHere } = apiCode.get('openglHere');
+                state.glHere = openglHere(answering(factory), rootServices, {
+                    run: config?.run, device: device?.device,
                     ram: /** @type {Uint8Array} */ (memory.shared()),
                     table: { frames: memory.framesAt(), frameCount: memory.frameCount(),
                         base: memory.ramStart(), entryBytes: config?.run.entryBytes },
@@ -758,9 +761,12 @@ export function createGraphicsModule(){
                         memory.holdPages(address, length, reader, anyway) ?? null });
                 return state.glHere;
             };
+            /** What makes the contexts a program's calls are answered by. @param {any} factory */
+            const answering = factory=>(answersGl && config?.run
+                ? apiCode.get('openglModel').openglModel(config.run, factory, state) : factory);
             /** What draws OpenGL on this thread, loaded before a program calls it. */
             const drawnHere = async()=>{
-                if (glInRust(undefined) && config?.run && memory.shared() && memory.framesAt() >= 0)
+                if (glInRust && config?.run && memory.shared() && memory.framesAt() >= 0)
                 {
                     try
                     {
@@ -788,7 +794,8 @@ export function createGraphicsModule(){
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
                     here.has(code) ? null : Promise.all([apiCode.load(code),
-                        code === 'opengl' && drawsGl ? drawnHere() : null])
+                        code === 'opengl' && drawsGl ? drawnHere() : null,
+                        code === 'opengl' && answersGl ? apiCode.load('openglModel') : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
@@ -1205,12 +1212,12 @@ export function createGraphicsModule(){
                     // concerns the build that has no device.
                     raster: drawing ? config?.raster : false,
                     keepDraws: config?.keepDraws,
-                    keepsVertices: glsl=>!glInRust(glsl),
+                    keepsVertices: ()=>!glInRust,
                     // With a graphics worker, contexts keep their state here and
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
                         ? (/** @type {any} */ factory, /** @type {any} */ rootServices)=>
-                            remote.root('opengl', factory, rootServices, cache)
+                            remote.root('opengl', answering(factory), rootServices, cache)
                         : playsGl ? playedHere : undefined,
                     ...options,
                 }),
@@ -1895,7 +1902,14 @@ export function createGraphicsModule(){
              */
             const gdi = {
                 /** @param {{ objects: any, metrics: (font: number) => any }} options */
-                create: options=>createGdiDrawing({ ...options, fonts }),
+                create(options){
+                    if (!config?.run)
+                    {
+                        throw new Error('graphics: GDI draws in the run\'s memory, and'
+                            + ' there is no run');
+                    }
+                    return createGdiDrawing({ ...options, fonts, run: config.run });
+                },
                 /**
                  * What the font engine measures for a font, or null when
                  * there is no engine and the bookkeeping half's estimate stands.
@@ -2234,8 +2248,6 @@ export function createGraphicsModule(){
                     // The desktop shown at a paint, and kept back under a
                     // windowed swap chain's window that fills the screen.
                     desktops: { ...desktops },
-                    // GDI's copies by path, and why one went a pixel at a time.
-                    blits: { ...blitPaths, why: { ...blitPaths.why } },
                     // Draws whose indices were read again, and those that needed not.
                     indexReads: { ...instance.indexReads },
                     // Counted separately from the backend's own: a surface shown
@@ -2260,9 +2272,6 @@ export function createGraphicsModule(){
                         drawnBy: worker ? worker.gpuMemory?.drawnBy
                             ?? 'not said: the worker has not answered'
                             : `this thread, ${instance.glHere?.drawnBy() ?? 'in JavaScript'}`,
-                        // GLSL programs with what Rust leaves undrawn, linked once it drew: an
-                        // earlier one would have had JavaScript draw (`graphics.rust`).
-                        glslLate: seam?.glslLate ?? null,
                         // What held a Direct3D core in Rust, and for how long at the worst.
                         rustSpent: worker?.gpuMemory?.rustSpent ?? null,
                         readyPipelines: worker?.gpuMemory?.readyPipelines ?? null,
@@ -2284,6 +2293,8 @@ export function createGraphicsModule(){
                         d3d9Held: seam?.device?.held ?? null,
                         // And what the backend keeps beside it, which nobody is owed.
                         d3d9Shadows: seam?.device?.shadows ?? null,
+                        // How many of its contexts answer the program in Rust (`graphics.rust`).
+                        openglAnswered: instance.answered,
                         // OpenGL's levels kept beside the device's copy; null where it drew none.
                         openglLevels: levelsLine(seam?.openglLevels),
                         // The texels a device keeps past the call that gave them.

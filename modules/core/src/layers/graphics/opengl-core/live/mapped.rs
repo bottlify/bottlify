@@ -13,7 +13,7 @@ pub(super) const IMMUTABLE: u16 = 0x8000;
 const STORAGE: u16 = 0x3c3;
 const READ: u32 = 1;
 const WRITE: u32 = 2;
-const DISCARD: u32 = 4 | 8;
+pub(super) const DISCARD: u32 = 4 | 8;
 const EXPLICIT: u32 = 16;
 const UNSYNC: u32 = 32;
 const PERSIST: u32 = 64;
@@ -106,11 +106,13 @@ pub unsafe extern "C" fn buffer_storage(
     invalidate_peers(s, id);
     let packet = [target, size, address, 0x88e8];
     let e = &mut *(s[PLAN] as *mut Encoder);
+    // What the program writes through its map at any time is looked for here.
+    if flags & PERSIST != 0 { e.stores[id].flags |= away::ASKED; }
     if !store(e, id, packet.as_ptr(), 4, false, s[FAR]) {
         fail(s, 0x505);
         return;
     }
-    e.stores[id].flags = flags as u16 | IMMUTABLE;
+    e.stores[id].flags = e.stores[id].flags & !MUTABLE | flags as u16 | IMMUTABLE;
 }
 
 // Descriptor storage is recycled across maps. Only the aligned address
@@ -212,7 +214,13 @@ pub unsafe extern "C" fn map_buffer(
     }
     // A word around a partial write can contain bytes outside the map.
     let end = (offset + length + 3) & !3;
-    if length != 0 && materialize(e, id, end, u32::MAX).is_none() {
+    let away = o.away();
+    if away && length != 0 && bits & DISCARD == 0 && !o.blank() {
+        // Not asked for before the call (`stores_asked`).
+        fail(s, 0x505);
+        return 0;
+    }
+    if length != 0 && !away && materialize(e, id, end, u32::MAX).is_none() {
         fail(s, 0x505);
         return 0;
     }
@@ -265,7 +273,14 @@ pub unsafe extern "C" fn map_buffer(
     // The last access mode is retained after Unmap, as in the JS reference.
     o.flags = (o.flags & !(3 << 10)) | (((bits & ACCESS) as u16) << 10);
     if length != 0 && bits & DISCARD == 0 {
-        write_guest(origin, address, length, o.at + offset);
+        if away {
+            static NOUGHT: [u8; 4096] = [0; 4096];
+            for k in (0..length).step_by(4096) {
+                write_guest(origin, address + k, 4096.min(length - k), NOUGHT.as_ptr() as u32);
+            }
+        } else {
+            write_guest(origin, address, length, o.at + offset);
+        }
     }
     address
 }
@@ -278,6 +293,7 @@ unsafe fn write_back(s: &mut State, id: usize, m: Map, offset: u32, length: u32)
     let e = &mut *(s[PLAN] as *mut Encoder);
     let start = m.offset + offset;
     let from = m.address + offset;
+    if e.given(id, [from, m.origin], length) { return; }
     read_guest(m.origin, from, length, e.stores[id].at + start);
     publish(e, id, start, start + length);
 }
@@ -328,7 +344,7 @@ pub(super) unsafe fn mirror_write(o: &Store, offset: u32, end: u32) {
         return;
     }
     let m = o.mapping();
-    if m.bits & PERSIST == 0 {
+    if m.bits & PERSIST == 0 || o.away() {
         return;
     }
     let start = offset.max(m.offset);
@@ -348,6 +364,7 @@ pub(super) unsafe fn refresh(s: &mut State, id: usize) {
     if m.bits & (PERSIST | WRITE) != (PERSIST | WRITE) {
         return;
     }
+    if (*plan).given(id, [m.address, m.origin], m.length) { return; }
     let snapshot = (&*plan).map_window;
     let mut pos = 0;
     let mut first = m.length;

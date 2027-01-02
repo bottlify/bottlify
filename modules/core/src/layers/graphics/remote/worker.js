@@ -94,7 +94,7 @@
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import {
-    NO_GLSL, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf, whyDrawn,
+    PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
 } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -308,11 +308,10 @@ export function serveGraphics(scope, deps){
      * is not or where the Rust did not load.
      *
      * @param {any} api  one of `PLAYED_APIS`, else refused
-     * @param {import('./apis.js').GlslSeen} [glsl]
      * @returns {Promise<import('./apis.js').PlayedPart>}
      */
-    const bringPart = async(api, glsl = NO_GLSL)=>{
-        if (!unloadable[api] && drawnInRust(rust, api, glsl))
+    const bringPart = async api=>{
+        if (!unloadable[api] && drawnInRust(rust, api))
         {
             try
             {
@@ -331,9 +330,9 @@ export function serveGraphics(scope, deps){
         setSwitches();
         return apis.get(api);
     };
-    /** @param {any} api @param {import('./apis.js').GlslSeen} [glsl] */
-    const bring = async(api, glsl)=>{
-        await bringPart(api, glsl);
+    /** @param {any} api */
+    const bring = async api=>{
+        await bringPart(api);
     };
     /** What one process opened here, to end with it. @returns {Family} */
     const family = ()=>({ ends: new Set(), pending: new Set(), shares: createShares(),
@@ -1033,12 +1032,10 @@ export function serveGraphics(scope, deps){
         let memory = given;
         /** The RAM's end, held: a length past 2^31 is a number made at each ask. */
         let ramEnd = given?.byteLength ?? 0;
-        const glsl = api === 'opengl' ? { shaders: !!options.shaders, left: options.left ?? null }
-            : NO_GLSL;
         const [{ device, backend: shared }, part] = await Promise.all([
             /** @type {Promise<any>} */ (opened),
-            bringPart(api, glsl)]);
-        const useRust = !unloadable[api] && drawnInRust(rust, api, glsl);
+            bringPart(api)]);
+        const useRust = !unloadable[api] && drawnInRust(rust, api);
         let play = part.PLAY[api];
         /** @type {any} */
         let declined;
@@ -1295,8 +1292,7 @@ export function serveGraphics(scope, deps){
             setSwitches();
             played = apis.get(api).PLAY[api](declined);
         }
-        const by = `${api} in ${!useRust || declined ? 'JavaScript' : part.DRAWS ?? 'Rust'}${
-            whyDrawn(rust, glsl)}`;
+        const by = `${api} in ${!useRust || declined ? 'JavaScript' : part.DRAWS ?? 'Rust'}`;
         drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.

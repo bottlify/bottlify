@@ -31,7 +31,7 @@ const ALLOWED = Object.fromEntries(/** @type {[string, string, number?][]} */ ([
         'a false no copies the same bytes over themselves'],
     ['modules/core/src/layers/cpu/internal/cork-host.js',
         'a view cut from the other, made again with it'],
-    ['modules/core/src/layers/graphics/gdi/blit.js',
+    ['modules/core/src/layers/graphics/gdi/reference/blit.js',
         'a set of a row of one type moves it whatever overlaps'],
     ['modules/core/src/layers/graphics/gdi/screen.js',
         'both views are made again to be of one'],

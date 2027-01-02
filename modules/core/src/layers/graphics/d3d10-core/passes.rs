@@ -10,7 +10,8 @@ use crate::bindings::{Bindings, Pulls};
 use crate::declare::COMPUTE;
 use crate::device::Device;
 use crate::frame::Grid;
-use crate::stages::Module;
+use crate::stages::{Module, Patch};
+use crate::tessellation::Place;
 use crate::table::*;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -26,6 +27,8 @@ pub struct Pass {
     pub given: Number,
     /// Of a vertex shader, the slots it reads and the strides.
     pub streams: Vec<(u32, u32)>,
+    /// Of a hull shader, what it takes and makes.
+    pub patch: Patch,
 }
 
 /// Those made: by what each is, and then the serials of what it is of.
@@ -46,6 +49,13 @@ pub const COMPUTED: u32 = 8;
 pub const BYTES: u32 = 9;
 /// A value stored in every texel of a format, of layers or of a volume.
 pub const CLEARED: u32 = 10;
+/// A hull shader; the tessellator's passes; the words of a draw of patches the GPU counted; and a
+/// domain shader ahead of a geometry shader.
+pub const HULL: u32 = 11;
+pub const DIVIDE: u32 = 12;
+pub const DIVIDED: u32 = 13;
+pub const PATCHES: u32 = 14;
+pub const POSITIONS: u32 = 15;
 
 /// A binding a pass is given: read, written, or its words.
 #[derive(Clone, Copy)]
@@ -79,19 +89,21 @@ impl Device {
     pub fn pass_told(&mut self, key: &[u32], stage: usize, given: &[Number], told: usize,
         words: &[u32], groups: u32)
     {
+        let words = self.tell(words);
+        self.pass_at(key, stage, given, told, words, Grid::Of([groups, 1, 1]));
+    }
+    /// The same of words that lie somewhere.
+    pub fn pass_at(&mut self, key: &[u32], stage: usize, given: &[Number], told: usize,
+        (page, offset, bytes): Place, grid: Grid)
+    {
         let Ok(pass) = &self.passes[key] else { return };
-        // Words are bytes one after another.
-        let bytes = unsafe {
-            core::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4)
-        };
-        let (page, offset) = self.frame.lay(bytes, bytes.len());
         let mut entries: Vec<(u32, Bound)> = Vec::with_capacity(given.len() + 1);
         for (at, &number) in given.iter().enumerate() {
             entries.push(((at + (at >= told) as usize) as u32, Bound::Buffer(number, 0, 0)));
         }
-        entries.insert(told, (told as u32, Bound::Buffer(page, 0, bytes.len() as u32)));
+        entries.insert(told, (told as u32, Bound::Buffer(page, 0, bytes)));
         let given = self.groups.group(Words::group(pass.given, &entries), &mut self.frame);
-        let (grid, pipeline) = (Grid::Of([groups, 1, 1]), pass.pipeline);
+        let pipeline = pass.pipeline;
         let Some((group, offsets)) = self.bound(key, stage) else {
             self.frame.compute(pipeline, &[(given, &[offset])], grid);
             return;
@@ -122,7 +134,7 @@ impl Device {
             let given = self.groups.layout(layout(given), &mut self.frame.numbers);
             let pipeline = self.compile(&text(), &[given]);
             self.passes.insert(key.into(), Ok(Pass { pipeline, own: None, given,
-                streams: Vec::new() }));
+                streams: Vec::new(), patch: Patch::default() }));
         }
         key.into()
     }
@@ -143,11 +155,11 @@ impl Device {
         let own = Bindings::of(&module.entries, 16, &mut self.groups, &mut self.frame.numbers);
         if given.is_empty() {
             let pipeline = self.compile(module.code.as_str(), &[own.layout]);
-            return Ok(Pass { pipeline, own: Some(own), given: NONE, streams });
+            return Ok(Pass { pipeline, own: Some(own), given: NONE, streams, patch: Patch::default() });
         }
         let given = self.groups.layout(layout(given), &mut self.frame.numbers);
         let pipeline = self.compile(module.code.as_str(), &[own.layout, given]);
-        Ok(Pass { pipeline, own: Some(own), given, streams })
+        Ok(Pass { pipeline, own: Some(own), given, streams, patch: Patch::default() })
     }
 
     /// The passes of an object that is gone.
@@ -155,8 +167,8 @@ impl Device {
         let (pipelines, frame) = (&mut self.pipelines, &mut self.frame);
         self.passes.retain(|key, pass| {
             let of = match key[0] {
-                VERTEX => &key[1..4],
-                GEOMETRY | OUT | OUT_DONE | COMPUTED => &key[1..2],
+                VERTEX | POSITIONS => &key[1..4],
+                HULL | GEOMETRY | OUT | OUT_DONE | COMPUTED => &key[1..2],
                 _ => &[],
             };
             let gone = of.contains(&serial);

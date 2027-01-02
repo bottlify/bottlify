@@ -15,6 +15,7 @@ import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/li
 import { record } from './d3d9-scenes.mjs';
 import { directScenes, paint } from './d3d9-direct-up-scenes.mjs';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
+import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
 import { ByteWindow,
     GuestSpan } from '../../modules/core/src/layers/graphics/internal/guest-span.js';
 
@@ -37,7 +38,8 @@ function fixture(t){
     /** @type {any} */
     const out = {};
     assert.equal(factory.make({ ...services, gpuDevice,
-        watchWrites: ()=>({ brought: ()=>0, take: ()=>[] }) }).CreateDevice({ ...PARAMETERS },
+        watchWrites: ()=>({ brought: ()=>0, take: ()=>[],
+            sets: testSpanSets }) }).CreateDevice({ ...PARAMETERS },
         out), 0);
     return out.device;
 }

@@ -13,14 +13,15 @@ stage of the program written as WGSL. It knows no OpenGL state, no WebGPU and no
 | `layout.rs` | std140 and std430 |
 | `link.rs`, `link_stages.rs`, `feedback.rs` | shaders made a `Program`: stages, what passes between them, uniforms with their places |
 | `wgsl*.rs` | a writer of a `Program`'s stage: WGSL, without the entry point, which is the renderer's |
+| `spirv.rs`, `spirv_lift.rs` | a SPIR-V module read, and an entry point of it written as GLSL 4.60 |
 | `heap.rs` | memory for all of it, from the run's |
 | `lib.rs` | the whole as a library, which the renderer is linked with |
 | `gate.rs`, `gate.*.js`, `random.fixture.js`, `corpus.json.gz` | the gate |
 
 `mod.rs` has the entry, `compile`, then `link::link` and `wgsl::write`. A program of any
 stages links, and each stage is written. WGSL has none of those between the vertex and the fragment
-one: a geometry stage is a compute pass, its entry point written too (`wgsl_passes.rs`); those of
-the tessellation stages are not written yet.
+one: a geometry stage is a compute pass, its entry point written too (`wgsl_passes.rs`), and
+so are the control stage and an evaluation stage's run.
 
 **The caller gives the stack.** What walks a shader recurses: `mod.rs` refuses one nested deeper
 than `DEPTH`, and that deep it takes up to 1 MB (`STACK`).

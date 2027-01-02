@@ -1144,10 +1144,6 @@ test('host matrices and typed vector arguments preserve double precision', ()=>{
 
 /** With the core as the engine's context too, where a test does not say (`model` beside this). */
 const MODELS = process.env.BOTTLIFY_GL_MODELS === '1' ? ()=>{} : false;
-/** What the model has no answer for yet, a buffer's bytes asked of the thread that draws
- * (roadmap/opengl-one-core.md, piece 3); and a draw of JavaScript's player, which keeps the ranges
- * it is lent in a way of its own. */
-const ASKS_BACK = { rustModel: false };
 /** A model draws nothing. */
 const noDevice = ()=>assert.fail('a model made a device');
 function library(t, directRoot, free, shared, attributes, deviceOptions, callGuest){
@@ -6200,7 +6196,7 @@ test('a texture lies in what holds its format, and packed floats in halves where
 test('glRenderMode keeps custom restart draws and reports zero hits like JS', async t=>{
     let played;
     const messages = [];
-    const options = { ...ASKS_BACK, recordDraws: true, onPlayedContext(gl){ played = gl; },
+    const options = { recordDraws: true, onPlayedContext(gl){ played = gl; },
         divergence(api, detail){
             if (detail.includes('selection and feedback'))
             {
@@ -7142,8 +7138,8 @@ test('a draw through a geometry shader is four passes and a draw by what they co
     program(gl, 'gl_Layer = 1;');
     draws(gl, GL.LINES);
     gl.glFinish();
-    assert.match(lost.join(), /chooses a layer or a viewport/);
-    assert.equal(fake.count('drawIndexedIndirect'), 3);
+    assert.deepEqual(lost, []);
+    assert.equal(fake.count('drawIndexedIndirect'), 4, 'a window has no layers to choose from');
 });
 
 test('pixels are copied as with no program where the one in use has uniforms and writes a buffer',
@@ -8639,7 +8635,7 @@ test('JS, direct and worker GL specialize shared SPIR-V entries and draw', async
     {
         assert.equal(fake.count('draw'), 1);
         assert.ok(fake.of('createShaderModule')[0].descriptor.code
-            .includes(`bitcast<f32>(${floats(.75)[0]}u)`));
+            .includes('0.75f'));
     }
     upload([fs], spirvFixture('refuse_push'));
     for (let i = 0; i < 2; i++)
@@ -12505,6 +12501,12 @@ test('JS and live twin queries wait by measurement across reuse and deletion', a
         assert.equal(first, ctx.countWaited(timer));
         assert.deepEqual(ctx.glGetQueryObject(timer, Q.QUERY_RESULT_AVAILABLE), [0]);
         assert.equal(ctx.glGetQueryObject(timer, Q.QUERY_RESULT_NO_WAIT), null);
+        if (ctx === gl)
+        {
+            // Its bytes are the other side's until they are asked for, as a getter does.
+            assert.deepEqual(ctx.storesAsked('glGetBufferSubData', GL.QUERY_BUFFER, 0), [1]);
+            ctx.takeStore(1, new Uint8Array(data.buffer), ctx.storeVersion(1));
+        }
         const read = ()=>new DataView(ctx.bufferStore(1).slice().buffer).getBigUint64(0, true);
         ctx.queryIntoBuffer(timer, Q.QUERY_RESULT_NO_WAIT, 0, true, false, null);
         assert.equal(read(), 0xcdcdcdcdababababn);
@@ -12721,7 +12723,7 @@ test('compressed reads match JS through direct and recorded GL for BC levels and
 
 test('compressed reads preserve pack buffer guards, offsets and cached worker stores', async t=>{
     const contexts = await libraries(t, undefined, [],
-        { ...ASKS_BACK, features: ['texture-compression-bc'] });
+        { features: ['texture-compression-bc'] });
     for (const { call, bytes } of contexts.slice(1))
     {
         const target = GL.TEXTURE_2D;
@@ -14734,7 +14736,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.INVALID_ENUM);
         await call('glFinish');
         assert.deepEqual(said, []);
-        // An image it does not write in a draw, which JavaScript does.
+        // An image whose unit has no texture: what is stored is kept nowhere.
         const source = '#version 420\nlayout(rgba8) uniform writeonly image1D kept;'
             + 'void main(){ imageStore(kept, 0, vec4(0.5)); }\0';
         bytes.set(new TextEncoder().encode(source), text);
@@ -14750,7 +14752,7 @@ test('what the worker in Rust alone refuses is a loss, and what the program did 
         assert.equal(call('glGetError'), GL.NO_ERROR);
         await call('glFinish');
         assert.equal(said.length, 1, said.join('\n'));
-        assert.match(said[0], /a draw with a program of GLSL: it has an image of one dimension/);
+        assert.match(said[0], /a shader's image: its unit has no texture/);
     });
 
 test('direct and worker GL read an attached mip slice and clear selected or all layers', async t=>{
@@ -18681,7 +18683,7 @@ test('compute dispatch reflects compute SSBO usage and validates mapped grids', 
 
 test('compute dispatch asks the worker once for each exact SSBO read and retries CPU writes',
     async t=>{
-        const contexts = await libraries(t, undefined, [], ASKS_BACK);
+        const contexts = await libraries(t);
         const client = contexts[2];
         const { words, query, compile, link } = computeHandles(client);
         const { call, bytes, fake } = client;

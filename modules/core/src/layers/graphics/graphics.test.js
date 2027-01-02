@@ -802,7 +802,7 @@ test('GDI drawing binds a memory context to the bytes of its bitmap in guest mem
     // pointer it was given, so the surface has to be the bytes themselves; a
     // context over a window has no pixels here and is refused, not faked.
     const ram = new Uint8Array(0x1000);
-    const api = await graphicsModule.create({}, await hostWith({
+    const api = await graphicsModule.create({ run: testRun }, await hostWith({
         readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
         writeBytes: ()=>{},
         window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),

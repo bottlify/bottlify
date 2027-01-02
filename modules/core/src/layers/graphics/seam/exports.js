@@ -148,7 +148,6 @@ export function createGraphicsLibraries(deps){
                 openglDrawsLeft: gl ? gl.drawsLeft : null,
                 // Of these each is Rust's to compile too, where it draws.
                 glslPrograms: gl ? gl.glslPrograms : null,
-                glslLate: gl ? gl.glslLate : null,
                 // Buffer objects' bytes this side asked the worker for, by the call.
                 openglStoresAsked: gl ? gl.storesAsked : null,
                 // Of the host time OpenGL's entry points took, what playing the

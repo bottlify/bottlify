@@ -17,7 +17,7 @@ import {
 } from './dib.js';
 import { COLORONCOLOR, bitBlt } from './blit.js';
 import { SRCCOPY } from './rop.js';
-import { clearSurface, createSurface, dibPitch } from './surface.js';
+import { clearSurface, createSurface, dibPitch } from '../surface.js';
 
 const BACKGROUND = 0x00202020;
 
@@ -250,7 +250,7 @@ test('StretchDIBits scales and honours the stretch mode', ()=>{
 test('StretchDIBits into a clip its rectangle misses reads no bits and answers as if drawn', ()=>{
     const bits = twoByTwo24();
     let reads = 0;
-    /** @param {import('./contract.js').Rect} clip @param {number} rop */
+    /** @param {import('../contract.js').Rect} clip @param {number} rop */
     const draw = (clip, rop)=>{
         const dest = createSurface({ width: 8, height: 8 });
         clearSurface(dest, BACKGROUND);

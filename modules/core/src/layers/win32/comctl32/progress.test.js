@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { createMessageQueue } from '../user32/messages.js';
 import { createWindowFunctions } from '../user32/windows.js';
 import { createGdiFunctions } from '../gdi32/functions.js';
-import { createGdiDrawing } from '../../graphics/gdi/context.js';
+import { createGdiDrawing } from '../../graphics/gdi/drawing.fixture.js';
 import { createSurface, surfaceForDibSection, viewOf } from '../../graphics/gdi/surface.js';
 import { createCommonControls } from './controls.js';
 import { decodeAnsi } from '../kernel32/locale.js';

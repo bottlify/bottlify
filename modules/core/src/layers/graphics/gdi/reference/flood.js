@@ -18,7 +18,7 @@
  */
 
 import { fillRect } from './shapes.js';
-import { isEmptyRect } from './surface.js';
+import { isEmptyRect } from '../surface.js';
 
 /** ExtFloodFill's types: a fill up to a border of the colour, or over a surface of it. */
 export const FLOODFILLBORDER = 0;
@@ -28,12 +28,12 @@ export const FLOODFILLSURFACE = 1;
  * @param {import("./shapes.js").Painter} painter
  *        Draws the area found, under the context's raster operation; its clip
  *        holds every piece of `area`.
- * @param {import("./contract.js").Rect[]} area  The clip, as the pieces it is made of.
+ * @param {import("../contract.js").Rect[]} area  The clip, as the pieces it is made of.
  * @param {number} x @param {number} y  Where the fill starts.
  * @param {number} pixel  The colour, as a pixel, that bounds the fill or that it covers.
  * @param {boolean} surface  FLOODFILLSURFACE: the fill covers pixels of the colour.
  *        Otherwise it covers every pixel up to ones of the colour.
- * @param {import("./contract.js").PatternSource} pattern  The brush.
+ * @param {import("../contract.js").PatternSource} pattern  The brush.
  * @returns {boolean} false, painting nothing, when the start is outside the clip or
  *          is not a pixel the fill covers
  */

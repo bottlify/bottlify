@@ -11,7 +11,6 @@
  * a run of one on both with what differed (`play`).
  */
 
-import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -33,7 +32,9 @@ import { roomy, testScratch } from './layers/cache/testing.fixture.js';
 import { testAccount, testRun } from './layers/cpu/testing.fixture.js';
 import { portThrough } from './layers/memory/pointers.fixture.js';
 import { createGpuRenderer } from './layers/graphics/opengl/gpu.js';
-import { createRustRoot, rustPlayer } from './layers/graphics/opengl-core/live/bridge.mjs';
+import { rustPlayer } from './layers/graphics/opengl-core/live/bridge.mjs';
+import { MODELS, coreOf, modelRoot, roomOf }
+    from './layers/graphics/opengl-core/live/model.fixture.js';
 import { createDevice } from './layers/graphics/opengl-core/live/device.mjs';
 import { glRun } from './layers/graphics/opengl/run.fixture.js';
 
@@ -456,7 +457,6 @@ async function idle(gpu){
  * on both sides of both libraries, lists named; its packing is not what `gpuReads` reads. 'player':
  * Rust draws what JavaScript answers.
  */
-const MODELS = process.env.BOTTLIFY_GL_MODELS;
 const RUST_DRAWS = MODELS === 'both' || MODELS === 'player';
 /** Each context's rotations are made by its own sines. @param {any} a @param {any} b @returns {boolean} */
 const near = (a, b)=>(Array.isArray(a) && Array.isArray(b)
@@ -471,24 +471,6 @@ const same = (a, b)=>isDeepStrictEqual(a, b) || (MODELS === 'engine' && near(a, 
 /** A matrix a getter wrote, as its numbers. @param {any} answer */
 const floatsOf = answer=>(Array.isArray(answer) && Array.isArray(answer[1]) ? [answer[0],
     [...new Float32Array(Uint8Array.from(answer[1]).buffer)]] : answer);
-/** @type {WebAssembly.Module | null} */
-let core = null;
-const coreOf = ()=>core ??= new WebAssembly.Module(readFileSync(new URL(
-    './layers/graphics/opengl-core/live/renderer.wasm', import.meta.url)));
-/** A run's memory for it, apart from the program's. */
-const roomOf = ()=>{
-    const memory = new WebAssembly.Memory({ initial: 256, maximum: 32768, shared: true });
-    let next = 1 << 17;
-    return { memory, give(){},
-        place(/** @type {number} */ size){
-            const at = next;
-            next += (size + 15) & ~15;
-            const lacks = next - memory.buffer.byteLength;
-            lacks > 0 && memory.grow((lacks + 65535) >>> 16);
-            return at;
-        } };
-};
-
 /**
  * The two libraries over one machine's memory: `direct` with no TEB, so every
  * call is its handler's, and `ring` whose contexts the routines write.
@@ -590,11 +572,7 @@ export const pair = (processor, mode)=>{
                     /** The engine's own root, its contexts kept in the order made. @param {any} given */
                     const own = given=>{
                         const inRust = MODELS === 'both' || (MODELS === 'engine' && routines);
-                        const root = inRust ? createRustRoot({ ...given, run: roomOf(),
-                            keep: MODELS === 'both' || !given.keep ? given.keep
-                                : Object.assign(given.keep.bind(null), given.keep,
-                                    { stillAt: ()=>null }) }, coreOf(),
-                        ()=>assert.fail('a model made a device')) : factory(given);
+                        const root = inRust ? modelRoot(given) : factory(given);
                         const create = root.CreateContext.bind(root);
                         root.CreateContext = (/** @type {any[]} */ ...args)=>{
                             const context = create(...args);

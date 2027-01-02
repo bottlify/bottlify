@@ -581,6 +581,7 @@ pub unsafe extern "C" fn whole_slices(asked: i32, until: f64) -> i32 {
             return WHOLE;
         }
         now = clock();
+        crate::call_pairs::read_by(now);
         if now >= until {
             return WHOLE;
         }

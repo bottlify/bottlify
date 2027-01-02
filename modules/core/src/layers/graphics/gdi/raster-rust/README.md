@@ -1,14 +1,15 @@
 # GDI raster in Rust
 
-Off by default. There is no import from the live GDI path. Activation and the run's reporting
-hook belong to integration. A command runs entirely here. The JavaScript in the parent directory
-is the gate's reference.
+What draws GDI's calls: [drawing.js](../drawing.js) fills a command for each and reports what is
+refused. A command runs entirely here. The JavaScript in [reference](../reference) is what the gates
+compare it with.
 
 ## Call boundary
 
 Use [the GDI entry](#resolved-gdi-commands) for logical coordinates and resolved DC
 bindings. The two older owners below take device coordinates. Their references include
-[blit.js](../blit.js), [dib.js](../dib.js), [shapes.js](../shapes.js),
+[blit.js](../reference/blit.js), [dib.js](../reference/dib.js),
+[shapes.js](../reference/shapes.js),
 [regions.js](../../../win32/gdi32/regions.js), [paths.js](../../../win32/gdi32/paths.js)
 and the handlers in [drawing.js](../../../win32/gdi32/drawing.js).
 All places refer to one shared run memory.
@@ -423,7 +424,7 @@ cases include all ROP3 tables, signed extrema, rejected records and delivery of 
 The gate also reuses a released Cellar placement, checks the two orders of aliased rows, and
 compares stored indices after real gdi32 `SetDIBColorTable` and `PatBlt` calls.
 
-The DIB gate compares all three operations against [dib.js](../dib.js). It covers both
+The DIB gate compares all three operations against [dib.js](../reference/dib.js). It covers both
 directions, offsets, short palettes, masks from empty to full-width, clipped transfers,
 packed padding, RLE skips and truncation, scratch collisions and index 255. It withholds
 each side's bytes and palettes, retries and compares command, scratch, matches and buffers.
@@ -471,7 +472,7 @@ Divide those aligned byte addresses by four for `word` and `room`. On growth tak
 new grant before giving back the old one. Scratch contents need no copy. Keep both word
 numbers within u32. Use split byte addresses for the bindings inside the command.
 
-The new tail follows [context.js](../context.js), [text.js](../text.js) and gdi32.
+The new tail follows [context.js](../reference/context.js), [text.js](../reference/text.js) and gdi32.
 Offsets in Mapping, Masks, Surface and Glyph are relative to each record. Other command
 offsets are absolute. Give `logical`, `source_pal` and `info` the same four suffixes as
 `area`. Supply every address low word first, including unaligned byte addresses. Leave
@@ -551,7 +552,8 @@ or a valid path prefix. Preserve the incoming error word on submission.
   sampling. Alpha overlap also uses full device spans. As in deviceRect, the far
   corner is the sum of two signed inputs in Number precision. BitBlt's mappedView
   takes the signed low word of the destination sum before projection.
-  For either blend in V2, optionally bind `result` to a resident 16-byte device RECT
+- A call whose bounds are the pixels it writes (`tracks_pixels`: the copies, blends, fills,
+  polygons, GLYPHS, SET_DIBITS_TO_DEVICE, DRAW_PICTURE) can bind `result` to a resident 16-byte device RECT
   holding accumulated bounds. Start empty with four zero words. Each pixel write
   expands the RECT. Keyed skips and rejected calls leave it untouched.
 
@@ -626,9 +628,9 @@ rotated and sheared frames, FLOAT AngleArc pixels and recorded cubics.
 
 ## НЕ НАПИСАНО
 
-- Runtime activation, run loss reporting and presentation. HDC, HBITMAP, HPEN,
+- Presentation. HDC, HBITMAP, HPEN,
   HBRUSH, HRGN, HFONT and HPALETTE ownership, object selection, DC defaults,
-  SaveDC/RestoreDC, bounds outside the two blend operations and guest last-error
+  SaveDC/RestoreDC, the bounds of a line, a box or a gradient, and guest last-error
   publication belong to the handle adapter. It must retain the selected, meta, visible
   and system regions, combine them into the effective clip and visit live palette links.
   LINE_DDA supplies arguments only. Guest callback invocation stays outside.

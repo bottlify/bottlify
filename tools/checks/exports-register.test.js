@@ -30,7 +30,7 @@ test('the bridge registers every function of a 64-bit process\'s libraries', asy
         registerTrap: ()=>({ id: ++traps, address: 0x1000 + traps * 16 }) };
     const bridge = await createBridgeModule().create({}, /** @type {any} */ ({
         requireApi: (/** @type {string} */ name)=>/** @type {any} */ ({ cpu, log,
-            kernel: { answerCrossingsBy: ()=>{} } })[name] ?? {},
+            kernel: { answerCrossingsBy: ()=>{}, onThreadEnd: ()=>{} } })[name] ?? {},
         provide: ()=>{} }));
     /** @type {string[]} */
     const refused = [];

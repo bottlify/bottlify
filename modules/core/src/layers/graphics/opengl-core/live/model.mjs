@@ -48,6 +48,11 @@ export function createModel({ run, guest, keep }, s, wasm){
                         new Uint8Array(run.memory.buffer), mode);
                     return 0;
                 }
+                // Texels of the program's memory, lent for the image of them: a fill (3) has none.
+                case 41:
+                    w[i+8] !== 3 && !w[i+13] && w[i+7]
+                        && verifyGuestRange(guest, farther(s[FAR], w[i+6]), w[i+7]);
+                    return 0;
                 case 67: verifyGuestRange(guest, farther(w[i+1], w[i]), length); return 0;
                 default: return 0;
             }
