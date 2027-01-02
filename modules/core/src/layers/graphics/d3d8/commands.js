@@ -193,7 +193,7 @@ export function commandRefusals(report){
  * @property {boolean} [stale]  it may change state the device's block mirrors
  * @property {'empty' | 'any'} [nullable]  its pointer may be null: with a count of zero
  *     alone, or whatever the count
- * @property {boolean} [draws]
+ * @property {boolean} [draws] @property {boolean} [pends]
  * @property {boolean} [arrays]  an OpenGL draw by the arrays (`commandCode`)
  * @property {{ count: number, type: number, indices: number, most: number }} [elements]
  *     and by indices, copied when no element buffer is bound (`commandCode`)

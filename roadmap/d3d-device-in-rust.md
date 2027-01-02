@@ -114,6 +114,12 @@ So the form has to let that thread answer some of it, where it stands:
 - **UpdateTexture is a record of the ring**: both pointers, with the dirty rectangles taken out of the source
   as it is written. Its bytes are read later, so a lock of the source that may write waits for `READ` to pass
   the record, or has them copied: the rule of a buffer, for a texture.
+  Since 2027-01-02 Direct3D 9's is, for two flat textures of one format, size and count of levels, no level of
+  the source locked (`UPDATE_GUARD`, `seam/routines/command.js`). The host makes it between two runs of the ring,
+  so the source is read later: any lock of either texture waits till then (`TEXTURE.SENT_AT`). A program that
+  draws on another executor and sends 7 textures a frame, 300 frames of 200 draws, node 24, a fake GPU, three
+  runs an arm: none of 2,100 such calls waits for the engine, 0.42 to 0.47 s before; 3.8 to 4.3 ms a frame
+  before, 3.2 to 3.3 now. *Gate:* `seam/updates-contract.itest.js`, the crate drawing.
 - **Creating** needs a row and memory. It stays the engine's until rows are handed out ahead.
 
 Direct3D 9 refuses a program little here that is not known from the row: the same checks as a draw's.

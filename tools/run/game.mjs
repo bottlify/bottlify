@@ -2045,8 +2045,8 @@ function describe(result, context, calls, symbols){
             say(`      host buffer locks: ${counts(shadow.hostLocks)}`);
             say(`      host level locks: ${counts(shadow.hostLevelLocks)}`);
             say(`        by level: ${counts(shadow.hostLevelKinds)}`);
-            say('      textures sent by UpdateTexture, of one shape or not, and what came first'
-                + ` after each: ${counts(shadow.updates)}`);
+            say('      UpdateTexture in the ring and by the host, and those a texture let go of or'
+                + ` locked had played early: ${counts(shadow.updates)}`);
         }
         if (graphics.compressedTextures && !(options.digestTexels || options.keepImages.length > 0))
         {
