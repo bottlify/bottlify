@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { bytesMadeIn } from '../../opengl/allocation-by-file.fixture.js';
 import { createWriteStamps } from '../../remote/write-stamps.js';
-import { pageMarksOf, writtenSpans } from './changed.js';
+import { unsentOf, writtenSpans } from './changed.js';
 
 test('a page filled a piece at a time, written again and filled again, makes nothing', async t=>{
     const run = await createMemory({ memory: { hot: 8 << 20 } });
@@ -22,7 +22,8 @@ test('a page filled a piece at a time, written again and filled again, makes not
     const stamps = createWriteStamps(run);
     const base = 0x10000;
     const length = 4 * 4096;
-    const tracked = { watch: stamps.watch(base, length), dirty: pageMarksOf(base, length, false) };
+    const watch = stamps.watch(base, length);
+    const tracked = { watch, dirty: unsentOf(watch, base, length) };
     let found = 0;
     const frame = ()=>{
         found = 0;
@@ -34,7 +35,7 @@ test('a page filled a piece at a time, written again and filled again, makes not
             {
                 for (let at = first; at < 4096; at += 1024)
                 {
-                    found += writtenSpans(tracked, length, page * 4096 + at, page * 4096
+                    found += writtenSpans(tracked, page * 4096 + at, page * 4096
                         + at + 512);
                 }
             }

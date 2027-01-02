@@ -37,6 +37,8 @@ mod run_slice;
 mod run_step;
 #[cfg(target_arch = "wasm32")]
 mod run_turn;
+#[cfg(target_arch = "wasm32")]
+mod section;
 mod run_x87;
 #[allow(dead_code)]
 mod state;

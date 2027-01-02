@@ -224,6 +224,91 @@ pub(super) unsafe fn snapshot(s: &State, i: usize, from: u32, bytes: u32, to: u3
     read_guest(origin, from, bytes, to);
 }
 
+/// Where the context that draws is another thread's: what its draw reads of the program's memory is
+/// lent to it, of each enabled array the rows from `lo` to `hi`, or of its instances. Arrays that
+/// lie in one vertex are one range.
+pub(super) unsafe fn lend(s: &State, lo: u32, hi: u32) {
+    // Between glBegin and glEnd, and where a record brings them, no array is read.
+    if s[immediate::ACTIVE] != 0 || s[CARRIED] != 0 {
+        return;
+    }
+    let generic = if glsl::running(s) || s[FLAGS] & VERT != 0 { s[GENERIC_MASK] } else { 0 };
+    // Of each: where its first row begins and ends, the step, the divisor and the origin.
+    let of = |i: usize| {
+        let a = &s[ARRAYS + 8 * i..ARRAYS + 8 * i + 8];
+        let origin = s[ARRAYS + 128 + 8 * s[ARRAYS + 128 + 8 * i + 4] as usize + 7];
+        (a[1] as u64, a[1] as u64 + span(a[3], a[4]) as u64, [a[2], a[7], origin])
+    };
+    let mut left = (0..16).filter(|&i| (s[VERTEX_MASK] | generic) >> i & 1 != 0
+        && s[ARRAYS + 8 * i] == 0).fold(0u32, |bits, i| bits | 1 << i);
+    while left != 0 {
+        let (mut at, mut end, how) = of(left.trailing_zeros() as usize);
+        left &= left - 1;
+        for i in 0..16 {
+            if left >> i & 1 == 0 { continue; }
+            let (from, to, same) = of(i);
+            if same == how && end.max(to) - at.min(from) <= how[0] as u64 {
+                (at, end) = (at.min(from), end.max(to));
+                left &= !(1 << i);
+            }
+        }
+        let [step, divisor, origin] = how;
+        let (from, to) = match divisor {
+            0 => (lo, hi),
+            d => (s[instances::IDS + 2], s[instances::IDS + 2] + s[instances::COUNT] / d),
+        };
+        at += from as u64 * step as u64;
+        end += to as u64 * step as u64;
+        if end <= u32::MAX as u64 { emit(67, [at as u32, origin].as_ptr(), (end - at) as u32, 0); }
+    }
+}
+
+/// A draw by indices lends them by their range, which the one that draws keeps as this side does,
+/// and the rows they name.
+pub(super) unsafe fn lend_elements(s: &mut State, p: &[u32], mode: u32, width: u32, taken: &mut bool)
+    -> bool {
+    let (count, bytes) = (p[1], p[1] * width);
+    // A ring's draw reads no array of the program's, by what its routine saw.
+    if mode < LENT || !enabled_of_program(s) { return true; }
+    let here = s[ELEMENT] == 0;
+    let list = if here {
+        *taken = true;
+        emit(38, core::ptr::null(), bytes, 0)
+    } else {
+        buffer::read_current(s, s[ELEMENT] as usize, p[3], bytes)
+    };
+    if list == 0 { return false; }
+    if here { emit(66, p.as_ptr(), bytes, list); }
+    let marker = match s[instances::RESTART] {
+        0 => None,
+        on if on & 2 != 0 => Some(u32::MAX >> (32 - 8 * width)),
+        _ => Some(s[instances::MARKER]),
+    };
+    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+    for k in 0..count {
+        let at = list + k * width;
+        let v = match width {
+            1 => *(at as *const u8) as u32,
+            2 => (at as *const u16).read_unaligned() as u32,
+            _ => (at as *const u32).read_unaligned(),
+        };
+        if Some(v) != marker {
+            lo = lo.min(v as i64);
+            hi = hi.max(v as i64);
+        }
+    }
+    if here { emit(39, core::ptr::null(), list, 0); }
+    let base = s[instances::IDS + 1] as i32 as i64;
+    if lo <= hi && lo + base >= 0 && hi + base <= u32::MAX as i64 {
+        lend(s, (lo + base) as u32, (hi + base) as u32);
+    }
+    true
+}
+
+fn enabled_of_program(s: &State) -> bool {
+    (0..16).any(|i| (s[VERTEX_MASK] | s[GENERIC_MASK]) >> i & 1 != 0 && s[ARRAYS + 8 * i] == 0)
+}
+
 // Rebase indices in WASM for WebKit index validation. Keep shared
 // resident indices immutable, including when a second draw changes its arrays.
 pub(super) unsafe fn stage(s: &mut State, first: &mut u32, count: u32, source: u32) -> Option<()> {

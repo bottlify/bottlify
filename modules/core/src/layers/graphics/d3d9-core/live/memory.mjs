@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../../webgpu/internal/changed.js';
+import { WRITTEN_SPANS, unsentOf, writtenSpans } from '../../webgpu/internal/changed.js';
 
 /**
  * Memory handed to the worker belongs to a call only until it returns.
@@ -26,7 +26,7 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
             throw new Error('D3D9 needs the graphics worker memory watch');
         }
         storages.set(address, { id, watch, length, complete: false,
-            dirty: pageMarksOf(address, length, first) });
+            dirty: unsentOf(watch, address, length, first) });
     }
     /** @param {any} owner @param {number} id */
     function release(owner, id){
@@ -66,7 +66,7 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
                 }
                 if (!current.complete && current.dirty.size)
                 {
-                    writtenSpans(current, length, lo, hi);
+                    writtenSpans(current, lo, hi);
                 }
                 start = Math.min(start, lo);
                 end = Math.max(end, hi);
@@ -74,7 +74,7 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
                 ranges[found++] = hi;
             }
         }
-        const n = current.complete ? 0 : writtenSpans(current, length, offset, offset+size);
+        const n = current.complete ? 0 : writtenSpans(current, offset, offset+size);
         for (let k = 0; k < n; k += 2)
         {
             const lo = WRITTEN_SPANS[k], hi = WRITTEN_SPANS[k+1];

@@ -30,6 +30,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createScratches } from '../../cache/scratch.js';
 import { deviceRooms, testCache, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 /** @param {number} seed */
 const random = seed=>{
@@ -71,7 +72,7 @@ function guestMemory(){
             },
             free: ()=>{},
             memory: portOver(memory),
-            watchWrites: ()=>({
+            watchWrites: ()=>({ sets: testSpanSets,
                 take: (address, length)=>{
                     const pages = [...written].filter(page=>page >= address >>> 12
                         && page <= (address + length - 1) >>> 12);
