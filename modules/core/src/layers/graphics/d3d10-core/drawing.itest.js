@@ -27,6 +27,7 @@ import {
     utof, v, vgs,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
+import { PULLED_VERTEX_FORMAT, VERTEX_FORMAT } from '../d3d10/gpuformats.js';
 import { clearsAsSeen, hash } from './drawn.fixture.js';
 import { diceOf } from './random-shaders.fixture.js';
 import { bits, inJavaScript, inRust, placeOf, record } from './two-sides.fixture.js';
@@ -293,12 +294,21 @@ const samplerOf = ({ once, pick, roll })=>({ Filter: pick(Object.values(D3D10_FI
     .filter(one=>one >= 0)), AddressU: 1 + roll(5), AddressV: 1 + roll(5), AddressW: 1 + roll(5),
 MipLODBias: once(4) ? 0.75 : 0, MaxAnisotropy: roll(17), ComparisonFunc: 1 + roll(8),
 BorderColor: [0, 0, 0, 0], MinLOD: pick([0, 1, -3, 40]), MaxLOD: pick([0, 8, 3.4e38]) });
-const FETCHED = [DXGI_FORMAT.R32G32B32A32_FLOAT, DXGI_FORMAT.R32G32_FLOAT, RGBA,
-    DXGI_FORMAT.R16G16_FLOAT];
+/** Every format a shader fetches as floats, and the bytes of each. */
+const FETCHED = Object.entries(DXGI_FORMAT).flatMap(([name, format])=>{
+    const size = /^((?:[RGBA]\d+)+)_(?:FLOAT|[US]NORM)$/.exec(name)?.[1].match(/\d+/g)
+        ?.reduce((all, one)=>all + Number(one), 0) ?? 0;
+    return size > 0 && (VERTEX_FORMAT[format] || PULLED_VERTEX_FORMAT[format])
+        ? [{ format, bytes: size / 8 }] : [];
+});
 /** @param {Dice} dice @param {string} SemanticName */
-const elementOf = ({ once, pick, roll }, SemanticName)=>({ SemanticName, SemanticIndex: 0,
-    Format: pick(FETCHED), InputSlot: roll(3), AlignedByteOffset: once(2) ? 4 * roll(3)
-        : D3D10_APPEND_ALIGNED_ELEMENT });
+const elementOf = ({ once, pick, roll }, SemanticName)=>{
+    const { format, bytes } = pick(FETCHED);
+    // Where a channel of it may begin.
+    const grain = Math.min(4, bytes % 4 || 4);
+    return { SemanticName, SemanticIndex: 0, Format: format, InputSlot: roll(3),
+        AlignedByteOffset: once(2) ? grain * roll(12 / grain) : D3D10_APPEND_ALIGNED_ELEMENT };
+};
 
 /**
  * Rows of texels or of blocks over an area, a pitch apart that is theirs or a little more.
@@ -445,8 +455,9 @@ function callsOf(dice, world, update, store, both){
     const { roll, once, pick } = dice;
     /** @param {readonly number[]} all */
     const maybe = all=>(once(6) ? 0 : pick(all));
-    // The one of several layers twice: few shaders are drawn into the others of it.
-    const flatColours = [...world.colours.filter((_, at)=>at !== 4), world.colours[7]];
+    // The one of several layers thrice: few shaders are drawn into the others of it.
+    const flatColours = [...world.colours.filter((_, at)=>at !== 4), world.colours[7],
+        world.colours[7]];
     /** @param {number} count @param {() => number} of */
     const some = (count, of)=>Array.from({ length: count }, of);
     /** @param {string} name @param {readonly number[]} all @param {number} most */
@@ -597,6 +608,19 @@ function callsOf(dice, world, update, store, both){
         const offsets = buffers.map(()=>pick([0, 0, 16, 0xffffffff]));
         return both(side=>side.streamTo(buffers, offsets));
     };
+    /** A texture written, drawn with and written again, while the frames before may yet stand. */
+    const rewritten = async()=>{
+        for (let step = 0; step < 3; step++)
+        {
+            await writeTexels();
+            const [records, ends] = [Uint32Array.from(pick(draws)()), once(3)];
+            await both(side=>{
+                side.play(records);
+                ends && side.flush();
+            });
+        }
+        return [];
+    };
     /** Samples counted from here, or up to here. */
     const counting = ()=>{
         const number = pick(world.queries);
@@ -667,7 +691,7 @@ function callsOf(dice, world, update, store, both){
             const size = once(3) ? 1024 : 4 * (1 + roll(32));
             size === 1024 || once(2) ? update(world.vertices[roll(4)], size === 1024 ? 0
                 : 4 * roll(128), world.bytes(size))
-                : update(world.vertices[roll(4)], roll(900), world.bytes(1 + roll(140)));
+                : update(world.vertices[roll(4)], roll(880), world.bytes(1 + roll(140)));
             return [];
         },
         ()=>{
@@ -675,7 +699,7 @@ function callsOf(dice, world, update, store, both){
             update(world.indices[roll(2)], 4 * roll(16), order);
             return [];
         },
-        ...[map, map, map],
+        ...[map, map, map, rewritten],
         ...[writeTexels, writeTexels],
         ...world.inWords.length > 0 ? [readWords, readWords] : [],
         ...[copyTexels, copyTexels, counting, counting, filter],
@@ -703,7 +727,7 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
             delay: seed % 3 === 0 ? 1 : undefined };
         can.features.push('texture-compression-bc');
         const sides = [inJavaScript(can), inRust(can)];
-        const seen = sides.map(()=>clearsAsSeen());
+        const seen = sides.map(()=>clearsAsSeen(false));
         const world = worldOf(dice, sides, can.eleven);
         /** @type {number[]} */
         let records = [];

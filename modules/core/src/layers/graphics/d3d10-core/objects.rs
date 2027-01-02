@@ -138,8 +138,10 @@ pub struct Buffer {
     pub laid: Laid,
     /// Where the bytes streamed into it are counted, from one.
     pub counter: u32,
-    /// The last frame whose commands read it or wrote into it.
+    /// The last frame whose commands read it or wrote into it, and the last whose commands wrote: what
+    /// goes ahead of a frame is there before those.
     pub touched: u32,
+    pub written: u32,
 }
 
 /// Subresources of a texture: the first and how many, of its levels and of its layers.
@@ -355,7 +357,7 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
             let room = size.next_multiple_of(4).max(4);
             Object::Buffer(Buffer { size, usage, place, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
                 kept: if constant { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
-                laid: Laid::default(), counter: 0, touched: 0 })
+                laid: Laid::default(), counter: 0, touched: 0, written: 0 })
         }
         BUFFER_VIEW => Object::BufferView(BufferView { buffer: request.word(),
             elements: request.some(), told: NONE }),
