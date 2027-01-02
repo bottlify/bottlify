@@ -17,6 +17,7 @@ import { encoders } from './codecs.js';
 import { bmpEncoding, encodedFile } from '../windowscodecs/encode.js';
 import { pngEncoding } from '../windowscodecs/png.js';
 import { jpegEncoding } from '../windowscodecs/jpeg.js';
+import { tiffFile } from '../windowscodecs/tiff.js';
 import { testRun } from '../../log/testing.fixture.js';
 import { gdiplusMachine } from './machine.fixture.js';
 import { encodePng } from '../user32/png.fixture.js';
@@ -318,14 +319,16 @@ test('in a 64-bit process the codecs\' strings and the families listed are whole
 });
 
 test('SaveImageToStream fills one high guest block across the 64 KiB boundary', async()=>{
-    for (const codec of encoders())
+    // A GIF is the picture by another palette: functions.test.js has it.
+    for (const codec of encoders().filter(({ name })=>name !== 'Gif'))
     {
         const width = 20000;
         const row = Uint8Array.from({ length: width * 4 }, (_, i)=>i * 13);
         const source = { width, height: 1, bpp: 32, rows: [row], palette: [], alpha: true };
         const file = encodedFile(codec.name === 'Bmp' ? bmpEncoding(source)
             : codec.name === 'Png' ? pngEncoding(source, testRun)
-                : jpegEncoding(source, testRun, { quality: 0.75 }));
+                : codec.name === 'Tiff' ? tiffFile(source, testRun)
+                    : jpegEncoding(source, testRun, { quality: 0.75 }));
         const write = HIGH + 0x9000;
         let calls = 0;
         /** @type {number[]} */
