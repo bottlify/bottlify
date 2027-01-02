@@ -122,6 +122,7 @@ try
     for (const [api, set] of /** @type {const} */ ([[7, D3D7_COMMANDS], [8, D3D8_COMMANDS]]))
     {
         const slots = Array(256).fill('MISSING');
+        const objects = Array(256).fill(255);
         for (const [name, entry] of Object.entries(set.COMMANDS))
         {
             const slot = set.commandSlot(name);
@@ -137,8 +138,10 @@ try
             const key = (aliases[/** @type {keyof typeof aliases} */ (name)] ?? name)
                 .toUpperCase().replace('.', '_');
             slots[slot] = key;
+            objects[slot] = entry.objects?.length ?? 0;
         }
         legacy.push(`const V${api}: [u32; 256] = [${slots.join(',')}];`,
+            `pub const OBJECTS${api}: [u8; 256] = [${objects.join(',')}];`,
             `const STAMP${api}: u32 = 0x${stampOf(set).split(':')[1]};`);
     }
     writeFileSync(join(dir, 'legacy-codes.rs'), legacy.join('\n'));

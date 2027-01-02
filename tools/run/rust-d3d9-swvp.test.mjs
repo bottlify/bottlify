@@ -56,7 +56,8 @@ test('VS floats above c255 stay unavailable on hardware and leave pixel/i/b limi
     assert.equal(d.SetVertexShaderConstantF(256, green, 1), D3DERR_INVALIDCALL);
     assert.equal(d.GetVertexShaderConstantF(256, 1, {}), D3DERR_INVALIDCALL);
     assert.equal(d.SetSoftwareVertexProcessing(true), D3DERR_INVALIDCALL);
-    assert.throws(()=>d.commands(bytes(set, 36, 256, 0, 1, 1, 2, 3, 4), []));
+    assert.equal(d.commands(bytes(set, 36, 256, 0, 1, 1, 2, 3, 4), []), 1);
+    assert.equal(d.diagnostics().rustD3D9.refused, 1);
     assert.deepEqual(get(d, 255), green);
     const mixed=fixture(t, 0x80);
     assert.equal(mixed.SetPixelShaderConstantF(224, green, 1), D3DERR_INVALIDCALL);
@@ -112,6 +113,7 @@ test('mixed float writes and VP switches are transactional across rejected packe
     assert.equal(d.GetSoftwareVertexProcessing(), true);
     assert.deepEqual(get(d, 255, 2), pair);
     assert.deepEqual(new Uint32Array(get(d, 2047).buffer), Uint32Array.of(9, 10, 11, 12));
-    assert.throws(()=>d.commands(bytes(sw, 12, 2), []));
+    assert.equal(d.commands(bytes(sw, 12, 2), []), 1);
+    assert.equal(d.diagnostics().rustD3D9.refused, 1);
     assert.equal(d.GetSoftwareVertexProcessing(), true);
 });

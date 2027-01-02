@@ -138,7 +138,8 @@ test('the 16 KiB per-record guard remains active inside a batch', t=>{
     const [type, count, bytes, stride] = scene.args;
     const packet = Uint32Array.from([...record('SetFVF', 0x44),
         ...record('DrawPrimitiveUP', type, count, 1, stride, ...new Uint32Array(bytes.buffer))]);
-    assert.throws(()=>d.commands(new Uint8Array(packet.buffer), []), /D3D9 error -1/);
+    assert.equal(d.commands(new Uint8Array(packet.buffer), []), 2);
+    assert.equal(d.diagnostics().rustD3D9.refused, 1);
     assert.equal(d.diagnostics().rustD3D9.draws, 0);
     paint(d, scene, true);
     assert.equal(d.diagnostics().rustD3D9.draws, 1);
