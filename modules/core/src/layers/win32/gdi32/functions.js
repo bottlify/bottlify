@@ -5275,7 +5275,7 @@ export function createGdiFunctions(host){
                 const bytes = new Uint8Array(18);
                 if (wholeAddress(needed) !== 0)
                 {
-                    guest.setBytes(wholeAddress(needed), u32Bytes([bytes.length]));
+                    guest.setPtr(wholeAddress(needed), bytes.length);
                 }
                 if (wholeAddress(out) === 0 || (size >>> 0) < bytes.length)
                 {
