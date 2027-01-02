@@ -42,7 +42,7 @@ const A = 4880;
 const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
 /** The first name of the core's own stores (named.rs OWN). */
-const SCRATCH = -256;
+const SCRATCH = 0xd5c05a00 | 0;
 const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2597];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */

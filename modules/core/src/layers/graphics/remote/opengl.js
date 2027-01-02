@@ -122,7 +122,16 @@ export function recordedOpengl(factory, services, transport, holdPages){
     // and use the played result for this call alone.
     const recorded = recording.root;
     const create = recorded.CreateContext;
+    /** @type {any} */
+    let bitmaps = null;
     recorded.CreateContext = (/** @type {any} */ options)=>{
+        if (options?.processor)
+        {
+            // Its picture is the bitmap's, on this side: there is nothing to send.
+            bitmaps ??= (/** @type {any} */ (factory).onBitmaps ?? factory)({ ...services,
+                backend: undefined, createRenderer: undefined });
+            return bitmaps.CreateContext(options);
+        }
         const context = create.call(recorded, options);
         // cold: as a context is made
         for (const [name, destination] of BLOCK_READS)
@@ -156,6 +165,11 @@ export function recordedOpengl(factory, services, transport, holdPages){
             };
         }
         return context;
+    };
+    const { close } = recorded;
+    recorded.close = ()=>{
+        close?.call(recorded);
+        bitmaps?.close?.();
     };
     return recorded;
 }

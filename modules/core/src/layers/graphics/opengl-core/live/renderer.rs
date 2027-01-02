@@ -578,7 +578,7 @@ pub unsafe extern "C" fn finish_list(state: *mut State) {
 }
 
 fn mark_buffer(s: &mut State, id: u32) {
-    if (id as usize) < named::OWN { s[BUFFER_READS+(id%8192/32) as usize] |= 1<<(id%32); }
+    if !named::own(id as usize) { s[BUFFER_READS+(id%8192/32) as usize] |= 1<<(id%32); }
 }
 
 /// Whether a draw not sent yet reads a buffer, or may.
