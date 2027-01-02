@@ -578,14 +578,20 @@ fn readStage(image: texture_2d<f32>, samp: sampler, coords: vec2f,
         let key = unpack4x8unorm(sampling.z >> 8u).bgr;
         keyedOut = keyedOut || all(abs(texel.rgb - key) < vec3f(0.5 / 255.0));
     }
-    var pixel = textureSampleLevel(image, samp, uv, level);
-    let style = (bits >> 17u) & 127u;
-    if ((style & 32u) != 0u) { pixel = vec4f(pixel.yx,1.0,1.0); }
-    if ((style & 3u) == 2u) { pixel = vec4f(pixel.x,1.0,1.0,1.0); }
-    if ((style & 3u) == 3u) { pixel = vec4f(pixel.xy,1.0,1.0); }
+    let pixel = filled(textureSampleLevel(image, samp, uv, level), bits);
     let border = ((bits & 3u) == 0u && (coords.x < 0.0 || coords.x > 1.0))
         || ((bits & 12u) == 0u && (coords.y < 0.0 || coords.y > 1.0));
     return select(pixel, unpack4x8unorm(borderColor).bgra, border);
+}
+
+// What the format has of a texel, by its sampler's word: a channel it has not is one. ATI2's first
+// half is its second channel.
+fn filled(texel: vec4f, bits: u32) -> vec4f {
+    let style = (bits >> 17u) & 127u;
+    if ((style & 32u) != 0u) { return vec4f(texel.yx,1.0,1.0); }
+    if ((style & 3u) == 2u) { return vec4f(texel.x,1.0,1.0,1.0); }
+    if ((style & 3u) == 3u) { return vec4f(texel.xy,1.0,1.0); }
+    return texel;
 }
 
 fn projectedUV(stage: u32, uv: vec4f) -> vec2f {
@@ -713,8 +719,7 @@ fn readCube(image: texture_cube<f32>, samp: sampler, direction: vec3f, slot: u32
 }
 
 fn cubeColor(image: texture_cube<f32>, samp: sampler, dir: vec3f, slot: u32, finest: u32, sampling: vec4u) -> vec4f {
-    let c = readCube(image,samp,dir,slot,finest,sampling);
-    return select(c,vec4f(c.yx,1.0,1.0),(kReads[slot].x & (32u << 17u)) != 0u);
+    return filled(readCube(image,samp,dir,slot,finest,sampling),kReads[slot].x);
 }
 fn run_shadeCube(input: TexturedOut) -> vec4f {
     return combine(input,cubeColor(cubeImage,cubeSampler,projectedXYZ(0u,input.uv),0u,g.options.z,g.sampling));
@@ -751,8 +756,7 @@ fn readVolume(image: texture_3d<f32>, samp: sampler, raw: vec3f,
         coordinate(raw.z,(bits >> 4u) & 3u,dim.z,(mirror & 4u) != 0u));
     let filterBits = bits >> select(6u,8u,lod > 0.0);
     if ((filterBits & 3u) < 2u) { uvw = (floor(uvw * dim) + 0.5) / dim; }
-    let c = textureSampleLevel(image,samp,uvw,level);
-    let pixel = select(c,vec4f(c.yx,1.0,1.0),(bits & (32u << 17u)) != 0u);
+    let pixel = filled(textureSampleLevel(image,samp,uvw,level),bits);
     let border = ((bits & 3u) == 0u && (raw.x < 0.0 || raw.x > 1.0))
         || ((bits & 12u) == 0u && (raw.y < 0.0 || raw.y > 1.0))
         || ((bits & 48u) == 0u && (raw.z < 0.0 || raw.z > 1.0));
