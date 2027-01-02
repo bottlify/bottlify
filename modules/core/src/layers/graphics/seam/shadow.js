@@ -1348,7 +1348,11 @@ export function createShadow(deps){
      * the bindings had moved then, and whether one of them had no pointer to write.
      */
     const boundObjects = /** @type {any[]} */ (new Array(BOUND.COUNT).fill(null));
-    const boundPointers = new Uint32Array(BOUND.COUNT);
+    const boundPointers = new Int32Array(BOUND.COUNT);
+    /** The block's words of what is bound, from `SHADOW.BOUND` to the last byte of
+     * `BOUND_VALID`, as `rebound` read them: in one read, where each by its address was most of
+     * what a program with its memory past 1 GiB left for the collector at a draw. */
+    const boundWords = new Int32Array(SHADOW.BOUND_VALID + BOUND.COUNT - SHADOW.BOUND + 3 >> 2);
     let boundMoves = -1;
     let boundMissing = false;
 
@@ -1407,15 +1411,16 @@ export function createShadow(deps){
             }
             boundMoves = moves;
             boundMissing = false;
+            guest.i32s(address + SHADOW.BOUND, boundWords.length, boundWords);
             return true;
         },
         bound(place, object){
-            const at = address + SHADOW.BOUND + 4 * place;
-            const valid = address + SHADOW.BOUND_VALID + place;
+            const byte = SHADOW.BOUND_VALID - SHADOW.BOUND + place;
             // The guest's own setters wrote most of them. An object with no pointer yet is looked
             // at again: its zero is not the one that says nothing is bound.
-            if (object === boundObjects[place] && guest.u8(valid) === 1
-                && guest.u32(at) === boundPointers[place]
+            if (object === boundObjects[place]
+                && (boundWords[byte >> 2] >>> 8 * (byte & 3) & 255) === 1
+                && boundWords[place] === boundPointers[place]
                 && (object === null || boundPointers[place] !== 0))
             {
                 return;
@@ -1425,12 +1430,17 @@ export function createShadow(deps){
             boundMissing ||= !known;
             boundObjects[place] = object;
             boundPointers[place] = pointer;
-            guest.set32(at, pointer);
-            guest.set8(valid, known ? 1 : 0);
+            guest.set32(address + SHADOW.BOUND + 4 * place, pointer);
+            guest.set8(address + SHADOW.BOUND + byte, known ? 1 : 0);
         },
         streamPlace(stream, offset, stride){
-            guest.set32(address + SHADOW.STREAM_PLACES + 8 * stream, offset);
-            guest.set32(address + SHADOW.STREAM_PLACES + 8 * stream + 4, stride);
+            const word = (SHADOW.STREAM_PLACES - SHADOW.BOUND >> 2) + 2 * stream;
+            if (boundWords[word] !== (offset | 0) || boundWords[word + 1] !== (stride | 0))
+            {
+                const at = address + SHADOW.STREAM_PLACES + 8 * stream;
+                guest.set32(at, offset);
+                guest.set32(at + 4, stride);
+            }
         },
         baseVertex(base){
             guest.set32(address + SHADOW.BASE_VERTEX, base);
