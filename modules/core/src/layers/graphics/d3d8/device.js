@@ -4022,21 +4022,22 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         owed = createOwedStates(D3D8_COMMANDS, ringDevice, {
             SetVertexShaderConstant: [vertexConstants.floats.length / 4, 4],
             SetPixelShaderConstant: [pixelConstants.floats.length / 4, 4],
-        }, refusedCommand, [], { room: services.walkRoom, told: services.drewOf, storeOf: services.storeOf,
-         known(of){
-            if (!stream(0).buffer)
-            {
-                return false;
-            }
-            of.afresh();
-            for (let k = 0; k < streamRecords.length; k++)
-            {
-                streamRecords[k].buffer && of.reads(streamRecords[k].index);
-            }
-            return tellKnown(services.storeOf, streamRecords, indices,
-                renderStates, of);
-        },
-        moves: ()=>bindingMoves });
+        }, refusedCommand, [], { room: services.walkRoom, told: services.drewOf,
+            storeOf: services.storeOf,
+            known(of){
+                if (!stream(0).buffer)
+                {
+                    return false;
+                }
+                of.afresh();
+                for (let k = 0; k < streamRecords.length; k++)
+                {
+                    streamRecords[k].buffer && of.reads(streamRecords[k].index);
+                }
+                return tellKnown(services.storeOf, streamRecords, indices,
+                    renderStates, of);
+            },
+            moves: ()=>bindingMoves });
     }
     return device;
 }

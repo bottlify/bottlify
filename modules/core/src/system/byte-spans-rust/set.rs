@@ -141,8 +141,16 @@ impl Set {
     /// What of `[from, to)` is in it moved to `into`: false where either has too little room for
     /// the worst, and nothing was moved.
     pub unsafe fn give(self, into: Set, from: i32, to: i32) -> bool {
+        let first = self.past(from);
+        let mut moved = 0;
+        while first + moved < self.count() && self.start(first + moved) < to {
+            moved += 1;
+        }
+        if moved == 0 || from >= to {
+            return true;
+        }
         let room = |set: Set| get(set.0 + ROOM) as u32 - set.count();
-        if room(self) == 0 || room(into) < self.count() {
+        if room(self) == 0 || room(into) < moved {
             return false;
         }
         self.take(from, to, |start, end| {

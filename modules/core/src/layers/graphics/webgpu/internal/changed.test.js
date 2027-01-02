@@ -318,7 +318,7 @@ test('the sets\' bytes are built from their source as it is', ()=>{
         `../../../../system/byte-spans-rust/${name}`, import.meta.url), 'utf8')
         .replaceAll('\r\n', '\n')).join('');
     assert.equal(createHash('sha256').update(source).digest('hex'), SOURCE_SHA256,
-    'node modules/core/scripts/build-rust-bytes.mjs');
+        'node modules/core/scripts/build-rust-bytes.mjs');
 });
 
 /**

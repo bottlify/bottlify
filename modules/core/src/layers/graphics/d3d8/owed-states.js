@@ -40,7 +40,8 @@ const BESIDE = Object.freeze(['SetMaterial', 'SetLight', 'LightEnable', 'SetClip
     'SetViewport', 'SetScissorRect', 'Clear', 'BeginScene', 'SetPixelShader']);
 /** Those after which the next draw is made: its target has nothing drawn, its vertices are read
  * otherwise, or it is refused, as outside a scene. */
-const UNFIT = Object.freeze(['EndScene', 'SetRenderTarget', 'SetDepthStencilSurface', 'SetVertexShader']);
+const UNFIT = Object.freeze(['EndScene', 'SetRenderTarget',
+    'SetDepthStencilSurface', 'SetVertexShader']);
 /** What Direct3D 9 binds by one argument, and where. */
 const BOUND_9 = Object.freeze({ SetVertexDeclaration: PLACE.DECLARATION,
     SetVertexShader: PLACE.VERTEX_SHADER, SetPixelShader: PLACE.PIXEL_SHADER });

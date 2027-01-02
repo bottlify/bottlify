@@ -784,7 +784,8 @@ function runner(on){
          */
         async look(label){
             await on.settle();
-            const looked = { label, ...asked(on.gpu.calls), calls: on.given.splice(0).map(byAddress) };
+            const looked = { label, ...asked(on.gpu.calls),
+                calls: on.given.splice(0).map(byAddress) };
             if (on.early)
             {
                 // Sent before a draw asks, a texture's writes are split otherwise and stand at no

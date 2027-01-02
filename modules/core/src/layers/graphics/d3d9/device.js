@@ -6040,19 +6040,19 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 [`Set${stage}ShaderConstantB`, [bools.length, 1, 'words']]])),
         refusedCommand, ['SetVertexShader', 'SetRenderTarget', 'SetDepthStencilSurface'],
         { room: services.walkRoom, told: services.drewOf, storeOf: services.storeOf,
-         known(of){
-            if (checkMixed || (streamBias(false) ?? DRAWS_NOTHING) < 0)
-            {
-                return false;
-            }
-            of.afresh();
-            const read = drawnStreams();
-            const elements = vertexDeclaration.fvf === 0
-                ? vertexDeclaration.declaration?.elements : undefined;
-            (elements && streamsRead.get(elements) || STREAM_ZERO).forEach(of.reads);
-            return tellKnown(services.storeOf, read, indices, renderStates, of);
-        },
-        moves: ()=>bindingMoves + streams.moves });
+            known(of){
+                if (checkMixed || (streamBias(false) ?? DRAWS_NOTHING) < 0)
+                {
+                    return false;
+                }
+                of.afresh();
+                const read = drawnStreams();
+                const elements = vertexDeclaration.fvf === 0
+                    ? vertexDeclaration.declaration?.elements : undefined;
+                (elements && streamsRead.get(elements) || STREAM_ZERO).forEach(of.reads);
+                return tellKnown(services.storeOf, read, indices, renderStates, of);
+            },
+            moves: ()=>bindingMoves + streams.moves });
     }
     return device;
 }
