@@ -39,8 +39,13 @@ engine, `replay.js` is 12.8 % still, lends 4.8 %, `shadow.js` 3.3 %, `page-holds
 **Step 3, its first part, done for Direct3D 8 and 9:** a storage the program writes is looked at whole once a run, and
 the ring's walk in Rust takes from its sets what each draw reads (`walk-rust`, `system/byte-spans-rust/set.rs`). Of
 `d3d9-level`'s draws 15 a frame are made in JavaScript, of 96; playing a run is 11.5 to 11.8 % of the engine's
-thread, of 16.2. Frames a second are within the noise. What is left of step 3: an unlock hands its bytes on by itself
-(`settleUnlocked`, 11 to 12 %), which a draw that reads them in place needs not.
+thread, of 16.2.
+
+**Its second part:** the unlock of a dynamic buffer hands nothing on, each draw says what it reads; a lock of
+NOOVERWRITE and its unlock are not sent at all. Any other lock is: the played side gives the draws after it a buffer of
+their own. What the unlocks handed on was 142 KB a frame, and is under 200 bytes. Both parts together, 18 pairs of runs
+by turns: 20 % more frames (give or take 7), our JavaScript's share of the engine's thread 56.4 % of 61.1, of the
+worker's 40.2 of 44.1.
 
 ## File by file
 
