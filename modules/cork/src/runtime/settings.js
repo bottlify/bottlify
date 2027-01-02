@@ -257,6 +257,12 @@ export const SETTINGS = {
             + ' no table read; the frame table where none is had, and in a region that keeps'
             + ' missing the run. `false` keeps every process to the table; `true`, named, has the'
             + ' run on JavaScriptCore too.' },
+    pagesAtTouch: { kind: 'debug', value: false,
+        doc: 'What a program commits for itself (`VirtualAlloc`, a heap\'s large block) takes each'
+            + ' page as it is first touched, as Windows has it, where its memory is read by the'
+            + ' frame table (`flatSpace: false`, or JavaScriptCore) and there is a page file. Not'
+            + ' ready: a disk that takes less than it promised leaves such a page with none to'
+            + ' come.' },
     // Left unset, a read is compared with the run's ends (one branch for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on

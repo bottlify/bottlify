@@ -247,6 +247,9 @@ export function engineContractProblem(engineModule, url){
  *     instruction leaves undefined left as the instruction model leaves them rather than as the
  *     cheapest code does. Default false, as games run; the
  *     corpora run with it.
+ * @property {boolean} [pagesAtTouch]  What a program commits for itself takes its pages as it
+ *     touches them, where its memory is read by the frame table and there is a page file. Default
+ *     false: a disk that takes less than it promised leaves such a page with none to come.
  * @property {boolean} [flatSpace]  A process's memory asked for as one run of the run's memory
  *     (Cellar's `Frames.window`), which translated code addresses with no table read.
  *     Default true; false: every access goes through the frame table.
