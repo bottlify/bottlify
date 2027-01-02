@@ -289,7 +289,7 @@ function decodeBmp(bytes, storage){
     const { width, height, bits, compression, masks } = dib;
     const native = nativeBmp(bits, compression, masks);
     const pixels = native ? dib.pixels : unused(dibBgra(dib, false, plane.pixels));
-    const palette = bits <= 8 ? dib.palette : null;
+    const palette = bits <= 8 ? dib.palette.slice(0, 1 << bits) : null;
     return { frames: [{ width, height, format: pixelFormat(native ?? '32bppBGR'),
         pixels, palette, dpiX, dpiY }], palette: null };
 }
@@ -721,9 +721,9 @@ function nativeTiff({ photometric, samples, depth, associated }){
  * @param {ImageBytes} [storage] @returns {DecodedFrame}
  */
 function tiffFrame(bytes, image, storage){
-    const { width, height, photometric, samples, depth, map, dpi: [dpiX, dpiY] } = image;
+    const { width, height, photometric, samples, depth, map, dpi } = image;
     const native = nativeTiff(image);
-    const info = { width, height, palette: null, dpiX, dpiY };
+    const info = { width, height, palette: null, dpiX: dpi[0], dpiY: dpi[1] };
     if (native)
     {
         const pixels = pixelBytes(tiffRow(image) * height, storage);

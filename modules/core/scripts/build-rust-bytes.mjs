@@ -91,6 +91,8 @@ export const PARTS = Object.freeze({
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
     jpegWriter: { source: 'layers/win32/windowscodecs/jpeg-rust/lib.rs',
         target: 'layers/win32/windowscodecs/jpeg-rust/jpeg.bytes.js', name: 'JPEG_WRITER' },
+    lzwWriter: { source: 'layers/win32/windowscodecs/lzw-rust/lib.rs',
+        target: 'layers/win32/windowscodecs/lzw-rust/lzw.bytes.js', name: 'LZW_WRITER' },
     pngWriter: { source: 'layers/win32/windowscodecs/png-rust/lib.rs',
         target: 'layers/win32/windowscodecs/png-rust/png.bytes.js', name: 'PNG_WRITER',
         own: ['-C', 'target-feature=+simd128'] },

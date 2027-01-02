@@ -1474,6 +1474,10 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
+                if (!state.image && container.name !== 'Gif')
+                {
+                    return WINCODEC.PALETTEUNAVAILABLE;
+                }
                 const image = live();
                 return image.palette ? fillPalette(palette, image.palette, thread())
                     : WINCODEC.PALETTEUNAVAILABLE;
