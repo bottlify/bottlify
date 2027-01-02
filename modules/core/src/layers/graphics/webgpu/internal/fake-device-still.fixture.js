@@ -354,6 +354,7 @@ class StillEncoder {
 
     /** @param {any} descriptor */
     beginRenderPass(descriptor){
+        this.told.stats.passes++;
         this.hold(this.pass.rules.begin(descriptor));
         return this.pass;
     }

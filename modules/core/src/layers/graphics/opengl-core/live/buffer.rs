@@ -549,6 +549,7 @@ pub unsafe extern "C" fn delete_buffer(s: &mut State, id: usize) {
         return;
     }
     invalidate_peers(s, id);
+    e.reads.renew(id as u32);
     if e.pending == id as u32 {
         e.bytes = 0;
     }
@@ -826,6 +827,7 @@ pub unsafe extern "C" fn store(
     let name = id as u32;
     if !sub {
         e.pixels.invalidate(id);
+        e.reads.renew(name);
         if e.pending == name {
             e.bytes = 0;
         }
@@ -973,15 +975,18 @@ unsafe fn resolve(s: &mut State, which: u32, named: bool) -> Option<usize> {
     Some(which as usize)
 }
 
-// Submit earlier uses of the destination before a queue write. BufferData
+// Submit earlier uses of the destination before a queue write of any of it. BufferData
 // can orphan a GPU buffer, but a sub-range update must keep its neighbours.
 pub(super) unsafe fn before_update(s: &mut State, id: usize) {
-    if s[BUFFER_READS + id / 32] & (1 << (id % 32)) != 0 {
-        drain(s);
-    }
-    if buffer_in_use(&*(s[PLAN] as *const Encoder), id) {
-        emit(45, core::ptr::null(), 0, 0);
-    }
+    reads::before_write(s, id, 0, u32::MAX);
+}
+
+/// Bytes of a store as they are here, where all of them are.
+pub(crate) unsafe fn held(s: &State, id: usize, offset: u32, length: u32) -> Option<u32> {
+    let e = (s[PLAN] as *const Encoder).as_ref()?;
+    let o = e.stores.get(id)?;
+    (o.at != 0 && o.flags & DEVICE_NEWER == 0 && !o.away() && offset.checked_add(length)? <= o.ready)
+        .then(|| o.at + offset)
 }
 
 #[no_mangle]

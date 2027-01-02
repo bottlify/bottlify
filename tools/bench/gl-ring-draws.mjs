@@ -29,9 +29,11 @@
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
  *       [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--beside]
  *       [--models 1]
- *       [--fresh 0] [--warm 3] [--doubted]
+ *       [--fresh 0] [--warm 3] [--doubted] [--rust]
  *       [--capture FILE [--scene triangle|random --seed 1]]
  *
+ * --rust has the core in Rust play the worker's side and answer the program's, as a package does;
+ * without it both are the JavaScript the tests keep as the reference.
  * --capture writes the same stream a graphics worker sees, for gl-core-stand.mjs.
  * The two small scenes use the same context and ring but need no level's resources.
  *
@@ -94,6 +96,10 @@ const copyFigures = (await import(inGraphics('../../system/byte-source.js'))).co
     ?? (()=>null);
 
 const args = process.argv.slice(2);
+const rust = args.includes('--rust');
+const { PLAY } = rust ? await import(inGraphics('remote/plays-opengl-rust.js')) : { PLAY: null };
+const { openglModel } = rust ? await import(inGraphics('parts/opengl-model.js'))
+    : { openglModel: null };
 /** @param {string} name @param {string} fallback */
 const flag = (name, fallback)=>(args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 const captureOut = flag('--capture', '');
@@ -106,6 +112,10 @@ const warm = Number(flag('--warm', '3'));
 const batch = Number(flag('--batch', '64'));
 const doom = flag('--state', 'doom') === 'doom';
 const remote = flag('--mode', 'remote') === 'remote';
+if (rust && !remote)
+{
+    throw new Error('--rust is a worker\'s renderer: --mode remote');
+}
 const runs = Number(flag('--runs', '3'));
 const resident = Number(flag('--resident', '3000'));
 const doubted = process.argv.includes('--doubted');
@@ -218,7 +228,9 @@ async function run(profiler = null, capture = null){
     const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
-    const gpu = createFakeDevice({ quiet: true });
+    const gpu = createFakeDevice({ quiet: true, empty: true });
+    gpu.device.createSampler ??=
+        (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
     let pipelinesMade = 0;
     for (const name of /** @type {const} */ (['createRenderPipeline', 'createRenderPipelineAsync']))
     {
@@ -272,8 +284,13 @@ async function run(profiler = null, capture = null){
             {
                 shared.borrower.reading = (/** @type {any} */ memory)=>capture.reading(()=>id, memory);
             }
-            const played = playedOpengl(factory, { ...services, texelCache: null,
-                writeBack: services.guest.setBytes, borrower: shared.borrower });
+            const given = { ...services, texelCache: null,
+                writeBack: services.guest.setBytes, borrower: shared.borrower };
+            const played = PLAY ? PLAY.opengl({ ...given, run: shared.run, gpuDevice: gpu.device,
+                glRing: null, holds: cache.api.hold,
+                divergence: (/** @type {string} */ detail)=>{
+                    throw new Error(detail);
+                } }) : playedOpengl(factory, given);
             const receiver = createReceiver({ played, rings, run: shared.run,
                 seen: !capture ? undefined : (/** @type {ArrayBufferLike} */ buffer,
                     /** @type {number} */ start, /** @type {number} */ length)=>
@@ -296,7 +313,8 @@ async function run(profiler = null, capture = null){
                 receiver.close();
                 shared.borrower.close();
             });
-            return recordedOpengl(factory, services, sender, shared.holdPages);
+            return recordedOpengl(openglModel?.(shared.run, factory) ?? factory, services, sender,
+                shared.holdPages);
         } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -498,6 +516,9 @@ async function run(profiler = null, capture = null){
         gl('glProgramStringARB', target, GL.PROGRAM_FORMAT_ASCII_ARB, text.length, 0x3200);
     }
     gl('glEnableClientState', GL.VERTEX_ARRAY);
+    // For the level's other meshes, drawn once before any pass.
+    gl('glBindBufferARB', GL.ARRAY_BUFFER, vbo);
+    gl('glVertexPointer', 3, GL.FLOAT, STRIDE, 0);
     gl('glEnable', GL.DEPTH_TEST);
     gl('glEnable', GL.SCISSOR_TEST);
     gl('glEnable', GL.CULL_FACE);
@@ -871,6 +892,7 @@ async function run(profiler = null, capture = null){
         play(d, Math.min(batch, ranges - d));
     }
     const copiesBefore = copyFigures();
+    let sent = { submits: 0, passes: 0 };
     let grown = { from: 0, to: 0 };
     for (let f = 0; f < frames; f++)
     {
@@ -884,6 +906,7 @@ async function run(profiler = null, capture = null){
         }
         if (f === warm)
         {
+            sent = { ...gpu.stats };
             capture?.mark(frames - warm);
         }
         if (f === warm && profiler)
@@ -927,7 +950,9 @@ async function run(profiler = null, capture = null){
         viewed: copiesNow.viewed - copiesBefore.viewed } : null;
     return { perDraw, workerPerDraw, wireBytes: wire / (frames - warm) / draws,
         holds: holds / (frames - warm), profile, groups: backend.bindGroups?.() ?? null, grown,
-        copies, pipelinesMade };
+        copies, pipelinesMade,
+        sent: { submits: (gpu.stats.submits - sent.submits) / (frames - warm),
+            passes: (gpu.stats.passes - sent.passes) / (frames - warm) } };
 }
 
 
@@ -962,7 +987,7 @@ const measure = async(/** @type {Session | null} */ session = null)=>{
     }
     return measured;
 };
-console.log(`${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
+console.log(`${rust ? 'Rust' : 'JavaScript'}, ${remote ? 'remote' : 'direct'}, state ${doom ? 'doom' : 'none'}, `
     + `${draws} draws a frame of ${indexCount} indices, ${batch} a ring run, `
     + `${resident} other ranges kept, ${frames} frames (median of the last ${frames - warm}); `
     + `node ${process.versions.node}`);
@@ -990,7 +1015,9 @@ for (let r = 0; r < runs; r++)
 const profiler = new Session();
 profiler.connect();
 await profiler.post('HeapProfiler.enable');
-const { profile } = await measure(profiler);
+const { profile, sent } = await measure(profiler);
+console.log(`the device had ${sent.submits.toFixed(2)} submits and ${sent.passes.toFixed(2)}`
+    + ' passes a frame');
 if (args.includes('--profile'))
 {
     writeFileSync(flag('--profile', ''), JSON.stringify(profile));
