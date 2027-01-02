@@ -46,6 +46,7 @@ const DEVICE_SIZE = 'u64';
 const HEAD = /** @type {const} */ ([['sType', 'u32'], ['pNext', 'ptr']]);
 
 /** @param {readonly string[]} names @param {'u32' | 'i32' | 'f32'} kind @returns {Declared[]} */
+// cold: as the module loads.
 const all = (names, kind)=>names.map(name=>[name, kind]);
 
 // --- base types ------------------------------------------------------------
@@ -433,27 +434,30 @@ const LAYOUTS = Object.freeze({
     VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkGraphicsPipelineCreateInfo,
 });
 
-/** @typedef {{ readonly [name in keyof typeof LAYOUTS]: import('../../../system/layout.js').Table }} Structs */
+/** @typedef {{ readonly [name in keyof typeof LAYOUTS]:
+ *     import('../../../system/layout.js').Table }} Structs */
 
 /** @type {Map<number, Structs>} */
 const laid = new Map();
+
+/** @param {number} width @returns {Structs} */
+function layAt(width){
+    /** @type {Record<string, import('../../../system/layout.js').Table>} */
+    const tables = {};
+    for (const name of /** @type {(keyof typeof LAYOUTS)[]} */ (Object.keys(LAYOUTS)))
+    {
+        tables[name] = LAYOUTS[name].at(width);
+    }
+    laid.set(width, /** @type {Structs} */ (Object.freeze(tables)));
+    return /** @type {Structs} */ (tables);
+}
 
 /**
  * Every structure's offsets in a process of `width`-byte pointers, made once a width.
  *
  * @param {number} width @returns {Structs}
  */
-export function structsAt(width){
-    const known = laid.get(width);
-    if (known)
-    {
-        return known;
-    }
-    const tables = /** @type {Structs} */ (Object.freeze(Object.fromEntries(
-        Object.entries(LAYOUTS).map(([name, layout])=>[name, layout.at(width)]))));
-    laid.set(width, tables);
-    return tables;
-}
+export const structsAt = width=>laid.get(width) ?? layAt(width);
 
 // --- reading and writing ----------------------------------------------------
 
@@ -514,10 +518,15 @@ export function readU32Array(guest, address, count){
     return Array.from({ length: count }, (unused, index)=>guest.u32(address + index * 4));
 }
 
-/** An array of dispatchable handles. @param {Port} guest @param {number} address @param {number} count */
-export function readPointers(guest, address, count){
-    return Array.from({ length: count }, (unused, index)=>guest.ptr(address
-        + index * guest.pointerSize));
+/** An array of dispatchable handles. @param {Port} guest @param {number} address
+ * @param {number} count */
+export function dispatchablesAt(guest, address, count){
+    const found = [];
+    for (let index = 0; index < count; index++)
+    {
+        found.push(guest.ptr(address + index * guest.pointerSize));
+    }
+    return found;
 }
 
 /** @param {Port} guest @param {number} address @param {number} count */

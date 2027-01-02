@@ -996,7 +996,7 @@ export function createOrdinalFunctions(host){
                     return 0;
                 }
                 guest.set32(info + FDSA.count, 0);
-                guest.setPtr(info + FDSA.mem, wholeAddress(mem));
+                guest.setPtr(info + FDSA.mem, mem);
                 guest.set32(info + FDSA.room, blocks);
                 guest.set8(info + FDSA.inc, (inc & 0xff) || 1);
                 guest.set8(info + FDSA.size, size & 0xff);

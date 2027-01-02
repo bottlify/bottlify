@@ -45,8 +45,7 @@ import { bytesFile, msiSubject, readSubject, subjectOf, withSubjectFile }
 import { NO_ROOM, withFile } from '../kernel32/vfs.js';
 import { nameToString, NAME_STR } from './names.js';
 import { bufferPort } from '../../../system/port.js';
-import { struct } from '../../../system/layout.js';
-import { DATA_BLOB } from '../common/data-blob.js';
+import { DATA_BLOB, struct } from '../../../system/layout.js';
 import { fromBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
 import { afterWait, asCaller } from '../after-wait.js';

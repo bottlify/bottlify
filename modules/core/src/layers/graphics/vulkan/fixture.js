@@ -168,7 +168,10 @@ export function createFixture(options = {}){
      *     dispatchable handles */
     const ptrs = values=>{
         const at = alloc(Math.max(pointerSize, values.length * pointerSize));
-        values.forEach((value, index)=>guest.setPtr(at + index * pointerSize, value));
+        for (let index = 0; index < values.length; index++)
+        {
+            guest.setPtr(at + index * pointerSize, values[index]);
+        }
         return at;
     };
 

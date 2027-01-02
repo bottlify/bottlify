@@ -30,7 +30,7 @@ import { createRc4 } from '../crypto/rc4.js';
 import { createProviderRegistry } from './providers.js';
 import { bigIntToBe, bigIntToLe, beToBigInt, leToBigInt, modPow } from '../crypto/rsa.js';
 import { wholeAddress } from '../common/pointers.js';
-import { DATA_BLOB } from '../common/data-blob.js';
+import { DATA_BLOB } from '../../../system/layout.js';
 import { SharedBlock } from '../common/owned-bytes.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { keepBlock } from '../common/kept.js';

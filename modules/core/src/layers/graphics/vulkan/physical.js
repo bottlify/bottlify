@@ -23,7 +23,6 @@ import {
     GPU_FORMAT,
 } from './constants.js';
 import { structsAt } from './structs.js';
-import { wholeAddress } from '../../../system/address.js';
 
 /**
  * @typedef {Object} Surface
@@ -103,13 +102,12 @@ import { wholeAddress } from '../../../system/address.js';
  */
 export function enumerate(context, pCount, pArray, items, stride, write){
     const { guest } = context;
-    const array = wholeAddress(pArray);
     if (pCount === 0)
     {
         context.diverge('an enumeration was asked to write its count through a null pointer');
         return VkResult.ERROR_INITIALIZATION_FAILED;
     }
-    if (array === 0)
+    if (pArray === 0)
     {
         guest.set32(pCount, items.length);
         return VkResult.SUCCESS;
@@ -118,7 +116,7 @@ export function enumerate(context, pCount, pArray, items, stride, write){
     const count = Math.min(room, items.length);
     for (let index = 0; index < count; index++)
     {
-        write(array + index * stride, items[index]);
+        write(pArray + index * stride, items[index]);
     }
     guest.set32(pCount, count);
     return count < items.length ? VkResult.INCOMPLETE : VkResult.SUCCESS;

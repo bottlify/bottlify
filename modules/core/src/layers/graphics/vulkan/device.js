@@ -39,9 +39,8 @@ import {
     VkSampleCountFlagBits, formatName,
 } from './constants.js';
 import {
-    joinU64, readF32Array, readPointers, readRect2D, readU32Array, readU64Array, structsAt,
+    joinU64, readF32Array, dispatchablesAt, readRect2D, readU32Array, readU64Array, structsAt,
 } from './structs.js';
-import { wholeAddress } from '../../../system/address.js';
 import { COMMANDS } from './commands.js';
 import { SURFACE_FORMATS, enumerate } from './physical.js';
 import { EXECUTION_MODELS, decodeSpirv, unsupportedCapabilities, versionString } from './spirv.js';
@@ -406,8 +405,8 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            guest.set64(wholeAddress(pOut),
-                handles.mint({ kind, ...read(wholeAddress(pCreateInfo)) }));
+            guest.set64(pOut,
+                handles.mint({ kind, ...read(pCreateInfo) }));
             return VkResult.SUCCESS;
         };
 
@@ -445,10 +444,10 @@ export function createDeviceCommands(context){
             {
                 context.diverge(`vkGetDeviceQueue asked for queue ${index} of family ${family}:`
                     + ' there is one queue in one family');
-                guest.setPtr(wholeAddress(pQueue), 0);
+                guest.setPtr(pQueue, 0);
                 return 0;
             }
-            guest.setPtr(wholeAddress(pQueue), device.queue);
+            guest.setPtr(pQueue, device.queue);
             return 0;
         },
 
@@ -467,8 +466,8 @@ export function createDeviceCommands(context){
             }
             for (let index = 0; index < count; index++)
             {
-                const submit = wholeAddress(pSubmits) + index * VkSubmitInfo.SIZE;
-                const buffers = readPointers(guest,
+                const submit = pSubmits + index * VkSubmitInfo.SIZE;
+                const buffers = dispatchablesAt(guest,
                     guest.ptr(submit + VkSubmitInfo.pCommandBuffers),
                     guest.u32(submit + VkSubmitInfo.commandBufferCount));
                 for (const each of buffers)
@@ -536,7 +535,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_DEVICE_LOST;
             }
-            for (const each of readU64Array(guest, wholeAddress(pFences), count))
+            for (const each of readU64Array(guest, pFences, count))
             {
                 /** @type {{ signaled: boolean } | null} */
                 const fence = objectOf(each, 'fence', 'vkResetFences');
@@ -574,7 +573,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_DEVICE_LOST;
             }
-            const states = readU64Array(guest, wholeAddress(pFences), count).map(each=>{
+            const states = readU64Array(guest, pFences, count).map(each=>{
                 /** @type {{ signaled: boolean } | null} */
                 const fence = objectOf(each, 'fence', 'vkWaitForFences');
                 return fence ? fence.signaled : false;
@@ -609,7 +608,7 @@ export function createDeviceCommands(context){
             {
                 return 0;
             }
-            const at = wholeAddress(pRequirements);
+            const at = pRequirements;
             guest.set64(at + VkMemoryRequirements.size,
                 image.width * image.height * BYTES_PER_TEXEL);
             guest.set64(at + VkMemoryRequirements.alignment, 256);
@@ -646,7 +645,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            const info = wholeAddress(pCreateInfo);
+            const info = pCreateInfo;
             const I = VkImageCreateInfo;
             const format = guest.u32(info + I.format);
             const gpuFormat = GPU_FORMAT[format];
@@ -672,7 +671,7 @@ export function createDeviceCommands(context){
                 usage: DEPTH_FORMATS.has(format) ? RENDER_ATTACHMENT : undefined,
                 label: `image:${formatName(format)}`,
             });
-            guest.set64(wholeAddress(pImage), handles.mint(/** @type {Image} */ ({
+            guest.set64(pImage, handles.mint(/** @type {Image} */ ({
                 kind: 'image', surface, width, height, format, swapchain: null,
             })));
             return VkResult.SUCCESS;
@@ -709,13 +708,13 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            const info = wholeAddress(pCreateInfo);
+            const info = pCreateInfo;
             const image = Number(guest.u64(info + VkImageViewCreateInfo.image));
             if (!objectOf(image, 'image', 'vkCreateImageView'))
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            guest.set64(wholeAddress(pView), handles.mint({
+            guest.set64(pView, handles.mint({
                 kind: 'imageView',
                 image,
                 format: guest.u32(info + VkImageViewCreateInfo.format),
@@ -741,7 +740,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            const info = wholeAddress(pCreateInfo);
+            const info = pCreateInfo;
             const size = guest.ptr(info + VkShaderModuleCreateInfo.codeSize);
             const code = guest.ptr(info + VkShaderModuleCreateInfo.pCode);
             const decoded = decodeSpirv(new GuestSpan(guest, code, size));
@@ -761,7 +760,7 @@ export function createDeviceCommands(context){
                     + ` (${stages.join(', ')}) declares ${refused.join(', ')}: no pipeline`
                     + ' can be made from it on WebGPU');
             }
-            guest.set64(wholeAddress(pModule), handles.mint({
+            guest.set64(pModule, handles.mint({
                 kind: 'shaderModule', module, refused,
             }));
             return VkResult.SUCCESS;
@@ -883,7 +882,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            const info = wholeAddress(pAllocateInfo);
+            const info = pAllocateInfo;
             const A = VkCommandBufferAllocateInfo;
             const poolHandle = Number(guest.u64(info + A.commandPool));
             /** @type {{ buffers: Set<number> } | null} */
@@ -904,7 +903,7 @@ export function createDeviceCommands(context){
                     kind: 'commandBuffer', pool: poolHandle, state: 'initial', commands: [],
                 }));
                 pool.buffers.add(buffer);
-                guest.setPtr(wholeAddress(pBuffers) + index * guest.pointerSize, buffer);
+                guest.setPtr(pBuffers + index * guest.pointerSize, buffer);
             }
             return VkResult.SUCCESS;
         },
@@ -917,7 +916,7 @@ export function createDeviceCommands(context){
             {
                 return 0;
             }
-            for (const each of readPointers(guest, wholeAddress(pBuffers), count))
+            for (const each of dispatchablesAt(guest, pBuffers, count))
             {
                 if (each !== 0 && objectOf(each, 'commandBuffer', 'vkFreeCommandBuffers'))
                 {
@@ -985,7 +984,7 @@ export function createDeviceCommands(context){
             {
                 return 0;
             }
-            const info = wholeAddress(pBeginInfo);
+            const info = pBeginInfo;
             const B = VkRenderPassBeginInfo;
             const count = guest.u32(info + B.clearValueCount);
             const valuesAt = guest.ptr(info + B.pClearValues);
@@ -1038,7 +1037,7 @@ export function createDeviceCommands(context){
                 context.diverge('vkCmdSetViewport set a viewport other than the first: there'
                     + ' is one viewport');
             }
-            const at = wholeAddress(pViewports);
+            const at = pViewports;
             buffer.commands.push({
                 kind: 'viewport',
                 viewport: {
@@ -1066,7 +1065,7 @@ export function createDeviceCommands(context){
                     + ' one viewport');
             }
             buffer.commands.push({ kind: 'scissor',
-                scissor: readRect2D(guest, wholeAddress(pScissors)) });
+                scissor: readRect2D(guest, pScissors) });
             return 0;
         },
 
@@ -1104,7 +1103,7 @@ export function createDeviceCommands(context){
                 context.diverge('vkCreateSwapchainKHR was called on a device that did not'
                     + ' enable VK_KHR_swapchain');
             }
-            const info = wholeAddress(pCreateInfo);
+            const info = pCreateInfo;
             const S = VkSwapchainCreateInfoKHR;
             const surface = Number(guest.u64(info + S.surface));
             if (!objectOf(surface, 'surface', 'vkCreateSwapchainKHR'))
@@ -1141,7 +1140,7 @@ export function createDeviceCommands(context){
             swapchain.images = chain.surfaces.map(each=>handles.mint(/** @type {Image} */ ({
                 kind: 'image', surface: each, width, height, format, swapchain: swapchainHandle,
             })));
-            guest.set64(wholeAddress(pSwapchain), swapchainHandle);
+            guest.set64(pSwapchain, swapchainHandle);
             return VkResult.SUCCESS;
         },
 
@@ -1199,7 +1198,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_OUT_OF_DATE_KHR;
             }
-            guest.set32(wholeAddress(pIndex), swapchain.next);
+            guest.set32(pIndex, swapchain.next);
             swapchain.next = (swapchain.next + 1) % swapchain.images.length;
             signal(joinU64(semaphoreLow, semaphoreHigh), 'vkAcquireNextImageKHR');
             signal(joinU64(fenceLow, fenceHigh), 'vkAcquireNextImageKHR');
@@ -1219,7 +1218,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_DEVICE_LOST;
             }
-            const info = wholeAddress(pPresentInfo);
+            const info = pPresentInfo;
             const P = VkPresentInfoKHR;
             const count = guest.u32(info + P.swapchainCount);
             const swapchains = readU64Array(guest, guest.ptr(info + P.pSwapchains), count);
