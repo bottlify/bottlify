@@ -1928,6 +1928,17 @@
    ]
   },
   {
+   "path": "tools/gates/http-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Do a program's WinHTTP and WinINet requests reach a server and come back in a real browser, the engine or the process in a worker, by a proxy and straight?",
+   "command": "npm run cdp:http",
+   "tests": [
+    "tools/gates/http-gate.test.js"
+   ]
+  },
+  {
    "path": "tools/gates/high-address-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -2519,6 +2530,17 @@
    "command": "",
    "tests": [
     "tools/lib/cellar-numbers.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/http-proxy.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The server's side of a program's requests from a page: made here, where no CORS is, and the answer said whole",
+   "command": "",
+   "tests": [
+    "tools/lib/http-proxy.test.js"
    ]
   },
   {
@@ -4376,6 +4398,15 @@
    "tests": [
     "tools/fixtures/make-pe.test.js"
    ]
+  },
+  {
+   "path": "tools/fixtures/http-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Build a program of either width that makes one request by WinHTTP or WinINet and exits with the first dword of the answer",
+   "command": "",
+   "tests": []
   },
   {
    "path": "tools/fixtures/width-code.mjs",
