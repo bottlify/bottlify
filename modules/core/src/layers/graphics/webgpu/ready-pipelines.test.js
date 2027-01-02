@@ -166,6 +166,51 @@ test('pipelines are kept in a pause of the asking, and ten seconds after the fir
     assert.ok(late[0] <= 10_000 && late.length >= 4, late.join());
 });
 
+test('what comes after the first body is kept as parts of it, and the last of all is one again',
+    async t=>{
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        let at = 0;
+        /** @type {Map<number, Uint8Array>} */
+        const kept = new Map();
+        const first = run({ now: ()=>at, keep: async(/** @type {Uint8Array} */ bytes,
+            /** @type {number} */ part)=>{
+            kept.set(part, bytes);
+            return true;
+        } });
+        for (const colours of [[1, 2, 3], [4], [5, 1]])
+        {
+            colours.forEach(colour=>first.device.createRenderPipeline(first.asked(colour)));
+            at += 20_000;
+            t.mock.timers.tick(20_000);
+        }
+        assert.deepEqual([...kept.keys()], [0, 1, 2]);
+        const length = (/** @type {number} */ part)=>kept.get(part)?.length ?? 0;
+        assert.ok(length(1) < length(0) && length(2) < length(0), 'a part has what came alone');
+        t.mock.timers.reset();
+        /** As the worker takes them. @param {any} next */
+        const taken = next=>{
+            let part = 0;
+            while (next.ready.take(kept.get(part) ?? null, part))
+            {
+                part++;
+            }
+            return part;
+        };
+        const second = run();
+        assert.equal(taken(second), 3);
+        await second.ready.begin();
+        [1, 2, 3, 4, 5].forEach(colour=>second.device.createRenderPipeline(second.asked(colour)));
+        assert.equal(second.ready.figures().ready, 5);
+        // As the device goes all of it is one body, and what is left of the parts is not its.
+        first.device.createRenderPipeline(first.asked(6));
+        await first.ready.keep();
+        const third = run();
+        assert.equal(taken(third), 1);
+        await third.ready.begin();
+        [1, 2, 3, 4, 5, 6].forEach(colour=>third.device.createRenderPipeline(third.asked(colour)));
+        assert.equal(third.ready.figures().ready, 6);
+    });
+
 test('a shader\'s module is one for its text while it lives, and nobody holds it', async()=>{
     setFlagsFromString('--expose-gc');
     const gc = runInNewContext('gc');
