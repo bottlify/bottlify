@@ -196,11 +196,12 @@ const TABLE = {
 
 /**
  * Records numbered past the device's slots: a dynamic buffer's unmap, which
- * the guest made (`seam/d3d10-inguest.js`, `BufferUnmap`), and Direct3D 11's
- * viewports, which are floats where 10's are integers (`ContextRSSetViewports`).
+ * the guest made (`seam/d3d10-inguest.js`, `BufferUnmap`), Direct3D 11's
+ * viewports, which are floats where 10's are integers (`ContextRSSetViewports`), and a
+ * query's two, which no table here has: the seam makes them (`seam/d3d10-ring.js`).
  */
 const BUFFER_SLOTS = /** @type {[string, number][]} */ ([['Buffer.Unmap', 2],
-    ['Context.RSSetViewports', 2]]);
+    ['Context.RSSetViewports', 2], ['Query.Begin', 1], ['Query.End', 1]]);
 
 /** The Direct3D 10 device's command set: its table, read by ID3D10Device's slots. */
 export const D3D10_COMMANDS = commandSet([...ID3D10DEVICE_SLOTS, ...BUFFER_SLOTS], TABLE);

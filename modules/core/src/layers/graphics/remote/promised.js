@@ -7,8 +7,9 @@
 /**
  * What a program wrote under a map it promised not to write again: Direct3D 10's and 11's
  * WRITE_DISCARD and WRITE_NO_OVERWRITE. It is lent where it lies with no page held and no copy
- * made, as nobody writes there before it is read: the program by its promise, a DISCARD because a
- * storage is no buffer's next before that (`seam/d3d10-ring.js`). A program may break its promise:
+ * made, its frames alone kept in the memory: nobody writes there before it is read, the program
+ * by its promise, a DISCARD because a storage is no buffer's next before that
+ * (`seam/d3d10-ring.js`). A program may break its promise:
  * with the draw check on, a mark of what was lent is compared while it is unread, and a buffer
  * whose bytes changed is said, and lent as any other memory from then on.
  */
@@ -110,7 +111,7 @@ export function createPromised({ lender, guest, checked, broken }){
                 {
                     const address = runs.at(run);
                     const length = runs.at(run + 1);
-                    const slot = lender.lend(address, length, 'promised');
+                    const slot = lender.lendKept(address, length, 'promised');
                     if (slot < 0)
                     {
                         refused(address, length);

@@ -87,7 +87,42 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
 {
     const over = await lendingOver(ramBytes, -1, more, cacheBytes, reserve);
     const { ram, run, lending } = over;
-    const holds = createPageHolds({ close: ()=>true, open: ()=>{}, lost });
+    /** The pages held, and how often each frame is kept: what stays where every other is out. */
+    const closedPages = new Set();
+    /** @type {Map<number, number>} */
+    const keptFrames = new Map();
+    /** @param {number} address @param {number} length @param {number} size
+     * @param {(number: number) => void} each */
+    const eachOf = (address, length, size, each)=>{
+        for (let at = Math.floor(address / size); at * size < address + length; at++)
+        {
+            each(at);
+        }
+    };
+    /** @param {number} address @param {number} length @param {number} by */
+    const countKept = (address, length, by)=>eachOf(address, length, 0x10000, frame=>
+        void keptFrames.set(frame, (keptFrames.get(frame) ?? 0) + by));
+    const holds = createPageHolds({ lost,
+        close: (address, length)=>{
+            eachOf(address, length, 4096, page=>void closedPages.add(page));
+            return true;
+        },
+        open: (address, length)=>eachOf(address, length, 4096,
+            page=>void closedPages.delete(page)),
+        pin: (address, length)=>{
+            countKept(address, length, 1);
+            return true;
+        },
+        unpin: (address, length)=>countKept(address, length, -1) });
+    /** Whether a span is there with every frame out that may go.
+     * @param {number} address @param {number} length */
+    const stays = (address, length)=>{
+        let there = true;
+        eachOf(address, length, 4096, page=>{
+            there &&= closedPages.has(page) || (keptFrames.get(page >> 4) ?? 0) > 0;
+        });
+        return there;
+    };
     // The RAM is the run's memory from `ram`'s start, as a space's is (`cork-host.js`): a
     // read into the run's memory, a ring's, copies within it, and makes no view.
     /** @type {WeakSet<ArrayBufferLike>} */
@@ -168,11 +203,11 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
             anyway, short),
         /** The sender's lending (`createSender({ lending })`). */
         lent: { lending, identity: run.identity, ramAt: ram.byteOffset, ramBytes: ram.length,
-            base },
+            base, keepRead: /** @type {import('./lending.js').KeepRead} */ (holds.keep) },
         /** The ring of calls played where they are made (`playedAtOnce`), in the run. */
         calls: atOnceRing(run),
         borrower: createBorrower(lending, (address, length)=>(putOut
-            && !holds.borrowed(address, length) ? -1 : ram.byteOffset + address - base),
+            && !stays(address, length) ? -1 : ram.byteOffset + address - base),
         over.borrowing, unread, 0, ()=>putOut),
         /**
          * Another root's lending in the same run, as each root has its own (`connect.js`):

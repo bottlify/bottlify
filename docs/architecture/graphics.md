@@ -455,10 +455,18 @@ flowchart TB
   the viewports, scissors and targets, the four draws and the two clears go into the device's
   ring, and the host makes them on its way into any method of its own (`d3d10-ring.js`,
   `d3d10/commands.js`) and, as of Direct3D 8 and 9, between the engine's turns once it holds
-  16 KiB. It is 256 KB long. What a resource maps lives in the program's memory: a map is the
+  16 KiB. It is 256 KB long. The two copies and a query's begin and end are in it too, but not in the run: the
+  host makes each as a call of its own between the runs on either side (`apart`). A timestamp's end is
+  the host's at once, as the moment of the call is what it asks. What a routine binds it keeps in the device's block as well (`BOUND10`), and the getters
+  hand it out from there, a reference taken on each object, with no crossing and no play of the ring. A
+  call of the host's that may bind anything moves the block's turn on, which puts every entry out of date;
+  the host's own getter says it again. A view of a resource that can also be drawn into is the
+  host's to hand out, as the runtime unbinds it by itself. What a resource maps lives in the program's memory: a map is the
   address, and an unmap reads the pages written since (`d3d10/kept.js`, `GuestStorage`). What was
   written under WRITE_DISCARD or WRITE_NO_OVERWRITE is lent to the graphics worker with no page
-  held and no copy made (`remote/promised.js`): a DISCARD is given no storage of the buffer before
+  held and no copy made (`remote/promised.js`), its frames alone kept in the memory until the worker
+  has read it (`keep` in the memory layer's `page-holds.js`): a DISCARD is given no storage of the
+  buffer before
   the worker has read what was left there, and where none is left and no more may be had it waits
   for one. A program that writes under NO_OVERWRITE over what is not read yet has the draw take
   the new bytes, as a real driver's does; with the draw check on (`checkDraws`) that is found and
