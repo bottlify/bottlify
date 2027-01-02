@@ -119,6 +119,11 @@ function placeDisk(port){
         request.send(/** @type {any} */ (body ?? null));
         return new Uint8Array(request.response);
     };
+    // A real handle makes no buffer: what a request made is given back at once and not left to
+    // the collector, or a load leaves a gigabyte of the tool's own in the memory it measures.
+    const giveBack = (/** @type {Uint8Array} */ bytes)=>{
+        /** @type {any} */ (bytes.buffer).transfer(0);
+    };
     const bytesOf = (/** @type {any} */ view)=>(ArrayBuffer.isView(view)
         ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength) : new Uint8Array(view));
     File.prototype.createSyncAccessHandle = async function(){
@@ -126,14 +131,18 @@ function placeDisk(port){
         return {
             read(/** @type {any} */ into, { at = 0 } = {}){
                 const got = ask('read', file, at, into.byteLength);
+                const { length } = got;
                 bytesOf(into).set(got);
-                return got.length;
+                giveBack(got);
+                return length;
             },
             write(/** @type {any} */ from, { at = 0 } = {}){
                 // A request takes no view of a shared memory.
                 const bytes = bytesOf(from).slice();
+                const { length } = bytes;
                 ask('write', file, at, 0, bytes);
-                return bytes.length;
+                giveBack(bytes);
+                return length;
             },
             truncate(/** @type {number} */ size){
                 ask('truncate', file, size, 0);

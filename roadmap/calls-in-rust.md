@@ -53,6 +53,10 @@ The process's own thread answers as now, and may ask the same functions.
   Cellar's owned lock. No lock is held over a sleep, a ring or a call up.
 - **Order.** An executor's own `SetEvent` may still be posted and not done. While the word of posted calls
   stands (`POSTED_AT`), a function says 0 of an object the host keeps.
+- **The process reads once.** What a row may change on an executor - who owns a mutex - may change between any
+  two looks of the process's thread: it is read once and handed on. Who waits is queued first, and what is
+  posted is done by the same thread after that, so no wake is lost. `posted-steps.test.js` gives the object
+  at every step of the process and from a thread of its own; a new row takes its cases there.
 - **Pointers.** A guest's address becomes a place by one piece of code for all of them. A page that is away,
   closed or held is 0, before anything is written.
 - **Both widths** from one source: an argument and an answer are read as two words, and a handle by its low
