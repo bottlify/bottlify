@@ -70,8 +70,8 @@ const RECTANGLES: usize = 16;
 const FIRST_PATCH_LIST: u32 = 33;
 /// D3D10_USAGE_DEFAULT.
 const DEFAULT: u32 = 0;
-/// The vertex, the pixel and the geometry stage.
-const STAGES: usize = 3;
+/// The vertex, the pixel, the geometry and the compute stage.
+const STAGES: usize = 4;
 
 pub struct Device {
     pub objects: Vec<Held>,
@@ -139,6 +139,7 @@ impl Device {
                 self.read_texture(kind, request)
             }
             objects::STAGED => Some(Object::Staged(textures::staged(request, &self.can))),
+            objects::WRITTEN => self.read_written(request),
             _ => objects::read(kind, request),
         };
         let Some(mut object) = object else { return false };
@@ -280,6 +281,7 @@ impl Device {
                 }
             }
             Object::View(view) => self.frame.leave(Kind::View, view.image),
+            Object::Written(one) => one.leave(&mut self.frame),
             Object::Target(target, rest) => {
                 for image in rest.into_iter().chain([target.image]) {
                     self.frame.leave(Kind::View, image);
@@ -485,9 +487,19 @@ impl Device {
             }
         }
     }
+    /// What a compute shader is bound: itself, its constants, views or samplers, as a record has
+    /// them.
+    pub fn set_compute(&mut self, what: u32, w: &[u32]) {
+        match what {
+            0 => self.now.compute.program = w[2],
+            1 => set(&mut self.now.compute.constants, w),
+            2 => self.set_views(3, w),
+            _ => set(&mut self.now.compute.samplers, w),
+        }
+    }
     fn set_views(&mut self, stage: usize, w: &[u32]) {
         for (at, &view) in w[2..].iter().take(w[1] as usize).enumerate() {
-            let hidden = view != 0 && self.drawn_into(view);
+            let hidden = view != 0 && (self.drawn_into(view) || self.is_written(stage, view));
             if hidden {
                 self.said.diverge("a shader resource of a resource bound as a target is set as \
                     none, as the runtime forces it to");
@@ -539,7 +551,7 @@ impl Device {
         };
         let own = program.geometry.is_ok();
         let dropped = program.out.as_ref().is_some_and(|out| out.drawn == u32::MAX);
-        if program.writes {
+        if !program.writes.is_empty() {
             lacks("a shader that writes through views");
             return;
         }
@@ -968,6 +980,7 @@ fn seen_by(object: &Object) -> Option<u32> {
         Object::View(view) => Some(view.from),
         Object::Target(target, _) => Some(target.from),
         Object::BufferView(view) => Some(view.buffer),
+        Object::Written(one) => Some(one.from),
         _ => None,
     }
 }

@@ -52,6 +52,7 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | File | What it does |
 | --- | --- |
 | `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
+| `clears.rs` | a clear of what a shader writes through, by the view's format |
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
 | `geometry.rs` | the compute passes of a draw through a geometry shader, and what is streamed out |
@@ -81,7 +82,8 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
 **It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
 or wholly the other way:
 
-- the tessellator, compute, and what writes through views; through a geometry shader a strip of
+- the tessellator; a pixel shader that writes through views; atomic operations on a texture, and one
+  written in a format a GPU stores none of; through a geometry shader a strip of
   triangles with their neighbours, `DrawAuto`, and a strip too long for the buffers between its
   passes, each said as lost;
 - an indirect draw, a predicate;
@@ -93,6 +95,17 @@ or wholly the other way:
 - a copy between textures of other samples, or between a depth texture and another; of a buffer's
   constants out of what only the GPU has;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.
+
+**It answers otherwise than the JavaScript, and right**, so the gates do not hold it to that:
+
+- an append buffer with nothing bound: the JavaScript binds one buffer twice to be written, and the
+  GPU refuses the frame (`writes.itest.js`);
+- a texture slot a compute shader writes with nothing bound: what is written there goes nowhere, where
+  the JavaScript leaves out the whole run;
+- a clear through a view in another format than the texture's own: the JavaScript stores the values as
+  the texture's;
+- a clear that waits, of a texture the vertex shader reads ahead of a geometry shader: it is made
+  first (`drawing-edges.itest.js`).
 
 **A swap chain's back buffers** are textures of the core's like any other. `present` ends the frame and
 hands the host the texture a canvas takes: the back buffer, or one it is copied or drawn into.
