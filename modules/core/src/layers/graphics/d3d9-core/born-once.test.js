@@ -1,0 +1,215 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Nothing is compiled for a frame whose draws were all made before: a program that draws the same
+ * with other numbers - a stencil reference, a clip plane, a fog colour, a level bias - and goes
+ * between its targets has every module and pipeline by its second frame.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { random } from '../../../../../cork/src/testing/sequences.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
+import { D3DRS } from '../d3d9/constants.js';
+import { commandSlot } from '../d3d9/commands.js';
+import { createHere } from './live/twin.fixture.mjs';
+
+const word = new DataView(new ArrayBuffer(4));
+/** @param {number} value */
+const float = value=>{
+    word.setFloat32(0, value, true);
+    return word.getUint32(0, true);
+};
+/** @param {string} name @param {number[]} args */
+const record = (name, ...args)=>[commandSlot(name), (args.length + 2) * 4, ...args];
+const state = (/** @type {number} */ id, /** @type {number} */ value)=>
+    record('SetRenderState', id, value);
+
+/** vs_2_0: dcl_position v0, dcl_texcoord v1; mov oPos, v0; mov oT0, v1. */
+const VERTEX = Uint32Array.of(0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f,
+    0x80000005, 0x900f0001, 0x02000001, 0xc00f0000, 0x90e40000, 0x02000001, 0xe00f0000,
+    0x90e40001, 0xffff);
+/** ps_2_0: oC0 = tex2D(s0, t0) * c0, or plus it. @param {number} op */
+const pixelOf = op=>Uint32Array.of(0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000, 0x0200001f,
+    0x90000000, 0xa00f0800, 0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800, 0x03000000 | op,
+    0x800f0000, 0x80e40000, 0xa0e40000, 0x02000001, 0x800f0800, 0x80e40000, 0xffff);
+const [ADD, MULTIPLY] = [2, 5];
+const DECLARATION = new Uint8Array(Uint32Array.of(0, 2, 0xc0000, 0x50001).buffer);
+const [VS, PS, OTHER_PS, LAYOUT, BUFFER, FLOATS, COLOURS] = [501, 502, 503, 504, 505, 506, 507];
+const TEXTURES = [601, 602, 603];
+const A8R8G8B8 = 21;
+const A16B16G16R16F = 113;
+
+function device(){
+    const gpu = createFakeDevice();
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64, {});
+    const shaders = ()=>{
+        probe.createVertexShader(VS, VERTEX);
+        probe.createPixelShader(PS, pixelOf(MULTIPLY));
+        probe.createPixelShader(OTHER_PS, pixelOf(ADD));
+        probe.createVertexDeclaration(LAYOUT, DECLARATION);
+    };
+    probe.setDefaultSurfaces(1, 2);
+    shaders();
+    probe.createVertexBuffer(BUFFER, 80, 520, 0, 0);
+    TEXTURES.forEach((id, k)=>probe.createTexture(id, 8, 8, k === 1 ? 1 : 4, 0, A8R8G8B8, 1));
+    probe.createRenderTarget(COLOURS, 64, 64, A8R8G8B8);
+    probe.createRenderTarget(FLOATS, 64, 64, A16B16G16R16F);
+    /** @param {number[][]} calls */
+    const play = calls=>{
+        const bytes = new Uint8Array(Uint32Array.from(calls.flat()).buffer);
+        probe.input.set(bytes);
+        assert.equal(probe.replay(bytes.length), calls.length);
+    };
+    const made = ()=>['createShaderModule', 'createRenderPipeline', 'createRenderPipelineAsync',
+        'createComputePipeline', 'createBindGroupLayout', 'createPipelineLayout']
+        .map(name=>`${name} ${gpu.count(name)}`);
+    return { gpu, probe, play, made, shaders, unmake(){
+        play([record('SetVertexShader', 0), record('SetPixelShader', 0),
+            record('SetVertexDeclaration', 0)]);
+        probe.releaseVertexShader(VS);
+        probe.releasePixelShader(PS);
+        probe.releasePixelShader(OTHER_PS);
+        probe.releaseVertexDeclaration(LAYOUT);
+    } };
+}
+
+/** The draws of a scene, each what it sets and by which numbers: these alone change by frame.
+ * @param {() => number} next */
+function sceneOf(next){
+    const int = (/** @type {number} */ below)=>Math.floor(next() * below);
+    const pick = (/** @type {readonly any[]} */ list)=>list[int(list.length)];
+    const draws = Array.from({ length: 40 }, ()=>({
+        target: pick([1, 1, COLOURS, FLOATS]), texture: pick(TEXTURES), shaded: next() < 0.7,
+        pixel: pick([PS, OTHER_PS]), portal: next() < 0.4, clipped: next() < 0.4,
+        fogged: next() < 0.3, blended: next() < 0.4, tested: next() < 0.3, decal: next() < 0.2,
+        filter: pick([1, 2]), cull: 1 + int(3) }));
+    return ()=>[record('BeginScene'), ...draws.flatMap(one=>[
+        record('SetRenderTarget', 0, one.target),
+        record('SetTexture', 0, one.texture),
+        record('SetStreamSource', 0, BUFFER, 0, 20),
+        record('SetVertexDeclaration', one.shaded ? LAYOUT : 0),
+        ...one.shaded ? [] : [record('SetFVF', 0x102)],
+        record('SetVertexShader', one.shaded ? VS : 0),
+        record('SetPixelShader', one.shaded ? one.pixel : 0),
+        record('SetPixelShaderConstantF', 0, 0, 1, ...Array.from({ length: 4 }, ()=>float(next()))),
+        record('SetSamplerState', 0, 5, one.filter), record('SetSamplerState', 0, 8, float(next())),
+        state(D3DRS.CULLMODE, one.cull),
+        state(D3DRS.STENCILENABLE, Number(one.portal)), state(D3DRS.STENCILREF, int(256)),
+        state(D3DRS.STENCILFUNC, one.portal ? 3 : 8),
+        state(D3DRS.CLIPPLANEENABLE, Number(one.clipped)),
+        record('SetClipPlane', 0, 0, ...Array.from({ length: 4 }, ()=>float(next() - 0.5))),
+        state(D3DRS.FOGENABLE, Number(one.fogged)), state(D3DRS.FOGTABLEMODE, 3),
+        state(D3DRS.FOGCOLOR, int(2 ** 24)), state(D3DRS.FOGSTART, float(next())),
+        state(D3DRS.ALPHABLENDENABLE, Number(one.blended)), state(D3DRS.SRCBLEND, 5),
+        state(D3DRS.DESTBLEND, 6), state(D3DRS.BLENDFACTOR, int(2 ** 32)),
+        state(D3DRS.ALPHATESTENABLE, Number(one.tested)), state(D3DRS.ALPHAFUNC, 5),
+        state(D3DRS.ALPHAREF, int(256)), state(D3DRS.TEXTUREFACTOR, int(2 ** 32)),
+        state(D3DRS.DEPTHBIAS, float(one.decal ? -0.00002 : 0)),
+        record('DrawPrimitive', 5, 0, 2),
+    ]), record('EndScene')];
+}
+
+for (const seed of [1, 2, 3])
+{
+    test(`seed ${seed}: 300 frames of the same draws compile nothing after the second`, ()=>{
+        const { gpu, probe, play, made } = device();
+        const frame = sceneOf(random(seed));
+        /** @type {string[][]} */
+        const after = [];
+        for (let k = 0; k < 300; k++)
+        {
+            play(frame());
+            probe.flush();
+            after.push(made());
+        }
+        assert.ok(probe.stats.pipelineCreates > 15, `${probe.stats.pipelineCreates} pipelines`);
+        const grew = after.findIndex((one, k)=>k > 1 && one.join() !== after[1].join());
+        assert.equal(grew, -1, `frame ${grew}: ${after[grew]} for ${after[1]}`);
+        assert.deepEqual(gpu.errors, []);
+        probe.destroy();
+    });
+
+    test(`seed ${seed}: shaders and declarations made anew compile nothing anew`, ()=>{
+        const { gpu, probe, play, made, shaders, unmake } = device();
+        const frame = sceneOf(random(seed));
+        play(frame());
+        probe.flush();
+        const before = made();
+        for (let k = 0; k < 3; k++)
+        {
+            unmake();
+            probe.flush();
+            shaders();
+            play(frame());
+            probe.flush();
+        }
+        assert.deepEqual(made(), before);
+        assert.deepEqual(gpu.errors, []);
+        probe.destroy();
+    });
+}
+
+test('of the shaders let go of the last 1,024 texts are kept, and no more', ()=>{
+    const { gpu, probe, play } = device();
+    /** A shader of its own text, drawn by and let go of. @param {number} which */
+    const drawn = which=>{
+        const text = pixelOf(ADD).slice(0, -1);
+        probe.createPixelShader(900, Uint32Array.of(text[0],
+            // def c9: which of them it is.
+            0x05000051, 0xa00f0009, float(which), 0, 0, 0, ...text.slice(1, -3),
+            0x03000002, 0x800f0000, 0x80e40000, 0xa0e40009, 0x02000001, 0x800f0800, 0x80e40000,
+            0xffff));
+        const before = gpu.count('createRenderPipeline');
+        play([record('BeginScene'), record('SetRenderTarget', 0, 1),
+            record('SetTexture', 0, TEXTURES[0]), record('SetStreamSource', 0, BUFFER, 0, 20),
+            record('SetVertexDeclaration', LAYOUT), record('SetVertexShader', VS),
+            record('SetPixelShader', 900), record('DrawPrimitive', 5, 0, 2),
+            record('SetPixelShader', 0), record('EndScene')]);
+        probe.flush();
+        probe.releasePixelShader(900);
+        return gpu.count('createRenderPipeline') - before;
+    };
+    const MADE = 1100;
+    for (let k = 1; k <= MADE; k++)
+    {
+        assert.equal(drawn(k), 1, `shader ${k}`);
+    }
+    assert.equal(drawn(MADE), 0, 'the last');
+    assert.equal(drawn(1), 1, 'and the first, let go of long ago');
+    assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+});
+
+test('a depth bias is a pipeline by the steps it comes to, whichever number says them', ()=>{
+    const { gpu, probe, play } = device();
+    const STEP = 2 ** -24;
+    /** @param {number} bias */
+    const drawn = bias=>{
+        const before = gpu.count('createRenderPipeline');
+        play([record('BeginScene'), record('SetRenderTarget', 0, 1),
+            record('SetStreamSource', 0, BUFFER, 0, 20), record('SetFVF', 0x102),
+            state(D3DRS.DEPTHBIAS, float(bias)), record('DrawPrimitive', 5, 0, 2),
+            record('EndScene')]);
+        probe.flush();
+        const made = gpu.of('createRenderPipeline').slice(before);
+        // Steps, or a great many of them held to so much.
+        return made.map((/** @type {any} */ { descriptor: { depthStencil: one } })=>
+            (one.depthBiasClamp ? one.depthBiasClamp / STEP : one.depthBias));
+    };
+    assert.deepEqual(drawn(0), [0]);
+    // The first is asked for with what finds out whether the GPU holds a bias to a number.
+    drawn(0.5);
+    assert.deepEqual(drawn(0.25 * STEP), [1], 'less than a step is one');
+    for (let k = 1; k <= 100; k++)
+    {
+        assert.deepEqual(drawn(k / 100 * STEP), [], `${k} hundredths of it`);
+    }
+    assert.deepEqual([drawn(-3 * STEP), drawn(-3.2 * STEP), drawn(-4 * STEP)], [[-3], [], [-4]]);
+    assert.deepEqual(gpu.errors, []);
+    probe.destroy();
+});

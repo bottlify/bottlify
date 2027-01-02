@@ -1,6 +1,7 @@
 # An executor's loop, whole in Rust
 
-Status: taken 2027-01-01, no code yet. The kernel's part and the translator's are each its own's.
+Status: taken 2027-01-01. `switch_to` and `run_slice` are there, and the product changes threads by the first
+since 2027-01-02; the loop is not written. The kernel's part and the translator's are each its own's.
 What is not measured is marked so.
 
 **What it is.** A slice, its end by a wait or by its budget, the choice of a thread, the change to it,

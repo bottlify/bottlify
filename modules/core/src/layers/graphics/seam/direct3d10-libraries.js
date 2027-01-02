@@ -38,5 +38,6 @@ export function createDirect3D10Libraries(services){
         libraries: Object.fromEntries(Object.entries(seam.libraries)
             .map(([name, table])=>[name, ()=>table])),
         diagnostics: seam.diagnostics,
+        drainRings: seam.drainRings,
     };
 }

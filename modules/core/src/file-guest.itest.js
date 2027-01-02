@@ -523,3 +523,286 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.ok(together > 1, 'both read at once');
     });
 }
+
+const BIG = 8 * 1024 * 1024;
+const SPAN = 256;
+/** As much as a piece is filled for, near enough: a copy long enough to be stopped in. */
+const LONG = 32_000;
+/** A file whose every dword is its own number: more of it than the guest has pieces for. */
+const numbered = ()=>new Uint8Array(new Uint32Array((BIG + LONG) / 4).map((_, k)=>k).buffer);
+const FILE_CALLS = ['CreateFileA', 'ReadFile', 'SetFilePointer', 'ExitProcess', 'CreateThread',
+    'WaitForSingleObject'];
+
+/**
+ * So many reads at places drawn one from another, each looked at whole by its first dword and its
+ * last: `bad` counts those that were another place's, or of two.
+ *
+ * @param {any} w @param {string} who @param {string} loop @param {number} times  0 for ever
+ * @param {number} [span]  how many bytes
+ */
+const readsAbout = (w, who, loop, times, span = SPAN)=>{
+    times > 0 && w.store(`left${who}`, 0, times);
+    w.label(loop);
+    w.load(`draw${who}`);
+    // imul eax, eax, 1664525; add eax, 1013904223
+    w.put(0x69, 0xc0, 0x0d, 0x66, 0x19, 0x00, 0x05, 0x5f, 0xf3, 0x6e, 0x3c);
+    w.keep(`draw${who}`);
+    w.put(0xc1, 0xe8, 8, 0x25, 0xfc, 0xff, 0x7f, 0); // shr eax, 8; and eax, 7ffffch
+    w.keep(`at${who}`);
+    w.call('SetFilePointer', [held(`file${who}`), held(`at${who}`), 0, 0]);
+    w.call('ReadFile', [held(`file${who}`), at(`into${who}`), span, at(`got${who}`), 0]);
+    w.load(`at${who}`);
+    w.put(0xc1, 0xe8, 2); // shr eax, 2
+    w.keep(`want${who}`);
+    w.compareWords(`want${who}`, `into${who}`);
+    w.jump('jnz', `${loop}bad`);
+    w.copy(`into${who}`, span - 4, `last${who}`);
+    w.add(`want${who}`, span / 4 - 1);
+    w.compareWords(`want${who}`, `last${who}`);
+    w.jump('jz', `${loop}good`);
+    w.label(`${loop}bad`);
+    w.add(`bad${who}`, 1);
+    w.label(`${loop}good`);
+    if (times > 0)
+    {
+        w.add(`left${who}`, -1);
+        w.jump('jnz', loop);
+    }
+    else
+    {
+        w.jump('jmp', loop);
+    }
+};
+/** @param {string[]} all */
+const wordsFor = all=>Object.fromEntries(all.flatMap((who, k)=>[
+    ...['left', 'at', 'file', 'got', 'want', 'last', 'bad', 'thread'].map(name=>
+        [`${name}${who}`, 8]),
+    [`draw${who}`, [k * 77 + 5, 0, 0, 0, 0, 0, 0, 0]], [`into${who}`, LONG]]));
+/** @param {any} w @param {string[]} all */
+const openedFor = (w, all)=>all.forEach(who=>{
+    w.call('CreateFileA', [at('name'), READ, 3, 0, 3, 0, 0]);
+    w.keep(`file${who}`);
+});
+
+/** What the rows said of a program's run, and its exit code: how many reads were wrong.
+ * @param {Uint8Array} executable @param {Record<string, Uint8Array>} files */
+async function ranBeside(executable, files){
+    const { bundle, cleanup } = await countedBundle(files);
+    const app = await createApp({ executable, bundle, exitNotice: false,
+        cpu: { cores: 2, eager: true } });
+    try
+    {
+        const code = await app.run({ timeoutMs: 90_000 });
+        const said = /"fileRows":(\{[^}]*\})/.exec(JSON.stringify(
+            await app.diagnostics('win32')))?.[1];
+        return { code, rows: JSON.parse(said ?? '{}') };
+    }
+    finally
+    {
+        await app.dispose();
+        await cleanup();
+    }
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test('pieces are found and given to others by two threads at once, one stopped now and then in'
+        + ` its copy: each read is one place's, whole, at ${bits} bits`, { timeout: 120_000 },
+    async()=>{
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': [...FILE_CALLS, 'SuspendThread', 'ResumeThread'] },
+            data: { ...wordsFor(['A', 'B']), turns: 8 },
+            text: { name: 'C:\\big.bin' },
+            routines: { other: { args: 1, body: w=>readsAbout(w, 'B', 'theirs', 20_000, LONG) } },
+        }, w=>{
+            openedFor(w, ['A', 'B']);
+            w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+            w.keep('threadB');
+            w.store('turns', 0, 300);
+            w.label('turn');
+            w.call('SuspendThread', [held('threadB')]);
+            readsAbout(w, 'A', 'mine', 40);
+            w.call('ResumeThread', [held('threadB')]);
+            readsAbout(w, 'A', 'beside', 20);
+            w.add('turns', -1);
+            w.jump('jnz', 'turn');
+            w.call('WaitForSingleObject', [held('threadB'), 0xffffffff]);
+            w.foldWord('badA');
+            w.foldWord('badB');
+            w.exit();
+        });
+        const { code, rows } = await ranBeside(executable, { 'big.bin': numbered() });
+        assert.equal(code, 0, 'reads of another place, or of two');
+        assert.ok(rows.filled > 1000, `${JSON.stringify(rows)}: pieces went from place to place`);
+    });
+
+    test(`threads ended in the middle of their reads keep no piece, at ${bits} bits`,
+        { timeout: 120_000 }, async()=>{
+            const executable = widthProgram(bits, {
+                imports: { 'KERNEL32.dll': [...FILE_CALLS, 'TerminateThread', 'CloseHandle'] },
+                data: { ...wordsFor(['A', 'B']), turns: 8 },
+                text: { name: 'C:\\big.bin' },
+                routines: { other: { args: 1, body: w=>readsAbout(w, 'B', 'theirs', 0, LONG) } },
+            }, w=>{
+                openedFor(w, ['A', 'B']);
+                w.store('turns', 0, 300);
+                w.label('turn');
+                w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+                w.keep('threadB');
+                readsAbout(w, 'A', 'mine', 30);
+                w.call('TerminateThread', [held('threadB'), 0]);
+                w.call('WaitForSingleObject', [held('threadB'), 0xffffffff]);
+                w.call('CloseHandle', [held('threadB')]);
+                w.add('turns', -1);
+                w.jump('jnz', 'turn');
+                w.foldWord('badA');
+                w.exit();
+            });
+            const { code, rows } = await ranBeside(executable, { 'big.bin': numbered() });
+            assert.equal(code, 0, 'reads of another place, or of two');
+            assert.ok(rows.filled > 500 && rows.waits < rows.filled / 20,
+                `${JSON.stringify(rows)}: a piece is filled where it is asked for`);
+        });
+
+    test(`a file written and cut while it is read is as before or after, never of both, at ${bits}`
+        + ' bits', { timeout: 120_000 }, async()=>{
+        const LENGTH = 0x20000;
+        // Across two pieces.
+        const PLACE = 0x10000 - SPAN / 2;
+        /** @param {any} w @param {string} who */
+        const look = (w, who)=>{
+            w.store(`got${who}`, 0, 0);
+            w.call('SetFilePointer', [held(`file${who}`), PLACE, 0, 0]);
+            w.call('ReadFile', [held(`file${who}`), at(`into${who}`), SPAN, at(`got${who}`), 0]);
+        };
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': [...FILE_CALLS, 'WriteFile', 'SetEndOfFile',
+                'RtlFillMemory'] },
+            data: { ...wordsFor(['A', 'B', 'W']), bytes: LENGTH, turns: 8, over: 8,
+                version: 8 },
+            text: { name: 'C:\\told.bin' },
+            routines: { other: { args: 1, body: w=>{
+                w.label('again');
+                look(w, 'B');
+                w.compare('gotB', 0, SPAN);
+                w.jump('jnz', 'short');
+                w.copy('intoB', SPAN - 4, 'lastB');
+                w.compareWords('intoB', 'lastB');
+                w.jump('jz', 'short');
+                w.add('badB', 1);
+                w.label('short');
+                w.add('leftB', 1);
+                w.compare('over', 0, 0);
+                w.jump('jz', 'again');
+            } } },
+        }, w=>{
+            openedFor(w, ['A', 'B']);
+            w.call('CreateFileA', [at('name'), READ + WRITE, 3, 0, 3, 0, 0]);
+            w.keep('fileW');
+            w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+            w.keep('threadB');
+            w.store('turns', 0, 120);
+            w.label('turn');
+            for (let version = 1; version <= 3; version++)
+            {
+                w.add('version', 1);
+                w.call('RtlFillMemory', [at('bytes'), LENGTH, held('version')]);
+                w.call('SetFilePointer', [held('fileW'), 0, 0, 0]);
+                version % 3 === 0 && w.call('SetEndOfFile', [held('fileW')]);
+                w.call('WriteFile', [held('fileW'), at('bytes'), LENGTH, at('gotW'), 0]);
+                // What was written before is what a read after it finds, by any handle.
+                for (let time = 0; time < 3; time++)
+                {
+                    look(w, 'A');
+                    w.compare('gotA', 0, SPAN);
+                    w.jump('jnz', `stale${version}.${time}`);
+                    w.compareWords('bytes', 'intoA');
+                    w.jump('jnz', `stale${version}.${time}`);
+                    w.copy('intoA', SPAN - 4, 'lastA');
+                    w.compareWords('bytes', 'lastA');
+                    w.jump('jz', `fresh${version}.${time}`);
+                    w.label(`stale${version}.${time}`);
+                    w.add('badA', 1);
+                    w.label(`fresh${version}.${time}`);
+                }
+            }
+            w.add('turns', -1);
+            w.jump('jnz', 'turn');
+            w.store('over', 0, 1);
+            w.call('WaitForSingleObject', [held('threadB'), 0xffffffff]);
+            w.foldWord('badA');
+            w.foldWord('badB');
+            w.exit();
+        });
+        const { code, rows } = await ranBeside(executable,
+            { 'told.bin': new Uint8Array(LENGTH) });
+        assert.equal(code, 0, 'reads of a file as it was before, or of two of its versions');
+        assert.ok(rows.filled > 30, JSON.stringify(rows));
+    });
+
+    test('a file deleted and made again by its name, or put in another\'s place, is another; and'
+        + ` who may not read one reads none of its pieces, at ${bits} bits`, async()=>{
+        /** @type {any[]} */
+        const steps = [{ call: 'VirtualAlloc', with: [AREA, 4 * 4096, COMMIT, PAGE_READWRITE],
+            into: 'area' }];
+        const name = { text: 'C:\\d.bin' };
+        const other = { text: 'C:\\e.bin' };
+        const told = (/** @type {string} */ call, /** @type {any[]} */ args)=>steps.push(
+            { call: 'SetLastError', with: [0] }, { call, with: args, into: 'answer' },
+            { note: 'answer' }, { call: 'GetLastError', with: [], into: 'error' },
+            { note: 'error' });
+        const made = (/** @type {any} */ path, /** @type {number} */ value)=>{
+            steps.push({ poke: 'area', at: 0, value },
+                { call: 'CreateFileA', with: [path, WRITE, 0, 0, 2, 0, 0], into: 'out' },
+                { call: 'WriteFile', with: [{ of: 'out' }, AREA, 4096, { to: 'v:count' }, 0] },
+                { call: 'CloseHandle', with: [{ of: 'out' }] });
+        };
+        const read = (/** @type {any} */ path)=>{
+            told('CreateFileA', [path, READ, 7, 0, 3, 0, 0]);
+            steps.push({ call: 'CreateFileA', with: [path, READ, 7, 0, 3, 0, 0], into: 'in' });
+            told('GetFileType', [{ of: 'in' }]);
+            for (let time = 0; time < 3; time++)
+            {
+                told('SetFilePointer', [{ of: 'in' }, 0, 0, 0]);
+                told('ReadFile', [{ of: 'in' }, AREA + 8192, 64, { to: 'v:count' }, 0]);
+                steps.push({ note: 'count' }, { peek: 'area', at: 8192 });
+            }
+            steps.push({ call: 'CloseHandle', with: [{ of: 'in' }] });
+        };
+        for (let turn = 1; turn < 9; turn++)
+        {
+            made(name, turn);
+            read(name);
+            read(name);
+            if (turn % 3 === 0)
+            {
+                made(other, turn * 1000);
+                read(other);
+                // MOVEFILE_REPLACE_EXISTING
+                told('MoveFileExA', [other, name, 1]);
+                read(name);
+                read(other);
+            }
+            turn % 3 !== 1 && told('DeleteFileA', [name]);
+            turn % 3 === 2 && read(name);
+        }
+        // With no right to read, and alone.
+        made(name, 77);
+        read(name);
+        told('CreateFileA', [name, WRITE, 3, 0, 3, 0, 0]);
+        steps.push({ call: 'CreateFileA', with: [name, WRITE, 3, 0, 3, 0, 0], into: 'in' });
+        told('ReadFile', [{ of: 'in' }, AREA + 8192, 64, { to: 'v:count' }, 0]);
+        steps.push({ call: 'CloseHandle', with: [{ of: 'in' }] },
+            { call: 'CreateFileA', with: [name, READ, 0, 0, 3, 0, 0], into: 'in' });
+        told('ReadFile', [{ of: 'in' }, AREA + 8192, 64, { to: 'v:count' }, 0]);
+        steps.push({ peek: 'area', at: 8192 });
+        told('CreateFileA', [name, READ, 7, 0, 3, 0, 0]);
+        const executable = programOf(bits, steps);
+        const [guest, host] = [await run(executable, true, filesOf()),
+            await run(executable, false, filesOf())];
+        assert.ok(guest.words && host.words);
+        const word = guest.words.findIndex((one, k)=>one !== host.words?.[k]);
+        assert.equal(word, -1, `word ${word}: ${guest.words[word]} by the guest, ${
+            host.words[word]} by the host, at ${JSON.stringify(notedBy(steps, word))}`);
+    });
+}

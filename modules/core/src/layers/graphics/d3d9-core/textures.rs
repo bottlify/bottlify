@@ -18,7 +18,7 @@ pub fn depth_gpu(format: u32) -> u32 {
         _ => 0,
     }
 }
-const N: usize = 8192;
+const N: usize = 32768;
 const AUTOGENMIPMAP: u32 = 0x400;
 const EMPTY: usize = usize::MAX;
 const DXT1: u32 = u32::from_le_bytes(*b"DXT1");
