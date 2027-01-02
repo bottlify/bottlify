@@ -71,8 +71,8 @@
   `GL_OUT_OF_MEMORY` and said as a loss, as are 65535 renderbuffers and 4095 transform feedback
   objects. Objects of the other kinds are as many as the memory holds.
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
-  GLSL 1.10 to 4.60. A feature the shader translator does not write fails the program's link
-  with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
+  GLSL 1.10 to 4.60, and OpenGL ES's 1.00 to 3.20 (`#version 300 es`). A feature the shader
+  translator does not write fails the program's link with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
   captured (such a program does not link); arrays of subroutine uniforms are refused. Every
   target draws with one sample a pixel. A framebuffer whose attachments differ in size, has
   separate depth and stencil images, or a slice of a 3D texture is

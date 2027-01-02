@@ -534,7 +534,7 @@ flowchart TB
   run is played whole, so an error, a new name and its object are found as they always were. A
   draw whose copied indices the engine's write watch finds unwritten since before the ring was
   last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
-  renderer keeps that range, so a graphics worker is sent the copy once and the address after,
+  renderer keeps that range, so a graphics worker takes the copy once and is told the address after,
   until the program writes the indices again.
   A program parameter given the four words it holds makes no record: the routine keeps in the
   block what its records gave each, the environment's and the bound program's own
@@ -542,13 +542,11 @@ flowchart TB
   (`GL_REPEATS`); `openglRepeats` in the report counts both.
   A function that answers nothing and is still the host's says why in
   `opengl/host-calls.test.js`, which fails for one that does not.
-  A run of the ring goes to the worker as one `commands`
-  call: its records in pieces, each draw by address a piece of its own, marked kept (its
-  header and arguments only) or handed (the whole record). The pieces travel as one run of
-  bytes with the cuts between them and their marks (`BytePieces`), which the worker reads
-  where the batch holds them, with no view made a piece. Where the context's state then
-  forbids reading the indices in place, the worker plays the copy instead, a kept draw's
-  record coming as the answer the engine's own play of it gave (`playPieces`). A record's own bytes (a draw's
+  A run of the ring goes to the worker as one `commands` call, whole. The core finds the long
+  lists of indices as it plays the run on the engine's thread, in its one pass over the records
+  (`play_ring`), and the worker is told of them after the run: a pair a draw, its record and
+  whether the worker has the list or is to take the record's copy (`RunMarks`). What is bound is
+  left to the block, and a bind made here only once the run writes into what is bound. A record's own bytes (a draw's
   indices, `glBufferSubData`'s data) reach the context as a part of the records, the source
   with where they begin (`ByteWindow`), carried that way to the scan, the kept copy and the
   device's ring rather than cut into a view.

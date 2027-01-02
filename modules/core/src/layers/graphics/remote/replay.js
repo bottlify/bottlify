@@ -23,7 +23,7 @@
  * its frames are done -- is asked of the second device (`answered`).
  */
 
-import { GuestSpan } from '../internal/guest-span.js';
+import { GuestSpan, RunMarks } from '../internal/guest-span.js';
 import {
     OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend, isCounted,
 } from './wire.js';
@@ -84,9 +84,6 @@ const PURE_GETTERS = new Set([
     'leaves', 'takeBound',
     // The error a program asks for is this side's, kept by its ring's doubts (`doubts.js`).
     'takeError', 'putError', 'errorCause',
-    // OpenGL's: which of a ring run's draws' copied indices still lie at their address, by
-    // this side's write watch (`playRing`); the run made then is what is sent.
-    'ringMarks',
 ]);
 
 /**
@@ -2901,6 +2898,8 @@ export function createRecording(options){
             }
             /** @type {CountedList<any> | null} */
             let replies = null;
+            /** @type {RunMarks | null} */
+            let marks = null;
             transport.writing?.();
             placed.clear();
             begins(name);
@@ -2925,7 +2924,14 @@ export function createRecording(options){
                 const arg = args[index];
                 if (ring !== null && index === 0 && ringReads.place)
                 {
-                    writer.placed(arg);
+                    writer.value(null, refOf);
+                    continue;
+                }
+                if (running && arg instanceof RunMarks)
+                {
+                    // Filled by the play here, and told of after it.
+                    marks = arg;
+                    writer.value(null, refOf);
                     continue;
                 }
                 if (running && index === RUN_LIST && Array.isArray(arg))
@@ -3060,7 +3066,8 @@ export function createRecording(options){
                 // one starts where it should.
                 writer.u8((allocs.length ? SECTION.ALLOCS : 0) | (replies ? SECTION.REPLIES : 0)
                     | (creating && isRefusal(result) ? SECTION.REFUSED : 0)
-                    | (lent.length > 0 ? SECTION.LENT : 0));
+                    | (lent.length > 0 ? SECTION.LENT : 0)
+                    | (marks !== null && marks.count > 0 ? SECTION.MARKS : 0));
                 if (allocs.length)
                 {
                     writer.u32(allocs.length);
@@ -3087,6 +3094,7 @@ export function createRecording(options){
                         writer.whole(lender.sentAs(lent.at(at + 2)));
                     }
                 }
+                marks !== null && marks.count > 0 && writer.marks(marks);
                 open = '';
                 inPlaceNow = false;
                 freeInside();
