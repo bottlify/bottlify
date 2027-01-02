@@ -6,7 +6,7 @@
 
 /**
  * The pixels of D3DX's textures, read and written by the crate beside (`lib.rs`): a level of any
- * format into the working form, BGRA, and back, a level halved and a level picked at another size.
+ * format into the working form, BGRA, and back, and a level halved.
  * Bytes of the run's memory are worked on where they lie; others through a place of the call's.
  */
 
@@ -18,10 +18,6 @@ import { commandsOf } from './commands.js';
 /** @typedef {import('./commands.js').Commands} Commands */
 /** @typedef {import('../../media/internal/encoded-image.js').PixelTarget} PixelTarget */
 /** @typedef {{ format: number, width: number, height: number }} Level */
-
-/** D3DX_FILTER_BOX, and the kind of a 2D texture, as the crate takes them. */
-const BOX = 5;
-const PLANE = 3;
 
 /** One for the commands of a run. @type {WeakMap<Commands, ReturnType<typeof createTexels>>} */
 const made = new WeakMap();
@@ -38,7 +34,7 @@ export function texelsOf(run){
 function createTexels(commands){
     const { f, words } = commands;
     /**
-     * A level in another format, or picked at another size: rows apart by their pitch.
+     * A level in another format: rows apart by their pitch.
      *
      * @param {Uint8Array} data @param {Level} from @param {number} pitch
      * @param {Uint8Array} out @param {Level} to @param {number} stride
@@ -94,16 +90,6 @@ function createTexels(commands){
                 pixelBytes(rowBytes * rows, target), { format, width, height }, rowBytes);
         },
         /**
-         * The level stretched to another size, each texel the one its centre falls on.
-         *
-         * @param {Uint8Array} bgra @param {number} width @param {number} height
-         * @param {number} toWidth @param {number} toHeight @param {PixelTarget} [target]
-         */
-        resample: (bgra, width, height, toWidth, toHeight, target)=>transfer(bgra,
-            { format: FMT.A8R8G8B8, width, height }, width * 4,
-            pixelBytes(toWidth * toHeight * 4, target),
-            { format: FMT.A8R8G8B8, width: toWidth, height: toHeight }, toWidth * 4),
-        /**
          * The next smaller level: each texel the average of the two by two it covers, the edge
          * repeated where a side is odd (D3DX_FILTER_BOX). It may go over the start of its source.
          *
@@ -123,13 +109,10 @@ function createTexels(commands){
             commands.begin(f.FILTER);
             commands.read(f.src, bgra);
             commands.write(out);
-            words[f.kind] = PLANE;
-            words[f.mode] = BOX;
             words[f.from] = FMT.A8R8G8B8;
             words[f.columns] = width;
             words[f.rows] = height;
             words[f.pitch] = width * 4;
-            words[f.levels] = 2;
             commands.done('a level halved');
             return out;
         },

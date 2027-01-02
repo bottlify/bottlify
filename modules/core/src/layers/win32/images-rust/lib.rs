@@ -71,14 +71,8 @@ numbers! {
     WIC_FORMAT: u32 = 1, WIC_CONVERT: u32 = 2, WIC_FLIP: u32 = 3, WIC_SCALE: u32 = 4,
     SCAN_ALPHA: u32 = 5, PREMULTIPLY: u32 = 6, PREDEFINED: u32 = 7, MEDIAN: u32 = 8,
     PALETTE_INFO: u32 = 9, NEAREST: u32 = 10, WIC_BITMAP: u32 = 11, WIC_PNG: u32 = 12,
-    TEXELS: u32 = 13, SURFACE: u32 = 14, FILTER: u32 = 15, REQUIREMENTS: u32 = 16,
-    CANDIDATES: u32 = 17, FILL_PLAN: u32 = 18, FILL_PACK: u32 = 19,
-    IMAGE_INFO: u32 = 20, IMAGE_LEVEL: u32 = 21, D3DX_PNG: u32 = 22,
-    JPEG_SAMPLES: u32 = 23, TEXTURE: u32 = 24, PROFILE: u32 = 25, WIC_MASK: u32 = 26,
+    TEXELS: u32 = 13, FILTER: u32 = 15, WIC_MASK: u32 = 26,
     WIC_JPEG: u32 = 27, WIC_CAN_CONVERT: u32 = 28, WIC_INITIALIZE: u32 = 29,
-    FILTER_TEXTURE: u32 = 30,
-    SURFACE_WORDS: u32 = (size_of::<Surface>() / 4) as u32,
-    EVENT_WORDS: u32 = (size_of::<Event>() / 4) as u32,
     WIC_OPEN: u32 = 31, WIC_NEW: u32 = 32, WIC_ADDREF: u32 = 33, WIC_RELEASE: u32 = 34,
     WIC_CUSTOM: u32 = 35, WIC_FIXED: u32 = 36, WIC_FROM_BITMAP: u32 = 37,
     WIC_FROM_PALETTE: u32 = 38, WIC_GET_COLORS: u32 = 39, WIC_PALETTE_INFO: u32 = 40,
@@ -96,10 +90,7 @@ numbers! {
 
 const INVALID: i32 = 0x80070057u32 as i32;
 const INVALID_CALL: i32 = 0x8876086cu32 as i32;
-const INVALID_DATA: i32 = 0x88760b59u32 as i32;
-const NOT_IMPL: i32 = 0x80004001u32 as i32;
 const LIMIT: u64 = i32::MAX as u64;
-const DEFAULT: u32 = u32::MAX;
 const QUERY: u64 = 0;
 
 #[inline]
@@ -240,17 +231,11 @@ fn run(place: u32, room: u64, capacity: u32) -> i32 {
         SCAN_ALPHA => scan(c, room),
         PREDEFINED | PALETTE_INFO | NEAREST => palettes(c, room),
         MEDIAN => median(c, room, capacity),
-        TEXELS | SURFACE | FILL_PACK => transfer(c, room, capacity),
-        TEXTURE if c.kind == 4 => volume_chain(c, room, capacity),
-        FILTER | TEXTURE => chain(c, room, capacity),
-        REQUIREMENTS => requirements(c, room),
-        CANDIDATES => candidates(c, room),
-        PROFILE => profile(c, room),
-        FILL_PLAN => plan(c, room),
-        WIC_BITMAP | IMAGE_INFO | IMAGE_LEVEL => image(c, room),
-        WIC_PNG | D3DX_PNG => png(c, room),
-        JPEG_SAMPLES | WIC_JPEG => jpeg(c, room),
-        FILTER_TEXTURE => filter_texture(c, room, capacity),
+        TEXELS => transfer(c, room, capacity),
+        FILTER => halve_level(c, room),
+        WIC_BITMAP => image(c, room),
+        WIC_PNG => png(c, room),
+        WIC_JPEG => jpeg(c, room),
         WIC_OPEN..=WIC_FOREIGN | WIC_CONVERT_SOURCE => wic(c, room, capacity),
         READY_GIF..=READY_ICON => ready(c, room),
         _ => UNSUPPORTED,
@@ -1058,21 +1043,9 @@ fn supported(f: u32) -> bool {
         || compressed(f)
 }
 
-fn kept(f: u32) -> bool { matches!(f, 34 | 36 | 60 | 63 | 64 | 81) || compressed(f) }
 fn floating(f: u32) -> bool { (111..=116).contains(&f) }
-fn palette_index(f: u32) -> bool { f == 40 || f == 41 }
-
 // UYVY, YUY2, R8G8_B8G8 and G8R8_G8B8: two texels in four bytes.
 fn paired(f: u32) -> bool { matches!(f, 0x59565955 | 0x32595559 | 0x47424752 | 0x42475247) }
-
-// Every format whose texels have a size here.
-fn sized(f: u32) -> bool {
-    supported(f) || floating(f) || palette_index(f) || paired(f)
-        || matches!(f, 27 | 29 | 31 | 35 | 52 | 61 | 62 | 67 | 110 | 117)
-}
-
-// A level's side.
-fn side(n: u32, l: u32) -> u32 { (n >> l.min(31)).max(1) }
 
 fn texel(f: u32) -> u64 {
     if compressed(f) { return if f == BC1 { 8 } else { 16 }; }
@@ -1380,11 +1353,6 @@ fn point(i: u32, src_len: u32, dest_len: u32) -> u32 {
     (((i as f64 + 0.5) * src_len as f64 / dest_len as f64) as u32).min(src_len - 1)
 }
 
-fn filled(p: u64) -> u32 {
-    bgra(f32::from_bits(word(p)) as f64, f32::from_bits(word(p + 4)) as f64,
-        f32::from_bits(word(p + 8)) as f64, f32::from_bits(word(p + 12)) as f64)
-}
-
 fn pack_plane(data: u64, out: u64, f: u32, w: u32, h: u32, step: u32, flip: u32, temp: u64) {
     for v in 0..units(f, h) {
         let row = line(out, step, units(f, h), flip, v);
@@ -1469,25 +1437,30 @@ fn plain(c: &Call, row: u64, rows: u32) -> bool {
     true
 }
 
+// The level below one in the working form, its rows packed: it may go over the start of its source.
+fn halve_level(c: &mut Call, room: u64) -> i32 {
+    let (w, h) = (c.columns, c.rows);
+    if c.from != 21 || w == 0 || h == 0 || (c.pitch as u64) < dx_row(21, w) { return BAD_RECORD; }
+    if !c.src.has(span(dx_row(21, w), c.pitch, h)) { return NEED_SRC; }
+    if !c.dest.has(plane(21, half_size(w), half_size(h))) { return NEED_DEST; }
+    if c.src.touches(&c.dest) && c.dest.at() > c.src.at() { return BAD_RECORD; }
+    if room != QUERY { halved(c.src.at(), c.pitch as u64, w, h, c.dest.at()); }
+    0
+}
+
 fn transfer(c: &Call, room: u64, capacity: u32) -> i32 {
-    let fill = c.operation == FILL_PACK;
-    let f = if fill { 116 } else { c.from };
+    let f = c.from;
     let t = c.to;
     let sw = c.columns;
     let sh = c.rows;
     let w = c.width;
     let h = c.height;
     let same = w == sw && h == sh;
-    let raw = c.operation == SURFACE && f == t && same && c.key == 0;
-    let copyable = supported(f) || floating(f) || matches!(f, 31 | 35);
-    let allowed = if raw { copyable }
-        else if fill { same && (supported(t) || floating(t)) && c.key == 0 }
-        else { (supported(f) || c.operation == TEXELS && f == 41) && supported(t) };
+    let allowed = (supported(f) || f == 41) && supported(t);
     if !allowed || sw == 0 || sh == 0 || w == 0 || h == 0 { return INVALID_CALL; }
     if f == 41 && !c.palette.has(1024) { return NEED_PALETTE; }
     let block_shift = if compressed(f) { 2 } else { 0 };
-    if fill && !matches!(c.mode, 0 | 32 | 40) { return INVALID_CALL; }
-    let input_step = if fill && c.mode != 0 { c.mode as u64 } else { texel(f) };
+    let input_step = texel(f);
     let skip = (c.x >> block_shift) as u64 * input_step;
     let bytes0 = dx_row(t, w);
     let source_end = skip + (units(f, sw) - 1) as u64 * input_step + texel(f);
@@ -1498,53 +1471,27 @@ fn transfer(c: &Call, room: u64, capacity: u32) -> i32 {
     if !c.src.has(off.saturating_add(span(source_end, c.pitch, in_rows))) { return NEED_SRC; }
     if !c.dest.has(span(bytes0, c.stride, out_rows)) { return NEED_DEST; }
     let stage = c.src.touches(&c.dest);
-    let native = raw || floating(t);
-    let temp = if native && stage { plane(t, w, h) }
-        else if !native && (compressed(t) || stage) { plane(21, w, h) }
-        else { 0 };
+    let temp = if compressed(t) || stage { plane(21, w, h) } else { 0 };
     if temp > LIMIT { return UNSUPPORTED; }
-    let need = temp + if compressed(t) && !raw { 80 } else { 0 };
+    let need = temp + if compressed(t) { 80 } else { 0 };
     let status = space(need, room, capacity);
     if status != 0 || room == QUERY { return status; }
     let start = c.src.at() + off + skip;
     let separate = temp != 0;
-    if same && !separate && !raw && !fill && c.x == 0 && plain(c, start, in_rows) { return 0; }
-    let step = if native { bytes0 } else { w as u64 * 4 };
-    for v in 0..if raw { out_rows } else { h } {
-        let dst = if separate { room + v as u64 * step }
+    if same && !separate && c.x == 0 && plain(c, start, in_rows) { return 0; }
+    for v in 0..h {
+        let dst = if separate { room + v as u64 * w as u64 * 4 }
             else { line(c.dest.at(), c.stride, out_rows, c.reversed, v) };
-        let sy = if raw { v } else { point(v, sh, h) };
-        let index = if raw { sy } else { sy >> block_shift };
-        let row = line(start, c.pitch, in_rows, c.bottom_up, index);
-        if raw {
-            move_bytes(dst, row, bytes0);
-            continue;
-        }
+        let sy = point(v, sh, h);
+        let row = line(start, c.pitch, in_rows, c.bottom_up, sy >> block_shift);
         for u in 0..w {
             let at = dst + u as u64 * texel(t);
-            if floating(t) {
-                let source = row + u as u64 * input_step;
-                if t >= 114 {
-                    move_bytes(at, source, texel(t));
-                } else {
-                    for k in 0..texel(t) / 2 {
-                        put16(at + k * 2, half(word(source + k * 4), true));
-                    }
-                }
-                continue;
-            }
-            let color = if fill { filled(row + u as u64 * input_step) }
-                else { decode(f, row, point(u, sw, w), sy, c.palette.at(), false) };
+            let color = decode(f, row, point(u, sw, w), sy, c.palette.at(), false);
             let value = if c.key == color { 0 } else { color };
             if separate { put(dst + u as u64 * 4, value); } else { encode(t, at, value); }
         }
     }
-    if separate && native {
-        for v in 0..out_rows {
-            move_bytes(line(c.dest.at(), c.stride, out_rows, c.reversed, v),
-                room + v as u64 * bytes0, bytes0);
-        }
-    } else if separate {
+    if separate {
         pack_plane(room, c.dest.at(), t, w, h, c.stride, c.reversed, room + temp);
     }
     0
@@ -1574,477 +1521,6 @@ fn halved(p: u64, step: u64, w: u32, h: u32, out: u64) {
     }
 }
 
-fn halve(p: u64, w: u32, h: u32, picked: bool, color_key: u32) {
-    let dw = half_size(w);
-    let dh = half_size(h);
-    for v in 0..dh {
-        for u in 0..dw {
-            let value;
-            if picked {
-                value = word(p + (point(v, h, dh) as u64 * w as u64 + point(u, w, dw) as u64) * 4);
-            } else {
-                let at = p + (v as u64 * w as u64 + u as u64) * 8;
-                let right = if w > 1 { 4 } else { 0 };
-                let down = if h > 1 { w as u64 * 4 } else { 0 };
-                value = mean(word(at), word(at + right), word(at + down), word(at + right + down));
-            }
-            put(p + (v as u64 * dw as u64 + u as u64) * 4,
-                if value == color_key { 0 } else { value });
-        }
-    }
-}
-
-fn unpack(p: u64, f: u32, sw: u32, sh: u32, step: u32, flip: u32,
-          out: u64, w: u32, h: u32, color_key: u32) {
-    for v in 0..h {
-        let sy = point(v, sh, h);
-        let row = line(p, step, units(f, sh), flip, if compressed(f) { sy / 4 } else { sy });
-        for u in 0..w {
-            let value = decode(f, row, point(u, sw, w), sy, 0, false);
-            put(out + (v as u64 * w as u64 + u as u64) * 4,
-                if value == color_key { 0 } else { value });
-        }
-    }
-}
-
-fn file_extent(n: u32, actual: u32) -> u32 {
-    if n == DEFAULT { actual.checked_next_power_of_two().unwrap_or(0) }
-    else if n == 0 || n >= DEFAULT - 2 { actual } else { n }
-}
-
-// FILTER starts with a locked top level. TEXTURE consumes packed levels from images.js.
-// A copied level breaks the sequence of decoded planes in convertLevels.
-fn chain(c: &mut Call, room: u64, capacity: u32) -> i32 {
-    let filter = c.operation == FILTER;
-    let f = c.from;
-    let top = if c.level == DEFAULT { 0 } else { c.level };
-    if filter && c.mode != DEFAULT && !(1..=5).contains(&(c.mode & 255)) {
-        return INVALID_CALL;
-    }
-    if filter && c.kind == 4 { return NOT_IMPL; }
-    if !matches!(c.kind, 3 | 5) || filter && top >= c.levels { return INVALID_CALL; }
-    if filter && !supported(f) { return NOT_IMPL; }
-    if c.columns == 0 || c.rows == 0 || !supported(f) { return INVALID_CALL; }
-    let original = c.file;
-    let target = if filter { f }
-        else if c.to == 0 || c.to == DEFAULT - 2 {
-            if original == 20 { 22 } else if supported(original) { original } else { 21 }
-        } else { c.to };
-    // textureOf reports a divergence and chooses A8R8G8B8 for an unwritable target.
-    let t = if supported(target) { target } else { 21 };
-    let w = if filter { c.columns } else { file_extent(c.width, c.columns) };
-    let h = if filter { c.rows } else if c.kind == 5 { w } else { file_extent(c.height, c.rows) };
-    if w == 0 || h == 0 || w > i32::MAX as u32 || h > i32::MAX as u32 { return UNSUPPORTED; }
-    let full = 32 - w.max(h).leading_zeros();
-    let n = if filter { c.levels - top }
-        else if c.levels == 0 || c.levels == DEFAULT { full }
-        else if c.levels == DEFAULT - 2 { full.min(c.count) } else { full.min(c.levels) };
-    if n == 0 || n > full || !filter && !(1..=32).contains(&c.stored) { return INVALID_CALL; }
-    let mut required = 0u64;
-    let mut output = 0u64;
-    if filter {
-        let active = dx_row(f, w);
-        if (c.pitch as u64) < active { return BAD_RECORD; }
-        required = span(active, c.pitch, units(f, h));
-    } else {
-        for l in 0..c.stored {
-            required = required.saturating_add(plane(f, (c.columns >> l).max(1),
-                (c.rows >> l).max(1)));
-        }
-    }
-    if !c.src.has(required) { return NEED_SRC; }
-    for l in (filter as u32)..n {
-        output = output.saturating_add(plane(t, (w >> l).max(1), (h >> l).max(1)));
-    }
-    if !c.dest.has(output) { return NEED_DEST; }
-    if c.reversed != 0 || !filter && (c.src.touches(&c.dest) || c.bottom_up != 0) {
-        return BAD_RECORD;
-    }
-    // Neither a native chain nor a filter without descendants needs a decode plane.
-    let copy_all = !filter && n <= c.stored && f == t && c.key == 0
-        && w == c.columns && h == c.rows;
-    if copy_all || filter && n == 1 {
-        if room != QUERY {
-            if copy_all { move_bytes(c.dest.at(), c.src.at(), output); }
-            c.width = w;
-            c.height = h;
-            c.to = t;
-            c.adjusted = (target != t) as u32;
-            c.result = n;
-            c.size = output as u32;
-        }
-        return 0;
-    }
-    if filter && n == 2 && f == 21 && c.bottom_up == 0
-        && !(c.mode != DEFAULT && c.mode & 255 <= 2)
-        && (c.dest.at() <= c.src.at() || !c.src.touches(&c.dest))
-    {
-        if room == QUERY { return 0; }
-        halved(c.src.at(), c.pitch as u64, w, h, c.dest.at());
-        c.width = w;
-        c.height = h;
-        c.to = t;
-        c.adjusted = 0;
-        c.result = n;
-        c.size = output as u32;
-        return 0;
-    }
-    let temp = plane(21, w, h);
-    if temp > LIMIT { return UNSUPPORTED; }
-    let status = space(temp + if compressed(t) { 80 } else { 0 }, room, capacity);
-    if status != 0 || room == QUERY { return status; }
-    let mut previous = false;
-    let mut source = c.src.at();
-    let mut dst = c.dest.at();
-    let picked = filter && c.mode != DEFAULT && c.mode & 255 <= 2;
-    let color_key = if filter { 0 } else { c.key };
-    for l in 0..n {
-        let lw = (w >> l).max(1);
-        let lh = (h >> l).max(1);
-        let sw = (c.columns >> l).max(1);
-        let sh = (c.rows >> l).max(1);
-        let fits = !filter && l < c.stored && lw == sw && lh == sh;
-        if fits && f == t && color_key == 0 {
-            move_bytes(dst, source, plane(f, lw, lh));
-            previous = false;
-        } else {
-            if fits {
-                unpack(source, f, sw, sh, dx_row(f, sw) as u32, 0, room, lw, lh, color_key);
-            } else if previous {
-                halve(room, (w >> (l - 1)).max(1), (h >> (l - 1)).max(1), picked, color_key);
-            } else {
-                let step = if filter { c.pitch } else { dx_row(f, c.columns) as u32 };
-                unpack(c.src.at(), f, c.columns, c.rows, step, c.bottom_up,
-                    room, lw, lh, color_key);
-            }
-            previous = true;
-            if !filter || l != 0 {
-                pack_plane(room, dst, t, lw, lh, dx_row(t, lw) as u32, 0, room + temp);
-            }
-        }
-        if !filter && l < c.stored { source += plane(f, sw, sh); }
-        if !filter || l != 0 { dst += plane(t, lw, lh); }
-    }
-    c.width = w;
-    c.height = h;
-    c.to = t;
-    c.adjusted = (target != t) as u32;
-    c.result = n;
-    c.size = output as u32;
-    0
-}
-
-fn changed_extent(asked: u32, actual: u32) -> bool {
-    asked != 0 && asked != actual && asked < DEFAULT - 2
-}
-
-// Volume DDS levels are consecutive, with the front slice first. The loader keeps
-// the dimensions and does not synthesize missing levels or apply a colour key.
-fn volume_chain(c: &mut Call, room: u64, capacity: u32) -> i32 {
-    let w = c.columns;
-    let h = c.rows;
-    let d = c.depth;
-    let f = c.from;
-    if w == 0 || h == 0 || d <= 1 || !supported(f) || !(1..=32).contains(&c.stored) {
-        return INVALID_DATA;
-    }
-    if c.src.touches(&c.dest) || c.bottom_up != 0 || c.reversed != 0 { return BAD_RECORD; }
-    let t = if c.to == 0 || c.to == DEFAULT - 2 { f } else { c.to };
-    if !supported(t) { return INVALID_CALL; }
-    let n = if c.levels == 0 || c.levels >= DEFAULT - 2 { c.stored }
-        else { c.stored.min(c.levels) };
-    let mut required = 0u64;
-    let mut output = 0u64;
-    for l in 0..n {
-        let lw = (w >> l).max(1);
-        let lh = (h >> l).max(1);
-        let slices = (d >> l).max(1);
-        required = required.saturating_add(product(plane(f, lw, lh), slices));
-        output = output.saturating_add(product(plane(t, lw, lh), slices));
-    }
-    if !c.src.has(required) { return NEED_SRC; }
-    if !c.dest.has(output) { return NEED_DEST; }
-    let temp = if t == f { 0 } else { plane(21, w, h) };
-    if temp > LIMIT { return UNSUPPORTED; }
-    let need = temp + if t != f && compressed(t) { 80 } else { 0 };
-    let status = space(need, room, capacity);
-    if status != 0 || room == QUERY { return status; }
-    let mut source = c.src.at();
-    let mut dst = c.dest.at();
-    if f == t {
-        move_bytes(dst, source, output);
-    } else {
-        for l in 0..n {
-            let lw = (w >> l).max(1);
-            let lh = (h >> l).max(1);
-            for _ in 0..(d >> l).max(1) {
-                unpack(source, f, lw, lh, dx_row(f, lw) as u32, 0, room, lw, lh, 0);
-                pack_plane(room, dst, t, lw, lh, dx_row(t, lw) as u32, 0, room + temp);
-                source += plane(f, lw, lh);
-                dst += plane(t, lw, lh);
-            }
-        }
-    }
-    c.adjusted = (changed_extent(c.width, w) || changed_extent(c.height, h)
-        || changed_extent(c.requested_depth, d)) as u32;
-    c.width = w;
-    c.height = h;
-    c.to = t;
-    c.result = n;
-    c.size = output as u32;
-    0
-}
-
-fn plan(c: &mut Call, room: u64) -> i32 {
-    if !matches!(c.kind, 3 | 4) || !(supported(c.to) || floating(c.to))
-        || c.width == 0 || c.height == 0 || c.kind == 4 && (c.depth == 0 || c.slice >= c.depth)
-    {
-        return INVALID_CALL;
-    }
-    let volume = c.kind == 4;
-    let record = if volume { 40 } else { 32 };
-    let len = product(c.width as u64 * record, c.height);
-    if !c.dest.has(len) { return NEED_DEST; }
-    if room != QUERY {
-        let mut p = c.dest.at();
-        for v in 0..c.height {
-            for u in 0..c.width {
-                clear(p, 16);
-                for k in 0..if volume { 3 } else { 2 } {
-                    let extent = if k == 0 { c.width } else if k == 1 { c.height } else { c.depth };
-                    let at = if k == 0 { u } else if k == 1 { v } else { c.slice };
-                    let center = (at as f64 + 0.5) / extent as f64;
-                    put(p + 16 + k * 4, (center as f32).to_bits());
-                    put(p + record / 2 + 8 + k * 4, ((1.0 / extent as f64) as f32).to_bits());
-                }
-                p += record;
-            }
-        }
-        c.result = record as u32;
-    }
-    0
-}
-
-fn power_of_two(n: u64) -> u64 { 1u64 << (64 - (n - 1).leading_zeros()) }
-
-fn requirements(c: &mut Call, room: u64) -> i32 {
-    let volume = c.kind == 4;
-    let cube = c.kind == 5;
-    let usage0 = if c.usage == DEFAULT { 0 } else { c.usage };
-    if !matches!(c.kind, 3..=5) || usage0 & 0x1e8 != 0 { return INVALID_CALL; }
-    let f = if c.to == 0 || c.to == DEFAULT { 21 } else { c.to };
-    let single = c.levels == 1 || usage0 & 0x400 != 0;
-    let pow = if volume { c.caps & 0x40000 != 0 } else if cube { c.caps & 0x20000 != 0 }
-        else { c.caps & 2 != 0 && (c.caps & 0x100 == 0 || !single) };
-    let mut w = c.width.max(1) as u64;
-    let mut h = if cube { w } else { c.height.max(1) as u64 };
-    if w == DEFAULT as u64 { w = if h == DEFAULT as u64 { 256 } else { h }; }
-    if h == DEFAULT as u64 { h = w; }
-    let mut d = if volume && c.depth != DEFAULT { c.depth.max(1) as u64 } else { 1 };
-    if pow {
-        w = power_of_two(w);
-        h = power_of_two(h);
-        if c.max_depth != 0 { d = power_of_two(d); }
-    }
-    if c.kind == 3 && c.caps & 32 != 0 {
-        w = w.max(h);
-        h = w;
-    }
-    let mw = if volume { c.max_depth } else { c.max_width };
-    let mh = if volume { c.max_depth } else { c.max_height };
-    if mw != 0 { w = w.min(mw as u64); }
-    if mh != 0 { h = h.min(mh as u64); }
-    if volume && c.max_depth != 0 { d = d.min(c.max_depth as u64); }
-    if compressed(f) {
-        w = (w + 3) & !3;
-        h = (h + 3) & !3;
-        if w > LIMIT || h > LIMIT { return UNSUPPORTED; }
-    }
-    if w > u32::MAX as u64 || h > u32::MAX as u64 { return UNSUPPORTED; }
-    let full = 64 - w.max(h).max(d).leading_zeros();
-    if room != QUERY {
-        c.width = w as u32;
-        c.height = h as u32;
-        c.depth = d as u32;
-        c.usage = usage0;
-        c.to = f;
-        c.levels = if usage0 & 0x400 != 0 && !volume { 1 }
-            else if c.levels == 0 { full } else { full.min(c.levels) };
-    }
-    0
-}
-
-fn profile(c: &mut Call, room: u64) -> i32 {
-    if c.kind > 1 { return BAD_RECORD; }
-    let v = c.from & 65535;
-    let known = (0x101..=0x104).contains(&v) && (c.kind == 1 || v == 0x101) || v == 0x300;
-    if room != QUERY {
-        c.result = if v >> 8 == 2 { 0x200 } else if known { v } else { 0 };
-    }
-    0
-}
-
-// Stable order of equal candidates. Eight byte-sized format numbers per immediate.
-fn candidate(i: u32) -> u32 {
-    let group: u64 = if i < 8 { 0x1e1a191817141615 }
-        else if i < 16 { 0x221f2321201c1d1b }
-        else if i < 24 { 0x0028293433513224 }
-        else if i < 28 { 0x04020503 }
-        else if i < 36 { 0x403c74737271706f }
-        else { 63 };
-    if (23..28).contains(&i) {
-        let digit = if i == 23 { 1 } else { (group >> (8 * (i - 24))) as u32 & 255 };
-        0x00545844 | (48 + digit) << 24
-    } else {
-        let start = if i < 24 { i & 7 } else if i < 36 { i - 28 } else { 0 };
-        (group >> (8 * start)) as u32 & 255
-    }
-}
-
-fn family(f: u32) -> u32 {
-    if compressed(f) { 1 }
-    else if floating(f) { 2 }
-    else if matches!(f, 60 | 63 | 64) { 3 }
-    else if matches!(f, 50..=52 | 81) { 4 }
-    else if f == 40 || f == 41 { 5 }
-    else { 0 }
-}
-
-fn precision(f: u32, k: u32) -> i32 {
-    if compressed(f) {
-        if k == 3 { return if f == BC1 { 1 } else if f <= BC2 { 4 } else { 8 }; }
-        return if k == 1 { 6 } else { 5 };
-    }
-    if floating(f) {
-        if k >= 1 << ((f - 111) % 3) { return 0; }
-        return if f < 114 { 16 } else { 32 };
-    }
-    if k == 3 {
-        if matches!(f, 21 | 28 | 29 | 32 | 40 | 41 | 51 | 63) { return 8; }
-        if f == 25 { return 1; }
-        if matches!(f, 31 | 35) { return 2; }
-        if matches!(f, 26 | 52) { return 4; }
-        return if f == 36 { 16 } else { 0 };
-    }
-    if f == 28 || (k >= 1 && family(f) == 4) || (k == 2 && matches!(f, 34 | 60 | 64)) {
-        return 0;
-    }
-    if matches!(f, 34 | 36 | 64 | 81) { return 16; }
-    if matches!(f, 31 | 35) { return 10; }
-    if matches!(f, 23..=25) { return 5 + (f == 23 && k == 1) as i32; }
-    if matches!(f, 26 | 30 | 52) { return 4; }
-    if matches!(f, 27 | 29) { return 3 - (k == 2) as i32; }
-    8
-}
-
-fn rank(a: u32, b: u32) -> u32 {
-    let mut score = ((family(a) != family(b)) as u32) << 12;
-    for k in 0..4 {
-        let asked = precision(a, k);
-        let given = precision(b, k);
-        score += ((asked - given).max(0) as u32) << 16;
-        score += ((asked == 0 && given != 0) as u32) << 8;
-        score += (given - asked).max(0) as u32;
-    }
-    score
-}
-
-fn candidates(c: &mut Call, room: u64) -> i32 {
-    let f = c.from;
-    let mut known = false;
-    for i in 0..37 { known |= candidate(i) == f; }
-    let signed = family(f) == 3;
-    let mut len = 1u64;
-    let out = c.dest.at();
-    for pass in 0..2 {
-        if pass != 0 {
-            if !c.dest.has(len * 4) { return NEED_DEST; }
-            if room == QUERY { return 0; }
-            put(out, f);
-            len = 1;
-        }
-        if !known { continue; }
-        for i in 0..37 {
-            let other = candidate(i);
-            if other == f || (family(other) == 3) != signed || other == 20 { continue; }
-            if pass != 0 {
-                let key0 = rank(f, other);
-                let mut j = len;
-                while j > 1 && rank(f, word(out + j * 4 - 4)) > key0 {
-                    put(out + j * 4, word(out + j * 4 - 4));
-                    j -= 1;
-                }
-                put(out + j * 4, other);
-            }
-            len += 1;
-        }
-    }
-    c.result = len as u32;
-    0
-}
-
-// The masks a kind's formats are told apart by: a field the kind has no use for may hold
-// anything. Ten bits a channel are named by each other's masks, as D3DX names them.
-fn dds_format(p: u64) -> u32 {
-    let flags = word(p + 80);
-    let bpp = word(p + 88);
-    let rgb = (word(p + 92), word(p + 96), word(p + 100));
-    let fourth = word(p + 104);
-    let a = if flags & 1 != 0 { fourth } else { 0 };
-    if flags & 4 != 0 { return word(p + 84); }
-    let mut f = 0;
-    if flags & 64 != 0 {
-        f = match (bpp, rgb, a) {
-            (24, (0xff0000, 0xff00, 0xff), 0) => 20,
-            (32, (0xff0000, 0xff00, 0xff), 0xff000000) => 21,
-            (32, (0xff0000, 0xff00, 0xff), 0) => 22,
-            (32, (0xff, 0xff00, 0xff0000), 0xff000000) => 32,
-            (32, (0xff, 0xff00, 0xff0000), 0) => 33,
-            (16, (0xf800, 0x7e0, 0x1f), 0) => 23,
-            (16, (0x7c00, 0x3e0, 0x1f), 0) => 24,
-            (16, (0x7c00, 0x3e0, 0x1f), 0x8000) => 25,
-            (16, (0xf00, 0xf0, 0xf), 0xf000) => 26,
-            (16, (0xf00, 0xf0, 0xf), 0) => 30,
-            (8, (0xe0, 0x1c, 3), 0) => 27,
-            (16, (0xe0, 0x1c, 3), 0xff00) => 29,
-            (32, (0x3ff00000, 0xffc00, 0x3ff), 0xc0000000) => 31,
-            (32, (0x3ff, 0xffc00, 0x3ff00000), 0xc0000000) => 35,
-            (32, (0xffff, 0xffff0000, 0), 0) => 34,
-            _ => 0,
-        };
-    }
-    if f == 0 && flags & 2 != 0 && bpp == 8 && fourth == 255 { f = 28; }
-    if f == 0 && flags & 0x20000 != 0 {
-        f = match (bpp, rgb.0, a) {
-            (8, 0xff, 0) => 50,
-            (16, 0xffff, 0) => 81,
-            (8 | 16, 0xff, 0xff00) => 51,
-            (8, 0xf, 0xf0) => 52,
-            _ => 0,
-        };
-    }
-    if f == 0 && flags & 0x80000 != 0 {
-        f = match (bpp, rgb, a) {
-            (16, (0xff, 0xff00, 0), 0) => 60,
-            (32, (0xffff, 0xffff0000, 0), 0) => 64,
-            (32, (0xff, 0xff00, 0xff0000), _) if fourth == 0xff000000 => 63,
-            (32, (0x3ff00000, 0xffc00, 0x3ff), 0xc0000000) => 67,
-            _ => 0,
-        };
-    }
-    if f == 0 && flags & 0x40000 != 0 {
-        f = match (bpp, rgb, a) {
-            (16, (0x1f, 0x3e0, 0xfc00), 0) => 61,
-            (32, (0xff, 0xff00, 0xff0000), 0) => 62,
-            _ => 0,
-        };
-    }
-    if f == 0 && flags & 32 != 0 {
-        f = match (bpp, a) { (8, 0) => 41, (16, 0xff00) => 40, _ => 0 };
-    }
-    f
-}
-
 fn publish(c: &mut Call, w: u32, h: u32, f: u32, file0: u32, stored_format: u32) {
     c.columns = w;
     c.rows = h;
@@ -2057,77 +1533,6 @@ fn publish(c: &mut Call, w: u32, h: u32, f: u32, file0: u32, stored_format: u32)
     c.stored = 1;
     c.depth = 1;
     c.kind = 3;
-}
-
-fn dds(c: &mut Call, room: u64) -> i32 {
-    let p = c.src.at();
-    let len = c.src.bytes as u64;
-    if len < 128 { return INVALID_DATA; }
-    if !c.src.has(128) { return NEED_SRC; }
-    let h = word(p + 12);
-    let w = word(p + 16);
-    let caps2 = word(p + 112);
-    let mips = word(p + 28).max(1);
-    let volume = word(p + 8) & 0x800000 != 0;
-    let cube = !volume && caps2 & 0x200 != 0;
-    let d = if volume { word(p + 24).max(1) } else { 1 };
-    let f = dds_format(p);
-    let copy_level = c.operation == IMAGE_LEVEL;
-    if cube && caps2 & 0xfc00 != 0xfc00 || !sized(f) || mips > 32
-        || copy_level && !supported(f) && f != 41
-    {
-        return INVALID_DATA;
-    }
-    if w == 0 || h == 0 || w.max(h).max(d) > i32::MAX as u32 {
-        return UNSUPPORTED;
-    }
-    let faces = if cube { 6 } else { 1 };
-    let t = if volume || kept(f) { f } else { 21 };
-    let mut at = if palette_index(f) { 1152 } else { 128 };
-    let mut start = 0;
-    for face0 in 0..faces {
-        for l in 0..mips {
-            let size0 = plane(f, side(w, l), side(h, l));
-            let slices = side(d, l);
-            let total = product(size0, slices);
-            if at > len || total > len - at { return INVALID_DATA; }
-            if face0 == c.face && c.level == l && c.slice < slices {
-                start = at + size0 * c.slice as u64;
-            }
-            at += total;
-        }
-    }
-    if copy_level && start == 0 { return INVALID_CALL; }
-    let l = if copy_level { c.level } else { 0 };
-    let lw = side(w, l);
-    let lh = side(h, l);
-    let size0 = plane(t, lw, lh);
-    if copy_level {
-        if !c.src.has(start + plane(f, lw, lh)) { return NEED_SRC; }
-        if !c.dest.has(size0) { return NEED_DEST; }
-    }
-    if room != QUERY {
-        if copy_level {
-            if f == t {
-                move_bytes(c.dest.at(), p + start, size0);
-            } else {
-                for i in 0..lw as u64 * lh as u64 {
-                    let color = decode(f, p + start + texel(f) * i, 0, 0, p + 128, true);
-                    put(c.dest.at() + i * 4, color);
-                }
-            }
-        }
-        publish(c, w, h, f, 4, t);
-        c.width = lw;
-        c.height = lh;
-        c.levels = mips;
-        c.stored = mips;
-        c.kind = if volume { 4 } else if cube { 5 } else { 3 };
-        c.depth = d;
-        c.offset = if copy_level { start as u32 } else { 0 };
-        c.result = if copy_level { size0 as u32 } else { 0 };
-    }
-    0
 }
 
 fn masked(value: u32, mask: u32) -> u32 {
@@ -2193,8 +1598,7 @@ fn bmp_rle(c: &Call, mut at: u64, w: u32, h: u32, n: u32, flip: u32,
 }
 
 fn bitmap(c: &mut Call, room: u64, dib: bool) -> i32 {
-    let wic = c.operation == WIC_BITMAP;
-    let bad = if wic { 0x88982f60u32 as i32 } else { INVALID_DATA };
+    let bad = 0x88982f60u32 as i32;
     let p = c.src.at();
     let len = c.src.bytes as u64;
     let base = if dib { 0 } else { 14 };
@@ -2211,7 +1615,6 @@ fn bitmap(c: &mut Call, room: u64, dib: bool) -> i32 {
     if w == 0 || w > i32::MAX as u32 || h == 0 || !matches!(n, 1 | 2 | 4 | 8 | 16 | 24 | 32)
         || comp > 3 || comp == 3 && !matches!(n, 16 | 32)
         || comp == 1 && n != 8 || comp == 2 && n != 4
-        || !wic && (n == 2 || comp == 1 || comp == 2)
     {
         return bad;
     }
@@ -2249,14 +1652,11 @@ fn bitmap(c: &mut Call, room: u64, dib: bool) -> i32 {
     let aligned = (row + 3) & !3;
     if !rle && (aligned > u32::MAX as u64 || start > len
         || span(row, aligned as u32, h) > len - start) { return bad; }
-    // D3DX wants the last row's padding too.
-    if !wic && !dib && !rle && aligned * h as u64 > len - start { return bad; }
-    let copy_raw = wic && native != 0;
+    let copy_raw = native != 0;
     let dest_row = if copy_raw { row } else { w as u64 * 4 };
     let size0 = product(dest_row, h);
-    let entries0 = if wic && n <= 8 { colors } else { 0 };
-    let info = c.operation == IMAGE_INFO;
-    if !info && !c.dest.has(size0) { return NEED_DEST; }
+    let entries0 = if n <= 8 { colors } else { 0 };
+    if !c.dest.has(size0) { return NEED_DEST; }
     if !c.table.has(entries0 as u64 * 4) { return NEED_TABLE; }
     if room == QUERY { return 0; }
     for i in 0..entries0 {
@@ -2265,7 +1665,7 @@ fn bitmap(c: &mut Call, room: u64, dib: bool) -> i32 {
     let flip = (signed > 0) as u32;
     if rle {
         bmp_rle(c, start, w, h, n, flip, p + pal, colors);
-    } else if !info {
+    } else {
         for v in 0..h {
             let src0 = p + start + v as u64 * aligned;
             let dst = line(c.dest.at(), dest_row as u32, h, flip, v);
@@ -2278,139 +1678,23 @@ fn bitmap(c: &mut Call, room: u64, dib: bool) -> i32 {
                     decode(20, src0, u, 0, 0, false)
                 } else {
                     let raw = if n == 16 { short(at) } else { word(at) };
-                    argb(masked(raw, r), masked(raw, g), masked(raw, b),
-                        if wic { 0 } else { masked(raw, a) })
+                    argb(masked(raw, r), masked(raw, g), masked(raw, b), 0)
                 };
                 put(dst + u as u64 * 4, value);
             }
         }
     }
-    let t = if !wic { 21 } else if native == 0 { 16 } else { native };
+    let t = if native == 0 { 16 } else { native };
     publish(c, w, h, f, 0, t);
     c.entries = entries0;
-    c.result = if info { 0 } else { size0 as u32 };
-    0
-}
-
-// Whether the file holds every texel: no packet past its end, and none past its row's.
-fn tga_whole(p: u64, len: u64, start: u64, w: u64, samples: u64, step: u64, rle: bool) -> bool {
-    let mut at = start;
-    if !rle { return at + samples * step <= len; }
-    let mut i = 0;
-    while i < samples {
-        if at >= len { return false; }
-        let packet = byte(p + at);
-        let run0 = (packet & 127) as u64 + 1;
-        at += 1 + if packet & 128 != 0 { step } else { run0 * step };
-        if at > len || i % w + run0 > w { return false; }
-        i += run0;
-    }
-    true
-}
-
-fn tga(c: &mut Call, room: u64) -> i32 {
-    let len = c.src.bytes as u64;
-    let p = c.src.at();
-    if len < 18 { return INVALID_DATA; }
-    let map = byte(p + 1);
-    let code = byte(p + 2);
-    let base = code & !8;
-    let first = short(p + 3);
-    let colors = short(p + 5);
-    let map_bits = byte(p + 7);
-    let w = short(p + 12);
-    let h = short(p + 14);
-    let n = byte(p + 16);
-    let desc = byte(p + 17);
-    if !matches!(base, 1..=3) || map > 1 || w == 0 || h == 0
-        || base == 1 && (map == 0 || n != 8) || base == 3 && n != 8
-        || base == 2 && !matches!(n, 15 | 16 | 24 | 32)
-        // The map's size counts into the header's whether the file says it has a map or not.
-        || 18 + byte(p) as u64 + packed_bytes(1, map_bits) * colors as u64 > len
-        || map == 1 && (colors == 0 || !matches!(map_bits, 15 | 16 | 24 | 32))
-    {
-        return INVALID_DATA;
-    }
-    let table_start = 18 + byte(p) as u64;
-    let entry = packed_bytes(1, map_bits);
-    let map_len = entry * colors as u64;
-    let mut at = table_start + map as u64 * map_len;
-    let samples = w as u64 * h as u64;
-    let step = packed_bytes(1, n);
-    let rle = code & 8 != 0;
-    let info = c.operation == IMAGE_INFO;
-    if !info && !tga_whole(p, len, at, w as u64, samples, step, rle) { return INVALID_DATA; }
-    if !info && !c.dest.has(samples * 4) { return NEED_DEST; }
-    if room == QUERY { return 0; }
-    let bits0 = if base == 1 { map_bits } else { n };
-    let mut left = if rle { 0 } else { samples };
-    let mut repeat = false;
-    if !info {
-        for i in 0..samples {
-            if left == 0 {
-                let packet = optional_byte(p, len, at);
-                at += 1;
-                left = (packet & 127) as u64 + 1;
-                repeat = packet & 128 != 0;
-            }
-            let mut pos = at;
-            let mut end = len;
-            left -= 1;
-            if left == 0 || !repeat { at += step; }
-            if base == 1 {
-                // An index past either end of the map is no colour: zero.
-                let ix = byte(p + pos) as u64;
-                let inside = ix >= first as u64 && ix - (first as u64) < colors as u64;
-                pos = table_start + if inside { (ix - first as u64) * entry } else { map_len };
-                end = table_start + map_len;
-            }
-            let b = optional_byte(p, end, pos);
-            let g = optional_byte(p, end, pos + 1);
-            let color = if base == 3 {
-                b * 0x10101 | 0xff000000
-            } else if matches!(bits0, 15 | 16) {
-                let v0 = b | g << 8;
-                let a = if bits0 == 16 && v0 & 0x8000 == 0 { 0 } else { 255 };
-                argb(expand(v0 >> 10 & 31, 31), expand(v0 >> 5 & 31, 31),
-                    expand(v0 & 31, 31), a)
-            } else {
-                argb(optional_byte(p, end, pos + 2), g, b,
-                    if bits0 == 32 { optional_byte(p, end, pos + 3) } else { 255 })
-            };
-            let color = if pos == end { 0 } else { color };
-            let u = (i % w as u64) as u32;
-            let v = (i / w as u64) as u32;
-            let dst = line(c.dest.at(), w * 4, h, (desc & 32 == 0) as u32, v);
-            let dx = if desc & 16 != 0 { w - 1 - u } else { u };
-            put(dst + dx as u64 * 4, color);
-        }
-    }
-    let f = if base == 3 { 50 } else if base == 1 { 41 }
-        else if n == 32 { 21 } else if n == 24 { 20 } else { 24 + (n == 16) as u32 };
-    publish(c, w, h, f, 2, 21);
-    c.result = if info { 0 } else { (samples * 4) as u32 };
+    c.result = size0 as u32;
     0
 }
 
 fn image(c: &mut Call, room: u64) -> i32 {
     if c.src.touches(&c.dest) || c.mode > 1 { return BAD_RECORD; }
-    let p = c.src.at();
-    let n = c.src.bytes;
-    let dib = c.mode == 1;
-    if !dib && c.operation != WIC_BITMAP && n >= 4 {
-        if !c.src.has(4) { return NEED_SRC; }
-        if word(p) == 0x20534444 { return dds(c, room); }
-    }
-    if c.src.present != n { return NEED_SRC; }
-    if dib || c.operation == WIC_BITMAP || n >= 2 && short(p) == 0x4d42 {
-        return bitmap(c, room, dib);
-    }
-    if n >= 2 && short(p) == 0xd8ff
-        || n >= 8 && word(p) == 0x474e5089 && word(p + 4) == 0x0a1a0a0d
-    {
-        return UNSUPPORTED;
-    }
-    tga(c, room)
+    if c.src.present != c.src.bytes { return NEED_SRC; }
+    bitmap(c, room, c.mode == 1)
 }
 
 fn be16(p: u64) -> u32 { (short(p) as u16).swap_bytes() as u32 }
@@ -2434,7 +1718,6 @@ fn png_entry(c: &Call, ix: u32) -> u32 {
 // The PNG codec supplies unfiltered native samples and the two optional chunk bodies.
 // Compare colour keys at the file depth, before narrowing or swapping channels.
 fn png(c: &mut Call, room: u64) -> i32 {
-    let wic = c.operation == WIC_PNG;
     let w = c.columns;
     let h = c.rows;
     let n = c.depth;
@@ -2443,7 +1726,7 @@ fn png(c: &mut Call, room: u64) -> i32 {
     if !matches!(color, 0 | 2 | 3 | 4 | 6) || !matches!(n, 1 | 2 | 4 | 8 | 16)
         || color == 3 && (n == 16 || c.entries == 0) || n < 8 && color != 0 && color != 3
     {
-        return if wic { 0x88982f07u32 as i32 } else { INVALID_DATA };
+        return 0x88982f07u32 as i32;
     }
     let channels = if color == 6 { 4 } else if color == 4 { 2 } else if color == 2 { 3 } else { 1 };
     let row = packed_bytes(w, n * channels);
@@ -2455,14 +1738,13 @@ fn png(c: &mut Call, room: u64) -> i32 {
     let gray_key = key0 && color == 0;
     let f = if n == 16 { 36 } else if color == 3 { 41 } else if key0 { 21 }
         else if color == 0 { 50 } else if color == 2 { 22 } else { 21 };
-    let t = if !wic { 21 }
-        else if color == 3 || gray_key && n != 16 { 1 + n.trailing_zeros() }
+    let t = if color == 3 || gray_key && n != 16 { 1 + n.trailing_zeros() }
         else if color == 0 && !gray_key { 5 + n.trailing_zeros() }
         else if color == 2 { if n == 16 { 22 } else { 14 } }
         else if n == 16 { 25 } else { 17 };
-    let out_row = if wic { packed_bytes(w, bits(t)) } else { w as u64 * 4 };
+    let out_row = packed_bytes(w, bits(t));
     let pixels = product(out_row, h);
-    let colors = if !wic || !indexed(t) { 0 } else if color == 3 { c.entries } else { 1 << n };
+    let colors = if !indexed(t) { 0 } else if color == 3 { c.entries } else { 1 << n };
     if pixels > u32::MAX as u64 || !c.dest.has(pixels + colors as u64 * 4) { return NEED_DEST; }
     if room == QUERY { return 0; }
     let trns = c.table.at();
@@ -2474,7 +1756,7 @@ fn png(c: &mut Call, room: u64) -> i32 {
     for v in 0..h {
         let src0 = line(c.src.at(), c.pitch, h, c.bottom_up, v);
         let dst = line(c.dest.at(), out_row as u32, h, c.reversed, v);
-        if wic && (indexed(t) || color == 0 && !key0 && n < 16) {
+        if indexed(t) || color == 0 && !key0 && n < 16 {
             move_bytes(dst, src0, row);
             continue;
         }
@@ -2497,7 +1779,7 @@ fn png(c: &mut Call, room: u64) -> i32 {
             } else {
                 (1 << n) - 1
             };
-            if wic && n == 16 {
+            if n == 16 {
                 let dest0 = dst + u as u64 * (bits(t) / 8) as u64;
                 put16(dest0, r);
                 if t != 9 {
@@ -2505,7 +1787,7 @@ fn png(c: &mut Call, room: u64) -> i32 {
                     put16(dest0 + 4, b);
                     if t == 25 { put16(dest0 + 6, a); }
                 }
-            } else if wic && color == 2 {
+            } else if color == 2 {
                 encode(20, dst + u as u64 * 3, argb(r, g, b, 0));
             } else {
                 put(dst + u as u64 * 4, argb(png_byte(r, n), png_byte(g, n),
@@ -2525,9 +1807,8 @@ fn jpeg(c: &mut Call, room: u64) -> i32 {
     let n = c.count;
     let w = c.columns;
     let h = c.rows;
-    let wic = c.operation == WIC_JPEG;
-    let t = if !wic { 21 } else if n == 1 { 8 } else if n == 4 { 39 } else { 14 };
-    let step = if wic { bits(t) as u64 / 8 } else { 4 };
+    let t = if n == 1 { 8 } else if n == 4 { 39 } else { 14 };
+    let step = bits(t) as u64 / 8;
     if c.src.touches(&c.dest) || !(1..=4).contains(&n) || c.alpha > 1 || w == 0 || h == 0
         || w as u64 * n as u64 > c.pitch as u64 || w as u64 * step > c.stride as u64
     {
@@ -2554,191 +1835,21 @@ fn jpeg(c: &mut Call, room: u64) -> i32 {
                 b = rounded(y0 + 1.772 * cb);
             }
             let out = dst + u as u64 * step;
-            if wic {
-                if n == 1 {
-                    put8(out, r);
-                } else if n == 4 {
-                    let invert = if ycc { 0 } else { 255 };
-                    put(out, argb(b ^ invert, g ^ invert, r ^ invert, 255 - byte(at + 3)));
-                } else {
-                    encode(20, out, argb(r, g, b, 0));
-                }
-                continue;
+            if n == 1 {
+                put8(out, r);
+            } else if n == 4 {
+                let invert = if ycc { 0 } else { 255 };
+                put(out, argb(b ^ invert, g ^ invert, r ^ invert, 255 - byte(at + 3)));
+            } else {
+                encode(20, out, argb(r, g, b, 0));
             }
-            if n == 4 {
-                let k = byte(at + 3);
-                r = reduce(if ycc { 255 - r } else { r }, k);
-                g = reduce(if ycc { 255 - g } else { g }, k);
-                b = reduce(if ycc { 255 - b } else { b }, k);
-            }
-            put(out, argb(r, g, b, 255));
         }
     }
     publish(c, w, h, if n == 1 { 50 } else { 22 }, 1, t);
     0
 }
 
-// Description results belong to face zero. Locks and their backing spans belong
-// to the individual surfaces. A failed lock never supplies a pointer.
-record!(Surface {
-    surface_bytes: Binding, surface_pitch: u32, surface_width: u32, surface_height: u32,
-    surface_format: u32, desc_hr: u32, lock_hr: u32, work_hr: u32, unlock_hr: u32,
-});
-record!(Event {
-    method: u32, which_face: u32, which_level: u32, lock_flags: u32, answer: u32,
-});
-
 const NO_MEMORY: i32 = 0x8007000eu32 as i32;
-
-fn surface_at(c: &Call, index: u32) -> &Surface {
-    let at = c.table.at() + index as u64 * size_of::<Surface>() as u64;
-    unsafe { &*(at as *const Surface) }
-}
-
-fn event(c: &Call, index: u32, slot: u32, side: u32, mip: u32, flags: u32, hr: u32) {
-    let at = c.dest.at() + index as u64 * size_of::<Event>() as u64;
-    let e = unsafe { &mut *(at as *mut Event) };
-    e.method = slot;
-    e.which_face = side;
-    e.which_level = mip;
-    e.lock_flags = flags;
-    e.answer = hr;
-}
-
-fn finish_filter(c: &mut Call, room: u64, capacity: u32, events: u32, need: u64,
-                 hr: i32) -> i32 {
-    // A guest result must never look like a retry after publishing earlier levels.
-    if (NEED_ROOM..=BAD_RECORD).contains(&hr) { return BAD_RECORD; }
-    if !c.dest.has(events as u64 * size_of::<Event>() as u64) { return NEED_DEST; }
-    let status = space(need, room, capacity);
-    if room == QUERY || status != 0 { return status; }
-    c.result = events;
-    hr
-}
-
-// Run the very same walk without emitting anything first. Transport failures
-// cannot commit even a prefix. A guest failure commits exactly the calls made.
-fn filter_texture(c: &mut Call, room: u64, capacity: u32) -> i32 {
-    if c.key == 0 || c.mode != DEFAULT && !(1..=5).contains(&(c.mode & 255)) {
-        return INVALID_CALL;
-    }
-    if (c.table.at() | c.dest.at()) & 3 != 0 || c.src.bytes != 0 || c.palette.bytes != 0 {
-        return BAD_RECORD;
-    }
-    let need = filter_walk(c, QUERY, room, capacity);
-    if room == QUERY || need < 0 { return need; }
-    if need as u32 > capacity { return NEED_ROOM; }
-    filter_walk(c, room, room, capacity)
-}
-
-fn filter_walk(c: &mut Call, room: u64, scratch: u64, capacity: u32) -> i32 {
-    let emit_calls = room != QUERY;
-    if emit_calls { event(c, 0, 10, DEFAULT, DEFAULT, 0, c.kind); }
-    if !matches!(c.kind, 3 | 5) {
-        let hr = if c.kind == 4 { NOT_IMPL } else { INVALID_CALL };
-        return finish_filter(c, room, capacity, 1, 0, hr);
-    }
-    let top = if c.level == DEFAULT { 0 } else { c.level };
-    if emit_calls { event(c, 1, 13, DEFAULT, DEFAULT, 0, c.levels); }
-    if top >= c.levels || c.adjusted != 0 {
-        let hr = if top >= c.levels { INVALID_CALL } else { NO_MEMORY };
-        return finish_filter(c, room, capacity, 2, 0, hr);
-    }
-    if c.levels > 32 { return UNSUPPORTED; }
-    let faces = if c.kind == 5 { 6 } else { 1 };
-    let record = size_of::<Surface>() as u64;
-    let mut calls = 2;
-    for mip in top..c.levels {
-        if !c.table.has(record * (mip + 1) as u64) { return NEED_TABLE; }
-        let hr = surface_at(c, mip).desc_hr;
-        if emit_calls { event(c, calls, 17, DEFAULT, mip, 0, hr); }
-        calls += 1;
-        if hr != 0 { return finish_filter(c, room, capacity, calls, 0, hr as i32); }
-    }
-    let f = surface_at(c, top).surface_format;
-    if !supported(f) { return finish_filter(c, room, capacity, calls, 0, NOT_IMPL); }
-    let picked = c.mode != DEFAULT && c.mode & 255 <= 2;
-    let mut need = 0;
-    for side in 0..faces {
-        let which = if faces == 1 { DEFAULT } else { side };
-        let mut sw = 0;
-        let mut sh = 0;
-        for mip in top..c.levels {
-            let index = side * c.levels + mip;
-            if !c.table.has(record * (index + 1) as u64) { return NEED_TABLE; }
-            let desc = surface_at(c, mip);
-            let w = desc.surface_width;
-            let h = desc.surface_height;
-            let s = surface_at(c, index);
-            let flags = if mip == top { 16 } else { 0 };
-            let hr = if s.lock_hr == 0 && s.surface_bytes.at() == 0
-                && s.surface_bytes.bytes == 0 && s.surface_bytes.present == 0
-            {
-                INVALID_CALL as u32
-            } else { s.lock_hr };
-            if emit_calls { event(c, calls, 19, which, mip, flags, hr); }
-            calls += 1;
-            if hr != 0 { return finish_filter(c, room, capacity, calls, need, hr as i32); }
-            let work_error = s.work_hr;
-            if work_error == 0 {
-                let b = &s.surface_bytes;
-                let step = s.surface_pitch;
-                let row = dx_row(f, w);
-                if w == 0 || h == 0 || row > step as u64
-                    || !b.valid(c as *const Call as u64, scratch, capacity as u64)
-                    || b.touches(&c.table) || b.touches(&c.dest)
-                {
-                    return BAD_RECORD;
-                }
-                if !b.has(span(row, step, units(f, h))) {
-                    return if mip == top { NEED_SRC } else { NEED_DEST };
-                }
-                if !emit_calls {
-                    for face0 in 0..=side {
-                        let base = face0 * c.levels;
-                        let end = if face0 == side { mip } else { c.levels };
-                        for level0 in top..end {
-                            if b.touches(&surface_at(c, base + level0).surface_bytes) {
-                                return BAD_RECORD;
-                            }
-                        }
-                    }
-                }
-                if mip == top {
-                    let bytes0 = plane(21, w, h);
-                    if bytes0 > LIMIT { return UNSUPPORTED; }
-                    need = bytes0 + if compressed(f) { 80 } else { 0 };
-                    if emit_calls {
-                        unpack(b.at(), f, w, h, step, 0, room, w, h, 0);
-                    }
-                } else {
-                    if w > sw || h > sh
-                        || !picked && (w != half_size(sw) || h != half_size(sh))
-                    {
-                        return BAD_RECORD;
-                    }
-                    if emit_calls {
-                        if picked {
-                            unpack(room, 21, sw, sh, sw * 4, 0, room, w, h, 0);
-                        } else {
-                            halve(room, sw, sh, false, 0);
-                        }
-                        let temp = if compressed(f) { room + need - 80 } else { 0 };
-                        pack_plane(room, b.at(), f, w, h, step, 0, temp);
-                    }
-                }
-                sw = w;
-                sh = h;
-            }
-            if emit_calls { event(c, calls, 20, which, mip, 0, s.unlock_hr); }
-            calls += 1;
-            if work_error != 0 {
-                return finish_filter(c, room, capacity, calls, need, work_error as i32);
-            }
-        }
-    }
-    finish_filter(c, room, capacity, calls, need, 0)
-}
 
 // GIF has packed indices and an RGB table, TIFF supplies RGBA. Icon input
 // is a top-down BGRA plane and the optional bottom-up AND mask after its DIB.
