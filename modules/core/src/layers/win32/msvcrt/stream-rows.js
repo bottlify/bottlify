@@ -83,11 +83,11 @@ export function createStreamRows({ guest, allocate, compareExchange, changes, fi
                 const names = Atomics.load(held.words, CHANGE_KINDS);
                 if (of.kind < 0 || of.named !== names)
                 {
-                    // By another name it may be kept elsewhere.
+                    // By another name it may be kept elsewhere; a pipe has no word, below zero.
                     of.named = names;
-                    of.kind = files.changeKind?.(of.node) ?? 0;
+                    of.kind = files.changeKind?.(of.node) ?? -1;
                 }
-                of.was = Atomics.load(held.words, of.kind);
+                of.was = of.kind < 0 ? 0 : Atomics.load(held.words, of.kind);
             }
         },
         /** Whether the file may be another than it was as its bytes were read, or nothing tells.
@@ -169,6 +169,10 @@ export function createStreamRows({ guest, allocate, compareExchange, changes, fi
                 }
             }
             length === 0 && this.looked(descriptor);
+            if (descriptor.kind < 0)
+            {
+                return 'nothing tells of its changes';
+            }
             if (!lookAt(row, descriptor))
             {
                 // A seek is the host's then, and what is read on is as it was.
