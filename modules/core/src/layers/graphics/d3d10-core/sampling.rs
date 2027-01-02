@@ -119,7 +119,9 @@ impl Translator<'_, '_> {
             | dimension::TEXTURECUBEARRAY);
         shaped.offset = instruction.offset.filter(|_| !cube)
             .map(|offset| self.texel_offset(offset, shaped.width, shaped.row));
-        shaped.layer = shaped.layer.map(|layer| ir.make(I1, &[layer]));
+        // Direct3D takes the nearest layer, and an even one of two as near.
+        shaped.layer = shaped.layer
+            .map(|layer| ir.make(I1, &[ir.call(Func::Round, F1, &[layer])]));
         let slot = self.program.number(&sampler);
         // WebGPU reads depths and integers through no filtering sampler.
         if texture.depth || matches!(texture.returned, returned::UINT | returned::SINT) {
@@ -551,15 +553,13 @@ impl Translator<'_, '_> {
         let value = if mode == 2 {
             ir.make(U4, &lanes)
         } else {
-            // The reciprocal form answers one over each size, and zero where there is none.
+            // The reciprocal form answers one over each size: infinity past the last level.
             let floats: Vec<Id> = lanes.iter().enumerate().map(|(lane, &value)| {
                 let float = ir.make(F1, &[value]);
                 if mode != 1 || lane >= sizes as usize {
                     return float;
                 }
-                ir.call(Func::Select, F1, &[ir.float(0.0),
-                    ir.binary(Binary::Divide, ir.float(1.0), float),
-                    ir.binary(Binary::NotEqual, value, ir.uint(0))])
+                ir.binary(Binary::Divide, ir.float(1.0), float)
             }).collect();
             ir.cast(U4, ir.make(F4, &floats))
         };
