@@ -3842,7 +3842,7 @@ process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
 **A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
 renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
-program that has an image of one dimension, or makes geometry or tessellation
+program that has an image of one dimension, or makes tessellation or some geometry shaders
 (roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
 them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
 with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a

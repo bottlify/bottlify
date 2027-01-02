@@ -92,9 +92,6 @@ impl Kept {
         Ok(all)
     }
 
-    /// The word of a buffer a pass of ours writes, the one of its second group.
-    pub const OURS: u32 = WRITTEN << 20;
-
     /// The binding in the second group, what an image is from bit 8, and how the stage has it
     /// from 20.
     pub fn word(self) -> u32 {
@@ -178,6 +175,21 @@ impl Image {
     }
 }
 
+/// The words of the buffers a pass of ours has in its second group, by the kind of its pipeline; the
+/// vertices of a geometry shader's draw are for the vertex stage (bit 24).
+pub fn words(kind: u32) -> &'static [u32] {
+    const MADE: u32 = WRITTEN << 20;
+    const OF_VERTICES: u32 = 1 << 24;
+    match kind & (raster::CAPTURES | raster::THROUGH | raster::GEOMETRY | raster::FIXED) {
+        0 => &[],
+        raster::THROUGH => &[OF_VERTICES],
+        raster::GEOMETRY => &[0, 1 | MADE, 2 | MADE, 3 | MADE],
+        raster::SUMS => &[0, 1 | MADE, 2 | MADE],
+        raster::LISTS => &[0, 1, 2, 3 | MADE],
+        _ => &[MADE],
+    }
+}
+
 /// What a draw of the program in use has in its second group, nothing for most.
 pub fn kept(s: &State) -> &[Kept] {
     active(s).and_then(|exe| exe.layout.as_ref()).map_or(&[], |layout| &layout.kept)
@@ -246,6 +258,9 @@ pub unsafe fn bind_kept(s: &mut State, pipe: usize) {
             entry = [word, 0, 0, size];
         }
         packet.push(entry);
+    }
+    if s[PIPE + 7] & raster::THROUGH != 0 {
+        packet.push(geometry::drawn(exe));
     }
     emit(97, packet.as_ptr().cast(), packet.len() as u32, pipe as u32);
 }

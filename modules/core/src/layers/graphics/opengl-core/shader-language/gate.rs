@@ -247,7 +247,7 @@ fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core
             apart: false,
             swizzle: &|_| None,
             geometry: (stage == Stage::Geometry)
-                .then_some(GeometryPass { fields: &fields, limited: has(Stage::TessEvaluation) }),
+                .then_some(GeometryPass { fields: &fields, limited: has(Stage::TessEvaluation), params: None }),
             subroutine: &|_| None,
         };
         let made = match wgsl::write(program, stage, &options) {
