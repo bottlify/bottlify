@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE, parseDxbc } from './dxbc.js';
-import { MODIFIER, RESOURCE_DIMENSION, RETURN_TYPE, SAMPLER_MODE } from './sm4.js';
+import { MODIFIER, OPCODE, RESOURCE_DIMENSION, RETURN_TYPE, SAMPLER_MODE } from './sm4.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, HELPERS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, layoutKey,
     linkCompute, linkProgram, normalized, translateShader, vertexFetch,
@@ -191,7 +191,7 @@ test('a comparison is all ones or all zeros per component', ()=>{
     assert.equal(emitted([eq(r(0), r(1), r(2))]),
         `r0 = ${mask}(${F}(r1.xyzw) == ${F}(r2.xyzw)));`);
     assert.equal(emitted([ne(r(0), r(1), r(2))]),
-        `r0 = ${mask}(${F}(r1.xyzw) != ${F}(r2.xyzw)));`);
+        `r0 = ${mask}!(${F}(r1.xyzw) == ${F}(r2.xyzw)));`);
     assert.equal(emitted([ieq(r(0), r(1), r(2))]),
         `r0 = ${mask}(${I}(r1.xyzw) == ${I}(r2.xyzw)));`);
     assert.equal(emitted([ilt(r(0), r(1), r(2))]),
@@ -211,12 +211,14 @@ test('integer arithmetic reads and writes through the signed bitcast', ()=>{
     assert.equal(emitted([ineg(r(0), r(1))]), `r0 = ${U}((-${I}(r1.xyzw)));`);
     assert.equal(emitted([itof(r(0), r(1))]), `r0 = ${U}(vec4<f32>(${I}(r1.xyzw)));`);
     assert.equal(emitted([utof(r(0), r(1))]), `r0 = ${U}(vec4<f32>(r1.xyzw));`);
-    // Saturated to the type's top, which WGSL's conversion stops short of.
+    // No number is nought; saturated to the type's top, which WGSL's conversion stops short of.
     assert.equal(emitted([ftoi(r(0), r(1))]), `let held0 = ${F}(r1.xyzw);\n`
-        + `r0 = ${U}(select(vec4<i32>(held0), vec4<i32>(2147483647),`
+        + `r0 = ${U}(select(select(vec4<i32>(0), vec4<i32>(held0), held0 == held0),`
+        + ' vec4<i32>(2147483647),'
         + ' held0 >= vec4<f32>(2147483648.0)));');
     assert.equal(emitted([ftou(r(0), r(1))]), `let held0 = ${F}(r1.xyzw);\n`
-        + 'r0 = select(vec4<u32>(held0), vec4<u32>(0xffffffffu),'
+        + 'r0 = select(select(vec4<u32>(0u), vec4<u32>(held0), held0 == held0),'
+        + ' vec4<u32>(0xffffffffu),'
         + ' held0 >= vec4<f32>(4294967296.0));');
     assert.equal(emitted([umin(r(0), r(1), r(2))]), 'r0 = min(r1.xyzw, r2.xyzw);');
     assert.equal(emitted([umax(r(0), r(1), r(2))]), 'r0 = max(r1.xyzw, r2.xyzw);');
@@ -431,7 +433,7 @@ test('the declarations become bindings in the stage group', ()=>{
         { binding: BINDING.CONSTANT_BUFFER + 2, visibility: STAGE.FRAGMENT,
             buffer: { type: 'uniform', minBindingSize: 64 } },
         { binding: BINDING.TEXTURE + 1, visibility: STAGE.FRAGMENT,
-            texture: { sampleType: 'float', viewDimension: '2d' } },
+            texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
         { binding: BINDING.SAMPLER + 3, visibility: STAGE.FRAGMENT,
             sampler: { type: 'comparison' } },
     ]);
@@ -590,7 +592,7 @@ test('a 3D texture samples with three coordinates and an array with a layer', ()
             dclSampler(0)],
     });
     assert.match(bodyOf(array),
-        /textureSample\(t0, s0, bitcast<vec4<f32>>\(v0.xyzw\).xy, i32\(bitcast<vec4<f32>>\(v0.xyzw\).z\)\)/);
+        /textureSample\(t0, s0, bitcast<vec4<f32>>\(v0.xyzw\).xy, i32\(round\(bitcast<vec4<f32>>\(v0.xyzw\).z\)\)\)/);
 });
 
 test('resinfo answers the size and level count, as floats or as integers', ()=>{
@@ -629,7 +631,7 @@ test('resinfo answers every shape: depth, array size, and reciprocals when asked
         + 'textureNumLevels(t0))).xyzw;');
     const width = `select(0u, held0.x, ${inRange})`;
     assert.equal(resinfoOf(RESOURCE_DIMENSION.TEXTURE1D, resinfoRcp(r(0), lu(0), t(0))),
-        `r0 = (${U}(vec4<f32>(select(0.0, 1.0 / f32(${width}), ${width} != 0u), f32(0u), `
+        `r0 = (${U}(vec4<f32>(1.0 / f32(${width}), f32(0u), `
         + 'f32(0u), f32(textureNumLevels(t0))))).xyzw;');
 });
 
@@ -747,11 +749,12 @@ test('a buffer element is decoded by the view\'s format', ()=>{
         'a narrow element from the bit it starts at');
     for (const format of [FORMAT.R32G32B32A32_FLOAT, FORMAT.R32G32B32_UINT,
         FORMAT.R16G16B16A16_FLOAT, FORMAT.R16G16_SNORM, FORMAT.R16_FLOAT, FORMAT.R8G8B8A8_SINT,
-        FORMAT.R8G8_UINT, FORMAT.R8_UNORM, FORMAT.R10G10B10A2_UNORM])
+        FORMAT.R8G8_UINT, FORMAT.R8_UNORM, FORMAT.R10G10B10A2_UNORM, FORMAT.R11G11B10_FLOAT,
+        FORMAT.R9G9B9E5_SHAREDEXP, FORMAT.A8_UNORM, FORMAT.B8G8R8X8_UNORM])
     {
         assert.ok(BUFFER_VIEW_FORMATS.has(format), `format ${format}`);
     }
-    assert.ok(!BUFFER_VIEW_FORMATS.has(FORMAT.R11G11B10_FLOAT), 'one it does not decode');
+    assert.ok(!BUFFER_VIEW_FORMATS.has(FORMAT.R8G8B8A8_UNORM_SRGB), 'a texture\'s alone');
     assert.match(text, /default: \{ return vec4<u32>\(0u\); \}/);
 });
 
@@ -766,8 +769,8 @@ test('gather4 gathers the first component of four texels', ()=>{
         declarations: [dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
             dclSampler(0)],
     });
-    assert.deepEqual(integer.unsupported,
-        ['gather4 on an integer, one- or three-dimensional texture']);
+    assert.deepEqual(integer.unsupported, []);
+    assert.match(bodyOf(integer), /r0 = .*textureGather\(0, t0, s0, /);
 });
 
 test('a gather takes the channel its sampler selects, an immediate offset as WGSL\'s, a'
@@ -798,11 +801,11 @@ test('a sample and a load move by their immediate offset (test_texture, d3d11.c)
 });
 
 test('an instruction with no translation is named, and nothing plausible is emitted', ()=>{
-    const translated = translate([{ opcode: 213, operands: [r(0), r(1), r(2), r(3)] }],
+    const translated = translate([{ opcode: OPCODE.ABORT, operands: [] }],
         { declarations: TEXTURE });
-    assert.deepEqual(translated.unsupported, ['msad']);
+    assert.deepEqual(translated.unsupported, ['abort']);
     const vs = translateShader(/** @type {any} */ (parseDxbc(passThroughVertexShader())));
-    assert.ok(linkProgram(vs, translated).unsupported.includes('msad'),
+    assert.ok(linkProgram(vs, translated).unsupported.includes('abort'),
         'and the pair carries the refusal');
 });
 
@@ -930,11 +933,13 @@ test('a pixel input at a register the vertex shader did not write is looked for 
     assert.match(linked.fragment, /v3 = bitcast<vec4<u32>>\(in.v3\);/);
 });
 
-test('a pixel input the vertex shader never writes is reported', ()=>{
+test('a pixel input the vertex shader never writes is zero, and named', ()=>{
     const vs = translateShader(/** @type {any} */ (parseDxbc(passThroughVertexShader())));
     const ps = translateShader(/** @type {any} */ (parseDxbc(colouredPixelShader())));
-    assert.deepEqual(linkProgram(vs, ps).unsupported,
-        ['pixel input COLOR0 has no vertex output']);
+    const without = linkProgram(vs, ps);
+    assert.deepEqual([without.unsupported, without.unwritten], [[], ['COLOR0']]);
+    assert.match(without.fragment, /var v1: vec4<u32> = vec4<u32>\(0u\);/);
+    assert.doesNotMatch(without.fragment, /v1 = /);
     // One the pixel shader declares and never reads needs none
     // (test_input_assembler, d3d11.c:19498).
     const unread = translateShader(/** @type {any} */ (parseDxbc(assemble({

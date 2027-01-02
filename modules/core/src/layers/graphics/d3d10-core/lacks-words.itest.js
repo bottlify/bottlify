@@ -37,7 +37,7 @@ const { VERTEX_BUFFER, CONSTANT_BUFFER, SHADER_RESOURCE, RENDER_TARGET,
 const { STAGING } = D3D10_USAGE;
 const UNORDERED = 0x80, READ = 0x20000;
 const { R8G8B8A8_UNORM, B8G8R8A8_UNORM, R32_UINT, R32_FLOAT,
-    R32_TYPELESS, R16_FLOAT, R16_UNORM, D32_FLOAT,
+    R32_TYPELESS, R16_FLOAT, R16_TYPELESS, R16_UNORM, D32_FLOAT,
     BC1_UNORM, R32G32B32A32_FLOAT } = DXGI_FORMAT;
 const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, SemanticIndex: 0,
     Format: R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: at * 16, InputSlotClass: 0,
@@ -186,7 +186,7 @@ const PROGRAMS = {
         world.texture(R8G8B8A8_UNORM, SHADER_RESOURCE), world.texture(R8G8B8A8_UNORM,
             RENDER_TARGET, { SampleDesc: { Count: 4, Quality: 0 } })),
     'a copy between a depth texture and another': world=>world.device.CopyResource(
-        world.texture(R32_TYPELESS, SHADER_RESOURCE), world.texture(R32_TYPELESS, DEPTH_STENCIL)),
+        world.texture(R16_TYPELESS, DEPTH_STENCIL), world.texture(R16_UNORM, SHADER_RESOURCE)),
     'a texture written through a view': world=>computed(world, B8G8R8A8_UNORM, RETURN_TYPE.FLOAT,
         storeUavTyped(u(0), lu(0, 0, 0, 0), lu(0, 0, 0, 0))),
 };

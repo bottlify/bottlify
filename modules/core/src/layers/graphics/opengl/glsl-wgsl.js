@@ -2750,10 +2750,10 @@ export function emitStage(program, which, options, given, partner){
             case 'equal':
             case 'notEqual': {
                 const op = /** @type {Record<string, string>} */ ({ lessThan: '<',
-                    lessThanEqual: '<=', greaterThan: '>', greaterThanEqual: '>=', equal: '==',
-                    notEqual: '!=' })[name];
+                    lessThanEqual: '<=', greaterThan: '>', greaterThanEqual: '>=',
+                    equal: '==', notEqual: '==' })[name];
                 const [a, b] = node.args.map((/** @type {any} */ x)=>expr(x, out));
-                return `(${a} ${op} ${b})`;
+                return name === 'notEqual' ? `(!(${a} == ${b}))` : `(${a} ${op} ${b})`;
             }
             case 'not':
                 return `(!${expr(node.args[0], out)})`;

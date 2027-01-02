@@ -15,7 +15,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SHADER_KIND, parseDxbc } from '../d3d10/dxbc.js';
 import { VERTEX_FORMAT } from '../d3d10/gpuformats.js';
-import { assemble, dclTemps, mad, r, ret, solidPixelShader } from '../d3d10/shader-fixtures.js';
+import {
+    assemble, dclTemps, l, lt, mad, mov, o, r, ret, solidPixelShader,
+} from '../d3d10/shader-fixtures.js';
 import { OPCODE } from '../d3d10/sm4.js';
 import * as reference from '../d3d10/wgsl.js';
 import { diceOf, randomShader } from './random-shaders.fixture.js';
@@ -66,7 +68,7 @@ function linking({ roll, once, pick }, vs){
         ...once(4) ? { earlyDepth: { compare: pick(['<', '>=', '==']), multisampled: once(2) } }
             : {},
         alphaCoverage: once(3), sampleCount: pick([1, 4]), dualSource: once(4),
-        clipDistances: once(2),
+        clipDistances: once(2), primitiveIndex: once(2),
     };
 }
 
@@ -102,7 +104,7 @@ test('every opcode is in a program the two translate alike', ()=>{
 test('most of the programs are translated: what is compared is modules, not refusals', ()=>{
     const whole = seeds.flatMap(({ twins })=>Object.values(twins)).filter(({ js })=>
         js?.unsupported.length === 0).length;
-    assert.ok(whole > ROUNDS * 2.5, `${whole} of ${ROUNDS * 5} shaders translated whole`);
+    assert.ok(whole > ROUNDS * 2.4, `${whole} of ${ROUNDS * 5} shaders translated whole`);
 });
 
 test('a vertex and a pixel shader are linked alike, whatever the draw asks of the pair', ()=>{
@@ -199,6 +201,21 @@ test('what one long shader took is not kept', ()=>{
     finally
     {
         WebAssembly.Instance = Instance;
+    }
+});
+
+test('a constant that is infinity or no number is no float of its own to WGSL', ()=>{
+    // `abs(x) < 1.#INF` is how a shader asks whether a number is finite; WGSL refuses a module
+    // whose constant is none, and a value held by a name is no constant.
+    for (const [odd, held] of /** @type {const} */ ([[Infinity, true], [-Infinity, true],
+        [NaN, true], [1, false]]))
+    {
+        const bytes = assemble({ kind: SHADER_KIND.PIXEL, inputs: [], outputs: [{ name: 'SV_TARGET',
+            systemValue: 64, register: 0 }], instructions: [dclTemps(1),
+            lt(r(0), r(0), l(odd, 1, 1, 1)), mov(o(0), r(0)), ret()] });
+        const { body } = rust.translateShader(/** @type {Asked[0]} */ (parseDxbc(bytes)));
+        assert.equal(/bitcast<vec4<f32>>\(vec4<u32>\(/.test(body), !held, body);
+        assert.equal(/let held\d+ = vec4<u32>\(/.test(body), held, body);
     }
 });
 

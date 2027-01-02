@@ -149,11 +149,12 @@ impl<'a> Writer<'a> {
             ExprKind::Index(object, index) => match self.named(object, out)? {
                 None => return Ok(None),
                 Some(Named::Instance(block, _, ty)) => {
-                    let (Some(known), Type::Array(made)) = (&index.constant, ty) else {
-                        return Err("an array of uniform blocks is indexed by a constant only"
-                            .into());
+                    let known = index.constant.as_ref().map(|known| known[0] as u32);
+                    let (Some(known), Type::Array(made)) = (known.or(self.picked), ty) else {
+                        return Err("an array of blocks is written through a variable index, or its \
+                            length asked for".into());
                     };
-                    Named::Instance(block, known[0] as u32, made.0.clone())
+                    Named::Instance(block, known, made.0.clone())
                 }
                 Some(Named::Spot(inner)) => Named::Spot(self.element(inner, index, out)?),
             },
@@ -180,7 +181,10 @@ impl<'a> Writer<'a> {
                     Some(plus) => format!("{plus} + "),
                     None => String::new(),
                 };
-                let index = self.expr(index, out)?;
+                let picked = self.picked.take();
+                let index = self.expr(index, out);
+                self.picked = picked;
+                let index = index?;
                 let code = format!("{before}u32({index}) * {stride}u");
                 (inner.at, Some(self.temp(out, &code, "u32")))
             }
@@ -311,8 +315,35 @@ impl<'a> Writer<'a> {
         Ok(format!("{}({})", self.type_of(&ty), joined(&parts)))
     }
 
+    /// The variable index an expression picks a block of an array with, and how many there are.
+    fn picks<'e>(&self, node: &'e Expr) -> Option<(&'e Expr, u32)> {
+        match &node.kind {
+            ExprKind::Field(object, _) => self.picks(object),
+            ExprKind::Index(object, index) => {
+                let ExprKind::Name(id) = object.kind else { return self.picks(object) };
+                let symbol = self.symbol(id);
+                let bound = matches!(symbol.storage, Storage::Uniform | Storage::Buffer);
+                let block = &self.shader.blocks[symbol.block.filter(|_| bound)?];
+                let Type::Array(made) = &symbol.ty else { return None };
+                let whole = block.instance.as_ref() == Some(&symbol.name);
+                (whole && index.constant.is_none()).then_some((&**index, made.1))
+            }
+            _ => None,
+        }
+    }
+
     /// An expression's value where it is one of a block's.
     pub fn from_block(&mut self, node: &Expr, out: &mut Lines) -> Written<Option<String>> {
+        if let (None, Some((index, count))) = (self.picked, self.picks(node)) {
+            // A block each, as a sampler is: the same read of every one (4.00 section 4.3.7).
+            let value = self.switched(index, count, &node.ty, out, &mut |w, k, inner| {
+                w.picked = Some(k);
+                let value = w.from_block(node, inner);
+                w.picked = None;
+                value?.ok_or("a block that is none".into())
+            });
+            return value.map(Some);
+        }
         match self.named(node, out)? {
             None => Ok(None),
             Some(Named::Spot(from)) => self.read_block(&from).map(Some),

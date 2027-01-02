@@ -87,7 +87,7 @@ function stateOf({ roll, once, pick }){
             DestBlendAlpha: pick(factors), BlendOpAlpha: pick(OPERATIONS),
             RenderTargetWriteMask: roll(16) })) },
         device: { dualSource: once(2), clips: once(2), float32Blending: once(2),
-            unclips: once(2) },
+            unclips: once(2), numbers: once(2) },
     };
 }
 

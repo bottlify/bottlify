@@ -136,6 +136,7 @@
   "OLEAUT32.dll!VarFormatNumber 7",
   "OLEAUT32.dll!VarFormatPercent 7",
   "PSAPI.DLL!EnumProcessModules 2",
+  "PSAPI.DLL!EnumProcessModulesEx 2",
   "RPCRT4.dll!IUnknown_QueryInterface_Proxy 3",
   "RPCRT4.dll!NdrComplexArrayUnmarshall 2",
   "RPCRT4.dll!NdrComplexStructUnmarshall 2",

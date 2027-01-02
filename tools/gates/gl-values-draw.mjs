@@ -15,6 +15,7 @@ import { openGl } from '/sandbox/gl-depth-draw.mjs';
 const SIDE = 8;
 const [TEXTURE_2D, FRAMEBUFFER, ARRAY_BUFFER, FLOAT, RGBA] =
     [0xde1, 0x8d40, 0x8892, 0x1406, 0x1908];
+const [TEXTURE_2D_ARRAY, UNIFORM_BUFFER] = [0x8c1a, 0x8a11];
 /** The pixel read, from the lower left: of neither middle nor diagonal. */
 const [X, Y] = [3, 5];
 /** What every uniform is given of its type, from the first on. */
@@ -77,6 +78,22 @@ async function begin(){
     call('glTexImage2D', TEXTURE_2D, 0, 0x8058, 4, 4, 0, RGBA, 0x1401, { bytes: Array.from(
         { length: 16 }, (_, k)=>[k % 4 * 40 + 20, (k >> 2) * 50 + 10, k % 4 * (k >> 2) * 15 + 5,
             255]).flat() });
+    // Layer k of an array is k tenths, and block k's numbers are ten times k and on.
+    for (let unit = 7; unit >= 0; unit--)
+    {
+        call('glActiveTexture', 0x84c0 + unit);
+        call('glBindTexture', TEXTURE_2D_ARRAY, 3);
+    }
+    call('glTexParameteri', TEXTURE_2D_ARRAY, 0x2801, 0x2600);
+    call('glTexImage3D', TEXTURE_2D_ARRAY, 0, 0x8814, 1, 1, 4, 0, RGBA, FLOAT,
+        floats([0, 1, 2, 3].flatMap(k=>[k / 10, 0, 0, 1])));
+    for (let k = 0; k < 3; k++)
+    {
+        call('glBindBuffer', UNIFORM_BUFFER, 2 + k);
+        call('glBufferData', UNIFORM_BUFFER, 64,
+            floats(Array.from({ length: 16 }, (_, at)=>k * 10 + at)), 0x88e4);
+        call('glBindBufferBase', UNIFORM_BUFFER, k, 2 + k);
+    }
     call('glClearColor', 0, 0, 0, 0);
     const error = call('glGetError');
     if (error)
@@ -120,6 +137,11 @@ async function drawn({ device, draw }, { name, vertex, fragment }){
         const view = new DataView(draw.answer().buffer);
         const [size, type] = [view.getInt32(4, true), view.getInt32(8, true)];
         const first = line(12);
+        if (first.startsWith('kept'))
+        {
+            // Left as its text has it.
+            continue;
+        }
         for (let element = 0; element < size; element++)
         {
             const place = call('glGetUniformLocation', id, { bytes: text(size > 1
