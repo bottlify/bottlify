@@ -202,6 +202,14 @@ const VERSIONS = [
     },
 ];
 
+/** @typedef {{ flags: number, usage: number, pool: number }} Kind  of a device and its buffer */
+/** @type {Kind} */
+const VIDEO = { flags: 0, usage: D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, pool: D3DPOOL_DEFAULT };
+/** What each lock of a program hands out: where, and what lies there. */
+const lockedBytes = (/** @type {(at: number, length: number) => Uint8Array} */ readMemory,
+    /** @type {number} */ at, /** @type {number} */ length)=>
+    `${at} ${readMemory(at, length).join()}`;
+
 /**
  * A device over the processor's memory, its buffer, and what each draw read:
  * the bytes of its vertices as the renderer would have them -- the buffer's
@@ -216,9 +224,9 @@ const VERSIONS = [
  * guest memory holds then, at the storage it was written in; what a draw
  * reaches still goes with the draw, as a recording sends a dynamic buffer's.
  *
- * @param {Version} version @param {boolean} [lent]
+ * @param {Version} version @param {boolean} [lent] @param {Kind} [kind]
  */
-function machine(version, lent = false){
+function machine(version, lent = false, { flags, usage, pool } = VIDEO){
     const host = createCorkHost({ memoryBudget: testAccount(),
         memorySize: 64 * 1024 * 1024, trapPort: 0xb077, entryVector: 0x7000,
         initialStack: STACK, engine: cork, cork: { sliceMs: Infinity },
@@ -264,12 +272,11 @@ function machine(version, lent = false){
         swapEffect: D3DSWAPEFFECT_DISCARD, backBufferCount: 1, backBufferWidth: 64,
         backBufferHeight: 64, backBufferFormat: D3DFMT_X8R8G8B8, enableAutoDepthStencil: true,
         autoDepthStencilFormat: D3DFMT_D24S8,
-    }, made, 0), D3D_OK);
+    }, made, flags), D3D_OK);
     const device = made.device;
     /** @type {{ buffer?: any }} */
     const out = {};
-    assert.equal(device.CreateVertexBuffer(LENGTH, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, FVF,
-        D3DPOOL_DEFAULT, out), D3D_OK);
+    assert.equal(device.CreateVertexBuffer(LENGTH, usage, FVF, pool, out), D3D_OK);
     const buffer = out.buffer;
     device.lendsMemory = lent;
 
@@ -417,10 +424,12 @@ const writeHeld = (writeMemory, at, step, draw, entry = ()=>{})=>{
 /**
  * Every call made on the device as it comes.
  *
- * @param {Version} version @param {Step[]} steps @param {boolean} [lent]
+ * @param {Version} version @param {Step[]} steps @param {boolean} [lent] @param {Kind} [kind]
  */
-function direct(version, steps, lent = false){
-    const { writeMemory, device, buffer, drained } = machine(version, lent);
+function direct(version, steps, lent = false, kind = VIDEO){
+    const { readMemory, writeMemory, device, buffer, drained } = machine(version, lent, kind);
+    /** @type {string[]} */
+    const locks = [];
     for (const step of steps)
     {
         if (step.kind === 'lock')
@@ -428,6 +437,7 @@ function direct(version, steps, lent = false){
             /** @type {{ pBits?: number }} */
             const locked = {};
             assert.equal(buffer.Lock(step.offset, step.length, locked, step.flags), D3D_OK);
+            locks.push(lockedBytes(readMemory, /** @type {number} */ (locked.pBits), step.length));
             writeHeld(writeMemory, /** @type {number} */ (locked.pBits), step, (start, count)=>
                 assert.equal(device.DrawPrimitive(D3DPT_TRIANGLELIST, start, count), D3D_OK));
             assert.equal(buffer.Unlock(), D3D_OK);
@@ -438,7 +448,7 @@ function direct(version, steps, lent = false){
                 D3D_OK);
         }
     }
-    return drained();
+    return Object.assign(drained(), { locks });
 }
 
 /**
@@ -448,11 +458,13 @@ function direct(version, steps, lent = false){
  * gives back the lock and says so in the block; a device call plays it all
  * and brings the block to the device after (`settledAfter`).
  *
- * @param {Version} version @param {Step[]} steps @param {boolean} [lent]
+ * @param {Version} version @param {Step[]} steps @param {boolean} [lent] @param {Kind} [kind]
  */
-function guest(version, steps, lent = false){
+function guest(version, steps, lent = false, kind = VIDEO){
+    /** @type {string[]} */
+    const locks = [];
     const { host, allocate, readMemory, writeMemory, readU32, device, buffer, drained } =
-        machine(version, lent);
+        machine(version, lent, kind);
     const shadow = createShadow({
         allocate, guest: portThrough(readMemory, writeMemory), device,
         commands: { take: records=>device.commands(records,
@@ -551,6 +563,7 @@ function guest(version, steps, lent = false){
             {
                 assert.equal(locked.hr, D3D_OK);
             }
+            locks.push(lockedBytes(readMemory, readU32(OUT), step.length));
             writeHeld(writeMemory, readU32(OUT), step, (start, triangles)=>{
                 const drawn = run(DRAW, DEVICE, [D3DPT_TRIANGLELIST, start, triangles]);
                 if ('trap' in drawn)
@@ -597,7 +610,8 @@ function guest(version, steps, lent = false){
     // A present, or any call at the end of the frame, plays what is left.
     shadow.sync();
     // And how many DISCARDs moved the buffer onto another storage of its own.
-    return Object.assign(drained(), { moves: shadow.diagnostics().moved.made });
+    return Object.assign(drained(), { locks,
+        moves: shadow.diagnostics().moved.made });
 }
 
 test('a draw reads the vertices its buffer held when the program made it, however the locks'
@@ -625,5 +639,43 @@ test('a draw reads the vertices its buffer held when the program made it, howeve
         // DISCARDs under draws moved the buffer onto storages of its own
         // (`d3d8/storages.js`), with what was lent of the one left claimed.
         assert.ok(moves > 40, `${version.name}: ${moves} moves`);
+    }
+});
+
+/** D3DCREATE and D3DUSAGE of vertices processed in software, and D3DPOOL. */
+const HARDWARE = 0x40, SOFTWARE = 0x20, MIXED = 0x80, SOFTWAREPROCESSING = 0x10, SYSTEMMEM = 2;
+test('a DISCARD hands the same place and bytes wherever the buffer is in the system\'s memory, and'
+    + ' another place only in the card\'s', ()=>{
+    for (const version of VERSIONS)
+    {
+        for (const flags of [HARDWARE, SOFTWARE, MIXED])
+        {
+            for (const processing of [0, SOFTWAREPROCESSING])
+            {
+                for (const pool of [D3DPOOL_DEFAULT, SYSTEMMEM])
+                {
+                    const kind = { flags, pool, usage: VIDEO.usage | processing };
+                    const label = `${version.name}, device 0x${flags.toString(16)}, usage 0x${
+                        kind.usage.toString(16)}, pool ${pool}`;
+                    const inMemory = pool === SYSTEMMEM || flags === SOFTWARE
+                        || flags === MIXED && processing !== 0;
+                    let moves = 0;
+                    for (let seed = 1; seed <= 6; seed++)
+                    {
+                        const steps = generate(seed, 200);
+                        const expected = direct(version, steps, false, kind);
+                        for (const lent of [false, true])
+                        {
+                            const actual = guest(version, steps, lent, kind);
+                            moves += actual.moves;
+                            assert.deepEqual([...actual], [...expected], `${label}: the draws`);
+                            inMemory && assert.deepEqual(actual.locks, expected.locks,
+                                `${label}: what the locks hand out`);
+                        }
+                    }
+                    assert.equal(moves > 0, !inMemory, `${label}: ${moves} moves`);
+                }
+            }
+        }
     }
 });

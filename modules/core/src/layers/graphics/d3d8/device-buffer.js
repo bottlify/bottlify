@@ -15,6 +15,8 @@ import { TURNED, forgetStrips, noStrips } from './drawn.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
 const DYNAMIC = 0x200;
+/** D3DUSAGE_SOFTWAREPROCESSING, and D3DCREATE_SOFTWARE_VERTEXPROCESSING and _MIXED_. */
+const SOFTWAREPROCESSING = 0x10, SOFTWARE = 0x20, MIXED = 0x80;
 
 /**
  * How many storages a dynamic buffer has at most: the one it is made with, and the spares a DISCARD
@@ -32,10 +34,11 @@ const MORE_BYTES = 32 << 20;
  * heap, `spare` answering 0 where that has no room for another storage; `counts` of the bytes a
  * pool holds more, or less; `refers`, the program's first reference to a buffer or its last
  * gone; `gone`, the last of all; `more`, the bytes of its storages beyond three; the format a
- * vertex buffer says it has; and whether one only bound is `reachable` by its pointer still.
+ * vertex buffer says it has; whether one only bound is `reachable` by its pointer still; and the
+ * device's D3DCREATE `flags`.
  *
  * @typedef {BufferServices & BufferHeap & BufferCounts
- *     & { vertexFormat: number, reachable: boolean, more: number }} BufferHome
+ *     & { vertexFormat: number, reachable: boolean, more: number, flags: number }} BufferHome
  */
 /**
  * @typedef {{ renderer: any,
@@ -233,6 +236,17 @@ export class DeviceBuffer {
     }
 
     /**
+     * Whether a DISCARD may hand out another place. Only the card's memory is traded so: a buffer
+     * in the system's (its pool, or vertices processed in software) stays where it is, what it
+     * held with it (Wine's d3d9ex test_pinned_buffers).
+     */
+    get moves(){
+        const { flags } = this.#home;
+        return (this.usage & DYNAMIC) !== 0 && this.pool === 0 && (flags & SOFTWARE) === 0
+            && ((flags & MIXED) === 0 || (this.usage & SOFTWAREPROCESSING) === 0);
+    }
+
+    /**
      * One storage more of its length for a dynamic buffer, once a DISCARD of it has come to the
      * host under draws the command ring held: what a driver does when a DISCARD meets a buffer
      * the GPU still reads is to hand out other memory, and the draws made before read what they
@@ -243,7 +257,7 @@ export class DeviceBuffer {
     AddStorage(){
         const home = this.#home;
         const more = this.storages.length >= STORAGES ? this.length : 0;
-        if ((this.usage & DYNAMIC) === 0 || more > 0 && (home.more + more > MORE_BYTES
+        if (!this.moves || more > 0 && (home.more + more > MORE_BYTES
             || this.storages.length >= Math.min(STORAGES_MOST,
                 Math.floor(SPARE_BYTES / this.length))))
         {
