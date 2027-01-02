@@ -3842,7 +3842,7 @@ process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
 **A376. OpenGL is drawn in Rust unless a GLSL program linked before the first draw has what it leaves
 undrawn. Temporary.** What that is, `opengl/left-by-rust.js` says: a SPIR-V shader, a geometry shader that
-chooses a layer, an image of one dimension and a few more (roadmap/opengl-rust-default.md). Where a run does
+chooses a layer, a capture after one and a few more (roadmap/opengl-rust-default.md). Where a run does
 not say (`graphics.rust`), who draws hangs on the programs linked by the time something has to reach
 the graphics worker: a draw, a present, an answer, 64 KB of calls. Until then the worker is not told of
 the root (`graphics/remote/channel.js` `opens`), so nothing waits on the choice.

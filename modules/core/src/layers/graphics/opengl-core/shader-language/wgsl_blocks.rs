@@ -435,7 +435,7 @@ impl<'a> Writer<'a> {
             };
             let shape = match image.texture.dim {
                 Dim::D3 => "3d",
-                Dim::D1 => "1d",
+                Dim::D1 if !self.options.apart && !image.texture.array => "1d",
                 dim if image.texture.array || dim == Dim::Cube => "2d_array",
                 _ => "2d",
             };

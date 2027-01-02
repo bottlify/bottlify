@@ -608,9 +608,9 @@ function bindWritten({ gl, store }){
  * @returns {() => void} what shows the level's layer in the window
  */
 function bindImage({ gl, texels }, of){
-    const { internal, numbers = '', depth = 0, solid = false, level = 0,
+    const { internal, numbers = '', depth = 0, solid = false, line = false, level = 0,
         layered = false, layer = 0, kept = false, hidden = false } = of;
-    const target = solid ? GL.TEXTURE_3D : depth ? TEX.TEXTURE_2D_ARRAY : GL.TEXTURE_2D;
+    const target = line ? depth ? 0x8c18 : 0x0de0 : solid ? GL.TEXTURE_3D : depth ? TEX.TEXTURE_2D_ARRAY : GL.TEXTURE_2D;
     const [own] = gl.glGenTextures(1);
     const side = SIDE << level;
     const [format, type] = [numbers ? RGBA_INTEGER : GL.RGBA,
@@ -628,19 +628,22 @@ function bindImage({ gl, texels }, of){
     for (let k = 0; k <= level; k++)
     {
         const wide = side >> k, deep = solid ? Math.max(1, depth >> k) : depth || 1;
-        const given = texels(Uint8Array.from({ length: wide * wide * deep * 4 },
+        const high = line ? 1 : wide;
+        const given = texels(Uint8Array.from({ length: wide * high * deep * 4 },
             (_, n)=>(n * 7 + k * 40) % 120));
-        depth ? gl.glTexImage3D(target, k, internal, wide, wide, deep, 0, format, type, given)
+        line && !depth ? gl.glTexImage1D(target, k, internal, wide, 0, format, type, given)
+            : line ? gl.glTexImage2D(target, k, internal, wide, depth, 0, format, type, given)
+            : depth ? gl.glTexImage3D(target, k, internal, wide, wide, deep, 0, format, type, given)
             : kept ? gl.glTexSubImage2D(target, k, 0, 0, wide, wide, format, type, given)
                 : gl.glTexImage2D(target, k, internal, wide, wide, 0, format, type, given);
     }
     const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
         fragment: `#version 130
-            uniform ${numbers}sampler${solid ? '3D' : depth ? '2DArray' : '2D'} of;
+            uniform ${numbers}sampler${solid ? '3D' : `${line ? 1 : 2}D${depth ? 'Array' : ''}`} of;
             uniform int layer; void main() {
-            ivec2 at = ivec2(gl_FragCoord.xy);
+            ${line ? 'int at = int(gl_FragCoord.x)' : 'ivec2 at = ivec2(gl_FragCoord.xy)'};
             gl_FragColor = ${numbers ? 'vec4' : ''}(texelFetch(of, ${depth
-    ? 'ivec3(at, layer)' : 'at'}, ${level}))${numbers ? ' / 127.0' : ''}; }` });
+    ? `ivec${line ? 2 : 3}(at, layer)` : 'at'}, ${level}))${numbers ? ' / 127.0' : ''}; }` });
     const show = ()=>{
         gl.glDisable(GL.DEPTH_TEST);
         gl.glUseProgram(shows);
@@ -663,7 +666,7 @@ function bindImage({ gl, texels }, of){
 }
 
 /**
- * @typedef {{ internal: number, numbers?: '' | 'i' | 'u', depth?: number, solid?: boolean,
+ * @typedef {{ internal: number, numbers?: '' | 'i' | 'u', depth?: number, solid?: boolean, line?: boolean,
  *     level?: number, layered?: boolean, layer?: number, kept?: boolean, hidden?: boolean
  *     }} ImageCase  `kept`: by glTexStorage2D; `hidden`: the case's own colours are looked at;
  *     `layer`: the one bound, or shown where all are

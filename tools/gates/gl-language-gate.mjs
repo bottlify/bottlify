@@ -313,6 +313,9 @@ function imageCases(){
     const byPlace = (x, y)=>[x * 255 / 16, y * 255 / 16, 63.75, 255];
     /** @type {Shown} */
     const inAll = x=>[191.25, x * 255 / 16, 127.5, 255];
+    const row = 'vec4(0.75, float(at.x) / 16.0, 0.5, 1.0)';
+    /** @type {Shown} */
+    const line = x=>[191.25, x * 255 / 16, 127.5, 255];
     /** What the texture was given. @type {Shown} */
     const given = (x, y)=>[0, 1, 2, 3].map(k=>((y * 16 + x) * 4 + k) * 7 % 120);
     const plain = 'rgba8) writeonly uniform image2D', internal = 0x8058;
@@ -347,6 +350,21 @@ function imageCases(){
             { internal, depth: 4, layer: 2, layered: true }, inAll],
         ['a volume', 'rgba8) writeonly uniform image3D', all,
             { internal, depth: 4, solid: true, layer: 2, layered: true }, inAll],
+        ['a line', 'rgba8) writeonly uniform image1D', `imageStore(own, at.x, ${row});`,
+            { internal, line: true }, line],
+        ['a level of a line', 'rgba8) writeonly uniform image1D', `imageStore(own, at.x, ${row});`,
+            { internal, line: true, level: 1 }, line],
+        ['a line, read', 'rgba8) readonly uniform image1D',
+            'gl_FragColor = imageLoad(own, at.x).bgra + vec4(imageSize(own) / 64.0, 0, 0, 0);',
+            { internal, line: true, hidden: true }, x=>{
+                const [r, g, b, a] = given(x, 0);
+                return [b + 63.75, g, r, a];
+            }],
+        ['every row', 'rgba8) writeonly uniform image1DArray',
+            `imageStore(own, ivec2(at.x, 2), ${row});`,
+            { internal, line: true, depth: 4, layer: 2, layered: true }, line],
+        ['a row of several', 'rgba8) writeonly uniform image1D', `imageStore(own, at.x, ${row});`,
+            { internal, line: true, depth: 4, layer: 3 }, line],
         ['its size', plain,
             'gl_FragColor = vec4(vec2(imageSize(own)) / 64.0, at.x / 16, 1.0);',
             { internal, hidden: true }, ()=>[63.75, 63.75, 0, 255]],

@@ -55,13 +55,6 @@ export function leftByRust(linked, spirv = false){
     {
         return 'a geometry shader that chooses a layer or a viewport';
     }
-    for (const { type } of linked.images ?? [])
-    {
-        if (type.dim === '1D')
-        {
-            return 'an image of one dimension';
-        }
-    }
     let bytes = 16 * linked.storeWords;
     for (const { size } of linked.blocks)
     {

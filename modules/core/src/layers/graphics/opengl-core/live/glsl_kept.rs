@@ -81,7 +81,6 @@ impl Kept {
                 return Err(format!("an image of {name} is both read and written"));
             }
             let view = match image.texture.dim {
-                Dim::D1 => return Err("it has an image of one dimension".into()),
                 Dim::D3 => SOLID,
                 Dim::Cube => LAYERS,
                 _ if image.texture.array => LAYERS,
@@ -254,7 +253,7 @@ pub unsafe fn bind_kept(s: &mut State, pipe: usize) {
         let why = if packet.iter().any(|other| meet(other, &entry)) {
             Some("a shader writes the same part of a buffer or an image through two bindings")
         } else if is_image(word) && key != 0
-            && ((s[PIPE + 7] & raster::COMPUTES == 0 && framebuffer::drawn_into(s, (key & 0x3fff) as usize))
+            && ((s[PIPE + 7] & raster::COMPUTES == 0 && framebuffer::drawn_into(s, texture::owner(key)))
                 || (writes(word) && s[SAMPLED..SAMPLED + shader::TEXTURES].contains(&key)))
         {
             Some("a shader stores into an image that is drawn into or sampled by the same draw")

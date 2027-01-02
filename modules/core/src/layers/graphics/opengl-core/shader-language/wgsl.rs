@@ -50,7 +50,8 @@ pub struct Options<'a> {
     pub blocks: &'a str,
     pub storage: Memory<'a>,
     /// Whether the storage blocks in their buffers, the images and the counters are a second bind
-    /// group, each block said to be only read where it is; else they are as JavaScript's.
+    /// group, each block said to be only read where it is, and an image of one dimension is held a
+    /// texel high; else they are as JavaScript's.
     pub apart: bool,
     /// The swizzle of the texture a sampler reads, of `rgba01`, where it has one.
     pub swizzle: &'a dyn Fn(usize) -> Option<[u8; 4]>,
