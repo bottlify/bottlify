@@ -30,6 +30,7 @@ const WM_SIZE = 0x05;
 const SIZE_MINIMIZED = 1;
 const SM_CXMIN = [28];
 const SM_CYMIN = [29];
+const WM_PAINT = 0x0f;
 const WM_CLOSE = 0x10;
 const WM_NCDESTROY = 0x82;
 const CLASS = 'ActiveMovie Window';
@@ -51,8 +52,9 @@ const NO_CURSOR = [0];
  * Closing the film hides its window but leaves it with the renderer for the next run.
  * @param {import('./filter.js').FilterHost} host
  * @param {(filter: Filter) => Promise<void>} closed
+ * @param {(filter: Filter) => Promise<void> | null} paint  its picture, or null where it has none
  */
-export function rendererWindows(host, closed){
+export function rendererWindows(host, closed, paint){
     const { guest } = host;
     const rectLayout = RECT.at(guest.pointerSize);
     /** @type {Map<number, Filter>} */
@@ -89,6 +91,11 @@ export function rendererWindows(host, closed){
         if (filter && message.message === WM_CLOSE)
         {
             return close(hwnd, filter);
+        }
+        const painted = filter && message.message === WM_PAINT ? paint(filter) : null;
+        if (painted)
+        {
+            return painted.then(()=>0);
         }
         if (filter && message.message === WM_NCDESTROY)
         {

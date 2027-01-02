@@ -18,6 +18,7 @@ import {
 } from './controls.js';
 import { videoWindow, windowControls } from './video-window.js';
 import { rendererWindows } from './overlay.js';
+import { canvas, createPainter } from './painting.js';
 import { basicVideo, connectVideo, currentImage, videoControls } from './video.js';
 import { describe, passedOn } from '../common/com-interface.js';
 import { partsOf } from '../../../system/signature.js';
@@ -48,6 +49,9 @@ const IS_PREROLL = 9;
 const GET_TIME = 5;
 const CLOCK_TIME = 3;
 const TICKS_PER_MS = 10_000;
+const VFW_S_NO_STOP_TIME = 0x00040270;
+/** A film always late is seen so often. */
+const SEEN_EVERY_MS = 200;
 const E_OUTOFMEMORY = 0x8007000e | 0;
 /** IMediaEventSink::Notify's slot. */
 const NOTIFY = 3;
@@ -127,15 +131,17 @@ export function createRenderers(base, host, passThru, clock){
         }
     };
 
-    /**
-     * @typedef {import('./controls.js').Playback & {
+    /** When its sample is shown, and what it is drawn with. `shownAt` is the last one's by the
+     * timers' clock, and `due` what each timer calls.
+     * @typedef {{ stamp: number[], start: number | null, end: number, shownAt: number,
+     *     canvas: import('./painting.js').Canvas, due: (() => void) | null,
+     *     showing: { cancel: () => void } | null }} Showing */
+    /** @typedef {import('./controls.js').Playback & Showing & {
      *     needsFrame: boolean, primed: boolean, told: boolean, waiting: (() => void)[],
-     *     window: Record<string, number>, stamp: number[], end: number,
-     *     completion: { cancel: () => void } | null,
+     *     window: Record<string, number>, completion: { cancel: () => void } | null,
      *     aborted: boolean, hwnd: number, destroyed: boolean, opening: Promise<void> | null,
      *     drawn: number, dropped: number, clock: number, video: ReturnType<typeof videoControls>
-     * }} RendererState
-     */
+     * }} RendererState */
 
     /** @param {import('./filter.js').Filter} filter @returns {RendererState} */
     const stateOf = filter=>filter.state2;
@@ -143,6 +149,8 @@ export function createRenderers(base, host, passThru, clock){
     /** Lets every held Receive return. @param {RendererState} state */
     const releaseHeld = state=>{
         state.video.frame = 0;
+        state.showing?.cancel();
+        state.showing = null;
         wakeFilter(state.held);
     };
     /** Wakes every GetState waiting. @param {RendererState} state */
@@ -163,10 +171,15 @@ export function createRenderers(base, host, passThru, clock){
         state.generation++;
         releaseHeld(state);
         await notify(filter, EC_USERABORT);
+    }, filter=>{
+        const { canvas: own, video, hwnd } = stateOf(filter);
+        return video.frame && own.info ? painter.repaint(own, video, hwnd) : null;
     });
+    const painter = createPainter(host);
 
     /**
-     * A sample's stop time belongs to its segment, including while paused.
+     * When a sample is shown, where it says, and its stop time, which belongs to its segment,
+     * including while paused.
      * @param {RendererState} state @param {number} sample @param {any} thread
      */
     const timestamp = async(state, sample, thread)=>{
@@ -184,6 +197,8 @@ export function createRenderers(base, host, passThru, clock){
             const hr = await host.callGuest(guest.method(sample, GET_TIME), stamp, thread);
             if (generation === state.generation)
             {
+                state.start = hr === S_OK || hr === VFW_S_NO_STOP_TIME
+                    ? Number(guest.i64(scratch)) : null;
                 state.end = hr === S_OK ? Number(guest.i64(scratch + 8)) : 0;
             }
             return S_OK;
@@ -193,6 +208,66 @@ export function createRenderers(base, host, passThru, clock){
             stamp[0] = stamp[1] = stamp[2] = 0;
             host.free(scratch);
         }
+    };
+
+    /** The time of a filter's clock, null where it has none to say.
+     * @param {import('./filter.js').Filter} filter @param {any} thread */
+    const timeOf = async(filter, thread)=>{
+        const scratch = host.allocate(8);
+        if (!scratch)
+        {
+            return null;
+        }
+        const { stamp } = stateOf(filter);
+        try
+        {
+            stamp[0] = filter.clock;
+            stamp[1] = scratch;
+            const hr = await host.callGuest(guest.method(filter.clock, CLOCK_TIME), stamp, thread);
+            return (hr | 0) < 0 ? null : Number(guest.i64(scratch));
+        }
+        finally
+        {
+            stamp[0] = stamp[1] = 0;
+            host.free(scratch);
+        }
+    };
+
+    /**
+     * A running film's frame waits for its time. One whose time has gone by is passed over, so
+     * that a slow machine does not fall behind, but for one now and then: a film always late
+     * is still seen.
+     *
+     * @param {import('./filter.js').Filter} filter @param {any} thread
+     * @returns {Promise<boolean>} whether it is to be drawn
+     */
+    const whenDue = async(filter, thread)=>{
+        const state = stateOf(filter);
+        if (!clock || !filter.clock || state.start === null || filter.state !== base.STATE_RUNNING)
+        {
+            return true;
+        }
+        const now = await timeOf(filter, thread);
+        if (now === null || filter.state !== base.STATE_RUNNING)
+        {
+            return true;
+        }
+        const due = filter.start + state.start;
+        if (state.end > state.start && now >= filter.start + state.end
+            && clock.now() - state.shownAt < SEEN_EVERY_MS)
+        {
+            return false;
+        }
+        if (due > now)
+        {
+            state.showing = clock.at(clock.now() + Math.ceil((due - now) / TICKS_PER_MS), 0,
+                state.due ??= ()=>{
+                    state.showing = null;
+                    wakeFilter(state.held);
+                });
+            await waitForFilter(state.held, 0xffffffff);
+        }
+        return true;
     };
 
     /** @param {RendererState} state */
@@ -306,6 +381,13 @@ export function createRenderers(base, host, passThru, clock){
         if (from === base.STATE_RUNNING && state.needsFrame)
         {
             state.primed = filter.pins[0].ended;
+            if (state.showing)
+            {
+                // One waiting for its time is the frame the film stands at.
+                state.showing.cancel();
+                state.showing = null;
+                wakeFilter(state.held);
+            }
         }
         return !connected(filter) || state.primed ? S_OK : S_FALSE;
     };
@@ -382,7 +464,8 @@ export function createRenderers(base, host, passThru, clock){
         state: ()=>/** @type {RendererState} */ ({ primed: false, told: false,
             needsFrame: !!spec.video, window: windowControls(),
             aborted: false, hwnd: 0, destroyed: false, opening: null,
-            end: 0, completion: null, stamp: [0, 0, 0],
+            start: null, end: 0, canvas: canvas(), shownAt: -Infinity, showing: null, due: null,
+            completion: null, stamp: [0, 0, 0],
             held: [], waiting: [], drawn: 0, dropped: 0, clock: 0, audio: audioControls(),
             address: 0, length: 0, video: videoControls(),
             generation: 0, pointer: [0, 0], self: [0] }),
@@ -391,6 +474,7 @@ export function createRenderers(base, host, passThru, clock){
             const state = stateOf(filter);
             cancelEnd(state);
             windows.destroy(filter);
+            painter.disconnect(state.canvas);
             releaseHeld(state);
             wake(state);
             if (state.clock !== 0)
@@ -422,6 +506,10 @@ export function createRenderers(base, host, passThru, clock){
                 }
                 state.window.Width = state.video.width;
                 state.window.Height = state.video.height;
+                if (!painter.connect(state.canvas, state.video))
+                {
+                    return E_OUTOFMEMORY;
+                }
                 return host.windows ? windows.connect(pin.filter) : S_OK;
             },
             disconnected: pin=>{
@@ -429,6 +517,7 @@ export function createRenderers(base, host, passThru, clock){
                 state.generation++;
                 cancelEnd(state);
                 state.end = 0;
+                painter.disconnect(state.canvas);
                 state.video.header = null;
                 state.video.rgb = null;
                 state.video.clientWidth = state.video.clientHeight = 0;
@@ -487,6 +576,27 @@ export function createRenderers(base, host, passThru, clock){
                         const preroll = await host.callGuest(guest.method(sample, IS_PREROLL),
                             state.self, thread);
                         if (preroll === S_OK || generation !== state.generation)
+                        {
+                            return S_OK;
+                        }
+                    }
+                    if (spec.video)
+                    {
+                        const seen = await whenDue(owner, thread);
+                        if (generation !== state.generation)
+                        {
+                            return S_OK;
+                        }
+                        if (!seen)
+                        {
+                            state.dropped++;
+                            return S_OK;
+                        }
+                        await painter.draw(state.canvas, state.video, state.hwnd);
+                        state.shownAt = clock?.now() ?? 0;
+                        state.primed = true;
+                        wake(state);
+                        if (generation !== state.generation)
                         {
                             return S_OK;
                         }

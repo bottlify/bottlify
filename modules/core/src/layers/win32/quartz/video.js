@@ -10,9 +10,9 @@ import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
 import { imageSize } from '../mfplat/formats.js';
 import { dispatch } from './automation.js';
 import { colorAt, rgbLayout } from './colorspace.js';
+import { KINDS } from './yuv.js';
 import { IBASIC_VIDEO2_SLOTS, IID_IBASIC_VIDEO, IID_IBASIC_VIDEO2 } from './interfaces.js';
 
-const I420 = '{30323449-0000-0010-8000-00AA00389B71}';
 const S_OK = 0;
 const S_FALSE = 1;
 const E_POINTER = 0x80004003;
@@ -32,6 +32,7 @@ export function videoControls(width = 0, height = 0){
     return { width, height, source: [0, 0, 0, 0], destination: [0, 0, 0, 0],
         clientWidth: 0, clientHeight: 0,
         seconds: 0, bitRate: 0, errorRate: 0, frame: 0, bytes: 0,
+        yuv: /** @type {number | null} */ (null),
         rgb: /** @type {import('./colorspace.js').Layout | null} */ (null),
         header: /** @type {Uint8Array | null} */ (null) };
 }
@@ -47,10 +48,12 @@ export function connectVideo(video, type){
     const layout = rgbLayout(type, true);
     const width = view.getInt32(V.bmiHeader + B.biWidth, true);
     const height = Math.abs(view.getInt32(V.bmiHeader + B.biHeight, true));
-    // The AVI splitter can deliver raw Y, U and V planes without an RGB converter.
-    const planar = type.sub === I420 && view.getUint32(V.bmiHeader + B.biCompression, true)
-        === 0x30323449 && !(width % 2 || height % 2);
-    const bytes = planar ? imageSize(type.sub, width, height)
+    // A splitter or a codec can deliver luma and colour differences with no converter between,
+    // the subtype's first four bytes being the bitmap's compression.
+    const yuv = view.getUint32(V.bmiHeader + B.biCompression, true)
+        === parseInt(type.sub.slice(1, 9), 16) && !(width % 2 || height % 2)
+        ? KINDS[type.sub] ?? null : null;
+    const bytes = yuv !== null ? imageSize(type.sub, width, height)
         : layout && layout.stride * height;
     if (width <= 0 || !bytes || bytes > 0x7fffffff - header.length)
     {
@@ -64,6 +67,7 @@ export function connectVideo(video, type){
     video.bitRate = view.getUint32(V.dwBitRate, true);
     video.errorRate = view.getUint32(V.dwBitErrorRate, true);
     video.rgb = layout;
+    video.yuv = yuv;
     video.header = header;
     video.bytes = bytes;
     return S_OK;

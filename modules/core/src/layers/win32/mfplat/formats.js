@@ -102,7 +102,7 @@ export function mulDiv(a, b, c, d){
 const FOURCC_TAIL = '-0000-0010-8000-00AA00389B71}';
 
 /** @param {string} code @returns {string} */
-const fourcc = code=>`{${[...code].map(c=>c.charCodeAt(0)).reverse()
+export const fourcc = code=>`{${[...code].map(c=>c.charCodeAt(0)).reverse()
     .map(byte=>byte.toString(16).padStart(2, '0')).join('').toUpperCase()}${FOURCC_TAIL}`;
 /** @param {number} format @returns {string} */
 const d3dFormat = format=>`{${format.toString(16).padStart(8, '0').toUpperCase()}${FOURCC_TAIL}`;

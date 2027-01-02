@@ -2077,6 +2077,10 @@ export function createWin32Module(){
                             void libraries['USER32.dll'];
                             return videoWindows;
                         },
+                        pinned: {
+                            place: (address, length)=>memory.pinnedRun(address, length, 'video'),
+                            free: (address, length)=>memory.unpinRun(address, length, 'video'),
+                        },
                         openOutput: config?.openOutput,
                         output: config?.output,
                         divergence: config?.divergence,
@@ -6634,6 +6638,7 @@ export function createWin32Module(){
                         videoWindows = {
                             controls: controlHost, register,
                             user: (name, args)=>libraries['USER32.dll'][name].handler(args),
+                            gdi: (name, args)=>libraries['GDI32.dll'][name].handler(args),
                         };
                         controlKit = { controlHost, toolkit };
                         /**

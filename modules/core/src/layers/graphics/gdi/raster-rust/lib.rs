@@ -647,6 +647,13 @@ impl Axis {
         self.to = self.to.min(high);
     }
 
+    // Every sample is of the source's own pixels, and `Steps` can take them.
+    #[inline(always)]
+    fn inside(self) -> bool {
+        Steps::small(self) && self.first == self.src_start
+            && self.past == self.src_start + self.source_extent
+    }
+
     #[inline(always)]
     fn sample(self, at: i64) -> (i64, i64) {
         let offset = at - self.dest_start;
@@ -6991,8 +6998,21 @@ impl Call {
             else if g.dib_mode == BI_BITFIELDS { g.dib_red | g.dib_green | g.dib_blue }
             else if depth == 16 { 0x7fff } else { 0xffffff };
         let own = sw == w && sh == h && sw > 0 && sh > 0 && self.mode != HALFTONE;
+        // A picture of whole colours on a 32-bit surface, each pixel one of the source's.
+        let plain = self.rop == COPY && !rle && g.dib_mode == BI_RGB && matches!(depth, 24 | 32)
+            && dst.format == 32 && g.dest_masks.custom == 0 && (own || self.mode == COLOR_ON_COLOR)
+            && horizontal.inside() && vertical.inside();
         for k in 0..self.piece_count() {
             let (l, t, r, b) = self.clip_piece(k);
+            if plain {
+                let mut across = horizontal;
+                across.clip(l, r);
+                let mut down = vertical;
+                down.clip(t, b);
+                self.picture_rows(bits as usize + g.dib_offset as usize, pitch as usize, across,
+                    down);
+                continue;
+            }
             let mut solid = None;
             for j in vertical.from.max(t)..vertical.to.min(b) {
                 let (y0, y1) = vertical.sample(j);
@@ -7026,6 +7046,52 @@ impl Call {
         }
         self.answer(answer)
     }
+
+    // The rows of `stretch_dib` where nothing is mixed. A picture made taller has rows alike one
+    // after another, and those are copied.
+    #[inline(always)]
+    unsafe fn picture_rows(&self, bits: usize, pitch: usize, across: Axis, down: Axis) {
+        if across.from >= across.to { return; }
+        let image = &self.src;
+        let n = (across.to - across.from) as usize;
+        let wide = image.format == 32;
+        let even = across.extent == across.source_extent && !across.mirrored;
+        let mut last = (-1, 0);
+        for j in down.from..down.to {
+            let y = down.sample(j).0;
+            let to = self.dest.row(j) + across.from as usize * 4;
+            if y == last.0 {
+                copy(last.1 as *const u8, to as *mut u8, n * 4);
+                continue;
+            }
+            last = (y, to);
+            let scan = if image.rows < 0 { y } else { image.rows as i64 - 1 - y };
+            let from = bits + scan as usize * pitch;
+            let mut steps = Steps::new(across);
+            let out = to as *mut u32;
+            if even && wide {
+                copy((from + steps.low as usize * 4) as *const u8, to as *mut u8, n * 4);
+            } else if even {
+                let first = (from + steps.low as usize * 3) as *const u8;
+                for i in 0..n {
+                    write_unaligned(out.add(i), colour(first.add(i * 3)));
+                }
+            } else {
+                for i in 0..n {
+                    let x = steps.next().0 as usize;
+                    let word = if wide {
+                        read_unaligned((from + x * 4) as *const u32)
+                    } else { colour((from + x * 3) as *const u8) };
+                    write_unaligned(out.add(i), word);
+                }
+            }
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn colour(at: *const u8) -> u32 {
+    read_unaligned(at as *const u16) as u32 | (*at.add(2) as u32) << 16
 }
 
 impl Call {

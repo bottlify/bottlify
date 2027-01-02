@@ -358,6 +358,10 @@ sequenceDiagram
   stays 32 bits. IBasicAudio and IBasicVideo also publish dispatch
   types through oleaut32. Name lookup and Invoke use the same description as the returned
   ITypeInfo, which holds a reference to its containing library until Release.
+  The video renderer draws each sample on its window by GDI's StretchDIBits (`quartz/painting.js`),
+  at the time the sample says by the graph's clock; one whose time has gone by is passed over, but
+  for one every 200 ms. A paused film's window redraws the sample the renderer holds. YV12, I420,
+  NV12, YUY2 and UYVY are made RGB in Rust (`quartz/yuv-rust`) by BT.601.
   The graph and the video renderer share IBasicVideo and IBasicVideo2.
   The renderer reads size, frame time and bit rates from the connected
   VIDEOINFOHEADER. The bitmap depth determines the stride even if the

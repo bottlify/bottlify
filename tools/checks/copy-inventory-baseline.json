@@ -1890,6 +1890,9 @@
    "guest -> host, string": 8,
    "host -> guest (writeMemory)": 2
   },
+  "src/layers/win32/quartz/painting.js": {
+   "guest -> supplied destination": 1
+  },
   "src/layers/win32/quartz/splitters.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 2,

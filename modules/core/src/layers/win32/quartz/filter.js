@@ -190,13 +190,14 @@ const EMPTY_FORMAT = new Uint8Array(0);
  *     SysFreeString: {handler: (args: number[]) => void}}} Strings
  */
 
+/** @typedef {(name: string, args: number[]) => number | Promise<number>} Calls  an API by name */
 /**
  * @typedef {Object} Windows
  * @property {Pick<import('../user32/controls.js').ControlHost,
  *     'popup' | 'show' | 'destroy' | 'defWindowProc'> & Partial<Pick<
  *     import('../user32/controls.js').ControlHost, 'move' | 'place' | 'live' | 'send' | 'post'
  *     | 'shown'>>} controls
- * @property {(name: string, args: number[]) => number | Promise<number>} [user]
+ * @property {Calls} [user] @property {Calls} [gdi]
  * @property {(definition: { name: string,
  *     procedure: import('../user32/controls.js').ControlProcedure }) => void} register
  */
@@ -204,6 +205,10 @@ const EMPTY_FORMAT = new Uint8Array(0);
 /**
  * @typedef {Object} FilterHost
  * @property {() => Windows | null} [windows]
+ * @property {{ place: (address: number, length: number) => number,
+ *     free: (address: number, length: number) => void }} [pinned]
+ *           Where a span of the program's lies whole in the run's memory, which stays there
+ *           until it is freed, or -1.
  * @property {() => Strings | Promise<Strings>} [strings]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Task memory, CoTaskMemFree's.

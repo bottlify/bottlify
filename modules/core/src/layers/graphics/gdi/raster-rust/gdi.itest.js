@@ -456,6 +456,54 @@ function dibs(side, pick){
     }
 }
 
+/** Pictures of whole colours put on a 32-bit surface at any size and place, clipped and turned
+ * about: rows of them have a way of their own. @param {Side} side @param {Pick} pick */
+function pictureDibs(side, pick){
+    const { f, data } = side;
+    let drawn = 0;
+    for (let i = 0; i < 400; i++)
+    {
+        seed(side, pick);
+        const bitCount = i % 2 ? 24 : 32;
+        const [width, rows] = [3 + pick(9), 2 + pick(6)];
+        const height = pick(2) ? rows : -rows;
+        const length = dibPitch(width, bitCount) * rows;
+        const [srcWidth, srcHeight] = [1 + pick(width), 1 + pick(rows)];
+        const [xSrc, ySrc] = [pick(width - srcWidth + 1), pick(rows - srcHeight + 1)];
+        const turned = (/** @type {number} */ n)=>(pick(6) ? n : -n);
+        const even = i % 3 === 0;
+        const destWidth = turned(even ? srcWidth : 1 + pick(20));
+        const destHeight = turned(even ? srcHeight : 1 + pick(16));
+        const [xDest, yDest] = [pick(W + 8) - 4, pick(H + 8) - 4];
+        const mode = pick(3) ? 3 : 1 + pick(4);
+        const header = { size: 40, width, height, planes: 1, bitCount, compression: 0,
+            sizeImage: length, xPelsPerMeter: 0, yPelsPerMeter: 0, clrUsed: 0 };
+        begin(side, 'STRETCH_DIBITS', { x: xDest, y: yDest, width: destWidth, height: destHeight,
+            src_x: xSrc, src_y: ySrc, src_width: srcWidth, src_height: srcHeight, rop: SRCCOPY,
+            mode, dib_size: length });
+        const at = data.byteOffset + IN;
+        set(side, { id: 2, columns: width, rows: height, format: bitCount, bytes: length,
+            ready: 1, lo: at >>> 0, hi: Math.floor(at / HIGH) }, f.src);
+        clip(side);
+        const expected = data.slice();
+        const dest = createSurface({ width: W, height: H, bytes: expected, offset: OUT,
+            pitch: 65, topDown: pick(2) === 0 });
+        bitmap(side, f.dest, dest, OUT);
+        const image = { bits: expected.subarray(IN, IN + length), header, colors: [] };
+        const answer = Math.max(...PIECES.map(piece=>stretchDIBits({ dest, clip: piece, image,
+            xDest, yDest, destWidth, destHeight, xSrc, ySrc, srcWidth, srcHeight, mode,
+            rop: SRCCOPY })));
+        if (expected.every((value, n)=>value === data[n]))
+        {
+            continue;
+        }
+        drawn++;
+        compare(side, 1, expected, `picture ${i}: ${bitCount}, ${[xDest, yDest, destWidth,
+            destHeight, xSrc, ySrc, srcWidth, srcHeight, mode, height]}`, { value: answer });
+    }
+    assert.ok(drawn > 200, `${drawn} pictures were in sight`);
+}
+
 /** @param {Side} side */
 function aliasedStretch(side){
     const { f, data, raster, word } = side;
@@ -1718,6 +1766,7 @@ for (const wide of [false, true])
             blits(side, pick);
             glyphs(side, pick);
             dibs(side, pick);
+            pictureDibs(side, pick);
             exchange(side, pick);
             pictures(side, pick);
             patterns(side, pick);
