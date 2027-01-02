@@ -43,7 +43,7 @@ import { glRun } from '../src/layers/graphics/opengl/run.fixture.js';
 import { roomy } from '../src/layers/cache/testing.fixture.js';
 
 /** Of a pipeline's table: where its textures, and the count of its vec4s, lie (shader.rs). */
-const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [2560, 2576, 2597];
+const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [2560, 2576, 2598];
 const url = new URL('../src/layers/graphics/opengl-core/live/renderer.wasm', import.meta.url);
 const module = new WebAssembly.Module(readFileSync(url));
 /** How many commands were played, negative where one of them was left out. */

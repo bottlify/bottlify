@@ -963,7 +963,7 @@ function pageRunner(){
             return { error: 'no WebGPU device' };
         }
         const { drawBoth } = await import('/sandbox/gl-language-draw.mjs');
-        return { results: await drawBoth(device, cases) };
+        return drawBoth(device, cases);
     };
 }
 /* c8 ignore stop */
@@ -1019,6 +1019,8 @@ async function main(){
         }
     }
     let failed = 0;
+    /** Shaders made again of their names (`named-text.fixture.js`), and those with none. */
+    const made = { named: 0, unnamed: 0, longest: 0 };
     await onGatePage([pageRunner], async call=>{
         for (const [set, cases] of Object.entries(sets))
         {
@@ -1029,7 +1031,10 @@ async function main(){
             for (let first = 0; first < cases.length; first += 50)
             {
                 const some = cases.slice(first, first + 50);
-                const { results } = sound(await call('languageRun', some));
+                const { results, named } = sound(await call('languageRun', some));
+                made.named += named.named;
+                made.unnamed += named.unnamed;
+                made.longest = Math.max(made.longest, named.longest);
                 some.forEach((c, k)=>{
                     const [js, rust] = c.expected ? [{ linked: true, pixels: c.expected,
                         said: [], refused: null, error: 0 }, ...results[k].slice(1)] : results[k];
@@ -1109,7 +1114,9 @@ async function main(){
             }
         }
     });
-    process.exitCode = failed === 0 ? 0 : 1;
+    console.log(`${made.named} shaders made again of their names, the longest of ${made.longest}`
+        + ` characters; ${made.unnamed} with no name`);
+    process.exitCode = failed === 0 && made.named > 0 ? 0 : 1;
 }
 
 if (isMain(import.meta.url))

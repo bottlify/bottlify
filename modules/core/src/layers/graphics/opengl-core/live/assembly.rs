@@ -8,7 +8,7 @@
 //! use the existing register area. A local file is allocated in Cellar on the
 //! first write only. Uninitialised registers always read as zero.
 use super::*;
-use alloc::string::String;
+use alloc::{format, string::String, vec::Vec};
 use assembly_text::{From, To};
 
 const BOUND_PROGRAM: usize = 5836; // two slot numbers, zero and one are defaults
@@ -388,7 +388,41 @@ pub unsafe fn upload(s: &mut State, p: &[u32]) -> bool {
     let one = program_mut(s, i);
     (one.source, one.length, one.version) = (source, len, version);
     one.uses = if colour { SECOND_COLOUR } else { 0 } | if fog { FOG } else { 0 };
+    named_text::came(&name_for(st, hashed(text)));
     true
+}
+
+fn hashed(text: &[u8]) -> u64 {
+    text.iter().fold(0xcbf2_9ce4_8422_2325, |hash: u64, &byte|
+        (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn name_for(stage: usize, hash: u64) -> String { format!("{}{hash:016x}", ['v', 'f'][stage]) }
+
+/// The programs in use by the names every run has for them (`named_text.rs`), none for the fixed
+/// stages alone.
+pub unsafe fn names_of(s: &State) -> Vec<String> {
+    (0..2).filter(|&st| s[PROGRAM_V + st] != 0).map(|st| name_for(st, hashed(
+        core::slice::from_raw_parts(s[SOURCES + 2 * st] as *const u8, s[SOURCES + 2 * st + 1] as usize)))).collect()
+}
+
+/// Puts the programs of a name in use, None where one is not there.
+pub unsafe fn lend(s: &mut State, programs: &[&str]) -> Option<named_text::Lent> {
+    let mut set = Vec::from([(glsl::CURRENT, 0), (glsl::RUNNING, 0), (glsl::TABLE, 0),
+        (PROGRAM_V, 0), (PROGRAM_F, 0), (SOURCES + 1, 0), (SOURCES + 3, 0)]);
+    for name in programs {
+        let st = ["v", "f"].iter().position(|one| name.starts_with(one))?;
+        let hash = u64::from_str_radix(&name[1..], 16).ok()?;
+        let serial = *(*texts(s)).range((hash, 0)..=(hash, u32::MAX)).next()?.1;
+        let index = (0..places(s)).find(|&k| {
+            let one = program(s, k);
+            one.source != 0 && one.version == serial && stage(one.target) == Some(st)
+        })?;
+        let one = *program(s, index);
+        set.extend([(BOUND_PROGRAM + st, index as u32), (PROGRAM_V + st, serial),
+            (SOURCES + 2 * st, one.source), (SOURCES + 2 * st + 1, one.length)]);
+    }
+    Some(named_text::Lent::set(s, &set))
 }
 
 type Texts = alloc::collections::BTreeMap<(u64, u32), u32>;
@@ -401,8 +435,7 @@ unsafe fn texts(s: &mut State) -> *mut Texts {
 /// What a text is known by in the keys of pipelines: the same one, given again or to another
 /// program, by the same, so that nothing is made anew for it.
 unsafe fn serial_of(s: &mut State, text: &[u8]) -> u32 {
-    let hash = text.iter().fold(0xcbf2_9ce4_8422_2325, |hash: u64, &byte|
-        (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3));
+    let hash = hashed(text);
     let next = s[SERIAL_NO].wrapping_add(1);
     let serial = *(*texts(s)).entry((hash, text.len() as u32)).or_insert(next);
     if serial == next { s[SERIAL_NO] = next; }
