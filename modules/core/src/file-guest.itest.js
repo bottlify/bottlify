@@ -740,6 +740,90 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.ok(rows.filled > 30, JSON.stringify(rows));
     });
 
+    test('a file a view writes while it is read is never older than it was, and as the view has it'
+        + ` once that is written, mapped and unmapped again and again, at ${bits} bits`,
+    { timeout: 120_000 }, async()=>{
+        const LENGTH = 0x20000;
+        // Across two pieces.
+        const PLACE = 0x10000 - SPAN / 2;
+        /** @param {any} w @param {string} who */
+        const look = (w, who)=>{
+            w.store(`got${who}`, 0, 0);
+            w.call('SetFilePointer', [held(`file${who}`), PLACE, 0, 0]);
+            w.call('ReadFile', [held(`file${who}`), at(`into${who}`), SPAN, at(`got${who}`), 0]);
+            w.copy(`into${who}`, SPAN - 4, `last${who}`);
+        };
+        /** Three reads, each of what the view was filled with. @param {any} w @param {string} when */
+        const fresh = (w, when)=>{
+            for (let time = 0; time < 3; time++)
+            {
+                look(w, 'A');
+                w.compareWords('word', 'intoA');
+                w.jump('jnz', `stale${when}${time}`);
+                w.compareWords('word', 'lastA');
+                w.jump('jz', `fresh${when}${time}`);
+                w.label(`stale${when}${time}`);
+                w.add('badA', 1);
+                w.label(`fresh${when}${time}`);
+            }
+        };
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': [...FILE_CALLS, 'CreateFileMappingA', 'MapViewOfFile',
+                'UnmapViewOfFile', 'CloseHandle', 'RtlFillMemory'] },
+            data: { ...wordsFor(['A', 'B', 'W']), turns: 8, over: 8, version: 8, word: 8,
+                mapping: 8, view: 8, seenfirst: 8, seenlast: 8 },
+            text: { name: 'C:\\told.bin' },
+            routines: { other: { args: 1, body: w=>{
+                w.label('again');
+                look(w, 'B');
+                for (const [end, seen] of [['intoB', 'seenfirst'], ['lastB', 'seenlast']])
+                {
+                    w.load(seen);
+                    w.put(0x89, 0xc1); // mov ecx, eax
+                    w.load(end);
+                    w.put(0x29, 0xc8, 0xc1, 0xe8, 31); // sub eax, ecx; shr eax, 31
+                    w.test();
+                    w.jump('jz', `later${end}`);
+                    w.add('badB', 1);
+                    w.label(`later${end}`);
+                    w.copy(end, 0, seen);
+                }
+                w.compare('over', 0, 0);
+                w.jump('jz', 'again');
+            } } },
+        }, w=>{
+            openedFor(w, ['A', 'B']);
+            w.call('CreateFileA', [at('name'), READ + WRITE, 3, 0, 3, 0, 0]);
+            w.keep('fileW');
+            w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+            w.keep('threadB');
+            w.store('turns', 0, 120);
+            w.label('turn');
+            w.add('version', 1);
+            w.add('word', 0x01010101);
+            w.call('CreateFileMappingA', [held('fileW'), 0, PAGE_READWRITE, 0, 0, 0]);
+            w.keep('mapping');
+            w.call('MapViewOfFile', [held('mapping'), 2, 0, 0, 0]); // FILE_MAP_WRITE
+            w.keep('view');
+            w.call('RtlFillMemory', [held('view'), LENGTH, held('version')]);
+            fresh(w, 'mapped');
+            w.call('UnmapViewOfFile', [held('view')]);
+            w.call('CloseHandle', [held('mapping')]);
+            fresh(w, 'unmapped');
+            w.add('turns', -1);
+            w.jump('jnz', 'turn');
+            w.store('over', 0, 1);
+            w.call('WaitForSingleObject', [held('threadB'), 0xffffffff]);
+            w.foldWord('badA');
+            w.foldWord('badB');
+            w.exit();
+        });
+        const { code, rows } = await ranBeside(executable,
+            { 'told.bin': new Uint8Array(LENGTH) });
+        assert.equal(code, 0, 'reads of a file as it was before a view wrote it');
+        assert.ok(rows.viewed > 0 && rows.filled > 30, JSON.stringify(rows));
+    });
+
     test('a file deleted and made again by its name, or put in another\'s place, is another; and'
         + ` who may not read one reads none of its pieces, at ${bits} bits`, async()=>{
         /** @type {any[]} */
