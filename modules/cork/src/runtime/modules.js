@@ -31,7 +31,7 @@ import { sharedModulesOf } from './shared-modules.js';
  * the virtual clock's million a millisecond, not by the wall clock - an executor left
  * idle, or whose thread ran elsewhere a while, finds its code where it left it.
  */
-const WORK_INSTRUCTIONS_PER_MS = 1e6;
+export const WORK_INSTRUCTIONS_PER_MS = 1e6;
 
 /** A batch's or a relink's export of each region's function (`emit-built.js`). */
 const REGION_EXPORT = /^r\d+$/;
