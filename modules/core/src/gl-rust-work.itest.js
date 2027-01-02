@@ -28,7 +28,7 @@ const ONCE = 20;
  *
  * @param {object} shape  `glFramesProgram`'s
  * @returns {Promise<{ passes: number, submits: number, writes: number, textures: number,
- *     said: string }>}
+ *     compiled: number[], said: string }>}  `compiled`: shader modules and pipelines
  */
 async function workOf(shape){
     const gpu = createFakeDevice();
@@ -59,7 +59,9 @@ async function workOf(shape){
             const { gpuWork: said, drawnBy } = told();
             assert.equal(drawnBy, 'opengl in Rust: 1');
             const [, passes, submits, writes, , textures] = said.match(/\d+(\.\d+)?/g).map(Number);
-            return { passes, submits, writes, textures, said };
+            const compiled = said.match(/(\d+) shader modules and (\d+) pipelines/).slice(1)
+                .map(Number);
+            return { passes, submits, writes, textures, compiled, said };
         }
         finally
         {
@@ -112,4 +114,20 @@ for (const [name, [shape, [passes, submits, writes, textures]]] of Object.entrie
             assert.ok(had.writes <= wanted.writes + ONCE + more, `writes: ${had.said}; in`
                 + ` JavaScript ${writes}`);
         });
+}
+
+/** A shader made while a scene goes on is a frame that stands. */
+for (const [name, shape] of Object.entries({
+    'Doom 3\'s shape, its lights and lists of indices': { buffered: true, lists: true,
+        lights: true },
+    'Quake\'s shape, its light maps given anew': { patches: true, moves: true },
+    'objects made and deleted at each draw': { makes: true },
+    'stores and states that change by the frame': { stream: true, buffered: true },
+}))
+{
+    test(`${name}: nothing is compiled after the first frames`, { timeout: 120_000 }, async()=>{
+        const few = (await workOf({ ...shape, frames: 4 })).compiled;
+        assert.ok(few[0] > 0 && few[1] > 0, few.join());
+        assert.deepEqual((await workOf({ ...shape, frames: 300 })).compiled, few);
+    });
 }
