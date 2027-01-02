@@ -173,6 +173,7 @@ mod fog;
 mod lighting;
 mod generation;
 mod environment;
+mod named;
 mod paged;
 mod assembly;
 mod assembly_text;
@@ -563,7 +564,7 @@ pub unsafe extern "C" fn targets(state: *mut State, uniforms: u32, indices: u32)
 // Keep a list across direct ring segments until an operation can see its
 // results. All client indices, bindings and uniform values are already owned.
 const DEFER: usize = 5806;
-const BUFFER_READS: usize = 7904; // one bit per name, 8192 bits
+const BUFFER_READS: usize = 7904; // one bit per name, 8192 bits: names apart by that share one
 
 #[no_mangle]
 pub unsafe extern "C" fn defer_draws(state: *mut State, enabled: bool) {
@@ -576,7 +577,12 @@ pub unsafe extern "C" fn finish_list(state: *mut State) {
 }
 
 fn mark_buffer(s: &mut State, id: u32) {
-    if id < 8192 { s[BUFFER_READS+(id/32) as usize] |= 1<<(id%32); }
+    if (id as usize) < named::OWN { s[BUFFER_READS+(id%8192/32) as usize] |= 1<<(id%32); }
+}
+
+/// Whether a draw not sent yet reads a buffer, or may.
+fn read_by_queued(s: &State, id: usize) -> bool {
+    s[BUFFER_READS + id % 8192 / 32] & (1 << (id % 32)) != 0
 }
 
 unsafe fn drain(s: &mut State) {
@@ -806,6 +812,7 @@ unsafe fn bindings(s: &mut State, pipeline: usize, layout: *const u32) -> Option
 // the streaming u32 index arena. Nonzero names select native element buffers.
 const NON_INDEXED: u32 = 0x8000;
 const SHORT_INDEX: u32 = 0x2000;
+const FAR_ELEMENT: u32 = 0x4000; // with a place in the encoder's list, not a name (`element`)
 const INDEX_CAPACITY: u32 = 2097152;
 
 unsafe fn reserve(s: &mut State, count: u32) -> Option<()> {
@@ -920,7 +927,8 @@ unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, tak
     if source!=0 && !capturing && s[instances::RESTART]==0 && !rings && expanded==0 && width!=1 && p[3]%width==0
         && (s[instances::IDS+1] as i32)>=0 && !(primitive==0 && raster::large(s)) && !client::enabled(s){
         s[instances::NATIVE]=s[instances::IDS+1];
-        if source>=8192||reserve(s,0).is_none(){return false;}
+        source=encoder::element(s,source);
+        if reserve(s,0).is_none(){return false;}
         if width==2 {source|=SHORT_INDEX;}
         return draw(s,primitive,p[3]/width,count,source).is_some();
     }
@@ -2248,11 +2256,10 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
         glBufferDataARB | glBufferSubDataARB => {
             let Some(slot)=buffer::binding(a) else{return fail(s,0x500);};
             let id=s[slot] as usize;
-            if id>=8192 { return false; }
             if !buffer::validate(s,id,p,op==glBufferSubDataARB){return true;}
             s[UNIT_TEX]=id as u32;
             // A part may lie past all they read: `given` asks.
-            if op==glBufferDataARB && s[BUFFER_READS+(id/32) as usize] & (1<<(id%32)) != 0 { drain(s); }
+            if op==glBufferDataARB && read_by_queued(s,id) { drain(s); }
             return encoder::given(s, if op == glBufferDataARB { 3 } else { 4 }, p.as_ptr(), p.len());
         }
         glBindProgramARB => return assembly::bind(s,a,b),
