@@ -45,6 +45,9 @@ const slotIn = (slots, name)=>{
 /** IUnknown::Release. */
 const RELEASE = 2;
 
+/** What the first draw's constants begin with; each after it one more. */
+const DRAWN = 0x5eed0000;
+
 /** @param {number} value */
 const floatBits = value=>new Uint32Array(Float32Array.of(value).buffer)[0];
 /** @param {number[]} words */
@@ -73,7 +76,7 @@ const VERTICES = [[-1, 1], [1, 1], [-1, -1], [1, -1]]
  */
 const SAVES = [
     ['RSGetViewports', ['count', 'viewport'], []],
-    ['RSGetScissorRects', ['count', 'viewport'], []],
+    ['RSGetScissorRects', ['count', 'scissor'], []],
     ['RSGetState', ['got'], ['got']],
     ['OMGetBlendState', ['got', 'factor', 'mask'], ['got']],
     ['OMGetDepthStencilState', ['got', 'mask'], ['got']],
@@ -90,21 +93,28 @@ const SAVES = [
     ['IAGetVertexBuffers', [0, 1, 'got', 'mask', 'count'], ['got']],
 ];
 
+/** The constants a draw maps, by its number from the program's first: no two draws' are alike.
+ * @param {number} draw */
+export const constantsOf = draw=>new Uint8Array(Uint32Array.from({ length: 16 }, (_, word)=>
+    (word === 0 ? DRAWN + draw : floatBits(word))).buffer);
+
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, saves?: number,
  *     bits?: 32 | 64, clipsDepth?: boolean, geometry?: boolean,
- *     makes?: boolean, patches?: boolean, another?: boolean }} [shape]  `clipsDepth`, its
+ *     makes?: boolean, patches?: boolean, another?: boolean,
+ *     reads?: boolean }} [shape]  `clipsDepth`, its
  *     DepthClipEnable; `geometry`, every draw through a geometry shader that passes it on; `makes`,
  *     of a buffer and a texture of its own; `patches`, of patches of three, with no stage that
- *     takes them; `another`, beside a device made after its own and let go of
+ *     takes them; `another`, beside a device made after its own and let go of;
+ *     `reads`, its vertex shader reads what each draw maps
  * @returns {Uint8Array}
  */
 export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, saves = 1,
     bits = 32, clipsDepth = true, geometry = false, makes = false,
-    patches = false, another = false } = {})
+    patches = false, another = false, reads = false } = {})
 {
     const width = bits / 8;
-    const vertexCode = colouredVertexShader();
+    const vertexCode = colouredVertexShader(reads ? 4 : 0);
     const pixelCode = geometry ? solidPixelShader([1, 0, 0, 1]) : colouredPixelShader();
     const geometryCode = triangleGeometryShader();
     /** Structures with a pointer in them, filled as the program starts: their dwords at 32 bits. */
@@ -144,9 +154,13 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
             pixelCode: [...pixelCode],
             ...geometry ? { geometryCode: [...geometryCode] } : {},
             viewport: dwords(0, 0, floatBits(WIDTH), floatBits(HEIGHT), 0, floatBits(1)),
+            // Apart: a rectangle never set is answered with zeros, and a viewport of them
+            // draws nothing.
+            scissor: 16,
             colour: dwords(...[0, 0, 0.5, 1].map(floatBits)),
             matrix: dwords(...new Array(16).fill(floatBits(1))),
             mapped: width + 8,
+            drawn: dwords(DRAWN),
             factor: 16,
             samples: 8,
             stride: dwords(STRIDE),
@@ -257,7 +271,9 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         }
         times('draws', draws, ()=>{
             context('Map', held('mappedConstants'), 0, WRITE_DISCARD, 0, at('mapped'));
-            for (let word = 0; word < 16; word++)
+            w.copyThrough('mapped', 0, 'drawn');
+            w.add('drawn', 1);
+            for (let word = 1; word < 16; word++)
             {
                 w.storeThrough('mapped', word * 4, floatBits(word));
             }
