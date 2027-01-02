@@ -103,14 +103,18 @@ impl Device {
         let ends = offset + count == buffer.size;
         let whole = offset % 4 == 0 && (count % 4 == 0 || ends);
         // A draw of the frame reads it as it was.
-        let after = !whole || !ahead && self.frame.holds(buffer.touched);
+        // What draws use none of may go ahead of them, but not of what their frame writes there.
+        let after = !whole || self.frame.holds(if ahead { buffer.written } else { buffer.touched });
         let anew = after && offset == 0 && ends;
         if anew {
             self.frame.rest(buffer.gpu, buffer.room);
             buffer.gpu = self.frame.buffer(buffer.room);
-            buffer.touched = 0;
+            (buffer.touched, buffer.written) = (0, 0);
         } else if after {
             self.rename_indices(number);
+        }
+        if after && !anew {
+            self.write(number);
         }
         let Object::Buffer(buffer) = &self.objects[number as usize].object else { return };
         let gpu = buffer.gpu;
@@ -122,7 +126,6 @@ impl Device {
             if !whole {
                 let staged = self.frame.stage(&self.taken);
                 self.merge(staged, (gpu, offset + at), part);
-                self.touch(number);
             } else if after && !anew {
                 self.frame.write_after(gpu, offset + at, &self.taken);
             } else {
@@ -168,6 +171,11 @@ impl Device {
             frame.settle(image.serial, &mut self.said);
             image.touched = frame.number;
         }
+        // In its turn, it is of this frame from here on, and not of the one that had it in use.
+        let after = frame.holds(image.touched);
+        if after {
+            image.touched = frame.number;
+        }
         // Rows closer than they are long, or apart by no whole block, a queue takes only gathered,
         // and so are those kept as something else.
         let gathered = pitch < row || pitch % block != 0 || made != Made::AsTheyAre;
@@ -198,7 +206,7 @@ impl Device {
                     y: part.corner[1] + line * edge, z: part.corner[2] + z, aspect: Aspect::All };
                 let size = [part.size[0], lines * edge, 1];
                 let rows = Rows { offset: 0, bytes: pitch, rows: lines };
-                if frame.holds(image.touched) {
+                if after {
                     frame.write_texels_after(&to, size, (held, edge), &rows, from);
                 } else {
                     write_texels(&to, &rows, size, from);
@@ -219,6 +227,12 @@ impl Device {
         }
     }
 
+    /// A buffer a command of the frame writes into.
+    pub fn write(&mut self, number: u32) {
+        if let Object::Buffer(buffer) = &mut self.objects[number as usize].object {
+            (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
+        }
+    }
     /// A texture or a buffer a command of the frame names.
     pub fn touch(&mut self, number: u32) {
         match &mut self.objects[number as usize].object {
@@ -380,7 +394,7 @@ impl Device {
         self.touch(from);
         self.rename_indices(to);
         let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
-        buffer.touched = self.frame.number;
+        (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
         let into = (buffer.gpu, offset);
         if whole {
             self.frame.copy_part(source, into, bytes.next_multiple_of(4));
@@ -543,7 +557,7 @@ impl Device {
             return;
         }
         let (into, ends) = ((buffer.gpu, offset), offset + lines.row == buffer.size);
-        buffer.touched = self.frame.number;
+        (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
         let staged = self.frame.fill(lines);
         if offset % 4 == 0 && (lines.row % 4 == 0 || ends) {
             self.frame.copy_part(staged, into, lines.row.next_multiple_of(4));
