@@ -29,8 +29,8 @@ export const playedCall = ()=>{
 export class Astray extends Error {}
 
 /**
- * The call or record that threw `e` is lost; thrown on where nobody plays, or none after it could be
- * trusted (`Astray`).
+ * The call or record that threw `e` is lost; thrown on where nobody plays, or none after it could
+ * be trusted (`Astray`).
  *
  * @param {any} e
  */
