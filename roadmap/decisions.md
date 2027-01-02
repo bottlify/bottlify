@@ -3765,6 +3765,11 @@ the open. Her reads by size, a tenth of them, runs of 5 by turns in node: 1798 a
 744 and 723 after, 32 bits; 2195 and 2339 before, 828 and 889 after, 64 bits. On Doom 3's demo the
 host's own time in the two calls, two runs: 1824 ms before, 1173 and 1194 after (one before).
 
+Of an open whose reads are far apart the guest has the pointer alone and seeks by itself, once one
+thread has read it 16 times and no other has. Given at once, two threads that look a record up through
+one open ran at the same time for the first time, and 205 to 912 of 3,000 lookups met another thread's
+(`archive-threads.itest.js`): a lookup there is a read of the host's, where Windows takes a microsecond.
+
 What differs from the host's answers, and is left so: into a page made read-only the guest writes
 (A248: every store of the program's does), where Windows and the host answer ERROR_NOACCESS - to
 be looked at again when such a page refuses a store; and the bytes of the buffer past the count,

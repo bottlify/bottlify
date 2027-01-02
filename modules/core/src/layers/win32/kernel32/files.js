@@ -1086,6 +1086,10 @@ export function withSystemLibraries(real, libraries, where = {}){
                 return this.standInSize(node) ?? real.sizeOf?.(node);
             },
         } : {},
+        ...real.changeKind ? {
+            /** Nothing changes a stand-in: any word says so. @param {any} node */
+            changeKind: node=>(opened.has(node) ? 0 : real.changeKind?.(node) ?? 0),
+        } : {},
         /** @param {any} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>{
             const held = opened.get(node);

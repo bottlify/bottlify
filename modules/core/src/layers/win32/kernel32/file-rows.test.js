@@ -10,7 +10,9 @@ import { CHANGE_KINDS, CHANGE_WORDS } from '../../../system/change-kinds.js';
 import {
     BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, READERS, SIZE_LOW, WINDOW,
 } from './file-guest.js';
-import { LARGE_BYTES, ROWS, WINDOW_BYTES, createFileRows, watchWriters } from './file-rows.js';
+import {
+    LARGE_BYTES, READS_BY_ONE, ROWS, WINDOW_BYTES, createFileRows, watchWriters,
+} from './file-rows.js';
 
 /** Where the handles' words are. */
 const TABLE = 0x10000000;
@@ -21,6 +23,7 @@ const SIZE = 300_000;
  * @param {{ alone?: boolean, changes?: Int32Array | null }} [how] */
 function world({ alone = true, changes = null } = {}){
     const words = new Map();
+    let reader = 1;
     let end = 0x1000;
     const given = new Map();
     const guest = /** @type {any} */ ({
@@ -56,7 +59,7 @@ function world({ alone = true, changes = null } = {}){
             words.set(TABLE + handle, row);
             return TABLE + handle;
         }, alone: ()=>alone,
-        changes: ()=>changes && { words: changes, at: 0x8000 } });
+        changes: ()=>changes && { words: changes, at: 0x8000 }, reader: ()=>reader });
     /** @param {string} path @param {any} [more] */
     const open = (path, more = {})=>({ node: volume.open(path, { write: more.write }), position: 0,
         terms: { shareWrite: true }, ...more });
@@ -70,7 +73,9 @@ function world({ alone = true, changes = null } = {}){
         rows.give(handle, file);
         return given.has(handle) && guest.u32(given.get(handle) + LENGTH) > 0;
     };
-    return { guest, rows, given, volume, open, read, view(/** @type {boolean} */ is){
+    return { guest, rows, given, volume, open, read, readBy(/** @type {number} */ thread){
+        reader = thread;
+    }, view(/** @type {boolean} */ is){
         viewed = is;
     }, finish: ()=>finish(1) };
 }
@@ -156,7 +161,12 @@ test('of a read by itself the guest has the file pointer and no bytes, and seeks
     ()=>{
         const { open, read, given, guest, rows } = world();
         const file = open('C:\\a');
-        assert.equal(read(file, 100_000), false);
+        for (let count = 1; count < READS_BY_ONE; count++)
+        {
+            assert.equal(read(file, (count + 1) % 2 * 250_000), false);
+            assert.equal(given.size, 0, 'another thread may have it yet');
+        }
+        assert.equal(read(file, READS_BY_ONE % 2 === 0 ? 100_000 : 150_000), false);
         const row = given.get(4);
         assert.deepEqual([PLACE, BASE_LOW, LENGTH, SIZE_LOW].map(at=>guest.u32(row + at)),
             [0, 100_064, 0, SIZE]);
@@ -345,4 +355,34 @@ test('bytes that come late for a window that was not waited for go into no windo
     assert.equal(rows.read(there, 64, 64, 0x9000), 64);
     late.forEach(come=>come());
     assert.deepEqual([...memory.values()], ['there']);
+});
+
+test('the seeks of an open that threads share are the host\'s, as its reads are: between two of the'
+    + ' guest\'s own another thread\'s would fit; one thread\'s are the guest\'s', ()=>{
+    const { given, open, read, readBy } = world();
+    /** Whether the guest has the open's pointer after a read by itself. @param {any} file */
+    const seeks = file=>{
+        file.at = ((file.at ?? 0) + LARGE_BYTES * 2) % SIZE;
+        assert.equal(read(file, file.at), false, 'no window for a read by itself');
+        return given.size > 0;
+    };
+    const own = open('a');
+    const shared = open('b');
+    for (let count = 1; count < READS_BY_ONE; count++)
+    {
+        assert.equal(seeks(own) || seeks(shared), false);
+    }
+    assert.ok(seeks(own) && seeks(shared));
+    readBy(2);
+    assert.equal(seeks(shared), false);
+    readBy(1);
+    for (let count = 0; count < READS_BY_ONE * 2; count++)
+    {
+        assert.equal(seeks(shared), false, 'another has it still');
+    }
+    assert.ok(seeks(own));
+    // Bytes that are here are the guest's all the same.
+    read(shared, 0);
+    readBy(2);
+    assert.ok(read(shared, 64));
 });
