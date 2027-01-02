@@ -95,7 +95,14 @@ struct Open {
     /// The views its draws write through: one pass has no other, as no resource is both written and
     /// read in it.
     writes: Vec<u32>,
+    /// Its draws by index so far.
+    indexed: u32,
 }
+
+/// The most draws by index of a pass with a stencil reference: Safari 26 begins one anew by itself
+/// at its 511th, and forgets the reference (`webgpu/internal/long-pass.js`). In every browser: one
+/// pass more in so many draws costs little, and there is one way to draw.
+const SHORT_PASS: u32 = 480;
 
 /// What the pass has been told, which is not told again.
 #[derive(Default)]
@@ -531,6 +538,15 @@ impl Frame {
         }
     }
 
+    /// A draw by index against a stencil reference is next: the pass ends here where it has as many
+    /// as it may, and goes on in another, which is told all anew. A reference of 0 is what one begun
+    /// anew has, so nothing of it is lost.
+    pub fn no_longer(&mut self, reference: u32) {
+        if reference != 0 && self.open.as_ref().is_some_and(|open| open.indexed >= SHORT_PASS) {
+            self.close();
+        }
+    }
+
     /// The pass over these targets: the one open where it is the same, or another, which makes the
     /// clears that wait on them as it begins.
     /// `counts`: the set its draws count in, or none where they do not.
@@ -586,7 +602,7 @@ impl Frame {
         self.now.commands.pass(&images[..colours.len()], image.as_ref(), counts);
         self.told.clear();
         self.open = Some(Open { colours: keys, slots: colours.len(), depth: over,
-            counts, writes: writes.into() });
+            counts, writes: writes.into(), indexed: 0 });
     }
 
     fn depth_image(&mut self, target: &Target, said: &mut Said) -> DepthImage {
@@ -639,7 +655,11 @@ impl Frame {
             self.now.commands.vertices(slot as u32, buffer, offset, bytes);
         }
     }
+    /// What a draw by index reads them from, which is one more of the pass's.
     pub fn indices(&mut self, buffer: Number, format: IndexFormat, offset: u32, bytes: u32) {
+        if let Some(open) = &mut self.open {
+            open.indexed += 1;
+        }
         let of = Some((buffer, format, offset));
         if core::mem::replace(&mut self.told.indices, of) != of {
             self.now.commands.indices(buffer, format, offset, bytes);
