@@ -151,7 +151,8 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     submit: (...args: [...Sequence, kind: number, slot: number, a: number, b: number,
  *     c: number, x: number, y: number, z: number, stride: number, format: number,
  *     current: number, ...Span, ...Span, resident: number, ...Span]) => number }} Receipts */
-/** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry,
+/** @typedef {{ count_at: (...args: [...Owned, lo: number, hi: number]) => number,
+ *     bytes: Entry, open: Entry, open_guest: Entry,
  *     create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
  *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry,
@@ -377,6 +378,11 @@ export function createD3DDevices(run, settings){
             checked(kernel.object(head, unsigned(id), unsigned(number), unsigned(slot),
                 unsigned(lo), unsigned(hi), unsigned(ready), unsigned(dataLo), unsigned(dataHi),
                 unsigned(dataReady)), number, slot, true),
+        /** Where a count is kept from now on, an object's or the device's for 0: a word of the
+         * program's, or the row again for no address.
+         * @param {number} id @param {number} number @param {number} lo @param {number} [hi] */
+        countAt: (id, number, lo, hi = 0)=>checked(kernel.count_at(head, unsigned(id),
+            unsigned(number), unsigned(lo), unsigned(hi)), id, 0),
         /** @param {number} id @param {number} number @param {number} lo */
         counts: (id, number, lo, hi = 0, ready = 8)=>
             checked(kernel.counts(head, unsigned(id), unsigned(number), unsigned(lo),

@@ -54,7 +54,8 @@ in order, by one thread: they fit a readback or a query, not a frame.
 ## One count of references
 
 Status: what it rests on is held by a test of the engine as it is (`getters-contract.itest.js`, "only the
-host takes a count to zero"), 32 bits, one thread, 2027-01-02. The crate does not count so yet.
+host takes a count to zero"), 32 bits, one thread, 2027-01-02. The crate can keep a count so (`countAt`,
+`count.itest.js`), a second thread moving it meanwhile, both widths. Nothing is wired.
 
 **It can be one.** The count stays where the program's AddRef and Release move it, a word of guest memory
 (`createCountCells`). The crate keeps its address in the object's row and no number of its own. What the
