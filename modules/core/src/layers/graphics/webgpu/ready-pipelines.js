@@ -21,11 +21,12 @@ import { utf8 } from '../../../system/text.js';
  * Pipelines asked for, those handed over made, those of the last run not made yet, the ms in which
  * the rest were asked for, recipes kept, those the device refused, how often they could not be
  * kept, whether there is where to keep them, the shader modules built and those given again,
- * and how long after the program created its shaders the first pipeline of each was asked for.
+ * how long after the program created its shaders the first pipeline of each was asked for, and why
+ * those that were not ready were not, with the last ten of them.
  *
  * @typedef {{ asked: number, ready: number, making: number, took: number, kept: number,
  *     refused: number, unkept: number, store: string, modules: number,
- *     shared: number, shaders: string }} ReadyFigures
+ *     shared: number, shaders: string, missed: string }} ReadyFigures
  */
 
 /** Recipes and characters of WGSL kept: this run's first, as it came to them. */
@@ -104,6 +105,14 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     const met = new Set();
     /** Shaders whose first pipeline was asked for within each of `LEADS`, and later. */
     const leads = LEADS.map(()=>0);
+    /** Why pipelines asked for were not ready, how many each, and the last ten.
+     * @type {Map<string, number>} */
+    const missed = new Map();
+    /** @type {string[]} */
+    const missedLately = [];
+    /** What was given to be made beforehand: with nothing of that kind all are new.
+     * @type {Set<string>} */
+    const expected = new Set();
     /** The renderers that make texts from their sources, by the translator each has.
      * @type {Map<string, Set<(source: string) => string | null>>} */
     const translators = new Map();
@@ -131,7 +140,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     let closed = false;
     /** @type {ReadyFigures} */
     const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0, unkept: 0,
-        store: 'open', modules: 0, shared: 0, shaders: '' };
+        store: 'open', modules: 0, shared: 0, shaders: '', missed: '' };
     const makeBuilt = device.createRenderPipeline.bind(device);
     const makeBuiltLater = device.createRenderPipelineAsync.bind(device);
     const module = device.createShaderModule.bind(device);
@@ -303,6 +312,29 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         }
         return false;
     });
+    /** What is new of a pipeline nobody foresaw. By the names read already: this is in the frame
+     * that waits. @param {string[]} names */
+    const newOf = names=>{
+        const all = [...expected].map(other=>recipes.get(other)?.names ?? []);
+        return all.some(have=>have.join() === names.join()) ? 'a new state of a known pair'
+            : names.every(name=>all.some(have=>have.includes(name))) ? 'a new pair of known'
+                : 'a new shader';
+    };
+    /**
+     * Notes why a pipeline asked for the first time was not ready: what was not foreseen, or what
+     * there was no time for.
+     *
+     * @param {string} key @param {string[]} names
+     * @param {{ making: Promise<any> | null } | undefined} one
+     */
+    const miss = (key, names, one)=>{
+        const why = !expected.has(key) ? names.every(listed) ? newOf(names) : 'named by no source'
+            : one?.making ? 'being made' : unborn.includes(key) ? 'its shader just came'
+                : 'not its turn yet';
+        missed.set(why, (missed.get(why) ?? 0) + 1);
+        const which = names.map(name=>shaderOf(name).slice(0, 8) || 'ours').join(' with ');
+        missedLately.push(`${which}: ${why}`) > 10 && missedLately.shift();
+    };
     /**
      * A pipeline asked for, as what this has of it, kept for the next run.
      *
@@ -342,6 +374,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                 leads[LEADS.findIndex(ms=>now() - born < ms)]++;
             }
         }
+        expected.size > 0 && !one?.pipeline && miss(recipe.key, names, one);
         recipes.set(recipe.key, one ??= { pipeline: null, making: null, idle: 0, names });
         used.add(recipe.key);
         fresh.push(recipe.key);
@@ -629,6 +662,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                     recipes.set(key, { pipeline: null, making: null, idle, names });
                     names.forEach(name=>uses.set(name, (uses.get(name) ?? 0) + 1));
                     waiting.push(key);
+                    expected.add(key);
                 }
                 return true;
             }
@@ -663,7 +697,9 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         figures: ()=>({ ...figures, shaders: met.size === 0 ? 'none said'
             : `${met.size} created, ${bornAt.size} not drawn with; the rest first after ${
                 LEADS.map((ms, k)=>`${ms === Infinity ? 'longer' : `${ms} ms`} ${leads[k]}`)
-                    .join(', ')}` }),
+                    .join(', ')}`, missed: missed.size === 0 ? 'none'
+            : `${[...missed].map(([why, count])=>`${why} ${count}`).join(', ')}; lately ${
+                missedLately.join(', ')}` }),
         /** There is nothing to keep them in, and what was given is made all the same.
          * @param {string} why  for the report */
         unstored(why){
@@ -688,6 +724,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             texts.clear();
             nameOfText.clear();
             translators.clear();
+            expected.clear();
             alive.clear();
             keptTexts.clear();
         },
