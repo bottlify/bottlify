@@ -477,6 +477,22 @@ float4 main(float4 p : TEXCOORD0) : SV_Target
     }
     return acc + gone;
 }`],
+    ['a loop after a return not known, too large to unroll', 'ps_4_0', `
+float4 k;
+void marched(out float4 o, float4 p)
+{
+    float4 acc = 0;
+    float gone = 0;
+    if (p.x > 0) { o = p; return; }
+    for (;;)
+    {
+        ${Array.from({ length: 24 }, (_, i)=>`acc = acc.yzwx * 0.5 + p * ${i};`).join(' ')}
+        gone += 1 + abs(k.x);
+        if (gone > 9) break;
+    }
+    o = acc + gone;
+}
+float4 main(float4 p : TEXCOORD0) : SV_Target { float4 o; marched(o, p); return o; }`],
     ['textures of an array, read by a loop of no known end told how often to unroll', 'ps_4_0', `
 Texture2D maps[2]; SamplerState s; int4 count; int first;
 float4 main(float4 p : TEXCOORD0) : SV_Target
