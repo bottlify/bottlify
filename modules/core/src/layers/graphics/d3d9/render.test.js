@@ -27,7 +27,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getHeapSnapshot } from 'node:v8';
 import { bytesPerAwait } from '../../../../../../tools/fixtures/allocation.mjs';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import {
     D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DFMT, D3DPOOL, D3DRS, D3DRTYPE, D3DSWAPEFFECT,
     D3DUSAGE, D3D_OK,

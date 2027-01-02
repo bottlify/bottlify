@@ -15,7 +15,7 @@ import { createGpuRenderer } from '/src/layers/graphics/opengl/gpu.js';
 import { GL } from '/src/layers/graphics/opengl/constants.js';
 import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
-import { deviceRooms } from '/src/layers/cache/testing.fixture.js';
+import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 import { portOver } from '/src/layers/memory/pointers.fixture.js';
 
 /** Where the vertices, a program's text and nothing else lie in the context's memory. */

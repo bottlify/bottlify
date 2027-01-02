@@ -245,7 +245,9 @@ const warm = async(list, mostMs)=>{
             told[here ? 'taken' : 'refused']++;
         }
     };
-    for (let next = 0;;)
+    /** Let go of between two looks, its memory is another's (`left`). */
+    const isLeft = ()=>running !== host;
+    for (let next = 0; !isLeft();)
     {
         const asked = out;
         out = [];
@@ -266,6 +268,7 @@ const warm = async(list, mostMs)=>{
         // cold: once an opening.
         await new Promise(resolve=>setTimeout(resolve, WARM_LOOK_MS));
     }
+    return told;
 };
 /** That side, once the process attached this worker. @type {import('@bottlify/cellar').Link | null} */
 let opened = null;

@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { createDirect3D7 } from '../d3d7/device.js';
 import { processorFor } from '../d3d7/process.js';
 import { sevenServices } from '../d3d9-core/live/seven.mjs';

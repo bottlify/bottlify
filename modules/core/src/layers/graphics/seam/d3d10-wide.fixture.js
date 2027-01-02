@@ -11,7 +11,8 @@
 
 import { createDirect3D10Seam } from './d3d10.js';
 import { createDirect3D10 } from '../d3d10/root.js';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { after, made, placed, room } from './wide.fixture.js';

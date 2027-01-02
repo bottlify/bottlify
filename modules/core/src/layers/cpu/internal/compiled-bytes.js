@@ -31,14 +31,13 @@ export function createCompiledBytes(budget, holder, reckoning){
      * @type {{ account: typeof opened, own: ReturnType<typeof openCharge>,
      *     reckoning: typeof reckoning } | null} */
     let run = { account: opened, own: openCharge(opened, 'machine'), reckoning };
-    let used = opened.figures().used;
+    let used = opened.used();
     let wanted = 1;
     /** What decides, and the bytes there is room for, as the last look was told them.
      * @type {{ room: (used: number, room: number) => number } | null} */
     let decides = null;
     let most = Infinity;
-    /** What this process had as the run's was last read, and the looks since: a reading is a whole
-     * report, which a look makes none of while nothing is compiled. */
+    /** What this process had as the run's was last read, and the looks since. */
     let seen = -1;
     let looks = 0;
     let step = 0;
@@ -101,7 +100,7 @@ export function createCompiledBytes(budget, holder, reckoning){
             // Held back, it may be another process that lets go.
             if (mine !== seen || wanted > 1 && ++looks >= LOOKS)
             {
-                used = run.account.figures().used;
+                used = run.account.used();
                 seen = mine;
                 looks = 0;
             }

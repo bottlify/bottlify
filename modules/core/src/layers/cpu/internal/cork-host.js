@@ -239,6 +239,8 @@ export class NotInMemory extends Error {
 }
 
 const nothing = ()=>{};
+/** What a walk of a map that is empty goes over, with no walker made. @type {readonly never[]} */
+const NO_RANGES = [];
 /** @param {import('@bottlify/cellar').Frames} space */
 const settleSpace = space=>{
     space.settle();
@@ -1590,7 +1592,7 @@ export function createCorkHost(config){
             }
             else
             {
-                frames.locked(()=>markFrameClosed(frameTable(), nullFrame, frame, closed));
+                frames.locked(markFrameClosed, frameTable(), nullFrame, frame, closed);
             }
         }
         runtime.framesWritten?.(frameOf(from), Math.ceil(to / 0x10000));
@@ -2156,8 +2158,8 @@ export function createCorkHost(config){
                     closed = true;
                 }
             }
-            opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
-                closed));
+            opened.locked(markFrameClosed, frameTable(), engine.nullFrameOf(layout), frame,
+                closed);
         }
         runtime.framesWritten?.(first, end);
     };
@@ -2561,6 +2563,22 @@ export function createCorkHost(config){
     const rangePins = new Map();
     /** Thread stacks named (`nameStack`), and those whose frames lie in several rows. */
     const stacksNamed = { all: 0, apart: 0 };
+    /** Who `unbackRange` is unmapping for. @type {string | undefined} */
+    let unbackedBy;
+    /** One it unmapped. @param {number} frame */
+    const frameFreed = frame=>{
+        counts(unbackedBy)[1]++;
+        for (const { taken } of requests)
+        {
+            taken.delete(frame);
+        }
+        letCodeGo(frame * 0x10000, 0x10000);
+        // The next owner sets its pages' access itself: none is kept closed.
+        const closed = /** @type {NonNullable<typeof keptClosed>} */ (keptClosed);
+        closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
+    };
+    const frameStays = (/** @type {number} */ frame)=>
+        lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`);
     /**
      * Unmaps the space's whole frames in [from, to): each at once, its pages closed, its
      * page given back once no thread holds the delta it loaded (Cellar's quiet). A frame
@@ -2570,8 +2588,7 @@ export function createCorkHost(config){
      */
     const unbackRange = (from, to, caller)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
-        const closed = /** @type {NonNullable<typeof keptClosed>} */ (keptClosed);
-        for (const [low, high] of rangePins)
+        for (const [low, high] of rangePins.size > 0 ? rangePins : NO_RANGES)
         {
             const start = Math.max(low, Math.ceil(from / 65536) * 65536);
             const end = Math.min(high, Math.floor(to / 65536) * 65536);
@@ -2591,22 +2608,10 @@ export function createCorkHost(config){
         }
         const low = Math.ceil(from / 0x10000);
         const high = Math.floor(to / 0x10000);
-        /** @param {number} frame */
-        const done = frame=>{
-            counts(caller)[1]++;
-            for (const { taken } of requests)
-            {
-                taken.delete(frame);
-            }
-            letCodeGo(frame * 0x10000, 0x10000);
-            // The next owner sets its pages' access itself: none is kept closed.
-            closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
-        };
-        const pinned = (/** @type {number} */ frame)=>
-            lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`);
+        unbackedBy = caller;
         /** The clean frames of the ranges unmapped, which nothing was charged for. */
         let clean = 0;
-        for (const [first, range] of sourced)
+        for (const [first, range] of sourced.size > 0 ? sourced : NO_RANGES)
         {
             const start = Math.max(first, low);
             const end = Math.min(range.end, high);
@@ -2614,7 +2619,7 @@ export function createCorkHost(config){
             {
                 // A part of it: the clean ones among them, by Cellar's count of the space's.
                 const before = opened.uncharged();
-                const unmapped = unmapBacked(start, end, done, pinned);
+                const unmapped = unmapBacked(start, end, frameFreed, frameStays);
                 const left = before - opened.uncharged();
                 Atomics.sub(range.clean, range.cleanAt, left);
                 giveGuestRam((unmapped - left) * 0x10000);
@@ -2631,7 +2636,7 @@ export function createCorkHost(config){
                 }
             }
         }
-        giveGuestRam((unmapBacked(low, high, done, pinned) - clean) * 0x10000);
+        giveGuestRam((unmapBacked(low, high, frameFreed, frameStays) - clean) * 0x10000);
     };
     /**
      * Unmaps the backed frames of [first, end): `done` is told each frame unmapped,

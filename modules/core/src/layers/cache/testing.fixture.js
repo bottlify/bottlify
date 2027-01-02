@@ -120,17 +120,6 @@ export const testScratch = name=>{
     return one;
 };
 
-/**
- * What a device that draws is handed from `roomy`: names of its own for the
- * texels it keeps, and the cache's scratches and holds.
- */
-export const deviceRooms = ()=>({
-    texelCache: /** @type {NonNullable<ReturnType<typeof roomy.api.owner>>} */ (
-        roomy.api.owner('texels')),
-    scratches: testScratch,
-    holds: (/** @type {string} */ name, /** @type {number} */ length)=>roomy.api.hold(name, length),
-});
-
 /** Memory an object keeps for its life, held in `roomy` (the cache's `hold`). */
 export const testHold = (/** @type {string} */ name, /** @type {number} */ length)=>
     roomy.api.hold(name, length);
