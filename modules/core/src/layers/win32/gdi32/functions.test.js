@@ -3223,6 +3223,25 @@ test('the glyph-index width calls read a glyph as the character GetGlyphIndices 
     assert.equal(fns.GetCharABCWidthsFloatW.handler([0, 66, 66, WIDTHS]), 0);
 });
 
+test('GetOutlineTextMetrics answers for an outline face, by its real name, and no bitmap one', ()=>{
+    const { fns, hdc, memory } = withDC();
+    /** @param {string} faceName */
+    const family = faceName=>{
+        fns.SelectObject.handler([hdc, fns.CreateFontIndirectA.handler(
+            [putLogFont(memory, { faceName })])]);
+        const size = fns.GetOutlineTextMetricsA.handler([hdc, 0, 0]);
+        if (size === 0)
+        {
+            return null;
+        }
+        assert.equal(fns.GetOutlineTextMetricsA.handler([hdc, size, OUT]), size);
+        return memory.guest.cstr(OUT + memory.u32(OUT + 196));
+    };
+    assert.equal(family('Arial'), 'Arial');
+    assert.equal(family('MS Shell Dlg 2'), 'Tahoma', 'not the name it is asked for by');
+    assert.equal(family('MS Sans Serif'), null);
+});
+
 test('GetTextExtentExPoint answers the extent of each prefix and how many fit', ()=>{
     const { fns, hdc, memory } = withDC();
     const TEXT = STRUCT + 0xd00;
@@ -3237,7 +3256,6 @@ test('GetTextExtentExPoint answers the extent of each prefix and how many fit', 
     assert.deepEqual([memory.u32(DX), memory.u32(DX + 8)], [one, one * 3]);
     assert.equal(memory.u32(SIZE_AT), one * 3);
     assert.equal(fns.GetTextExtentExPointW.handler([hdc, 0, 3, 0, 0, 0, SIZE_AT]), 0);
-    assert.equal(fns.GetOutlineTextMetricsW.handler([hdc, 0, 0]), 0, 'no outline font here');
     assert.equal(fns.GetKerningPairsW.handler([hdc, 0, 0]), 0);
     assert.equal(fns.GetFontData.handler([hdc, 0, 0, 0, 0]), 0xffffffff, 'no whole file');
     assert.equal(fns.GetFontData.handler([hdc, 0x64616568, 0, 0, 0]), 0xffffffff, "no 'head'");
