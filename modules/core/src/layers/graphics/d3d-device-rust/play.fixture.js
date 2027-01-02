@@ -65,3 +65,27 @@ export function namesIn(words, at){
                 .map(([place])=>place)) ?? 0),
     };
 }
+
+/**
+ * A record a word short of what its method names is the host's, whichever method.
+ *
+ * @param {() => { name: string, words: number[] }} record  one of some method, as it is written
+ * @param {(run: number[]) => number} play  how many words of a run were played
+ * @param {number} methods  how many there are to meet
+ */
+export function shortRefused(record, play, methods){
+    const met = new Set();
+    for (let k = 0; k < 4000; k++)
+    {
+        const { name, words } = record();
+        // What a draw by pointer copies is as long as its arguments say, which the walk leaves.
+        if (words.length > 2 && !name.endsWith('UP') && !/^(Clear|DrawPrimitive$)/.test(name))
+        {
+            met.add(name);
+            const short = words.slice(0, -1);
+            short[1] = 4 * short.length;
+            assert.equal(play(short), 0, `${name} of ${short.length} words`);
+        }
+    }
+    assert.ok(met.size >= methods, `${[...met]}`);
+}
