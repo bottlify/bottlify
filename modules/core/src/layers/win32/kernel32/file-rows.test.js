@@ -112,6 +112,7 @@ test('a window is filled by the second read near another; none for a far one, an
     assert.equal(read(file, 40_000), false, 'far');
     assert.equal(read(file, 39_000), true);
     assert.equal(read(file, 0, WINDOW_BYTES + 1), false, 'more than a window holds');
+    assert.deepEqual([rows.diagnostics().large, rows.diagnostics().far], [1, 2]);
     const tried = (/** @type {any} */ one)=>read(one, 0) || read(one, 64);
     assert.equal(tried(open('C:\\a', { write: true })), true, 'one that may write it');
     assert.equal(tried(open('C:\\a', { overlapped: true })), false);

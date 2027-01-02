@@ -79,9 +79,10 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
     let uses = 0;
     /** @type {Changes | null | undefined} */
     let changes;
-    /** `far`: a read by itself; `waits`: its bytes were not here; `beside`: another process of
-     * the run is there; `viewed`: a view of the program's writes the file. */
-    const counts = { given: 0, filled: 0, taken: 0, emptied: 0, far: 0, waits: 0,
+    /** Reads that had no window, by why. `large`: of more than one holds; `far`: one by itself;
+     * `waits`: its bytes were not here; `beside`: another process of the run is there; `viewed`: a
+     * view of the program's writes the file. */
+    const counts = { given: 0, filled: 0, taken: 0, emptied: 0, large: 0, far: 0, waits: 0,
         beside: 0, viewed: 0 };
     const target = guestTarget(guest);
     /** Whether the rows are given at all: for a diagnosis, and the gate's other arm. */
@@ -269,6 +270,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         read(file, at, count, to){
             if (count > WINDOW_BYTES || count === 0)
             {
+                counts.large += count === 0 ? 0 : 1;
                 return -1;
             }
             if (changes === undefined)
