@@ -93,11 +93,12 @@ import { APART } from './apart.js';
 import { createLockTimes } from './lock-times.js';
 import { createLockTouches } from './lock-touches.js';
 import { hostNow } from '../../../system/host-clock.js';
-import { BOUND, POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
+import { BOUND, COMMAND, POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
+import { SpanWords } from '../internal/span-words.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, SAMPLER_STATE_MIRROR, TRANSFORM_MIRROR,
     DEPTH_STENCIL_MIRROR, RENDER_TARGET_MIRROR, VIEWPORT_GUARD_9, VIEWPORT_MIRROR, commandCode,
-    SCISSOR_MIRROR, SOFTWARE_MIRROR, STRETCH_GUARD, stageStateMirror,
+    SCISSOR_MIRROR, SOFTWARE_MIRROR, STRETCH_GUARD, UPDATE_GUARD, stageStateMirror,
 } from './routines/command.js';
 import {
     getDeviceCode, getLevelDescCode, getTypeCode,
@@ -112,7 +113,8 @@ import {
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
-import { COMMANDS, D3D9_COMMANDS, commandSlot } from '../d3d9/commands.js';
+import { commandWord, walkWords, wordBase } from '../d3d8/commands.js';
+import { APART_COMMANDS, COMMANDS, D3D9_COMMANDS, commandSlot } from '../d3d9/commands.js';
 import { createRingNames } from './ring-names.js';
 import { ringTally } from './ring-tally.js';
 import { loudRefusals } from './refusals.js';
@@ -180,6 +182,33 @@ export const COMMAND_MIRRORS = {
     SetRenderTarget: [...RENDER_TARGET_MIRROR],
     SetDepthStencilSurface: [...DEPTH_STENCIL_MIRROR],
     StretchRect: [...STRETCH_GUARD],
+    UpdateTexture: [...UPDATE_GUARD],
+};
+
+const UPDATE_SLOT = commandSlot('UpdateTexture');
+/** An UpdateTexture's record: its two textures. */
+const UPDATE_BYTES = COMMAND.ARGS + 2 * 4;
+const NEAR = new SpanWords();
+/** Where the first UpdateTexture of a run of records is, in bytes, -1 for none.
+ * @param {import('../internal/guest-span.js').ByteSource} records */
+const updateIn = records=>{
+    const all = walkWords(records, NEAR);
+    const base = wordBase(records);
+    const last = base + (records.byteLength >>> 2);
+    for (let at = base; at < last;)
+    {
+        const length = commandWord(all, at + 1) >>> 2;
+        if (commandWord(all, at) === UPDATE_SLOT)
+        {
+            return (at - base) * 4;
+        }
+        if (length === 0)
+        {
+            break;
+        }
+        at += length;
+    }
+    return -1;
 };
 
 /**
@@ -449,6 +478,7 @@ export function createDirect3D9Seam(
                 }
                 if (name === 'LockRect')
                 {
+                    shadow?.noteLockOverUpdates();
                     return timedLock(method, object, args, shadow);
                 }
                 if (!APART.has(name))
@@ -1135,12 +1165,21 @@ export function createDirect3D9Seam(
     };
 
     /**
+     * A flat texture's format and pool, for the guest to answer for its updates; undefined for
+     * one whose updates are the host's: a cube, a volume, one that makes its own levels.
+     *
+     * @param {any} texture
+     */
+    const sendsOf = texture=>(texture.cube || texture.volume || texture.autoGen
+        || texture.format === undefined ? undefined
+        : { format: texture.format, pool: texture.pool }); // cold: once a texture
+    /**
      * Its block, where the guest finds the levels and what its locks of them need.
      *
      * @param {any} texture @param {ReturnType<typeof createShadow>} shadow
      */
     const textureState = (texture, shadow)=>shadow.attachTexture(texture,
-        publisher.countCell(texture), texture.extent ?? undefined);
+        publisher.countCell(texture), texture.extent ?? undefined, sendsOf(texture));
     /**
      * A texture kind's own interface, and the two it derives from over the
      * same methods: their slots are the front of its own.
@@ -2443,8 +2482,11 @@ export function createDirect3D9Seam(
             point === 0 ? null : fields.readStruct(point, POINT)),
 
         /** @param {any} device @param {number[]} args */
-        UpdateTexture: (device, [source, destination])=>device.UpdateTexture(
-            publisher.objectAt(source), publisher.objectAt(destination)),
+        UpdateTexture: (device, [source, destination])=>{
+            shadowOf(device)?.noteHostUpdate();
+            return device.UpdateTexture(publisher.objectAt(source),
+                publisher.objectAt(destination));
+        },
 
         /** @param {any} device @param {number[]} args */
         GetRenderTargetData: (device, [target, destination])=>{
@@ -3326,7 +3368,8 @@ export function createDirect3D9Seam(
             // cold: as the method tables are made.
             GetDirect3D: builtWide(({ trap })=>placeCode(at=>getDeviceCode(at, trap,
                 routineWidth))),
-            ...Object.fromEntries(Object.entries(COMMANDS).map(([name, shape])=>[name,
+            ...Object.fromEntries(Object.entries({ ...COMMANDS, ...APART_COMMANDS }).map((
+                [name, shape])=>[name,
                 builtWide((/** @type {{ trap: number }} */ { trap })=>placeCode(at=>commandCode(
                     at, trap, { ...shape, slot: commandSlot(name), mirror: COMMAND_MIRRORS[name] },
                     routineWidth)))])),
@@ -3828,6 +3871,41 @@ export function createDirect3D9Seam(
              * The lists the objects each run names go into, the device's own (`ring-names.js`).
              */
             const runObjects = /** @type {any[][]} */ ([]);
+            /** A run of records but updates, made. @param {any} records */
+            const taken = records=>{
+                ringTally.finding();
+                const objects = ringNames.of(D3D9_COMMANDS, records, runObjects);
+                ringTally.making();
+                let made;
+                try
+                {
+                    made = held.device.commands(records, objects);
+                }
+                finally
+                {
+                    ringTally.handed();
+                }
+                if (shadow.stale())
+                {
+                    // A state block applied or a target set in the ring:
+                    // the block is brought to what the blocks the run
+                    // names hold and to the viewport, and the getters may
+                    // read it again.
+                    for (const object of objects)
+                    {
+                        if (stateBlocks.has(object))
+                        {
+                            shadow.remirror(touchedBy(object.record));
+                        }
+                    }
+                    shadow.remirror({ viewport: true, scissor: true });
+                    // And what a draw is checked against: the bindings
+                    // the block set are the device's now.
+                    shadow.settled();
+                    shadow.fresh();
+                }
+                return made;
+            };
             // Made before the interface is published, because publishing is
             // when the block's address is written one word past `this`.
             /** @type {ReturnType<typeof createShadow>} */
@@ -3854,38 +3932,31 @@ export function createDirect3D9Seam(
                 countCell: surface=>publisher.countCell(surface),
                 name: 'IDirect3DDevice9',
                 commands: { take: records=>{
-                    ringTally.finding();
-                    const objects = ringNames.of(D3D9_COMMANDS, records, runObjects);
-                    ringTally.making();
-                    let made;
-                    try
+                    let left = shadow.updatesHeld();
+                    let made = 0;
+                    let rest = records;
+                    for (; left > 0; left--)
                     {
-                        made = held.device.commands(records, objects);
-                    }
-                    finally
-                    {
-                        ringTally.handed();
-                    }
-                    if (shadow.stale())
-                    {
-                        // A state block applied or a target set in the ring:
-                        // the block is brought to what the blocks the run
-                        // names hold and to the viewport, and the getters may
-                        // read it again.
-                        for (const object of objects)
+                        const at = updateIn(rest);
+                        if (at < 0)
                         {
-                            if (stateBlocks.has(object))
-                            {
-                                shadow.remirror(touchedBy(object.record));
-                            }
+                            break;
                         }
-                        shadow.remirror({ viewport: true, scissor: true });
-                        // And what a draw is checked against: the bindings
-                        // the block set are the device's now.
-                        shadow.settled();
-                        shadow.fresh();
+                        // cold: some tens in a frame of thousands of records.
+                        made += at > 0 ? taken(rest.subarray(0, at)) : 0;
+                        const all = walkWords(rest, NEAR);
+                        const named = wordBase(rest) + (at + COMMAND.ARGS) / 4;
+                        const from = publisher.objectAt(commandWord(all, named));
+                        const into = publisher.objectAt(commandWord(all, named + 1));
+                        const answer = held.device.UpdateTexture(from, into);
+                        answer === D3D_OK || divergence?.('IDirect3DDevice9::UpdateTexture',
+                            `answered in the guest, refused by the device (0x${
+                                (answer >>> 0).toString(16)})`);
+                        shadow.updatesMade(1);
+                        made++;
+                        rest = rest.subarray(at + UPDATE_BYTES); // cold: the same
                     }
-                    return made;
+                    return rest.byteLength > 0 ? made + taken(rest) : made;
                 } },
             });
             shadows.set(held.device, shadow);

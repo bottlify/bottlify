@@ -230,7 +230,10 @@ export const SHADOW = {
     HELD_WAITED: 5940 + 8,
     /** The words of the ring's reader: how far it is, for any thread (Cellar's `openTape`). */
     READER: 5940 + 12,
-    SIZE: 5952 + 16,
+    /** How many UpdateTexture the ring holds yet: the host makes each by itself, between the runs
+     * of records before and after it. */
+    UPDATES: 5952 + 16,
+    SIZE: 5968 + 4,
 };
 
 /**
@@ -546,13 +549,24 @@ export const TEXTURE = {
     DEPTH: 88,
     /** The device's `SHADOW.PLAYS` as a stage last let go of the texture. */
     UNBOUND_AT: 92,
+    /**
+     * What Direct3D 9's UpdateTexture in the guest has to know of each of the two: a flat
+     * texture's format, zero for any other and for one whose updates are the host's, and its pool.
+     */
+    FORMAT: 96,
+    POOL: 100,
+    /**
+     * The device's `SHADOW.PLAYS` as the texture was last named by an UpdateTexture in the ring,
+     * -1 before: no lock of its levels is the guest's until the ring is played.
+     */
+    SENT_AT: 104,
     /** A level's block (`LEVEL`) per level, zero for one the guest does not lock. */
-    LOCKS: 96,
-    SIZE: 96 + 16 * 4,
+    LOCKS: 108,
+    SIZE: 108 + 16 * 4,
     /** A cube's, of each face the same as `LOCKS`, sixteen a face; its block is that much longer. */
-    FACES: 96 + 16 * 4,
+    FACES: 108 + 16 * 4,
     FACE_COUNT: 6,
-    CUBE_SIZE: 160 + 6 * 16 * 4,
+    CUBE_SIZE: 172 + 6 * 16 * 4,
 };
 
 /**
