@@ -49,7 +49,7 @@ test('large UP issues one draw, keeps the fixed arena and releases the temporary
     const { gpu, d } = fixture(t);
     const input = d.countedBy.input;
     const initial = input.buffer.byteLength;
-    assert.equal(input.length, 1 << 20);
+    assert.equal(input.length, 1 << 21);
     const draws = [];
     for (const scene of largeScenes())
     {

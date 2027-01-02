@@ -953,7 +953,7 @@ export function createTextureLoader(host){
      *
      * @param {Work} work
      *
-     * @param {string} api
+     * @param {string} api @param {any} thread  the caller's, taken before anything is awaited
      * @param {number} dest @param {number} destRect @param {number} colorKey
      * @param {(method: GuestMethod, scratch: number)
      *     => Promise<number | SurfaceArea>} sourceArea
@@ -963,10 +963,9 @@ export function createTextureLoader(host){
      *     between two render targets
      * @returns {Promise<number>}
      */
-    const intoSurface = async(work, api, dest, destRect, colorKey, sourceArea, readSource,
+    const intoSurface = async(work, api, thread, dest, destRect, colorKey, sourceArea, readSource,
         copyOnDevice)=>
     {
-        const thread = host.currentThread?.();
         // As for `upload`: the call into the guest goes below this one once it is in flight.
         await null;
         const heap = /** @type {NonNullable<TextureHost['heap']>} */ (host.heap);
@@ -1259,17 +1258,17 @@ export function createTextureLoader(host){
      * which waits for all that is drawn; one such to another, unchanged, is the device's to copy:
      * Dead Space's back buffer every frame, 2 MB read back and sent again.
      *
-     * @param {number[]} args
+     * @param {number[]} args @param {any} [thread]  whose call it answers, given past an await
      * @returns {number | Promise<number>}
      */
-    const loadSurface = args=>{
+    const loadSurface = (args, thread = host.currentThread?.())=>{
         const [dest, , destRect, source, , sourceRect, , colorKey] = args.map(wholeAddress);
         if (dest === 0 || source === 0 || !host.callGuest || !host.heap)
         {
             return D3DERR_INVALIDCALL;
         }
         const api = 'D3DXLoadSurfaceFromSurface';
-        return textureWork(guest, work=>intoSurface(work, api, dest, destRect, colorKey,
+        return textureWork(guest, work=>intoSurface(work, api, thread, dest, destRect, colorKey,
             (method, scratch)=>surfaceArea(method, scratch, source, sourceRect),
             async(from, method, scratch, copy)=>{
                 const locked = scratch + SURFACE_DESC_BYTES;
@@ -1330,7 +1329,8 @@ export function createTextureLoader(host){
         }
         const [left, top, right, bottom] = [0, 4, 8, 12].map(at=>guest.u32(sourceRect + at));
         const api = 'D3DXLoadSurfaceFromMemory';
-        return textureWork(guest, work=>intoSurface(work, api, dest, destRect, colorKey,
+        const thread = host.currentThread?.();
+        return textureWork(guest, work=>intoSurface(work, api, thread, dest, destRect, colorKey,
             async()=>({ format, width: right - left, height: bottom - top }),
             async(from, method, scratch, copy)=>{
                 const block = isCompressed(format) ? 4 : 1;
@@ -1345,16 +1345,18 @@ export function createTextureLoader(host){
      * map's first face -- its rectangle pSrcRect or the whole of it, put into
      * the destination as D3DXLoadSurfaceFromSurface puts a surface's.
      *
-     * @param {string} api @param {number} dest @param {number} destRect
+     * @param {string} api @param {any} thread @param {number} dest @param {number} destRect
      * @param {Source} found @param {Work} work
      * @param {number} sourceRect @param {number} colorKey @param {number} info
      * @returns {Promise<number>}
      */
-    const surfaceFromImage = async(work, api, dest, destRect, found, sourceRect, colorKey, info)=>{
+    const surfaceFromImage = async(work, api, thread, dest, destRect, found, sourceRect, colorKey,
+        info)=>
+    {
         const image = await flatImageOf(work, api, found, info !== 0);
         /** @type {{ texels: Uint8Array, width: number, left: number, top: number } | null} */
         let picked = null;
-        return intoSurface(work, api, dest, destRect, colorKey, async()=>{
+        return intoSurface(work, api, thread, dest, destRect, colorKey, async()=>{
             if (typeof image === 'number')
             {
                 return image;
@@ -1414,8 +1416,9 @@ export function createTextureLoader(host){
         {
             return D3DERR_INVALIDCALL;
         }
-        return found(bytes=>textureWork(guest, work=>
-            surfaceFromImage(work, api, dest, destRect, bytes, sourceRect, colorKey, info)));
+        const thread = host.currentThread?.();
+        return found(bytes=>textureWork(guest, work=>surfaceFromImage(work, api, thread, dest,
+            destRect, bytes, sourceRect, colorKey, info)));
     };
 
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
@@ -1494,7 +1497,7 @@ export function createTextureLoader(host){
                 + 'const PALETTEENTRY *pSrcPalette, '
                 + 'const RECT *pSrcRect, DWORD Filter, '
                 + 'D3DCOLOR ColorKey)',
-            handler: loadSurface,
+            handler: args=>loadSurface(args),
         },
         D3DXLoadSurfaceFromMemory: {
             sig: 'HRESULT D3DXLoadSurfaceFromMemory(LPDIRECT3DSURFACE9 pDestSurface, '

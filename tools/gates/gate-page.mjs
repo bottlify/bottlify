@@ -81,7 +81,8 @@ export async function openGatePage(cdp, port, at = '/sandbox/'){
  * `--adapter hardware` is `launchWithGpu`'s.
  *
  * @template T
- * @param {(() => void)[]} runners  each on its own: nothing of its file is in reach there
+ * @param {(string | (() => void))[]} runners  each on its own: nothing of its file is in reach
+ *     there; or a page's module built whole (`bundlePage`), its exports put on the global
  * @param {(call: Call, collect: () => Promise<void>) => Promise<T>} gate  `collect`: the page's
  *     garbage collected
  * @param {string[]} [argv]
@@ -101,7 +102,14 @@ export async function onGatePage(runners, gate, argv = process.argv){
         const opened = cdp = new CdpEndpoint(browser.browserWs);
         await opened.open();
         const evaluate = await openGatePage(opened, server.port);
-        await evaluate(`${runners.map(runner=>`(${runner.toString()})();`).join(' ')} null`);
+        for (const runner of runners)
+        {
+            await evaluate(typeof runner === 'string'
+                ? `import(URL.createObjectURL(new Blob([${JSON.stringify(runner)}],`
+                    + ' { type: \'text/javascript\' })))'
+                    + '.then(made=>void Object.assign(globalThis, made))'
+                : `(${runner.toString()})(); null`);
+        }
         return await gate(async(name, ...args)=>{
             const given = args.map(arg=>JSON.stringify(arg)).join(', ');
             return JSON.parse(await evaluate(

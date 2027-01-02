@@ -134,8 +134,11 @@ test('a packet of refusals alone is read once over, not once for each', { timeou
     const { play, lost, probe } = deviceOf(9);
     const { before, draw } = around(9, D3D9_COMMANDS);
     const bad = call(D3D9_COMMANDS, 'SetFVF', []);
-    const many = 60_000;
-    assert.equal(play(...before, ...Array(many).fill(bad), draw), before.length + many + 1);
+    // As many as the core's input holds, a device's whole ring.
+    const many = (probe.input.byteLength >> 3) - 32;
+    assert.ok(many > 200_000);
+    assert.equal(play(...before,
+        { words: Array(many).fill(bad.words).flat(), objects: [] }, draw), before.length + many + 1);
     assert.equal(lost.length, many);
     assert.equal(probe.stats.draws, 2);
 });

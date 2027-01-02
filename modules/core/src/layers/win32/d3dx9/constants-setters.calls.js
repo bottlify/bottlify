@@ -11,6 +11,13 @@
 import { declareGuestCode } from '../../../system/guest-code.js';
 
 const FUNCTIONS = /** @type {const} */ ({
+    LayRegisters: {
+        convention: 'cdecl',
+        params: ['ptr', 'ptr', 'u32', 'u32', 'u32', 'u32'],
+        returns: 'void',
+        uses: ['u32', 'setU32'],
+        wide: true,
+    },
     SetMatrix: {
         convention: 'stdcall',
         params: ['ptr', 'ptr', 'ptr', 'ptr'],

@@ -670,7 +670,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 const slot = reads[i] & 255;
                 const t = refs[2*i];
                 const id = state[at + 5 + slot];
-                let bits = state[at + 25 + slot];
+                let bits = state[at + 25 + slot] | 0;
                 if (!t.id)
                 {
                     // A missing or wrong-dimensional texture sampled the blank.
@@ -709,7 +709,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 return cached;
             }
         }
-        let depthMask = 0, rawDepthMask = 0, crossed = 0;
+        let depthMask = 0, rawDepthMask = 0, crossed = '';
         const refs = [];
         let footprints = 0;
         for (let i = 0; i < reads.length; i++)
@@ -723,7 +723,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 + ` stage ${slot} is read as black: the shader declares ${dimensions[kind]}`);
             if (t.kind !== kind)
             {
-                crossed |= 1 << i;
+                crossed += '/' + i + 'd' + t.kind;
             }
             const bits = state[at + 25 + slot] & (t === bound ? -1 : ~(127 << 17));
             // Anisotropic taps depend on the original texel footprint, even
@@ -757,7 +757,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             retire(groups.keys().next().value);
             stats.textureGroupEvictions++;
         }
-        const signature = ps.signature + '/' + depthMask + '/' + rawDepthMask + '/' + crossed;
+        const signature = ps.signature + '/' + depthMask + '/' + rawDepthMask + crossed;
         let layout = layouts.get(signature);
         if (!layout)
         {
@@ -789,10 +789,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             let mode = '';
             if ((bits >>> 17 & 127) || bits >>> 30 || !(bits & 3) || !(bits & 12) || !(bits & 48))
             {
-                mode += '/' + slot + ':' + (bits & 0x40c6003f);
+                mode += '/' + slot + ':' + (bits & 0xc0c6003f);
             }
             const t = refs[2*i];
-            if (crossed & (1 << i))
+            if (t.kind !== (reads[i] >> 8 & 255))
             {
                 mode += '/' + slot + 'd' + t.kind;
             }

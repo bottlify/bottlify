@@ -36,11 +36,11 @@ const DEGENERATE_DEPTH = 0.001;
  * @property {import('../../../system/port.js').Port} into
  *
  * @typedef {Object} ProcessingState  The device's state as a vertex sees it.
- * @property {ReadonlyMap<number, ArrayLike<number>>} transforms  By D3D8 number, those set.
+ * @property {ReadonlyMap<number, ArrayLike<number>>} transforms  By D3D8 number.
  * @property {{ x: number, y: number, width: number, height: number,
  *   minDepth: number, maxDepth: number }} viewport
- * @property {ReadonlyMap<number, number>} renderStates  Those set.
- * @property {boolean} lit  Whether vertices are lit.
+ * @property {ReadonlyMap<number, number>} renderStates
+ * @property {boolean} lit
  * @property {any[]} lights    The enabled ones, as D3DLIGHT7.
  * @property {any} material
  *

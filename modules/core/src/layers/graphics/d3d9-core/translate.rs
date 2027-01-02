@@ -187,6 +187,8 @@ struct Info {
     // The subroutines: a label's number, and where its first instruction is.
     labels: [(usize, usize); 64],
     labelled: usize,
+    // The temporary the first of a co-issued pair writes, and where: the second reads it as it was.
+    held: Option<(usize, usize)>,
     // One of them, or the program, is left from inside a block. Each is then a loop that goes round
     // once, which a `ret` breaks: out of the loops in it too, by a word of its own (`gone`).
     left_early: bool,
@@ -237,6 +239,7 @@ impl Info {
             indexed_out: false,
             labels: [(0, 0); 64],
             labelled: 0,
+            held: None,
             left_early: false,
             texcoords: 0,
             temp: 0,
@@ -692,7 +695,10 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
     };
     text.write_str(prefix)?;
     match kind(s) {
-        0 => write!(text, "r{n}")?,
+        0 => match info.held {
+            Some((written, at)) if written == n => write!(text, "held{at}")?,
+            _ => write!(text, "r{n}")?,
+        },
         1 if relative(s) => {
             write!(text, "ins[clamp({n}+")?;
             by(text, s)?;
@@ -778,8 +784,12 @@ fn declaration(t: &mut Text, i: &Instruction) -> Result {
     }
     Ok(())
 }
-// Of a sampler's style: its reads add a bias to their level.
+// Of an instruction of ps_1_x: it runs beside the one before, on what the registers held then.
+const PAIRED: u32 = 1 << 30;
+// Of a sampler's style: its reads add a bias to their level, or mirror an axis once or end in a
+// colour, by the numbers that come with the constants (`Sampling`).
 const BIASED: u32 = 1 << 12;
+const AIMED: u32 = 1 << 13;
 fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     let p = info.version.pixel;
     if p && info.color_out != 0 {
@@ -790,6 +800,10 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     }
     // The second VS tail register contains point limits.
     let used = info.highest + 1 + usize::from(!p);
+    let sampled = info.style.iter().any(|style| style & (BIASED | AIMED) != 0);
+    if sampled {
+        t.write_str("struct Sampling { border:vec4f, mirror:vec3u, bias:f32 }\n")?;
+    }
     writeln!(t, "struct Constants {{ c:array<vec4f,{used}>,")?;
     if info.ints != 0 {
         writeln!(t, "ints:array<vec4i,{}>,", info.ints)?;
@@ -806,8 +820,8 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     if p && info.fog {
         t.write_str("curve:vec4f, tint:vec4f,\n")?;
     }
-    if p && info.style.iter().any(|style| style & BIASED != 0) {
-        t.write_str("lods:array<vec4f,4>,\n")?;
+    if sampled {
+        writeln!(t, "sampling:array<Sampling,{}>,", if p { 16 } else { 4 })?;
     }
     t.write_str("}\n")?;
     writeln!(
@@ -1229,8 +1243,7 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
                 t.write_str("vec4f(")?;
             }
             // D3DSAMP_MIPMAPLODBIAS is added to the level a read takes, whoever names it.
-            let biased = info.version.pixel && style & BIASED != 0;
-            let bias = (n / 4, LANES[n % 4]);
+            let biased = style & BIASED != 0;
             let how = if op == 93 {
                 "textureSampleGrad"
             } else if op == 95 {
@@ -1240,18 +1253,20 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
             } else {
                 "textureSample"
             };
-            write!(t, "{how}(tex{n},samp{n},s0.{coords}")?;
-            if ctl == 1 {
-                t.write_str("/s0.w")?;
+            write!(t, "{how}(tex{n},samp{n},")?;
+            if style & AIMED != 0 && info.sampler[n] != 3 {
+                // D3DTADDRESS_MIRRORONCE: the sampler clamps what is mirrored here.
+                write!(t, "select(s0.{coords}{proj},abs(s0.{coords}{proj}),\
+                    bank.sampling[{n}].mirror.{coords}!=vec{}u(0u))", coords.len())?;
+            } else {
+                write!(t, "s0.{coords}{proj}")?;
             }
             if op == 93 {
-                write!(t,",s2.{coords}")?;
-                if biased {
-                    write!(t, "*exp2(bank.lods[{}].{})", bias.0, bias.1)?;
-                }
-                write!(t,",s3.{coords}")?;
-                if biased {
-                    write!(t, "*exp2(bank.lods[{}].{})", bias.0, bias.1)?;
+                for step in ["s2", "s3"] {
+                    write!(t, ",{step}.{coords}")?;
+                    if biased {
+                        write!(t, "*exp2(bank.sampling[{n}].bias)")?;
+                    }
                 }
             }
             if ctl == 2 || op == 95 {
@@ -1262,10 +1277,10 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
                     write!(t, "-{}.0", style >> 7 & 31)?;
                 }
                 if biased {
-                    write!(t, "+bank.lods[{}].{}", bias.0, bias.1)?;
+                    write!(t, "+bank.sampling[{n}].bias")?;
                 }
             } else if biased && op != 93 {
-                write!(t, ",bank.lods[{}].{}", bias.0, bias.1)?;
+                write!(t, ",bank.sampling[{n}].bias")?;
             }
             t.write_char(')')?;
             if style & 32 != 0 {
@@ -1278,7 +1293,11 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
                 t.write_str(".xy,1.0,1.0)")?;
             }
             if border != 0 {
-                t.write_str(",vec4f(0.0),false")?;
+                if style & AIMED != 0 {
+                    write!(t, ",bank.sampling[{n}].border,false")?;
+                } else {
+                    t.write_str(",vec4f(0.0),false")?;
+                }
                 for (j, axis) in LANES.iter().enumerate().take(3) {
                     if (border >> j) & 1 != 0 {
                         write!(t, " || (s0.{axis}{proj} < 0.0) || (s0.{axis}{proj} > 1.0)")?;
@@ -1750,10 +1769,10 @@ impl Legacy {
             i.token = 0;
             return Ok(());
         }
-        if v.pixel && i.token & (1 << 30) != 0 {
+        if v.pixel && i.token & PAIRED != 0 {
             // Co-issued CND bypasses the comparison in 1.1–1.3. In 1.4
             // it still compares each component, like an ordinary CND.
-            i.token &= !(1 << 30);
+            i.token &= !PAIRED;
             if v.minor < 4 && op == 80 {
                 i.token = 1;
                 i.count = 1;
@@ -2081,10 +2100,24 @@ fn translate(
             }
             _ => {}
         }
+        let old = v.major == 1 && v.pixel;
+        let second = old && i.token & PAIRED != 0;
         if v.major == 1 {
             legacy.lower(&mut i, &mut info)?;
         }
+        if !second {
+            info.held = None;
+        }
+        let mut ahead = decoder;
+        let first = old && i.has_dest && kind(i.dest) == 0
+            && ahead.next()?.is_some_and(|next| next.token & PAIRED != 0);
+        if first {
+            writeln!(t, "let held{}=r{};", i.at, index(i.dest))?;
+        }
         flow.next(t, &info, &i)?;
+        if first {
+            info.held = Some((index(i.dest), i.at));
+        }
         if early && matches!(i.token & 65535, 29 | 39) {
             writeln!(t, "if(gone{calls}){{break;}}")?;
         }
