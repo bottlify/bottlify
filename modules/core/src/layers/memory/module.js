@@ -723,8 +723,27 @@ export function createMemoryModule(){
                  * @param {number} length
                  * @param {'read' | 'write' | 'execute'} mode
                  */
-                assert: (address, length, mode)=>live()
-                    ? state.regions.assert(address, length, mode) : undefined,
+                assert: (address, length, mode)=>{
+                    if (!live())
+                    {
+                        return;
+                    }
+                    state.regions.assert(address, length, mode);
+                    // An arena is a region whole, what of it the guest was not given too.
+                    if (state.regions.find(address)?.kind !== RegionKind.ARENA)
+                    {
+                        return;
+                    }
+                    const end = address + length;
+                    for (let at = address; at < end; at = (Math.floor(at / FRAME) + 1) * FRAME)
+                    {
+                        if (!(/** @type {any} */ (cpu).backed(at)))
+                        {
+                            throw guestFault(`Nothing is held at 0x${at.toString(16)}`, at,
+                                end - at, mode);
+                        }
+                    }
+                },
 
                 /**
                  * The slot a name's writes are charged to, resolved once by

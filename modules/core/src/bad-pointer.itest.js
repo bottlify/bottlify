@@ -133,3 +133,21 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.equal((await run(executable, /^$/)).code, 0);
     });
 }
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a native call refuses a structure in memory nobody has given, ${bits}-bit`, async()=>{
+        // Read as zeros, the name there was an empty one, and the mutant was made.
+        const pointer = bits / 8;
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['ExitProcess'], 'ntdll.dll': ['NtCreateMutant'] },
+            data: { made: 8, attributes: [6 * pointer, ...new Array(6 * pointer - 1).fill(0)] },
+        }, w=>{
+            w.store('attributes', 2 * pointer, 0x70000000);
+            w.call('NtCreateMutant', [at('made'), 0x1f0001, at('attributes'), 0]);
+            w.fold();
+            w.exit();
+        });
+        assert.equal((await run(executable, /^$/)).code >>> 0, STATUS_ACCESS_VIOLATION);
+    });
+}

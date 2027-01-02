@@ -76,6 +76,7 @@ export function readObjectName(port, string){
     {
         return STATUS_DATATYPE_MISALIGNMENT;
     }
+    verifyGuestRange(port, at, length);
     return port.text(at, true, length, true);
 }
 
