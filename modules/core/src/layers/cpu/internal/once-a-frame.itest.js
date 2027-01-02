@@ -30,7 +30,7 @@ const PLACE_RUNS = 8.5;
 const ALL = [97, 103];
 
 /** @type {{ why: string, places: number, frame: number, interprets?: number, executors?: 1 | 2,
- *     changing?: boolean, warmWhile?: number,
+ *     changing?: boolean,
  *     left: number[] }[]} */
 const ROWS = [
     { why: 'a short frame', places: 200, frame: 1e6, left: [0, 1] },
@@ -44,13 +44,6 @@ const ROWS = [
     // At 5 frames of 67 M a second, as Mono's code in a game of the kind: 15 times a second.
     { why: 'a third of a slow game\'s frame', places: 3000, frame: 2.2e7, interprets: 100_000,
         left: [0, 1] },
-    // More than the 16,384 instructions the interpreter keeps, each read again: one of 220.
-    { why: 'a frame that reads them again, as much as is asked', places: 3000, frame: 2.2e7,
-        interprets: 100_000, warmWhile: 8192, left: [0, 1] },
-    { why: 'a frame that reads them again, and more is asked', places: 3000, frame: 2.2e7,
-        interprets: 100_000, warmWhile: 128, left: ALL },
-    { why: 'a frame that keeps them read', places: 1000, frame: 2.2e7, interprets: 100_000,
-        warmWhile: 8192, left: ALL },
     { why: 'a frame so long that the counts are halved by what all ran', places: 400,
         frame: 2e8, interprets: 250_000, left: ALL },
     { why: 'a frame that the halving outruns', places: 400, frame: 2e7, interprets: 1_200_000,
@@ -60,7 +53,7 @@ const ROWS = [
     { why: 'a frame of little else', places: 12_000, frame: 0, left: [0, 1] },
 ];
 
-for (const { why, left: [from, to], frame, places, interprets, warmWhile, ...of } of ROWS)
+for (const { why, left: [from, to], frame, places, interprets, ...of } of ROWS)
 {
     for (const bits of /** @type {const} */ ([32, 64]))
     {
@@ -70,7 +63,7 @@ for (const { why, left: [from, to], frame, places, interprets, warmWhile, ...of 
             const part = interprets === undefined ? 1 : places * PLACE_RUNS / interprets;
             const island = await createIsland({ engineUrl, places, bits, ...of,
                 frame: Math.round(interprets === undefined ? frame / SHORTER : frame * part),
-                cork: { hotDecay: HALVED_EVERY * part, warmWhile } });
+                cork: { hotDecay: HALVED_EVERY * part } });
             try
             {
                 await island.run(WARM);

@@ -178,6 +178,8 @@ export function putBytes(into, at, source, from = 0, length = source.byteLength 
         {
             writeRange(into, at, source.subarray(from, from + size));
             copies.viewed++;
+            copies.long += size > WORD_COPY ? 1 : 0;
+            copies.longKb += size > WORD_COPY ? size >>> 10 : 0;
         }
     }
 }
@@ -241,9 +243,10 @@ function copyByWords(into, at, source, from, size){
 
 /**
  * The parts `putBytes` copied past `SHORT_COPY`: within the run's memory both lie in, by words into
- * another memory, or through a view of the part made for the copy (own bytes, another memory).
+ * another memory, or through a view of the part made for the copy (own bytes, another memory): how
+ * many of those were too long for words, and the KB of them.
  */
-const copies = { within: 0, worded: 0, viewed: 0 };
+const copies = { within: 0, worded: 0, viewed: 0, long: 0, longKb: 0 };
 
 /** What `putBytes` copied each way on this thread, so far. */
 export const copyFigures = ()=>({ ...copies });
