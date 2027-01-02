@@ -104,11 +104,11 @@ flowchart TD
   its way is waited for, and a read of a bottle on this device that wants one waits for that
   request's commit of that block alone (Cellar's `waitForAsync`, woken by the commit), not for the
   wider read behind it; where that request ends without it, the read fetches it itself.
-- **Small reads are the guest's own:** an open handle read twice near the same place has 16 KB of its
-  file, 64 KB where the reads follow one another or are of thousands of bytes, in the program's memory ([`file-rows.js`](../../modules/core/src/layers/win32/kernel32/file-rows.js)),
-  and `ReadFile`, `SetFilePointer` and `GetFileSize` answer from there with no call of the host - a seek
-  anywhere in a file below 4 GB, unless two threads read the handle - till
-  the file changes: each process lends words of its memory that a change of a file by any process
+- **Small reads are the guest's own:** a file read twice about one place has pieces of 64 KB in the
+  program's memory, every open's of it and kept once it is closed, 64 pieces (4 MB) at the most
+  ([`file-rows.js`](../../modules/core/src/layers/win32/kernel32/file-rows.js)), and `ReadFile`,
+  `SetFilePointer`, `GetFileSize` and `GetFileType` answer from there with no call of the host - a
+  seek anywhere in a file below 4 GB, from the open's first moment - till the file changes: each process lends words of its memory that a change of a file by any process
   raises ([`change-words.js`](../../modules/core/src/layers/filesystem/internal/change-words.js)), and
   every such call looks at its file's (`roadmap/decisions.md` A370). A stream of the C runtime has
   the same in what it read ahead ([`stream-rows.js`](../../modules/core/src/layers/win32/msvcrt/stream-rows.js)):

@@ -3359,7 +3359,7 @@
   "(anonymous): list answered": 11,
   "(anonymous): object answered": 7,
   "(anonymous): spread": 11,
-  "(anonymous): view made": 2,
+  "(anonymous): view made": 1,
   "backingMade: spread": 1,
   "behindFrame: spread": 1,
   "behindPasses: arrow handed over": 1,
@@ -3442,7 +3442,6 @@
   "pulledBindings: spread": 2,
   "rasterize: arrow handed over": 2,
   "rasterize: spread": 1,
-  "readBack: arrow handed over": 1,
   "recordMips: spread": 1,
   "replay: spread": 1,
   "replayAfter: awaited": 2,
@@ -3454,7 +3453,6 @@
   "standInsIn: arrow handed over": 5,
   "standInsOf: arrow handed over": 1,
   "storableFormats: arrow handed over": 1,
-  "storageOf: object answered": 1,
   "storageViewOf: object answered": 1,
   "storageViewOf: spread": 1,
   "subresourceBytes: object answered": 1,
@@ -3473,38 +3471,13 @@
   "updateTexture: arrow handed over": 1,
   "upload: view made": 1,
   "viewOf: spread": 2,
+  "watchedAt: object answered": 1,
   "withText: arrow handed over": 1,
   "withText: object answered": 1,
   "withText: spread": 1,
   "withoutPromise: spread": 1,
   "workGroups: arrow handed over": 1,
   "writes: arrow handed over": 1
- },
- "modules/core/src/layers/graphics/d3d10/pipeline.js": {
-  "(anonymous): list answered": 3,
-  "(anonymous): object answered": 4,
-  "(anonymous): spread": 7,
-  "IAGetVertexBuffers: arrow handed over": 2,
-  "OMGetBlendState: spread": 1,
-  "OMSetBlendState: spread": 1,
-  "RSGetScissorRects: arrow handed over": 1,
-  "RSGetViewports: arrow handed over": 1,
-  "SOGetTargets: arrow handed over": 1,
-  "areWindows: arrow handed over": 1,
-  "bindingsOf: arrow handed over": 1,
-  "bindingsOf: spread": 6,
-  "copyPipeline: arrow handed over": 3,
-  "copyPipeline: object answered": 1,
-  "copyPipeline: spread": 5,
-  "copySlots: spread": 1,
-  "copyWindows: object answered": 1,
-  "copyWindows: spread": 2,
-  "emptyPipeline: arrow handed over": 1,
-  "emptyPipeline: object answered": 1,
-  "emptyPipeline: spread": 1,
-  "everyBinding: spread": 8,
-  "stageMethods: object answered": 1,
-  "wholeWindows: object answered": 1
  },
  "modules/core/src/layers/graphics/d3d10/queries.js": {
   "measure: arrow handed over": 1,
@@ -3519,7 +3492,6 @@
  },
  "modules/core/src/layers/graphics/d3d10/resources.js": {
   "#mappedAfter: arrow handed over": 1,
-  "OpenDC: object answered": 3,
   "nameOfDimension: arrow handed over": 1,
   "resolveBufferViewDesc: object answered": 1,
   "resolveBufferViewDesc: spread": 1,
@@ -3529,7 +3501,6 @@
  },
  "modules/core/src/layers/graphics/d3d11/context.js": {
   "(anonymous): list answered": 3,
-  "CommandBatch: arrow handed over": 1,
   "contextBase: object answered": 1,
   "renewed: arrow handed over": 1,
   "room: view made": 1,
@@ -5351,7 +5322,7 @@
   "recordedOpengl: spread": 1
  },
  "modules/core/src/layers/graphics/opengl/exports-later.js": {
-  "(anonymous): arrow handed over": 12,
+  "(anonymous): arrow handed over": 10,
   "(anonymous): list answered": 12,
   "active: arrow handed over": 1,
   "addressList: list answered": 1,
@@ -6095,7 +6066,6 @@
   "shownCard: object answered": 1
  },
  "modules/core/src/layers/graphics/module.js": {
-  "(anonymous): arrow handed over": 1,
   "(anonymous): list answered": 1,
   "blocksFor: object answered": 1,
   "broughtNow: arrow handed over": 3,
@@ -6105,6 +6075,7 @@
   "cellOf: object answered": 1,
   "clientUncovered: arrow handed over": 1,
   "composePrimary: spread": 2,
+  "counts: arrow handed over": 1,
   "d3d8: spread": 2,
   "d3d9: spread": 2,
   "ddraw: spread": 2,
@@ -6120,7 +6091,6 @@
   "render: object answered": 1,
   "ringLine: arrow handed over": 2,
   "roomsOf: object answered": 1,
-  "rootHere: arrow handed over": 1,
   "set: key taken off": 1,
   "subtractRect: arrow handed over": 1,
   "subtractRect: list answered": 1,
@@ -6268,8 +6238,7 @@
   "unregister: taken apart": 1
  },
  "modules/core/src/layers/memory/internal/reader.js": {
-  "ram: shared length": 1,
-  "readSmall: shared length": 1
+  "ram: shared length": 1
  },
  "modules/core/src/layers/memory/internal/accessors.js": {
   "fillChunks: arrow handed over": 1,

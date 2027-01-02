@@ -17,7 +17,10 @@ const FUNCTIONS = /** @type {const} */ ({
             + 'LPOVERLAPPED)',
         params: ['u32', 'ptr', 'u32', 'ptr', 'ptr'],
         returns: 'u32',
-        uses: ['u8', 'u32', 'setU8', 'setU32', 'copyUp', 'compareExchange', 'exchangePair', 'host'],
+        uses: [
+            'u8', 'u32', 'setU8', 'setU32', 'copyUp', 'compareExchange', 'exchangePair', 'teb',
+            'host', 'pointerBytes',
+        ],
         wide: true,
     },
     SetFilePointer: {
@@ -52,6 +55,14 @@ const FUNCTIONS = /** @type {const} */ ({
         params: ['u32', 'ptr'],
         returns: 'u32',
         uses: ['u32', 'setU32', 'compareExchange', 'host'],
+        wide: true,
+    },
+    GetFileType: {
+        convention: 'stdcall',
+        sig: 'DWORD GetFileType(HANDLE hFile)',
+        params: ['u32'],
+        returns: 'u32',
+        uses: ['u32', 'compareExchange', 'host'],
         wide: true,
     },
 });
