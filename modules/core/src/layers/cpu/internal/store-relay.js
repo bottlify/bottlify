@@ -106,6 +106,7 @@ export function answerStoreAsks({ store, space, failed }){
     };
     const modules = reservations(store?.roomFor?.bind(store), noRoom);
     // One with no room is a miss: the executor makes the region again.
+    // cold: once a link.
     const scratches = reservations((key, length)=>space?.room?.(key, length) ?? null, ()=>{});
     /**
      * A record as the store hands it: a copy, the caller's own.

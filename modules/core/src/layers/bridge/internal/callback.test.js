@@ -21,8 +21,9 @@ const taken = where=>Object.fromEntries(Object.entries(where)
  * call that has stopped and not come back.
  *
  * @param {any[]} threads
+ * @param {(...said: any[]) => void} [divergence]
  */
-function callbacks(threads, divergence = undefined){
+function callbacks(threads, divergence){
     /** @type {any[]} */
     const resumed = [];
     /** @type {Map<number, number>} */
@@ -993,7 +994,7 @@ test('a call that waited for a thread which jumped away or ended is not made, an
         const worker = /** @type {any} */ (thread('main'));
         /** @type {any[]} */
         const said = [];
-        const { made, resumed } = callbacks([worker], (...one)=>said.push(one));
+        const { made, resumed } = callbacks([worker], (/** @type {any[]} */ ...one)=>said.push(one));
         made.reserve();
         made.suspended(worker, { name: 'exit', restingStack: 0x2ff000, hostReturn: 0x50 });
         made.call({ thread: worker, entry: 0x400000 });

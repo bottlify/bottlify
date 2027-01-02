@@ -379,8 +379,8 @@ test('a callback in a 64-bit process enters its routine in the x64 convention', 
         cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>64 },
         kernel: {
             threads: ()=>[worker],
-            /** @param {any} thread @param {any} where */
             onThreadEnd: ()=>{},
+            /** @param {any} thread @param {any} where */
             scheduleResume: (thread, where)=>resumed.push({ ...where }),
         },
         memory: {

@@ -25,6 +25,7 @@
  * publishes code for bytes that changed while it was being compiled.
  */
 
+import { enteredLately } from './lately.js';
 import { Exit, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/module.js';
 import { FrameFallback } from '../emit/module-options.js';
 import { RANGE, SHAPE } from '../emit/exit-vectors.js';
@@ -910,20 +911,8 @@ export function createRuntimeBy(emitter, env){
             }
             return this.entryOf(eip, top);
         },
-        /** Where the program ran lately, for an executor that is to run it next: each region's
-         * entry and x87 top, one after the other. @returns {number[]} */
-        enteredLately(){
-            // A module at a time, for one is read whole, those entered most first: there may be
-            // no time for all.
-            const modules = [...rt.heldModules.values()].map(({ records })=>{
-                const lately = [...records].filter(({ entry })=>rt.entered.lately(entry));
-                return { lately, heat: lately.reduce((most, { linked, heat = 0, crossed = 0 })=>
-                    Math.max(most, linked ? Infinity : heat + crossed), 0) };
-            });
-            modules.sort((a, b)=>(a.heat === b.heat ? 0 : b.heat - a.heat));
-            return modules.flatMap(({ lately })=>
-                lately.flatMap(({ entry, entryTop })=>[entry, entryTop & 7]));
-        },
+        /** Where the program ran lately (`lately.js`). */
+        enteredLately: ()=>enteredLately(rt),
         /**
          * Asks for the region at `eip` as for the hottest code, and says how that stands: it is
          * here, it is not to be had, or it is still asked for (null).

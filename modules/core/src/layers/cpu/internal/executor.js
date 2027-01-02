@@ -933,7 +933,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             {
                 theirBlock.set(host.block());
             }
+            // cold: once an opening.
             return { listed: list.length / 2,
+                // cold: the same.
                 ...await answerOf(link.call('worker', 'warm', [list, mostMs])) };
         },
         lendTranslator: loans.lend,

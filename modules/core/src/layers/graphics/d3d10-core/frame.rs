@@ -29,6 +29,9 @@ pub const CLEAR_STENCIL: u32 = 2;
 
 /// A page of uniforms, as large as the largest constant buffer, and where in one a buffer may begin.
 const PAGE: usize = 65536;
+/// The least room of a buffer that bytes go through, and the most of them held for the next call.
+const STAGING: u32 = 1 << 18;
+const HELD: usize = 1 << 16;
 const ALIGNED: usize = 256;
 /// The frames a buffer waits to be used again before it is let go of.
 const RESTS: u32 = 60;
@@ -119,12 +122,50 @@ struct Spare {
     frame: u32,
 }
 
-/// Bytes of the program's memory that are not there yet, and where among the staged ones they go:
-/// rows `apart`, of texels kept so.
+/// The buffer that bytes which follow a draw go through, and those of it not sent yet, which are
+/// few: one after another from `from` on.
+#[derive(Default)]
+struct Staging {
+    number: Number,
+    room: u32,
+    /// Where the next begin.
+    end: u32,
+    from: u32,
+    held: Vec<u8>,
+}
+impl Staging {
+    fn put(&mut self, at: u32, bytes: &[u8]) {
+        let next = self.from + self.held.len() as u32;
+        // Between two there is less than a row's alignment of nobody's bytes, or room to be filled.
+        if self.held.is_empty() || self.held.len() + bytes.len() > HELD
+            || at - next >= ALIGNED as u32
+        {
+            self.send();
+            self.from = at;
+        } else {
+            self.held.resize(self.held.len() + (at - next) as usize, 0);
+        }
+        self.held.extend_from_slice(bytes);
+        self.held.resize(self.held.len().next_multiple_of(4), 0);
+        if self.held.len() > HELD {
+            self.send();
+        }
+    }
+    fn send(&mut self) {
+        if !self.held.is_empty() {
+            write_buffer(self.number, self.from, &self.held);
+            self.held.clear();
+        }
+    }
+}
+
+/// Bytes of the program's memory that are not there yet, and where in a buffer they go: rows
+/// `apart`, of texels kept so.
 struct Fill {
     from: Lines,
     made: Made,
-    at: usize,
+    to: Number,
+    at: u32,
     apart: usize,
 }
 
@@ -136,9 +177,6 @@ struct Whole {
     marks: Vec<Mark>,
     pages: Vec<Page>,
     page: usize,
-    /// Bytes that are to follow a draw, and the buffer they go through.
-    staged: Vec<u8>,
-    staging: (Number, u32),
     fills: Vec<Fill>,
     leaving: Vec<(Kind, Number)>,
     /// The texture to be seen of it, or none.
@@ -162,6 +200,7 @@ pub struct Frame {
     spares: Vec<Spare>,
     /// Zeros a slot with nothing bound is read from, and how many.
     zeros: (Number, u32),
+    staging: Staging,
 }
 
 impl Frame {
@@ -188,6 +227,7 @@ impl Frame {
     }
     /// The frame is whole: what comes is of the next.
     pub fn stand(&mut self, show: Number) {
+        self.leave_staging();
         let next = self.gone.pop().unwrap_or_default();
         let mut whole = core::mem::replace(&mut self.now, next);
         (whole.number, whole.show) = (self.number, show);
@@ -321,62 +361,69 @@ impl Frame {
     }
     /// Bytes into a buffer, after what was drawn. Whole words of them, at a whole word.
     pub fn write_after(&mut self, to: Number, offset: u32, bytes: &[u8]) {
+        let (staging, at) = self.room_for(bytes.len() as u32);
+        self.staging.put(at, bytes);
+        self.now.commands.copy_buffer((staging, at), (to, offset), bytes.len() as u32);
+    }
+    /// Room in a buffer for bytes that follow what was drawn: which, and where. Each is written
+    /// once, before the frame goes, and is another frame's as this one has gone.
+    fn room_for(&mut self, bytes: u32) -> (Number, u32) {
         self.close();
-        if self.now.staging.0 == NONE {
-            self.now.staging.0 = self.numbers.take();
+        let at = self.staging.end.next_multiple_of(ALIGNED as u32);
+        if at + bytes <= self.staging.room {
+            self.staging.end = at + bytes;
+            return (self.staging.number, at);
         }
-        let at = self.now.staged.len() as u32;
-        self.now.staged.extend_from_slice(bytes);
-        self.now.commands.copy_buffer((self.now.staging.0, at), (to, offset), bytes.len() as u32);
+        self.leave_staging();
+        let room = bytes.next_power_of_two().max(STAGING);
+        self.staging = Staging { number: self.buffer(room), room, end: bytes,
+            ..core::mem::take(&mut self.staging) };
+        (self.staging.number, 0)
+    }
+    fn leave_staging(&mut self) {
+        self.staging.send();
+        if self.staging.room > 0 {
+            self.rest(self.staging.number, self.staging.room);
+            self.staging.room = 0;
+        }
     }
 
-    /// Room among the staged bytes for what is not there yet, its rows so far apart: where.
-    fn room_for(&mut self, from: Lines, made: Made, apart: usize) -> u32 {
-        self.close();
-        if self.now.staging.0 == NONE {
-            self.now.staging.0 = self.numbers.take();
-        }
-        let at = self.now.staged.len().next_multiple_of(16);
-        self.now.staged.resize(at + apart * (from.rows * from.slices) as usize, 0);
-        self.now.fills.push(Fill { from, made, at, apart });
-        at as u32
+    /// The same for what is not there yet, its rows so far apart.
+    fn room_to_fill(&mut self, from: Lines, made: Made, apart: usize) -> (Number, u32) {
+        let (to, at) = self.room_for(apart as u32 * from.rows * from.slices);
+        self.now.fills.push(Fill { from, made, to, at, apart });
+        (to, at)
     }
     /// Bytes on their way back to the program into a buffer, once they are there.
     pub fn fill_buffer(&mut self, from: Lines, to: Number, offset: u32) {
         let bytes = (from.bytes() as u32).next_multiple_of(4);
-        let at = self.room_for(from, Made::AsTheyAre, bytes as usize);
-        self.now.commands.copy_buffer((self.now.staging.0, at), (to, offset), bytes);
+        let staging = self.room_to_fill(from, Made::AsTheyAre, bytes as usize);
+        self.now.commands.copy_buffer(staging, (to, offset), bytes);
     }
     /// The same of texels into a part of a texture, each row of `row` bytes there.
     pub fn fill_image(&mut self, from: Lines, made: Made, row: u32, to: &Place, size: Size) {
         let apart = (row as usize).next_multiple_of(ALIGNED);
-        let at = self.room_for(from, made, apart);
-        let rows = Rows { offset: at, bytes: apart as u32, rows: from.rows };
-        self.now.commands.buffer_to_image(self.now.staging.0, &rows, to, size);
+        let (staging, offset) = self.room_to_fill(from, made, apart);
+        let rows = Rows { offset, bytes: apart as u32, rows: from.rows };
+        self.now.commands.buffer_to_image(staging, &rows, to, size);
     }
 
     /// Texels into a part of a texture, after what was drawn: rows a pitch apart.
     pub fn write_texels_after(&mut self, to: &Place, size: Size, block: (u32, u32), rows: &Rows,
         texels: &[u8])
     {
-        self.close();
-        if self.now.staging.0 == NONE {
-            self.now.staging.0 = self.numbers.take();
-        }
         let (bytes, edge) = block;
         let row = (size[0] / edge * bytes) as usize;
-        let lines = (size[1] / edge) as usize;
-        // A copy's rows are so far apart, and begin where a block may.
-        let apart = row.next_multiple_of(ALIGNED);
-        self.now.staged.resize(self.now.staged.len().next_multiple_of(16), 0);
-        let offset = self.now.staged.len() as u32;
+        let lines = size[1] / edge;
+        // A copy's rows are so far apart.
+        let apart = row.next_multiple_of(ALIGNED) as u32;
+        let (staging, offset) = self.room_for(apart * lines);
         for line in 0..lines {
-            let at = self.now.staged.len();
-            self.now.staged.extend_from_slice(&texels[line * rows.bytes as usize..][..row]);
-            self.now.staged.resize(at + apart, 0);
+            let from = &texels[(line * rows.bytes) as usize..][..row];
+            self.staging.put(offset + line * apart, from);
         }
-        let rows = Rows { offset, bytes: apart as u32, rows: lines as u32 };
-        self.now.commands.buffer_to_image(self.now.staging.0, &rows, to, size);
+        let rows = Rows { offset, bytes: apart, rows: lines };
+        self.now.commands.buffer_to_image(staging, &rows, to, size);
     }
 
     // Its passes.
@@ -602,9 +649,6 @@ impl Frame {
         }
         one.page = 0;
         one.fill();
-        if !one.staged.is_empty() {
-            one.send_staged();
-        }
         one.commands.run();
         let first = self.first();
         for at in (0..self.spares.len()).rev() {
@@ -628,28 +672,15 @@ impl Whole {
     /// What was on its way is there, and goes where its copies read it.
     fn fill(&mut self) {
         let mut row = Vec::new();
-        for Fill { from, made, at, apart } in self.fills.drain(..) {
-            let all = from.read();
-            for (line, texels) in all.chunks(from.row as usize).enumerate() {
-                row.clear();
+        for Fill { from, made, to, at, apart } in self.fills.drain(..) {
+            row.clear();
+            for texels in from.read().chunks(from.row as usize) {
+                let end = row.len() + apart;
                 made.keep(texels, &mut row);
-                self.staged[at + line * apart..][..row.len()].copy_from_slice(&row);
+                row.resize(end, 0);
             }
+            write_buffer(to, at, &row);
         }
-    }
-    fn send_staged(&mut self) {
-        let (number, room) = self.staging;
-        if room < self.staged.len() as u32 {
-            if room != 0 {
-                drop_object(Kind::Buffer, number);
-            }
-            self.staging.1 = (self.staged.len() as u32).next_power_of_two();
-            make_object(Kind::Buffer, number,
-                &Words::buffer(self.staging.1, COPY_SRC | COPY_DST));
-        }
-        self.staged.resize(self.staged.len().next_multiple_of(4), 0);
-        write_buffer(number, 0, &self.staged);
-        self.staged.clear();
     }
 }
 

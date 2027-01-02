@@ -34,7 +34,6 @@
  */
 
 import { measureAtLeast, readDrawItem } from '../user32/owner-draw.js';
-import { after } from '../common/after.js';
 import { WM_CREATE, WM_SETFOCUS, WM_KILLFOCUS, WM_SETFONT, WM_KEYDOWN, WM_GETTEXT }
     from '../user32/controls.js';
 import { notifyWindow, sendNotify } from './notify.js';
@@ -45,6 +44,7 @@ import { userLayouts } from '../user32/structs.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { readText as readString, textPointer, writeText as writeString } from './strings.js';
 import { messageAddress, wholeAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const COMBOBOXEX_CLASS = 'ComboBoxEx32';
@@ -199,6 +199,7 @@ export const COMBOBOXEX_STRUCTURES = new Map([CBEM_INSERTITEMA, CBEM_INSERTITEMW
  *     thread?: unknown) => number | Promise<number>}
  */
 export function createComboBoxExProcedure(host, tk, images, subclassing){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put } = fieldsIn(guest);
     const [ITEM, TOLD, ENDED, ENDEDW] = [COMBOBOXEXITEM, NMCOMBOBOXEX, NMCBEENDEDITA, NMCBEENDEDITW]

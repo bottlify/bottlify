@@ -830,7 +830,7 @@ export function createProductFunctions(context){
             {
                 return E_INVALIDARG | 0;
             }
-            writeU32(certificate, 0);
+            context.guest.setPtr(certificate, 0);
             const stat = context.statPath(name);
             return (!stat || stat.exists === false ? HRESULT_FILE_NOT_FOUND
                 : TRUST_E_NOSIGNATURE) | 0;

@@ -239,7 +239,7 @@ export function createBridgeModule(){
             state.callbacks = createCallbacks({ cpu, kernel, memory, reserveTrap,
                 regionAt: memory.find, release: call=>state.dispatcher.release(call),
                 divergence: config?.divergence });
-            kernel.onThreadEnd(thread=>state.callbacks.ended(thread));
+            kernel.onThreadEnd((/** @type {any} */ thread)=>state.callbacks.ended(thread));
 
             /**
              * An answer that comes after its call returned to the dispatcher, as

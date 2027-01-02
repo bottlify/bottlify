@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { namesOf } from './webkit-holds.mjs';
-import { buildMadeLedger, placeOf, readMade } from './webkit-made.mjs';
+import { buildMadeLedger, namelessLibrary, placeOf, readMade } from './webkit-made.mjs';
 
 const missing = process.platform !== 'linux' || process.arch !== 'x64' ? 'x64 Linux alone'
     : ['gcc', 'llvm-symbolizer', 'readelf'].find(tool=>spawnSync(tool, ['--version']).error);
@@ -66,6 +66,17 @@ test('each time a heap is told is kept with who told it, and the heap is told al
         assert.ok(rows.every(({ ns }, index)=>index === 0 || ns >= rows[index - 1].ns));
     });
 
+test('the ledger takes no memory of the tab it watches',
+    { skip: missing ? `not run: ${missing}` : false }, async t=>{
+        const { child, file } = built(t, PROGRAM.replace('i < 1000', 'i < 200000')
+            .replace('64000', '12800000'));
+        assert.equal(String((await once(child.stdout, 'data'))[0]), 'right');
+        assert.equal(readMade(readFileSync(file)).length, 200001);
+        const maps = readFileSync(`/proc/${child.pid}/smaps`, 'utf8');
+        const resident = Number(/^Rss: +(\d+)/m.exec(maps.slice(maps.indexOf(file)))?.[1]);
+        assert.ok(resident < 1024, `${resident} KB of 4800`);
+    });
+
 test('an engine whose didAllocate begins otherwise is left alone, and said not to be measured',
     { skip: missing ? `not run: ${missing}` : false }, async t=>{
         const { child, file } = built(t, PROGRAM.replaceAll('0x28', '0x38'));
@@ -87,6 +98,10 @@ test('a place is the three nearest functions of ours, a kind what the engine was
         'js> FTL: wait#A']).kind, 'object', 'what a view is waited on with is no view');
     assert.equal(placeOf(['JSC::JSPromise::create', 'JSC::WaiterListManager::waitAsync', waits,
         'js> FTL: wait#A']).kind, 'promise');
+    assert.equal(placeOf(['JSC::Heap::reportExtraMemoryAllocated', 'setJITCode',
+        'JSC::CodeBlock::setupWithUnlinkedBaselineCode', 'JSC::JIT::finalizeOnMainThread',
+        'JSC::ScriptExecutable::prepareForExecutionImpl(JSC::VM&, JSC::JSFunction*)',
+        'js> DFG: f#A']).kind, 'compiled code', 'not a function made');
     assert.equal(placeOf(['JSC::Heap::addReference',
         'JSC::JSArrayBufferView::slowDownAndWasteMemory', 'js> DFG: f#A']).kind,
     'a count alone', 'a view asked for its buffer');
@@ -94,4 +109,13 @@ test('a place is the three nearest functions of ours, a kind what the engine was
         'js> DFG: f#A']).kind, 'a count alone', 'the memory wrapped after it grew');
     assert.notEqual(placeOf(['JSC::Heap::addReference', 'JSC::constructArrayBuffer']).kind,
         'a count alone', 'a buffer made');
+});
+
+test('a library without its symbols is named, a stray address of one with them is not', ()=>{
+    const named = Array.from({ length: 30 }, (_, at)=>[at, ['JSC::Heap::collect']]);
+    const lost = (/** @type {number} */ count)=>Array.from({ length: count }, (_, at)=>
+        [100 + at, ['? in libwebkitgtk-6.0.so.4.18.1']]);
+    const of = (/** @type {any[]} */ list)=>namelessLibrary(new Map(list));
+    assert.equal(of([...named, ...lost(20)]), 'libwebkitgtk-6.0.so.4.18.1');
+    assert.equal(of([...named, ...lost(2), [900, ['[machine code]']]]), null);
 });

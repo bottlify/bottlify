@@ -83,9 +83,7 @@ const LONG_FRAME_SLOTS = 10;
 
 /**
  * @param {Object} deps
- * @param {any} deps.cpu
- * @param {any} deps.kernel
- * @param {any} deps.memory
+ * @param {any} deps.cpu @param {any} deps.kernel @param {any} deps.memory
  * @param {(name: string, popBytes: number, options?: object) => { id: number, address: number }}
  *        deps.reserveTrap
  * @param {(address: number) => any} [deps.regionAt]  A region, none where nothing is to be called.
@@ -597,28 +595,69 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         return at >= 0 ? frames.items[at] : undefined;
     };
 
-    /**
-     * A call made once its thread is back from where another sent it (`later-calls.js`), from
-     * where its stack rests then. @param {any} call  as `call` takes it
-     * @returns {Promise<number> & { high?: number }}
-     */
-    const callLater = call=>{
+    /** @type {(number | bigint)[]} */
+    const NO_ARGUMENTS = [];
+    /** A call whose thread is sent at once. @param {any} one  as `call` takes it
+     * @returns {Promise<number> & { high?: number }} */
+    const callSent = ({ thread, entry: given, args = NO_ARGUMENTS, stackAtRest, by = 'somewhere',
+        registers })=>{
+        // The routine's address made whole once, here: who hands it passes on what it has.
+        const entry = wholeAddress(given);
         /** @type {Promise<number> & { high?: number }} */
-        const answer = new Promise((resolve, reject)=>later.call(call.thread, call.by, ()=>{
-            try
-            {
-                const made = calling.call({ ...call, inHand: true });
-                made.then((/** @type {number} */ value)=>{
-                    answer.high = made.high;
-                    resolve(value);
-                }, reject);
-            }
-            catch (e){
-                reject(e);
-            }
-        }));
+        const answer = new Promise(takeResolver);
+        const resolved = resolver;
+        // The answer's high half, set on the promise before it resolves:
+        // whoever awaits it reads this call's, not a later one's.
+        /** @param {number} value @param {number} [high] */
+        const settle = (value, high)=>{
+            answer.high = high;
+            resolved(value);
+        };
+        const frameBase = enter(thread, entry, args, stackAtRest, by, settle, false);
+        const where = answeredAt;
+        where.eip = startOf(entry);
+        where.esp = frameBase;
+        where.returnValue = 0;
+        where.registers = registers;
+        kernel.scheduleResume(thread, where);
         return answer;
     };
+    // cold: two calls into the guest on one thread at once.
+    /**
+     * A call made once its thread is back from where another sent it (`later-calls.js`), from
+     * where its stack rests then. @param {any} one  as `call` takes it
+     * @returns {Promise<number> & { high?: number }}
+     */
+    const callLater = one=>{
+        /** @type {Promise<number> & { high?: number }} */
+        const answer = new Promise((resolve, reject)=>{ // cold: as above.
+            const { thread, entry, args, by = 'somewhere', registers } = one;
+            later.call(thread, by, ()=>{ // cold: as above.
+                try
+                {
+                    const made = callSent({ thread, entry, args, by, registers });
+                    made.then(value=>{ // cold: as above.
+                        answer.high = made.high;
+                        resolve(value);
+                    }, reject);
+                }
+                catch (e){
+                    reject(e);
+                }
+            });
+        });
+        return answer;
+    };
+    /** @param {any} thread @param {number | bigint} returnValue
+     * @param {Record<string, number> | undefined} registers @param {any} inCall */
+    const finishLater = (thread, returnValue, registers, inCall)=>
+        later.answer(thread, inCall, ()=>// cold: as above.
+            calling.finish(thread, returnValue, registers, inCall));
+    /** @param {any} thread @param {Record<string, number>} registers
+     * @param {number | undefined} below @param {any} inCall */
+    const transferLater = (thread, registers, below, inCall)=>
+        later.answer(thread, inCall, ()=>// cold: as above.
+            calling.transfer(thread, registers, below, inCall));
 
     const calling = {
         /**
@@ -850,39 +889,12 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *        What the routine finds in the registers besides its stack --
          *        a funclet reads its parent's frame through EBP before it has
          *        set anything.
-         * @param {boolean} [call.inHand]  The thread's host call still holds the processor, or
-         *        this is its answer being given: it is sent now, however deep.
+         * @param {boolean} [call.inHand]  Its host call holds the processor: sent now.
          * @returns {Promise<number> & { high?: number }}  `high`, once resolved: the
          *     high half of a 64-bit routine's RAX
          */
-        call({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers,
-            inHand = false })
-        {
-            if (!inHand && thread && later.isOff(thread))
-            {
-                return callLater({ thread, entry: given, args, by, registers });
-            }
-            // The routine's address made whole once, here: who hands it passes on what it has.
-            const entry = wholeAddress(given);
-            /** @type {Promise<number> & { high?: number }} */
-            const answer = new Promise(takeResolver);
-            const resolved = resolver;
-            // The answer's high half, set on the promise before it resolves:
-            // whoever awaits it reads this call's, not a later one's.
-            /** @param {number} value @param {number} [high] */
-            const settle = (value, high)=>{
-                answer.high = high;
-                resolved(value);
-            };
-            const frameBase = enter(thread, entry, args, stackAtRest, by, settle, false);
-            const where = answeredAt;
-            where.eip = startOf(entry);
-            where.esp = frameBase;
-            where.returnValue = 0;
-            where.registers = registers;
-            kernel.scheduleResume(thread, where);
-            return answer;
-        },
+        call: call=>(call.inHand !== true && call.thread && later.isOff(call.thread)
+            ? callLater(call) : callSent(call)),
 
         /**
          * Sends the thread on the processor into a guest routine now, in the
@@ -993,14 +1005,12 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *     sets, for a call that answers in registers as well as in EAX.
          *     Applied when the thread is resumed, which is the only moment the
          *     registers on the processor are certainly its own.
-         * @param {any} [inCall]  The call answered: its answer waits while the thread runs what
-         *     another sent it to, and is nobody's once the thread has left the call.
+         * @param {any} [inCall]  The call answered, for an answer that came late.
          */
         finish(thread, returnValue, registers, inCall){
             if (later.isBusy(thread, inCall))
             {
-                later.answer(thread, inCall, ()=>
-                    this.finish(thread, returnValue, registers, inCall));
+                finishLater(thread, returnValue, registers, inCall);
                 return;
             }
             const call = finishCall(thread);
@@ -1089,8 +1099,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         transfer(thread, registers, below, inCall){
             if (later.isBusy(thread, inCall))
             {
-                later.answer(thread, inCall, ()=>
-                    this.transfer(thread, registers, below, inCall));
+                transferLater(thread, registers, below, inCall);
                 return;
             }
             const target = wholeAddress(below ?? registers.esp);

@@ -966,9 +966,11 @@ export function createCpuModule(){
                     {
                         return;
                     }
+                    // cold: once an opening.
                     state.ready = [...state.ready, remote].sort((a, b)=>a.index - b.index);
                     if (state.opened.length < OPENINGS_KEPT)
                     {
+                        // cold: once an opening.
                         state.opened.push({ ...opening, ready: performance.now(), ...told });
                     }
                 };
@@ -986,6 +988,7 @@ export function createCpuModule(){
                 known.asked = true;
                 try
                 {
+                    // cold: once an opening.
                     await remote.warm(state.host.enteredLately(), WARM_MOVE_MS);
                 }
                 catch {

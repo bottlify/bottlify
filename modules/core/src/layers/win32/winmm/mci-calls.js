@@ -13,8 +13,9 @@
 import { struct } from '../../../system/layout.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
 import { paired } from '../common/text.js';
-import { createMci, DEVICE_TYPES, MCI_ALL_DEVICE_ID, MCI_DEVTYPE_FIRST, then } from './mci.js';
+import { createMci, DEVICE_TYPES, MCI_ALL_DEVICE_ID, MCI_DEVTYPE_FIRST } from './mci.js';
 import { MCIERR, mciWords } from './mci-words.js';
+import { afterWait } from '../after-wait.js';
 
 /**
  * What mciGetErrorString says for each MCI error, MCIERR_BASE (256) up, in
@@ -182,6 +183,8 @@ const DEVICE_NAME = 128;
 
 /**
  * @typedef {Object} MciCallsHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {Parameters<typeof createMci>[0]['drivers']} drivers
  * @property {Parameters<typeof createMci>[0]['post']} [post]
@@ -189,8 +192,9 @@ const DEVICE_NAME = 128;
  */
 
 /** @param {MciCallsHost} host */
-export function createMciCalls({ guest, drivers, post, divergence }){
-    const mci = createMci({ drivers, ...post ? { post } : {} });
+export function createMciCalls({ guest, drivers, post, divergence, callerThread, answering }){
+    const then = afterWait({ callerThread, answering });
+    const mci = createMci({ drivers, callerThread, answering, ...post ? { post } : {} });
     const width = guest.pointerSize;
 
     /**
