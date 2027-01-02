@@ -91,6 +91,8 @@ export function createBlockValues(of){
     };
     const writer = packets({ input, replay });
     const methods = Object.fromEntries([
+        // Nothing is tessellated, and the thread the program runs on answers what was set.
+        ['SetNPatchMode', ()=>0],
         ...VALUES.map(name=>[name, (/** @type {any[]} */ ...args)=>{
             writer.single(name, args);
             return 0;
