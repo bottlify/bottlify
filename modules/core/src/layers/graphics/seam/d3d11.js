@@ -528,6 +528,7 @@ const STAGE_SHADERS = Object.freeze({
  * @property {(resource: any, subresource: number) => void} unmapFrom
  * @property {(object: any) => any} ringOf
  * @property {(device: any) => void} attachRing
+ * @property {(view: any) => any} markView
  * @property {(device: any, buffer: any) => void} attachBuffer
  * @property {(device: any) => void} created
  * @property {(swapChain: any, device: any) => void} pairSwapChain
@@ -748,6 +749,7 @@ export function createDirect3D11Seam(describe, kit, guests){
             const hr = device[method](k().publisher.objectAt(resourceAt),
                 isNull(descAt) ? null : readViewDesc(k().memory.guest, descAt, VIEWS[kind].union),
                 held);
+            hr === S_OK && kind === 'srv' && k().markView(held.view);
             return hr === S_OK ? k().handBack(held.view, k().lists[list], VIEWS[kind].iid, out)
                 : failed(out, hr);
         };

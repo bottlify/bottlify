@@ -26,7 +26,7 @@ import { FLAG_SLOW_PATH, HELD_GUEST, HELD_HOST, HELD_TRIES, SHADOW } from './blo
 import { ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS } from './d3d10.js';
 import { ID3D11DEVICECONTEXT_SLOTS } from './d3d11.js';
 import { parametersOf, partsOf } from '../../../system/signature.js';
-import { BUFFER10 } from './d3d10-ring.js';
+import { BOUND10, BUFFER10 } from './d3d10-ring.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
 const { same } = equivalence(COMPILED, sources, undefined, {});
@@ -42,9 +42,12 @@ const WIDTHS = [[4, same], [8, (name, input, double)=>sameAt64(name, input, doub
 
 const SELF = DATA;
 const BLOCK = DATA + 0x100;
-const RING = BLOCK + 0x1800;
+const RING = BLOCK + 0x2e00;
 const RING_BYTES = 0x400;
 const ARRAYS = RING + RING_BYTES;
+/** Objects a place may hold: a pointer's words, and the word its references are counted in. */
+const OBJECTS = ARRAYS + 0x400;
+const OBJECT_COUNT = 6;
 /** What the host is left with: the call as it was made, and why it got there counted. */
 const HANDED = { host: ()=>0x0badf00d, counters: [ARRAYS + 0x200 + BUFFER10.WANTED,
     BLOCK + SHADOW.LEFT_HELD, BLOCK + SHADOW.LEFT_HOST, BLOCK + SHADOW.HELD_WAITED] };
@@ -72,8 +75,9 @@ test('a routine takes each address of its method\'s signature whole, past 4 GiB 
         assert.deepEqual(wrong, [], name);
         assert.equal(params[0], 'ptr', `${name}: the interface`);
     }
-    assert.deepEqual(shared.sort(), ['counted', 'letGo', 'mapStorage', 'one', 'publish',
-        'reserve', 'slots', 'take', 'tally', 'touch', 'unmapStorage', 'updateBuffer']);
+    assert.deepEqual(shared.sort(), ['counted', 'hand', 'handCounted', 'handOut', 'handRun',
+        'handWords', 'handable', 'keep', 'letGo', 'mapStorage', 'one', 'publish', 'refer',
+        'reserve', 'slots', 'take', 'tally', 'told', 'touch', 'unmapStorage', 'updateBuffer']);
 });
 
 test('the offsets and slots the guest code reads are the block\'s and the device\'s', async()=>{
@@ -91,7 +95,14 @@ test('the offsets and slots the guest code reads are the block\'s and the device
     assert.equal(literal('HELD_HOST'), HELD_HOST);
     assert.equal(literal('HELD_TRIES'), HELD_TRIES);
     assert.equal(literal('FLAG_SLOW_PATH'), FLAG_SLOW_PATH);
-    assert.ok(BLOCK + SHADOW.SIZE <= RING);
+    assert.ok(SHADOW.SIZE <= BOUND10.TURN && BLOCK + BOUND10.END <= RING);
+    const { STAGES, END, COUNT, ...bound } = BOUND10;
+    for (const [name, value] of Object.entries({ ...bound, ...STAGES }))
+    {
+        assert.equal(literal(name), value, name);
+    }
+    assert.equal(BOUND10.ENTRIES + COUNT * 8, BOUND10.STREAM_WORDS);
+    assert.ok(END > BOUND10.OWED_LIST);
     // Each method's slot, by its name in capitals.
     let checked = 0;
     for (const [name] of ID3D10DEVICE_SLOTS)
@@ -151,6 +162,26 @@ const SHAPES = /** @type {Record<string, (next: () => number) => number[]>} */ (
     ClearRenderTargetView: next=>[next(), next() % 8 === 0 ? 0 : ARRAYS],
     ClearDepthStencilView: next=>[next(), next() % 4, next(), next()],
     CopyResource: next=>[next(), next()],
+    ...Object.fromEntries(['VS', 'PS', 'GS'].flatMap(stage=>
+        /** @type {[string, (next: () => number) => number[]][]} */ ([
+            [`${stage}GetShader`, next=>[array(next)]],
+            [`Context${stage}GetShader`, next=>[array(next), 0, beside(next, 0x200)]],
+            [`${stage}GetConstantBuffers`, next=>[next() % 16, count(next), array(next)]],
+            [`${stage}GetShaderResources`, next=>[next() % 130, count(next), array(next)]],
+            [`${stage}GetSamplers`, next=>[next() % 18, count(next), array(next)]],
+        ]))),
+    IAGetInputLayout: next=>[array(next)],
+    RSGetState: next=>[array(next)],
+    IAGetPrimitiveTopology: next=>[array(next)],
+    IAGetVertexBuffers: next=>[next() % 18, count(next), array(next), beside(next, 0x200),
+        beside(next, 0x280)],
+    IAGetIndexBuffer: next=>[array(next), beside(next, 0x200), beside(next, 0x280)],
+    OMGetRenderTargets: next=>[next() % 10, array(next), beside(next, 0x200)],
+    OMGetBlendState: next=>[array(next), beside(next, 0x200), beside(next, 0x280)],
+    OMGetDepthStencilState: next=>[array(next), beside(next, 0x200)],
+    RSGetViewports: next=>[beside(next, 0x3c0), array(next)],
+    ContextRSGetViewports: next=>[beside(next, 0x3c0), array(next)],
+    RSGetScissorRects: next=>[beside(next, 0x3c0), array(next)],
     CopySubresourceRegion: next=>[next(), next() % 16, next(), next(), next(), next(),
         next() % 16, array(next)],
 });
@@ -171,6 +202,47 @@ function array(next){
     return next() % 10 === 0 ? 0 : ARRAYS;
 }
 
+/** An out-parameter apart from `array`'s, now and then none.
+ * @param {() => number} next @param {number} at */
+function beside(next, at){
+    return next() % 4 === 0 ? 0 : ARRAYS + at;
+}
+
+/**
+ * What the device has bound: objects with references and without, views and others, most of this
+ * turn, some of one before.
+ *
+ * @param {() => number} next @param {DataView} view  from `DATA` on @param {number} pointer
+ */
+function fillBound(next, view, pointer){
+    for (let index = 0; index < OBJECT_COUNT; index++)
+    {
+        const at = OBJECTS + index * 0x40;
+        view.setUint32(at - DATA + pointer, index === 4 ? 0 : BOUND10.PLAIN_VIEW, true);
+        view.setUint32(at - DATA + 2 * pointer, index === 3 ? 0 : at + 0x30, true);
+        view.setUint32(at - DATA + 0x30, index === 5 ? 0 : 1 + index, true);
+    }
+    // One call in a few meets an object it may not hand out, and most none.
+    const among = next() % 4 === 0 ? OBJECT_COUNT : 3;
+    const stale = next() % 4 === 0 ? 20 : Infinity;
+    const block = BLOCK - DATA;
+    view.setUint32(block + BOUND10.TURN, 7, true);
+    view.setUint32(block + BOUND10.OWED, next() % 12 === 0 ? 1 : 0, true);
+    for (let entry = 0; entry < BOUND10.COUNT; entry++)
+    {
+        const at = block + BOUND10.ENTRIES + entry * 8;
+        view.setUint32(at, next() % 3 === 0 ? 0 : OBJECTS + (next() % among) * 0x40, true);
+        view.setUint32(at + 4, next() % stale === 1 ? 6 : 7, true);
+    }
+    for (let at = BOUND10.STREAM_WORDS; at < BOUND10.OWED_LIST; at += 4)
+    {
+        view.setUint32(block + at, next(), true);
+    }
+    view.setUint32(block + BOUND10.ENTRIES + BOUND10.VIEWPORTS * 8,
+        [0x100, 0x200, 0][next() % 3] + next() % 17, true);
+    view.setUint32(block + BOUND10.ENTRIES + BOUND10.SCISSORS * 8, next() % 17, true);
+}
+
 for (const [pointer, judged] of WIDTHS)
 {
     test(`every ring routine in the guest answers and writes as its JavaScript (${
@@ -182,7 +254,7 @@ for (const [pointer, judged] of WIDTHS)
                 `${name} is compiled`);
             for (let round = 0; round < 150; round++)
             {
-                const bytes = new Uint8Array(ARRAYS + 0x200 - DATA);
+                const bytes = new Uint8Array(OBJECTS + OBJECT_COUNT * 0x40 - DATA);
                 const view = new DataView(bytes.buffer);
                 view.setUint32(SELF - DATA + pointer, next() % 12 === 0 ? 0 : BLOCK, true);
                 const at = BLOCK - DATA;
@@ -192,10 +264,12 @@ for (const [pointer, judged] of WIDTHS)
                 view.setUint32(at + SHADOW.COMMAND_HEAD,
                     [0, 4, 64, RING_BYTES - 64, RING_BYTES - 12, RING_BYTES][next() % 6], true);
                 view.setUint32(at + SHADOW.HELD, holder(next), true);
-                for (let word = 0; word < 0x200 / 4; word++)
+                for (let word = 0; word < 0x400 / 4; word++)
                 {
                     view.setUint32(ARRAYS - DATA + word * 4, next(), true);
                 }
+                view.setUint32(ARRAYS + 0x3c0 - DATA, next() % 19, true);
+                fillBound(next, view, pointer);
                 judged(name, { stack: [SELF, ...argsOf(next)], memory: [[DATA, bytes]] }, HANDED);
             }
         }

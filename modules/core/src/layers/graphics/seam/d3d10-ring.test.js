@@ -7,7 +7,8 @@
 import { GuestSpan } from '../internal/guest-span.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BUFFER10, createDeviceRing } from './d3d10-ring.js';
+import { BUFFER10, createDeviceRing, mayBind } from './d3d10-ring.js';
+import * as routines from './d3d10-inguest.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { COMMAND, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
@@ -163,4 +164,93 @@ test('the block of a buffer let go of is the next one\'s, after what the ring ho
     [0, after.base, 32, 0, 1, 0], 'and nothing of the last one is in it');
     ring.released(gone);
     assert.notEqual(ring.attachBuffer({ base: 0x82000, length: 32 }, true), held, 'given once');
+});
+
+/** A ring over a RAM of its own, whose objects count what was given back of them. */
+function boundRing(){
+    const ram = new Uint8Array(1 << 20);
+    const words = new DataView(ram.buffer);
+    let next = 0x10000;
+    /** @type {number[]} */
+    const released = [];
+    const ring = createDeviceRing({
+        allocate: bytes=>{
+            const at = next;
+            next += bytes;
+            return at;
+        },
+        memory: { guest: portOver(ram) },
+        device: { commands: ()=>0 },
+        objectAt: pointer=>({ release: ()=>void released.push(pointer) }),
+        refuse: detail=>assert.fail(detail),
+    });
+    assert.ok(ring);
+    const SELF = 0x8000;
+    words.setUint32(SELF + 4, ring.address(), true);
+    /** The value an exchange finds in the place of what is there, by its address. @type {Map<number, number>} */
+    const meanwhile = new Map();
+    const guest = /** @type {any} */ ({
+        pointerBytes: 4,
+        u32: (/** @type {number} */ at)=>words.getUint32(at, true),
+        setU32(/** @type {number} */ at, /** @type {number} */ value){
+            words.setUint32(at, value, true);
+        },
+        compareExchange(/** @type {number} */ at, /** @type {number} */ was,
+            /** @type {number} */ value){
+            const now = meanwhile.get(at) ?? words.getUint32(at, true);
+            words.setUint32(at, now === was ? value : now, true);
+            return now;
+        },
+        host: ()=>0x0badf00d,
+    });
+    /** An object with so many references, at a pointer. @param {number} at @param {number} count */
+    const object = (at, count)=>{
+        words.setUint32(at + 8, at + 0x20, true);
+        words.setUint32(at + 0x20, count, true);
+        return at;
+    };
+    return { ring, words, guest, meanwhile, object, released, SELF };
+}
+
+test('a getter that meets an object whose last reference goes meanwhile is the host\'s, and what it'
+    + ' took of those before is given back', ()=>{
+    const { ring, words, guest, meanwhile, object, released, SELF } = boundRing();
+    const [one, two] = [object(0x8100, 3), object(0x8200, 1)];
+    words.setUint32(0x9000, one, true);
+    words.setUint32(0x9004, two, true);
+    assert.equal(routines.VSSetConstantBuffers(guest, SELF, 0, 2, 0x9000), 0);
+    meanwhile.set(0x8220, 0);
+    assert.equal(routines.VSGetConstantBuffers(guest, SELF, 0, 2, 0x9100), 0x0badf00d);
+    assert.equal(words.getUint32(0x8120, true), 4, 'taken');
+    ring.sync();
+    assert.deepEqual(released, [one]);
+    ring.sync();
+    assert.deepEqual(released, [one], 'once');
+});
+
+test('what was bound is out of date after a call of the host\'s that may bind, and where its object'
+    + ' went; the getter the host made then says it again', ()=>{
+    const { ring, words, guest, object, SELF } = boundRing();
+    const layout = object(0x8100, 1);
+    const asked = ()=>routines.IAGetInputLayout(guest, SELF, 0x9100);
+    assert.equal(asked(), 0x0badf00d, 'nothing is known of a device just made');
+    assert.equal(routines.IASetInputLayout(guest, SELF, layout), 0);
+    assert.equal(asked(), 0);
+    assert.equal(words.getUint32(0x9100, true), layout);
+    for (const ends of [()=>ring.bound(), ()=>ring.forget([layout]), ()=>ring.slow(false)])
+    {
+        ends();
+        assert.equal(asked(), 0x0badf00d);
+        // The host's answer, as it wrote it.
+        ring.note('IAGetInputLayout', [0x9100]);
+        assert.equal(asked(), 0x0badf00d, 'a record is in the ring: another may be bound since');
+        ring.sync();
+        ring.note('IAGetInputLayout', [0x9100]);
+        assert.equal(asked(), 0);
+        assert.equal(routines.IASetInputLayout(guest, SELF, layout), 0);
+    }
+    assert.deepEqual(['ClearState', 'ExecuteCommandList', 'OMSetRenderTargets', 'Apply',
+        'SwapDeviceContextState'].filter(name=>!mayBind(name)), []);
+    assert.deepEqual(['Draw', 'Map', 'PSGetShader', 'Present', 'ClearRenderTargetView',
+        'CopyResource'].filter(mayBind), []);
 });

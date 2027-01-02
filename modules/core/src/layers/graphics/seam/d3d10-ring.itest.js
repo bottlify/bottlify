@@ -384,18 +384,37 @@ const words = bytes=>[...new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.b
 
 /**
  * Three slots of each array a program binds objects in, read back into the three
- * out-parameters, a pointer apart.
+ * out-parameters, a pointer apart, and what there is one of, with the words beside it.
  *
  * @param {(method: string, args: Given[]) => any} call @param {number} start
+ * @param {Given[]} [instances]  Direct3D 11's of a shader, and how many of them
  */
-const boundAt = (call, start)=>{
+const boundAt = (call, start, instances = [])=>{
     for (const stage of ['VS', 'PS', 'GS'])
     {
         call(`${stage}GetConstantBuffers`, [start, 3, 'out']);
         call(`${stage}GetSamplers`, [start, 3, 'out']);
         call(`${stage}GetShaderResources`, [start, 3, 'out']);
     }
+    for (const stage of ['VS', 'PS', 'GS'])
+    {
+        call(`${stage}GetShader`, ['out', ...instances]);
+    }
     call('IAGetVertexBuffers', [start, 3, 'out', 0, 0]);
+    call('IAGetVertexBuffers', [start, 1, 'out', 'out2', 'out3']);
+    call('IAGetInputLayout', ['out']);
+    call('IAGetPrimitiveTopology', ['out']);
+    call('IAGetIndexBuffer', ['out', 'out2', 'out3']);
+    call('OMGetRenderTargets', [2, 'out', 'out3']);
+    call('OMGetRenderTargets', [1, 'out', 0]);
+    call('OMGetBlendState', ['out', 0, 'out2']);
+    call('OMGetDepthStencilState', ['out', 'out2']);
+    call('RSGetState', ['out']);
+    for (const method of ['RSGetViewports', 'RSGetScissorRects'])
+    {
+        call(method, ['out', 0]);
+        call(method, [{ words: [1] }, 'out']);
+    }
 };
 
 /** The draws the GPU makes of a program at least, or the gate compares little. */
@@ -452,7 +471,10 @@ const askApart = (call, pick, program)=>{
     const { out: made } = call('#0', device, 'CreateBuffer', [{ words: bufferWords }, 0, 'out']);
     call(...setters, 'PSSetConstantBuffers', [2, 1, { pointers: [made] }]);
     call(made, kept, 'Release');
+    // Nobody's but the binding's, and then, of Direct3D 10's device, nobody's at all.
+    call(...setters, 'PSGetConstantBuffers', [2, 1, 'out']);
     call(...setters, 'PSSetConstantBuffers', [2, 1, { pointers: [0] }]);
+    call(...setters, 'PSGetConstantBuffers', [2, 1, 'out']);
 };
 
 const STRIDE = 32;
@@ -533,9 +555,11 @@ async function play(seed, steps, guestCode, worker, bits, live){
     const target = make('CreateRenderTargetView', [back, 0, 'out']);
     // One more, bound second, and what the stages' resources are.
     const drawn = make('CreateTexture2D', [{ words: [16, 16, 1, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 1,
-        0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET, 0, 0] }, 0,
+        0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET | D3D10_BIND.SHADER_RESOURCE, 0, 0] }, 0,
     'out']);
     const second = make('CreateRenderTargetView', [drawn, 0, 'out']);
+    // Unbound from the stages while it is drawn into.
+    const both = make('CreateShaderResourceView', [drawn, 0, 'out']);
     const texels = make('CreateTexture2D', [{ words: [4, 4, 1,
         1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.SHADER_RESOURCE, 0,
         0] }, 0, 'out']);
@@ -618,7 +642,8 @@ async function play(seed, steps, guestCode, worker, bits, live){
                 // Every input resource slot a record copies (128), and one past it.
                 const views = pick.pick([0, 1, 20, 128 - 2, 129]);
                 device(`${stage}SetShaderResources`, [pick.below(3), views,
-                    { pointers: Array.from({ length: views }, ()=>pick.pick([sampled, 0])) }]);
+                    { pointers: Array.from({ length: views },
+                        ()=>pick.pick([sampled, both, 0])) }]);
             }
         },
         states: ()=>{
@@ -1032,9 +1057,11 @@ async function play11(seed, steps, guestCode, worker, bits, live){
     const target = make('CreateRenderTargetView', [back, 0, 'out']);
     // One more, bound second, and what the stages' resources are.
     const drawn = make('CreateTexture2D', [{ words: [16, 16, 1, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 1,
-        0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET, 0, 0] }, 0,
+        0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET | D3D10_BIND.SHADER_RESOURCE, 0, 0] }, 0,
     'out']);
     const second = make('CreateRenderTargetView', [drawn, 0, 'out']);
+    // Unbound from the stages while it is drawn into.
+    const both = make('CreateShaderResourceView', [drawn, 0, 'out']);
     const texels = make('CreateTexture2D', [{ words: [4, 4, 1,
         1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.SHADER_RESOURCE, 0,
         0] }, 0, 'out']);
@@ -1117,7 +1144,8 @@ async function play11(seed, steps, guestCode, worker, bits, live){
                 // Every input resource slot a record copies (128), and one past it.
                 const views = pick.pick([0, 1, 20, 128 - 2, 129]);
                 context(`${stage}SetShaderResources`, [pick.below(3), views,
-                    { pointers: Array.from({ length: views }, ()=>pick.pick([sampled, 0])) }]);
+                    { pointers: Array.from({ length: views },
+                        ()=>pick.pick([sampled, both, 0])) }]);
             }
         },
         states: ()=>{
@@ -1198,7 +1226,7 @@ async function play11(seed, steps, guestCode, worker, bits, live){
             // Past the first of each array too, which no draw here reads.
             for (const start of [0, 3])
             {
-                boundAt(context, start);
+                boundAt(context, start, [0, 'out2']);
             }
             context('IAGetIndexBuffer', ['out', 'out2', 'out3']);
             context('PSGetShader', ['out', 0, 0]);
@@ -1287,10 +1315,14 @@ for (const bits of WIDTHS)
         call('#0', 'device11', 'CheckFormatSupport', [DXGI_FORMAT.R8G8B8A8_UNORM, 'out']);
         assert.equal(syncs(), before);
         assert.equal(call('#2', 'context', 'PSGetConstantBuffers', [0, 1, 'out']).out, made);
-        assert.ok(syncs() > before, 'and one that reads the bindings plays them');
+        assert.equal(syncs(), before, 'what is bound is answered in the guest');
+        call('#2', 'context', 'ClearState', []);
+        assert.ok(syncs() > before, 'and one that changes the bindings plays them');
+        assert.equal(call('#2', 'context', 'PSGetConstantBuffers', [0, 1, 'out']).out, 0);
         // What a report says of whose time a host call's was, and of the maps that came to it.
         const said = m.libraries.diagnostics().direct3d10;
-        assert.deepEqual(Object.keys(said.playedFor), ['PSGetConstantBuffers']);
+        assert.deepEqual(Object.keys(said.playedFor).sort(),
+            ['ClearState', 'PSGetConstantBuffers']);
         assert.equal(said.playedFor.PSGetConstantBuffers.calls, 1);
         assert.deepEqual(said.hostMaps, {});
         const staging = /** @type {string} */ (call('#0', 'device11', 'CreateBuffer',

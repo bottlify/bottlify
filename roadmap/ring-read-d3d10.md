@@ -70,6 +70,9 @@ waits for the place. The first is what Direct3D 9's block does, and is proposed.
 2. **In place.** No copy of a run; the ring as long as the comparison says it has to be.
 3. **Slots for copies**, in both walks. A run is one call again.
 4. **Bindings in the guest's block**, and the getters answered from it. Useful alone: those crossings go.
+   Built first, 2027-01-02 (`BOUND10`, `seam/d3d10-ring.js`): the stages of shader model 4, the input
+   assembler, the rasterizer and the output merger. Not in it: stream output, hull, domain and compute
+   stages, constant buffers' windows, which the routines do not carry.
 5. **Objects by pointer in the worker**, let go of at a place.
 6. **The engine goes over the ring no more**, but for devices that have bytes on the host. Until a gate has
    both ways the same, one run plays as today beside it and compares.

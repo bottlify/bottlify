@@ -453,7 +453,11 @@ flowchart TB
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
   the viewports, scissors and targets, the four draws and the two clears go into the device's
   ring, and the host makes them on its way into any method of its own (`d3d10-ring.js`,
-  `d3d10/commands.js`). What a resource maps lives in the program's memory: a map is the
+  `d3d10/commands.js`). What a routine binds it keeps in the device's block as well (`BOUND10`), and the getters
+  hand it out from there, a reference taken on each object, with no crossing and no play of the ring. A
+  call of the host's that may bind anything moves the block's turn on, which puts every entry out of date;
+  the host's own getter says it again. A view of a resource that can also be drawn into is the
+  host's to hand out, as the runtime unbinds it by itself. What a resource maps lives in the program's memory: a map is the
   address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
   is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the

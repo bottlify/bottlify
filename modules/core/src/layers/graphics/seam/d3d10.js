@@ -34,7 +34,7 @@ import { checkedSpan } from '../../../system/byte-source.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { describe as describeSlots } from './vtables.js';
 import { compiledAt } from '../../../system/guest-code.js';
-import { createDeviceRing } from './d3d10-ring.js';
+import { BOUND10, createDeviceRing, mayBind } from './d3d10-ring.js';
 import { createPresentedWindow } from './present-window.js';
 import { createDirect3D11Seam } from './d3d11.js';
 import { COMPILED as IN_GUEST } from './d3d10-inguest.calls.js';
@@ -100,6 +100,14 @@ const describeAt = (id, slots, implemented, guests = {}, released = undefined)=>
     slots, /** @type {Record<string, (target: any, args: number[]) => number>} */ (implemented),
     guests, released);
 
+/** The getters of what is bound that both versions' contexts have with the same arguments. */
+const BOUND_GETTERS = Object.freeze([...['VS', 'PS', 'GS'].flatMap(stage=>
+    ['ConstantBuffers', 'ShaderResources', 'Samplers'].map(what=>`${stage}Get${what}`)),
+'IAGetInputLayout', 'IAGetPrimitiveTopology', 'IAGetVertexBuffers', 'IAGetIndexBuffer',
+'RSGetState', 'RSGetScissorRects', 'OMGetRenderTargets', 'OMGetBlendState',
+'OMGetDepthStencilState']);
+const SHADER_GETTERS = Object.freeze(['VSGetShader', 'PSGetShader', 'GSGetShader']);
+
 /**
  * ID3D10Device's methods that run in the guest (`d3d10-inguest.js`): each
  * writes its call into the device's command ring.
@@ -111,7 +119,8 @@ const RING_METHODS = Object.freeze(['UpdateSubresource', 'VSSetShader', 'PSSetSh
     'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer', 'OMSetRenderTargets',
     'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetViewports', 'RSSetScissorRects', 'Draw',
     'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-    'ClearDepthStencilView', 'CopyResource', 'CopySubresourceRegion']);
+    'ClearDepthStencilView', 'CopyResource', 'CopySubresourceRegion', ...BOUND_GETTERS,
+    ...SHADER_GETTERS, 'RSGetViewports']);
 
 /**
  * Direct3D 11's immediate context's methods that run in the guest, by the
@@ -125,15 +134,20 @@ export const CONTEXT_RING = Object.freeze({
         'PSSetSamplers', 'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer',
         'OMSetRenderTargets', 'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetScissorRects',
         'Draw', 'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-        'ClearDepthStencilView', 'UpdateSubresource', 'CopyResource', 'CopySubresourceRegion']
-        .map(name=>[name, name])),
+        'ClearDepthStencilView', 'UpdateSubresource', 'CopyResource', 'CopySubresourceRegion',
+        ...BOUND_GETTERS].map(name=>[name, name])),
     VSSetShader: 'ContextVSSetShader',
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',
     RSSetViewports: 'ContextRSSetViewports',
+    ...Object.fromEntries([...SHADER_GETTERS, 'RSGetViewports'].map(name=>
+        [name, `Context${name}`])),
     Map: 'ContextMap',
     Unmap: 'ContextUnmap',
 });
+
+/** D3D10_BIND_VERTEX_BUFFER, _INDEX_BUFFER, _CONSTANT_BUFFER and _SHADER_RESOURCE. */
+const BOUND_BY_READERS = 15;
 
 /** DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, for what a browser has no counterpart of. */
 const DXGI_ERROR_NOT_CURRENTLY_AVAILABLE = 0x887a0022 | 0;
@@ -951,6 +965,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @type {Set<NonNullable<ReturnType<typeof createDeviceRing>>>}
      */
     const rings = new Set();
+    /** @param {NonNullable<ReturnType<typeof createDeviceRing>>} ring */
+    const outOfDate = ring=>ring.bound();
+    /** The object said to be gone last: each of its interfaces' descriptions says it. @type {any} */
+    let gone = null;
     /**
      * What the guest's routines wrote, made on the devices: before any call
      * the host makes, so that a call the program made after them meets them
@@ -959,6 +977,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      */
     const syncRings = ()=>{
         let spent = 0;
+        gone = null;
         for (const ring of rings)
         {
             spent += ring.sync();
@@ -1005,11 +1024,15 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             }
             const held = playedFor.get(name) ?? { calls: 0, playedMs: 0 };
             playedFor.set(name, held);
+            const binds = mayBind(name);
             /** @param {any} target @param {number[]} args */
             const made = (target, args)=>{
                 held.calls++;
                 held.playedMs += syncRings();
-                return method(target, args);
+                binds && rings.forEach(outOfDate);
+                const answer = method(target, args);
+                binds || noteBound(name, target, args);
+                return answer;
             };
             return [name, heldToSlots(name, made, detail=>divergence?.('Direct3D', detail))];
         })));
@@ -1023,7 +1046,33 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {(target: any, pointers: Iterable<number>) => void} [released]
      */
     const describe = (id, slots, implemented, guests, released)=>describeAt(id, slots,
-        synced(implemented), guests, released);
+        synced(implemented), guests, (target, pointers)=>{
+            if (gone !== target)
+            {
+                gone = target;
+                rings.forEach(ring=>ring.forget(pointers));
+            }
+            released?.(target, pointers);
+        });
+    /** What a getter handed out of a device's or an immediate context's bindings.
+     * @param {string} name @param {any} target @param {readonly number[]} args */
+    const noteBound = (name, target, args)=>{
+        const block = target?.guestState?.() ?? 0;
+        block !== 0 && rings.forEach(ring=>ring.address() === block && ring.note(name, args));
+    };
+    /**
+     * A view for shaders is marked where nothing else can bind its resource, for the getters in
+     * the guest (`BOUND10.PLAIN_VIEW`), before it is published.
+     *
+     * @param {any} view
+     */
+    const markView = view=>{
+        if ((view.resource.desc.BindFlags & ~BOUND_BY_READERS) === 0)
+        {
+            view.guestState = ()=>BOUND10.PLAIN_VIEW;
+        }
+        return view;
+    };
     /** @param {(at: number) => Uint8Array} code */
     const placeCode = code=>{
         // Sized by a throwaway rendering: the bytes depend on where they land
@@ -3469,6 +3518,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 }
                 return hr;
             }
+            method.startsWith('CreateShaderResourceView') && markView(held.view);
             return handBack(held.view, interfaces, id, out);
         };
 
@@ -4269,7 +4319,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         writeQueryDesc: (desc, out)=>{
             fields.writeStruct(out, D3D10_QUERY_DESC, desc);
         },
-        mapInto, unmapFrom, ringOf, attachRing, attachBuffer,
+        mapInto, unmapFrom, ringOf, attachRing, attachBuffer, markView,
         created: device=>{
             created.push(device);
         },
