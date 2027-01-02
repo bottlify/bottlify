@@ -21,7 +21,9 @@
  */
 
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE, parseDxbc } from './dxbc.js';
-import { MODIFIER, OPCODE, OPERAND, SELECTION } from './sm4.js';
+import {
+    MODIFIER, OPCODE, OPERAND, RESOURCE_DIMENSION, RETURN_TYPE, SELECTION,
+} from './sm4.js';
 
 const COMPONENT_INDEX = { x: 0, y: 1, z: 2, w: 3 };
 
@@ -901,6 +903,30 @@ export function colouredVertexShader(constants = 0){
             dclOutput(o(1)),
             mov(o(0), v(0)),
             constants > 0 ? add(o(1), v(1), cb(0, constants - 1)) : mov(o(1), v(1)),
+            ret(),
+        ],
+    });
+}
+
+/** The same of one that stores a word through the view in slot 1 too, which no renderer draws. */
+export function storingVertexShader(){
+    return assemble({
+        kind: SHADER_KIND.VERTEX,
+        major: 5,
+        inputs: [POSITION_IN, { name: 'COLOR', register: 1 }],
+        outputs: [
+            { name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+            { name: 'COLOR', register: 1 },
+        ],
+        instructions: [
+            dclUavTyped(1, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
+            dclInput(v(0)),
+            dclInput(v(1)),
+            dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
+            dclOutput(o(1)),
+            storeUavTyped(u(1), lu(0, 0, 0, 0), lu(1, 1, 1, 1)),
+            mov(o(0), v(0)),
+            mov(o(1), v(1)),
             ret(),
         ],
     });
