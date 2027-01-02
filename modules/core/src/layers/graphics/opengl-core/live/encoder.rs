@@ -167,6 +167,10 @@ pub unsafe extern "C" fn resident(
 impl Encoder {
     fn reset(&mut self) {
         self.draws = 0;
+        self.forget();
+    }
+    /// What the pass was last given is not known: a clear among its draws gave it other things.
+    fn forget(&mut self) {
         self.pipeline = INVALID;
         self.element = INVALID;
         self.vertices.fill(Buffer {
@@ -229,12 +233,16 @@ pub unsafe extern "C" fn encode(
     list: *const u32,
     count: usize,
     fresh: bool,
+    cleared: bool,
 ) -> bool {
     if count > 512 {
         return false;
     }
     if fresh {
         e.reset();
+    } else if cleared {
+        // The pass is the same, and as long as it was.
+        e.forget();
     }
     for i in 0..count {
         let p = list.add(i * 48);
@@ -245,7 +253,7 @@ pub unsafe extern "C" fn encode(
             emit(20, p, 0, 0);
             e.reset();
         }
-        let first = e.draws == 0;
+        let first = e.pipeline == INVALID;
         e.draws += 1;
         e.submitted = false;
         let pipeline = d[0] & 65535;

@@ -1851,10 +1851,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         measuring = { set: gpu.createQuerySet({ type: 'occlusion', count: 2 }),
                             count: 0 };
                     }
-                    const fresh = !pass || !last;
+                    const fresh = !pass, cleared = !last;
                     begin();
                     lists++;
-                    if (!wasm.encode(plan, s.byteOffset+229376*4, length, fresh))
+                    if (!wasm.encode(plan, s.byteOffset+229376*4, length, fresh, cleared))
                     {
                         throw new Error('invalid Rust draw list');
                     }
