@@ -99,6 +99,8 @@ for (const [executable, rust, by, api = 'opengl'] of RUNS)
             assert.match(told.gpuWork,
                 /^\d+ frames shown, \d+ passes, .*frame's end: .*in Rust: none/);
             assert.match(told.gpuHeld, /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
+            // The core says what its own memory holds, and the JavaScript its resources.
+            assert.equal(told.d3d10Held?.memory > 0, api === 'd3d10' && by === 'Rust');
         }));
 }
 

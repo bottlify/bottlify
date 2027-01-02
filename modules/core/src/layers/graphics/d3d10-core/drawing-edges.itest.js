@@ -1314,3 +1314,32 @@ test('bytes the program gives do not stay in the core, however many a frame has'
         assert.deepEqual(side.gpu.errors, []);
     }
 });
+
+test('the bytes held are told by kind, and what was let go of is free', async()=>{
+    const side = ready();
+    const { drawing } = side;
+    const before = drawing.held();
+    const [ROOM, MANY] = [4096, 50];
+    const numbers = Array.from({ length: MANY }, ()=>drawing.name());
+    numbers.forEach(number=>side.buffer(number, new Uint8Array(ROOM), 4));
+    const code = constantVertexShader();
+    side.shader(OTHER, code, false);
+    const after = drawing.held();
+    assert.equal(after.constants - before.constants, MANY * ROOM);
+    assert.equal(after.programs - before.programs, code.length);
+    play(side, record('VSSetShader', OTHER), record('VSSetConstantBuffers', 0, 1, numbers[0]),
+        TRIANGLE);
+    await side.frame();
+    assert.ok(drawing.held().commands > 0 && drawing.held().uniforms > 0);
+    const { 'resting on the GPU': resting, memory, ...own } = drawing.held();
+    const all = Object.values(own).reduce((sum, one)=>sum + one, 0);
+    assert.ok(all <= memory, `${all} of ${memory}`);
+    numbers.forEach(number=>drawing.letGo(number));
+    assert.equal(drawing.held().constants, before.constants);
+    assert.ok(drawing.held().free - own.free >= MANY * ROOM);
+    // Bytes that follow a draw go through a buffer, which then rests.
+    play(side, TRIANGLE);
+    side.update(STREAM, 4, new Uint8Array(8));
+    await side.frame();
+    assert.ok(drawing.held()['resting on the GPU'] - resting >= 1 << 18);
+});

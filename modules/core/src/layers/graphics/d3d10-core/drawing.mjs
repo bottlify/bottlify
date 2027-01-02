@@ -23,6 +23,10 @@ export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, 
 /** What the core says of a draw: otherwise than asked, lost, or that it cannot and stops. */
 export const SAID = Object.freeze({ DIVERGED: 0, LOST: 1, CANNOT: 2, LACKS: 3 });
 
+/** What the core holds, in the order of `held.rs`, and what of its memory is free. */
+const HELD = ['programs', 'constants', 'objects', 'commands', 'uniforms', 'read back', 'taken',
+    'resting on the GPU', 'free'];
+
 /** What the GPU can do, a bit each, as `begin` takes them. @type {readonly string[]} */
 const FEATURES = ['dual-source-blending', 'clip-distances', 'float32-blendable',
     'texture-compression-bc', 'depth32float-stencil8', 'texture-formats-tier1',
@@ -224,6 +228,9 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         },
         /** The bytes of the core's memory, which grows and never shrinks. */
         memory: ()=>core.memory.buffer.byteLength,
+        /** All of it, and by kind; and the GPU's buffers that rest. */
+        held: ()=>Object.fromEntries([['memory', core.memory.buffer.byteLength],
+            ...HELD.map((kind, at)=>[kind, core.held(at)])]),
         name: ()=>core.name(),
         /** @param {number} next */
         exchange: next=>core.exchange(next),
