@@ -275,8 +275,8 @@ export function serveGraphics(scope, deps){
         noStore && ready?.close('no store');
         if (ready && pipelinesKept)
         {
-            // cold: once a run. Read before it answers: the body is on loan till then.
             let part = 0;
+            // cold: once a run. Read before it answers: the body is on loan till then.
             while (pipelinesKept.with(partOf(part), body=>ready?.take(body, part), WAITED))
             {
                 part++;
