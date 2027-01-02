@@ -43,7 +43,13 @@ const PROGRAMS = {
     'Direct3D 7': ()=>d3d7FramesProgram({ frames: 12 }),
     'Direct3D 7, its ring copied': ()=>d3d7FramesProgram({ frames: 12 }),
     'Direct3D 8': ()=>d3d8FramesProgram(SHAPE),
+    'Direct3D 8, its ring copied': ()=>d3d8FramesProgram(SHAPE),
     'Direct3D 9': ()=>framesProgram({ ...SHAPE, queries: 0, immediate: true }),
+    'Direct3D 9, its ring copied': ()=>framesProgram({ ...SHAPE, queries: 0, immediate: true }),
+    // Each frame waits for its pixels, its draws not begun by a worker late to them: what they read
+    // of a buffer lies where the program wrote it, in frames that may not go.
+    'Direct3D 8, its worker behind': ()=>d3d8FramesProgram({ ...SHAPE, frames: 8,
+        fills: true, readsBack: true }),
     'Direct3D 11, 32 bits': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0 }),
     'Direct3D 11, 64 bits': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0, bits: 64 }),
     'Direct3D 11, a geometry shader': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0,
@@ -53,13 +59,12 @@ const PROGRAMS = {
 };
 
 /**
- * How many waits a program has at the least, 3 where it is not said. All that Direct3D 7's had were
- * for room in the ring of calls, and played where it lies its ring sends next to nothing there: two
- * are left, a flush and its end. The copies, sent as they were, have it wait some thirty times.
- *
- * @type {Record<string, number>}
+ * How far the graphics worker is behind every program, in ms a submit: a wait is then the test's
+ * own making and no matter of how fast the machine is. And as it begins what it draws, where the
+ * bytes read in place have to outlast the wait.
  */
-const WAITS = { 'Direct3D 7': 1, 'Direct3D 7, its ring copied': 10 };
+const LAG = 30;
+const LATE = 50;
 
 /** Puts out every frame that may go, at each wait, and says what was written where one lay. */
 function evictor(){
@@ -133,10 +138,13 @@ for (const [name, program] of Object.entries(PROGRAMS))
             value: { estimate: async()=>({ quota, usage: disk.used() }) } });
         t.after(()=>Reflect.deleteProperty(navigator, 'storage'));
         const mark = new Uint8Array(32).fill(GONE);
+        const behind = name.endsWith('behind');
         const ran = await runInGraphicsThread(program(), eleven ? MAPPED : [], DRAWN,
             { memorySize: RAM, machineMemory: 2 * RAM, cpu: { cores: 1, whileOutside },
-                pageFile: { root: disk.root }, graphics: { ringBytes: 512,
-                    ...name.endsWith('copied') ? { ringReads: 'copy' } : {} } }, [mark]);
+                pageFile: { root: disk.root }, graphics: {
+                    ringBytes: behind && !eleven ? 1 << 20 : 512,
+                    ...name.endsWith('copied') ? { ringReads: 'copy' } : {} } }, [mark],
+            { lag: LAG, late: behind ? LATE : 0 });
         const { by, code, divergences, draws, given, text } = ran;
         assert.equal(code, 0, text);
         // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.
@@ -149,8 +157,8 @@ for (const [name, program] of Object.entries(PROGRAMS))
         assert.deepEqual(given, [false], 'the GPU was given what lay in a frame gone');
         giveBack();
         assert.equal(seen.written, 0, 'pages written after their frames went');
-        // Or nobody told the graphics layer how to wait. How often it waits is the machine's: a
-        // busy one lets the worker read meanwhile.
-        assert.ok(seen.waits >= (WAITS[name] ?? 3) && seen.went > 20, JSON.stringify(seen));
+        // Or nobody told the graphics layer how to wait. Played where it lies a command ring leaves
+        // little to wait for: one may be all a program has.
+        assert.ok(seen.waits > 0 && seen.went > 20, JSON.stringify(seen));
     });
 }

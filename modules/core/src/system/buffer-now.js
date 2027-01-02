@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { copyWithinRun, reaches } from '@bottlify/cellar';
+import { copyWithinRun, reaches, viewReaching } from '@bottlify/cellar';
 
 /**
  * A shared memory's buffer as long as it truly is, for whoever cannot say how far it needs it
@@ -58,6 +58,24 @@ export function growthOf(memory){
             length = buffer.byteLength; // cold: at a growth
         }
         return true;
+    };
+}
+
+/**
+ * A memory whole as one view, for a caller that reads it at each call: made again where that grew,
+ * and a view a call was garbage of each.
+ *
+ * @template {Uint8Array | Int32Array} V
+ * @param {new (length: number) => V} Kind
+ * @param {() => WebAssembly.Memory} memory  asked at each, as a core's is there once it is
+ * @returns {(end?: number) => V}  `end`: the byte it is to reach, all there is unless given
+ */
+export function wholeView(Kind, memory){
+    let view = new Kind(0);
+    return end=>{
+        const its = memory();
+        view = /** @type {V} */ (viewReaching(view, its, end ?? its.buffer.byteLength));
+        return view;
     };
 }
 

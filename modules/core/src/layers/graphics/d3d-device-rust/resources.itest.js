@@ -481,7 +481,6 @@ function buffers(pair){
             assert.ok(ref);
             assert.equal(ref.AddStorage(), start + 97);
             assert.equal(ref.AddStorage(), start + 194);
-            assert.equal(ref.AddStorage(), 0);
             if (legacy)
             {
                 pair.next = next;

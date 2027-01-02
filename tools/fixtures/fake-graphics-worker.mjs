@@ -13,7 +13,8 @@
  * Given `look`, lists of bytes, and a `port`, it looks for each in what every submit finds
  * in the device's buffers and textures, and answers a message on the port with which it saw
  * and how many draws were submitted. Given `card`, its adapter has that name and those
- * features, and is `lag` milliseconds at each submit, for a program faster than it. With `keeps`
+ * features, and is `lag` milliseconds at each submit, for a program faster than it, and `late`
+ * as it begins each encoder, before it reads what that one draws. With `keeps`
  * false its device keeps no bytes and no calls.
  */
 
@@ -101,15 +102,24 @@ if (!workerData?.look)
         gpu.calls.length = 0;
     }, 1000).unref();
 }
-/** @type {{ vendor?: string, features?: string[], lag?: number }} */
-const { vendor, features = [], lag = 0 } = workerData?.card ?? {};
+/** @type {{ vendor?: string, features?: string[], lag?: number, late?: number }} */
+const { vendor, features = [], lag = 0, late = 0 } = workerData?.card ?? {};
+const never = new Int32Array(new SharedArrayBuffer(4));
 if (lag > 0)
 {
     const submitted = gpu.queue.submit.bind(gpu.queue);
-    const never = new Int32Array(new SharedArrayBuffer(4));
     gpu.queue.submit = (/** @type {any} */ commands)=>{
         Atomics.wait(never, 0, 0, lag);
         return submitted(commands);
+    };
+}
+if (late > 0)
+{
+    const device = /** @type {any} */ (gpu.device);
+    const begin = device.createCommandEncoder.bind(device);
+    device.createCommandEncoder = (/** @type {any} */ descriptor)=>{
+        Atomics.wait(never, 0, 0, late);
+        return begin(descriptor);
     };
 }
 Object.assign(gpu.device, { queue: gpu.queue, features: new Set(features),
