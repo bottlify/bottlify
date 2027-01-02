@@ -298,6 +298,17 @@ export function createEnvironmentFunctions(host){
         return address;
     };
 
+    /** @param {number[]} bytes  @returns {number} their address, 0 for none. */
+    const placeBytes = bytes=>{
+        const address = bytes.length ? host.allocate(bytes.length) : 0;
+        const written = address === 0 ? 0 : bytes.length;
+        for (let index = 0; index < written; index++)
+        {
+            guest.set8(address + index, bytes[index]);
+        }
+        return address;
+    };
+
     /**
      * The environment as one block: NAME=VALUE, each terminated, and a second
      * terminator closing the whole. Cached, so the pointer a caller was given
@@ -478,7 +489,7 @@ export function createEnvironmentFunctions(host){
      * @param {boolean} wide
      */
     const startupInfo = wide=>{
-        /** @type {{ desktop: number, title: number } | null} */
+        /** @type {{ desktop: number, title: number, reserved2: number } | null} */
         let strings = null;
         return {
             sig: 'VOID GetStartupInfo(LPSTARTUPINFO lpStartupInfo)',
@@ -488,6 +499,7 @@ export function createEnvironmentFunctions(host){
                 strings ??= {
                     desktop: record?.desktop == null ? 0 : place(record.desktop, wide),
                     title: record?.title == null ? 0 : place(record.title, wide),
+                    reserved2: placeBytes(record?.reserved2 ?? []),
                 };
                 const at = wholeAddress(info);
                 const S = startupInfoLayout.at(guest.pointerSize);

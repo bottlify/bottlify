@@ -29,7 +29,7 @@ export const processInformationLayout = struct([['PROCESS', 'handle'], ['THREAD'
 export const STARTF_USESTDHANDLES = 0x100;
 
 /**
- * @typedef {Object} StartupRecord
+ * @typedef {Object} StartupFields
  * @property {number} flags @property {number} showWindow
  * @property {number} x @property {number} y @property {number} xSize @property {number} ySize
  * @property {number} xCountChars @property {number} yCountChars @property {number} fillAttribute
@@ -38,11 +38,26 @@ export const STARTF_USESTDHANDLES = 0x100;
  * @property {number} stdInput @property {number} stdOutput @property {number} stdError
  *           Zero unless STARTF_USESTDHANDLES says they are the child's.
  */
+/** @typedef {StartupFields & { reserved2: number[] }} StartupRecord  reserved2: the bytes
+ *     lpReserved2 named, by which a C runtime tells its child which files are open. */
 
 /** The dwords from dwX on, as the record names them. */
 const DWORDS = /** @type {const} */ ([['x', 'X'], ['y', 'Y'], ['xSize', 'X_SIZE'],
     ['ySize', 'Y_SIZE'], ['xCountChars', 'X_COUNT_CHARS'], ['yCountChars', 'Y_COUNT_CHARS'],
     ['fillAttribute', 'FILL_ATTRIBUTE'], ['flags', 'FLAGS']]);
+
+/**
+ * @param {import('../../../system/port.js').Port} guest @param {number} at @param {number} size
+ */
+const bytesAt = (guest, at, size)=>{
+    const bytes = []; // cold: once a process is made
+    const read = at === 0 ? 0 : size;
+    for (let index = 0; index < read; index++)
+    {
+        bytes.push(guest.u8(at + index));
+    }
+    return bytes;
+};
 
 /**
  * What a parent's STARTUPINFO says, as values. A NULL desktop is the
@@ -72,6 +87,8 @@ export function readStartupInfo(guest, at, readText, parentDesktop){
         stdInput: handle(S.STD_INPUT),
         stdOutput: handle(S.STD_OUTPUT),
         stdError: handle(S.STD_ERROR),
+        reserved2: bytesAt(guest, guest.ptr(at + S.RESERVED2),
+            guest.u16(at + S.RESERVED2_SIZE)),
     };
 }
 
@@ -82,7 +99,8 @@ export function readStartupInfo(guest, at, readText, parentDesktop){
  *
  * @param {import('../../../system/port.js').Port} guest @param {number} at
  * @param {StartupRecord | null} record  null for a process no parent described.
- * @param {{ desktop: number, title: number }} strings  Where each string is, 0 for none.
+ * @param {{ desktop: number, title: number, reserved2: number }} strings  Where each string
+ *     and the runtime's block are, 0 for none.
  */
 export function writeStartupInfo(guest, at, record, strings){
     const S = startupInfoLayout.at(guest.pointerSize);
@@ -99,4 +117,9 @@ export function writeStartupInfo(guest, at, record, strings){
     guest.set16(at + S.SHOW_WINDOW, record.showWindow);
     guest.setPtr(at + S.DESKTOP, strings.desktop);
     guest.setPtr(at + S.TITLE, strings.title);
+    if (strings.reserved2 !== 0)
+    {
+        guest.set16(at + S.RESERVED2_SIZE, record.reserved2.length);
+        guest.setPtr(at + S.RESERVED2, strings.reserved2);
+    }
 }

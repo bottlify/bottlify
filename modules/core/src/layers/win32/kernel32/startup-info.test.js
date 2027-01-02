@@ -47,11 +47,11 @@ test('the child reads back every field its parent handed CreateProcess', ()=>{
         flags: 1, x: 0x34343434, y: 0x45454545, xSize: 0x56565656, ySize: 0x67676767,
         xCountChars: 0x12121212, yCountChars: 0x23232323, fillAttribute: 0xa55a, showWindow: 1,
         desktop: 'winsta0\\default', title: 'I\'m the title string',
-        stdInput: 0, stdOutput: 0, stdError: 0,
+        stdInput: 0, stdOutput: 0, stdError: 0, reserved2: [],
     });
     // And back into the structure, the strings where the child put them.
     const bytes = new Uint8Array(STARTUPINFO.SIZE);
-    writeStartupInfo(guestOver(bytes), 0, record, { desktop: 0x900, title: 0x980 });
+    writeStartupInfo(guestOver(bytes), 0, record, { desktop: 0x900, title: 0x980, reserved2: 0 });
     const view = new DataView(bytes.buffer);
     const [original] = parentStartup();
     for (const at of [STARTUPINFO.CB, STARTUPINFO.X, STARTUPINFO.Y, STARTUPINFO.X_SIZE,
@@ -158,4 +158,21 @@ test('a 64-bit child reads at its width what its parent handed it at that width'
     assert.equal(guest.wstr(guest.ptr(at + S.TITLE), 80), 'I\'m the title string');
     assert.deepEqual([S.STD_INPUT, S.STD_INPUT + 4, S.STD_OUTPUT, S.STD_OUTPUT + 4, S.STD_ERROR]
         .map(field=>guest.u32(at + field)), [0xffffffff, 0xffffffff, 0x44, 0, 0x48]);
+});
+
+test('lpReserved2, the C runtime\'s block, reaches the child byte for byte', ()=>{
+    const memory = new Uint8Array(0x100);
+    const guest = guestOver(memory);
+    const S = STARTUPINFO;
+    const block = [3, 0, 0, 0, 0x41, 0x01, 0x81, 0xff, 0x80];
+    memory.set(block, 0x80);
+    new DataView(memory.buffer).setUint16(S.RESERVED2_SIZE, block.length, true);
+    new DataView(memory.buffer).setUint32(S.RESERVED2, 0x80, true);
+    const record = readStartupInfo(guest, 0, readText, null);
+    assert.deepEqual(record.reserved2, block);
+    const child = new Uint8Array(S.SIZE);
+    writeStartupInfo(guestOver(child), 0, record, { desktop: 0, title: 0, reserved2: 0x900 });
+    const view = new DataView(child.buffer);
+    assert.equal(view.getUint16(S.RESERVED2_SIZE, true), block.length);
+    assert.equal(view.getUint32(S.RESERVED2, true), 0x900);
 });
