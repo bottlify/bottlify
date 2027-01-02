@@ -6,6 +6,8 @@
 
 import { readFileSync } from 'node:fs';
 import { createProbeSync } from '../adapter.mjs';
+import { playedDirect3D } from '../../remote/direct3d.js';
+import { eightRoot } from '../legacy.mjs';
 import { playRust } from './root.mjs';
 
 const compiled = new WebAssembly.Module(readFileSync(new URL('../d3d9.wasm', import.meta.url)));
@@ -17,6 +19,9 @@ const compiled = new WebAssembly.Module(readFileSync(new URL('../d3d9.wasm', imp
  * @param {any} services
  */
 export const rustTwin = services=>playRust(services, createHere, told);
+/** Direct3D 8's. @param {any} services */
+export const rustTwin8 = services=>playedDirect3D((/** @type {any} */ options)=>
+    eightRoot(options, createHere), services);
 /**
  * The module on a recording GPU's device, with what a browser's has and that leaves out.
  *

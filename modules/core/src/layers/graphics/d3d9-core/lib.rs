@@ -1591,6 +1591,11 @@ impl Batch<'_> {
             return Ok(());
         }
         self.state.bindings.instances = 1;
+        if indexed && topology == 4 && external == 0 {
+            let words = step as usize / 4;
+            return self.indexed_points(vertices, step,
+                |i| data[index_words + index_at(i) as usize * words..].get(..words));
+        }
         // D3D9 accepts 0xffff as a strip vertex, WebGPU uint16 restarts.
         let widen = list.is_none() && topology & 1 != 0 && format == 1 && reach > 65535
             && (0..vertices).any(|i| index_at(i) == 65535);
@@ -1654,6 +1659,29 @@ impl Batch<'_> {
         self.cursor = start + count;
         Ok((start * 4, count))
     }
+    // Points by indices: each is an instance, and instances are read in order. So their vertices are
+    // gathered in the order the indices name them; one that is not there (None) is no point.
+    fn indexed_points<'v>(&mut self, n: usize, step: u32,
+        vertex: impl Fn(usize) -> Option<&'v [u32]>) -> Checked<()> {
+        const AT_ONCE: usize = 1024;
+        let words = step as usize / 4;
+        for from in (0..n).step_by(AT_ONCE) {
+            let to = n.min(from + AT_ONCE);
+            let room = (to - from) * words;
+            self.make_room(1, Self::UNIFORM_ROOM + self.stages.high_read() * 4 + room);
+            let start = self.reserve(room, 1)?;
+            let mut count = 0;
+            for one in (from..to).filter_map(&vertex) {
+                self.tail[start - self.base + count * words..][..one.len()].copy_from_slice(one);
+                count += 1;
+            }
+            self.cursor = start + count * words;
+            if count != 0 {
+                self.queue(4, step, start * 4, 0, 0, count, 0, 0, 0, 0)?;
+            }
+        }
+        Ok(())
+    }
     fn as_listed(&self) -> bool {
         let render = &self.numeric.render;
         render[SHADEMODE as usize] == 1 || matches!(render[FILLMODE as usize], 1 | 2)
@@ -1673,11 +1701,28 @@ impl Batch<'_> {
     fn drawn(&mut self, draw: impl FnOnce(&mut Self) -> Checked<()>) -> Checked<()> {
         let room = (self.len, self.cursor);
         let result = draw(self);
+        if result.is_err() {
+            self.take_brought()?;
+        }
         if self.played && result == Err(INVALID) && room == (self.len, self.cursor) {
             self.undrawn += 1;
             return Ok(());
         }
         result
+    }
+    // The bytes that came with a draw not made, of each buffer set.
+    fn take_brought(&mut self) -> Checked<()> {
+        if self.emitting || !unsafe { READ_BUFFER } {
+            return Ok(());
+        }
+        let s = self.state;
+        for owner in s.streams.iter().map(|stream| stream.0).chain([s.vb, s.ib]) {
+            if owner != 0 {
+                let slot = self.physical(owner)?;
+                self.buffers.take(&mut self.reads, owner, slot)?;
+            }
+        }
+        Ok(())
     }
     // A stream past the first that a draw reads: bound for it from the buffer set there, its bytes
     // fetched for the vertices `min` to `max`. How many vertices it has: `clamped`, a draw that names
@@ -1877,7 +1922,7 @@ impl Batch<'_> {
         }
         // The GPU is given no index past the vertices: Safari loses the draws after it with it.
         let past = names.0 < 0 || names.1 >= fed as i64;
-        if past && list.is_none() {
+        if past && list.is_none() && topology != 4 {
             list = Some(if a[0] < 4 { (0, 2) } else { (2, 3) });
         }
         if let Some((as_list, _)) = list {
@@ -1889,6 +1934,17 @@ impl Batch<'_> {
             let at = buf.index(first as usize + i) as i64 + base as i64;
             (0..fed as i64).contains(&at).then_some(at as u32)
         };
+        if indexed && topology == 4 {
+            // Only of one stream, each vertex in one record of it.
+            if multi || vertex_slot == 0 || stride < width {
+                return Err(UNSUPPORTED);
+            }
+            let vb = self.buffers.bound(vertex_slot)?;
+            return self.indexed_points(vertices, stride, |i| {
+                let at = offset + vertex(i)? as usize * stride as usize;
+                Some(vb.words(at, (stride as usize).min(vb.length - at) / 4))
+            });
+        }
         if past {
             let (_, each) = list.ok_or(INVALID)?;
             let as_listed = self.as_listed();

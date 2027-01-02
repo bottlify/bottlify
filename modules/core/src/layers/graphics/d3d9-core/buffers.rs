@@ -207,6 +207,10 @@ impl Buffer {
         }
         (lo, hi)
     }
+    /// `count` words of it from byte `at`, which the caller has validated.
+    pub fn words<'b>(&self, at: usize, count: usize) -> &'b [u32] {
+        unsafe { core::slice::from_raw_parts((self.start + at) as *const u32, count) }
+    }
     pub fn index(&self, n: usize) -> u32 {
         // The caller has validated the end of the consumed index range.
         unsafe {
@@ -277,13 +281,18 @@ impl Resources {
         if lo >= hi || hi > b.length {
             return Err(INVALID);
         }
+        self.brought(seen, owner, slot, b, [lo, hi])
+    }
+    // The bytes brought to the buffer, and those of `range` a program wrote that nothing brought.
+    fn brought(&mut self, seen: &mut ReadSet, owner: usize, slot: usize, b: Buffer,
+        mut range: [usize; 2]) -> Checked<()> {
         let word = &mut seen.0[(slot - 1) / 64];
         let mask = 1u64 << ((slot - 1) & 63);
         if *word & mask != 0 {
             return Ok(());
         }
         let id = self.entries[owner].id;
-        let mut range = [lo, hi];
+        let [lo, hi] = range;
         let result = if id == 0 {
             0
         } else {
@@ -300,7 +309,7 @@ impl Resources {
             }
         };
         let [lo, hi] = range;
-        if lo >= hi || hi > b.length || !matches!(result, 0..=3) {
+        if result & 1 != 0 && lo >= hi || hi > b.length || !matches!(result, 0..=3) {
             return Err(INVALID);
         }
         let b = &mut self.entries[slot];
@@ -319,6 +328,12 @@ impl Resources {
             b.queued = true;
         }
         Ok(())
+    }
+    // What came with a draw that is not made: whoever sent it counts it as had, and the next draw
+    // of it brings nothing.
+    pub fn take(&mut self, seen: &mut ReadSet, owner: usize, slot: usize) -> Checked<()> {
+        let b = self.bound(slot)?;
+        self.brought(seen, owner, slot, b, [0, 0])
     }
     // A rename changes slots. Only physical storage actually read by the
     // batch needs an upload. On rejection keep each dirty span for retry.
