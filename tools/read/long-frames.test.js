@@ -127,9 +127,9 @@ test('where the program waits for an answer, a frame is named by the thread that
         ['guest: translated', 1],
         ['the engine\'s thread, asked: collection', 1],
         ['the engine\'s thread, asked: host call: glDrawElements gl.js', 1],
-        ['the program waits: all threads asleep', 1],
         ['the program waits: an answer on its way', 1],
         ['the program waits: graphics at work', 1],
+        ['the program waits: no thread seen here at work', 1],
     ]);
     // Samples of two threads do not fall together: each piece goes to who was at work in it.
     const between = { ...engine, at: engine.at.map(at=>at + 0.25) };
