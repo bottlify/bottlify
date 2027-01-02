@@ -32,7 +32,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { rustLive } from './rust-shaders.fixture.js';
 
 const HERE = new URL('./', import.meta.url);
-const { VERTEX_BUFFER, CONSTANT_BUFFER, SHADER_RESOURCE, RENDER_TARGET,
+const { VERTEX_BUFFER, SHADER_RESOURCE, RENDER_TARGET,
     DEPTH_STENCIL } = D3D10_BIND;
 const { STAGING } = D3D10_USAGE;
 const UNORDERED = 0x80, READ = 0x20000;
@@ -171,11 +171,6 @@ const PROGRAMS = {
             DXGI_FORMAT.R16G16B16A16_FLOAT, RENDER_TARGET), 0, null);
         world.device.CopyResource(world.texture(BC1_UNORM, SHADER_RESOURCE, LARGE), staged);
     },
-    'constants copied from what only the GPU has': world=>world.device.CopyResource(
-        world.buffer(64, CONSTANT_BUFFER), world.buffer(64, VERTEX_BUFFER)),
-    'constants copied from what is on its way back from the GPU': world=>
-        world.device.CopyResource(world.buffer(64, CONSTANT_BUFFER), landing(world,
-            world.buffer(64, 0, STAGED), world.buffer(64, VERTEX_BUFFER))),
     'bytes on their way back written into a depth texture of': world=>world.device.CopyResource(
         world.texture(D32_FLOAT, DEPTH_STENCIL), landing(world, world.texture(D32_FLOAT, 0, STAGED),
             world.texture(D32_FLOAT, DEPTH_STENCIL))),

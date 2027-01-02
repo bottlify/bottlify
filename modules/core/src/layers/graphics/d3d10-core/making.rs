@@ -41,12 +41,17 @@ pub struct Can {
     /// The formats it has: compressed blocks, a deeper depth with stencil, and those of sixteen bits
     /// and the signed ones to draw into; whether it draws into small floats and filters large ones.
     pub compressed: bool,
+    pub compressed_volumes: bool,
     pub depth32_stencil: bool,
     pub tier1: bool,
     pub draws_rg11b10: bool,
     pub filters_floats: bool,
     /// The textures a stage is bound.
     pub textures: u32,
+    /// The most texels a texture has a side, a volume has a side, and the most layers.
+    pub side: u32,
+    pub volume_side: u32,
+    pub layers: u32,
 }
 
 const KEPT: pipeline::Face = pipeline::Face { compare: 8, fail: 1, depth_fail: 1, pass: 1 };
