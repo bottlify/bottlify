@@ -340,6 +340,7 @@ export function wordsInPlace(memory, address, length){
  * @param {() => WebAssembly.Memory | null} [deps.ringMemory]  the memory the RAM is a part of: Rust
  *     finds the whole records then and clears what was read, and any thread may ask how far it is
  * @param {number} [deps.marks]  where the block has the reader's words for that
+ * @param {(wait: () => boolean) => boolean} [deps.outside]  how a wait for it is made
  * @param {boolean} [deps.farRead]  the graphics worker reads the ring too, behind this
  * @param {number} [deps.plays]  a word of the block that counts the plays with draws in them
  *     (`SHADOW.PLAYS`): other APIs' blocks have words of their own there
@@ -389,6 +390,7 @@ export function createCommandReader(deps){
                 limit: words + SHADOW.COMMAND_BYTES });
             hand = tape && memory && deps.farRead
                 ? createRingHand(memory, tape, ringBytes.byteOffset, words + marks) : null;
+            deps.outside && hand?.waitsBy(deps.outside);
             return;
         }
         if (ofBlock)
@@ -502,6 +504,7 @@ export function createCommandReader(deps){
         bufferRules.on && hand !== null && guest.set32(block + SHADOW.COMMAND_BYTES, 0);
         ringReads.full += next & 1;
         tail = next & ~1;
+        hand?.look();
     };
     let reading = false;
     let closed = false;
@@ -553,6 +556,7 @@ export function createCommandReader(deps){
             {
                 // Full when last looked at, it may have room since: the worker read on.
                 full && tape !== null && goOn(tape);
+                hand?.look();
                 return;
             }
             // Raised on another thread since: by a record this take may read.
@@ -605,6 +609,9 @@ export function createCommandReader(deps){
                 }
             }
         },
+        /** `then` once no draw the worker has to make reads the storage at `base`.
+         * @param {number} base @param {() => void} then */
+        whenRead: (base, then)=>(hand === null ? then() : hand.whenRead(base, then)),
         /** Whether something was raised that `raised` has not been asked of. */
         doubted: ()=>raised !== 0,
         /** The same with what the records not taken yet have raised. */
@@ -711,6 +718,8 @@ export function createCommandReader(deps){
  * @property {() => number} Unlock
  * @property {number[]} [storages]  a dynamic one's, the first the one it was made with
  * @property {() => number} [AddStorage]  one more of its length (`d3d8/storages.js`)
+ * @property {(read: boolean) => void} [readInPlace]  told whether a draw the graphics worker has
+ *     to make reads the storage it is on
  * @property {(left: number) => void} [renamed]  told by the device that it moved off a
  *     storage, the ring's `Buffer.Rename` made
  */
@@ -991,7 +1000,8 @@ export function createShadow(deps){
      *
      * `free`: whether nothing but the program held it at its last AddRef or Release (`syncFor`).
      *
-     * @type {Map<number, { buffer: ShadowBuffer, hostLocked: boolean, free: boolean }>}
+     * @type {Map<number, { buffer: ShadowBuffer, hostLocked: boolean, free: boolean,
+     *     read?: boolean }>}
      */
     const blocks = new Map();
     /** @type {WeakMap<object, number>} */
@@ -1544,14 +1554,8 @@ export function createShadow(deps){
      * @param {number} block @param {boolean} held
      */
     const noteHostHolds = (block, held)=>{
-        if (held)
-        {
-            guest.set32(block + BUFFER.LENT, 1);
-        }
-        else
-        {
-            guest.set32(block + BUFFER.LENT, 0);
-        }
+        // So too while a draw the graphics worker has to make reads it where it lies.
+        guest.set32(block + BUFFER.LENT, held || blocks.get(block)?.read ? 1 : 0);
     };
 
     /**
@@ -1616,11 +1620,14 @@ export function createShadow(deps){
      */
     const leftBehind = (block, left)=>{
         moved.made++;
-        const slot = spareIndex(guest, block, left);
-        if (slot >= 0)
-        {
-            guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
-        }
+        const free = ()=>{
+            const slot = blocks.has(block) ? spareIndex(guest, block, left) : -1;
+            if (slot >= 0)
+            {
+                guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
+            }
+        };
+        commandReader === null ? free() : commandReader.whenRead(left, free);
     };
 
     /** A dynamic buffer's spares into its block, and its moves told of. @param {number} block
@@ -1632,6 +1639,14 @@ export function createShadow(deps){
                 guest.set32(block + BUFFER.SPARE_FREE + slot * 4, 1);
             });
         buffer.renamed = left=>leftBehind(block, left);
+        buffer.readInPlace = read=>{
+            const entry = blocks.get(block);
+            if (entry?.buffer === buffer)
+            {
+                entry.read = read;
+                noteHostHolds(block, entry.hostLocked);
+            }
+        };
         lockedInGuest.add(block);
     };
 
@@ -2215,6 +2230,7 @@ export function createShadow(deps){
                         guest, shared: deps.shared, placedRun: deps.placedRun,
                         unpinRun: deps.unpinRun, ringMemory: deps.ringMemory,
                         marks: SHADOW.READER, farRead: ringReads.on,
+                        outside: deps.outsideFrames,
                         take: /** @type {ShadowCommands} */ (deps.commands).take,
                         refuse: detail=>refuse(`${name}::commands`, detail),
                         bytes: ringBytes });

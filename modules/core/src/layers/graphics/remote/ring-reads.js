@@ -34,6 +34,11 @@ export const ringReads = {
     on: false,
     /** No copy is sent. */
     place: false,
+    /** And nothing is lent of what its draws read of dynamic buffers (`draw-places.js`). */
+    draws: false,
+    /** How often a write waited for the worker to have read a storage, and how long in all. */
+    waits: 0,
+    waitedMs: 0,
     runs: 0,
     bytes: 0,
     /** Runs this side said read itself: no worker was given them. */
@@ -60,17 +65,20 @@ export const ringReads = {
             + `${this.own} read here; ${this.full} takes with the worker a round behind; `
             + `dynamic buffers locked ${this.locks} times, ${this.lockedBytes} bytes, `
             + `${this.wholeLocks} of them whole; draws were lent ${lent ?? 'none'} bytes of them`
-            : null;
+            + (this.draws ? `; ${this.waits} writes waited for the worker, ${
+                this.waitedMs.toFixed(0)} ms` : '') : null;
     },
 };
 /**
  * A run's are played in place, unless it asks for the copies.
  *
- * @param {'compare' | 'place' | 'copy' | undefined} asked  `graphics.ringReads` of its options
+ * @param {'compare' | 'draws' | 'place' | 'copy' | undefined} asked  `graphics.ringReads` of its
+ *     options
  */
 export const readRings = (asked = 'place')=>{
     ringReads.on = asked !== 'copy' && mayWait();
-    ringReads.place = asked === 'place' && ringReads.on;
+    ringReads.place = (asked === 'place' || asked === 'draws') && ringReads.on;
+    ringReads.draws = asked === 'draws' && ringReads.on;
 };
 
 /**
@@ -88,10 +96,15 @@ export function createRingHand(memory, tape, at, marks){
     let told = tape.seen();
     let from = 0;
     let to = 0;
-    /** Who recorded the run, and last. @type {{ write: Through, by: Carrier } | null} */
+    /** Who recorded the run, and last.
+     * @type {{ write: Through, by: Carrier, places: DrawPlaces | null } | null} */
     let record = null;
     /** @type {Carrier | null} */
     let carrier = null;
+    /** What its draws read where it lies. @type {DrawPlaces | null} */
+    let places = null;
+    /** How a wait for the worker is made. @type {(wait: () => boolean) => boolean} */
+    let outsideOf = wait=>wait();
     const readHere = ()=>{
         for (let k = 0; k < mine.length; k += 2)
         {
@@ -101,7 +114,7 @@ export function createRingHand(memory, tape, at, marks){
         }
         mine.length = 0;
     };
-    return {
+    const hand = {
         /** A run about to be handed on. @param {number} begins @param {number} ends */
         begins(begins, ends){
             from = begins;
@@ -111,9 +124,33 @@ export function createRingHand(memory, tape, at, marks){
         /** Where it lies in the run's memory. */
         lies: ()=>at + from,
         /** A record was made of the run. @param {Through} write  says what was read through
-         * @param {Carrier} by */
-        recorded(write, by){
-            record = { write, by }; // cold: once a run.
+         * @param {Carrier} by @param {DrawPlaces | null} [read] */
+        recorded(write, by, read = null){
+            record = { write, by, places: read }; // cold: once a run.
+        },
+        /** @param {number} place */
+        passed: place=>tape.passed(place),
+        /** Waits for the worker to be past a place. @param {number} place */
+        waitFor(place){
+            carrier?.flush?.();
+            let seen = tape.seen();
+            const waits = ()=>tape.moved(seen, 50);
+            for (; !tape.passed(place) && !carrier?.ended?.(); seen = tape.seen())
+            {
+                outsideOf(waits);
+            }
+        },
+        /** What the worker is past by now. */
+        look: ()=>places?.look(),
+        /** `then` once no draw reads the storage at `base`. @param {number} base
+         * @param {() => void} then */
+        whenRead(base, then){
+            const of = record?.places ?? places;
+            of ? of.whenRead(base, then) : then();
+        },
+        /** @param {typeof outsideOf} outside */
+        waitsBy(outside){
+            outsideOf = outside;
         },
         /**
          * The run was handed on. Recorded, the worker is told that it was read, and those before it
@@ -133,6 +170,9 @@ export function createRingHand(memory, tape, at, marks){
                 told = told + mine[k + 1] - mine[k] | 0;
             }
             mine.length = 0;
+            places = record.places ?? places;
+            places?.ended(hand, told);
+            record = null;
             ringReads.runs++;
             ringReads.bytes += to - from;
         },
@@ -155,12 +195,15 @@ export function createRingHand(memory, tape, at, marks){
                 }
                 outside(waits);
             }
+            places?.close(hand);
             return true;
         },
     };
+    return hand;
 }
 
 /** @typedef {ReturnType<typeof createRingHand>} RingHand */
+/** @typedef {import('./draw-places.js').DrawPlaces} DrawPlaces */
 
 /**
  * The worker's side: a run where it lies compared with its copy, and the ring read through.
