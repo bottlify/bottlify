@@ -41,8 +41,8 @@ in order, by one thread: they fit a readback or a query, not a frame.
    of the bench, some 0.4 ms of a frame. It leaves targets, copies and dirty rectangles to the host yet.
 2. **Room for a game.** There since 2027-01-02: rows, pages and ranges are laid out twice as large where a
    creation finds none free, to 65,536 objects (`larger`, `grow`). Call of Duty 4 made 841 textures and 675
-   pixel shaders in 125 s of play, on one thread of two; how many live at once is not measured. State blocks
-   and DirectDraw's rows do not grow yet.
+   pixel shaders in 125 s of play, on one thread of two; how many live at once is not measured. A state
+   block is as long as what it holds, in the same pages. DirectDraw's rows do not grow yet.
 3. **One count of references.** The crate keeps its own. The guest's AddRef and Release count in words of
    the guest's (`createCountCells`). Two owners would part: it has to count in those words, and
    [can](#one-count-of-references).

@@ -24,8 +24,8 @@ The explicit raw initializer is
 `open_guest(head, bytes, devices, blocks, pointerSize, hostLo, hostHi, guestLo,
 guestHi, sizeLo, sizeHi)`. Use a fresh placement for either initializer. Layout
 0x4433440b appends 25,227 words for receipt cursors, hold masks and protected
-generations after the Wave 9 share counters, 0x4433440c a word in every row for where its count is, and 0x4433440d the words of the
-tables that grow. Payload storage is separate.
+generations after the Wave 9 share counters, 0x4433440c a word in every row for where its count is, 0x4433440d the words of the
+tables that grow, and 0x4433440e the blocks as long as what they hold. Payload storage is separate.
 Obtain the size from `bytes` again. Reopen fresh placements with matching module bytes.
 
 All grants, stream tables, resource storage, `resourceInfo` bases and command
@@ -235,8 +235,15 @@ changes, and the arena stays where it is. `device.js` asks for it where a creati
 and makes the call again. A number has 16 bits for its row and 15 for how often the row was had before.
 
 `growth.itest.js`: 20,000 objects with 2,000 shaders, both widths. A creation and a release with 4,000
-objects alive took 4.7 us while the free row was looked for from the first, and take 0.2. State blocks,
-devices, and DirectDraw's own table (`dd_open`) do not grow.
+objects alive took 4.7 us while the free row was looked for from the first, and take 0.2. The number of
+devices and of blocks is the placement's, and DirectDraw's own table (`dd_open`) does not grow.
+
+A state block is a row of seven words, and its record lies packed in the same pages, as long as what it
+holds: the groups of its mask that name anything, the values named, and the rows of its matrices and
+lights. It is laid out whole at the arena's end (`working_bytes`) while it is made, captured or applied,
+which is nothing between two calls. 1,500 blocks, one in 50 of everything, take 1.6 MB, where each took
+107 KB whatever it held. Apply of 12 states: 0.74 us for 0.65; of everything 6.4 for 5.0 (node 24.24.0,
+medians of 400, three runs by turns).
 
 ## Resources and storage
 

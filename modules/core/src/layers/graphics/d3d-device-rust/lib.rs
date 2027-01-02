@@ -30,7 +30,7 @@ const WRONG_LAYOUT: u32 = u32::MAX;
 const NEED_BYTES: u32 = 0x4000_0000;
 
 // Word offsets in one placement. The header precedes the device rows and then the block rows.
-const LAYOUT: u32 = 0x4433_440d;
+const LAYOUT: u32 = 0x4433_440e;
 const DEVICES: u32 = 1;
 const BLOCKS: u32 = 2;
 const WORDS: u32 = 3;
@@ -59,7 +59,6 @@ const LOST: u32 = 0x8876_0868;
 const NOT_RESET: u32 = 0x8876_0869;
 const REMOVED: u32 = 0x8876_0870;
 const OWNER: u32 = 4;
-const SAVED: u32 = 5;
 
 // Sparse D3DRS, eight D3DTSS rows and compact sampler rows (16 pixel, DMAP, four vertex).
 const STAGES: u32 = 210;
@@ -155,7 +154,10 @@ const PIXEL8: u32 = SAMPLERS + 1;
 const BASE8: u32 = SAMPLERS + 2;
 const VS8: u32 = 75;
 const PS8: u32 = 87;
-const BLOCK_WORDS: u32 = SAVED + RECORD;
+/// A block's record is as long as what it holds: where its pages begin, and its words in them.
+const BLOCK_PAGE: u32 = 5;
+const BLOCK_LENGTH: u32 = 6;
+const BLOCK_WORDS: u32 = 7;
 
 // Object rows share NUMBER, REFS, ACTIVE and OWNER with blocks. Their payload pages
 // contain declarations, shader tokens or resource metadata. Pages are arena-relative.
@@ -190,6 +192,7 @@ const NOT_FOUND: u32 = 0x8876_0866;
 const UNAVAILABLE: u32 = 0x8876_086a;
 const PAGES: u32 = 4096;
 const PAGES_MOST: u32 = 1 << 20;
+const NO_PAGE: u32 = u32::MAX;
 const PAGE_WORDS: u32 = 32;
 /// The tables that grow: how many words from here they lie, as the arena holds no place of its own,
 /// and the rows and pages they have. They are at its end until `grow` gives them another place.
@@ -254,7 +257,7 @@ fn arena_bytes(devices: u32, blocks: u32) -> Option<u32> {
     if devices == 0 || blocks == 0 {
         return None;
     }
-    (HEAD + STORAGE + table_words(OBJECTS, PAGES)?)
+    (HEAD + STORAGE + table_words(OBJECTS, PAGES)? + RECORD)
         .checked_add(devices.checked_mul(DEVICE_WORDS)?)?
         .checked_add(blocks.checked_mul(BLOCK_WORDS)?)?
         .checked_mul(4)
@@ -749,18 +752,15 @@ unsafe fn object_valid(head: u32, row: u32, number: u32, releasing: bool) -> boo
         && (kind > INDEX_BUFFER || valid_payload(head, row, entry))
 }
 
-// Find both rooms before consuming either. A failed create leaves even the generation alone.
-unsafe fn reserve(
-    head: u32, row: u32, kind: u32, pool: u32, len: u32, implicit: bool,
-) -> u32 {
+/// Free pages one after another for so many words, or NO_PAGE.
+unsafe fn free_pages(head: u32, len: u32) -> u32 {
     let map = page_map(head);
-    let root = objects(head);
     let pages = len.div_ceil(PAGE_WORDS);
     let mut page = 0;
     let mut free = 0;
     while free < pages {
         if page + free >= page_count(head) {
-            return 0;
+            return NO_PAGE;
         }
         if get(map + page + free) == 0 {
             free += 1;
@@ -769,6 +769,181 @@ unsafe fn reserve(
             free = 0;
         }
     }
+    page
+}
+
+/// Has the pages of so many words be a number's, or nobody's with 0.
+unsafe fn give_pages(head: u32, page: u32, len: u32, number: u32) {
+    for index in 0..len.div_ceil(PAGE_WORDS) {
+        put(page_map(head) + page + index, number);
+    }
+}
+
+/// The words a record takes packed: the groups of its mask that name anything, each with its
+/// number; the values of the cells named; and Direct3D 7's matrices, or the rows of both tables.
+unsafe fn packed_words(record: u32, seven: bool) -> u32 {
+    let mut words = 1;
+    for group in 0..MASK {
+        let bits = get(record + group);
+        if bits != 0 {
+            words += 2 + bits.count_ones();
+        }
+    }
+    let saved = record + MASK;
+    words + if seven { 1 + get(saved + KEYS7).count_ones() * 16 } else {
+        2 + get(saved + TRANSFORMS) * MATRIX_ROW + get(saved + LIGHTS) * LIGHT_ROW
+    }
+}
+
+/// Moves a record between its packed words and where it lies whole.
+#[inline(always)]
+unsafe fn packing(record: u32, at: u32, seven: bool, out: bool) {
+    let saved = record + MASK;
+    let mut groups = 0;
+    if out {
+        clear(record, MASK);
+        groups = get(at);
+    } else {
+        for group in 0..MASK {
+            let bits = get(record + group);
+            if bits != 0 {
+                put(at + 1 + groups * 2, group);
+                put(at + 2 + groups * 2, bits);
+                groups += 1;
+            }
+        }
+        put(at, groups);
+    }
+    let mut next = at + 1 + groups * 2;
+    for k in 0..groups {
+        let group = get(at + 1 + k * 2);
+        let mut bits = get(at + 2 + k * 2);
+        if out {
+            put(record + group, bits);
+        }
+        while bits != 0 {
+            let cell = saved + group * 32 + bits.trailing_zeros();
+            bits &= bits - 1;
+            if out { put(cell, get(next)) } else { put(next, get(cell)) }
+            next += 1;
+        }
+    }
+    if seven {
+        if out { put(saved + KEYS7, get(next)) } else { put(next, get(saved + KEYS7)) }
+        let keys = get(next);
+        next += 1;
+        for key in 1..24 {
+            if keys & (1 << key) != 0 {
+                let matrix = map7(saved, key);
+                let (from, to) = if out { (next, matrix) } else { (matrix, next) };
+                copy_nonoverlapping(word(from), word(to), 16);
+                next += 16;
+            }
+        }
+        return;
+    }
+    let mut offset = TRANSFORMS;
+    while offset != 0 {
+        let table = saved + offset;
+        let size = 1 + get(if out { next } else { table })
+            * if offset == LIGHTS { LIGHT_ROW } else { MATRIX_ROW };
+        let (from, to) = if out { (next, table) } else { (table, next) };
+        copy_nonoverlapping(word(from), word(to), size as usize);
+        next += size;
+        offset = if offset == TRANSFORMS { LIGHTS } else { 0 };
+    }
+}
+
+/// Where a block's record lies whole while it is made, captured or applied: last in the arena, and
+/// nothing between two calls.
+unsafe fn work(head: u32) -> u32 { head + get(head + WORDS) - RECORD }
+
+/// The bytes at the arena's end that say nothing between two calls.
+#[no_mangle]
+pub extern "C" fn working_bytes() -> u32 { RECORD * 4 }
+
+/// A block's record laid out whole, till another's is; 0 for one whose pages are not its own.
+unsafe fn open_block(head: u32, block: u32, seven: bool) -> u32 {
+    let (page, len) = (get(block + BLOCK_PAGE), get(block + BLOCK_LENGTH));
+    let pages = len.div_ceil(PAGE_WORDS);
+    if len < 2 || pages > page_count(head) || page > page_count(head) - pages {
+        return 0;
+    }
+    for k in 0..pages {
+        if get(page_map(head) + page + k) != get(block + NUMBER) {
+            return 0;
+        }
+    }
+    let at = payload_pages(head) + page * PAGE_WORDS;
+    if !well_packed(at, len, seven) {
+        return 0;
+    }
+    packing(work(head), at, seven, true);
+    work(head)
+}
+
+/// Whether so many words are a record as `packing` writes one.
+unsafe fn well_packed(at: u32, len: u32, seven: bool) -> bool {
+    let groups = get(at);
+    if groups > MASK || 1 + groups * 2 >= len {
+        return false;
+    }
+    let mut next = 1 + groups * 2;
+    for k in 0..groups {
+        if get(at + 1 + k * 2) >= MASK || (k > 0 && get(at + 1 + k * 2) <= get(at - 1 + k * 2)) {
+            return false;
+        }
+        next += get(at + 2 + k * 2).count_ones();
+    }
+    if next >= len {
+        return false;
+    }
+    if seven {
+        return get(at + next) & !0xff007e == 0
+            && next + 1 + get(at + next).count_ones() * 16 == len;
+    }
+    let matrices = get(at + next);
+    if matrices > MATRIX_LIMIT {
+        return false;
+    }
+    next += 1 + matrices * MATRIX_ROW;
+    next < len && get(at + next) <= LIGHT_LIMIT
+        && next + 1 + get(at + next) * LIGHT_ROW == len
+}
+
+/// Writes the record laid out whole back to its block: what it holds is what it held.
+unsafe fn close_block(head: u32, block: u32, seven: bool) {
+    packing(work(head), payload_pages(head) + get(block + BLOCK_PAGE) * PAGE_WORDS, seven, false);
+}
+
+/// A new block of a device whose record will be as long as another: 0 where there is no row or no
+/// pages for it, and nothing is changed.
+unsafe fn claim_block(head: u32, row: u32, like: u32, seven: bool) -> u32 {
+    let len = packed_words(like, seven);
+    let page = free_pages(head, len);
+    if page == NO_PAGE { return 0; }
+    let Some(block) = claim(head, true) else { return 0 };
+    put(block + OWNER, get(row + NUMBER));
+    put(block + BLOCK_PAGE, page);
+    put(block + BLOCK_LENGTH, len);
+    give_pages(head, page, len, get(block + NUMBER));
+    block
+}
+
+/// A block that is no more gives its pages back.
+unsafe fn vacate_block(head: u32, block: u32) {
+    give_pages(head, get(block + BLOCK_PAGE), get(block + BLOCK_LENGTH), 0);
+    put(block + BLOCK_LENGTH, 0);
+    put(block + ACTIVE, 0);
+}
+
+// Find both rooms before consuming either. A failed create leaves even the generation alone.
+unsafe fn reserve(
+    head: u32, row: u32, kind: u32, pool: u32, len: u32, implicit: bool,
+) -> u32 {
+    let root = objects(head);
+    let page = free_pages(head, len);
+    if page == NO_PAGE { return 0; }
     let count = row_count(head);
     for i in get(root + FREE_ROW)..count {
         let entry = rows(head) + i * OBJECT_WORDS;
@@ -800,9 +975,7 @@ unsafe fn reserve(
         put(entry + LENGTH, len);
         clear(entry + DETAIL, OBJECT_WORDS - DETAIL);
         put(entry + REVISION, 1);
-        for index in 0..pages {
-            put(map + page + index, number);
-        }
+        give_pages(head, page, len, number);
         // A free row passed over, its number spent or still named by the queue, stays the lowest.
         if get(root + FREE_ROW) == i {
             let mut next = i + 1;
@@ -995,8 +1168,11 @@ unsafe fn device_release(head: u32, row: u32) -> u32 {
             for i in 0..capacity(head, true) {
                 let block = first(head, true) + i * BLOCK_WORDS;
                 if get(block + ACTIVE) != 0 && get(block + OWNER) == get(row) {
-                    unbind_saved(head, block + SAVED);
-                    put(block + ACTIVE, 0);
+                    let record = open_block(head, block, false);
+                    if record != 0 {
+                        unbind_saved(head, record);
+                    }
+                    vacate_block(head, block);
                 }
             }
         }
@@ -1029,10 +1205,14 @@ unsafe fn can_release(head: u32, row: u32, ending_block: u32) -> bool {
     for i in 0..capacity(head, true) {
         let block = first(head, true) + i * BLOCK_WORDS;
         if block != ending_block && get(block + ACTIVE) != 0
-            && get(block + OWNER) == get(row + NUMBER)
-            && (get(row + VERSION) != 8 || !valid_record(block + SAVED)
-                || !valid_saved(head, row, block + SAVED)) {
-            return false;
+            && get(block + OWNER) == get(row + NUMBER) {
+            if get(row + VERSION) != 8 {
+                return false;
+            }
+            let record = open_block(head, block, false);
+            if record == 0 || !valid_record(record) || !valid_saved(head, row, record) {
+                return false;
+            }
         }
     }
     for i in 0..row_count(head) {
@@ -2277,9 +2457,18 @@ unsafe fn finish9(head: u32, row: u32, kind: u32, at: u64, ready: u32) -> u32 {
     if !valid_source {
         return INVALID;
     }
-    let Some(block) = claim(head, true) else { return OUT_OF_MEMORY };
-    let record = block + SAVED;
-    put(block + OWNER, get(row + NUMBER));
+    let record = work(head);
+    let pending = row + PENDING;
+    if kind != 0 {
+        if eight {
+            predefined8(record, kind, row);
+        } else {
+            predefined9(record, kind, row);
+        }
+    }
+    let like = if kind == 0 { pending } else { record };
+    let block = claim_block(head, row, like, false);
+    if block == 0 { return OUT_OF_MEMORY; }
     if eight {
         let handle = get(row + NEXT_BLOCK8);
         put(block + REFS, handle);
@@ -2288,20 +2477,15 @@ unsafe fn finish9(head: u32, row: u32, kind: u32, at: u64, ready: u32) -> u32 {
         add_ref(row);
     }
     if kind == 0 {
-        let pending = row + PENDING;
         copy_nonoverlapping(word(pending), word(record), MASK as usize);
         transfer(head, record, pending + MASK, record + MASK, END);
         save_table(pending + MASK, record + MASK, TRANSFORMS, MATRIX_ROW, true);
         save_table(pending + MASK, record + MASK, LIGHTS, LIGHT_ROW, true);
         put(row + RECORDING, 0);
     } else {
-        if eight {
-            predefined8(record, kind, row);
-        } else {
-            predefined9(record, kind, row);
-        }
         transfer(head, record, row + LIVE, record + MASK, INITIAL);
     }
+    close_block(head, block, false);
     if at != 0 {
         output(at, 0, get(block + if eight { REFS } else { NUMBER }));
     }
@@ -2540,10 +2724,10 @@ unsafe fn walk<const VERSION: u32>(
             }
             _ => {
                 let Some(block) = find(head, a, true, false) else { break };
-                if get(block + OWNER) != id || !valid_record(block + SAVED) {
+                if get(block + OWNER) != id {
                     INVALID
                 } else {
-                    replay_block(head, row, block + SAVED, slot == 119)
+                    replay_block(head, row, block, slot == 119)
                 }
             }
         };
@@ -2826,10 +3010,6 @@ pub unsafe extern "C" fn block_span(
     if get(block + OWNER) != id {
         return INVALID;
     }
-    let record = block + SAVED;
-    if !valid_record(record) {
-        return INVALID;
-    }
     match slot {
         1 => {
             if get(block + REFS) == 0 {
@@ -2839,10 +3019,13 @@ pub unsafe extern "C" fn block_span(
         }
         2 => {
             if get(block + REFS) == 1 {
-                if !valid_saved(head, row, record) || !can_release(head, row, block) {
+                let record = open_block(head, block, false);
+                if record == 0 || !valid_record(record) || !valid_saved(head, row, record)
+                    || !can_release(head, row, block) {
                     return INVALID;
                 }
                 unbind_saved(head, record);
+                give_pages(head, get(block + BLOCK_PAGE), get(block + BLOCK_LENGTH), 0);
                 device_release(head, row);
             }
             release(block)
@@ -2857,7 +3040,7 @@ pub unsafe extern "C" fn block_span(
             write_unaligned(at as *mut u32, id);
             OK
         }
-        4 | 5 => replay_block(head, row, record, slot == 4),
+        4 | 5 => replay_block(head, row, block, slot == 4),
         _ => UNSUPPORTED,
     }
 }
@@ -6100,7 +6283,11 @@ unsafe fn predefined8(record: u32, kind: u32, row: u32) {
     }
 }
 
-unsafe fn replay_block(head: u32, row: u32, record: u32, capture: bool) -> u32 {
+unsafe fn replay_block(head: u32, row: u32, block: u32, capture: bool) -> u32 {
+    let record = open_block(head, block, false);
+    if record == 0 || !valid_record(record) {
+        return INVALID;
+    }
     let live = row + LIVE;
     let saved = record + MASK;
     let eight = get(row + VERSION) == 8;
@@ -6111,6 +6298,7 @@ unsafe fn replay_block(head: u32, row: u32, record: u32, capture: bool) -> u32 {
         transfer(head, record, live, saved, CAPTURE);
         capture_table(live, saved, TRANSFORMS, MATRIX_ROW, eight);
         capture_table(live, saved, LIGHTS, LIGHT_ROW, eight);
+        close_block(head, block, false);
     } else {
         if !room(live, saved, TRANSFORMS, MATRIX_ROW, MATRIX_LIMIT)
             || !room(live, saved, LIGHTS, LIGHT_ROW, LIGHT_LIMIT) {
@@ -6142,18 +6330,18 @@ unsafe fn block8(head: u32, row: u32, slot: u32, handle: u32) -> u32 {
             || get(block + REFS) != handle {
             continue;
         }
-        let record = block + SAVED;
-        if !valid_record(record) || find(head, get(block), true, false) != Some(block) {
+        if find(head, get(block), true, false) != Some(block) {
             return INVALID;
         }
         if slot != 56 {
-            return replay_block(head, row, record, slot == 55);
+            return replay_block(head, row, block, slot == 55);
         }
-        if !valid_saved(head, row, record) {
+        let record = open_block(head, block, false);
+        if record == 0 || !valid_record(record) || !valid_saved(head, row, record) {
             return INVALID;
         }
         unbind_saved(head, record);
-        put(block + ACTIVE, 0);
+        vacate_block(head, block);
         return OK;
     }
     INVALID
@@ -7938,7 +8126,7 @@ unsafe fn release7(head: u32, row: u32) -> u32 {
         }
         for i in 0..get(head + BLOCKS) {
             let b = first(head, true) + i * BLOCK_WORDS;
-            if get(b + OWNER) == get(row) { put(b + ACTIVE, 0); }
+            if get(b + ACTIVE) != 0 && get(b + OWNER) == get(row) { vacate_block(head, b); }
         }
     }
     release(row)
@@ -8119,17 +8307,12 @@ unsafe fn block7(head: u32, row: u32, slot: u32, a: u32, at: u64, ready: u32) ->
         }
         let handle = get(row + NEXT_BLOCK8);
         if handle == 0 { return OUT_OF_MEMORY; }
-        let Some(block) = claim(head, true) else { return OUT_OF_MEMORY };
-        put(block + OWNER, get(row));
-        put(block + REFS, handle);
-        put(row + NEXT_BLOCK8, handle.wrapping_add(1));
-        let record = block + SAVED;
+        let record = work(head);
         let saved = record + MASK;
         if slot == 23 {
             copy_nonoverlapping(word(pending), word(record), MASK as usize);
             put(saved + KEYS7, get(pending + MASK + KEYS7));
             copy_block7(record, pending + MASK, saved);
-            put(row + RECORDING, 0);
         } else {
             clear(record, MASK);
             if a != 3 {
@@ -8145,6 +8328,12 @@ unsafe fn block7(head: u32, row: u32, slot: u32, a: u32, at: u64, ready: u32) ->
             put(saved + KEYS7, if a == 2 { 0 } else { get(live + KEYS7) });
             copy_block7(record, live, saved);
         }
+        let block = claim_block(head, row, record, true);
+        if block == 0 { return OUT_OF_MEMORY; }
+        put(block + REFS, handle);
+        put(row + NEXT_BLOCK8, handle.wrapping_add(1));
+        close_block(head, block, true);
+        if slot == 23 { put(row + RECORDING, 0); }
         if at != 0 { output(at, 0, handle); }
         return OK;
     }
@@ -8152,12 +8341,13 @@ unsafe fn block7(head: u32, row: u32, slot: u32, a: u32, at: u64, ready: u32) ->
         let block = first(head, true) + i * BLOCK_WORDS;
         if get(block + ACTIVE) != 1 || get(block + OWNER) != get(row)
             || get(block + REFS) != a { continue; }
-        let record = block + SAVED;
-        if !mask7(record) { return BAD7; }
+        let record = open_block(head, block, true);
+        if record == 0 || !mask7(record) { return BAD7; }
         if slot == 41 {
-            put(block + ACTIVE, 0);
+            vacate_block(head, block);
         } else if slot == 40 {
             copy_block7(record, live, record + MASK);
+            close_block(head, block, true);
         } else {
             copy_block7(record, record + MASK, live);
         }

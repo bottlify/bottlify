@@ -14,7 +14,7 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { createDirect3D9Seam } from '../seam/d3d9.js';
 import { processAt } from '../seam/wide.fixture.js';
 import { createD3DDevices } from './device.js';
-import { world } from './memory.fixture.js';
+import { arenaOf, world } from './memory.fixture.js';
 
 /** @typedef {Awaited<ReturnType<typeof world>>} World */
 /** @typedef {ReturnType<typeof createD3DDevices>} Engine */
@@ -37,7 +37,7 @@ class Guest {
         this.h = engine.head;
         this.w = engine.native;
         this.view = new DataView(this.frame.buffer, this.frame.byteOffset, this.frame.length);
-        this.arena = new Uint8Array(env.run.memory.buffer, this.h * 4, engine.bytes);
+        this.arena = arenaOf(env.run, engine);
     }
 
     /** @param {number} offset @returns {Span} */

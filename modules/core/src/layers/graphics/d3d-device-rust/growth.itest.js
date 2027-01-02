@@ -143,3 +143,105 @@ for (const wide of [false, true])
         assert.ok(run.figures().places.runBytes <= places, 'every table given back');
     });
 }
+
+/** How many blocks of state, each of its own, more than the arena's pages have room for at first. */
+const BLOCKS = 1500;
+/** D3DSBT_ALL, whose record is the longest. */
+const ALL = 1;
+
+for (const wide of [false, true])
+{
+    test(`${wide ? 64 : 32} bits: ${BLOCKS} state blocks are as large as what they hold`, async t=>{
+        const on = await world(wide, { devices: 2, blocks: 4096 }, FRAME);
+        t.after(on.close);
+        const { engine, frame, run } = on;
+        const at = frame.byteOffset;
+        const view = new DataView(frame.buffer, at, FRAME);
+        /** @param {number} offset @returns {[number, number]} */
+        const place = offset=>[(at + offset) >>> 0, Math.floor((at + offset) / 2 ** 32)];
+        const [lo, hi] = place(8);
+        const out = (/** @type {number} */ k = 0)=>view.getUint32(8 + 4 * k, true);
+        assert.equal(engine.create(9, 0, 64, lo, hi, 32, 24), 0);
+        const id = out();
+        const before = run.figures().places.runBytes;
+        const AMBIENT = 139;
+        /** What a block of `mark` sets, and then reads back. @param {number} mark */
+        const write = mark=>{
+            assert.equal(engine.device(id, D.SetRenderState, AMBIENT, mark), 0);
+            for (let k = 0; k < mark % 5; k++)
+            {
+                for (let n = 0; n < 16; n++)
+                {
+                    view.setUint32(TEXT + 4 * n, mark * 16 + n + k, true);
+                }
+                assert.equal(engine.device(id, D.SetTransform, 256 + k, 0, 0, ...place(TEXT), 64),
+                    0);
+            }
+            for (let n = 0; n < 4; n++)
+            {
+                view.setUint32(TEXT + 4 * n, mark + n, true);
+            }
+            assert.equal(engine.device(id, D.SetVertexShaderConstantF, mark % 256, 1, 0,
+                ...place(TEXT), 16), 0);
+        };
+        /** @param {number} mark */
+        const read = mark=>{
+            assert.equal(engine.device(id, D.GetRenderState, AMBIENT, 0, 0, lo, hi), 0);
+            assert.equal(out(), mark, 'a render state');
+            for (let k = 0; k < mark % 5; k++)
+            {
+                assert.equal(engine.device(id, D.GetTransform, 256 + k, 0, 0, ...place(TEXT), 64),
+                    0);
+                assert.equal(view.getUint32(TEXT + 60, true), mark * 16 + 15 + k, 'a matrix');
+            }
+            assert.equal(engine.device(id, D.GetVertexShaderConstantF, mark % 256, 1, 0,
+                ...place(TEXT), 16), 0);
+            assert.equal(view.getUint32(TEXT + 12, true), mark + 3, 'a constant');
+        };
+        /** @type {{ number: number, mark: number }[]} */
+        const blocks = [];
+        for (let k = 0; k < BLOCKS; k++)
+        {
+            const whole = k % 50 === 7;
+            if (whole)
+            {
+                write(k);
+                assert.equal(engine.device(id, D.CreateStateBlock, ALL, 0, 0, lo, hi), 0);
+            }
+            else
+            {
+                assert.equal(engine.device(id, D.BeginStateBlock), 0);
+                write(k);
+                assert.equal(engine.device(id, D.EndStateBlock, 0, 0, 0, lo, hi), 0);
+            }
+            blocks.push({ number: out(), mark: k });
+        }
+        const check = ()=>blocks.forEach(({ number, mark })=>{
+            assert.equal(engine.block(id, number, 5), 0);
+            read(mark);
+        });
+        check();
+        // Captured anew, each takes what the device has by then and no more.
+        for (const one of blocks.slice(0, 300))
+        {
+            one.mark = one.mark + 5 * 256 * BLOCKS;
+            write(one.mark);
+            assert.equal(engine.block(id, one.number, 4), 0);
+        }
+        check();
+        const grown = run.figures().places.runBytes - before;
+        t.diagnostic(`${BLOCKS} blocks, one in 50 of everything: ${grown} bytes more`);
+        assert.ok(grown < 4 << 20, `${grown} bytes`);
+        // Let go of, their pages are had again.
+        for (const { number } of blocks.splice(0))
+        {
+            assert.equal(engine.block(id, number, 2), 0);
+        }
+        for (let k = 0; k < BLOCKS; k++)
+        {
+            assert.equal(engine.device(id, D.CreateStateBlock, 3, 0, 0, lo, hi), 0);
+            assert.equal(engine.block(id, out(), 2), 0);
+        }
+        assert.equal(run.figures().places.runBytes - before, grown);
+    });
+}

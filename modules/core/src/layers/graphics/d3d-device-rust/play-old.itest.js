@@ -399,3 +399,23 @@ for (const [version, make, methods] of /** @type {const} */ ([[8, eight, 16], [7
             }, methods);
         });
 }
+
+for (const [version, make, create, remove] of /** @type {const} */ ([[8, eight, 57, 56],
+    [7, seven, 42, 41]]))
+{
+    test(`Direct3D ${version}'s state blocks give back what they held, one by one and at the end`,
+        async t=>{
+            const on = await stand(false, 5);
+            t.after(on.close);
+            const { state } = make(on);
+            /** @type {number[]} */
+            const held = [];
+            // Many times more in all than there is ever room for.
+            for (let k = 0; k < 3000; k++)
+            {
+                assert.equal(state(create, 1), 0, `block ${k}`);
+                held.push(on.out());
+                held.length === 3 && assert.equal(state(remove, held.splice(k % 3, 1)[0]), 0);
+            }
+        });
+}

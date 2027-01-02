@@ -10,7 +10,7 @@ import { D3DERR_INVALIDCALL as INVALID, D3DPOOL, D3DRTYPE } from '../d3d9/consta
 import { IDIRECT3DDEVICE9_SLOTS } from '../d3d9/interfaces.js';
 import { D3DPRESENT_PARAMETERS9, D3DPRESENT_PARAMETERS9_64 } from '../seam/structs.js';
 import { createD3DDevices } from './device.js';
-import { world } from './memory.fixture.js';
+import { arenaOf, world } from './memory.fixture.js';
 
 /** @typedef {Awaited<ReturnType<typeof world>>} World */
 /** @typedef {World['engine']} Engine */
@@ -23,7 +23,7 @@ const FULL = 0x8007000e;
 /** @param {World} env */
 function prefixes({ engine, run, frame, out, lo, hi, arena }){
     const direct = createD3DDevices(run, capacity);
-    const baseline = new Uint8Array(run.memory.buffer, direct.head * 4, direct.bytes);
+    const baseline = arenaOf(run, direct);
     const start = engine.head * 4;
     const end = run.memory.buffer.byteLength;
     const data = (frame.byteOffset + 73) >>> 0;

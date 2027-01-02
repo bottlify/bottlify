@@ -10,6 +10,15 @@ import { createD3DDevices } from './device.js';
 
 const HIGH = 2 ** 32;
 
+/**
+ * An engine's arena, but the working record at its end, which says nothing between two calls.
+ *
+ * @param {{ memory: WebAssembly.Memory }} run
+ * @param {ReturnType<typeof createD3DDevices>} engine
+ */
+export const arenaOf = (run, engine)=>new Uint8Array(run.memory.buffer, engine.head * 4,
+    engine.bytes - engine.native.working_bytes());
+
 /** @param {boolean} wide @param {{ devices: number, blocks: number }} [capacity]
  * @param {number} [length] */
 export async function world(wide, capacity = { devices: 2, blocks: 12 }, length = 128){
@@ -26,7 +35,7 @@ export async function world(wide, capacity = { devices: 2, blocks: 12 }, length 
     const at = wide ? place + HIGH - length : place;
     const frame = new Uint8Array(run.memory.buffer, at, length);
     const out = new DataView(run.memory.buffer, at, 16);
-    const arena = new Uint8Array(run.memory.buffer, engine.head * 4, engine.bytes);
+    const arena = arenaOf(run, engine);
     const lo = (at + 5) >>> 0;
     const hi = Math.floor((at + 5) / HIGH);
     assert.equal(hi, Number(wide));

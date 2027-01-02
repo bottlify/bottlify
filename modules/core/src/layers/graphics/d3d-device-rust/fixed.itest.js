@@ -13,7 +13,7 @@ import { IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSTATEBLOCK9_SLOTS } from '../d3d9/inte
 import { D3DSBT } from '../d3d9/stateblock.js';
 import { lightFromDwords, materialOf, putLight, putMaterial } from '../seam/structs.js';
 import { createD3DDevices } from './device.js';
-import { world } from './memory.fixture.js';
+import { arenaOf, world } from './memory.fixture.js';
 
 /** @typedef {Awaited<ReturnType<typeof world>>} World */
 /** @typedef {Parameters<ReturnType<typeof createDirect3D9>['CreateDevice']>[1]} DeviceOut */
@@ -431,7 +431,7 @@ function program(env, seed){
 /** @param {World} env */
 function spans({ engine, arena, frame, run, lo, hi, out }){
     const direct = createD3DDevices(run, { devices: 1, blocks: 1 });
-    const baseline = new Uint8Array(run.memory.buffer, direct.head * 4, direct.bytes);
+    const baseline = arenaOf(run, direct);
     const start = engine.head * 4;
     const end = run.memory.buffer.byteLength;
     assert.equal(engine.needBytes, 0x40000000);

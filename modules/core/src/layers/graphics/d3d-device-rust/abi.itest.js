@@ -11,7 +11,7 @@ import { PARTS, sourceDigest } from '../../../../scripts/build-rust-bytes.mjs';
 import { rustModule } from '../../../system/rust-module.js';
 import { D3D_DEVICE_32, D3D_DEVICE_64, SOURCE_SHA256 } from './device.bytes.js';
 import { createD3DDevices } from './device.js';
-import { world } from './memory.fixture.js';
+import { arenaOf, world } from './memory.fixture.js';
 
 const INVALID = 0x8876086c;
 const FULL = 0x8007000e;
@@ -115,8 +115,8 @@ function retry({ run, lo, hi, out }){
     const losses = [];
     const engine = createD3DDevices(run, { devices: 1, blocks: 1,
         divergence: (api, detail, severity)=>losses.push([api, detail, severity]) });
-    const { create, device, block, head, bytes } = engine;
-    const arena = new Uint8Array(run.memory.buffer, head * 4, bytes);
+    const { create, device, block, head } = engine;
+    const arena = arenaOf(run, engine);
     assert.throws(()=>create(7, 0, 64, lo, hi), /Unsupported/);
     assert.equal(create(9, 0, 64, lo, hi), 0);
     const id = out.getUint32(5, true);
