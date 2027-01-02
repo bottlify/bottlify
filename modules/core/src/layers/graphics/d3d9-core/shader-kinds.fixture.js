@@ -48,6 +48,9 @@ export function writer({ major }){
 }
 const float = (/** @type {number} */ value)=>new Uint32Array(Float32Array.of(value).buffer)[0];
 const ONES = [1, 0.5, 0.25, 2].map(float);
+/** Numbers written in a shader that an instruction may have no number for: WGSL refuses a whole
+ * shader that divides by a zero, or passes the largest float, where it can work that out itself. */
+const EDGES = [0, -1, 1e38, -3e38, Infinity, NaN];
 
 /** What every version has, and from which on: `[name, opcode, sources, versions]`. A matrix takes
  * its rows from constants. @type {[string, number, number, (v: Version) => boolean][]} */
@@ -155,6 +158,14 @@ export function shadersOf(version){
         if (!vertex)
         {
             add(`${name}_pp`, major > 1 ? [op(opcode, [to(TEMP, 1, mask, 2), ...args])] : []);
+        }
+        for (const edge of opcode >= 20 && opcode <= 24 ? [] : EDGES)
+        {
+            // `sgn` has two registers of its own to work in.
+            const c1 = from(CONST, 1);
+            add(`${name} of def ${edge}`, [op(opcode, [to(TEMP, 1, mask), ...opcode === 34
+                ? [c1, ...args.slice(1)] : args.map(()=>scalar ? from(CONST, 1, 0xff) : c1)])],
+            { first: [op(81, [to(CONST, 1), Array(4).fill(float(edge))])] });
         }
         if (extended)
         {

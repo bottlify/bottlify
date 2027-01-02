@@ -131,6 +131,21 @@ const READERS = [
         op(DCL, [[(0x80000000 | kind << 27) >>> 0], to(s, 0)]),
         op(TEXLD, [to(r, 0), from(t, 0), from(s, 0)]), op(MOV, [to(oC, 0), from(r, 0)])])],
 ];
+/** The red read, in every colour. @param {number} control  1 divides by the fourth, `texldp` */
+const shade = (control = 0)=>()=>shader('ps', 2, 0, op=>[
+    op(81, [to(FILE.c, 9), Array(4).fill(dwordOf(1))]), op(DCL, [as(0), to(t, 0)]),
+    op(DCL, [[0x90000000], to(s, 0)]), op(TEXLD, [to(r, 0), from(t, 0), from(s, 0)], control),
+    op(MOV, [to(r, 1), from(r, 0, 0)]), op(MOV, [to(r, 1, 8), from(FILE.c, 9)]),
+    op(MOV, [to(oC, 0), from(r, 1)])]);
+const INTZ = fourcc('INTZ');
+/** @type {[string, number][]} */
+const DEPTHS = [['INTZ', INTZ], ['D24S8', 75], ['D24X8', 77], ['D16', 80]];
+/** `[name, its pixel shader, what the coordinates are times, whether the alpha read is shown]`: a
+ * shadow's is the same as its colour on every GPU but the oldest.
+ * @type {[string, (kind: number) => Uint32Array | null, number, boolean?][]} */
+const DEPTH_READERS = [['ps_2_0', shade(), 1], ['texldp', shade(1), 2]];
+const SHADOW_READERS = [...READERS.map(([name, pixel])=>
+    /** @type {typeof DEPTH_READERS[0]} */ ([name, pixel, 1, true])), ...DEPTH_READERS];
 const SHOWN = shader('ps', 2, 0, op=>[op(DCL, [as(0), to(t, 0)]),
     op(MOV, [to(oC, 0), from(t, 0)])]);
 /** Towards the middle of a face, a slice and a texel alike. */
@@ -178,6 +193,27 @@ export async function reads(shown){
             }
         }
     }
+    for (const [format, id] of DEPTHS)
+    {
+        for (const way of /** @type {const} */ (['drawn into', 'cleared']))
+        {
+            // INTZ is read as the depth itself; any other as whether the third coordinate is no
+            // farther than it, which is how a shadow is drawn.
+            for (const [asked, lit] of id === INTZ ? [[0, 0.5]] : [[0.25, 1], [0.75, 0]])
+            {
+                for (const [reader, pixel, by, whole]
+                    of id === INTZ ? DEPTH_READERS : SHADOW_READERS)
+                {
+                    const at4 = [0.5, 0.25, asked, 1].map(one=>one * by);
+                    await shown(`${format}, ${way}, ${asked} asked of 0.5, by ${reader}`, {
+                        vertex: VERTEX, vertices: places.map(at=>[...at, ...floats(at4)]),
+                        want: bytesOf([lit, lit, lit, whole ? lit : 1]),
+                        make: probe=>depth(probe, { id, drawn: way === 'drawn into',
+                            tokens: pixel(2) }) });
+                }
+            }
+        }
+    }
     for (const [name, type, bytes, want] of TYPES)
     {
         await shown(`a vertex's ${name}`, { vertex: VERTEX, type, want: bytesOf(want),
@@ -189,6 +225,21 @@ export async function reads(shown){
     }
 }
 
+/** Depth of 0.5 in a texture, by the draw's own triangle or by Clear, and then read.
+ * @param {any} probe @param {{ id: number, drawn: boolean, tokens: Uint32Array | null }} one */
+function depth(probe, { id, drawn, tokens }){
+    const [BACK, DEPTH, FACE, ZENABLE, ZWRITE, ZFUNC] = [50, 51, 60, 7, 14, 23];
+    probe.setDefaultSurfaces(BACK, DEPTH);
+    probe.createTexture(1, 4, 4, 1, 2, id, 0);
+    probe.getSurfaceLevel(FACE, 1, 0);
+    probe.createPixelShader(4, PAINT);
+    return [record('SetDepthStencilSurface', FACE),
+        record('Clear', 0, 0, 2, 0, dwordOf(drawn ? 1 : 0.5), 0),
+        ...drawn ? [record('SetRenderState', ZENABLE, 1), record('SetRenderState', ZWRITE, 1),
+            record('SetRenderState', ZFUNC, 4), record('SetPixelShader', 4),
+            record('DrawPrimitive', 4, 0, 1), record('SetRenderState', ZENABLE, 0)] : [],
+        record('SetDepthStencilSurface', DEPTH), ...binding(probe, tokens)];
+}
 /** ps_2_0: mov oC0, c0. */
 const PAINT = shader('ps', 2, 0, op=>[op(MOV, [to(oC, 0), from(FILE.c, 0)])]);
 /**
@@ -215,10 +266,11 @@ function target(probe, { id, kind, drawn, tokens }){
                 : record('Clear', 0, 0, 1, 0x804080bf, dwordOf(1), 0)]).flat(),
         record('SetRenderTarget', 0, BACK), ...binding(probe, tokens)];
 }
-const dwordOf = (/** @type {number} */ value)=>{
+/** @param {number} value */
+function dwordOf(value){
     word.setFloat32(0, value);
     return word.getUint32(0);
-};
+}
 
 /**
  * Makes a texture of one texel over and over, and answers what binds it.

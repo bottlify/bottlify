@@ -154,6 +154,20 @@ const PICTURES = [
         op(94, [to(p, 0), from(c, 0), from(c, 1)], 1),
         op(MOV, [to(r, 0), from(c, 0, 0xe4, 1)]), op(65, [to(r, 0)], 0, from(p, 0, 0xe4, 13)),
         op(MOV, [to(oC, 0), from(c, 0)])]), [HALF, 64, 32, FULL]],
+    // What an instruction has no number for, of numbers written in the shader: each saturated.
+    ...[['rcp', 6, 0, 1], ['rcp', 6, -1, 0], ['rsq', 7, 0, 1], ['rsq', 7, -1, 1],
+        ['log', 15, 0, 0], ['log', 15, -1, 0], ['log', 15, 1e38, 1], ['exp', 14, 1e38, 1],
+        ['exp', 14, -1e38, 0], ['mul', 5, 1e38, 1], ['add', 2, 3e38, 1]].flatMap(
+        ([name, opcode, value, answer])=>[2, 3].map(major=>/** @type {any} */ ([
+            `ps_${major}_0: ${name}_sat of def ${value}`, major === 2 ? OLDER : PLAIN,
+            shader('ps', major, 0, op=>[
+                op(81, [to(c, 9), Array(4).fill(float(Number(value)))]),
+                op(Number(opcode), [to(r, 0, 15, 1), ...Array(Number(opcode) < 6 ? 2 : 1)
+                    .fill(from(c, 9, Number(opcode) < 6 ? 0xe4 : 0))]),
+                op(MOV, [to(oC, 0), from(r, 0)])]), Array(4).fill(Number(answer) * FULL)]))),
+    ['rcp of an input no vertex shader writes', PLAIN, shader('ps', 3, 0, op=>[
+        op(DCL, [as(TEXCOORD, 5), to(v, 3)]), op(6, [to(r, 1), from(v, 3, 0)]),
+        op(MOV, [to(oC, 0), from(c, 0)])]), [HALF, 64, 32, FULL]],
     ['ps_3_sw', PLAIN, shader('ps', 3, 255, op=>[op(MOV, [to(oC, 0), from(c, 0)])]),
         [HALF, 64, 32, FULL]],
 ];
