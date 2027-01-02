@@ -632,6 +632,14 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
                 path: 'SOFTWARE\\Microsoft\\MediaPlayer\\PlayerUpgrade',
                 values: { PlayerVersion: windows.components.mediaPlayer.replaceAll('.', ',') } },
         ] : [],
+        // Internet Explorer 7's, which came with Vista: what may run or be dropped on out of its
+        // protected mode, and the controls it runs unasked. A program that registers a control of
+        // its own writes its rules here, and finding no key says its registration failed.
+        ...windows.major >= 6 ? [
+            'SOFTWARE\\Microsoft\\Internet Explorer\\Low Rights\\ElevationPolicy',
+            'SOFTWARE\\Microsoft\\Internet Explorer\\Low Rights\\DragDrop',
+            `${windowsKey}\\Ext\\PreApproved`,
+        ].map(path=>({ root: HKEY_LOCAL_MACHINE, path })) : [],
         { root: HKEY_LOCAL_MACHINE, path: `${windowsKey}\\SharedDLLs` },
         { root: HKEY_LOCAL_MACHINE, path: `${windowsKey}\\Setup` },
         { root: HKEY_LOCAL_MACHINE, path: `${windowsKey}\\Uninstall` },

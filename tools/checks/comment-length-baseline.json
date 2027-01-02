@@ -562,7 +562,6 @@
  "modules/core/src/layers/win32/gdi32/regions.js": 1,
  "modules/core/src/layers/win32/gdi32/structs.js": 5,
  "modules/core/src/layers/win32/gdiplus/brush.js": 2,
- "modules/core/src/layers/win32/gdiplus/codecs.js": 1,
  "modules/core/src/layers/win32/gdiplus/fonts.js": 1,
  "modules/core/src/layers/win32/gdiplus/functions.js": 2,
  "modules/core/src/layers/win32/gdiplus/graphics.js": 3,

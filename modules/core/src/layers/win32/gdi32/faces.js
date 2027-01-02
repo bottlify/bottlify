@@ -620,3 +620,38 @@ export function fontFaces(bytes){
         return [];
     }
 }
+
+/**
+ * How the outline faces are designed, in shares of the em: what no font engine measures, said
+ * once for the TrueType tables DirectWrite's system faces are written with
+ * (`dwrite/system.js`) and for GetOutlineTextMetrics.
+ */
+export const DESIGN = Object.freeze({
+    UNITS_PER_EM: 2048, CAP_HEIGHT: 0.716, X_HEIGHT: 0.519, OVERHANG: 0.33,
+    SCRIPT_WIDTH: 0.65, SCRIPT_HEIGHT: 0.6, SUBSCRIPT_DOWN: 0.075, SUPERSCRIPT_UP: 0.35,
+    STROKE: 1 / 14, UNDERLINE_DOWN: 0.1, LEAST_PIXELS: 9,
+    ITALIC_DEGREES: -12, SLOPE_RISE: 2048, SLOPE_RUN: 431,
+});
+
+/**
+ * PANOSE: a text face, serif or sans, its weight, monospaced or not.
+ *
+ * @param {boolean} roman @param {boolean} bold @param {boolean} fixed
+ */
+// cold: as a face is described
+export const panoseOf = (roman, bold, fixed)=>[2, roman ? 2 : 11, bold ? 8 : 6, fixed ? 9 : 4,
+    2, 2, 2, 2, 2, 4];
+
+/**
+ * A face of a family as its 'name' and 'OS/2' tables have it: its style, its full name, the
+ * name no other face has, and fsSelection's italic, bold and regular bits.
+ *
+ * @param {string} family @param {boolean} bold @param {boolean} italic
+ */
+export const designedFace = (family, bold, italic)=>{
+    const style = bold ? italic ? 'Bold Italic' : 'Bold' : italic ? 'Italic' : 'Regular';
+    const full = style === 'Regular' ? family : `${family} ${style}`;
+    // cold: as a face is described
+    return { family, style, full, unique: `Bottlify: ${full}`,
+        selection: (italic ? 1 : 0) | (bold ? 0x20 : 0) | (bold || italic ? 0 : 0x40) };
+};

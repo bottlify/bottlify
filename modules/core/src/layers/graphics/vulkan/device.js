@@ -39,12 +39,7 @@ import {
     VkSampleCountFlagBits, formatName,
 } from './constants.js';
 import {
-    VkAttachmentDescription, VkAttachmentReference, VkClearDepthStencilValue, VkClearValue,
-    VkCommandBufferAllocateInfo, VkExtent2D, VkExtent3D, VkFenceCreateInfo, VkFramebufferCreateInfo,
-    VkImageCreateInfo, VkImageViewCreateInfo, VkMemoryAllocateInfo, VkMemoryRequirements,
-    VkPresentInfoKHR, VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkShaderModuleCreateInfo,
-    VkSubmitInfo, VkSubpassDescription, VkSwapchainCreateInfoKHR, VkViewport, joinU64, readF32Array,
-    readRect2D, readU32Array, readU64Array,
+    joinU64, readF32Array, dispatchablesAt, readRect2D, readU32Array, readU64Array, structsAt,
 } from './structs.js';
 import { COMMANDS } from './commands.js';
 import { SURFACE_FORMATS, enumerate } from './physical.js';
@@ -181,6 +176,14 @@ export function createDevice(context, options){
  */
 export function createDeviceCommands(context){
     const { guest, handles } = context;
+    const {
+        VkAttachmentDescription, VkAttachmentReference, VkClearDepthStencilValue, VkClearValue,
+        VkCommandBufferAllocateInfo, VkExtent2D, VkExtent3D, VkFenceCreateInfo,
+        VkFramebufferCreateInfo, VkImageCreateInfo, VkImageViewCreateInfo, VkMemoryAllocateInfo,
+        VkMemoryRequirements, VkPresentInfoKHR, VkRenderPassBeginInfo, VkRenderPassCreateInfo,
+        VkShaderModuleCreateInfo, VkSubmitInfo, VkSubpassDescription, VkSwapchainCreateInfoKHR,
+        VkViewport,
+    } = structsAt(guest.pointerSize);
 
     /**
      * @template T
@@ -402,7 +405,8 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            guest.set64(pOut >>> 0, handles.mint({ kind, ...read(pCreateInfo >>> 0) }));
+            guest.set64(pOut,
+                handles.mint({ kind, ...read(pCreateInfo) }));
             return VkResult.SUCCESS;
         };
 
@@ -440,10 +444,10 @@ export function createDeviceCommands(context){
             {
                 context.diverge(`vkGetDeviceQueue asked for queue ${index} of family ${family}:`
                     + ' there is one queue in one family');
-                guest.set32(pQueue >>> 0, 0);
+                guest.setPtr(pQueue, 0);
                 return 0;
             }
-            guest.set32(pQueue >>> 0, device.queue);
+            guest.setPtr(pQueue, device.queue);
             return 0;
         },
 
@@ -462,9 +466,9 @@ export function createDeviceCommands(context){
             }
             for (let index = 0; index < count; index++)
             {
-                const submit = (pSubmits >>> 0) + index * VkSubmitInfo.SIZE;
-                const buffers = readU32Array(guest,
-                    guest.u32(submit + VkSubmitInfo.pCommandBuffers),
+                const submit = pSubmits + index * VkSubmitInfo.SIZE;
+                const buffers = dispatchablesAt(guest,
+                    guest.ptr(submit + VkSubmitInfo.pCommandBuffers),
                     guest.u32(submit + VkSubmitInfo.commandBufferCount));
                 for (const each of buffers)
                 {
@@ -483,7 +487,7 @@ export function createDeviceCommands(context){
                     replay(device, buffer);
                 }
                 const semaphores = readU64Array(guest,
-                    guest.u32(submit + VkSubmitInfo.pSignalSemaphores),
+                    guest.ptr(submit + VkSubmitInfo.pSignalSemaphores),
                     guest.u32(submit + VkSubmitInfo.signalSemaphoreCount));
                 semaphores.forEach(each=>signal(each, 'vkQueueSubmit'));
             }
@@ -531,7 +535,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_DEVICE_LOST;
             }
-            for (const each of readU64Array(guest, pFences >>> 0, count))
+            for (const each of readU64Array(guest, pFences, count))
             {
                 /** @type {{ signaled: boolean } | null} */
                 const fence = objectOf(each, 'fence', 'vkResetFences');
@@ -569,7 +573,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_DEVICE_LOST;
             }
-            const states = readU64Array(guest, pFences >>> 0, count).map(each=>{
+            const states = readU64Array(guest, pFences, count).map(each=>{
                 /** @type {{ signaled: boolean } | null} */
                 const fence = objectOf(each, 'fence', 'vkWaitForFences');
                 return fence ? fence.signaled : false;
@@ -604,7 +608,7 @@ export function createDeviceCommands(context){
             {
                 return 0;
             }
-            const at = pRequirements >>> 0;
+            const at = pRequirements;
             guest.set64(at + VkMemoryRequirements.size,
                 image.width * image.height * BYTES_PER_TEXEL);
             guest.set64(at + VkMemoryRequirements.alignment, 256);
@@ -641,7 +645,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            const info = pCreateInfo >>> 0;
+            const info = pCreateInfo;
             const I = VkImageCreateInfo;
             const format = guest.u32(info + I.format);
             const gpuFormat = GPU_FORMAT[format];
@@ -667,7 +671,7 @@ export function createDeviceCommands(context){
                 usage: DEPTH_FORMATS.has(format) ? RENDER_ATTACHMENT : undefined,
                 label: `image:${formatName(format)}`,
             });
-            guest.set64(pImage >>> 0, handles.mint(/** @type {Image} */ ({
+            guest.set64(pImage, handles.mint(/** @type {Image} */ ({
                 kind: 'image', surface, width, height, format, swapchain: null,
             })));
             return VkResult.SUCCESS;
@@ -704,13 +708,13 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            const info = pCreateInfo >>> 0;
+            const info = pCreateInfo;
             const image = Number(guest.u64(info + VkImageViewCreateInfo.image));
             if (!objectOf(image, 'image', 'vkCreateImageView'))
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            guest.set64(pView >>> 0, handles.mint({
+            guest.set64(pView, handles.mint({
                 kind: 'imageView',
                 image,
                 format: guest.u32(info + VkImageViewCreateInfo.format),
@@ -736,9 +740,9 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            const info = pCreateInfo >>> 0;
-            const size = guest.u32(info + VkShaderModuleCreateInfo.codeSize);
-            const code = guest.u32(info + VkShaderModuleCreateInfo.pCode);
+            const info = pCreateInfo;
+            const size = guest.ptr(info + VkShaderModuleCreateInfo.codeSize);
+            const code = guest.ptr(info + VkShaderModuleCreateInfo.pCode);
             const decoded = decodeSpirv(new GuestSpan(guest, code, size));
             if ('error' in decoded)
             {
@@ -756,7 +760,7 @@ export function createDeviceCommands(context){
                     + ` (${stages.join(', ')}) declares ${refused.join(', ')}: no pipeline`
                     + ' can be made from it on WebGPU');
             }
-            guest.set64(pModule >>> 0, handles.mint({
+            guest.set64(pModule, handles.mint({
                 kind: 'shaderModule', module, refused,
             }));
             return VkResult.SUCCESS;
@@ -774,7 +778,7 @@ export function createDeviceCommands(context){
         vkCreateRenderPass: simpleCreate('renderPass', 'vkCreateRenderPass', info=>{
             const R = VkRenderPassCreateInfo;
             const attachmentCount = guest.u32(info + R.attachmentCount);
-            const attachmentsAt = guest.u32(info + R.pAttachments);
+            const attachmentsAt = guest.ptr(info + R.pAttachments);
             const attachments = Array.from({ length: attachmentCount }, (unused, index)=>{
                 const at = attachmentsAt + index * VkAttachmentDescription.SIZE;
                 const A = VkAttachmentDescription;
@@ -787,17 +791,17 @@ export function createDeviceCommands(context){
                 };
             });
             const subpassCount = guest.u32(info + R.subpassCount);
-            const subpassesAt = guest.u32(info + R.pSubpasses);
+            const subpassesAt = guest.ptr(info + R.pSubpasses);
             const subpasses = Array.from({ length: subpassCount }, (unused, index)=>{
                 const at = subpassesAt + index * VkSubpassDescription.SIZE;
                 const P = VkSubpassDescription;
                 const colorCount = guest.u32(at + P.colorAttachmentCount);
-                const colorsAt = guest.u32(at + P.pColorAttachments);
+                const colorsAt = guest.ptr(at + P.pColorAttachments);
                 const color = Array.from({ length: colorCount }, (unused2, each)=>guest.u32(
                     colorsAt + each * VkAttachmentReference.SIZE
                         + VkAttachmentReference.attachment))
                     .filter(reference=>reference !== VK_UNUSED);
-                const depthAt = guest.u32(at + P.pDepthStencilAttachment);
+                const depthAt = guest.ptr(at + P.pDepthStencilAttachment);
                 const depth = depthAt === 0
                     ? VK_UNUSED
                     : guest.u32(depthAt + VkAttachmentReference.attachment);
@@ -815,7 +819,7 @@ export function createDeviceCommands(context){
             const F = VkFramebufferCreateInfo;
             return {
                 renderPass: Number(guest.u64(info + F.renderPass)),
-                attachments: readU64Array(guest, guest.u32(info + F.pAttachments),
+                attachments: readU64Array(guest, guest.ptr(info + F.pAttachments),
                     guest.u32(info + F.attachmentCount)),
                 width: guest.u32(info + F.width),
                 height: guest.u32(info + F.height),
@@ -878,7 +882,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            const info = pAllocateInfo >>> 0;
+            const info = pAllocateInfo;
             const A = VkCommandBufferAllocateInfo;
             const poolHandle = Number(guest.u64(info + A.commandPool));
             /** @type {{ buffers: Set<number> } | null} */
@@ -899,7 +903,7 @@ export function createDeviceCommands(context){
                     kind: 'commandBuffer', pool: poolHandle, state: 'initial', commands: [],
                 }));
                 pool.buffers.add(buffer);
-                guest.set32((pBuffers >>> 0) + index * 4, buffer);
+                guest.setPtr(pBuffers + index * guest.pointerSize, buffer);
             }
             return VkResult.SUCCESS;
         },
@@ -912,7 +916,7 @@ export function createDeviceCommands(context){
             {
                 return 0;
             }
-            for (const each of readU32Array(guest, pBuffers >>> 0, count))
+            for (const each of dispatchablesAt(guest, pBuffers, count))
             {
                 if (each !== 0 && objectOf(each, 'commandBuffer', 'vkFreeCommandBuffers'))
                 {
@@ -980,10 +984,10 @@ export function createDeviceCommands(context){
             {
                 return 0;
             }
-            const info = pBeginInfo >>> 0;
+            const info = pBeginInfo;
             const B = VkRenderPassBeginInfo;
             const count = guest.u32(info + B.clearValueCount);
-            const valuesAt = guest.u32(info + B.pClearValues);
+            const valuesAt = guest.ptr(info + B.pClearValues);
             const clearValues = Array.from({ length: count }, (unused, index)=>{
                 const at = valuesAt + index * VkClearValue.SIZE;
                 return {
@@ -1033,7 +1037,7 @@ export function createDeviceCommands(context){
                 context.diverge('vkCmdSetViewport set a viewport other than the first: there'
                     + ' is one viewport');
             }
-            const at = pViewports >>> 0;
+            const at = pViewports;
             buffer.commands.push({
                 kind: 'viewport',
                 viewport: {
@@ -1060,7 +1064,8 @@ export function createDeviceCommands(context){
                 context.diverge('vkCmdSetScissor set a scissor other than the first: there is'
                     + ' one viewport');
             }
-            buffer.commands.push({ kind: 'scissor', scissor: readRect2D(guest, pScissors >>> 0) });
+            buffer.commands.push({ kind: 'scissor',
+                scissor: readRect2D(guest, pScissors) });
             return 0;
         },
 
@@ -1098,7 +1103,7 @@ export function createDeviceCommands(context){
                 context.diverge('vkCreateSwapchainKHR was called on a device that did not'
                     + ' enable VK_KHR_swapchain');
             }
-            const info = pCreateInfo >>> 0;
+            const info = pCreateInfo;
             const S = VkSwapchainCreateInfoKHR;
             const surface = Number(guest.u64(info + S.surface));
             if (!objectOf(surface, 'surface', 'vkCreateSwapchainKHR'))
@@ -1135,7 +1140,7 @@ export function createDeviceCommands(context){
             swapchain.images = chain.surfaces.map(each=>handles.mint(/** @type {Image} */ ({
                 kind: 'image', surface: each, width, height, format, swapchain: swapchainHandle,
             })));
-            guest.set64(pSwapchain >>> 0, swapchainHandle);
+            guest.set64(pSwapchain, swapchainHandle);
             return VkResult.SUCCESS;
         },
 
@@ -1166,7 +1171,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_DEVICE_LOST;
             }
-            return enumerate(context, pCount >>> 0, pImages >>> 0, swapchain.images, 8,
+            return enumerate(context, pCount, pImages, swapchain.images, 8,
                 (address, image)=>guest.set64(address, image));
         },
 
@@ -1193,7 +1198,7 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_OUT_OF_DATE_KHR;
             }
-            guest.set32(pIndex >>> 0, swapchain.next);
+            guest.set32(pIndex, swapchain.next);
             swapchain.next = (swapchain.next + 1) % swapchain.images.length;
             signal(joinU64(semaphoreLow, semaphoreHigh), 'vkAcquireNextImageKHR');
             signal(joinU64(fenceLow, fenceHigh), 'vkAcquireNextImageKHR');
@@ -1213,12 +1218,12 @@ export function createDeviceCommands(context){
             {
                 return VkResult.ERROR_DEVICE_LOST;
             }
-            const info = pPresentInfo >>> 0;
+            const info = pPresentInfo;
             const P = VkPresentInfoKHR;
             const count = guest.u32(info + P.swapchainCount);
-            const swapchains = readU64Array(guest, guest.u32(info + P.pSwapchains), count);
-            const indices = readU32Array(guest, guest.u32(info + P.pImageIndices), count);
-            const pResults = guest.u32(info + P.pResults);
+            const swapchains = readU64Array(guest, guest.ptr(info + P.pSwapchains), count);
+            const indices = readU32Array(guest, guest.ptr(info + P.pImageIndices), count);
+            const pResults = guest.ptr(info + P.pResults);
             /** @type {number} */
             let result = VkResult.SUCCESS;
             swapchains.forEach((each, index)=>{

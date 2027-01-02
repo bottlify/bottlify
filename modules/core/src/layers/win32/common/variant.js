@@ -13,7 +13,7 @@
  */
 
 import { verifyGuestRange } from '../../../system/port.js';
-import { struct, union } from '../../../system/layout.js';
+import { GUID, struct, union } from '../../../system/layout.js';
 
 export const VARIANT = struct([['vt', 'u16'], [null, 'u16', 3],
     [null, union([['value', 'u64'], [['cElems', 'u32'], ['pElems', 'ptr']],
@@ -57,3 +57,7 @@ export const EXCEPINFO = struct([['wCode', 'u16'], ['wReserved', 'u16'], ['bstrS
 /** DISPPARAMS as oaidl.h declares it: the arguments' VARIANTs, last first, and the named ones. */
 export const DISPPARAMS = struct([['rgvarg', 'ptr'], ['rgdispidNamedArgs', 'ptr'],
     ['cArgs', 'u32'], ['cNamedArgs', 'u32']]);
+
+/** CUSTDATA and its items as oaidl.h declares them: a type's custom attributes, by their GUIDs. */
+export const CUSTDATA = struct([['cCustData', 'u32'], ['prgCustData', 'ptr']]);
+export const CUSTDATAITEM = struct([['guid', GUID], ['varValue', VARIANT]]);

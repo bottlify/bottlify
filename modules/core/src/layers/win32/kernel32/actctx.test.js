@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { guestOver, heapGuest, heapOver, readIntoPieces, testAtWidths } from '../common/guest.fixture.js';
 import { withFile } from './vfs.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { createActivationContexts, hashKey } from './actctx.js';
@@ -764,3 +764,54 @@ async()=>{
     assert.equal(t.functions.ActivateActCtx.handler([handle, 0x340]), 1);
     assert.equal(t.dword(0x344), 0, 'the cookie a ULONG_PTR, written whole');
 });
+
+testAtWidths('FindActCtxSectionString fills an ACTCTX_SECTION_KEYED_DATA as far as its cbSize says',
+    async pointerSize=>{
+        // winbase.h's offsets, restated: cbSize, ulDataFormatVersion, lpData, ulLength,
+        // lpSectionGlobalData, its length, lpSectionBase, its length, hActCtx, the roster, ulFlags.
+        const at = pointerSize === 8
+            ? { lpData: 8, length: 16, global: 24, globalLength: 32, base: 40, total: 48,
+                context: 56, roster: 64, flags: 68, metadata: 72, SIZE: 112 }
+            : { lpData: 8, length: 12, global: 16, globalLength: 20, base: 24, total: 28,
+                context: 32, roster: 36, flags: 40, metadata: 44, SIZE: 64 };
+        const t = setup({ 'C:\\app\\test.manifest': TESTDEP3 }, { pointerSize });
+        const ptr = (/** @type {number} */ from)=>t.dword(from)
+            + (pointerSize === 8 ? t.dword(from + 4) * 2 ** 32 : 0);
+        t.bytes.fill(0, SCRATCH, SCRATCH + 56);
+        t.view.setUint32(SCRATCH, pointerSize === 8 ? 56 : 32, true);
+        t.view.setUint32(SCRATCH + 8, t.putWide(0x200, 'test.manifest'), true);
+        const handle = await t.functions.CreateActCtxW.handler([SCRATCH]);
+        assert.equal(t.functions.ActivateActCtx.handler([handle, 0x318]), 1);
+
+        const data = 0x700;
+        t.putWide(0x800, 'testlib.dll');
+        /** @param {number} size @param {number} flags */
+        const find = (size, flags)=>{
+            t.bytes.fill(0xfe, data, data + at.SIZE + 16);
+            t.view.setUint32(data, size, true);
+            return t.functions.FindActCtxSectionStringW.handler([flags, 0, 2, 0x800, data]);
+        };
+        assert.equal(find(at.SIZE, 3), 1);
+        assert.equal(t.dword(data), at.SIZE, 'cbSize left');
+        assert.equal(t.dword(data + 4), 1, 'format');
+        const base = ptr(data + at.base);
+        assert.equal(t.dword(base), 0x64487353, "'SsHd' at lpSectionBase");
+        assert.ok(ptr(data + at.lpData) > base
+            && ptr(data + at.lpData) < base + t.dword(data + at.total), 'lpData in the section');
+        assert.equal(t.dword(ptr(data + at.lpData)), 20, 'the entry it names');
+        assert.equal(t.dword(data + at.length), 20);
+        assert.equal(ptr(data + at.global), 0);
+        assert.equal(t.dword(data + at.globalLength), 0);
+        assert.equal(ptr(data + at.context), handle);
+        assert.equal(t.dword(data + at.roster), 1);
+        assert.equal(t.dword(data + at.flags), 0, 'found in the active context');
+        assert.ok(t.bytes.subarray(data + at.metadata, data + at.SIZE).every(byte=>byte === 0),
+            'no metadata');
+        assert.equal(t.dword(data + at.SIZE), 0xfefefefe, 'nothing past it');
+
+        assert.equal(find(at.roster, 0), 1, 'the least it takes ends before the roster');
+        assert.equal(ptr(data + at.context), 0);
+        assert.equal(t.dword(data + at.roster), 0xfefefefe, 'and nothing past that is written');
+        assert.equal(find(at.roster - 1, 0), 0);
+        assert.equal(t.errors.at(-1), 87);
+    });

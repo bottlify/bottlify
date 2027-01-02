@@ -1043,8 +1043,9 @@ is read back from its buffer. *2026-11-06.*
 
 **A100. Framebuffer objects are shared between contexts wglShareLists joins.** GL 3.0 core keeps
 framebuffer objects per context; GL_EXT_framebuffer_object, which predates it, shares them with
-the other objects, and Windows drivers share both kinds. Here every framebuffer object is in the
-share group. A core-profile context may need the specification's rule; revisit when they exist.
+the other objects, and Windows drivers share both kinds, as they do renderbuffers, samplers, ARB
+programs and syncs (Wine's test_sharelists). Here every one of them is in the share group, and one
+deleted while another context has it bound is that one's until it binds another. A core-profile context may need the specification's rule; revisit when they exist.
 *2026-11-06.*
 
 **A101. wglChoosePixelFormatARB's best format comes first in the format list's own order.** The
@@ -2659,8 +2660,8 @@ sends it to. *2026-11-17.*
 
 **A263. GDI+ encodes BMP and PNG only, a PNG's data in stored deflate blocks.**
 GDI+ lists BMP, JPEG, GIF, TIFF and PNG encoders. This engine has no encoder of its own for JPEG,
-GIF or TIFF, so GdipGetImageEncoders lists BMP and PNG, the two `gdiplus/codecs.js` writes; a save
-asked of another encoder is UnknownImageFormat, as for an encoder GDI+ does not have. A PNG's IDAT
+GIF or TIFF, so GdipGetImageEncoders lists BMP and PNG, the two `windowscodecs/encode.js` writes
+(WIC's encoders too, 2027-01-02); a save asked of another encoder is UnknownImageFormat, as for an encoder GDI+ does not have. A PNG's IDAT
 is stored, not compressed: a valid file every reader opens, larger than Windows' own. BMP keeps an
 indexed, 24 or 32-bit image's depth and writes the rest as 32 bits. Revisit when a program is found
 saving JPEG or reading back the size of what it saved. *2026-11-17.*
@@ -3537,7 +3538,11 @@ executors from the start Call of Duty 4's load showed no stop of 4.5 s but two o
 and several seconds of need were nearly all of it. Nine tenths were asked for at first, which no
 load comes to: of two threads that only compute, one stands for 0.77 to 0.82 of the time, the rest
 being the turns' own; then six, which one load of that game in six stayed under for two seconds.
-Warcraft 3, which one executor is enough for, comes to 0.35 at the most. *2026-12-24.*
+Warcraft 3, which one executor is enough for, comes to 0.35 at the most. One that opens as the program
+runs takes the code it ran lately before a thread is put on it, 2 s at most (`cpu.takeCode`). Doom 3's
+demo, its second opened at 52 s (by a need lowered for it), two runs each by turns, fake GPU, 4-core VM:
+the longest frame in the 10 s after 739 and 684 ms without, 320 and 267 with; threads let on it 0.9 and
+1.0 s later; the renderer 961 and 895 MB, and 950 and 920. *2026-12-24, 2027-01-02.*
 
 **A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
 have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
@@ -3955,6 +3960,12 @@ stays in the tree, where the gates compare the two and `graphics.rust: false` st
 with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL alone),
 `driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
 *2027-01-02.*
+
+**A397. A write through the C runtime to a pipe of CreatePipe's does not wait for its reader.** `_write` and
+`fwrite` on a descriptor made of the pipe's handle queue all their bytes, past the pipe's size, where
+Windows waits until the reader has taken enough. The runtime's writes answer at once by what they stored,
+in every road of its output; a program sees only that a writer runs ahead, and the bytes waiting are the
+run's memory. WriteFile on the same handle waits as there. *2027-01-02.*
 
 **A391. Direct3D 10 and 11 are drawn in Rust or not at all.** As Direct3D 7 to 9 are (A388), with the
 graphics worker and without one. The renderer in JavaScript, 268 KB of a package, is the gates'

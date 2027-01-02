@@ -298,7 +298,7 @@
  *           `executorsAfterMs`, a debugging switch: none past the process's own opens
  *           sooner after the start, for a run that measures what opening one costs.
  *           `takeCode`: one that opens as the program runs takes the code it ran lately
- *           before a thread is put on it; off until its frames and memory are measured.
+ *           before a thread is put on it, a second or two later; `false` has it do without.
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
  *           `outlived`, a process's in a worker of its own: told what the run's thread ends

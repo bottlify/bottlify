@@ -13,6 +13,9 @@
   (Present's override, else its swap chain's window) is shown, whichever window the device was
   made on; pictures presented into two shown windows take the screen in turn, each whole, and
   this is reported once.
+- A 64-bit process has Direct3D 1 to 7, which Windows' 64-bit `ddraw.dll` has not; only a texture
+  made through `IDirectDraw7` is refused there with `E_NOINTERFACE`, as Windows refuses it
+  (`roadmap/decisions.md` A333).
 - No Direct3D 12. Direct3D 11 makes devices at feature levels 11.0, 10.1 and 10.0; a program
   that asks only for 11.1 or the 9.x levels is refused. Its deferred contexts record calls that
   the immediate context plays (`DriverCommandLists` is false). A context state
@@ -73,6 +76,8 @@
   (`GL_FRAMEBUFFER_UNSUPPORTED`).
 - OpenGL keeps 8191 textures at once in a share group, of any names; one past them is
   `GL_OUT_OF_MEMORY` and said as a loss. Buffer objects are as many as the memory holds.
+- OpenGL keeps 256 buffer names for itself, from 0xd5c05a00. `glGenBuffers` gives none of them, and
+  a program that binds one it chose itself is answered GL_OUT_OF_MEMORY.
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
   GLSL 1.10 to 4.60, and OpenGL ES's 1.00 to 3.20 (`#version 300 es`). A feature the shader
   translator does not write fails the program's link with its reason. Doubles are single precision; a geometry shader's streams past 0 are not

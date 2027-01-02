@@ -13,6 +13,7 @@ import { __RTDynamicCast } from './inguest-rtti.js';
 import { COMPILED as RTTI_CODE } from './inguest-rtti.calls.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { testAtWidths } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 /**
@@ -20,6 +21,9 @@ import { argBytesOf } from '../../../system/signature.js';
  * loader places them -- each at its own address, a vtable's entry part way
  * in, every pointer filled in -- and the runtime's casts beside it.
  */
+/** The base a 64-bit module's own offsets are from. */
+const IMAGE = 0x40;
+
 /** @param {4 | 8} [pointerSize] */
 function build(pointerSize){
     const memory = fakeMemory();
@@ -27,8 +31,9 @@ function build(pointerSize){
     const freed = [];
     /** @type {Map<string, number>} */
     const addresses = new Map();
+    const guest = guestWindow(memory.bytes, { pointerSize: pointerSize ?? 4 });
     const table = createClassFunctions({
-        guest: guestWindow(memory.bytes, { pointerSize: pointerSize ?? 4 }),
+        guest,
         allocate: memory.allocate,
         free: address=>{
             freed.push(address);
@@ -52,16 +57,17 @@ function build(pointerSize){
     {
         const start = /** @type {number} */ (addresses.get(name)) - (entry.entry ?? 0);
         memory.writeMemory(start, entry.data());
-        for (const { at, to } of entry.pointers ?? [])
+        for (const { at, to, image } of entry.pointers ?? [])
         {
-            memory.setU32(start + at, /** @type {number} */ (addresses.get(to)));
+            memory.setU32(start + at, /** @type {number} */ (addresses.get(to))
+                - (image ? IMAGE : 0));
         }
     }
-    const cxx = createCxxFunctions({ guest: memory.guest });
+    const cxx = createCxxFunctions({ guest });
     /** @param {string} name @param {number[]} args */
     const call = (name, args)=>(table[name] ?? /** @type {any} */ (table)[UNIVERSAL_CXX][name])
         .handler(args);
-    return { memory, table, freed, addresses, cxx, call };
+    return { memory, guest, table, freed, addresses, cxx, call };
 }
 
 test('an exception owns a copy of its message, and its vtable is its class\'s', ()=>{
@@ -172,32 +178,40 @@ test('type_info names itself once, frees the name, and orders by name', ()=>{
     assert.equal(call('??9type_info@@QBEHABV0@@Z', [t1, t2]), 1);
 });
 
-test('the classes carry the type information typeid and dynamic_cast read', ()=>{
+testAtWidths('the classes carry the type information typeid and dynamic_cast read', pointerSize=>{
     // msvcrt's cpp test, test_exception's rtti check and test_rtti.
-    const { memory, call, cxx, addresses } = build();
+    const { memory, guest, call, cxx } = build(pointerSize);
+    /** A name as the width's compiler decorates it. @param {string} name */
+    const named = name=>(pointerSize === 8 ? longName(name) : name);
+    const text = 2 * pointerSize;
     const message = memory.put('name');
-    const e = memory.allocate(12);
-    const reference = memory.allocate(4);
-    memory.setU32(reference, message);
-    call('??0exception@@QAE@ABQBD@Z', [e, reference]);
-    const b = memory.allocate(12);
-    call('??0bad_typeid@@QAE@PBD@Z', [b, message]);
-    const n = memory.allocate(12);
-    call('??0__non_rtti_object@@QAE@PBD@Z', [n, message]);
+    const made = (/** @type {string} */ constructor)=>{
+        const at = memory.allocate(24);
+        call(named(constructor), [at, message]);
+        return at;
+    };
+    const e = memory.allocate(24);
+    const reference = memory.allocate(8);
+    guest.setPtr(reference, message);
+    call(named('??0exception@@QAE@ABQBD@Z'), [e, reference]);
+    const b = made('??0bad_typeid@@QAE@PBD@Z');
+    const n = made('??0__non_rtti_object@@QAE@PBD@Z');
 
     const ti = cxx.__RTtypeid.handler([e]);
-    assert.equal(memory.text(ti + 8), '.?AVexception@@');
-    assert.equal(memory.text(cxx.__RTtypeid.handler([ti]) + 8), '.?AVtype_info@@',
+    assert.equal(memory.text(ti + text), '.?AVexception@@');
+    assert.equal(memory.text(cxx.__RTtypeid.handler([ti]) + text), '.?AVtype_info@@',
         'and the type_info it names has its own');
     const bti = cxx.__RTtypeid.handler([b]);
-    assert.equal(memory.text(bti + 8), '.?AVbad_typeid@@');
+    assert.equal(memory.text(bti + text), '.?AVbad_typeid@@');
     assert.equal(cxx.__RTCastToVoid.handler([e]), e);
-    const cast = guestEntry(__RTDynamicCast, RTTI_CODE.__RTDynamicCast, memory).handler;
+    const cast = guestEntry(__RTDynamicCast, RTTI_CODE.__RTDynamicCast, { guest }).handler;
     assert.equal(cast([b, 0, 0, ti, 0]), b, 'up');
     assert.equal(cast([e, 0, 0, bti, 0]), 0, 'not down');
     assert.equal(cast([n, 0, 0, bti, 0]), n, 'through two levels');
+});
 
-    // The vtable's slots are the deleting destructor and what().
+test('a vtable\'s slots are the deleting destructor and what()', ()=>{
+    const { memory, addresses } = build();
     const vtable = /** @type {number} */ (addresses.get('??_7exception@@6B@'));
     assert.equal(memory.u32(vtable), addresses.get('??_Eexception@@UAEPAXI@Z'));
     assert.equal(memory.u32(vtable + 4), addresses.get('?what@exception@@UBEPBDXZ'));
@@ -344,7 +358,6 @@ test('a 64-bit exception: the vtable and the message are quadwords, the flag aft
     assert.equal(table['??_7exception@@6B@'].entry, 8);
     assert.equal(memory.u32(vtable), addresses.get('??_Eexception@@UEAAPEAXI@Z'));
     assert.equal(memory.u32(vtable + 8), addresses.get('?what@exception@@UEBAPEBDXZ'));
-    assert.equal(memory.u32(vtable - 8), 0, 'no locator: see rttiOf');
 
     const copy = memory.allocate(24);
     call('??0exception@@QEAA@AEBV0@@Z', [copy, e]);

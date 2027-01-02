@@ -1,0 +1,510 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * WIC's encoders: an encoder of a container, its frame and the options a program sets for it.
+ *
+ * A frame's pixels gather in a block of the process's heap, in the format the file will have, and
+ * the whole file (`encode.js`) is written to the program's stream as the frame is committed: what
+ * Windows writes as lines come, which a program sees only in the stream.
+ */
+
+import { VARIANT } from '../common/variant.js';
+import { wholeAddress } from '../common/pointers.js';
+import { guestFields } from '../../../system/port.js';
+import { bmpEncoding, encodeInto, pngEncoding } from './encode.js';
+import { formatOf, rowBytes } from './formats.js';
+import { CodecError, WINCODEC } from './frames.js';
+import { E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, S_OK } from './kit.js';
+import { GUID, INTERFACES } from './layout.js';
+import { checkedRect, convertedSource, withBlock } from './sources.js';
+
+/** @typedef {import('./encode.js').Encodable} Encodable */
+/** @typedef {import('./formats.js').PixelFormat} PixelFormat */
+/** @typedef {import('../ole32/objects.js').ComObject} ComObject */
+
+const CLSID_FRAME = '{B7A73A04-9D07-4E54-8C4C-C3B8E1A6E90A}';
+const CLSID_OPTIONS = '{B7A73A04-9D07-4E54-8C4C-C3B8E1A6E90B}';
+const STG_E_MEDIUMFULL = 0x80030070 | 0;
+
+const [VT_EMPTY, VT_BOOL, VT_UI1, VT_ARRAY] = [0, 11, 17, 0x2000];
+const PROPBAG2_TYPE_DATA = 1;
+
+/** Where PNG's bytes of a 16-bit channel lie: the high one first. */
+const WORDS = Object.freeze([1, 0, 3, 2, 5, 4, 7, 6]);
+const GREY = Object.freeze({ grey: true });
+
+/**
+ * What each container is written from: its formats, each with what `encode.js` is told of it, and
+ * the options of its frames, each with its type and what it is where nobody set it.
+ *
+ * @type {Readonly<Record<string, { file: (image: Encodable) => import('./encode.js').Encoding,
+ *     formats: Readonly<Record<string, Partial<Encodable>>>,
+ *     options: readonly [name: string, type: number, initial: number | null][] }>>}
+ */
+const WRITTEN = Object.freeze({
+    Png: {
+        file: pngEncoding,
+        formats: { BlackWhite: GREY, '2bppGray': GREY, '4bppGray': GREY, '8bppGray': GREY,
+            '16bppGray': { grey: true, order: WORDS.slice(0, 2) },
+            '1bppIndexed': {}, '2bppIndexed': {}, '4bppIndexed': {}, '8bppIndexed': {},
+            '24bppBGR': {}, '32bppBGRA': { alpha: true }, '48bppRGB': { order: WORDS.slice(0, 6) },
+            '64bppRGBA': { alpha: true, order: WORDS } },
+        options: [['InterlaceOption', VT_BOOL, 0], ['FilterOption', VT_UI1, 0]],
+    },
+    Bmp: {
+        file: bmpEncoding,
+        formats: { '1bppIndexed': {}, '4bppIndexed': {}, '8bppIndexed': {}, '16bppBGR555': {},
+            '16bppBGR565': { masks: [0xf800, 0x7e0, 0x1f] }, '24bppBGR': {}, '32bppBGR': {} },
+        options: [['EnableV5Header32bppBGRA', VT_BOOL, 0]],
+    },
+});
+
+/** Whether a container is written here. @param {string} container */
+export const writes = container=>container in WRITTEN;
+
+/** The GUIDs of the formats a container is written in. @param {string} container */
+export const writtenFormats = container=>Object.keys(WRITTEN[container]?.formats ?? {})
+    .map(name=>named(name).guid);
+
+/** @param {string} name */
+const named = name=>/** @type {PixelFormat} */ (formatOf(
+    /** @type {Record<string, string>} */ (GUID)[`PixelFormat${name}`]));
+
+/**
+ * The format a container is written in for one asked of it: that one, or the nearest that loses
+ * least - a palette with room for it, its alpha where the file has any, and its depth.
+ *
+ * @param {string} container @param {PixelFormat} asked
+ */
+export function writtenAs(container, asked){
+    const { formats } = WRITTEN[container];
+    const nearest = asked.bpp <= 8 ? ['1bppIndexed', '2bppIndexed', '4bppIndexed', '8bppIndexed']
+        .filter(name=>named(name).bpp >= asked.bpp)
+        : asked.bpp === 32 && !asked.alpha && asked.channels === 3 ? ['32bppBGR', '24bppBGR']
+            : [...asked.bpp > 32 ? [asked.alpha ? '64bppRGBA' : '48bppRGB'] : [],
+                ...asked.alpha ? ['32bppBGRA', '32bppBGR'] : [], '24bppBGR'];
+    const name = [asked.name, ...nearest].find(each=>each in formats);
+    return named(/** @type {string} */ (name));
+}
+
+/** A palette's greys, black first, where a picture of one channel is written by a palette.
+ * @param {number} bpp */
+const greys = bpp=>Array.from({ length: 1 << bpp }, (_, i)=>{
+    const value = Math.round(i * 255 / ((1 << bpp) - 1));
+    return (0xff000000 | value * 0x10101) >>> 0;
+});
+
+/** @typedef {{ object: ComObject | null, pointer: number }[]} Held */
+/** @typedef {import('./sources.js').Source} Source */
+/** @typedef {{ kit: ReturnType<typeof import('./kit.js').createKit>,
+ *     host: import('./kit.js').CodecsHost, access: import('./sources.js').GuestAccess,
+ *     ours: (pointer: number) => ComObject | null, thread: () => unknown }} Common */
+/** @typedef {{ hold: (held: Held, pointer: number, caller: unknown) => Promise<void>,
+ *     holding: (held: Held) => { destroy: () => void, lastRelease: () => Promise<void> },
+ *     sourceAt: (pointer: number) => Source, infoOf: (clsid: string) => ComObject | null,
+ *     paletteOf: (pointer: number, caller: unknown) => Promise<{ colours: number[] }>,
+ *     copyPixels: (source: Source, caller: unknown, rect: import('./sources.js').Rect,
+ *         format: PixelFormat, buffer: number, stride: number, fresh?: boolean) => Promise<void>
+ *     }} Shared */
+/** What `objects.js` has for every object of WIC's. @typedef {Common & Shared} EncoderTools */
+
+/** @param {EncoderTools} tools */
+export function createEncoders(tools){
+    const { kit, host, access, ours, thread, hold, holding, sourceAt, copyPixels, paletteOf,
+        infoOf } = tools;
+    const { guest } = host;
+    const { make, hand, doubleOf, rect, method, diverge } = kit;
+    const POINTER = guest.pointerSize;
+    /** PROPBAG2: dwType, vt, cfType, dwHint, pstrName and clsid. */
+    const BAG = POINTER === 8 ? { NAME: 16, SIZE: 40 } : { NAME: 12, SIZE: 32 };
+    const VARIANT_BYTES = VARIANT.sizeOf(POINTER);
+
+    /**
+     * IPropertyBag2 over named options: what a program reads, sets and a frame is made with.
+     *
+     * @param {readonly [name: string, type: number, initial: number | null][]} options
+     */
+    const makeOptions = options=>{
+        const values = new Map(options.map(([name, , initial])=>[name, initial]));
+        /** @param {number} bag */
+        const askedAt = bag=>{
+            const name = guest.ptr(bag + BAG.NAME);
+            const text = name === 0 ? '' : guest.wstr(name, 256 * 2);
+            return options.find(([own])=>own === text) ?? null;
+        };
+        return make(CLSID_OPTIONS, ['IPropertyBag2'], {
+            Read: (object, [count, bags, log, out, errors])=>{
+                void log;
+                for (let i = 0; i < count; i++)
+                {
+                    const option = askedAt(bags + i * BAG.SIZE);
+                    if (!option)
+                    {
+                        // Its own error word and those after it stay as they were.
+                        return E_FAIL;
+                    }
+                    errors !== 0 && guest.set32(errors + i * 4, S_OK);
+                    const [name, type] = option;
+                    const value = values.get(name) ?? null;
+                    const at = out + i * VARIANT_BYTES;
+                    guest.fill(at, 0, VARIANT_BYTES);
+                    guest.set16(at, value === null ? VT_EMPTY : type);
+                    guest.set32(at + 8, value ?? 0);
+                }
+                return S_OK;
+            },
+            Write: (object, [count, bags, given])=>{
+                for (let i = 0; i < count; i++)
+                {
+                    const option = askedAt(bags + i * BAG.SIZE);
+                    if (!option)
+                    {
+                        return E_FAIL;
+                    }
+                    const [name, type] = option;
+                    const at = given + i * VARIANT_BYTES;
+                    if (guest.u16(at) !== type)
+                    {
+                        return WINCODEC.PROPERTYUNEXPECTEDTYPE;
+                    }
+                    if (type & VT_ARRAY)
+                    {
+                        diverge(`IPropertyBag2::Write (${name})`, 'a table of the program\'s '
+                            + 'own is not used');
+                        continue;
+                    }
+                    values.set(name, type === VT_UI1 ? guest.u8(at + 8)
+                        : type === VT_BOOL ? guest.u16(at + 8) : guest.u32(at + 8));
+                }
+                return S_OK;
+            },
+            CountProperties: (object, [out])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.set32(out, options.length);
+                return S_OK;
+            },
+            GetPropertyInfo: (object, [first, count, bags, out])=>{
+                if (first + count > options.length)
+                {
+                    return WINCODEC.VALUEOUTOFRANGE;
+                }
+                options.slice(first, first + count).forEach(([name, type], i)=>{
+                    const at = bags + i * BAG.SIZE;
+                    // The name is the caller's to free (CoTaskMemFree).
+                    const text = host.heap.allocate((name.length + 1) * 2);
+                    text !== 0 && guest.writeWide(wholeAddress(text), name);
+                    guest.fill(at, 0, BAG.SIZE);
+                    guest.set32(at, PROPBAG2_TYPE_DATA);
+                    guest.set16(at + 4, type);
+                    guest.setPtr(at + BAG.NAME, text);
+                });
+                out !== 0 && guest.set32(out, count);
+                return S_OK;
+            },
+        }, { values });
+    };
+
+    /**
+     * A file written where a stream stands.
+     *
+     * @param {number} stream @param {import('./encode.js').Encoding} file @param {unknown} caller
+     */
+    const writeTo = (stream, file, caller)=>withBlock(access, file.size + 4, async block=>{
+        encodeInto(guest, block + 4, file);
+        const args = [block + 4, file.size, block];
+        const object = ours(stream);
+        const own = object?.interfaceFor(INTERFACES.IStream.iid)?.methods
+            .find(each=>each.name === 'Write');
+        const hr = object && own?.invoke ? await own.invoke(object, args)
+            : await method(caller, stream, 4, args);
+        return (hr | 0) < 0 || guest.u32(block) === file.size ? hr | 0 : STG_E_MEDIUMFULL;
+    });
+
+    /**
+     * A frame of an encoder's.
+     *
+     * @param {import('./frames.js').Container} container @param {ComObject} encoder
+     * @param {{ stream: number, committed: number }} over
+     */
+    const makeFrame = (container, encoder, over)=>{
+        const kind = WRITTEN[container.name];
+        const state = { ready: false, committed: false, width: 0, height: 0, block: 0, stride: 0,
+            lines: 0, format: /** @type {PixelFormat | null} */ (null),
+            palette: /** @type {number[] | null} */ (null),
+            dpi: /** @type {[number, number]} */ ([0, 0]) };
+        const free = ()=>{
+            const at = state.block;
+            state.block = 0;
+            at !== 0 && host.heap.free(at);
+        };
+        encoder.addRef();
+        const hooks = holding([{ object: encoder, pointer: 0 }]);
+        const wrong = ()=>(!state.ready || state.committed ? WINCODEC.WRONGSTATE : S_OK);
+        /** The lines' place in the frame's block, made with the first of them.
+         * @param {number} count @returns {number} where they go, or a CodecError */
+        const roomFor = count=>{
+            const { format, width, height } = state;
+            if (!format || width === 0 || height === 0)
+            {
+                throw new CodecError(WINCODEC.WRONGSTATE, 'a frame of no size or format');
+            }
+            if (state.lines + count > height)
+            {
+                throw new CodecError(WINCODEC.CODECTOOMANYSCANLINES, 'past the frame');
+            }
+            if (state.block === 0)
+            {
+                state.stride = rowBytes(format, width);
+                state.block = wholeAddress(host.heap.allocate(state.stride * height));
+                if (state.block === 0)
+                {
+                    throw new CodecError(E_OUTOFMEMORY, 'no memory for a frame');
+                }
+            }
+            return state.block + state.lines * state.stride;
+        };
+        return make(CLSID_FRAME, ['IWICBitmapFrameEncode'], {
+            Initialize: (object, [options])=>{
+                if (state.ready)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                const given = options === 0 ? null : ours(options)?.state?.values ?? null;
+                if (options !== 0 && !given)
+                {
+                    diverge('IWICBitmapFrameEncode::Initialize', 'options of the program\'s own '
+                        + 'are not read');
+                }
+                if (given?.get('InterlaceOption') || given?.get('EnableV5Header32bppBGRA'))
+                {
+                    diverge(`${container.name} encoder`, 'neither interlaced nor with a V5 header');
+                }
+                state.ready = true;
+                return S_OK;
+            },
+            SetSize: (object, [width, height])=>{
+                if (wrong() !== S_OK || state.block !== 0)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                [state.width, state.height] = [width, height];
+                return S_OK;
+            },
+            SetResolution: (object, [xl, xh, yl, yh])=>{
+                state.dpi = [doubleOf(xl, xh), doubleOf(yl, yh)];
+                return wrong();
+            },
+            SetPixelFormat: (object, [at])=>{
+                if (at === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (wrong() !== S_OK || state.block !== 0)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                const asked = formatOf(guest.guid(at));
+                state.format = asked ? writtenAs(container.name, asked) : named('24bppBGR');
+                guest.setGuid(at, state.format.guid);
+                return S_OK;
+            },
+            SetPalette: async(object, [palette])=>{
+                if (palette === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const { colours } = await paletteOf(palette, thread());
+                if (!state.ready || colours.length === 0)
+                {
+                    return WINCODEC.NOTINITIALIZED;
+                }
+                state.palette = colours;
+                return S_OK;
+            },
+            SetColorContexts: wrong,
+            SetThumbnail: ()=>WINCODEC.UNSUPPORTEDOPERATION,
+            WritePixels: (object, [count, stride, size, pixels])=>{
+                if (wrong() !== S_OK || !state.format)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                const row = rowBytes(state.format, state.width);
+                if (count === 0 || pixels === 0 || stride < row
+                    || size < stride * (count - 1) + row)
+                {
+                    return E_INVALIDARG;
+                }
+                const at = roomFor(count);
+                for (let y = 0; y < count; y++)
+                {
+                    guest.copy(at + y * state.stride, wholeAddress(pixels) + y * stride, row);
+                }
+                state.lines += count;
+                return S_OK;
+            },
+            WriteSource: async(object, [pointer, area])=>{
+                if (wrong() !== S_OK)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                const caller = thread();
+                const source = sourceAt(pointer);
+                const said = await source.describe(caller);
+                const asked = rect(area);
+                if (asked && (asked.width <= 0 || asked.height <= 0))
+                {
+                    return E_INVALIDARG;
+                }
+                const r = checkedRect(said, asked);
+                const from = formatOf(said.format);
+                if (!from)
+                {
+                    return WINCODEC.UNSUPPORTEDPIXELFORMAT;
+                }
+                if (state.width === 0 || state.height === 0)
+                {
+                    [state.width, state.height] = [r.width, r.height];
+                }
+                state.format ??= writtenAs(container.name, from);
+                if (r.width !== state.width)
+                {
+                    return WINCODEC.SOURCERECTDOESNOTMATCHDIMENSIONS;
+                }
+                const to = state.format;
+                if (to.indexed)
+                {
+                    state.palette ??= await source.palette(caller)
+                        ?? (from.channels === 1 ? greys(from.bpp) : null);
+                    if (!state.palette)
+                    {
+                        return WINCODEC.PALETTEUNAVAILABLE;
+                    }
+                }
+                const at = roomFor(r.height);
+                await copyPixels(from === to ? source : convertedSource(source, to, state.palette),
+                    caller, r, to, at, state.stride, true);
+                state.lines += r.height;
+                return S_OK;
+            },
+            Commit: async()=>{
+                const { format, width, height, stride } = state;
+                if (wrong() !== S_OK || !format || state.block === 0)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                if (state.lines !== height)
+                {
+                    return WINCODEC.UNEXPECTEDSIZE;
+                }
+                const file = kind.file({ width, height, bpp: format.bpp, alpha: false,
+                    palette: state.palette ?? [], dpi: state.dpi, ...kind.formats[format.name],
+                    rows: y=>guestFields(guest, state.block + y * stride, stride) });
+                const hr = await writeTo(over.stream, file, thread());
+                if (hr >= 0)
+                {
+                    state.committed = true;
+                    over.committed++;
+                    free();
+                }
+                return hr;
+            },
+        }, state, { lastRelease: ()=>{
+            free();
+            return hooks.lastRelease();
+        }, destroy: ()=>{
+            free();
+            hooks.destroy();
+        } });
+    };
+
+    /** An encoder of a container, or null for one not written here.
+     * @param {import('./frames.js').Container} container */
+    const makeEncoder = container=>{
+        const kind = WRITTEN[container.name];
+        if (!kind)
+        {
+            return null;
+        }
+        const over = { stream: 0, committed: 0, done: false };
+        /** @type {Held} */
+        const held = [];
+        const unready = ()=>(over.stream === 0 ? WINCODEC.NOTINITIALIZED
+            : WINCODEC.UNSUPPORTEDOPERATION);
+        /** @type {ComObject} */
+        const encoder = make(container.encoder, ['IWICBitmapEncoder'], {
+            Initialize: async(object, [stream])=>{
+                if (stream === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (over.stream !== 0)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                over.stream = stream;
+                await hold(held, stream, thread());
+                return S_OK;
+            },
+            GetContainerFormat: (object, [out])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setGuid(out, container.guid);
+                return S_OK;
+            },
+            GetEncoderInfo: (object, [out])=>{
+                const info = out === 0 ? null : infoOf(container.encoder);
+                return info ? hand(info, 'IWICBitmapEncoderInfo', out) : E_INVALIDARG;
+            },
+            SetColorContexts: unready,
+            SetPalette: unready,
+            SetThumbnail: unready,
+            SetPreview: unready,
+            CreateNewFrame: async(object, [out, optionsOut])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (over.stream === 0)
+                {
+                    return WINCODEC.NOTINITIALIZED;
+                }
+                if (over.done || over.committed > 0)
+                {
+                    return WINCODEC.UNSUPPORTEDOPERATION;
+                }
+                const hr = await hand(makeFrame(container, encoder, over), 'IWICBitmapFrameEncode',
+                    out);
+                return hr < 0 || optionsOut === 0 ? hr
+                    : hand(makeOptions(kind.options), 'IPropertyBag2', optionsOut);
+            },
+            Commit: ()=>{
+                if (over.committed === 0 || over.done)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                over.done = true;
+                return S_OK;
+            },
+        }, over, holding(held));
+        return encoder;
+    };
+
+    /** A bag of the options a program names itself, nothing set (CreateEncoderPropertyBag).
+     * @param {number} bags @param {number} count */
+    const optionsOf = (bags, count)=>makeOptions(Array.from({ length: count }, (_, i)=>{
+        const at = bags + i * BAG.SIZE;
+        const name = guest.ptr(at + BAG.NAME);
+        return [name === 0 ? '' : guest.wstr(name, 256 * 2), guest.u16(at + 4), null];
+    }));
+
+    return { makeEncoder, optionsOf };
+}

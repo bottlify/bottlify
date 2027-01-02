@@ -8,7 +8,7 @@
 // ole2.c, compobj.c, storage32.c, dragdrop.c), its expectation is Windows'
 // answer as that test records it.
 
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
@@ -154,8 +154,9 @@ function setup(options){
     // The data cache and the default handler, as ole32 gives them to these.
     const util = createOleUtil(p.env);
     p.env.dataCaches = createDataCaches({ ole: p.env, util });
-    const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
-        createOle2Functions(p.env));
+    const fns = /** @type {Record<string,
+        { argBytes?: number, sig?: string, handler: Function }>} */ (
+            createOle2Functions(p.env));
     p.env.defaultHandlers = createDefaultHandlers({ ole: p.env, util,
         caches: p.env.dataCaches,
         callExport: async(name, guids, args)=>(await fns[name].handler(
@@ -720,10 +721,11 @@ test('DoDragDrop answers dragdrop.c\'s argument checks', async()=>{
  * Drop, as dragdrop.c's call_lists drive them.
  *
  * @param {{ going: number[], enter?: number, over?: number, drop?: [number, number],
- *     allowed: number, targetless?: boolean }} plan
+ *     allowed: number, targetless?: boolean, pointerSize?: 4 | 8 }} plan
  */
 async function drag(plan){
-    const { p, run } = setup();
+    const { pointerSize = 4 } = plan;
+    const { p, run } = setup({ pointerSize });
     const data = composite(p, { [IID_IDATAOBJECT]: {} });
     const going = [...plan.going];
     /** Both objects' calls, in the order made. @type {string[]} */
@@ -747,9 +749,12 @@ async function drag(plan){
     const feedback = [];
     /** @type {number[]} */
     const offered = [];
+    /** Each call's POINTL, as the target's own code is handed it. @type {number[][]} */
+    const points = [];
     /** @param {number} answer @returns {(args: number[]) => number} */
     const answering = answer=>args=>{
         const at = args[args.length - 1];
+        points.push(args.slice(0, -1).slice(pointerSize === 8 ? -1 : -2));
         offered.push(p.u32(at));
         p.put(at, answer);
         return S_OK;
@@ -790,60 +795,66 @@ async function drag(plan){
     const effect = p.out(0xdeadbeef);
     const hr = await run('DoDragDrop', [data.unknown, source.unknown, plan.allowed, effect]);
     return { hr, effect: p.u32(effect), calls, feedback,
-        offered, captured };
+        offered, captured, points };
 }
 
-test('DoDragDrop: a drop taken answers DRAGDROP_S_DROP, a failed one its error', async()=>{
-    const failed = await drag({ going: [DRAGDROP_S_DROP], allowed: DROPEFFECT_COPY,
-        drop: [0xbeefbeef | 0, DROPEFFECT_COPY] });
-    assert.deepEqual(failed.calls, ['QueryContinueDrag', 'DragEnter', 'GiveFeedback', 'Drop']);
-    assert.equal(failed.hr, 0xbeefbeef | 0, 'Drop\'s own answer');
-    assert.equal(failed.effect, DROPEFFECT_COPY, 'and its effect');
-    assert.deepEqual(failed.captured, [0x700, 0], 'a window of its own held the capture');
+testAtWidths('DoDragDrop: a drop taken answers DRAGDROP_S_DROP, a failed one its error',
+    async pointerSize=>{
+        const failed = await drag({ pointerSize, going: [DRAGDROP_S_DROP], allowed: DROPEFFECT_COPY,
+            drop: [0xbeefbeef | 0, DROPEFFECT_COPY] });
+        assert.deepEqual(failed.calls, ['QueryContinueDrag', 'DragEnter', 'GiveFeedback', 'Drop']);
+        assert.equal(failed.hr, 0xbeefbeef | 0, 'Drop\'s own answer');
+        assert.equal(failed.effect, DROPEFFECT_COPY, 'and its effect');
+        assert.deepEqual(failed.captured, [0x700, 0], 'a window of its own held the capture');
 
-    const several = await drag({ going: [DRAGDROP_S_DROP],
-        allowed: DROPEFFECT_COPY | DROPEFFECT_MOVE,
-        drop: [S_OK, DROPEFFECT_NONE] });
-    assert.equal(several.hr, DRAGDROP_S_DROP);
-    assert.equal(several.effect, DROPEFFECT_NONE, 'the effect Drop wrote');
-    assert.deepEqual(several.offered, [DROPEFFECT_COPY | DROPEFFECT_MOVE,
-        DROPEFFECT_COPY | DROPEFFECT_MOVE], 'every call is offered the allowed effects');
-    assert.deepEqual(several.feedback, [DROPEFFECT_COPY]);
-});
+        const several = await drag({ pointerSize, going: [DRAGDROP_S_DROP],
+            allowed: DROPEFFECT_COPY | DROPEFFECT_MOVE,
+            drop: [S_OK, DROPEFFECT_NONE] });
+        assert.equal(several.hr, DRAGDROP_S_DROP);
+        assert.equal(several.effect, DROPEFFECT_NONE, 'the effect Drop wrote');
+        assert.deepEqual(several.offered, [DROPEFFECT_COPY | DROPEFFECT_MOVE,
+            DROPEFFECT_COPY | DROPEFFECT_MOVE], 'every call is offered the allowed effects');
+        assert.deepEqual(several.feedback, [DROPEFFECT_COPY]);
+    });
 
-test('DoDragDrop: a drop no allowed effect fits leaves the target', async()=>{
-    const none = await drag({ going: [DRAGDROP_S_DROP], allowed: DROPEFFECT_NONE });
+testAtWidths('DoDragDrop: a drop no allowed effect fits leaves the target', async pointerSize=>{
+    const none = await drag({ pointerSize, going: [DRAGDROP_S_DROP], allowed: DROPEFFECT_NONE });
     assert.deepEqual(none.calls, ['QueryContinueDrag', 'DragEnter', 'GiveFeedback', 'DragLeave']);
     assert.deepEqual(none.feedback, [DROPEFFECT_NONE], 'the target\'s COPY narrowed to none');
     assert.equal(none.hr, DRAGDROP_S_DROP);
     assert.equal(none.effect, DROPEFFECT_NONE);
 
-    const nowhere = await drag({ going: [DRAGDROP_S_DROP], allowed: DROPEFFECT_COPY,
+    const nowhere = await drag({ pointerSize, going: [DRAGDROP_S_DROP], allowed: DROPEFFECT_COPY,
         targetless: true });
     assert.deepEqual(nowhere.calls, ['QueryContinueDrag']);
     assert.equal(nowhere.hr, DRAGDROP_S_DROP);
     assert.equal(nowhere.effect, DROPEFFECT_NONE);
 });
 
-test('DoDragDrop: a drag goes on over the target, and a cancel ends it with no effect', async()=>{
-    const moved = await drag({ going: [S_OK, S_OK, DRAGDROP_S_DROP],
-        allowed: DROPEFFECT_COPY | DROPEFFECT_MOVE, drop: [S_OK, DROPEFFECT_NONE] });
-    assert.deepEqual(moved.calls, ['QueryContinueDrag', 'DragEnter', 'GiveFeedback', 'DragOver',
-        'GiveFeedback', 'QueryContinueDrag', 'DragOver', 'GiveFeedback', 'QueryContinueDrag',
-        'Drop']);
-    assert.equal(moved.hr, DRAGDROP_S_DROP);
+testAtWidths('DoDragDrop: a drag goes on over the target, and a cancel ends it with no effect',
+    async pointerSize=>{
+        const moved = await drag({ pointerSize, going: [S_OK, S_OK, DRAGDROP_S_DROP],
+            allowed: DROPEFFECT_COPY | DROPEFFECT_MOVE, drop: [S_OK, DROPEFFECT_NONE] });
+        assert.deepEqual(moved.calls, ['QueryContinueDrag', 'DragEnter', 'GiveFeedback', 'DragOver',
+            'GiveFeedback', 'QueryContinueDrag', 'DragOver', 'GiveFeedback', 'QueryContinueDrag',
+            'Drop']);
+        assert.equal(moved.hr, DRAGDROP_S_DROP);
+        assert.deepEqual(moved.points, new Array(4).fill(pointerSize === 8 ? [50n + (60n << 32n)]
+            : [50, 60]), 'a POINTL by value: two stack dwords, or one slot');
 
-    const cancelled = await drag({ going: [DRAGDROP_S_CANCEL], allowed: DROPEFFECT_COPY });
-    assert.deepEqual(cancelled.calls, ['QueryContinueDrag'], 'no target is entered');
-    assert.equal(cancelled.hr, DRAGDROP_S_CANCEL);
-    assert.equal(cancelled.effect, DROPEFFECT_NONE);
+        const cancelled = await drag({ pointerSize, going: [DRAGDROP_S_CANCEL],
+            allowed: DROPEFFECT_COPY });
+        assert.deepEqual(cancelled.calls, ['QueryContinueDrag'], 'no target is entered');
+        assert.equal(cancelled.hr, DRAGDROP_S_CANCEL);
+        assert.equal(cancelled.effect, DROPEFFECT_NONE);
 
-    const later = await drag({ going: [S_OK, DRAGDROP_S_CANCEL], allowed: DROPEFFECT_COPY });
-    assert.deepEqual(later.calls.slice(-2), ['QueryContinueDrag', 'DragLeave']);
-    assert.equal(later.hr, DRAGDROP_S_CANCEL);
-    assert.equal(later.effect, DROPEFFECT_NONE);
-    assert.deepEqual(later.captured, [0x700, 0]);
-});
+        const later = await drag({ pointerSize, going: [S_OK, DRAGDROP_S_CANCEL],
+            allowed: DROPEFFECT_COPY });
+        assert.deepEqual(later.calls.slice(-2), ['QueryContinueDrag', 'DragLeave']);
+        assert.equal(later.hr, DRAGDROP_S_CANCEL);
+        assert.equal(later.effect, DROPEFFECT_NONE);
+        assert.deepEqual(later.captured, [0x700, 0]);
+    });
 
 test('what a data object can be made into is read from its formats', async()=>{
     const { p, run } = setup();
