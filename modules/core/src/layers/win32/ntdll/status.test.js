@@ -176,6 +176,7 @@ test('every status translated here answers what Wine\'s ntdll error tests expect
         [STATUS.OBJECT_NAME_EXISTS, 698],
         [STATUS.MUTANT_NOT_OWNED, 288],
         [STATUS.SEMAPHORE_LIMIT_EXCEEDED, 298],
+        [STATUS.KEY_DELETED, 1018],
     ];
     for (const [status, expected] of rows)
     {

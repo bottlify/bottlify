@@ -630,12 +630,18 @@ export function createNtdllFunctions(host){
             ...host.processBlock ? { processBlock: host.processBlock } : {},
             arena: host.arena,
             version: host.windows,
-            handleType: host.handleType,
+            handleType: handle=>host.handleType?.(handle)
+                ?? (registry && registry.nameOf(handle) !== undefined ? 'key' : null),
             handleAccess: host.handleAccess,
             handleFlags: host.handleFlags,
             // A file's or folder's name is its path under the volume's device,
             // as GetFinalPathNameByHandle's VOLUME_NAME_NT spells it.
             objectName: handle=>{
+                const key = registry?.nameOf(handle);
+                if (key !== undefined)
+                {
+                    return key ?? { status: STATUS.KEY_DELETED };
+                }
                 const type = host.handleType?.(handle);
                 // A kernel object's name is the Win32 name it was made or
                 // opened by, under the object directory that name lives in;
