@@ -139,21 +139,24 @@ fn rows(opcode: u32) -> usize {
         _ => 1,
     }
 }
+/// Where a varying lies between the two stages, by its semantic alone: each stage is translated
+/// without the other. The common ones have a place of their own. The rest share the few there are:
+/// two of one shader at one place are refused (`link`), where no shader has more than twelve.
 fn location(semantic: u32) -> Result<u32> {
     let n = semantic >> 8;
-    match semantic & 255 {
-        10 if n <= 1 => Ok(n),
-        5 if n < 8 => Ok(2 + n),
-        11 if n == 0 => Ok(10),
-        4 if n == 0 => Ok(11),
-        // Match the JS linker for SM3 declarations: reserve two locations
-        // per extra semantic while keeping the common ones below location 28.
-        usage => [1, 2, 3, 6, 7, 12, 13, 0, 8, 9]
-            .iter()
-            .position(|&x| x == usage)
-            .map(|i| 12 + i as u32 * 2 + n.min(1))
-            .ok_or(Error::Declaration),
-    }
+    Ok(match semantic & 255 {
+        10 if n <= 1 => n,
+        10 => 12 + (n - 2) % 14,
+        5 if n < 8 => 2 + n,
+        5 if n < 10 => 14 + n - 8,
+        5 => 22 + (n - 10) % 6,
+        11 if n == 0 => 10,
+        4 if n == 0 => 11,
+        usage => {
+            let at = [1, 2, 3, 6, 7, 12, 13, 0, 8, 9].iter().position(|&x| x == usage);
+            12 + at.ok_or(Error::Declaration)? as u32 * 2 + n.min(1)
+        }
+    })
 }
 const NONE: u32 = u32::MAX;
 const POSITION: u32 = 32;
@@ -163,6 +166,8 @@ struct Link {
     kind: usize,
     index: usize,
     location: u32,
+    // The register it is a part of: `index`, but for a second semantic of one (`Info::more`).
+    of: usize,
 }
 struct Info {
     version: Version,
@@ -172,6 +177,13 @@ struct Info {
     attributes: [[u32; 2]; 16],
     inputs: u32,
     out: [u32; 16],
+    // The further semantics of a register two or more share, of model 3: the register, the
+    // semantic and the lanes it names.
+    more: [(usize, u32, u32); 8],
+    shared: usize,
+    // Inputs or outputs of model 3 are named by an index that is known as the shader runs.
+    indexed_in: bool,
+    indexed_out: bool,
     // Coordinates divided by their third or fourth, of ps_1_4.
     divided: bool,
     // The subroutines: a label's number, and where its first instruction is.
@@ -218,6 +230,10 @@ impl Info {
             attributes: [[0, 255]; 16],
             inputs: 0,
             out: [NONE; 16],
+            more: [(0, 0, 0); 8],
+            shared: 0,
+            indexed_in: false,
+            indexed_out: false,
             divided: false,
             labels: [(0, 0); 64],
             labelled: 0,
@@ -278,6 +294,13 @@ impl Info {
             return Err(Error::Declaration);
         }
         match kind(d) {
+            1 | 6 if self.version.major == 3
+                && self.version.pixel == (kind(d) == 1)
+                && (if self.version.pixel { self.input[n] } else { self.out[n] }) != NONE =>
+            {
+                *self.more.get_mut(self.shared).ok_or(Error::Declaration)? = (n, value, d.register & 15);
+                self.shared += 1;
+            }
             1 if self.input[n] == NONE
                 && (!self.version.pixel || self.version.major == 3 || n < 2) =>
             {
@@ -394,8 +417,14 @@ impl Info {
             return Ok(());
         }
         if i.has_dest {
-            if relative(d) || d.register & 0xc0 != 0 || d.register & 15 == 0 {
+            if d.register & 0xc0 != 0 || d.register & 15 == 0 {
                 return Err(Error::Operand);
+            }
+            if relative(d) {
+                if p || self.version.major != 3 || kind(d) != 6 || !by_index(d, p) {
+                    return Err(Error::Operand);
+                }
+                self.indexed_out = true;
             }
             if (opcode == 65 && (!p || !matches!(kind(d), 0 | 3)))
                 || (opcode == 46 && (p || kind(d) != 3))
@@ -411,6 +440,11 @@ impl Info {
                 3 if !p && n == 0 && opcode == 46 => {}
                 3 if p && matches!(opcode, 65 | 71 | 73 | 84) && n < 8
                     && self.texcoords & (1 << n) != 0 => {}
+                6 if relative(d) => {
+                    for (at, &out) in self.out.iter().enumerate() {
+                        self.varyings |= u32::from(out != NONE) << at;
+                    }
+                }
                 4 if !p && self.version.major <= 2 && n < 3 => self.rasters |= 1 << n,
                 5 if !p && self.version.major <= 2 && n < 2 => self.colors |= 1 << n,
                 6 if !p && n < 16 => self.varyings |= 1 << n,
@@ -478,12 +512,15 @@ impl Info {
                 _ => return Err(Error::Operand),
             }
             if relative(s) {
-                let r = s.relative;
-                let addr = !p && r >> 27 == 3 && matches!(r & 255, 0 | 85 | 170 | 255);
-                let counter = r >> 27 == 15 && matches!(r & 255, 0 | 228);
-                if kind(s) != 2 || r & 0x07ff0f00 != 0 || !(addr || counter) {
+                if !by_index(s, p) || !(kind(s) == 2 || kind(s) == 1 && self.version.major == 3) {
                     return Err(Error::Operand);
                 }
+            }
+            if relative(s) && kind(s) == 1 {
+                self.indexed_in = true;
+                continue;
+            }
+            if relative(s) {
                 self.dynamic = true;
                 // Relative reads are legal in either mode and see zeros beyond the hardware bank
                 // until SWVP is enabled, and there past what was ever written (`loadC`).
@@ -542,6 +579,7 @@ impl Info {
             kind: k,
             index: n,
             location,
+            of: n,
         };
         self.linked += 1;
         Ok(())
@@ -586,6 +624,13 @@ impl Info {
                     self.link(6, n, loc)?;
                 }
             }
+            for at in 0..self.shared {
+                let (n, sem, _) = self.more[at];
+                if self.varyings & (1 << n) != 0 {
+                    self.link(6, 16 + at, if sem == 0 { POSITION } else { location(sem)? })?;
+                    self.links[self.linked - 1].of = n;
+                }
+            }
             if !self.links[..self.linked]
                 .iter()
                 .any(|l| l.location == POSITION)
@@ -595,6 +640,21 @@ impl Info {
         }
         Ok(())
     }
+}
+/// Whether an operand's index is one a program may add: a lane of a0, a vertex shader's, or aL.
+fn by_index(s: Operand, pixel: bool) -> bool {
+    let r = s.relative;
+    let addr = !pixel && r >> 27 == 3 && matches!(r & 255, 0 | 85 | 170 | 255);
+    let counter = r >> 27 == 15 && matches!(r & 255, 0 | 228);
+    r & 0x07ff0f00 == 0 && (addr || counter)
+}
+fn by(text: &mut Text, s: Operand) -> Result {
+    if s.relative >> 27 == 15 {
+        text.write_str("aL")?;
+    } else {
+        write!(text, "i32(addr.{})", lane(s.relative, 0))?;
+    }
+    Ok(())
 }
 fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
     let n = index(s) + plus;
@@ -618,9 +678,17 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
     text.write_str(prefix)?;
     match kind(s) {
         0 => write!(text, "r{n}")?,
+        1 if relative(s) => {
+            write!(text, "ins[clamp({n}+")?;
+            by(text, s)?;
+            text.write_str(",0,15)]")?;
+        }
         1 => write!(text, "v{n}")?,
-        2 if relative(s) && s.relative >> 27 == 15 => write!(text, "loadC({n}+aL)")?,
-        2 if relative(s) => write!(text, "loadC({n}+i32(addr.{}))", lane(s.relative, 0))?,
+        2 if relative(s) => {
+            write!(text, "loadC({n}+")?;
+            by(text, s)?;
+            text.write_char(')')?;
+        }
         2 if info.version.pixel && info.version.major == 1 => {
             if info.definitions[n] {
                 write!(text, "clamp(def{n}(),vec4f(-1),vec4f(1))")?;
@@ -656,8 +724,17 @@ fn predicate(t: &mut Text, p: Operand, scalar: bool) -> Result {
     Ok(())
 }
 const COMPARISON: [&str; 7] = ["", ">", "==", ">=", "<", "!=", "<="];
-fn target(t: &mut Text, k: usize, n: usize) -> Result {
+fn target(t: &mut Text, info: &Info, d: Operand) -> Result {
+    let (k, n) = (kind(d), index(d));
     match k {
+        6 if info.indexed_out => {
+            write!(t, "outs[clamp({n}")?;
+            if relative(d) {
+                t.write_char('+')?;
+                by(t, d)?;
+            }
+            t.write_str(",0,15)]")?;
+        }
         0 => write!(t, "r{n}")?,
         3 => t.write_str("addr")?,
         19 => t.write_str("p0")?,
@@ -857,6 +934,16 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             writeln!(t, "@location({}) t{n}:vec4f,", n + 2)?;
         }
     }
+    if p {
+        for (at, &(_, sem, _)) in info.more[..info.shared].iter().enumerate() {
+            let loc = location(sem)?;
+            if locations & (1 << loc) != 0 {
+                return Err(Error::Declaration);
+            }
+            locations |= 1 << loc;
+            writeln!(t, "@location({loc}) w{at}:vec4f,")?;
+        }
+    }
     if !p && (locations == 0 || info.points != 0) {
         t.write_str("@builtin(vertex_index) vertex:u32,\n")?;
     }
@@ -916,6 +1003,18 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
                 255 => writeln!(t, "vec4f(0.0,0.0,0.0,1.0);")?,
                 _ => return Err(Error::Layout),
             }
+        } else if p && info.more[..info.shared].iter().any(|one| one.0 == n) {
+            // Each semantic gives the lanes its own declaration names.
+            t.write_str("vec4f(")?;
+            for (bit, lane) in LANES.iter().enumerate() {
+                let of = info.more[..info.shared].iter()
+                    .rposition(|one| one.0 == n && one.2 & (1 << bit) != 0);
+                match of {
+                    Some(at) => write!(t, "arg.w{at}.{lane},")?,
+                    None => write!(t, "arg.v{n}.{lane},")?,
+                }
+            }
+            t.write_str(");\n")?;
         } else if p || info.layout == 0 {
             writeln!(t, "arg.v{n};")?;
         } else {
@@ -927,7 +1026,21 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             }
         }
     }
-    for l in &info.links[..info.linked] {
+    if info.indexed_in {
+        t.write_str("var ins=array<vec4f,16>(")?;
+        for (n, &sem) in info.input.iter().enumerate() {
+            if sem == NONE {
+                t.write_str("vec4f(0.0),")?;
+            } else {
+                write!(t, "v{n},")?;
+            }
+        }
+        t.write_str(");\n")?;
+    }
+    if info.indexed_out {
+        t.write_str("var outs:array<vec4f,16>;\n")?;
+    }
+    for l in info.links[..info.linked].iter().filter(|l| l.of == l.index) {
         let init = if (l.kind == 5 || (l.kind == 31 && info.version.major < 3)) && l.index == 0 {
             "=vec4f(1.0)"
         } else {
@@ -938,8 +1051,13 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     Ok(())
 }
 fn footer(t: &mut Text, info: &Info) -> Result {
+    if info.indexed_out {
+        for l in info.links[..info.linked].iter().filter(|l| l.kind == 6 && l.of == l.index) {
+            writeln!(t, "o6_{0}=outs[{0}];", l.index)?;
+        }
+    }
     for l in &info.links[..info.linked] {
-        let (k, n) = (l.kind, l.index);
+        let (k, n) = (l.kind, l.of);
         match l.location {
             POSITION => {
                 writeln!(t, "/*clip let vertexPos = o{k}_{n}; */")?;
@@ -955,7 +1073,7 @@ fn footer(t: &mut Text, info: &Info) -> Result {
             }
             DEPTH => writeln!(t, "result.depth=o{k}_{n}.x;")?,
             _ if k == 5 => writeln!(t, "result.o{k}_{n}=saturate(o{k}_{n});")?,
-            _ => writeln!(t, "result.o{k}_{n}=o{k}_{n};")?,
+            _ => writeln!(t, "result.o{k}_{}=o{k}_{n};", l.index)?,
         }
     }
     if info.fog && !info.version.pixel {
@@ -1360,7 +1478,7 @@ impl Flow {
                 if kind(d) == 3 {
                     write!(t, "arg.t{}", index(d))?;
                 } else {
-                    target(t, kind(d), index(d))?;
+                    target(t, info, d)?;
                 }
                 t.write_char('.')?;
                 for (bit, &lane) in LANES.iter().enumerate() {
@@ -1420,7 +1538,7 @@ impl Flow {
                 let predicated = i.token & (1 << 28) != 0;
                 if predicated {
                     t.write_str("let val=select(")?;
-                    target(t, kind(d), index(d))?;
+                    target(t, info, d)?;
                     t.write_char(',')?;
                 } else {
                     t.write_str("let val=")?;
@@ -1448,12 +1566,12 @@ impl Flow {
                     t.write_char(')')?;
                 }
                 t.write_str("; ")?;
-                target(t, kind(d), index(d))?;
+                target(t, info, d)?;
                 if mask == 15 {
                     t.write_str("=val; }\n")?;
                 } else {
                     t.write_str("=select(")?;
-                    target(t, kind(d), index(d))?;
+                    target(t, info, d)?;
                     writeln!(
                         t,
                         ",val,vec4<bool>({},{},{},{})); }}",
