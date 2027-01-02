@@ -37,11 +37,14 @@ export function texelText(format, at){
     {
         return packed(at.getUint32(0, true)).join(' ');
     }
-    const [, names, bits, kind] = /^([rgba]+)(8|16|32)([a-z]+)/.exec(format) ?? [];
-    if (!names)
-    {
-        return `0x${at.getUint32(0, true).toString(16)}`;
-    }
+    const parts = /^([rgba]+)(8|16|32)([a-z]+)/.exec(format);
+    return parts ? channelsText(parts, at) : `0x${at.getUint32(0, true).toString(16)}`;
+}
+
+/** The same of a format whose channels are alike. @param {RegExpExecArray} parts its name's:
+ * channels, bits, kind @param {DataView} at @returns {string} */
+function channelsText(parts, at){
+    const [, names, bits, kind] = parts;
     const bytes = Number(bits) / 8;
     const signed = kind === 'snorm' || kind === 'sint';
     const read = kind !== 'float' ? `get${signed ? 'Int' : 'Uint'}${bits}`
@@ -266,15 +269,11 @@ export function pickDraws(device){
         return { x: now.pixel[0], y: now.pixel[1], painted, unread: [...unread] };
     };
 
-    return {
-        pick: (x, y)=>new Promise((resolve, reject)=>{
-            if (asked)
-            {
-                reject(new Error('pick: a frame is being taken apart already'));
-                return;
-            }
-            room ??= device.createBuffer({ label: 'picked texels', size: SHOT * SHOTS,
-                usage: COPY_SRC | COPY_DST });
+    /** Asks for the next whole frame. @param {number | undefined} x @param {number | undefined} y */
+    const ask = (x, y)=>{
+        room ??= device.createBuffer({ label: 'picked texels', size: SHOT * SHOTS,
+            usage: COPY_SRC | COPY_DST });
+        return new Promise((resolve, reject)=>{
             const late = setTimeout(()=>{
                 asked = null;
                 reject(new Error('pick: no two frames were shown in ten seconds'));
@@ -283,7 +282,17 @@ export function pickDraws(device){
                 clearTimeout(late);
                 resolve(made);
             } };
-        }),
+        });
+    };
+
+    return {
+        pick: async(x, y)=>{
+            if (asked)
+            {
+                throw new Error('pick: a frame is being taken apart already');
+            }
+            return await ask(x, y);
+        },
         presented({ width, height }){
             if (asked === null)
             {

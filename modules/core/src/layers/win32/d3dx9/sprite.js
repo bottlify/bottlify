@@ -419,8 +419,8 @@ function sorted(queue, flags){
     // Asked for with an order by depth, it is the second of the two.
     const byTexture = (/** @type {Queued} */ a, /** @type {Queued} */ b)=>
         (flags & SPRITE.SORT_TEXTURE ? a.texture - b.texture : 0);
-    const depthOf = (/** @type {Queued} */ { position: [x, y, z], transform: m })=>
-        x * m[2] + y * m[6] + z * m[10] + m[14];
+    const depthOf = (/** @type {Queued} */ { position, transform: m })=>
+        position[0] * m[2] + position[1] * m[6] + position[2] * m[10] + m[14];
     if (flags & (SPRITE.SORT_DEPTH_FRONTTOBACK | SPRITE.SORT_DEPTH_BACKTOFRONT))
     {
         const way = flags & SPRITE.SORT_DEPTH_FRONTTOBACK ? 1 : -1;
