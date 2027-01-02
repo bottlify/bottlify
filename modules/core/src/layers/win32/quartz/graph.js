@@ -952,7 +952,8 @@ function createQuartz(host, base){
             }
             if (graph.startedAt === null)
             {
-                graph.startedAt = nowMs - (source && clip.fps ? source.shown * 1000 / clip.fps : 0);
+                graph.startedAt = nowMs - (clip.fps > 0
+                    ? (source ?? graph).shown * 1000 / clip.fps : 0);
             }
             // Where the sound has reached in the room: everything handed over,
             // less what is still waiting to be played.

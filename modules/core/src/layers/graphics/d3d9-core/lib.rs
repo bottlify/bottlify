@@ -2060,7 +2060,9 @@ impl Batch<'_> {
                     return Err(INVALID);
                 }
                 let (size, source_format) = targets::color(src, true)?;
-                let (destination_size, target_format) = targets::color(dst, false)?;
+                // What a copy goes into need not be a target: Direct3D 8's CopyRects takes what
+                // was drawn into any texture of its format.
+                let (destination_size, target_format) = targets::color(dst, true)?;
                 let from = targets::rect(size, *sr, values.get(..4).unwrap_or_default())?;
                 let to =
                     targets::rect(destination_size, *dr, values.get(4..).unwrap_or_default())?;
@@ -2085,6 +2087,7 @@ impl Batch<'_> {
                     // neither a render pass nor an upload of blit constants.
                     self.push(Op::Stretch(src, dst, from, to, 3 | by_copy, 0))?;
                 } else {
+                    targets::color(dst, false)?;
                     let base = self.reserve(4, 64)?;
                     let start = base - self.base;
                     let (read, size) = if by_copy != 0 {

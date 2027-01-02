@@ -3604,9 +3604,8 @@ export function createScheduler(options){
                 }
                 return;
             }
-            for (let at = 0; at < threads.length; at++)
+            for (const one of threads)
             {
-                const one = threads[at];
                 if (one.state === ThreadState.READY && !(one.suspendCount > 0)
                     && !placedElsewhere(one) && ranksAbove(one, thread))
                 {
