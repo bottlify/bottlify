@@ -298,7 +298,9 @@ test('an indexed DDS file keeps its palette and its indices', async()=>{
         [out, IFF_DDS, indexed, colours]);
     assert.equal(await save(palette), 0);
     assert.equal(given[0].length, 128 + 1024 + 2);
-    assert.deepEqual([...readImage(given[0]).levels[0].data], [7, 6, 5, 8, 3, 2, 1, 4]);
+    const [level] = readImage(given[0]).levels;
+    assert.deepEqual([...level.data], [1, 0]);
+    assert.deepEqual([...level.palette?.subarray(0, 8) ?? []], [1, 2, 3, 4, 5, 6, 7, 8]);
     assert.equal(await save(0), D3DERR_INVALIDCALL);
     assert.match(r.diverged.at(-1)?.[1] ?? '', /no palette/);
 });

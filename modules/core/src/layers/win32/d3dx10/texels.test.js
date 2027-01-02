@@ -12,9 +12,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { testRun } from '../../log/testing.fixture.js';
+import { FILTER, convertGamma, resize, validFilter } from '../d3dx9/resample.js';
 import {
-    FILTER, convertGamma, decodeLevel, encodeLevel, hasCodec, isBlockFormat, isSrgb, resize,
-    validFilter,
+    decodeLevel, encodeLevel, hasCodec, isBlockFormat, isSrgb,
 } from './texels.js';
 
 /** One channel's values as RGBA texels (the value in red, alpha 1). @param {number[]} values */

@@ -15,6 +15,7 @@
  * @property {number} height
  * @property {number} format   The D3DFORMAT `data` is in.
  * @property {Uint8Array} data  Rows packed, as layoutOf gives them.
+ * @property {Uint8Array} [palette]  What indices name: 256 PALETTEENTRYs (r, g, b and alpha).
  */
 
 /**
@@ -22,7 +23,7 @@
  * @property {number} fileFormat   IFF.
  * @property {number} width @property {number} height
  * @property {number} format @property {number} mipLevels  As the file holds them.
- * @property {Level[]} levels      Largest first; uncompressed ones already in the working form.
+ * @property {Level[]} levels      Largest first, in the file's format or the working form.
  * @property {Level[][]} [faces]   A cube map's, +X, -X, +Y, -Y, +Z, -Z; `levels` is the first's.
  * @property {number} [depth]      A volume's slices; `levels` is then empty.
  * @property {Level[][]} [volume]  Its levels, each its slices in the file's format, front first.
@@ -52,16 +53,6 @@ export const isCompressed = format=>format === FMT.DXT1 || format === FMT.DXT2
 /** Whether the texels are indices of a palette. @param {number} format */
 export const isIndexed = format=>format === FMT.P8 || format === FMT.A8P8;
 
-/**
- * Whether a file's level is held in its own format rather than the working
- * form: a compressed one, and one with more than eight bits a channel, which
- * the working form would cut, or signed ones, which it holds offset by half
- * the range. A texture of that same format takes it as it is.
- *
- * @param {number} format
- */
-export const keptAsIs = format=>isCompressed(format) || DEEP_OR_SIGNED.has(format);
-
 /** Bytes a texel takes, for the formats read and written uncompressed.
  * @type {Map<number, number>} */
 export const TEXEL_BYTES = new Map([[FMT.R8G8B8, 3], [FMT.A8R8G8B8, 4], [FMT.X8R8G8B8, 4],
@@ -69,14 +60,6 @@ export const TEXEL_BYTES = new Map([[FMT.R8G8B8, 3], [FMT.A8R8G8B8, 4], [FMT.X8R
     [FMT.X4R4G4B4, 2], [FMT.A8, 1], [FMT.L8, 1], [FMT.A8L8, 2], [FMT.A8B8G8R8, 4],
     [FMT.X8B8G8R8, 4], [FMT.L16, 2], [FMT.G16R16, 4], [FMT.A16B16G16R16, 8], [FMT.V8U8, 2],
     [FMT.Q8W8V8U8, 4], [FMT.V16U16, 4]]);
-
-/**
- * The formats a file's level is held in as it is (`keptAsIs`), beside the compressed ones.
- *
- * @type {Set<number>}
- */
-const DEEP_OR_SIGNED = new Set([FMT.L16, FMT.G16R16, FMT.A16B16G16R16, FMT.V8U8, FMT.Q8W8V8U8,
-    FMT.V16U16]);
 
 /** @param {number} format */
 export const isSupported = format=>TEXEL_BYTES.has(format) || isCompressed(format);
@@ -96,6 +79,9 @@ const COPIED_BYTES = new Map([[FMT.R3G3B2, 1], [FMT.A8R3G3B2, 2], [FMT.A2B10G10R
 
 /** The formats that hold two texels side by side in four bytes. @type {Set<number>} */
 const PAIRED = new Set([FMT.UYVY, FMT.YUY2, FMT.R8G8_B8G8, FMT.G8R8_G8B8]);
+
+/** @param {number} format */
+export const isPaired = format=>PAIRED.has(format);
 
 /**
  * Whether a level of this format can be copied into a surface of the same

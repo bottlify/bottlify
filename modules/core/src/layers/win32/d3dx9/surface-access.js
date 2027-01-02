@@ -19,11 +19,6 @@ const D3DUSAGE_RENDERTARGET = 0x1;
 const D3DPOOL_DEFAULT = 0;
 const D3DPOOL_SYSTEMMEM = 2;
 
-/**
- * What of a surface is read or written; `drawn`: it is a render target of the default pool.
- *
- * @typedef {{ format: number, width: number, height: number, drawn?: boolean }} SurfaceArea
- */
 /** @typedef {(object: number, slot: number, rest: number[]) => Promise<number>} GuestMethod */
 
 /** @param {import('./device.js').DeviceHost} host */
@@ -152,7 +147,7 @@ export function createSurfaceAccess(host){
      * @param {number} scratch @param {() => void} take
      */
     const readThroughCopy = async(method, source, sourceRect, scratch, take)=>{
-        const whole = await surfaceArea(method, scratch, source, 0);
+        const whole = await surfaceOf(method, scratch, source);
         if (typeof whole === 'number')
         {
             return whole;
@@ -199,26 +194,23 @@ export function createSurfaceAccess(host){
     };
 
     /**
-     * A surface's format and the size of a rectangle of it, the whole surface
-     * for a null one, and whether it is a render target of the default pool.
+     * Whether a D3DSURFACE_DESC is of a render target of the default pool.
      *
-     * @param {GuestMethod} method @param {number} scratch
-     * @param {number} surface @param {number} rect
+     * @param {number} at
      */
-    const surfaceArea = async(method, scratch, surface, rect)=>{
+    const isDrawn = at=>(guest.u32(at + 8) & D3DUSAGE_RENDERTARGET) !== 0
+        && guest.u32(at + 12) === D3DPOOL_DEFAULT;
+
+    /**
+     * A whole surface's format and size.
+     *
+     * @param {GuestMethod} method @param {number} scratch @param {number} surface
+     */
+    const surfaceOf = async(method, scratch, surface)=>{
         const answer = await method(surface, SURFACE.GetDesc, [scratch]);
-        if (answer !== D3D_OK)
-        {
-            return answer;
-        }
-        const format = guest.u32(scratch);
-        const drawn = (guest.u32(scratch + 8) & D3DUSAGE_RENDERTARGET) !== 0
-            && guest.u32(scratch + 12) === D3DPOOL_DEFAULT;
-        const [left, top, right, bottom] = rect === 0
-            ? [0, 0, guest.u32(scratch + 24), guest.u32(scratch + 28)]
-            : [0, 4, 8, 12].map(at=>guest.u32(rect + at));
-        return { format, width: right - left, height: bottom - top, drawn };
+        return answer === D3D_OK ? { format: guest.u32(scratch), width: guest.u32(scratch + 24),
+            height: guest.u32(scratch + 28) } : answer;
     };
 
-    return { onDeviceOf, readThroughCopy, surfaceArea, throughCopy };
+    return { isDrawn, onDeviceOf, readThroughCopy, throughCopy };
 }

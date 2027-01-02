@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMemory } from '@bottlify/cellar';
 import { FMT, isSupported, layoutOf } from '../d3dx9/formats.js';
-import { decodeTexels, encodeTexels, halve, resample } from '../d3dx9/reference/pixels.js';
+import { decodeTexels, encodeTexels, halve } from '../d3dx9/reference/pixels.js';
 import { texelsOf } from './texels.js';
 
 const run = await createMemory({ memory: { hot: 16 << 20 } });
@@ -35,7 +35,7 @@ const bytesOf = (/** @type {number} */ length, /** @type {boolean} */ inRun)=>{
     return bytes.map(()=>(few ? random(2) * 255 : random(256)));
 };
 
-test('a level of every format is read, written, halved and picked as the JavaScript did', ()=>{
+test('a level of every format is read, written and halved as the JavaScript did', ()=>{
     const formats = Object.values(FMT).filter(format=>isSupported(format) || format === FMT.P8);
     assert.ok(formats.length > 20);
     for (const [width, height] of SIZES)
@@ -68,11 +68,6 @@ test('a level of every format is read, written, halved and picked as the JavaScr
         const half = halve(bgra, width, height);
         assert.deepEqual(texels.halve(bgra, width, height), half.bgra,
             `half of ${width}x${height}`);
-        for (const [w, h] of SIZES)
-        {
-            assert.deepEqual(texels.resample(bgra, width, height, w, h),
-                resample(bgra, width, height, w, h), `${width}x${height} to ${w}x${h}`);
-        }
         // Over its own beginning, as a loader makes its mips.
         const over = bgra.subarray(0, half.bgra.length);
         assert.deepEqual(texels.halve(bgra, width, height, over), half.bgra);

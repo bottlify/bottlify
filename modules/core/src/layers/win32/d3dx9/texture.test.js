@@ -11,7 +11,8 @@ import assert from 'node:assert/strict';
 import { openRunCache } from '../../../process/run-cache.js';
 import { cacheSpace } from '../../cache/module.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
-import { D3DX_DEFAULT, D3DX_FROM_FILE, createTextureLoader } from './texture.js';
+import { createTextureLoader } from './texture.js';
+import { D3DX_DEFAULT, D3DX_FROM_FILE } from './image-levels.js';
 import { FMT } from './formats.js';
 import { texelsOf } from '../images-rust/texels.js';
 import { createTextureFills } from './fill-texture.js';
@@ -519,21 +520,19 @@ test('D3DXLoadSurfaceFromSurface between two surfaces of one compressed format a
     assert.deepEqual([...memory.subarray(at, at + 8)], block, 'byte for byte, not encoded again');
 });
 
-test('D3DXLoadSurfaceFromSurface copies a format it has no codec for into the same format and'
-    + ' size, and refuses it any other way, said', async()=>{
-    // A2R10G10B10: no codec here, four bytes a texel.
-    const A2R10G10B10 = 35;
+test('D3DXLoadSurfaceFromSurface copies a format it does not convert into the same format and size,'
+    + ' and refuses it any other way, said', async()=>{
     const { textures, loader, surface, memory, diverged } = rig();
-    const source = surface(2, 1, A2R10G10B10);
-    const dest = surface(2, 1, A2R10G10B10);
-    const texels = [1, 2, 3, 4, 5, 6, 7, 8];
+    const source = surface(2, 1, FMT.YUY2);
+    const dest = surface(2, 1, FMT.YUY2);
+    const texels = [1, 2, 3, 4];
     memory.set(texels, textures.get(source).data);
     assert.equal(await loader.loadSurface([dest, 0, 0, source, 0, 0, 1, 0]), 0);
     const at = textures.get(dest).data;
-    assert.deepEqual([...memory.subarray(at, at + 8)], texels, 'byte for byte');
+    assert.deepEqual([...memory.subarray(at, at + 4)], texels, 'byte for byte');
     const other = surface(2, 1, FMT.A8R8G8B8);
-    assert.equal(await loader.loadSurface([other, 0, 0, source, 0, 0, 1, 0]), 0x8876086c);
-    assert.match(diverged.join(' | '), /format 35 2x1 into format 21 2x1 is not a copy/);
+    assert.equal(await loader.loadSurface([dest, 0, 0, other, 0, 0, 1, 0]), 0x8876086c);
+    assert.match(diverged.join(' | '), /format 21 into format 844715353 is not a conversion/);
 });
 
 test('D3DXLoadSurfaceFromMemory reads the source rectangle of an image at its pitch into a'
@@ -675,8 +674,8 @@ test('D3DXCreateTextureFromResource looks in RT_RCDATA, then RT_BITMAP, whose DI
         D3DXERR_INVALIDDATA);
 });
 
-test('a cube texture is made of a DDS cube map, face by face; a texture of it, or a cube of a'
-    + ' flat image, is refused', async()=>{
+test('a cube texture is made of a DDS cube map, face by face, and a flat one of its first; a cube'
+    + ' of a flat image is refused', async()=>{
     const faces = [0, 1, 2, 3, 4, 5].map(face);
     const cube = dds(faces);
     const flat = dds([face(7)]);
@@ -707,12 +706,13 @@ test('a cube texture is made of a DDS cube map, face by face; a texture of it, o
     assert.equal(r.view.getUint32(info + 20, true), 5);
 
     assert.equal(await call('D3DXCreateCubeTextureFromFileA', [r.device, string('flat.dds'),
-        out]), D3DXERR_INVALIDDATA);
+        out]), 0x80004005);
     assert.equal(r.view.getUint32(out, true), 0);
-    assert.equal(await call('D3DXCreateTextureFromFileA', [r.device, string('sky.dds'), out]),
-        D3DXERR_INVALIDDATA);
     assert.match(r.diverged.map(d=>d.join(': ')).join('\n'),
-        /D3DXCreateCubeTextureFromFileA: answered D3DXERR_INVALIDDATA: the file is not a cube/);
+        /D3DXCreateCubeTextureFromFileA: answered E_FAIL: the file is not a cube/);
+    assert.equal(await call('D3DXCreateTextureFromFileA', [r.device, string('sky.dds'), out]), 0);
+    const first = r.objects.get(r.view.getUint32(out, true));
+    assert.deepEqual([first.kind, texels(first.surfaces[0])], ['texture', faces[0]]);
 });
 
 test('a surface loaded from a cube reports cube metadata after releasing the other faces',
@@ -760,18 +760,19 @@ test('D3DXGetImageInfoFromFile describes the file it names; D3DXLoadSurfaceFromF
     const wide = r.surface({ width: 2, height: 1, format: FMT.A8R8G8B8, usage: 0, pool: 1 });
     assert.equal(await call('D3DXLoadSurfaceFromFileA', [wide, 0, 0, string('b.dds'), 0, 1, 0,
         0]), 0);
-    assert.deepEqual(texels(wide), [3, 3, 3, 3, 4, 4, 4, 4], 'the whole image, point sampled');
+    assert.deepEqual(texels(wide), [1, 1, 1, 1, 2, 2, 2, 2], 'no filter: what fits of it');
 });
 
-test('D3DXGetImageInfoFromFileInMemory describes a volume DDS; a 2D loader refuses it', async()=>{
+test('D3DXGetImageInfoFromFileInMemory describes a volume DDS, and a flat texture is its first'
+    + ' slice', async()=>{
     // A program reads the info first and makes its texture from what it says;
     // refused, the info stayed unwritten and the texture was asked in format 0.
-    const file = dds([new Array(16 * 3).fill(7)]);
+    const file = dds([[7, 8, 9].flatMap(slice=>new Array(16).fill(slice))]);
     const view = new DataView(file.buffer);
     view.setUint32(8, view.getUint32(8, true) | 0x800000, true);
     view.setUint32(24, 3, true);
     view.setUint32(112, 0x200000, true);
-    const { r, string, call } = exported({ files: { 'v.dds': file } });
+    const { r, string, call, texels } = exported({ files: { 'v.dds': file } });
     const data = r.heap.allocate(file.length);
     r.memory.set(file, data);
     const info = r.heap.allocate(28);
@@ -779,12 +780,13 @@ test('D3DXGetImageInfoFromFileInMemory describes a volume DDS; a 2D loader refus
     assert.deepEqual(Array.from({ length: 7 }, (_, i)=>r.view.getUint32(info + i * 4, true)),
         [2, 2, 3, 1, FMT.A8R8G8B8, 4 /* D3DRTYPE_VOLUMETEXTURE */, 4]);
     const out = r.heap.allocate(4);
-    assert.equal(await call('D3DXCreateTextureFromFileA', [r.device, string('v.dds'), out]),
-        D3DXERR_INVALIDDATA);
+    assert.equal(await call('D3DXCreateTextureFromFileA', [r.device, string('v.dds'), out]), 0);
+    assert.deepEqual(texels(r.objects.get(r.view.getUint32(out, true)).surfaces[0]),
+        new Array(16).fill(7));
 });
 
-test('a volume DDS becomes a volume texture slice by slice; asked another size, the file\'s is'
-    + ' kept and said', async()=>{
+test('a volume DDS becomes a volume texture slice by slice, of the size asked; a flat image is one'
+    + ' slice', async()=>{
     const slices = [1, 2, 3].flatMap(n=>new Array(16).fill(n));
     const file = dds([slices]);
     const view = new DataView(file.buffer);
@@ -795,24 +797,29 @@ test('a volume DDS becomes a volume texture slice by slice; asked another size, 
     const data = r.heap.allocate(file.length);
     r.memory.set(file, data);
     const out = r.heap.allocate(4);
-    assert.equal(await call('D3DXCreateVolumeTextureFromFileInMemory', [r.device, data,
-        file.length, out]), 0);
-    const volume = r.objects.get(r.view.getUint32(out, true));
-    assert.equal(volume.kind, 'volume');
-    assert.equal(volume.format, FMT.A8R8G8B8);
-    assert.deepEqual([volume.levels.length, r.objects.get(volume.levels[0]).depth], [1, 3]);
-    const level = r.objects.get(volume.levels[0]);
-    assert.deepEqual([...r.memory.subarray(level.data, level.data + 48)], slices);
-    assert.equal(level.locked, false);
-
-    assert.equal(await call('D3DXCreateVolumeTextureFromFileInMemoryEx', [r.device, data,
-        file.length, 4, 4, 4, 1, 0, FMT.UNKNOWN, 1, 0, 0, 0, 0, 0, out]), 0);
-    assert.match(r.diverged.join('\n'), /asked 4x4x4: the file's 2x2x3 is kept/);
+    /** @param {number} at @param {number} length @param {number[]} ask */
+    const volumeOf = async(at, length, ask)=>{
+        assert.equal(await call('D3DXCreateVolumeTextureFromFileInMemoryEx',
+            [r.device, at, length, ...ask, 1, 0, FMT.UNKNOWN, 1, 1, D3DX_DEFAULT, 0, 0, 0,
+                out]), 0);
+        const volume = r.objects.get(r.view.getUint32(out, true));
+        assert.deepEqual([volume.kind, volume.format, volume.levels.length],
+            ['volume', FMT.A8R8G8B8, 1]);
+        const level = r.objects.get(volume.levels[0]);
+        assert.equal(level.locked, false);
+        return { depth: level.depth, bytes: [...r.memory.subarray(level.data,
+            level.data + level.width * level.height * level.depth * 4)] };
+    };
+    const FROM_FILE = new Array(3).fill(D3DX_FROM_FILE);
+    assert.deepEqual(await volumeOf(data, file.length, FROM_FILE), { depth: 3, bytes: slices });
+    // With no filter the file's texels lie in the corner of a larger volume.
+    const larger = await volumeOf(data, file.length, [2, 2, 4]);
+    assert.deepEqual(larger, { depth: 4, bytes: [...slices, ...new Array(16).fill(0)] });
     const flat = dds([face(7)]);
     const flatAt = r.heap.allocate(flat.length);
     r.memory.set(flat, flatAt);
-    assert.equal(await call('D3DXCreateVolumeTextureFromFileInMemory', [r.device, flatAt,
-        flat.length, out]), D3DXERR_INVALIDDATA, 'a 2D file is not a volume');
+    assert.deepEqual(await volumeOf(flatAt, flat.length, FROM_FILE),
+        { depth: 1, bytes: face(7) });
 });
 
 test('a palette-indexed DDS becomes A8R8G8B8, keeping the alpha its palette holds', async()=>{
@@ -867,6 +874,8 @@ test('a palette-indexed DDS becomes A8R8G8B8, keeping the alpha its palette hold
 
 test('a memory texture decodes before yielding without retaining the file', async()=>{
     const run = await trackedRun();
+    texelsOf(run);
+    const kept = run.count();
     const { guest, device, place, heap, loader, memory, textures } = rig();
     guest.run = run;
     guest.snapshot = ()=>assert.fail('staged the file');
@@ -875,21 +884,22 @@ test('a memory texture decodes before yielding without retaining the file', asyn
     const out = heap.allocate(4);
     const info = heap.allocate(28);
     assert.equal(loader.imageInfo([data, file.length, info]), 0);
-    assert.equal(run.count(), 0);
+    assert.equal(run.count(), kept);
     const args = exArgs({ device, data, size: file.length, out, mips: 1, format: FMT.A8R8G8B8 });
     const answer = loader.fromMemory(args);
-    assert.equal(run.count(), 1);
+    assert.equal(run.count(), kept + 2, 'the file\'s plane and the texture\'s');
     memory.fill(0, data, data + file.length);
     assert.equal(await answer, 0);
     const bits = textures.get(guest.u32(out)).data[0];
     assert.deepEqual([...memory.subarray(bits, bits + 4)], [1, 2, 3, 255]);
-    assert.equal(run.count(), 0);
+    assert.equal(run.count(), kept);
     memory.set(file, data);
     memory[data + 18]++;
     run.place = size=>{ throw new NoRoom('frame', size, 'after'); };
     assert.equal(loader.imageInfo([data, file.length, info]), 0, 'a header needs no room');
     assert.equal(await loader.fromMemory(args), 0x8007000e);
     assert.equal(guest.u32(out), 0);
+    texelsOf(run).dispose();
     run.close();
 });
 
@@ -1094,18 +1104,18 @@ test('x64 volume upload and fill preserve the object, lock and callback pointers
     assert.equal(await r.call(api.D3DXCreateVolumeTextureFromFileInMemory,
         [r.device, data, file.length, out]), 0);
     assert.equal(guest.ptr(out), high + volume);
-    assert.equal(writes, 1, 'one packed upload through the full pBits');
+    assert.equal(writes, 2, 'one packed upload a level through the full pBits');
     const level = r.objects.get(r.objects.get(volume).levels[0]);
     assert.deepEqual([...r.memory.subarray(level.data, level.data + 32)], new Array(32).fill(7));
     const fills = /** @type {any} */ (createTextureFills(r.host, ()=>null));
     assert.equal(await r.call(fills.D3DXFillVolumeTexture,
         [high + volume, high + fill, high]), 0);
-    assert.equal(writes, 3, 'one additional write per slice');
+    assert.equal(writes, 5, 'one more for each slice of both levels');
     assert.deepEqual([...r.memory.subarray(level.data + 28, level.data + 32)], [0, 0, 255, 255]);
     assert.equal(level.locked, false);
 });
 
-test('each native mip releases its decode before the next, generated mips reuse a plane',
+test('what a level was made of is let go of once the next is, and no level is made twice',
     async()=>{
         const { r, call } = exported({});
         const run = await trackedRun();
@@ -1135,20 +1145,20 @@ test('each native mip releases its decode before the next, generated mips reuse 
         r.memory.set(file, at);
         const out = r.heap.allocate(4);
         const request = [r.device, at, file.length, 16, 16, 5, 0, FMT.R5G6B5, 1,
-            0, 0, 0, 0, 0, out];
+            1, 5, 0, 0, 0, out];
         assert.equal(await call('D3DXCreateTextureFromFileInMemoryEx', request), 0);
         const levels = r.objects.get(guest.ptr(out)).surfaces;
         const colours = levels.map((/** @type {number} */ address)=>
             r.view.getUint16(r.objects.get(address).data, true));
         assert.deepEqual(colours, [0xf800, 0x001f, 0x001f, 0x001f, 0x001f]);
-        assert.deepEqual(requests, [[1032, 0], [520, 1], [264, 1], [136, 2],
-            [40, 3], [16, 4], [10, 5]]);
+        // The five levels, and beside them no more than one conversion takes.
+        assert.ok(Math.max(...requests.map(([, held])=>held)) <= 7, `${requests}`);
         assert.equal(run.count(), kept);
 
         const raw = dds([Array.from({ length: 64 }, (_, n)=>n)], 4);
         r.memory.set(raw, at);
         assert.equal(await call('D3DXCreateTextureFromFileInMemoryEx',
-            [r.device, at, raw.length, 4, 4, 3, 0, FMT.R5G6B5, 1, 0, 0, 0, 0, 0, out]), 0);
+            [r.device, at, raw.length, 4, 4, 3, 0, FMT.R5G6B5, 1, 1, 5, 0, 0, 0, out]), 0);
         assert.deepEqual(r.memory.subarray(at, at + raw.length), raw,
             'the input BGRA bytes are never a reusable plane');
         texelsOf(run).dispose();
@@ -1186,7 +1196,7 @@ test('a 64x64x8 BGRA volume converts directly into one RGB565 level in the run',
     r.memory.set(file, at);
     const out = r.heap.allocate(4);
     const request = [r.device, at, file.length, width, width, depth, 1, 0, FMT.R5G6B5, 1,
-        0, 0, 0, 0, 0, out];
+        1, 1, 0, 0, 0, out];
     assert.equal(await call('D3DXCreateVolumeTextureFromFileInMemoryEx', request), 0);
     const level = r.objects.get(r.objects.get(guest.ptr(out)).levels[0]);
     assert.deepEqual(sizes, [65536 + 8], 'one final level and its allocation link');

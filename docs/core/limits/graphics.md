@@ -186,6 +186,11 @@
   Windows counts its size in 32 bits and may take it. `D3DXCreateTeapot`,
   `D3DXCreateTextA`, `D3DXSimplifyMesh`, `D3DXUVAtlasPartition` and `D3DXComputeNormalMap` answer
   `E_NOTIMPL`.
+- `D3DXLoadSurfaceFrom*`, `D3DXLoadVolumeFrom*` and the texture loaders convert between every
+  Direct3D 9 colour format, with D3DX's filters, ordered dither and colour key. Texels are not
+  written as palette indices or as pairs (`UYVY`, `YUY2`, `R8G8_B8G8`, `G8R8_G8B8`), blocks are not
+  dithered, and `D3DX_FILTER_DITHER_DIFFUSION` dithers nothing. `D3DXFilterTexture` leaves a texture
+  that does not lock as it is, and says so.
 - `ID3DXFragmentLinker` is made and holds no fragments: `AddFragments` and the `Link` methods answer
   `E_NOTIMPL`. `ID3DXTextureShader` runs a compiled `tx_1_0` function; HLSL is not compiled to one.
 - `ID3DXRenderToEnvMap` draws into cube maps; `BeginSphere`, `BeginHemisphere` and

@@ -41,8 +41,8 @@ test('a 24-bit TGA is read bottom row first, as its origin says', ()=>{
     const image = readImage(file);
     assert.equal(image.fileFormat, IFF.TGA);
     assert.equal(image.format, FMT.R8G8B8);
-    assert.deepEqual([...image.levels[0].data],
-        [7, 8, 9, 255, 10, 11, 12, 255, 1, 2, 3, 255, 4, 5, 6, 255]);
+    assert.equal(image.levels[0].format, FMT.R8G8B8);
+    assert.deepEqual([...image.levels[0].data], [7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6]);
 });
 
 test('a run-length TGA of 32 bits, top row first, keeps its alpha', ()=>{
@@ -68,10 +68,21 @@ test('a right-to-left TGA of 16-bit palette entries keeps the alpha bit of each'
         [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 0]);
 });
 
+test('a TGA\'s map: five bits are eight by their own highest, and an index past it is white', ()=>{
+    const header = tgaHeader(1, 3, 1, 8, 0x20);
+    header[1] = 1;
+    header[5] = 2;
+    header[7] = 15;
+    const file = Uint8Array.of(...header, 24, 0, 0, 2, 0, 1, 2);
+    const [{ format, data }] = readImage(file).levels;
+    assert.equal(format, FMT.A8R8G8B8);
+    assert.deepEqual([...data], [0xc6, 0, 0, 255, 0, 0x84, 0, 255, 255, 255, 255, 255]);
+});
+
 test('a TGA packet longer than its row, and a file short of a texel, are refused', ()=>{
     const packed = (/** @type {number[]} */ ...data)=>
         Uint8Array.of(...tgaHeader(10, 2, 2, 24, 0), ...data);
-    assert.equal(readImage(packed(0x81, 1, 2, 3, 0x81, 4, 5, 6)).levels[0].data.length, 16);
+    assert.equal(readImage(packed(0x81, 1, 2, 3, 0x81, 4, 5, 6)).levels[0].data.length, 12);
     for (const file of [packed(0x83, 1, 2, 3), packed(0x00, 1, 2, 3, 0x81, 4, 5, 6, 0, 7, 8, 9),
         packed(0x81, 1, 2, 3, 0x81, 4, 5), packed(0x81, 1, 2, 3, 0x80, 4, 5, 6),
         Uint8Array.of(...tgaHeader(2, 2, 1, 24, 0), 1, 2, 3, 4, 5)])
@@ -91,7 +102,7 @@ test('a true-colour TGA names its format by its bits, whatever its descriptor sa
     }
     const [texel, half] = [0x8000, 0x7fff].map(value=>readImage(Uint8Array.of(
         ...tgaHeader(2, 1, 1, 16, 0), value & 255, value >> 8)).levels[0].data);
-    assert.deepEqual([[...texel], [...half]], [[0, 0, 0, 255], [255, 255, 255, 0]]);
+    assert.deepEqual([[...texel], [...half]], [[0, 0x80], [255, 0x7f]], 'the file\'s own bits');
 });
 
 test('a 24-bit bitmap is read bottom-up, each row padded to four bytes', ()=>{
@@ -257,7 +268,7 @@ test('a signed bump-map DDS is named by DDPF_BUMPDUDV and its masks, its texels 
     assert.equal(readImage(Uint8Array.from([...wide, 0, 0, 0, 0])).format, FMT.V16U16);
 });
 
-test('a palette-indexed DDS reads its texels through the palette, alpha from peFlags', ()=>{
+test('a palette-indexed DDS has its indices and the palette they name', ()=>{
     // DDPF_PALETTEINDEXED8, eight bits a texel, 256 entries of r, g, b and the alpha
     // Direct3D keeps in peFlags, between the header and the texels.
     const header = ddsHeader({ width: 2, height: 1, pfFlags: 0x20, bits: 8 });
@@ -266,8 +277,9 @@ test('a palette-indexed DDS reads its texels through the palette, alpha from peF
     palette.splice(5 * 4, 4, 200, 150, 100, 255);
     const image = readImage(Uint8Array.from([...header, ...palette, 5, 0]));
     assert.equal(image.format, FMT.P8);
-    assert.equal(image.levels[0].format, FMT.A8R8G8B8);
-    assert.deepEqual([...image.levels[0].data], [100, 150, 200, 255, 30, 20, 10, 40]);
+    assert.equal(image.levels[0].format, FMT.P8);
+    assert.deepEqual([...image.levels[0].data], [5, 0]);
+    assert.deepEqual([...image.levels[0].palette ?? []], palette);
     assert.throws(()=>readImage(Uint8Array.from([...header, ...palette.slice(0, 100)])),
         /cut short/);
 });

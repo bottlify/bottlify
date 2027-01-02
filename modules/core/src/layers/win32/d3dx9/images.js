@@ -36,8 +36,7 @@ export function readImage(bytes, target, ddsSize){
     if (text === 'DDS ')
     {
         return readDds(viewOf(bytes), ddsSize ?? bytes.length,
-            ddsSize === undefined ? bytes : undefined, target instanceof Uint8Array ? undefined
-                : target);
+            ddsSize === undefined ? bytes : undefined);
     }
     if (text.startsWith('BM'))
     {
@@ -225,49 +224,62 @@ function readTga(bytes, target, described = false){
     const mapAt = 18 + bytes[0];
     const mapEntry = Math.ceil(mapBits / 8);
     const map = bytes.subarray(mapAt, mapAt + mapSize);
-    const bgra = new PixelPlane(target).input(width * height * 4);
-    const bits = base === 1 ? mapBits : depth;
-    /** A colour into the picture. @param {Uint8Array} from @param {number} at @param {number} to */
-    const colour = (from, at, to)=>{
-        if (bits <= 16)
-        {
-            const value = from[at] | from[at + 1] << 8;
-            bgra[to] = Math.round((value & 31) * 255 / 31);
-            bgra[to + 1] = Math.round((value >> 5 & 31) * 255 / 31);
-            bgra[to + 2] = Math.round((value >> 10 & 31) * 255 / 31);
-            bgra[to + 3] = bits === 16 && !(value & 0x8000) ? 0 : 255;
-            return;
-        }
-        bgra[to] = from[at];
-        bgra[to + 1] = from[at + 1];
-        bgra[to + 2] = from[at + 2];
-        bgra[to + 3] = bits === 32 ? from[at + 3] : 255;
-    };
-    const layout = { width, height, size: Math.ceil(depth / 8), packed: (type & 8) !== 0 };
+    // A picture of colours stays in the file's own bits; indices become the colours they name.
+    const native = base !== 1;
+    const size = Math.ceil(depth / 8);
+    const step = native ? size : 4;
+    const data = new PixelPlane(target).input(width * height * step);
+    const layout = { width, height, size, packed: (type & 8) !== 0 };
     tgaTexels(bytes, mapAt + (mapType ? mapSize : 0), layout, (i, at)=>{
         const fx = i % width;
         const fy = Math.floor(i / width);
         const x = (descriptor & 0x10) !== 0 ? width - 1 - fx : fx;
         const y = (descriptor & 0x20) !== 0 ? fy : height - 1 - fy;
-        const to = (y * width + x) * 4;
-        if (base === 3)
+        const to = (y * width + x) * step;
+        if (native)
         {
-            bgra.fill(bytes[at], to, to + 3);
-            bgra[to + 3] = 255;
+            for (let k = 0; k < size; k++)
+            {
+                data[to + k] = bytes[at + k];
+            }
             return;
         }
-        // An index past either end of the map is no colour: zero.
-        const entry = base === 1 ? (bytes[at] - mapFirst) * mapEntry : at;
-        const from = base === 1 ? map : bytes;
-        if (entry < 0 || entry + mapEntry > from.length)
+        const entry = (bytes[at] - mapFirst) * mapEntry;
+        if (entry < 0 || entry + mapEntry > map.length)
         {
-            bgra.fill(0, to, to + 4);
+            // An index past either end of the map is white.
+            data.fill(255, to, to + 4);
             return;
         }
-        colour(from, entry, to);
+        mapColour(map, entry, mapBits, data, to);
     });
-    image.levels = [{ width, height, format: FMT.A8R8G8B8, data: bgra }];
+    image.levels = [{ width, height, format: native ? format : FMT.A8R8G8B8, data }];
     return image;
+}
+
+/**
+ * An entry of a TGA's colour map in the working form: five bits are eight with their own highest
+ * below them.
+ *
+ * @param {Uint8Array} map @param {number} at @param {number} bits
+ * @param {Uint8Array} out @param {number} to
+ */
+function mapColour(map, at, bits, out, to){
+    if (bits <= 16)
+    {
+        const value = map[at] | map[at + 1] << 8;
+        for (let k = 0; k < 3; k++)
+        {
+            const five = value >> k * 5 & 31;
+            out[to + k] = five << 3 | five >> 2;
+        }
+        out[to + 3] = bits === 16 && !(value & 0x8000) ? 0 : 255;
+        return;
+    }
+    out[to] = map[at];
+    out[to + 1] = map[at + 1];
+    out[to + 2] = map[at + 2];
+    out[to + 3] = bits === 32 ? map[at + 3] : 255;
 }
 
 /**

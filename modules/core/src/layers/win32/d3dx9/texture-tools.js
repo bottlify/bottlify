@@ -4,13 +4,11 @@
  * See LICENSE for details
  */
 
-import { D3D9_CHECK_DEVICE_FORMAT, DEVICE, LOCKED_RECT_BYTES, POINTER_BYTES,
-    SURFACE_DESC_BYTES, TEXTURE, UNKNOWN_RELEASE,
-    createDeviceCalls } from './device.js';
-import { D3DX_DEFAULT, createTextureLoader } from './texture.js';
-import { readLevel, textureWork, writeRows } from './texture-work.js';
-import { FMT, isCompressed, isSupported, layoutOf } from './formats.js';
-import { texelsOf } from '../images-rust/texels.js';
+import {
+    D3D9_CHECK_DEVICE_FORMAT, DEVICE, POINTER_BYTES, UNKNOWN_RELEASE, createDeviceCalls,
+} from './device.js';
+import { D3DX_DEFAULT, nextPowerOfTwo } from './image-levels.js';
+import { FMT, isCompressed } from './formats.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -32,13 +30,6 @@ import { wholeAddress } from '../common/pointers.js';
  * X8R8G8B8. A usage only a buffer has is refused, as is a format with no
  * near one the device takes (D3DERR_NOTAVAILABLE). The cube and volume
  * checks are the same, against the cube and volume caps.
- *
- * D3DXFilterTexture makes each level below the one it is given from the level
- * above it -- each face's, for a cube texture -- through the levels' locks, in
- * the formats `images-rust/texels.js` reads and writes: a box filter (its `halve`)
- * for D3DX_DEFAULT and the box, linear and triangle filters, which at a ratio
- * of two take the same two by two texels, and a texel picked for NONE and
- * POINT. A render target's levels do not lock: the device stretches each.
  */
 
 const D3D_OK = 0;
@@ -50,20 +41,10 @@ const D3DPTEXTURECAPS_SQUAREONLY = 0x20;
 const D3DPTEXTURECAPS_NONPOW2CONDITIONAL = 0x100;
 const D3DPTEXTURECAPS_CUBEMAP_POW2 = 0x20000;
 const D3DPTEXTURECAPS_VOLUMEMAP_POW2 = 0x40000;
-const D3DUSAGE_RENDERTARGET = 0x1;
 const D3DUSAGE_AUTOGENMIPMAP = 0x400;
-/** D3DTEXTUREFILTERTYPE. */
-const D3DTEXF_POINT = 1;
-const D3DTEXF_LINEAR = 2;
-const E_NOTIMPL = 0x80004001;
-const D3DLOCK_READONLY = 0x10;
 const D3DRTYPE_TEXTURE = 3;
 const D3DRTYPE_VOLUMETEXTURE = 4;
 const D3DRTYPE_CUBETEXTURE = 5;
-/** D3DX_FILTER_NONE to D3DX_FILTER_BOX: the low byte of a filter; the rest are flags. */
-const D3DX_FILTER_NONE = 1;
-const D3DX_FILTER_POINT = 2;
-const D3DX_FILTER_BOX = 5;
 const D3DERR_NOTAVAILABLE = 0x8876086a;
 /** D3DUSAGE_WRITEONLY, DONOTCLIP, POINTS, RTPATCHES and NPATCHES: a buffer's, never a texture's. */
 const BUFFER_USAGES = 0x8 | 0x20 | 0x40 | 0x80 | 0x100;
@@ -190,8 +171,6 @@ export function shaderProfile(kind, version){
  * @property {number} format
  */
 
-/** @param {number} value */
-const nextPowerOfTwo = value=>2 ** Math.ceil(Math.log2(Math.max(1, value)));
 
 /**
  * The corrections, given what the device can do.
@@ -242,17 +221,10 @@ export function textureRequirements(asked, caps){
     return { width, height, levels, usage, format };
 }
 
-/**
- * @param {TextureToolsHost} host
- * @param {{ loadSurface: (args: number[]) => number | Promise<number> }} [textures]
- *     D3DXLoadSurfaceFromSurface, of the loaders over the same host.
- */
-export function createTextureTools(host, textures = createTextureLoader(
-    /** @type {any} */ (host)))
-{
-    const { lockedRect, method } = createDeviceCalls(host);
+/** @param {TextureToolsHost} host */
+export function createTextureTools(host){
+    const { method } = createDeviceCalls(host);
     const { guest } = host;
-    const texels = ()=>texelsOf(guest.run);
 
     /**
      * What a device's capabilities say about textures.
@@ -469,196 +441,6 @@ export function createTextureTools(host, textures = createTextureLoader(
     };
 
     /**
-     * The levels of a render target's texture, which will not lock, each drawn by the
-     * device from the one above: at a ratio of two its linear filter is the box.
-     *
-     * @param {any} thread @param {number} texture @param {number} type
-     * @param {number} top @param {number} levels @param {boolean} picked
-     * @returns {Promise<number>}
-     */
-    const stretched = async(thread, texture, type, top, levels, picked)=>{
-        const heap = /** @type {NonNullable<TextureToolsHost['heap']>} */ (host.heap);
-        const out = heap.allocate(POINTER_BYTES);
-        if (out === 0)
-        {
-            return E_OUTOFMEMORY;
-        }
-        /** What is held: the device, then the level above and the level below. */
-        const held = [0, 0, 0];
-        /** @param {number} slot @param {number[]} rest @param {number} into */
-        const take = async(slot, rest, into)=>{
-            guest.setPtr(out, 0);
-            const answer = await method(thread, texture, slot, [...rest, out]);
-            held[into] = guest.ptr(out);
-            return answer;
-        };
-        const faces = type === D3DRTYPE_CUBETEXTURE ? [0, 1, 2, 3, 4, 5].map(face=>[face]) : [[]];
-        try
-        {
-            let answer = await take(TEXTURE.GetDevice, [], 0);
-            for (const face of faces)
-            {
-                for (let level = top + 1; level < levels && answer === D3D_OK; level++)
-                {
-                    answer = await take(TEXTURE.GetSurfaceLevel, [...face, level - 1], 1)
-                        || await take(TEXTURE.GetSurfaceLevel, [...face, level], 2)
-                        || await scaled(thread, held, picked);
-                    for (const into of [1, 2])
-                    {
-                        await letGo(thread, held, into);
-                    }
-                }
-            }
-            return answer;
-        }
-        finally
-        {
-            heap.free(out);
-            await letGo(thread, held, 0);
-        }
-    };
-    /**
-     * One level drawn into the next on their device, or copied through system memory where
-     * it will not: two levels of one texture are not stretched on every path.
-     *
-     * @param {any} thread @param {number[]} held @param {boolean} picked
-     */
-    const scaled = async(thread, [device, above, below], picked)=>(
-        await method(thread, device, DEVICE.StretchRect, [above, 0, below, 0,
-            picked ? D3DTEXF_POINT : D3DTEXF_LINEAR]) === D3D_OK ? D3D_OK
-            : (await textures.loadSurface([below, 0, 0, above, 0, 0,
-                picked ? D3DX_FILTER_POINT : D3DX_FILTER_BOX, 0])) >>> 0);
-
-    /** @param {any} thread @param {number[]} held @param {number} at */
-    const letGo = async(thread, held, at)=>{
-        const object = held[at];
-        held[at] = 0;
-        if (object !== 0)
-        {
-            await method(thread, object, UNKNOWN_RELEASE, []);
-        }
-    };
-
-    /**
-     * D3DXFilterTexture's work, once its handler has returned.
-     *
-     * @param {number} texture @param {number} source @param {number} filter @param {any} thread
-     * @param {import('./texture-work.js').Work} work
-     * @returns {Promise<number>}
-     */
-    const filterTexture = async(texture, source, filter, thread, work)=>{
-        await null;
-        const api = 'D3DXFilterTexture';
-        const type = await method(thread, texture, TEXTURE.GetType, []);
-        if (type === D3DRTYPE_VOLUMETEXTURE)
-        {
-            host.divergence?.(api, 'a volume texture is not filtered: answered E_NOTIMPL');
-            return E_NOTIMPL;
-        }
-        if (type !== D3DRTYPE_TEXTURE && type !== D3DRTYPE_CUBETEXTURE)
-        {
-            return D3DERR_INVALIDCALL;
-        }
-        const levels = await method(thread, texture, TEXTURE.GetLevelCount, []);
-        const top = source === D3DX_DEFAULT ? 0 : source;
-        if (top >= levels)
-        {
-            return D3DERR_INVALIDCALL;
-        }
-        const heap = /** @type {NonNullable<TextureToolsHost['heap']>} */ (host.heap);
-        const scratch = heap.allocate(SURFACE_DESC_BYTES + LOCKED_RECT_BYTES);
-        if (scratch === 0)
-        {
-            return E_OUTOFMEMORY;
-        }
-        const locked = scratch + SURFACE_DESC_BYTES;
-        const picked = filter !== D3DX_DEFAULT && (filter & 0xff) <= D3DX_FILTER_POINT;
-        try
-        {
-            /** @type {{ format: number, width: number, height: number }[]} */
-            const described = [];
-            let drawn = false;
-            for (let level = top; level < levels; level++)
-            {
-                const answer = await method(thread, texture, TEXTURE.GetLevelDesc,
-                    [level, scratch]);
-                if (answer !== D3D_OK)
-                {
-                    return answer;
-                }
-                described[level] = { format: guest.u32(scratch), width: guest.u32(scratch + 24),
-                    height: guest.u32(scratch + 28) };
-                drawn = (guest.u32(scratch + 8) & D3DUSAGE_RENDERTARGET) !== 0;
-            }
-            const { format } = described[top];
-            if (drawn)
-            {
-                return await stretched(thread, texture, type, top, levels, picked);
-            }
-            if (!isSupported(format))
-            {
-                host.divergence?.(api, `format ${format} is not one a filter reads: answered `
-                    + 'E_NOTIMPL');
-                return E_NOTIMPL;
-            }
-            for (let face = 0; face < (type === D3DRTYPE_CUBETEXTURE ? 6 : 1); face++)
-            {
-                // A cube texture's LockRect and UnlockRect name the face first.
-                const which = type === D3DRTYPE_CUBETEXTURE ? [face] : [];
-                /** The level read is locked only to read. @param {number} level */
-                const lock = level=>method(thread, texture, TEXTURE.LockRect,
-                    [...which, level, locked, 0, level === top ? D3DLOCK_READONLY : 0]);
-                /** @type {Uint8Array | null} */
-                let bgra = null;
-                for (let level = top; level < levels; level++)
-                {
-                    const { width, height } = described[level];
-                    const { rows } = layoutOf(format, width, height);
-                    const answer = await lock(level);
-                    if (answer !== D3D_OK)
-                    {
-                        return answer;
-                    }
-                    try
-                    {
-                        const { pitch, bits } = lockedRect(locked);
-                        if (bgra === null)
-                        {
-                            bgra = readLevel(guest, work, bits, pitch, described[level]);
-                            continue;
-                        }
-                        const above = described[level - 1];
-                        // Both filters consume the source in increasing order. The
-                        // smaller level fits in the prefix already read.
-                        /** @type {Uint8Array | import('./texture-work.js').Work} */
-                        const into = width <= above.width && height <= above.height
-                            ? bgra.subarray(0, width * height * 4) : work;
-                        bgra = picked
-                            ? texels().resample(bgra, above.width, above.height, width, height,
-                                into)
-                            : texels().halve(bgra, above.width, above.height, into);
-                        const mark = work.head;
-                        const bytes = format === FMT.A8R8G8B8 ? bgra
-                            : texels().encode(format, bgra, width, height, work);
-                        writeRows(guest, bits, pitch, rows, bytes);
-                        work.rewind(mark);
-                    }
-                    finally
-                    {
-                        await method(thread, texture, TEXTURE.UnlockRect, [...which, level]);
-                    }
-                }
-                work.rewind(-1);
-            }
-            return D3D_OK;
-        }
-        finally
-        {
-            heap.free(scratch);
-        }
-    };
-
-    /**
      * Each profile name, written once into guest memory: what the profile
      * functions hand back is a constant string the program keeps.
      *
@@ -852,26 +634,5 @@ export function createTextureTools(host, textures = createTextureLoader(
             },
         },
 
-        /**
-         * SrcLevel D3DX_DEFAULT is the first level; a level the texture does
-         * not have, or a filter that is none of D3DX_DEFAULT and NONE to BOX,
-         * is refused.
-         */
-        D3DXFilterTexture: {
-            sig: 'HRESULT D3DXFilterTexture(LPDIRECT3DBASETEXTURE9 pBaseTexture, '
-                + 'const PALETTEENTRY *pPalette, UINT SrcLevel, DWORD MipFilter)',
-            /** @param {number[]} args */
-            handler: ([texture, , source, filter])=>{
-                const kind = filter & 0xff;
-                if (wholeAddress(texture) === 0 || !host.callGuest || !host.heap
-                    || ((filter >>> 0) !== D3DX_DEFAULT
-                        && (kind < D3DX_FILTER_NONE || kind > D3DX_FILTER_BOX)))
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                return textureWork(guest, work=>filterTexture(wholeAddress(texture),
-                    source >>> 0, filter >>> 0, host.currentThread?.(), work));
-            },
-        },
     };
 }

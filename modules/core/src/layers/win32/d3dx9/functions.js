@@ -44,6 +44,7 @@ import { createRenderToSurface } from './render-to-surface.js';
 import { createRenderToEnvMap } from './render-to-env-map.js';
 import { createEffects } from './effect.js';
 import { createTextureLoader } from './texture.js';
+import { createFilterTexture } from './filter-texture.js';
 import { createTextureTools } from './texture-tools.js';
 import { createTextureSaver } from './save-texture.js';
 import { guestEntry } from '../msvcrt/guest-code.js';
@@ -230,11 +231,12 @@ export function createD3dxFunctions(host, options = {}){
     const sprites = createSprites(host);
     const fonts = createFonts(host, sprites);
     const polylines = createLines(host);
-    const textureTools = createTextureTools(host, textures);
+    const textureTools = createTextureTools(host);
+    const filterTexture = createFilterTexture(host, textures.loadSurface);
     const renderTargets = createRenderToSurface(host, textures);
     const environments = createRenderToEnvMap(host, { loadSurface: textures.loadSurface,
         checkCube: textureTools.D3DXCheckCubeTextureRequirements.handler,
-        filterTexture: textureTools.D3DXFilterTexture.handler });
+        filterTexture: filterTexture.handler });
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const buffer = {
         id: IID_ID3DXBUFFER,
@@ -791,6 +793,7 @@ export function createD3dxFunctions(host, options = {}){
 
         /** See texture-tools.js. */
         ...textureTools,
+        D3DXFilterTexture: filterTexture,
 
         /** See fill-texture.js and texture-shader.js. */
         ...createTextureFills(host, textureShaders.painterOf),

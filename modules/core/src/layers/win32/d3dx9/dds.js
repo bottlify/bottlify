@@ -4,9 +4,7 @@
  * See LICENSE for details
  */
 
-import { pixelBytes } from '../../media/internal/encoded-image.js';
-import { texelsOf } from '../images-rust/texels.js';
-import { FMT, IFF, isCopyable, isIndexed, isSupported, keptAsIs, layoutOf } from './formats.js';
+import { FMT, IFF, isCopyable, isIndexed, layoutOf } from './formats.js';
 import { ImageError } from './image-error.js';
 
 /**
@@ -167,36 +165,18 @@ function levelsIn({ format, width, height, depth, mipLevels, cube }){
     return places;
 }
 
-/**
- * A level of indices through the palette, whose fourth byte Direct3D reads as the entry's
- * alpha (IDirect3DDevice9::SetPaletteEntries).
- *
- * @param {Uint8Array} data @param {Uint8Array} entries
- * @param {import('../../media/internal/encoded-image.js').ImageSink | undefined} work
- */
-function throughPalette(data, entries, work){
-    const out = pixelBytes(data.length * 4, work);
-    data.forEach((index, i)=>{
-        out[i * 4] = entries[index * 4 + 2];
-        out[i * 4 + 1] = entries[index * 4 + 1];
-        out[i * 4 + 2] = entries[index * 4];
-        out[i * 4 + 3] = entries[index * 4 + 3];
-    });
-    return out;
-}
-
 /** The most levels a file is taken to have: a side of 32 bits has no more. */
 const MOST_LEVELS = 32;
 
 /**
- * A DDS can need several independent planes. Only an allocator can supply them.
+ * A DDS file: its levels are the file's own bytes, in its format.
+ *
  * @param {import('../../../system/port.js').GuestFields} view
  * @param {number} available  Length of the complete file, including its header.
  * @param {Uint8Array} [bytes]  Omitted for an information query.
- * @param {import('../../media/internal/encoded-image.js').ImageSink} [work]
  * @returns {import('./formats.js').Image}
  */
-export function readDds(view, available, bytes, work){
+export function readDds(view, available, bytes){
     if (view.byteLength < DDS_HEADER_BYTES || available < DDS_HEADER_BYTES)
     {
         throw new ImageError('a DDS file shorter than its header');
@@ -221,27 +201,19 @@ export function readDds(view, available, bytes, work){
     {
         return { ...image, levels: [], ...(cube ? { faces } : {}) };
     }
-    if (!isSupported(format) && format !== FMT.P8)
-    {
-        throw new ImageError(`a DDS of format ${format}: not read yet`);
-    }
+    const palette = isIndexed(format) ? { palette: bytes.subarray(DDS_HEADER_BYTES,
+        DDS_HEADER_BYTES + DDS_PALETTE_BYTES) } : {};
     if (volume)
     {
         // Kept in the file's format for the volume loader, each level's slices consecutive.
         return { ...image, levels: [], volume: places.map(({ width: w, height: h, depth: d, at,
             slice })=>Array.from({ length: d }, (_, z)=>({ width: w, height: h, format,
-            data: bytes.subarray(at + z * slice, at + (z + 1) * slice) }))) };
+            data: bytes.subarray(at + z * slice, at + (z + 1) * slice), ...palette }))) };
     }
-    const entries = bytes.subarray(DDS_HEADER_BYTES, DDS_HEADER_BYTES + DDS_PALETTE_BYTES);
     for (const { face, width: w, height: h, at, slice } of places)
     {
-        const data = bytes.subarray(at, at + slice);
-        // A level already in the working form is the file's bytes, not a copy.
-        faces[face].push(keptAsIs(format) || format === FMT.A8R8G8B8
-            ? { width: w, height: h, format, data }
-            : { width: w, height: h, format: FMT.A8R8G8B8, data: format === FMT.P8
-                ? throughPalette(data, entries, work)
-                : texelsOf(work?.run).decode(format, data, w, h, work) });
+        faces[face].push({ width: w, height: h, format, data: bytes.subarray(at, at + slice),
+            ...palette });
     }
     return { ...image, levels: faces[0], ...(cube ? { faces } : {}) };
 }
