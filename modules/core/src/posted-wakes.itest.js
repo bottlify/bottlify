@@ -17,6 +17,8 @@ import { createApp } from './app.js';
 
 const INFINITE = 0xffffffff;
 const ROUNDS = 400;
+/** How often each of two takes a mutex the other wants. */
+const FIGHTS = 5000;
 /** Releases of a semaphore, two at a time. */
 const GIVEN = 100;
 const SECOND = 2;
@@ -54,9 +56,27 @@ function event(w, name, manual = false){
     w.keep(name);
 }
 
+/** The mutex taken, held a while, given up, and left alone a while. @param {Writer} w
+ * @param {string} name @param {number} holding @param {number} away */
+function fight(w, name, holding, away){
+    const spin = (/** @type {string} */ what, /** @type {number} */ times)=>{
+        w.store(`${name}-spin`, 0, times);
+        w.label(`${name}-${what}`);
+        w.add(`${name}-spin`, INFINITE);
+        w.compare(`${name}-spin`, 0, 0);
+        w.jump('jnz', `${name}-${what}`);
+    };
+    w.call('WaitForSingleObject', [held('one'), INFINITE]);
+    w.add('count', 1);
+    spin('holding', holding);
+    w.call('ReleaseMutex', [held('one')]);
+    spin('away', away);
+}
+
 const u32 = (/** @type {number} */ value)=>[value & 0xff, value >> 8 & 0xff, value >> 16 & 0xff,
     value >>> 24];
-const DATA = { self: 8, one: 8, other: 8, count: 8, done: 8, taken: 8,
+const DATA = { 'main-spin': 8, 'worker-spin': 8,
+    self: 8, one: 8, other: 8, count: 8, done: 8, taken: 8,
     'main-left': u32(ROUNDS), 'worker-left': u32(ROUNDS) };
 
 /** @type {Record<string, { routines: any, main: (w: Writer) => void }>} */
@@ -150,6 +170,24 @@ const PROGRAMS = {
                 // It may ask for the next turn now.
                 w.call('SetEvent', [held('done')]);
             });
+        },
+    },
+    'one mutex two threads fight for, each of its own pace': {
+        routines: { worker: { args: 1, body: (/** @type {Writer} */ w)=>{
+            w.store('worker-left', 0, FIGHTS);
+            rounds(w, 'worker', ()=>fight(w, 'worker', 3100, 1700));
+            w.call('SetEvent', [held('done')]);
+        } } },
+        main(w){
+            w.call('CreateMutexA', [0, 0, 0]);
+            w.keep('one');
+            event(w, 'done');
+            elsewhere(w);
+            starts(w, 'worker');
+            w.store('main-left', 0, FIGHTS);
+            rounds(w, 'main', ()=>fight(w, 'main', 2300, 4100));
+            w.call('WaitForSingleObject', [held('done'), INFINITE]);
+            w.foldWord('count');
         },
     },
     'an event set for one who waits is not there for the next to ask': {
