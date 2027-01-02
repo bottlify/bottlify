@@ -15,9 +15,6 @@ import { apiCode } from './api-code.js';
 import { createGraphicsModule } from './module.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { createFixture } from './vulkan/fixture.js';
-import {
-    VkApplicationInfo, VkDeviceCreateInfo, VkDeviceQueueCreateInfo, VkInstanceCreateInfo,
-} from './vulkan/structs.js';
 import { VkResult } from './vulkan/constants.js';
 import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { testCache } from '../cache/testing.fixture.js';
@@ -48,15 +45,15 @@ test('a device opened when a program asks for one brings what draws on it', asyn
     await apiCode.load('vulkan');
     const f = createFixture({ make: ({ guest })=>api.create('vulkan', { guest }) });
     const out = f.out();
-    assert.equal(f.call('vkCreateInstance', f.put(VkInstanceCreateInfo, {
-        pApplicationInfo: f.put(VkApplicationInfo, { apiVersion: 0 }),
+    assert.equal(f.call('vkCreateInstance', f.put(f.structs.VkInstanceCreateInfo, {
+        pApplicationInfo: f.put(f.structs.VkApplicationInfo, { apiVersion: 0 }),
     }), 0, out), VkResult.SUCCESS);
     const [instance, count] = [f.u32(out), f.out()];
     f.guest.set32(count, 1);
     assert.equal(f.call('vkEnumeratePhysicalDevices', instance, count, out), VkResult.SUCCESS);
-    assert.equal(await f.call('vkCreateDevice', f.u32(out), f.put(VkDeviceCreateInfo, {
+    assert.equal(await f.call('vkCreateDevice', f.u32(out), f.put(f.structs.VkDeviceCreateInfo, {
         queueCreateInfoCount: 1,
-        pQueueCreateInfos: f.put(VkDeviceQueueCreateInfo, {
+        pQueueCreateInfos: f.put(f.structs.VkDeviceQueueCreateInfo, {
             queueCount: 1, pQueuePriorities: f.u32s([0x3f800000]),
         }),
     }), 0, out), VkResult.SUCCESS);

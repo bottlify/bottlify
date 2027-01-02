@@ -22,7 +22,8 @@ import {
     VkMemoryHeapFlagBits, VkMemoryPropertyFlagBits, VkPresentModeKHR, VkQueueFlagBits, VkResult,
     GPU_FORMAT,
 } from './constants.js';
-import { VkPhysicalDeviceLimits } from './structs.js';
+import { structsAt } from './structs.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * @typedef {Object} Surface
@@ -102,12 +103,13 @@ import { VkPhysicalDeviceLimits } from './structs.js';
  */
 export function enumerate(context, pCount, pArray, items, stride, write){
     const { guest } = context;
+    const array = wholeAddress(pArray);
     if (pCount === 0)
     {
         context.diverge('an enumeration was asked to write its count through a null pointer');
         return VkResult.ERROR_INITIALIZATION_FAILED;
     }
-    if (pArray === 0)
+    if (array === 0)
     {
         guest.set32(pCount, items.length);
         return VkResult.SUCCESS;
@@ -116,7 +118,7 @@ export function enumerate(context, pCount, pArray, items, stride, write){
     const count = Math.min(room, items.length);
     for (let index = 0; index < count; index++)
     {
-        write(pArray + index * stride, items[index]);
+        write(array + index * stride, items[index]);
     }
     guest.set32(pCount, count);
     return count < items.length ? VkResult.INCOMPLETE : VkResult.SUCCESS;
@@ -248,6 +250,9 @@ const LIMITS_U64 = new Set([
     'nonCoherentAtomSize',
 ]);
 
+/** The limit that is a `size_t`. */
+const LIMITS_SIZE = new Set(['minMemoryMapAlignment']);
+
 /** The limits that are floats. */
 const LIMITS_F32 = new Set([
     'maxSamplerLodBias', 'maxSamplerAnisotropy', 'viewportBoundsRange', 'minInterpolationOffset',
@@ -261,6 +266,7 @@ const LIMITS_F32 = new Set([
  * @param {import('../../../system/port.js').Port} guest @param {number} address
  */
 export function writeLimits(guest, address){
+    const { VkPhysicalDeviceLimits } = structsAt(guest.pointerSize);
     for (const [name, offset] of Object.entries(VkPhysicalDeviceLimits))
     {
         if (name === 'SIZE')
@@ -273,6 +279,10 @@ export function writeLimits(guest, address){
             if (LIMITS_U64.has(name))
             {
                 guest.set64(address + offset + index * 8, each);
+            }
+            else if (LIMITS_SIZE.has(name))
+            {
+                guest.setPtr(address + offset, each);
             }
             else if (LIMITS_F32.has(name))
             {

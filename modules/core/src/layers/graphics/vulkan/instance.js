@@ -19,13 +19,10 @@ import {
     versionMajor, versionMinor,
 } from './constants.js';
 import {
-    PHYSICAL_DEVICE_FEATURES, VkApplicationInfo, VkDeviceCreateInfo, VkDeviceQueueCreateInfo,
-    VkExtensionProperties, VkExtent3D, VkFormatProperties, VkInstanceCreateInfo, VkLayerProperties,
-    VkMemoryHeap, VkMemoryType, VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
-    VkPhysicalDeviceSparseProperties, VkQueueFamilyProperties, VkSurfaceCapabilitiesKHR,
-    VkSurfaceFormatKHR, VkWin32SurfaceCreateInfoKHR, readStringArray, joinU64, writeExtent2D,
-    writeFixedString,
+    PHYSICAL_DEVICE_FEATURES, readStringArray, joinU64, writeExtent2D, writeFixedString,
+    structsAt,
 } from './structs.js';
+import { wholeAddress } from '../../../system/address.js';
 import { COMMANDS } from './commands.js';
 import { createDevice } from './device.js';
 import {
@@ -54,6 +51,13 @@ import {
  */
 export function createInstanceCommands(context){
     const { guest, handles } = context;
+    const {
+        VkApplicationInfo, VkDeviceCreateInfo, VkDeviceQueueCreateInfo, VkExtensionProperties,
+        VkExtent3D, VkFormatProperties, VkInstanceCreateInfo, VkLayerProperties, VkMemoryHeap,
+        VkMemoryType, VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
+        VkPhysicalDeviceSparseProperties, VkQueueFamilyProperties, VkSurfaceCapabilitiesKHR,
+        VkSurfaceFormatKHR, VkWin32SurfaceCreateInfoKHR,
+    } = structsAt(guest.pointerSize);
     const features = supportedFeatures(context.compressedTextures);
 
     /**
@@ -123,22 +127,22 @@ export function createInstanceCommands(context){
          *     VkInstance*)
          */
         vkCreateInstance: (/** @type {number[]} */ [pCreateInfo, , pInstance])=>{
-            const info = pCreateInfo >>> 0;
+            const info = wholeAddress(pCreateInfo);
             const layers = readStringArray(guest,
                 guest.u32(info + VkInstanceCreateInfo.enabledLayerCount),
-                guest.u32(info + VkInstanceCreateInfo.ppEnabledLayerNames));
+                guest.ptr(info + VkInstanceCreateInfo.ppEnabledLayerNames));
             if (layers.length > 0)
             {
                 return VkResult.ERROR_LAYER_NOT_PRESENT;
             }
             const extensions = readStringArray(guest,
                 guest.u32(info + VkInstanceCreateInfo.enabledExtensionCount),
-                guest.u32(info + VkInstanceCreateInfo.ppEnabledExtensionNames));
+                guest.ptr(info + VkInstanceCreateInfo.ppEnabledExtensionNames));
             if (extensions.some(name=>!(name in INSTANCE_EXTENSIONS)))
             {
                 return VkResult.ERROR_EXTENSION_NOT_PRESENT;
             }
-            const application = guest.u32(info + VkInstanceCreateInfo.pApplicationInfo);
+            const application = guest.ptr(info + VkInstanceCreateInfo.pApplicationInfo);
             let applicationName = '';
             if (application !== 0)
             {
@@ -165,7 +169,7 @@ export function createInstanceCommands(context){
             const handle = handles.mintDispatchable(instance);
             instance.physicalDevice = handles.mintDispatchable(
                 /** @type {PhysicalDevice} */ ({ kind: 'physicalDevice', instance: handle }));
-            guest.set32(pInstance >>> 0, handle);
+            guest.setPtr(wholeAddress(pInstance), handle);
             return VkResult.SUCCESS;
         },
 
@@ -192,14 +196,14 @@ export function createInstanceCommands(context){
          * layers -- so the answer is the error, not an empty list.
          */
         vkEnumerateInstanceExtensionProperties: (/** @type {number[]} */ [pLayerName, pCount,
-            pProperties])=>((pLayerName >>> 0) !== 0
+            pProperties])=>(wholeAddress(pLayerName) !== 0
             ? VkResult.ERROR_LAYER_NOT_PRESENT
-            : enumerate(context, pCount >>> 0, pProperties >>> 0,
+            : enumerate(context, pCount, pProperties,
                 extensionList(INSTANCE_EXTENSIONS), VkExtensionProperties.SIZE, writeExtension)),
 
         /** VkResult vkEnumerateInstanceLayerProperties(uint32_t*, VkLayerProperties*) */
         vkEnumerateInstanceLayerProperties: (/** @type {number[]} */ [pCount, pProperties])=>
-            enumerate(context, pCount >>> 0, pProperties >>> 0, [], VkLayerProperties.SIZE,
+            enumerate(context, pCount, pProperties, [], VkLayerProperties.SIZE,
                 ()=>{}),
 
         /** VkResult vkEnumeratePhysicalDevices(VkInstance, uint32_t*, VkPhysicalDevice*) */
@@ -209,8 +213,9 @@ export function createInstanceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            return enumerate(context, pCount >>> 0, pDevices >>> 0, [instance.physicalDevice], 4,
-                (address, device)=>guest.set32(address, device));
+            return enumerate(context, pCount, pDevices, [instance.physicalDevice],
+                guest.pointerSize,
+                (address, device)=>guest.setPtr(address, device));
         },
 
         /** void vkGetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties*) */
@@ -219,7 +224,7 @@ export function createInstanceCommands(context){
             {
                 return 0;
             }
-            const at = pProperties >>> 0;
+            const at = wholeAddress(pProperties);
             const P = VkPhysicalDeviceProperties;
             guest.set32(at + P.apiVersion, VK_API_VERSION_1_0);
             guest.set32(at + P.driverVersion, 1);
@@ -244,7 +249,7 @@ export function createInstanceCommands(context){
                 return 0;
             }
             PHYSICAL_DEVICE_FEATURES.forEach((name, index)=>guest.set32(
-                (pFeatures >>> 0) + index * 4, features.has(name) ? VK_TRUE : VK_FALSE));
+                wholeAddress(pFeatures) + index * 4, features.has(name) ? VK_TRUE : VK_FALSE));
             return 0;
         },
 
@@ -260,7 +265,7 @@ export function createInstanceCommands(context){
             {
                 return 0;
             }
-            enumerate(context, pCount >>> 0, pProperties >>> 0, [QUEUE_FAMILY],
+            enumerate(context, pCount, pProperties, [QUEUE_FAMILY],
                 VkQueueFamilyProperties.SIZE, (address, family)=>{
                     const Q = VkQueueFamilyProperties;
                     guest.set32(address + Q.queueFlags, family.queueFlags);
@@ -286,7 +291,7 @@ export function createInstanceCommands(context){
             {
                 return 0;
             }
-            const at = pProperties >>> 0;
+            const at = wholeAddress(pProperties);
             const M = VkPhysicalDeviceMemoryProperties;
             guest.fill(at, 0, M.SIZE);
             guest.set32(at + M.memoryTypeCount, MEMORY.types.length);
@@ -312,7 +317,7 @@ export function createInstanceCommands(context){
                 return 0;
             }
             const found = formatFeatures(format >>> 0);
-            const at = pProperties >>> 0;
+            const at = wholeAddress(pProperties);
             guest.set32(at + VkFormatProperties.linearTilingFeatures, found.linear);
             guest.set32(at + VkFormatProperties.optimalTilingFeatures, found.optimal);
             guest.set32(at + VkFormatProperties.bufferFeatures, found.buffer);
@@ -329,11 +334,11 @@ export function createInstanceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            if ((pLayerName >>> 0) !== 0)
+            if (wholeAddress(pLayerName) !== 0)
             {
                 return VkResult.ERROR_LAYER_NOT_PRESENT;
             }
-            return enumerate(context, pCount >>> 0, pProperties >>> 0,
+            return enumerate(context, pCount, pProperties,
                 extensionList(DEVICE_EXTENSIONS), VkExtensionProperties.SIZE, writeExtension);
         },
 
@@ -344,7 +349,7 @@ export function createInstanceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            return enumerate(context, pCount >>> 0, pProperties >>> 0, [],
+            return enumerate(context, pCount, pProperties, [],
                 VkLayerProperties.SIZE, ()=>{});
         },
 
@@ -358,22 +363,22 @@ export function createInstanceCommands(context){
             {
                 return VkResult.ERROR_INITIALIZATION_FAILED;
             }
-            const info = pCreateInfo >>> 0;
+            const info = wholeAddress(pCreateInfo);
             const D = VkDeviceCreateInfo;
             const layers = readStringArray(guest, guest.u32(info + D.enabledLayerCount),
-                guest.u32(info + D.ppEnabledLayerNames));
+                guest.ptr(info + D.ppEnabledLayerNames));
             if (layers.length > 0)
             {
                 return VkResult.ERROR_LAYER_NOT_PRESENT;
             }
             const extensions = readStringArray(guest,
                 guest.u32(info + D.enabledExtensionCount),
-                guest.u32(info + D.ppEnabledExtensionNames));
+                guest.ptr(info + D.ppEnabledExtensionNames));
             if (extensions.some(name=>!(name in DEVICE_EXTENSIONS)))
             {
                 return VkResult.ERROR_EXTENSION_NOT_PRESENT;
             }
-            const missing = missingFeatures(guest.u32(info + D.pEnabledFeatures));
+            const missing = missingFeatures(guest.ptr(info + D.pEnabledFeatures));
             if (missing.length > 0)
             {
                 context.diverge(`vkCreateDevice refused features this device lacks: `
@@ -381,7 +386,7 @@ export function createInstanceCommands(context){
                 return VkResult.ERROR_FEATURE_NOT_PRESENT;
             }
             const queueCount = guest.u32(info + D.queueCreateInfoCount);
-            const queueInfos = guest.u32(info + D.pQueueCreateInfos);
+            const queueInfos = guest.ptr(info + D.pQueueCreateInfos);
             for (let index = 0; index < queueCount; index++)
             {
                 const each = queueInfos + index * VkDeviceQueueCreateInfo.SIZE;
@@ -399,7 +404,7 @@ export function createInstanceCommands(context){
                     physicalDevice: handle >>> 0,
                     extensions: new Set(extensions),
                 });
-                guest.set32(pDevice >>> 0, device.handle);
+                guest.setPtr(wholeAddress(pDevice), device.handle);
                 return VkResult.SUCCESS;
             };
             // A run has a GPU device on this thread only once a program asks for one here.
@@ -429,9 +434,9 @@ export function createInstanceCommands(context){
             const surface = handles.mint(/** @type {Surface} */ ({
                 kind: 'surface',
                 instance: handle >>> 0,
-                hwnd: guest.u32((pCreateInfo >>> 0) + VkWin32SurfaceCreateInfoKHR.hwnd),
+                hwnd: guest.u32(wholeAddress(pCreateInfo) + VkWin32SurfaceCreateInfoKHR.hwnd),
             }));
-            guest.set64(pSurface >>> 0, surface);
+            guest.set64(wholeAddress(pSurface), surface);
             return VkResult.SUCCESS;
         },
 
@@ -463,7 +468,7 @@ export function createInstanceCommands(context){
             {
                 return VkResult.ERROR_SURFACE_LOST_KHR;
             }
-            guest.set32(pSupported >>> 0, family === 0 ? VK_TRUE : VK_FALSE);
+            guest.set32(wholeAddress(pSupported), family === 0 ? VK_TRUE : VK_FALSE);
             return VkResult.SUCCESS;
         },
 
@@ -482,7 +487,7 @@ export function createInstanceCommands(context){
             {
                 return VkResult.ERROR_SURFACE_LOST_KHR;
             }
-            const at = pCapabilities >>> 0;
+            const at = wholeAddress(pCapabilities);
             const C = VkSurfaceCapabilitiesKHR;
             const screen = context.screen();
             guest.set32(at + C.minImageCount, 2);
@@ -512,7 +517,7 @@ export function createInstanceCommands(context){
             {
                 return VkResult.ERROR_SURFACE_LOST_KHR;
             }
-            return enumerate(context, pCount >>> 0, pFormats >>> 0, SURFACE_FORMATS,
+            return enumerate(context, pCount, pFormats, SURFACE_FORMATS,
                 VkSurfaceFormatKHR.SIZE, (address, each)=>{
                     guest.set32(address + VkSurfaceFormatKHR.format, each.format);
                     guest.set32(address + VkSurfaceFormatKHR.colorSpace, each.colorSpace);
@@ -530,7 +535,7 @@ export function createInstanceCommands(context){
             {
                 return VkResult.ERROR_SURFACE_LOST_KHR;
             }
-            return enumerate(context, pCount >>> 0, pModes >>> 0, PRESENT_MODES, 4,
+            return enumerate(context, pCount, pModes, PRESENT_MODES, 4,
                 (address, mode)=>guest.set32(address, mode));
         },
     };
