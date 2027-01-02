@@ -384,6 +384,8 @@ const EMITTED = {
     326: 'f870ea46d02544e5',
     // A product, or a sum, of singles that a sum takes next is not tested by itself.
     327: 'e1a97a900adbcf24',
+    // A long mode's loop is tested once for its turns whatever a count beside its streams does.
+    328: '20d9ee24edef0b9e',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

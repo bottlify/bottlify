@@ -142,8 +142,8 @@ export function createMemoryModule(){
              *          reader: DwordReader | null,
              *          writers: import('./internal/writers.js').WriterAccount | null,
              *          holds: ReturnType<typeof createPageHolds> | null,
-             *          pinnedRuns: { held: number, bytes: number, apart: number,
-             *              refused: number } | null,
+             *          pinnedRuns: { apart: number, refused: number,
+             *              by: Record<string, { held: number, bytes: number }> } | null,
              *          disposed: boolean }}
              */
             const state = {
@@ -301,7 +301,15 @@ export function createMemoryModule(){
                 return start;
             };
             /** What `pinnedRuns` answers. */
-            const pinnedRuns = { held: 0, bytes: 0, apart: 0, refused: 0 };
+            const pinnedRuns = { apart: 0, refused: 0,
+                by: /** @type {Record<string, { held: number, bytes: number }>} */ ({}) };
+            /** @param {string} by @param {number} held @param {number} bytes */
+            const countPinned = (by, held, bytes)=>{
+                // cold: as a ring or a table is made or let go.
+                const its = pinnedRuns.by[by] ??= { held: 0, bytes: 0 };
+                its.held += held;
+                its.bytes += bytes;
+            };
             state.pinnedRuns = pinnedRuns;
             /**
              * A compare-exchange can store on the first attempt. Settle
@@ -919,8 +927,9 @@ export function createMemoryModule(){
                  * or cannot be pinned.
                  *
                  * @param {number} address @param {number} length
+                 * @param {string} by  who keeps it, as the report names them
                  */
-                pinnedRun: (address, length)=>{
+                pinnedRun: (address, length, by)=>{
                     const whole = wholeAddress(address);
                     live() && state.regions.meet(whole, length);
                     // Pinned first: bringing a frame back may put it elsewhere.
@@ -936,18 +945,17 @@ export function createMemoryModule(){
                         pinnedRuns.apart++;
                         return -1;
                     }
-                    pinnedRuns.held++;
-                    pinnedRuns.bytes += length;
+                    countPinned(by, 1, length);
                     return at;
                 },
                 /** Lets go of a run `pinnedRun` placed. @param {number} address
-                 * @param {number} length */
-                unpinRun: (address, length)=>{
-                    pinnedRuns.held--;
-                    pinnedRuns.bytes -= length;
+                 * @param {number} length @param {string} by  as `pinnedRun` was told */
+                unpinRun: (address, length, by)=>{
+                    countPinned(by, -1, -length);
                     cpu.unpinRun(wholeAddress(address), wholeAddress(address) + length);
                 },
-                /** The runs held in place now, their bytes, and how often one was refused and why. */
+                /** The runs held in place now and their bytes, by who keeps them, and how often one
+                 * was refused and why. */
                 pinnedRuns: ()=>({ ...pinnedRuns }),
                 /**
                  * Lend one writable, unbroken range of this run's RAM. Pin

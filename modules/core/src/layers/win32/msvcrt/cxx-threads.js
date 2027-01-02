@@ -38,8 +38,9 @@ const KERNEL32 = {
     EXIT_CODE: 'GetExitCodeThread', CLOSE: 'CloseHandle',
 };
 
+/** @typedef {Parameters<typeof import('../after-wait.js').afterWait>[0] & CxxThreadParts} CxxThreadHost */
 /**
- * @typedef {Object} CxxThreadHost
+ * @typedef {Object} CxxThreadParts
  * @property {import('../common/guest.js').Guest} guest
  * @property {() => Record<string, any>} kernel32  Its table.
  * @property {(name: string) => number} kernel32Address  Where an export of it is.

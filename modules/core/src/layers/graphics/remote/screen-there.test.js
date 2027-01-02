@@ -84,6 +84,7 @@ async function arm(there, timed = false){
     let now = 1000;
     /** @type {{ at: number, then: () => void }[]} */
     const later = [];
+    let busy = false;
     /** The frames the run's clock was told of. */
     let ticks = 0;
     /** Where the first process is told which of its pictures was taken. */
@@ -145,20 +146,20 @@ async function arm(there, timed = false){
         lost: played?.lost, overwriting: played?.overwriting,
         played,
         ticks: ()=>ticks,
+        /** Whether the thread is too busy for what waits. @param {boolean} so */
+        late: so=>{
+            busy = so;
+        },
         /** How many things wait for their time. */
         waits: ()=>later.length,
         /** Time passes, and what waited for it is done. @param {number} ms */
         pass(ms){
             const until = now + ms;
-            for (;;)
+            const first = ()=>(busy ? undefined : later.sort((a, b)=>a.at - b.at)[0]);
+            while ((first()?.at ?? Infinity) <= until)
             {
-                const next = later.sort((a, b)=>a.at - b.at)[0];
-                if (!next || next.at > until)
-                {
-                    break;
-                }
-                later.shift();
-                now = next.at;
+                const next = /** @type {typeof later[0]} */ (later.shift());
+                now = Math.max(now, next.at);
                 next.then();
             }
             now = until;
@@ -763,6 +764,28 @@ test('the last frame before a pause is shown, and the first after it at once', a
     }
 });
 
+test('a frame that waits for a timer that is late is not waited for by those after it', async()=>{
+    const on = await arm(true, true);
+    const { gpu, pass, answers, late } = on;
+    answers.refreshes(REFRESH);
+    // Some come together, as after a stall: the last of them waits.
+    await presents(on, 200, 30, 1);
+    late(true);
+    let stood = 0;
+    for (let value = 31; value < 60; value++)
+    {
+        // A little slower than the display, and the thread too busy for its timers.
+        ended(on, filled(gpu, value, 1), value);
+        await Promise.resolve();
+        stood = shownIn(gpu) === String(value) ? 0 : stood + 1;
+        assert.ok(stood <= 1, `${stood} frames came and the canvas stood, at ${value}`);
+        pass(17);
+    }
+    late(false);
+    pass(0);
+    assert.equal(shownIn(gpu), '59');
+});
+
 test('before the page has measured its display every frame is shown', async()=>{
     const on = await arm(true, true);
     await presents(on, 500, 50, 1, value=>assert.equal(shownIn(on.gpu), String(value)));
@@ -846,3 +869,27 @@ test('a window of another process, a veil or another size keeps a frame\'s own c
         assert.equal(figures().within, 0, how);
     }
 });
+
+test('a report says what the canvas was given, and the longest it stood with a frame to show',
+    async()=>{
+        const on = await arm(true, true);
+        on.answers.refreshes(REFRESH);
+        await presents(on, 181, 400, 1);
+        const said = /** @type {any} */ (on.presenter.diagnostics()).canvas;
+        const { shown, within, unseen } = on.figures();
+        // As it was up to a second ago.
+        assert.ok(said.shown > 60 && said.shown <= shown && said.within <= within);
+        assert.ok(said.unseen > 120 && said.unseen <= unseen);
+        assert.ok(said.stoodMs > 5 && said.stoodMs <= REFRESH, `${said.stoodMs} ms`);
+        assert.deepEqual([said.stoodLong, said.refreshMs], [0, REFRESH]);
+        // A thread that comes late to its timer, and no frame after: it is seen.
+        on.late(true);
+        ended(on, filled(on.gpu, 1, 1), 1000);
+        await Promise.resolve();
+        on.pass(1500);
+        on.late(false);
+        on.pass(0);
+        await presents(on, 50, 60, 1001);
+        const after = /** @type {any} */ (on.presenter.diagnostics()).canvas;
+        assert.deepEqual([after.stoodLong, after.stoodMs >= 1500], [1, true]);
+    });

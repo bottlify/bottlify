@@ -6962,6 +6962,60 @@ test('a dispatch reads the texture of its sampler, the one drawn into before it 
     assert.deepEqual(lost, []);
 });
 
+test('a draw through a geometry shader is four passes and a draw by what they counted', async t=>{
+    const { js, gl, lost, fake } = await glslPair(t);
+    const program = (/** @type {any} */ ctx, /** @type {string} */ more = '')=>{
+        const id = ctx.glCreateProgram();
+        for (const [type, source] of [
+            [GL.VERTEX_SHADER, 'void main(){gl_Position=gl_Vertex;}'],
+            [GL.GEOMETRY_SHADER, `#version 150 compatibility
+                layout(lines) in; layout(points, max_vertices = 2) out; void main(){
+                gl_Position = gl_in[1].gl_Position; ${more} EmitVertex(); }`],
+            [GL.FRAGMENT_SHADER, 'void main(){gl_FragColor=vec4(1.0);}']])
+        {
+            const shader = ctx.glCreateShader(type);
+            ctx.glShaderSource(shader, [source]);
+            ctx.glCompileShader(shader);
+            ctx.glAttachShader(id, shader);
+        }
+        ctx.glLinkProgram(id);
+        assert.equal(ctx.glGetProgramiv(id, GL.LINK_STATUS)[0], 1, ctx.glGetProgramInfoLog(id));
+        ctx.glUseProgram(id);
+    };
+    const draws = (/** @type {any} */ ctx, /** @type {number} */ mode, count = 4)=>{
+        ctx.glBegin(mode);
+        for (let k = 0; k < count; k++) ctx.glVertex2f(k / 4, k / 4);
+        const begun = ctx.glGetError();
+        begun || ctx.glEnd();
+        return begun;
+    };
+    for (const ctx of [js, gl])
+    {
+        program(ctx);
+        // It takes lines: a mode of another primitive is refused.
+        assert.equal(draws(ctx, GL.TRIANGLES), GL.INVALID_OPERATION);
+        assert.equal(draws(ctx, GL.POINTS), GL.INVALID_OPERATION);
+    }
+    const before = fake.count('dispatchWorkgroups');
+    for (const [mode, count] of [[GL.LINES, 4], [GL.LINE_STRIP, 4], [GL.LINE_LOOP, 3]])
+    {
+        assert.equal(draws(gl, mode, count), 0);
+    }
+    gl.glFinish();
+    assert.equal(fake.count('dispatchWorkgroups'), before + 3 * 4);
+    assert.equal(fake.count('drawIndexedIndirect'), 3);
+    // One vertex makes no line, and nothing is run for it.
+    draws(gl, GL.LINES, 1);
+    gl.glFinish();
+    assert.equal(fake.count('dispatchWorkgroups'), before + 3 * 4);
+    assert.deepEqual(lost, []);
+    program(gl, 'gl_Layer = 1;');
+    draws(gl, GL.LINES);
+    gl.glFinish();
+    assert.match(lost.join(), /chooses a layer or a viewport/);
+    assert.equal(fake.count('drawIndexedIndirect'), 3);
+});
+
 test('pixels are copied as with no program where the one in use has uniforms and writes a buffer',
     async t=>{
         /** What its pipelines bind: each group's places, and the bytes of uniforms. */

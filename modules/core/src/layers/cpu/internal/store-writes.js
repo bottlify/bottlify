@@ -6,6 +6,7 @@
 
 import { LinkRecordRefused } from '@bottlify/cellar';
 import { ownedBytes } from '../../../system/port.js';
+import { readWaited } from '../../../system/waited.js';
 
 /**
  * A decoded private array belongs to the handler. Shared bytes can be reused
@@ -70,17 +71,17 @@ export function reportingWrites(send, failed){
 }
 
 /**
- * Sends what is worth keeping and nobody waits for. A full arena refuses a large record before it
- * leaves: that is passed over, said once, and the executor runs on.
- * @param {(body: Uint8Array) => void} send @param {(detail: string) => void} said
- * @returns {(body: Uint8Array) => boolean} whether it went
+ * Sends what is worth keeping and nobody waits for, piece after piece. A full arena refuses a
+ * record before it leaves: that is passed over, said once, and the executor runs on.
+ * @param {(body: Uint8Array, n: number) => void} send @param {(detail: string) => void} said
+ * @returns {(body: Uint8Array, n: number) => boolean} whether it went
  */
 export function sentIfRoom(send, said){
     let told = false;
-    return body=>{
+    return (body, n)=>{
         try
         {
-            send(body);
+            send(body, n);
             return true;
         }
         catch (e){
@@ -94,4 +95,24 @@ export function sentIfRoom(send, said){
             return false;
         }
     };
+}
+
+/** The name of a piece of a list kept in pieces. @param {string} name @param {number} n */
+export const pieceOf = (name, n)=>`${name}/${n}`;
+
+/**
+ * The pieces of a list in their order, to the first that is not there or says none follows.
+ * @param {Parameters<typeof readWaited>[0]} space @param {string} name
+ * @param {(body: Uint8Array) => boolean} take  whether another follows
+ * @returns {number} how many there were
+ */
+export function readPieces(space, name, take){
+    for (let n = 0; ; n++)
+    {
+        const follows = readWaited(space, pieceOf(name, n), take);
+        if (follows !== true)
+        {
+            return follows === undefined ? n : n + 1;
+        }
+    }
 }

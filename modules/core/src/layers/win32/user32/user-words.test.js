@@ -67,11 +67,11 @@ test('with them on, or one of them, those asked for are in the guest and no othe
     const all = told(true);
     assert.ok(all.written > 0 && all.bound.every(({ guest })=>guest !== undefined));
     const given = told(undefined);
-    assert.deepEqual(given.bound.map(({ guest })=>guest !== undefined),
-        NAMES.map(name=>name !== 'PeekMessage'), 'and with nothing said');
-    assert.equal(given.queue, 0xa5a5a5a5, 'a queue nobody asks of in the guest is not told of');
-    assert.notEqual(all.queue, given.queue);
+    assert.ok(given.bound.every(({ guest })=>guest !== undefined), 'and with nothing said');
+    assert.equal(given.queue, all.queue);
     const one = told(['ShowCursor']);
+    assert.equal(one.queue, 0xa5a5a5a5, 'a queue nobody asks of in the guest is not told of');
+    assert.notEqual(all.queue, one.queue);
     assert.deepEqual(one.bound.map(({ guest })=>guest !== undefined),
         NAMES.map(name=>name === 'ShowCursor'));
 });

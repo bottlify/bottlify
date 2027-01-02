@@ -27,6 +27,7 @@ import { PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE }
     from './process-target.js';
 import { VIRTUAL_READ, VIRTUAL_WRITE, askChild } from './cross-process.js';
 import { sizeOf, wholeAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 const STATUS_SUCCESS = 0;
 const STATUS_PARTIAL_COPY = 0x8000000d;
@@ -125,6 +126,8 @@ export function isGuard(pageState, address){
 
 /**
  * @typedef {Object} ProcessMemoryHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(address: number, source: number, length: number) => boolean} [patchMemory]  A write
  *           through the memory layer's own protection (`writeThroughProtection`).
@@ -142,6 +145,7 @@ export function isGuard(pageState, address){
  * @param {ProcessMemoryHost} host
  */
 export function createProcessMemory(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     /**
      * A count out: a SIZE_T, eight bytes in a 64-bit process. Written as a
@@ -376,8 +380,7 @@ export function createProcessMemory(host){
             }
             return code === ERROR_SUCCESS ? 1 : 0;
         };
-        return typeof status === 'number' ? settle(status >>> 0)
-            : status.then(value=>settle(value >>> 0));
+        return andThen(status, value=>settle(value >>> 0));
     };
 
     return {

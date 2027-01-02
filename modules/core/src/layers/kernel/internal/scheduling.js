@@ -12,6 +12,7 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
+import { createAmong } from './among.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { createRustDeadlines } from './rust-deadlines.js';
 import {
@@ -26,6 +27,11 @@ import { UPTIME_MS } from '../../../system/guest-time.js';
 export const [CLEAR, HELD, BEGAN, FROM, TO, ASKED] = [0, 1, 2, 3, 4, 5];
 /** How far off, in guest ms, the soonest deadline must be for a turn to be a solo one. */
 const SOLO_CLEAR_MS = 16;
+/** @type {any[]} */
+const NONE = [];
+/** Of a process of one executor. */
+const ALONE = Object.freeze({ open: ()=>NONE, processors: ()=>1, canOpen: ()=>false, wall: ()=>0,
+    byNeed: false });
 /** Places given by the run together. */
 const TOGETHER = 32;
 /** A state's number in a place, and the three fields `changed` is told of. */
@@ -73,6 +79,7 @@ const flagged = flag=>({ configurable: true, enumerable: true, // cold: once a f
 const SEATED = { rejoined: flagged(FLAG.REJOINED), hostContinues: flagged(FLAG.CONTINUES),
     away: flagged(FLAG.AWAY), gaveTurn: flagged(FLAG.GAVE_TURN),
     takesTurn: flagged(FLAG.TAKES_TURN), boosted: flagged(FLAG.BOOSTED),
+    ranHere: flagged(FLAG.RAN_HERE), crossSeen: flagged(FLAG.CROSS_SEEN),
     boosts: { configurable: true, enumerable: true,
         /** @this {any} */
         get(){ return this.seat.get(PLACE.BOOSTS); } } };
@@ -82,11 +89,12 @@ const SEATED = { rejoined: flagged(FLAG.REJOINED), hostContinues: flagged(FLAG.C
  *     numbers: (thread: any) => Float64Array, columns: Record<string, number>,
  *     clock: Float64Array, starvation: number,
  *     quantum: number, soloQuantum: number, turnMs: number, quantumMs: number, leadMs: number,
- *     boostMs: number }} how  the numbers of a thread's row, where each is in it, and the
- *     guest's time; the rest as the scheduler's options say
+ *     boostMs: number, executors?: import('./among.js').Executors }} how  the numbers of a
+ *     thread's row, where each is in it, and the guest's time; the rest as the scheduler's
+ *     options say
  */
 export function createScheduling({ run, numbers, columns, clock, starvation, quantum, soloQuantum,
-    turnMs, quantumMs, leadMs, boostMs })
+    turnMs, quantumMs, leadMs, boostMs, executors = ALONE })
 {
     for (const [name, at] of Object.entries(ROW))
     {
@@ -163,6 +171,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
     /** @param {any} thread */
     const leaves = thread=>{
         const { seat } = thread;
+        among.leaves(seat.place);
         seat.words = seat.words.slice(seat.at, seat.at + PLACE.WORDS); // cold: as it ends.
         seat.at = 0;
         seat.place = 0;
@@ -182,6 +191,8 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             }
         }
     };
+    const among = createAmong({ executors, kernel: ()=>kernel, placed, head, clock, numbers,
+        threadAt, release });
     /** @param {any} thread @param {number} field @param {number} value */
     const tell = (thread, field, value)=>{
         read = false;
@@ -321,6 +332,12 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
         state: thread=>STATE_OF[thread.seat.get(PLACE.STATE)],
         /** Whether a host call holds it. @param {any} thread */
         isHeld: thread=>thread.seat.has(FLAG.HELD),
+        /** The other executor its slice is out on, 0 for none. @param {any} thread */
+        on: thread=>thread.seat.get(PLACE.ON),
+        /** @param {any} thread @param {number} index */
+        puts(thread, index){
+            thread.seat.words[thread.seat.at + PLACE.ON] = index;
+        },
         /** The processors it may run on; undefined, every one. @param {any} thread
          * @returns {number | undefined} */
         mask: thread=>(thread.seat.live && thread.seat.has(FLAG.MASKED)
@@ -352,6 +369,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             placements.forEach(at=>run.give(at));
             waits.dispose();
             timers.dispose();
+            among.close();
             placements.length = 0;
         },
     };
@@ -515,7 +533,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             }
         },
     };
-    return { queue, choice, slices, waits, timers };
+    return { queue, choice, slices, waits, timers, among };
 }
 
 /** @typedef {ReturnType<typeof createScheduling>} Scheduling */

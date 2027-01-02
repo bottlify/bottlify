@@ -1148,15 +1148,16 @@ test('a run of frames is pinned before its place is told, and left unpinned wher
     {
         memory.register({ name: 'rings', base: 0x10000, size: 0x30000, kind: 'thunk-data',
             access: 'rw' });
-        assert.equal(memory.pinnedRun(0x11000, 0x18000), 0x11000, 'where the pin left it');
-        assert.equal(memory.pinnedRun(0x21000, 0x18000), -1, 'two frames apart');
+        assert.equal(memory.pinnedRun(0x11000, 0x18000, 'rings'), 0x11000, 'where the pin left it');
+        assert.equal(memory.pinnedRun(0x21000, 0x18000, 'rings'), -1, 'two frames apart');
         refuses = true;
-        assert.equal(memory.pinnedRun(0x11000, 0x18000), -1, 'no room to hold it');
-        assert.deepEqual(memory.pinnedRuns(), { held: 1, bytes: 0x18000, apart: 1, refused: 1 });
-        memory.unpinRun(0x11000, 0x18000);
+        assert.equal(memory.pinnedRun(0x11000, 0x18000, 'rings'), -1, 'no room to hold it');
+        assert.deepEqual(memory.pinnedRuns(), { apart: 1, refused: 1,
+            by: { rings: { held: 1, bytes: 0x18000 } } });
+        memory.unpinRun(0x11000, 0x18000, 'rings');
         assert.deepEqual(seen, ['pin 11000-29000', 'pin 21000-39000', 'unpin 21000-39000',
             'pin 11000-29000', 'unpin 11000-29000']);
-        assert.deepEqual([memory.pinnedRuns().held, memory.pinnedRuns().bytes], [0, 0]);
+        assert.deepEqual(memory.pinnedRuns().by, { rings: { held: 0, bytes: 0 } });
     }
     finally
     {

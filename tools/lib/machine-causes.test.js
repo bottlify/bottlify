@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { causesOf } from './machine-causes.mjs';
 
-const WHERE = { state: new Set([0, 8, 0x18, 0x130, 0x300]), flags: 0x10000, end: 0xffc };
+const WHERE = { state: new Set([0, 8, 0x18, 0x130, 0x300]), flags: 0x10000, end: 0xffc,
+    frames: 0x620000 };
 /** @param {[string, string][]} told  each instruction and its cause */
 const holds = told=>assert.deepEqual(causesOf(told.map(([code])=>code), WHERE),
     told.map(([, cause])=>cause));
@@ -49,5 +50,31 @@ test('an access: its address, its looks, and the memory itself', ()=>{
         ['mov rax,rbx', 'registers moved'],
         ['vaddss xmm0,xmm0,xmm1', 'vectors and floats'],
         ['sub rax,0x18', 'arithmetic'],
+    ]);
+});
+
+test('a look for a frame, the way of a marked one, and the delta it gives', ()=>{
+    holds([
+        ['mov r14,rax', 'registers moved'],
+        ['shr r14,0xe', 'look: frame'],
+        ['mov r14d,r14d', 'look: frame'],
+        ['and r14d,0x7fffc', 'look: frame'],
+        ['mov r14d,DWORD PTR [rdi+r14*1+0x620000]', 'look: frame'],
+        ['test r14b,0x3', 'look: frame'],
+        ['je 0x4ec7a0', 'look: frame'],
+    ]);
+    holds([
+        ['mov r9,rax', 'look: marked frame'],
+        ['shl r9d,0x10', 'look: marked frame'],
+        ['cmp r9d,0xfff80000', 'look: marked frame'],
+        ['seta r9b', 'look: marked frame'],
+        ['test r14b,0x1', 'look: marked frame'],
+        ['jne 0x4ec7a0', 'look: marked frame'],
+    ]);
+    holds([
+        ['add r14d,eax', 'frame\'s delta'],
+        ['mov rax,QWORD PTR [rdi+r14*1]', 'guest memory'],
+        ['add rcx,rdx', 'arithmetic'],
+        ['cmp rcx,0xfffffffff', 'compares and branches'],
     ]);
 });

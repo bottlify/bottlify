@@ -17,38 +17,24 @@ import { FNV_OFFSET, fnv1aStep } from '../hash.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PAGE_MASK, PAGE_SHIFT, createPagedWords } from './paged-words.js';
 
-const FORMAT = 0x6b630001;
+const FORMAT = 0x6b630002;
+/** A piece's head: its format, how many rows, whether another follows; then the rows. */
+const ROWS = 1, FOLLOWED = 2, ROWS_AT = 3;
+/** A piece: one record of a megabyte found no room in a full arena, and the whole list went. */
+const PIECE_WORDS = 16 << 10;
 /** A row: where the region begins; its top, the runs it was not met in, how many starts and how
  * many spans; the sum; then the starts and the spans, from and to. */
 const ENTRY = 0, SHAPE = 1, SUM = 2, HEAD = 3;
 const IDLE_SHIFT = 4, STARTS_SHIFT = 8, SPANS_SHIFT = 20;
 /** More blocks or spans than this and the region is not kept. */
 const MOST_PARTS = 0xfff;
-/** What is kept: words, this run's first. */
+/** What is kept in all: words, this run's first. */
 const MOST_WORDS = 256 << 10;
 /** Runs in a row that may not come to a row: the next one may be shorter. */
 const IDLE_RUNS = 2;
 /** How far past the last row the program came to the list is read, how many rows a call looks
  * at, and how often one whose bytes are not there yet is looked at again, and when. */
 const AHEAD = 500, LOOKED_AT = 64, LOOKS = 20, AGAIN_MS = 1000;
-
-/** A row put to a list, where there is room for it still.
- * @param {number[]} words
- * @param {{ sizeAt: (from: number) => number, get: (at: number) => number }} rows
- * @param {number} from
- * @param {number} shape  its second word */
-const take = (words, rows, from, shape)=>{
-    const size = rows.sizeAt(from);
-    if (words.length + size > MOST_WORDS)
-    {
-        return;
-    }
-    words[1]++;
-    for (let i = 0; i < size; i++)
-    {
-        words.push(i === SHAPE ? shape : rows.get(from + i));
-    }
-};
 
 /** @param {object} state  the runtime's state (`state.js`) */
 export function createKnownCode(state){
@@ -178,12 +164,62 @@ export function createKnownCode(state){
         places.clear();
         looks = new Uint8Array(0);
     };
+    /** @param {(body: Uint8Array, n: number) => boolean} send */
+    const sendAll = send=>{
+        changed = false;
+        const words = new Uint32Array(PIECE_WORDS);
+        words[0] = FORMAT;
+        let n = 0, length = ROWS_AT, all = 0;
+        const sent = (/** @type {number} */ followed)=>{
+            words[FOLLOWED] = followed;
+            const body = new Uint8Array(words.buffer, 0, length * 4);
+            changed = !send(body, n++) || changed;
+            length = ROWS_AT;
+            words[ROWS] = 0;
+        };
+        /** @param {ReturnType<typeof createRows>} rows @param {number} from
+         * @param {number} shape  its second word */
+        const take = (rows, from, shape)=>{
+            const size = rows.sizeAt(from);
+            if (all + size > MOST_WORDS)
+            {
+                return;
+            }
+            length + size > PIECE_WORDS && sent(1);
+            for (let i = 0; i < size; i++)
+            {
+                words[length + i] = i === SHAPE ? shape : rows.get(from + i);
+            }
+            words[ROWS]++;
+            length += size;
+            all += size;
+        };
+        for (const from of met.starts)
+        {
+            take(met, from, met.get(from + SHAPE));
+        }
+        for (const from of last.starts)
+        {
+            const shape = last.get(from + SHAPE);
+            const idle = (shape >>> IDLE_SHIFT & 15) + 1;
+            if (!metKeys.has(keyOf(last.get(from + ENTRY), shape & 15)) && idle <= IDLE_RUNS)
+            {
+                take(last, from, shape + (1 << IDLE_SHIFT));
+            }
+        }
+        sent(0);
+    };
 
     return {
-        /** What the last run kept (`kept`); what is no such list is none. @param {Uint8Array} body */
+        /** A piece of what the last run kept (`kept`), the first before the others; what is no such
+         * list is none. @param {Uint8Array} body @returns {boolean} whether another follows it */
         begin(body){
             const words = new Uint32Array(body.slice().buffer, 0, body.length >>> 2);
-            for (let from = 2, k = 0; words[0] === FORMAT && k < words[1]; k++)
+            if (words.length < ROWS_AT || words[0] !== FORMAT)
+            {
+                return false;
+            }
+            for (let from = ROWS_AT, k = 0; k < words[ROWS]; k++)
             {
                 const shape = words[from + SHAPE];
                 const size = HEAD + (shape >>> STARTS_SHIFT & MOST_PARTS)
@@ -192,12 +228,20 @@ export function createKnownCode(state){
                 {
                     break;
                 }
-                last.add(words.subarray(from, from + size));
-                places.set(keyOf(words[from], shape & 15), k);
+                // A piece that found no room is the run's before: its rows may be of others too.
+                const key = keyOf(words[from], shape & 15);
+                if (!places.has(key))
+                {
+                    places.set(key, last.starts.length);
+                    last.add(words.subarray(from, from + size));
+                }
                 from += size;
             }
+            const seen = looks;
             looks = new Uint8Array(last.starts.length);
+            looks.set(seen);
             figures.listed = looks.length;
+            return words[FOLLOWED] === 1;
         },
         /**
          * Asks for what is next on the list, up to `room` of them.
@@ -274,29 +318,17 @@ export function createKnownCode(state){
         heard(tell){
             came = tell;
         },
-        /** What the next run is to begin with, null where nothing came since: this run's, then the
-         * last one's it did not come to. */
-        kept(){
+        /** What the next run is to begin with, where more came since: this run's, then the last
+         * one's it did not come to, in pieces of `PIECE_WORDS` at the most. One that was not taken
+         * is sent again with the next that comes.
+         * @param {(body: Uint8Array, n: number) => boolean} send  the bytes are its own only until
+         *     it returns */
+        kept(send){
             if (!changed)
             {
-                return null;
+                return;
             }
-            changed = false;
-            const words = [FORMAT, 0];
-            for (const from of met.starts)
-            {
-                take(words, met, from, met.get(from + SHAPE));
-            }
-            for (const from of last.starts)
-            {
-                const shape = last.get(from + SHAPE);
-                const idle = (shape >>> IDLE_SHIFT & 15) + 1;
-                if (!metKeys.has(keyOf(last.get(from + ENTRY), shape & 15)) && idle <= IDLE_RUNS)
-                {
-                    take(words, last, from, shape + (1 << IDLE_SHIFT));
-                }
-            }
-            return new Uint8Array(Uint32Array.from(words).buffer);
+            sendAll(send);
         },
         figures: ()=>({ ...figures, met: met.starts.length }),
         /** The runtime ends. */

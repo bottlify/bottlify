@@ -116,9 +116,24 @@ function blockEnd(text, open, pair = '{}'){
  */
 const SAID = /\b(?:sig\s*:|signed\()\s*((?:'(?:[^'\\]|\\.)*'\s*\+?\s*)+)/g;
 
-/** The types that are a pointer to a value of the pointer's width, and those values. */
-const WIDE_OUTS = /^(?:P|LP)(?:HANDLE|SIZE_T|SSIZE_T|(?:DWORD|ULONG|LONG|UINT|INT)_PTR|HKEY|HMODULE)$/;
-const WIDE = /^(?:HANDLE|SIZE_T|SSIZE_T|(?:DWORD|ULONG|LONG|UINT|INT)_PTR|HKEY|HMODULE|size_t)$/;
+/**
+ * The names of a value of the pointer's width that is no address: a size, a pointer-sized
+ * integer, and the handles, whose typedefs no rule of spelling tells from `HRESULT` or `HOSTENT`.
+ */
+const WIDE_NAMES = `(?:${[
+    'S?SIZE_T', '(?:DWORD|ULONG|LONG|UINT|INT)_PTR', '(?:\\w+_)?HANDLE',
+    'H(?:US)?KEY', 'HMODULE', 'HINSTANCE', 'HGLOBAL', 'HLOCAL', 'HRSRC', 'HKL', 'HDPA', 'HDSA',
+    'HWND', 'HICON', 'HCURSOR', 'HBITMAP', 'HRGN', 'HDC', 'HMENU', 'HBRUSH', 'HFONT', 'HPALETTE',
+    'HIMAGELIST', 'HDWP', 'HMONITOR', 'HDESK', 'HWINSTA', 'HTHEME', 'HDROP', 'HDEVINFO',
+    'HINTERNET', 'HCERTSTORE', 'HCERTCHAINENGINE', 'HCRYPT\\w+', 'HCATADMIN', 'HCATINFO',
+    'SQLH(?:ENV|DBC|STMT|DESC|ANDLE)', 'PDH_H(?:QUERY|COUNTER|LOG)', 'HWAVE(?:IN|OUT)?',
+    'HMIDI(?:IN|OUT|STRM)?', 'HMIXER(?:OBJ)?', 'HACM(?:DRIVER|DRIVERID|STREAM|OBJ)',
+].join('|')})`;
+/** The types that are a pointer to one, and those that are one. */
+const WIDE_OUTS = new RegExp(`^(?:P|LP)${WIDE_NAMES}$`);
+const WIDE = new RegExp(`^(?:${WIDE_NAMES}|size_t|uintptr_t|intptr_t)$`);
+/** What such a name says and is not: a table of ntdll's, of its own layout. */
+const NOT_WIDE = /^P?RTL_HANDLE$/;
 
 /**
  * The dwords of a signature's parameters, in the 32-bit layout, through which a value of the
@@ -126,13 +141,14 @@ const WIDE = /^(?:HANDLE|SIZE_T|SSIZE_T|(?:DWORD|ULONG|LONG|UINT|INT)_PTR|HKEY|H
  *
  * @param {string} list
  */
-function wideOuts(list){
+export function wideOuts(list){
     const outs = new Set(outsOf(list));
     paramsOf(list).reduce((word, param)=>{
         const type = param.replace(/\b(IN|OUT|OPTIONAL|const|CONST)\b|_In\w*_|_Out\w*_/g, ' ').trim();
         const named = type.split(/[\s*]+/)[0];
         const stars = (type.match(/\*/g) ?? []).length;
-        if (stars === 0 && WIDE_OUTS.test(named) || stars === 1 && WIDE.test(named))
+        if (!NOT_WIDE.test(named)
+            && (stars === 0 && WIDE_OUTS.test(named) || stars === 1 && WIDE.test(named)))
         {
             outs.add(word);
         }
@@ -234,7 +250,7 @@ const writtenBy = name=>String.raw`\(\s*(?:wholeAddress\(\s*)?${name.replace(/[$
  *
  * @param {string} text
  */
-function dwordHelpers(text){
+export function dwordHelpers(text){
     /** @type {Map<string, number[]>} */
     const found = new Map();
     for (const match of text.matchAll(/\bconst ([\w$]+)\s*=\s*(?:async\s*)?(?=\()/g))
@@ -265,6 +281,35 @@ function dwordHelpers(text){
     return found;
 }
 
+
+/**
+ * A dword's writes in one handler through the arguments at the places `outs`, by itself or
+ * through a helper it hands one to.
+ *
+ * @param {string} segment  the handler's text @param {number[]} outs
+ * @param {Map<string, number[]>} helpers  `dwordHelpers`
+ * @returns {{ index: number, write: string }[]}
+ */
+export function dwordsThrough(segment, outs, helpers){
+    const destructured = outs.length === 0 ? null
+        : ARGUMENTS.map(pattern=>pattern.exec(segment)).find(Boolean);
+    const names = (destructured?.[1] ?? '').split(',')
+        .map(each=>each.trim().replace(/\s*=[\s\S]*$/, ''));
+    const calls = helpers.size === 0 ? null : new RegExp(String.raw`(?<![\w.$])(?:${
+        [...helpers.keys()].map(name=>name.replace(/[$]/g, '\\$&')).join('|')})(?=\()`, 'g');
+    return outs.map(word=>names[word]).filter(name=>/^[\w$]+$/.test(name ?? '')).flatMap(name=>{
+        const write = new RegExp(String.raw`${DWORD}\(\s*(?:wholeAddress\(\s*)?`
+            + String.raw`${name.replace(/[$]/g, '\\$&')}\b(?!\s*\)?\s*\+)[^;]*`, 'g');
+        const passed = calls === null ? [] : [...segment.matchAll(calls)].filter(call=>{
+            const { parts } = partsAt(segment, (call.index ?? 0) + call[0].length);
+            return helpers.get(call[0])?.some(at=>
+                parts[at]?.replace(/^wholeAddress\(\s*([\w$]+)\s*\)$/, '$1') === name);
+        }).map(call=>({ index: call.index, 0: `${call[0]}(${name})` }));
+        return [...segment.matchAll(write), ...passed].map(one=>({ index: one.index ?? 0,
+            write: one[0].replace(/\s+/g, ' ').slice(0, 80) }));
+    });
+}
+
 /**
  * Each value of the pointer's width a file's handlers and methods pass as a dword.
  *
@@ -272,45 +317,11 @@ function dwordHelpers(text){
  * @returns {{ name: string, line: number, write: string }[]}
  */
 export function dwordOuts(text){
-    /** @type {{ name: string, line: number, write: string }[]} */
-    const found = [];
     const helpers = dwordHelpers(text);
-    const calls = helpers.size === 0 ? null : new RegExp(String.raw`(?<![\w.$])(?:${
-        [...helpers.keys()].map(name=>name.replace(/[$]/g, '\\$&')).join('|')})(?=\()`, 'g');
-    for (const { name: called, list, from, to } of signatures(text))
-    {
-        const outs = wideOuts(list);
-        const segment = text.slice(from, to);
-        const destructured = outs.length === 0 ? null
-            : ARGUMENTS.map(pattern=>pattern.exec(segment)).find(Boolean);
-        if (!destructured)
-        {
-            continue;
-        }
-        const names = destructured[1].split(',').map(each=>each.trim().replace(/\s*=[\s\S]*$/, ''));
-        for (const word of outs)
-        {
-            const name = names[word];
-            if (!name || !/^[\w$]+$/.test(name))
-            {
-                continue;
-            }
-            const write = new RegExp(String.raw`${DWORD}\(\s*(?:wholeAddress\(\s*)?`
-                + String.raw`${name.replace(/[$]/g, '\\$&')}\b(?!\s*\)?\s*\+)[^;]*`, 'g');
-            const passed = calls === null ? [] : [...segment.matchAll(calls)].filter(call=>{
-                const { parts } = partsAt(segment, (call.index ?? 0) + call[0].length);
-                return helpers.get(call[0])?.some(at=>
-                    parts[at]?.replace(/^wholeAddress\(\s*([\w$]+)\s*\)$/, '$1') === name);
-            }).map(call=>({ index: call.index, 0: `${call[0]}(${name})` }));
-            for (const one of [...segment.matchAll(write), ...passed])
-            {
-                found.push({ name: called,
-                    line: text.slice(0, from + (one.index ?? 0)).split('\n').length,
-                    write: one[0].replace(/\s+/g, ' ').slice(0, 80) });
-            }
-        }
-    }
-    return found.sort((a, b)=>a.line - b.line);
+    return signatures(text).flatMap(({ name, list, from, to })=>
+        dwordsThrough(text.slice(from, to), wideOuts(list), helpers).map(({ index, write })=>
+            ({ name, line: text.slice(0, from + index).split('\n').length, write })))
+        .sort((x, y)=>x.line - y.line);
 }
 
 /** @param {string} dir @returns {string[]} */

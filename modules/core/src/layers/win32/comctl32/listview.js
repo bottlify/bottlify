@@ -31,7 +31,6 @@
  * first request for one says so.
  */
 
-import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_PRINTCLIENT,
     WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_KEYDOWN, WM_GETDLGCODE,
@@ -52,6 +51,7 @@ import { HDM, HEADER_CLASS } from './header.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
 import { stableSort } from './stable-sort.js';
 import { messageAddress, messageWord, wholeAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const LISTVIEW_CLASS = 'SysListView32';
@@ -307,6 +307,7 @@ const VK_CONTROL = 0x11;
  * @param {(hdc: number, mode: number) => number} [setBkMode]  gdi32's.
  */
 export function createListViewProcedure(host, tk, setBkMode){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put, getInts, getPoint, putPoint, getRect, putRect } = fieldsIn(guest);
     const [ITEM, COLUMN, FIND, HIT, TOLD, DISPLAY, WANTED, RANGE, DRAWN, HEADER_ITEM, HEADER_TOLD,

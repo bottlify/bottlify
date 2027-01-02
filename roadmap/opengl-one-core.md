@@ -8,7 +8,8 @@ without "not measured" beside it was read from the tree or a run that day, on on
 
 `opengl/context-rust` is not connected. The core that draws, `opengl-core/live`, answers the program
 too: the same module a second time on the engine's thread, as a model without a device. From
-context-rust come its gates and those of its parts the core lacks. Then it leaves the tree.
+context-rust come its gates and those of its parts the core lacks. It stays in the tree until the
+owner says otherwise, which is asked once its gates are carried over.
 
 Why not connect it: it would be a second owner of everything the core already owns - names, lists,
 matrices, textures, programs - and the two would have to be kept equal for ever by hand, as the
@@ -96,13 +97,14 @@ Each piece is a change of its own with its gate, behind one word of `graphics.ru
 With the word on there is no JavaScript context to fall back to: what the core lacks is a loss.
 
 1. The model without a device, its memory, its silence. *Gate:* the live tests' recorded model made so.
+   With it, measured: what the second copy takes in the run without the device's arenas, and its
+   garbage against the JavaScript's. They are what all this is for.
 2. The block's words and `takeBound`. *Gate:* `gl-threads-contract.itest.js`, all 36.
 3. Ranges lent, stores asked back. *Gate:* `far-memory`, `stores-away`; garbage of the four gl scenes.
 4. What the engine leaves out of runs. *Gate:* `left-out.itest.js`.
 5. context-rust's seeded programs (state, matrices, objects, pixels, programs) through the DLL's calls
    at the core. Each difference is the core's fault or a decision. Then its parts worth having come
    over: addresses of 64 bits, the debug log, WGL's windows - only where a gate shows the core wanting.
-   context-rust goes in the same change as the last of them.
 6. The word on for all. *Gate:* the whole set, and the owner's games as step 4 of the other page has it.
 7. The JavaScript context leaves the package, and stays for the tests.
 

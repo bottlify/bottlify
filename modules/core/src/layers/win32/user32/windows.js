@@ -7257,7 +7257,8 @@ export function createWindowFunctions(host){
                     : 0;
             case WM_SETTEXT: {
                 const address = messageAddress(message);
-                record.title = address === 0 ? '' : guest.cstr(address, MAX_WINDOW_TEXT);
+                record.title = address === 0 ? ''
+                    : guest.text(address, message.unicode === true, 2 * MAX_WINDOW_TEXT);
                 tell(record);
                 // The caption is drawn again now, and no WM_PAINT is owed for it.
                 if (geometry.frame(record).caption > 0 && shown(record))
@@ -7494,7 +7495,6 @@ export function createWindowFunctions(host){
         bitmapSize: host.bitmapSize,
         guest,
         setLastError: host.setLastError,
-        divergence: host.divergence,
     });
 
     const paint = createPaintFunctions({
@@ -7538,12 +7538,13 @@ export function createWindowFunctions(host){
         }
         const isDown = message.message === WM_KEYDOWN || message.message === WM_SYSKEYDOWN;
         const character = isDown
-            ? host.queue.takeComposed?.(message.lParam) ?? characterOf(message.wParam & 0xff, {
-                shift: keyDown(0x10),
-                capsLock: (keyStateOf(host, 0x14) & 0x0001) !== 0,
-                control: keyDown(0x11),
-                alt: keyDown(0x12),
-            })
+            ? host.queue.takeComposed?.(message.lParam, message.wParam & 0xffff)
+                ?? characterOf(message.wParam & 0xff, {
+                    shift: keyDown(0x10),
+                    capsLock: (keyStateOf(host, 0x14) & 0x0001) !== 0,
+                    control: keyDown(0x11),
+                    alt: keyDown(0x12),
+                })
             : null;
         if (character !== null)
         {
@@ -7641,6 +7642,7 @@ export function createWindowFunctions(host){
         },
         move: (hwnd, x, y, width, height)=>/** @type {any} */ (table).MoveWindow
             .handler([hwnd, x, y, width, height, 1]),
+        setParent: (hwnd, parent)=>/** @type {any} */ (table).SetParent.handler([hwnd, parent]),
         place: (hwnd, after, x, y, width, height, flags, thread)=>placeWindow([hwnd, after, x, y,
             width, height, flags], thread ?? host.callerThread?.()),
         clientOrigin: record=>geometry.clientOrigin(record),
@@ -7678,6 +7680,8 @@ export function createWindowFunctions(host){
         release: host.release,
         block: host.block,
         call: host.call,
+        callerThread: host.callerThread,
+        answering: host.answering,
         divergence: host.divergence,
         caret: caret.table,
         files: host.files,
@@ -9007,8 +9011,8 @@ export function createWindowFunctions(host){
      * @param {import('./messages.js').MessageFilter} filter
      * @param {unknown} thread @param {boolean} unicode
      */
-    const peekAfter = (sent, out, filter, thread, unicode)=>sent.then(()=>peekQueued(out, filter,
-        thread, unicode));
+    const peekAfter = (sent, out, filter, thread, unicode)=>andThen(sent,
+        ()=>peekQueued(out, filter, thread, unicode));
 
     /**
      * PeekMessage past the sent messages: only a message taken activates,
@@ -9033,7 +9037,7 @@ export function createWindowFunctions(host){
      * @param {import('./messages.js').MessageFilter} filter
      * @param {unknown} thread @param {boolean} unicode
      */
-    const answerLater = (entry, out, filter, thread, unicode)=>entry.then(
+    const answerLater = (entry, out, filter, thread, unicode)=>andThen(entry,
         (/** @type {any} */ taken)=>answerPeek(out, taken, filter.remove, thread, unicode));
 
     /**
@@ -9311,7 +9315,8 @@ export function createWindowFunctions(host){
                 (/** @type {any} */ (table)).SetWindowPos.handler([hwnd, HWND_BOTTOM, 0, 0, 0, 0,
                     0x0001 | 0x0002 | 0x0010]);
             } }),
-        ...createObjectFunctions({ host, live, send, pictureOf: handle=>pictureOf(handle),
+        ...createObjectFunctions({ host, live, send, capture: ()=>captured,
+            pictureOf: handle=>pictureOf(handle),
             // The bar sits just above the client area, the frame's menu height
             // tall, and as wide as the window inside its edges.
             menuBar: record=>{
@@ -9748,10 +9753,10 @@ export function createWindowFunctions(host){
                 {
                     return 0;
                 }
+                // A procedure on this side takes either, a dialog's hands it on.
                 const own = procedures.get(record.wndProc);
-                const readsWide = own
-                    ? own === controlProcedures['#32770'] && record.unicode === true
-                    : procReads(record);
+                const readsWide = !own ? procReads(record)
+                    : own === controlProcedures['#32770'] ? record.unicode === true : text.wide;
                 if (readsWide !== text.wide && !host.allocate && wholeAddress(string) !== 0)
                 {
                     return 0;

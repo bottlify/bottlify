@@ -105,6 +105,9 @@
  *           what it takes on, claimed by its parent: set by the run.
  * @property {number} [heapSize]     Bytes the guest's heap may allocate out of.
  *           Defaults to everything above the libraries up to the end of RAM.
+ * @property {number | 'away'} [heapBase]  Where the guest's heap begins, for a run under
+ *           observation: an address, or past the last the bottle has a home for in one run
+ *           (`flatSpace`), where an access translated code makes unlooked at traps at once.
  * @property {boolean} [traceStrings]  Keep the text an argument pointed at, for a trace.
  * @property {boolean | { answer?: (dialog: import('./layers/win32/user32/dialogs.js')
  *     .UnattendedDialog) => number | Promise<number> }} [unattended]
@@ -253,7 +256,7 @@
  *     GetForegroundWindow, GetWindowRect, GetClientRect, ClientToScreen,
  *     ScreenToClient, GetFocus, GetActiveWindow and PeekMessage are answered in
  *     the guest from words of their own: all (`true`), none (`false`) or a list of
- *     names; all but PeekMessage by default.
+ *     names; all by default.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's

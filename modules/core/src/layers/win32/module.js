@@ -587,6 +587,10 @@ export function createWin32Module(){
             const bridge = host.requireApi('bridge');
             /** Whose call is being answered: what every table takes its caller from. */
             const callerThread = ()=>bridge.callerThread();
+            /** What a table's `afterWait` goes on as its caller by. */
+            const callers = { callerThread,
+                /** @template T @param {any} thread @param {() => T} step @returns {T} */
+                answering: (thread, step)=>bridge.answering(thread, step) };
             const refusals = createGuestRefusals({ readU32: at=>memory.readU32(at),
                 pointerAt: at=>memory.readPointer(at, pointerSize),
                 threadId: ()=>/** @type {any} */ (callerThread())?.id ?? 0,
@@ -1802,6 +1806,7 @@ export function createWin32Module(){
                 return entry;
             };
             const pipes = createNamedPipes({
+                ...callers,
                 run: config?.run,
                 guest,
                 pointerSize,
@@ -2381,8 +2386,7 @@ export function createWin32Module(){
                 }),
                 // A font enumeration's callback is the program's own code.
                 call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                callerThread: ()=>bridge.callerThread(),
-                answering: (thread, fn)=>bridge.answering(thread, fn),
+                ...callers,
                 setLastError: setError,
                 // A font file the program adds: read where its path leads.
                 withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path, use),
@@ -2456,8 +2460,7 @@ export function createWin32Module(){
                 guest,
                 processId,
                 tellsFailedConnect: windows.build >= WINDOWS_10_2004,
-                callerThread,
-                answering: (thread, fn)=>bridge.answering(thread, fn),
+                ...callers,
                 // The WSA events are kernel32's events, and TransmitFile reads
                 // its file through ReadFile: kernel32's own exports, looked up
                 // when called, as the table is built below.
@@ -2724,6 +2727,7 @@ export function createWin32Module(){
             // it: the library a program links against, and whoever drives the
             // machine, which has to move the play cursor from outside a guest call.
             const winmm = createWinmmFunctions({
+                ...callers,
                 timers: mmTimers,
                 guest,
                 allocate: bytes=>heap.allocate(bytes),
@@ -3158,7 +3162,7 @@ export function createWin32Module(){
             registerDragDropHelperClass(com);
             registerTaskbarListClass(com);
             registerFileDialogClasses(com, { ...shortcutHost, publish: comVtables.publish,
-                callerThread: ()=>bridge.callerThread(),
+                ...callers,
                 behind: use=>arrived('COMDLG32.dll', comdlg32=>use(comdlg32[ITEM_DIALOGS])),
                 callMethod: (object, slot, args, thread = bridge.callerThread())=>
                     bridge.callGuest({ entry: guest.method(object, slot),
@@ -3297,7 +3301,7 @@ export function createWin32Module(){
                 guest,
                 allocate: bytes=>heap.allocate(bytes),
                 callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                callerThread: ()=>bridge.callerThread(),
+                ...callers,
             };
 
             // Internet Explorer's WebBrowser control, which WPF's and Windows
@@ -3429,7 +3433,7 @@ export function createWin32Module(){
                 },
                 objectAt: pointer=>bridge.interfaceObject(pointer),
                 callGuest: call=>bridge.callGuest(call),
-                callerThread: ()=>bridge.callerThread(),
+                ...callers,
                 divergence: config?.divergence,
                 // An event's value is any PROPVARIANT: ole32's to copy and clear.
                 propVariant: {
@@ -3465,7 +3469,7 @@ export function createWin32Module(){
                 publish: (object, iid)=>bridge.publishInterface(object, iid),
                 com: {
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     guest,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
@@ -3613,8 +3617,7 @@ export function createWin32Module(){
             // the waits themselves are the ordinary ones, looked up when called.
             const apcs = createApcs({
                 kernel,
-                callerThread,
-                answering: (thread, fn)=>bridge.answering(thread, fn),
+                ...callers,
                 register: (name, fn)=>bridge.register(name, fn),
                 /** @param {any} call */
                 callGuest: call=>bridge.callGuest(call),
@@ -3806,7 +3809,7 @@ export function createWin32Module(){
                     return at;
                 },
                 free: address=>heap.free(address),
-                callerThread: ()=>bridge.callerThread(),
+                ...callers,
                 call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 setLastError: setError,
                 allocateCode: bytes=>heap.allocateCode(bytes),
@@ -3816,8 +3819,7 @@ export function createWin32Module(){
             // the modules, answered from guest memory (`actctx.js`).
             const activation = createActivationContexts({
                 guest,
-                callerThread,
-                answering: (thread, fn)=>bridge.answering(thread, fn),
+                ...callers,
                 pointerSize,
                 setLastError: setError,
                 allocate: bytes=>heap.allocate(bytes),
@@ -3989,7 +3991,7 @@ export function createWin32Module(){
                     allocate: bytes=>heap.allocate(bytes),
                     release: address=>heap.free(address),
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     procedure: (name, handler)=>bridge.register(`<${name}>`,
                         { argBytes: 16, handler }),
                     findResource: (instance, type, name)=>
@@ -4044,7 +4046,7 @@ export function createWin32Module(){
                             { argBytes: 24, handler }),
                         call: (name, args)=>libraries['COMCTL32.dll']?.[name]
                             ?.handler(args) ?? 0,
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                     },
                 });
                 return { imageLists, ...made, procedures: Object.fromEntries(
@@ -4167,8 +4169,7 @@ export function createWin32Module(){
             defineAll({
                 'KERNEL32.dll': ()=>({
                     ...createConsoleFunctions({
-                        callerThread,
-                        answering: (thread, fn)=>bridge.answering(thread, fn),
+                        ...callers,
                         write: (handle, text)=>sink(handle, text),
                         exit: code=>{
                             exitCode = code;
@@ -4392,8 +4393,7 @@ export function createWin32Module(){
                     }),
                     ...createSyncFunctions({
                         guest,
-                        callerThread,
-                        answering: (thread, fn)=>bridge.answering(thread, fn),
+                        ...callers,
                         pointerSize,
                         processId,
                         debugged: ()=>debuggerNow() !== null,
@@ -4467,13 +4467,14 @@ export function createWin32Module(){
                         systemTimeMs: ()=>kernel.clock.wallClock(),
                         /** @param {number} entry @param {number[]} args @param {unknown} [thread] */
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                         /** @param {number} bytes */
                         allocate: bytes=>heap.allocate(bytes),
                         /** @param {number} address */
                         free: address=>heap.free(address),
                     }), { guest }),
                     ...createResourceFunctions({
+                        ...callers,
                         guest,
                         setLastError: setError,
                         /** @param {number} instance @param {any} type @param {any} name */
@@ -4486,13 +4487,14 @@ export function createWin32Module(){
                          * @param {number} entry @param {number[]} args @param {any} [thread]
                          */
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                         /** @param {number} bytes */
                         allocate: bytes=>heap.allocate(bytes),
                         /** @param {number} address */
                         free: address=>heap.free(address),
                     }),
                     ...createProfileFunctions({
+                        ...callers,
                         guest,
                         files: volume,
                         heap,
@@ -4511,6 +4513,7 @@ export function createWin32Module(){
                         divergence: config?.divergence,
                     }),
                     ...createMappingFunctions({
+                        ...callers,
                         guest, run: config?.run, fileRows,
                         globalPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
                             PRIVILEGE_STATE]('SeCreateGlobalPrivilege'),
@@ -4732,6 +4735,7 @@ export function createWin32Module(){
                     }),
                     ...createSpawnFunctions({
                         guest,
+                        ...callers,
                         // A child started with bInheritHandles takes this
                         // process's inheritable handles, by their numbers.
                         inheritedHandles: inheritedObjects,
@@ -4795,8 +4799,7 @@ export function createWin32Module(){
                             const dos = path.replace(/^\\\\[.?]\\(?=[a-z]:\\)/i, '');
                             return volume.stat(dos)?.exists ? filesystem.resolve(dos).path : null;
                         },
-                        callerThread,
-                        answering: (thread, fn)=>bridge.answering(thread, fn),
+                        ...callers,
                         libraryHome,
                         list: ()=>modules.list?.() ?? [],
                         nativePath: nativePathOf,
@@ -4836,6 +4839,7 @@ export function createWin32Module(){
                     // entry points for a file as for a console or an event, and the
                     // one that knows about files answers for all of them.
                     ...createFileFunctions({
+                        ...callers,
                         guest,
                         pageState,
                         heap,
@@ -5014,7 +5018,8 @@ export function createWin32Module(){
                         },
                         /** @param {number} handle */
                         closeHandle: handle=>kernel.handles.close(handle),
-                        exit: (/** @type {number} */ code)=>detachAndEnd(code),
+                        exit: (/** @type {number} */ code, /** @type {any} */ thread)=>
+                            bridge.answering(thread, ()=>detachAndEnd(code)),
                         atProcessEnd: task=>endTasks.push(task),
                         // The high half of an __int64 answer, which a program
                         // reads from EDX.
@@ -5212,7 +5217,7 @@ export function createWin32Module(){
                         // A file through the program's own I/O procedure is read
                         // and written by calling it.
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                         divergence: config?.divergence,
                         locate: locateFile,
                     }),
@@ -5225,8 +5230,7 @@ export function createWin32Module(){
 
                 'SHELL32.dll': ({ createShellFunctions })=>createShellFunctions({
                     guest,
-                    callerThread,
-                    answering: (thread, fn)=>bridge.answering(thread, fn),
+                    ...callers,
                     /** @param {number} address */
                     free: address=>heap.free(address),
                     // Read when called: the table is still being built here.
@@ -5323,12 +5327,13 @@ export function createWin32Module(){
                         .handler([0, bytes, 0x3000, 0x04])),
                     /** @param {number} entry @param {number[]} args @param {unknown} [thread] */
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     divergence: config?.divergence,
                 }),
 
                 'COMDLG32.dll': ({ createCommonDialogFunctions })=>createCommonDialogFunctions({
                     guest,
+                    ...callers,
                     // Whether a dialog's owner is a window, asked when it is
                     // called: user32's table is built after this one.
                     /** @param {number} hwnd */
@@ -5341,7 +5346,7 @@ export function createWin32Module(){
                         drives: ()=>filesystem.drives(),
                         user32: (name, args, thread)=>bridge.answering(thread, ()=>
                             /** @type {any} */ (libraries['USER32.dll'])[name].handler(args)),
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                         allocate: bytes=>heap.allocate(bytes),
                         release: address=>heap.free(address),
                         procedure: (name, handler)=>bridge.register(`<${name}>`,
@@ -5366,8 +5371,7 @@ export function createWin32Module(){
                 'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>
                     ({ ...createShlwapiFunctions({
                         guest,
-                        callerThread,
-                        answering: (thread, fn)=>bridge.answering(thread, fn),
+                        ...callers,
                         regionAt: address=>memory.find(address) ?? null,
                         // The COM helpers call methods of the program's own objects.
                         drive: steps=>bridge.drive(steps),
@@ -5432,7 +5436,7 @@ export function createWin32Module(){
                         /** @param {number} address */
                         free: address=>heap.free(address),
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                         // SHCreateThreadRef's object is the engine's own.
                         publish: (object, iid)=>bridge.publishInterface(object, iid),
                         // SHCreateThread's thread is kernel32's CreateThread's.
@@ -5468,7 +5472,7 @@ export function createWin32Module(){
                     modules: ()=>modules.list?.() ?? [],
                     setLastError: setError,
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     allocate: bytes=>heap.allocate(bytes), release: at=>heap.free(at),
                     dumps: { modulePath, asCaller: ()=>{
                         const as = asCaller(bridge);
@@ -5484,7 +5488,7 @@ export function createWin32Module(){
                 }),
 
                 'CRYPT32.dll': ({ createCrypt32Functions, defaultTrustedRoots })=>
-                    createCrypt32Functions({ guest, setLastError: setError,
+                    createCrypt32Functions({ guest, setLastError: setError, ...callers,
                     // LPTR: fixed and zeroed, as the caller's LocalFree expects.
                         localAlloc: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
                             .handler([0x40, bytes])),
@@ -5498,7 +5502,7 @@ export function createWin32Module(){
                         fullPath: path=>filesystem.resolve(path).path,
                         pathOfHandle: handle=>(kernel.handles.typeOf(handle) === 'file'
                             ? kernel.handles.resolve(handle, 'file').path ?? null : null),
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                         setLastErrorFor: setErrorOn,
                         trustedRoots: ()=>(config?.trustedRoots ?? defaultTrustedRoots()).map((
                         /** @type {Uint8Array | string} */ root)=>
@@ -5607,7 +5611,7 @@ export function createWin32Module(){
                         guest, heap,
                         vtables: comVtables, makeObject: createComObject,
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                         system: (library, name, args, thread)=>{
                             const named = reached('KERNEL32.dll', 'SHLWAPI.dll', 'ole32.dll');
                             const entry = named(library)?.[name];
@@ -5680,7 +5684,7 @@ export function createWin32Module(){
                     },
                     // A codec's DriverProc is the program's code, called as it calls one.
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     allocate: bytes=>wholeAddress(libraries['KERNEL32.dll'].GlobalAlloc
                         .handler([0x40, bytes])),
                     free: address=>void libraries['KERNEL32.dll'].GlobalFree.handler([address]),
@@ -5780,14 +5784,14 @@ export function createWin32Module(){
                     },
                     call: ({ entry, args, ecx, thread })=>
                         bridge.callGuest({ entry, args, thread, registers: { ecx } }),
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     format: (format, words)=>formatToString(format, words, ()=>''),
                 }),
 
                 // The DirectX setup library a game's autorun asks for the
                 // installed runtime's version before it decides to install one.
                 'DSETUP.dll': ({ createDsetupFunctions })=>
-                    createDsetupFunctions({ guest, directx: directx?.version,
+                    createDsetupFunctions({ guest, ...callers, directx: directx?.version,
                         divergence: config?.divergence, setLastError: setError,
                         brought: ()=>modules.broughtLibrary?.('DSETUP.dll') ?? null,
                         withFile: withVolumeFile }),
@@ -5801,6 +5805,7 @@ export function createWin32Module(){
                 // volume every file call uses; a queue's notifications go to the
                 // program's own callback on the thread that asked.
                 'SETUPAPI.dll': ({ createSetupapiFunctions })=>createSetupapiFunctions({
+                    ...callers,
                     guest,
                     videoCard: card,
                     setLastError: setError,
@@ -5813,7 +5818,7 @@ export function createWin32Module(){
                     /** @param {number} address */
                     free: address=>heap.free(address),
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     handles,
                     folders,
                     registry: hive,
@@ -5910,7 +5915,7 @@ export function createWin32Module(){
                     /** @param {number} address */
                     free: address=>heap.free(address),
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     divergence: config?.divergence,
                     windows,
                 }),
@@ -5933,8 +5938,7 @@ export function createWin32Module(){
                     // keys go where its width's view has them (`registryPath`).
                     hive: runHive,
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
-                    answering: (thread, fn)=>bridge.answering(thread, fn),
+                    ...callers,
                     libraries: {
                         /** @param {number} name */
                         loadAnsi: name=>libraries['KERNEL32.dll'].LoadLibraryA.handler([name]),
@@ -6055,7 +6059,7 @@ export function createWin32Module(){
                 'WINTRUST.dll': ({ createWintrustFunctions })=>createWintrustFunctions({
                     guest,
                     setLastErrorFor: setErrorOn,
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     files: volume,
                     /** @param {string} path */
                     fullPath: path=>filesystem.resolve(path).path,
@@ -6271,6 +6275,7 @@ export function createWin32Module(){
                     setLastError: setError }),
 
                 'UXTHEME.dll': ({ createThemeFunctions })=>createThemeFunctions({
+                    ...callers,
                     setLastError: setError, guest,
                     // A null theme means the system's own value, which user32
                     // answers; read when called, as the tables are still being
@@ -6306,6 +6311,7 @@ export function createWin32Module(){
                 'dhcpcsvc.dll': ({ createDhcpFunctions })=>createDhcpFunctions({ guest }),
 
                 'WININET.dll': ({ createWininetFunctions })=>createWininetFunctions({
+                    ...callers,
                     guest, setLastError: setError,
                     request: config?.http ?? null,
                     // The guest's wall clock, which a cookie's expiry is read
@@ -6400,8 +6406,7 @@ export function createWin32Module(){
                         });
                     },
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
-                    answering: (thread, fn)=>bridge.answering(thread, fn),
+                    ...callers,
                     divergence: config?.divergence,
                     /** @param {number} id */
                     threadExists: id=>{
@@ -6629,7 +6634,7 @@ export function createWin32Module(){
                 }),
                 // The process's DPI awareness, the one state shcore sets too.
                 ...createDpiFunctions(dpi, { setLastError: setError,
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     isWindow: hwnd=>libraries['USER32.dll'].IsWindow.handler([hwnd]) === 1 }) }),
 
                 'ADVAPI32.dll': ()=>({
@@ -6672,6 +6677,7 @@ export function createWin32Module(){
                         allocate: bytes=>heap.allocate(bytes),
                     }),
                     ...createEventLogFunctions({
+                        ...callers,
                         onThreadEnd: kernel.onThreadEnd,
                         guest,
                         setLastError: setError,
@@ -6869,8 +6875,7 @@ export function createWin32Module(){
                             `exception 0x${code} at 0x${at} in a method called by another`
                             + ' process, answered RPC_E_SERVERFAULT'),
                     }),
-                    callerThread: ()=>bridge.callerThread(),
-                    answering: (thread, fn)=>bridge.answering(thread, fn),
+                    ...callers,
                     // Read at call time: the table they live in is built above,
                     // but the object holding it is assigned after this literal.
                     libraries: {
@@ -7003,7 +7008,7 @@ export function createWin32Module(){
                                 `exception 0x${code} at 0x${at} in a method called by another`
                                 + ' process, answered RPC_E_SERVERFAULT'),
                         }),
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                         register: (name, fn)=>bridge.register(name, { ...fn, lastError: false }),
                         raise: code=>raiseRpc(code),
                         raiseLater: (code, thread)=>raiseRpcLater(code, thread),
@@ -7023,7 +7028,7 @@ export function createWin32Module(){
                                 `exception 0x${code} at 0x${at} in a stub called by another`
                                 + ' process, answered RPC_S_CALL_FAILED'),
                         }),
-                        callerThread: ()=>bridge.callerThread(),
+                        ...callers,
                         raise: code=>raiseRpc(code),
                         raiseLater: (code, thread)=>raiseRpcLater(code, thread),
                         table: comHost.table,
@@ -7046,7 +7051,7 @@ export function createWin32Module(){
                     hive,
                     /** @param {number} entry @param {(number | bigint)[]} args @param {unknown} [thread] */
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
+                    ...callers,
                     // A picture is drawn and made with GDI and user32's calls.
                     gdi32: name=>libraries['GDI32.dll']?.[name],
                     user32: name=>libraries['USER32.dll']?.[name],
@@ -7095,8 +7100,7 @@ export function createWin32Module(){
             lazyLibraries.define(PROGRAMS_LIBRARY, ()=>createProgramFunctions({
                 /** @param {string} library */
                 exports: library=>arrived(library, each=>each),
-                callerThread: ()=>bridge.callerThread(),
-                answering: (thread, fn)=>bridge.answering(thread, fn),
+                ...callers,
                 callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
@@ -7339,7 +7343,7 @@ export function createWin32Module(){
                 ...Object.fromEntries(Object.entries(libraries['DBGHELP.dll'])
                     .filter(([name])=>IMAGEHLP_EXPORTS.has(name))),
                 // A PE file's certificate table, through the file a handle names.
-                ...createImageCertificateFunctions({ guest, setLastError: setError,
+                ...createImageCertificateFunctions({ guest, setLastError: setError, ...callers,
                     fileOf: handle=>{
                         try
                         {
@@ -7377,8 +7381,7 @@ export function createWin32Module(){
             lazyLibraries.define('ucrtbase.dll', ()=>createUcrtbaseFunctions(
                 libraries['MSVCR80.dll'], {
                     guest,
-                    callerThread,
-                    answering: (thread, fn)=>bridge.answering(thread, fn),
+                    ...callers,
                     commandLine: {
                         narrow: ()=>libraries['KERNEL32.dll'].GetCommandLineA.handler([]),
                         wide: ()=>libraries['KERNEL32.dll'].GetCommandLineW.handler([]),
@@ -7420,12 +7423,12 @@ export function createWin32Module(){
             // C runtime, and of its C++ library what the headers do not hold.
             lazyLibraries.define('MSVCR120.dll', ()=>createMsvcr120Functions(
                 libraries['msvcrt.dll'], { guest, setRegisters, ...maths,
-                    callerThread,
-                    answering: (thread, fn)=>bridge.answering(thread, fn),
+                    ...callers,
                     kernel32: ()=>libraries['KERNEL32.dll'],
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: callerThread }));
             const cxxHost = (/** @type {string} */ library)=>({ guest,
+                ...callers,
                 addressOf: (/** @type {string} */ name)=>
                     modules.find(library)?.addressOf?.(name) ?? 0,
                 kernel32: ()=>libraries['KERNEL32.dll'],
@@ -7467,8 +7470,7 @@ export function createWin32Module(){
                 kernel32: libraries['KERNEL32.dll'],
                 pool: threadPool.native,
                 dllNotifications: modules.dllNotifications,
-                callerThread,
-                answering: (thread, fn)=>bridge.answering(thread, fn),
+                ...callers,
                 processShutdown,
                 crt: libraries['msvcrt.dll'],
                 guardedCall: callGuarded,

@@ -186,11 +186,11 @@ function isolation(p){
         env.lo, env.hi, 4, 0, 0, 0));
     assert.equal(engine.device(other, 2), 0);
     // The device header starts after the four placement words. Corrupt its recording flag.
-    const header = new DataView(env.arena.buffer, env.arena.byteOffset, 36);
-    assert.equal(header.getUint32(32, true), 0);
-    header.setUint32(32, 2, true);
+    const header = new DataView(env.arena.buffer, env.arena.byteOffset, 40);
+    assert.equal(header.getUint32(36, true), 0);
+    header.setUint32(36, 2, true);
     unchanged(env, INVALID, ()=>p.state(D.SetRenderState, [7, 1]));
-    header.setUint32(32, 0, true);
+    header.setUint32(36, 0, true);
     p.read(D.GetRenderState, [7]);
     for (const slot of [0, 6, 94, 95, 96, 97])
     {

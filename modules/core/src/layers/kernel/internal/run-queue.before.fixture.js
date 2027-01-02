@@ -80,6 +80,10 @@ export function createWalkedQueue(rowOf, had){
         state: thread=>thread.state,
         isHeld: thread=>thread.state !== ThreadState.TERMINATED && thread.awaitingHost === true,
         answeredBefore: (one, other)=>answered.indexOf(one) < answered.indexOf(other),
+        on: (/** @type {any} */ thread)=>thread.outOn ?? 0,
+        puts(/** @type {any} */ thread, /** @type {number} */ index){
+            thread.outOn = index;
+        },
         mask: thread=>(thread.state === ThreadState.TERMINATED ? undefined : thread.affinityMask),
         level: thread=>absolutePriority(thread.priority),
         named: id=>live().find(thread=>thread.id === id) ?? null,

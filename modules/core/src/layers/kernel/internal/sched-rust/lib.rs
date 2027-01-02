@@ -18,6 +18,8 @@
 
 use core::ptr::{read, write};
 
+mod among;
+mod calls;
 mod owned;
 mod posts;
 mod waits;
@@ -677,16 +679,28 @@ unsafe fn goes_on(head: u32, first: u32, at: f64) -> u32 {
     0
 }
 
-/// The thread to run of those OFFERED, which it is no more: the highest priority, the queue's order
-/// among equals, one passed over too long first of all. 0 where none is. `at`: the guest's time.
-#[no_mangle]
-pub unsafe extern "C" fn pick(head: u32, at: f64) -> u32 {
+/// A boost ends with a wait, of whatever kind, but a call its host answers later.
+unsafe fn end_raise(head: u32) {
     let raised = get(head + RAISED_ONE);
-    // A boost ends with a wait, of whatever kind, but a call its host answers later.
     if raised != 0 && (get(raised + STATE) != READY || is(raised, SUSPENDED)) {
         set(head + RAISED_ONE, 0);
         count(head + WAITED);
     }
+}
+
+/// And where nobody is chosen, that of one that ended: its place is another's after this.
+unsafe fn end_raise_of_ended(head: u32) {
+    let raised = get(head + RAISED_ONE);
+    if raised != 0 && get(raised + STATE) == TERMINATED {
+        end_raise(head);
+    }
+}
+
+/// The thread to run of those OFFERED, which it is no more: the highest priority, the queue's order
+/// among equals, one passed over too long first of all. 0 where none is. `at`: the guest's time.
+#[no_mangle]
+pub unsafe extern "C" fn pick(head: u32, at: f64) -> u32 {
+    end_raise(head);
     let first = offered(get(head + LISTS));
     let mut next = first;
     if first != 0 && offered(get(first + TAKING + 1)) != 0 {

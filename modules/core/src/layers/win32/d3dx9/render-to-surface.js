@@ -32,7 +32,7 @@ const E_OUTOFMEMORY = 0x8007000e;
 const D3DUSAGE_RENDERTARGET = 0x1;
 const D3DX_FILTER_NONE = 1;
 /** D3DSURFACE_DESC, then three pointers, then a D3DVIEWPORT9. */
-const SCRATCH_BYTES = 32 + 12 + 24;
+const SCRATCH_BYTES = 32 + 3 * 8 + 24;
 
 /**
  * @typedef {Object} RenderToSurfaceHost
@@ -70,8 +70,9 @@ export function createRenderToSurface(host, textures){
             state.inScene = false;
             return E_OUTOFMEMORY;
         }
-        const out = scratch + 32;
-        const view = scratch + 44;
+        // The surfaces' pointers, each with room for either width.
+        const [targetOut, depthOut, madeOut] = [32, 40, 48].map(at=>scratch + at);
+        const view = scratch + 56;
         try
         {
             const described = await method(thread, surface, SURFACE.GetDesc, [scratch]);
@@ -82,37 +83,37 @@ export function createRenderToSurface(host, textures){
             }
             const [format, , usage] = [0, 4, 8].map(o=>guest.u32(scratch + o));
             const [width, height] = [24, 28].map(o=>guest.u32(scratch + o));
-            guest.set32s(out, [0, 0, 0]);
-            await call(DEVICE.GetRenderTarget, [0, out]);
-            await call(DEVICE.GetDepthStencilSurface, [out + 4]);
+            [targetOut, depthOut, madeOut].forEach(at=>guest.setPtr(at, 0));
+            await call(DEVICE.GetRenderTarget, [0, targetOut]);
+            await call(DEVICE.GetDepthStencilSurface, [depthOut]);
             await call(DEVICE.GetViewport, [view]);
-            state.saved = { target: guest.u32(out), depth: guest.u32(out + 4),
+            state.saved = { target: guest.ptr(targetOut), depth: guest.ptr(depthOut),
                 viewport: Array.from({ length: 6 }, (_, i)=>guest.u32(view + i * 4)) };
             state.surface = surface >>> 0;
             let target = state.surface;
             if (!(usage & D3DUSAGE_RENDERTARGET))
             {
                 const made = await call(DEVICE.CreateRenderTarget, [width, height, format, 0, 0,
-                    1, out + 8, 0]);
+                    1, madeOut, 0]);
                 if (made !== D3D_OK)
                 {
                     await restore(state, thread);
                     return made;
                 }
-                state.ownTarget = guest.u32(out + 8);
+                state.ownTarget = guest.ptr(madeOut);
                 target = state.ownTarget;
             }
             if (state.desc.depthStencil)
             {
-                guest.set32s(out + 8, [0]);
+                guest.setPtr(madeOut, 0);
                 const made = await call(DEVICE.CreateDepthStencilSurface, [width, height,
-                    state.desc.depthFormat, 0, 0, 1, out + 8, 0]);
+                    state.desc.depthFormat, 0, 0, 1, madeOut, 0]);
                 if (made !== D3D_OK)
                 {
                     await restore(state, thread);
                     return made;
                 }
-                state.ownDepth = guest.u32(out + 8);
+                state.ownDepth = guest.ptr(madeOut);
             }
             await call(DEVICE.SetRenderTarget, [0, target]);
             await call(DEVICE.SetDepthStencilSurface, [state.ownDepth]);
@@ -257,7 +258,7 @@ export function createRenderToSurface(host, textures){
     const create = ([device, width, height, format, depthStencil, depthFormat, out])=>{
         if ((out >>> 0) !== 0)
         {
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
         }
         if ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.vtables)
         {
@@ -277,7 +278,7 @@ export function createRenderToSurface(host, textures){
             return E_OUTOFMEMORY;
         }
         byPointer.set(pointer, object);
-        guest.set32s(out, [pointer]);
+        guest.setPtr(out, pointer);
         return D3D_OK;
     };
 

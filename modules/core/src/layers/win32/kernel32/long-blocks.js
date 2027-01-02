@@ -46,6 +46,8 @@ const PLACES = placesOfShelves();
 export function createLongBlocks({ allocator, memory, heaps, now = ()=>performance.now() }){
     /** Where the rows are, 0 until the guest's routines are placed. */
     let rows = 0;
+    /** Where they end: kept, as an address past 1 GiB is an object each time it is added up. */
+    let end = 0;
     /** The set's way the next row without a free one goes to. */
     let next = 0;
     /** By the heap, the row that lay on each of its places at the last look.
@@ -172,12 +174,10 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
         return true;
     };
 
-    /** Where the rows end, and where the next with a block is from one on, or there. */
-    const end = ()=>(rows === 0 ? 0 : rows + ROWS_BYTES);
-    /** @param {number} from */
+    /** Where the next row with a block is from one on, or the end. @param {number} from */
     const nextRow = from=>{
         let row = from;
-        while (row < end() && memory.readU32(row + BLOCK) === 0)
+        while (row < end && memory.readU32(row + BLOCK) === 0)
         {
             row += ROW_BYTES;
         }
@@ -202,7 +202,7 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
     /** What waits on shelves, in bytes: asked as room is, so nothing is made. */
     const freeBytes = ()=>{
         let bytes = 0;
-        for (let row = nextRow(rows); row < end(); row = nextRow(row + ROW_BYTES))
+        for (let row = nextRow(rows); row < end; row = nextRow(row + ROW_BYTES))
         {
             bytes += (memory.readU32(row + STATE) & LIVE) !== 0 ? 0 : memory.readU32(row + ROOM);
         }
@@ -212,7 +212,7 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
     const held = ()=>{
         let live = 0;
         let onShelves = 0;
-        for (let row = nextRow(rows); row < end(); row = nextRow(row + ROW_BYTES))
+        for (let row = nextRow(rows); row < end; row = nextRow(row + ROW_BYTES))
         {
             const isLive = (memory.readU32(row + STATE) & LIVE) !== 0;
             live += isLive ? 1 : 0;
@@ -226,6 +226,7 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
         /** The guest's routines read the rows there, which are zeros. @param {number} at */
         begin(at){
             rows = at;
+            end = at + ROWS_BYTES;
         },
         rows: ()=>rows,
 
@@ -290,7 +291,7 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
          * block's size told. @param {number} heap */
         settle(heap){
             clear(heap);
-            for (let row = nextRow(rows); row < end(); row = nextRow(row + ROW_BYTES))
+            for (let row = nextRow(rows); row < end; row = nextRow(row + ROW_BYTES))
             {
                 const state = memory.readU32(row + STATE);
                 memory.readU32(row + HEAP_OF) === heap && (state & LIVE) !== 0
@@ -302,7 +303,7 @@ export function createLongBlocks({ allocator, memory, heaps, now = ()=>performan
         drop(heap){
             clear(heap);
             stood.delete(heap); // cold: once a heap
-            for (let row = nextRow(rows); row < end(); row = nextRow(row + ROW_BYTES))
+            for (let row = nextRow(rows); row < end; row = nextRow(row + ROW_BYTES))
             {
                 memory.readU32(row + HEAP_OF) === heap && forget(row, memory.readU32(row + BLOCK));
             }
