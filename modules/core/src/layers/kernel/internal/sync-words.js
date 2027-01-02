@@ -159,9 +159,9 @@ const kinds = (memory, threadById)=>{
     };
 };
 
-/** What the taker of posts is told (`posts.rs`): where the handles' words and the first span's
- * lie, the address of that span's first, its places and how many words it has. */
-const POST_TABLES = 5;
+/** What the calls of other executors are told (`posts.rs`): where the handles' words lie, and of
+ * two spans where its words do, the address of its first, its places and how many it has. */
+const POST_TABLES = 9;
 
 /** Words that lie one after another: the first's address and its word in the run's memory, how
  * many, and the kinds there with the most objects of each.
@@ -169,7 +169,7 @@ const POST_TABLES = 5;
 
 /**
  * The rows of the kinds whose words lie in the run's memory (`owned.rs`), each told to `words`,
- * and what the taker of posts is told of the first span.
+ * and what the calls of other executors are told of the spans, the mutexes' the second.
  * @param {import('../../../system/slot-rows.js').Run} run
  * @param {{ pin: (kind: string, where: Pinned) => void }} words
  * @param {number} handlesAt  the handles' words, by word @param {Span[]} spans
@@ -192,10 +192,13 @@ export function pinWords(run, words, handlesAt, spans){
     const reach = runWords(run);
     const kernel = schedKernelOf(run.memory);
     let next = first + POST_TABLES;
-    all.set([handlesAt, spans[0].at, spans[0].from, next, spans[0].count]);
+    all[0] = handlesAt;
+    let told = 1;
     for (const { from, at, count, kinds: here } of spans)
     {
         const places = next;
+        all.set([at, from, places, count], told);
+        told += 4;
         next += count;
         for (const [kind, most] of here)
         {
