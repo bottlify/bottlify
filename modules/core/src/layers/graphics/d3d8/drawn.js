@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
+import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DRTYPE, D3DSHADE } from './constants.js';
 import { inGuestAlone } from '../internal/held-by.js';
 import { widenGuestBounds } from '../internal/index-bounds.js';
 import { ringTally } from '../seam/ring-tally.js';
@@ -41,16 +41,18 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
     indexCount = 0, indexed = undefined)
 {
     LAST.drew = true;
-    LAST.indexed = !!indices;
-    LAST.vertex = first;
-    LAST.index = startIndex;
-    LAST.still = false;
+    LAST.named = false;
     let fed = false;
     if (indexed && indices && namedRange(streams, count, indices, startIndex, indexCount,
         indexed))
     {
         first = NAMED.first;
         count = NAMED.count;
+        LAST.named = true;
+        LAST.start = startIndex;
+        LAST.count = indexCount;
+        LAST.low = first - indexed.base;
+        LAST.high = LAST.low + count - 1;
     }
     for (let k = 0; k < streams.length; k++)
     {
@@ -58,16 +60,13 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
         const buffer = stream?.buffer;
         if (!stream || !buffer || !mayBeWritten(buffer) || !(stream.stride > 0))
         {
-            LAST.still ||= !!buffer;
             continue;
         }
-        LAST.still ||= stream.whole === true;
         const offset = stream.offset ?? 0;
         const from = stream.whole ? offset : offset + first * stream.stride;
         const to = stream.whole ? buffer.length : from + count * stream.stride;
         fed = reportClamped(drawsFrom, buffer, from, to) || fed;
     }
-    LAST.still ||= !!indices && !mayBeWritten(indices);
     if (indices && mayBeWritten(indices))
     {
         const size = indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
@@ -95,30 +94,35 @@ const whatIsWritten = (streams, indices)=>{
     return vertices ? order ? 'vertices and indices' : 'vertices' : order ? 'indices' : 'none';
 };
 
-/** Of the last draw that drew: whether it is not looked at yet, whether it was by indices, which
- * may name any vertex, its first vertex and its first index, and whether it read any buffer but
- * those the program may be writing. */
-const LAST = { drew: false, indexed: false, vertex: 0, index: 0, still: false };
+/** Of the last draw that drew: whether it is not looked at yet, and where its indices were read,
+ * which they were and the lowest and the highest vertex they name. */
+const LAST = { drew: false, named: false, start: 0, count: 0, low: 0, high: 0 };
 /** Goes on where what is known of any buffer or declaration may not be so: one was made, which may
  * have another's address, or one the program writes only under a lock was locked. */
 export const TURNED = { times: 0 };
 
-/** @typedef {{ low: number, high: number }} Sent  bytes of a buffer, none of which waits */
+/**
+ * A storage the program writes, looked at whole for the run being made: the places of the sets of
+ * its bytes written and not sent, and of those the played side's copy has not (0: none), in
+ * `buffer`; its length, where in a page it begins, and the number what is told of it is told by.
+ *
+ * @typedef {{ buffer: ArrayBufferLike, unsent: number, stale: number, length: number,
+ *     offset: number, number: number }} Store
+ */
 /**
  * @typedef {{ afresh: () => void, reads: (index: number) => void,
- *     stream: (index: number, sent: Sent | null, lasts: boolean) => void,
- *     indices: (sent: Sent | null, lasts: boolean, size: number, strips: boolean) => void }} Known
+ *     stream: (index: number, store: Store | null) => void,
+ *     indices: (store: Store | null, size: number, strips: boolean) => void,
+ *     named: (first: number, count: number, low: number, high: number, lasts: boolean) => void
+ *     }} Known
  *     what a draw lets the next be known by: `afresh`, the streams it read are told next;
- *     `null`, no byte of the buffer waits
+ *     `null`, nobody writes the buffer without a lock, and none of it waits; `named`, what so many
+ *     of the indices name, past the run where it `lasts`
  */
-
-/** Whether the last draw read only buffers the program may be writing: where what was sent of them
- * is not asked for, it has nothing to tell but `leavesFit`. */
-export const readsWrittenAlone = ()=>!LAST.still;
 
 /** Whether the last draw drew, and by states with which the processor reads nothing of a draw: the
  * next is looked at then. Asked once of each. @param {Map<number, number>} states */
-export const leavesFit = states=>{
+const leavesFit = states=>{
     const { drew } = LAST;
     LAST.drew = false;
     return drew && (states.get(D3DRS.FILLMODE) ?? D3DFILL.SOLID) === D3DFILL.SOLID
@@ -130,12 +134,12 @@ export const leavesFit = states=>{
  * indices. False where the next is to be made whatever it reads: this one drew nothing, so its
  * target is as it was, or a state has the processor read what a draw does.
  *
- * @param {((buffer: any, at: number) => Sent | null) | undefined} sentFrom
+ * @param {((buffer: any) => Store | null) | undefined} storeOf
  * @param {readonly ({ index?: number, buffer: any, offset?: number, stride: number,
  *     whole?: boolean } | undefined)[]} streams
  * @param {any} indices @param {Map<number, number>} states @param {Known} of
  */
-export function tellKnown(sentFrom, streams, indices, states, of){
+export function tellKnown(storeOf, streams, indices, states, of){
     if (!leavesFit(states))
     {
         return false;
@@ -153,38 +157,33 @@ export function tellKnown(sentFrom, streams, indices, states, of){
             return false;
         }
         const index = stream.index ?? 0;
-        if (!mayBeWritten(stream.buffer))
-        {
-            of.stream(index, null, true);
-            continue;
-        }
-        const sent = sentFrom?.(stream.buffer, LAST.indexed ? -1
-            : (stream.offset ?? 0) + LAST.vertex * stream.stride) ?? null;
-        if (sent !== null && sent.high > sent.low)
-        {
-            of.stream(index, sent, false);
-        }
-        else if (LAST.indexed)
-        {
-            // No draw by indices is known by its indices alone: what of them was sent is not
-            // looked for.
-            return true;
-        }
+        const written = mayBeWritten(stream.buffer);
+        const store = written ? storeOf?.(stream.buffer) ?? null : null;
+        (!written || store !== null) && of.stream(index, store);
     }
     if (indices)
     {
-        const size = indexBytes(indices);
-        const strips = !inGuestAlone(indices);
-        if (!mayBeWritten(indices))
-        {
-            of.indices(null, true, size, strips);
-            return true;
-        }
-        const sent = sentFrom?.(indices, LAST.index * size) ?? null;
-        sent !== null && sent.high > sent.low && of.indices(sent, false, size, strips);
+        const written = mayBeWritten(indices);
+        const store = written ? storeOf?.(indices) ?? null : null;
+        (!written || store !== null) && of.indices(store, indexBytes(indices),
+            !inGuestAlone(indices));
+        LAST.named && (!written || store !== null)
+            && of.named(LAST.start, LAST.count, LAST.low, LAST.high, !written);
     }
     return true;
 }
+
+/** What a buffer just moved onto another storage is known by, before any draw of it: null where
+ * that is looked at draw by draw. @param {((buffer: any) => Store | null) | undefined} storeOf
+ * @param {any} buffer */
+export const movedTo = (storeOf, buffer)=>(buffer && mayBeWritten(buffer)
+    ? storeOf?.(buffer) ?? null : null);
+/** Of indices, what one's size is and whether strips are drawn by them as they are; 0 of vertices.
+ * @param {any} buffer */
+export const kindOf = buffer=>(buffer.type === D3DRTYPE.INDEXBUFFER
+    ? indexKind(indexBytes(buffer), !inGuestAlone(buffer)) : 0);
+/** @param {number} size @param {boolean} strips */
+export const indexKind = (size, strips)=>size << 1 | (strips ? 1 : 0);
 
 /** Whether the program may write a buffer now: a dynamic one, or one it holds locked. @param {any} buffer */
 const mayBeWritten = buffer=>(buffer.usage & DYNAMIC) !== 0 || buffer.locks?.count > 0;

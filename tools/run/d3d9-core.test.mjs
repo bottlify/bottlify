@@ -39,7 +39,7 @@ function probe(){
     const log = [];
     const gpu = Object.fromEntries(['upload', 'clear', 'draw', 'submit',
         'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer', 'idle_buffer',
-        'read_buffer'].map(name=>
+        'refused', 'read_buffer'].map(name=>
         [name, (/** @type {any[]} */ ...args)=>log.push([name, ...args])]));
     const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(edge, edge), 0);
@@ -933,7 +933,7 @@ test('resolve object IDs into the current Wasm view across real memory growth', 
     assert.deepEqual(ids, [11, 12]);
     assert.notEqual(input.buffer, rust.input.buffer);
     assert.throws(()=>rust.replay(packet.length, [1], ()=>-1), RangeError);
-    assert.throws(()=>rust.replay(packet.length, { length: 65537 }, ()=>1), RangeError);
+    assert.throws(()=>rust.replay(packet.length, { length: 65537 }, ()=>1), /D3D9 error -1/);
     rust.input.set(packet);
     assert.equal(rust.replay(packet.length, [11, 12, 0]), 3);
     rust.destroy();
@@ -1595,17 +1595,17 @@ test('a complete mirror only suppresses repeat checks of the same physical slot 
     rust.destroy();
 });
 
-test('direct scene and draw calls return the JS HRESULT, batched failure stays strict', t=>{
+test('direct scene and draw calls return the JS HRESULT, a batched one refused is a loss', t=>{
     /** @type {any} */
     const notices = [];
     const { services } = machine({});
     const gpuDevice = recordingDevice();
     const factory = rustFactory(services,
         (/** @type {any} */ device, /** @type {number} */ w, /** @type {number} */ h,
-            /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings),
-        (/** @type {any} */ event)=>notices.push(event));
+            /** @type {any} */ settings)=>createProbeSync(device, wasm, w, h, settings), ()=>{});
     t.after(factory.closeAll);
-    const root = factory.make({ ...services, gpuDevice });
+    const root = factory.make({ ...services, gpuDevice,
+        divergence: (/** @type {any[]} */ ...said)=>void notices.push(said) });
     const /** @type {any} */ ref = {}, out = {};
     assert.equal(createDirect3D9(services).CreateDevice({ ...PARAMETERS }, ref), 0);
     assert.equal(root.CreateDevice({ ...PARAMETERS }, out), 0);
@@ -1625,8 +1625,9 @@ test('direct scene and draw calls return the JS HRESULT, batched failure stays s
     assert.equal(device.DrawPrimitive(4, 0, 2), D3DERR_INVALIDCALL);
     assert.equal(device.DrawIndexedPrimitive(4, 0, 0, 4, 0, 2), D3DERR_INVALIDCALL);
     assert.deepEqual(notices, []);
-    assert.throws(()=>device.commands(bytes(record('DrawPrimitive', 4, 0, 2)), []), /slot 81/);
-    assert.match(/** @type {any} */ (notices[0]).error, /slot 81/);
+    assert.equal(device.commands(bytes(record('DrawPrimitive', 4, 0, 2)), []), 1);
+    assert.deepEqual(notices, [['Direct3D',
+        'DrawPrimitive was not carried out: invalid record, resource or state', 'loss']]);
 });
 
 test('direct and batched state getters match the JS DWORDs, including unused enums', t=>{
@@ -1744,8 +1745,10 @@ test('fixed state survives split D3D9 calls and is readable as on the JS device'
         set('SetFVF', fvf);
         get('GetFVF');
     }
+    // The one refused is left out, and the one before it stands.
     const invalid = bytes(record('LightEnable', 123456, 0), record('SetRenderState', 10, 0));
-    assert.throws(()=>out.device.commands(invalid, []), /slot 57/);
+    assert.equal(out.device.commands(invalid, []), 2);
+    assert.equal(ref.device.LightEnable(123456, false), 0);
     get('GetLightEnable', 123456);
 });
 
@@ -2098,7 +2101,7 @@ test('masked SETP, predicated writes, IF p0 and BREAKP use per-component boolean
 test('both older rings reach GPU draw without a host command interpreter', ()=>{
     assert.deepEqual(WebAssembly.Module.imports(wasm).map(m=>m.name).sort(), [
         'clear', 'clear_rect', 'draw', 'drop_buffer', 'idle_buffer', 'make_buffer', 'read_buffer',
-        'stretch', 'submit', 'upload', 'write_buffer',
+        'refused', 'stretch', 'submit', 'upload', 'write_buffer',
     ]);
     const vertices = new Array(15).fill(0);
     for (const api of [7, 8])

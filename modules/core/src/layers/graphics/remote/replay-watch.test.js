@@ -650,12 +650,12 @@ async function runInRuns(seed, runs){
             const watch = engine.watchWrites(address, length);
             return { sets: testSpanSets,
                 take: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
-                    asked += Math.floor((from + bytes - 1) / 4096) - Math.floor(from / 4096) + 1;
+                    asked++;
                     return watch.take(from, bytes);
                 } };
         },
     };
-    /** Pages asked for by the runs that close each step, the same both ways. */
+    /** Looks made by the runs that close each step, the same both ways. */
     let closing = 0;
     /** Draws sent without a store made beside their run. */
     let allowed = 0;
@@ -849,7 +849,7 @@ test('two buffers that touch are lent apart, and so are pieces with a gap or pas
             2, 'a lend is copied into one room, which a long one may not find');
     });
 
-test('a run of draws asks the write watch of a page once, and sends what the program and the'
+test('a run of draws asks the write watch of a storage once, and sends what the program and the'
     + ' device wrote', async()=>{
     let once = 0;
     let each = 0;
@@ -867,7 +867,7 @@ test('a run of draws asks the write watch of a page once, and sends what the pro
         once += inRuns.asked;
         each += alone.asked;
     }
-    assert.ok(once < each * 0.8, `${once} pages asked in runs, ${each} a draw at a time`);
+    assert.ok(once < each * 0.8, `${once} looks in runs, ${each} a draw at a time`);
 });
 
 test('a buffer locked again under a draw not sent is drawn as it was, the stash having no room',

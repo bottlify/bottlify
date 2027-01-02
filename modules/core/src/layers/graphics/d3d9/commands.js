@@ -119,7 +119,7 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
         make: (d, c)=>c.object()?.Apply() ?? D3DERR_INVALIDCALL },
 });
 
-export const { COMMANDS, commandSlot, commandObjects, runCommands } = set;
+export const { COMMANDS, commandSlot, commandName, commandObjects, runCommands } = set;
 /**
  * The calls the ring carries that no run hands on: the host makes each by itself between the runs
  * before and after it, and the renderer's table has none of them. UpdateTexture, between two flat

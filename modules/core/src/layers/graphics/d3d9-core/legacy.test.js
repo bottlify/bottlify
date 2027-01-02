@@ -41,12 +41,10 @@ function devices(onScreen){
     return { gpu, seven: /** @type {any} */ (device), eight: out.device };
 }
 
-test('bad tails never issue a partial vector or replay the prefix', ()=>{
+test('a tail that is no record never issues a partial vector or replays the prefix', ()=>{
     const { seven, eight } = devices();
     const slot = D3D8_COMMANDS.commandSlot;
-    for (const tail of [[slot('SetTransform'), 16, 2, 1],
-        [slot('DrawPrimitiveUP'), 24, 4, 0xffffffff, 1, 16],
-        [slot('SetTexture'), 16, 0, 7], [slot('EndScene'), 9], [0xffffffff, 8]])
+    for (const tail of [[slot('SetTexture'), 16, 0, 7], [slot('EndScene'), 9], [0xffffffff, 8]])
     {
         const bytes = new Uint8Array(new Uint32Array([0, slot('BeginScene'), 8, ...tail]).buffer);
         assert.throws(()=>eight.commands(bytes, [], 4), /D3D9/);

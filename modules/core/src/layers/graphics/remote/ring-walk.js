@@ -19,11 +19,17 @@ export const ROOM = Object.freeze({ FIT: 0, TAKEN: 1, PASSED: 2, OWING: 3, MARKS
     /** The draws that were made, by why (`walk-rust/lib.rs`). */
     CHANGED: 16, READ: 17, UNKNOWN: 18, WAITING: 19,
     /** Of those passed over, the draws of a buffer known for a run alone. */
-    PASSED_BRIEF: 20, WORDS: 21 });
+    PASSED_BRIEF: 20,
+    /** Where the list is of what the walk told of (`TOLD`). */
+    TOLD: 21,
+    /** And the table of what ranges of index buffers name (`RANGE`). */
+    RANGES: 22, WORDS: 23 });
+/** That list: how many, then the words of each: its storage's number, from and to. */
+export const TOLD = Object.freeze({ EACH: 3, WORDS: 1 + 3 * 1024 });
 /** What a report tells of the walks, by the word of a room it is in. */
-const TOLD = Object.freeze([[ROOM.CHANGED, 'after what changes one'], [ROOM.READ,
+const WHY = Object.freeze([[ROOM.CHANGED, 'after what changes one'], [ROOM.READ,
     'of a kind or layout the processor may read'], [ROOM.UNKNOWN, 'over a buffer not known'],
-[ROOM.WAITING, 'with bytes to send']]);
+[ROOM.WAITING, 'whose indices nobody read yet']]);
 /** The places a program binds at, and the words of one. */
 export const PLACE = Object.freeze({ STREAMS: 16, INDICES: 16, DECLARATION: 17, VERTEX_SHADER: 18,
     PIXEL_SHADER: 19, TEXTURES: 20, COUNT: 36, OWED: 0, POINTER: 1, ONE: 2, TWO: 3, WORDS: 4,
@@ -31,8 +37,11 @@ export const PLACE = Object.freeze({ STREAMS: 16, INDICES: 16, DECLARATION: 17, 
     FORMAT: -1 });
 /** The table of what is known by a pointer: an entry's words, how many there are, and how many
  * are looked through from a pointer's own. */
-export const ENTRY = Object.freeze({ KEY: 0, STAMP: 1, LOW: 2, HIGH: 3, MAY: 4, WORDS: 8, BITS: 9,
-    PROBES: 8 });
+export const ENTRY = Object.freeze({ KEY: 0, STAMP: 1, READS: 2, MAY: 4, UNSENT: 5, STALE: 6,
+    LENGTH: 7, OFFSET: 8, NUMBER: 9, WORDS: 10, BITS: 9, PROBES: 8 });
+/** That table: a range's words, how many there are, and how many are looked through. */
+export const RANGE = Object.freeze({ KEY: 0, STAMP: 1, FIRST: 2, COUNT: 3, LOW: 4, HIGH: 5,
+    WORDS: 6, BITS: 10, PROBES: 4 });
 /** An area's words. */
 export const AREA = Object.freeze({ FIRST: 0, SECOND: 1, WORDS: 2, FROM: 3, UNIT: 4, LOW: 5,
     HIGH: 6, LENGTH: 8 });
@@ -187,6 +196,6 @@ export function ringWalks(run){
         // cold: for a report.
         told: ()=>`${sum(ROOM.TAKEN)} records taken, ${sum(ROOM.PASSED)} draws of them passed over;`
             // cold: for a report.
-            + ` draws made: ${TOLD.map(([word, why])=>`${sum(Number(word))} ${why}`).join(', ')}`,
+            + ` draws made: ${WHY.map(([word, why])=>`${sum(Number(word))} ${why}`).join(', ')}`,
     };
 }

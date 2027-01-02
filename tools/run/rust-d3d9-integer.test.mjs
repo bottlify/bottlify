@@ -25,7 +25,8 @@ function fixture(){
     const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(1024, 768), 0);
     const input = new Uint8Array(core.memory.buffer, core.input(), core.capacity());
-    const pipe = packets({ input, replay: (/** @type {any} */ n)=>core.replay_objects(n, 0) });
+    const replay = (/** @type {number} */ n)=>core.replay_objects(n, 0);
+    const pipe = packets({ input, replay, replayDirect: replay });
     return { core, device: out.device, input, pipe };
 }
 /** @param {string} name @param {number} start @param {number} n @param {any} data */

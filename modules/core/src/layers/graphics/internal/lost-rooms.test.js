@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NoRoom } from '../../cache/scratch.js';
 import { commandSlot, runCommands } from '../d3d9/commands.js';
-import { Astray, lostCalls, playedCall } from './lost-rooms.js';
+import { Astray, CallRefused, answerTo, lostCalls, playedCall } from './lost-rooms.js';
 
 /** @param {[string, ...number[]][]} calls */
 const recordsOf = calls=>new Uint8Array(Uint32Array.from(calls.flatMap(([name, ...args])=>
@@ -49,6 +49,16 @@ test('a record with no room is not made, and those after it are, with their own 
     assert.deepEqual(made, ['SetTexture 0,texture', 'SetIndices indices', 'DrawPrimitive 4,0,1']);
     playedCall();
     assert.equal(lostCalls(), null, 'told once');
+});
+
+test('a record its renderer refuses is lost alone too, and answered as Windows answers it', ()=>{
+    const refusal = new CallRefused('no such indices', -1);
+    const { made, target } = device(['SetIndices'], ()=>refusal);
+    playedCall();
+    assert.equal(runCommands(target, RECORDS, OBJECTS, never), 5);
+    assert.equal(lostCalls(), 'a call not made: no such indices');
+    assert.equal(made.length, 4);
+    assert.deepEqual([answerTo(refusal, 7), answerTo(noRoom(), 7)], [-1, 7]);
 });
 
 test('one the device failed in is lost alone too, and told with where it failed', ()=>{

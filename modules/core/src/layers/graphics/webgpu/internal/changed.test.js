@@ -314,9 +314,11 @@ test('sets the run has no room for hold what they did and more, never less', ()=
 });
 
 test('the sets\' bytes are built from their source as it is', ()=>{
-    assert.equal(createHash('sha256').update(readFileSync(new URL(
-        '../../../../system/byte-spans-rust/lib.rs', import.meta.url), 'utf8').replaceAll('\r\n', '\n')).digest('hex'), SOURCE_SHA256,
-    'node modules/core/scripts/build-rust-bytes.mjs');
+    const source = ['lib.rs', 'set.rs'].map(name=>readFileSync(new URL(
+        `../../../../system/byte-spans-rust/${name}`, import.meta.url), 'utf8')
+        .replaceAll('\r\n', '\n')).join('');
+    assert.equal(createHash('sha256').update(source).digest('hex'), SOURCE_SHA256,
+        'node modules/core/scripts/build-rust-bytes.mjs');
 });
 
 /**

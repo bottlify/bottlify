@@ -28,7 +28,7 @@ import {
     OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend, isCounted,
 } from './wire.js';
 import {
-    SENT, WRITTEN_SPANS, pagesAsked, sentFrom, unsentOf, writtenSpans,
+    WRITTEN_SPANS, unsentOf, writtenSpans,
 } from '../webgpu/internal/changed.js';
 import { bufferRules } from '../seam/buffer-rules.js';
 import { ringReads } from './ring-reads.js';
@@ -36,7 +36,9 @@ import { createDrawPlaces } from './draw-places.js';
 import { createBreaches } from './breaches.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
-import { Astray, loseCall, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
+import {
+    Astray, answerTo, loseCall, lossOf, lostCalls, playedCall,
+} from '../internal/lost-rooms.js';
 import { createBlockSizes } from '../internal/block-sizes.js';
 import { NumberList } from '../internal/number-list.js';
 import { sizedList } from '../internal/sized-list.js';
@@ -196,19 +198,17 @@ function partOf(args){
  */
 
 /** @typedef {import('../webgpu/internal/changed.js').Unsent} Unsent */
-/** @typedef {ReturnType<typeof pagesAsked>} Asked */
 /** The longest piece joined of a run's draws: a lend is copied into one room. */
 const JOINED_MOST = 64 << 10;
 
 /**
- * What was last lent of a dynamic buffer a draw read, or of a buffer an unlock lent whole:
- * its address and length then, the engine's watch over its writes, the bytes written and not
- * lent since (`dirty`), those a move left the played side without (`stale`), the pages asked
- * about in run `askedRun`, and its last piece in `drawn` (`joinLast`).
+ * What was last lent of a dynamic buffer a draw read, or an unlock lent whole: where, the watch
+ * over its writes, what was written and not lent since (`dirty`), what a move left the played side
+ * without (`stale`), the run all of it was looked at in, its number there, its last piece.
  *
  * @typedef {{ base: number, length: number, dirty: Unsent,
  *     stale?: Unsent, watch: import('../webgpu/internal/changed.js').Watch,
- *     asked?: Asked, askedRun?: number, drawnIn?: number, drawnAt?: number }} Sent
+ *     askedRun?: number, number?: number, drawnIn?: number, drawnAt?: number }} Sent
  */
 
 /**
@@ -683,7 +683,8 @@ const ORIGIN = performance.timeOrigin;
  *     read: (address: number, length: number) => void,
  *     redirtied: (texture: any, base: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => boolean,
- *     sentFrom: (buffer: any, at: number) => { low: number, high: number } | null,
+ *     storeOf: (buffer: any) => import('../d3d8/drawn.js').Store | null,
+ *     drewOf: (number: number, from: number, to: number) => void,
  *     readPromised: (of: object, address: number, length: number,
  *         noOverwrite: boolean) => void,
  *     playedFirst: () => void, unplaced: (address: number) => void,
@@ -1112,19 +1113,38 @@ export function createRecording(options){
      */
     let runNow = 0;
     let runs = 0;
-    /** The storage's pages asked about in this run; null outside one. @param {Sent} sent */
-    const askedIn = sent=>{
-        if (runNow === 0)
-        {
-            return null;
-        }
-        const asked = sent.asked ??= pagesAsked(sent.watch);
-        if (sent.askedRun !== runNow)
+    /** The storages of the run being made, by the number each is told of by. @type {Sent[]} */
+    const stores = [];
+    /** What `storeOf` answers, filled again by each. @type {import('../d3d8/drawn.js').Store} */
+    const STORE = { buffer: new ArrayBuffer(0), unsent: 0, stale: 0, length: 0, offset: 0,
+        number: 0 };
+    /** @param {Sent} sent */
+    const storeIn = ({ dirty, stale, number })=>{
+        STORE.buffer = dirty.sets.views.ints.buffer;
+        STORE.unsent = dirty.place.at;
+        STORE.stale = stale === undefined ? 0 : stale.place.at;
+        STORE.length = dirty.length;
+        STORE.offset = dirty.offset;
+        STORE.number = /** @type {number} */ (number);
+        return STORE;
+    };
+    const beginRun = ()=>{
+        runNow = ++runs;
+        stores.length = 0;
+    };
+    /**
+     * Whether what its watch says of a storage stands: looked at whole, once a run, which every
+     * draw of the run is known by. Outside one a draw looks at what it reads.
+     *
+     * @param {Sent} sent
+     */
+    const lookedAt = sent=>{
+        if (runNow !== 0 && sent.askedRun !== runNow)
         {
             sent.askedRun = runNow;
-            asked.clear();
+            sent.dirty.wrote(sent.watch.take(sent.base, sent.length));
         }
-        return asked;
+        return runNow !== 0;
     };
     /**
      * What of `[from, to)` the played side may not have: with the engine's
@@ -1137,10 +1157,10 @@ export function createRecording(options){
      * @param {Sent} sent
      * @param {number} from @param {number} to  in the buffer
      * @param {NumberList} into
-     * @param {Asked | null} [asked]
+     * @param {boolean} [looked]  the watch was asked already
      */
-    const changedIn = (sent, from, to, into, asked = null)=>{
-        const count = writtenSpans(/** @type {any} */ (sent), from, to, asked);
+    const changedIn = (sent, from, to, into, looked = false)=>{
+        const count = writtenSpans(/** @type {any} */ (sent), from, to, looked);
         for (let index = 0; index < count; index += 2)
         {
             into.push(sent.base + WRITTEN_SPANS[index]);
@@ -3009,7 +3029,7 @@ export function createRecording(options){
             {
                 if (running)
                 {
-                    runNow = ++runs;
+                    beginRun();
                 }
                 result = method.apply(target, applied);
                 failed = false;
@@ -3434,7 +3454,7 @@ export function createRecording(options){
         drawn.clear();
         drawnFor++;
         depth++;
-        runNow = ++runs;
+        beginRun();
         inPlaceNow = ringReads.draws && drawPlaces !== null;
         lentNow = false;
         let failed = true;
@@ -4020,7 +4040,7 @@ export function createRecording(options){
             {
                 sent.stale.giveAround(sent.dirty, from, Math.min(to, sent.length));
             }
-            changedIn(sent, from, to, drawn, askedIn(sent));
+            changedIn(sent, from, to, drawn, lookedAt(sent));
             const now = checking();
             if (now)
             {
@@ -4037,21 +4057,33 @@ export function createRecording(options){
             joinLast(sent, before);
             return fed;
         },
-        // The bytes of it from one on that a draw of this run may read with none to send.
-        sentFrom(buffer, at){
+        storeOf(buffer){
             if (runNow === 0 || typeof buffer?.base !== 'number' || checking() !== null
                 || bufferRules.on)
             {
                 return null;
             }
             const sent = sentTo(buffer);
-            const asked = sent && askedIn(sent);
-            if (!sent || !asked || sent.stale !== undefined && sent.stale.size > 0)
+            // One whose sets the run has no room for is looked at draw by draw.
+            if (!sent || sent.dirty.place.at < 0 || (sent.stale?.place.at ?? 0) < 0)
             {
                 return null;
             }
-            sentFrom(/** @type {any} */ (sent), at, asked);
-            return SENT;
+            lentNow ||= inPlaceNow && /** @type {any} */ (drawPlaces).reads(buffer) === false;
+            lookedAt(sent);
+            if (stores[sent.number ?? -1] !== sent)
+            {
+                sent.number = stores.length;
+                stores.push(sent);
+            }
+            return storeIn(sent);
+        },
+        drewOf(number, from, to){
+            const sent = stores[number];
+            const before = drawn.length;
+            drawn.push(sent.base + from);
+            drawn.push(to - from);
+            joinLast(sent, before);
         },
         moved(buffer){
             moved.add(buffer);
@@ -4444,7 +4476,6 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
         settled.then(done, done);
     };
 
-    /** What came of a call later was refused its room: its loss is told, and answered as one. */
     /** How many of each call were lost. @type {Map<string, number>} */
     const lostOf = new Map();
     /** One that fails each time it is made is told at its first, its tenth, its hundredth.
@@ -4457,14 +4488,15 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             lose(count === 1 ? detail : `${detail} (the ${count}th lost so)`);
         }
     };
+    /** What came of a call later failed: its loss is told, and answered as one. */
     const lostLater = (/** @type {any} */ e)=>{
         if (e instanceof Astray)
         {
             throw e;
         }
         loseOne('a call answered later',
-            `a call not made: ${refusedRoom(e) ? e.message : e?.stack ?? e}`);
-        return lostAnswer;
+            `a call not made: ${lossOf(e)}`);
+        return answerTo(e, lostAnswer);
     };
     /**
      * What a call answered later hands back. Apart from `play`: the closure there would cost
@@ -4615,8 +4647,8 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             }
             catch (e){
                 loseCall(e);
-                // The program was answered already, or is told what a full memory answers it.
-                answer = lostAnswer;
+                // The program was answered already, or is told what Windows answers it then.
+                answer = answerTo(e, lostAnswer);
                 remaining = 0;
             }
             finally
