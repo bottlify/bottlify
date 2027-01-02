@@ -1,6 +1,7 @@
 # OpenGL in Rust as the default, and JavaScript's out of the package
 
-Status: plan; of its steps the default has moved for programs without GLSL (decisions.md A376). 2026-12-31, of the tree at 952473da66. Sizes and counts are measured (source
+Status: plan; of its steps the default has moved for every program but those with what
+`opengl/left-by-rust.js` lists (decisions.md A376). 2027-01-02, of the tree at 952473da66. Sizes and counts are measured (source
 bytes with comments, static imports); an order of work is a judgement, and no time is promised.
 
 ## Where it stands

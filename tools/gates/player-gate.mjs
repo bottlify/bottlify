@@ -15,9 +15,9 @@
  *         [--rust-as KEY] [--bitmap]
  *
  * `--bitmap` has the canvas stay the page's and each frame sent to it, as in Safari
- * (`device.shownBy`). Direct3D 7 to 9 is drawn in Rust as by any run; OpenGL in JavaScript, which
- * programs with GLSL still are, and with `--rust` in Rust on the canvas's side (`graphics.rust`),
- * where the shaders of Direct3D 10 and 11 are then in Rust too. `--rust-as direct3d10` has all of
+ * (`device.shownBy`). Who draws is as in any run that says nothing; with `--rust` the shaders of
+ * Direct3D 10 and 11 are in Rust too on the canvas's side (`graphics.rust`), and `--rust-as
+ * direct3d` has OpenGL in JavaScript. `--rust-as direct3d10` has all of
  * their drawing so, by any value `graphics.rust` takes.
  *
  * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
@@ -585,8 +585,7 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
                 {
                     shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`
                         + `&concurrency=${concurrency}&cores=${executors}`
-                        + (way === 'canvas' ? `&rust=${typeof rust === 'string' ? rust
-                            : rust ? '1' : 'direct3d'}` : '')
+                        + (way === 'canvas' && rust ? `&rust=${rust === true ? '1' : rust}` : '')
                         + (bitmap && way === 'canvas' ? '&shown=bitmap' : ''),
                     ends, seconds, way === 'canvas', later !== null, falls).catch(e=>{
                         throw new Error(`${way}: ${e.message}`);

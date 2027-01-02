@@ -27,14 +27,17 @@ import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.
 import { bytesOfHex } from '../../../tools/fixtures/gl-program.mjs';
 import { OUT, glslProgram } from '../../../tools/fixtures/gl-glsl-program.mjs';
 
-test('a program draws with GLSL into a framebuffer object and samples it in the window',
-    { timeout: 120000 }, async t=>{
+for (const rust of [false, undefined])
+{
+    test(`a program draws with GLSL into a framebuffer object and samples it in the window, in ${
+        rust === false ? 'JavaScript' : 'Rust'}`, { timeout: 120000 }, async t=>{
         const gpu = createFakeDevice();
         const gpuDevice = /** @type {any} */ (gpu.device);
         gpuDevice.features = new Set();
         gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             descriptor });
         const app = await createApp({ executable: glslProgram(),
+            ...rust === undefined ? {} : { graphics: { rust } },
             device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                 canvas: gpu.canvas,
                 adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
@@ -55,28 +58,32 @@ test('a program draws with GLSL into a framebuffer object and samples it in the 
         assert.equal(word(OUT.error), 0, 'no call raised an error');
 
         // Waits for the frame the swap queued to be played on the device.
-        for (let tries = 0; tries < 100 && !gpu.of('beginRenderPass').some(
-            (/** @type {any} */ p)=>/gl-texture/.test(
-                p.descriptor.colorAttachments[0]?.view?.viewDescriptor?.label ?? '')); tries++)
+        const ours = ()=>gpu.of('createRenderPipeline').map((/** @type {any} */ p)=>p.descriptor)
+            .filter((/** @type {any} */ d)=>d.vertex.module.descriptor.code.includes('fn vmain'));
+        for (let tries = 0; tries < 100 && ours().length < 4; tries++)
         {
             await new Promise(done=>setTimeout(done, 20));
         }
-        const pipelines = gpu.of('createRenderPipeline').map((/** @type {any} */ p)=>p.descriptor)
-            .filter((/** @type {any} */ d)=>d.vertex.module.descriptor.code.includes('fn vmain'));
-        assert.deepEqual(pipelines.map((/** @type {any} */ d)=>d.fragment.targets[0].format)
-            .sort(), ['bgra8unorm', 'bgra8unorm', 'rgba8unorm', 'rgba8unorm'],
-        'the program draws into the texture twice and into the window, before a clear and after');
+        // The window is the canvas's as JavaScript has it, and Rust's own shown by a copy.
+        const window = rust === false ? 'bgra8unorm' : 'rgba8unorm';
+        assert.deepEqual(ours().map((/** @type {any} */ d)=>d.fragment.targets[0].format).sort(),
+            [window, window, 'rgba8unorm', 'rgba8unorm'],
+            'the program draws twice into the texture and the window, before a clear and after');
         const reading = gpu.of('beginRenderPass').filter((/** @type {any} */ p)=>
             p.descriptor.depthStencilAttachment?.depthReadOnly);
         assert.equal(reading.length, 1, 'the draw reading the depth holds it read-only');
         assert.equal(reading[0].descriptor.depthStencilAttachment.stencilStoreOp, 'store');
         assert.ok(gpu.of('setBindGroup').some((/** @type {any} */ c)=>c.pass === reading[0].pass
-            && (c.group?.entries ?? []).some((/** @type {any} */ e)=>
-                e.resource?.texture === reading[0].descriptor.depthStencilAttachment.view.texture
-                && e.resource.viewDescriptor?.aspect === 'depth-only')),
+                && (c.group?.entries ?? []).some((/** @type {any} */ e)=>
+                    e.resource?.texture
+                        === reading[0].descriptor.depthStencilAttachment.view.texture
+                    && e.resource.viewDescriptor?.aspect === 'depth-only')),
         'and samples it through its depth');
         assert.deepEqual(gpu.errors, []);
-        assert.ok(gpu.of('beginRenderPass').some((/** @type {any} */ p)=>/gl-texture/.test(
-            p.descriptor.colorAttachments[0]?.view?.viewDescriptor?.label ?? '')),
-        'a pass draws into the texture\'s level');
+        const sampled = gpu.of('setBindGroup').flatMap((/** @type {any} */ c)=>
+            (c.group?.entries ?? []).map((/** @type {any} */ e)=>e.resource?.texture));
+        assert.ok(gpu.of('beginRenderPass').some((/** @type {any} */ p)=>
+            sampled.includes(p.descriptor.colorAttachments[0]?.view?.texture)),
+        'a pass draws into the texture that another samples');
     });
+}
