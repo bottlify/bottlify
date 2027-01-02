@@ -29,6 +29,8 @@ export const ALLOWED = [
     { by: 'askSystem', why: 'open: a process asks the run\'s thread across its link' },
     { by: 'askPlace', why: 'open: a process asks the run\'s keeper for room across its link' },
     { by: 'settleThread', why: 'open: a thread taken off another executor before a host call' },
+    { by: 'readBack', why: 'open: a child asks the run\'s thread for a frame of the page file' },
+    { by: 'dropCommitted', why: 'open: a child has the run\'s keeper drop what it wrote' },
 ];
 
 /** The entry a stack is allowed by, or null. @param {string} stack */
