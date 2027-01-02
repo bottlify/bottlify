@@ -1231,7 +1231,8 @@ test('synchronous probe shares shader modules and pipelines across D3D9 handles'
         rust.releaseVertexShader(id);
         rust.releasePixelShader(id + 3);
     }
-    assert.equal(rust.stats.liveShaders, 0);
+    // Kept for whoever makes them again (`born-once.test.js`).
+    assert.equal(rust.stats.liveShaders, 2);
     rust.destroy();
 });
 
@@ -1457,7 +1458,7 @@ test('shader index preserves colliding handles across deletion, slot reuse and r
     for (let id = 1; handles.length < 4; id++)
     {
         const stage = handles.length & 1;
-        if ((Math.imul(id ^ stage, 0x9e3779b9) >>> 20) === 42)
+        if ((Math.imul(id ^ stage, 0x9e3779b9) >>> 18) === 42)
         {
             handles.push([id, stage]);
             assert.equal(core.register_shader(id, stage, 17), 0);
@@ -1478,13 +1479,13 @@ test('shader index preserves colliding handles across deletion, slot reuse and r
     {
         assert.equal(core.release_shader(id, stage), -1);
     }
-    for (let i = 1; i <= 4096; i++)
+    for (let i = 1; i <= 16384; i++)
     {
         assert.equal(core.register_shader(i * 16, 0, 256, 0x142), 0);
     }
     assert.equal(core.register_shader(16, 0, 256), -1);
     assert.equal(core.register_shader(16, 1, 224), -3);
-    assert.equal(core.release_shader(65536, 0), 0);
+    assert.equal(core.release_shader(262144, 0), 0);
     assert.equal(core.register_shader(16, 1, 224), 0);
     assert.equal(core.release_shader(16, 0), 0);
     assert.equal(core.release_shader(16, 1), 0);

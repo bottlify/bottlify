@@ -17,14 +17,38 @@ let core = null;
 export const coreOf = ()=>core ??= new WebAssembly.Module(
     readFileSync(new URL('./renderer.wasm', import.meta.url)));
 
-/** A run's memory for it, apart from the program's. */
-export const roomOf = ()=>{
+/** A run's memory for it, apart from the program's.
+ * @param {{ most: number }} [room]  the largest block it has now */
+export const roomOf = (room = { most: Infinity })=>{
     const memory = new WebAssembly.Memory({ initial: 256, maximum: 32768, shared: true });
     let next = 1 << 17;
-    return { memory, give(){},
-        place(/** @type {number} */ size){
+    /** What was given back, by its size, and the size of each. @type {Map<number, number[]>} */
+    const spare = new Map();
+    /** @type {Map<number, number>} */
+    const sizes = new Map();
+    return { memory,
+        give(/** @type {number} */ at){
+            const size = sizes.get(at);
+            if (size !== undefined)
+            {
+                spare.has(size) || spare.set(size, []);
+                spare.get(size)?.push(at);
+            }
+        },
+        place(/** @type {number} */ asked){
+            if (asked > room.most)
+            {
+                return 0;
+            }
+            const size = (asked + 15) & ~15;
+            const again = spare.get(size)?.pop();
+            if (again !== undefined)
+            {
+                return again;
+            }
             const at = next;
-            next += (size + 15) & ~15;
+            sizes.set(at, size);
+            next += size;
             const lacks = next - memory.buffer.byteLength;
             lacks > 0 && memory.grow((lacks + 65535) >>> 16);
             return at;

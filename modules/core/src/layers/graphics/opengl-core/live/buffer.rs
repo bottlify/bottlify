@@ -199,6 +199,7 @@ pub(crate) unsafe fn release_objects(table: &mut BufferObjects) {
 
 #[no_mangle]
 pub unsafe extern "C" fn release_buffers(e: &mut Encoder) {
+    e.pipelines.close();
     // release_textures may already have released the group's table.
     if e.shared.is_null() {
         release_objects(&mut e.local);
