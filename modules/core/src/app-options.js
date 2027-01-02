@@ -235,10 +235,12 @@
  *     registry, the setup library, DxDiag and the DirectX libraries' file
  *     versions name its DirectX -- 7.0, 8.1, or 9.0c for 9 and 10. Absent,
  *     every library and DirectX 9.0c; any other name is refused.
- * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
+ * @property {{ network?: any,
+ *     http?: import('./layers/win32/common/http-exchange.js').HttpTransport, trustedRoots?: (Uint8Array | string)[],
  *     handleWords?: boolean, userWords?: boolean | string[],
  *     faultWatch?: { module: string, asked?: object },
  *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
+ *     `http` answers a request of WinINet's or WinHTTP's (docs/core/api.md, Network).
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
  *     embedder's own. Absent, Winsock runs over the loopback adapter and
@@ -298,7 +300,7 @@
  *           `executorsAfterMs`, a debugging switch: none past the process's own opens
  *           sooner after the start, for a run that measures what opening one costs.
  *           `takeCode`: one that opens as the program runs takes the code it ran lately
- *           before a thread is put on it; off until its frames and memory are measured.
+ *           before a thread is put on it, a second or two later; `false` has it do without.
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
  *           `outlived`, a process's in a worker of its own: told what the run's thread ends

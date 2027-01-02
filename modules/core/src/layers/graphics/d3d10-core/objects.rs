@@ -117,6 +117,10 @@ pub struct SamplerState {
 
 impl Buffer {
     /// A command of a frame writes it, and the GPU alone knows what it holds from then on.
+    /// Constants whose bytes are the core's own, laid at each draw.
+    pub fn is_laid(&self) -> bool {
+        self.constant && self.gpu == NONE
+    }
     pub fn write_unknown(&mut self, frame: u32) {
         (self.touched, self.written, self.known, self.shaded) = (frame, frame, false, true);
         self.counted.clear();
@@ -139,7 +143,8 @@ pub struct Buffer {
     /// Where the program has its bytes, if it maps it.
     pub place: u64,
     pub indices: bool,
-    /// None of a constant buffer, whose bytes are laid at each draw from `kept`.
+    /// None of a constant buffer, whose bytes are laid at each draw from `kept`, until the GPU
+    /// writes into it.
     pub gpu: Number,
     /// The bytes the GPU's has.
     pub room: u32,
@@ -244,6 +249,8 @@ impl Target {
 pub enum Object {
     #[default]
     None,
+    /// A texture no GPU has room for, and what is seen of it: nothing is drawn into it or read.
+    Unmade,
     Program(Program),
     Layout(Layout),
     Blending(Blending),

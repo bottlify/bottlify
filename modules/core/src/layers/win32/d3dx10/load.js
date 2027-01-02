@@ -22,9 +22,9 @@
  */
 
 import { DIMENSION, averagesBytes, dxgiLayout, halveTexels } from './dds10.js';
+import { FILTER, convertGamma, resize, validFilter } from '../d3dx9/resample.js';
 import {
-    FILTER, convertGamma, decodeLevel, encodeLevel, hasCodec, isBlockFormat, isSrgb, resize,
-    validFilter,
+    decodeLevel, encodeLevel, hasCodec, isBlockFormat, isSrgb,
 } from './texels.js';
 
 export const D3DX10_DEFAULT = 0xffffffff;

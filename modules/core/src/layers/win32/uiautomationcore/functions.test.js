@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { createUiaFunctions } from './functions.js';
 import { UIA_IDS } from './ids.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -90,8 +90,8 @@ test('the reserved values are one object each, the same pointer every time', ()=
     assert.equal(fns.UiaGetReservedMixedAttributeValue.handler([0]) >>> 0, 0x80004003);
 });
 
-test('a window\'s host provider knows its handle; no window is E_INVALIDARG', ()=>{
-    const { fns, view, published } = setup();
+testAtWidths('a window\'s host provider knows its handle; no window is E_INVALIDARG', pointerSize=>{
+    const { fns, view, published } = setup(pointerSize);
     assert.equal(fns.UiaHostProviderFromHwnd.handler([0x10010, 0x300]), 0);
     const entry = published.get(view.getUint32(0x300, true));
     assert.equal(entry?.iid, IID_PROVIDER);
@@ -100,7 +100,12 @@ test('a window\'s host provider knows its handle; no window is E_INVALIDARG', ()
         .find((/** @type {any} */ method)=>method.name === name).invoke(entry?.object, args);
     assert.equal(call('get_ProviderOptions', [0x310]), 0);
     assert.equal(view.getUint32(0x310, true), 1, 'ProviderOptions_ClientSideProvider');
+    const size = pointerSize === 8 ? 24 : 16;
+    new Uint8Array(view.buffer).fill(0xcc, 0x320, 0x320 + size + 4);
     assert.equal(call('GetPropertyValue', [30020, 0x320]), 0);
+    assert.ok(new Uint8Array(view.buffer).subarray(0x32c, 0x320 + size).every(byte=>byte === 0),
+        'the whole VARIANT');
+    assert.equal(view.getUint32(0x320 + size, true), 0xcccccccc, 'nothing past it');
     assert.deepEqual([view.getUint16(0x320, true), view.getUint32(0x328, true)], [3, 0x10010]);
     assert.equal(call('GetPropertyValue', [30005, 0x320]), 0);
     assert.equal(view.getUint16(0x320, true), 0, 'VT_EMPTY: a name the host does not know');

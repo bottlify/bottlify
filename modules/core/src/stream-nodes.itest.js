@@ -121,22 +121,15 @@ const PROGRAMS = {
         told('_close', [3], 0);
         system('WriteFile', [{ of: 'handle' }, text('hello'), 5, GOT, 0], 0);
     },
-    'a pipe of kernel32\'s and a socket, which the runtime makes no descriptor of'(j){
+    'a socket, which the runtime makes no descriptor of'(j){
         const { told, steps, expected } = j;
-        // That each is a handle its own close says.
-        const closed = (/** @type {any} */ call, /** @type {number} */ answer)=>{
-            steps.push({ ...call, with: [{ of: 'end' }], into: 'made' }, { note: 'made' });
-            expected.push([call.call, answer]);
-        };
-        steps.push({ call: 'CreatePipe', with: [ENDS, ENDS + 8, 0, 0], into: 'made' },
-            { call: 'MulDiv', with: [0, 1, 1], into: 'end' },
-            { call: 'RtlMoveMemory', with: [{ to: 'v:end' }, ENDS, 4], into: 'made' });
-        told('_open_osfhandle', [{ of: 'end' }, 0], 0xffffffff);
-        closed({ call: 'CloseHandle' }, 1);
         steps.push({ call: 'WSAStartup', dll: 'WS2_32.dll', with: [0x202, GOT], into: 'made' },
             { call: 'socket', dll: 'WS2_32.dll', with: [2, 1, 6], into: 'end' });
         told('_open_osfhandle', [{ of: 'end' }, 0], 0xffffffff);
-        closed({ call: 'closesocket', dll: 'WS2_32.dll' }, 0);
+        // That it is a socket its own close says.
+        steps.push({ call: 'closesocket', dll: 'WS2_32.dll', with: [{ of: 'end' }], into: 'made' },
+            { note: 'made' });
+        expected.push(['closesocket', 0]);
     },
     'the output sent to the null device and back'(j, bits){
         const { told, call } = j;

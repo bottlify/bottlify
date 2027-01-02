@@ -12,10 +12,11 @@ use crate::device::{Device, Held, STAGES};
 use crate::bindings::Bound;
 use crate::frame::{Frame, Grid, Numbers};
 use crate::library::texel;
+use crate::making::{options, varied};
 use crate::objects::{translated, Object, Program, Range};
 use crate::passes::COMPUTED;
 use crate::said::{lacks, Said};
-use crate::shader::{dimension, returned, Options, Structure, Uav};
+use crate::shader::{dimension, returned, Structure, Uav};
 use crate::table::*;
 use crate::wire::Request;
 use crate::{dxbc, stages, textures};
@@ -258,8 +259,10 @@ impl Device {
             (of, Seen::Elements([format, first, second, third], NONE))
         } else {
             let number = self.seen_as(of, format).unwrap_or(of);
-            let Object::Image(image) = &mut self.objects.get_mut(number as usize)?.object else {
-                return None;
+            let image = match &mut self.objects.get_mut(number as usize)?.object {
+                Object::Image(image) => image,
+                Object::Unmade => return Some(Object::Unmade),
+                _ => return None,
             };
             image.kin.settled = true;
             let asked = format;
@@ -428,32 +431,25 @@ impl Device {
         self.run_bound(&key, COMPUTE, grid);
         self.give_written(COMPUTE);
     }
-    /// The pass of it, by the formats it writes textures in.
+    /// The pass of it, by what is bound to it.
     fn compute_pass(&mut self) -> Vec<u32> {
         let number = self.now.compute.program;
         let mut key: Vec<u32> = [COMPUTED, self.serial(number)].into();
-        let Object::Program(program) = &self.objects[number as usize].object else { return key };
-        let mut all = Vec::new();
-        formats(program, &self.now.compute, &self.objects, |slot, format| {
-            key.extend([slot, format as u32]);
-            all.push((slot, Format::NAMES[format as usize]));
-        });
+        varied(&self.objects, &self.now.compute, &mut key);
         if !self.passes.contains_key(&key) {
-            let made = self.link_compute(number, all);
+            let made = self.link_compute(number);
             self.passes.insert(key.clone(), made);
         }
         key
     }
-    fn link_compute(&mut self, number: u32, formats: Vec<(u32, &'static str)>)
-        -> Result<crate::passes::Pass, String>
-    {
+    fn link_compute(&mut self, number: u32) -> Result<crate::passes::Pass, String> {
         let damaged = || String::from("a shader whose program is damaged");
         let Object::Program(program) = &self.objects[number as usize].object else {
             return Err(damaged());
         };
         let bytes = program.bytes.clone();
         let container = dxbc::read(&bytes).ok_or_else(damaged)?;
-        let shader = translated(&container, &Options { formats, ..Options::default() })
+        let shader = translated(&container, &options(&self.objects, &self.now.compute))
             .ok_or_else(damaged)?;
         self.of_shader(stages::compute(&shader), &[], Vec::new())
     }

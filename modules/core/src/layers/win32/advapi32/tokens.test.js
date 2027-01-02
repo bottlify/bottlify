@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
@@ -266,37 +266,40 @@ test('whether granted rights cover all the desired ones, or any', ()=>{
     assert.equal(natives.RtlMapGenericMask, fns.MapGenericMask);
 });
 
-test('NtDuplicateToken clones a token, its level from the SecurityQualityOfService', ()=>{
-    const { fns, dword, bytes, table } = setup();
-    const natives = fns[TOKEN_NATIVES];
-    assert.equal(natives.NtOpenProcessToken.handler([CURRENT_PROCESS, TOKEN_QUERY, OUT]), 0);
-    const token = dword(OUT);
+testAtWidths('NtDuplicateToken clones a token, its level from the SecurityQualityOfService',
+    pointerSize=>{
+        const { fns, dword, bytes, table } = setup({ pointerSize });
+        const natives = fns[TOKEN_NATIVES];
+        assert.equal(natives.NtOpenProcessToken.handler([CURRENT_PROCESS, TOKEN_QUERY, OUT]), 0);
+        const token = dword(OUT);
 
-    // No OBJECT_ATTRIBUTES: an impersonation token at SecurityAnonymous (0).
-    assert.equal(natives.NtDuplicateToken.handler([token, 0, 0, 0, 2, OUT]), 0, 'STATUS_SUCCESS');
-    const anonymous = dword(OUT);
-    assert.notEqual(anonymous, token, 'a handle of its own');
-    assert.equal(table.get(anonymous)?.object?.impersonationLevel, 0);
+        // No OBJECT_ATTRIBUTES: an impersonation token at SecurityAnonymous (0).
+        assert.equal(natives.NtDuplicateToken.handler([token, 0, 0, 0, 2, OUT]), 0,
+            'STATUS_SUCCESS');
+        const anonymous = dword(OUT);
+        assert.notEqual(anonymous, token, 'a handle of its own');
+        assert.equal(table.get(anonymous)?.object?.impersonationLevel, 0);
 
-    // A SECURITY_QUALITY_OF_SERVICE at QOS naming SecurityIdentification (2),
-    // pointed at by the OBJECT_ATTRIBUTES at ATTR (its field at +20).
-    const ATTR = 0x700;
-    const QOS = 0x740;
-    bytes.fill(0, ATTR, ATTR + 24);
-    new DataView(bytes.buffer).setUint32(ATTR + 20, QOS, true);
-    new DataView(bytes.buffer).setUint32(QOS + 4, 2, true);
-    assert.equal(natives.NtDuplicateToken.handler([token, 0, ATTR, 0, 2, OUT]), 0);
-    assert.equal(table.get(dword(OUT))?.object?.impersonationLevel, 2, 'SecurityIdentification');
+        // A SECURITY_QUALITY_OF_SERVICE at QOS naming SecurityIdentification (2),
+        // pointed at by the OBJECT_ATTRIBUTES at ATTR (its last field, the sixth).
+        const ATTR = 0x700;
+        const QOS = 0x740;
+        bytes.fill(0, ATTR, ATTR + 48);
+        new DataView(bytes.buffer).setUint32(ATTR + 5 * pointerSize, QOS, true);
+        new DataView(bytes.buffer).setUint32(QOS + 4, 2, true);
+        assert.equal(natives.NtDuplicateToken.handler([token, 0, ATTR, 0, 2, OUT]), 0);
+        assert.equal(table.get(dword(OUT))?.object?.impersonationLevel, 2,
+            'SecurityIdentification');
 
-    // A primary token (type 1) carries no impersonation level at all.
-    assert.equal(natives.NtDuplicateToken.handler([token, 0, ATTR, 0, 1, OUT]), 0);
-    assert.equal(table.get(dword(OUT))?.object?.impersonationLevel, undefined);
+        // A primary token (type 1) carries no impersonation level at all.
+        assert.equal(natives.NtDuplicateToken.handler([token, 0, ATTR, 0, 1, OUT]), 0);
+        assert.equal(table.get(dword(OUT))?.object?.impersonationLevel, undefined);
 
-    assert.equal(natives.NtDuplicateToken.handler([0x1234, 0, 0, 0, 2, OUT]), 0xc0000008,
-        'STATUS_INVALID_HANDLE');
-    assert.equal(natives.NtDuplicateToken.handler([token, 0, 0, 0, 2, 0]), 0xc0000005,
-        'nowhere to put it: STATUS_ACCESS_VIOLATION');
-});
+        assert.equal(natives.NtDuplicateToken.handler([0x1234, 0, 0, 0, 2, OUT]), 0xc0000008,
+            'STATUS_INVALID_HANDLE');
+        assert.equal(natives.NtDuplicateToken.handler([token, 0, 0, 0, 2, 0]), 0xc0000005,
+            'nowhere to put it: STATUS_ACCESS_VIOLATION');
+    });
 
 test('the native security calls set, query and check a kernel object, as NTSTATUS', ()=>{
     // ntdll's NtSetSecurityObject/NtQuerySecurityObject keep and hand back
@@ -662,7 +665,8 @@ test('a denied ACE ahead of an allowed one keeps its rights from the account', (
     assert.equal(fns.SetSecurityDescriptorGroup.handler([DESCRIPTOR, SID, 0]), 1);
     assert.equal(fns.SetSecurityDescriptorOwner.handler([DESCRIPTOR, SID, 0]), 1);
 
-    const check = (/** @type {number} */ desired)=>fns.AccessCheck.handler([DESCRIPTOR, token, desired, MAPPING,
+    const check = (/** @type {number} */ desired)=>fns.AccessCheck.handler([DESCRIPTOR, token,
+        desired, MAPPING,
         PRIVILEGES, PRIVILEGES_LENGTH, GRANTED, STATUS]);
     assert.equal(check(0x10), 1);
     assert.equal(dword(STATUS), 0, 'a denied right is refused');

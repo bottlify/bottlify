@@ -1814,6 +1814,23 @@ export function createNamedPipes(host){
         return across;
     };
 
+    /** @param {End} end */
+    const transfersHere = end=>{
+        const { read, write } = acrossOf(end);
+        // cold: once a handle the C runtime takes.
+        return { end, canRead: end.canRead, canWrite: end.canWrite, read,
+            write: (/** @type {Uint8Array} */ bytes)=>write(bytes, true) };
+    };
+    /** @param {StandIn} standIn */
+    const transfersAcross = standIn=>{
+        const { read, write } = /** @type {PipesAcross} */ (host.across);
+        // cold: once a handle. The bytes go to another worker.
+        return { end: standIn, canRead: standIn.canRead, canWrite: standIn.canWrite,
+            read: (/** @type {number} */ length)=>read(standIn.id, length),
+            write: (/** @type {Uint8Array} */ bytes)=>write(standIn.id, // cold: as it says
+                Uint8Array.from(bytes), true) }; // cold: the same
+    };
+
     /**
      * A server instance of a pipe, as the native create asks for one
      * (NtCreateNamedPipeFile; CreateNamedPipe is spelt over it): a first
@@ -4436,6 +4453,20 @@ export function createNamedPipes(host){
             return ends;
         },
         inheritedEnd,
+        /**
+         * A pipe's end as the C runtime's descriptor on its handle reads and writes it: a read
+         * answers what is there, or waits for it; a write is queued whole and never waits. Null
+         * for a handle that is no end of a pipe.
+         *
+         * @param {number} handle
+         * @returns {{ end: object, canRead: boolean, canWrite: boolean,
+         *     read: (length: number) => Answered, write: (bytes: Uint8Array) => Answered } | null}
+         */
+        transfersOf(handle){
+            const standIn = standInOf(handle);
+            const end = standIn ? null : endOf(handle);
+            return standIn ? transfersAcross(standIn) : end ? transfersHere(end) : null;
+        },
 
         /** Whether a handle is a pipe end. @param {number} handle */
         /**

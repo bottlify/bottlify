@@ -19,7 +19,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { compileShader4 } from './compile.js';
 import { generator, runGate4 } from './gate4.fixture.js';
+import { asBits, asFloat, runSm4 } from './sm4-machine.fixture.js';
 
 /**
  * @param {number} seed @param {'float' | 'int' | 'approx'} family @param {'ps' | 'vs'} kind
@@ -532,6 +534,20 @@ for (const [name, profile, source] of WRITTEN)
         await runGate4(source, profile, { trials: 40, seed: name.length });
     });
 }
+
+test('the arccosine of 0 stops short of a right angle, its tangent finite on a GPU', async()=>{
+    const { bytes, messages } = await compileShader4(
+        'float4 main(float4 a : TEXCOORD0) : SV_Target { return acos(a); }', { profile: 'ps_4_0' });
+    assert.ok(bytes, messages);
+    const { outputs } = runSm4(bytes, { inputs: new Map([[0, [0, -0, 1, -1].map(asBits)]]) });
+    const [zero, minusZero, one, minusOne] = (outputs.get(0) ?? []).map(asFloat);
+    for (const angle of [zero, minusZero])
+    {
+        assert.ok(Math.abs(angle - Math.PI / 2) < 7e-5, `acos(0) is ${angle}`);
+        assert.ok(Math.cos(angle) > 1e-5, `cos(acos(0)) is ${Math.cos(angle)}`);
+    }
+    assert.deepEqual([one, minusOne], [0, Math.fround(Math.PI)]);
+});
 
 test('a model 5 profile writes SHEX and the model 5 functions of bits', async()=>{
     const { bytes } = await runGate4(`

@@ -70,7 +70,7 @@ const SLOT_NAME = Object.fromEntries(Object.entries(SLOT).map(([name, slot])=>[s
  * into the guest made before the handler has returned fails the test, as the bridge
  * cannot take it.
  *
- * @param {{ files?: Record<string, string>, version?: number,
+ * @param {{ files?: Record<string, string>, held?: Record<string, string>, version?: number,
  *     compiles?: import('../../cache/module.js').CacheSpace,
  *     resource?: import('../common/image-work.js').ResourceReader,
  *     shaderCompiled?: (record: any) => void }} [options]
@@ -134,11 +134,16 @@ function guest(options = {}){
         return out;
     };
 
-    const callGuest = async(/** @type {{ entry: number, args: number[] }} */ { entry, args })=>{
+    // As the bridge has it: whose call it is can be asked only until the handler returns.
+    const caller = { name: 'caller' };
+    let holding = false;
+    const callGuest = async(/** @type {{ entry: number, args: number[], thread?: any }} */
+        { entry, args, thread })=>{
         if (inHandler)
         {
             throw new Error('a call into the guest before the handler returned');
         }
+        assert.equal(thread, caller, 'a call into the guest names the thread it answers');
         if (entry === INCLUDE_OPEN)
         {
             const [, , name, , dataOut, bytesOut] = args;
@@ -258,6 +263,12 @@ function guest(options = {}){
     /** @type {Map<number, { object: any, iid: string }>} */
     const published = new Map();
     let nextPointer = 0x3000000;
+    /** @param {string} path @param {(bytes: Uint8Array) => number | Promise<number>} use */
+    const withHeldFile = async(path, use)=>{
+        await null;
+        const file = options.held?.[path];
+        return file === undefined ? null : use(Uint8Array.from(file, c=>c.charCodeAt(0)));
+    };
     const host = { compiles: options.compiles ?? freshSpace('d3dx-compiles'),
         images: freshSpace('d3dx-images'),
         guest: guestOver(memory), resource: options.resource,
@@ -269,7 +280,8 @@ function guest(options = {}){
         } },
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             diverged.push(`${api}: ${detail}`),
-        currentThread: ()=>undefined,
+        currentThread: ()=>(inHandler || holding ? caller : undefined),
+        withHeldFile: options.held && withHeldFile,
         shaderCompiled: options.shaderCompiled,
     };
     const fns = /** @type {any} */ (createD3dxFunctions(host, { version: options.version }));
@@ -323,6 +335,21 @@ function guest(options = {}){
         return (await answer) >>> 0;
     };
     /**
+     * The same where the handler may call the guest before it returns, as the bridge lets one
+     * that still holds the processor. @param {string} name @param {number[]} args
+     */
+    const held = (name, args)=>{
+        holding = true;
+        try
+        {
+            return fns[name].handler(args);
+        }
+        finally
+        {
+            holding = false;
+        }
+    };
+    /**
      * A method of an object the layer published, by name.
      *
      * @param {number} pointer @param {string} name @param {...number} args
@@ -341,6 +368,17 @@ function guest(options = {}){
             `${name} takes ${args.length}`);
         if (method.builtin === 'release')
         {
+            inHandler = true;
+            let last;
+            try
+            {
+                last = entry.object.lastRelease?.();
+            }
+            finally
+            {
+                inHandler = false;
+            }
+            await last;
             return entry.object.release();
         }
         if (method.builtin === 'addRef')
@@ -397,11 +435,11 @@ function guest(options = {}){
         return { name: name ? text(name) : null, semantic: semantic ? text(semantic) : null, cls,
             type, rows, columns, elements, annotations, members, flags, bytes };
     };
-    return { memory, view, heap, freed, objects, object, device, manager, include, calls, opened,
-        port: host.guest,
+    return { held, memory, view, heap, freed, objects, object, device, manager, include, calls,
+        opened, port: host.guest,
         diverged, fns, fn, call, put, putFloats, putInts, out, u32, floats, ints, text, effect,
         /** A call into the guest made at once, outside any handler. @param {number} entry @param {number[]} args */
-        callGuestNow: (entry, args)=>callGuest({ entry, args }),
+        callGuestNow: (entry, args)=>callGuest({ entry, args, thread: caller }),
         bufferText, bufferBytes, handle, desc, published };
 }
 
@@ -1572,7 +1610,7 @@ test('CloneEffect makes the effect again on a device, with the values it holds',
     assert.deepEqual(made.map(c=>c.on), ['device', 'device']);
     await g.call(copy, 'GetDevice', v);
     assert.equal(g.u32(v), other, 'on the other device');
-    assert.equal(g.objects.get(other).refs, 2, 'GetDevice adds the caller\'s reference');
+    assert.equal(g.objects.get(other).refs, 3, 'the clone\'s own and the caller\'s');
     assert.equal(await g.call(fx, 'CloneEffect', 0, out), D3DERR_INVALIDCALL);
     const fixed = await g.effect('technique t { pass p { } }', { flags: 1 << 11 });
     assert.equal(await g.call(fixed, 'CloneEffect', other, out), D3DERR_INVALIDCALL,
@@ -1718,6 +1756,30 @@ test('the FromFile functions read through the host, and say so when there is non
         effectOut, 0), 0x88760b59, 'D3DXERR_INVALIDDATA');
     assert.match(g.diverged.join('\n'), /no file reader/);
 });
+
+test('an effect from a file or a resource read late calls the program on its caller\'s thread',
+    async()=>{
+        const source = '#include "common.fx"\n' + MINIMAL;
+        const bytes = Uint8Array.from(source, c=>c.charCodeAt(0));
+        const g = guest({ files: { 'common.fx': '' }, held: { 'a.fx': source },
+            resource: async()=>bytes });
+        const made = g.out();
+        const file = g.put('a.fx');
+        for (const [name, args] of /** @type {[string, number[]][]} */ ([
+            ['D3DXCreateEffectFromFileA', [g.device, file, 0, g.include, 0, 0, made, 0]],
+            ['D3DXCreateEffectFromFileExA', [g.device, file, 0, g.include, 0, 0, 0, made, 0]],
+            ['D3DXCreateEffectFromResourceA', [g.device, 0, 5, 0, g.include, 0, 0, made, 0]],
+            ['D3DXCreateEffectFromResourceExA',
+                [g.device, 0, 5, 0, g.include, 0, 0, 0, made, 0]],
+            ['D3DXCreateEffectCompilerFromFileA', [file, 0, g.include, 0, made, 0]],
+            ['D3DXCreateEffectCompilerFromResourceA', [0, 5, 0, g.include, 0, made, 0]]]))
+        {
+            g.opened.length = 0;
+            assert.equal(await g.fn(name, ...args), D3D_OK, name);
+            assert.ok(g.u32(made), name);
+            assert.deepEqual(g.opened, ['common.fx'], name);
+        }
+    });
 
 // ---- the model on its own -------------------------------------------------------------
 
@@ -2290,9 +2352,8 @@ test('a shader\'s preshader sets the constants it computes, again when a paramet
     const g = guest();
     const bytes = preshaderEffect();
     const effectOut = g.out();
-    // A compiled effect makes its shaders before it awaits anything, as the
-    // bridge lets a handler that still holds the processor; `g.fn` refuses that.
-    assert.equal(await g.fns.D3DXCreateEffect.handler([g.device, g.putInts([...new Uint32Array(
+    // A compiled effect makes its shaders before it awaits anything.
+    assert.equal(await g.held('D3DXCreateEffect', [g.device, g.putInts([...new Uint32Array(
         bytes.buffer)]), bytes.length, 0, 0, 0, 0, effectOut, 0]), D3D_OK);
     const fx = g.u32(effectOut);
     assert.doesNotMatch(g.diverged.join('\n'), /preshader/);
@@ -2312,6 +2373,109 @@ test('a shader\'s preshader sets the constants it computes, again when a paramet
     assert.deepEqual(c3(), [[-8, 0, 0, 0]]);
     assert.equal(await g.call(fx, 'EndPass'), D3D_OK);
     assert.equal(await g.call(fx, 'End'), D3D_OK);
+});
+
+/**
+ * A compiled effect whose pass sets `VertexShader = vs[i]`: an array of three vertex
+ * shaders, and an int that picks one through an expression that moves it.
+ *
+ * @returns {Uint8Array}
+ */
+function pickingEffect(){
+    /** @type {number[]} */
+    const words = [0];
+    const put = (/** @type {number[]} */ ...values)=>{
+        const at = words.length * 4;
+        words.push(...values.map(v=>v >>> 0));
+        return at;
+    };
+    const named = (/** @type {string} */ text)=>[...new Uint32Array(Uint8Array.from(
+        text.padEnd((text.length + 4) & ~3, '\0'), c=>c.charCodeAt(0)).buffer)];
+    const name = (/** @type {string} */ text)=>put(text.length + 1, ...named(text));
+    const none = name('');
+    const arrayType = put(PT.VERTEXSHADER, PC.OBJECT, name('vs'), none, 3);
+    const arrayValue = put(1, 2, 3);
+    const intType = put(PT.INT, PC.SCALAR, name('i'), none, 0, 1, 1);
+    const intValue = put(0);
+    const technique = name('T');
+    const pass = name('P');
+    const shaderType = put(PT.VERTEXSHADER, PC.OBJECT, none, none, 0);
+    const shaderValue = put(4);
+    const start = words.length * 4;
+    put(2, 1, 0, 5); // parameters, techniques, shaders, objects
+    put(arrayType, arrayValue, 0, 0, intType, intValue, 0, 0);
+    put(technique, 0, 1, pass, 0, 1);
+    put(0x92, 0, shaderType, shaderValue); // VertexShader
+    put(3, 1); // strings, resources
+    for (const id of [1, 2, 3])
+    {
+        // A table of no constants, and a comment of its own to tell each by.
+        const tokens = [0xfffe0200, 8 << 16 | 0xfffe, 0x42415443, 28, 0, 0, 0, 28, 0, 0,
+            2 << 16 | 0xfffe, 0x54455354, id, 0x0000ffff];
+        put(id, tokens.length * 4, ...tokens);
+    }
+    const table = [28, 0, 0, 1, 28, 0, 0, 64, 2, 1, 48, 0,
+        PC.SCALAR | PT.FLOAT << 16, 1 | 1 << 16, 1, 0, 'i'.charCodeAt(0)];
+    const code = [1, 0x10000001, 1, 0, 2, 0, 0, 4, 0];
+    const body = [4, ...named('vs'), 0x46580201, (table.length + 1) << 16 | 0xfffe, 0x42415443,
+        ...table, (code.length + 1) << 16 | 0xfffe, 0x434c5846, ...code];
+    put(0, 0, 0xffffffff, 0, 2, body.length * 4, ...body);
+    return new Uint8Array(new Uint32Array([FX_2_0, start, ...words]).buffer);
+}
+
+test('a shader an expression picks out of an array is set when another is picked, and one out of'
+    + ' the array fails once', async()=>{
+    const g = guest();
+    const bytes = pickingEffect();
+    const effectOut = g.out();
+    assert.equal(await g.held('D3DXCreateEffect', [g.device, g.putInts([...new Uint32Array(
+        bytes.buffer)]), bytes.length, 0, 0, 0, 0, effectOut, 0]), D3D_OK);
+    const fx = g.u32(effectOut);
+    const made = g.calls.filter(c=>c.name === 'CreateVertexShader').length;
+    assert.equal(made, 3);
+    const i = await g.handle(fx, 'i');
+    /** What SetVertexShader was given since the last look. */
+    const given = ()=>g.calls.splice(0).filter(c=>c.name === 'SetVertexShader')
+        .map(c=>c.args[0]);
+    /** @param {number} value @param {string} method @param {...number} args */
+    const pick = async(value, method, ...args)=>{
+        assert.equal(await g.call(fx, 'SetInt', i, value), D3D_OK);
+        g.calls.length = 0;
+        const answer = await g.call(fx, method, ...args);
+        return [answer >>> 0, given()];
+    };
+    assert.equal(await g.call(fx, 'Begin', g.out(), 0), D3D_OK);
+    const [, [first]] = /** @type {[number, number[]]} */ (await pick(0, 'BeginPass', 0));
+    const [, [second]] = /** @type {[number, number[]]} */ (await pick(1, 'CommitChanges'));
+    const [, [third]] = /** @type {[number, number[]]} */ (await pick(2, 'CommitChanges'));
+    assert.equal(new Set([first, second, third, 0, undefined]).size, 5, 'each its own shader');
+    await g.call(fx, 'SetInt', i, 0);
+    assert.deepEqual(await pick(2, 'CommitChanges'), [D3D_OK, []], 'the one set already');
+    assert.equal(await g.call(fx, 'EndPass'), D3D_OK);
+    // Past the end: refused, then the element picked before it.
+    assert.deepEqual(await pick(3, 'BeginPass', 0), [0x80004005, []]);
+    assert.equal(await g.call(fx, 'BeginPass', 0), D3D_OK);
+    assert.deepEqual(given(), [third]);
+    assert.deepEqual(await pick(1, 'CommitChanges'), [D3D_OK, [second]]);
+    assert.equal(await g.call(fx, 'EndPass'), D3D_OK);
+    assert.deepEqual(await pick(-1, 'BeginPass', 0), [D3D_OK, [first]], '-1 is the first');
+    assert.equal(await g.call(fx, 'EndPass'), D3D_OK);
+    assert.deepEqual(await pick(-2, 'BeginPass', 0), [0x80004005, []]);
+    const technique = await g.call(fx, 'GetCurrentTechnique');
+    for (const named of ['i', 'vs'])
+    {
+        assert.equal(await g.call(fx, 'IsParameterUsed', await g.handle(fx, named), technique), 1,
+            named);
+    }
+    // An element of a parameter used is not said to be, as Windows answers it.
+    assert.equal(await g.call(fx, 'IsParameterUsed', await g.call(fx, 'GetParameterElement',
+        await g.handle(fx, 'vs'), 0), technique), 0);
+    // Released, the effect gives back its device and the shaders it made.
+    const held = g.objects.get(g.device).refs;
+    const shaders = [first, second, third];
+    assert.equal(await g.call(fx, 'Release'), 0);
+    assert.equal(g.objects.get(g.device).refs, held - 1);
+    assert.deepEqual(shaders.map(at=>g.objects.get(at).refs), [0, 0, 0]);
 });
 
 /** The commit gate's effect: shaders' constants of every shape, samplers and states. */

@@ -15,14 +15,12 @@
  * are a direct connection, detection fails as it does on a network without
  * one, and a script URL cannot be downloaded.
  *
- * Sessions, connections and requests are a tree of handles as in WinINet,
- * closed by WinHttpCloseHandle. A request is refused when sent: there is no
- * transport behind this library (WinINet's `http` is the one an embedder
- * supplies), so it fails as a request to an unreachable server does, never
- * with a made-up response.
+ * Sessions, connections and requests are a tree of handles as in WinINet, closed by
+ * WinHttpCloseHandle; what becomes of a request is `requests.js`.
  */
 
 import { struct } from '../../../system/layout.js';
+import { createRequests } from './requests.js';
 import { parseInternetTime } from '../wininet/time.js';
 import { URL_COMPONENTS, crackUrl, createUrl } from '../wininet/url.js';
 
@@ -34,7 +32,6 @@ const ERROR_WINHTTP_UNRECOGNIZED_SCHEME = 12006;
 const ERROR_WINHTTP_INVALID_OPTION = 12009;
 const ERROR_WINHTTP_INCORRECT_HANDLE_TYPE = 12018;
 const ERROR_WINHTTP_INCORRECT_HANDLE_STATE = 12019;
-const ERROR_WINHTTP_CANNOT_CONNECT = 12029;
 const ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT = 12167;
 const ERROR_WINHTTP_AUTODETECTION_FAILED = 12180;
 
@@ -88,6 +85,8 @@ const OPTIONS = Object.freeze({
 });
 const OPTION_HANDLE_TYPE = 9;
 const OPTION_PARENT_HANDLE = 21;
+/** What a request is for, past the redirects it followed. */
+const OPTION_URL = 34;
 /** WinHttpSetTimeouts' four, in its order: resolve, connect, send, receive. */
 const TIMEOUTS = Object.freeze([2, 3, 5, 6]);
 /** WINHTTP_HANDLE_TYPE_*. */
@@ -99,12 +98,8 @@ const HANDLE_BASE = 0x5e000000;
 /** Characters a URL may run to, read terminated. */
 const MAX_URL = 0x8000;
 
-/**
- * @typedef {Object} WinhttpHost
- * @property {import('../common/guest.js').Guest} guest
- * @property {(code: number) => void} setLastError
- * @property {(api: string, detail: string) => void} [divergence]
- */
+/** @typedef {import('./requests.js').WinhttpHost} WinhttpHost */
+/** @typedef {import('./requests.js').WinhttpHandle} WinhttpHandle */
 
 /** @param {WinhttpHost} host */
 export function createWinhttpFunctions(host){
@@ -115,40 +110,23 @@ export function createWinhttpFunctions(host){
         host.setLastError(code);
         return value;
     };
-    /**
-     * @typedef {{ kind: 'session' | 'connect' | 'request' | 'resolver', parent: number,
-     *     callback: number, options: Map<number, number> }} WinhttpHandle
-     */
     /** @type {Map<number, WinhttpHandle>} */
     const handles = new Map();
     let next = HANDLE_BASE;
-    /** @param {WinhttpHandle['kind']} kind @param {number} parent */
-    const open = (kind, parent)=>{
+    /** What is opened under a handle has its callback. @param {WinhttpHandle['kind']} kind
+     * @param {number} parent @param {any} [state] */
+    const open = (kind, parent, state = {})=>{
         const handle = next;
         next += 4;
-        handles.set(handle, { kind, parent, callback: 0, options: new Map() });
+        const above = handles.get(parent);
+        /** @type {(error: number) => void} */
+        let close = ()=>{};
+        const closed = new Promise(resolve=>{
+            close = resolve;
+        });
+        handles.set(handle, { kind, parent, self: handle, callback: above?.callback ?? 0,
+            told: above?.told ?? 0, options: new Map(), state, closed, close });
         return handle;
-    };
-    /** A handle of one of `kinds`, or why not. @param {number} handle @param {string[]} kinds */
-    const handleOf = (handle, kinds)=>{
-        const found = handles.get(handle >>> 0);
-        if (!found)
-        {
-            return { error: ERROR_INVALID_HANDLE };
-        }
-        return kinds.includes(found.kind) ? { found }
-            : { error: ERROR_WINHTTP_INCORRECT_HANDLE_TYPE };
-    };
-    /** Closes a handle and everything opened under it. @param {number} handle */
-    const close = handle=>{
-        handles.delete(handle);
-        for (const [child, entry] of [...handles])
-        {
-            if (entry.parent === handle)
-            {
-                close(child);
-            }
-        }
     };
     /** An option of a handle: its own, that of what it was opened under, or WinHTTP's.
      * @param {WinhttpHandle} entry @param {number} option @returns {number} */
@@ -161,7 +139,17 @@ export function createWinhttpFunctions(host){
      *     (entry: WinhttpHandle) => number>>} */
     const TOLD = { [OPTION_HANDLE_TYPE]: entry=>HANDLE_TYPES[entry.kind],
         [OPTION_PARENT_HANDLE]: entry=>entry.parent };
-    /** Said once a call: a request goes nowhere. */
+    /** A handle of one of `kinds`, or why not. @param {number} handle @param {string[]} kinds */
+    const handleOf = (handle, kinds)=>{
+        const found = handles.get(handle >>> 0);
+        if (!found)
+        {
+            return { error: ERROR_INVALID_HANDLE };
+        }
+        return kinds.includes(found.kind) ? { found }
+            : { error: ERROR_WINHTTP_INCORRECT_HANDLE_TYPE };
+    };
+    /** Said once a call. */
     const said = new Set();
     /** @param {string} api @param {string} detail */
     const diverge = (api, detail)=>{
@@ -172,17 +160,25 @@ export function createWinhttpFunctions(host){
         }
     };
 
-    /** A call on a request that has not been sent, which none here ever is. */
-    const notSent = (/** @type {string} */ sig)=>({
-        sig,
-        /** @param {number[]} args */
-        handler: ([handle])=>{
-            const { error } = handleOf(handle, ['request']);
-            return fail(error ?? ERROR_WINHTTP_INCORRECT_HANDLE_STATE);
-        },
-    });
+    /** Text into a buffer whose room is told in bytes, its end among them only where there was no
+     * room. @param {number} buffer @param {number} length @param {string} text */
+    const answerText = (buffer, length, text)=>{
+        const isShort = !buffer || guest.u32(length) < (text.length + 1) * 2;
+        guest.set32(length, (text.length + (isShort ? 1 : 0)) * 2);
+        if (isShort)
+        {
+            return fail(ERROR_INSUFFICIENT_BUFFER);
+        }
+        guest.setText(buffer, text, true);
+        host.setLastError(0);
+        return 1;
+    };
+    const requests = createRequests(host, { handles, open, handleOf, optionOf, answerText, fail,
+        diverge });
 
     return {
+        ...requests.functions,
+
         /**
          * fAutoDetect, then the script URL, the proxy and the bypass list,
          * each a GlobalAlloc'd string or NULL: a direct connection, all of
@@ -223,26 +219,7 @@ export function createWinhttpFunctions(host){
             handler: ()=>1,
         },
 
-        WinHttpOpen: {
-            sig: 'HINTERNET WinHttpOpen(LPCWSTR pszAgentW, DWORD dwAccessType, '
-                + 'LPCWSTR pszProxyW, LPCWSTR pszProxyBypassW, DWORD dwFlags)',
-            handler: ()=>open('session', 0),
-        },
-
-        WinHttpCloseHandle: {
-            sig: 'BOOL WinHttpCloseHandle(HINTERNET hInternet)',
-            /** @param {number[]} args */
-            handler: ([handle])=>{
-                if (!handles.has(handle >>> 0))
-                {
-                    return fail(ERROR_INVALID_HANDLE);
-                }
-                close(handle >>> 0);
-                return 1;
-            },
-        },
-
-        /** Nothing is sent for them to end: kept to be asked for. -1 is forever, less is refused. */
+        /** The times a request may take, -1 for ever, less refused (`requests.js`). */
         WinHttpSetTimeouts: {
             sig: 'BOOL WinHttpSetTimeouts(HINTERNET hInternet, int nResolveTimeout, '
                 + 'int nConnectTimeout, int nSendTimeout, int nReceiveTimeout)',
@@ -317,6 +294,10 @@ export function createWinhttpFunctions(host){
                 {
                     return fail(error ?? ERROR_INVALID_HANDLE);
                 }
+                if (option === OPTION_URL && found.kind === 'request')
+                {
+                    return answerText(buffer, length, requests.urlOf(found));
+                }
                 const told = TOLD[option];
                 const known = OPTIONS[option];
                 if (!told && !known)
@@ -346,24 +327,6 @@ export function createWinhttpFunctions(host){
                 return 1;
             },
         },
-
-        /** Kept for a request that is never sent. */
-        WinHttpSetCredentials: {
-            sig: 'BOOL WinHttpSetCredentials(HINTERNET hRequest, DWORD AuthTargets, '
-                + 'DWORD AuthScheme, LPCWSTR pwszUserName, LPCWSTR pwszPassword, '
-                + 'LPVOID pAuthParams)',
-            /** @param {number[]} args */
-            handler: ([handle])=>{
-                const { error } = handleOf(handle, ['request']);
-                return error ? fail(error) : 1;
-            },
-        },
-
-        WinHttpQueryDataAvailable: notSent('BOOL WinHttpQueryDataAvailable(HINTERNET hRequest, '
-            + 'LPDWORD lpdwNumberOfBytesAvailable)'),
-
-        WinHttpQueryAuthSchemes: notSent('BOOL WinHttpQueryAuthSchemes(HINTERNET hRequest, '
-            + 'LPDWORD lpdwSupportedSchemes, LPDWORD lpdwFirstScheme, LPDWORD pdwAuthTarget)'),
 
         /** No network announces a configuration script: detection fails. */
         WinHttpDetectAutoProxyConfigUrl: {
@@ -423,21 +386,22 @@ export function createWinhttpFunctions(host){
 
         /**
          * The callback before, NULL the first time; WINHTTP_INVALID_STATUS_CALLBACK
-         * for a handle that is none. Nothing happens here to call it for.
+         * for a handle that is none. What is opened under the handle from then on has it too.
          */
         WinHttpSetStatusCallback: {
             sig: 'WINHTTP_STATUS_CALLBACK WinHttpSetStatusCallback(HINTERNET hInternet, '
                 + 'WINHTTP_STATUS_CALLBACK lpfnInternetCallback, DWORD dwNotificationFlags, '
                 + 'DWORD_PTR dwReserved)',
             /** @param {number[]} args */
-            handler: ([handle, callback])=>{
-                const entry = handles.get(handle >>> 0);
+            handler: ([handle, callback, told])=>{
+                const entry = handles.get(handle);
                 if (!entry)
                 {
                     return fail(ERROR_INVALID_HANDLE, INVALID_STATUS_CALLBACK);
                 }
                 const before = entry.callback;
                 entry.callback = callback;
+                entry.told = told;
                 return before;
             },
         },
@@ -564,80 +528,6 @@ export function createWinhttpFunctions(host){
                 return 1;
             },
         },
-
-        WinHttpConnect: {
-            sig: 'HINTERNET WinHttpConnect(HINTERNET hSession, LPCWSTR pswzServerName, '
-                + 'INTERNET_PORT nServerPort, DWORD dwReserved)',
-            /** @param {number[]} args */
-            handler: ([session, server])=>{
-                const { error } = handleOf(session, ['session']);
-                if (error)
-                {
-                    return fail(error);
-                }
-                if (!server)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                return open('connect', session >>> 0);
-            },
-        },
-
-        WinHttpOpenRequest: {
-            sig: 'HINTERNET WinHttpOpenRequest(HINTERNET hConnect, LPCWSTR pwszVerb, '
-                + 'LPCWSTR pwszObjectName, LPCWSTR pwszVersion, LPCWSTR pwszReferrer, '
-                + 'LPCWSTR *ppwszAcceptTypes, DWORD dwFlags)',
-            /** @param {number[]} args */
-            handler: ([connect])=>{
-                const { error } = handleOf(connect, ['connect']);
-                return error ? fail(error) : open('request', connect >>> 0);
-            },
-        },
-
-        WinHttpAddRequestHeaders: {
-            sig: 'BOOL WinHttpAddRequestHeaders(HINTERNET hRequest, LPCWSTR lpszHeaders, '
-                + 'DWORD dwHeadersLength, DWORD dwModifiers)',
-            /** @param {number[]} args */
-            handler: ([request, headers])=>{
-                const { error } = handleOf(request, ['request']);
-                if (error)
-                {
-                    return fail(error);
-                }
-                return !headers ? fail(ERROR_INVALID_PARAMETER) : 1;
-            },
-        },
-
-        /**
-         * There is nothing behind this library to send through: the server
-         * cannot be reached, said at once even on an asynchronous session.
-         */
-        WinHttpSendRequest: {
-            sig: 'BOOL WinHttpSendRequest(HINTERNET hRequest, LPCWSTR lpszHeaders, '
-                + 'DWORD dwHeadersLength, LPVOID lpOptional, DWORD dwOptionalLength, '
-                + 'DWORD dwTotalLength, DWORD_PTR dwContext)',
-            /** @param {number[]} args */
-            handler: ([request])=>{
-                const { error } = handleOf(request, ['request']);
-                if (error)
-                {
-                    return fail(error);
-                }
-                diverge('WinHttpSendRequest', 'WinHTTP has no transport: every request fails '
-                    + 'to connect, at once');
-                return fail(ERROR_WINHTTP_CANNOT_CONNECT);
-            },
-        },
-
-        WinHttpReceiveResponse: notSent('BOOL WinHttpReceiveResponse(HINTERNET hRequest, '
-            + 'LPVOID lpReserved)'),
-        WinHttpQueryHeaders: notSent('BOOL WinHttpQueryHeaders(HINTERNET hRequest, '
-            + 'DWORD dwInfoLevel, LPCWSTR pwszName, LPVOID lpBuffer, LPDWORD lpdwBufferLength, '
-            + 'LPDWORD lpdwIndex)'),
-        WinHttpReadData: notSent('BOOL WinHttpReadData(HINTERNET hRequest, LPVOID lpBuffer, '
-            + 'DWORD dwNumberOfBytesToRead, LPDWORD lpdwNumberOfBytesRead)'),
-        WinHttpWriteData: notSent('BOOL WinHttpWriteData(HINTERNET hRequest, LPCVOID lpBuffer, '
-            + 'DWORD dwNumberOfBytesToWrite, LPDWORD lpdwNumberOfBytesWritten)'),
 
         /** Detection finds no WPAD server; a script by URL cannot be fetched. */
         WinHttpGetProxyForUrl: {

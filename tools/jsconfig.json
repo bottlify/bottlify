@@ -12,6 +12,7 @@
       "/sandbox/drawing-device.mjs": ["./gates/drawing-device.mjs"],
       "/sandbox/gl-language-draw.mjs": ["./gates/gl-language-draw.mjs"],
       "/sandbox/gl-depth-draw.mjs": ["./gates/gl-depth-draw.mjs"],
+      "/sandbox/gl-program-draw.mjs": ["./gates/gl-program-draw.mjs"],
       "/sandbox/gl-stages-draw.mjs": ["./gates/gl-stages-draw.mjs"],
       "/sandbox/gl-texel-draw.mjs": ["./gates/gl-texel-draw.mjs"],
       "/sandbox/gl-values-draw.mjs": ["./gates/gl-values-draw.mjs"],

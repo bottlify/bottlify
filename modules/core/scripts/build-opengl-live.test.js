@@ -737,6 +737,80 @@ test('frame and edge copies read the surface in one pass without row copies', ()
     target.close();
 });
 
+test('a run goes on after a call that stops the core, wherever in the run that is', ()=>{
+    const text = new TextEncoder().encode('!!ARBvp1.0\n' + 'TEMP a;\nMOV a, 1;\n'.repeat(3000)
+        + 'END').subarray(0, 48000);
+    const words = new Uint32Array(text.length / 4);
+    new Uint8Array(words.buffer).set(text);
+    const stops = record(1002, 0x8620, 0x8875, text.length, ...words);
+    const clears = record('glClear', 0x4000);
+    // The first, the last, the only one, and two together.
+    for (const order of ['xcc', 'cxc', 'ccx', 'x', 'xxc', 'cxxc'])
+    {
+        const memory = new WebAssembly.Memory({ initial: 512, maximum: 32768, shared: true });
+        let [cursor, most] = [131072, Infinity];
+        let asked = 0;
+        const run = { memory, place(size){
+            // The text has its block, and what it is read into has none.
+            if (most === 0 && asked++ % 2 === 1)
+            {
+                return 0;
+            }
+            const address = cursor;
+            cursor += (size+15)&~15;
+            return address;
+        }, give(){} };
+        let cleared = 0;
+        const said = [];
+        const { root } = rustPlayer({ run, borrower: {}, writeBack(){},
+            divergence: detail=>said.push(detail) }, module, ()=>({
+            issue(op){ cleared += op === 1; },
+            close(){},
+        }));
+        const drawable = root.CreateContext();
+        drawable.attach({ width: 640, height: 480 });
+        const play = list=>{
+            const bytes = new Uint8Array(Uint32Array.from(list.flat()).buffer);
+            drawable.commands({ records: bytes, cuts: [0, bytes.length], base: 0, cutsAt: 0,
+                marks: [0], marksAt: 0, count: 1 });
+        };
+        play([clears]);
+        assert.equal(cleared, 1);
+        most = 0;
+        play([...order].map(one=>(one === 'x' ? stops : clears)));
+        const stopped = order.split('x').length - 1;
+        assert.equal(said.length, stopped, `${order}: ${said}`);
+        assert.ok(said.every(one=>one.startsWith('a call stopped the core')), said.join());
+        assert.equal(cleared, 1 + order.length - stopped, order);
+        most = Infinity;
+        play([clears]);
+        assert.equal(cleared, 2 + order.length - stopped, order);
+        root.close();
+    }
+});
+
+test('a report says since which swap a window has two pictures', async t=>{
+    const { gl } = await glslPair(t);
+    gl.attach({ width: 64, height: 32, depthBits: 24, doubleBuffered: true });
+    const frame = clears=>{
+        gl.takeRing(new Uint8Array(Uint32Array.from([...clears ? record('glClear', 0x4000) : [],
+            ...record('glRectf', ...[-1, -1, 1, 1].map(value=>floats(value)[0]))]).buffer));
+        gl.swap();
+    };
+    frame(true);
+    frame(true);
+    assert.equal(gl.stats().secondPictureAt, 0);
+    frame(false);
+    frame(true);
+    assert.equal(gl.stats().secondPictureAt, 2);
+});
+
+test('a run that is whole leaves no place to go on from', ()=>{
+    const { play, wasm } = sink({ mapping: null }, true);
+    play(0, record('glClear', 0x4000), record('glClear', 0x4000));
+    assert.equal(wasm.played(), 0);
+});
+
 test('a copy of an index list let go of is the next one\'s, and given back once on close', ()=>{
     const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
     const released = [];
@@ -7156,7 +7230,12 @@ async function glslPair(t, deviceOptions, twinCounts = false){
         assert.equal(gl.takeRing({ within, length: within.length, place: 0 }), commands.length);
         assert.equal(gl.glGetError(), 0);
     };
-    return { lost, gl, js, send, both, owned, fake, play, allocated: ()=>next };
+    /** The memory grows, and what is asked for from now on lies in what it grew by. */
+    const grow = ()=>{
+        next = memory.buffer.byteLength;
+        memory.grow(1024);
+    };
+    return { lost, gl, js, send, both, owned, fake, play, grow, allocated: ()=>next };
 }
 
 function glslProgram(gl, vs, fs){
@@ -7506,6 +7585,83 @@ test('a shader nested as deep as one compiles is drawn, in a pipeline too, and c
     gl.glDispatchCompute(1, 1, 1);
     written();
     assert.deepEqual(lost, []);
+});
+
+test('an assembled colour is held from nought to one where every target has it so', async t=>{
+    const [, { call, bytes, fake }] = await libraries(t);
+    const text = '!!ARBfp1.0\nMUL result.color, fragment.color, {4., -2., 1., 1.};\nEND';
+    bytes.set(new TextEncoder().encode(text), 0x2000);
+    call('glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, 1);
+    call('glProgramStringARB', GL.FRAGMENT_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB, text.length,
+        0x2000);
+    call('glEnable', GL.FRAGMENT_PROGRAM_ARB);
+    call('glGenFramebuffers', 1, 512);
+    call('glBindFramebuffer', GL.FRAMEBUFFER, 1);
+    // Sixteen bits are kept as halves, and hold no more than one for all that.
+    for (const [format, held] of [[GL.RGBA8, true], [0x805b, true], [0x8814, false],
+        [0x881a, false], [0x8c3a, false]])
+    {
+        call('glBindTexture', GL.TEXTURE_2D, 1);
+        call('glTexImage2D', GL.TEXTURE_2D, 0, format, 4, 4, 0, GL.RGBA, GL.FLOAT, 0);
+        call('glFramebufferTexture2D', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, 1, 0);
+        call('glRectf', ...floats(-1, -1, 1, 1));
+        call('glFlush');
+        assert.equal(call('glGetError'), 0);
+        const { code } = fake.of('createRenderPipeline').at(-1).descriptor.fragment.module
+            .descriptor;
+        assert.equal(code.includes('col=clamp('), held, `0x${format.toString(16)}`);
+    }
+});
+
+test('an attribute that is an array has a location each element, and is listed as one', async t=>{
+    const { gl, lost } = await glslPair(t);
+    const program = glslProgram(gl, `#version 330
+        in mat2 m[2]; uniform int i;
+        void main(){ gl_Position = vec4(m[0][i], m[1][i]); }`, `#version 330
+        out vec4 c; void main(){ c = vec4(1.0); }`);
+    const first = gl.glGetAttribLocation(program, 'm');
+    assert.ok(first >= 0);
+    assert.deepEqual(['m[0]', 'm[1]', 'm[2]', 'm[1][0]'].map(name=>
+        gl.glGetAttribLocation(program, name)), [first, first + 2, -1, -1]);
+    const { name, size, type } = gl.glGetActiveAttrib(program, 0);
+    assert.deepEqual([name, size, type], ['m[0]', 2, 0x8b5a]);
+    gl.glUseProgram(program);
+    gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+    gl.glFinish();
+    assert.deepEqual(lost, []);
+});
+
+test('a line of whole numbers is an image as a plane of them is', async t=>{
+    const { gl } = await glslPair(t);
+    for (const [inside, format, type, code] of [[0x8d82, 0x8d99, GL.INT, 0],
+        [0x8236, 0x8d94, GL.UNSIGNED_INT, 0], [0x8236, GL.RED, GL.UNSIGNED_INT, 0x502],
+        [0x8d82, 0x1234, GL.INT, 0x500]])
+    {
+        gl.glTexImage1D(GL.TEXTURE_1D, 0, inside, 4, 0, format, type, null);
+        assert.equal(gl.glGetError(), code, `0x${format.toString(16)}`);
+    }
+});
+
+test('what the core says from memory grown since the last call is heard', async t=>{
+    const { gl, lost, fake, grow } = await glslPair(t);
+    const program = glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}', `#version 430
+        layout(std430, binding = 0) buffer Kept { uint word[]; }; out vec4 c;
+        void main(){ word[0] = 1u; c = vec4(1.0); }`);
+    gl.glBindBufferBase(GL.SHADER_STORAGE_BUFFER, 0, 5);
+    gl.glBufferData(GL.SHADER_STORAGE_BUFFER, 64, null, GL.DYNAMIC_DRAW);
+    gl.glUseProgram(program);
+    grow();
+    // Until what the core has left is full, and its lists lie in what the memory grew by.
+    for (let k = 0; k < 300; k++)
+    {
+        glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}',
+            `void main(){gl_FragColor=vec4(${k}.0);}`);
+        gl.glRectf(-1, -1, 1, 1);
+    }
+    gl.glFinish();
+    assert.equal(gl.glGetError(), 0);
+    assert.deepEqual(lost, []);
+    assert.equal(fake.count('draw') + fake.count('drawIndexed'), 300);
 });
 
 test('gl_PrimitiveID is the device\'s count, two triangles a quad, and is a loss elsewhere',

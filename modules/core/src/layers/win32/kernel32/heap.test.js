@@ -875,6 +875,20 @@ test('a release of part of an allocation splits it, what is left keeping its pag
     assert.equal(part(base, 0x20000), 0, 'nothing allocated there any more');
 });
 
+test('a release of part of an allocation gives back no frame of what is left', ()=>{
+    /** @type {number[][]} */
+    const given = [];
+    const allocator = createHeapAllocator({ ...RESERVING_ARENA, back: ()=>true,
+        unback: (from, to)=>given.push([from, to]) });
+    const fns = createHeapFunctions({ ...fakeHost(RESERVING_ARENA), allocator });
+    const base = fns.VirtualAlloc.handler([0, 0x40000, MEM_COMMIT | MEM_RESERVE, 0x04]);
+    const part = /** @type {any} */ (fns)[RELEASE_PART];
+    assert.equal(part(base + 0x1000, PAGE_SIZE), 1);
+    assert.deepEqual(given, [], 'the frame holds pages of the program\'s still');
+    assert.equal(part(base + 0x20000, 0x10000), 1);
+    assert.deepEqual(given, [[base + 0x20000, base + 0x30000]], 'the one released whole');
+});
+
 test('VirtualAlloc at a chosen address only succeeds where we already have it', ()=>{
     const { fns } = setup();
     const address = fns.VirtualAlloc.handler([0, PAGE_SIZE * 2, MEM_RESERVE, 0x04]);

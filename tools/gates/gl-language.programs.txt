@@ -1,0 +1,3701 @@
+The shaders gl-reference-gate.mjs draws, by what they have of the language (gl-language-programs.mjs).
+A block each: "## the versions | the name", then a part a line. Of a fragment shader alone: what it
+declares and its functions, a body that leaves a colour in r, and what the vertex shader gives it. Of
+a whole program: each stage, and glDrawArrays' own numbers. \n and \r are ends of a line.
+
+## 110- | float(float)
+body: float x = float(f); r = vec4(float(x));
+
+## 110- | float(int)
+body: float x = float(i); r = vec4(float(x));
+
+## 110- | float(bool)
+body: float x = float(b); r = vec4(float(x));
+
+## 110- | int(float)
+body: int x = int(f); r = vec4(float(x));
+
+## 110- | int(int)
+body: int x = int(i); r = vec4(float(x));
+
+## 110- | int(bool)
+body: int x = int(b); r = vec4(float(x));
+
+## 110- | bool(float)
+body: bool x = bool(f); r = vec4(float(x));
+
+## 110- | bool(int)
+body: bool x = bool(i); r = vec4(float(x));
+
+## 110- | bool(bool)
+body: bool x = bool(b); r = vec4(float(x));
+
+## 130- | uint(f)
+body: uint x = uint(f); r = vec4(float(x));
+
+## 130- | uint(i)
+body: uint x = uint(i); r = vec4(float(x));
+
+## 130- | uint(b)
+body: uint x = uint(b); r = vec4(float(x));
+
+## 130- | int(uint)
+body: int x = int(u); r = vec4(float(x));
+
+## 130- | float(uint)
+body: float x = float(u); r = vec4(float(x));
+
+## 130- | bool(uint)
+body: bool x = bool(u); r = vec4(float(x));
+
+## 110- | vec2(scalar)
+body: vec2 x = vec2(f); r = vec4(float(x.x));
+
+## 110- | vec2(mixed)
+body: vec2 x = vec2(f,i); r = vec4(float(x.y));
+
+## 110- | vec2(longer)
+body: vec2 x = vec2(v4); r = vec4(float(x.y));
+
+## 110- | vec2(of each kind)
+body: vec2 x = vec2(iv4.xy); vec2 y = vec2(bvec4(v4).xy); r = vec4(float(x.x) + float(y.x));
+
+## 110- | ivec2(scalar)
+body: ivec2 x = ivec2(f); r = vec4(float(x.x));
+
+## 110- | ivec2(mixed)
+body: ivec2 x = ivec2(f,i); r = vec4(float(x.y));
+
+## 110- | ivec2(longer)
+body: ivec2 x = ivec2(v4); r = vec4(float(x.y));
+
+## 110- | ivec2(of each kind)
+body: ivec2 x = ivec2(iv4.xy); ivec2 y = ivec2(bvec4(v4).xy); r = vec4(float(x.x) + float(y.x));
+
+## 110- | bvec2(scalar)
+body: bvec2 x = bvec2(f); r = vec4(float(x.x));
+
+## 110- | bvec2(mixed)
+body: bvec2 x = bvec2(f,i); r = vec4(float(x.y));
+
+## 110- | bvec2(longer)
+body: bvec2 x = bvec2(v4); r = vec4(float(x.y));
+
+## 110- | bvec2(of each kind)
+body: bvec2 x = bvec2(iv4.xy); bvec2 y = bvec2(bvec4(v4).xy); r = vec4(float(x.x) + float(y.x));
+
+## 130- | uvec2(scalar)
+body: uvec2 x = uvec2(f); r = vec4(float(x.x));
+
+## 130- | uvec2(mixed)
+body: uvec2 x = uvec2(f,i); r = vec4(float(x.y));
+
+## 130- | uvec2(longer)
+body: uvec2 x = uvec2(v4); r = vec4(float(x.y));
+
+## 130- | uvec2(of each kind)
+body: uvec2 x = uvec2(iv4.xy); uvec2 y = uvec2(bvec4(v4).xy); r = vec4(float(x.x) + float(y.x));
+
+## 110- | vec3(scalar)
+body: vec3 x = vec3(f); r = vec4(float(x.x));
+
+## 110- | vec3(mixed)
+body: vec3 x = vec3(f,i,b); r = vec4(float(x.y));
+
+## 110- | vec3(longer)
+body: vec3 x = vec3(v4); r = vec4(float(x.y));
+
+## 110- | vec3(of each kind)
+body: vec3 x = vec3(iv4.xyz); vec3 y = vec3(bvec4(v4).xyz); r = vec4(float(x.x) + float(y.x));
+
+## 110- | ivec3(scalar)
+body: ivec3 x = ivec3(f); r = vec4(float(x.x));
+
+## 110- | ivec3(mixed)
+body: ivec3 x = ivec3(f,i,b); r = vec4(float(x.y));
+
+## 110- | ivec3(longer)
+body: ivec3 x = ivec3(v4); r = vec4(float(x.y));
+
+## 110- | ivec3(of each kind)
+body: ivec3 x = ivec3(iv4.xyz); ivec3 y = ivec3(bvec4(v4).xyz); r = vec4(float(x.x) + float(y.x));
+
+## 110- | bvec3(scalar)
+body: bvec3 x = bvec3(f); r = vec4(float(x.x));
+
+## 110- | bvec3(mixed)
+body: bvec3 x = bvec3(f,i,b); r = vec4(float(x.y));
+
+## 110- | bvec3(longer)
+body: bvec3 x = bvec3(v4); r = vec4(float(x.y));
+
+## 110- | bvec3(of each kind)
+body: bvec3 x = bvec3(iv4.xyz); bvec3 y = bvec3(bvec4(v4).xyz); r = vec4(float(x.x) + float(y.x));
+
+## 130- | uvec3(scalar)
+body: uvec3 x = uvec3(f); r = vec4(float(x.x));
+
+## 130- | uvec3(mixed)
+body: uvec3 x = uvec3(f,i,b); r = vec4(float(x.y));
+
+## 130- | uvec3(longer)
+body: uvec3 x = uvec3(v4); r = vec4(float(x.y));
+
+## 130- | uvec3(of each kind)
+body: uvec3 x = uvec3(iv4.xyz); uvec3 y = uvec3(bvec4(v4).xyz); r = vec4(float(x.x) + float(y.x));
+
+## 110- | vec4(scalar)
+body: vec4 x = vec4(f); r = vec4(float(x.x));
+
+## 110- | vec4(mixed)
+body: vec4 x = vec4(f,i,b,v4.w); r = vec4(float(x.y));
+
+## 110- | vec4(longer)
+body: vec4 x = vec4(v2, v2); r = vec4(float(x.w));
+
+## 110- | vec4(of each kind)
+body: vec4 x = vec4(iv4.xyzw); vec4 y = vec4(bvec4(v4).xyzw); r = vec4(float(x.x) + float(y.x));
+
+## 110- | ivec4(scalar)
+body: ivec4 x = ivec4(f); r = vec4(float(x.x));
+
+## 110- | ivec4(mixed)
+body: ivec4 x = ivec4(f,i,b,v4.w); r = vec4(float(x.y));
+
+## 110- | ivec4(longer)
+body: ivec4 x = ivec4(v2, v2); r = vec4(float(x.w));
+
+## 110- | ivec4(of each kind)
+body: ivec4 x = ivec4(iv4.xyzw); ivec4 y = ivec4(bvec4(v4).xyzw); r = vec4(float(x.x) + float(y.x));
+
+## 110- | bvec4(scalar)
+body: bvec4 x = bvec4(f); r = vec4(float(x.x));
+
+## 110- | bvec4(mixed)
+body: bvec4 x = bvec4(f,i,b,v4.w); r = vec4(float(x.y));
+
+## 110- | bvec4(longer)
+body: bvec4 x = bvec4(v2, v2); r = vec4(float(x.w));
+
+## 110- | bvec4(of each kind)
+body: bvec4 x = bvec4(iv4.xyzw); bvec4 y = bvec4(bvec4(v4).xyzw); r = vec4(float(x.x) + float(y.x));
+
+## 130- | uvec4(scalar)
+body: uvec4 x = uvec4(f); r = vec4(float(x.x));
+
+## 130- | uvec4(mixed)
+body: uvec4 x = uvec4(f,i,b,v4.w); r = vec4(float(x.y));
+
+## 130- | uvec4(longer)
+body: uvec4 x = uvec4(v2, v2); r = vec4(float(x.w));
+
+## 130- | uvec4(of each kind)
+body: uvec4 x = uvec4(iv4.xyzw); uvec4 y = uvec4(bvec4(v4).xyzw); r = vec4(float(x.x) + float(y.x));
+
+## 110- | mat2(diagonal)
+body: mat2 x = mat2(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 110- | mat2(scalars)
+body: mat2 x = mat2(0.,1.,2.,3.); r = vec4(x[1][1]);
+
+## 110- | mat2(columns)
+body: mat2 x = mat2(v2,v2); r = vec4(x[1], 0.,0.);
+
+## 110- | mat2(pieces)
+body: mat2 x = mat2(v3, f); r = vec4(x[1][1]);
+
+## 120- | mat2(mat2)
+declares: uniform mat2 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat3)
+declares: uniform mat3 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat4)
+declares: uniform mat4 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat2x3)
+declares: uniform mat2x3 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat2x4)
+declares: uniform mat2x4 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat3x2)
+declares: uniform mat3x2 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat3x4)
+declares: uniform mat3x4 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat4x2)
+declares: uniform mat4x2 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat4x3)
+declares: uniform mat4x3 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat2x2)
+declares: uniform mat2x2 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat3x3)
+declares: uniform mat3x3 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 120- | mat2(mat4x4)
+declares: uniform mat4x4 q;
+body: mat2 x = mat2(q); r = vec4(x[1][1]);
+
+## 110- | mat2 ops
+body: mat2 x = mat2(f); x += x; x -= mat2(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat2(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 110- | mat2 * vec
+body: mat2 x = mat2(f); vec2 a = x * v2; vec2 d = v2 * x; r = vec4(a.x + d.y);
+
+## 120- | mat2 * mat2
+body: mat2x2 x = mat2(f) * mat2(2.); r = vec4(x[1][1]);
+
+## 120- | mat2 * mat3x2
+body: mat3x2 x = mat2(f) * mat3x2(2.); r = vec4(x[1][1]);
+
+## 120- | mat2 * mat4x2
+body: mat4x2 x = mat2(f) * mat4x2(2.); r = vec4(x[1][1]);
+
+## 110- | mat2 *= 
+body: mat2 x = mat2(f); x *= mat2(3.); vec2 y = v2; y *= x; r = vec4(y.x);
+
+## 120- | transpose, outerProduct mat2
+body: mat2 x = outerProduct(v2, v2); mat2x2 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat2 column by a variable
+body: mat2 x = mat2(f); int k = i; x[k] = v2; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 110- | mat3(diagonal)
+body: mat3 x = mat3(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 110- | mat3(scalars)
+body: mat3 x = mat3(0.,1.,2.,3.,4.,5.,6.,7.,8.); r = vec4(x[2][2]);
+
+## 110- | mat3(columns)
+body: mat3 x = mat3(v3,v3,v3); r = vec4(x[1], 0.);
+
+## 110- | mat3(pieces)
+body: mat3 x = mat3(v4, v4, f); r = vec4(x[1][1]);
+
+## 120- | mat3(mat2)
+declares: uniform mat2 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat3)
+declares: uniform mat3 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat4)
+declares: uniform mat4 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat2x3)
+declares: uniform mat2x3 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat2x4)
+declares: uniform mat2x4 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat3x2)
+declares: uniform mat3x2 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat3x4)
+declares: uniform mat3x4 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat4x2)
+declares: uniform mat4x2 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat4x3)
+declares: uniform mat4x3 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat2x2)
+declares: uniform mat2x2 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat3x3)
+declares: uniform mat3x3 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 120- | mat3(mat4x4)
+declares: uniform mat4x4 q;
+body: mat3 x = mat3(q); r = vec4(x[2][2]);
+
+## 110- | mat3 ops
+body: mat3 x = mat3(f); x += x; x -= mat3(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat3(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 110- | mat3 * vec
+body: mat3 x = mat3(f); vec3 a = x * v3; vec3 d = v3 * x; r = vec4(a.x + d.y);
+
+## 120- | mat3 * mat3
+body: mat3x3 x = mat3(f) * mat3(2.); r = vec4(x[1][1]);
+
+## 120- | mat3 * mat2x3
+body: mat2x3 x = mat3(f) * mat2x3(2.); r = vec4(x[1][1]);
+
+## 120- | mat3 * mat4x3
+body: mat4x3 x = mat3(f) * mat4x3(2.); r = vec4(x[1][1]);
+
+## 110- | mat3 *= 
+body: mat3 x = mat3(f); x *= mat3(3.); vec3 y = v3; y *= x; r = vec4(y.x);
+
+## 120- | transpose, outerProduct mat3
+body: mat3 x = outerProduct(v3, v3); mat3x3 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat3 column by a variable
+body: mat3 x = mat3(f); int k = i; x[k] = v3; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 110- | mat4(diagonal)
+body: mat4 x = mat4(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 110- | mat4(scalars)
+body: mat4 x = mat4(0.,1.,2.,3.,4.,5.,6.,7.,8.,9.,10.,11.,12.,13.,14.,15.); r = vec4(x[3][3]);
+
+## 110- | mat4(columns)
+body: mat4 x = mat4(v4,v4,v4,v4); r = vec4(x[1]);
+
+## 110- | mat4(pieces)
+body: mat4 x = mat4(v4, v4, v4, v2, v2); r = vec4(x[1][1]);
+
+## 120- | mat4(mat2)
+declares: uniform mat2 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat3)
+declares: uniform mat3 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat4)
+declares: uniform mat4 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat2x3)
+declares: uniform mat2x3 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat2x4)
+declares: uniform mat2x4 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat3x2)
+declares: uniform mat3x2 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat3x4)
+declares: uniform mat3x4 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat4x2)
+declares: uniform mat4x2 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat4x3)
+declares: uniform mat4x3 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat2x2)
+declares: uniform mat2x2 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat3x3)
+declares: uniform mat3x3 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 120- | mat4(mat4x4)
+declares: uniform mat4x4 q;
+body: mat4 x = mat4(q); r = vec4(x[3][3]);
+
+## 110- | mat4 ops
+body: mat4 x = mat4(f); x += x; x -= mat4(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat4(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 110- | mat4 * vec
+body: mat4 x = mat4(f); vec4 a = x * v4; vec4 d = v4 * x; r = vec4(a.x + d.y);
+
+## 120- | mat4 * mat4
+body: mat4x4 x = mat4(f) * mat4(2.); r = vec4(x[1][1]);
+
+## 120- | mat4 * mat2x4
+body: mat2x4 x = mat4(f) * mat2x4(2.); r = vec4(x[1][1]);
+
+## 120- | mat4 * mat3x4
+body: mat3x4 x = mat4(f) * mat3x4(2.); r = vec4(x[1][1]);
+
+## 110- | mat4 *= 
+body: mat4 x = mat4(f); x *= mat4(3.); vec4 y = v4; y *= x; r = vec4(y.x);
+
+## 120- | transpose, outerProduct mat4
+body: mat4 x = outerProduct(v4, v4); mat4x4 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat4 column by a variable
+body: mat4 x = mat4(f); int k = i; x[k] = v4; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 120- | mat2x3(diagonal)
+body: mat2x3 x = mat2x3(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 120- | mat2x3(scalars)
+body: mat2x3 x = mat2x3(0.,1.,2.,3.,4.,5.); r = vec4(x[1][2]);
+
+## 120- | mat2x3(columns)
+body: mat2x3 x = mat2x3(v3,v3); r = vec4(x[1], 0.);
+
+## 120- | mat2x3(pieces)
+body: mat2x3 x = mat2x3(v4, v2); r = vec4(x[1][1]);
+
+## 120- | mat2x3(mat2)
+declares: uniform mat2 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat3)
+declares: uniform mat3 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat4)
+declares: uniform mat4 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat2x3)
+declares: uniform mat2x3 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat2x4)
+declares: uniform mat2x4 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat3x2)
+declares: uniform mat3x2 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat3x4)
+declares: uniform mat3x4 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat4x2)
+declares: uniform mat4x2 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat4x3)
+declares: uniform mat4x3 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat2x2)
+declares: uniform mat2x2 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat3x3)
+declares: uniform mat3x3 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3(mat4x4)
+declares: uniform mat4x4 q;
+body: mat2x3 x = mat2x3(q); r = vec4(x[1][2]);
+
+## 120- | mat2x3 ops
+body: mat2x3 x = mat2x3(f); x += x; x -= mat2x3(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat2x3(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 120- | mat2x3 * vec
+body: mat2x3 x = mat2x3(f); vec3 a = x * v2; vec2 d = v3 * x; r = vec4(a.x + d.y);
+
+## 120- | mat2x3 * mat2
+body: mat2x3 x = mat2x3(f) * mat2(2.); r = vec4(x[1][1]);
+
+## 120- | mat2x3 * mat3x2
+body: mat3x3 x = mat2x3(f) * mat3x2(2.); r = vec4(x[1][1]);
+
+## 120- | mat2x3 * mat4x2
+body: mat4x3 x = mat2x3(f) * mat4x2(2.); r = vec4(x[1][1]);
+
+## 120- | transpose, outerProduct mat2x3
+body: mat2x3 x = outerProduct(v3, v2); mat3x2 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat2x3 column by a variable
+body: mat2x3 x = mat2x3(f); int k = i; x[k] = v3; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 120- | mat2x4(diagonal)
+body: mat2x4 x = mat2x4(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 120- | mat2x4(scalars)
+body: mat2x4 x = mat2x4(0.,1.,2.,3.,4.,5.,6.,7.); r = vec4(x[1][3]);
+
+## 120- | mat2x4(columns)
+body: mat2x4 x = mat2x4(v4,v4); r = vec4(x[1]);
+
+## 120- | mat2x4(pieces)
+body: mat2x4 x = mat2x4(v3, v3, v2); r = vec4(x[1][1]);
+
+## 120- | mat2x4(mat2)
+declares: uniform mat2 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat3)
+declares: uniform mat3 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat4)
+declares: uniform mat4 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat2x3)
+declares: uniform mat2x3 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat2x4)
+declares: uniform mat2x4 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat3x2)
+declares: uniform mat3x2 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat3x4)
+declares: uniform mat3x4 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat4x2)
+declares: uniform mat4x2 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat4x3)
+declares: uniform mat4x3 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat2x2)
+declares: uniform mat2x2 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat3x3)
+declares: uniform mat3x3 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4(mat4x4)
+declares: uniform mat4x4 q;
+body: mat2x4 x = mat2x4(q); r = vec4(x[1][3]);
+
+## 120- | mat2x4 ops
+body: mat2x4 x = mat2x4(f); x += x; x -= mat2x4(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat2x4(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 120- | mat2x4 * vec
+body: mat2x4 x = mat2x4(f); vec4 a = x * v2; vec2 d = v4 * x; r = vec4(a.x + d.y);
+
+## 120- | mat2x4 * mat2
+body: mat2x4 x = mat2x4(f) * mat2(2.); r = vec4(x[1][1]);
+
+## 120- | mat2x4 * mat3x2
+body: mat3x4 x = mat2x4(f) * mat3x2(2.); r = vec4(x[1][1]);
+
+## 120- | mat2x4 * mat4x2
+body: mat4x4 x = mat2x4(f) * mat4x2(2.); r = vec4(x[1][1]);
+
+## 120- | transpose, outerProduct mat2x4
+body: mat2x4 x = outerProduct(v4, v2); mat4x2 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat2x4 column by a variable
+body: mat2x4 x = mat2x4(f); int k = i; x[k] = v4; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 120- | mat3x2(diagonal)
+body: mat3x2 x = mat3x2(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 120- | mat3x2(scalars)
+body: mat3x2 x = mat3x2(0.,1.,2.,3.,4.,5.); r = vec4(x[2][1]);
+
+## 120- | mat3x2(columns)
+body: mat3x2 x = mat3x2(v2,v2,v2); r = vec4(x[1], 0.,0.);
+
+## 120- | mat3x2(pieces)
+body: mat3x2 x = mat3x2(v4, v2); r = vec4(x[1][1]);
+
+## 120- | mat3x2(mat2)
+declares: uniform mat2 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat3)
+declares: uniform mat3 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat4)
+declares: uniform mat4 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat2x3)
+declares: uniform mat2x3 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat2x4)
+declares: uniform mat2x4 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat3x2)
+declares: uniform mat3x2 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat3x4)
+declares: uniform mat3x4 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat4x2)
+declares: uniform mat4x2 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat4x3)
+declares: uniform mat4x3 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat2x2)
+declares: uniform mat2x2 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat3x3)
+declares: uniform mat3x3 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2(mat4x4)
+declares: uniform mat4x4 q;
+body: mat3x2 x = mat3x2(q); r = vec4(x[2][1]);
+
+## 120- | mat3x2 ops
+body: mat3x2 x = mat3x2(f); x += x; x -= mat3x2(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat3x2(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 120- | mat3x2 * vec
+body: mat3x2 x = mat3x2(f); vec2 a = x * v3; vec3 d = v2 * x; r = vec4(a.x + d.y);
+
+## 120- | mat3x2 * mat3
+body: mat3x2 x = mat3x2(f) * mat3(2.); r = vec4(x[1][1]);
+
+## 120- | mat3x2 * mat2x3
+body: mat2x2 x = mat3x2(f) * mat2x3(2.); r = vec4(x[1][1]);
+
+## 120- | mat3x2 * mat4x3
+body: mat4x2 x = mat3x2(f) * mat4x3(2.); r = vec4(x[1][1]);
+
+## 120- | transpose, outerProduct mat3x2
+body: mat3x2 x = outerProduct(v2, v3); mat2x3 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat3x2 column by a variable
+body: mat3x2 x = mat3x2(f); int k = i; x[k] = v2; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 120- | mat3x4(diagonal)
+body: mat3x4 x = mat3x4(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 120- | mat3x4(scalars)
+body: mat3x4 x = mat3x4(0.,1.,2.,3.,4.,5.,6.,7.,8.,9.,10.,11.); r = vec4(x[2][3]);
+
+## 120- | mat3x4(columns)
+body: mat3x4 x = mat3x4(v4,v4,v4); r = vec4(x[1]);
+
+## 120- | mat3x4(pieces)
+body: mat3x4 x = mat3x4(v4, v4, v3, i); r = vec4(x[1][1]);
+
+## 120- | mat3x4(mat2)
+declares: uniform mat2 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat3)
+declares: uniform mat3 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat4)
+declares: uniform mat4 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat2x3)
+declares: uniform mat2x3 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat2x4)
+declares: uniform mat2x4 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat3x2)
+declares: uniform mat3x2 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat3x4)
+declares: uniform mat3x4 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat4x2)
+declares: uniform mat4x2 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat4x3)
+declares: uniform mat4x3 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat2x2)
+declares: uniform mat2x2 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat3x3)
+declares: uniform mat3x3 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4(mat4x4)
+declares: uniform mat4x4 q;
+body: mat3x4 x = mat3x4(q); r = vec4(x[2][3]);
+
+## 120- | mat3x4 ops
+body: mat3x4 x = mat3x4(f); x += x; x -= mat3x4(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat3x4(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 120- | mat3x4 * vec
+body: mat3x4 x = mat3x4(f); vec4 a = x * v3; vec3 d = v4 * x; r = vec4(a.x + d.y);
+
+## 120- | mat3x4 * mat3
+body: mat3x4 x = mat3x4(f) * mat3(2.); r = vec4(x[1][1]);
+
+## 120- | mat3x4 * mat2x3
+body: mat2x4 x = mat3x4(f) * mat2x3(2.); r = vec4(x[1][1]);
+
+## 120- | mat3x4 * mat4x3
+body: mat4x4 x = mat3x4(f) * mat4x3(2.); r = vec4(x[1][1]);
+
+## 120- | transpose, outerProduct mat3x4
+body: mat3x4 x = outerProduct(v4, v3); mat4x3 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat3x4 column by a variable
+body: mat3x4 x = mat3x4(f); int k = i; x[k] = v4; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 120- | mat4x2(diagonal)
+body: mat4x2 x = mat4x2(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 120- | mat4x2(scalars)
+body: mat4x2 x = mat4x2(0.,1.,2.,3.,4.,5.,6.,7.); r = vec4(x[3][1]);
+
+## 120- | mat4x2(columns)
+body: mat4x2 x = mat4x2(v2,v2,v2,v2); r = vec4(x[1], 0.,0.);
+
+## 120- | mat4x2(pieces)
+body: mat4x2 x = mat4x2(v3, v3, v2); r = vec4(x[1][1]);
+
+## 120- | mat4x2(mat2)
+declares: uniform mat2 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat3)
+declares: uniform mat3 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat4)
+declares: uniform mat4 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat2x3)
+declares: uniform mat2x3 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat2x4)
+declares: uniform mat2x4 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat3x2)
+declares: uniform mat3x2 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat3x4)
+declares: uniform mat3x4 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat4x2)
+declares: uniform mat4x2 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat4x3)
+declares: uniform mat4x3 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat2x2)
+declares: uniform mat2x2 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat3x3)
+declares: uniform mat3x3 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2(mat4x4)
+declares: uniform mat4x4 q;
+body: mat4x2 x = mat4x2(q); r = vec4(x[3][1]);
+
+## 120- | mat4x2 ops
+body: mat4x2 x = mat4x2(f); x += x; x -= mat4x2(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat4x2(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 120- | mat4x2 * vec
+body: mat4x2 x = mat4x2(f); vec2 a = x * v4; vec4 d = v2 * x; r = vec4(a.x + d.y);
+
+## 120- | mat4x2 * mat4
+body: mat4x2 x = mat4x2(f) * mat4(2.); r = vec4(x[1][1]);
+
+## 120- | mat4x2 * mat2x4
+body: mat2x2 x = mat4x2(f) * mat2x4(2.); r = vec4(x[1][1]);
+
+## 120- | mat4x2 * mat3x4
+body: mat3x2 x = mat4x2(f) * mat3x4(2.); r = vec4(x[1][1]);
+
+## 120- | transpose, outerProduct mat4x2
+body: mat4x2 x = outerProduct(v2, v4); mat2x4 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat4x2 column by a variable
+body: mat4x2 x = mat4x2(f); int k = i; x[k] = v2; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 120- | mat4x3(diagonal)
+body: mat4x3 x = mat4x3(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 120- | mat4x3(scalars)
+body: mat4x3 x = mat4x3(0.,1.,2.,3.,4.,5.,6.,7.,8.,9.,10.,11.); r = vec4(x[3][2]);
+
+## 120- | mat4x3(columns)
+body: mat4x3 x = mat4x3(v3,v3,v3,v3); r = vec4(x[1], 0.);
+
+## 120- | mat4x3(pieces)
+body: mat4x3 x = mat4x3(v4, v4, v3, i); r = vec4(x[1][1]);
+
+## 120- | mat4x3(mat2)
+declares: uniform mat2 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat3)
+declares: uniform mat3 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat4)
+declares: uniform mat4 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat2x3)
+declares: uniform mat2x3 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat2x4)
+declares: uniform mat2x4 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat3x2)
+declares: uniform mat3x2 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat3x4)
+declares: uniform mat3x4 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat4x2)
+declares: uniform mat4x2 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat4x3)
+declares: uniform mat4x3 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat2x2)
+declares: uniform mat2x2 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat3x3)
+declares: uniform mat3x3 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3(mat4x4)
+declares: uniform mat4x4 q;
+body: mat4x3 x = mat4x3(q); r = vec4(x[3][2]);
+
+## 120- | mat4x3 ops
+body: mat4x3 x = mat4x3(f); x += x; x -= mat4x3(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat4x3(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 120- | mat4x3 * vec
+body: mat4x3 x = mat4x3(f); vec3 a = x * v4; vec4 d = v3 * x; r = vec4(a.x + d.y);
+
+## 120- | mat4x3 * mat4
+body: mat4x3 x = mat4x3(f) * mat4(2.); r = vec4(x[1][1]);
+
+## 120- | mat4x3 * mat2x4
+body: mat2x3 x = mat4x3(f) * mat2x4(2.); r = vec4(x[1][1]);
+
+## 120- | mat4x3 * mat3x4
+body: mat3x3 x = mat4x3(f) * mat3x4(2.); r = vec4(x[1][1]);
+
+## 120- | transpose, outerProduct mat4x3
+body: mat4x3 x = outerProduct(v3, v4); mat3x4 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat4x3 column by a variable
+body: mat4x3 x = mat4x3(f); int k = i; x[k] = v3; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 120- | mat2x2(diagonal)
+body: mat2x2 x = mat2x2(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 120- | mat2x2(scalars)
+body: mat2x2 x = mat2x2(0.,1.,2.,3.); r = vec4(x[1][1]);
+
+## 120- | mat2x2(columns)
+body: mat2x2 x = mat2x2(v2,v2); r = vec4(x[1], 0.,0.);
+
+## 120- | mat2x2(pieces)
+body: mat2x2 x = mat2x2(v3, f); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat2)
+declares: uniform mat2 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat3)
+declares: uniform mat3 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat4)
+declares: uniform mat4 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat2x3)
+declares: uniform mat2x3 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat2x4)
+declares: uniform mat2x4 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat3x2)
+declares: uniform mat3x2 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat3x4)
+declares: uniform mat3x4 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat4x2)
+declares: uniform mat4x2 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat4x3)
+declares: uniform mat4x3 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat2x2)
+declares: uniform mat2x2 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat3x3)
+declares: uniform mat3x3 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2(mat4x4)
+declares: uniform mat4x4 q;
+body: mat2x2 x = mat2x2(q); r = vec4(x[1][1]);
+
+## 120- | mat2x2 ops
+body: mat2x2 x = mat2x2(f); x += x; x -= mat2x2(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat2x2(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 120- | mat2x2 * vec
+body: mat2x2 x = mat2x2(f); vec2 a = x * v2; vec2 d = v2 * x; r = vec4(a.x + d.y);
+
+## 120- | mat2x2 * mat2
+body: mat2x2 x = mat2x2(f) * mat2(2.); r = vec4(x[1][1]);
+
+## 120- | mat2x2 * mat3x2
+body: mat3x2 x = mat2x2(f) * mat3x2(2.); r = vec4(x[1][1]);
+
+## 120- | mat2x2 * mat4x2
+body: mat4x2 x = mat2x2(f) * mat4x2(2.); r = vec4(x[1][1]);
+
+## 120- | mat2x2 *= 
+body: mat2x2 x = mat2x2(f); x *= mat2x2(3.); vec2 y = v2; y *= x; r = vec4(y.x);
+
+## 120- | transpose, outerProduct mat2x2
+body: mat2x2 x = outerProduct(v2, v2); mat2x2 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat2x2 column by a variable
+body: mat2x2 x = mat2x2(f); int k = i; x[k] = v2; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 120- | mat3x3(diagonal)
+body: mat3x3 x = mat3x3(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 120- | mat3x3(scalars)
+body: mat3x3 x = mat3x3(0.,1.,2.,3.,4.,5.,6.,7.,8.); r = vec4(x[2][2]);
+
+## 120- | mat3x3(columns)
+body: mat3x3 x = mat3x3(v3,v3,v3); r = vec4(x[1], 0.);
+
+## 120- | mat3x3(pieces)
+body: mat3x3 x = mat3x3(v4, v4, f); r = vec4(x[1][1]);
+
+## 120- | mat3x3(mat2)
+declares: uniform mat2 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat3)
+declares: uniform mat3 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat4)
+declares: uniform mat4 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat2x3)
+declares: uniform mat2x3 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat2x4)
+declares: uniform mat2x4 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat3x2)
+declares: uniform mat3x2 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat3x4)
+declares: uniform mat3x4 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat4x2)
+declares: uniform mat4x2 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat4x3)
+declares: uniform mat4x3 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat2x2)
+declares: uniform mat2x2 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat3x3)
+declares: uniform mat3x3 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3(mat4x4)
+declares: uniform mat4x4 q;
+body: mat3x3 x = mat3x3(q); r = vec4(x[2][2]);
+
+## 120- | mat3x3 ops
+body: mat3x3 x = mat3x3(f); x += x; x -= mat3x3(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat3x3(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 120- | mat3x3 * vec
+body: mat3x3 x = mat3x3(f); vec3 a = x * v3; vec3 d = v3 * x; r = vec4(a.x + d.y);
+
+## 120- | mat3x3 * mat3
+body: mat3x3 x = mat3x3(f) * mat3(2.); r = vec4(x[1][1]);
+
+## 120- | mat3x3 * mat2x3
+body: mat2x3 x = mat3x3(f) * mat2x3(2.); r = vec4(x[1][1]);
+
+## 120- | mat3x3 * mat4x3
+body: mat4x3 x = mat3x3(f) * mat4x3(2.); r = vec4(x[1][1]);
+
+## 120- | mat3x3 *= 
+body: mat3x3 x = mat3x3(f); x *= mat3x3(3.); vec3 y = v3; y *= x; r = vec4(y.x);
+
+## 120- | transpose, outerProduct mat3x3
+body: mat3x3 x = outerProduct(v3, v3); mat3x3 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat3x3 column by a variable
+body: mat3x3 x = mat3x3(f); int k = i; x[k] = v3; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 120- | mat4x4(diagonal)
+body: mat4x4 x = mat4x4(f); r = vec4(x[0][0], x[1][0], x[1][1], 1.);
+
+## 120- | mat4x4(scalars)
+body: mat4x4 x = mat4x4(0.,1.,2.,3.,4.,5.,6.,7.,8.,9.,10.,11.,12.,13.,14.,15.); r = vec4(x[3][3]);
+
+## 120- | mat4x4(columns)
+body: mat4x4 x = mat4x4(v4,v4,v4,v4); r = vec4(x[1]);
+
+## 120- | mat4x4(pieces)
+body: mat4x4 x = mat4x4(v4, v4, v4, v2, v2); r = vec4(x[1][1]);
+
+## 120- | mat4x4(mat2)
+declares: uniform mat2 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat3)
+declares: uniform mat3 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat4)
+declares: uniform mat4 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat2x3)
+declares: uniform mat2x3 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat2x4)
+declares: uniform mat2x4 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat3x2)
+declares: uniform mat3x2 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat3x4)
+declares: uniform mat3x4 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat4x2)
+declares: uniform mat4x2 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat4x3)
+declares: uniform mat4x3 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat2x2)
+declares: uniform mat2x2 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat3x3)
+declares: uniform mat3x3 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4(mat4x4)
+declares: uniform mat4x4 q;
+body: mat4x4 x = mat4x4(q); r = vec4(x[3][3]);
+
+## 120- | mat4x4 ops
+body: mat4x4 x = mat4x4(f); x += x; x -= mat4x4(2.); x = x + 1.; x = 1. - x; x *= 2.; x /= f; x = -x; x++; --x; x = matrixCompMult(x, x); x = x / (x + 9.); x[0] = -x[0]; x[1][1] += 1.; bool e = x == x; bool g = x != mat4x4(1.); r = vec4(x[0][0], e, g, x[1].y);
+
+## 120- | mat4x4 * vec
+body: mat4x4 x = mat4x4(f); vec4 a = x * v4; vec4 d = v4 * x; r = vec4(a.x + d.y);
+
+## 120- | mat4x4 * mat4
+body: mat4x4 x = mat4x4(f) * mat4(2.); r = vec4(x[1][1]);
+
+## 120- | mat4x4 * mat2x4
+body: mat2x4 x = mat4x4(f) * mat2x4(2.); r = vec4(x[1][1]);
+
+## 120- | mat4x4 * mat3x4
+body: mat3x4 x = mat4x4(f) * mat3x4(2.); r = vec4(x[1][1]);
+
+## 120- | mat4x4 *= 
+body: mat4x4 x = mat4x4(f); x *= mat4x4(3.); vec4 y = v4; y *= x; r = vec4(y.x);
+
+## 120- | transpose, outerProduct mat4x4
+body: mat4x4 x = outerProduct(v4, v4); mat4x4 y = transpose(x); r = vec4(y[1][1]);
+
+## 130- | mat4x4 column by a variable
+body: mat4x4 x = mat4x4(f); int k = i; x[k] = v4; x[k][k] += 1.; x[k].yx = vec2(1., 2.); r = vec4(x[k][0]);
+
+## 110- | float + float
+body: float x = f + 2.; x += 2.; r = vec4(float(x));
+
+## 110- | float - float
+body: float x = f - 2.; x -= 2.; r = vec4(float(x));
+
+## 110- | float * float
+body: float x = f * 2.; x *= 2.; r = vec4(float(x));
+
+## 110- | float / float
+body: float x = f / 2.; x /= 2.; r = vec4(float(x));
+
+## 110- | -, ++, -- of float
+body: float x = f; float y = x++; float z = --x; x = -x; x--; ++x; x = +x; r = vec4(float(x + y * z));
+
+## 110- | == of float
+body: bool x = f == 2.; bool y = f != 2.; r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 110- | < of float
+body: bool x = f < 2., y = f >= 2., z = f > 2., w = f <= 2.; r = vec4(x, y, z, w);
+
+## 110- | ?: of float
+body: float x = b ? f : 2.; r = vec4(float(x));
+
+## 110- | vec2 + vec2
+body: vec2 x = v2 + vec2(2.); x += vec2(2.); r = vec4(float((x).y));
+
+## 110- | vec2 + scalar
+body: vec2 x = v2 + 3.; x = 3. + (x); x += 3.; r = vec4(float((x).y));
+
+## 110- | vec2 - vec2
+body: vec2 x = v2 - vec2(2.); x -= vec2(2.); r = vec4(float((x).y));
+
+## 110- | vec2 - scalar
+body: vec2 x = v2 - 3.; x = 3. - (x); x -= 3.; r = vec4(float((x).y));
+
+## 110- | vec2 * vec2
+body: vec2 x = v2 * vec2(2.); x *= vec2(2.); r = vec4(float((x).y));
+
+## 110- | vec2 * scalar
+body: vec2 x = v2 * 3.; x = 3. * (x); x *= 3.; r = vec4(float((x).y));
+
+## 110- | vec2 / vec2
+body: vec2 x = v2 / vec2(2.); x /= vec2(2.); r = vec4(float((x).y));
+
+## 110- | vec2 / scalar
+body: vec2 x = v2 / 3.; x = 3. / (x * x + 1.); x /= 3.; r = vec4(float((x).y));
+
+## 110- | -, ++, -- of vec2
+body: vec2 x = v2; vec2 y = x++; vec2 z = --x; x = -x; x--; ++x; x = +x; r = vec4(float((x + y * z).y));
+
+## 110- | == of vec2
+body: bool x = v2 == vec2(2.); bool y = v2 != vec2(2.); r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 110- | lessThan of vec2
+body: bvec2 x = lessThan(v2, vec2(2.)), y = greaterThanEqual(v2, vec2(2.)), z = equal(v2, vec2(2.)), w = notEqual(v2, vec2(2.)), g = greaterThan(v2, vec2(2.)), h = lessThanEqual(v2, vec2(2.)); r = vec4(any(x), all(y), any(not(z)), any(w)) + float(any(g)) + float(all(h));
+
+## 110- | ?: of vec2
+body: vec2 x = b ? v2 : vec2(2.); r = vec4(float((x).y));
+
+## 110- | vec3 + vec3
+body: vec3 x = v3 + vec3(2.); x += vec3(2.); r = vec4(float((x).y));
+
+## 110- | vec3 + scalar
+body: vec3 x = v3 + 3.; x = 3. + (x); x += 3.; r = vec4(float((x).y));
+
+## 110- | vec3 - vec3
+body: vec3 x = v3 - vec3(2.); x -= vec3(2.); r = vec4(float((x).y));
+
+## 110- | vec3 - scalar
+body: vec3 x = v3 - 3.; x = 3. - (x); x -= 3.; r = vec4(float((x).y));
+
+## 110- | vec3 * vec3
+body: vec3 x = v3 * vec3(2.); x *= vec3(2.); r = vec4(float((x).y));
+
+## 110- | vec3 * scalar
+body: vec3 x = v3 * 3.; x = 3. * (x); x *= 3.; r = vec4(float((x).y));
+
+## 110- | vec3 / vec3
+body: vec3 x = v3 / vec3(2.); x /= vec3(2.); r = vec4(float((x).y));
+
+## 110- | vec3 / scalar
+body: vec3 x = v3 / 3.; x = 3. / (x * x + 1.); x /= 3.; r = vec4(float((x).y));
+
+## 110- | -, ++, -- of vec3
+body: vec3 x = v3; vec3 y = x++; vec3 z = --x; x = -x; x--; ++x; x = +x; r = vec4(float((x + y * z).y));
+
+## 110- | == of vec3
+body: bool x = v3 == vec3(2.); bool y = v3 != vec3(2.); r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 110- | lessThan of vec3
+body: bvec3 x = lessThan(v3, vec3(2.)), y = greaterThanEqual(v3, vec3(2.)), z = equal(v3, vec3(2.)), w = notEqual(v3, vec3(2.)), g = greaterThan(v3, vec3(2.)), h = lessThanEqual(v3, vec3(2.)); r = vec4(any(x), all(y), any(not(z)), any(w)) + float(any(g)) + float(all(h));
+
+## 110- | ?: of vec3
+body: vec3 x = b ? v3 : vec3(2.); r = vec4(float((x).y));
+
+## 110- | vec4 + vec4
+body: vec4 x = v4 + vec4(2.); x += vec4(2.); r = vec4(float((x).y));
+
+## 110- | vec4 + scalar
+body: vec4 x = v4 + 3.; x = 3. + (x); x += 3.; r = vec4(float((x).y));
+
+## 110- | vec4 - vec4
+body: vec4 x = v4 - vec4(2.); x -= vec4(2.); r = vec4(float((x).y));
+
+## 110- | vec4 - scalar
+body: vec4 x = v4 - 3.; x = 3. - (x); x -= 3.; r = vec4(float((x).y));
+
+## 110- | vec4 * vec4
+body: vec4 x = v4 * vec4(2.); x *= vec4(2.); r = vec4(float((x).y));
+
+## 110- | vec4 * scalar
+body: vec4 x = v4 * 3.; x = 3. * (x); x *= 3.; r = vec4(float((x).y));
+
+## 110- | vec4 / vec4
+body: vec4 x = v4 / vec4(2.); x /= vec4(2.); r = vec4(float((x).y));
+
+## 110- | vec4 / scalar
+body: vec4 x = v4 / 3.; x = 3. / (x * x + 1.); x /= 3.; r = vec4(float((x).y));
+
+## 110- | -, ++, -- of vec4
+body: vec4 x = v4; vec4 y = x++; vec4 z = --x; x = -x; x--; ++x; x = +x; r = vec4(float((x + y * z).y));
+
+## 110- | == of vec4
+body: bool x = v4 == vec4(2.); bool y = v4 != vec4(2.); r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 110- | lessThan of vec4
+body: bvec4 x = lessThan(v4, vec4(2.)), y = greaterThanEqual(v4, vec4(2.)), z = equal(v4, vec4(2.)), w = notEqual(v4, vec4(2.)), g = greaterThan(v4, vec4(2.)), h = lessThanEqual(v4, vec4(2.)); r = vec4(any(x), all(y), any(not(z)), any(w)) + float(any(g)) + float(all(h));
+
+## 110- | ?: of vec4
+body: vec4 x = b ? v4 : vec4(2.); r = vec4(float((x).y));
+
+## 110- | int + int
+body: int x = i + 2; x += 2; r = vec4(float(x));
+
+## 110- | int - int
+body: int x = i - 2; x -= 2; r = vec4(float(x));
+
+## 110- | int * int
+body: int x = i * 2; x *= 2; r = vec4(float(x));
+
+## 110- | int / int
+body: int x = i / 2; x /= 2; r = vec4(float(x));
+
+## 110- | -, ++, -- of int
+body: int x = i; int y = x++; int z = --x; x = -x; x--; ++x; x = +x; r = vec4(float(x + y * z));
+
+## 110- | == of int
+body: bool x = i == 2; bool y = i != 2; r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 110- | < of int
+body: bool x = i < 2, y = i >= 2, z = i > 2, w = i <= 2; r = vec4(x, y, z, w);
+
+## 110- | ?: of int
+body: int x = b ? i : 2; r = vec4(float(x));
+
+## 130- | int % int
+body: int x = i % 2; x %= 2; r = vec4(float(x));
+
+## 130- | int & int
+body: int x = i & 2; x &= 2; r = vec4(float(x));
+
+## 130- | int | int
+body: int x = i | 2; x |= 2; r = vec4(float(x));
+
+## 130- | int ^ int
+body: int x = i ^ 2; x ^= 2; r = vec4(float(x));
+
+## 130- | int << int
+body: int x = i << 2; x <<= 2; r = vec4(float(x));
+
+## 130- | int >> int
+body: int x = i >> 2; x >>= 2; r = vec4(float(x));
+
+## 130- | ~ of int
+body: int x = ~i; r = vec4(float(x));
+
+## 130- | int << the other sign
+body: int x = i << 1u; x >>= 1u; r = vec4(float(x));
+
+## 110- | ivec2 + ivec2
+body: ivec2 x = iv4.xy + ivec2(2); x += ivec2(2); r = vec4(float((x).y));
+
+## 110- | ivec2 + scalar
+body: ivec2 x = iv4.xy + 3; x = 3 + (x); x += 3; r = vec4(float((x).y));
+
+## 110- | ivec2 - ivec2
+body: ivec2 x = iv4.xy - ivec2(2); x -= ivec2(2); r = vec4(float((x).y));
+
+## 110- | ivec2 - scalar
+body: ivec2 x = iv4.xy - 3; x = 3 - (x); x -= 3; r = vec4(float((x).y));
+
+## 110- | ivec2 * ivec2
+body: ivec2 x = iv4.xy * ivec2(2); x *= ivec2(2); r = vec4(float((x).y));
+
+## 110- | ivec2 * scalar
+body: ivec2 x = iv4.xy * 3; x = 3 * (x); x *= 3; r = vec4(float((x).y));
+
+## 110- | ivec2 / ivec2
+body: ivec2 x = iv4.xy / ivec2(2); x /= ivec2(2); r = vec4(float((x).y));
+
+## 110- | ivec2 / scalar
+body: ivec2 x = iv4.xy / 3; x = 3 / (x * x + 1); x /= 3; r = vec4(float((x).y));
+
+## 110- | -, ++, -- of ivec2
+body: ivec2 x = iv4.xy; ivec2 y = x++; ivec2 z = --x; x = -x; x--; ++x; x = +x; r = vec4(float((x + y * z).y));
+
+## 110- | == of ivec2
+body: bool x = iv4.xy == ivec2(2); bool y = iv4.xy != ivec2(2); r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 110- | lessThan of ivec2
+body: bvec2 x = lessThan(iv4.xy, ivec2(2)), y = greaterThanEqual(iv4.xy, ivec2(2)), z = equal(iv4.xy, ivec2(2)), w = notEqual(iv4.xy, ivec2(2)), g = greaterThan(iv4.xy, ivec2(2)), h = lessThanEqual(iv4.xy, ivec2(2)); r = vec4(any(x), all(y), any(not(z)), any(w)) + float(any(g)) + float(all(h));
+
+## 110- | ?: of ivec2
+body: ivec2 x = b ? iv4.xy : ivec2(2); r = vec4(float((x).y));
+
+## 130- | ivec2 % ivec2
+body: ivec2 x = iv4.xy % ivec2(2); x %= ivec2(2); r = vec4(float((x).y));
+
+## 130- | ivec2 % scalar
+body: ivec2 x = iv4.xy % 3; x %= 3; x = 3 % x; r = vec4(float((x).y));
+
+## 130- | ivec2 & ivec2
+body: ivec2 x = iv4.xy & ivec2(2); x &= ivec2(2); r = vec4(float((x).y));
+
+## 130- | ivec2 & scalar
+body: ivec2 x = iv4.xy & 3; x &= 3; x = 3 & x; r = vec4(float((x).y));
+
+## 130- | ivec2 | ivec2
+body: ivec2 x = iv4.xy | ivec2(2); x |= ivec2(2); r = vec4(float((x).y));
+
+## 130- | ivec2 | scalar
+body: ivec2 x = iv4.xy | 3; x |= 3; x = 3 | x; r = vec4(float((x).y));
+
+## 130- | ivec2 ^ ivec2
+body: ivec2 x = iv4.xy ^ ivec2(2); x ^= ivec2(2); r = vec4(float((x).y));
+
+## 130- | ivec2 ^ scalar
+body: ivec2 x = iv4.xy ^ 3; x ^= 3; x = 3 ^ x; r = vec4(float((x).y));
+
+## 130- | ivec2 << ivec2
+body: ivec2 x = iv4.xy << ivec2(2); x <<= ivec2(2); r = vec4(float((x).y));
+
+## 130- | ivec2 << scalar
+body: ivec2 x = iv4.xy << 3; x <<= 3; r = vec4(float((x).y));
+
+## 130- | ivec2 >> ivec2
+body: ivec2 x = iv4.xy >> ivec2(2); x >>= ivec2(2); r = vec4(float((x).y));
+
+## 130- | ivec2 >> scalar
+body: ivec2 x = iv4.xy >> 3; x >>= 3; r = vec4(float((x).y));
+
+## 130- | ~ of ivec2
+body: ivec2 x = ~iv4.xy; r = vec4(float((x).y));
+
+## 130- | ivec2 << the other sign
+body: ivec2 x = iv4.xy << 1u; x >>= 1u; r = vec4(float((x).y));
+
+## 110- | ivec3 + ivec3
+body: ivec3 x = iv4.xyz + ivec3(2); x += ivec3(2); r = vec4(float((x).y));
+
+## 110- | ivec3 + scalar
+body: ivec3 x = iv4.xyz + 3; x = 3 + (x); x += 3; r = vec4(float((x).y));
+
+## 110- | ivec3 - ivec3
+body: ivec3 x = iv4.xyz - ivec3(2); x -= ivec3(2); r = vec4(float((x).y));
+
+## 110- | ivec3 - scalar
+body: ivec3 x = iv4.xyz - 3; x = 3 - (x); x -= 3; r = vec4(float((x).y));
+
+## 110- | ivec3 * ivec3
+body: ivec3 x = iv4.xyz * ivec3(2); x *= ivec3(2); r = vec4(float((x).y));
+
+## 110- | ivec3 * scalar
+body: ivec3 x = iv4.xyz * 3; x = 3 * (x); x *= 3; r = vec4(float((x).y));
+
+## 110- | ivec3 / ivec3
+body: ivec3 x = iv4.xyz / ivec3(2); x /= ivec3(2); r = vec4(float((x).y));
+
+## 110- | ivec3 / scalar
+body: ivec3 x = iv4.xyz / 3; x = 3 / (x * x + 1); x /= 3; r = vec4(float((x).y));
+
+## 110- | -, ++, -- of ivec3
+body: ivec3 x = iv4.xyz; ivec3 y = x++; ivec3 z = --x; x = -x; x--; ++x; x = +x; r = vec4(float((x + y * z).y));
+
+## 110- | == of ivec3
+body: bool x = iv4.xyz == ivec3(2); bool y = iv4.xyz != ivec3(2); r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 110- | lessThan of ivec3
+body: bvec3 x = lessThan(iv4.xyz, ivec3(2)), y = greaterThanEqual(iv4.xyz, ivec3(2)), z = equal(iv4.xyz, ivec3(2)), w = notEqual(iv4.xyz, ivec3(2)), g = greaterThan(iv4.xyz, ivec3(2)), h = lessThanEqual(iv4.xyz, ivec3(2)); r = vec4(any(x), all(y), any(not(z)), any(w)) + float(any(g)) + float(all(h));
+
+## 110- | ?: of ivec3
+body: ivec3 x = b ? iv4.xyz : ivec3(2); r = vec4(float((x).y));
+
+## 130- | ivec3 % ivec3
+body: ivec3 x = iv4.xyz % ivec3(2); x %= ivec3(2); r = vec4(float((x).y));
+
+## 130- | ivec3 % scalar
+body: ivec3 x = iv4.xyz % 3; x %= 3; x = 3 % x; r = vec4(float((x).y));
+
+## 130- | ivec3 & ivec3
+body: ivec3 x = iv4.xyz & ivec3(2); x &= ivec3(2); r = vec4(float((x).y));
+
+## 130- | ivec3 & scalar
+body: ivec3 x = iv4.xyz & 3; x &= 3; x = 3 & x; r = vec4(float((x).y));
+
+## 130- | ivec3 | ivec3
+body: ivec3 x = iv4.xyz | ivec3(2); x |= ivec3(2); r = vec4(float((x).y));
+
+## 130- | ivec3 | scalar
+body: ivec3 x = iv4.xyz | 3; x |= 3; x = 3 | x; r = vec4(float((x).y));
+
+## 130- | ivec3 ^ ivec3
+body: ivec3 x = iv4.xyz ^ ivec3(2); x ^= ivec3(2); r = vec4(float((x).y));
+
+## 130- | ivec3 ^ scalar
+body: ivec3 x = iv4.xyz ^ 3; x ^= 3; x = 3 ^ x; r = vec4(float((x).y));
+
+## 130- | ivec3 << ivec3
+body: ivec3 x = iv4.xyz << ivec3(2); x <<= ivec3(2); r = vec4(float((x).y));
+
+## 130- | ivec3 << scalar
+body: ivec3 x = iv4.xyz << 3; x <<= 3; r = vec4(float((x).y));
+
+## 130- | ivec3 >> ivec3
+body: ivec3 x = iv4.xyz >> ivec3(2); x >>= ivec3(2); r = vec4(float((x).y));
+
+## 130- | ivec3 >> scalar
+body: ivec3 x = iv4.xyz >> 3; x >>= 3; r = vec4(float((x).y));
+
+## 130- | ~ of ivec3
+body: ivec3 x = ~iv4.xyz; r = vec4(float((x).y));
+
+## 130- | ivec3 << the other sign
+body: ivec3 x = iv4.xyz << 1u; x >>= 1u; r = vec4(float((x).y));
+
+## 110- | ivec4 + ivec4
+body: ivec4 x = iv4 + ivec4(2); x += ivec4(2); r = vec4(float((x).y));
+
+## 110- | ivec4 + scalar
+body: ivec4 x = iv4 + 3; x = 3 + (x); x += 3; r = vec4(float((x).y));
+
+## 110- | ivec4 - ivec4
+body: ivec4 x = iv4 - ivec4(2); x -= ivec4(2); r = vec4(float((x).y));
+
+## 110- | ivec4 - scalar
+body: ivec4 x = iv4 - 3; x = 3 - (x); x -= 3; r = vec4(float((x).y));
+
+## 110- | ivec4 * ivec4
+body: ivec4 x = iv4 * ivec4(2); x *= ivec4(2); r = vec4(float((x).y));
+
+## 110- | ivec4 * scalar
+body: ivec4 x = iv4 * 3; x = 3 * (x); x *= 3; r = vec4(float((x).y));
+
+## 110- | ivec4 / ivec4
+body: ivec4 x = iv4 / ivec4(2); x /= ivec4(2); r = vec4(float((x).y));
+
+## 110- | ivec4 / scalar
+body: ivec4 x = iv4 / 3; x = 3 / (x * x + 1); x /= 3; r = vec4(float((x).y));
+
+## 110- | -, ++, -- of ivec4
+body: ivec4 x = iv4; ivec4 y = x++; ivec4 z = --x; x = -x; x--; ++x; x = +x; r = vec4(float((x + y * z).y));
+
+## 110- | == of ivec4
+body: bool x = iv4 == ivec4(2); bool y = iv4 != ivec4(2); r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 110- | lessThan of ivec4
+body: bvec4 x = lessThan(iv4, ivec4(2)), y = greaterThanEqual(iv4, ivec4(2)), z = equal(iv4, ivec4(2)), w = notEqual(iv4, ivec4(2)), g = greaterThan(iv4, ivec4(2)), h = lessThanEqual(iv4, ivec4(2)); r = vec4(any(x), all(y), any(not(z)), any(w)) + float(any(g)) + float(all(h));
+
+## 110- | ?: of ivec4
+body: ivec4 x = b ? iv4 : ivec4(2); r = vec4(float((x).y));
+
+## 130- | ivec4 % ivec4
+body: ivec4 x = iv4 % ivec4(2); x %= ivec4(2); r = vec4(float((x).y));
+
+## 130- | ivec4 % scalar
+body: ivec4 x = iv4 % 3; x %= 3; x = 3 % x; r = vec4(float((x).y));
+
+## 130- | ivec4 & ivec4
+body: ivec4 x = iv4 & ivec4(2); x &= ivec4(2); r = vec4(float((x).y));
+
+## 130- | ivec4 & scalar
+body: ivec4 x = iv4 & 3; x &= 3; x = 3 & x; r = vec4(float((x).y));
+
+## 130- | ivec4 | ivec4
+body: ivec4 x = iv4 | ivec4(2); x |= ivec4(2); r = vec4(float((x).y));
+
+## 130- | ivec4 | scalar
+body: ivec4 x = iv4 | 3; x |= 3; x = 3 | x; r = vec4(float((x).y));
+
+## 130- | ivec4 ^ ivec4
+body: ivec4 x = iv4 ^ ivec4(2); x ^= ivec4(2); r = vec4(float((x).y));
+
+## 130- | ivec4 ^ scalar
+body: ivec4 x = iv4 ^ 3; x ^= 3; x = 3 ^ x; r = vec4(float((x).y));
+
+## 130- | ivec4 << ivec4
+body: ivec4 x = iv4 << ivec4(2); x <<= ivec4(2); r = vec4(float((x).y));
+
+## 130- | ivec4 << scalar
+body: ivec4 x = iv4 << 3; x <<= 3; r = vec4(float((x).y));
+
+## 130- | ivec4 >> ivec4
+body: ivec4 x = iv4 >> ivec4(2); x >>= ivec4(2); r = vec4(float((x).y));
+
+## 130- | ivec4 >> scalar
+body: ivec4 x = iv4 >> 3; x >>= 3; r = vec4(float((x).y));
+
+## 130- | ~ of ivec4
+body: ivec4 x = ~iv4; r = vec4(float((x).y));
+
+## 130- | ivec4 << the other sign
+body: ivec4 x = iv4 << 1u; x >>= 1u; r = vec4(float((x).y));
+
+## 130- | uint + uint
+body: uint x = u + 2u; x += 2u; r = vec4(float(x));
+
+## 130- | uint - uint
+body: uint x = u - 2u; x -= 2u; r = vec4(float(x));
+
+## 130- | uint * uint
+body: uint x = u * 2u; x *= 2u; r = vec4(float(x));
+
+## 130- | uint / uint
+body: uint x = u / 2u; x /= 2u; r = vec4(float(x));
+
+## 130- | -, ++, -- of uint
+body: uint x = u; uint y = x++; uint z = --x; x = -x; x--; ++x; x = +x; r = vec4(float(x + y * z));
+
+## 130- | == of uint
+body: bool x = u == 2u; bool y = u != 2u; r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 130- | < of uint
+body: bool x = u < 2u, y = u >= 2u, z = u > 2u, w = u <= 2u; r = vec4(x, y, z, w);
+
+## 130- | ?: of uint
+body: uint x = b ? u : 2u; r = vec4(float(x));
+
+## 130- | uint % uint
+body: uint x = u % 2u; x %= 2u; r = vec4(float(x));
+
+## 130- | uint & uint
+body: uint x = u & 2u; x &= 2u; r = vec4(float(x));
+
+## 130- | uint | uint
+body: uint x = u | 2u; x |= 2u; r = vec4(float(x));
+
+## 130- | uint ^ uint
+body: uint x = u ^ 2u; x ^= 2u; r = vec4(float(x));
+
+## 130- | uint << uint
+body: uint x = u << 2u; x <<= 2u; r = vec4(float(x));
+
+## 130- | uint >> uint
+body: uint x = u >> 2u; x >>= 2u; r = vec4(float(x));
+
+## 130- | ~ of uint
+body: uint x = ~u; r = vec4(float(x));
+
+## 130- | uint << the other sign
+body: uint x = u << 1; x >>= 1; r = vec4(float(x));
+
+## 130- | uvec2 + uvec2
+body: uvec2 x = uvec2(u) + uvec2(2u); x += uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 + scalar
+body: uvec2 x = uvec2(u) + 3u; x = 3u + (x); x += 3u; r = vec4(float((x).y));
+
+## 130- | uvec2 - uvec2
+body: uvec2 x = uvec2(u) - uvec2(2u); x -= uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 - scalar
+body: uvec2 x = uvec2(u) - 3u; x = 3u - (x); x -= 3u; r = vec4(float((x).y));
+
+## 130- | uvec2 * uvec2
+body: uvec2 x = uvec2(u) * uvec2(2u); x *= uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 * scalar
+body: uvec2 x = uvec2(u) * 3u; x = 3u * (x); x *= 3u; r = vec4(float((x).y));
+
+## 130- | uvec2 / uvec2
+body: uvec2 x = uvec2(u) / uvec2(2u); x /= uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 / scalar
+body: uvec2 x = uvec2(u) / 3u; x = 3u / (x * x + 1u); x /= 3u; r = vec4(float((x).y));
+
+## 130- | -, ++, -- of uvec2
+body: uvec2 x = uvec2(u); uvec2 y = x++; uvec2 z = --x; x = -x; x--; ++x; x = +x; r = vec4(float((x + y * z).y));
+
+## 130- | == of uvec2
+body: bool x = uvec2(u) == uvec2(2u); bool y = uvec2(u) != uvec2(2u); r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 130- | lessThan of uvec2
+body: bvec2 x = lessThan(uvec2(u), uvec2(2u)), y = greaterThanEqual(uvec2(u), uvec2(2u)), z = equal(uvec2(u), uvec2(2u)), w = notEqual(uvec2(u), uvec2(2u)), g = greaterThan(uvec2(u), uvec2(2u)), h = lessThanEqual(uvec2(u), uvec2(2u)); r = vec4(any(x), all(y), any(not(z)), any(w)) + float(any(g)) + float(all(h));
+
+## 130- | ?: of uvec2
+body: uvec2 x = b ? uvec2(u) : uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 % uvec2
+body: uvec2 x = uvec2(u) % uvec2(2u); x %= uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 % scalar
+body: uvec2 x = uvec2(u) % 3u; x %= 3u; x = 3u % x; r = vec4(float((x).y));
+
+## 130- | uvec2 & uvec2
+body: uvec2 x = uvec2(u) & uvec2(2u); x &= uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 & scalar
+body: uvec2 x = uvec2(u) & 3u; x &= 3u; x = 3u & x; r = vec4(float((x).y));
+
+## 130- | uvec2 | uvec2
+body: uvec2 x = uvec2(u) | uvec2(2u); x |= uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 | scalar
+body: uvec2 x = uvec2(u) | 3u; x |= 3u; x = 3u | x; r = vec4(float((x).y));
+
+## 130- | uvec2 ^ uvec2
+body: uvec2 x = uvec2(u) ^ uvec2(2u); x ^= uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 ^ scalar
+body: uvec2 x = uvec2(u) ^ 3u; x ^= 3u; x = 3u ^ x; r = vec4(float((x).y));
+
+## 130- | uvec2 << uvec2
+body: uvec2 x = uvec2(u) << uvec2(2u); x <<= uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 << scalar
+body: uvec2 x = uvec2(u) << 3u; x <<= 3u; r = vec4(float((x).y));
+
+## 130- | uvec2 >> uvec2
+body: uvec2 x = uvec2(u) >> uvec2(2u); x >>= uvec2(2u); r = vec4(float((x).y));
+
+## 130- | uvec2 >> scalar
+body: uvec2 x = uvec2(u) >> 3u; x >>= 3u; r = vec4(float((x).y));
+
+## 130- | ~ of uvec2
+body: uvec2 x = ~uvec2(u); r = vec4(float((x).y));
+
+## 130- | uvec2 << the other sign
+body: uvec2 x = uvec2(u) << 1; x >>= 1; r = vec4(float((x).y));
+
+## 130- | uvec3 + uvec3
+body: uvec3 x = uvec3(u) + uvec3(2u); x += uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 + scalar
+body: uvec3 x = uvec3(u) + 3u; x = 3u + (x); x += 3u; r = vec4(float((x).y));
+
+## 130- | uvec3 - uvec3
+body: uvec3 x = uvec3(u) - uvec3(2u); x -= uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 - scalar
+body: uvec3 x = uvec3(u) - 3u; x = 3u - (x); x -= 3u; r = vec4(float((x).y));
+
+## 130- | uvec3 * uvec3
+body: uvec3 x = uvec3(u) * uvec3(2u); x *= uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 * scalar
+body: uvec3 x = uvec3(u) * 3u; x = 3u * (x); x *= 3u; r = vec4(float((x).y));
+
+## 130- | uvec3 / uvec3
+body: uvec3 x = uvec3(u) / uvec3(2u); x /= uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 / scalar
+body: uvec3 x = uvec3(u) / 3u; x = 3u / (x * x + 1u); x /= 3u; r = vec4(float((x).y));
+
+## 130- | -, ++, -- of uvec3
+body: uvec3 x = uvec3(u); uvec3 y = x++; uvec3 z = --x; x = -x; x--; ++x; x = +x; r = vec4(float((x + y * z).y));
+
+## 130- | == of uvec3
+body: bool x = uvec3(u) == uvec3(2u); bool y = uvec3(u) != uvec3(2u); r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 130- | lessThan of uvec3
+body: bvec3 x = lessThan(uvec3(u), uvec3(2u)), y = greaterThanEqual(uvec3(u), uvec3(2u)), z = equal(uvec3(u), uvec3(2u)), w = notEqual(uvec3(u), uvec3(2u)), g = greaterThan(uvec3(u), uvec3(2u)), h = lessThanEqual(uvec3(u), uvec3(2u)); r = vec4(any(x), all(y), any(not(z)), any(w)) + float(any(g)) + float(all(h));
+
+## 130- | ?: of uvec3
+body: uvec3 x = b ? uvec3(u) : uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 % uvec3
+body: uvec3 x = uvec3(u) % uvec3(2u); x %= uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 % scalar
+body: uvec3 x = uvec3(u) % 3u; x %= 3u; x = 3u % x; r = vec4(float((x).y));
+
+## 130- | uvec3 & uvec3
+body: uvec3 x = uvec3(u) & uvec3(2u); x &= uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 & scalar
+body: uvec3 x = uvec3(u) & 3u; x &= 3u; x = 3u & x; r = vec4(float((x).y));
+
+## 130- | uvec3 | uvec3
+body: uvec3 x = uvec3(u) | uvec3(2u); x |= uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 | scalar
+body: uvec3 x = uvec3(u) | 3u; x |= 3u; x = 3u | x; r = vec4(float((x).y));
+
+## 130- | uvec3 ^ uvec3
+body: uvec3 x = uvec3(u) ^ uvec3(2u); x ^= uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 ^ scalar
+body: uvec3 x = uvec3(u) ^ 3u; x ^= 3u; x = 3u ^ x; r = vec4(float((x).y));
+
+## 130- | uvec3 << uvec3
+body: uvec3 x = uvec3(u) << uvec3(2u); x <<= uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 << scalar
+body: uvec3 x = uvec3(u) << 3u; x <<= 3u; r = vec4(float((x).y));
+
+## 130- | uvec3 >> uvec3
+body: uvec3 x = uvec3(u) >> uvec3(2u); x >>= uvec3(2u); r = vec4(float((x).y));
+
+## 130- | uvec3 >> scalar
+body: uvec3 x = uvec3(u) >> 3u; x >>= 3u; r = vec4(float((x).y));
+
+## 130- | ~ of uvec3
+body: uvec3 x = ~uvec3(u); r = vec4(float((x).y));
+
+## 130- | uvec3 << the other sign
+body: uvec3 x = uvec3(u) << 1; x >>= 1; r = vec4(float((x).y));
+
+## 130- | uvec4 + uvec4
+body: uvec4 x = uvec4(u) + uvec4(2u); x += uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 + scalar
+body: uvec4 x = uvec4(u) + 3u; x = 3u + (x); x += 3u; r = vec4(float((x).y));
+
+## 130- | uvec4 - uvec4
+body: uvec4 x = uvec4(u) - uvec4(2u); x -= uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 - scalar
+body: uvec4 x = uvec4(u) - 3u; x = 3u - (x); x -= 3u; r = vec4(float((x).y));
+
+## 130- | uvec4 * uvec4
+body: uvec4 x = uvec4(u) * uvec4(2u); x *= uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 * scalar
+body: uvec4 x = uvec4(u) * 3u; x = 3u * (x); x *= 3u; r = vec4(float((x).y));
+
+## 130- | uvec4 / uvec4
+body: uvec4 x = uvec4(u) / uvec4(2u); x /= uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 / scalar
+body: uvec4 x = uvec4(u) / 3u; x = 3u / (x * x + 1u); x /= 3u; r = vec4(float((x).y));
+
+## 130- | -, ++, -- of uvec4
+body: uvec4 x = uvec4(u); uvec4 y = x++; uvec4 z = --x; x = -x; x--; ++x; x = +x; r = vec4(float((x + y * z).y));
+
+## 130- | == of uvec4
+body: bool x = uvec4(u) == uvec4(2u); bool y = uvec4(u) != uvec4(2u); r = vec4(x, y, x && !y, x ^^ y || b);
+
+## 130- | lessThan of uvec4
+body: bvec4 x = lessThan(uvec4(u), uvec4(2u)), y = greaterThanEqual(uvec4(u), uvec4(2u)), z = equal(uvec4(u), uvec4(2u)), w = notEqual(uvec4(u), uvec4(2u)), g = greaterThan(uvec4(u), uvec4(2u)), h = lessThanEqual(uvec4(u), uvec4(2u)); r = vec4(any(x), all(y), any(not(z)), any(w)) + float(any(g)) + float(all(h));
+
+## 130- | ?: of uvec4
+body: uvec4 x = b ? uvec4(u) : uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 % uvec4
+body: uvec4 x = uvec4(u) % uvec4(2u); x %= uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 % scalar
+body: uvec4 x = uvec4(u) % 3u; x %= 3u; x = 3u % x; r = vec4(float((x).y));
+
+## 130- | uvec4 & uvec4
+body: uvec4 x = uvec4(u) & uvec4(2u); x &= uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 & scalar
+body: uvec4 x = uvec4(u) & 3u; x &= 3u; x = 3u & x; r = vec4(float((x).y));
+
+## 130- | uvec4 | uvec4
+body: uvec4 x = uvec4(u) | uvec4(2u); x |= uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 | scalar
+body: uvec4 x = uvec4(u) | 3u; x |= 3u; x = 3u | x; r = vec4(float((x).y));
+
+## 130- | uvec4 ^ uvec4
+body: uvec4 x = uvec4(u) ^ uvec4(2u); x ^= uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 ^ scalar
+body: uvec4 x = uvec4(u) ^ 3u; x ^= 3u; x = 3u ^ x; r = vec4(float((x).y));
+
+## 130- | uvec4 << uvec4
+body: uvec4 x = uvec4(u) << uvec4(2u); x <<= uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 << scalar
+body: uvec4 x = uvec4(u) << 3u; x <<= 3u; r = vec4(float((x).y));
+
+## 130- | uvec4 >> uvec4
+body: uvec4 x = uvec4(u) >> uvec4(2u); x >>= uvec4(2u); r = vec4(float((x).y));
+
+## 130- | uvec4 >> scalar
+body: uvec4 x = uvec4(u) >> 3u; x >>= 3u; r = vec4(float((x).y));
+
+## 130- | ~ of uvec4
+body: uvec4 x = ~uvec4(u); r = vec4(float((x).y));
+
+## 130- | uvec4 << the other sign
+body: uvec4 x = uvec4(u) << 1; x >>= 1; r = vec4(float((x).y));
+
+## 110- | bvec2
+body: bvec2 x = bvec2(b), y = not(x); r = vec4(any(x), all(y), x == y, x != y);
+
+## 110- | bvec3
+body: bvec3 x = bvec3(b), y = not(x); r = vec4(any(x), all(y), x == y, x != y);
+
+## 110- | bvec4
+body: bvec4 x = bvec4(b), y = not(x); r = vec4(any(x), all(y), x == y, x != y);
+
+## 120- | implicitly: int to float
+body: float x = i; x = 1; x += i; r = vec4(x * 2 + i);
+
+## 120- | implicitly: ivec to vec
+body: vec4 x = iv4; r = x * iv4 + iv4 * 2.;
+
+## 120- | implicitly: int argument
+body: r = vec4(max(f, i), pow(f, 2), mod(f, 2), mix(0, 1, f));
+
+## 120- | implicitly: int in a constructor
+body: r = vec4(1, 0, i, 1);
+
+## 130- | implicitly: uint to float
+body: float x = u; r = vec4(x + u);
+
+## 130- | implicitly: uvec to vec
+body: vec2 x = uvec2(u); r = x.xyxy;
+
+## 400- | implicitly: int to uint
+body: uint x = i; x += i; r = vec4(x + i);
+
+## 400- | implicitly: int & uint
+body: uint x = i & u; r = vec4(x);
+
+## 120- | implicitly: return of an int
+functions: float g() { return 1; }
+body: r = vec4(g());
+
+## 120- | implicitly: array of ints given floats
+functions: const float a[2] = float[2](1., 2.);
+body: r = vec4(a[0]);
+
+## 120- | implicitly: ?: of int and float
+body: float x = b ? 1 : f; r = vec4(x);
+
+## 110- | swizzle: rgba, stpq
+body: r = v4.rgba + v4.stpq + v4.bgra; r.rg = v2; r.stp = v3.ppp; r.wz = v2;
+
+## 110- | swizzle: of an r-value
+body: r = (v4 * 2.).wzyx + vec4(v3.xy, v2).zzww;
+
+## 110- | swizzle: += into one
+body: r = v4; r.zx += v2; r.yz *= 2.; r.w++; r.xy = r.yx;
+
+## 110- | swizzle: of a swizzle
+body: r = v4.wzyx.xxyy; r.xyz.xy = v2;
+
+## 110- | swizzle: component by []
+body: r = v4; r[0] = v4[3]; r[i] = 1.; r.xyz[1] = v3[i];
+
+## 420- | swizzle: of a scalar
+body: r = f.xxxx; r.xy = f.rr;
+
+## 110- | swizzle: of a matrix column
+body: mat4 m = m4; m[1].xz = v2; r = m[1].wwxy;
+
+## 110- | swizzle: in an lvalue list
+functions: vec4 v;
+body: v = v4; v.x = v.y = f; r = v;
+
+## 110- | swizzle: out argument
+functions: void w(out vec2 a) { a = vec2(1., 2.); }
+body: r = v4; w(r.zx);
+
+## 110- | swizzle: inout argument
+functions: void w(inout vec3 a) { a *= 2.; }
+body: r = v4; w(r.zyx);
+
+## 110- | flow: if else chain
+body: if (f > 1.) r = v4; else if (f > 0.5) { r = vec4(1.); } else r = vec4(0.);
+
+## 110- | flow: for
+body: r = vec4(0.); for (int k = 0; k < 4; k++) r += v4[k];
+
+## 110- | flow: for with no body
+body: int k; for (k = 0; k < 4; k++); r = vec4(float(k));
+
+## 110- | flow: for ever
+body: int k = 0; for (;;) { if (k > 3) break; k++; } r = vec4(float(k));
+
+## 110- | flow: for over floats
+body: r = vec4(0.); for (float x = 0.; x <= 1.; x += .25) r += x;
+
+## 110- | flow: for with two counters
+body: r = vec4(0.); for (int k = 0, j = 4; k < j; k++, j--) r += float(j);
+
+## 110- | flow: while
+body: int k = 0; while (k < 3) k++; r = vec4(float(k));
+
+## 110- | flow: while declares
+body: int k = 3; r = vec4(0.); while (bool go = k > 0) { k--; r += go ? 1. : 0.; }
+
+## 110- | flow: do while
+body: int k = 0; do { k++; if (k == 2) continue; } while (k < 5); r = vec4(float(k));
+
+## 110- | flow: continue
+body: r = vec4(0.); for (int k = 0; k < 4; k++) { if (k == 2) continue; r += 1.; }
+
+## 110- | flow: nested break
+body: r = vec4(0.); for (int k = 0; k < 4; k++) { for (int j = 0; j < 4; j++) { if (j == k) break; r += 1.; } }
+
+## 110- | flow: return in a loop
+functions: float g() { for (int k = 0; k < 9; k++) { if (float(k) > f) return float(k); } return 0.; }
+body: r = vec4(g());
+
+## 110- | flow: return before the end of main
+body: r = v4; if (b) { gl_FragDepth = .5; }
+
+## 110- | flow: discard
+body: r = v4; if (v4.x < -100.) discard;
+
+## 110- | flow: discard in a function
+functions: void g() { if (f < -100.) discard; }
+body: r = v4; g();
+
+## 110- | flow: discard alone
+body: if (f < -9.) { discard; } r = vec4(1.);
+
+## 110- | flow: a block
+body: r = v4; { float r = 2.; r += 1.; } { }; ;
+
+## 110- | flow: a name hidden in a loop
+body: float k = 3.; r = vec4(0.); for (int k = 0; k < 2; k++) { float k = 2.; r += k; } r += k;
+
+## 110- | flow: comma
+body: float x = (f, 2.); r = (x = 3., vec4(x));
+
+## 110- | flow: an assignment in a condition
+body: bool x; if (x = b) r = vec4(1.); else r = vec4(0.);
+
+## 110- | flow: nested ?:
+body: r = vec4(f > 1. ? 1. : f > .5 ? .5 : 0.);
+
+## 110- | flow: ?: and side effects
+body: float x = 0.; float y = b ? x++ : ++x; r = vec4(x + y);
+
+## 110- | flow: && and side effects
+body: int k = 0; bool x = b && k++ > 0; x = x || ++k > 3; r = vec4(float(k));
+
+## 130- | flow: switch
+body: switch (i) { case 0: r = v4; break; case 1: case 2: r = vec4(1.); break; default: r = vec4(0.); }
+
+## 130- | flow: switch falls through
+body: r = vec4(0.); switch (i) { case 0: r += 1.; case 1: r += 2.; break; case 2: r += 4.; default: r += 8.; }
+
+## 130- | flow: switch, default first
+body: switch (i) { default: r = v4; break; case 3: r = vec4(1.); }
+
+## 130- | flow: switch in a loop, continue
+body: r = vec4(0.); for (int k = 0; k < 3; k++) { switch (k) { case 1: continue; default: r += 1.; } r += 1.; }
+
+## 130- | flow: switch of uint
+body: switch (u) { case 0u: r = v4; break; case 7u: { float q = 1.; r = vec4(q); } break; default: r = vec4(0.); break; }
+
+## 130- | flow: switch returns
+functions: float g() { switch (i) { case 0: return 1.; case 1: return 2.; } return 3.; }
+body: r = vec4(g());
+
+## 130- | flow: switch declares
+body: switch (i) { case 0: float q = 2.; r = vec4(q); break; default: r = vec4(0.); break; }
+
+## 130- | flow: empty switch
+body: r = v4; switch (i) { }
+
+## 130- | flow: constant expression label
+body: const int N = 2; switch (i) { case N + 1: r = v4; break; case -1: r = vec4(2.); break; default: r = vec4(0.); }
+
+## 130- | flow: switch without default
+body: r = v4; switch (i) { case 5: r = vec4(0.); }
+
+## 110- | array of a size by constants
+functions: const int N = 2; vec4 x[N * 2 - 2];
+body: x[0] = v4; x[N - 1] = v4; r = x[1];
+
+## 110- | array by a variable
+body: float x[4]; x[i] = f; x[0] = 1.; r = vec4(x[i]);
+
+## 110- | uniform array
+declares: uniform vec4 q[4];
+body: r = q[i] + q[3];
+
+## 120- | array constructor
+body: float x[3] = float[3](1., f, 3.); float y[] = float[](1., 2.); r = vec4(x[1] + y[1]);
+
+## 120- | float[2] x
+body: float[2] x = float[2](1., 2.); r = vec4(x[1]);
+
+## 120- | length()
+body: float x[3]; r = vec4(float(x.length()));
+
+## 120- | arrays assigned and compared
+body: float x[2] = float[2](1., f), y[2]; y = x; r = vec4(x == y, x != y, 1., 1.);
+
+## 120- | an array given and returned
+functions: float[2] g(float x[2]) { x[0] += 1.; return x; }
+body: float y[2] = g(float[2](1., 2.)); r = vec4(y[1]);
+
+## 120- | out array
+functions: void g(out float[2] x) { x[0] = 1.; x[1] = f; }
+body: float y[2]; g(y); r = vec4(y[1]);
+
+## 110- | structure
+functions: struct S { vec3 a; float b; mat2 c; };
+body: S s; s.a = v3; s.b = f; s.c = m2; r = vec4(s.a, s.b) + s.c[0].xyxy;
+
+## 110- | structure constructor
+functions: struct S { vec3 a; float b; };
+body: S s = S(v3, f); S t = s; r = vec4(t.a, t.b);
+
+## 110- | structures compared
+functions: struct S { vec3 a; float b; };
+body: S s = S(v3, f), t = s; r = vec4(s == t, s != t, 1., 1.);
+
+## 110- | structure in a structure
+functions: struct S { vec3 a; float b; }; struct T { S s[2]; int k; };
+body: T t; t.s[1].a = v3; t.s[0].a = v3; r = vec4(t.s[1].a.zyx, 1.);
+
+## 110- | structure and its variable
+functions: struct S { vec3 a; } s;
+body: s.a = v3; r = s.a.xyzz;
+
+## 110- | structure of no name
+functions: struct { vec3 a; } s;
+body: s.a = v3; r = s.a.xyzz;
+
+## 110- | structure given and returned
+functions: struct S { vec3 a; float b; }; S g(S s) { s.a *= 2.; return s; }
+body: S s = g(S(v3, f)); r = vec4(s.a, 1.);
+
+## 110- | uniform structure
+declares: uniform S q;
+functions: struct S { vec4 a; vec4 b[2]; };
+body: r = q.a + q.b[1];
+
+## 110- | array of uniform structures
+declares: uniform S q[3];
+functions: struct S { vec4 a; float b; };
+body: r = q[i].a + q[1].b;
+
+## 110- | sampler in a structure
+declares: uniform S q;
+functions: struct S { sampler2D t; vec4 a; };
+body: r = texture2D(q.t, v2) * q.a;
+
+## 110- | local structure
+body: struct S { float a; }; S s; s.a = f; r = vec4(s.a);
+
+## 120- | constant array and structure
+functions: struct S { vec3 a; float b; }; const S A[2] = S[2](S(vec3(1.), 2.), S(vec3(2.), 3.));
+body: r = vec4(A[i].b);
+
+## 120- | ?: of structures
+functions: struct S { float a; };
+body: S s = b ? S(1.) : S(2.); r = vec4(s.a);
+
+## 430- | array of arrays
+body: float x[2][3]; x[1][2] = f; x[0] = float[3](1., 2., 3.); float[3] y = x[0]; float[2][2] z = float[2][2](float[2](1., 2.), float[2](3., 4.)); r = vec4(x[1][2] + y[1] + z[1][0] + float(x.length() + x[0].length()));
+
+## 430- | uniform array of arrays
+declares: uniform vec4 q[2][3];
+body: r = q[1][i];
+
+## 420- | initialiser list
+functions: struct S { vec3 a; float b; };
+body: float x[3] = { 1., 2., f }; S s = { v3, 2. }; mat2 m = { { 1., 2. }, { 3., 4. } }; vec2 w = { 1., 2. }; r = vec4(x[2] + s.b + m[1][0] + w.y);
+
+## 420- | length() of a vector and a matrix
+body: r = vec4(v3.length() + m4.length() + m3[0].length());
+
+## 110- | overloads
+functions: float g(float x) { return x; } vec2 g(vec2 x) { return x * 2.; }
+body: r = vec4(g(f) + g(v2).x);
+
+## 110- | prototype first
+functions: float g(float); float g(const in float x) { return x; }
+body: r = vec4(g(f));
+
+## 110- | void and out
+functions: void g(out float a, inout float c) { a = 2.; c += a; }
+body: float x, y = 1.; g(x, y); r = vec4(x + y);
+
+## 110- | out into an array and a structure
+functions: struct S { vec3 a; }; void g(out float a) { a = 2.; }
+body: float x[2]; S s; g(x[i]); g(s.a.y); r = vec4(x[i] + s.a.y);
+
+## 110- | a function called before its body
+functions: float h(float x); float g(float x) { return h(x); } float h(float x) { return x + 1.; }
+body: r = vec4(g(f));
+
+## 110- | a parameter written
+functions: float g(float x) { x *= 2.; return x; }
+body: r = vec4(g(f));
+
+## 110- | a global written
+functions: vec4 k = vec4(1.); void g() { k.x = f; }
+body: g(); r = k;
+
+## 110-430 | a built-in written again
+functions: float max(float a, float b) { return a + b; }
+body: r = vec4(max(f, 1.));
+
+## 110- | sampler parameter
+declares: uniform sampler2D t2;
+functions: vec4 g(sampler2D s, vec2 p) { return texture2D(s, p); }
+body: r = g(t2, v2);
+
+## 110- | a parameter with no name
+functions: float g(float x, float) { return x; }
+body: r = vec4(g(f, 2.));
+
+## 110- | const
+body: const float k = 2. * 3.; const vec2 w = vec2(k, sin(1.)); r = vec4(w, k, 1.);
+
+## 420- | const of no constant
+body: const float k = f * 2.; r = vec4(k);
+
+## 120- | global set by a uniform
+functions: vec4 k = v4 * 2.;
+body: r = k;
+
+## 110- | void parameter list
+functions: float g(void) { return 1.; }
+body: r = vec4(g());
+
+## 110- | names of GLSL from before and after
+body: float sample1 = f, buffer1 = f, texel = f, patch1 = 1.; r = vec4(sample1 + buffer1 + texel + patch1);
+
+## 110- | words WGSL reserves
+body: float fn = f, let = 1., var = 2., loop = 3., ptr = 1., array = 2., f32 = 1., override = 1., enable = 2., type = 3., self = 1., vec3f = 2., select = 1., NULL = 1.; r = vec4(fn + let + var + loop + ptr + array + f32 + override + enable + type + self + vec3f + select + NULL);
+
+## 110- | names WGSL reserves of functions
+functions: float select(float x) { return x; } float target(float x) { return x; } struct private_ { float a; };
+body: r = vec4(select(f) + target(f));
+
+## 400- | double
+declares: uniform double d;
+body: double x = d * 2.0lf; dvec2 y = dvec2(x, 1.); dmat2 m = dmat2(y, y); r = vec4(float((m * y).x), vec2(y), 1.);
+
+## 110- | numbers
+body: r = vec4(1., .5, 1e-3, 2.5E+2) + vec4(float(0x1F), float(017), 1.e1, 10.);
+
+## 120- | numbers with f
+body: r = vec4(1.0, .5, 3., 1.);
+
+## 130- | numbers with f and u
+body: r = vec4(1.0f, .5F, 3.f, 1e2f) + float(0xFFu + 7U + 0xffffffffu);
+
+## 110- | gl_FragCoord, gl_FrontFacing
+body: r = vec4(gl_FragCoord.xy, gl_FrontFacing ? 1. : 0., gl_FragCoord.w);
+
+## 110- | gl_FragDepth
+body: r = v4; gl_FragDepth = gl_FragCoord.z * .5;
+
+## 150- | gl_PrimitiveID
+body: r = vec4(float(gl_PrimitiveID));
+
+## 130- | gl_ClipDistance read
+declares: in float gl_ClipDistance[1];
+body: r = vec4(gl_ClipDistance[0]);
+gives: out float gl_ClipDistance[1];
+given: gl_ClipDistance[0] = 1.;
+
+## 400- | gl_SampleID
+body: r = vec4(float(gl_SampleID), gl_SamplePosition, 1.);
+
+## 400- | gl_SampleMask
+body: r = v4; gl_SampleMask[0] = 1;
+
+## 400- | gl_SampleMaskIn
+body: r = vec4(float(gl_SampleMaskIn[0]));
+
+## 450- | gl_HelperInvocation
+body: r = gl_HelperInvocation ? v4 : vec4(1.);
+
+## 430- | gl_Layer
+body: r = vec4(float(gl_Layer + gl_ViewportIndex));
+
+## 400- | gl_NumSamples
+body: r = vec4(float(gl_NumSamples));
+
+## 110- | limits
+body: r = vec4(gl_MaxTextureImageUnits >= 16, gl_MaxDrawBuffers >= 4, gl_MaxVertexAttribs >= 16, gl_MaxCombinedTextureImageUnits >= 16);
+
+## 110- | gl_DepthRange
+body: r = vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff, 1.);
+
+## 150- | gl_FragCoord from the top
+declares: layout(origin_upper_left) in vec4 gl_FragCoord;
+body: r = vec4(gl_FragCoord.xy, 0., 1.);
+
+## 150- | gl_FragCoord of whole pixels
+declares: layout(origin_upper_left, pixel_center_integer) in vec4 gl_FragCoord;
+body: r = vec4(gl_FragCoord.xy, 0., 1.);
+
+## 420- | gl_FragDepth laid out
+declares: layout(depth_greater) out float gl_FragDepth;
+body: r = v4; gl_FragDepth = .9;
+
+## 420- | early tests
+declares: layout(early_fragment_tests) in;
+body: r = v4;
+
+## 110- | dFdx
+body: r = vec4(dFdx(gl_FragCoord.x), dFdy(v4.y), fwidth(f), 1.);
+
+## 130- | between stages: flat
+declares: flat in int w;
+body: r = vec4(float(w));
+gives: flat out int w;
+given: w = int(1);
+
+## 130- | between stages: flat uint
+declares: flat in uvec3 w;
+body: r = vec4(float(w.y));
+gives: flat out uvec3 w;
+given: w = uvec3(1);
+
+## 130- | between stages: smooth
+declares: smooth in vec3 w;
+body: r = vec4(float(w.y));
+gives: smooth out vec3 w;
+given: w = vec3(1);
+
+## 130- | between stages: noperspective
+declares: noperspective in vec2 w;
+body: r = vec4(float(w.y));
+gives: noperspective out vec2 w;
+given: w = vec2(1);
+
+## 130- | between stages: centroid
+declares: centroid in vec4 w;
+body: r = vec4(float(w.y));
+gives: centroid out vec4 w;
+given: w = vec4(1);
+
+## 130- | between stages: smooth centroid
+declares: smooth centroid in vec4 w;
+body: r = vec4(float(w.y));
+gives: smooth centroid out vec4 w;
+given: w = vec4(1);
+
+## 400- | between stages: sample
+declares: sample in vec4 w;
+body: r = vec4(float(w.y));
+gives: sample out vec4 w;
+given: w = vec4(1);
+
+## 130- | between stages: mat3
+declares: in mat3 w;
+body: r = vec4(float(w[1][1]));
+gives: out mat3 w;
+given: w = mat3(1);
+
+## 130- | between stages: mat2x4
+declares: in mat2x4 w;
+body: r = vec4(float(w[1][1]));
+gives: out mat2x4 w;
+given: w = mat2x4(1);
+
+## 330- | between stages: flat float
+declares: flat in float w;
+body: r = vec4(float(w));
+gives: flat out float w;
+given: w = float(1);
+
+## 410- | between stages: located
+declares: layout(location = 3) in vec4 w;
+body: r = vec4(float(w.y));
+gives: layout(location = 3) out vec4 w;
+given: w = vec4(1);
+
+## 440- | between stages: of components
+declares: layout(location = 3, component = 1) in vec2 w;
+body: r = vec4(float(w.y));
+gives: layout(location = 3, component = 1) out vec2 w;
+given: w = vec2(1);
+
+## 130- | between stages: invariant
+declares: in vec4 w;
+body: r = vec4(float(w.y));
+gives: invariant  out vec4 w;
+given: w = vec4(1);
+
+## 400- | between stages: double
+declares: flat in double w;
+body: r = vec4(float(w));
+gives: flat out double w;
+given: w = double(1);
+
+## 420- | between stages: qualifiers any way round
+declares: centroid smooth in vec4 w;
+body: r = vec4(float(w.y));
+gives: centroid smooth out vec4 w;
+given: w = vec4(1);
+
+## 130-undefined | between stages: array
+declares: in vec2 w[3];
+body: r = w[1].xyxy + w[i].x;
+gives: out vec2 w[3];
+given: for (int k = 0; k < 3; k++) w[k] = vec2(1.);
+
+## 150-undefined | between stages: structure
+declares: struct S { vec3 a; float b; }; in S w;
+body: r = vec4(w.a, w.b);
+gives: struct S { vec3 a; float b; }; out S w;
+given: w = S(vec3(1.), 2.);
+
+## 150-undefined | between stages: block
+declares: in W { vec3 a; flat int k; } w;
+body: r = vec4(w.a, float(w.k));
+gives: out W { vec3 a; flat int k; } o;
+given: o.a = vec3(1.); o.k = 3;
+
+## 150-undefined | between stages: block of no name
+declares: in W { vec3 a; vec2 c[2]; };
+body: r = vec4(a, c[1].x);
+gives: out W { vec3 a; vec2 c[2]; };
+given: a = vec3(1.); c[0] = c[1] = vec2(1.);
+
+## 150-undefined | between stages: array of blocks
+declares: in W { vec3 a; } w[2];
+body: r = vec4(w[1].a, 1.);
+gives: out W { vec3 a; } w[2];
+given: w[0].a = w[1].a = vec3(1.);
+
+## 440-undefined | between stages: block laid out
+declares: layout(location = 2) in W { vec3 a; layout(location = 5) vec2 c; };
+body: r = vec4(a, c.x);
+gives: layout(location = 2) out W { vec3 a; layout(location = 5) vec2 c; };
+given: a = vec3(1.); c = vec2(1.);
+
+## 110-410 | between stages: varying
+declares: varying vec3 w; varying mat2 q; varying float z[2];
+body: r = vec4(w, q[1].x + z[1]);
+gives: varying vec3 w; varying mat2 q; varying float z[2];
+given: w = vec3(1.); q = mat2(1.); z[0] = z[1] = 1.;
+
+## 120-410 | between stages: centroid varying, invariant
+declares: invariant varying vec3 w; centroid varying vec2 z;
+body: r = vec4(w, z.x);
+gives: invariant varying vec3 w; centroid varying vec2 z;
+given: w = vec3(1.); z = vec2(1.);
+
+## 120- | uniform with a value
+declares: uniform vec4 q = vec4(1., 2., 3., 4.); uniform float z[2] = float[2](1., 2.);
+body: r = q + z[1];
+
+## 430- | uniform located
+declares: layout(location = 7) uniform vec4 q;
+body: r = q;
+
+## 420- | sampler bound
+declares: layout(binding = 2) uniform sampler2D q;
+body: r = texture(q, v2);
+
+## 140- | uniform block 
+declares: uniform B { float a; vec3 c; mat3 m; float z[2]; vec2 y; };
+body: r = vec4(a + c.z + m[2].y + z[1] + y.y) + vec4(m * c, 1.);
+
+## 140- | uniform block layout(std140)
+declares: layout(std140) uniform B { float a; vec3 c; mat3 m; float z[2]; vec2 y; };
+body: r = vec4(a + c.z + m[2].y + z[1] + y.y) + vec4(m * c, 1.);
+
+## 140- | uniform block layout(shared)
+declares: layout(shared) uniform B { float a; vec3 c; mat3 m; float z[2]; vec2 y; };
+body: r = vec4(a + c.z + m[2].y + z[1] + y.y) + vec4(m * c, 1.);
+
+## 140- | uniform block layout(packed)
+declares: layout(packed) uniform B { float a; vec3 c; mat3 m; float z[2]; vec2 y; };
+body: r = vec4(a + c.z + m[2].y + z[1] + y.y) + vec4(m * c, 1.);
+
+## 140- | uniform block layout(std140, row_major)
+declares: layout(std140, row_major) uniform B { float a; vec3 c; mat3 m; float z[2]; vec2 y; };
+body: r = vec4(a + c.z + m[2].y + z[1] + y.y) + vec4(m * c, 1.);
+
+## 140- | uniform block layout(column_major)
+declares: layout(column_major) uniform B { float a; vec3 c; mat3 m; float z[2]; vec2 y; };
+body: r = vec4(a + c.z + m[2].y + z[1] + y.y) + vec4(m * c, 1.);
+
+## 150- | uniform block by its name
+declares: uniform B { vec4 a; } q;
+body: r = q.a;
+
+## 150- | array of uniform blocks
+declares: uniform B { vec4 a; } q[2];
+body: r = q[1].a + q[0].a;
+
+## 400- | array of uniform blocks by a variable
+declares: uniform B { vec4 a; } q[2];
+body: r = q[i].a;
+
+## 140- | block of structures
+declares: struct S { vec3 a; float b; }; layout(std140) uniform B { S s[2]; layout(row_major) mat2x3 m; };
+body: r = vec4(s[i].a, m[1].z);
+
+## 420- | block bound
+declares: layout(std140, binding = 1) uniform B { vec4 a; };
+body: r = a;
+
+## 440- | block by offsets
+declares: layout(std140) uniform B { layout(offset = 32) vec4 a; layout(align = 64) float c; };
+body: r = a + c;
+
+## 140- | default layout
+declares: layout(std140, row_major) uniform; uniform B { mat4 m; };
+body: r = m * v4;
+
+## 430- | storage block
+declares: layout(std430, binding = 0) buffer B { vec4 a; float z[]; };
+body: z[i] = f; a.x += 1.; r = a + z[1] + float(z.length());
+
+## 430- | storage block read only
+declares: readonly buffer B { mat3 m; vec3 z[]; } q;
+body: r = vec4(q.z[i] * q.m, 1.);
+
+## 430- | storage block of structures
+declares: struct S { vec3 a; int k; }; layout(std430) coherent restrict buffer B { S s[]; };
+body: s[1].k = 3; S z = s[0]; r = vec4(z.a, float(s[i].k));
+
+## 430- | atomics of a storage block
+declares: buffer B { uint c; int k[]; };
+body: uint x = atomicAdd(c, 1u) + atomicCompSwap(c, 1u, 2u); int y = atomicMin(k[1], 2) + atomicExchange(k[0], 3); r = vec4(float(x) + float(y));
+
+## 430- | boolean in a block
+declares: buffer B { bool c; bvec2 z; };
+body: c = b; r = vec4(c, z, 1.);
+
+## 420- | atomic counter
+declares: layout(binding = 0, offset = 4) uniform atomic_uint c;
+body: r = vec4(float(atomicCounterIncrement(c) + atomicCounter(c) + atomicCounterDecrement(c)));
+
+## 420- | image
+declares: layout(rgba8) writeonly uniform image2D q; layout(r32f) readonly uniform image2D z;
+body: imageStore(q, ivec2(1), v4); r = imageLoad(z, ivec2(1));
+
+## 420- | image read and written
+declares: layout(r32ui) coherent uniform uimage2D q;
+body: imageStore(q, ivec2(1), imageLoad(q, ivec2(0)) + 1u); r = vec4(1.);
+
+## 120-120 | samplers indexed by a counter
+declares: uniform sampler2D q[3];
+body: r = vec4(0.); for (int k = 0; k < 3; k++) r += texture2D(q[k], v2);
+
+## 400- | samplers indexed by a uniform
+declares: uniform sampler2D q[3];
+body: r = texture(q[i], v2);
+
+## 110-110 | gl_FragData
+body: r = v4; gl_FragData[1] = r;
+out: data
+
+## 330-undefined | outputs located
+declares: layout(location = 1) out vec4 o1; layout(location = 2) out vec4 o2;
+body: r = v4; o1 = r; o2 = v2.xyxy;
+out: located
+
+## 330-undefined | second source
+declares: layout(location = 0, index = 1) out vec4 o1;
+body: r = v4; o1 = r;
+out: located
+
+## 330-undefined | output array
+declares: layout(location = 1) out vec4 o1[2];
+body: r = v4; o1[0] = r; o1[1] = r;
+out: located
+
+## 110- | preprocessor: #define
+declares: #define X 1.
+body: r = vec4(X);
+
+## 110- | preprocessor: of arguments
+declares: #define M(a, b) ((a) * (b))\n#define X M(2., M(1., 3.))
+body: r = vec4(X);
+
+## 110- | preprocessor: of no arguments
+declares: #define M() 2.\n#define X M()
+body: r = vec4(X);
+
+## 110- | preprocessor: #undef
+declares: #define X 1.\n#undef X\n#define X 2.
+body: r = vec4(X);
+
+## 110- | preprocessor: the same twice
+declares: #define X 1.\n#define X 1.
+body: r = vec4(X);
+
+## 110- | preprocessor: #if defined
+declares: #if defined(FOO) || !defined BAR && __VERSION__ >= 110\n#define X 1.\n#else\n#error no\n#endif
+body: r = vec4(X);
+
+## 110- | preprocessor: #elif
+declares: #if 0\n#elif 1 + 1 == 2\n#define X 1.\n#elif 1\n#define X 2.\n#else\n#endif
+body: r = vec4(X);
+
+## 110- | preprocessor: operators
+declares: #if (1 << 3) == 8 && (7 & 3) == 3 && (5 ^ 1) == 4 && ~0 == -1 && 7 % 4 == 3 && -3 < 2 && 0x10 == 16 && 010 == 8\n#define X 1.\n#endif
+body: r = vec4(X);
+
+## 110- | preprocessor: nested
+declares: #ifdef FOO\n#ifdef BAR\n#error x\n#else\nnonsense\n#endif\n#else\n#ifndef BAR\n#define X 1.\n#endif\n#endif
+body: r = vec4(X);
+
+## 110- | preprocessor: space about #
+declares: #  define   X   1.  // why\n /* a */ # define Y 2.
+body: r = vec4(X);
+
+## 110- | preprocessor: an empty #
+declares: #\n#define X 1.\n #  \n
+body: r = vec4(X);
+
+## 110- | preprocessor: __LINE__, __FILE__
+declares: #define X float(__LINE__ + __FILE__)
+body: r = vec4(X);
+
+## 110- | preprocessor: #line
+declares: #line 10\n#line 20 3\n#define X 1.
+body: r = vec4(X);
+
+## 110- | preprocessor: #pragma
+declares: #pragma optimize(off)\n#pragma debug(on)\n#pragma STDGL invariant(all)\n#pragma whatever 1 2\n#define X 1.
+body: r = vec4(X);
+
+## 110- | preprocessor: #extension all
+declares: #extension all : warn\n#define X 1.
+body: r = vec4(X);
+
+## 110- | preprocessor: #error not reached
+declares: #if 0\n#error "no't"\n#endif\n#define X 1.
+body: r = vec4(X);
+
+## 110- | preprocessor: a line continued
+declares: #define X 1. \\\n + 2.\n
+body: r = vec4(X);
+
+## 420- | preprocessor: a comment continued
+declares: #define X 1.\n// a comment \\\nstill\n
+body: r = vec4(X);
+
+## 110- | preprocessor: lines that end with CR
+declares: #define X 1.\r// a comment\rfloat kk;\r
+body: r = vec4(X);
+
+## 110- | preprocessor: an argument of nothing
+declares: #define M(a) 1. a\n#define X M()
+body: r = vec4(X);
+
+## 110- | preprocessor: #if of an unknown name
+declares: #if FOO\n#error no\n#endif\n#define X 1.
+body: r = vec4(X);
+
+## 110- | preprocessor: ## of a number and nothing
+declares: #define J(a, b) a##b\n#define V(n) v##n##j\nfloat v3j = J(1, .5) + J(, 2.) + J(3., );\n#define X V(3)
+body: r = vec4(X);
+
+## 110- | preprocessor: comment in a macro
+declares: #define X /* one */ 1. // two
+body: r = vec4(X);
+
+## 110- | preprocessor: macro of its own name
+declares: #define f2 f2\n#define X 1.
+body: r = vec4(X);
+
+## 110- | preprocessor: a macro that makes declarations
+declares: #define D(t, n) t n = t(1.);\nD(vec2, kk)\n#define X kk.x
+body: r = vec4(X);
+
+## 110- | preprocessor: GL_ macros
+declares: #ifdef GL_ARB_texture_rectangle\n#define X 1.\n#else\n#define X 2.\n#endif
+body: r = vec4(X);
+
+## 150- | preprocessor: GL_core_profile
+declares: #ifndef GL_core_profile\n#error no\n#endif\n#define X 1.
+body: r = vec4(X);
+
+## 110- | preprocessor: a macro over lines of a call
+declares: #define M(a, b) (a + b)\n#define X M(1.,\\\n 2.)
+body: r = vec4(X);
+
+## 110- | preprocessor: arguments over lines
+declares: #define M(a, b) (a + b)\nfloat kk = M(1.,\n 2.);\n#define X kk
+body: r = vec4(X);
+
+## 110- | preprocessor: #if of a macro with arguments
+declares: #define V(a) a\n#if V(3) > 2\n#define X 1.\n#endif
+body: r = vec4(X);
+
+## 110- | preprocessor: #if of what is not defined
+declares: #ifdef GL_ES\n#endif\n#if defined(GL_ES) && GL_ES == 1\n#error no\n#endif\n#define X 1.
+body: r = vec4(X);
+
+## 130- | preprocessor: ##
+declares: #define J(a, b) a##b\nfloat kk = 1.;\n#define X J(k, k)
+body: r = vec4(X);
+
+## 110, 120 | vertex: attribute float
+vertex: attribute vec4 p; attribute float a;\nvarying vec4 w; void main() { gl_Position = p; w = vec4(a); }
+fragment: varying vec4 w; void main() { gl_FragColor = w; }
+
+## 110, 120 | vertex: attribute vec2
+vertex: attribute vec4 p; attribute vec2 a;\nvarying vec4 w; void main() { gl_Position = p; w = a.xyxy; }
+fragment: varying vec4 w; void main() { gl_FragColor = w; }
+
+## 110, 120 | vertex: attribute vec3
+vertex: attribute vec4 p; attribute vec3 a;\nvarying vec4 w; void main() { gl_Position = p; w = vec4(a, 1.); }
+fragment: varying vec4 w; void main() { gl_FragColor = w; }
+
+## 110, 120 | vertex: attribute vec4
+vertex: attribute vec4 p; attribute vec4 a;\nvarying vec4 w; void main() { gl_Position = p; w = a; }
+fragment: varying vec4 w; void main() { gl_FragColor = w; }
+
+## 110, 120 | vertex: attribute mat2
+vertex: attribute vec4 p; attribute mat2 a;\nvarying vec4 w; void main() { gl_Position = p; w = vec4(a[0], a[1]); }
+fragment: varying vec4 w; void main() { gl_FragColor = w; }
+
+## 110, 120 | vertex: attribute mat3
+vertex: attribute vec4 p; attribute mat3 a;\nvarying vec4 w; void main() { gl_Position = p; w = vec4(a[1], a[2].z); }
+fragment: varying vec4 w; void main() { gl_FragColor = w; }
+
+## 110, 120 | vertex: attribute mat4
+vertex: attribute vec4 p; attribute mat4 a;\nvarying vec4 w; void main() { gl_Position = p; w = a[3] + a[0]; }
+fragment: varying vec4 w; void main() { gl_FragColor = w; }
+
+## 330, 450 | vertex: attribute float
+vertex: in vec4 p; in float a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330, 450 | vertex: attribute vec2
+vertex: in vec4 p; in vec2 a;\nout vec4 w; void main() { gl_Position = p; w = a.xyxy; }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330, 450 | vertex: attribute vec3
+vertex: in vec4 p; in vec3 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a, 1.); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330, 450 | vertex: attribute vec4
+vertex: in vec4 p; in vec4 a;\nout vec4 w; void main() { gl_Position = p; w = a; }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330, 450 | vertex: attribute mat2
+vertex: in vec4 p; in mat2 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a[0], a[1]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330, 450 | vertex: attribute mat3
+vertex: in vec4 p; in mat3 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a[1], a[2].z); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330, 450 | vertex: attribute mat4
+vertex: in vec4 p; in mat4 a;\nout vec4 w; void main() { gl_Position = p; w = a[3] + a[0]; }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in mat2x3
+vertex: in vec4 p; in mat2x3 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a[0][0], a[0][1], a[1][0], a[1][1]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in mat2x4
+vertex: in vec4 p; in mat2x4 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a[0][0], a[0][1], a[1][0], a[1][1]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in mat3x2
+vertex: in vec4 p; in mat3x2 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a[0][0], a[0][1], a[1][0], a[1][1]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in mat3x4
+vertex: in vec4 p; in mat3x4 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a[0][0], a[0][1], a[1][0], a[1][1]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in mat4x2
+vertex: in vec4 p; in mat4x2 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a[0][0], a[0][1], a[1][0], a[1][1]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in mat4x3
+vertex: in vec4 p; in mat4x3 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a[0][0], a[0][1], a[1][0], a[1][1]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in int
+vertex: in vec4 p; in int a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in uint
+vertex: in vec4 p; in uint a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in ivec2
+vertex: in vec4 p; in ivec2 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a.x, a.y, a.x, 1.); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in ivec3
+vertex: in vec4 p; in ivec3 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a.x, a.y, a.z, 1.); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in ivec4
+vertex: in vec4 p; in ivec4 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a.x, a.y, a.z, 1.); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in uvec2
+vertex: in vec4 p; in uvec2 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a.x, a.y, a.x, 1.); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in uvec3
+vertex: in vec4 p; in uvec3 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a.x, a.y, a.z, 1.); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: in uvec4
+vertex: in vec4 p; in uvec4 a;\nout vec4 w; void main() { gl_Position = p; w = vec4(a.x, a.y, a.z, 1.); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: array in
+vertex: in vec4 p; in vec2 a[3];\nout vec4 w; void main() { gl_Position = p; w = vec4(a[1], a[2]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: array by a variable
+vertex: in vec4 p; in vec2 a[3]; uniform int i;\nout vec4 w; void main() { gl_Position = p; w = vec4(a[i], a[i + 1]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: located
+vertex: in vec4 p; layout(location = 3) in vec3 a; layout(location = 5) in mat2 b;\nout vec4 w; void main() { gl_Position = p; w = vec4(a.xy * b[1][0], b[0]); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 130, 330, 450 | vertex: gl_VertexID
+vertex: in vec4 p; \nout vec4 w; void main() { gl_Position = p; w = vec4(float(gl_VertexID), float(gl_VertexID % 2), 0., 1.); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: gl_InstanceID
+vertex: in vec4 p; \nout vec4 w; void main() { gl_Position = p; w = vec4(float(gl_InstanceID) + .5); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 460 | vertex: gl_BaseVertex and others
+vertex: in vec4 p; \nout vec4 w; void main() { gl_Position = p; w = vec4(gl_BaseVertex, gl_BaseInstance, gl_DrawID, 1); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: texture
+vertex: in vec4 p; uniform sampler2D t;\nout vec4 w; void main() { gl_Position = p; w = textureLod(t, p.xy * .3 + .5, 0.) + texture(t, vec2(.1)); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: texelFetch
+vertex: in vec4 p; uniform sampler2D t;\nout vec4 w; void main() { gl_Position = p; w = texelFetch(t, ivec2(1, 2), 0); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 430 | vertex: storage block
+vertex: in vec4 p; layout(std430, binding = 0) readonly buffer B { int q[]; };\nout vec4 w; void main() { gl_Position = p; w = vec4(q[gl_VertexID], q[9], q.length(), 1); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: uniform block
+vertex: in vec4 p; layout(std140) uniform B { vec4 a; mat3 m; float z[3]; };\nout vec4 w; void main() { gl_Position = p; w = vec4(m * vec3(1., 2., 3.), z[gl_VertexID % 3]) + a; }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 330 | vertex: a loop and a function
+vertex: in vec4 p; float g(float x) { float s = 0.; for (int k = 0; k < 5; k++) { if (k == 3) continue; s += x * float(k); } return s; }\nout vec4 w; void main() { gl_Position = p; w = vec4(g(p.x), g(p.y), g(2.), 1.); }
+fragment: in vec4 w; out vec4 c; void main() { c = w; }
+
+## 150, 330, 450 | between: flat int
+vertex: in vec4 p; flat out int w; void main() { gl_Position = p; w = gl_VertexID; }
+fragment: flat in int w; out vec4 c; void main() { c = vec4(w); }
+
+## 150, 330, 450 | between: flat int in perspective
+vertex: in vec4 p; flat out int w; void main() { gl_Position = p * (1. + .5 * p.x); w = gl_VertexID; }
+fragment: flat in int w; out vec4 c; void main() { c = vec4(w); }
+
+## 150, 330, 450 | between: flat uvec3
+vertex: in vec4 p; flat out uvec3 w; void main() { gl_Position = p; w = uvec3(gl_VertexID, 2, 3); }
+fragment: flat in uvec3 w; out vec4 c; void main() { c = vec4(w, 1.); }
+
+## 150, 330, 450 | between: flat uvec3 in perspective
+vertex: in vec4 p; flat out uvec3 w; void main() { gl_Position = p * (1. + .5 * p.x); w = uvec3(gl_VertexID, 2, 3); }
+fragment: flat in uvec3 w; out vec4 c; void main() { c = vec4(w, 1.); }
+
+## 150, 330, 450 | between: noperspective vec2
+vertex: in vec4 p; noperspective out vec2 w; void main() { gl_Position = p; w = p.xy; }
+fragment: noperspective in vec2 w; out vec4 c; void main() { c = vec4(w, 0., 1.); }
+
+## 150, 330, 450 | between: noperspective vec2 in perspective
+vertex: in vec4 p; noperspective out vec2 w; void main() { gl_Position = p * (1. + .5 * p.x); w = p.xy; }
+fragment: noperspective in vec2 w; out vec4 c; void main() { c = vec4(w, 0., 1.); }
+
+## 150, 330, 450 | between: centroid vec2
+vertex: in vec4 p; centroid out vec2 w; void main() { gl_Position = p; w = p.xy; }
+fragment: centroid in vec2 w; out vec4 c; void main() { c = vec4(w, 0., 1.); }
+
+## 150, 330, 450 | between: centroid vec2 in perspective
+vertex: in vec4 p; centroid out vec2 w; void main() { gl_Position = p * (1. + .5 * p.x); w = p.xy; }
+fragment: centroid in vec2 w; out vec4 c; void main() { c = vec4(w, 0., 1.); }
+
+## 150, 330, 450 | between: smooth vec3
+vertex: in vec4 p; smooth out vec3 w; void main() { gl_Position = p; w = p.xyy; }
+fragment: smooth in vec3 w; out vec4 c; void main() { c = vec4(w, 1.); }
+
+## 150, 330, 450 | between: smooth vec3 in perspective
+vertex: in vec4 p; smooth out vec3 w; void main() { gl_Position = p * (1. + .5 * p.x); w = p.xyy; }
+fragment: smooth in vec3 w; out vec4 c; void main() { c = vec4(w, 1.); }
+
+## 150, 330, 450 | between: mat3
+vertex: in vec4 p;  out mat3 w; void main() { gl_Position = p; w = mat3(p.x); }
+fragment: in mat3 w; out vec4 c; void main() { c = vec4(w[1], w[2][2]); }
+
+## 150, 330, 450 | between: mat3 in perspective
+vertex: in vec4 p;  out mat3 w; void main() { gl_Position = p * (1. + .5 * p.x); w = mat3(p.x); }
+fragment: in mat3 w; out vec4 c; void main() { c = vec4(w[1], w[2][2]); }
+
+## 330 | between: array and structure
+vertex: in vec4 p; struct S { vec3 a; float b; }; out S s; out vec2 w[3]; void main() { gl_Position = p; s = S(p.xyx, 2.); for (int k = 0; k < 3; k++) w[k] = p.xy * float(k); }
+fragment: struct S { vec3 a; float b; }; in S s; in vec2 w[3]; uniform int i; out vec4 c; void main() { c = vec4(s.a.xy * s.b, w[i + 1]); }
+
+## 330 | between: block
+vertex: in vec4 p; out W { vec3 a; flat int k; vec2 b[2]; } o; void main() { gl_Position = p; o.a = p.xyx; o.k = 7; o.b[0] = p.xy; o.b[1] = p.yx * 2.; }
+fragment: in W { vec3 a; flat int k; vec2 b[2]; } i; out vec4 c; void main() { c = vec4(i.a.xy, i.k, i.b[1].x); }
+
+## 110 | compatibility: colours
+vertex: attribute vec4 p; void main() { gl_Position = p; gl_FrontColor = gl_Color; gl_FrontSecondaryColor = gl_SecondaryColor; gl_BackColor = vec4(1.); }
+fragment: void main() { gl_FragColor = gl_Color + gl_SecondaryColor * 2.; }
+
+## 150 compatibility | compatibility: colours
+vertex: in vec4 p; void main() { gl_Position = p; gl_FrontColor = gl_Color; gl_FrontSecondaryColor = gl_SecondaryColor; gl_BackColor = vec4(1.); }
+fragment: void main() { gl_FragColor = gl_Color + gl_SecondaryColor * 2.; }
+
+## 110 | compatibility: clamped colours
+vertex: attribute vec4 p; void main() { gl_Position = p; gl_FrontColor = p * 3.; }
+fragment: void main() { gl_FragColor = gl_Color; }
+
+## 150 compatibility | compatibility: clamped colours
+vertex: in vec4 p; void main() { gl_Position = p; gl_FrontColor = p * 3.; }
+fragment: void main() { gl_FragColor = gl_Color; }
+
+## 110 | compatibility: texture coordinates
+vertex: attribute vec4 p; void main() { gl_Position = p; gl_TexCoord[0] = gl_TextureMatrix[0] * gl_MultiTexCoord2; gl_TexCoord[3] = gl_MultiTexCoord7 * p; }
+fragment: void main() { gl_FragColor = gl_TexCoord[0] + gl_TexCoord[3]; }
+
+## 150 compatibility | compatibility: texture coordinates
+vertex: in vec4 p; void main() { gl_Position = p; gl_TexCoord[0] = gl_TextureMatrix[0] * gl_MultiTexCoord2; gl_TexCoord[3] = gl_MultiTexCoord7 * p; }
+fragment: void main() { gl_FragColor = gl_TexCoord[0] + gl_TexCoord[3]; }
+
+## 110 | compatibility: attributes
+vertex: attribute vec4 p; void main() { gl_Position = p; gl_TexCoord[1] = vec4(gl_Normal, gl_FogCoord); }
+fragment: void main() { gl_FragColor = gl_TexCoord[1]; }
+
+## 150 compatibility | compatibility: attributes
+vertex: in vec4 p; void main() { gl_Position = p; gl_TexCoord[1] = vec4(gl_Normal, gl_FogCoord); }
+fragment: void main() { gl_FragColor = gl_TexCoord[1]; }
+
+## 110 | compatibility: fog
+vertex: attribute vec4 p; void main() { gl_Position = p; gl_FogFragCoord = p.x; }
+fragment: void main() { gl_FragColor = vec4(gl_FogFragCoord, gl_Fog.density, gl_Fog.end, gl_Fog.scale); }
+
+## 150 compatibility | compatibility: fog
+vertex: in vec4 p; void main() { gl_Position = p; gl_FogFragCoord = p.x; }
+fragment: void main() { gl_FragColor = vec4(gl_FogFragCoord, gl_Fog.density, gl_Fog.end, gl_Fog.scale); }
+
+## 110 | compatibility: light state
+vertex: attribute vec4 p; varying vec4 w; void main() { gl_Position = p; w = gl_FrontLightModelProduct.sceneColor + gl_LightSource[0].diffuse + gl_LightModel.ambient + gl_FrontMaterial.shininess * .1 + gl_FrontLightProduct[1].ambient + vec4(gl_LightSource[2].spotCutoff * .01, gl_LightSource[3].constantAttenuation, gl_LightSource[0].spotCosCutoff, 0.); }
+fragment: varying vec4 w; void main() { gl_FragColor = w; }
+
+## 150 compatibility | compatibility: light state
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = gl_FrontLightModelProduct.sceneColor + gl_LightSource[0].diffuse + gl_LightModel.ambient + gl_FrontMaterial.shininess * .1 + gl_FrontLightProduct[1].ambient + vec4(gl_LightSource[2].spotCutoff * .01, gl_LightSource[3].constantAttenuation, gl_LightSource[0].spotCosCutoff, 0.); }
+fragment: in vec4 w; void main() { gl_FragColor = w; }
+
+## 110 | compatibility: matrices
+vertex: attribute vec4 p; varying vec4 w; void main() { gl_Position = p; w = gl_ModelViewProjectionMatrix[1] + gl_NormalMatrix[2].xyzz + gl_ProjectionMatrixInverse[0] * 2. + gl_ModelViewMatrixTranspose[3] * .5 + gl_TextureMatrixInverseTranspose[1][0]; }
+fragment: varying vec4 w; void main() { gl_FragColor = w; }
+
+## 150 compatibility | compatibility: matrices
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = gl_ModelViewProjectionMatrix[1] + gl_NormalMatrix[2].xyzz + gl_ProjectionMatrixInverse[0] * 2. + gl_ModelViewMatrixTranspose[3] * .5 + gl_TextureMatrixInverseTranspose[1][0]; }
+fragment: in vec4 w; void main() { gl_FragColor = w; }
+
+## 110 | compatibility: points and planes
+vertex: attribute vec4 p; varying vec4 w; void main() { gl_Position = p; w = vec4(gl_Point.size, gl_Point.distanceConstantAttenuation, gl_ClipPlane[0].x, gl_DepthRange.far); }
+fragment: varying vec4 w; void main() { gl_FragColor = w + gl_TextureEnvColor[1] + gl_EyePlaneS[0] + gl_ObjectPlaneT[0]; }
+
+## 150 compatibility | compatibility: points and planes
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = vec4(gl_Point.size, gl_Point.distanceConstantAttenuation, gl_ClipPlane[0].x, gl_DepthRange.far); }
+fragment: in vec4 w; void main() { gl_FragColor = w + gl_TextureEnvColor[1] + gl_EyePlaneS[0] + gl_ObjectPlaneT[0]; }
+
+## 110 | compatibility: ftransform
+vertex: attribute vec4 p; void main() { gl_Position = ftransform() * 0. + p; gl_FrontColor = vec4(.5); }
+fragment: void main() { gl_FragColor = gl_Color; }
+
+## 150 compatibility | compatibility: ftransform
+vertex: in vec4 p; void main() { gl_Position = ftransform() * 0. + p; gl_FrontColor = vec4(.5); }
+fragment: void main() { gl_FragColor = gl_Color; }
+
+## 150, 330, 450 | geometry: points of mode 0
+draw: 0 0 1
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(points) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; flat in int n[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { float s = 0.; for (int k = 0; k < gl_in.length(); k++) s = s * 3. + float(n[k]) + gl_in[k].gl_Position.x * .25; for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(s, w[0].y, float(gl_PrimitiveIDIn), gl_in[0].gl_PointSize); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 150, 330, 450 | geometry: lines of mode 1
+draw: 1 0 2
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(lines) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; flat in int n[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { float s = 0.; for (int k = 0; k < gl_in.length(); k++) s = s * 3. + float(n[k]) + gl_in[k].gl_Position.x * .25; for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(s, w[0].y, float(gl_PrimitiveIDIn), gl_in[0].gl_PointSize); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 150, 330, 450 | geometry: lines_adjacency of mode 10
+draw: 10 0 4
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(lines_adjacency) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; flat in int n[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { float s = 0.; for (int k = 0; k < gl_in.length(); k++) s = s * 3. + float(n[k]) + gl_in[k].gl_Position.x * .25; for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(s, w[0].y, float(gl_PrimitiveIDIn), gl_in[0].gl_PointSize); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 150, 330, 450 | geometry: triangles of mode 4
+draw: 4 0 3
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; flat in int n[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { float s = 0.; for (int k = 0; k < gl_in.length(); k++) s = s * 3. + float(n[k]) + gl_in[k].gl_Position.x * .25; for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(s, w[0].y, float(gl_PrimitiveIDIn), gl_in[0].gl_PointSize); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 150, 330, 450 | geometry: triangles of mode 5
+draw: 5 0 4
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; flat in int n[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { float s = 0.; for (int k = 0; k < gl_in.length(); k++) s = s * 3. + float(n[k]) + gl_in[k].gl_Position.x * .25; for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(s, w[0].y, float(gl_PrimitiveIDIn), gl_in[0].gl_PointSize); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 150, 330, 450 | geometry: triangles of mode 6
+draw: 6 0 4
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; flat in int n[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { float s = 0.; for (int k = 0; k < gl_in.length(); k++) s = s * 3. + float(n[k]) + gl_in[k].gl_Position.x * .25; for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(s, w[0].y, float(gl_PrimitiveIDIn), gl_in[0].gl_PointSize); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 150, 330, 450 | geometry: lines of mode 3
+draw: 3 0 4
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(lines) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; flat in int n[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { float s = 0.; for (int k = 0; k < gl_in.length(); k++) s = s * 3. + float(n[k]) + gl_in[k].gl_Position.x * .25; for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(s, w[0].y, float(gl_PrimitiveIDIn), gl_in[0].gl_PointSize); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 150, 330, 450 | geometry: lines of mode 2
+draw: 2 0 3
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(lines) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; flat in int n[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { float s = 0.; for (int k = 0; k < gl_in.length(); k++) s = s * 3. + float(n[k]) + gl_in[k].gl_Position.x * .25; for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(s, w[0].y, float(gl_PrimitiveIDIn), gl_in[0].gl_PointSize); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 150, 330, 450 | geometry: lines_adjacency of mode 11
+draw: 11 0 5
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(lines_adjacency) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; flat in int n[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { float s = 0.; for (int k = 0; k < gl_in.length(); k++) s = s * 3. + float(n[k]) + gl_in[k].gl_Position.x * .25; for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(s, w[0].y, float(gl_PrimitiveIDIn), gl_in[0].gl_PointSize); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | geometry: invocations
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles, invocations = 3) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(gl_InvocationID, w[gl_InvocationID].xy, 1.); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 330 | geometry: gl_PrimitiveID passed on
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3];  const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); gl_PrimitiveID = gl_PrimitiveIDIn + 5; EmitVertex(); } EndPrimitive(); }
+fragment: out vec4 c; void main() { c = vec4(gl_PrimitiveID); }
+
+## 330 | geometry: flat and smooth
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out vec4 z; flat out int q; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(k); q = k + 3; EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; flat in int q; out vec4 c; void main() { c = vec4(z.x, q, 0., 1.); }
+
+## 330 | geometry: two strips
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(1.); EmitVertex(); } EndPrimitive();for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(2., w[1].xyz); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 330 | geometry: no primitive
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { if (n[0] > 90) { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(1.); EmitVertex(); } EndPrimitive(); } }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 330 | geometry: a strip cut short
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { gl_Position = vec4(0.); z = vec4(3.); EmitVertex(); EndPrimitive(); for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(2.); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 330 | geometry: uniforms and textures
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out vec4 z; uniform mat4 m; uniform sampler2D t; layout(std140) uniform B { vec4 a; vec4 b; }; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = m * texture(t, vec2(.3)) + b; EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 330 | geometry: block out
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out W { vec3 a; vec2 b; } o; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); o.a = w[k].xyz; o.b = vec2(k); EmitVertex(); } EndPrimitive(); }
+fragment: in W { vec3 a; vec2 b; } o; out vec4 c; void main() { c = vec4(o.a.xy, o.b); }
+
+## 330 | geometry: a function that emits
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out vec4 z; const vec2 at2[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void put(int k) { gl_Position = vec4(at2[k], 0., 1.); z = w[k]; EmitVertex(); } const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { put(0); put(1); put(2); EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 330 | geometry: vertices of points
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = gl_in[k].gl_Position * .5 + float(gl_in.length()); EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 330 | geometry: gl_ClipDistance
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(1.); gl_ClipDistance[0] = at[k].x; EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | geometry: EmitStreamVertex
+vertex: in vec4 p; out vec4 w; flat out int n; void main() { gl_Position = p; gl_PointSize = 2.; w = p * 2.; n = gl_VertexID; }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 12) out; in vec4 w[3]; flat in int n[3]; layout(stream = 0) out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = vec4(k); EmitStreamVertex(0); } EndStreamPrimitive(0); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, cw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, cw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, cw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, ccw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, ccw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, ccw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, equal_spacing 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, equal_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, equal_spacing 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, equal_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, equal_spacing 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, equal_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, equal_spacing, cw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, equal_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, equal_spacing, cw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, equal_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, equal_spacing, cw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, equal_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, equal_spacing, ccw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, equal_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, equal_spacing, ccw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, equal_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, equal_spacing, ccw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, equal_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_even_spacing 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, fractional_even_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_even_spacing 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, fractional_even_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_even_spacing 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, fractional_even_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_even_spacing, cw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, fractional_even_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_even_spacing, cw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, fractional_even_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_even_spacing, cw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, fractional_even_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_even_spacing, ccw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, fractional_even_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_even_spacing, ccw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, fractional_even_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_even_spacing, ccw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, fractional_even_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_odd_spacing 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, fractional_odd_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_odd_spacing 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, fractional_odd_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_odd_spacing 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, fractional_odd_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_odd_spacing, cw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, fractional_odd_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_odd_spacing, cw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, fractional_odd_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_odd_spacing, cw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, fractional_odd_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_odd_spacing, ccw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(triangles, fractional_odd_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_odd_spacing, ccw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(triangles, fractional_odd_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: triangles, fractional_odd_spacing, ccw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(triangles, fractional_odd_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = vec2(-1.) + 4. * gl_TessCoord.xy; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, cw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, cw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, cw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, ccw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, ccw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, ccw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, equal_spacing 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, equal_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, equal_spacing 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, equal_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, equal_spacing 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, equal_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, equal_spacing, cw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, equal_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, equal_spacing, cw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, equal_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, equal_spacing, cw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, equal_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, equal_spacing, ccw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, equal_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, equal_spacing, ccw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, equal_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, equal_spacing, ccw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, equal_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_even_spacing 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, fractional_even_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_even_spacing 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, fractional_even_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_even_spacing 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, fractional_even_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_even_spacing, cw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, fractional_even_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_even_spacing, cw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, fractional_even_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_even_spacing, cw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, fractional_even_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_even_spacing, ccw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, fractional_even_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_even_spacing, ccw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, fractional_even_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_even_spacing, ccw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, fractional_even_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_odd_spacing 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, fractional_odd_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_odd_spacing 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, fractional_odd_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_odd_spacing 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, fractional_odd_spacing) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_odd_spacing, cw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, fractional_odd_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_odd_spacing, cw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, fractional_odd_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_odd_spacing, cw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, fractional_odd_spacing, cw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_odd_spacing, ccw 4. 3.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads, fractional_odd_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_odd_spacing, ccw 2.3 5.6
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.3; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 5.6; }
+tessEvaluation: layout(quads, fractional_odd_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 400 | tessellation: quads, fractional_odd_spacing, ccw 1. 1.
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 1.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(quads, fractional_odd_spacing, ccw) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(q[1].xy * gl_TessCoord.x, gl_TessCoord.y, float(gl_PatchVerticesIn)); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 410 | tessellation: patch outputs
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[]; patch out vec3 a; patch out float b[2]; void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position; if (gl_InvocationID == 0) { a = w[2].xyz; b[1] = 7.; } for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; patch in vec3 a; patch in float b[2]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(a, b[1]); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 410 | tessellation: barrier
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[]; out float s[]; void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position; barrier(); s[gl_InvocationID] = q[3 - gl_InvocationID].x; for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; in float s[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(s[0], s[1], s[2], s[3]); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 410 | tessellation: levels read
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(gl_TessLevelOuter[1], gl_TessLevelInner[1], gl_PrimitiveID, 1.); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 410 | tessellation: positions of the patch
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = mix(gl_in[0].gl_Position, gl_in[3].gl_Position, gl_TessCoord.x); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 410 | tessellation: uniforms and textures
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[]; uniform vec4 v4; void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position; q[gl_InvocationID] += v4; for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 4.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; uniform mat4 m; uniform sampler2D t; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = m * textureLod(t, gl_TessCoord.xy * .4 + .3, 0.) + q[2]; }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 410 | tessellation: culled by a level of nought
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 0.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 3.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(1.); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 410 | tessellation: block between
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out W { vec3 a; vec2 b; } o[]; out vec4 q[]; void main() { o[gl_InvocationID].a = w[gl_InvocationID].xyz; o[gl_InvocationID].b = vec2(gl_InvocationID); q[gl_InvocationID] = vec4(1.); for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 2.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; in W { vec3 a; vec2 b; } o[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(o[1].a.xy, o[2].b); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 410 | tessellation: no control
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessEvaluation: layout(quads) in; in vec4 w[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = w[1] * gl_TessCoord.x; }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 410 | tessellation and geometry
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 2.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 2.; }
+tessEvaluation: layout(quads) in; in vec4 q[]; out vec4 z; void main() { vec2 at = gl_TessCoord.xy * 2. - 1.; gl_Position = vec4(at, 0., 1.); z = vec4(gl_TessCoord, 1.); }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 3) out; in vec4 z[]; out vec4 y; void main() { for (int k = 0; k < 3; k++) { y = z[k] + float(gl_PrimitiveIDIn); gl_Position = gl_in[k].gl_Position; EmitVertex(); } }
+fragment: in vec4 y; out vec4 c; void main() { c = vec4(y.w > 0.); }
+
+## 410 | tessellation: isolines
+draw: 14 0 4
+vertex: in vec4 p; out vec4 w; void main() { gl_Position = p; w = p * 2.; }
+tessControl: layout(vertices = 4) out; in vec4 w[]; out vec4 q[];  void main() { q[gl_InvocationID] = w[gl_InvocationID] + float(gl_InvocationID); gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;  for (int k = 0; k < 4; k++) gl_TessLevelOuter[k] = 8.; gl_TessLevelInner[0] = gl_TessLevelInner[1] = 1.; }
+tessEvaluation: layout(isolines) in; in vec4 q[]; out vec4 z; void main() { gl_Position = vec4(gl_TessCoord.x * 2.2 - 1.1, gl_TessCoord.y * 2. - .875, 0., 1.); z = vec4(gl_TessCoord.y, 0., 0., 1.); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 430 | compute: identifiers
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; };  void main() { if (gl_LocalInvocationIndex < 8u) o[gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * 8u] = gl_LocalInvocationIndex * 1000u + gl_WorkGroupID.x * 100u + gl_LocalInvocationID.y * 10u + gl_NumWorkGroups.x + gl_WorkGroupSize.x; }
+
+## 430 | compute: shared and barrier
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; shared uint s[8]; void main() { uint id = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * 8u; s[gl_LocalInvocationIndex] = id * id; barrier(); memoryBarrierShared(); o[id] = s[(gl_LocalInvocationIndex + 3u) % 8u]; }
+
+## 430 | compute: shared sum
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; shared uint s; void main() { if (gl_LocalInvocationIndex == 0u) s = 0u; barrier(); atomicAdd(s, gl_LocalInvocationIndex + gl_WorkGroupID.x); barrier(); uint id = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * 8u; o[id] = s; }
+
+## 430 | compute: atomics
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; };  void main() { atomicAdd(o[0], 3u); atomicMin(o[1], gl_GlobalInvocationID.x); atomicMax(o[2], gl_GlobalInvocationID.x * 5u); atomicAnd(o[3], 2u); atomicOr(o[4], 1u << gl_GlobalInvocationID.x); atomicXor(o[5], 1u << gl_LocalInvocationIndex); atomicCompSwap(o[6], 6u, 60u); atomicExchange(o[7], 70u); }
+
+## 430 | compute: signed atomics
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; layout(std430, binding = 1) buffer D { int d[]; }; void main() { if (gl_WorkGroupID.x == 0u) { atomicMin(d[1], -int(gl_GlobalInvocationID.x)); atomicMax(d[2], -5); } barrier(); memoryBarrierBuffer(); if (gl_GlobalInvocationID.xy == uvec2(0)) { o[0] = uint(d[1] + 100); o[1] = uint(d[2]); } }
+
+## 430 | compute: images
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; layout(rgba32f) uniform image2D q; layout(r32i) uniform iimage2D z; layout(rgba8) writeonly uniform image2D y; void main() { ivec2 at = ivec2(gl_GlobalInvocationID.xy); if (at.x < 4) { imageStore(q, at, imageLoad(q, at) * 2. + vec4(at, 0., 0.)); imageStore(z, at, ivec4(imageLoad(z, at).x * 3)); imageStore(y, at, vec4(at * .2, 1., 0.)); } o[0] = uint(imageSize(q).x); }
+
+## 430 | compute: formats of images
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; layout(r32f) uniform image2D a; layout(rgba16f) uniform image2D b; layout(rgba32ui) uniform uimage2D d; void main() { ivec2 at = ivec2(gl_GlobalInvocationID.xy); if (at.x < 4) { imageStore(a, at, imageLoad(a, at) + 1.); imageStore(b, at, imageLoad(b, at).wzyx); imageStore(d, at, imageLoad(d, at) + uvec4(1u, 2u, 3u, 4u)); } }
+
+## 430 | compute: blocks of every shape
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; struct S { vec3 a; float b; mat2x3 m; }; layout(std430, binding = 1) buffer D { S s[2]; vec2 e; }; layout(std140, binding = 2) uniform U { float f[3]; mat3 n; vec2 g; }; void main() { if (gl_GlobalInvocationID.xy == uvec2(0)) { s[1].m[1] = vec3(1., 2., 3.); s[0].a = s[1].m[1].zyx; e = s[0].a.xy; o[0] = uint(s[0].a.x * 10. + e.y); o[1] = uint(f[2]); o[2] = uint(n[1].z + g.y); o[3] = uint(s.length()); o[4] = uint(o.length()); } }
+
+## 430 | compute: counters
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; layout(binding = 0, offset = 4) uniform atomic_uint k; void main() { atomicCounterIncrement(k); if (gl_GlobalInvocationID.x == 7u) atomicCounterIncrement(k); }
+
+## 430 | compute: constant size
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; const uvec3 N = gl_WorkGroupSize; shared uint s[N.x * N.y]; void main() { uint id = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * 8u; s[gl_LocalInvocationIndex] = 2u; barrier(); uint t = 0u; for (uint k = 0u; k < N.x * N.y; k++) t += s[k]; o[id] = t; }
+
+## 430 | compute: early return and discard of a loop
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; };  void main() { uint id = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * 8u; for (uint k = 0u; k < 20u; k++) { if (k == id) { o[id] = k * 2u; return; } } o[id] = 99u; }
+
+## 460 | compute: counters added
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; };  layout(binding = 0) uniform atomic_uint k; void main() { atomicCounterAdd(k, 3u); atomicCounterMax(k, 9u); }
+
+## 330 | geometry: an array attribute
+vertex: in vec4 p; in vec2 a[3]; out vec4 w; void main() { gl_Position = p; w = vec4(a[1], a[gl_VertexID % 3]); }
+geometry: layout(triangles) in; layout(triangle_strip, max_vertices = 3) out; in vec4 w[]; out vec4 z; const vec2 at[3] = vec2[3](vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.)); void main() { for (int k = 0; k < 3; k++) { gl_Position = vec4(at[k], 0., 1.); z = w[k]; EmitVertex(); } EndPrimitive(); }
+fragment: in vec4 z; out vec4 c; void main() { c = z; }
+
+## 460 | compute: counters of every kind
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; layout(binding = 0) uniform atomic_uint k[8]; void main() { if (gl_GlobalInvocationID.xy == uvec2(0)) { o[0] = atomicCounterAdd(k[0], 3u); o[1] = atomicCounterSubtract(k[1], 2u); o[2] = atomicCounterMin(k[2], 1u); o[3] = atomicCounterMax(k[3], 50u); o[4] = atomicCounterAnd(k[4], 5u); o[5] = atomicCounterOr(k[5], 32u); o[6] = atomicCounterXor(k[6], 7u); o[7] = atomicCounterExchange(k[7], 99u); } }
+
+## 460 | compute: a counter swapped
+compute: layout(local_size_x = 4, local_size_y = 2) in; layout(std430, binding = 0) buffer B { uint o[]; }; layout(binding = 0) uniform atomic_uint k[2]; void main() { if (gl_GlobalInvocationID.xy == uvec2(0)) { o[0] = atomicCounterCompSwap(k[0], 5u, 77u); o[1] = atomicCounterCompSwap(k[1], 5u, 77u); } }

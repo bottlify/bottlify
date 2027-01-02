@@ -66,8 +66,46 @@ export function tokensAfter(token, at, major){
 }
 
 /**
- * How many tokens a shader function has, its end token included; 0 when the
- * first token is no shader version or the stream ends (`token` answers
+ * The high words of the version tokens: a pixel and a vertex shader's, and what D3DX keeps in
+ * comments alone: an effect's expression (fx), a texture shader (tx) and the two it reads as
+ * them, 0x7ffe and 0x7fff.
+ */
+const KINDS = [0xffff, 0xfffe, 0x4658, 0x5458, 0x7ffe, 0x7fff];
+
+/** @param {number | undefined} version  a function's first token */
+export const isFunction = version=>version !== undefined && KINDS.includes(version >>> 16);
+
+/**
+ * The comment of a function that begins with a tag of four characters: where its dwords after
+ * the tag begin and how many there are, or null where there is none.
+ *
+ * @param {(index: number) => number | undefined} token  the dword at an index, unsigned
+ * @param {number} tag
+ * @returns {{ at: number, length: number } | null}
+ */
+export function findComment(token, tag){
+    const major = (/** @type {number} */ (token(0)) >>> 8) & 0xff;
+    for (let at = 1; at < MOST_TOKENS;)
+    {
+        const instruction = token(at);
+        if (instruction === undefined || instruction === END_TOKEN)
+        {
+            return null;
+        }
+        const length = tokensAfter(token, at, major);
+        if ((instruction & 0xffff) === COMMENT_OPCODE && length > 0 && token(at + 1) === tag)
+        {
+            // cold: a shader is asked for its comments once, when it is made
+            return { at: at + 2, length: length - 1 };
+        }
+        at += 1 + length;
+    }
+    return null;
+}
+
+/**
+ * How many tokens a function has, its end token included; 0 when the
+ * first token is no function's version or the stream ends (`token` answers
  * undefined) or reaches `most` before an end token. Reads no token past the
  * end token, so a function at the very end of its memory is read whole.
  *
@@ -77,11 +115,11 @@ export function tokensAfter(token, at, major){
  */
 export function functionLength(token, most = MOST_TOKENS){
     const version = token(0);
-    if (version === undefined || ((version >>> 16) !== 0xfffe && (version >>> 16) !== 0xffff))
+    if (!isFunction(version))
     {
         return 0;
     }
-    const major = (version >>> 8) & 0xff;
+    const major = (/** @type {number} */ (version) >>> 8) & 0xff;
     for (let at = 1; at < most;)
     {
         const instruction = token(at);

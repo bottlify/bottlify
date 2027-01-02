@@ -214,11 +214,10 @@ test('the setters lay the values over the registers the table names, through the
     await call('SetVectorArray', m.DEVICE, m.put('Lights'), 0x2000, 2);
     assert.deepEqual([m.calls[3].args[1], m.calls[3].args[3], m.calls[3].data],
         [5, 2, [1, 2, 3, 4, 5, 6, 7, 8]]);
-    await call('SetFloat', m.DEVICE, m.put('Color'),
-        new Uint32Array(Float32Array.of(0.5).buffer)[0]);
-    assert.deepEqual(m.calls[4].data, [0.5, 0, 0, 0], 'a float fills the first lane');
+    assert.equal(await call('SetFloat', m.DEVICE, m.put('Color'), 0x3f000000), 0);
+    assert.equal(m.calls.length, 4, 'one number is no vector: it is left as it was');
     await call('SetDefaults', m.DEVICE);
-    assert.deepEqual([m.calls[5].args[1], m.calls[5].data], [5, [1, 2, 3, 4, 5, 6, 7, 8]]);
+    assert.deepEqual([m.calls[4].args[1], m.calls[4].data], [5, [1, 2, 3, 4, 5, 6, 7, 8]]);
     assert.equal(call('SetFloat', m.DEVICE, m.put('Missing'), 0) >>> 0, 0x8876086c);
 });
 
@@ -232,6 +231,13 @@ test('values take the shape of the constant: scalars, vectors, matrices by row a
         count: 3 }, [1, 2, 3, 4, 5, 6]).registers, [1, 4, 0, 0, 2, 5, 0, 0, 3, 6, 0, 0]);
     assert.equal(registerValues({ ...base, cls: 1, rows: 1, columns: 4, elements: 2,
         count: 2 }, [1, 2, 3, 4]).count, 1, 'only the registers the values fill');
+    // A boolean register holds one number: a matrix takes one each, in its class's order.
+    const bools = (/** @type {number} */ cls, /** @type {number} */ count)=>registerValues({
+        ...base, set: 0, cls, rows: 2, columns: 3, elements: 1, count }, [1, 2, 3, 4, 5, 6])
+        .registers.filter((_, i)=>i % 4 === 0);
+    assert.deepEqual(bools(2, 6), [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(bools(3, 6), [1, 4, 2, 5, 3, 6]);
+    assert.deepEqual(bools(2, 4), [1, 2, 3, 4]);
 });
 
 test('a name in two register sets is set in both, as a model 3 loop count needs it', async()=>{
@@ -440,4 +446,25 @@ test('a 64-bit process takes the setters\' x86-64 through their guest slot, ever
         assert.deepEqual([...m.memory.subarray(at, at + host - 1)], [...code.subarray(0, host - 1)],
             `${name}: its x86-64`);
     }
+});
+
+test('a shader with no table is refused, and what is no shader has none', ()=>{
+    const answers = (/** @type {number[]} */ words)=>{
+        const m = machine(new Uint8Array(new Uint32Array(words).buffer));
+        m.view.setUint32(0x50, 0xdeadbeef, true);
+        const answer = m.tables.D3DXGetShaderConstantTableEx.handler([0x1000, 0x20000, 0x50]);
+        return [answer, m.view.getUint32(0x50, true)];
+    };
+    assert.deepEqual(answers([0xfffe0200, 0x0000ffff]), [0x88760b59, 0]);
+    assert.deepEqual(answers([0xfffe0300, 0x0005fffe, 0x42415443, 28, 0xa9, 0xfffe0300, 0,
+        0x0000ffff]), [0x88760b59, 0], 'a table cut short of its header');
+    for (const version of [0, 0xeeee0100, 0x46580000, 0x54580000])
+    {
+        assert.deepEqual(answers([version, 0x0000ffff]), [0, 0]);
+    }
+    const m = machine(shader());
+    assert.equal(m.tables.D3DXGetShaderConstantTableEx.handler([0x1000, 0, 0x50]), 0);
+    assert.equal(m.published.length, 1);
+    assert.equal(m.tables.D3DXGetShaderConstantTableEx.handler([0, 0, 0x50]), 0x8876086c);
+    assert.equal(m.view.getUint32(0x50, true), 0);
 });

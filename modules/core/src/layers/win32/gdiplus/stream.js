@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { writeRecords } from '../../../system/records.js';
 /**
  * A program's IStream, read and written through its own vtable: GDI+ loads
  * an image from where the stream stands and saves one there, as Windows'
@@ -12,6 +11,7 @@ import { writeRecords } from '../../../system/records.js';
  */
 
 import { withGuestBytes } from '../common/guest.js';
+import { encodeInto } from '../windowscodecs/encode.js';
 import { readToEnd } from '../common/stream-read.js';
 
 /** How much one IStream::Read asks for. */
@@ -90,20 +90,13 @@ export function createGuestStreams(host){
          * Bytes written where the stream stands, whole: the HRESULT, or
          * E_OUTOFMEMORY when no memory was left to pass them in.
          *
-         * @param {number} stream @param {import('./codecs.js').Encoding} file
+         * @param {number} stream @param {import('../windowscodecs/encode.js').Encoding} file
          */
         write: async(stream, file)=>(await withBlock(file.size + 4, async at=>{
-            let cursor = at + 4;
             guest.set32(at, 0);
-            file.write((length, fill, unit = length)=>{
-                if (length)
-                {
-                    writeRecords(guest, cursor, length, fill, unit);
-                    cursor += length;
-                }
-            });
-            const hr = await method(stream, 4, [at + 4, file.size, at]);
-            return hr < 0 || guest.u32(at) === file.size ? hr : 0x80030070 | 0;
+            const size = encodeInto(guest, at + 4, file);
+            const hr = await method(stream, 4, [at + 4, size, at]);
+            return hr < 0 || guest.u32(at) === size ? hr : 0x80030070 | 0;
         })) ?? (0x8007000e | 0),
     };
 }

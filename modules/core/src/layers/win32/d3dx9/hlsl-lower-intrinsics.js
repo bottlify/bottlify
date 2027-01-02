@@ -13,7 +13,7 @@
  * `t * t * (3 - 2t)`. The inverse trigonometric functions are polynomials fitted
  * to the function on the interval where it is smooth, with the rest of the
  * range folded onto it by the identities `acos(-x) = pi - acos(x)` and
- * `atan(x) = pi/2 - atan(1/x)`; the fits are good to about 1e-7.
+ * `atan(x) = pi/2 - atan(1/x)`; the arctangent is good to about 1e-7, the arccosine to 7e-5.
  */
 
 /** @typedef {import('./hlsl-build.js').Vec} Vec */
@@ -82,9 +82,12 @@
 const ATAN = [0.999999437, -0.333301089, 0.199485333, -0.139159181, 0.0965653899,
     -0.0560668599, 0.0219490555, -0.00407395841];
 
-/** acos(x) / sqrt(1 - x) as a polynomial in x, on [0, 1]. */
-const ACOS = [1.5707963, -0.214598488, 0.0889740015, -0.0501444636, 0.0308067041,
-    -0.0169632622, 0.00657931464, -0.00123656464];
+/**
+ * acos(x) / sqrt(1 - x) as a cubic in x, on [0, 1]: Abramowitz and Stegun 4.4.45, which
+ * Direct3D's compiler uses. Its acos(0) stops short of pi/2, so a program's sin/cos of that
+ * angle stays finite; a closer fit gives pi/2, whose cosine a GPU answers as 0.
+ */
+const ACOS = [1.5707288, -0.2121144, 0.074261, -0.0187293];
 
 const LOG2_E = Math.LOG2E;
 const LN_2 = Math.LN2;

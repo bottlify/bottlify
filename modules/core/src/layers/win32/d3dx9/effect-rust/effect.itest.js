@@ -856,10 +856,10 @@ function shortage(h, place){
     const { api, width, input, bytes, views, js, refused } = h;
     const w = place / 4;
     const { data, target } = fixture(5);
-    new DataView(data.buffer).setUint32(target + 16, 2, true);
+    new DataView(data.buffer).setUint32(target + 16, 3, true);
     const parsed = readCompiledEffect(data, width);
     assert.ok(parsed.model);
-    assert.match(parsed.messages, /element chosen/);
+    assert.match(parsed.messages, /kind 3 is not read/);
     const grant = api.bytes(0);
     views.push(bytes(place, ROOM * 2));
     bytes(input, data.length).set(data);

@@ -1063,3 +1063,29 @@ test('process exit returns unsent bytes but waits for a borrowed upload', async(
     assert.equal(run.count(), 0);
     run.close();
 });
+
+test('a redirect is followed unless the request says not to, and from https only where it may be',
+    async()=>{
+        /** @param {string} from @param {string} to @param {number} flags */
+        const sent = async(from, to, flags)=>{
+            /** @type {string[]} */
+            const asked = [];
+            const fx = setup({ transport: async(/** @type {any} */ { method, url })=>{
+                asked.push(`${method} ${url}`);
+                return url === to ? { status: 200 } : { status: 302, headers: { Location: to } };
+            } });
+            const session = fx.call('InternetOpenA', [0, 0, 0, 0, 0]);
+            const got = await fx.call('InternetOpenUrlA', [session, fx.ansi(A, from), 0, 0, flags,
+                0]);
+            return { got: got !== 0, asked, error: fx.last() };
+        };
+        const [OLD, NEW] = ['http://one.test/old', 'http://two.test/new'];
+        assert.deepEqual((await sent(OLD, NEW, 0)).asked, [`GET ${OLD}`, `GET ${NEW}`]);
+        assert.deepEqual(await sent(OLD, NEW, 0x00200000), { got: true, asked: [`GET ${OLD}`],
+            error: undefined }, 'INTERNET_FLAG_NO_AUTO_REDIRECT');
+        const secure = OLD.replace('http:', 'https:');
+        assert.deepEqual(await sent(secure, NEW, 0), { got: false, asked: [`GET ${secure}`],
+            error: 12040 }, 'ERROR_INTERNET_HTTPS_TO_HTTP_ON_REDIR');
+        assert.deepEqual((await sent(secure, NEW, 0x8000)).asked, [`GET ${secure}`, `GET ${NEW}`],
+            'INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP');
+    });

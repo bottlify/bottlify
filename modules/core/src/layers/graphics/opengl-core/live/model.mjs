@@ -27,8 +27,8 @@ export function createModel({ run, guest, keep }, s, wasm){
     wasm.attach_model(s.byteOffset, plan);
     // A fence is passed once the call that set it is over, as the queue of a device has it.
     let fenced = 0;
-    let passed = 0;
-    const pass = ()=>{ passed = fenced; };
+    const passed = wasm.replayed_word();
+    const pass = ()=>{ s[passed] = fenced; };
     return {
         /**
          * @param {number} op @param {Uint32Array} w @param {number} i @param {number} length
@@ -59,12 +59,11 @@ export function createModel({ run, guest, keep }, s, wasm){
         },
         /** @param {number} id */
         fence(id){
-            fenced === passed && queueMicrotask(pass);
+            fenced === s[passed] && queueMicrotask(pass);
             fenced = id;
         },
         flush: nothing, submitQueries: nothing, selectDrawable: nothing,
         readDrawable: ()=>null,
-        replayed: ()=>passed,
         stats: ()=>({ bufferBytes: wasm.buffer_bytes(plan) }),
         close(){
             wasm.release_context(s.byteOffset);

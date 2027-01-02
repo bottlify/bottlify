@@ -56,6 +56,11 @@ export const glReadsAs = name=>(
                     : /^gl(ShaderSource|ProgramString|ShaderBinary|ProgramBinary)/.test(name)
                         ? 'programs' : 'other');
 
+/** The root of contexts on bitmaps, with no device. @param {any} factory @param {any} services */
+const rootOfBitmaps = (factory, services)=>(factory.onBitmaps ?? factory)(
+    // cold: once a process
+    { ...services, backend: undefined, createRenderer: undefined });
+
 /**
  * The root the program's contexts are made by: every call on it and on the
  * contexts it makes made on contexts with no renderer behind them, and sent.
@@ -126,17 +131,17 @@ export function recordedOpengl(factory, services, transport, holdPages){
     const create = recorded.CreateContext;
     /** @type {any} */
     let bitmaps = null;
-    /** A context on a bitmap: its picture is the bitmap's, on this side, and there is nothing to
-     * send. @param {any} options */
-    const onBitmap = options=>{
-        // cold: once a root.
-        bitmaps ??= (/** @type {any} */ (factory).onBitmaps ?? factory)({ ...services,
-            backend: undefined, createRenderer: undefined });
-        return bitmaps.CreateContext(options);
+    recorded.CreateContext = (/** @type {any} */ options)=>{
+        if (options?.processor)
+        {
+            // Its picture is the bitmap's, on this side: there is nothing to send.
+            bitmaps ??= rootOfBitmaps(factory, services);
+            return bitmaps.CreateContext(options);
+        }
+        return blocksRead(create.call(recorded, options));
     };
-    /** A context whose calls are sent. @param {any} options */
-    const onDevice = options=>{
-        const context = create.call(recorded, options);
+    /** Its reads of blocks, answered so. @param {any} context */
+    const blocksRead = context=>{
         // cold: as a context is made
         for (const [name, destination] of BLOCK_READS)
         {
@@ -170,8 +175,6 @@ export function recordedOpengl(factory, services, transport, holdPages){
         }
         return context;
     };
-    recorded.CreateContext = (/** @type {any} */ options)=>
-        (options?.processor ? onBitmap(options) : onDevice(options));
     const { close } = recorded;
     recorded.close = ()=>{
         close?.call(recorded);

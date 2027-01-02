@@ -93,7 +93,7 @@ import { createConsoleIoFunctions } from './kernel32/consoleio.js';
 import { createVolume, readIntoHeap, withFile, withHeldFile } from './kernel32/vfs.js';
 import { saveFile } from './common/save-file.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
-import { NullDevice, nullFile } from './msvcrt/own-nodes.js';
+import { HandlePipe, NullDevice, nullFile } from './msvcrt/own-nodes.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
 import { createCallsHanded } from './msvcrt/calls-handed.js';
@@ -1862,6 +1862,23 @@ export function createWin32Module(){
                     ()=>/** @type {any} */ (libraries['KERNEL32.dll'])[name].handler(args)),
                 divergence: config?.divergence,
             });
+
+            /** The C runtime's file on a pipe's end it was handed: one, whatever handles name it.
+             * @type {WeakMap<object, any>} */
+            const pipeFiles = new WeakMap();
+            /** @param {number} handle */
+            const pipeFile = handle=>{
+                const transfers = pipes.transfersOf(handle);
+                if (!transfers)
+                {
+                    return null;
+                }
+                const { end, canRead: read, canWrite: write } = transfers;
+                const file = pipeFiles.get(end)
+                    ?? { node: new HandlePipe(transfers), path: '', position: 0, read, write };
+                pipeFiles.set(end, file);
+                return file;
+            };
 
             // Its pipe I/O ends with it; its handles close with every other.
             endTasks.push(()=>pipes.processEnded());
@@ -4140,6 +4157,8 @@ export function createWin32Module(){
                     /** @type {(glyph: any, arg: any) => any} */ read,
                     /** @type {any} */ arg)=>
                     config?.graphics?.glyph?.(code, font, read, arg) ?? null,
+                gdi: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0,
+                ...floatResults ? { fpu: floatResults } : {},
                 callGuest: call=>bridge.callGuest(call),
                 drive: steps=>bridge.drive(steps),
                 currentThread: callerThread,
@@ -4184,14 +4203,20 @@ export function createWin32Module(){
                     heap.free(routine);
                 }
             })());
-            /** D3DX 9's functions, one table under every version. @type {any} */
-            let d3dx9 = null;
-            /** @param {any} code */
-            const d3dx9Of = code=>(d3dx9 ??= code.createD3dxFunctions(d3dxHost));
+            /** D3DX 9's functions by the version whose objects they make. @type {Map<number, any>} */
+            const d3dx9Tables = new Map();
+            /** @param {any} code @param {number} [version] */
+            const d3dx9Of = (code, version = 43)=>{
+                const since = code.d3dxObjectsSince(version);
+                const made = d3dx9Tables.get(since)
+                    ?? code.createD3dxFunctions(d3dxHost, { version: since });
+                d3dx9Tables.set(since, made);
+                return made;
+            };
             /** @type {Record<string, (code: any) => Record<string, any>>} */
             const d3dxMakers = Object.fromEntries([
                 ...D3DX9_VERSIONS.map(version=>[`d3dx9_${version}.dll`, (/** @type {any} */ code)=>
-                    ({ ...d3dx9Of(code), ...code.d3dxVersionFunctions(version) })]),
+                    ({ ...d3dx9Of(code, version), ...code.d3dxVersionFunctions(version) })]),
                 ...D3DX10_VERSIONS.map(version=>[`d3dx10_${version}.dll`, (/** @type {any} */ code)=>
                     ({ ...Object.fromEntries(Object.entries(d3dx9Of(code))
                         .filter(([name])=>D3DX10_SHARED.test(name))),
@@ -4673,6 +4698,7 @@ export function createWin32Module(){
                         guest,
                         setLastError: setError,
                         allocate: bytes=>allocator.allocate(bytes),
+                        free: address=>allocator.free(address),
                         // What a program believes it was started with. Kept stable
                         // because the pointer is handed out once and callers keep it.
                         commandLine: ()=>config?.commandLine ?? `"${modules.imagePath()}"`,
@@ -5079,7 +5105,8 @@ export function createWin32Module(){
                                         return device.device === 'nul' ? device.file ??= nullFile()
                                             : null;
                                     }
-                                    return handles.resolve(handle, 'file') ?? null;
+                                    return handles.typeOf(handle) === 'pipe' ? pipeFile(handle)
+                                        : handles.resolve(handle, 'file') ?? null;
                                 }
                                 catch (e){
                                     void e;
@@ -5676,7 +5703,7 @@ export function createWin32Module(){
                         divergence: config?.divergence,
                     }),
                     // The zone a URL is in: the .NET runtime asks it of each assembly.
-                    ...createSecurityManager({ guest,
+                    ...createSecurityManager({ guest, registry: com,
                         vtables: comVtables, makeObject: createComObject,
                         divergence: config?.divergence }),
                 }),
@@ -6351,8 +6378,14 @@ export function createWin32Module(){
                 // still be able to load.
                 // The proxy settings a browser reads, and a client that sends
                 // nothing: WinINet's transport is the embedder's, WinHTTP has none.
-                'WINHTTP.dll': ({ createWinhttpFunctions })=>createWinhttpFunctions({ guest,
-                    setLastError: setError, divergence: config?.divergence }),
+                'WINHTTP.dll': ({ createWinhttpFunctions })=>createWinhttpFunctions({
+                    ...callers,
+                    guest, heap, setLastError: setError,
+                    request: config?.http ?? null,
+                    now: ()=>kernel.clock.wallClock(),
+                    callGuest: call=>bridge.callGuest(call),
+                    serviceThread,
+                    divergence: config?.divergence }),
                 'dhcpcsvc.dll': ({ createDhcpFunctions })=>createDhcpFunctions({ guest }),
 
                 'WININET.dll': ({ createWininetFunctions })=>createWininetFunctions({

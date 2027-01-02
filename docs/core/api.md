@@ -114,13 +114,17 @@ refuses the clearing of `blocks` with an error rather than clearing nothing.
 | --- | --- | --- | --- |
 | `network` | `{ module, url, room, token? }` | none | The relay Winsock goes through: the URL of a module exporting `connectRelay` (`@bottlify/networking`'s client), the relay's `ws(s)://` address, and the room to join. Without it Winsock has only the loopback adapter. |
 
-The Win32 layer's optional `config.http` transport takes a request with
-`method`, `url`, `headers` and `body`, and returns a promise for the response.
+WinINet and WinHTTP reach servers through `win32.http`, a function the embedder gives `createApp`:
+it takes a request with `method`, `url`, `headers` and `body`, and returns a promise for the
+response, `{ status, statusText?, headers?, body? }`. Redirects, cookies, WinHTTP's times and its
+basic login are the libraries' own: a transport that follows a redirect by itself hides it from
+the program. Without it every request fails to connect. A function goes to no worker: a run whose
+engine, or whose child process, is in one has no `http` there.
 A non-empty upload is a read-only loan of a `Uint8Array` in the run's shared
 memory. Use it only until the promise settles. A transport targeting an API
 that requires an ordinary `ArrayBuffer` (such as browser `fetch`) must convert
 the body at that boundary. The response can return a view into the upload.
-WinInet retains the backing range until that response is replaced or closed.
+Either library retains the backing range until that response is replaced or closed.
 
 ### Debugging
 
@@ -147,7 +151,7 @@ what every run uses.
 | `cpu.fillerBeside` | `true` | A thread that fills an executor for some seconds, alone at it, lives on another than the process's own while one is open, and the short threads live here: the process's own also plays the graphics' commands and answers the host's calls, which that thread would wait for. `false` leaves it where it began. A thread's affinity mask goes before either, and so does one that calls the host too often to be sent away. The kernel diagnostics name it (`scheduler.fills`). |
 | `cpu.executorNeed` | `{ windowMs: 1000, share: 0.3, openAfter: 3, closeAfter: 30, used: 0.01 }` | When a process opens one executor more, and lets one go. One more: in `openAfter` windows running, a thread stood ready while every open executor was busy for `share` of the window or longer; a thread bound to a processor (an affinity mask) gets its own at once. One goes when for `closeAfter` windows running what ran on it, or the threads that live there, took less than `used` of each. The kernel diagnostics say when each opened or went and by what share, and name the threads that ran whole windows without a call into the host (`scheduler.executorNeed`). The processors the program is told of stay `cpu.cores`. |
 | `cpu.executorsAfterMs` | `0` | No executor past the process's own opens sooner than this after the process's start, `cpu.eager` or not: a run that measures what opening one in the middle of it costs, or, with a time past its end, what being allowed one costs. When each was asked for and was open is in the cpu diagnostics (`executorsOpened`). |
-| `cpu.takeCode` | `false` | An executor that opens as the program runs takes the code it ran lately before a thread is put on it. Off until its frames and memory are measured in games |
+| `cpu.takeCode` | `true` | An executor that opens as the program runs takes the code it ran lately before a thread is put on it, a second or two later: with `false` the thread put there interprets until it met all of it again, a frame of 0.7 s in Doom 3 |
 | `cpu.placement` | `'spread'` | `'concentrate'`: every thread takes turns on the process's own executor, as on one processor. |
 | `cpu.executorWorker` | the file beside the engine | The script each executor past the process's own runs in its worker, for a host that serves the engine's files elsewhere. An executor whose worker goes while the program runs is a loss of the run's (`executorsLost` in the cpu diagnostics): its threads run on the others, the one it ran from its last state. |
 | `cork.config` | | cork's own diagnostics and paths left out ([cork settings](../cork/settings.md)). |

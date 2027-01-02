@@ -10,7 +10,7 @@ import { GUID_NULL, GUID_SIZE, formatGuid, parseGuid } from '../../../system/gui
 import { IID_IUNKNOWN, createComObject, createComRegistry } from './objects.js';
 import { createOleFunctions } from './functions.js';
 import { createTaskAllocator } from './allocator.js';
-import { guestOver, piecesVolume } from '../common/guest.fixture.js';
+import { guestOver, piecesVolume, testAtWidths } from '../common/guest.fixture.js';
 import { createEntry, createRoot, nameKey, serializeCompoundFile } from './cfb.js';
 import { HKEY_CLASSES_ROOT, createHive } from '../advapi32/registry.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -2090,4 +2090,68 @@ test('past 4 GiB a 64-bit context and marshaler write their GUID outs whole', as
         2 ** 33 + 0x20]), S_OK);
     assert.equal(host.guest.guid(2 ** 33 + 0x20), '{00000017-0000-0000-C000-000000000046}',
         'CLSID_StdMarshal');
+});
+
+testAtWidths('CoWaitForMultipleHandles puts back the WM_QUIT it took', async pointerSize=>{
+    const { host, fns } = setup({ pointerSize });
+    initialize(fns, COINIT_APARTMENTTHREADED);
+    const { guest } = host;
+    /** @type {number[]} */
+    const quits = [];
+    let peeked = 0;
+    let waited = 0;
+    /** @type {any} */ (host).waits = {
+        tickCount: ()=>0, lastError: ()=>0,
+        // A message, then the handle.
+        messages: async()=>(waited++ === 0 ? 1 : 0),
+        peek: async(/** @type {unknown} */ _thread, /** @type {number} */ at)=>{
+            if (peeked++ > 0)
+            {
+                return 0;
+            }
+            // MSG: the window, the message, wParam a pointer wide on its alignment.
+            guest.fill(at, 0, pointerSize === 8 ? 48 : 28);
+            guest.set32(at + pointerSize, 0x12);
+            guest.setPtr(at + 2 * pointerSize, 77);
+            return 1;
+        },
+        translate: ()=>assert.fail('WM_QUIT is no window\'s'),
+        dispatch: ()=>assert.fail('WM_QUIT is no window\'s'),
+        postQuit: async(/** @type {unknown} */ _thread, /** @type {number} */ code)=>
+            quits.push(code),
+    };
+    const again = createOleFunctions(/** @type {any} */ (host));
+    assert.equal(await again.CoWaitForMultipleHandles.handler([0, 1000, 1, 0x2000, PPV]), S_OK);
+    assert.deepEqual(quits, [77]);
+});
+
+testAtWidths('CoGetObject binds the moniker the name made, its pointer whole', async pointerSize=>{
+    const { host } = withGuestCalls({ pointerSize });
+    // The bind context's pointer, with a table for the call that lets it go.
+    host.vtables.publish = ()=>GUEST_OBJECT;
+    const fns = createOleFunctions(/** @type {any} */ (host));
+    const MONIKER = 0x7400;
+    host.guest.setPtr(MONIKER, GUEST_VTABLE);
+    host.guest.setPtr(GUEST_VTABLE + 8 * pointerSize, METHOD_BASE + 0x80);
+    /** @type {number[]} */
+    const bound = [];
+    /** @type {any} */ (host).call = async(/** @type {number} */ entry,
+        /** @type {number[]} */ args)=>
+    {
+        if (args[0] === MONIKER && (entry - METHOD_BASE) / 0x10 === 8)
+        {
+            bound.push(args[3], args[4]);
+        }
+        return S_OK;
+    };
+    /** @type {any} */ (fns).MkParseDisplayName = {
+        handler: (/** @type {number[]} */ [, , eaten, out])=>{
+            assert.equal((out - eaten) % 8, 0, 'past the count, on an alignment of its own');
+            host.guest.setPtr(out, MONIKER);
+            host.guest.set32(eaten, 3);
+            return S_OK;
+        } };
+    initialize(fns, COINIT_APARTMENTTHREADED);
+    await fns.CoGetObject.handler([0x2000, 0, IID_ARG, PPV]);
+    assert.deepEqual(bound, [IID_ARG, PPV]);
 });

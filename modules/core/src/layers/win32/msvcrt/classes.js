@@ -81,7 +81,8 @@ const HIERARCHY = {
  * gives each piece, every pointer in it filled in where the module is placed.
  *
  * @param {string} name
- * @returns {Record<string, { data: () => Uint8Array, pointers: { at: number, to: string }[],
+ * @returns {Record<string, { data: () => Uint8Array,
+ *     pointers: { at: number, to: string, image?: boolean }[],
  *     entry?: number }>}
  */
 function rttiOf(name, pointer = 4){
@@ -102,7 +103,15 @@ function rttiOf(name, pointer = 4){
         }
         return bytes;
     };
-    const typeDescriptor = {
+    // The pieces name each other by address in an i386 image, and by offset from the image's
+    // base in an x64 one: a dword at either width.
+    const image = pointer === 8;
+    const locator = `??_R4${name}@@6B@`;
+    const slots = [`??_E${name}@@UAEPAXI@Z`, ...name === 'type_info' ? []
+        : ['?what@exception@@UBEPBDXZ']]
+        // cold: as the library is made
+        .map(slot=>(image ? longName(slot) : slot));
+    return {
         // The type descriptor: type_info's vtable, a spare word, the name.
         [descriptor(name)]: {
             data: ()=>{
@@ -112,56 +121,35 @@ function rttiOf(name, pointer = 4){
             },
             pointers: [{ at: 0, to: '??_7type_info@@6B@' }],
         },
-    };
-    if (pointer === 8)
-    {
-        // A 64-bit image's locator, hierarchy and base descriptors name each
-        // other by offsets from their image's base, which a library made of
-        // handlers has none of: the vtable's slots are quadwords and the word
-        // before them is null, so `typeid` and `dynamic_cast` of one of the
-        // runtime's own objects find no type. A program's own classes are its own.
-        return {
-            ...typeDescriptor,
-            [`??_7${name}@@6B@`]: {
-                data: ()=>new Uint8Array(name === 'type_info' ? 16 : 24),
-                entry: 8,
-                pointers: [
-                    { at: 8, to: longName(`??_E${name}@@UAEPAXI@Z`) },
-                    ...name === 'type_info' ? []
-                        : [{ at: 16, to: longName('?what@exception@@UBEPBDXZ') }],
-                ],
-            },
-        };
-    }
-    return {
-        ...typeDescriptor,
         // As a base of itself and of whatever derives from it: at offset 0,
         // not a virtual base (pdisp -1), with its own bases counted.
         [baseDescriptor(name)]: {
             data: words(6, { 1: bases.length - 1, 3: -1 }),
-            pointers: [{ at: 0, to: descriptor(name) }],
+            pointers: [{ at: 0, to: descriptor(name), image }],
         },
         [`??_R2${name}@@8`]: {
             data: words(bases.length),
-            pointers: bases.map((base, index)=>({ at: index * 4, to: baseDescriptor(base) })),
+            // cold: as the library is made
+            pointers: bases.map((base, index)=>({ at: index * 4, to: baseDescriptor(base),
+                image })),
         },
         [`??_R3${name}@@8`]: {
             data: words(4, { 2: bases.length }),
-            pointers: [{ at: 12, to: `??_R2${name}@@8` }],
+            pointers: [{ at: 12, to: `??_R2${name}@@8`, image }],
         },
-        [`??_R4${name}@@6B@`]: {
-            data: words(5),
-            pointers: [{ at: 12, to: descriptor(name) }, { at: 16, to: `??_R3${name}@@8` }],
+        // An x64 locator says by its signature that it holds offsets, and ends with its own.
+        [locator]: {
+            data: image ? words(6, { 0: 1 }) : words(5),
+            pointers: [{ at: 12, to: descriptor(name), image },
+                { at: 16, to: `??_R3${name}@@8`, image },
+                ...image ? [{ at: 20, to: locator, image }] : []],
         },
         // The vtable, exported at its first slot with the locator before it.
         [`??_7${name}@@6B@`]: {
-            data: words(name === 'type_info' ? 2 : 3),
-            entry: 4,
-            pointers: [
-                { at: 0, to: `??_R4${name}@@6B@` },
-                { at: 4, to: `??_E${name}@@UAEPAXI@Z` },
-                ...name === 'type_info' ? [] : [{ at: 8, to: '?what@exception@@UBEPBDXZ' }],
-            ],
+            data: ()=>new Uint8Array((1 + slots.length) * pointer),
+            entry: pointer,
+            // cold: as the library is made
+            pointers: [locator, ...slots].map((to, index)=>({ at: index * pointer, to })),
         },
     };
 }

@@ -19,11 +19,15 @@
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createVulkan } from './runtime.js';
+import { structsAt } from './structs.js';
+import { fieldOf } from '../../../system/layout.js';
+import { wholeAddress } from '../../../system/address.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
-/** Where the fixture's memory starts: a program never hands out address zero. */
-const RAM_BASE = 0x00100000;
+/** Where the fixture's memory starts: a program never hands out address zero, and a 64-bit
+ * one's lies past 4 GiB, where an address cut to a dword is not there. */
+const RAM_BASE = { 4: 0x00100000, 8: 0x1_0010_0000 };
 const RAM_SIZE = 4 << 20;
 
 /** @typedef {{ u64: number } | { f32: number } | number} FieldValue */
@@ -37,13 +41,16 @@ export const single = value=>({ f32: value });
  * @param {{ screen?: { width: number, height: number },
  *           compressedTextures?: boolean,
  *           openDevice?: () => Promise<void> | null,
+ *           pointerSize?: 4 | 8,
  *           make?: typeof createVulkan }} [options]  `make`: what builds the root, for one
  *     a machine's own graphics builds.
  */
 export function createFixture(options = {}){
     const ram = new Uint8Array(RAM_SIZE);
-    const guest = portOver(ram, {}, 4, RAM_BASE);
-    let next = RAM_BASE + 0x1000;
+    const pointerSize = options.pointerSize ?? 4;
+    const base = RAM_BASE[pointerSize];
+    const guest = portOver(ram, {}, pointerSize, base);
+    let next = base + 0x1000;
 
     const gpu = createFakeDevice();
     /** @type {import('../webgpu/contract.js').PresentedFrame[]} */
@@ -95,7 +102,8 @@ export function createFixture(options = {}){
 
     /**
      * @param {number} at
-     * @param {Readonly<Record<string, number>>} layout
+     * @param {Readonly<Record<string, number>>} layout  one of `structsAt`'s, whose pointers
+     *     are written at the width
      * @param {Record<string, FieldValue>} fields
      * @returns {number} the address
      */
@@ -107,7 +115,11 @@ export function createFixture(options = {}){
             {
                 throw new Error(`no field ${name} in that layout`);
             }
-            if (typeof value === 'number')
+            if (typeof value === 'number' && fieldOf(layout, name)?.kind === 'ptr')
+            {
+                guest.setPtr(at + offset, value);
+            }
+            else if (typeof value === 'number')
             {
                 guest.set32(at + offset, value);
             }
@@ -152,8 +164,19 @@ export function createFixture(options = {}){
         return at;
     };
 
+    /** @param {readonly number[]} values @returns {number} an array of pointers or of
+     *     dispatchable handles */
+    const ptrs = values=>{
+        const at = alloc(Math.max(pointerSize, values.length * pointerSize));
+        for (let index = 0; index < values.length; index++)
+        {
+            guest.setPtr(at + index * pointerSize, values[index]);
+        }
+        return at;
+    };
+
     /** @param {readonly string[]} values @returns {number} an array of string pointers */
-    const strs = values=>u32s(values.map(str));
+    const strs = values=>ptrs(values.map(str));
 
     /**
      * Calls a command as the guest would, with the arguments already split
@@ -171,7 +194,7 @@ export function createFixture(options = {}){
         {
             if (typeof arg === 'number')
             {
-                words.push(arg >>> 0);
+                words.push(wholeAddress(arg));
             }
             else
             {
@@ -195,11 +218,15 @@ export function createFixture(options = {}){
         putAt,
         u32s,
         u64s,
+        ptrs,
+        structs: structsAt(pointerSize),
         str,
         strs,
         call,
         /** @param {number} address */
         u32: address=>guest.u32(address),
+        /** @param {number} address  a pointer, or a dispatchable handle */
+        ptr: address=>guest.ptr(address),
         /** @param {number} address */
         u64: address=>Number(guest.u64(address)),
         /** An out-parameter slot. */

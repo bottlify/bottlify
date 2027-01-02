@@ -230,7 +230,7 @@ export function createGeometry(services){
     /** The domain shader as such a pass, by it, its hull shader and the geometry shader.
      * @type {LinkedOf<LinkedPass & { vertices: number }>} */
     const domainPasses = new LinkedOf();
-    /** @type {WeakMap<object, StageMade[]>} shader -> its translation and stage */
+    /** @type {WeakMap<object, StageMade[]>} a shader's translation -> its stage */
     const stages = new WeakMap();
     /** @type {Record<string, any>} */
     const scratch = {};
@@ -351,21 +351,23 @@ export function createGeometry(services){
      * The geometry stage a shader is, translated once: a vertex shader's
      * bytecode is a stage that passes on primitives of the draw's vertices.
      *
-     * @param {any} shader @param {number} vertices  the draw's primitive, for a pass-through
+     * @param {any} bound  the stage, its shader translated for what is bound to it
+     * @param {number} vertices  the draw's primitive, for a pass-through
      * @returns {StageMade}
      */
-    const stageOf = (shader, vertices)=>{
-        let byVertices = stages.get(shader);
+    const stageOf = (bound, vertices)=>{
+        const { shader } = bound;
+        const translated = services.translatedFor(bound);
+        let byVertices = stages.get(translated);
         if (byVertices === undefined)
         {
             byVertices = [];
-            stages.set(shader, byVertices);
+            stages.set(translated, byVertices);
         }
         const at = shader.passThrough ? vertices : 0;
         let made = byVertices[at];
         if (made === undefined)
         {
-            const translated = services.translationOf(shader);
             const { shader: gs, stage } = shader.passThrough
                 ? passThroughGeometry(translated, vertices)
                 : { shader: translated, stage: geometryStage(shader.container, translated) };
@@ -395,7 +397,7 @@ export function createGeometry(services){
             return known;
         }
         const linked = linkGeometry(made.gs, made.stage, limited ? { limited, instanced } : {});
-        const key = `gs:${idOf(shader)}|${made.stage.inputVertices}${limited ? '|limited' : ''}`
+        const key = `gs:${idOf(made.gs)}|${made.stage.inputVertices}${limited ? '|limited' : ''}`
             + `${instanced ? '|instanced' : ''}`;
         computeFor(key, linked.code, 'geometryMain',
             [linked.entries, limited ? LIMITED_GEOMETRY_ENTRIES : GEOMETRY_ENTRIES],
@@ -406,13 +408,15 @@ export function createGeometry(services){
     /**
      * The domain shader over every index the tessellator wrote, for the geometry shader.
      *
-     * @param {any} domainShader @param {any} hullShader @param {any} hull  its linked stage
+     * @param {any} stage  the domain stage @param {any} hullShader
+     * @param {any} hull  its linked stage
      * @param {any} shader @param {StageMade} made  the geometry shader's
      * @returns {LinkedPass & { vertices: number }}
      */
-    const linkedDomain = (domainShader, hullShader, hull, shader, made)=>{
+    const linkedDomain = (stage, hullShader, hull, shader, made)=>{
+        const ds = services.translatedFor(stage);
         const { inputVertices, inputRegisters } = made.stage;
-        const passes = domainPasses.of(domainShader, hullShader, shader);
+        const passes = domainPasses.of(ds, hullShader, shader);
         let at = 0;
         while (at < passes.length && passes[at].vertices !== inputVertices)
         {
@@ -422,12 +426,12 @@ export function createGeometry(services){
         {
             return passes[at];
         }
-        const linked = linkDomainPositions(services.translationOf(domainShader),
-            domainShader.container, hullShader.container, hull, made.gs.inputs, inputRegisters);
-        const key = `gs-ds:${idOf(domainShader)}|${idOf(hullShader)}|${idOf(shader)}|`
+        const linked = linkDomainPositions(ds, stage.shader.container, hullShader.container, hull,
+            made.gs.inputs, inputRegisters);
+        const key = `gs-ds:${idOf(ds)}|${idOf(hullShader)}|${idOf(shader)}|`
             + `${inputVertices}`;
         computeFor(key, linked.code, 'domainPositions', [linked.entries, DOMAIN_POSITION_ENTRIES],
-            `d3d11:ds-geometry#${idOf(domainShader)}`, linked.unsupported);
+            `d3d11:ds-geometry#${idOf(ds)}`, linked.unsupported);
         return passes[at] = { key, entries: linked.entries, vertices: inputVertices };
     };
 
@@ -517,7 +521,7 @@ export function createGeometry(services){
         {
             return null;
         }
-        const { stage } = stageOf(shader, Math.min(3, vertices));
+        const { stage } = stageOf(pipeline.stages.gs, Math.min(3, vertices));
         if (stage.inputVertices !== vertices)
         {
             return null;
@@ -666,7 +670,7 @@ export function createGeometry(services){
         {
             draw = draw.cut ? applyCut(indirect.draw, draw.cut, vertices) : indirect.draw;
         }
-        const made = stageOf(shader, Math.min(3, vertices));
+        const made = stageOf(pipeline.stages.gs, Math.min(3, vertices));
         const { gs, stage } = made;
         if (vertices !== stage.inputVertices)
         {
@@ -708,9 +712,9 @@ export function createGeometry(services){
         // 1. the vertex shader over every position of the draw, or the domain
         // shader over every index the tessellator wrote
         const domainShader = tessellated ? pipeline.stages.ds.shader : null;
-        const domain = tessellated ? linkedDomain(domainShader, pipeline.stages.hs.shader,
+        const domain = tessellated ? linkedDomain(pipeline.stages.ds, pipeline.stages.hs.shader,
             tessellated.hull.stage, shader, made) : null;
-        const vertex = domain ? null : vertexPass(vertexShader, pipeline.inputLayout,
+        const vertex = domain ? null : vertexPass(pipeline.stages.vs, pipeline.inputLayout,
             pipeline.vertexStrides, { shader, inputs: gs.inputs, registers: stage.inputRegisters,
                 vertices: stage.inputVertices });
         if (typeof vertex === 'string')

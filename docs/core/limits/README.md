@@ -23,8 +23,9 @@ event, an error. Neither stops the program.
   engines measured (Cellar's `createMemory`), is refused before anything is built.
   The exports that are
   i386 code alone (`_chkesp`, `_EH_prolog`, `RtlInterlockedPushListSList`) are not in a 64-bit
-  process's modules. A 16-bit (NE) image is
-  refused when it is loaded.
+  process's modules. `PEB->GdiSharedHandleTable` is null: GDI's handles here are the kernel's and
+  carry no type, so a table of them would answer falsely. A 16-bit (NE) image is refused when it
+  is loaded.
 - Only user mode. There is no kernel underneath; the engine's layers answer every system call.
 - Below `0x10000` a write or running code faults, as an access violation, as on Windows; a read
   there finds zeros where Windows would fault too (`roadmap/decisions.md` A79).
@@ -46,14 +47,20 @@ event, an error. Neither stops the program.
 - With less RAM than 2 GiB the system's shared page (`0x7FFE0000`) is there all the same, kept in
   RAM's last 128 KiB, and the heap ends below it.
 - The C runtime's `_popen` and `system` start nothing and answer a failure: there is no command
-  interpreter to run. `_open_osfhandle` makes a descriptor of a file's, the console's or the null
-  device's handle; for a pipe of `CreatePipe`'s or a socket it answers -1 with EBADF, where Windows
-  makes one. A read of the console finds the end at once: it has no input.
+  interpreter to run. `_open_osfhandle` makes a descriptor of a file's, a pipe's, the console's or
+  the null device's handle; for a socket it answers -1 with EBADF, and for a pipe in a Unicode
+  translation -1 with EINVAL, where Windows makes one. A write through the runtime to a pipe of
+  `CreatePipe`'s is queued whole and never waits for its reader (`roadmap/decisions.md` A397). A read of
+  the console finds the end at once: it has no input.
 - shlwapi looks up no file association: AssocQueryString, AssocQueryKey and AssocQueryStringByKey
   answer that nothing is associated, AssocCreate makes no IQueryAssociations object, and
   AssocIsDangerous answers from a fixed list of types (`roadmap/decisions.md` A260). UrlFixupW
   mends no mistyped scheme. SHCreateThread runs its callback on the caller's thread and gives the
   new thread no reference or COM apartment of the caller's. Each is said once.
+- The Internet security and zone managers know the five zones as Windows sets them up: a file is the
+  local machine's, anything else the Internet's. An action is allowed in the first three zones and
+  refused in the Internet and restricted ones; a policy, attribute or mapping a program sets is
+  refused (E_NOTIMPL) and said once.
 - The WebBrowser control (ieframe, shdocvw) is there without an HTML engine
   (`roadmap/decisions.md` A240): a program embeds it, navigates and hears its events, but the
   page is not drawn and has no document; each address not drawn is said once as a loss. The
@@ -246,11 +253,18 @@ The Windows Imaging Component (`windowscodecs.dll`, `CLSID_WICImagingFactory`) d
 and scales bitmaps for the program, .NET's WPF among them.
 
 - Decoders: BMP, PNG, ICO, GIF, JPEG and TIFF, each frame in the pixel format Windows' decoder
-  gives, except TIFF: its first image only, always as 32bppBGRA. DDS and JPEG XR are refused
-  (`WINCODEC_ERR_COMPONENTNOTFOUND`). A decoder reads its whole stream and decodes every frame
+  gives. A TIFF is read in strips, plain, LZW or PackBits; where a later image of it is in tiles or
+  of another compression, only the images before it are frames, which is said once. DDS and JPEG XR
+  are refused (`WINCODEC_ERR_COMPONENTNOTFOUND`). A decoder reads its whole stream and decodes every frame
   when it is initialized.
-- No encoders, no metadata (query readers and writers, metadata blocks, fast metadata encoders),
-  no colour transforms and no embedded ICC profiles: refused, and said once as a divergence.
+- Encoders: BMP, PNG and JPEG, one frame each, with the resolution and the palette a program sets
+  (`roadmap/decisions.md` A263). A PNG is never interlaced, and its filter is ours to choose. A BMP
+  has no V5 header, so it keeps no alpha. A JPEG is baseline, grey or 24 bits, at the quality and
+  sampling asked; its other options (a turn, tables of the program's own, no APP0) are not done.
+  Each is said once as a divergence. The file is written when the frame is committed.
+- No GIF, TIFF, JPEG XR or DDS encoder, no metadata (query readers and writers, metadata
+  blocks, fast metadata encoders), no colour transforms and no embedded ICC profiles: refused, and
+  said once as a divergence.
 - The scaler's linear, cubic and Fant modes all average the source area under each pixel;
   nearest neighbour is the pixel under its centre. Indexed formats scale by nearest neighbour.
 - Conversion covers the integer, float and half formats and CMYK (without colour management);

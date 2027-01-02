@@ -51,6 +51,7 @@
     "cdp:depths": "node tools/gates/gl-depth-gate.mjs",
     "cdp:formats": "node tools/gates/gl-format-gate.mjs",
     "cdp:values": "node tools/gates/gl-values-gate.mjs",
+    "cdp:reference": "node tools/gates/gl-reference-gate.mjs",
     "cdp:texels": "node tools/gates/gl-texel-gate.mjs",
     "cdp:kept": "node tools/gates/kept-textures-gate.mjs",
     "cdp:copies": "node tools/gates/d3dx-copy-gate.mjs",

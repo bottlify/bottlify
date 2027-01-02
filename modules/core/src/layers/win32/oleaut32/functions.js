@@ -63,7 +63,9 @@ import {
 } from './vartypes.js';
 import { wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
-import { addressIn, VARIANT as VARIANT_LAYOUT, setScalarVariant } from '../common/variant.js';
+import {
+    addressIn, CUSTDATA, CUSTDATAITEM, DISPPARAMS, VARIANT as VARIANT_LAYOUT, setScalarVariant,
+} from '../common/variant.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
@@ -319,6 +321,9 @@ export function createAutomationFunctions(host){
     const POINTER = guest.pointerSize;
     const SAFEARRAY = safeArrayLayout(POINTER);
     const VARIANT_BYTES = VARIANT_LAYOUT.sizeOf(POINTER);
+    const PARAMS = DISPPARAMS.at(POINTER);
+    const CUST = CUSTDATA.at(POINTER);
+    const CUST_ITEM = CUSTDATAITEM.at(POINTER);
     /**
      * One element of an array of `type`: a string, an interface or a pointer
      * as wide as the process's pointers; 0 for a type no array holds.
@@ -4925,9 +4930,9 @@ export function createAutomationFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const args = guest.u32(params);
-                const count = guest.u32(params + 8);
-                const named = guest.u32(params + 12);
+                const args = guest.ptr(params + PARAMS.rgvarg);
+                const count = guest.u32(params + PARAMS.cArgs);
+                const named = guest.u32(params + PARAMS.cNamedArgs);
                 const positional = count - named;
                 if ((position >>> 0) >= positional)
                 {
@@ -5338,19 +5343,19 @@ export function createAutomationFunctions(host){
                 {
                     return 0;
                 }
-                const count = guest.u32(custom);
-                const items = guest.u32(custom + 4);
+                const count = guest.u32(custom + CUST.cCustData);
+                const items = guest.ptr(custom + CUST.prgCustData);
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
                 if (items !== 0)
                 {
                     for (let index = 0; index < count; index++)
                     {
-                        clear(items + index * 32 + 16, owed);
+                        clear(items + index * CUST_ITEM.SIZE + CUST_ITEM.varValue, owed);
                     }
                     host.heap.free(items);
                 }
-                guest.fill(custom, 0, 8);
+                guest.fill(custom, 0, CUST.SIZE);
                 return settle(owed, thread, 0);
             },
         },

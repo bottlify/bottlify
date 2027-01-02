@@ -969,7 +969,7 @@ export function createCpuModule(){
              * @param {any} remote @param {{ index: number, asked: number, open: number }} opening
              */
             const warmUp = (remote, opening)=>{
-                const list = config?.takeCode !== true || config.eagerExecutors === true ? []
+                const list = config?.takeCode === false || config?.eagerExecutors === true ? []
                     : state.host?.enteredLately?.() ?? [];
                 const ready = (/** @type {Record<string, any>} */ told)=>{
                     if (!state.remotes.includes(remote))
@@ -1014,7 +1014,7 @@ export function createCpuModule(){
              */
             const codeOn = index=>{
                 const remote = executorAt(state.ready, index);
-                if (config?.takeCode !== true || !remote?.warm
+                if (config?.takeCode === false || !remote?.warm
                     || state.host?.enteredLately === undefined)
                 {
                     return true;

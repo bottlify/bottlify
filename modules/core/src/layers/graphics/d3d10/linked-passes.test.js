@@ -58,7 +58,7 @@ function rig(){
             }
             return ids.get(object) ?? 0;
         },
-        translationOf: (/** @type {any} */ shader)=>{
+        translatedFor: (/** @type {any} */ { shader })=>{
             if (!translations.has(shader))
             {
                 const { body, ...rest } = translateShader(shader.container);

@@ -16,7 +16,7 @@ import { editRecords } from '../../../system/records.js';
  * into them. A decoder reads its whole stream when initialized and decodes
  * every frame then (frames.js); what Windows defers to CopyPixels it does at
  * once, which changes nothing a program can observe but when the work is
- * done. Encoders, metadata readers and writers and colour transforms are not
+ * done. Encoders are `encoders.js`'s. Metadata readers and writers and colour transforms are not
  * provided: refused with the HRESULT Windows gives for a component it does
  * not have, and said through the divergence reporter.
  */
@@ -31,6 +31,7 @@ import { PixelWork, bgraOf, checkedRect, clippedSource, conversionOf, convertedS
     flippedSource, guestSource, heldSource, overlappingRows, scaledSource,
     withBlock } from './sources.js';
 import { E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_OK, createKit } from './kit.js';
+import { createEncoders, writes } from './encoders.js';
 import { createInfos } from './info.js';
 import { withGuestBytes } from '../common/guest.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
@@ -63,15 +64,16 @@ const STG_E_MEDIUMFULL = 0x80030070 | 0;
 const STG_E_ACCESSDENIED = 0x80030005 | 0;
 const ERROR_FILE_NOT_FOUND = 0x80070002 | 0;
 const ERROR_ARITHMETIC_OVERFLOW = 0x80070216 | 0;
-const WICBitmapDecoderCapabilityCanDecodeAllImages = 2;
+const [CanDecodeAllImages, CanDecodeSomeImages] = [2, 4];
 const READ_CHUNK = 0x10000;
+const GENERIC_WRITE = 0x40000000;
 
 /** @param {import('./kit.js').CodecsHost} host */
 export function createCodecs(host){
     const { guest } = host;
     const STATSTG = statstgLayout(guest.pointerSize);
     const kit = createKit(host);
-    const { make, hand, doubleOf, rect, method, diverge } = kit;
+    const { make, hand, doubleOf, rect, method, seekTo, diverge } = kit;
     const access = { guest, heap: host.heap, method };
     const thread = ()=>host.currentThread();
 
@@ -927,8 +929,7 @@ export function createCodecs(host){
         }),
         readInto: (caller, at, length, out, privateBlock)=>withBlock(access,
             privateBlock ? 4 : 16 + length, async block=>{
-                const seek = await method(caller, pointer, 5, [at >>> 0,
-                    Math.floor(at / 0x100000000), STREAM_SEEK.SET, 0]);
+                const seek = await seekTo(caller, pointer, at);
                 if (seek < 0)
                 {
                     throw new CodecError(seek, 'IStream::Seek');
@@ -955,8 +956,7 @@ export function createCodecs(host){
         write: (caller, at, source, count)=>withBlock(access, 16 + count, async block=>{
             // Seek can run application code and change the source.
             guest.copy(block + 16, source, count, true);
-            await method(caller, pointer, 5, [at >>> 0, Math.floor(at / 0x100000000),
-                STREAM_SEEK.SET, 0]);
+            await seekTo(caller, pointer, at);
             const hr = await method(caller, pointer, 4, [block + 16, count, block]);
             if (hr < 0)
             {
@@ -965,7 +965,7 @@ export function createCodecs(host){
             return guest.u32(block);
         }),
         rewind: async caller=>{
-            await method(caller, pointer, 5, [0, 0, STREAM_SEEK.SET, 0]);
+            await seekTo(caller, pointer, 0);
         },
     });
 
@@ -996,9 +996,10 @@ export function createCodecs(host){
      * A file of the volume, held open and read where it lies a Read at a
      * time, as a file stream reads it.
      *
-     * @param {any} node @param {number} size @returns {StreamBody}
+     * @param {any} node @param {number} size @param {boolean} [writable]
+     * @returns {StreamBody}
      */
-    const fileBody = (node, size)=>({
+    const fileBody = (node, size, writable = false)=>({
         size: async()=>size,
         file: { node, offset: 0 },
         readInto: async(_, at, count, out)=>{
@@ -1017,8 +1018,15 @@ export function createCodecs(host){
             }
             return result;
         },
-        write: async()=>{
-            throw new CodecError(STG_E_ACCESSDENIED, 'a file stream opened for reading');
+        write: async(_, at, source, count)=>{
+            if (!writable)
+            {
+                throw new CodecError(STG_E_ACCESSDENIED, 'a file stream opened for reading');
+            }
+            const written = withGuestBytes(guest, source, count,
+                bytes=>host.files.write(node, at, bytes));
+            size = Math.max(size, at + written);
+            return written;
         },
     });
 
@@ -1106,7 +1114,7 @@ export function createCodecs(host){
     const makeStream = ()=>{
         /**
          * @type {{ body: StreamBody | null, position: number,
-         *     kind: '' | 'memory' | 'file' | 'region' | 'istream', inner: number }}
+         *     kind: '' | 'memory' | 'file' | 'written' | 'region' | 'istream', inner: number }}
          */
         const state = { body: null, position: 0, kind: '', inner: 0 };
         /** @type {Held[]} */
@@ -1185,7 +1193,8 @@ export function createCodecs(host){
                 }
                 const body = live();
                 const caller = thread();
-                if (state.kind !== 'region' && state.position + count > await body.size(caller))
+                if (state.kind !== 'region' && state.kind !== 'written'
+                    && state.position + count > await body.size(caller))
                 {
                     return STG_E_MEDIUMFULL;
                 }
@@ -1256,16 +1265,18 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                if (mode & 0x40000000)
-                {
-                    diverge('IWICStream::InitializeFromFilename', 'a file opened for writing');
-                    return E_NOTIMPL;
-                }
                 if (state.body)
                 {
                     return WINCODEC.WRONGSTATE;
                 }
                 const path = guest.wstr(name, 260 * 2);
+                if (mode & GENERIC_WRITE)
+                {
+                    opened = host.files.open(path, { read: true, write: true, create: true,
+                        truncate: true });
+                    return opened ? start('written', fileBody(opened, 0, true))
+                        : ERROR_FILE_NOT_FOUND;
+                }
                 const entry = host.files.stat(path);
                 opened = entry && !entry.isDirectory ? host.files.open(path, { read: true }) : null;
                 if (!entry || !opened)
@@ -1315,6 +1326,9 @@ export function createCodecs(host){
     /** @param {ComObject} object @returns {Held[]} */
     const heldOf = object=>object.state.held;
 
+    const { makeEncoder, optionsOf } = createEncoders({ kit, host, access, ours, thread, hold,
+        holding, sourceAt, copyPixels, paletteOf, infoOf: clsid=>infos.make(clsid) });
+
     // ---- decoders --------------------------------------------------------------
 
     /**
@@ -1344,7 +1358,40 @@ export function createCodecs(host){
                 diverge(`IWICBitmapDecoder (${container.name})`, 'this container is not decoded');
                 throw new CodecError(WINCODEC.COMPONENTNOTFOUND, 'no decoder');
             }
-            return decodeContainer(container, bytes, guest.run, probe);
+            const image = decodeContainer(container, bytes, guest.run, probe);
+            image.unread && !probe && diverge('IWICBitmapDecoder (Tiff)',
+                `${image.frames.length} images are read, and not the next: ${image.unread}`);
+            return image;
+        };
+        /** A file read whole, and its stream held. @param {ComObject} object
+         * @param {number} stream @param {unknown} caller */
+        const load = async(object, stream, caller)=>{
+            initializing = true;
+            let image;
+            try
+            {
+                image = await withStreamBytes(stream, caller, decode);
+                if (object.destroyed)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                await hold(held, stream, caller);
+                if (object.destroyed)
+                {
+                    await letGo(held, caller);
+                    return WINCODEC.WRONGSTATE;
+                }
+                state.image = image;
+                return S_OK;
+            }
+            finally
+            {
+                if (image && image !== state.image)
+                {
+                    image.storage?.release();
+                }
+                initializing = false;
+            }
         };
         const hooks = holding(held);
         const decoder = make(container.decoder, ['IWICBitmapDecoder'], {
@@ -1360,60 +1407,38 @@ export function createCodecs(host){
                 // A decoder asked once is spent: Initialize after answers
                 // WRONGSTATE (Wine's bmpformat test).
                 state.queried = true;
-                const capability = await withStreamBytes(stream, thread(), bytes=>{
-                    try
+                const caller = thread();
+                let capability = 0;
+                try
+                {
+                    if (container.keeps)
                     {
-                        decode(bytes, true).storage?.release();
-                        return WICBitmapDecoderCapabilityCanDecodeAllImages;
-                    }
-                    catch (e){
-                        if (!(e instanceof CodecError))
+                        const hr = await load(object, stream, caller);
+                        if (hr !== S_OK)
                         {
-                            throw e;
+                            return hr;
                         }
-                        return 0;
+                        capability = CanDecodeAllImages | CanDecodeSomeImages;
                     }
-                });
+                    else
+                    {
+                        await withStreamBytes(stream, caller, bytes=>
+                            decode(bytes, true).storage?.release());
+                        capability = CanDecodeAllImages;
+                    }
+                }
+                catch (e){
+                    if (!(e instanceof CodecError))
+                    {
+                        throw e;
+                    }
+                }
                 guest.set32(out, capability);
                 return S_OK;
             },
-            Initialize: async(object, [stream])=>{
-                if (stream === 0)
-                {
-                    return E_INVALIDARG;
-                }
-                if (initializing || state.image || state.queried)
-                {
-                    return WINCODEC.WRONGSTATE;
-                }
-                const caller = thread();
-                initializing = true;
-                let image;
-                try
-                {
-                    image = await withStreamBytes(stream, caller, decode);
-                    if (object.destroyed)
-                    {
-                        return WINCODEC.WRONGSTATE;
-                    }
-                    await hold(held, stream, caller);
-                    if (object.destroyed)
-                    {
-                        await letGo(held, caller);
-                        return WINCODEC.WRONGSTATE;
-                    }
-                    state.image = image;
-                    return S_OK;
-                }
-                finally
-                {
-                    if (image && image !== state.image)
-                    {
-                        image.storage?.release();
-                    }
-                    initializing = false;
-                }
-            },
+            Initialize: (object, [stream])=>(stream === 0 ? E_INVALIDARG
+                : initializing || state.image || state.queried ? WINCODEC.WRONGSTATE
+                    : load(object, stream, thread())),
             GetContainerFormat: (object, [out])=>{
                 if (out === 0)
                 {
@@ -1479,7 +1504,8 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(out, live().frames.length);
+                guest.set32(out, container.keeps ? state.image?.frames.length ?? 0
+                    : live().frames.length);
                 return S_OK;
             },
             GetFrame: (object, [index, out])=>{
@@ -1487,15 +1513,15 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const image = live();
-                if (index >>> 0 >= image.frames.length)
+                const frames = container.keeps ? state.image?.frames ?? [] : live().frames;
+                if (index >>> 0 >= frames.length)
                 {
                     guest.setPtr(out, 0);
                     // A container of several frames says the one asked for is
                     // missing; one of a single frame calls the index wrong.
                     return container.multiframe ? WINCODEC.FRAMEMISSING : E_INVALIDARG;
                 }
-                return handFrame(image.frames[index >>> 0], object, container,
+                return handFrame(frames[index >>> 0], object, container,
                     'IWICBitmapFrameDecode', out);
             },
         }, { ...state, held,
@@ -1801,15 +1827,20 @@ export function createCodecs(host){
         },
         CreateEncoder: (object, [format, vendor, out])=>{
             void vendor;
-            if (out !== 0)
+            if (format === 0 || out === 0)
             {
-                guest.setPtr(out, 0);
+                return E_INVALIDARG;
             }
-            const container = format === 0 ? null
-                : CONTAINERS.find(c=>c.guid === guest.guid(format));
-            diverge('IWICImagingFactory::CreateEncoder',
-                `no encoder is provided (${container?.name ?? 'unknown container'})`);
-            return WINCODEC.COMPONENTNOTFOUND;
+            guest.setPtr(out, 0);
+            const container = CONTAINERS.find(c=>c.guid === guest.guid(format));
+            const encoder = container ? makeEncoder(container) : null;
+            if (!encoder)
+            {
+                diverge('IWICImagingFactory::CreateEncoder',
+                    `no encoder is provided (${container?.name ?? 'unknown container'})`);
+                return WINCODEC.COMPONENTNOTFOUND;
+            }
+            return hand(encoder, 'IWICBitmapEncoder', out);
         },
         CreatePalette: creator(()=>makePalette(), 'IWICPalette'),
         CreateFormatConverter: creator(makeConverter, 'IWICFormatConverter'),
@@ -1951,7 +1982,8 @@ export function createCodecs(host){
         CreateMetadataWriterFromReader: refuse('CreateMetadataWriterFromReader'),
         CreateQueryReaderFromBlockReader: refuse('CreateQueryReaderFromBlockReader'),
         CreateQueryWriterFromBlockWriter: refuse('CreateQueryWriterFromBlockWriter'),
-        CreateEncoderPropertyBag: refuse('CreateEncoderPropertyBag'),
+        CreateEncoderPropertyBag: (object, [bags, count, out])=>(out === 0 || !bags && count > 0
+            ? E_INVALIDARG : hand(optionsOf(bags, count), 'IPropertyBag2', out)),
     };
 
     /**
@@ -2002,6 +2034,7 @@ export function createCodecs(host){
 
     const infos = createInfos(kit, host, {
         decoder: container=>makeDecoder(container),
+        encoder: container=>makeEncoder(container),
         converter: makeConverter,
     });
 
@@ -2122,6 +2155,9 @@ export function createCodecs(host){
             [GUID.CLSID_DefaultFormatConverter, makeConverter],
             ...CONTAINERS.filter(c=>c.decode).map(c=>/** @type {[string, () => ComObject]} */ (
                 [c.decoder, ()=>makeDecoder(c)])),
+            ...CONTAINERS.filter(c=>writes(c.name)).map(c=>
+                /** @type {[string, () => ComObject]} */ (
+                    [c.encoder, ()=>/** @type {ComObject} */ (makeEncoder(c))])),
         ]),
     };
 }

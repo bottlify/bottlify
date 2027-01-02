@@ -496,7 +496,7 @@ fn depth_texel(fmt: u32, ty: u32) -> Option<(u32, u32)> {
 }
 
 /// A texel's bytes and its parts', a depth's or a colour's.
-fn given_texel(fmt: u32, ty: u32) -> Result<(u32, u32), u32> {
+pub(crate) fn given_texel(fmt: u32, ty: u32) -> Result<(u32, u32), u32> {
     depth_texel(fmt, ty).map_or_else(|| texel_layout(colour_of(fmt).0, ty), Ok)
 }
 

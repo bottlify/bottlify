@@ -176,6 +176,7 @@ mod lighting;
 mod generation;
 mod environment;
 mod named;
+mod shared;
 mod paged;
 mod pipelines;
 mod assembly;
@@ -718,7 +719,7 @@ unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
     for k in 0..shader::TEXTURES {
         let word = *slots.add(shader::TEXTURES_AT + k);
         if word == 0 { continue; }
-        if word >> 8 & texture::KEY_BITS != shader::key(s, shader::unit_of(k, word), word) {
+        if shader::made_for(word) != shader::key(s, shader::unit_of(k, word), word) {
             return false;
         }
     }
@@ -2317,7 +2318,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             };
             // A depth of one dimension is right, and not done: it is left out.
             if texture::depth_format(args[2]) && args[6] == 0x1902 { return false; }
-            if let Err(code) = buffer::pixels::texel_layout(args[6], args[7]) {
+            if let Err(code) = buffer::pixels::given_texel(args[6], args[7]) {
                 return fail(s, code);
             }
             if update && !encoder::validate_update(s, id, &args, false) { return true; }
@@ -2351,7 +2352,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             let recycle = previous >= 4096 && s[KEPT_INDICES] >= previous + 4096
                 && s[REUSED_INDICES] == 0;
             drain(s);
-            emit(11, p.as_ptr(), p.len() as u32, recycle as u32);
+            emit(11, p.as_ptr(), p.len() as u32, recycle as u32 | framebuffer::double(s) << 1);
             s[BATCH] = 0;
             encoder::fit_some(s);
             immediate::present(s);
@@ -2410,9 +2411,10 @@ pub extern "C" fn take_left_out(s: &mut State) -> u32 {
 /// The words of a run up to the call after the one being made.
 static PLAYED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// After a call of a run that stopped the core: where the next one is, as `play` counts.
+/// After a call of a run that stopped the core: where the next one is, as `play` counts, and 0
+/// where it stopped before the first.
 #[no_mangle]
-pub extern "C" fn played() -> u32 { PLAYED.load(core::sync::atomic::Ordering::Relaxed) }
+pub extern "C" fn played() -> u32 { PLAYED.swap(0, core::sync::atomic::Ordering::Relaxed) }
 
 /// After something the device refused: no bind group is known to be there.
 #[no_mangle]
@@ -2441,7 +2443,10 @@ pub unsafe extern "C" fn play(state: *mut State, data: *const u32, words: u32, m
             // Of what the next one undoes, the last before a call that is made.
             if let Some(from) = waiting.take() {
                 let to = from + input[from + 1] as usize / 4;
+                // Lost alone, if it stops the core: this one is still to be made.
+                PLAYED.store(at as u32, core::sync::atomic::Ordering::Relaxed);
                 apply(&mut *state, input[from], &input[from + 2..to], mode);
+                PLAYED.store(next as u32, core::sync::atomic::Ordering::Relaxed);
             }
         }
         if (left == 0 || ring_words::checked(op)) && !apply(&mut *state,op,&input[at+2..next],mode) {
@@ -2450,6 +2455,7 @@ pub unsafe extern "C" fn play(state: *mut State, data: *const u32, words: u32, m
         at = next; calls += 1;
     }
     if (*state)[DEFER]==0 { drain(&mut *state); }
+    PLAYED.store(0, core::sync::atomic::Ordering::Relaxed);
     calls
 }
 
@@ -2634,6 +2640,7 @@ pub unsafe extern "C" fn release_context(s: &mut State) {
     server::release_attributes(s);
     vao::release_vaos(s);
     glsl::release_glsl(s);
+    shared::leave(s);
     assembly::release_programs(s);
     queries::release_queries(s);
     debug::release_debug(s);
