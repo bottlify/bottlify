@@ -278,7 +278,7 @@ pub unsafe extern "C" fn extra_constant_words(pixel: u32, boolean: u32) -> *cons
 
 // Shader handles can be sparse guest addresses. Use the high product bits
 // to spread aligned handles. Links are one-based, with zero ending a chain.
-const LIMIT: usize = 4096;
+const LIMIT: usize = 16384;
 #[derive(Clone, Copy, PartialEq)]
 enum Program {
     Compiled,
