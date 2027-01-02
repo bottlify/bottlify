@@ -721,6 +721,7 @@ export function createCommandReader(deps){
  * @property {(read: boolean) => void} [readInPlace]  told whether a draw the graphics worker has
  *     to make reads the storage it is on
  * @property {(address: number) => number} [Rename]
+ * @property {(address: number) => boolean} [DropStorage]  one of them given back
  * @property {(left: number) => void} [renamed]  told by the device that it moved off a
  *     storage, the ring's `Buffer.Rename` made
  */
@@ -976,6 +977,9 @@ export function createDeviceRings(ringAt){
  * @property {(name: string, weight: number) => void} end
  */
 
+/** A storage no DISCARD needed through so many frames goes back (`giveBackIdle`). */
+const SPARE_FRAMES = 120;
+
 /**
  * The host's side of one device's block.
  *
@@ -1002,7 +1006,8 @@ export function createShadow(deps){
      * `free`: whether nothing but the program held it at its last AddRef or Release (`syncFor`).
      *
      * @type {Map<number, { buffer: ShadowBuffer, hostLocked: boolean, free: boolean,
-     *     read?: boolean, spares?: number[] }>}
+     *     read?: boolean, spares: number[] | null,
+     *     idle: number }>}
      */
     const blocks = new Map();
     /** @type {WeakMap<object, number>} */
@@ -1030,7 +1035,7 @@ export function createShadow(deps){
      * (`leftBehind`), the storages the host gave buffers for them, and the
      * buffers whose replay waited for the ring's move (`renamedPending`).
      */
-    const moved = { host: 0, made: 0, storages: 0, deferred: 0 };
+    const moved = { host: 0, back: 0, made: 0, storages: 0, deferred: 0 };
     /**
      * Locks the guest held across a host entry with a draw in the ring: those
      * replayed, and a dynamic buffer's left to its draws (`flushHeld`).
@@ -1642,6 +1647,7 @@ export function createShadow(deps){
             else if (mine && blocks.get(block) === mine)
             {
                 (mine.spares ??= []).push(left);
+                spared.add(mine);
             }
         };
         commandReader === null ? free() : commandReader.whenRead(left, free);
@@ -1713,6 +1719,7 @@ export function createShadow(deps){
             : guest.u32(block + BUFFER.SPARE_FREE + 4) !== 0 ? 1 : -1;
         const to = slot >= 0 ? guest.u32(block + BUFFER.SPARES + slot * 4)
             : entry.spares?.shift() ?? buffer.AddStorage?.() ?? 0;
+        entry.idle = Math.min(entry.idle, entry.spares?.length ?? 0);
         if (to === 0)
         {
             return;
@@ -1731,6 +1738,32 @@ export function createShadow(deps){
         buffer.Rename?.(to);
         noteHostHolds(block, entry.hostLocked);
         moved.host++;
+    };
+    /** Those with storages to move to beside the two their blocks name.
+     * @type {Set<NonNullable<ReturnType<typeof blocks.get>>>} */
+    const spared = new Set();
+    let frames = 0;
+    /**
+     * What no DISCARD needed all through the last frames goes back to the heap: `idle` is the least
+     * an entry had to spare in them.
+     */
+    const giveBackIdle = ()=>{
+        for (const entry of spared)
+        {
+            const { buffer } = entry;
+            const spares = entry.spares ?? [];
+            for (let at = spares.length - 1; at >= 0 && entry.idle > 0; at--)
+            {
+                if (buffer.DropStorage?.(spares[at]))
+                {
+                    spares.splice(at, 1);
+                    entry.idle--;
+                    moved.back++;
+                }
+            }
+            entry.idle = spares.length;
+            spares.length === 0 && spared.delete(entry);
+        }
     };
     /** `moveOff`, the device's lock held. @type {typeof moveOff} */
     const movedOff = (block, entry, offset, size)=>{
@@ -1828,6 +1861,8 @@ export function createShadow(deps){
         if (isGone(entry.buffer))
         {
             lostWith(block, entry);
+            const gone = blocks.get(block);
+            gone && spared.delete(gone);
             blocks.delete(block);
             return;
         }
@@ -1963,6 +1998,8 @@ export function createShadow(deps){
         const entry = blocks.get(block);
         if (entry && isGone(entry.buffer))
         {
+            const gone = blocks.get(block);
+            gone && spared.delete(gone);
             blocks.delete(block);
             lockedInGuest.delete(block);
             return undefined;
@@ -2612,7 +2649,7 @@ export function createShadow(deps){
             guest.set32(block + BUFFER.DEVICE, owner);
             bufferRules.on && guest.set32(block + BUFFER.FLAGS, FLAG_SLOW_PATH);
             describe?.(block + BUFFER.DESC);
-            blocks.set(block, { buffer, hostLocked: false, free: false });
+            blocks.set(block, { buffer, hostLocked: false, free: false, spares: null, idle: 0 });
             // The kind that moves between storages, and that a program holds locked while it
             // draws from it, from its very first lock.
             if (((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0)
@@ -2650,7 +2687,7 @@ export function createShadow(deps){
                 guest.set32(block + BUFFER.DEVICE, owner);
             });
             blocks.set(block, { buffer, hostLocked: guest.u32(block + BUFFER.LOCKED) !== 0,
-                free: false });
+                free: false, spares: null, idle: 0 });
             blockOf.set(buffer, block);
             adopted.add(block);
             return true;
@@ -2981,6 +3018,14 @@ export function createShadow(deps){
                 && (flags & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) === D3DLOCK_DISCARD)
             {
                 addSpare(block, buffer);
+            }
+        },
+
+        /** A frame of the device's was presented. */
+        presented(){
+            if (spared.size > 0 && ++frames % SPARE_FRAMES === 0)
+            {
+                giveBackIdle();
             }
         },
 

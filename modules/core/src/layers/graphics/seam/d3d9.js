@@ -405,6 +405,7 @@ export function createDirect3D9Seam(
             return hr;
         }
         presented?.();
+        shadowOf(device)?.presented();
         return presents.held(hr, now(), presenting?.presentationInterval ?? 0);
     };
 

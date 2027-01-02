@@ -147,9 +147,12 @@ test('a DISCARD the host makes of a storage that is read moves the buffer, with 
     + ' leaves, and waits for nobody', ()=>{
     const m = made();
     let made2 = 0;
+    /** @type {number[]} */
+    const dropped = [];
     /** @type {any} */
     const buffer = { base: 0x40000, length: LENGTH, usage: DYNAMIC, storages: [0x40000],
         refCount: 1, Lock: ()=>0, Unlock: ()=>0,
+        DropStorage: (/** @type {number} */ at)=>!!dropped.push(at),
         AddStorage: ()=>(made2++ < 2 ? 0x50000 + made2 * 0x1000 : 0),
         Rename(/** @type {number} */ to){
             const left = this.base;
@@ -192,6 +195,19 @@ test('a DISCARD the host makes of a storage that is read moves the buffer, with 
     m.run(()=>m.places.reads(buffer));
     m.shadow.beforeLock(buffer, 0, 0, DISCARD);
     assert.equal(buffer.base, 0x51000, 'no more is made');
+    // Nothing of it needed for two rounds of frames: what is over goes back, and once only.
+    m.worker();
+    m.shadow.sync('a test');
+    for (let frame = 0; frame < 240; frame++)
+    {
+        m.shadow.presented();
+    }
+    assert.deepEqual(dropped.sort(), [0x40000, 0x52000]);
+    for (let frame = 0; frame < 240; frame++)
+    {
+        m.shadow.presented();
+    }
+    assert.equal(dropped.length, 2);
 });
 
 test('a write waits for the run that reads what it goes over, and for no other', ()=>{

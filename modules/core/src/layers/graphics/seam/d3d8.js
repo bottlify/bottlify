@@ -482,6 +482,7 @@ export function createDirect3D8Seam(
             return hr;
         }
         presented?.();
+        shadowOf(device)?.presented();
         if (pacing === null)
         {
             return hr;
