@@ -930,10 +930,12 @@ export function createObjectFunctions(options){
                 break;
             }
         }
-        return typeof data === 'number' ? synthesized(format)
-            // cold: a paste in another form
-            : data.then(()=>synthesized(format));
+        return typeof data === 'number' ? synthesized(format) : synthesizedAfter(data, format);
     };
+    /** @param {Promise<unknown>} data @param {number} format */
+    const synthesizedAfter = (data, format)=>
+        // cold: a paste in another form
+        data.then(()=>synthesized(format));
 
     /**
      * A format its owner left to be made when it is wanted.
