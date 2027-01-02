@@ -55,8 +55,9 @@ one without it is refused as the machine is made.
 - AVX and anything newer (the VEX and EVEX encodings), and the SHA, AES and PCLMULQDQ
   instructions.
 - The x87's 80-bit precision. The FPU registers are plain 64-bit doubles: single and double
-  precision are honoured, extended is computed as double. Sine, logarithm and the rest come from
-  `Math`. Exception masks are not honoured: every x87 exception behaves as masked.
+  precision are honoured, extended is computed as double. A quadword loaded with `fild` and stored
+  with `fistp` is copied whole, moved on the stack between or not; one computed with (`fchs`, `fabs`)
+  is a double. Sine, logarithm and the rest come from `Math`. Exception masks are not honoured: every x87 exception behaves as masked.
 
 ## Why it is fast
 
