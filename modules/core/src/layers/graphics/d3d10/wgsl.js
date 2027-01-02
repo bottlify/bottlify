@@ -782,6 +782,9 @@ export function translateShader(container, options = {}){
     // Not `t`: that is a texture's name, and a `let` of the same name would
     // hide the texture from every instruction after it in the block.
     const held = ()=>`held${nextTemp++}`;
+    /** The numbers written in the instruction that have a name, by what they are.
+     * @type {Map<string, string>} */
+    const writtenNames = new Map();
 
     /** @type {string[]} */
     const lines = [];
@@ -845,6 +848,12 @@ export function translateShader(container, options = {}){
      */
     const untyped = operand=>{
         const swizzle = swizzleText(operand.swizzle);
+        const named = writtenNames.get(writtenOf(operand) ?? '');
+        if (named !== undefined)
+        {
+            return operand.type === OPERAND.IMMEDIATE_CONSTANT_BUFFER ? `${named}.${swizzle}`
+                : named;
+        }
         switch (operand.type)
         {
             case OPERAND.TEMP:
@@ -1772,6 +1781,36 @@ export function translateShader(container, options = {}){
             `${name}.${component}`))).join(', ')})`;
     };
 
+    /** Names the numbers written in an instruction that reckons, as the core does and for its
+     * reason (`name_written`). @param {import('./sm4.js').Instruction} instruction */
+    const nameWritten = ({ opcode, operands })=>{
+        writtenNames.clear(); // cold: a shader is made once.
+        if (!RECKONS.has(opcode))
+        {
+            return;
+        }
+        const sources = operands.slice(TWO_RESULTS.has(opcode) ? 2 : 1);
+        let constants = 0;
+        for (const one of sources)
+        {
+            constants += writtenOf(one) === null ? 0 : 1;
+        }
+        const byNought = (opcode === OPCODE.DIV || opcode === OPCODE.UDIV)
+            && sources[1].type === OPERAND.IMMEDIATE32 && hasNought(sources[1].immediate);
+        for (const one of constants > 0 && (constants > 1 || constants === sources.length
+            || byNought) ? sources : [])
+        {
+            const of = writtenOf(one);
+            if (of !== null && !writtenNames.has(of))
+            {
+                const name = held();
+                emit(`let ${name} = ${one.type === OPERAND.IMMEDIATE32 ? untyped(one)
+                    : `icb[${one.indices[0].value}u]`};`);
+                writtenNames.set(of, name);
+            }
+        }
+    };
+
     /**
      * @param {import('./sm4.js').Instruction} instruction
      * @param {Frame} frame
@@ -1784,6 +1823,7 @@ export function translateShader(container, options = {}){
         {
             openClause();
         }
+        nameWritten(instruction);
         switch (instruction.opcode)
         {
             // --- declarations ---
@@ -3683,6 +3723,32 @@ function readsSystem(shader, value, index){
     for (const input of shader.inputs)
     {
         if (input.systemValue === value && input.index === index)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** What works a number out of its sources, where a move or a choice only carries them. */
+const RECKONS = /** @type {ReadonlySet<number>} */ (new Set(['ADD', 'MUL', 'DIV', 'MAD', 'MIN', 'MAX',
+    'DP2', 'DP3', 'DP4', 'EXP', 'LOG', 'RSQ', 'SQRT', 'FRC', 'ROUND_NE', 'ROUND_NI', 'ROUND_PI',
+    'ROUND_Z', 'RCP', 'SINCOS', 'LT', 'GE', 'EQ', 'NE', 'IADD', 'INEG', 'IMAD', 'UMAD', 'IMAX',
+    'IMIN', 'UMAX', 'UMIN', 'ISHL', 'ISHR', 'USHR', 'IMUL', 'UMUL', 'UDIV', 'UADDC', 'USUBB',
+    'UBFE', 'IBFE', 'BFI', 'FTOI', 'FTOU', 'F32TOF16'].map(
+    name=>/** @type {Record<string, number>} */ (OPCODE)[name])));
+const TWO_RESULTS = /** @type {ReadonlySet<number>} */ (new Set([OPCODE.SINCOS, OPCODE.IMUL,
+    OPCODE.UMUL, OPCODE.UDIV, OPCODE.UADDC, OPCODE.USUBB]));
+/** A constant of the program's by what it is, or null. @param {import('./sm4.js').Operand} operand */
+const writtenOf = operand=>(operand.type === OPERAND.IMMEDIATE32 ? operand.immediate.join()
+    : operand.type === OPERAND.IMMEDIATE_CONSTANT_BUFFER && !operand.indices[0].relative
+        ? `row ${operand.indices[0].value}` : null);
+
+/** Whether a number of those is nought. @param {readonly number[]} words */
+function hasNought(words){
+    for (const word of words)
+    {
+        if (word << 1 === 0)
         {
             return true;
         }

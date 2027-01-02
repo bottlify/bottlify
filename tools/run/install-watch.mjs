@@ -653,7 +653,7 @@ if (pressing.length > 0)
         {
             for (const { diagnostics } of await app.standing())
             {
-                const win32 = diagnostics.find((/** @type {any} */ entry)=>entry.name === 'win32')
+                const win32 = diagnostics?.find((/** @type {any} */ entry)=>entry.name === 'win32')
                     ?.metrics ?? {};
                 // Of several standing at once, the one named first: a licence
                 // page's "I accept" before the "Next >" beside it, which on its
@@ -886,7 +886,8 @@ setInterval(async()=>{
             if (dumpAt > 0 && !dumpAsked && Number(seconds()) >= dumpAt)
             {
                 dumpAsked = true;
-                app.debug.dumpFrames(1);
+                app.debug.dumpFrames(1).catch((/** @type {Error} */ error)=>
+                    console.log(seconds(), 'DUMP', error.message));
                 console.log(seconds(), 'DUMP asked');
             }
             else if (dumpAsked && !dumpWritten && app.debug.dumped())

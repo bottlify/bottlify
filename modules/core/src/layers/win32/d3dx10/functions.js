@@ -11,9 +11,8 @@
  * so those come from that table. What is its own is the image loaders, which
  * make a texture on the program's device through the device's own methods,
  * as D3DX itself does (`CreateTexture2D` with the levels as initial data),
- * and the shader compiler, which this build does not have: a compile is
- * refused with an error blob saying so, which is what a program that ships
- * its shaders compiled (and compiles only what its cache lacks) is told.
+ * and the effects and compiles (`effects.js`), handed to the process's
+ * d3dcompiler_43 and d3d10 as the library hands them on.
  */
 
 import { createDeviceCalls } from '../d3dx9/device.js';
@@ -23,6 +22,8 @@ import { D3DX10_DEFAULT, guestDdsPlan, planTexture } from './load.js';
 import { DIMENSION, halveInto } from './dds10.js';
 import { createComObject } from '../ole32/objects.js';
 import { createDataLoaders, publishBare } from './loaders.js';
+import { createEffectFunctions } from './effects.js';
+import { createTextureLoad } from './load-texture.js';
 import { createThreadPumps } from './pump.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { struct } from '../../../system/layout.js';
@@ -33,11 +34,15 @@ import { NO_ROOM } from '../kernel32/vfs.js';
 import { partsOf } from '../../../system/signature.js';
 
 /** @typedef {import('../common/image-work.js').Work} Work */
+/** @typedef {import('./loaders.js').FileData} FileData */
+/** @typedef {import('./loaders.js').Found} Found */
+/** @typedef {import('./loaders.js').Source} Source */
 const S_OK = 0;
 const E_FAIL = 0x80004005;
 const E_INVALIDARG = 0x80070057;
 const E_NOTIMPL = 0x80004001;
 const E_OUTOFMEMORY = 0x8007000e;
+const D3DERR_INVALIDCALL = 0x8876086c;
 /** D3DX10_ERR_INVALID_DATA. */
 const D3DX10_ERR_INVALID_DATA = 0x88760b59;
 
@@ -59,7 +64,7 @@ const DEVICE = Object.freeze({ CreateTexture1D: 72, CreateTexture2D: 73, CreateT
     IASetIndexBuffer: 13, GSSetConstantBuffers: 16, GSSetShader: 17, VSSetShaderResources: 19,
     VSSetSamplers: 20, GSSetShaderResources: 22, GSSetSamplers: 23, OMSetRenderTargets: 24,
     OMSetBlendState: 25, OMSetDepthStencilState: 26, SOSetTargets: 27, RSSetState: 29,
-    SetPredication: 21,
+    SetPredication: 21, CopySubresourceRegion: 32,
 });
 
 /** Each shader stage's constant buffers, resources, samplers and shader. */
@@ -116,8 +121,8 @@ const DDS_HEADERS = 148;
  * @property {() => any} [currentThread]
  * @property {(path: string) => Promise<{ at: number, size: number } | typeof NO_ROOM | null>}
  *     [readIntoHeap]  a file read into a heap block the caller frees (`vfs.js` readIntoHeap)
- * @property {() => Promise<number>} [compiler]
- *     Where this process's D3DCompile is (d3dcompiler_43's), or 0 for none.
+ * @property {(library: string, name: string, thread: any) => Promise<number>} [routine]
+ *     Where a library of this process has a function, loaded on the thread named; 0 for none.
  * @property {(name: string) => { run: (job: (thread: any) => Promise<void>) => void }}
  *     [serviceThread]  a thread of the program's a thread pump's stage runs on
  * @property {import('../common/image-work.js').ResourceReader} [resource]  a module's resource, by name or number, and type
@@ -132,7 +137,8 @@ const DDS_HEADERS = 148;
  *
  * @typedef {{ prefix: string, sdk: number, fileNotFound: number, device: {
  *     CreateTexture1D: number,
- *     CreateTexture2D: number, CreateTexture3D: number, CreateShaderResourceView: number } }}
+ *     CreateTexture2D: number, CreateTexture3D: number, CreateShaderResourceView: number },
+ *     resource: import('./load-texture.js').ResourceCalls }}
  *     D3dxProfile
  */
 
@@ -142,7 +148,10 @@ const D3DX10_PROFILE = Object.freeze({ prefix: 'D3DX10', sdk: D3D10_SDK_VERSION,
     fileNotFound: 0x88790002 | 0,
     device: { CreateTexture1D: DEVICE.CreateTexture1D, CreateTexture2D: DEVICE.CreateTexture2D,
         CreateTexture3D: DEVICE.CreateTexture3D,
-        CreateShaderResourceView: DEVICE.CreateShaderResourceView } });
+        CreateShaderResourceView: DEVICE.CreateShaderResourceView },
+    resource: { getDesc: 12, copy: device=>[device, DEVICE.CopySubresourceRegion],
+        map: (_, texture, index)=>[texture, 10, [index]],
+        unmap: (_, texture, index)=>[texture, 11, [index]] } });
 
 /**
  * The library's own functions, with D3DX 9's mathematics laid under them by
@@ -361,7 +370,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 plan.dimension === DIMENSION.TEXTURE3D ? profile.device.CreateTexture3D
                     : plan.dimension === DIMENSION.TEXTURE1D ? profile.device.CreateTexture1D
                         : profile.device.CreateTexture2D,
-                [block, block + descBytes, out]);
+                [block, subresources.length === 0 ? 0 : block + descBytes, out]);
         }
         finally
         {
@@ -386,10 +395,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      * Where a call's file comes from, as D3DX's loaders take it: an argument
      * the loader cannot be made of is answered at once (`early`, pHResult
      * left as it is), a file the loader then fails to read is answered as
-     * the load's result (`hr`, pHResult written too).
-     *
-     * @typedef {{ at: number, size: number, borrowed?: true } | { bytes: Uint8Array }} FileData
-     * @typedef {FileData | { early: number } | { hr: number }} Found
+     * the load's result (`hr`, pHResult written too): `Found`.
      */
 
     /** @param {number} data @param {number} size @returns {Found} */
@@ -429,14 +435,6 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         const file = bytes=>bytes ? { bytes } : { early: D3DX10_ERR_INVALID_DATA };
         return data && 'then' in data ? data.then(file) : file(data);
     };
-
-    /**
-     * Where a call's file is, for a loader object a thread pump is handed:
-     * the loader's creating function and its arguments.
-     *
-     * @typedef {{ kind: 'Memory', args: number[] } | { kind: 'File' | 'Resource',
-     *     wide: boolean, args: number[] }} Source
-     */
 
     /** @type {Record<string, any>} */
     const loaders = createDataLoaders(host, { prefix, fileNotFound: profile.fileNotFound,
@@ -935,7 +933,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
     const compile = async(args, thread = host.currentThread?.())=>{
         const [data, size, file, defines, include, entryAt, profileAt, flags1, flags2, ,
             shaderOut, errorsOut, hrAt] = args.map(wholeAddress);
-        const compiler = host.callGuest ? await host.compiler?.() ?? 0 : 0;
+        const compiler = host.callGuest
+            ? await host.routine?.('d3dcompiler_43.dll', 'D3DCompile', thread) ?? 0 : 0;
         if (compiler !== 0 && host.callGuest)
         {
             const hr = await host.callGuest({ entry: compiler,
@@ -961,9 +960,14 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         return answer(hrAt, E_FAIL);
     };
 
+    const loadTexture = createTextureLoad(host, { method, calls: profile.resource,
+        create: (device, plan, out, thread)=>create(device, plan, out, thread) });
+
     return {
         ...loaders,
         ...createThreadPumps(host, prefix),
+        ...createEffectFunctions(host, { prefix, version, method, found, releaseFile, pumped,
+            answer, giveBlob, fileInclude }),
         [`${prefix}CheckVersion`]: {
             sig: 'BOOL D3DX10CheckVersion(UINT D3DSdkVersion, UINT D3DX10SdkVersion)',
             /** @param {number[]} args */
@@ -979,7 +983,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                     + 'ID3D10Resource **ppTexture, HRESULT *pHResult)',
                 handler: loader(api, view,
                     ([device, data, size, info, pump, out, hr])=>({ device,
-                        source: { kind: 'Memory', args: [data, size] }, info, pump, out, hr })) }];
+                        source: { kind: 'Memory', wide: false, args: [data, size] },
+                        info, pump, out, hr })) }];
         })),
         ...Object.fromEntries([false, true].flatMap(wide=>[false, true].map(view=>{
             const api = `${prefix}Create${view ? 'ShaderResourceView' : 'Texture'}FromFile`
@@ -1010,7 +1015,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             /** @param {number[]} args */
             handler: ([data, size, pump, infoAt, hr])=>imageInfo(
                 `${prefix}GetImageInfoFromMemory`,
-                { kind: 'Memory', args: [wholeAddress(data), size >>> 0] }, wholeAddress(pump),
+                { kind: 'Memory', wide: false, args: [wholeAddress(data), size >>> 0] },
+                wholeAddress(pump),
                 wholeAddress(infoAt), wholeAddress(hr)),
         },
         ...Object.fromEntries([false, true].map(wide=>{
@@ -1195,6 +1201,19 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                     'the texture\'s levels are kept as loaded, not filtered again');
                 return S_OK;
             },
+        },
+        [`${prefix}LoadTextureFromTexture`]: prefix === 'D3DX11' ? {
+            sig: 'HRESULT D3DX11LoadTextureFromTexture(ID3D11DeviceContext *pContext, '
+                + 'ID3D11Resource *pSrcTexture, D3DX11_TEXTURE_LOAD_INFO *pLoadInfo, '
+                + 'ID3D11Resource *pDstTexture)',
+            handler: (/** @type {number[]} */ [context, source, info, target])=>(context === 0
+                ? D3DERR_INVALIDCALL
+                : loadTexture('D3DX11LoadTextureFromTexture', context, source, info, target)),
+        } : {
+            sig: 'HRESULT D3DX10LoadTextureFromTexture(ID3D10Resource *pSrcTexture, '
+                + 'D3DX10_TEXTURE_LOAD_INFO *pLoadInfo, ID3D10Resource *pDstTexture)',
+            handler: (/** @type {number[]} */ [source, info, target])=>
+                loadTexture('D3DX10LoadTextureFromTexture', 0, source, info, target),
         },
         /**
          * Refused; the texture's bytes are the GPU's and no read-back is made for it.

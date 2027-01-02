@@ -12,7 +12,7 @@
 
 import { putRow } from './formats.js';
 import { JPEG_WRITER_32, JPEG_WRITER_64 } from './jpeg-rust/jpeg.bytes.js';
-import { inStrips, linkedOnce } from './strips.js';
+import { inStrips, linkedOnce, measured } from './strips.js';
 
 /** @typedef {import('./encode.js').Encodable} Encodable */
 /** @typedef {import('./encode.js').Encoding} Encoding */
@@ -175,15 +175,5 @@ export function jpegEncoding(image, run, { quality = QUALITY, sampling = HALVED 
         }
         give(strip.subarray(0, writer.finish(at)));
     });
-    // No bound worth the name is known before: the longest codes would be ten bytes a point.
-    let bytes = 0;
-    data(strip=>{
-        bytes += strip.length;
-    });
-    return { size: head.length + bytes + END.length, write: put=>{
-        const pass = (/** @type {Uint8Array} */ piece)=>put(piece.length, part=>part.set(piece));
-        pass(head);
-        data(pass);
-        pass(END);
-    } };
+    return measured([head], data, [END]);
 }

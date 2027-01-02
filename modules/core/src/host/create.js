@@ -36,6 +36,7 @@ import { timerAt } from '@bottlify/cellar/advanced';
 import { createRemoteApp } from './remote.js';
 import { engineName, engineOver } from './engine-life.js';
 import { openPageGraphics } from './page-graphics.js';
+import { NOT_CARRIED } from '../process/http-module.js';
 
 /** @typedef {ReturnType<typeof openPageGraphics>} PageGraphics */
 
@@ -322,6 +323,10 @@ export async function createApp(options){
     // `on`: events the engine tells while it starts, subscribed before it does.
     const { host, canvas, container, transfer, workerUrl, on, ...start } = options;
     const mode = host ?? (typeof Worker === 'function' ? 'worker' : 'thread');
+    if (mode === 'worker' && typeof start.win32?.http === 'function')
+    {
+        throw new Error(NOT_CARRIED);
+    }
     const viewport = canvas ?? (container
         ? container.appendChild(container.ownerDocument.createElement('canvas'))
         : null);

@@ -9,8 +9,8 @@
  * or `d3dx11_43.dll`. It is D3DX 10's library over the other device
  * (`../d3dx10/functions.js` with D3DX11_PROFILE): the image loaders make their
  * textures through ID3D11Device's own creates, the compiles go to D3DCompile,
- * the data loaders are the same. What takes an ID3D11DeviceContext -- the
- * texture filter, saving, copying one texture into another -- takes it first,
+ * the data loaders are the same. What takes an ID3D11DeviceContext - the
+ * texture filter, saving, loading one texture into another - takes it first,
  * where D3DX 10's took none.
  */
 
@@ -32,19 +32,26 @@ export const D3DX11_PROFILE = Object.freeze({ prefix: 'D3DX11', sdk: D3D11_SDK_V
     // D3D11_ERROR_FILE_NOT_FOUND.
     fileNotFound: 0x887c0002 | 0,
     device: { CreateTexture1D: 4, CreateTexture2D: 5, CreateTexture3D: 6,
-        CreateShaderResourceView: 7 } });
+        CreateShaderResourceView: 7 },
+    resource: { getDesc: 10, copy: context=>[context, 46],
+        map: (context, texture, index)=>[context, 14, [texture, index]],
+        unmap: (context, texture, index)=>[context, 15, [texture, index]] } });
 
 /** What D3DX 11 exports, as the library does (d3dx11_43.spec). */
 const EXPORTS = new Set(['CheckVersion', 'CompileFromFileA', 'CompileFromFileW',
     'CompileFromMemory', 'CreateAsyncFileLoaderA', 'CreateAsyncFileLoaderW',
     'CreateAsyncMemoryLoader', 'CreateAsyncResourceLoaderA', 'CreateAsyncResourceLoaderW',
+    'CreateAsyncShaderPreprocessProcessor', 'PreprocessShaderFromFileA',
+    'PreprocessShaderFromFileW', 'PreprocessShaderFromMemory', 'PreprocessShaderFromResourceA',
+    'PreprocessShaderFromResourceW',
     'CreateThreadPump',
     'CreateShaderResourceViewFromFileA', 'CreateShaderResourceViewFromFileW',
     'CreateShaderResourceViewFromMemory', 'CreateShaderResourceViewFromResourceA',
     'CreateShaderResourceViewFromResourceW', 'CreateTextureFromFileA', 'CreateTextureFromFileW',
     'CreateTextureFromMemory', 'CreateTextureFromResourceA', 'CreateTextureFromResourceW',
     'GetImageInfoFromFileA', 'GetImageInfoFromFileW', 'GetImageInfoFromMemory',
-    'GetImageInfoFromResourceA', 'GetImageInfoFromResourceW'].map(name=>`D3DX11${name}`));
+    'GetImageInfoFromResourceA', 'GetImageInfoFromResourceW',
+    'LoadTextureFromTexture'].map(name=>`D3DX11${name}`));
 
 /**
  * @param {import('../d3dx10/functions.js').D3dx10Host} host
@@ -89,10 +96,6 @@ export function createD3dx11Functions(host, version){
                 + 'ID3D11Resource *pSrcTexture, D3DX11_IMAGE_FILE_FORMAT DestFormat, '
                 + 'LPD3D10BLOB *ppDestBuf, UINT Flags)',
             'saving a Direct3D 11 texture to memory is not implemented'],
-            ['HRESULT D3DX11LoadTextureFromTexture(ID3D11DeviceContext *pContext, '
-                + 'ID3D11Resource *pSrcTexture, D3DX11_TEXTURE_LOAD_INFO *pLoadInfo, '
-                + 'ID3D11Resource *pDstTexture)',
-            'copying one Direct3D 11 texture into another is not implemented'],
         ].map(([sig, why])=>[partsOf(sig).name, refused(sig, `refused: ${why}`)])),
     };
 }

@@ -257,9 +257,10 @@ const hasCookie = headers=>Object.keys(headers).some(name=>name.toLowerCase() ==
 export function createHttpExchange(host, library){
     const { guest } = host;
     const andThen = afterWait(host);
-    /** @param {(error: number, reply: null) => any} done */
-    const lost = done=>{
-        host.divergence?.(library, 'HTTP transport failed to deliver the request', 'loss');
+    /** @param {(error: number, reply: null) => any} done @param {any} why */
+    const lost = (done, why)=>{
+        host.divergence?.(library, `HTTP transport failed to deliver the request: ${
+            why?.message ?? why}`, 'loss');
         return done(ERROR_HTTP_CANNOT_CONNECT, null);
     };
     /** What goes out, the jar's cookies with it unless it carries its own.
@@ -298,7 +299,7 @@ export function createHttpExchange(host, library){
             return done(0, { status: response.status >>> 0,
                 statusText: response.statusText ?? '', headers: received,
                 body: response.body ?? new Uint8Array(0) });
-        }, ()=>lost(done)); // cold: a request
+        }, e=>lost(done, e)); // cold: a request
         settled && void Promise.allSettled([delivery, answer]).then(settled);
         return answer;
     };
@@ -323,9 +324,9 @@ export function createHttpExchange(host, library){
             {
                 delivery = host.request(withCookies(sending, how.cookies));
             }
-            catch {
+            catch (e){
                 how.settled?.();
-                return lost(done);
+                return lost(done, e);
             }
             return arriving(delivery, sending.url, how, done);
         },

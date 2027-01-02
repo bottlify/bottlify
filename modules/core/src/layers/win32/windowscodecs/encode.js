@@ -24,12 +24,16 @@ import { writeRecords } from '../../../system/records.js';
  */
 /**
  * What is said of a picture that is not plain blue, green and red: `grey` for one channel and no
- * palette; `order`, where each byte PNG writes of a pixel lies in it; `masks`, a 16-bit BMP's
- * channels, 5-5-5 without; `dpi`, said in the file where neither is zero.
+ * palette, `associated` for alpha that is in the colours, `inks` for cyan, magenta, yellow and
+ * black; `order`, where in a pixel each byte a file has of it lies.
  *
- * @typedef {{ grey?: boolean, order?: readonly number[],
- *     masks?: readonly [number, number, number], dpi?: readonly [number, number] }} Told
+ * @typedef {{ grey?: boolean, associated?: boolean, inks?: boolean,
+ *     order?: readonly number[] }} Lying
  */
+/** `masks`, a 16-bit BMP's channels, 5-5-5 without, and `colours`, how many its table has, as many
+ * as its depth without; `dpi`, said in the file where neither is zero.
+ * @typedef {Lying & { masks?: readonly [number, number, number], colours?: number,
+ *     dpi?: readonly [number, number] }} Told */
 
 /**
  * Each piece is filled synchronously in its final file or in port scratch
@@ -76,9 +80,9 @@ export const encodeBmp = image=>encodedFile(bmpEncoding(image));
  * A BMP file with bottom-up rows padded to four bytes.
  * @param {Encodable} image @returns {Encoding}
  */
-export function bmpEncoding({ width, height, bpp, rows, palette, masks, dpi }){
+export function bmpEncoding({ width, height, bpp, rows, palette, masks, dpi, colours: most }){
     const stride = Math.ceil(width * bpp / 32) * 4;
-    const colours = bpp <= 8 ? 1 << bpp : 0;
+    const colours = bpp <= 8 ? most ?? 1 << bpp : 0;
     const offset = 14 + 40 + colours * 4 + (masks ? 12 : 0);
     const [across, down] = perMetre(dpi) ?? [3780, 3780];
     const size = offset + stride * height;
@@ -99,6 +103,7 @@ export function bmpEncoding({ width, height, bpp, rows, palette, masks, dpi }){
             view.setInt32(38, across, true);
             view.setInt32(42, down, true);
             view.setUint32(46, colours, true);
+            view.setUint32(50, most ?? 0, true);
             for (let i = 0; i < colours; i++)
             {
                 view.setUint32(54 + i * 4, (palette[i] ?? 0) & 0xffffff, true);

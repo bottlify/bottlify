@@ -257,12 +257,14 @@ and scales bitmaps for the program, .NET's WPF among them.
   of another compression, only the images before it are frames, which is said once. DDS and JPEG XR
   are refused (`WINCODEC_ERR_COMPONENTNOTFOUND`). A decoder reads its whole stream and decodes every frame
   when it is initialized.
-- Encoders: BMP, PNG and JPEG, one frame each, with the resolution and the palette a program sets
-  (`roadmap/decisions.md` A263). A PNG is never interlaced, and its filter is ours to choose. A BMP
-  has no V5 header, so it keeps no alpha. A JPEG is baseline, grey or 24 bits, at the quality and
-  sampling asked; its other options (a turn, tables of the program's own, no APP0) are not done.
-  Each is said once as a divergence. The file is written when the frame is committed.
-- No GIF, TIFF, JPEG XR or DDS encoder, no metadata (query readers and writers, metadata
+- Encoders: BMP, PNG, JPEG, GIF and TIFF (`roadmap/decisions.md` A263), with the resolution and
+  the palette a program sets; a GIF and a TIFF have as many frames as it makes. A PNG is never
+  interlaced, and its filter is ours to choose. A BMP has no V5 header, so it keeps no alpha. A JPEG
+  is baseline, grey or 24 bits, at the quality and sampling asked; its other options (a turn, tables
+  of the program's own, no APP0) are not done. A GIF is 8 bits by a palette the program gives, with
+  no delay and no colour seen through (those are metadata). A TIFF is LZW or not compressed. What is
+  not done of an option is said once as a divergence. A frame is written when it is committed.
+- No JPEG XR or DDS encoder, no metadata (query readers and writers, metadata
   blocks, fast metadata encoders), no colour transforms and no embedded ICC profiles: refused, and
   said once as a divergence.
 - The scaler's linear, cubic and Fant modes all average the source area under each pixel;

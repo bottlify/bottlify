@@ -4176,33 +4176,42 @@ export function createWin32Module(){
                     return entry ? { address: base + entry.rva, size: entry.size } : null;
                 },
             };
-            /** @type {Promise<number> | null} */
-            let d3dCompile = null;
+            /** @type {Map<string, Promise<number>>} */
+            const routines = new Map();
             /**
-             * D3DX 10's compiles go to D3DCompile, as the library's own
-             * go to d3dcompiler_43: found the way a program finds it,
-             * once, on the thread that first asks.
+             * D3DX 10's compiles go to D3DCompile and its effects to Direct3D 10, as the library's
+             * own go to d3dcompiler_43 and d3d10: each found the way a program finds it, once, on
+             * the thread that first asks.
+             *
+             * @param {string} library @param {string} name @param {any} thread
              */
-            const compiler = ()=>(d3dCompile ??= (async()=>{
+            const libraryRoutine = (library, name, thread)=>{
+                const key = `${library}!${name}`;
+                const known = routines.get(key) ?? findRoutine(library, name, thread);
+                routines.set(key, known);
+                return known;
+            };
+            /** @param {string} library @param {string} name @param {any} thread */
+            const findRoutine = async(library, name, thread)=>{
                 const kernel32 = libraries['KERNEL32.dll'];
-                const as = asCaller(bridge);
-                const name = heap.allocate(32);
-                const routine = heap.allocate(16);
-                guest.writeAnsi(name, 'd3dcompiler_43.dll');
-                guest.writeAnsi(routine, 'D3DCompile');
+                const as = (/** @type {() => any} */ step)=>(thread
+                    ? bridge.answering(thread, step) : step());
+                const text = heap.allocate(library.length + name.length + 2);
+                const wanted = text + library.length + 1;
+                guest.writeAnsi(text, library);
+                guest.writeAnsi(wanted, name);
                 try
                 {
-                    const module = (await kernel32.LoadLibraryA.handler([name])) >>> 0;
+                    const module = (await as(()=>kernel32.LoadLibraryA.handler([text]))) >>> 0;
                     return module === 0 ? 0
                         : (await as(
-                            ()=>kernel32.GetProcAddress.handler([module, routine]))) >>> 0;
+                            ()=>kernel32.GetProcAddress.handler([module, wanted]))) >>> 0;
                 }
                 finally
                 {
-                    heap.free(name);
-                    heap.free(routine);
+                    heap.free(text);
                 }
-            })());
+            };
             /** D3DX 9's functions by the version whose objects they make. @type {Map<number, any>} */
             const d3dx9Tables = new Map();
             /** @param {any} code @param {number} [version] */
@@ -4220,9 +4229,10 @@ export function createWin32Module(){
                 ...D3DX10_VERSIONS.map(version=>[`d3dx10_${version}.dll`, (/** @type {any} */ code)=>
                     ({ ...Object.fromEntries(Object.entries(d3dx9Of(code))
                         .filter(([name])=>D3DX10_SHARED.test(name))),
-                    ...code.createD3dx10Functions({ ...d3dxHost, compiler }, version) })]),
+                    ...code.createD3dx10Functions({ ...d3dxHost, routine: libraryRoutine },
+                        version) })]),
                 ...D3DX11_VERSIONS.map(version=>[`d3dx11_${version}.dll`, (/** @type {any} */ code)=>
-                    code.createD3dx11Functions({ ...d3dxHost, compiler }, version)]),
+                    code.createD3dx11Functions({ ...d3dxHost, routine: libraryRoutine }, version)]),
             ]);
             defineAll({
                 'KERNEL32.dll': ()=>({

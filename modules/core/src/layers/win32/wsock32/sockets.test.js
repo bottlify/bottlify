@@ -24,10 +24,11 @@ import {
 } from './constants.js';
 import { DEFAULT_SOCKET_BUFFER } from './sockets.js';
 import { liesIn } from '../../../system/buffer-now.js';
+import { utf8 } from '../../../system/text.js';
 
 const PORT = 6112;
 const bytes = (/** @type {string} */ text)=>new TextEncoder().encode(text);
-const text = (/** @type {Uint8Array} */ raw)=>new TextDecoder().decode(raw);
+const text = (/** @type {Uint8Array} */ raw)=>utf8.decode(raw);
 
 /** A registry over its own address space, and a helper that makes sockets in it. */
 function fixture(){

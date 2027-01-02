@@ -60,6 +60,7 @@
     "cdp:table": "node tools/gates/gpu-table-gate.mjs",
     "cdp:kinds": "node tools/gates/d3d9-shader-kinds.mjs",
     "cdp:d3d10": "node tools/gates/d3d10-core-gate.mjs",
+    "cdp:http": "node tools/gates/http-gate.mjs",
     "cdp:past": "node tools/gates/past-run-gate.mjs",
     "cdp:fixed": "node tools/gates/fixed-image-gate.mjs",
     "cdp:modules": "node tools/gates/wasm-modules-gate.mjs",

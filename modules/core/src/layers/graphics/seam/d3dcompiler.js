@@ -227,7 +227,7 @@ export function createCompilerSeam(deps){
      * @param {string} api
      * @param {{ data: number, size: number, name: number, defines: number, include: number,
      *     entry: number, target: number, flags: number, effectFlags: number,
-     *     codeOut: number, errorsOut: number }} call
+     *     codeOut: number, errorsOut: number, emptyGlobals?: boolean }} call
      * @returns {Promise<number>}
      */
     const compileWork = async(api, call)=>{
@@ -247,7 +247,8 @@ export function createCompilerSeam(deps){
         if (isEffectProfile(profile))
         {
             result = await compileEffect(text, { profile, flags: call.flags,
-                effectFlags: call.effectFlags, defines, include, source });
+                effectFlags: call.effectFlags, defines, include, source,
+                dropEmptyGlobals: !call.emptyGlobals });
         }
         else if (isProfile4(profile))
         {
@@ -504,7 +505,8 @@ export function createCompilerSeam(deps){
             try
             {
                 return await compileWork('D3D10CompileEffectFromMemory', { data, size, name,
-                    defines, include, entry: 0, target, flags, effectFlags, codeOut, errorsOut });
+                    defines, include, entry: 0, target, flags, effectFlags, codeOut, errorsOut,
+                    emptyGlobals: true });
             }
             finally
             {

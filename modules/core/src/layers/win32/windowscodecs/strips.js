@@ -57,3 +57,25 @@ export function inStrips(run, room, make){
         }
     };
 }
+
+/**
+ * A file, or a part of one, whose data's size is said in it or cannot be bounded: the data is made
+ * twice, for its size and then to be written.
+ *
+ * @param {Uint8Array[]} before @param {(give: (strip: Uint8Array) => void) => void} data
+ * @param {Uint8Array[]} after
+ * @returns {import('./encode.js').Encoding}
+ */
+export function measured(before, data, after){
+    let size = [...before, ...after].reduce((sum, { length })=>sum + length, 0);
+    data(strip=>{
+        size += strip.length;
+    });
+    return { size, write: put=>{
+        const pass = (/** @type {Uint8Array} */ bytes)=>
+            bytes.length > 0 && put(bytes.length, part=>part.set(bytes));
+        before.forEach(pass);
+        data(pass);
+        after.forEach(pass);
+    } };
+}

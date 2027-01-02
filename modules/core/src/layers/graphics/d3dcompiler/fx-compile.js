@@ -18,10 +18,11 @@
  *
  * What comes out is a container with one FX10 chunk, laid out as `graphics/d3d10/effect.js`
  * reads it and as fxc writes it: nineteen dwords of counts, an unstructured block of names,
- * types, default values, strings and shaders, then the constant buffers ($Globals always
- * first), the object variables and the techniques. A state or an index computed when the
- * effect runs (fxc writes expression code for those), a geometry shader, stream output, a
- * variable an effect pool shares and fx_5_0 are refused with a message.
+ * types, default values, strings and shaders, then the constant buffers ($Globals first; left
+ * out empty by the compilers from version 40 on), the object variables and the techniques. A
+ * state or an index computed when the effect runs (fxc writes expression code for those), a
+ * geometry shader, stream output, a variable an effect pool shares and fx_5_0 are refused with
+ * a message.
  */
 
 import { preprocessTracked } from '../../win32/d3dx9/preprocess.js';
@@ -204,6 +205,7 @@ class EffectError extends Error {
  * @property {[string, string][]} [defines]
  * @property {import('../../win32/d3dx9/preprocess.js').PreprocessOptions['include']} [include]
  * @property {string} [source]
+ * @property {boolean} [dropEmptyGlobals]  as D3DCompile from version 40 on
  */
 
 /**
@@ -1005,6 +1007,10 @@ async function build(text, origins, version, options, messages){
         return failed();
     }
 
+    if (options.dropEmptyGlobals && buffers[0].variables.length === 0)
+    {
+        buffers.shift();
+    }
     const bytes = writeEffect({ version, buffers, objects, techniques, module });
     return { ok: true, bytes, messages: messages.map(m=>`${m}\n`).join('') };
 
@@ -1536,7 +1542,7 @@ function writeEffect(effect){
     };
 
     // The first name of the block: a name at offset zero is a name, as fxc writes it.
-    internString(effect.buffers[0].name);
+    internString(effect.buffers[0]?.name ?? '');
     let numericVariables = 0;
     for (const buffer of effect.buffers)
     {

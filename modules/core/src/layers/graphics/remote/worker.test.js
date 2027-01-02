@@ -1575,6 +1575,7 @@ test('a validation error of the worker\'s GPU is sent on, once and then every 25
 
 test('a frozen frame reports its lines on the run link without its GPU texture', async()=>{
     const { scope, linking } = await openedWorker();
+    linking.handlers.graphics.rust(false);
     const debug = liveDumpOf(linking.bridge);
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
@@ -1590,7 +1591,7 @@ test('a frozen frame reports its lines on the run link without its GPU texture',
         await out.device.Present();
         await out.device.idle();
         await settle();
-        assert.equal(debug.freeze(true), true);
+        assert.equal(await debug.freeze(true), true);
         await settle();
         const frozen = debug.dumped();
         assert.ok(frozen, 'the frozen frame answered');
@@ -1599,7 +1600,7 @@ test('a frozen frame reports its lines on the run link without its GPU texture',
     }
     finally
     {
-        debug.freeze(false);
+        await debug.freeze(false);
         await settle();
         sender.close();
         await linking.close();
@@ -2192,13 +2193,14 @@ test('debug calls and deferred events use the run link without message listeners
     const changes = [];
     const debug = liveDumpOf(linking.bridge, { pause: ()=>{ changes.push('pause'); },
         resume: ()=>{ changes.push('resume'); }, paused: ()=>false });
-    assert.equal(debug.dumpFrames(2), 2);
+    await assert.rejects(debug.dumpFrames(2), /dumpFrames: .* draws in Rust/);
+    linking.handlers.graphics.rust(false);
+    assert.equal(await debug.dumpFrames(2), 2);
     assert.deepEqual((await debug.devices()).devices, []);
     assert.deepEqual(await Promise.all([debug.shader('vs1'), debug.shader('ps2')]), [null, null]);
     assert.deepEqual(await debug.captured(), { counts: null });
-    await assert.rejects(debug.pick(), /no frame has been shown/);
-    assert.deepEqual(changes, ['pause', 'resume']);
-    assert.equal(debug.snapshot('t7'), 't7');
+    assert.deepEqual(changes, []);
+    assert.equal(await debug.snapshot('t7'), 't7');
     const { parent } = await linking.run;
     const data = new Uint8Array(512 * 512).fill(9);
     parent.tell('debug', 'snapped', ['t7', { width: 512, height: 512, format: 'r8unorm',

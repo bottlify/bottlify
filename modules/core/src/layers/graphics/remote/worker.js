@@ -103,6 +103,7 @@ import { trackDevice } from '../webgpu/ledger.js';
 import { countWork } from '../webgpu/internal/gpu-work.js';
 import { divideDraws } from './divide-draws.js';
 import { latePipelines } from '../webgpu/late-pipelines.js';
+import { pickDraws } from './pick-draws.js';
 import { readyPipelines } from '../webgpu/ready-pipelines.js';
 import { recode } from '../../../system/recode.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
@@ -152,6 +153,10 @@ const inTime = (what, work)=>new Promise(done=>{ // cold: as a run ends
 });
 
 /** What of the cache is the next run's too. */
+/** The page's switches that the renderers in JavaScript alone read. */
+const SCRIPTED = Object.freeze(['dumpFrames', 'dumpDigits', 'snapshot', 'freeze', 'shader',
+    'maxDraws', 'skipTexture', 'skipShader', 'stageLimit', 'textureStats', 'srgb', 'occlusion',
+    'bufferLocks']);
 const KEPT = Object.freeze({ disk: /** @type {const} */ ('kept') });
 /** A body of the cache that went cold is waited for. */
 const WAITED = Object.freeze({ wait: true });
@@ -311,6 +316,9 @@ export function serveGraphics(scope, deps){
     /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
      * @type {ReturnType<typeof divideDraws> | null} */
     let divide = null;
+    /** Takes a frame apart for `app.debug.pick`, once there is a device.
+     * @type {ReturnType<typeof pickDraws> | null} */
+    let picker = null;
     /** What the run asked to have drawn in Rust, if it said.
      * @type {import('./apis.js').RustAsked | undefined} */
     let rust;
@@ -479,8 +487,6 @@ export function serveGraphics(scope, deps){
         replayLast: undefined,
         /** @type {(() => { lines: string[], sceneDraws: number }) | undefined} */
         shownDraws: undefined,
-        /** @type {((x?: number, y?: number, tolerance?: number, depth?: number) => Promise<any>) | undefined} */
-        pick: undefined,
         /** @type {((id: string) => any) | undefined} a drawn shader's bytecode and translations */
         shaderText: undefined,
         /** A texture to read off the GPU at the next frame's end (`app.debug.snapshot`). */
@@ -971,6 +977,7 @@ export function serveGraphics(scope, deps){
             tellDisplay('late', [`commands that waited for a pipeline failed: ${why}`]) });
         beginReady();
         divide = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? divideDraws(device) : null;
+        picker = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? pickDraws(device) : null;
         const unwatched = watchDevice(device, name=>{
             for (let k = 0; k < watches.length; k++)
             {
@@ -1005,6 +1012,7 @@ export function serveGraphics(scope, deps){
             presentTo: (/** @type {any} */ frame)=>{
                 // Given up in the frame shown, it is held again as soon as there is room.
                 reserve.keep();
+                picker?.presented(frame.surface);
                 (late?.behind() ? presentLater : present)(device, frame);
             },
             // To every thread that draws here: any of them may be what stands.
@@ -1627,6 +1635,13 @@ export function serveGraphics(scope, deps){
         },
         /** @param {any} data */
         async debug(data){
+            // cold: a person asks.
+            const unread = rust === false ? undefined : SCRIPTED.find(name=>name in data);
+            if (unread)
+            {
+                throw new Error(`${unread}: read by the renderers in JavaScript alone, and this run`
+                    + ' draws in Rust: app.debug.pick(x, y) says which draws painted a pixel');
+            }
             if ('dumpFrames' in data)
             {
                 liveDump.dumpFrames = Math.max(0, Math.floor(Number(data.dumpFrames) || 0));
@@ -1699,18 +1714,12 @@ export function serveGraphics(scope, deps){
             }
             if (data.pick)
             {
-                // The run has paused its processes. Play every published batch
-                // and let pending presents finish before reading the frame.
-                for (const receiver of receivers.keys())
+                if (picker === null)
                 {
-                    await receiver.playedThrough();
+                    throw new Error('pick: a build for diagnostics alone takes a frame apart'
+                        + ' (BOTTLIFY_DIAGNOSTICS=1 npm run build), once its device is open');
                 }
-                if (!liveDump.pick)
-                {
-                    throw new Error('pick: no frame has been shown');
-                }
-                const { x, y, tolerance, depth } = data.pick;
-                return liveDump.pick(x, y, tolerance, depth);
+                return picker.pick(data.pick.x, data.pick.y);
             }
             if (data.pipelines === true)
             {

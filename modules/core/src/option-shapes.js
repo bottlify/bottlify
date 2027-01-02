@@ -85,7 +85,7 @@ const SHAPE = {
     graphicsApi: '"directx10"|"directx11"|"directx7"|"directx8"|"directx9"|"opengl"',
     win32: ['object', {
         network: '*',
-        http: 'function',
+        http: 'function|object',
         trustedRoots: 'array',
         handleWords: 'boolean',
         userWords: 'array|boolean',

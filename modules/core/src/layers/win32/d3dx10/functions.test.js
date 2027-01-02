@@ -401,7 +401,7 @@ test('a compile from a file asks the process\'s D3DCompile on the thread that ca
         let inHandler = false;
         /** @type {any[]} */
         const asked = [];
-        const fns = createD3dx10Functions({ ...host, compiler: async()=>0x7000,
+        const fns = createD3dx10Functions({ ...host, routine: async()=>0x7000,
             currentThread: ()=>(inHandler ? caller : undefined),
             readIntoHeap: async()=>({ at: 0x2000, size: 4 }),
             callGuest: async call=>{
@@ -432,7 +432,7 @@ test('D3DX10CompileFromMemory hands its compile to the process\'s D3DCompile', a
     const { host, view } = machine();
     /** @type {{ entry: number, args: number[] }[]} */
     const called = [];
-    const fns = createD3dx10Functions({ ...host, compiler: async()=>0x7000,
+    const fns = createD3dx10Functions({ ...host, routine: async()=>0x7000,
         callGuest: async(/** @type {any} */ { entry, args })=>{
             called.push({ entry, args });
             return 0;

@@ -67,7 +67,7 @@ const ROOM = Object.freeze({ name: 'gl' });
 const wrongAt = byte=>(byte < 0 ? '' : `wrong at byte ${byte}`);
 const NO_NAMES = Object.freeze([0]);
 /** A context's state past the module's own constants and the stack, which grows down from it. */
-export const STATE_AT = 192 * KB;
+export const STATE_AT = 208 * KB;
 /** The stack a shader is walked in (shader-language/mod.rs STACK). */
 const SHADER_STACK = 1024 * KB;
 /** @type {any} */
@@ -1330,10 +1330,9 @@ export function createRustRoot(given, module, createDevice, local){
             framebufferTexture: plain(wasm.attach_image),
             glRenderbufferStorageMultisample: plain(wasm.render_storage),
             /** @param {any} buffer @param {any} index @param {any} values @param {string} kind */
-            clearBuffer(buffer, index, values, kind){
-                wasm.clear_output(state, buffer, index, kind === 'float' ? 0
-                    : kind === 'int' ? 1 : 2, values[0], values[1], values[2], values[3]);
-            },
+            clearBuffer: (buffer, index, values, kind)=>void wasm.clear_output(state, buffer, index,
+                kind === 'float' ? 0 : kind === 'int' ? 1 : 2,
+                values[0], values[1], values[2], values[3]),
             glBlitFramebuffer: plain(wasm.blit_frame),
             glGenerateMipmap: (/** @type {any} */ target)=>
                 void (wasm.mipmap(state, target, false) || leftOut('glGenerateMipmap')),
@@ -1378,9 +1377,8 @@ export function createRustRoot(given, module, createDevice, local){
                 }
             },
             /** @param {any} target @param {any} key */
-            glGetProgramivARB(target, key){
-                return wasm.program_info(state, target, key) ? info : null;
-            },
+            glGetProgramivARB: (target, key)=>
+                wasm.program_info(state, target, key) ? info : null,
             /** @param {any} target @param {any} key */
             glGetProgramStringARB(target, key){
                 if (!wasm.program_info(state, target, key, true))
@@ -1648,9 +1646,8 @@ export function createRustRoot(given, module, createDevice, local){
             glGetFramebufferAttachmentParameteriv: plain(wasm.attachment_query, reply),
             glGetRenderbufferParameteriv: plain(wasm.render_query, reply),
             /** @param {any} name @param {any} index */
-            glGetStringi(name, index){
-                return wasm.string_query(state, name, index, true) ? extensions[index] : null;
-            },
+            glGetStringi: (name, index)=>
+                wasm.string_query(state, name, index, true) ? extensions[index] : null,
             /** @param {any} name */
             glGetString(name){
                 if (!wasm.string_query(state, name, 0, false))
