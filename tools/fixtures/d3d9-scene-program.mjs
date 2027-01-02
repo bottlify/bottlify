@@ -68,7 +68,9 @@ const [DISCARD, NO_OVERWRITE] = [0x2000, 0x1000];
 const [ARGB, INDEX16, RENDER_TARGET] = [21, 101, 1];
 const [MIN_FILTER, MAG_FILTER, MIP_FILTER, LOD_BIAS] = [6, 5, 7, 8];
 const [SOURCE_BLEND, TARGET_BLEND, ALPHA_BLEND, STENCIL, STENCIL_REFERENCE, SCISSOR_TEST,
-    BLEND_FACTOR] = [19, 20, 27, 52, 57, 174, 193];
+    BLEND_FACTOR, SLOPE_BIAS, DEPTH_BIAS] = [19, 20, 27, 52, 57, 174, 193, 175, 195];
+/** `FORMAT` as a vertex declaration. */
+const DECLARATION = [0, 2, 12 << 16, 1 | 5 << 16, 0xff, 17];
 /** D3DBLEND_BLENDFACTOR; its inverse is the next. */
 const BY_FACTOR = 14;
 const OCCLUSION = 9;
@@ -83,18 +85,20 @@ const materialShader = k=>[PIXEL_SHADER[0], 0x05000051, 0xa00f0001, floatBits(k)
 /**
  * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
  *     kinds?: number, textures?: number, materials?: number,
- *     dynamics?: number, unseen?: number, streamed?: number }} [shape]
+ *     dynamics?: number, unseen?: number, streamed?: number, decals?: boolean }} [shape]
  *     `draws` a pass, by the whole `kinds`: the quads the dynamic buffer holds too; `materials`,
  *     how many pixel shaders the draws go round; `dynamics`, how many dynamic buffers their
  *     moving vertices lie in; `unseen`, textures written and never drawn, as most of a level
  *     loaded is: what each was lent waits at the graphics worker for good
  *     `streamed`, textures written each frame in system memory and copied to those drawn with,
  *     and the pass's target stretched into one: how a game brings its textures in as it goes
+ *     `decals`, every third draw with a depth bias and a slope, both fractions, as what lies on a
+ *     wall has; and the vertices by a declaration in place of the format's word
  * @returns {Uint8Array}
  */
 export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
     high = false, kinds = 12, textures: count = 8, materials = 1,
-    dynamics = 1, unseen = 0, streamed = 0 } = {})
+    dynamics = 1, unseen = 0, streamed = 0, decals = false } = {})
 {
     const textures = Array.from({ length: count }, (_, k)=>`texture${k}`);
     const shaders = Array.from({ length: materials }, (_, k)=>`ps${k}`);
@@ -102,11 +106,12 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
     const loads = Array.from({ length: streamed }, (_, k)=>`load${k}`);
     const pointers = ['window', 'direct3d', 'device', 'back', 'scene', 'sceneTexture', 'half',
         'halfSurface', ...moving, 'skins', 'still', 'indices', 'vs', 'query', 'unseen', 'states',
+        'declaration',
         ...loads, ...shaders, ...textures];
     return widthProgram(32, {
         reserve,
         high,
-        room: 0x4000 + kinds * 0xc00 & ~0xfff,
+        room: 0x4000 + kinds * (decals ? 0xd80 : 0xc00) & ~0xfff,
         imports: { 'USER32.dll': ['CreateWindowExA'], 'KERNEL32.dll': ['ExitProcess'],
             'D3D9.dll': ['Direct3DCreate9'] },
         text: { staticClass: 'STATIC' },
@@ -115,6 +120,7 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             // A back buffer of X8R8G8B8 and a depth buffer of D24S8.
             present: dwords(WIDTH, HEIGHT, 22, 1, 0, 0, 1, 0, 1, 1, 75, 0, 0, 0x80000000),
             vertexCode: dwords(...VERTEX_SHADER),
+            elements: dwords(...DECLARATION),
             ...Object.fromEntries(shaders.map((name, k)=>[`${name}Code`,
                 dwords(...materialShader(k))])),
             constants: kinds * 16,
@@ -210,6 +216,10 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
         made('CreateQuery', OCCLUSION, at('query'));
         made('CreateVertexShader', at('vertexCode'), at('vs'));
         shaders.forEach(name=>made('CreatePixelShader', at(`${name}Code`), at(name)));
+        if (decals)
+        {
+            made('CreateVertexDeclaration', at('elements'), at('declaration'));
+        }
 
         w.label('frame');
         if (materials > 1)
@@ -228,7 +238,8 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             device('Clear', 0, 0, 7, 0xff102030, { float: floatBits(1) }, 0);
             device('BeginScene');
             device('SetVertexShader', held('vs'));
-            device('SetFVF', FORMAT);
+            decals ? device('SetVertexDeclaration', held('declaration'))
+                : device('SetFVF', FORMAT);
             device('SetIndices', held('indices'));
             device('SetRenderState', SOURCE_BLEND, BY_FACTOR);
             device('SetRenderState', TARGET_BLEND, BY_FACTOR + 1);
@@ -267,6 +278,12 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
                 device('SetRenderState', STENCIL, sampled % 2);
                 device('SetRenderState', STENCIL_REFERENCE, sampled);
                 device('SetRenderState', SCISSOR_TEST, Number(sampled % 6 === 5));
+                if (decals)
+                {
+                    const on = Number(kind % 3 === 2);
+                    device('SetRenderState', DEPTH_BIAS, floatBits(on * -0.0001));
+                    device('SetRenderState', SLOPE_BIAS, floatBits(on * (kind % 2) * -1.1));
+                }
                 if (kind === QUERIED)
                 {
                     w.method('query', slotIn(IDIRECT3DQUERY9_SLOTS, 'Issue'), [2]);
