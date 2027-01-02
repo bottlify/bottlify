@@ -41,6 +41,8 @@ const IMPORTS = {
     direct3d: ()=>import('./parts/direct3d.js'),
     direct3d10: ()=>import('./parts/direct3d10.js'),
     opengl: ()=>import('./parts/opengl.js'),
+    // Brought where the program's OpenGL is answered in Rust too.
+    openglModel: ()=>import('./parts/opengl-model.js'),
     // Brought where OpenGL is drawn on this thread's device.
     openglHere: ()=>import('./remote/here.js'),
     openglDrawn: ()=>import('./parts/opengl-drawn.js'),

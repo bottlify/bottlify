@@ -9,6 +9,7 @@
 import { createIndexCopies } from '../../opengl/index-copies.js';
 import { utf8 } from '../../../../system/text.js';
 import { putBytes } from '../../../../system/byte-source.js';
+import { storeReads } from '../../opengl/context-arrays.js';
 import { DEFAULT_VERSION, shadingLanguageVersion, versionString } from '../../opengl/version.js';
 import { VIDEO_ADAPTER_NAME } from '../../../win32/devices.js';
 import { GL_COMMANDS, markRing } from '../../opengl/commands.js';
@@ -19,11 +20,10 @@ import { FAR, farther, reach } from './far.mjs';
 import { createMemory, ofMemory } from './memory.mjs';
 import { createModel } from './model.mjs';
 
-// Both the direct context and the Rust recorder own CPU buffer stores.
-// Query results reach the recorder through countTold before a waiting
-// read completes. afterStores therefore needs no worker fetch for them.
-/** @type {any} */
-const remoteStores = Object.freeze([]);
+/** What each call reads stores for. @type {Map<string, number>} */
+const reads = new Map();
+/** The buffers it asks for, filled again by the next. @type {number[]} */
+const wanted = [];
 const extras =
     { glMap1f: 1067, glMap2f: 1080, glMapGrid1f: 1068, glEvalCoord1f: 1069, glEvalPoint1: 1070,
         glMapGrid2f: 1083, glEvalPoint2: 1084, glAccum: 1085, glEvalMesh2: 1086,
@@ -1233,9 +1233,7 @@ export function createRustRoot(given, module, createDevice, local){
                 return wasm.push_debug_group(state, source, id, textBytes(text, 20), at)
                     ? delivery() : null;
             },
-            glPopDebugGroup(){
-                return wasm.pop_debug_group(state, at) ? delivery() : null;
-            },
+            glPopDebugGroup(){ return wasm.pop_debug_group(state, at) ? delivery() : null; },
             /** @param {any} count @param {any} room */
             glGetDebugMessageLog(count, room){
                 grow(wasm.debug_log_bytes(state));
@@ -1343,22 +1341,14 @@ export function createRustRoot(given, module, createDevice, local){
              *
              * @param {any} target @param {any} key @param {any} values
              */
-            glTexEnvfv(target, key, values){
-                return direct(1026, [target, key, values]);
-            },
+            glTexEnvfv(target, key, values){ return direct(1026, [target, key, values]); },
             glClipPlane: handed(1034),
             /** @param {any} target @param {any} key @param {any} values */
-            glTexGenfv(target, key, values){
-                return direct(1033, [target, key, values]);
-            },
+            glTexGenfv(target, key, values){ return direct(1033, [target, key, values]); },
             /** @param {any} target @param {any} id @param {any} ext */
-            bindFramebuffer(target, id, ext){
-                wasm.bind_target(state, false, target, id, ext);
-            },
+            bindFramebuffer(target, id, ext){ wasm.bind_target(state, false, target, id, ext); },
             /** @param {any} target @param {any} id @param {any} ext */
-            bindRenderbuffer(target, id, ext){
-                wasm.bind_target(state, true, target, id, ext);
-            },
+            bindRenderbuffer(target, id, ext){ wasm.bind_target(state, true, target, id, ext); },
             /**
              * @param {any} target @param {any} point @param {any} type @param {any} id
              * @param {any} level
@@ -1464,30 +1454,6 @@ export function createRustRoot(given, module, createDevice, local){
             },
             glGetProgramEnvParameterfvARB: getParameter(false),
             glGetProgramLocalParameterfvARB: getParameter(true),
-            /**
-             * @param {any} name @param {any} target @param {any} internal @param {any} offset
-             * @param {any} bytes @param {any} format @param {any} type @param {any} data
-             */
-            clearBufferData(name, target, internal, offset, bytes, format, type, data){
-                wasm.clear_buffer(state, target, internal, offset ?? 0, bytes, format, type,
-                    reach(words, data), offset === null);
-            },
-            /**
-             * @param {any} target @param {any} internal @param {any} format @param {any} type
-             * @param {any} data
-             */
-            glClearBufferData(target, internal, format, type, data){
-                wasm.clear_buffer(state, target, internal, 0, 0, format, type,
-                    reach(words, data), true);
-            },
-            /**
-             * @param {any} target @param {any} internal @param {any} offset @param {any} bytes
-             * @param {any} format @param {any} type @param {any} data
-             */
-            glClearBufferSubData(target, internal, offset, bytes, format, type, data){
-                wasm.clear_buffer(state, target, internal, offset, bytes, format, type,
-                    reach(words, data), false);
-            },
             /** @param {any} target @param {any} internal @param {any} key */
             glGetInternalformativ(target, internal, key){
                 const n = wasm.internal_format(state, target, internal, key);
@@ -1561,18 +1527,35 @@ export function createRustRoot(given, module, createDevice, local){
             },
             glGetBufferParameterivARB: (/** @type {any} */ target, /** @type {any} */ key)=>
                 wasm.buffer_info(state, target, key, false) ? info : null,
-            /** @param {any} target @param {any} offset @param {number} length */
-            glGetBufferSubDataARB(target, offset, length){
+            /** @param {any} target @param {any} offset @param {number} length @param {any} told */
+            glGetBufferSubDataARB(target, offset, length, told){
                 const address = wasm.read_buffer(state, target, offset, length) >>> 0;
                 if (!address)
                 {
                     return null;
                 }
+                if (told?.id === words[6104])
+                {
+                    return told.bytes;
+                }
                 return device?.computeRead?.(words[6104], offset, length, words[6105])
                     ?? new Uint8Array(run.memory.buffer, address, length);
             },
 
-            storesAsked: ()=>remoteStores,
+            /** @param {string} name @param {number} first @param {number} access */
+            storesAsked(name, first, access){
+                reads.has(name) || reads.set(name, storeReads(name));
+                const count = twin ? wasm.stores_asked(state, reads.get(name), first, access) : 0;
+                wanted.length = 0;
+                for (let k = 0; k < count; k++) wanted.push(words[6104 + k]);
+                return wanted;
+            },
+            storeVersion: (/** @type {any} */ id)=>wasm.store_version(state, id),
+            /** @param {number} id @param {Uint8Array | null} bytes @param {number} count  its version */
+            takeStore(id, bytes, count){
+                const to = bytes ? wasm.take_store(state, id, bytes.length, count) >>> 0 : 0;
+                to && bytes && new Uint8Array(memory.buffer, to, bytes.length).set(bytes);
+            },
             /**
              * The caller copies this view into a reply before the next GL call.
              *
@@ -1788,9 +1771,7 @@ export function createRustRoot(given, module, createDevice, local){
             ringMarks: (/** @type {any} */ records, /** @type {number} */ since)=>
                 markRing(records, since, given.keep),
             /** @param {Uint8Array | null} table  the calls a run leaves to the twin, by slot */
-            leaves(table){
-                wasm.leaves(state, table ? tables.get(table) ?? keepTable(table) : 0);
-            },
+            leaves(table){ wasm.leaves(state, table ? tables.get(table) ?? keepTable(table) : 0); },
             /** @param {any} value */
             putError(value){ wasm.error(state, value, 0); },
             errorCause(){},
@@ -1857,6 +1838,13 @@ export function createRustRoot(given, module, createDevice, local){
         };
         // What only hands its arguments on.
         Object.assign(context, /** @type {Calls} */ ({
+            clearBufferData: (name, target, internal, from, bytes, format, type, data)=>
+                wasm.clear_buffer(state, target, internal, from ?? 0, bytes, format, type,
+                    reach(words, data), from === null),
+            glClearBufferData: (target, internal, format, type, data)=>
+                context.clearBufferData('', target, internal, null, 0, format, type, data),
+            glClearBufferSubData: (target, internal, from, bytes, format, type, data)=>
+                context.clearBufferData('', target, internal, from, bytes, format, type, data),
             glCreateQueries: (target, count)=>queryNames(target, count, true),
             glBeginQuery: (target, id)=>wasm.begin_query(state, target, 0, id, nanos(), twin),
             glQueryCounter: (id, target)=>wasm.query_counter(state, id, target, nanos(), twin),
@@ -2279,12 +2267,7 @@ export function createRustRoot(given, module, createDevice, local){
          *
          * @param {any} ok
          */
-        function checkedDraw(ok){
-            if (!ok)
-            {
-                abort(new Error('Rust GL rejected extended draw'));
-            }
-        }
+        function checkedDraw(ok){ ok || abort(new Error('Rust GL rejected extended draw')); }
         /**
          * @param {boolean} indexed @param {any} mode @param {any} count @param {number} type
          * @param {number} first @param {number} n @param {number} origin @param {number} start
