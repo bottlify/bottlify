@@ -2019,6 +2019,7 @@
    "tests": [],
    "parts": [
     "tools/gates/gl-values-draw.mjs",
+    "tools/gates/gl-program-draw.mjs",
     "tools/gates/gl-depth-draw.mjs"
    ]
   },

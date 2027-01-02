@@ -20,7 +20,7 @@ use shader_language::heap::{Blocks, Heap};
 use shader_language::link::{link, ActiveBlock, Asked, Program};
 use shader_language::shader::Shader;
 use shader_language::versions::Stage;
-use shader_language::wgsl::{self, Memory, Options};
+use shader_language::wgsl::{self, Look, Memory, Options};
 use shader_language::wgsl_blocks::STORAGE_BINDING;
 use shader_language::wgsl_passes::{vertex_registers, GeometryPass};
 use shader_language::{compile, preprocess::VERSIONS};
@@ -271,7 +271,7 @@ fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core
             storage: Memory::Bound(STORAGE_BINDING),
             apart: false,
             tessellates: false,
-            swizzle: &|_| None,
+            look: &|_| Look::default(),
             geometry: (stage == Stage::Geometry)
                 .then_some(GeometryPass { fields: &fields, limited: has(Stage::TessEvaluation), params: None }),
             subroutine: &|_| None,

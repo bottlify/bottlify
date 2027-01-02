@@ -247,13 +247,16 @@ pub(super) fn comparison(s: &State, unit: usize, id: usize, always: bool) -> u32
     let p = unsafe { &*object(s, name as usize).unwrap() };
     if p.values[7] == 0. && !always { 0 } else { p.values[8] as u32 - 0x1ff }
 }
-/// Whether a unit's filter reads smaller levels: its sampler object's, or the texture's.
-pub unsafe fn mips(s: &State, unit: usize, id: usize) -> bool {
-    let flags = match bound(s, unit) {
+/// How a unit's texture is sampled: its sampler object's filters and wraps, or the texture's.
+pub unsafe fn flags(s: &State, unit: usize, id: usize) -> u32 {
+    match bound(s, unit) {
         0 => texture::sampler_flags(s, id),
         name => (*object(s, name as usize).unwrap()).flags,
-    };
-    flags & 4 != 0
+    }
+}
+/// Whether its filter reads smaller levels.
+pub unsafe fn mips(s: &State, unit: usize, id: usize) -> bool {
+    flags(s, unit, id) & 4 != 0
 }
 // `shadow`: read by a shadow sampler of GLSL (`shader::shadow`).
 pub unsafe fn revision(

@@ -47,6 +47,8 @@ const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2597];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
 const DEPTH_KEY = 1 << 21;
+/** Its texels are whole numbers, which none takes either. */
+const WHOLE = 3 << 26;
 /** And this: it is compared as it is read. */
 const COMPARE_KEY = 1 << 22;
 /** The numbers a shader reads of one (`texels.rs` numbers), and what it is seen as by its
@@ -999,8 +1001,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         for (const { unit, encoded, target: targetHere } of linked.textures)
         {
             const [sampleType, type] = encoded & COMPARE_KEY ? ['depth', 'comparison']
-                : encoded & DEPTH_KEY ? ['unfilterable-float', 'non-filtering']
-                    : [NUMBERS[encoded >>> 26 & 3], 'filtering'];
+                : [encoded & DEPTH_KEY ? 'unfilterable-float' : NUMBERS[encoded >>> 26 & 3],
+                    encoded & (DEPTH_KEY | WHOLE) ? 'non-filtering' : 'filtering'];
             entries.push({ binding: 1+2*unit, visibility,
                 texture: { viewDimension: targetHere, sampleType } },
             { binding: 2+2*unit, visibility, sampler: { type } });
@@ -1132,7 +1134,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             entries.push({ binding: 1+unit*2, resource: view },
                 { binding: 2+unit*2,
                     resource: encoded & COMPARE_KEY ? sampler(at, s[at+1] >> 8)
-                        : encoded & DEPTH_KEY ? nearest(s[at]) : sampler(at) });
+                        : encoded & (DEPTH_KEY | WHOLE) ? nearest(s[at]) : sampler(at) });
         }
         groups.set(id, { group: gpu.createBindGroup({ layout: p.group, entries }), images,
             inFrame: 0 });

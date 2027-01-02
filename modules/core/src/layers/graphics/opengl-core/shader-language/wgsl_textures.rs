@@ -12,7 +12,9 @@ use super::prelude::*;
 use super::shader::*;
 use super::types::*;
 use super::versions::Stage;
-use super::wgsl::{indented, lanes, note, scalar_name, Lines, Writer, Written, LANES};
+use super::wgsl::{
+    indented, lanes, note, scalar_name, Compared, Lines, Look, Turn, Writer, Written, LANES,
+};
 
 /// The texels of a buffer texture lie in rows of this many.
 pub const BUFFER_ROW: u32 = 8192;
@@ -37,6 +39,23 @@ fn path_of(node: &Expr, w: &Writer) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// A texel's place, each coordinate past the edge of a level turned as its sampler has it.
+fn turned_texel(texel: &str, size: &str, turns: &[Turn]) -> String {
+    let lanes: Vec<String> = turns.iter().zip(LANES).map(|(turn, lane)| {
+        let (t, s) = (format!("{texel}.{lane}"), format!("{size}.{lane}"));
+        match turn {
+            Turn::Repeats => format!("(({t} % {s}) + {s}) % {s}"),
+            // Of two textures' length, the second one the other way.
+            Turn::Mirrors => {
+                let on = format!("(({t} % (2i * {s})) + 2i * {s}) % (2i * {s})");
+                format!("min({on}, 2i * {s} - 1i - {on})")
+            }
+            Turn::Stays => format!("clamp({t}, 0i, {s} - 1i)"),
+        }
+    }).collect();
+    format!("vec{}i({})", turns.len(), lanes.join(", "))
 }
 
 impl Writer<'_> {
@@ -158,8 +177,7 @@ impl Writer<'_> {
             return Err(format!("'{name}' looks up no sampler"));
         };
         let value = self.lookup(pair, &texture, name, args, ty, out)?;
-        let swizzle = pair.index.and_then(|index| (self.options.swizzle)(index));
-        let Some(swizzle) = swizzle else { return Ok(value) };
+        let Some(swizzle) = self.look(pair).swizzle else { return Ok(value) };
         if texture.shadow || name == "textureSize" || ty.components() != 4 {
             return Ok(value);
         }
@@ -172,9 +190,13 @@ impl Writer<'_> {
         Ok(format!("vec4<{scalar}>({})", parts.join(", ")))
     }
 
+    fn look(&self, pair: &Pair) -> Look {
+        pair.index.map_or(Look::default(), |index| (self.options.look)(index))
+    }
+
     fn lookup(
         &mut self,
-        Pair { texture: tex, sampler: smp, .. }: &Pair,
+        pair @ Pair { texture: tex, sampler: smp, .. }: &Pair,
         texture: &Texture,
         name: &str,
         args: &[Expr],
@@ -286,9 +308,28 @@ impl Writer<'_> {
         };
         let offset = offset.map(|one| if line { format!("vec2i({one}, 0)") } else { one });
         if texture.sampled != Base::Float {
-            return self.nearest(tex, dim, &at, &layer, level, offset, out);
+            if dim == Dim::Cube {
+                let coarse = !level.as_ref().is_some_and(|level| level == "0.0f");
+                if let Some(index) = pair.index.filter(|_| coarse) {
+                    note(&mut self.used.coarse, index);
+                }
+                return Ok(self.face_texel(pair, scalar_name(texture.sampled), &at, &layer, out));
+            }
+            let Some((turns, mips)) = self.look(pair).whole else {
+                return self.nearest(tex, dim, &at, &layer, level, offset, out);
+            };
+            let most = format!("i32(textureNumLevels({tex})) - 1i");
+            let level = match self.chosen_level(tex, dim, &at, [level, bias], gradients, out) {
+                Some(level) if mips => {
+                    // The nearest, the larger of two as near (4.6 section 8.14.3).
+                    format!("clamp(i32(ceil({level} - 0.5f)), 0i, {most})")
+                }
+                _ => "0i".into(),
+            };
+            let level = self.temp(out, &level, "i32");
+            return self.turned(tex, dim, &at, &layer, &level, turns, offset, out);
         }
-        let tail = offset.map_or(String::new(), |one| format!(", {one}"));
+        let tail = offset.as_ref().map_or(String::new(), |one| format!(", {one}"));
         let fragment = self.linked.stage == Stage::Fragment;
         let head = format!("{tex}, {smp}, {at}{layer}");
         if texture.shadow {
@@ -297,10 +338,28 @@ impl Writer<'_> {
             // the base.
             let k = if line && !texture.array { 2 } else { count + texture.array as usize };
             // A cube array's has no room among the coordinates.
-            let reference = match (k < 4, bias) {
-                (false, Some(reference)) => reference,
-                _ => coordinate(k.min(3)),
+            let coarse = gradients.is_some() || (k < 4 && bias.is_some())
+                || level.as_ref().is_some_and(|level| level != "0.0f");
+            if let Some(index) = pair.index.filter(|_| coarse) {
+                note(&mut self.used.coarse, index);
+            }
+            let (reference, shift) = match (k < 4, bias) {
+                (false, Some(reference)) => (reference, None),
+                (_, bias) => (coordinate(k.min(3)), bias),
             };
+            let chosen = self.look(pair).compared.filter(|_| coarse && dim != Dim::Cube);
+            if let Some(how) = chosen {
+                let largest = format!("textureSampleCompareLevel({head}, {reference}{tail})");
+                let lambda = self.chosen_level(tex, dim, &at, [level, shift], gradients, out)
+                    .unwrap_or("0.0f".into());
+                let value = self.compared_at(
+                    tex, &at, &layer, &lambda, &reference, offset.as_deref(), &largest, how, out,
+                );
+                return Ok(match ty {
+                    Type::Scalar(_) => value,
+                    _ => format!("vec4f(vec3f({value}), 1.0f)"),
+                });
+            }
             let way =
                 if fragment && level.is_none() && gradients.is_none() { "" } else { "Level" };
             let compared = format!("textureSampleCompare{way}({head}, {reference}{tail})");
@@ -324,6 +383,149 @@ impl Writer<'_> {
         })
     }
 
+    /// The level a lookup at coordinates of 0 to 1 is at, None for the largest: the one named, or
+    /// by how far the coordinates go from a pixel to the next (4.6 section 8.14.1).
+    fn chosen_level(
+        &mut self,
+        tex: &str,
+        dim: Dim,
+        at: &str,
+        [level, bias]: [Option<String>; 2],
+        gradients: Option<(String, String)>,
+        out: &mut Lines,
+    ) -> Option<String> {
+        if level.is_some() { return level; }
+        let (dx, dy) = match gradients {
+            Some((dx, dy)) if dim == Dim::D1 => {
+                (format!("vec2f({dx}, 0.0f)"), format!("vec2f({dy}, 0.0f)"))
+            }
+            Some(all) => all,
+            None if self.linked.stage == Stage::Fragment => {
+                (format!("dpdx({at})"), format!("dpdy({at})"))
+            }
+            None => return None,
+        };
+        let n = if dim == Dim::D3 { 3 } else { 2 };
+        let size = format!("vec{n}f(textureDimensions({tex}))");
+        let [du, dv] = [dx, dy].map(|d| self.temp(out, &format!("{d} * {size}"), &format!("vec{n}f")));
+        let far = format!("max(max(dot({du}, {du}), dot({dv}, {dv})), 1e-30f)");
+        let bias = bias.map_or(String::new(), |bias| format!(" + {bias}"));
+        Some(format!("(0.5f * log2({far}){bias})"))
+    }
+
+    /// An integer texture's texel at a level, where its sampler goes past the edges by `turns`.
+    #[allow(clippy::too_many_arguments)]
+    fn turned(
+        &mut self,
+        tex: &str,
+        dim: Dim,
+        at: &str,
+        layer: &str,
+        level: &str,
+        turns: [Turn; 3],
+        offset: Option<String>,
+        out: &mut Lines,
+    ) -> Written<String> {
+        let n = if dim == Dim::D3 { 3 } else { 2 };
+        let ty = format!("vec{n}i");
+        let size = self.temp(out, &format!("{ty}(textureDimensions({tex}, {level}))"), &ty);
+        let offset = offset.map_or(String::new(), |one| format!(" + {one}"));
+        let code = format!("{ty}(floor({at} * vec{n}f({size}))){offset}");
+        let texel = self.temp(out, &code, &ty);
+        let texel = turned_texel(&texel, &size, &turns[..n]);
+        Ok(format!("textureLoad({tex}, {texel}{layer}, {level})"))
+    }
+
+    /// The texel of a cube of whole numbers a direction goes through, of its largest level: WGSL
+    /// gathers the four about it, and it is the nearest of them on its face (4.6 table 8.19).
+    fn face_texel(
+        &mut self,
+        pair: &Pair,
+        scalar: &str,
+        at: &str,
+        layer: &str,
+        out: &mut Lines,
+    ) -> String {
+        let Pair { texture: tex, sampler: smp, .. } = pair;
+        let to = self.temp(out, at, "vec3f");
+        let far = self.temp(out, &format!("abs({to})"), "vec3f");
+        let side = self.temp_name();
+        out.push(format!("var {side}: vec3f = vec3f({to}.x * sign({to}.z), -{to}.y, {far}.z);"));
+        out.push(format!("if ({far}.x >= max({far}.y, {far}.z)) {{"));
+        out.push(format!("    {side} = vec3f(-{to}.z * sign({to}.x), -{to}.y, {far}.x);"));
+        out.push(format!("}} else if ({far}.y >= {far}.z) {{"));
+        out.push(format!("    {side} = vec3f({to}.x, {to}.z * sign({to}.y), {far}.y);"));
+        out.push("}".into());
+        let code = format!(
+            "fract(({side}.xy / {side}.z * 0.5f + 0.5f) * f32(textureDimensions({tex}).x) - 0.5f)"
+        );
+        let part = self.temp(out, &code, "vec2f");
+        let code = format!(
+            "select(select(3, 2, {part}.x >= 0.5f), select(0, 1, {part}.x >= 0.5f), {part}.y >= 0.5f)"
+        );
+        let which = self.temp(out, &code, "i32");
+        let lanes = [0, 1, 2, 3].map(|k| format!("textureGather({k}, {tex}, {smp}, {to}{layer})[{which}]"));
+        format!("vec4<{scalar}>({})", lanes.join(", "))
+    }
+
+    /// The comparison of a depth's levels past the largest: each texel the filter takes with the
+    /// reference, and what came of them by its weights.
+    #[allow(clippy::too_many_arguments)]
+    fn compared_at(
+        &mut self,
+        tex: &str,
+        at: &str,
+        layer: &str,
+        lambda: &str,
+        reference: &str,
+        offset: Option<&str>,
+        largest: &str,
+        how: Compared,
+        out: &mut Lines,
+    ) -> String {
+        let lambda = self.temp(out, lambda, "f32");
+        let result = self.temp_name();
+        let (at, offset) = (format!("({at})"), offset.unwrap_or("vec2i(0)"));
+        let (back, texels) = if how.linear { (" - 0.5f", 4) } else { ("", 1) };
+        let (levels, first) =
+            if how.between { (2, "floor(near)") } else { (1, "ceil(near - 0.5f)") };
+        let share = if how.between { "select(1.0f - fract(near), fract(near), j == 1)" } else { "1.0f" };
+        let weight = if how.linear {
+            "select(1.0f - part.x, part.x, (k & 1) == 1) * select(1.0f - part.y, part.y, k > 1)"
+        } else {
+            "1.0f"
+        };
+        let passes = match how.with {
+            "true" | "false" => how.with.into(),
+            with => format!("reference {with} depth"),
+        };
+        let texel = turned_texel("texel", "size", &how.turns[..2]);
+        out.push(format!("var {result}: f32;"));
+        out.push(format!("if ({lambda} <= 0.0f) {{"));
+        out.push(format!("    {result} = {largest};"));
+        out.push("} else {".into());
+        for line in [
+            format!("let most = f32(textureNumLevels({tex}) - 1u);"),
+            format!("let near = min({lambda}, most);"),
+            format!("let reference = {reference};"),
+            format!("for (var j = 0; j < {levels}; j++) {{"),
+            format!("    let level = min(i32({first}) + j, i32(most));"),
+            format!("    let size = vec2i(textureDimensions({tex}, level));"),
+            format!("    let place = {at} * vec2f(size){back};"),
+            "    let part = fract(place);".into(),
+            format!("    for (var k = 0; k < {texels}; k++) {{"),
+            format!("        let texel = vec2i(floor(place)) + vec2i(k & 1, k >> 1) + {offset};"),
+            format!("        let depth = textureLoad({tex}, {texel}{layer}, level);"),
+            format!("        {result} += {share} * {weight} * select(0.0f, 1.0f, {passes});"),
+            "    }".into(),
+            "}".into(),
+        ] {
+            out.push(format!("    {line}"));
+        }
+        out.push("}".into());
+        result
+    }
+
     /// An integer texture's texel at coordinates of 0 to 1.
     #[allow(clippy::too_many_arguments)]
     fn nearest(
@@ -336,10 +538,6 @@ impl Writer<'_> {
         offset: Option<String>,
         out: &mut Lines,
     ) -> Written<String> {
-        if dim == Dim::Cube {
-            return Err("an integer cube map is sampled, which this implementation does not do"
-                .into());
-        }
         let level = level.map_or("0".into(), |level| format!("i32({level})"));
         let n = if dim == Dim::D3 { 3 } else { 2 };
         let code = format!("vec{n}i(textureDimensions({tex}, {level}))");

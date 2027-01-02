@@ -81,12 +81,28 @@ pub(super) fn shadow(word: u32) -> bool {
 pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
     if shadow(word) {
         // It compares whatever the texture's mode is, as GL leaves that open.
-        return texture::COMPARE_KEY;
+        let id = s[texture::binding(unit, target(word))] as usize;
+        return texture::COMPARE_KEY | if word & COARSE == 0 { 0 } else {
+            unsafe { texture::coarse_key(s, unit, id) }
+        };
     }
     if texture::numbers(s, s[texture::binding(unit, target(word))] as usize) != numbers(word) {
         return 0;
     }
     texture::sample_key(s, unit, target(word), word & COMPARES != 0)
+}
+
+/// A slot's word with what its pipeline is made for of the texture: eighteen bits of the key above
+/// eight, and one past them in the word's second.
+pub(super) fn keyed(word: u32, key: u32) -> u32 {
+    word | (key & texture::KEY_BITS) << 8 | (key >> 18) << 1
+}
+
+/// Of a shadow sampler's word: it compares at levels the shader names.
+pub(super) const COARSE: u32 = 2;
+
+pub(super) fn made_for(word: u32) -> u32 {
+    word >> 8 & texture::KEY_BITS | if shadow(word) { 0 } else { (word >> 1 & 1) << 18 }
 }
 
 impl Shader<'_> {

@@ -16,9 +16,12 @@
  */
 
 import { onGatePage } from './gate-page.mjs';
+import { SIDE } from './gl-program-draw.mjs';
 import { isMain } from '../lib/common.mjs';
 
 const TOLERANCE = 1e-5;
+/** The pixel read, from the lower left: of neither middle nor diagonal. */
+const [X, Y] = [3, 5];
 /** What the uniforms are given (`gl-values-draw.mjs`). */
 const GIVEN = 'uniform float f; uniform vec2 v2; uniform vec3 v3; uniform vec4 v4; uniform int i;'
     + ' uniform ivec4 iv4; ';
@@ -81,6 +84,26 @@ const CASES = [
         'uniform sampler2DArray q;'), [0.2, 0, 0, 1]],
     ['a layer past the last', of(130, 'r = textureLod(q, vec3(.5, .5, 9.), 0.);',
         'uniform sampler2DArray q;'), [0.3, 0, 0, 1]],
+    // 8.14: a texture of whole numbers, 8 by 8 and its levels (`KINDS`), goes on past its edges and
+    // has levels as any other.
+    ['whole numbers repeated', of(130, 'r = vec4(texture(q, vec2(1.15, -.95)));',
+        'uniform isampler2D q;'), [4, 5, 6, 7]],
+    ['whole numbers past an edge by an offset', of(130,
+        'r = vec4(textureOffset(q, vec2(.01), ivec2(-1, 0)));', 'uniform usampler2D q;'),
+    [28, 29, 30, 31]],
+    ['a level of whole numbers', of(130, 'r = vec4(textureLod(q, vec2(.3, .1), 1.2));',
+        'uniform isampler2D q;'), [704, 705, 706, 707]],
+    ['a level of whole numbers by gradients', of(130,
+        'r = vec4(textureGrad(q, vec2(.3, .1), vec2(.25, 0.), vec2(0.)));',
+        'uniform isampler2D q;'), [704, 705, 706, 707]],
+    ['whole numbers gathered', of(400, 'r = vec4(textureGather(q, vec2(.25)));',
+        'uniform isampler2D q;'), [68, 72, 40, 36]],
+    ['a cube of whole numbers', of(130, 'r = vec4(textureLod(q, vec3(1., .1, .1), 0.));',
+        'uniform isamplerCube q;'), [108, 109, 110, 111]],
+    // 8.23.1: a depth of .539 in the second level.
+    ['a level of depths compared', of(130, 'r = vec4(textureLod(q, vec3(.3, .1, .5), 1.),'
+        + ' textureLod(q, vec3(.3, .1, .6), 1.), textureGrad(q, vec3(.3, .1, .5), vec2(.25, 0.),'
+        + ' vec2(0.)), 1.);', 'uniform sampler2DShadow q;'), [1, 0, 1, 1]],
     ['a shader\'s own built-in', of(120, 'r = vec4(max(f, 1.));',
         'float max(float a, float b) { return a + b; }'), [1.75, 1.75, 1.75, 1.75]],
 ];
@@ -88,10 +111,10 @@ const CASES = [
 /** @param {[string, Shown, number[]]} one */
 function programOf([name, [version, body, declared, given]]){
     const late = version >= 130;
-    return { name, vertex: `#version ${version}\n${late ? 'in' : 'attribute'} vec4 p;
+    return { name, stages: { vertex: `#version ${version}\n${late ? 'in' : 'attribute'} vec4 p;
         void main() { gl_Position = p; ${given} }`,
     fragment: `#version ${version}\n${GIVEN}${declared}\n${late ? 'out vec4 colour;' : ''}
-        void main() { vec4 r; ${body} ${late ? 'colour' : 'gl_FragColor'} = r; }` };
+        void main() { vec4 r; ${body} ${late ? 'colour' : 'gl_FragColor'} = r; }` } };
 }
 
 function pageRunner(){
@@ -107,8 +130,10 @@ async function main(){
     await onGatePage([pageRunner], async call=>{
         const all = await call('drawValues', CASES.map(programOf));
         CASES.forEach(([name, , wanted], k)=>{
-            const { pixel, refused, said } = all[k];
-            const same = pixel && wanted.every((value, at)=>Math.abs(value - pixel[at])
+            const { numbers, refused, error, said } = all[k];
+            const from = (Y * SIDE + X) * 4;
+            const pixel = numbers.slice(from, from + 4);
+            const same = !refused && !error && wanted.every((value, at)=>Math.abs(value - pixel[at])
                 <= TOLERANCE * Math.max(1, Math.abs(value)));
             if (!same || said.length > 0)
             {

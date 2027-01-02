@@ -482,11 +482,6 @@ export function createRustRoot(given, module, createDevice, local){
             {
                 throw unreadable(failure);
             }
-            if (pagedAt >= 0 ? packets.buffer !== memory.buffer
-                : address + length*4 > packets.byteLength)
-            {
-                packets = new Uint32Array(memory.buffer);
-            }
             const started = local ? performance.now() : 0;
             let calls = 0;
             // A call that stops the core is over with, and those after it in the run are made.
