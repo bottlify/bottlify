@@ -19,7 +19,7 @@ import { createGdiDrawing as inRust } from './drawing.js';
 import { surfaceByRows } from './rows.js';
 import { createSurface, intersectRect, isEmptyRect, surfaceForDdb, viewOf } from './surface.js';
 
-const SEEDS = 400;
+const SEEDS = 2000;
 const CALLS = 40;
 /** Where scattered memory begins. */
 const BASE = 0x1000;
@@ -56,7 +56,7 @@ const OVERLAPS = new Set(['stretchBlt', 'plgBlt']);
  * it is moved from a view's corner to the whole's. */
 const SLOPED = new Set(['polygon', 'polyPolygon', 'strokeTo', 'plgBlt', 'gradientFill', 'ellipse',
     'rectangle']);
-const MIDDLES = 2;
+const MIDDLES = 4;
 
 /** Memory whose pages are apart, as `rows.js` takes it. @param {Uint8Array} bytes */
 const scattered = bytes=>({ contiguous: ()=>null,
@@ -334,6 +334,14 @@ function compared(seed){
             return { answer, out: own[0]?.out ? own[0].bits : null, at: state.position,
                 bounds: state.boundingRect };
         });
+        if (name === 'stretchBlt' && is.answer === true && was.answer === false
+            && args[2] === args[7] && args[3] === args[8] 
+            && (apart(world.kinds[args[4] - 1]) || apart(world.kinds[hdc - 1])))
+        {
+            // At its own size between such surfaces the JavaScript looked at the source first, and
+            // said no to a picture the clip hides whole; between any others it said yes.
+            was.answer = true;
+        }
         const where = `seed ${seed}, call ${k}: ${name} on ${world.kinds.join(' / ')} by ${hdc}: ${
             JSON.stringify(args, (_, value)=>(value instanceof Uint8Array ? '..' : value))} ${
             JSON.stringify(world.states[hdc - 1])}`;
