@@ -229,6 +229,18 @@ const OF_PIXELS = new RegExp('^gl((Compressed)?(Multi)?Tex(ture)?(Sub)?Image|Dra
 export const READS_STORES = new RegExp(`${OF_ONE_BUFFER.source}|${OF_PIXELS.source}`
     + '|^glArrayElement$|^gl(Multi)?Draw(Arrays|Elements|Range)');
 
+/**
+ * What a call reads stores for, as the core in Rust counts it (`away.rs`).
+ *
+ * @param {string} name @returns {number}
+ */
+export const storeReads = name=>(OF_ONE_BUFFER.test(name)
+    ? Number(name.startsWith('glMap')) | Number(name.includes('Named')) << 1
+        | Number(name.endsWith('Range')) << 2
+    : name === 'glArrayElement' ? 8
+        : OF_PIXELS.test(name) ? (name.startsWith('glGet') ? 9 : 10)
+            : !name.includes('Indirect') ? 11 : name.endsWith('Count') ? 13 : 12);
+
 /** What `storesAsked` answers. @type {number[]} */
 const STORES = [];
 

@@ -8,11 +8,11 @@
 // functions; what is here stands between them and the renderer's entry points: fetched
 // attributes, what passes from stage to stage, built-in variables, and the textures' slots. A
 // stage the program has not is the renderer's own.
-use crate::glsl::{Executable, WRITTEN};
+use crate::glsl::{Executable, Kept, WRITTEN};
 use crate::shader_language::link::fixed_location;
 use crate::shader_language::types::{Base, Dim, Type};
 use crate::shader_language::versions::Stage;
-use crate::shader_language::wgsl::{passed, Passed, StageText};
+use crate::shader_language::wgsl::{Passed, StageText};
 use crate::shader_language::wgsl_passes::{evaluation_registers, from_register};
 
 /// An input of a compute stage and WGSL's built-in value of it.
@@ -45,6 +45,11 @@ impl Language<'_> {
     }
 
     fn vertex_writes(&self, name: &str) -> bool {
+        if self.through {
+            // For a fragment stage that is no program's, as a vertex stage gives them.
+            return self.fields.iter().any(|one| one.to.strip_prefix('v')
+                .is_some_and(|to| to.split('[').next() == Some(name)));
+        }
         self.vertex.is_some() && self.exe.reads(Stage::Vertex, name)
     }
 
@@ -92,7 +97,8 @@ impl<'a> Shader<'a> {
             _ => stage == Stage::Vertex,
         };
         let two_side = glsl::two_sided(state);
-        let fields = passed(&exe.linked, state[FLAGS] & FLAT != 0, two_side);
+        let fields = glsl::fields(state, exe);
+        let limited = kind & raster::TESSELLATED != 0;
         self.uniforms = "u.a[";
         let mut texts = [const { None }; 6];
         for (k, (stage, ..)) in WRITTEN.into_iter().enumerate() {
@@ -103,7 +109,8 @@ impl<'a> Shader<'a> {
             let swizzles = self.samplers(exe, &plain.samplers)?;
             let swizzle =
                 |sampler: usize| swizzles.iter().find(|one| one.0 == sampler).map(|one| one.1);
-            texts[k] = Some(exe.text_passing(stage, &swizzle, layout.bound(stage), &fields).ok()?);
+            texts[k] = Some(exe.text_passing(stage, &swizzle, layout.bound(stage), &fields,
+                limited).ok()?);
         }
         let [vertex, fragment, compute, geometry, control, evaluation] = texts;
         let mut head = String::from("struct Draw{");
@@ -121,6 +128,13 @@ impl<'a> Shader<'a> {
             self.code.push('\n');
             if text.plan.is_some() {
                 head += &format!("{}:{block},", &member[2..]);
+            }
+        }
+        for one in &layout.kept {
+            if let Kept::Far { index, .. } = *one {
+                self.code.push_str(&format!("@group(1) @binding({}) var<storage,read> \
+                    far{index}:array<vec4u,{}>;\n", one.word() & 255,
+                    exe.linked.blocks[index].size.div_ceil(16)));
             }
         }
         for (kind, block, vectors) in layout.blocks() {
@@ -284,27 +298,62 @@ impl<'a> Shader<'a> {
     fn language_tessellated(&mut self, language: &Language) -> Option<()> {
         let run = language.evaluation.as_ref()?.entry.as_ref()?;
         add!(self, "let teVertex=corner;let teParams=array<vec4u,2>(bitcast<vec4u>(");
-        self.uniform(TESSELLATION, 0)?;
+        self.uniform(TESSELLATION, 1)?;
         add!(self, "),bitcast<vec4u>(");
-        self.uniform(TESSELLATION + 4, 0)?;
+        self.uniform(TESSELLATION + 4, 1)?;
         add!(self, "));\n", &**run, "\no.position=egl_Position;");
         for (k, one) in language.fields.iter().enumerate() {
-            add!(self, "o.i", k, "=", &*one.from, ";");
+            self.given(language, k, &one.from)?;
         }
-        add!(self, "\n");
-        Some(())
+        self.fixed_outputs(language)
     }
 
     /// The vertex stage of the draw after it: a vertex out of the registers it was left in.
     fn language_through(&mut self, language: &Language) -> Option<()> {
+        if language.vertex_writes("gl_TexCoord") {
+            add!(self, "var vgl_TexCoord:array<vec4f,8>;");
+        }
         if language.evaluation.is_some() { return self.language_tessellated(language); }
-        add!(self, "let base=corner*", 1 + language.fields.len(),
+        add!(self, "let base=corner*", 1 + glsl::vertex_fields(self.state, language.exe),
             "u;o.position=bitcast<vec4f>(gsVertices[base]);");
         for (k, one) in language.fields.iter().enumerate() {
             let value = from_register(&format!("gsVertices[base+{}u]", k + 1), &one.ty);
-            add!(self, "o.i", k, "=", &*value, ";");
+            self.given(language, k, &value)?;
+            // A vertex of another viewport or layer than the draw is for is out of the clip volume.
+            if let Some(lane) = one.to.strip_prefix("route ") {
+                add!(self, "{let r=bitcast<vec4i>(");
+                self.uniform(ROUTE, 1)?;
+                add!(self, ").", lane, ";if(r>=0&&r!=", &*value,
+                    "){o.position=vec4f(2.0,2.0,2.0,1.0);}}");
+            }
         }
-        add!(self, "\n");
+        self.fixed_outputs(language)
+    }
+
+    /// A value the last stage before the fragments gives: to the program's fragment stage, or by its
+    /// name to what `fixed_outputs` and the renderer's own stage take.
+    fn given(&mut self, language: &Language, k: usize, value: &str) -> Option<()> {
+        let to = &*language.fields[k].to;
+        if language.fragment.is_some() {
+            add!(self, "o.i", k, "=", value, ";");
+        } else if to.starts_with('v') {
+            add!(self, if to.contains('[') { "" } else { "var " }, to, "=", value, ";");
+        }
+        Some(())
+    }
+
+    /// What the renderer's own fragment stage takes of the program's vertices.
+    fn fixed_outputs(&mut self, language: &Language) -> Option<()> {
+        if language.fragment.is_some() { return Some(()); }
+        let colour = language.vertex_writes("gl_FrontColor");
+        add!(self, "o.color=", if colour { "vgl_FrontColor" } else { "vec4f(1.)" }, ";");
+        for k in 0..8 {
+            if language.vertex_writes("gl_TexCoord") {
+                add!(self, "o.t", k, "=vgl_TexCoord[", k, "];");
+            } else {
+                add!(self, "o.t", k, "=vec4f(0.,0.,0.,1.);");
+            }
+        }
         Some(())
     }
 
@@ -347,18 +396,8 @@ impl<'a> Shader<'a> {
             for (k, one) in language.fields.iter().enumerate() {
                 add!(self, "o.i", k, "=", &*one.from, ";");
             }
-            return Some(());
         }
-        let colour = language.vertex_writes("gl_FrontColor");
-        add!(self, "o.color=", if colour { "vgl_FrontColor" } else { "vec4f(1.)" }, ";");
-        for k in 0..8 {
-            if language.vertex_writes("gl_TexCoord") {
-                add!(self, "o.t", k, "=vgl_TexCoord[", k, "];");
-            } else {
-                add!(self, "o.t", k, "=vec4f(0.,0.,0.,1.);");
-            }
-        }
-        Some(())
+        self.fixed_outputs(language)
     }
 
     /// An attribute of any type from the vec4s of its locations, a column each. The program's `own`
@@ -400,14 +439,21 @@ impl<'a> Shader<'a> {
 
     /// The fragment stage in its entry point: what it is given, `fmain`, its first colour.
     fn language_fragment(&mut self, language: &Language) -> Option<()> {
+        let program = &language.exe.linked;
         let text = language.fragment.as_ref()?;
         self.scene(text)?;
         let facing = if self.state[PIPE + 7] & polygon::BACK != 0 { "false" } else { "front" };
         if language.whole() {
             let mut fields = language.fields.iter().enumerate().peekable();
             while let Some((k, one)) = fields.next() {
-                // Where a vertex goes is the draw's, and not read.
-                if one.to.starts_with("route ") { continue; }
+                if let Some(lane) = one.to.strip_prefix("route ") {
+                    let name = if lane == "x" { "gl_ViewportIndex" } else { "gl_Layer" };
+                    let stage = program.stage(Stage::Fragment);
+                    if stage.is_some_and(|one| one.uses(name)) {
+                        add!(self, "f", name, "=v.i", k, ";");
+                    }
+                    continue;
+                }
                 add!(self, &*one.to, "=");
                 match fields.next_if(|(_, next)| next.to.starts_with("back ")) {
                     Some((back, _)) => {

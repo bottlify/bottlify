@@ -1089,7 +1089,8 @@ unsafe fn prepare(
 
 #[no_mangle]
 pub unsafe extern "C" fn cancel_pixels(e: &mut Encoder) {
-    e.pixels.pending = Read::default();
+    let read = core::mem::take(&mut e.pixels.pending);
+    e.leave(read.id);
 }
 
 #[no_mangle]

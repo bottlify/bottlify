@@ -734,8 +734,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          *
          * @param {number} budget
          * @param {number} [thread]  its place, by word of the run's memory
+         * @param {{ place: number, clock: number } | null} [sleeper]  by what its thread may be put
+         *     to sleep there (`Word.SLEEPER`)
          */
-        start(budget, thread = 0){
+        start(budget, thread = 0, sleeper = null){
             if (failed !== null)
             {
                 throw new Error(`executor ${index}: ${failed}`);
@@ -746,6 +748,12 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             }
             running = true;
             state.store(Word.RETIRED, 0);
+            state.store(Word.SLEPT, 0);
+            state.store(Word.SLEEPER, sleeper === null ? 0 : sleeper.place);
+            if (sleeper !== null)
+            {
+                state.store(Word.CLOCK, sleeper.clock);
+            }
             link.request[0] = budget;
             state.view[Word.THREAD] = thread;
             stampUs(state.view, Word.GIVEN);
@@ -880,6 +888,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         block: ()=>theirBlock,
         /** Its runs of guest code so far, odd while one is on (`Word.EPOCH`). */
         epoch: ()=>state.load(Word.EPOCH),
+        /** Whether its thread sleeps there by itself, and how long it did in the slice out. */
+        asleep: ()=>state.load(Word.ASLEEP) === 1,
+        sleptMs: ()=>state.load(Word.SLEPT) / 1000,
+        /** Has a thread that sleeps there look what became of its wait. */
+        rouse(){
+            running && lost === null && !link.closed() && link.tell('worker', 'rouse');
+        },
         /** What the slice out has retired so far; 0 with none out (`Word.RETIRED`). */
         retiredSoFar: ()=>(running ? state.load(Word.RETIRED) >>> 0 : 0),
         /** The process's side of its link: what it sent, and the executor's sleeps it woke. */

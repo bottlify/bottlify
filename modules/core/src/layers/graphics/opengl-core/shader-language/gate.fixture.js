@@ -76,6 +76,22 @@ export async function rustLanguage(bytes){
     held.delete(input);
     const answer = ()=>utf8.decode(new Uint8Array(memory.buffer, wasm.answer(),
         wasm.answer_bytes()).slice());
+    /** @param {Uint32Array} words @param {string} entry @param {Stage} stage
+     * @param {readonly [number, number][]} constants */
+    const lift = (words, entry, stage, constants)=>{
+        const name = utf8.encode(entry);
+        const all = new Uint32Array(memory.buffer, input);
+        all.set(constants.map(one=>one[0]));
+        all.set(constants.map(one=>one[1]), constants.length);
+        all.set(words, 2 * constants.length);
+        const text = 2 * constants.length + words.length;
+        new Uint8Array(memory.buffer).set(name, input + 4 * text);
+        const ok = !!wasm.lift(input, constants.length, words.length, name.length,
+            STAGES.indexOf(stage));
+        const made = { ok, text: answer() };
+        wasm.clear();
+        return made;
+    };
     /** @param {Source} source */
     const compile = ({ stage, sources })=>{
         const parts = sources.map(one=>utf8.encode(one));
@@ -90,7 +106,7 @@ export async function rustLanguage(bytes){
         return { ok, log: answer() };
     };
     return {
-        compile,
+        compile, lift,
         /** The blocks of the run's memory held now. */
         held: ()=>held.size,
         /** What is held once all is let go of: nothing. */

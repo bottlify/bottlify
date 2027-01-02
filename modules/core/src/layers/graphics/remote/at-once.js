@@ -20,13 +20,11 @@ const STASH_BYTES = 64 << 10;
 
 /**
  * What of the process a root here reads: the run's memory, the program's in it and that one's
- * frame table, as a lending is told it (`connect.js`); the GPU's device; and what was asked to be
- * drawn in Rust.
+ * frame table, as a lending is told it (`connect.js`); and the GPU's device.
  *
  * @typedef {{ run: any, device: any, ram: Uint8Array, pointerSize: 4 | 8,
  *     table: { frames: number, frameCount: number, base: number, entryBytes: number },
- *     holdPages: import('./fence.js').PageHold['hold'],
- *     rust: import('./apis.js').RustAsked | undefined }} Process
+ *     holdPages: import('./fence.js').PageHold['hold'] }} Process
  */
 
 /**
@@ -50,11 +48,11 @@ export function placedHere({ run, ram, table: { frames, frameCount, base, entryB
         /** What the player reads back, where the program has it. */
         writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
             guest?.setBytes(address, bytes),
-        /** @param {Parameters<typeof playedAtOnce>[0]} played @param {() => boolean} [held] */
-        carrier(played, held){
+        /** @param {Parameters<typeof playedAtOnce>[0]} played */
+        carrier(played){
             // cold: once a root.
             transport = playedAtOnce(played, { lent: { lending, identity: run.identity,
-                ramAt: ram.byteOffset, base, frames, entryBytes, frameCount }, calls }, held);
+                ramAt: ram.byteOffset, base, frames, entryBytes, frameCount }, calls });
             return transport;
         },
         close(){

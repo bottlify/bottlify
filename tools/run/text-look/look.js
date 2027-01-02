@@ -11,9 +11,9 @@
  */
 
 import { createFontEngine } from '/src/layers/graphics/gdi/fonts.js';
-import { createPainter } from '/src/layers/graphics/gdi/shapes.js';
+import { createPainter } from '/src/layers/graphics/gdi/reference/shapes.js';
 import { createSurface } from '/src/layers/graphics/gdi/surface.js';
-import { extTextOut } from '/src/layers/graphics/gdi/text.js';
+import { extTextOut } from '/src/layers/graphics/gdi/reference/text.js';
 import { laidWhole } from '/src/layers/graphics/gdi/whole-pixels.js';
 import { unsmoothed } from '/src/layers/win32/gdi32/faces.js';
 

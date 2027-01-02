@@ -450,21 +450,28 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         },
         /**
          * A store into code this executor met, for the others: the pages it reached, `first` to
-         * `last` of the block. Asked after the store.
+         * `last` of the block, each marked for who holds code on it. Asked after the store.
          *
          * @param {number} first @param {number} last
          */
         mark(first, last){
             counts.stores++;
-            for (let others = Atomics.load(head, READERS) & ~bit; others !== 0;
+            // Who reads is asked by a change, which puts this thread's store before the looks at
+            // what each holds: who holds the page after them reads the bytes stored, as it looks
+            // at its region's bytes once it holds the page (`publishOne`).
+            for (let others = Atomics.or(head, READERS, 0) & ~bit; others !== 0;
                 others &= others - 1)
             {
-                const reader = lowest(others);
+                const reader = lowest(others), holds = heldBy(reader);
                 for (let half = first >>> 4; half <= last >>> 4; half++)
                 {
                     const from = half === first >>> 4 ? first & 15 : 0;
                     const to = half === last >>> 4 ? last & 15 : 15;
-                    const bits = 0xffff >>> 15 - (to - from) << from;
+                    const bits = 0xffff >>> 15 - (to - from) << from & Atomics.load(holds, half);
+                    if (bits === 0)
+                    {
+                        continue;
+                    }
                     const before = markHalf(reader, half, bits);
                     counts.marked += (before & bits) === bits ? 0 : 1;
                 }

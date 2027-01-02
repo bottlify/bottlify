@@ -1601,6 +1601,11 @@ fn line_key(id: usize, level: u32) -> u32 {
 }
 const _: () = assert!(14 * (LINE + 1) < 1 << 17);
 
+/// The texture a key of any level's image is of.
+pub fn owner(key: u32) -> usize {
+    if key >> 17 & 3 == 1 { ((key & 0x1ffff) % (LINE as u32 + 1)) as usize } else { (key & 0x3fff) as usize }
+}
+
 /// The format of a level of a 1D texture, by `line_key` without its high bit.
 pub unsafe fn line_of(s: &State, key: u32) -> u32 {
     let each = LINE as u32 + 1;

@@ -29,10 +29,11 @@ import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
 import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
-import { joined, openDoorbell, openWords } from '@bottlify/cellar';
+import { bufferReaching, joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
 import { openPosts } from './posts.js';
 import { linkedTo } from '../../../system/rust-module.js';
+import { MACHINE_MS, UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -87,11 +88,11 @@ const CHAIN_MS = 250;
  */
 const HOLD_MS = 1;
 /**
- * The longest a chain goes without asking its translator for what its
- * interpreters found hot: asked after every slice, a quantum of 40 µs, it took
- * a twelfth of a lone thread's time on its own executor.
+ * The longest a chain goes without asking its translator for what its interpreters found hot, and
+ * has slices made in wasm between: asked after every slice, a quantum of 40 µs, it took a twelfth
+ * of a lone thread's time on its own executor. What is hot and worth it is asked for in the slice.
  */
-const FEED_MS = 1;
+const FEED_MS = 4;
 
 /** The executor's host, once started. @type {any} */
 let running = null;
@@ -118,16 +119,25 @@ let storeRelay = null;
  * long after the process gave one (`Word.GIVEN`) it was taken here.
  */
 const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, faultWaitMs: 0,
-    held: 0, idleMs: 0, slices: 0, traps: 0, posted: 0,
+    held: 0, idleMs: 0, slices: 0, traps: 0, posted: 0, sleeps: 0, sleptThrough: 0, sleptMs: 0,
     faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0, inChainYields: 0,
     turnsBetween: 0,
     ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
 
+/** The longest a thread sleeps here by itself, in ms: the process may end a turn with everyone
+ * asleep and its own clock to move, which it does for those it knows to wait. */
+const SLEEP_MS = 20;
+const INFINITE = 0xffffffff;
+const WAIT_TIMEOUT = 0x102;
+/** What is read of the guest's clock (`clock.rs`). */
+const CLOCK_BYTES = (MACHINE_MS + 1) * 8;
+
+/** What `answers` says where the call's answer is in its record, and where its thread is to sleep
+ * (`calls.rs`). */
+const [ANSWERED, SLEEPS] = [1, 2];
 /** Where a 64-bit call's first arguments are at its trap, whose stub spends RDX. */
-/** What `answers` says where the call's answer is in its record (`calls.rs`). */
-const ANSWERED = 1;
 const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8']);
 
 /** The bucket of `ANSWER_BOUNDS_US` a wait is counted in. @param {number} us */
@@ -195,6 +205,8 @@ const side = linkSide({ handlers: { translator: loans.handlers, parts: inParts.h
     // In a slice too: a sum over what is kept of the slices before it.
     paceOver: ()=>running?.paceOver() ?? null,
     warm: (/** @type {number[]} */ list, /** @type {number} */ mostMs)=>warm(list, mostMs),
+    // That it came is all it says (`sleeps`).
+    rouse: ()=>{},
 } }, lost: detail=>{
     if (opened !== null)
     {
@@ -466,10 +478,12 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         buffer: /** @type {SharedArrayBuffer} */ (bellWords.view.buffer) });
     const ring = (postsPlaced?.at ?? 0) / 4;
     const call = stateBuffer.at / 4 + Word.THREAD;
-    /** Answers the call in the record by the table beside the ring, or has the process asked.
-     * @type {(ring: number, call: number) => number} */
-    const answers = callsModule === null ? ()=>0
-        : /** @type {any} */ (linkedTo(here.memory, callsModule)).answers;
+    /** Answers the call in the record by the table beside the ring, or has the process asked; the
+     * sleep of a thread it put in a queue.
+     * @type {Record<'answers' | 'sleeps_on' | 'sleep_ends', (...at: number[]) => number>} */
+    const { answers, sleeps_on: sleepsOn, sleep_ends: sleepEnds } = callsModule === null
+        ? { answers: ()=>0, sleeps_on: ()=>0, sleep_ends: ()=>0 }
+        : /** @type {any} */ (linkedTo(here.memory, callsModule));
     /** A dword of the call being made, whole at 64 bits. @param {number} at  which argument
      * @param {number} to  where its two words go */
     const putArgument = (at, to)=>{
@@ -482,6 +496,71 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         view[to] = host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4);
         view[to + 1] = 0;
+    };
+    /** The sleep under way: until when, and since. */
+    const sleep = new Float64Array(2);
+    const isWanted = ()=>bellWords.load(Bell.GO_ON) !== 1;
+    const isOver = ()=>isWanted() || sleepsOn(words.load(Word.SLEEPER)) === 0;
+    /** Asleep till its row says otherwise, its thread is wanted back or its time is over, serving
+     * the process's asks as any wait does. */
+    const sleepHere = ()=>{
+        for (let now = sleep[1]; now < sleep[0] && !isOver(); now = performance.now())
+        {
+            link.idle(sleep[0] - now, isOver);
+        }
+    };
+    /** How long from now a wait of `ms` of the guest's lasts: till the whole millisecond of its
+     * clock it is over at (`dueAfter`), by the clock as the process last moved it.
+     * @param {number} ms */
+    const lastsFor = ms=>{
+        const at = words.load(Word.CLOCK) * 4;
+        const clock = clockAt?.byteOffset === at ? clockAt
+            : clockAt = new Float64Array(bufferReaching(here.memory, at + CLOCK_BYTES), at,
+                CLOCK_BYTES / 8);
+        // Its moment is counted from 1970, as every thread can.
+        const now = clock[UPTIME_MS]
+            + Math.max(0, sleep[1] + performance.timeOrigin - clock[MACHINE_MS]);
+        return dueAfter(now, ms) - now;
+    };
+    /** @type {Float64Array | null} */
+    let clockAt = null;
+    /**
+     * A wait on one object, in whose queue its thread is, slept through here: its answer is its
+     * caller's. False where the process is to be asked, for as long as is left of it.
+     */
+    const sleeps = ()=>{
+        const sleeper = words.load(Word.SLEEPER);
+        const ms = words.view[Word.ARGUMENTS + 2] >>> 0;
+        sleep[1] = performance.now();
+        const lasts = ms === INFINITE ? Infinity : lastsFor(ms);
+        sleep[0] = sleep[1] + Math.min(lasts, SLEEP_MS);
+        words.store(Word.ASLEEP, 1);
+        words.add(Word.EPOCH, 1);
+        bellWords.add(Bell.RUNNING, -1);
+        host.outsideFrames(sleepHere);
+        bellWords.add(Bell.RUNNING, 1);
+        words.add(Word.EPOCH, 1);
+        words.store(Word.ASLEEP, 0);
+        const handed = sleepEnds(ring, sleeper) === 1;
+        const slept = performance.now() - sleep[1];
+        words.add(Word.SLEPT, Math.round(slept * 1000));
+        spent.sleeps++;
+        spent.sleptMs += slept;
+        if (handed || slept >= lasts)
+        {
+            spent.sleptThrough++;
+            host.bits() === 64 ? host.writeRegHalves('rax', handed ? 0 : WAIT_TIMEOUT, 0)
+                : host.writeReg32('eax', handed ? 0 : WAIT_TIMEOUT);
+            return true;
+        }
+        if (ms !== INFINITE)
+        {
+            // What the process is asked for is the rest: the argument is the callee's to change.
+            const left = Math.ceil(lasts - slept);
+            host.bits() === 64 ? host.writeRegHalves(LONG_ARGUMENTS[1], left, 0)
+                : host.writeU32Data((host.readReg32('esp') >>> 0) + 8, left);
+        }
+        return false;
     };
     /** Whether the call of trap `value` was answered here, by the table of those that are
      * (`calls.rs`); else the process is asked. @param {number} value */
@@ -497,9 +576,10 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         {
             putArgument(at, Word.ARGUMENTS + at * 2);
         }
-        if (answers(ring, call) !== ANSWERED)
+        const said = answers(ring, call);
+        if (said !== ANSWERED)
         {
-            return false;
+            return said === SLEEPS && sleeps();
         }
         host.bits() === 64
             ? host.writeRegHalves('rax', view[Word.ANSWER], view[Word.ANSWER + 1])

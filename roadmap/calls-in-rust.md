@@ -2,7 +2,8 @@
 
 Status: agreed between the calls' side and the scheduler's, 2027-01-01. In the product since 2027-01-02: the
 table with three rows, `SetEvent`, `ReleaseSemaphore` and `ReleaseMutex` of an object somebody waits for
-(`kernel/internal/sched-rust/calls.rs`). The sleep and the call from a region are not written.
+(`kernel/internal/sched-rust/calls.rs`). Since the same day a fourth,
+`WaitForSingleObject`, which its executor sleeps through (below). The call from a region is not written.
 
 **What for.** A call of a program's on another executor than the process's stands until the process's
 thread answers. Call of Duty 4, 125 s, two runs of the stand (dfaa4e869d): some 95,000 such calls took the
@@ -65,19 +66,28 @@ The process's own thread answers as now, and may ask the same functions.
 
 ## Sleeping on the executor
 
-The scheduler's, as the first piece of its second part: one object or a time, and nobody ready to run. It
-wants four things.
+In the product since 2027-01-02, a row of the table that says 2 (`sched-rust/sleeps.rs`): `WaitForSingleObject`
+of an event or a semaphore.
 
-1. **Who queues the thread.** The object's queue is written by the process's thread alone today: a short lock
-   over the queue and the threads' rows.
-2. **Who wakes it.** A mark in its row, "asleep on executor N": it runs at once where it is, and N's bell is rung.
-3. **Who ends it by its time.** The executor: it sleeps no longer than that, and settles with one exchange who
-   came first, the time or the one that woke it.
-4. **When it is given up.** A thread is ready and has no executor, or the sleeper is stopped, ended or handed an
-   APC: it is rung, takes itself off the queue and says 0.
+1. **Who queues the thread.** The executor, under the lock on the queues, the threads' rows and the list of the
+   words the host keeps (`lock.rs`). An object is slept on once somebody waited for it by the process's doing:
+   from then on it keeps its place while it has its word.
+2. **Who wakes it.** The process's thread, which hands out as to anyone: a row that sleeps is not put to run anew,
+   its executor is rung.
+3. **Who ends it by its time.** The executor, at the millisecond of the guest's clock the process would.
+4. **When it is given up.** Somebody waits for an executor, the thread is stopped or ended, or 20 ms went by:
+   it leaves the queue, and the process is asked for what is left of the time.
 
-What to expect: waits are 21 % of the second executor's idle time in Call of Duty 4 and 2 to 5 % in Crysis,
-and one that ran out costs 42 to 58 us today (the scheduler's measurements, in node).
+An executor never changes what an object is: a word the host keeps and that can be taken is the process's to
+answer. A call that does change one, as a mutex let go is, may do so between the process's look at it and its
+thread's joining the queue, so the rule is one for every object: who waits joins the queue and then looks again
+(`wait_missed`), who lets go writes the word and then looks at the queue. *Gate:* `kernel/let-go-meanwhile.test.js`.
+
+*Gates:* `kernel/sleeps.itest.js`, 1, 2 and 4 workers beside the process's own waits; `sleeps-elsewhere.itest.js`,
+whole programs, both ways. *In node*, a turn handed to and fro 400 times: the process asked 34 and 16 times (32 and
+64 bits) where it was 403 and 368. Not measured in a game. A program's clock left behind by its start
+is brought up, never past the machine's, where the process finds everybody idle; one asleep by itself waits as
+long as the machine's clock says, so such a start is not made up for: 0.6 s once in that program.
 
 ## Order
 
@@ -86,5 +96,5 @@ and one that ran out costs 42 to 58 us today (the scheduler's measurements, in n
    3,000 seeded programs of three threads whose calls are the guest's, the table's or the host's, played
    again with the host alone; `posted-wakes.itest.js`, programs on two executors. It found one loss as it was
    written: a mutex given up hands on an event waited for with it, so that word is out of date too.
-3. The sleep, by the scheduler, in the same table.
+3. The sleep, by the scheduler: done for one object.
 4. Cork calls the table from the region.

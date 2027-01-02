@@ -33,7 +33,7 @@ import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { createGdiFunctions } from '../win32/gdi32/functions.js';
 import { BITMAPINFOHEADER, LOGPALETTE } from '../win32/gdi32/structs.js';
 import { graphicsWin32 } from './win32.fixture.js';
-import { testLog } from '../log/testing.fixture.js';
+import { testLog, testRun } from '../log/testing.fixture.js';
 import { guestOver } from '../win32/common/guest.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { testHold } from '../cache/testing.fixture.js';
@@ -79,6 +79,7 @@ async function assemble(){
     const armed = [];
 
     const graphics = await graphicsModule.create({
+        run: testRun,
         device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
         screen: SCREEN,
         now: ()=>0,

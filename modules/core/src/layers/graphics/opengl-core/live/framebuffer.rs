@@ -741,6 +741,39 @@ pub unsafe fn ready(s: &mut State) -> bool {
     );
     true
 }
+
+/// The layers every layered image of the draw framebuffer has, 0 where it has no such image.
+pub unsafe fn layers(s: &State) -> u32 {
+    if !offscreen(s) { return 0; }
+    table(s).frames[s[DRAW] as usize].points.iter().filter(|&a| a & LAYERED != 0)
+        .map(|&a| image_layers(s, a)).min().unwrap_or(0)
+}
+
+unsafe fn image_layers(s: &State, a: u32) -> u32 {
+    if a & LAYERED == 0 { 1 } else if a & ARRAY != 0 { array_level(s, a)[2] } else { 6 }
+}
+
+/// What is drawn goes into one layer of each from now on; the first is how `ready` has them.
+pub unsafe fn select_layer(s: &mut State, layer: u32) {
+    alone(s);
+    let [colors @ .., z] = [0, 1, 2, 3, 4].map(|k| s[ATTACHED + k]);
+    // A face is above the level, an array's layer above its key (`device_image`).
+    let at = |image: u32| match image {
+        0 => 0,
+        _ => image | layer << if image & 1 << 18 != 0 { 20 } else { 24 },
+    };
+    let names = (0..s[OUTPUTS]).fold(0, |all, k| {
+        all | texels::drawn_as(s[FORMATS] >> (6 * k) & 63) << (6 * k)
+    });
+    emit(
+        51,
+        [at(colors[0]), at(z), s[W], s[H], at(colors[1]), at(colors[2]), at(colors[3]), names]
+            .as_ptr(),
+        s[BITS] | s[OUTPUTS] << 3,
+        1,
+    );
+}
+
 pub unsafe fn source(s: &mut State) -> Option<(u32, u32, u32)> {
     if s[READ] == 0 {
         if s[WINDOW_READ] == 0 {
@@ -1588,14 +1621,7 @@ pub unsafe fn clear(s: &mut State, p: &[u32], mode: u32) {
             if a == 0 || channels == 0 {
                 continue;
             }
-            let count = if a & LAYERED == 0 {
-                1
-            } else if a & ARRAY != 0 {
-                array_level(s, a)[2]
-            } else {
-                6
-            };
-            for face in 0..count {
+            for face in 0..image_layers(s, a) {
                 let id = device_image(a | (face << 24));
                 let name = texels::drawn_as(kept_in(s, id));
                 emit(51, [id, 0, w, h, 0, 0, 0, name].as_ptr(), 9, 1);

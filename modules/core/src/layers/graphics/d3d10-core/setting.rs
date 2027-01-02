@@ -32,6 +32,8 @@ pub struct Setting {
     pub pixel: Bound,
     pub geometry: Bound,
     pub compute: Bound,
+    pub hull: Bound,
+    pub domain: Bound,
     pub layout: u32,
     pub blending: u32,
     pub depth: u32,
@@ -59,6 +61,8 @@ impl Default for Setting {
             pixel: Bound::default(),
             geometry: Bound::default(),
             compute: Bound::default(),
+            hull: Bound::default(),
+            domain: Bound::default(),
             layout: 0,
             blending: 0,
             depth: 0,
@@ -81,13 +85,15 @@ impl Default for Setting {
     }
 }
 impl Setting {
-    /// What the vertex, the pixel, the geometry or the compute stage is bound.
+    /// What the vertex, the pixel, the geometry, the compute, the hull or the domain stage is bound.
     pub fn stage(&mut self, at: usize) -> &mut Bound {
         match at {
             0 => &mut self.vertex,
             1 => &mut self.pixel,
             2 => &mut self.geometry,
-            _ => &mut self.compute,
+            3 => &mut self.compute,
+            4 => &mut self.hull,
+            _ => &mut self.domain,
         }
     }
     /// Every place an object is bound at.
@@ -97,7 +103,8 @@ impl Setting {
                 .chain(&mut bound.writes).chain([&mut bound.program])
         }
         stage(&mut self.vertex).chain(stage(&mut self.pixel)).chain(stage(&mut self.geometry))
-            .chain(stage(&mut self.compute))
+            .chain(stage(&mut self.compute)).chain(stage(&mut self.hull))
+            .chain(stage(&mut self.domain))
             .chain(self.streams.iter_mut().map(|one| &mut one.buffer))
             .chain(&mut self.targets)
             .chain(&mut self.outs)

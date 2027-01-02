@@ -108,6 +108,9 @@ const SLICES_AT = TURN_AT + 48 + 128;
 const ENDS_AT = SLICES_AT + 4 * Slices.WORDS;
 /** Where an instruction asked about lies, and what it is (`instructionBy`). */
 const INSTRUCTION_AT = ENDS_AT + 4 * END_WORDS * KEPT_ENDS;
+/** Where the calls read wait (`call_pairs.rs`): how many, how often they were read, and the row. */
+const CALLS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
+const CALLS_BYTES = 8 + 64 * 8;
 /**
  * How the last slices ended, those run whole in wasm and the host's own in one row.
  * @param {ArrayBufferLike} buffer @param {number} at @param {Int32Array} slices
@@ -165,7 +168,7 @@ const createSliceEnds = (buffer, at, slices)=>{
 };
 /** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
  * eleven a place, 4,096 places). */
-const HOT_STARTS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
+const HOT_STARTS_AT = CALLS_AT + CALLS_BYTES + 15 & ~15;
 const HOT_STARTS_BYTES = 11 * 4096;
 /** Where in the area an instance keeps what is its own. */
 export const TIER_OWN_AT = HOT_STARTS_AT + HOT_STARTS_BYTES;
@@ -493,7 +496,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
             }
             configureTurn?.(area + TURN_AT, layout.origin);
             range === undefined || configureRange?.(range);
-            const { rounds, configureRounds, configureSlices } = hot;
+            const { rounds, configureRounds, configureSlices, configureCalls, readCalls } = hot;
             const words = area + TURN_AT + 48;
             const stale = layout.staleSpan === undefined ? layout.tables + Tables.STALE_END
                 : layout.staleSpan + 8;
@@ -501,11 +504,14 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
                 layout.staleSpan === undefined ? stale : stale + 4, interrupt,
                 layout.stackLo ?? 0, layout.stackHi ?? 0, runsFrom);
             slices[Slices.HOSTS] = 1;
+            configureCalls?.(Math.max(layout.callProfile ?? 0, 0), area + CALLS_AT);
             configureSlices?.(area + SLICES_AT, area + ENDS_AT, layout.regs,
                 stateBlockSize(layout));
             return { enter: turn, at: area + TURN_AT, rounds,
                 words: new Int32Array(buffer, words, Rounds.WORDS), slices,
-                ends: sliceEnds };
+                ends: sliceEnds,
+                calls: { read: readCalls, at: area + CALLS_AT + 8,
+                    told: new Int32Array(buffer, area + CALLS_AT, 2).fill(0) } };
         },
         sliceEnds,
         instructionsRead: ()=>view.getUint32(index + 8, true),

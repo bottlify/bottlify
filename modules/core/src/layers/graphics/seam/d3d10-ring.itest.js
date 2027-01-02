@@ -27,6 +27,7 @@
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { deviceRooms } from '../device-rooms.fixture.js';
 import { createHash } from 'node:crypto';
@@ -63,7 +64,6 @@ import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
 import { rustLive } from '../d3d10-core/rust-shaders.fixture.js';
 import { videoCard } from '../../win32/devices.js';
 import { bringDrawingApis } from '../api-code.fixture.js';
-import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 await bringDrawingApis();
 

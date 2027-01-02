@@ -142,11 +142,6 @@ const GPU_HAS = { 'a volume of compressed blocks': ['texture-compression-bc'] };
 /** What stops the core, by its word, and a program that meets it.
  * @type {Record<string, (world: World) => void>} */
 const PROGRAMS = {
-    'a draw through the tessellator': world=>{
-        bound(world);
-        world.device.IASetPrimitiveTopology(35);
-        world.device.Draw(3, 0);
-    },
     'a vertex shader that writes through views': world=>{
         bound(world, { vertex: writing(SHADER_KIND.VERTEX, [
             dclInput(v(0)), dclInput(v(1)), dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),

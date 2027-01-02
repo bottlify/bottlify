@@ -117,8 +117,10 @@ const TESSELLATION: usize = CLEAR_DEPTH + 2;
 const POINTED: usize = TESSELLATION + 8;
 /// The table of what a run leaves to the context that draws, 0 for none.
 const LEAVES: usize = POINTED + ring_words::POINTED_WORDS;
-const WORDS: usize = LEAVES + 4; // keep the following scratch space aligned
-const _: () = assert!(WORDS * 4 == 1041 * 1024 + 224); // as bridge.mjs places it
+/// The viewport and the layer a repeated draw is for, as whole numbers; negative for any.
+const ROUTE: usize = LEAVES + 4;
+const WORDS: usize = ROUTE + 4; // keep the following scratch space aligned
+const _: () = assert!(WORDS * 4 == 1041 * 1024 + 240); // as bridge.mjs places it
 const _: () = assert!(HIGH_MATRICES + 512 < assembly::FOG_INPUT);
 fn unit_at(unit: usize) -> usize {
     if unit < 8 { UNITS + unit * 32 } else { HIGH_UNITS + (unit - 8) * 32 }
@@ -990,15 +992,23 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
     }
     if queries::skip(s) { return Some(()); }
     let phase = buffer::feedback_phase(s);
-    if buffer::feedback_running(s) && glsl::running(s) && phase != buffer::Phase::Drawn {
-        glsl::capture(s, first, count, source != NON_INDEXED)?;
+    let through = glsl::through(s);
+    let recalled = !through && buffer::recalled(s).is_some();
+    if !through && buffer::feedback_running(s) && glsl::running(s) && phase != buffer::Phase::Drawn {
+        if recalled {
+            glsl::lose("a capture of what was captured after a geometry shader, through none: how many \
+                vertices that is only the device knows");
+        } else {
+            glsl::capture(s, first, count, source != NON_INDEXED)?;
+        }
     }
     if phase == buffer::Phase::Captured { return Some(()); }
-    queries::generated(s, primitive, count);
-    if raster::discard(s) { return Some(()); }
-    let through = glsl::through(s);
+    if !through { queries::generated(s, primitive, count); }
+    if raster::discard(s) && !(through && glsl::wanted(s)) { return Some(()); }
+    if recalled && glsl::recall(s, first).is_none() { return None; }
     let (primitive, source) = if through {
         let Some(kind) = glsl::made(s, first, count, source != NON_INDEXED) else { return Some(()) };
+        if raster::discard(s) { return Some(()); }
         (first, count) = (0, 1);
         (kind, NON_INDEXED)
     } else { (primitive, source) };
@@ -1017,11 +1027,14 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
     if s[PIPE+4]==u32::MAX || s[PIPE+15]==u32::MAX { return None; }
     s[PIPE+7] = (if (s[WINDING]==0x900)!=framebuffer::offscreen(s) { 4 } else { 0 })
         | match primitive { 0 => 1, 1 => 2, _ => 0 } | if !through { 0 } else if glsl::made_by_tessellator(s) { raster::THROUGH_TESSELLATED } else { raster::THROUGH };
-    if s[RECT+2] == 0 || s[RECT+3] == 0 || s[RECT+6] == 0 || s[RECT+7] == 0 {
-        s[5805] += 1;
-        return Some(());
-    }
     if primitive>=4 && s[PIPE+3]==0x408 { return Some(()); }
+    if through {
+        let times = core::mem::take(&mut s[instances::COUNT]);
+        let drawn = routed(s, primitive);
+        s[instances::COUNT] = times;
+        return drawn;
+    }
+    if nowhere(s) { return Some(()); }
     let rings=polygon::needed(s,primitive);
     let count=if rings {
         // Ignore an incomplete tail before inspecting client or buffer indices.
@@ -1032,6 +1045,11 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
     immediate::rewind(s);
     if s[instances::MASK]!=0 {client::instance_inputs(s)?;}
     if clients {client::stage(s,&mut first,count,source)?;}
+    if recalled && (rings || clients) {
+        glsl::lose("a draw of what was captured after a geometry shader: as outlines, or with arrays in the \
+            program's own memory");
+        return Some(());
+    }
     if rings {
         return polygon::draw_rings(s,primitive,first,count,source);
     }
@@ -1047,10 +1065,39 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
         }
         return Some(());
     }
-    if !through { return submit(s,primitive,first,count,source); }
-    let times = core::mem::take(&mut s[instances::COUNT]);
-    let drawn = submit(s,primitive,first,count,source);
-    s[instances::COUNT] = times;
+    submit(s,primitive,first,count,source)
+}
+
+/// Whether a draw has no part of its target, which is counted.
+fn nowhere(s: &mut State) -> bool {
+    let none = s[RECT+2] == 0 || s[RECT+3] == 0 || s[RECT+6] == 0 || s[RECT+7] == 0;
+    s[5805] += none as u32;
+    none
+}
+
+/// The draw of what a geometry shader or a tessellator made: once, or where the geometry shader
+/// chooses, once for each viewport and each layer, each keeping the primitives sent to it.
+unsafe fn routed(s: &mut State, primitive: u32) -> Option<()> {
+    let (viewports, layers) = glsl::routes(s);
+    let layers = if layers { framebuffer::layers(s) } else { 0 };
+    let mut drawn = Some(());
+    for viewport in 0..if viewports { raster::VIEWPORTS } else { 1 } {
+        raster::swap_viewport(s, viewport);
+        clipped(s, VIEW, RECT);
+        scissors(s);
+        if !nowhere(s) {
+            for layer in 0..layers.max(1) {
+                if layer != 0 { framebuffer::select_layer(s, layer); }
+                s[ROUTE] = if viewports { viewport as u32 } else { u32::MAX };
+                s[ROUTE+1] = if layers != 0 { layer } else { u32::MAX };
+                drawn = drawn.and_then(|_| submit(s, primitive, 0, 1, NON_INDEXED));
+            }
+            if layers > 1 { framebuffer::select_layer(s, 0); }
+        }
+        raster::swap_viewport(s, viewport);
+    }
+    clipped(s, VIEW, RECT);
+    scissors(s);
     drawn
 }
 
@@ -1065,7 +1112,13 @@ unsafe fn submit(s:&mut State,primitive:u32,mut first:u32,count:u32,mut source:u
     lighting::prepare(s);
     let split=raster::plan(s,primitive==4);
     let pipe = pipeline(s)?;
+    // The device takes the count from where `glsl::recall` left it.
+    let recalled = s[PIPE+7] & raster::THROUGH == 0 && buffer::recalled(s).is_some();
     queue_draw(s,pipe,split,first,count,source)?;
+    if recalled {
+        s[LIST + 48*(s[N] as usize - 1) + 1] |= instances::RECALLED;
+        alone(s);
+    }
     if s[PIPE+7] & raster::THROUGH != 0 || !glsl::kept(s).is_empty() {
         glsl::bind_kept(s, pipe);
         alone(s);

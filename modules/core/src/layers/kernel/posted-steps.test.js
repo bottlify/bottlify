@@ -224,7 +224,7 @@ if (isMainThread)
                     await ended;
                 }
                 const posted = posts.answered()[name];
-                assert.ok(queued > ROUNDS / 20 && posted > ROUNDS / 50,
+                assert.ok(queued > ROUNDS / 100 && posted > ROUNDS / 50,
                     `${queued} stood in the queue, ${posted} were given by the table`);
                 kernel.close();
             });

@@ -10,7 +10,7 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { LVCF_TEXT, LVCF_WIDTH, LVIF_PARAM, LVIF_STATE, LVIF_TEXT, LVIS_FOCUSED,
     LVIS_SELECTED, LVM, LVS_OWNERDATA, LVS_REPORT, LVS_SINGLESEL,
     createListViewProcedure } from './listview.js';
-import { createGdiDrawing } from '../../graphics/gdi/context.js';
+import { createGdiDrawing } from '../../graphics/gdi/drawing.fixture.js';
 import * as surfaces from '../../graphics/gdi/surface.js';
 import { createScreen } from '../../graphics/gdi/screen.js';
 import { guestOver } from '../common/guest.fixture.js';
