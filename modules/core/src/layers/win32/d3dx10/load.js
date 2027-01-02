@@ -302,7 +302,7 @@ export function planTexture(image, info, say, run){
             if (level < loaded)
             {
                 const source = fileLevel(image, layer, first + level);
-                const data = load(run, source, image.dxgi, w, h, d, format, filter);
+                const data = levelAs(run, source, image.dxgi, w, h, d, format, filter);
                 if (!data)
                 {
                     say(`a level of format ${image.dxgi} made format ${format} or another size:`
@@ -315,7 +315,7 @@ export function planTexture(image, info, say, run){
             const above = chain[level - 1];
             const mipFilter = unasked(info.mipFilter) ? FILTER.LINEAR : info.mipFilter;
             chain.push({ width: w, height: h, depth: d,
-                data: smaller(run, above, format, w, h, d, mipFilter) });
+                data: levelBelow(run, above, format, w, h, d, mipFilter) });
         }
         for (const level of chain)
         {
@@ -336,6 +336,13 @@ function gammaTarget(from, format, filter){
 }
 
 /**
+ * Whether a level of one format is a level of another as it is, its size the same.
+ *
+ * @param {number} from @param {number} to @param {number} filter
+ */
+export const sameTexels = (from, to, filter)=>from === to && !gammaTarget(from, to, filter);
+
+/**
  * A file's level made a level of the texture: its bytes as they are where
  * nothing differs, else read, made the size by the filter and written in the
  * format, through linear colour where the filter or a format says sRGB on
@@ -347,7 +354,7 @@ function gammaTarget(from, format, filter){
  * @param {number} format @param {number} filter
  * @returns {Uint8Array | null}
  */
-function load(run, source, from, toWidth, toHeight, toDepth, format, filter){
+export function levelAs(run, source, from, toWidth, toHeight, toDepth, format, filter){
     const gamma = gammaTarget(from, format, filter);
     const sameSize = source.width === toWidth && source.height === toHeight
         && source.depth === toDepth;
@@ -431,7 +438,7 @@ function canHalve(format, width, height, depth, filter){
  * @param {number} filter
  * @returns {Uint8Array}
  */
-function smaller(run, above, format, width, height, depth, filter){
+export function levelBelow(run, above, format, width, height, depth, filter){
     if (depth === 1 && width === Math.max(1, above.width >> 1)
         && height === Math.max(1, above.height >> 1)
         && canHalve(format, above.width, above.height, above.depth, filter))
@@ -440,6 +447,6 @@ function smaller(run, above, format, width, height, depth, filter){
             dxgiLayout(format, 1, 1));
         return halveTexels(above.data, above.width, above.height, rowBytes, true).data;
     }
-    return /** @type {Uint8Array} */ (load(run, above, format, width, height, depth, format,
+    return /** @type {Uint8Array} */ (levelAs(run, above, format, width, height, depth, format,
         filter));
 }
