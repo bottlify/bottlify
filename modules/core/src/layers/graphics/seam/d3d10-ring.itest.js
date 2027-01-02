@@ -566,6 +566,8 @@ async function play(seed, steps, guestCode, worker, bits, live){
     const vsCode = colouredVertexShader();
     const vs = make('CreateVertexShader', [{ words: words(vsCode) }, { size: vsCode.length },
         'out']);
+    const streamed = make('CreateBuffer', [{ words: [256, D3D10_USAGE.DEFAULT,
+        D3D10_BIND.STREAM_OUTPUT, 0, 0] }, 0, 'out']);
     const pixel = [colouredPixelShader(), constantPixelShader()].map(bytes=>make(
         'CreatePixelShader', [{ words: words(bytes) }, { size: bytes.length }, 'out']));
     const layout = make('CreateInputLayout', [{ words: [
@@ -634,6 +636,17 @@ async function play(seed, steps, guestCode, worker, bits, live){
             const targets = pick.pick([1, 2, 2, 0, 9]);
             device('OMSetRenderTargets', [targets, { pointers: [target, second, ...Array.from(
                 { length: Math.max(0, targets - 2) }, ()=>0)] }, pick.pick([0, depthView])]);
+            // None, those there are and one past them; each from its start or from what it has.
+            const outs = pick.pick([0, 1, 2, 4, 5]);
+            device('SOSetTargets', [outs, { pointers: Array.from({ length: outs },
+                ()=>pick.pick([streamed, 0])) }, { words: Array.from({ length: outs },
+                ()=>pick.pick([0, 16, 0xffffffff])) }]);
+            device('RSGetViewports', [{ words: [pick.below(3)] }, pick.pick(['out', 0])]);
+            if (pick.below(6) === 0)
+            {
+                device('ClearState');
+                device('RSGetViewports', ['out3', 0]);
+            }
         },
         map: ()=>{
             // After a DISCARD what the buffer held is undefined, and the program
@@ -1063,6 +1076,8 @@ async function play11(seed, steps, guestCode, worker, bits, live){
     const vsCode = colouredVertexShader();
     const vs = make('CreateVertexShader', [{ words: words(vsCode) }, { size: vsCode.length }, 0,
         'out']);
+    const streamed = make('CreateBuffer', [{ words: [256, D3D10_USAGE.DEFAULT,
+        D3D10_BIND.STREAM_OUTPUT, 0, 0, 0] }, 0, 'out']);
     const pixel = [colouredPixelShader(), constantPixelShader()].map(bytes=>make(
         'CreatePixelShader', [{ words: words(bytes) }, { size: bytes.length }, 0, 'out']));
     const layout = make('CreateInputLayout', [{ words: [
@@ -1134,6 +1149,17 @@ async function play11(seed, steps, guestCode, worker, bits, live){
             const targets = pick.pick([1, 2, 2, 0, 9]);
             context('OMSetRenderTargets', [targets, { pointers: [target, second, ...Array.from(
                 { length: Math.max(0, targets - 2) }, ()=>0)] }, pick.pick([0, depthView])]);
+            // None, those there are and one past them; each from its start or from what it has.
+            const outs = pick.pick([0, 1, 2, 4, 5]);
+            context('SOSetTargets', [outs, { pointers: Array.from({ length: outs },
+                ()=>pick.pick([streamed, 0])) }, { words: Array.from({ length: outs },
+                ()=>pick.pick([0, 16, 0xffffffff])) }]);
+            context('RSGetViewports', [{ words: [pick.below(3)] }, pick.pick(['out', 0])]);
+            if (pick.below(6) === 0)
+            {
+                context('ClearState');
+                context('RSGetViewports', ['out3', 0]);
+            }
         },
         map: ()=>{
             const type = pick.pick([D3D10_MAP.WRITE_DISCARD, D3D10_MAP.WRITE_NO_OVERWRITE]);
@@ -1299,5 +1325,51 @@ for (const bits of WIDTHS)
         call('#2', 'context', 'Map', [staging, 0, D3D10_MAP.WRITE, 0, 'out']);
         assert.deepEqual(m.libraries.diagnostics().direct3d10.hostMaps,
             { 'buffer staging WRITE': { maps: 1, bytes: 64 } });
+    });
+}
+
+for (const [bits, eleven] of WIDTHS.flatMap(width=>[false, true].map(
+    one=>/** @type {const} */ ([width, one]))))
+{
+    test(`Direct3D ${eleven ? 11 : 10} at ${bits} bits: the viewports are answered in the guest as`
+        + ' the host answers them, and by the host once it may have set others', async()=>{
+        const PLACE = 0xc000;
+        const ROOM = PLACE - 16;
+        const asked = [false, true].map(async guestCode=>{
+            const m = await machine(guestCode, false, { eleven, bits });
+            const [on, kind] = eleven ? ['#2', 'context'] : ['#0', 'device'];
+            /** @param {string} method @param {Given[]} [args] */
+            const call = (method, args = [])=>m.run({ on, kind, method, args }, false);
+            /** @type {any[]} */
+            const answers = [];
+            let trapped = 0;
+            const read = (/** @type {number} */ room, here = true)=>{
+                m.writeBytes(PLACE, new Uint8Array(17 * 24).fill(0xaa));
+                m.writeBytes(ROOM, new Uint8Array(Uint32Array.of(room).buffer));
+                const { traps } = call('RSGetViewports', [{ size: ROOM },
+                    here ? { size: PLACE } : 0]);
+                trapped += traps.length;
+                answers.push([m.readU32(ROOM), ...Array.from({ length: 17 * 6 },
+                    (_, at)=>m.readU32(PLACE + at * 4))]);
+            };
+            for (const count of [0, 1, 3, 16])
+            {
+                call('RSSetViewports', [count, { words: Array.from({ length: count },
+                    (_, at)=>[at, at + 1, 16, 8, 0, 1].map((one, part)=>(eleven || part > 3
+                        ? floatWord(one / 2) : one))).flat() }]);
+                [0, 1, 2, 5, 16, 17].forEach(room=>read(room));
+                read(7, false);
+            }
+            const inGuest = trapped;
+            call('ClearState');
+            read(4);
+            read(4, false);
+            return { answers, inGuest, after: trapped - inGuest };
+        });
+        const [traps, guest] = await Promise.all(asked);
+        assert.deepEqual(guest.answers, traps.answers);
+        assert.equal(traps.inGuest, 28);
+        assert.equal(guest.inGuest, 0);
+        assert.equal(guest.after, 2, 'what ClearState left is the host\'s to say');
     });
 }
