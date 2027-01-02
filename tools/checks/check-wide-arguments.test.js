@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     checkAddresses, checkReturns, checkText, cutAddresses, cutsIn, checkTableCuts,
-    routineCuts,
+    routineCuts, wideCalls, wideMethods,
 } from './check-wide-arguments.mjs';
 import {
     layoutOf, namesOf, outsOf, pointersOf, resultOf, returnsPointer,
@@ -303,4 +303,22 @@ test('a routine of the program\'s called at its low dword is found, however it i
         ['callGuest({ args, entry: to >>> 0']);
     assert.deepEqual(calls('call(wholeAddress(proc), [point.x >>> 0])'), []);
     assert.deepEqual(routineCuts('one();\ncall(p >>> 0)').map(({ line })=>line), [2]);
+});
+
+test('a method given eight bytes by value is given them as the width passes them', ()=>{
+    const methods = wideMethods();
+    for (const name of ['seek', 'droptargetdragenter', 'droptargetdrop', 'streamsetsize', 'readat'])
+    {
+        assert.ok(methods.includes(name), name);
+    }
+    assert.ok(!methods.includes('read'), 'a count of four bytes');
+    assert.ok(!methods.includes('run'), 'a filter\'s has a time, an object\'s none');
+    const names = (/** @type {string} */ text)=>wideCalls(text, methods).wrong.map(one=>one.name);
+    assert.deepEqual(names('await call(target, DROPTARGET_DRAG_ENTER, [data, keys, x, y]);'),
+        ['DROPTARGET_DRAG_ENTER']);
+    assert.deepEqual(names('callMethod(stream, SLOT.STREAM_SEEK, [0, 0, 1, out]);'),
+        ['STREAM_SEEK']);
+    assert.deepEqual(names('callMethod(stream, SLOT.STREAM_SEEK,\n    [...quad(0), 1, out]);'), []);
+    assert.deepEqual(names('callMethod(stream, SLOT.STREAM_READ, [at, 4, out]);'), []);
+    assert.equal(wideCalls('method(t, stream, 5, [0, 0, 0, 0]);', methods).unnamed, 1);
 });
