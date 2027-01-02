@@ -67,7 +67,7 @@ The process's own thread answers as now, and may ask the same functions.
 ## Sleeping on the executor
 
 In the product since 2027-01-02, a row of the table that says 2 (`sched-rust/sleeps.rs`): `WaitForSingleObject`
-of an event or a semaphore.
+of an event or a semaphore, and `WaitForMultipleObjects` of up to five of them, for one or for all.
 
 1. **Who queues the thread.** The executor, under the lock on the queues, the threads' rows and the list of the
    words the host keeps (`lock.rs`). An object is slept on once somebody waited for it by the process's doing:
@@ -96,5 +96,5 @@ long as the machine's clock says, so such a start is not made up for: 0.6 s once
    3,000 seeded programs of three threads whose calls are the guest's, the table's or the host's, played
    again with the host alone; `posted-wakes.itest.js`, programs on two executors. It found one loss as it was
    written: a mutex given up hands on an event waited for with it, so that word is out of date too.
-3. The sleep, by the scheduler: done for one object.
+3. The sleep, by the scheduler: done for one object and for a few.
 4. Cork calls the table from the region.

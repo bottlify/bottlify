@@ -20,12 +20,14 @@
 
 import { openWords } from '@bottlify/cellar';
 
-/** What is posted, and what a row of the table of calls does (`posts.rs`): the last is a wait,
- * which its executor sleeps through (`sleeps.rs`). */
-export const Posted = Object.freeze({ NOTHING: 0, SEMAPHORE: 1, EVENT: 2, MUTEX: 3, WAIT: 4 });
+/** What is posted, and what a row of the table of calls does (`posts.rs`): the last two are
+ * waits, which their executor sleeps through (`sleeps.rs`). */
+export const Posted = Object.freeze({ NOTHING: 0, SEMAPHORE: 1, EVENT: 2, MUTEX: 3, WAIT: 4,
+    WAIT_SET: 5 });
 /** Of each, its name as an export is declared and how many arguments it has. */
 const WHAT = Object.freeze({ semaphore: [Posted.SEMAPHORE, 3], event: [Posted.EVENT, 1],
-    mutex: [Posted.MUTEX, 1], wait: [Posted.WAIT, 2] });
+    mutex: [Posted.MUTEX, 1], wait: [Posted.WAIT, 2],
+    waitSet: [Posted.WAIT_SET, 4] });
 
 const ENTRIES = 256;
 /** The next place to take and to read, its lowest bit of the first the ring being shut; where
@@ -121,7 +123,7 @@ export function openPosts(placed){
         // cold: for a report.
         answered(){
             /** @type {Record<string, number>} */
-            const counts = { semaphore: 0, event: 0, mutex: 0, wait: 0 };
+            const counts = { semaphore: 0, event: 0, mutex: 0, wait: 0, waitSet: 0 };
             for (let at = CALLS; at < ENTRY; at += ROW)
             {
                 for (const [name, [kind]] of Object.entries(WHAT))

@@ -510,11 +510,14 @@ export async function openRunCache(opened = {}){
         // the channel ends: nothing writes through a closed one.
         const server = openServer(channel);
         const writer = keeper.newWriter();
-        const one = serveChannel(server, answerKeeper({ keeper: remote, writer, owners: {
+        const one = serveChannel(server, answerKeeper({ keeper: remote, writer,
+            // A graphics worker brings back the program's frames it reads in place.
+            // cold: once a channel
+            ...memory ? { pages: keeper.shared.memory, pageFile } : {}, owners: {
             // One channel is one owner's, given no names past its own.
-            own: ()=>null,
-            release: (owned, held)=>(owned === prefix ? release(held) : null),
-        } }), asked);
+                own: ()=>null,
+                release: (owned, held)=>(owned === prefix ? release(held) : null),
+            } }), asked);
         served.add(one);
         // A channel whose owner closed it is not held to the run's end.
         one.ended.finally(()=>{

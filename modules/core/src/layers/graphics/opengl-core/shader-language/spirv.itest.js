@@ -108,6 +108,18 @@ test('every entry point of the tests\' modules is the same text', ()=>{
     assert.ok(taken > 140, String(taken));
 });
 
+test('a number halfway between two as short is the even one, as JavaScript writes it', ()=>{
+    const found = MODULES.find(one=>one.name === 'mismatch');
+    const words = /** @type {{ words: Uint32Array }} */ (found).words.slice();
+    // Its constant of 1.0, in the numbers after that.
+    const at = words.indexOf(0x3f800000);
+    for (let k = 1; k < 2000; k++)
+    {
+        words[at] = 0x3f800000 + k;
+        assert.equal(compared(words, `1.0 and ${k}`, ()=>0), 1);
+    }
+});
+
 test('with words changed at random it is the same text, or no shader in either', ()=>{
     const random = randomOf(8);
     let taken = 0;
