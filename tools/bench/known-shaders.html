@@ -1,0 +1,87 @@
+<!doctype html>
+<!--
+  Copyright © 2027 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+-->
+<meta charset="utf-8">
+<title>Known shaders, a new set</title>
+<style>body { font: 14px/1.5 system-ui, sans-serif; margin: 2rem; max-width: 70rem; } pre { white-space: pre-wrap; }</style>
+<h1>Does a shader met before make a new set of it cheaper?</h1>
+<p>Forty sets a row, one by one. Nothing leaves this page. Keep the tab in front till it says done.</p>
+<pre id="out">starting</pre>
+<script>
+const COUNT = Number(new URLSearchParams(location.search).get('n') ?? 40), LINES = 60;
+let made = 0;
+const seed = ()=>(Math.random() * 1e6).toFixed(3);
+const vertexOf = ()=>{
+    const s = seed(), own = ++made;
+    const body = Array.from({ length: 20 }, (_, k)=>`  c = fract(sin(c * ${s} + vec4f(${own}.0, ${k}.5, f32(k), 1.0)) * 43.75) + c.wzyx * ${(k / 9).toFixed(3)};`);
+    return `struct O { @builtin(position) at: vec4f, @location(0) c: vec4f }
+@vertex fn v(@builtin(vertex_index) k: u32) -> O { var c = vec4f(f32(k));
+${body.join('\n')}
+  return O(vec4f(f32(k & 1u) * 4.0 - 1.0, f32(k >> 1u) * 4.0 - 1.0, 0.0, 1.0), c); }`;
+};
+const pixelOf = ()=>{
+    const s = seed(), own = ++made;
+    const body = Array.from({ length: LINES }, (_, k)=>`  c = fract(sin(c * ${s} + vec4f(${own}.0, ${k}.5, at.xy)) * 43.75) + c.wxyz * ${(k / 7).toFixed(3)};
+  if (c.x > ${(k / LINES).toFixed(3)}) { c = c.yzwx; }`);
+    return `@fragment fn f(@builtin(position) at: vec4f, @location(0) o: vec4f) -> @location(0) vec4f { var c = at + o;
+${body.join('\n')}
+  return c; }`;
+};
+const BLEND = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: {} };
+(async()=>{
+    const out = document.getElementById('out');
+    const adapter = await navigator.gpu.requestAdapter();
+    const device = await adapter.requestDevice();
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [] });
+    const target = device.createTexture({ size: [8, 8], format: 'rgba8unorm', usage: 0x10 });
+    const modules = many=>many.map(code=>device.createShaderModule({ code }));
+    const settled = all=>Promise.all(all.map(one=>one.getCompilationInfo()));
+    const timed = async sets=>{
+        await device.queue.onSubmittedWorkDone();
+        const from = performance.now(), all = [];
+        for (const { v, f, blend, cull } of sets)
+        {
+            all.push(device.createRenderPipeline({ layout, vertex: { module: v, entryPoint: 'v' },
+                primitive: { cullMode: cull ?? 'none' },
+                fragment: { module: f, entryPoint: 'f',
+                    targets: [{ format: 'rgba8unorm', blend, writeMask: 15 }] } }));
+        }
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(),
+            loadOp: 'clear', storeOp: 'store' }] });
+        all.forEach(one=>(pass.setPipeline(one), pass.draw(3)));
+        pass.end();
+        device.queue.submit([encoder.finish()]);
+        await device.queue.onSubmittedWorkDone();
+        return performance.now() - from;
+    };
+    const ROWS = ['both shaders new', 'both known, another blend', 'both known, another cull',
+        'both known, a new pair', 'pixel shader known, vertex new', 'vertex known, pixel new'];
+    const times = Object.fromEntries(ROWS.map(name=>[name, []]));
+    const say = end=>void (out.textContent = [navigator.userAgent,
+        `${adapter.info?.vendor ?? ''} ${adapter.info?.architecture ?? ''}, ${COUNT} sets a row, ms to all drawn with`,
+        ...ROWS.map(name=>`${name.padEnd(32)} ${times[name].map(one=>one.toFixed(0)).join('  ')}`), end].join('\n'));
+    for (let round = 0; round < 3; round++)
+    {
+        const each = Array.from({ length: COUNT });
+        const v = modules(each.map(vertexOf)), f = modules(each.map(pixelOf));
+        const v2 = modules(each.map(vertexOf)), f2 = modules(each.map(pixelOf));
+        await settled([...v, ...f, ...v2, ...f2]);
+        const sets = [each.map((_, k)=>({ v: v[k], f: f[k] })),
+            each.map((_, k)=>({ v: v[k], f: f[k], blend: BLEND })),
+            each.map((_, k)=>({ v: v[k], f: f[k], cull: 'back' })),
+            each.map((_, k)=>({ v: v[k], f: f[(k + 1) % COUNT] })),
+            each.map((_, k)=>({ v: v2[k], f: f[k] })),
+            each.map((_, k)=>({ v: v[k], f: f2[k] }))];
+        for (let k = 0; k < ROWS.length; k++)
+        {
+            times[ROWS[k]].push(await timed(sets[k]));
+            say('...');
+        }
+    }
+    say('done');
+})().catch(e=>void (document.getElementById('out').textContent = String(e?.stack ?? e)));
+</script>

@@ -196,11 +196,11 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
 
     /** Bytes where the core is to read them, and those words of it.
      * @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} [from]
-     * @param {number} [length] */
-    const put = (bytes, from = 0, length = bytes.length)=>{
-        const at = core.room(Math.ceil(length / 4)) >>> 0;
-        putBytes(bytesIn(at + length), at, bytes, from, length);
-        return new Uint32Array(core.memory.buffer, at, length >>> 2);
+     * @param {number} [length] @param {number} [more]  words there is to be room for after them */
+    const put = (bytes, from = 0, length = bytes.length, more = 0)=>{
+        const at = core.room(Math.ceil(length / 4) + more) >>> 0;
+        putBytes(bytesIn(at + length + more * 4), at, bytes, from, length);
+        return new Uint32Array(core.memory.buffer, at, (length >>> 2) + more);
     };
     /** Words where the core is to read them: room first, which may grow the memory.
      * @param {number[]} words */
@@ -403,16 +403,23 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             put(new Uint8Array(records.buffer, records.byteOffset, records.byteLength));
             play(records.length);
         },
-        /** Records of a program's own ring, which `number` is to give the numbers of their objects.
+        /** Records of a program's own ring.
          * @param {import('../internal/guest-span.js').ByteSource} records @param {number} from
-         * @param {number} to @param {(words: Uint32Array) => number} number
-         * @returns {number}  what that answers */
-        ring(records, from, to, number){
-            const words = put(records, from, to - from);
-            const count = number(words);
-            play(words.length);
-            return count;
+         * @param {number} to @param {readonly any[]} objects  those they name, in order
+         * @param {(object: any) => number} numberOf
+         * @returns {number}  how many calls they are */
+        ring(records, from, to, objects, numberOf){
+            const words = to - from >>> 2, room = put(records, from, words * 4, objects.length);
+            for (let k = 0; k < objects.length; k++)
+            {
+                room[words + k] = numberOf(objects[k]);
+            }
+            const calls = core.name_objects(words, objects.length);
+            play(words);
+            return calls;
         },
+        /** The calls of a slot of the ring so far. @type {(slot: number) => number} */
+        callsOf: core.calls_of,
         /** A buffer as its unmap leaves it at a place, or of zero where it was last.
          * @param {number} number @param {number} place @param {number} how */
         unmap: (number, place, how)=>core.unmap(number, place, how),

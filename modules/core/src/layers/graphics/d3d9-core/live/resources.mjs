@@ -37,6 +37,26 @@ export function declaration(elements){
 }
 
 /**
+ * What is said of a shader the compiler refused: every draw with it is lost.
+ *
+ * @param {{ id: number, pixel: boolean, code: number, word: number, opcode: number }} failure
+ */
+export const refusedShader = ({ id, pixel, code, word, opcode })=>
+    `${pixel ? 'pixel' : 'vertex'} shader ${id} was not drawn (compiler error ${code} at word ${
+        word}, opcode ${opcode})`;
+
+/** What a shader's reads call the kinds of texture, by the core's numbers. */
+const KINDS = ['', '', 'flat', 'cube', 'volume'];
+
+/**
+ * What is said of a texture bound where a shader declares another kind: its reads are black.
+ *
+ * @param {number} stage @param {number} bound @param {number} declared
+ */
+export const unlikeTexture = (stage, bound, declared)=>`a ${KINDS[bound]} texture at stage ${stage}`
+    + ` is read as black: the shader declares a ${KINDS[declared]} one`;
+
+/**
  * Wrap successful creation and lifetime calls on the COM side of the worker.
  *
  * @param {any} obj @param {string} name @param {any} done
