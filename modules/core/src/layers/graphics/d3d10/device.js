@@ -69,7 +69,8 @@ import {
     VIEW_KINDS, createResource, createView, resolveMipLevels, resolveViewDesc, textureInterfaces,
 } from './resources.js';
 import { dropBinding } from './binding.js';
-import { copyPipeline, createPipelineState } from './pipeline.js';
+import { createBound } from './bound.js';
+import { createPipelineState } from './pipeline.js';
 import { createDeferredContext, createImmediateContext } from '../d3d11/context.js';
 import { STATE_KIND, createStateStore } from './states.js';
 import {
@@ -147,6 +148,11 @@ const DEPTH_READING_VIEWS = new Set([
 const DEFAULT_FRAME_LATENCY = 3;
 const MAXIMUM_FRAME_LATENCY = 16;
 
+/** @returns {never} */
+const noRun = ()=>{
+    throw new TypeError('a device that only records requires the run it is in');
+};
+
 /** The query kinds that are also predicates. */
 const PREDICATE_QUERIES = new Set([
     D3D10_QUERY.OCCLUSION_PREDICATE, D3D10_QUERY.SO_OVERFLOW_PREDICATE,
@@ -155,6 +161,8 @@ const PREDICATE_QUERIES = new Set([
 /**
  * @typedef {Object} DeviceSettings
  * @property {any} [adapter]   The adapter the device runs on; one is made if absent.
+ * @property {import('../../../system/slot-rows.js').Run} [run]  the run whose memory what is bound
+ *     is kept in, of a device with no backend
  * @property {(format: number, sampleCount: number) => number} [multisampleQualityLevels]
  * @property {import('./dxgi.js').FactoryOptions} [factoryOptions]
  * @property {(descriptor: object) => any} [createSampler]
@@ -839,14 +847,19 @@ function createDevice(options = {}){
     });
     // Direct3D 10's device keeps the rasterizer state it binds alive past the
     // program's last reference, and nothing else (test_state_refcounting).
-    const ownState = ()=>createPipelineState({ diverge, keepsBound: d3d11, keepsRasterizer: true });
+    const keeps = { keepsBound: d3d11, keepsRasterizer: true };
+    const ownState = ()=>createPipelineState({ diverge, keepsBound: d3d11,
+        keepsRasterizer: true });
     // Drawn by a core that keeps what is bound itself (`d3d10-core/live.mjs`).
     const live = options.live?.(options, d3d11, { renderer: ownRenderer, state: ownState }) ?? null;
     /** @type {ReturnType<typeof createRenderer>} */
     const renderer = live ? live.renderer : ownRenderer();
     /** Whether a draw has anyone to look at all that is bound for. */
     const draws = live !== null || renderer.draws;
-    const statistics = createDrawStatistics();
+    /** What is bound where nothing is drawn: the side a program's calls are recorded on. */
+    const bound = draws ? null : createBound(options.run ?? noRun(), diverge);
+    const recording = bound?.context(keeps) ?? null;
+    const statistics = recording ? null : createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
         answered: options.side === 'played',
@@ -882,9 +895,10 @@ function createDevice(options = {}){
      */
     const namesNoMemory = data=>!!data && data.some(entry=>!entry || !entry.pSysMem);
 
-    /** Whether Direct3D 11 made the device, which decides what it answers to. */
     /** @type {ReturnType<typeof createPipelineState>} */
-    const state = live ? live.state : ownState();
+    const drawn = live ? live.state : recording ? /** @type {any} */ (null) : ownState();
+    /** @type {import('../d3d11/context.js').ContextState} */
+    const state = recording ?? drawn;
     const featureLevel = options.featureLevel ?? D3D_FEATURE_LEVEL.LEVEL_10_0;
     /** The newest shader model the device takes, as 0xMm (`dxbc.js`). */
     const shaderModel = !d3d11 ? 0x40
@@ -937,8 +951,9 @@ function createDevice(options = {}){
         onLastRef: releaseDevice,
     });
     /** @type {import('../d3d11/context.js').ContextServices} */
-    const contextServices = { device: deviceHandle, retainDevice, releaseDevice, diverge,
-        holds: options.holds };
+    const contextServices = { device: deviceHandle, retainDevice, releaseDevice,
+        holds: options.holds, state: ()=>bound?.context({ keepsBound: true })
+            ?? createPipelineState({ diverge, keepsBound: true }) };
     const immediate = createImmediateContext(contextServices);
     let exceptionMode = 0;
     let textFilter = { width: 0, height: 0 };
@@ -1337,7 +1352,7 @@ function createDevice(options = {}){
         }
         out.query = createQueryObject(
             Object.freeze({ Query: desc.Query, MiscFlags: desc.MiscFlags ?? 0 }), interfaces, {
-                totals: statistics.snapshot,
+                totals: recording ? recording.totals : /** @type {any} */ (statistics).snapshot,
                 recorded: ()=>renderer.recorded(),
                 submitted: ()=>renderer.submitted(),
                 flush: ()=>{
@@ -1364,8 +1379,13 @@ function createDevice(options = {}){
      */
     const draw = request=>{
         // The side that records answers what is counted of draws.
-        live || statistics.note(state.counted(), request);
-        draws && renderer.draw(state.snapshot(), request);
+        if (recording)
+        {
+            recording.drawn(request.indexCount ?? request.vertexCount, request.instanceCount ?? 1);
+            return;
+        }
+        live || statistics?.note(drawn.counted(), request);
+        renderer.draw(drawn.snapshot(), request);
     };
 
     /** What a direct draw asks, filled again by each. */
@@ -2147,7 +2167,7 @@ function createDevice(options = {}){
 
         /** A draw of what stream output last left in the buffer at the first vertex slot. */
         DrawAuto(){
-            draws && renderer.drawAuto(state.snapshot());
+            draws && renderer.drawAuto(drawn.snapshot());
         },
 
         /** @param {readonly any[]} buffers @param {readonly number[]} offsets */
@@ -2201,14 +2221,14 @@ function createDevice(options = {}){
             {
                 return;
             }
-            draws && renderer.dispatch(state.snapshot(), { x, y, z });
+            draws && renderer.dispatch(drawn.snapshot(), { x, y, z });
         },
         /** @param {any} buffer @param {number} offset */
         DispatchIndirect(buffer, offset){
             const words = indirectArguments(buffer, offset, 3);
             if (words && !(words instanceof Uint32Array))
             {
-                draws && renderer.dispatch(state.snapshot(), words);
+                draws && renderer.dispatch(drawn.snapshot(), words);
             }
             else if (words)
             {
@@ -2291,7 +2311,7 @@ function createDevice(options = {}){
             {
                 if (list.start)
                 {
-                    state.restore(copyPipeline(list.start));
+                    state.restore(list.start);
                 }
                 for (const [name, args] of list.calls)
                 {
@@ -2747,6 +2767,10 @@ function createDevice(options = {}){
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects, from, to){
+            if (recording)
+            {
+                return recording.take(this, records, objects, from, to);
+            }
             return live?.commands ? live.commands(records, objects, from, to)
                 : D3D10_COMMANDS.runCommands(this, records, objects, refusedNowhere, from, to);
         },
@@ -2834,6 +2858,7 @@ function createDevice(options = {}){
                 currentState = null;
                 dropBinding(last);
             }
+            bound?.dispose();
             renderer.dispose();
             adapter.release();
             // What the seam keeps for it (`device-memory.itest.js`).

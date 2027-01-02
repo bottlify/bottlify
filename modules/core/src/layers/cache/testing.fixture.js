@@ -11,7 +11,7 @@
  * let go when idle or short of room.
  */
 
-import { createReader, openKeeper } from '@bottlify/cellar';
+import { createMemory, createReader, openKeeper } from '@bottlify/cellar';
 import { cacheSpace, createCacheModule } from './module.js';
 
 /**
@@ -120,11 +120,15 @@ export const testScratch = name=>{
     return one;
 };
 
+/** The memory what test devices have bound is kept in. */
+export const devicesRun = await createMemory({ memory: { hot: 128 << 20 } });
+
 /**
- * What a device that draws is handed from `roomy`: names of its own for the
+ * What a device is handed from `roomy`: names of its own for the
  * texels it keeps, and the cache's scratches and holds.
  */
 export const deviceRooms = ()=>({
+    run: devicesRun,
     texelCache: /** @type {NonNullable<ReturnType<typeof roomy.api.owner>>} */ (
         roomy.api.owner('texels')),
     scratches: testScratch,

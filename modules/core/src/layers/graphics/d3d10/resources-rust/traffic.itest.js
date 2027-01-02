@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs';
-import { deviceRooms, testHold, testScratch } from '../../../cache/testing.fixture.js';
+import { deviceRooms, devicesRun, testHold, testScratch } from '../../../cache/testing.fixture.js';
 import { miscFlagsIn } from '../../seam/d3d11.js';
 import { createBackend } from '../../webgpu/backend.js';
 import { createFakeDevice } from '../../webgpu/internal/checked-device.fixture.js';
@@ -113,6 +113,7 @@ function harness(run, pool, api, flags = 0){
     const held = [];
     /** @type {import('../device.js').DeviceOptions} */
     const options = {
+        run: devicesRun,
         formatsTier1: flags & 8 ? false : undefined,
         holds(name, length){
             const one = testHold(name, length);
