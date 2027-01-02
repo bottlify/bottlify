@@ -40,7 +40,7 @@ test('the calls noted are read in wasm as the host reads them', async t=>{
         const { sampleCalls } = createRelink(/** @type {any} */ ({ settings: { callTargets: true,
             predictAfter: 48, callWindow: 1024, reformWait: 0, maxRegionBlocks: 64,
             batchRegions: 8 }, table: {}, layout: { callProfile: profile }, view: ()=>words,
-        counts: {}, CALL_SITES_CAP: 16384, callsRead: ()=>there, corkRetired: 0,
+        counts: {}, CALL_SITES_CAP: 16384, callsRead: ()=>there, corkRetired: 0, retiredThen: 0,
         logOf: ()=>undefined }));
         return ()=>{
             CallSamples.prototype.add = (/** @type {DataView} */ from, /** @type {number} */ at)=>{

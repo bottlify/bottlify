@@ -61,6 +61,8 @@ test('engine allocation per slice taking shared code writes', async t=>{
     const at = run.place(sharedCodeBytes(2));
     const own = createSharedCode(run.memory, at, 0);
     const peer = createSharedCode(run.memory, at, 1);
+    // Who has no code on a page is not told of a store into it.
+    own.hold(0x401);
     let seen = 0;
     const apply = ()=>{
         seen++;

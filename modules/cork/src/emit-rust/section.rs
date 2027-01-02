@@ -4,10 +4,9 @@
  * See LICENSE for details
  */
 
-//! section - this thread inside the frames' section of its space and out again, as Cellar's `quiet`
-//! has it: while a thread is inside, no page it may hold the address of is given to another. The
-//! words are Cellar's (`quiet.js`, `identity.js`); what is not as it should be is its to answer, in
-//! JavaScript, with nothing changed here.
+//! section - this thread inside the frames' section of its space and out again, as Cellar's crate has
+//! it (`space.rs`): while a thread is inside, no page it may hold the address of is given to another.
+//! What is not as it should be is Cellar's to answer, in JavaScript, with nothing changed here.
 
 use core::ptr::{addr_of, addr_of_mut, null};
 use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
@@ -23,22 +22,22 @@ struct Section {
 
 static mut SECTION: Section = Section { era: null(), own: null(), fence: null(), mine: 0 };
 
-/// The words of a `quiet` before its threads' own, and of a space told of (`Frames.tell`, the
-/// crate's `space.rs`): where the fence of its identity lies, by the word, and what it reads.
-const THREADS: usize = 2;
-const FENCE: usize = 9;
-const MINE: usize = 10;
+/// The words a space told of has (`Frames.tell`): where its fence lies, and the thread's own word and
+/// the era, each by its number in the memory, and what the fence reads.
+const FENCE: usize = 9; // Cellar: rust/src/space.rs FENCE
+const MINE: usize = 10; // Cellar: rust/src/space.rs MINE
+const ERA: usize = 17; // Cellar: rust/src/space.rs ERA
+const SLOT: usize = 18; // Cellar: rust/src/space.rs SLOT
 
-/// Where the space's `quiet` lies, this thread's slot of it, and where the space is told of; 0 for
-/// a memory that is no space of frames.
+/// Where the space is told of; 0 for a memory that is no space of frames.
 #[no_mangle]
-pub unsafe extern "C" fn configureSection(quiet: usize, slot: u32, told: usize) {
-    let word = |at: usize, k: usize| (at as *const u32).add(k);
-    *addr_of_mut!(SECTION) = if quiet == 0 {
+pub unsafe extern "C" fn configureSection(told: usize) {
+    let said = |word: usize| *(told as *const u32).add(word);
+    let at = |word: usize| (said(word) as usize * 4) as *const AtomicU32;
+    *addr_of_mut!(SECTION) = if told == 0 {
         Section { era: null(), own: null(), fence: null(), mine: 0 }
     } else {
-        Section { era: quiet as _, own: word(quiet, THREADS + slot as usize) as _,
-            fence: word(0, *word(told, FENCE) as usize) as _, mine: *word(told, MINE) }
+        Section { era: at(ERA), own: at(SLOT), fence: at(FENCE), mine: said(MINE) }
     };
 }
 
@@ -60,5 +59,6 @@ pub unsafe fn leave() -> bool {
         return true;
     }
     let now = (*of.own).load(SeqCst);
-    now & 1 != 0 && (*of.own).compare_exchange(now, now & !1, SeqCst, SeqCst).is_ok()
+    (*of.fence).load(SeqCst) == of.mine && now & 1 != 0
+        && (*of.own).compare_exchange(now, now & !1, SeqCst, SeqCst).is_ok()
 }
