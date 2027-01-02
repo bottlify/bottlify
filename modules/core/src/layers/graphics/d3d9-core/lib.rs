@@ -154,8 +154,10 @@ pub const SHADER: &str = concat!(
     fixed_pair!("Volume", "Cube", "volumeFirst", "cubeSecond"),
     fixed_pair!("Volume", "Volume", "volumeFirst", "volumeSecond"),
 );
-const WORDS: usize = 512 * 1024;
-const MAX_INPUT: usize = WORDS / 2;
+/// A run may be the whole of a device's ring, which is 2 MiB where a worker plays it in place
+/// (`createShadow`), and what it makes is laid after it.
+const MAX_INPUT: usize = 512 * 1024;
+const WORDS: usize = MAX_INPUT * 2;
 const MAX_OPS: usize = 4096;
 /// Records of an input that name an object and a value more: no list of such fills.
 const MAX_NAMING: usize = MAX_INPUT / 4;
