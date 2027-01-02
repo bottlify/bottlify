@@ -949,8 +949,8 @@
    "block into block (.set)": 3
   },
   "src/layers/win32/d3dx9/constants.js": {
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 4
+   "guest -> host, string": 1,
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/d3dx9/effect-binary.js": {
    "block copied (.slice)": 3,

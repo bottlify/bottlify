@@ -3,7 +3,6 @@
  "modules/core/src/layers/graphics/opengl/context-textures.js (anonymous) packSized (setError)": 1,
  "modules/core/src/layers/input/module.js (anonymous) callerThread alone": 1,
  "modules/core/src/layers/win32/d3dx10/functions.js handler compile (currentThread)": 1,
- "modules/core/src/layers/win32/d3dx9/constants.js (anonymous) store (currentThread)": 1,
  "modules/core/src/layers/win32/d3dx9/effect.js effectFrom createEffect (currentThread)": 1,
  "modules/core/src/layers/win32/d3dx9/texture.js surfaceFromImage intoSurface (currentThread)": 1,
  "modules/core/src/layers/win32/dbghelp/functions.js (anonymous) callerThread alone": 1,

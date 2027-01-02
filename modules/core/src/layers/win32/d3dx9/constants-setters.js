@@ -47,13 +47,10 @@ export const BLOCK_CONSTANT_COUNT = 80;
 export const BLOCK_BYTES = 84;
 
 /**
- * An entry of SetDefaults' list: the device's setter (its vtable slot, with
- * `DEFAULT_TWIN` where it sets the twin of the entry before), the first
- * register, the registers' values as the setter takes them and how many;
- * no values for a constant whose set the host answers without a call.
+ * An entry of SetDefaults' list: the device's setter (its vtable slot), the first register, the
+ * registers' values as the setter takes them and how many.
  */
 export const DEFAULT_BYTES = 16;
-export const DEFAULT_TWIN = 0x10000;
 
 /** A handle's record. */
 export const HANDLE_TAG = 0;
@@ -71,12 +68,15 @@ const SET = 12;
 const INDEX = 16;
 const COUNT = 20;
 const CLASS = 24;
+const TYPE = 28;
 const ROWS = 32;
 const COLUMNS = 36;
 const ELEMENTS = 40;
 const MEMBERS = 44;
 
 const SET_FLOAT4 = 2;
+/** D3DXPT_FLOAT: another type's numbers are converted, which the host does. */
+const PT_FLOAT = 3;
 const PC_SCALAR = 0;
 const PC_VECTOR = 1;
 const PC_MATRIX_ROWS = 2;
@@ -104,7 +104,7 @@ export function SetMatrix({ u32, setU32, callStd, host, pointerBytes }, self, de
     const cls = u32(h + CLASS);
     const rows = u32(h + ROWS);
     const columns = u32(h + COLUMNS);
-    if (u32(h + SET) !== SET_FLOAT4 || u32(h + HANDLE_TWIN) !== 0
+    if (u32(h + SET) !== SET_FLOAT4 || u32(h + TYPE) !== PT_FLOAT || u32(h + HANDLE_TWIN) !== 0
         || (cls !== PC_MATRIX_ROWS && cls !== PC_MATRIX_COLUMNS)
         || rows === 0 || columns === 0 || rows > 4 || columns > 4)
     {
@@ -163,7 +163,7 @@ export function SetMatrixTranspose({ u32, setU32, callStd, host, pointerBytes },
     const cls = u32(h + CLASS);
     const rows = u32(h + ROWS);
     const columns = u32(h + COLUMNS);
-    if (u32(h + SET) !== SET_FLOAT4 || u32(h + HANDLE_TWIN) !== 0
+    if (u32(h + SET) !== SET_FLOAT4 || u32(h + TYPE) !== PT_FLOAT || u32(h + HANDLE_TWIN) !== 0
         || (cls !== PC_MATRIX_ROWS && cls !== PC_MATRIX_COLUMNS)
         || rows === 0 || columns === 0 || rows > 4 || columns > 4)
     {
@@ -223,8 +223,9 @@ export function SetVector({ u32, setU32, callStd, host, pointerBytes }, self, de
     {
         lanes = 1;
     }
-    if (u32(h + SET) !== SET_FLOAT4 || u32(h + HANDLE_TWIN) !== 0
-        || (cls !== PC_SCALAR && cls !== PC_VECTOR) || lanes > 4 || u32(h + COUNT) === 0)
+    if (u32(h + SET) !== SET_FLOAT4 || u32(h + TYPE) !== PT_FLOAT || u32(h + HANDLE_TWIN) !== 0
+        || (cls !== PC_VECTOR && (cls !== PC_SCALAR || u32(h + ELEMENTS) > 1))
+        || lanes > 4 || u32(h + COUNT) === 0)
     {
         return host();
     }
@@ -259,14 +260,8 @@ export function SetFloat({ u32, setU32, callStd, host, pointerBytes }, self, dev
     {
         return host();
     }
-    const cls = u32(h + CLASS);
-    let lanes = cls === PC_SCALAR ? 1 : u32(h + COLUMNS);
-    if (lanes === 0)
-    {
-        lanes = 1;
-    }
-    if (u32(h + SET) !== SET_FLOAT4 || u32(h + HANDLE_TWIN) !== 0
-        || (cls !== PC_SCALAR && cls !== PC_VECTOR) || lanes > 4 || u32(h + COUNT) === 0)
+    if (u32(h + SET) !== SET_FLOAT4 || u32(h + TYPE) !== PT_FLOAT || u32(h + HANDLE_TWIN) !== 0
+        || u32(h + CLASS) !== PC_SCALAR || u32(h + COUNT) === 0)
     {
         return host();
     }
@@ -281,9 +276,8 @@ export function SetFloat({ u32, setU32, callStd, host, pointerBytes }, self, dev
 }
 
 /**
- * HRESULT SetDefaults(LPDIRECT3DDEVICE9): each float constant with a default,
- * and its twins, through the device's setters in the table's order; the
- * answer the last one's, a twin skipped once the set before it failed.
+ * HRESULT SetDefaults(LPDIRECT3DDEVICE9): each constant with a default, through the device's
+ * setters in the table's order; the answer the last one's.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} self @param {ptr} device
@@ -301,21 +295,8 @@ export function SetDefaults({ u32, callStd, host, pointerBytes }, self, device){
     for (let i = 0; i < (count | 0); i++)
     {
         const entry = (list + i * DEFAULT_BYTES) >>> 0;
-        const slot = u32(entry);
-        if ((slot & DEFAULT_TWIN) === 0 || answer === 0)
-        {
-            const data = u32(entry + 8);
-            if (data === 0)
-            {
-                answer = 0;
-            }
-            else
-            {
-                answer = callStd(u32(u32(device) + (slot & 0xffff) * pointerBytes), device,
-                    u32(entry + 4),
-                    data, u32(entry + 12)) | 0;
-            }
-        }
+        answer = callStd(u32(u32(device) + u32(entry) * pointerBytes), device, u32(entry + 4),
+            u32(entry + 8), u32(entry + 12)) | 0;
     }
     return answer >>> 0;
 }

@@ -17,6 +17,7 @@
  * precision of the table it writes: floats, except literals.
  */
 
+import { elementOf } from './constant-layout.js';
 import { parseConstantTable, registerValues } from './constants.js';
 
 /** @typedef {import('./constants.js').Constant} Constant */
@@ -126,21 +127,15 @@ function dot(a, n){
  * @returns {Input[]}
  */
 function leavesOf(constant){
-    const { members, path = [] } = constant;
-    if (members.length === 0)
+    const { name, path = [] } = constant;
+    if (constant.members.length === 0)
     {
         return [constant];
     }
-    const end = constant.index + constant.count;
-    const span = members.reduce((sum, member)=>sum + member.count, 0);
-    // The members' registers are counted from the first element's first.
-    const start = constant.index - members[0].index;
-    return Array.from({ length: constant.elements }, (_, element)=>members.flatMap(member=>{
-        const index = member.index + start + element * span;
-        return index >= end ? [] : leavesOf({ ...member, index,
-            count: Math.min(member.count, end - index), name: constant.name,
-            path: [...path, { element, member: member.name }] });
-    })).flat();
+    return Array.from({ length: constant.elements }, (_, element)=>
+        /** @type {Constant} */ (elementOf(constant, element)).members
+            .filter(member=>member.count > 0).flatMap(member=>leavesOf({ ...member, name,
+                path: [...path, { element, member: member.name }] }))).flat();
 }
 
 class PreshaderError extends Error {}

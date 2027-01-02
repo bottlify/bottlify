@@ -42,6 +42,7 @@ import { struct, write } from '../../../system/layout.js';
 import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
 import { DEVICE, UNKNOWN_ADDREF, UNKNOWN_RELEASE, createDeviceCalls } from './device.js';
+import { elementOf } from './constant-layout.js';
 import { parseConstantTable, registerValues } from './constants.js';
 import { TABLE } from './preshader.js';
 import { PARAMETER, PC, PT, buildEffect, isSampler, isShader, isTexture } from './effect-model.js';
@@ -2499,7 +2500,6 @@ export function createEffects(host, helpers, options = {}){
         {
             let answer = D3D_OK;
             const elements = Math.max(1, constant.elements);
-            const span = constant.members.reduce((sum, m)=>sum + m.count, 0);
             for (let e = 0; e < elements; e++)
             {
                 const holder = param.model.elements ? param.members[e] : param;
@@ -2507,13 +2507,12 @@ export function createEffects(host, helpers, options = {}){
                 {
                     break;
                 }
-                for (const member of constant.members)
+                for (const member of elementOf(constant, e)?.members ?? [])
                 {
                     const p = holder.members.find(m=>m.model.name === member.name);
                     if (p)
                     {
-                        const result = yield* storeConstant(effect, shader, { ...member,
-                            index: member.index + e * span }, p, thread);
+                        const result = yield* storeConstant(effect, shader, member, p, thread);
                         answer = result !== D3D_OK ? result : answer;
                     }
                 }
@@ -2965,7 +2964,6 @@ export function createEffects(host, helpers, options = {}){
             if (constant.cls === PC.STRUCT || constant.members.length > 0)
             {
                 const elements = Math.max(1, constant.elements);
-                const span = constant.members.reduce((sum, m)=>sum + m.count, 0);
                 for (let e = 0; e < elements; e++)
                 {
                     const holder = param.model.elements ? param.members[e] : param;
@@ -2973,11 +2971,10 @@ export function createEffects(host, helpers, options = {}){
                     {
                         break;
                     }
-                    for (const member of constant.members)
+                    for (const member of elementOf(constant, e)?.members ?? [])
                     {
                         const p = holder.members.find(m=>m.model.name === member.name);
-                        const no = p ? constantEntries({ ...member, index: member.index
-                            + e * span }, p, dated, pixel) : '';
+                        const no = p ? constantEntries(member, p, dated, pixel) : '';
                         if (no)
                         {
                             return no;

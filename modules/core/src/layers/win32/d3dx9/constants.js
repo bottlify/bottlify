@@ -27,58 +27,46 @@
  */
 
 import { guestFields } from '../../../system/port.js';
+import { createDeviceCalls } from './device.js';
 import { createComObject } from '../ole32/objects.js';
 import { BLOCK_BYTES, BLOCK_CONSTANTS, BLOCK_DEFAULTS, BLOCK_PIXEL, DEFAULT_BYTES,
-    DEFAULT_TWIN, HANDLE_BYTES, HANDLE_DESC, HANDLE_ELEMENTS, HANDLE_MEMBERS, HANDLE_TAG,
+    HANDLE_BYTES, HANDLE_DESC, HANDLE_ELEMENTS, HANDLE_MEMBERS, HANDLE_TAG,
     HANDLE_TWIN } from './constants-setters.js';
 import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED } from './constants-setters.calls.js';
-import { wholeAddress } from '../common/pointers.js';
+import { CLASS, SET, TYPE, elementOf, laidOut, registerWords } from './constant-layout.js';
+import { findComment, isFunction } from '../common/shader-tokens.js';
 
 /** @typedef {import('../../../system/guest-code.js').GuestFunction} GuestFunction */
+/** @typedef {import('./constant-layout.js').Given} Given */
 
 const IID_ID3DXCONSTANTTABLE = '{AB3C758F-093E-4356-B762-4DB18F1B3A01}';
 
 const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
+const D3DXERR_INVALIDDATA = 0x88760b59;
 const E_OUTOFMEMORY = 0x8007000e;
 const CTAB = 0x42415443;
-
-/** D3DXREGISTER_SET, D3DXPARAMETER_CLASS. */
-const SET = { BOOL: 0, INT4: 1, FLOAT4: 2, SAMPLER: 3 };
-const CLASS = { SCALAR: 0, VECTOR: 1, MATRIX_ROWS: 2, MATRIX_COLUMNS: 3, OBJECT: 4, STRUCT: 5 };
+/** D3DXSHADER_CONSTANTTABLE and D3DXSHADER_CONSTANTINFO. */
+const CTAB_HEADER_BYTES = 28;
+const CTAB_INFO_BYTES = 20;
 
 /**
  * IDirect3DDevice9's slots for the constant setters, by register set, vertex
  * shader then pixel shader: SetVertexShaderConstantF/I/B and
  * SetPixelShaderConstantF/I/B.
  */
-const SETTERS = {
+const SETTERS = /** @type {Record<number, number[]>} */ ({
     [SET.FLOAT4]: [94, 109],
     [SET.INT4]: [96, 111],
     [SET.BOOL]: [98, 113],
-};
+});
+
+/** @typedef {import('./constant-layout.js').Constant} Constant */
 
 /**
- * @typedef {Object} Constant
- * @property {string} name
- * @property {number} nameAt   The guest address of its name, in the table's copy.
- * @property {number} set      D3DXREGISTER_SET.
- * @property {number} index    The first register.
- * @property {number} count    How many registers.
- * @property {number} cls      D3DXPARAMETER_CLASS.
- * @property {number} type     D3DXPARAMETER_TYPE.
- * @property {number} rows
- * @property {number} columns
- * @property {number} elements
- * @property {Constant[]} members
- * @property {number} defaultAt  The guest address of its default, or 0.
- */
-
-/**
- * Where the CTAB block of a shader's bytecode is, and how long: found among
- * the comments that follow the version token, which is where a compiler puts
- * it. Null when there is none.
+ * Where the CTAB block of a shader's bytecode is, and how long; null when it has none, or one
+ * that is shorter than its header or does not hold what the header says it does.
  *
  * @param {(address: number) => number} u32
  * @param {number} code
@@ -86,24 +74,16 @@ const SETTERS = {
  */
 export function findConstantTable(u32, code){
     const version = u32(code);
-    if (((version & 0xfffe0000) >>> 0) !== 0xfffe0000)
+    const found = isFunction(version) ? findComment(index=>u32(code + index * 4), CTAB) : null;
+    if (!found || found.length < CTAB_HEADER_BYTES / 4)
     {
         return null;
     }
-    for (let at = code + 4; ;)
-    {
-        const token = u32(at);
-        if ((token & 0xffff) !== 0xfffe)
-        {
-            return null;
-        }
-        const length = (token >>> 16) & 0x7fff;
-        if (length >= 1 && u32(at + 4) === CTAB)
-        {
-            return { at: at + 8, size: (length - 1) * 4, version };
-        }
-        at += 4 + length * 4;
-    }
+    const at = code + found.at * 4;
+    const size = found.length * 4;
+    const [header, creator, , count, infos] = Array.from({ length: 5 }, (_, i)=>u32(at + i * 4));
+    return header !== CTAB_HEADER_BYTES || creator >= size
+        || count > 0 && infos + count * CTAB_INFO_BYTES > size ? null : { at, size, version };
 }
 
 /**
@@ -130,64 +110,31 @@ export function parseConstantTable(view, base){
         return name;
     };
     /**
-     * A type and what it is laid out over: its registers counted from `index`.
+     * A type under a name, and its members', before they are laid out over registers.
      *
-     * @param {string} name @param {number} nameOffset @param {number} typeOffset
-     * @param {number} set @param {number} index @param {number} count @param {number} defaultAt
+     * @param {number} nameOffset @param {number} typeOffset @param {number} set
      * @returns {Constant}
      */
-    const constant = (name, nameOffset, typeOffset, set, index, count, defaultAt)=>{
-        const elements = Math.max(1, at16(typeOffset + 8));
-        const memberCount = at16(typeOffset + 10);
-        const membersAt = at32(typeOffset + 12);
-        /** @type {Constant[]} */
-        const members = [];
-        let next = index;
-        for (let m = 0; m < memberCount; m++)
-        {
-            const record = membersAt + m * 8;
-            const memberType = at32(record + 4);
-            const span = registersOf(memberType);
-            members.push(constant(nameAt(at32(record)), at32(record), memberType, set, next,
-                span, 0));
-            next += span;
-        }
-        return {
-            name, nameAt: base + nameOffset, set, index, count,
-            cls: at16(typeOffset), type: at16(typeOffset + 2),
-            rows: at16(typeOffset + 4), columns: at16(typeOffset + 6), elements, members,
-            defaultAt,
-        };
-    };
-    /** The registers one instance of a type takes. @param {number} typeOffset @returns {number} */
-    const registersOf = typeOffset=>{
-        const cls = at16(typeOffset);
-        const elements = Math.max(1, at16(typeOffset + 8));
-        if (cls === CLASS.STRUCT)
-        {
-            let total = 0;
-            for (let m = 0; m < at16(typeOffset + 10); m++)
-            {
-                total += registersOf(at32(at32(typeOffset + 12) + m * 8 + 4));
-            }
-            return total * elements;
-        }
-        const rows = at16(typeOffset + 4);
-        const columns = at16(typeOffset + 6);
-        return (cls === CLASS.MATRIX_COLUMNS ? columns : cls === CLASS.MATRIX_ROWS ? rows : 1)
-            * elements;
-    };
+    const typed = (nameOffset, typeOffset, set)=>({
+        name: nameAt(nameOffset), nameAt: base + nameOffset, set, index: 0, count: 0,
+        cls: at16(typeOffset), type: at16(typeOffset + 2), rows: at16(typeOffset + 4),
+        columns: at16(typeOffset + 6), elements: Math.max(1, at16(typeOffset + 8)),
+        members: Array.from({ length: at16(typeOffset + 10) }, (_, m)=>{
+            const record = at32(typeOffset + 12) + m * 8;
+            return typed(at32(record), at32(record + 4), set);
+        }), defaultAt: 0,
+    });
 
     const count = at32(12);
     const infos = at32(16);
     const constants = [];
     for (let c = 0; c < count; c++)
     {
-        const record = infos + c * 20;
+        const record = infos + c * CTAB_INFO_BYTES;
         const defaultOffset = at32(record + 16);
-        constants.push(constant(nameAt(at32(record)), at32(record), at32(record + 12),
-            at16(record + 4),
-            at16(record + 6), at16(record + 8), defaultOffset === 0 ? 0 : base + defaultOffset));
+        const [index, registers] = [at16(record + 6), at16(record + 8)];
+        constants.push({ ...laidOut(typed(at32(record), at32(record + 12), at16(record + 4)),
+            index, index + registers, defaultOffset && base + defaultOffset), count: registers });
     }
     return { creatorAt: base + at32(4), version: at32(8), constants };
 }
@@ -272,23 +219,9 @@ export function registerValues(constant, values){
  */
 export function createConstantTableObjects(host){
     const { guest } = host;
+    const { answerWith } = createDeviceCalls(host);
     /** A pointer's bytes in the calling process. */
     const POINTER = guest.pointerSize;
-    let scratch = new DataView(new ArrayBuffer(256));
-    /** A scratch of at least this many bytes. @param {number} length */
-    const scratchOf = length=>{
-        // Keep at most one page between calls. Larger tables still get their full span.
-        if (length > 4096)
-        {
-            return new DataView(new ArrayBuffer(length));
-        }
-        if (scratch.byteLength < length)
-        {
-            scratch = new DataView(new ArrayBuffer(Math.min(4096,
-                Math.max(length, scratch.byteLength * 2))));
-        }
-        return scratch;
-    };
     /** Each constant's twins in its table, found once. @type {WeakMap<Constant, Constant[]>} */
     const twinsOf = new WeakMap();
 
@@ -384,7 +317,7 @@ export function createConstantTableObjects(host){
      */
     const elementHandle = (table, constant, index)=>{
         const element = elementOf(constant, index);
-        return element ? listed(table, constant, HANDLE_ELEMENTS, index, element) : 0;
+        return element ? handleIn(table, constant, HANDLE_ELEMENTS, index, element) : 0;
     };
     /**
      * The handle of a constant inside another, put into that one's list for the guest to find.
@@ -393,7 +326,7 @@ export function createConstantTableObjects(host){
      * @param {number} list  `HANDLE_ELEMENTS` or `HANDLE_MEMBERS`
      * @param {number} index @param {Constant} inner
      */
-    const listed = (table, outer, list, index, inner)=>{
+    const handleIn = (table, outer, list, index, inner)=>{
         const handle = handleFor(table, inner);
         const record = table.handleOf.get(outer);
         const at = handle !== 0 && record !== undefined ? guest.u32(record + list) : 0;
@@ -405,33 +338,23 @@ export function createConstantTableObjects(host){
     };
 
     /**
-     * What a D3DXHANDLE names: one this table handed out, or -- as D3DX takes
-     * either -- a name, with `.member` and `[index]` along the way.
+     * What a name says, with `.member` and `[index]` along the way.
      *
-     * @param {TableState} table @param {number} handle
+     * @param {Constant[]} within @param {number} name
      * @returns {Constant | null}
      */
-    const resolve = (table, handle)=>{
-        if (handle === 0)
-        {
-            return null;
-        }
-        const known = table.handles.get(handle);
-        if (known)
-        {
-            return known;
-        }
+    const named = (within, name)=>{
         /** @type {Constant | null} */
         let found = null;
-        for (const part of guest.cstr(handle, 256).split('.'))
+        for (const part of guest.cstr(name, 256).split('.'))
         {
-            const [, name, index] = /^([^[]*)(?:\[(\d+)\])?$/.exec(part) ?? [];
+            const [, own, indices = ''] = /^([^[]*)((?:\[\d+\])*)$/.exec(part) ?? [];
             /** @type {Constant[]} */
-            const scope = found ? found.members : table.constants;
-            found = scope.find(one=>one.name === name) ?? null;
-            if (found && index !== undefined)
+            const scope = found ? found.members : within;
+            found = scope.find(one=>one.name === own) ?? null;
+            for (const [index] of indices.matchAll(/\d+/g))
             {
-                found = elementOf(found, Number(index));
+                found = found && elementOf(found, Number(index));
             }
             if (!found)
             {
@@ -440,31 +363,14 @@ export function createConstantTableObjects(host){
         }
         return found;
     };
-
-    /** @type {WeakMap<Constant, Constant[]>} */
-    const elementsOf = new WeakMap();
     /**
-     * One element of an array constant, made once: its handle is found by
-     * the element, and a program asks for the same elements every frame.
+     * What a D3DXHANDLE names: one this table handed out or, as D3DX takes either, a name.
      *
-     * @param {Constant} constant @param {number} index @returns {Constant | null}
+     * @param {TableState} table @param {number} handle
+     * @returns {Constant | null}
      */
-    const elementOf = (constant, index)=>{
-        if (index >= constant.elements)
-        {
-            return null;
-        }
-        let made = elementsOf.get(constant);
-        if (!made)
-        {
-            made = [];
-            elementsOf.set(constant, made);
-        }
-        const per = Math.max(1, Math.floor(constant.count / constant.elements));
-        made[index] ??= { ...constant, elements: 1, index: constant.index + index * per,
-            count: per, defaultAt: 0 };
-        return made[index];
-    };
+    const resolve = (table, handle)=>(handle === 0 ? null
+        : table.handles.get(handle) ?? named(table.constants, handle));
 
     /**
      * Puts a constant's values into the device's registers through its own
@@ -472,26 +378,26 @@ export function createConstantTableObjects(host){
      * constant's register set.
      *
      * @param {TableState} table @param {number} device @param {Constant | null} constant
-     * @param {number[]} values  In the constant's own order.
+     * @param {Given} given
      * @param {any} [thread]  Whose call it is, when it comes after an await.
      */
-    const store = (table, device, constant, values, thread)=>{
+    const store = (table, device, constant, given, thread)=>{
         // A program sets constants for every draw, thousands a frame: through
         // the bridge's steps the device's setter is called in the slice the
         // call came in, where a promise parked the thread for a turn each.
         if (host.drive)
         {
-            return host.drive(storeSteps(table, device, constant, values));
+            return host.drive(storeSteps(table, device, constant, given));
         }
         const twins = twinsFor(table, constant);
         if (twins.length === 0)
         {
-            return storeSet(table, device, constant, values, thread);
+            return storeSet(table, device, constant, given, thread);
         }
         const who = thread ?? host.currentThread?.();
         return twins.reduce((chain, twin)=>Promise.resolve(chain).then(answer=>(answer !== D3D_OK
-            ? answer : storeSet(table, device, twin, values, who))),
-        storeSet(table, device, constant, values, thread));
+            ? answer : storeSet(table, device, twin, given, who))),
+        storeSet(table, device, constant, given, thread));
     };
 
     /**
@@ -523,69 +429,41 @@ export function createConstantTableObjects(host){
      * to make.
      *
      * @param {TableState} table @param {number} device @param {Constant | null} constant
-     * @param {number[]} values
+     * @param {Given} given
      * @returns {number | { call: { entry: number, args: number[] }, data: number }}
      */
-    const prepareSet = (table, device, constant, values)=>{
-        if (!constant || (device >>> 0) === 0 || !host.heap)
+    const prepareSet = (table, device, constant, given)=>{
+        if (!constant || device === 0 || !host.heap)
         {
             return D3DERR_INVALIDCALL;
         }
-        if (constant.set === SET.SAMPLER || constant.cls === CLASS.STRUCT)
+        const words = registerWords(constant, given);
+        if (!words)
         {
             return D3D_OK;
         }
-        const bytes = registerBytes(constant, values);
-        const count = bytes.length / 16;
-        if (count === 0)
-        {
-            return D3D_OK;
-        }
-        const data = host.heap.allocate(count * 16);
+        const count = words.length / (constant.set === SET.BOOL ? 1 : 4);
+        const data = host.heap.allocate(words.length * 4);
         if (data === 0)
         {
             return E_OUTOFMEMORY;
         }
-        guest.setBytes(data, bytes);
+        guest.set32s(data, words);
         const slot = SETTERS[constant.set][table.pixel ? 1 : 0];
-        return { call: { entry: guest.u32(guest.u32(device) + slot * POINTER),
-            args: [device >>> 0, constant.index, data, count] }, data };
+        return { call: { entry: guest.method(device, slot),
+            args: [device, constant.index, data, count] }, data };
     };
 
     /**
-     * A constant's registers as its setter takes them, into the scratch:
-     * floats for the float registers, integers four to a register for the
-     * integer ones, one BOOL a register for the boolean ones.
+     * The constants SetDefaults sets, each from its default as the table holds it, which is
+     * already in registers: where it lies, and how many lie inside the table.
      *
-     * @param {Constant} constant @param {number[]} values
-     * @returns {Uint8Array}  Sixteen bytes per register, consumed before the next setter.
+     * @param {TableState} table
      */
-    const registerBytes = (constant, values)=>{
-        const { registers, count } = registerValues(constant, values);
-        const bytes = scratchOf(count * 16);
-        const units = constant.set === SET.BOOL ? count : count * 4;
-        for (let i = 0; i < units; i++)
-        {
-            const value = registers[constant.set === SET.BOOL ? i * 4 : i];
-            if (constant.set === SET.FLOAT4)
-            {
-                bytes.setFloat32(i * 4, value, true);
-            }
-            else
-            {
-                bytes.setInt32(i * 4, constant.set === SET.BOOL ? (value !== 0 ? 1 : 0)
-                    : Math.trunc(value), true);
-            }
-        }
-        return new Uint8Array(bytes.buffer, 0, count * 16);
-    };
-
-    /** The constants SetDefaults sets. @param {TableState} table */
     const defaultsOf = table=>table.constants.filter(one=>one.defaultAt !== 0
-        && one.set === SET.FLOAT4);
-    /** A default's values. @param {Constant} constant */
-    const defaultValues = constant=>floats(constant.defaultAt, constant.count * 4)
-        .filter((_, i)=>i % 4 < Math.max(constant.columns, 1));
+        && one.set !== SET.SAMPLER).map(one=>({ constant: one, count: Math.min(one.count,
+        Math.floor((table.base + table.size - one.defaultAt)
+            / (one.set === SET.BOOL ? 4 : 16))) })).filter(({ count })=>count > 0);
 
     /**
      * SetDefaults' list for the guest (`DEFAULT_*`), made once: a program
@@ -596,64 +474,31 @@ export function createConstantTableObjects(host){
     const writeDefaults = table=>{
         const heap = /** @type {NonNullable<ConstantTableHost['heap']>} */ (host.heap);
         const defaults = defaultsOf(table);
-        let length = 0;
-        for (const constant of defaults)
-        {
-            length += 1 + twinsFor(table, constant).length;
-        }
-        const list = length === 0 ? 0 : heap.allocate(length * DEFAULT_BYTES);
+        const list = defaults.length === 0 ? 0 : heap.allocate(defaults.length * DEFAULT_BYTES);
+        guest.set32s(table.block + BLOCK_DEFAULTS, [list, list === 0 ? 0 : defaults.length]);
         if (list === 0)
         {
-            guest.set32s(table.block + BLOCK_DEFAULTS, [0, 0]);
-            return length === 0;
+            return defaults.length === 0;
         }
         table.owned.push(list);
-        let at = list;
-        let room = true;
-        for (const constant of defaults)
-        {
-            const twins = twinsFor(table, constant);
-            for (let i = 0; i <= twins.length; i++)
-            {
-                const one = i === 0 ? constant : twins[i - 1];
-                const plain = one.set === SET.SAMPLER || one.cls === CLASS.STRUCT;
-                const bytes = plain ? null : registerBytes(one, defaultValues(constant));
-                const count = bytes ? bytes.length / 16 : 0;
-                let data = 0;
-                if (bytes && count !== 0)
-                {
-                    data = heap.allocate(count * 16);
-                    room &&= data !== 0;
-                    if (data !== 0)
-                    {
-                        table.owned.push(data);
-                        guest.setBytes(data, bytes);
-                    }
-                }
-                guest.set32(at, plain ? 0 : SETTERS[one.set][table.pixel ? 1 : 0]
-                    | (i > 0 ? DEFAULT_TWIN : 0));
-                guest.set32(at + 4, one.index);
-                guest.set32(at + 8, data);
-                guest.set32(at + 12, count);
-                at += DEFAULT_BYTES;
-            }
-        }
-        guest.set32s(table.block + BLOCK_DEFAULTS, [list, length]);
-        return room;
+        defaults.forEach(({ constant, count }, i)=>guest.set32s(list + i * DEFAULT_BYTES,
+            [SETTERS[constant.set][table.pixel ? 1 : 0], constant.index, constant.defaultAt,
+                count]));
+        return true;
     };
 
     /**
      * A constant's values, and its twins', set through the bridge's steps.
      *
      * @param {TableState} table @param {number} device @param {Constant | null} constant
-     * @param {number[]} values
+     * @param {Given} given
      * @returns {Generator<{ entry: number, args: number[] }, number, number>}
      */
-    function* storeSteps(table, device, constant, values){
+    function* storeSteps(table, device, constant, given){
         let answer = D3D_OK;
         for (const one of constant ? [constant, ...twinsFor(table, constant)] : [constant])
         {
-            const made = prepareSet(table, device, one, values);
+            const made = prepareSet(table, device, one, given);
             if (typeof made === 'number')
             {
                 answer = made;
@@ -679,33 +524,29 @@ export function createConstantTableObjects(host){
 
     /**
      * @param {TableState} table @param {number} device @param {Constant | null} constant
-     * @param {number[]} values @param {any} [thread]
+     * @param {Given} given @param {any} [thread]
      */
-    const storeSet = (table, device, constant, values, thread)=>{
-        if (!constant || (device >>> 0) === 0 || !host.callGuest || !host.heap)
+    const storeSet = (table, device, constant, given, thread)=>{
+        if (!constant || device === 0 || !host.callGuest || !host.heap)
         {
             return D3DERR_INVALIDCALL;
         }
-        if (constant.set === SET.SAMPLER || constant.cls === CLASS.STRUCT)
+        const words = registerWords(constant, given);
+        if (!words)
         {
             return D3D_OK;
         }
-        const bytes = registerBytes(constant, values);
-        const count = bytes.length / 16;
-        if (count === 0)
-        {
-            return D3D_OK;
-        }
-        const data = host.heap.allocate(count * 16);
+        const count = words.length / (constant.set === SET.BOOL ? 1 : 4);
+        const data = host.heap.allocate(words.length * 4);
         if (data === 0)
         {
             return E_OUTOFMEMORY;
         }
-        guest.setBytes(data, bytes);
+        guest.set32s(data, words);
         const slot = SETTERS[constant.set][table.pixel ? 1 : 0];
-        const entry = guest.u32(guest.u32(device) + slot * POINTER);
+        const entry = guest.method(device, slot);
         const free = ()=>host.heap?.free(data);
-        return host.callGuest({ entry, args: [device >>> 0, constant.index, data, count],
+        return host.callGuest({ entry, args: [device, constant.index, data, count],
             ...(thread === undefined ? {} : { thread }) })
             .then(answer=>{
                 free();
@@ -716,35 +557,26 @@ export function createConstantTableObjects(host){
             });
     };
 
-    /** Floats from guest memory. @param {number} at @param {number} count */
-    const floats = (at, count)=>Array.from({ length: count }, (_, i)=>guest.f32(at + i * 4));
-    /** Integers from guest memory. @param {number} at @param {number} count */
-    const ints = (at, count)=>Array.from({ length: count }, (_, i)=>guest.u32(at + i * 4) | 0);
     /**
-     * A D3DXMATRIX's sixteen floats, transposed if asked, cut to the
-     * constant's rows and columns.
+     * Numbers one after another, `count` of a shape.
      *
-     * @param {Constant} constant @param {number} at @param {boolean} transpose
+     * @param {Given['shape']} shape @param {number | null} kind @param {number} at
+     * @param {number} count @returns {Given}
      */
-    const matrix = (constant, at, transpose)=>{
-        const m = floats(at, 16);
-        const rows = Math.max(constant.rows, 1);
-        const columns = Math.max(constant.columns, 1);
-        const out = [];
-        for (let r = 0; r < rows; r++)
-        {
-            for (let c = 0; c < columns; c++)
-            {
-                out.push(transpose ? m[c * 4 + r] : m[r * 4 + c]);
-            }
-        }
-        return out;
-    };
-    /** A vector's four floats, cut to the constant's columns. */
-    const vector = (/** @type {Constant} */ constant, /** @type {number} */ at)=>
-        floats(at, 4).slice(0, constant.cls === CLASS.SCALAR ? 1 : Math.max(constant.columns, 1));
-    /** @param {number} value */
-    const asFloat = value=>new DataView(Uint32Array.of(value >>> 0).buffer).getFloat32(0, true);
+    const listed = (shape, kind, at, count)=>({ shape, kind, count,
+        word: (row, column)=>guest.u32(at + row * 16 + column * 4) });
+    /** One number, given by value. @param {number} kind @param {number} word @returns {Given} */
+    const single = (kind, word)=>({ shape: 'numbers', kind, count: 1, word: ()=>word });
+    /**
+     * Matrices of four rows of four floats.
+     *
+     * @param {(index: number) => number} at  Where one lies.
+     * @param {number} count @param {boolean} transposed @param {boolean} firstOnly
+     * @returns {Given}
+     */
+    const matrices = (at, count, transposed, firstOnly)=>({ shape: 'matrices', kind: TYPE.FLOAT,
+        count, firstOnly, word: (row, column)=>guest.u32(at(row >> 2) + (transposed
+            ? column * 16 + (row & 3) * 4 : (row & 3) * 16 + column * 4)) });
 
     /** @param {any} object @returns {TableState} */
     const tableOf = object=>object.state;
@@ -754,7 +586,7 @@ export function createConstantTableObjects(host){
      * pointers to them -- every one taking the device and the handle first.
      *
      * @param {string} name @param {number} argBytes
-     * @param {(table: TableState, constant: Constant, args: number[]) => number[]} read
+     * @param {(args: number[]) => Given} read
      * @param {{ floats?: Record<number, 'f32'> }} [marshal]  A FLOAT by value, by dword
      *     counting `this`: the bridge's `floats`.
      * @returns {import('../ole32/objects.js').ComMethod}
@@ -764,7 +596,7 @@ export function createConstantTableObjects(host){
         invoke: (object, [device, handle, ...rest])=>{
             const table = tableOf(object);
             const constant = resolve(table, handle);
-            return constant ? store(table, device, constant, read(table, constant, rest))
+            return constant ? store(table, device, constant, read(rest))
                 : D3DERR_INVALIDCALL;
         },
     });
@@ -861,7 +693,7 @@ export function createConstantTableObjects(host){
                     }
                     const outer = resolve(table, parent);
                     const member = outer?.members[at];
-                    return outer && member ? listed(table, outer, HANDLE_MEMBERS, at, member) : 0;
+                    return outer && member ? handleIn(table, outer, HANDLE_MEMBERS, at, member) : 0;
                 } },
             { sig: 'D3DXHANDLE GetConstantByName(D3DXHANDLE hConstant, LPCSTR pName)',
                 name: 'GetConstantByName', invoke: (object, [parent, name])=>{
@@ -870,11 +702,8 @@ export function createConstantTableObjects(host){
                     {
                         return 0;
                     }
-                    /** @type {Constant | null} */
-                    const scope = parent === 0 ? null : resolve(table, parent);
-                    const wanted = guest.cstr(name, 256);
-                    const constant = scope ? scope.members.find(one=>one.name === wanted) ?? null
-                        : resolve(table, name);
+                    const constant = named(parent === 0 ? table.constants
+                        : resolve(table, parent)?.members ?? [], name);
                     return constant ? handleFor(table, constant) : 0;
                 } },
             { sig: 'D3DXHANDLE GetConstantElement(D3DXHANDLE hConstant, UINT Index)',
@@ -885,72 +714,56 @@ export function createConstantTableObjects(host){
                 } },
             { sig: 'HRESULT SetDefaults(LPDIRECT3DDEVICE9)',
                 name: 'SetDefaults', invoke: (object, [device])=>{
+                    if (device === 0)
+                    {
+                        return D3DERR_INVALIDCALL;
+                    }
                     const table = tableOf(object);
-                    const defaults = defaultsOf(table);
-                    const valuesOf = defaultValues;
-                    if (host.drive)
-                    {
-                    // Each set in turn, the answer the last one's, as below.
-                        return host.drive((function* (){
-                            let answer = D3D_OK;
-                            for (const constant of defaults)
-                            {
-                                answer = yield* storeSteps(table, device, constant,
-                                    valuesOf(constant));
-                            }
-                            return answer;
-                        })());
-                    }
-                    // Every store after the first comes after an await.
-                    const thread = host.currentThread?.();
-                    let chain = Promise.resolve(D3D_OK);
-                    for (const constant of defaults)
-                    {
-                        chain = chain.then(()=>store(table, device, constant, valuesOf(constant),
-                            thread));
-                    }
-                    return chain;
+                    // Each set in turn, the answer the last one's.
+                    return answerWith((function* (){
+                        let answer = D3D_OK;
+                        for (const { constant, count } of defaultsOf(table))
+                        {
+                            answer = (yield { entry: guest.method(device,
+                                SETTERS[constant.set][table.pixel ? 1 : 0]),
+                            args: [device, constant.index, constant.defaultAt, count] }) >>> 0;
+                        }
+                        return answer;
+                    })());
                 } },
             /** HRESULT SetValue(LPDIRECT3DDEVICE9, D3DXHANDLE, LPCVOID pData, UINT Bytes) */
-            setter('SetValue', 20, (_, constant, [data, bytes])=>(constant.set === SET.FLOAT4
-                ? floats(data, (bytes >>> 0) >>> 2) : ints(data, (bytes >>> 0) >>> 2))),
+            setter('SetValue', 20, ([at, bytes])=>listed('numbers', null, at, bytes >>> 2)),
             /** HRESULT SetBool(device, handle, BOOL b) */
-            setter('SetBool', 16, (_, __, [value])=>[value !== 0 ? 1 : 0]),
+            setter('SetBool', 16, ([value])=>single(TYPE.BOOL, value >>> 0)),
             /** HRESULT SetBoolArray(device, handle, const BOOL *pb, UINT Count) */
-            setter('SetBoolArray', 20, (_, __, [at, count])=>ints(at, count >>> 0)
-                .map(value=>(value !== 0 ? 1 : 0))),
+            setter('SetBoolArray', 20, ([at, count])=>listed('numbers', TYPE.BOOL, at, count)),
             /** HRESULT SetInt(device, handle, INT n) */
-            setter('SetInt', 16, (_, __, [value])=>[value | 0]),
+            setter('SetInt', 16, ([value])=>single(TYPE.INT, value >>> 0)),
             /** HRESULT SetIntArray(device, handle, const INT *pn, UINT Count) */
-            setter('SetIntArray', 20, (_, __, [at, count])=>ints(at, count >>> 0)),
+            setter('SetIntArray', 20, ([at, count])=>listed('numbers', TYPE.INT, at, count)),
             /** HRESULT SetFloat(device, handle, FLOAT f) */
             // SetFloat(device, handle, FLOAT): the value in the fourth slot, XMM3 at 64 bits.
-            setter('SetFloat', 16, (_, __, [value])=>[asFloat(value)], { floats: { 3: 'f32' } }),
+            setter('SetFloat', 16, ([bits])=>single(TYPE.FLOAT, bits >>> 0),
+                { floats: { 3: 'f32' } }),
             /** HRESULT SetFloatArray(device, handle, const FLOAT *pf, UINT Count) */
-            setter('SetFloatArray', 20, (_, __, [at, count])=>floats(at, count >>> 0)),
+            setter('SetFloatArray', 20, ([at, count])=>listed('numbers', TYPE.FLOAT, at, count)),
             /** HRESULT SetVector(device, handle, const D3DXVECTOR4 *pVector) */
-            setter('SetVector', 16, (_, constant, [at])=>vector(constant, at)),
+            setter('SetVector', 16, ([at])=>listed('vectors', TYPE.FLOAT, at, 1)),
             /** HRESULT SetVectorArray(device, handle, const D3DXVECTOR4 *pVector, UINT Count) */
-            setter('SetVectorArray', 20, (_, constant, [at, count])=>Array.from(
-                { length: count >>> 0 }, (__, i)=>vector(constant, at + i * 16)).flat()),
-            /** HRESULT SetMatrix(device, handle, const D3DXMATRIX *pMatrix) */
-            setter('SetMatrix', 16, (_, constant, [at])=>matrix(constant, at, false)),
-            /** HRESULT SetMatrixArray(device, handle, const D3DXMATRIX *, UINT Count) */
-            setter('SetMatrixArray', 20, (_, constant, [at, count])=>Array.from(
-                { length: count >>> 0 }, (__, i)=>matrix(constant, at + i * 64, false)).flat()),
-            /** HRESULT SetMatrixPointerArray(device, handle, const D3DXMATRIX **, UINT Count) */
-            setter('SetMatrixPointerArray', 20, (_, constant, [at, count])=>Array.from(
-                { length: count >>> 0 }, (__, i)=>matrix(constant, guest.u32(at + i * POINTER),
-                    false)).flat()),
-            /** HRESULT SetMatrixTranspose(device, handle, const D3DXMATRIX *pMatrix) */
-            setter('SetMatrixTranspose', 16, (_, constant, [at])=>matrix(constant, at, true)),
-            /** HRESULT SetMatrixTransposeArray(device, handle, const D3DXMATRIX *, UINT Count) */
-            setter('SetMatrixTransposeArray', 20, (_, constant, [at, count])=>Array.from(
-                { length: count >>> 0 }, (__, i)=>matrix(constant, at + i * 64, true)).flat()),
-            /** HRESULT SetMatrixTransposePointerArray(device, handle, const D3DXMATRIX **, UINT Count) */
-            setter('SetMatrixTransposePointerArray', 20, (_, constant, [at, count])=>Array.from(
-                { length: count >>> 0 }, (__, i)=>matrix(constant, guest.u32(at + i * POINTER),
-                    true)).flat()),
+            setter('SetVectorArray', 20, ([at, count])=>listed('vectors', TYPE.FLOAT, at, count)),
+            ...[false, true].flatMap(transposed=>{
+                const name = transposed ? 'SetMatrixTranspose' : 'SetMatrix';
+                return [
+                    /** HRESULT SetMatrix(device, handle, const D3DXMATRIX *pMatrix) */
+                    setter(name, 16, ([at])=>matrices(()=>at, 1, transposed, transposed)),
+                    /** HRESULT SetMatrixArray(device, handle, const D3DXMATRIX *, UINT Count) */
+                    setter(`${name}Array`, 20, ([at, count])=>matrices(i=>at + i * 64, count,
+                        transposed, transposed)),
+                    /** HRESULT SetMatrixPointerArray(device, handle, const D3DXMATRIX **, UINT) */
+                    setter(`${name}PointerArray`, 20, ([at, count])=>matrices(i=>
+                        guest.ptr(at + i * POINTER), count, transposed, true)),
+                ];
+            }),
         ]),
     };
 
@@ -1035,33 +848,43 @@ export function createConstantTableObjects(host){
         return D3D_OK;
     };
 
+    /**
+     * The table of a shader whose bytecode carries one. A function that is no vertex or pixel
+     * shader has none, which is no error.
+     *
+     * @param {number} code @param {number} out
+     */
+    const tableOfShader = (code, out)=>{
+        if (out !== 0)
+        {
+            guest.setPtr(out, 0);
+        }
+        if (code === 0 || out === 0 || !host.heap || !host.vtables)
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        if (guest.u32(code) >>> 17 !== 0x7fff)
+        {
+            return D3D_OK;
+        }
+        const found = findConstantTable(guest.u32, code);
+        return found ? publish(found, found.version, out) : D3DXERR_INVALIDDATA;
+    };
+
     const exports = {
-        /**
-         * The table of a shader whose bytecode carries one; a shader compiled
-         * without it is refused with D3DXERR_INVALIDDATA's neighbour, as
-         * D3DX refuses it.
-         */
         D3DXGetShaderConstantTable: {
             sig: 'HRESULT D3DXGetShaderConstantTable(const DWORD *pFunction, '
                 + 'LPD3DXCONSTANTTABLE *ppConstantTable)',
-            /** @param {number[]} args */
-            handler: ([code, out])=>{
-                if (wholeAddress(code) === 0 || wholeAddress(out) === 0)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                guest.fill(out, 0, POINTER);
-                if (!host.heap || !host.vtables)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                const found = findConstantTable(guest.u32, code);
-                if (!found)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                return publish(found, found.version, out);
-            },
+            handler: (/** @type {number[]} */ [code, out])=>tableOfShader(code, out),
+        },
+        /**
+         * D3DXCONSTTABLE_LARGEADDRESSAWARE, the one flag, says the program hands over no names
+         * where a handle is asked for; they are taken all the same.
+         */
+        D3DXGetShaderConstantTableEx: {
+            sig: 'HRESULT D3DXGetShaderConstantTableEx(const DWORD *pFunction, DWORD Flags, '
+                + 'LPD3DXCONSTANTTABLE *ppConstantTable)',
+            handler: (/** @type {number[]} */ [code, , out])=>tableOfShader(code, out),
         },
     };
 
