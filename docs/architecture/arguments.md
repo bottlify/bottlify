@@ -44,7 +44,9 @@ there, and a method under a name its table does not have is refused when the tab
 (`methodsBy`, `bridge/com-seam.js`).
 
 The checks read signatures through it (`tools/checks/check-wide-arguments.mjs`,
-`check-wide-addresses.mjs`, `check-pointer-outs.mjs`). A signature written as a comment over a
+`check-wide-addresses.mjs`, `check-pointer-outs.mjs`, `check-out-widths.mjs`). The last calls
+every export in a 64-bit process with each place filled with 0xCC: a pointer, a handle or a size
+written out through an argument fills all its bytes, and a predefined key its sign. A signature written as a comment over a
 spec is moved into it by `tools/generators/sign-specs.mjs`, which takes out of the spec each
 field the signature derives; a spec a helper makes is given its signature as
 `signed(sig, spec)`, and what a helper makes at once (`...both('PathIsUNC', ...)`) as

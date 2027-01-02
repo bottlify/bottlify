@@ -44,7 +44,6 @@
  */
 
 import { glslPrograms } from './context-glsl.js';
-import { lateLine } from './left-by-rust.js';
 import { keptLooks, localKeep } from './kept-ranges.js';
 import { PASSED, playRing } from './commands.js';
 import { ownBytes } from './objects.js';
@@ -1030,11 +1029,11 @@ export function createOpengl(services){
             {
                 if (other !== context && other.shareGroup === context.shareGroup)
                 {
-                    readRing(rings.get(other));
+                    readRing(other);
                 }
             }
         }
-        readRing(rings.get(context));
+        readRing(context);
     };
     /**
      * Empties what the routines proved for the calling thread's context and those that share
@@ -1069,13 +1068,20 @@ export function createOpengl(services){
             }
         }
     };
-    /** @param {{ since: number, reader: { take: () => void } } | undefined} ring */
-    const readRing = ring=>{
+    /** @param {any} context  whose ring is played, by a call of its thread or of another's */
+    const readRing = context=>{
+        const ring = rings.get(context);
         if (ring)
         {
             const since = keptLooks();
             ring.reader.take();
             ring.since = since;
+            if (context !== settling && context.errorFlag > 0)
+            {
+                // Taken off at its thread's next call, which another run may come before: the
+                // side that draws raised it too, and is told now that it is the program's.
+                context.raised?.(context.errorFlag);
+            }
         }
     };
     /**
@@ -2163,10 +2169,7 @@ export function createOpengl(services){
                 return 0;
             }
             const wanted = readName(name);
-            // What draws may hang on what is asked for (`remote/apis.js` drawnInRust).
-            const coming = root.procAsked?.(wanted);
-            const address = wgl.wglGetProcAddress(wanted) ? exportAddress(wanted) : 0;
-            return coming ? onceSent(coming, address) : address;
+            return wgl.wglGetProcAddress(wanted) ? exportAddress(wanted) : 0;
         },
 
         wglChoosePixelFormat: ([hdc, descriptor])=>(wholeAddress(descriptor) === 0
@@ -3347,7 +3350,6 @@ export function createOpengl(services){
             doubts: doubts.report(),
             drawsLeft: drawsLeft.report(),
             glslPrograms: glslPrograms.linked,
-            glslLate: lateLine(),
             storesAsked: { ...storesFor },
             // Estimated from one call in TIMED_EVERY; a call that waits is
             // timed to the moment it hands back its promise.

@@ -544,6 +544,19 @@ function machine(version, options){
     /** The first words of what a call wrote. @param {number} count */
     const words = count=>Array.from({ length: count }, (_, at)=>
         host.readU32(OUT + at * 4) >>> 0);
+    /** AddRef or Release of the object at a pointer: the count answered, and how many calls of
+     * IUnknown's came to the host for it.
+     * @param {number} pointer @param {'AddRef' | 'Release'} name */
+    const countAt = (pointer, name)=>{
+        const came = ()=>[...reached].filter(([trap])=>/::(AddRef|Release)$/.test(trap))
+            .reduce((sum, [, times])=>sum + times, 0);
+        const before = came();
+        const left = run(host.readU32(host.readU32(pointer) + (name === 'AddRef' ? 4 : 8)) >>> 0,
+            pointer, []);
+        return [left, came() - before];
+    };
+    /** @param {number} at */
+    const wordAt = at=>host.readU32(at) >>> 0;
     /** What Release of the object at a pointer leaves. @param {number} pointer */
     const releaseAt = pointer=>run(host.readU32(host.readU32(pointer) + 8) >>> 0, pointer, []);
     /** QueryInterface for `id`: its answer, the pointer it wrote, and the reference given back. */
@@ -558,7 +571,8 @@ function machine(version, options){
         return { hr, same: answered === pointer, left };
     };
 
-    return { words, releaseAt, query, onHost, call, release, given, bound, store, put, lose, held,
+    return { words, countAt, wordAt,
+        releaseAt, query, onHost, call, release, given, bound, store, put, lose, held,
         divergences, made, fellBack, reached, version, ring, setMode, handedDevice,
         processing: options.processing };
 }
@@ -2018,6 +2032,65 @@ const drawing = (version, rng)=>{
         ...draws.flat(),
     ];
 };
+
+test('only the host takes a count to zero or from it, but where the device is the owner', async()=>{
+    // What one count of references rests on (`roadmap/d3d-device-in-rust.md`).
+    for (const version of [D3D9, D3D8])
+    {
+        const m = machine(version, { guestCode: true, recorded: await recordedRuns(1) });
+        setup(version).forEach(one=>one.run(m));
+        const made = m.call('device', 'CreateTexture', [8, 8, 1, 0, D3DFMT_X8R8G8B8,
+            D3DPOOL_MANAGED, KEPT, ...version.nine ? [0] : []], { keep: 'one', kind: 'texture' });
+        assert.equal(made, hex(D3D_OK));
+        const { pointer } = /** @type {{ pointer: number }} */ (m.held.get('one'));
+        // The count's word is the third of the interface's block.
+        const count = ()=>m.wordAt(m.wordAt(pointer + 8));
+        assert.equal(count(), 1);
+        assert.deepEqual(m.countAt(pointer, 'AddRef'), [2, 0], 'the guest');
+        assert.deepEqual(m.countAt(pointer, 'Release'), [1, 0], 'the guest');
+        assert.equal(m.call('device', 'SetTexture', [0, '@one']), hex(D3D_OK));
+        assert.deepEqual(m.countAt(pointer, 'Release'), [0, 1], 'the last is the host\'s');
+        assert.equal(count(), 0);
+        // Let go of and bound: it lives, and is handed out at the pointer it had.
+        for (let turn = 0; turn < 3; turn++)
+        {
+            assert.equal(m.call('device', 'GetTexture', [0, OUT]), hex(D3D_OK));
+            assert.equal(m.words(1)[0], pointer, `turn ${turn}`);
+            assert.equal(count(), 1);
+            assert.deepEqual(m.countAt(pointer, 'Release'), [0, 1]);
+        }
+        // And where the program has one the guest hands out another by itself.
+        m.call('device', 'GetTexture', [0, OUT]);
+        m.call('device', 'GetTexture', [0, OUT]);
+        assert.equal(count(), 2);
+        assert.deepEqual(m.countAt(pointer, 'Release'), [1, 0]);
+        assert.deepEqual(m.countAt(pointer, 'Release'), [0, 1]);
+        assert.equal(m.call('device', 'SetTexture', [0, 0]), hex(D3D_OK));
+        assert.equal(m.call('device', 'GetTexture', [0, OUT]), hex(D3D_OK));
+        assert.equal(m.words(1)[0], 0, 'nothing is bound, and it is gone');
+        // A back buffer is the device's own: in Direct3D 9 its block names the device's word, and
+        // the guest takes the count to zero and back by itself, and that word with it.
+        const device = m.wordAt((m.held.get('device')?.pointer ?? 0) + 8);
+        const back = ()=>{
+            assert.equal(m.call('device', 'GetBackBuffer', [...version.nine ? [0] : [], 0, 0,
+                OUT]), hex(D3D_OK));
+            return m.words(1)[0];
+        };
+        const buffer = back();
+        const held = m.wordAt(m.wordAt(buffer + 8));
+        for (let left = held - 1; left > 0; left--)
+        {
+            m.countAt(buffer, 'Release');
+        }
+        const before = m.wordAt(device);
+        const came = version.nine ? 0 : 1;
+        assert.equal(m.wordAt(buffer + 12), version.nine ? device : 0);
+        assert.deepEqual(m.countAt(buffer, 'Release'), [0, came]);
+        assert.equal(m.wordAt(device), before - 1);
+        assert.deepEqual(m.countAt(buffer, 'AddRef'), [1, came]);
+        assert.equal(m.wordAt(device), before);
+    }
+});
 
 test('bufferRules says under which lock a buffer was written after a draw read it', async()=>{
     for (const version of [D3D9, D3D8])

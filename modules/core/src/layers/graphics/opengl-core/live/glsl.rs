@@ -14,12 +14,12 @@ use shader_language::builtins::limits;
 use shader_language::link::{self, Asked, Program};
 use shader_language::preprocess::VERSIONS;
 use shader_language::shader::Shader;
+use shader_language::{spirv, spirv_lift};
 use shader_language::versions::Stage;
+use shader_language::wgsl::passed;
 
 #[path = "glsl_reflection.rs"]
 mod reflection;
-#[path = "glsl_spirv.rs"]
-mod spirv;
 #[path = "glsl_uniforms.rs"]
 mod uniforms;
 #[path = "glsl_compute.rs"]
@@ -28,8 +28,17 @@ mod compute;
 mod kept;
 #[path = "glsl_capture.rs"]
 mod capture;
-pub use capture::{capture, write as write_capture, NUMBERS};
-pub use kept::{bind_kept, kept, ready_kept, Kept, MOST};
+#[path = "glsl_geometry.rs"]
+mod geometry;
+#[path = "glsl_keep.rs"]
+mod keep;
+pub use keep::{makes, recall, wanted};
+#[path = "glsl_tessellation.rs"]
+mod tessellation;
+pub use tessellation::{asked, first_room, ASKED};
+pub use capture::{capture, write as write_capture, NUMBERS, SCRATCH};
+pub use geometry::{accepts, fields, made, made_by_tessellator, order, routes, spread, through, vertex_fields, write_fixed};
+pub use kept::{bind_kept, kept, ready_kept, words, Kept, MOST};
 pub use reflection::glsl_choose_subroutines;
 pub use uniforms::{command, fill, glsl_write, lead, lose, Layout, WRITTEN};
 
@@ -42,6 +51,9 @@ pub(super) const OBJECTS: usize = 5848;
 const VERTEX: u32 = 0x8b31;
 const FRAGMENT: u32 = 0x8b30;
 const COMPUTE: u32 = 0x91b9;
+const GEOMETRY: u32 = 0x8dd9;
+const CONTROL: u32 = 0x8e88;
+const EVALUATION: u32 = 0x8e87;
 const PROGRAM: u32 = 0x8b40;
 /// What a name has to be: either kind is 0.
 const SH: u32 = 1;
@@ -80,7 +92,7 @@ struct Object {
 
     source: Vec<u8>,
     lengths: Vec<usize>,
-    spirv: Option<Rc<[u32]>>,
+    spirv: Option<Rc<spirv::Module>>,
     compiled: Option<Rc<Shader>>,
 
     attached: Vec<u32>,
@@ -112,6 +124,10 @@ impl Running {
 
 pub struct Executable {
     serial: u32,
+    /// Whether its fragment stage is passed a value flat.
+    flat: bool,
+    /// What the passes before the draw at hand made for it, in the order it has them.
+    made: Vec<[u32; 3]>,
     pub linked: Program,
     /// Whether its vertex stage reads gl_FogCoord, which is asked at each vertex of glBegin's.
     fog: bool,
@@ -140,6 +156,8 @@ impl Executable {
             storage: linked.storage_blocks.iter().map(|one| one.binding).collect(),
             choices: Default::default(),
             layout: None,
+            flat: passed(&linked, false, false).iter().any(|one| one.interpolate.contains("flat")),
+            made: Vec::new(),
             linked,
         })
     }
@@ -323,7 +341,7 @@ pub unsafe extern "C" fn glsl_create(s: &mut State, program: bool, kind: u32) ->
     if !enter(s) {
         return 0;
     }
-    if !program && !matches!(kind, VERTEX | FRAGMENT | COMPUTE) {
+    if !program && !matches!(kind, VERTEX | FRAGMENT | COMPUTE | GEOMETRY | CONTROL | EVALUATION) {
         fail(s, ENUM);
         return 0;
     }
@@ -424,13 +442,19 @@ pub unsafe extern "C" fn glsl_compile(s: &mut State, id: u32) {
 }
 
 impl Object {
-    fn compile(&mut self, source: &str, lengths: &[usize]) {
-        let stage = match self.kind {
+    fn stage(&self) -> Stage {
+        match self.kind {
             VERTEX => Stage::Vertex,
             FRAGMENT => Stage::Fragment,
+            GEOMETRY => Stage::Geometry,
+            CONTROL => Stage::TessControl,
+            EVALUATION => Stage::TessEvaluation,
             _ => Stage::Compute,
-        };
-        let made = shader_language::compile(source, lengths, stage, &VERSIONS);
+        }
+    }
+
+    fn compile(&mut self, source: &str, lengths: &[usize]) {
+        let made = shader_language::compile(source, lengths, self.stage(), &VERSIONS);
         self.log = made.log;
         self.compiled = made.shader.map(Rc::new);
     }
@@ -452,14 +476,14 @@ pub unsafe extern "C" fn glsl_shader_binary(
         return;
     }
     let words = core::slice::from_raw_parts(ids.add(count), bytes / 4);
-    let Some(words) = spirv::read(words).filter(|_| bytes % 4 == 0) else {
+    let Some(module) = spirv::read(words).filter(|_| bytes % 4 == 0) else {
         fail(s, VALUE);
         return;
     };
-    let words: Rc<[u32]> = words.into();
+    let module = Rc::new(module);
     for &id in names {
         if let Some(one) = object(s, id) {
-            one.spirv = Some(words.clone());
+            one.spirv = Some(module.clone());
             one.source = Vec::new();
             one.lengths = Vec::new();
             one.compiled = None;
@@ -474,25 +498,32 @@ pub unsafe extern "C" fn glsl_specialize(
     s: &mut State, id: u32, at: *const u32, count: usize, bytes: usize,
 ) {
     let Some(one) = lookup(s, id, SH) else { return };
-    let Some(words) = one.spirv.clone().filter(|_| one.compiled.is_none()) else {
+    let Some(module) = one.spirv.clone().filter(|_| one.compiled.is_none()) else {
         fail(s, OP);
         return;
     };
-    let constants = spirv::Constants {
-        numbers: core::slice::from_raw_parts(at, count),
-        values: core::slice::from_raw_parts(at.add(count), count),
-    };
+    let given: Vec<(u32, u32)> = core::slice::from_raw_parts(at, count).iter().copied()
+        .zip(core::slice::from_raw_parts(at.add(count), count).iter().copied()).collect();
     let name = input(at.add(2 * count).cast(), bytes);
-    let stage = if one.kind == FRAGMENT { Stage::Fragment } else { Stage::Vertex };
-    let entry = match spirv::entry(&words, name, stage, &constants) {
-        Ok(entry) => entry,
-        Err(error) => {
-            fail(s, error);
-            return;
-        }
+    let named = || module.entries.iter().filter(|one| one.name.as_bytes() == name);
+    let stage = one.stage();
+    let Some(entry) = named().find(|one| one.model == spirv_lift::model_of(stage)) else {
+        let error = if named().next().is_none() { VALUE } else { OP };
+        fail(s, error);
+        return;
     };
-    match spirv::source(&words, &entry, stage, &constants) {
-        Ok(source) => one.compile(&source, &[source.len()]),
+    if given.iter().any(|one| !module.specializes(one.0)) {
+        fail(s, VALUE);
+        return;
+    }
+    match spirv_lift::lift(&module, entry, stage, &given) {
+        Ok(source) => {
+            one.compile(&source, &[source.len()]);
+            if one.compiled.is_none() {
+                one.log = format!("ERROR: SPIR-V: the shader written from the module did not \
+                    compile:\n{}", one.log);
+            }
+        }
         Err(message) => one.log = format!("ERROR: SPIR-V: {message}\n"),
     }
 }
@@ -805,6 +836,10 @@ pub unsafe fn feedback_strides(s: &mut State) -> Option<[u32; 4]> {
 
 pub fn reads_vertex_id(s: &State) -> bool {
     active(s).is_some_and(|exe| exe.reads(Stage::Vertex, "gl_VertexID"))
+}
+
+pub fn flat(s: &State) -> bool {
+    s[RUNNING] | s[TABLE] != 0 && active(s).is_some_and(|exe| exe.flat)
 }
 
 pub fn reads_fog(s: &State) -> bool {

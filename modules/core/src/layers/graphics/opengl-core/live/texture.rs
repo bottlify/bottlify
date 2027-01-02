@@ -1601,6 +1601,11 @@ fn line_key(id: usize, level: u32) -> u32 {
 }
 const _: () = assert!(14 * (LINE + 1) < 1 << 17);
 
+/// The texture a key of any level's image is of.
+pub fn owner(key: u32) -> usize {
+    if key >> 17 & 3 == 1 { ((key & 0x1ffff) % (LINE as u32 + 1)) as usize } else { (key & 0x3fff) as usize }
+}
+
 /// The format of a level of a 1D texture, by `line_key` without its high bit.
 pub unsafe fn line_of(s: &State, key: u32) -> u32 {
     let each = LINE as u32 + 1;
@@ -1853,6 +1858,20 @@ unsafe fn allocate_storage(key: u32, fmt: u32, [w, h, d]: [u32; 3], levels: u32,
 /// GL_MAX_TEXTURE_BUFFER_SIZE, as JavaScript has it.
 const MOST_TEXELS: u32 = 1 << 23;
 pub const MAX_SAMPLES: i32 = 4;
+
+#[no_mangle]
+pub unsafe extern "C" fn multisample_storage(
+    s: &mut State, target_id: u32, samples: i32, fmt: u32, w: u32, h: u32, d: u32, fixed: u32,
+) {
+    multisample(s, target_id, samples, fmt, w, h, d, fixed, true, false);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn multisample_storage_named(
+    s: &mut State, target_id: u32, samples: i32, fmt: u32, w: u32, h: u32, d: u32, fixed: u32,
+) {
+    multisample(s, target_id, samples, fmt, w, h, d, fixed, true, true);
+}
 
 // Like the reference, keep the declared samples on a single blank level.
 // The backing image uses the ordinary array path, with one slice for 2D.

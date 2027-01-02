@@ -7,10 +7,11 @@
 //! What a stage of a draw binds: the layout its shader asks for, and the group of what the program
 //! has bound there, found again by what is in it.
 use crate::declare::{self, binding, Dimension, Entry, Kind as Asked};
-use crate::frame::{Frame, Numbers};
+use crate::frame::{any_usage, Frame, Numbers};
 use crate::objects::{Laid, Object, View};
 use crate::said::{cannot, lacks, Said};
 use crate::table::*;
+use crate::writes::{self, SLOTS_WRITTEN};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec::Vec;
@@ -21,6 +22,7 @@ const MOVED: usize = 4;
 /// The frames a group waits to be found again.
 const RESTS: u32 = 60;
 const TEXTURE_BINDING: u32 = 4;
+const STORAGE_BINDING: u32 = 8;
 const COPY_DST: u32 = 2;
 /// The bytes a vertex stream nothing is bound to is read through.
 const NOTHING: u32 = 16;
@@ -32,9 +34,17 @@ enum Takes {
     Pulled(usize),
     Texture(Sampled, ViewDimension, bool),
     Sampler(SamplerBinding),
+    /// The depth a pixel shader tests itself against, and whether it has several samples.
+    Early(bool),
     /// A buffer's bytes, through the view in the slot, and what the view says of them.
     Elements(usize),
     Told(usize),
+    /// The same of what is written: its bytes, what the view says of them, its count, and a texture's
+    /// texels.
+    Put(usize),
+    PutTold(usize),
+    Counted(usize),
+    Stored(usize, Access, ViewDimension, Format),
 }
 struct Bind {
     binding: u32,
@@ -54,10 +64,13 @@ pub struct Bound {
     pub constants: [u32; 14],
     pub views: [u32; 128],
     pub samplers: [u32; 16],
+    /// What it writes through.
+    pub writes: [u32; SLOTS_WRITTEN],
 }
 impl Default for Bound {
     fn default() -> Self {
-        Self { program: 0, constants: [0; 14], views: [0; 128], samplers: [0; 16] }
+        Self { program: 0, constants: [0; 14], views: [0; 128], samplers: [0; 16],
+            writes: [0; SLOTS_WRITTEN] }
     }
 }
 
@@ -66,6 +79,10 @@ pub struct Pulls<'a> {
     /// Each one's start, stride, length and first instance, and then the draw's first vertex.
     pub words: &'a [u32],
     pub buffers: &'a [Number],
+    /// Where the words lie, of a draw whose counts are among them.
+    pub laid: Option<(Number, u32)>,
+    /// The depth image a pixel shader tests itself against.
+    pub early: Number,
 }
 
 fn sampled(of: declare::Sampled) -> Sampled {
@@ -98,6 +115,7 @@ fn bind(entry: &Entry) -> Bind {
         Asked::Texture(of, in_shape, multisampled) if at < binding::SAMPLER => {
             Takes::Texture(sampled(of), shape(in_shape), multisampled)
         }
+        Asked::Texture(_, _, multisampled) => Takes::Early(multisampled),
         Asked::Sampler(filter) => Takes::Sampler(match filter {
             declare::Filter::Filtering => SamplerBinding::Filtering,
             declare::Filter::NonFiltering => SamplerBinding::NonFiltering,
@@ -109,7 +127,17 @@ fn bind(entry: &Entry) -> Bind {
         Asked::Buffer(..) if (binding::BUFFER_VIEW..binding::UAV).contains(&at) => {
             Takes::Told((at - binding::BUFFER_VIEW) as usize)
         }
-        _ => cannot("a shader that writes through views"),
+        Asked::Storage(loaded, of, format) => Takes::Stored((at - binding::UAV) as usize,
+            if loaded { Access::ReadWrite } else { Access::Write }, shape(of),
+            Format::named(format).unwrap_or(Format::None)),
+        Asked::Buffer(..) if at < binding::UAV_VIEW => Takes::Put((at - binding::UAV) as usize),
+        Asked::Buffer(..) if at < binding::UAV_COUNTER => {
+            Takes::PutTold((at - binding::UAV_VIEW) as usize)
+        }
+        Asked::Buffer(..) if at < binding::PULL => {
+            Takes::Counted((at - binding::UAV_COUNTER) as usize)
+        }
+        _ => cannot("a binding of no kind it knows"),
     };
     Bind { binding: at, takes, moved: false }
 }
@@ -138,11 +166,22 @@ impl Bindings {
                 Takes::Pulled(_) | Takes::Elements(_) => {
                     Binding::Buffer(BufferBinding::ReadOnly, 0, false)
                 }
-                Takes::Told(_) => Binding::Buffer(BufferBinding::Uniform, 0, false),
+                Takes::Told(_) | Takes::PutTold(_) => {
+                    Binding::Buffer(BufferBinding::Uniform, 0, false)
+                }
+                Takes::Put(_) | Takes::Counted(_) => {
+                    Binding::Buffer(BufferBinding::Storage, 0, false)
+                }
+                Takes::Stored(_, access, shape, format) => {
+                    Binding::Storage(access, shape, format)
+                }
                 Takes::Texture(of, shape, multisampled) => {
                     Binding::Texture(of, shape, multisampled)
                 }
                 Takes::Sampler(ty) => Binding::Sampler(ty),
+                Takes::Early(multisampled) => {
+                    Binding::Texture(Sampled::Depth, ViewDimension::Two, multisampled)
+                }
             },
         }).collect();
         Self { layout: groups.layout(Words::layout(&layout), numbers), binds }
@@ -169,6 +208,8 @@ pub struct Groups {
     empties: Vec<Empty>,
     /// A point sampler and a comparison that never passes, for where none of the kind is bound.
     plain: [Number; 2],
+    /// Where what is written through no view goes, by its binding: no two are one.
+    nowhere: BTreeMap<(u32, u32, u32), Number>,
     /// A group's words as they are put together.
     words: Words,
     offsets: Vec<u32>,
@@ -282,7 +323,8 @@ impl Groups {
                     let object = &mut objects[number as usize].object;
                     Some((constants(object, declared, &mut self.zeros, frame), declared))
                 }
-                Takes::Pulls => Some((self.pulls(pulls.words, frame), pulls.words.len() as u32 * 4)),
+                Takes::Pulls => Some((pulls.laid.unwrap_or_else(|| self.pulls(pulls.words, frame)),
+                    pulls.words.len() as u32 * 4)),
                 _ => None,
             };
             if let Some(((page, offset), declared)) = uniform {
@@ -337,6 +379,31 @@ impl Groups {
                     let told = told(bound.views[slot], objects, frame);
                     words.words(&[1, told.unwrap_or_else(|| frame.zeros(NOTHING)), 0, NOTHING]);
                 }
+                Takes::Early(_) => {
+                    words.words(&[0, pulls.early, 0, 0]);
+                }
+                Takes::Put(slot) => {
+                    let to = writes::bytes(bound.writes[slot], objects, said);
+                    let to = to.unwrap_or_else(|| self.nowhere(one.binding, &mut frame.numbers));
+                    words.words(&[1, to, 0, 0]);
+                }
+                Takes::PutTold(slot) => {
+                    let told = writes::told(bound.writes[slot], objects, frame);
+                    words.words(&[1, told.unwrap_or_else(|| frame.zeros(NOTHING)), 0, NOTHING]);
+                }
+                Takes::Counted(slot) => {
+                    let to = writes::counter(bound.writes[slot], objects);
+                    let to = to.unwrap_or_else(|| self.nowhere(one.binding, &mut frame.numbers));
+                    words.words(&[1, to, 0, 4]);
+                }
+                Takes::Stored(slot, _, shape, format) => {
+                    let to = writes::texels(bound.writes[slot], shape, format, objects,
+                        &mut frame.numbers, said);
+                    let to = to.unwrap_or_else(|| {
+                        self.no_texels(one.binding, shape, format, &mut frame.numbers)
+                    });
+                    words.words(&[0, to, 0, 0]);
+                }
                 Takes::Sampler(ty) => {
                     let number = bound.samplers[(one.binding - binding::SAMPLER) as usize];
                     let sampler = self.sampler(ty, &mut objects[number as usize].object, frame,
@@ -349,6 +416,22 @@ impl Groups {
         let number = self.found(&words, frame);
         self.words = words;
         (number, &self.offsets)
+    }
+    fn nowhere(&mut self, binding: u32, numbers: &mut Numbers) -> Number {
+        *self.nowhere.entry((binding, 0, 0)).or_insert_with(|| {
+            numbers.make(Kind::Buffer, &Words::buffer(NOTHING, any_usage()))
+        })
+    }
+    fn no_texels(&mut self, binding: u32, shape: ViewDimension, format: Format,
+        numbers: &mut Numbers) -> Number
+    {
+        *self.nowhere.entry((binding, shape as u32 + 1, format as u32)).or_insert_with(|| {
+            let texture = numbers.make(Kind::Texture, &Words::texture(&Texture { format,
+                volume: shape == ViewDimension::Three, size: [1; 3], levels: 1, samples: 1,
+                usage: STORAGE_BINDING, views: &[] }));
+            numbers.make(Kind::View, &Words::view(&crate::table::View { texture, format, shape,
+                levels: (0, 1), layers: (0, 1), aspect: Aspect::All }))
+        })
     }
     /// A group of these words.
     pub fn group(&mut self, words: Words, frame: &mut Frame) -> Number {

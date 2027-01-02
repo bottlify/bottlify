@@ -13,17 +13,20 @@ use super::*;
 use super::kept::{self, Kept};
 use shader_language::wgsl_blocks::STORAGE_BINDING;
 use shader_language::types::{Base, Type};
-use shader_language::wgsl::{self, Memory, Options, Plan, StageText};
+use shader_language::wgsl::{self, Memory, Options, Passed, Plan, StageText};
+use shader_language::wgsl_passes::GeometryPass;
 
 /// Where a draw's uniforms lie, in words.
 pub struct Layout {
-    stages: [Option<Placed>; 3],
+    stages: [Option<Placed>; 6],
     blocks: Vec<Copied>,
     words: u32,
     /// What the fragment or the compute stage has as it is, where it must: then no storage block of it is copied.
     pub kept: Vec<Kept>,
+    /// Whether the fragment stage has its storage blocks in their buffers.
+    bound: bool,
     /// What the first draw's text is made of.
-    pub texts: [Option<StageText>; 3],
+    pub texts: [Option<StageText>; 6],
 }
 
 /// A block a draw has a copy of: a uniform one, or a storage one nothing writes.
@@ -57,7 +60,11 @@ impl Layout {
 
     /// Whether a stage's text has its storage blocks in their buffers.
     pub fn bound(&self, stage: Stage) -> bool {
-        stage == Stage::Compute || (stage == Stage::Fragment && !self.kept.is_empty())
+        stage == Stage::Compute || (stage == Stage::Fragment && self.bound)
+    }
+
+    fn is_far(&self, block: usize) -> bool {
+        self.kept.iter().any(|one| matches!(one, Kept::Far { index, .. } if *index == block))
     }
 
     /// The blocks: what each is named with, its place and the vec4s it takes.
@@ -68,8 +75,10 @@ impl Layout {
 }
 
 /// The stages whose text a pipeline has, and what of the draw's structure is each one's.
-pub const WRITTEN: [(Stage, &str, &str); 3] = [(Stage::Vertex, "u.v", "VertexBlock"),
-    (Stage::Fragment, "u.f", "FragmentBlock"), (Stage::Compute, "u.c", "ComputeBlock")];
+pub const WRITTEN: [(Stage, &str, &str); 6] = [(Stage::Vertex, "u.v", "VertexBlock"),
+    (Stage::Fragment, "u.f", "FragmentBlock"), (Stage::Compute, "u.c", "ComputeBlock"),
+    (Stage::Geometry, "u.g", "GeometryBlock"),
+    (Stage::TessControl, "u.t", "ControlBlock"), (Stage::TessEvaluation, "u.e", "EvaluationBlock")];
 
 impl Executable {
     /// Writes the program's text once, which says what it reads; what WGSL cannot say loses the
@@ -99,11 +108,12 @@ impl Executable {
 
     fn laid(&self) -> Result<Layout, String> {
         let mut layout = Layout {
-            stages: [None, None, None],
+            stages: Default::default(),
             blocks: Vec::new(),
             words: 0,
-            texts: [None, None, None],
+            texts: Default::default(),
             kept: Vec::new(),
+            bound: false,
         };
         let mut blocks: Vec<(bool, usize)> = Vec::new();
         let mut samplers: Vec<usize> = Vec::new();
@@ -121,6 +131,7 @@ impl Executable {
             let mut text = text?;
             if bound {
                 layout.kept = Kept::all(&self.linked, &text)?;
+                layout.bound = true;
             }
             let read = text.blocks.iter().map(|&one| (false, one));
             let copied: &[usize] = if bound { &[] } else { &text.storage };
@@ -143,6 +154,30 @@ impl Executable {
             }
             layout.texts[k] = Some(text);
         }
+        // What a uniform binding holds, less what the renderer adds (at most 128 vec4s): past that the
+        // largest blocks are read where they lie. A pass of another stage has no room for them.
+        let passes = self.linked.feedback.is_some()
+            || WRITTEN[3..].iter().any(|one| self.has(one.0));
+        let size = |block: usize| self.linked.blocks[block].size.div_ceil(16) * 4;
+        let mut words = layout.words + blocks.iter()
+            .map(|&(storage, k)| if storage {
+                self.linked.storage_blocks[k].size.div_ceil(16) * 4
+            } else {
+                size(k)
+            }).sum::<u32>();
+        while words > UNIFORM_WORDS && !passes {
+            let Some(&one) = blocks.iter().filter(|one| !one.0).max_by_key(|one| size(one.1)) else {
+                break;
+            };
+            blocks.retain(|other| *other != one);
+            words -= size(one.1);
+            let read = |(_, text): (_, &Option<StageText>)| {
+                text.as_ref().is_some_and(|text| text.blocks.contains(&one.1))
+            };
+            // As WebGPU has the stages: a vertex's 1, a fragment's 2, a compute's 4.
+            let stages = (0..3).filter(|&k| read((k, &layout.texts[k]))).map(|k| 1 << k).sum();
+            layout.kept.push(Kept::Far { index: one.1, stages });
+        }
         if layout.kept.len() > kept::MOST {
             return Err(format!("it has {} blocks, counters and images", layout.kept.len()));
         }
@@ -160,7 +195,6 @@ impl Executable {
             layout.blocks.push(Copied { storage, block, bytes, at, words, source: 0 });
             layout.words += words;
         }
-        // What a uniform binding holds, less what the renderer adds (at most 128 vec4s).
         if layout.words > UNIFORM_WORDS {
             return Err(format!("its uniforms take {} bytes", 4 * layout.words));
         }
@@ -172,13 +206,28 @@ impl Executable {
     pub fn text(
         &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
     ) -> Result<StageText, String> {
+        self.text_passing(stage, swizzle, bound, &[], false)
+    }
+
+    /// The same of a geometry stage with what each of its vertices is passed on with; `limited`
+    /// where only the device knows how many it takes.
+    pub fn text_passing(
+        &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
+        fields: &[Passed], limited: bool,
+    ) -> Result<StageText, String> {
         wgsl::write(&self.linked, stage, &Options {
             uniforms: WRITTEN.iter().find(|one| one.0 == stage).map_or("u.v", |one| one.1),
             blocks: "u.b",
+            far: &|block| self.layout.as_ref().is_some_and(|one| one.is_far(block)),
             storage: if bound { Memory::Bound(STORAGE_BINDING) } else { Memory::Copied("u.s") },
             apart: true,
+            tessellates: true,
             swizzle,
-            geometry: None,
+            geometry: (stage == Stage::Geometry).then_some(GeometryPass {
+                fields,
+                limited,
+                params: Some("gsGiven()"),
+            }),
             subroutine: &|name| self.implementation(stage, name),
         })
     }

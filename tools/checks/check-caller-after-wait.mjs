@@ -11,9 +11,11 @@
  * second folder ran a library's DllMain on a stranger's stack. The thread is taken before the
  * wait and handed on, or what follows is `afterWait`'s (`win32/after-wait.js`).
  *
- * Followed through the functions of the same file that the code after the wait calls. What is
- * there already is in `caller-after-wait-baseline.json`, by file and function, and only shrinks.
- * What it cannot see: a call into another file.
+ * Followed through the functions of the same file that the code after the wait calls, and told by
+ * the call there: a `fail` of a file used after ten waits is ten places. What is there already is
+ * in `caller-after-wait-baseline.json`, by file and function, and only shrinks; an error code set
+ * so is none of it, as a thread then reads another's, and stays at none.
+ * What it cannot see: a call into another file, nor a function handed to one.
  *
  *     node tools/checks/check-caller-after-wait.mjs [--write] [--list]
  */
@@ -34,6 +36,8 @@ const ASKS = new Set(['currentThread', 'callerThread', 'setLastError', 'setError
 /** What names the caller for the function it is handed. */
 const NAMES_CALLER = 'answering';
 const CONTINUES = new Set(['then', 'catch', 'finally']);
+/** A place that sets a thread's error code; OpenGL's `setError` is its context's. */
+const SETS_ERROR = /\/win32\/.*\b(?:setLastError|setError|errno)\b/;
 
 /** @param {any} node @returns {any[]} */
 const childrenOf = node=>Object.entries(node).filter(([key])=>key !== 'parent')
@@ -63,13 +67,66 @@ export function askedAfterWait(text){
         for (const { identifier, resolved } of scope.references)
         {
             const [made] = resolved?.defs ?? [];
-            definitions.set(identifier, made?.type === 'Variable' ? made.node.init : made?.node);
+            // What a parameter is given is not known: its definition is the function it is of.
+            definitions.set(identifier, made?.type === 'Variable' ? made.node.init
+                : made?.type === 'Parameter' ? undefined : made?.node);
         }
     }
     /** @param {any} node */
     const meaning = node=>(node?.type === 'Identifier' ? definitions.get(node) : node);
     /** @type {Map<string, { line: number, what: string, within: string }>} */
     const found = new Map();
+    /** What each function asks as it runs, itself or through those it calls: where, in words.
+     * @type {Map<any, Set<string>>} */
+    const asked = new Map();
+    /** @param {any} call @returns {Set<string>} */
+    const askedBy = call=>{
+        const what = calledName(call);
+        if (ASKS.has(what) || what === 'handler' && call.callee.type === 'MemberExpression')
+        {
+            return new Set([what]);
+        }
+        const fn = meaning(call.callee);
+        if (!fn || !FUNCTION.test(fn.type))
+        {
+            return new Set();
+        }
+        const known = asked.get(fn);
+        if (known !== undefined)
+        {
+            return known;
+        }
+        /** @type {Set<string>} */
+        const all = new Set();
+        asked.set(fn, all);
+        callsIn(fn.body, one=>askedBy(one).forEach(each=>all.add(each)));
+        return all;
+    };
+    /** Each call that runs as `node` does. @param {any} node @param {(call: any) => void} each */
+    const callsIn = (node, each)=>{
+        if (FUNCTION.test(node.type) || node.type === 'CallExpression'
+            && calledName(node) === NAMES_CALLER)
+        {
+            // Made here, it runs when it is called, or handed to a call.
+            return;
+        }
+        node.type === 'CallExpression' && each(node);
+        for (const child of childrenOf(node))
+        {
+            callsIn(child, each);
+        }
+    };
+    /** What runs after a wait, in the function `fn`: each call there that asks, by its place.
+     * @param {any} node @param {any} fn */
+    const waited = (node, fn)=>callsIn(node, call=>{
+        const asks = askedBy(call);
+        if (asks.size > 0)
+        {
+            const by = calledName(call);
+            found.set(`${call.range}`, { line: call.loc.start.line, within: nameOf(fn),
+                what: asks.has(by) ? by : `${by} (${[...asks].sort().join(', ')})` });
+        }
+    });
     /** @type {Set<any>} */
     const followed = new Set();
     /** A function that runs after a wait. @param {any} fn */
@@ -80,37 +137,22 @@ export function askedAfterWait(text){
             waited(fn.body, fn);
         }
     };
-    /** What runs after a wait, in the function `fn`. @param {any} node @param {any} fn */
-    const waited = (node, fn)=>{
-        if (FUNCTION.test(node.type))
-        {
-            // Made here; it runs when it is called, or handed to a call.
-            return;
-        }
-        if (node.type === 'CallExpression')
-        {
-            const what = calledName(node);
-            if (what === NAMES_CALLER)
-            {
-                return;
-            }
-            if (ASKS.has(what) || what === 'handler' && node.callee.type === 'MemberExpression')
-            {
-                found.set(`${node.range}`, { line: node.loc.start.line, what, within: nameOf(fn) });
-            }
-            follow(meaning(node.callee));
-        }
-        for (const child of childrenOf(node))
-        {
-            waited(child, fn);
-        }
-    };
     /** @param {any} node @param {any} parent @param {any} fn */
     const walk = (node, parent, fn)=>{
         node.parent = parent;
         if (node.type === 'CallExpression' && CONTINUES.has(node.callee.property?.name))
         {
             node.arguments.forEach((/** @type {any} */ one)=>continued.push(meaning(one)));
+        }
+        if (node.type === 'ObjectExpression' && parent.type !== 'ArrowFunctionExpression')
+        {
+            // A library told who called and not how to go on as them drops the caller unsaid.
+            const names = node.properties.map((/** @type {any} */ one)=>one.key?.name);
+            if (names.includes('callerThread') && !names.includes(NAMES_CALLER))
+            {
+                found.set(`${node.range}`, { line: node.loc.start.line, what: 'callerThread alone',
+                    within: nameOf(node) });
+            }
         }
         if (node.type === 'AwaitExpression' && fn)
         {
@@ -181,7 +223,8 @@ function main(){
         writeFileSync(BASELINE, `${JSON.stringify(places, null, 1)}\n`);
     }
     const allowed = JSON.parse(readFileSync(BASELINE, 'utf8'));
-    const more = Object.keys(places).filter(key=>places[key] > (allowed[key] ?? 0));
+    const more = Object.keys(places).filter(key=>SETS_ERROR.test(key)
+        || places[key] > (allowed[key] ?? 0));
     const fewer = Object.keys(allowed).filter(key=>(places[key] ?? 0) < allowed[key]);
     const total = Object.values(places).reduce((sum, count)=>sum + count, 0);
     process.stdout.write(more.length > 0

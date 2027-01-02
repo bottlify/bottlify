@@ -140,8 +140,6 @@
  *           (`context-queries.js`, `gpu.js`); null where nothing draws later
  * @property {boolean} twinCounts  what queries count is a twin's elsewhere to say
  *           (`countTold`): nothing is known here at a query's end
- * @property {((program: import('./glsl-link.js').LinkedProgram, spirv: boolean) => void)
- *     | null} programLinked  told of each GLSL program that linked
  * @property {(() => void) | null} countKnown  told of each count known, where a twin
  *           elsewhere is to be told it (`countsKnown`)
  * @property {((rect: { x: number, y: number, width: number, height: number })

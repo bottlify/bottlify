@@ -25,9 +25,14 @@
  *     node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5]
  *         [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json]
  *         [--browser webkit|chrome] [--stands S] [--simd-interpreted] [--regions FILE]
+ *         [--memory-use S] [--resident MB]
  *
  * `--regions FILE`: the live regions of the process's own executor written there, as
  * `two-writers.mjs` reads a report: each one's guest code, wasm, module and when it last ran.
+ *
+ * `--memory-use S`: after S seconds every page the program holds is marked, and told 10, 30 and 60
+ * seconds later: how much was read or written since (`app.debug.memoryUse`). `--resident MB`:
+ * how much of `--memory` lies in memory at once (`residentMemory`), all of it by itself.
  *
  * `--stands S`: after S seconds with no frame each worker's wait in the kernel and its stack are
  * told, by gdb: a hang says where by itself, and a long load too. 0, never.
@@ -46,12 +51,13 @@ import { workersOf } from '../lib/webkit-threads.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { diskScript, openDisk } from '../lib/webkit-disk.mjs';
 import { describeOpening, openingOf } from '../lib/run-opening.mjs';
-import { describeCodeRoom, describeMade, describeModuleFlow, describeRegionPace } from '../lib/run-report.mjs';
+import { describeCodeRoom, describeMade, describeMemoryUse, describeModuleFlow,
+    describeRegionPace } from '../lib/run-report.mjs';
 import { BEFORE_WORKERS, serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 
-const BROWSERS = { webkit: '/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser',
+export const BROWSERS = { webkit: '/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser',
     chrome: '/opt/pw-browsers/chromium' };
 /** @typedef {keyof typeof BROWSERS} Browser */
 /**
@@ -72,22 +78,28 @@ const PAGE = 4096;
  *
  * @param {{ entry: string, imagePath: string, prefix: string | null, args: string,
  *     memory: number | null, executors: number, cork: Record<string, unknown>,
- *     seconds: number }} how  `prefix`: a bundle's folder, null for a bare program;
+ *     seconds: number, useAt?: number, resident?: number }} how  `prefix`: a bundle's folder,
+ *     null for a bare program;
  *     `seconds`: when it is asked, once, what wasm it holds, after the last reading
  */
-async function start({ entry, imagePath, prefix, args, memory, executors, cork, seconds }){
+async function start(how){
+    const { entry, imagePath, prefix, args, memory, executors, cork, seconds, useAt,
+        resident } = how;
     const say = (/** @type {Record<string, unknown>} */ what)=>fetch('/said', { method: 'POST',
         body: `${JSON.stringify(what)}\n` });
     try
     {
         const executable = new Uint8Array(await (await fetch(`/program/${entry}`)).arrayBuffer());
         const { createApp } = await import(/** @type {any} */ ('/dist/core.js'));
-        const app = await createApp({ executable, canvas: document.getElementById('c'), imagePath,
+        // The file is the engine's from here: a copy left on the page would be counted as its.
+        const app = await createApp({ executable, transfer: [executable.buffer],
+            canvas: document.getElementById('c'), imagePath,
             commandLine: `"${imagePath}" ${args}`, exitNotice: false, storage: 'memory',
             cpu: { cores: executors }, cork: { config: cork },
             ...prefix === null ? {}
                 : { bundle: { url: '/program/bundle.btl', id: 'program', prefix } },
             ...memory ? { memorySize: memory * 2 ** 20 } : {},
+            ...resident ? { residentMemory: resident * 2 ** 20 } : {},
             // The stand-in card draws on no canvas, so there is no picture of one to send.
             device: { graphicsWorker: 'pixels', shownBy: 'canvas' } });
         app.on('loss', (/** @type {any} */ loss)=>say({ loss: `${loss.api}: ${loss.detail}` }));
@@ -118,6 +130,10 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
         // executor answers between slices, so what is read is the answer to the look before.
         [12_000, 1000].forEach(before=>setTimeout(()=>app.debug.tables(),
             Math.max(0, seconds * 1000 - before)));
+        useAt && setTimeout(()=>Promise.resolve().then(()=>app.debug.memoryUse())
+            .then((/** @type {unknown} */ memoryUse)=>say({ memoryUse }), (/** @type {any} */ e)=>
+                say({ loss: `what the program uses of its memory: ${e?.message ?? e}` })),
+        useAt * 1000);
         setTimeout(async()=>{
             const { metrics } = (await app.debug.tables()).find((/** @type {any} */ one)=>
                 one.name === 'cpu');
@@ -134,7 +150,8 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
                     regionPace: one?.regionPace })),
                 rows: cork.regionRows ? (await app.debug.tables('cpu', true))
                     .find((/** @type {any} */ one)=>one.name === 'cpu')
-                    .metrics.cork.regionRows : null } });
+                    .metrics.cork.regionRows : null,
+                entered: metrics.cork.entered } });
         }, seconds * 1000);
         await say({ started: navigator.userAgent });
     }
@@ -171,6 +188,22 @@ export function regionsOf(smaps){
         }
     }
     return at;
+}
+
+/**
+ * What of the held wasm runs: by when each region was last entered (cork's `entered`).
+ *
+ * @param {{ windowMs: number, windows: number, dead: number, bytes: Record<string, number> }} told
+ */
+export function enteredLine({ windowMs, windows, dead, bytes }){
+    const { 0: now, older, never, ...between } = bytes;
+    const rest = Object.values(between);
+    const seconds = windowMs / 1000;
+    const mb = (/** @type {number} */ size)=>(size / MB).toFixed(1);
+    return `of it, MB: entered in the last ${seconds} s ${mb(now)}, before that in the last ${
+        seconds * (rest.length + 1)} ${mb(rest.reduce((sum, size)=>sum + size, 0))}, longer ago ${
+        mb(older)}, never ${mb(never)}, functions with no region any more ${mb(dead)}; ${
+        windows} such times have passed`;
 }
 
 /**
@@ -387,7 +420,9 @@ export function wordsOf(file){
  * @param {{ dist: string, entry: string, imagePath: string, prefix: string | null,
  *     args: string, memory: number | null, executors: number, cork: Record<string, unknown>,
  *     seconds: number, every: number, gc: boolean, browser?: Browser, stands?: number,
- *     simdInterpreted?: boolean, atEnd?: (pid: number) => any }} how  `stands`: seconds with no
+ *     simdInterpreted?: boolean, useAt?: number, resident?: number,
+ *     atEnd?: (pid: number) => any }} how  `useAt`: seconds after which what the program uses of
+ *     its memory is looked at for a minute, none by itself; `stands`: seconds with no
  *     frame after which each worker's place is told, 0 never; `atEnd`: what else is read of the
  *     page's process, which stands still meanwhile, after the last reading
  */
@@ -421,6 +456,12 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
         let shown = -1;
         let moved = 0;
         let now = page.read();
+        // A browser not run lately is some seconds in starting.
+        for (let left = 20; left > 0 && now.pid === 0; left--)
+        {
+            await sleep(500);
+            now = page.read();
+        }
         while (now.s < seconds)
         {
             await sleep(every * 1000);
@@ -465,6 +506,7 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
         const words = wordsOf(said);
         return { agent: words.find(one=>one.started)?.started ?? '', rows,
             wasm: words.find(one=>one.wasm)?.wasm ?? null,
+            memoryUse: words.find(one=>one.memoryUse)?.memoryUse ?? null,
             losses: words.filter(one=>one.loss).map(one=>one.loss),
             seconds: words.filter(one=>one.second).map(one=>one.second),
             regions: now.regions, ...still, stood, disk: disk?.used ?? null, log: page.log,
@@ -517,6 +559,7 @@ if (isMain(import.meta.url))
     args: option(argv, '--args', '') ?? '', memory, executors: number(argv, '--executors', 1),
     cork: { ...JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
         ...regions === undefined ? {} : { regionRows: true } },
+    useAt: number(argv, '--memory-use', 0), resident: number(argv, '--resident', 0),
     seconds: number(argv, '--seconds', 180), every: number(argv, '--every', 5),
     stands: number(argv, '--stands', 0), simdInterpreted: argv.includes('--simd-interpreted'),
     gc: argv.includes('--gc') }).catch(e=>fail(e.message));
@@ -555,6 +598,10 @@ if (isMain(import.meta.url))
         console.log(run.wasm ? `wasm held: ${(run.wasm.held / MB).toFixed(1)} MB in ${
             run.wasm.modules} modules, ${run.wasm.regions} regions; with what is let go of and not`
             + ` yet collected ${(run.wasm.alive / MB).toFixed(1)}` : 'wasm held: not measured');
+        if (run.wasm?.entered)
+        {
+            console.log(enteredLine(run.wasm.entered));
+        }
         (run.wasm?.code ?? []).forEach((/** @type {any} */ one, /** @type {number} */ k)=>{
             console.log([`e${k}: ${describeModuleFlow(one)}`, describeCodeRoom(one),
                 ...one.madeLog ? describeMade(one.madeLog) : [],
@@ -569,6 +616,7 @@ if (isMain(import.meta.url))
                 Math.round(heap.pauses)} ms in all, ${Math.round(heap.longest)} the longest; at ${
                 heap.at.map(Math.round).join(' ')} s`);
         }
+        argv.includes('--memory-use') && console.log(describeMemoryUse(run.memoryUse));
         console.log(run.losses.length > 0 ? `losses: ${run.losses.join('; ')}` : 'no losses');
     }
 }

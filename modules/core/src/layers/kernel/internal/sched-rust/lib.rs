@@ -18,9 +18,16 @@
 
 use core::ptr::{read, write};
 
+mod among;
+mod calls;
+mod lock;
 mod owned;
 mod posts;
+mod sleeps;
 mod waits;
+mod words;
+
+use words::{count, get, link, set, unlink, word};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -181,28 +188,12 @@ const STEP: f64 = 1048576.0;
 /// The bits an answer's number has: what the JavaScript holds without an object.
 const ANSWER_BITS: u32 = 30;
 
-fn word(at: u32) -> *mut u32 {
-    (at as usize * 4) as *mut u32
-}
-
-unsafe fn get(at: u32) -> u32 {
-    read(word(at))
-}
-
-unsafe fn set(at: u32, value: u32) {
-    write(word(at), value)
-}
-
 unsafe fn number(at: u32) -> f64 {
     read(word(at) as *const f64)
 }
 
 unsafe fn set_number(at: u32, value: f64) {
     write(word(at) as *mut f64, value)
-}
-
-unsafe fn count(at: u32) {
-    set(at, get(at).wrapping_add(1))
 }
 
 unsafe fn is(place: u32, flag: u32) -> bool {
@@ -212,23 +203,6 @@ unsafe fn is(place: u32, flag: u32) -> bool {
 unsafe fn put(place: u32, flag: u32, on: bool) {
     let was = get(place + FLAGS);
     set(place + FLAGS, if on { was | flag } else { was & !flag });
-}
-
-/// Takes what has its links at `links` out of a list with its ends at `ends`.
-unsafe fn unlink(ends: u32, links: u32, place: u32) {
-    let before = get(place + links);
-    let after = get(place + links + 1);
-    set(if before == 0 { ends } else { before + links + 1 }, after);
-    set(if after == 0 { ends + 1 } else { after + links }, before);
-}
-
-/// Puts it there before `next`, at the back for 0.
-unsafe fn link(ends: u32, links: u32, place: u32, next: u32) {
-    let last = get(if next == 0 { ends + 1 } else { next + links });
-    set(place + links, last);
-    set(place + links + 1, next);
-    set(if last == 0 { ends } else { last + links + 1 }, place);
-    set(if next == 0 { ends + 1 } else { next + links }, place);
 }
 
 unsafe fn order_of(place: u32) -> f64 {
@@ -677,16 +651,28 @@ unsafe fn goes_on(head: u32, first: u32, at: f64) -> u32 {
     0
 }
 
-/// The thread to run of those OFFERED, which it is no more: the highest priority, the queue's order
-/// among equals, one passed over too long first of all. 0 where none is. `at`: the guest's time.
-#[no_mangle]
-pub unsafe extern "C" fn pick(head: u32, at: f64) -> u32 {
+/// A boost ends with a wait, of whatever kind, but a call its host answers later.
+unsafe fn end_raise(head: u32) {
     let raised = get(head + RAISED_ONE);
-    // A boost ends with a wait, of whatever kind, but a call its host answers later.
     if raised != 0 && (get(raised + STATE) != READY || is(raised, SUSPENDED)) {
         set(head + RAISED_ONE, 0);
         count(head + WAITED);
     }
+}
+
+/// And where nobody is chosen, that of one that ended: its place is another's after this.
+unsafe fn end_raise_of_ended(head: u32) {
+    let raised = get(head + RAISED_ONE);
+    if raised != 0 && get(raised + STATE) == TERMINATED {
+        end_raise(head);
+    }
+}
+
+/// The thread to run of those OFFERED, which it is no more: the highest priority, the queue's order
+/// among equals, one passed over too long first of all. 0 where none is. `at`: the guest's time.
+#[no_mangle]
+pub unsafe extern "C" fn pick(head: u32, at: f64) -> u32 {
+    end_raise(head);
     let first = offered(get(head + LISTS));
     let mut next = first;
     if first != 0 && offered(get(first + TAKING + 1)) != 0 {

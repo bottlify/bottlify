@@ -356,3 +356,27 @@ test('a reference handed to a 64-bit program is a whole address', async()=>{
         assert.equal(guest.ptr(OUT), OBJECT, name);
     }
 });
+
+test('the class a junction is skipped for is asked of an object past 4 GiB', async()=>{
+    const [CONTEXT, VTABLE, CLSID, BLOCK] = [0x100, 0x140, 0x300, 0x800].map(at=>2 ** 32 + at);
+    const guest = guestOver(new Uint8Array(0x1000), 8, [], 0, 2 ** 32);
+    guest.setPtr(CONTEXT, VTABLE);
+    Array.from({ length: 12 }, (_, slot)=>guest.setPtr(VTABLE + slot * 8, 0xa0 + slot));
+    const clsid = Uint8Array.from({ length: 16 }, (_, index)=>index + 1);
+    guest.setBytes(CLSID, clsid);
+    guest.fill(BLOCK, 0xcc, 0x100);
+    let released = 0;
+    const fns = /** @type {any} */ (createUnknownFunctions(/** @type {any} */ ({ guest,
+        callerThread: ()=>'main', allocate: ()=>BLOCK, free: ()=>{},
+        call: (/** @type {number} */ entry, /** @type {number[]} */ args)=>{
+            assert.equal(args[0], CONTEXT, 'the object whole');
+            // One object is the context, its parameter and its IPersist: the slots tell.
+            ({ 0xa0: ()=>guest.setPtr(args[2], CONTEXT), 0xa2: ()=>{
+                released++;
+            }, 0xa3: ()=>guest.setBytes(args[1], clsid) }[entry]
+                ?? (()=>guest.setPtr(args[2], CONTEXT)))();
+            return 0;
+        } })));
+    assert.equal(await fns.SHSkipJunction.handler([CONTEXT, CLSID]), 1);
+    assert.equal(released, 2);
+});

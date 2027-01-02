@@ -700,6 +700,8 @@ export function createDiagnostics(state){
         get regions(){ return rt.regions.size; },
         get modules(){ return counts.modules; },
         get invalidations(){ return counts.invalidations; },
+        // Read as a process ends, for a collection of its code (`releasedCode`).
+        get heldBytes(){ return rt.heldBytes; },
         get translatedShare(){ return translatedShare(); },
         get retired(){ return rt.corkRetired; },
         // Whether the milliseconds below were measured (`timings`): 0 otherwise.
@@ -728,6 +730,7 @@ export function createDiagnostics(state){
      * may ask while the program plays (`diagnostics` has the rest).
      */
     const figures = ()=>{
+        rt.takeEnds();
         rt.foldExits();
         return {
             regions: rt.regions.size,

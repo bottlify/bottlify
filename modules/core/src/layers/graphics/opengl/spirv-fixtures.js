@@ -17,7 +17,7 @@
 /* eslint-disable max-len */
 
 /** @type {Record<string, { source: string, binary: string }>} */
-const SPIRV_FIXTURES = {
+export const SPIRV_FIXTURES = {
     // glslangValidator -G
     vertex: {
         source: `#version 460

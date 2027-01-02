@@ -14,6 +14,7 @@ use crate::staged::Staged;
 use crate::textures::Image;
 use crate::stages::{self, Geometry};
 use crate::wire::Request;
+use crate::writes::{Writes, Written};
 use crate::{dxbc, table, translate};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -25,8 +26,9 @@ pub struct Program {
     pub textures: Vec<Texture>,
     pub samplers: Vec<Sampler>,
     pub buffers: Vec<ConstantBuffer>,
-    /// Writes through views, which only the other way draws yet.
-    pub writes: bool,
+    pub writes: Vec<Writes>,
+    /// A pixel shader that is to run after the depth test, as it writes through views.
+    pub early: bool,
     /// What a stage before the rasterizer writes: a position, a layer, a viewport.
     pub positioned: bool,
     pub layered: bool,
@@ -113,6 +115,14 @@ pub struct SamplerState {
     pub made: [Number; 2],
 }
 
+impl Buffer {
+    /// A command of a frame writes it, and the GPU alone knows what it holds from then on.
+    pub fn write_unknown(&mut self, frame: u32) {
+        (self.touched, self.written, self.known, self.shaded) = (frame, frame, false, true);
+        self.counted.clear();
+    }
+}
+
 /// Where in the frame's uniforms a constant buffer's bytes were last laid.
 #[derive(Clone, Copy, Default)]
 pub struct Laid {
@@ -135,11 +145,19 @@ pub struct Buffer {
     pub room: u32,
     pub kept: Vec<u8>,
     pub constant: bool,
+    /// Whether `kept` has all its bytes: of one that holds counts too, till the GPU writes there.
+    pub known: bool,
+    /// Whether the GPU may have written any of it, past the words in `counted`.
+    pub shaded: bool,
+    /// Words that hold how much is in a buffer: where, and the most each may be.
+    pub counted: Vec<(u32, u32)>,
     pub laid: Laid,
     /// Where the bytes streamed into it are counted, from one.
     pub counter: u32,
-    /// The last frame whose commands read it or wrote into it.
+    /// The last frame whose commands read it or wrote into it, and the last whose commands wrote: what
+    /// goes ahead of a frame is there before those.
     pub touched: u32,
+    pub written: u32,
 }
 
 /// Subresources of a texture: the first and how many, of its levels and of its layers.
@@ -239,6 +257,7 @@ pub enum Object {
     Target(Target, Vec<Number>),
     Image(Image),
     Staged(Staged),
+    Written(Written),
 }
 
 /// What `make` is asked for, by its place: `OBJECT` of `drawing.mjs`.
@@ -255,10 +274,15 @@ pub const TEXTURE: u32 = 11;
 pub const TEXTURE_VIEW: u32 = 12;
 pub const TEXTURE_TARGET: u32 = 13;
 pub const STAGED: u32 = 14;
+pub const WRITTEN: u32 = 15;
 
 /// D3D10_BIND_FLAG.
 const BIND_INDEX: u32 = 2;
 const BIND_CONSTANT: u32 = 4;
+const BIND_STREAMED: u32 = 0x10;
+const BIND_WRITTEN: u32 = 0x80;
+/// No flag of Direct3D's: the buffer was made to hold counts.
+const BIND_COUNTS: u32 = 1 << 31;
 /// D3D10_FILTER: linear between two levels, as enlarged and as reduced; anisotropic; a comparison.
 const LINEAR_MIP: u32 = 1;
 const LINEAR_MAG: u32 = 4;
@@ -275,7 +299,8 @@ fn program(bytes: &[u8]) -> Option<Program> {
         textures: shader.textures.clone(),
         samplers: shader.samplers.clone(),
         buffers: shader.buffers.clone(),
-        writes: !shader.uavs.is_empty(),
+        writes: shader.uavs.iter().map(Writes::of).collect(),
+        early: shader.early_depth && !shader.uavs.is_empty(),
         positioned: container.stage == Stage::Pixel || writes(system::POSITION),
         layered: writes(system::TARGET_LAYER),
         routed: writes(system::VIEWPORT),
@@ -352,10 +377,13 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
             let [size, usage, bind] = request.some();
             let place = request.place();
             let constant = bind & BIND_CONSTANT != 0;
+            let (counts, known) = (bind & BIND_COUNTS != 0, bind & (BIND_STREAMED | BIND_WRITTEN) == 0);
+            let held = constant || counts;
             let room = size.next_multiple_of(4).max(4);
             Object::Buffer(Buffer { size, usage, place, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
-                kept: if constant { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
-                laid: Laid::default(), counter: 0, touched: 0 })
+                kept: if held { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
+                known: constant || (counts && known), shaded: false, counted: Vec::new(),
+                laid: Laid::default(), counter: 0, touched: 0, written: 0 })
         }
         BUFFER_VIEW => Object::BufferView(BufferView { buffer: request.word(),
             elements: request.some(), told: NONE }),

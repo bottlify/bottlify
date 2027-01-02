@@ -155,9 +155,15 @@ function program(random, length){
                 return on.gl('glClearBufferData', target, 0x8229, GL.RED, GL.UNSIGNED_BYTE, DATA);
             });
         },
+        // A draw from a mapped buffer, or an image from one, is an error (4.6 sections 10.3 and
+        // 8.4.1), which JavaScript lets pass.
         // Vertices of the program's memory by a buffer's indices: their bounds are read here.
         drawClient: ()=>{
             const name = pick(BUFFERS);
+            if (name === mapped)
+            {
+                return;
+            }
             const count = Math.min(6, sizes.get(name) ?? 0);
             bind(GL.ARRAY_BUFFER, 0);
             bind(GL.ELEMENT_ARRAY_BUFFER, name);
@@ -170,6 +176,10 @@ function program(random, length){
         },
         drawStore: ()=>{
             const name = pick(BUFFERS);
+            if (name === mapped)
+            {
+                return;
+            }
             const count = Math.floor((sizes.get(name) ?? 0) / 12);
             bind(GL.ELEMENT_ARRAY_BUFFER, 0);
             bind(GL.ARRAY_BUFFER, name);
@@ -182,6 +192,10 @@ function program(random, length){
         // A list takes the vertices as it is compiled, and is drawn after they changed.
         compile: ()=>{
             const name = pick(BUFFERS);
+            if (name === mapped)
+            {
+                return;
+            }
             const count = Math.floor((sizes.get(name) ?? 0) / 12);
             bind(GL.ARRAY_BUFFER, name);
             steps.push(async on=>{
@@ -195,7 +209,7 @@ function program(random, length){
         call: ()=>steps.push(on=>on.gl('glCallList', 9)),
         stipple: ()=>{
             const name = pick(BUFFERS);
-            if ((sizes.get(name) ?? 0) < 128)
+            if (name === mapped || (sizes.get(name) ?? 0) < 128)
             {
                 return;
             }
@@ -209,7 +223,7 @@ function program(random, length){
         },
         texels: ()=>{
             const name = pick(BUFFERS);
-            if ((sizes.get(name) ?? 0) < 64)
+            if (name === mapped || (sizes.get(name) ?? 0) < 64)
             {
                 return;
             }

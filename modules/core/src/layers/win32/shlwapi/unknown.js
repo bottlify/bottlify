@@ -628,18 +628,18 @@ export function createUnknownFunctions(host){
                     const iid = out + 8;
                     const got = iid + 16;
                     guest.setBytes(block, Uint8Array.from(name));
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     if (await callMethod(wholeAddress(context), SLOT_GET_OBJECT_PARAM, [block,
                         out], thread)
-                        < 0 || guest.u32(out) === 0)
+                        < 0 || guest.ptr(out) === 0)
                     {
                         return 0;
                     }
-                    const object = guest.u32(out);
+                    const object = guest.ptr(out);
                     guest.setBytes(iid, IID_IPERSIST);
-                    guest.set32(out + 4, 0);
-                    const persist = await callMethod(object, SLOT_QUERY_INTERFACE, [iid, out + 4],
-                        thread) >= 0 ? guest.u32(out + 4) : 0;
+                    guest.setPtr(out, 0);
+                    const persist = await callMethod(object, SLOT_QUERY_INTERFACE, [iid, out],
+                        thread) >= 0 ? guest.ptr(out) : 0;
                     let same = false;
                     if (persist !== 0)
                     {
@@ -675,7 +675,7 @@ export function createUnknownFunctions(host){
             handler: async(/** @type {number[]} */ args)=>{
                 if (clears !== undefined && (args[clears] >>> 0) !== 0)
                 {
-                    guest.set32(args[clears], 0);
+                    guest.setPtr(args[clears], 0);
                 }
                 const object = wholeAddress(args[0]);
                 if (object === 0)
@@ -705,7 +705,7 @@ export function createUnknownFunctions(host){
      * @param {number} object @param {Uint8Array} iid @param {unknown} thread
      */
     async function queryInterface(object, iid, thread){
-        const block = host.allocate(20);
+        const block = host.allocate(16 + guest.pointerSize);
         if (block === 0)
         {
             return 0;
@@ -713,10 +713,10 @@ export function createUnknownFunctions(host){
         try
         {
             guest.setBytes(block, iid);
-            guest.set32(block + 16, 0);
+            guest.setPtr(block + 16, 0);
             const answer = await callMethod(object, SLOT_QUERY_INTERFACE, [block, block + 16],
                 thread);
-            return answer >= 0 ? guest.u32(block + 16) : 0;
+            return answer >= 0 ? guest.ptr(block + 16) : 0;
         }
         finally
         {

@@ -23,7 +23,8 @@
 import { writeFileSync } from 'node:fs';
 import { IID } from '../../modules/core/src/layers/graphics/d3d10/constants.js';
 import {
-    colouredPixelShader, colouredVertexShader, solidPixelShader, triangleGeometryShader,
+    colouredPixelShader, colouredVertexShader, solidPixelShader, storingVertexShader,
+    triangleGeometryShader,
 } from '../../modules/core/src/layers/graphics/d3d10/shader-fixtures.js';
 import { IDXGISWAPCHAIN_SLOTS } from '../../modules/core/src/layers/graphics/seam/d3d10.js';
 import {
@@ -45,6 +46,9 @@ const slotIn = (slots, name)=>{
 /** IUnknown::Release. */
 const RELEASE = 2;
 
+/** What the first draw's constants begin with; each after it one more. */
+const DRAWN = 0x5eed0000;
+
 /** @param {number} value */
 const floatBits = value=>new Uint32Array(Float32Array.of(value).buffer)[0];
 /** @param {number[]} words */
@@ -56,7 +60,6 @@ const [VERTEX, INDEX, CONSTANT, RESOURCE, DEPTH] = [1, 2, 4, 8, 0x40];
 const CPU_WRITE = 0x10000;
 const WRITE_DISCARD = 4;
 const TRIANGLES = 4;
-const PATCHES_OF_THREE = 35;
 const [WIDTH, HEIGHT, STRIDE] = [64, 32, 32];
 /** D3D11_QUERY_OCCLUSION. */
 const OCCLUSION = 1;
@@ -73,7 +76,7 @@ const VERTICES = [[-1, 1], [1, 1], [-1, -1], [1, -1]]
  */
 const SAVES = [
     ['RSGetViewports', ['count', 'viewport'], []],
-    ['RSGetScissorRects', ['count', 'viewport'], []],
+    ['RSGetScissorRects', ['count', 'scissor'], []],
     ['RSGetState', ['got'], ['got']],
     ['OMGetBlendState', ['got', 'factor', 'mask'], ['got']],
     ['OMGetDepthStencilState', ['got', 'mask'], ['got']],
@@ -90,31 +93,39 @@ const SAVES = [
     ['IAGetVertexBuffers', [0, 1, 'got', 'mask', 'count'], ['got']],
 ];
 
+/** The constants a draw maps, by its number from the program's first: no two draws' are alike.
+ * @param {number} draw */
+export const constantsOf = draw=>new Uint8Array(Uint32Array.from({ length: 16 }, (_, word)=>
+    (word === 0 ? DRAWN + draw : floatBits(word))).buffer);
+
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, saves?: number,
  *     bits?: 32 | 64, clipsDepth?: boolean, geometry?: boolean,
- *     makes?: boolean, patches?: boolean }} [shape]  `clipsDepth`, its DepthClipEnable;
- *     `geometry`, every draw through a geometry shader that passes it on; `makes`, of a buffer and
- *     a texture of its own; `patches`, of patches of three, with no stage that takes them
+ *     makes?: boolean, stores?: boolean, another?: boolean,
+ *     reads?: boolean }} [shape]  `clipsDepth`, its
+ *     DepthClipEnable; `geometry`, every draw through a geometry shader that passes it on; `makes`,
+ *     of a buffer and a texture of its own; `stores`, by a vertex shader that writes
+ *     through a view too; `another`, beside a device made after its own and let go of;
+ *     `reads`, its vertex shader reads what each draw maps
  * @returns {Uint8Array}
  */
 export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, saves = 1,
     bits = 32, clipsDepth = true, geometry = false, makes = false,
-    patches = false } = {})
+    stores = false, another = false, reads = false } = {})
 {
     const width = bits / 8;
-    const vertexCode = colouredVertexShader();
+    const vertexCode = stores ? storingVertexShader() : colouredVertexShader(reads ? 4 : 0);
     const pixelCode = geometry ? solidPixelShader([1, 0, 0, 1]) : colouredPixelShader();
     const geometryCode = triangleGeometryShader();
     /** Structures with a pointer in them, filled as the program starts: their dwords at 32 bits. */
     const element = bits === 64 ? 32 : 28;
     const swapWindow = bits === 64 ? 48 : 44;
     const imports = { 'USER32.dll': ['CreateWindowExA'], 'KERNEL32.dll': ['ExitProcess'],
-        'D3D11.dll': ['D3D11CreateDeviceAndSwapChain'] };
+        'D3D11.dll': ['D3D11CreateDeviceAndSwapChain', ...another ? ['D3D11CreateDevice'] : []] };
     const pointers = ['window', 'chain', 'device', 'context', 'back', 'target', 'depthTexture',
         'depthView', 'vertices', 'indices', 'mappedConstants', 'constants', 'texture', 'view',
         'sampler', 'raster', 'blend', 'depthState', 'vs', 'gs', 'ps', 'layout', 'query', 'got',
-        'got2', 'madeBuffer', 'madeTexture', 'madeView'];
+        'got2', 'madeBuffer', 'madeTexture', 'madeView', 'other'];
     return widthProgram(bits, {
         imports,
         text: { staticClass: 'STATIC', position: 'POSITION', color: 'COLOR' },
@@ -143,9 +154,13 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
             pixelCode: [...pixelCode],
             ...geometry ? { geometryCode: [...geometryCode] } : {},
             viewport: dwords(0, 0, floatBits(WIDTH), floatBits(HEIGHT), 0, floatBits(1)),
+            // Apart: a rectangle never set is answered with zeros, and a viewport of them
+            // draws nothing.
+            scissor: 16,
             colour: dwords(...[0, 0, 0.5, 1].map(floatBits)),
             matrix: dwords(...new Array(16).fill(floatBits(1))),
             mapped: width + 8,
+            drawn: dwords(DRAWN),
             factor: 16,
             samples: 8,
             stride: dwords(STRIDE),
@@ -170,7 +185,8 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         /** @param {string} name @param {import('./width-program.mjs').Argument[]} args */
         const context = (name, ...args)=>
             w.method('context', slotIn(ID3D11DEVICECONTEXT_SLOTS, name), args);
-        /** A counter's body so many times. @param {string} name @param {number} count @param {() => void} body */
+        /** A counter's body so many times.
+         * @param {string} name @param {number} count @param {() => void} body */
         const times = (name, count, body)=>{
             if (count === 0)
             {
@@ -189,6 +205,12 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         w.call('D3D11CreateDeviceAndSwapChain', [0, 1, 0, 0, 0, 0, 7, at('swap'), at('chain'),
             at('device'), 0, at('context')]);
         checked();
+        if (another)
+        {
+            w.call('D3D11CreateDevice', [0, 1, 0, 0, 0, 0, 7, at('other'), 0, 0]);
+            checked();
+            w.method('other', RELEASE);
+        }
         w.method('chain', slotIn(IDXGISWAPCHAIN_SLOTS, 'GetBuffer'), [0, at('iidTexture'),
             at('back')]);
         checked();
@@ -240,7 +262,7 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         context('OMSetBlendState', held('blend'), 0, -1);
         context('OMSetDepthStencilState', held('depthState'), 0);
         context('IASetInputLayout', held('layout'));
-        context('IASetPrimitiveTopology', patches ? PATCHES_OF_THREE : TRIANGLES);
+        context('IASetPrimitiveTopology', TRIANGLES);
         context('VSSetShader', held('vs'), 0, 0);
         context('PSSetShader', held('ps'), 0, 0);
         if (geometry)
@@ -249,7 +271,9 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         }
         times('draws', draws, ()=>{
             context('Map', held('mappedConstants'), 0, WRITE_DISCARD, 0, at('mapped'));
-            for (let word = 0; word < 16; word++)
+            w.copyThrough('mapped', 0, 'drawn');
+            w.add('drawn', 1);
+            for (let word = 1; word < 16; word++)
             {
                 w.storeThrough('mapped', word * 4, floatBits(word));
             }

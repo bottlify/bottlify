@@ -1,6 +1,6 @@
 # OpenGL in Rust as the default, and JavaScript's out of the package
 
-Status: plan; of its steps the default has moved for programs without GLSL (decisions.md A376). 2026-12-31, of the tree at 952473da66. Sizes and counts are measured (source
+Status: plan; of its steps the first is done and the default has moved, for every program. 2027-01-02, of the tree at 952473da66. Sizes and counts are measured (source
 bytes with comments, static imports); an order of work is a judgement, and no time is promised.
 
 ## Where it stands
@@ -20,17 +20,28 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
 - **Nor are vertex, fragment and compute shaders, since step 1.** Every GLSL source of our tests is
   taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
   (`opengl-core/shader-language`, its gate); before, Rust compiled 60 of 134. What it draws is the
-  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 566 programs alike and
-  none not). What is left, each a loss that says so: geometry and tessellation shaders, an
-  image of one dimension. A storage block in a vertex shader links in neither: `GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS`
-  is 0, as GL lets it be.
+  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-02: 701 programs alike and
+  none not). A SPIR-V module is
+  written as GLSL first, the text the JavaScript writes (`shader-language/spirv_lift.rs`). A storage block in a vertex shader links in neither:
+  `GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS` is 0, as GL lets it be.
 - A fragment shader's storage blocks, atomic counters and images are a pipeline's second group, and
   such a draw has a pass of its own (`glsl_kept.rs`). What WebGPU refuses a whole frame for is not
   bound, a loss: one part of a buffer or an image through two bindings, an image the same draw
   samples or draws into. A texture is made one a shader may store into by the first draw that does.
+- A draw through a geometry shader has four compute passes before it (`glsl_geometry.rs`): the vertex
+  shader, the geometry shader, the sums of what it made, the lists of its primitives. The last two are
+  of no language (`shader-core/passes.rs`), for Direct3D 10's core to take too.
+  The draw after them is repeated for each layer and viewport the shader chooses between.
+- What those two kinds of shader make is captured by one more pass a target (`glsl_keep.rs`), and only
+  the device knows how much: a draw of it takes its count there. A loss still: patches of what was
+  captured so, and a capture of it through a vertex shader alone.
+- Uniform blocks past what one binding holds are read where they lie, as storage buffers.
+- Patches go through the tessellator's three passes (`shader-core/tessellator.rs`), with the control
+  shader before and the evaluation shader as the draw's vertex stage (`glsl_tessellation.rs`). How much
+  it makes is read back; patches past the room there was are a loss, and the next draw has more.
 - A dispatch is a pipeline among the draws', with their textures, uniforms and second group, in a pass
   of its own (`glsl_compute.rs`).
-- The module grew from 761 to 1423 KB. A program of two short shaders compiles
+- The module grew from 761 to 1712 KB. A program of two short shaders compiles
   and links in 0.17 ms, one of skinning and four lights in 0.41; the JavaScript takes 0.23 and 0.60
   (medians of 299, three runs, Node 24, this cloud's machine).
 
@@ -57,8 +68,7 @@ report's `gpuWork` line counts them: a game run once in Rust says what it wants 
    vertex and fragment; then `struct`, arrays, blocks; then geometry, tessellation and compute.
    *Gate:* every source of the tests' compiles, or is refused, as in JavaScript, with the same
    uniforms and attributes; seeded random shaders down both, compared as pixels by the real
-   browser's gate. Until it is whole, a shader Rust refuses and JavaScript took is a loss. *Done for
-   vertex, fragment and compute, 2027-01-01;* geometry, tessellation and the textures above remain.
+   browser's gate. Until it is whole, a shader Rust refuses and JavaScript took is a loss. *Done, 2027-01-02.*
    1a. **What calls take**: what the runs name.
 2. **No worker, the same renderer.** The direct way of `bridge.mjs` as the product's. *Gate:* the
    player gate on `'pixels'` and without a worker.

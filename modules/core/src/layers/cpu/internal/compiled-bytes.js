@@ -25,10 +25,13 @@ const STEP_MS = 8000;
  *     executor's
  */
 export function createCompiledBytes(budget, holder, reckoning){
-    const account = openAccount(budget.code, { holder });
-    const own = openCharge(account, 'machine');
-    let used = account.figures().used;
-    let over = false;
+    const opened = openAccount(budget.code, { holder });
+    /** What leads to the run's memory; null once the executor is gone. Who tells of a module's
+     * collection keeps this object for as long as the engine has the module, and would the memory.
+     * @type {{ account: typeof opened, own: ReturnType<typeof openCharge>,
+     *     reckoning: typeof reckoning } | null} */
+    let run = { account: opened, own: openCharge(opened, 'machine'), reckoning };
+    let used = opened.figures().used;
     let wanted = 1;
     /** What decides, and the bytes there is room for, as the last look was told them.
      * @type {{ room: (used: number, room: number) => number } | null} */
@@ -39,9 +42,10 @@ export function createCompiledBytes(budget, holder, reckoning){
     let seen = -1;
     let looks = 0;
     let step = 0;
-    /** The executor's part as it is now: more of it is made, or warm, or some is gone. */
-    const reckon = ()=>{
-        const more = reckoning.held(step) * 1024 - own.held();
+    /** The executor's part as it is now: more of it is made, or warm, or some is gone.
+     * @param {NonNullable<typeof run>} of */
+    const reckon = ({ own, reckoning: made })=>{
+        const more = made.held(step) * 1024 - own.held();
         more > 0 ? own.take(more) : more < 0 && own.give(-more);
         used += more;
     };
@@ -53,13 +57,13 @@ export function createCompiledBytes(budget, holder, reckoning){
         /** A module was made: what it is to be given back with.
          * @param {number} bytes  of wasm @param {number} workMs  the executor's work till then */
         take(bytes, workMs){
-            if (over)
+            if (run === null)
             {
                 return 0;
             }
             step = Math.max(step, Math.floor(workMs / STEP_MS));
-            const born = reckoning.made(bytes, step);
-            reckon();
+            const born = run.reckoning.made(bytes, step);
+            reckon(run);
             // A load publishes for seconds between two frames' looks.
             tell();
             return born;
@@ -67,10 +71,10 @@ export function createCompiledBytes(budget, holder, reckoning){
         /** Told by the collector, which may come to it after the end.
          * @param {number} bytes @param {number} born  as `take` answered */
         give(bytes, born){
-            if (!over)
+            if (run !== null)
             {
-                reckoning.gone(bytes, born);
-                reckon();
+                run.reckoning.gone(bytes, born);
+                reckon(run);
             }
         },
         /** All of the run's, the others' as they were at the last `look`. */
@@ -83,17 +87,21 @@ export function createCompiledBytes(budget, holder, reckoning){
          * @param {number} room  the bytes there is room for @param {number} workMs
          */
         look(hotStarts, room, workMs){
+            if (run === null)
+            {
+                return;
+            }
             const now = Math.floor(workMs / STEP_MS);
-            if (now > step && !over)
+            if (now > step)
             {
                 step = now;
-                reckon();
+                reckon(run);
             }
-            const mine = account.heldBy('machine');
+            const mine = run.account.heldBy('machine');
             // Held back, it may be another process that lets go.
             if (mine !== seen || wanted > 1 && ++looks >= LOOKS)
             {
-                used = account.figures().used;
+                used = run.account.figures().used;
                 seen = mine;
                 looks = 0;
             }
@@ -103,8 +111,9 @@ export function createCompiledBytes(budget, holder, reckoning){
         },
         /** The executor goes, and its modules with it. */
         end(){
-            over || own.give(own.held());
-            over = true;
+            run?.own.give(run.own.held());
+            run = null;
+            decides = null;
         },
     };
 }

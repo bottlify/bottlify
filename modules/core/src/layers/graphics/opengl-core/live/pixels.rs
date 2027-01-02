@@ -1089,7 +1089,8 @@ unsafe fn prepare(
 
 #[no_mangle]
 pub unsafe extern "C" fn cancel_pixels(e: &mut Encoder) {
-    e.pixels.pending = Read::default();
+    let read = core::mem::take(&mut e.pixels.pending);
+    e.leave(read.id);
 }
 
 #[no_mangle]
@@ -1768,7 +1769,7 @@ unsafe fn render_pixels(s: &mut State, w: usize, h: usize, address: *const u8, b
         return fail(s, 0x501);
     }
     let (zx, zy) = (value(s, 0xd16), value(s, 0xd17));
-    if zx == 0. || zy == 0. || !framebuffer::ready(s) || !framebuffer::has(s, 7) {
+    if zx == 0. || zy == 0. || !framebuffer::ready(s) || !framebuffer::has(s, 7) || encoder::modelled(s) {
         return true;
     }
     let rx = matrix::double(&s[raster::POSITION..], 0);
@@ -1910,7 +1911,7 @@ pub unsafe extern "C" fn copy_pixels(
         return 1;
     }
     let Some((sw, sh, source)) = framebuffer::source(s) else { return 1 };
-    if !framebuffer::ready(s) || !framebuffer::has(s, 7) {
+    if !framebuffer::ready(s) || !framebuffer::has(s, 7) || encoder::modelled(s) {
         return 1;
     }
     let (fw, fh) = (s[framebuffer::W], s[framebuffer::H]);

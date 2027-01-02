@@ -866,21 +866,12 @@ export function connectGraphicsWorker(options){
             const plain = { ...plainOf(services), pointerSize };
             const sharing = shares.of(id);
             const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };
-            // Nothing drawn or sent yet, it may still ask for GLSL: who draws OpenGL hangs on it.
-            /** @type {import('./apis.js').GlslSeen} */
-            const asked = { shaders: false, left: null };
             const about = { lending: lending && { at: lending.at, slots: lending.slots,
                 stash: lending.stash, watch: lending.watch, ...tableShape },
             cache: joined && served ? cachePlace(joined, served) : null };
-            /** @param {{ at: number, length: number } | null} grown  the memory since */
-            const tell = grown=>link.link.tell('graphics', 'root', [Object.assign(about, root, {
-                options: api === 'opengl' ? Object.assign(plain, asked) : plain,
-                memory: lending && memory ? grown
-                    ?? { at: memory.byteOffset, length: memory.byteLength } : null })]);
-            if (api !== 'opengl')
-            {
-                tell(null);
-            }
+            link.link.tell('graphics', 'root', [Object.assign(about, root, {
+                memory: lending && memory
+                    ? { at: memory.byteOffset, length: memory.byteLength } : null })]);
             let near = false;
             const sender = createSender({
                 rings,
@@ -923,7 +914,6 @@ export function connectGraphicsWorker(options){
                     divergence, lost, failed,
                 },
                 gapMs: BATCH_GAP_MS,
-                opens: api === 'opengl' ? tell : null,
                 outside: outsideFrames,
                 keepFrames,
                 lending: lending
@@ -948,28 +938,8 @@ export function connectGraphicsWorker(options){
             switch (api)
             {
                 case 'opengl':
-                    return apiCode.get('opengl').recordedOpengl(factory, { ...services,
-                        keepsVertices: ()=>{
-                            sender.opened();
-                            return services.keepsVertices?.(asked) ?? true;
-                        },
-                        shadersAsked: ()=>{
-                            if (asked.shaders || sender.told())
-                            {
-                                return null;
-                            }
-                            asked.shaders = true;
-                            // Before the program goes on, as a library's is (`bring`).
-                            return link.link.call('graphics', 'bring', ['opengl', asked]);
-                        },
-                        leftUndrawn: what=>{
-                            if (!sender.told())
-                            {
-                                asked.left ??= what;
-                            }
-                            return services.keepsVertices?.(asked) ?? true;
-                        } }, sender,
-                    lending ? holdPages : undefined);
+                    return apiCode.get('opengl').recordedOpengl(factory, services, sender,
+                        lending ? holdPages : undefined);
                 case 'd3d7':
                     return apiCode.get('direct3d').recordedDirect3D7(services.ddraw,
                         { ...services, gone: letGo,

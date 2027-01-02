@@ -658,8 +658,9 @@ export function createMessageQueue(options = {}){
      * @param {number} hwnd @param {number | bigint} id
      */
     const timerNamed = (hwnd, id)=>{
-        const whole = typeof id === 'bigint' && id >= 2n ** 32n ? id : undefined;
-        const low = typeof id === 'bigint' ? Number(id & 0xffffffffn) : id >>> 0;
+        // The bridge hands a UINT_PTR as a number where that holds all of it.
+        const whole = id >= 2 ** 32 ? BigInt(id) : undefined;
+        const low = whole === undefined ? Number(id) : Number(whole & 0xffffffffn);
         for (let slot = 0; slot < timerBySlot.length; slot++)
         {
             const timer = timerBySlot[slot];
@@ -1585,8 +1586,8 @@ export function createMessageQueue(options = {}){
             const was = timerNamed(hwnd, id);
             /** @type {Timer} */
             const timer = was ?? { slot: timerDeadlines.claim(), hwnd: hwnd >>> 0,
-                id: typeof id === 'bigint' ? Number(id & 0xffffffffn) : id >>> 0,
-                elapse: 0, proc: 0, ...typeof id === 'bigint' ? { whole: id } : {},
+                id: id >= 2 ** 32 ? Number(BigInt(id) & 0xffffffffn) : Number(id),
+                elapse: 0, proc: 0, ...id >= 2 ** 32 ? { whole: BigInt(id) } : {},
                 thread: null };
             timer.elapse = period;
             timer.proc = wholeAddress(proc);

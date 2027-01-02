@@ -9,21 +9,22 @@
 //! what each made; the lists of each stream's primitives; what is streamed out. Then the draw, its
 //! vertices read where the shader put them and as many as the sums say. What lies between is used by
 //! one draw alone and then by the next: a pass begins as the one before it has ended.
-use crate::bindings::{Bindings, Pulls};
-use crate::declare::COMPUTE;
 use crate::device::{Device, Draw};
-use crate::frame::{any_usage, counts_usage, Frame};
+use crate::dxbc::Element;
+use crate::frame::{any_usage, counts_usage, Frame, Grid};
+use crate::indirect::Unknown;
 use crate::link::Attribute;
-use crate::making::{made_layout, Drawn};
+use crate::making::{made_layout, Divided, Drawn};
 use crate::objects::{translated, Object, Program, StreamOut, Write, SLOTS_OUT};
-use crate::setting::SLOTS;
 use crate::shader::Options;
-use crate::stages::{self, Geometry, Module};
+use crate::stages::{self, Geometry};
 use crate::table::*;
+use crate::tessellation::{Patches, DOMAIN_STAGE};
 use crate::wgsl::{line, part, Text};
 use crate::wire::Request;
+use crate::passes::{Given::{Read, Words as Told, Written}, Pass, AUTO, GEOMETRY, LISTS, OUT,
+    OUT_DONE, POSITIONS, SET, SUMS, VERTEX};
 use crate::{dxbc, pipeline};
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -57,33 +58,31 @@ fn is_strip(topology: u32) -> bool {
     matches!(topology, 3 | 5 | 11 | 13)
 }
 
-/// A pass: what the program has bound for its shader, where it has one of the program's, and what
-/// it is given.
-struct Pass {
-    pipeline: Number,
-    own: Option<Bindings>,
-    given: Number,
-    /// Of a vertex shader, the slots it reads and the strides.
-    streams: Vec<(u32, u32)>,
-}
-
 /// What lies between the passes, by what it is.
 #[derive(Clone, Copy)]
-enum Between {
+pub enum Between {
     Vertices,
     Places,
     Starts,
     Made,
     Firsts,
     Indices,
+    Limit,
+    /// Of the tessellator: what the hull shader wrote of each patch, the tessellator's counts and
+    /// where each patch's begin, and the points and the indices it made.
+    Points,
+    Constants,
+    Patches,
+    Counts,
+    Offsets,
+    Uv,
+    Divided,
     Unbound,
 }
 const BETWEEN: usize = Between::Unbound as usize + SLOTS_OUT;
 
 #[derive(Default)]
-pub struct Passes {
-    /// By what each is, and then the serials of what it is of.
-    all: BTreeMap<Vec<u32>, Result<Pass, String>>,
+pub struct Rooms {
     between: [(Number, u32); BETWEEN],
     /// The counts of the draw being made, and the words counted.
     counts: Number,
@@ -100,39 +99,6 @@ pub struct Made {
     pub indices: Number,
     pub room: u32,
     pub counts: (Number, u32),
-}
-
-/// The kinds of a pass, the first word of what it is found by.
-const VERTEX: u32 = 0;
-const GEOMETRY: u32 = 1;
-const SUMS: u32 = 2;
-const LISTS: u32 = 3;
-const OUT: u32 = 4;
-const OUT_DONE: u32 = 5;
-const SET: u32 = 6;
-const AUTO: u32 = 7;
-
-/// A binding a pass is given: read, written, or its words.
-#[derive(Clone, Copy)]
-enum Given {
-    Read,
-    Written,
-    Words,
-}
-use Given::{Read, Words as Told, Written};
-
-fn layout(given: &[Given]) -> Words {
-    let entries: Vec<LayoutEntry> = given.iter().enumerate().map(|(binding, one)| LayoutEntry {
-        binding: binding as u32,
-        visibility: COMPUTE,
-        kind: match one {
-            Read => Binding::Buffer(BufferBinding::ReadOnly, 0, false),
-            Written => Binding::Buffer(BufferBinding::Storage, 0, false),
-            // At an offset of each draw's: the group is then the same.
-            Told => Binding::Buffer(BufferBinding::Uniform, 0, true),
-        },
-    }).collect();
-    Words::layout(&entries)
 }
 
 /// The index lists of what each invocation made: each primitive at the place the sums gave it, a
@@ -294,7 +260,7 @@ impl Sizes {
     }
 }
 
-impl Passes {
+impl Rooms {
     /// A buffer between the passes of at least so many bytes. What it held is nobody's.
     fn between(&mut self, at: usize, bytes: u64, frame: &mut Frame) -> Number {
         let (number, room) = &mut self.between[at];
@@ -332,12 +298,22 @@ impl Device {
 
     /// A draw through the geometry shader bound, and what it streams out. What of it is drawn is
     /// handed to `then`, once a piece: those before it are drawn first.
-    pub fn through(&mut self, draw: &Draw, format: IndexFormat,
+    /// Of `patches`, its primitives are what the tessellator made.
+    pub fn through(&mut self, draw: &Draw, format: IndexFormat, limit: Option<&Unknown>,
+        patches: Option<&Patches>,
         then: &mut dyn FnMut(&mut Device, &Draw, Option<&Made>))
     {
-        let whole = Cut { draw: *draw, primitive: 0, instance: 0 };
-        for cut in self.pieces(whole) {
-            let made = self.make_piece(&cut, format);
+        // Sized by the most it may be; the shader stops at what the GPU has.
+        let draw = match (limit, patches) {
+            (_, Some(patches)) => Draw { indexed: false, count: patches.most, first: 0, base: 0,
+                instances: 1, first_instance: 0 },
+            (Some(limit), _) => self.most_of(limit, vertices_of(self.now.topology)),
+            _ => *draw,
+        };
+        let whole = Cut { draw, primitive: 0, instance: 0 };
+        let cuts = if patches.is_some() { [whole].into() } else { self.pieces(whole) };
+        for cut in cuts {
+            let made = self.make_piece(&cut, format, limit, patches);
             then(self, &cut.draw, made.as_ref());
         }
     }
@@ -386,9 +362,17 @@ impl Device {
     }
 
     /// The passes of one piece. None where it makes nothing that is drawn.
-    fn make_piece(&mut self, cut: &Cut, format: IndexFormat) -> Option<Made> {
+    fn make_piece(&mut self, cut: &Cut, format: IndexFormat, limit: Option<&Unknown>,
+        patches: Option<&Patches>) -> Option<Made>
+    {
         let Cut { draw, .. } = *cut;
-        let (topology, taken) = (self.now.topology, vertices_of(self.now.topology));
+        // The tessellator's are points, lines or triangles, each apart.
+        let topology = patches.map_or(self.now.topology, |one| match one.topology {
+            Topology::Points => 1,
+            Topology::Lines => 2,
+            _ => 4,
+        });
+        let taken = vertices_of(topology);
         let stage = self.stage_bound(taken)?;
         self.program_of(self.now.vertex.program)?;
         if taken != stage.taken {
@@ -411,16 +395,29 @@ impl Device {
                 sizes.invocations));
             return None;
         }
-        let first = self.vertex_pass(&stage);
-        let second = self.geometry_pass(&stage);
+        let first = match patches {
+            Some(patches) => self.positions_pass(&stage, &patches.divided),
+            None => self.vertex_pass(self.now.geometry.program, stage.taken, stage.inputs),
+        };
+        // A patch's instances are among its points already.
+        let limited = if patches.is_some() { 1 } else { limit.is_some() as u32 * 2 };
+        let second = self.geometry_pass(&stage, limited);
         for why in [&first, &second].into_iter().filter_map(|key| {
-            self.geometry.all[key].as_ref().err().cloned()
+            self.passes[key].as_ref().err().cloned()
         }).collect::<Vec<_>>() {
             self.said.lose(&format!("a draw through a geometry shader is not drawn: {why}"));
             return None;
         }
-        self.ready_textures(&[0, 2]);
-        self.pass_vertices(&first, cut, format, &sizes);
+        self.ready_textures(&[if patches.is_some() { DOMAIN_STAGE } else { 0 }, 2]);
+        match patches {
+            Some(patches) => {
+                let [points, constants, uv, indices, offsets] = patches.read;
+                let made = self.lie(Between::Vertices, sizes.taken);
+                self.pass_at(&first, DOMAIN_STAGE, &[points, constants, uv, indices, offsets, made,
+                    patches.counts], 5, patches.told, Grid::Of([draw.count.div_ceil(64), 1, 1]));
+            }
+            None => self.pass_vertices(&first, cut, format, &sizes),
+        }
         let invocations = sizes.invocations as u32;
         let groups = invocations.div_ceil(64);
         let index = self.index_bytes(&draw, format);
@@ -436,7 +433,18 @@ impl Device {
         let firsts = self.lie(Between::Firsts, sizes.invocations * 16);
         let lists = self.lie(Between::Indices, sizes.lists);
         let indices = self.indices_read(&draw);
-        self.pass(&second, 2, &[taken, indices, places, starts, made], &words, groups);
+        let mut given = [taken, indices, places, starts, made, NONE];
+        let given = if let Some(patches) = patches {
+            given[5] = patches.counts;
+            &given[..]
+        } else if let Some(limit) = limit {
+            given[5] = self.lie(Between::Limit, 16);
+            self.frame.copy_part(limit.from, (given[5], 0), 8);
+            &given[..]
+        } else {
+            &given[..5]
+        };
+        self.pass_told(&second, 2, given, 5, &words, groups);
 
         // The sums of what each made, and the lists by them.
         let counts = self.geometry.counts(&mut self.frame);
@@ -468,7 +476,7 @@ impl Device {
         })
     }
 
-    fn lie(&mut self, of: Between, bytes: u64) -> Number {
+    pub fn lie(&mut self, of: Between, bytes: u64) -> Number {
         self.geometry.between(of as usize, bytes, &mut self.frame)
     }
     fn index_bytes(&self, draw: &Draw, format: IndexFormat) -> u32 {
@@ -488,127 +496,65 @@ impl Device {
             _ => self.frame.zeros(16),
         }
     }
-    fn indices_read(&mut self, draw: &Draw) -> Number {
+    pub fn indices_read(&mut self, draw: &Draw) -> Number {
         self.words_of(if draw.indexed { self.now.indices } else { 0 })
     }
 
     /// The vertex shader over every vertex of the draw.
     fn pass_vertices(&mut self, key: &[u32], cut: &Cut, format: IndexFormat, sizes: &Sizes) {
-        let draw = cut.draw;
-        let count = draw.instances * sizes.points;
-        let mut words = [0; 8 + 4 * SLOTS];
-        words[..7].copy_from_slice(&[count, sizes.points, self.index_bytes(&draw, format),
-            self.now.index_offset, draw.first, draw.base as u32, draw.first_instance]);
-        let Ok(pass) = &self.geometry.all[key] else { return };
-        let streams = pass.streams.clone();
+        let count = cut.draw.instances * sizes.points;
+        let (words, streams) = self.vertex_words(key, &cut.draw, format, sizes.points, count);
         let mut given = Vec::with_capacity(2 + streams.len());
-        given.push(self.indices_read(&draw));
+        given.push(self.indices_read(&cut.draw));
         given.push(self.lie(Between::Vertices, sizes.taken));
-        for (at, &(slot, stride)) in streams.iter().enumerate() {
-            let stream = self.now.streams[slot as usize];
-            words[8 + 4 * at] = stream.offset;
-            words[9 + 4 * at] = stride;
-            given.push(self.words_of(stream.buffer));
-        }
-        let told = 8 + 4 * streams.len().max(1);
-        self.pass_told(key, 0, &given, 2, &words[..told], count.div_ceil(64));
+        given.extend(streams);
+        self.pass_told(key, 0, &given, 2, &words, count.div_ceil(64));
     }
-
-    /// A pass whose words are its last binding.
-    fn pass(&mut self, key: &[u32], stage: usize, given: &[Number], words: &[u32], groups: u32) {
-        self.pass_told(key, stage, given, given.len(), words, groups);
-    }
-    /// A pass over so many groups: what it is given, its words bound at `told` among them. `stage`:
-    /// of the program's shaders, whose bindings are its.
-    fn pass_told(&mut self, key: &[u32], stage: usize, given: &[Number], told: usize,
-        words: &[u32], groups: u32)
+    /// What the vertex shader's pass is told of a draw of so many points an instance, `count` in
+    /// all, and the streams it reads.
+    pub fn vertex_words(&mut self, key: &[u32], draw: &Draw, format: IndexFormat, points: u32,
+        count: u32) -> (Vec<u32>, Vec<Number>)
     {
-        let Ok(pass) = &self.geometry.all[key] else { return };
-        // Words are bytes one after another.
-        let bytes = unsafe {
-            core::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4)
-        };
-        let (page, offset) = self.frame.lay(bytes, bytes.len());
-        let mut entries: Vec<(u32, Bound)> = Vec::with_capacity(given.len() + 1);
-        for (at, &number) in given.iter().enumerate() {
-            entries.push(((at + (at >= told) as usize) as u32, Bound::Buffer(number, 0, 0)));
+        let mut words: Vec<u32> = [count, points, self.index_bytes(draw, format),
+            self.now.index_offset, draw.first, draw.base as u32, draw.first_instance, 0].into();
+        let Ok(pass) = &self.passes[key] else { return (words, Vec::new()) };
+        let streams = pass.streams.clone();
+        for &(slot, stride) in &streams {
+            words.extend([self.now.streams[slot as usize].offset, stride, 0, 0]);
         }
-        entries.insert(told, (told as u32, Bound::Buffer(page, 0, bytes.len() as u32)));
-        let given = self.groups.group(Words::group(pass.given, &entries), &mut self.frame);
-        let Some(own) = &pass.own else {
-            self.frame.compute(pass.pipeline, &[(given, &[offset])], groups);
-            return;
-        };
-        let bound = if stage == 0 { &self.now.vertex } else { &self.now.geometry };
-        let (group, offsets) = self.groups.gather(own, bound, &Pulls { words: &[], buffers: &[] },
-            &mut self.objects, &mut self.frame, &mut self.said);
-        self.frame.compute(pass.pipeline, &[(group, offsets), (given, &[offset])], groups);
+        words.resize(8 + 4 * streams.len().max(1), 0);
+        let read = streams.iter().map(|one| self.words_of(self.now.streams[one.0 as usize].buffer))
+            .collect();
+        (words, read)
     }
 
     // What they are, each made once.
 
-    fn serial(&self, number: u32) -> u32 {
-        self.objects[number as usize].serial
-    }
-    fn fixed_pass(&mut self, key: &[u32], given: &[Given], text: impl FnOnce() -> String)
-        -> Vec<u32>
-    {
-        if !self.geometry.all.contains_key(key) {
-            let given = self.groups.layout(layout(given), &mut self.frame.numbers);
-            let pipeline = self.compile(&text(), &[given]);
-            self.geometry.all.insert(key.into(), Ok(Pass { pipeline, own: None, given,
-                streams: Vec::new() }));
-        }
-        key.into()
-    }
-    fn compile(&mut self, text: &str, layouts: &[Number]) -> Number {
-        let module = self.frame.numbers.make(Kind::Shader, &Words::shader(text));
-        let number = self.pipelines.ask(Kind::Compute, &Words::compute(layouts, module),
-            &mut self.frame);
-        self.frame.numbers.let_go(Kind::Shader, module);
-        number
-    }
-    fn of_shader(&mut self, module: Module, given: &[Given], streams: Vec<(u32, u32)>)
-        -> Result<Pass, String>
-    {
-        if !module.unsupported.is_empty() {
-            return Err(format!("the shaders cannot be translated: {}",
-                module.unsupported.join("; ")));
-        }
-        let own = Bindings::of(&module.entries, 16, &mut self.groups, &mut self.frame.numbers);
-        let given = self.groups.layout(layout(given), &mut self.frame.numbers);
-        let pipeline = self.compile(module.code.as_str(), &[own.layout, given]);
-        Ok(Pass { pipeline, own: Some(own), given, streams })
-    }
-
-    fn vertex_pass(&mut self, stage: &Geometry) -> Vec<u32> {
+    /// The vertex shader's, for the registers the next shader reads and for primitives of so many.
+    pub fn vertex_pass(&mut self, next: u32, taken: u32, registers: u32) -> Vec<u32> {
         let now = &self.now;
         let mut key: Vec<u32> = [VERTEX, self.serial(now.vertex.program),
-            self.serial(now.geometry.program), self.serial(now.layout), stage.taken].into();
+            self.serial(next), self.serial(now.layout), taken].into();
         if let Object::Layout(layout) = &self.objects[now.layout as usize].object {
             key.extend(layout.slots.iter().map(|&slot| {
                 now.streams.get(slot as usize).map_or(0, |one| one.stride)
             }));
         }
-        if !self.geometry.all.contains_key(&key) {
-            let made = self.link_vertices(stage);
-            self.geometry.all.insert(key.clone(), made);
+        if !self.passes.contains_key(&key) {
+            let made = self.link_vertices(next, taken, registers);
+            self.passes.insert(key.clone(), made);
         }
         key
     }
-    fn link_vertices(&mut self, stage: &Geometry) -> Result<Pass, String> {
+    fn link_vertices(&mut self, next: u32, taken: u32, registers: u32) -> Result<Pass, String> {
         let damaged = || String::from("a shader whose program is damaged");
         let bytes = |number: u32| self.program_of(number).map(|one| one.bytes.clone())
             .ok_or_else(damaged);
-        let (vertex, geometry) = (bytes(self.now.vertex.program)?, bytes(self.now.geometry.program)?);
-        let [vertex, geometry] = [dxbc::read(&vertex).ok_or_else(damaged)?,
-            dxbc::read(&geometry).ok_or_else(damaged)?];
+        let (vertex, next) = (bytes(self.now.vertex.program)?, bytes(next)?);
+        let vertex = dxbc::read(&vertex).ok_or_else(damaged)?;
         let options = Options::default();
         let vs = translated(&vertex, &options).ok_or_else(damaged)?;
-        let mut next = translated(&geometry, &options).ok_or_else(damaged)?;
-        if geometry.stage != dxbc::Stage::Geometry {
-            next = stages::passed(next, stage.taken).0;
-        }
+        let next = inputs_of(&next, taken).ok_or_else(damaged)?;
         let attributes: Vec<Attribute> = vs.inputs.iter()
             .filter(|one| one.system == dxbc::system::NONE && one.register < vs.input_registers)
             .map(|one| Attribute { location: one.register, semantic: one.name, index: one.index,
@@ -628,19 +574,45 @@ impl Device {
         let read = streams.iter().map(|(slot, of)| (*slot, of.stride)).collect();
         let layouts: Vec<stages::Layout> = streams.into_iter().map(|(_, of)| stages::Layout {
             instanced: of.instanced, attributes: of.attributes }).collect();
-        let module = stages::vertices(&vs, &next.inputs, stage.inputs, &layouts);
+        let module = stages::vertices(&vs, &next, registers, &layouts);
         self.of_shader(module, &given, read)
     }
 
-    fn geometry_pass(&mut self, stage: &Geometry) -> Vec<u32> {
-        let key = [GEOMETRY, self.serial(self.now.geometry.program), stage.taken];
-        if !self.geometry.all.contains_key(&key[..]) {
-            let made = self.link_geometry(stage);
-            self.geometry.all.insert(key.into(), made);
+    /// The domain shader's, over every index the tessellator made.
+    fn positions_pass(&mut self, stage: &Geometry, divided: &Divided) -> Vec<u32> {
+        let (domain, geometry) = (self.now.domain.program, self.now.geometry.program);
+        let key = [POSITIONS, self.serial(domain), self.serial(divided.hull), self.serial(geometry),
+            stage.taken];
+        if !self.passes.contains_key(&key[..]) {
+            let made = self.link_positions(stage, divided);
+            self.passes.insert(key.into(), made);
         }
         key.into()
     }
-    fn link_geometry(&mut self, stage: &Geometry) -> Result<Pass, String> {
+    fn link_positions(&mut self, stage: &Geometry, divided: &Divided) -> Result<Pass, String> {
+        let damaged = || String::from("a shader whose program is damaged");
+        let bytes = |number: u32| self.program_of(number).map(|one| one.bytes.clone())
+            .ok_or_else(damaged);
+        let domain = bytes(self.now.domain.program)?;
+        let (hull, next) = (bytes(divided.hull)?, bytes(self.now.geometry.program)?);
+        let domain = dxbc::read(&domain).ok_or_else(damaged)?;
+        let hull = dxbc::read(&hull).ok_or_else(damaged)?;
+        let shader = translated(&domain, &Options::default()).ok_or_else(damaged)?;
+        let next = inputs_of(&next, stage.taken).ok_or_else(damaged)?;
+        let module = stages::positions(&shader, &domain, &hull, &divided.patch, &next, stage.inputs);
+        self.of_shader(module, &[Read, Read, Read, Read, Read, Told, Written, Read], Vec::new())
+    }
+
+    /// `limited`: 1 where it stops at a count only the GPU has, 2 at one of instances too.
+    fn geometry_pass(&mut self, stage: &Geometry, limited: u32) -> Vec<u32> {
+        let key = [GEOMETRY, self.serial(self.now.geometry.program), stage.taken, limited];
+        if !self.passes.contains_key(&key[..]) {
+            let made = self.link_geometry(stage, limited);
+            self.passes.insert(key.into(), made);
+        }
+        key.into()
+    }
+    fn link_geometry(&mut self, stage: &Geometry, limited: u32) -> Result<Pass, String> {
         let damaged = || String::from("a shader whose program is damaged");
         let bytes = self.program_of(self.now.geometry.program).ok_or_else(damaged)?.bytes.clone();
         let container = dxbc::read(&bytes).ok_or_else(damaged)?;
@@ -648,8 +620,9 @@ impl Device {
         if container.stage != dxbc::Stage::Geometry {
             shader = stages::passed(shader, stage.taken).0;
         }
-        let module = stages::geometry(&shader, stage, false, false);
-        self.of_shader(module, &[Read, Read, Written, Written, Written, Told], Vec::new())
+        let module = stages::geometry(&shader, stage, limited > 0, limited > 1);
+        let given = [Read, Read, Written, Written, Written, Told, Read];
+        self.of_shader(module, &given[..6 + (limited > 0) as usize], Vec::new())
     }
 
     // What is streamed out.
@@ -668,7 +641,7 @@ impl Device {
         let key = |kind| [kind, self.serial(number), stage.taken];
         let keys = [key(OUT), key(OUT_DONE)];
         let made = keys.each_ref().map(|key| {
-            (!self.geometry.all.contains_key(&key[..]))
+            (!self.passes.contains_key(&key[..]))
                 .then(|| streamed(stage, writes, key[0] == OUT_DONE))
         });
         for (key, text) in keys.iter().zip(made) {
@@ -711,7 +684,7 @@ impl Device {
             self.geometry.counted += 1;
             buffer.counter = self.geometry.counted;
         }
-        buffer.touched = self.frame.number;
+        buffer.write_unknown(self.frame.number);
         Some((buffer.gpu, STREAMED + buffer.counter - 1, buffer.size & !3))
     }
 
@@ -769,28 +742,25 @@ impl Device {
         self.frame.copy_part((counters, 0), (to, 0), STREAMED * 4);
     }
 
-    /// The passes of an object that is gone.
-    pub fn forget_passes(&mut self, serial: u32) {
-        let (pipelines, frame) = (&mut self.pipelines, &mut self.frame);
-        self.geometry.all.retain(|key, pass| {
-            let of = match key[0] {
-                VERTEX => &key[1..4],
-                GEOMETRY | OUT | OUT_DONE => &key[1..2],
-                _ => &[],
-            };
-            let gone = of.contains(&serial);
-            if let (true, Ok(pass)) = (gone, pass) {
-                pipelines.leave(Kind::Compute, pass.pipeline, frame);
-            }
-            !gone
-        });
-    }
     /// The group a draw of what was made reads its vertices by.
     pub fn made_group(&mut self, vertices: Number) -> Number {
         let layout = self.groups.layout(made_layout(), &mut self.frame.numbers);
         self.groups.group(Words::group(layout, &[(0, Bound::Buffer(vertices, 0, 0))]),
             &mut self.frame)
     }
+}
+
+/// What a shader reads of the one before it, at the registers it has it in: a hull or a geometry
+/// shader, or one of another stage that is only streamed out and hands on what it wrote itself.
+fn inputs_of(bytes: &[u8], taken: u32) -> Option<Vec<Element<'_>>> {
+    let container = dxbc::read(bytes)?;
+    if container.stage == dxbc::Stage::Hull {
+        return Some(container.inputs);
+    }
+    let shader = translated(&container, &Options::default())?;
+    Some(if container.stage == dxbc::Stage::Geometry { shader.inputs } else {
+        stages::passed(shader, taken).0.inputs
+    })
 }
 
 /// The primitives of so many vertices.

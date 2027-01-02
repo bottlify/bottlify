@@ -52,7 +52,7 @@ const BEFORE_ROOM = 1024;
 
 /** Of a kind's row (`owned.rs`): how many words the host has, how often one was taken and given
  * back, and the row's own words. */
-export const [KEEPS, TAKEN, GIVEN, ROW_WORDS] = [5, 6, 7, 8];
+export const [KEEPS, TAKEN, GIVEN, ROW_WORDS] = [5, 6, 7, 9];
 
 export const EVENT_WORD = Object.freeze({
     /** The event is signalled. */
@@ -159,9 +159,11 @@ const kinds = (memory, threadById)=>{
     };
 };
 
-/** What the taker of posts is told (`posts.rs`): where the handles' words and the first span's
- * lie, the address of that span's first, its places and how many words it has. */
-const POST_TABLES = 5;
+/** What the calls of other executors are told (`posts.rs`): where the handles' words lie, and of
+ * two spans where its words do, the address of its first, its places and how many it has; the rows
+ * of events and semaphores, how many handles have a word, and the lock's list (`sleeps.rs`). */
+const POST_TABLES = 13;
+const [EVENT_ROW, SEMAPHORE_ROW, HANDLED, LOCKED_BY] = [9, 10, 11, 12];
 
 /** Words that lie one after another: the first's address and its word in the run's memory, how
  * many, and the kinds there with the most objects of each.
@@ -169,14 +171,16 @@ const POST_TABLES = 5;
 
 /**
  * The rows of the kinds whose words lie in the run's memory (`owned.rs`), each told to `words`,
- * and what the taker of posts is told of the first span.
+ * and what the calls of other executors are told of the spans, the mutexes' the second.
  * @param {import('../../../system/slot-rows.js').Run} run
  * @param {{ pin: (kind: string, where: Pinned) => void }} words
- * @param {number} handlesAt  the handles' words, by word @param {Span[]} spans
+ * @param {{ at: number, count: number }} handles  the handles' words, by word
+ * @param {Span[]} spans
+ * @param {number} woken  whose lock the rows are under (`lock.rs`), by word
  * @returns {{ at: number, tables: number }}  what was placed, in bytes; the posts' part, by word
  */
 // cold: once a process.
-export function pinWords(run, words, handlesAt, spans){
+export function pinWords(run, words, handles, spans, woken){
     let room = POST_TABLES;
     for (const { count, kinds: here } of spans)
     {
@@ -192,16 +196,26 @@ export function pinWords(run, words, handlesAt, spans){
     const reach = runWords(run);
     const kernel = schedKernelOf(run.memory);
     let next = first + POST_TABLES;
-    all.set([handlesAt, spans[0].at, spans[0].from, next, spans[0].count]);
+    all[0] = handles.at;
+    all[HANDLED] = handles.count;
+    all[LOCKED_BY] = woken;
+    let told = 1;
     for (const { from, at, count, kinds: here } of spans)
     {
         const places = next;
+        all.set([at, from, places, count], told);
+        told += 4;
         next += count;
         for (const [kind, most] of here)
         {
             const row = next;
+            if (kind !== SyncKind.MUTEX)
+            {
+                all[kind === SyncKind.EVENT ? EVENT_ROW : SEMAPHORE_ROW] = row;
+            }
             all.set([at, places, kind === SyncKind.SEMAPHORE ? SEMAPHORE_WORD.HOST
-                : EVENT_WORD.HOST, kind === SyncKind.MUTEX ? 1 : 0, row + ROW_WORDS],
+                : EVENT_WORD.HOST, kind === SyncKind.MUTEX ? 1 : 0, row + ROW_WORDS, 0, 0, 0,
+            woken],
             row - first);
             words.pin(kind, { from, at, places, row, kernel,
                 read: index=>reach(index)[index] >>> 0 });

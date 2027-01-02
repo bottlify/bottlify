@@ -510,6 +510,16 @@ test('a translated loop counts past a word without boxing the total on each run'
     assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes a run`);
 });
 
+test('the slice counters say the wasm held, which a process that ends has collected', async()=>{
+    const m = machine();
+    assert.equal(m.runtime.counters().heldBytes, 0);
+    m.write(CODE, COUNTDOWN);
+    m.runtime.noteHot(CODE);
+    await m.runtime.translatePending();
+    assert.ok(Number(m.runtime.counters().heldBytes) > 0);
+    assert.equal(m.runtime.counters().heldBytes, m.runtime.diagnostics().heldBytes);
+});
+
 test('the slice counters are one record filled in place', async()=>{
     // Asked at every slice and twice a turn: a record a time was 88 bytes
     // (node) of an engine thread's garbage.
@@ -1294,6 +1304,9 @@ test('with a store, a second runtime takes its regions from the store; a changed
         const d = second.runtime.diagnostics();
         assert.equal(d.cacheHits, 1, 'from the store');
         assert.equal(d.cacheMisses, 0);
+        const made = (/** @type {any} */ { runtime })=>runtime.newCodeBytes();
+        assert.ok(made(first) > 0);
+        assert.equal(made(second), 0, 'code taken ready is no new code');
         const exit = second.runtime.run(second.runtime.entryOf(CODE), 1_000_000);
         assert.equal(exit.kind, 'halt', 'the stored module runs');
         assert.equal(second.reg(1), 0);

@@ -534,8 +534,14 @@ impl Writer<'_> {
         }
         let layered = array || dim == Dim::Cube;
         let size = format!("textureDimensions(gim{image})");
+        // A texel high, where the caller holds them so.
+        let high = dim == Dim::D1 && self.options.apart;
         if name == "imageSize" {
             return Ok(match dim {
+                Dim::D1 if high && layered => {
+                    format!("vec2i(i32({size}.x), i32(textureNumLayers(gim{image})))")
+                }
+                Dim::D1 if high => format!("i32({size}.x)"),
                 _ if layered => format!("vec3i(vec3u({size}, textureNumLayers(gim{image})))"),
                 Dim::D1 => format!("i32({size})"),
                 Dim::D3 => format!("vec3i({size})"),
@@ -545,6 +551,8 @@ impl Writer<'_> {
         let at = self.expr(&args[1], out)?;
         let at = self.once(out, at, &args[1].ty);
         let place = match dim {
+            Dim::D1 if high && layered => format!("vec2i({at}.x, 0), {at}.y"),
+            Dim::D1 if high => format!("vec2i({at}, 0)"),
             _ if !layered => at,
             Dim::D1 => format!("{at}.x, {at}.y"),
             _ => format!("{at}.xy, {at}.z"),

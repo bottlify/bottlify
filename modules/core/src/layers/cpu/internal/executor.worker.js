@@ -21,18 +21,20 @@
 import '../../../system/last-words.js';
 import { watchSleeps } from '../../../system/sleeps.js';
 import { joinedSpace } from '../../cache/module.js';
-import { readWaited } from '../../../system/waited.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
-import { sentIfRoom } from './store-writes.js';
+import { readPieces, sentIfRoom } from './store-writes.js';
 import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
+import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_ARGUMENTS, MOST_OF_SET, Said,
+    Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
-import { joined, openDoorbell, openWords } from '@bottlify/cellar';
+import { bufferReaching, joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
-import { Posted, openPosts } from './posts.js';
+import { openPosts } from './posts.js';
+import { linkedTo } from '../../../system/rust-module.js';
+import { MACHINE_MS, UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -53,13 +55,14 @@ import { tellOpen } from '../../../system/link-tell.js';
  *     slice ends inside
  * @property {import('../../../system/placed-words.js').PlacedWords} [posts]  the calls it makes
  *     and does not wait for (`posts.js`)
+ * @property {WebAssembly.Module | null} [calls]  what answers them (`calls.rs`)
  * @property {import('../../../system/placed-words.js').PlacedWords} [awaitedAnswers]  the
  *     process's table of what was waited long for
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
  * @property {boolean} [paged]  the process has a page file, which its frames go out to as well
- * @property {{ space: string, key: string } | null} [known]  the body of the run's cache that
- *     says what it translated in the program's last run
+ * @property {{ space: string, name: string } | null} [known]  the pieces in the run's cache that
+ *     say what it translated in the program's last run
  * @property {string} [records]  its record prefix when held in the same cache
  * @property {import('../../cache/module.js').Joined | null} [cache]  the run's cache as
  *     the process joined this executor to it, where it reads the records put there
@@ -86,11 +89,11 @@ const CHAIN_MS = 250;
  */
 const HOLD_MS = 1;
 /**
- * The longest a chain goes without asking its translator for what its
- * interpreters found hot: asked after every slice, a quantum of 40 µs, it took
- * a twelfth of a lone thread's time on its own executor.
+ * The longest a chain goes without asking its translator for what its interpreters found hot, and
+ * has slices made in wasm between: asked after every slice, a quantum of 40 µs, it took a twelfth
+ * of a lone thread's time on its own executor. What is hot and worth it is asked for in the slice.
  */
-const FEED_MS = 1;
+const FEED_MS = 4;
 
 /** The executor's host, once started. @type {any} */
 let running = null;
@@ -117,15 +120,26 @@ let storeRelay = null;
  * long after the process gave one (`Word.GIVEN`) it was taken here.
  */
 const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, faultWaitMs: 0,
-    held: 0, idleMs: 0, slices: 0, traps: 0, posted: 0,
+    held: 0, idleMs: 0, slices: 0, traps: 0, posted: 0, sleeps: 0, sleptThrough: 0, sleptMs: 0,
     faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0, inChainYields: 0,
     turnsBetween: 0,
     ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
 
+/** The longest a thread sleeps here by itself, in ms: the process may end a turn with everyone
+ * asleep and its own clock to move, which it does for those it knows to wait. */
+const SLEEP_MS = 20;
+const INFINITE = 0xffffffff;
+const WAIT_TIMEOUT = 0x102;
+/** What is read of the guest's clock (`clock.rs`). */
+const CLOCK_BYTES = (MACHINE_MS + 1) * 8;
+
+/** What `answers` says where the call's answer is in its record, and where its thread is to sleep
+ * (`calls.rs`). */
+const [ANSWERED, SLEEPS] = [1, 2];
 /** Where a 64-bit call's first arguments are at its trap, whose stub spends RDX. */
-const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8']);
+const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8', 'r9']);
 
 /** The bucket of `ANSWER_BOUNDS_US` a wait is counted in. @param {number} us */
 const underUs = us=>{
@@ -191,12 +205,68 @@ const side = linkSide({ handlers: { translator: loans.handlers, parts: inParts.h
         }) : report(whole)),
     // In a slice too: a sum over what is kept of the slices before it.
     paceOver: ()=>running?.paceOver() ?? null,
+    warm: (/** @type {number[]} */ list, /** @type {number} */ mostMs)=>warm(list, mostMs),
+    // That it came is all it says (`sleeps`).
+    rouse: ()=>{},
 } }, lost: detail=>{
     if (opened !== null)
     {
         tellOpen(opened, 'executor', 'lost', [detail]);
     }
 } });
+/** How often regions asked for ahead are looked for, in ms: a batch takes some 40. */
+const WARM_LOOK_MS = 10;
+/** How many are out at once: a few batches. By all at once a batch waits for its slowest read. */
+const WARM_AT_ONCE = 512;
+/**
+ * Takes the regions `list` names (`enteredLately`) before a thread runs them here, for `mostMs`
+ * at most: how many are here, how many are not to be had, and the bytes of code made anew. One
+ * not asked for by then comes as it is met.
+ *
+ * @param {number[]} list @param {number} mostMs
+ * @returns {Promise<{ taken: number, refused: number, made: number }>}
+ */
+const warm = async(list, mostMs)=>{
+    const host = /** @type {ReturnType<typeof createCorkHost>} */ (running);
+    const until = performance.now() + mostMs;
+    const told = { taken: 0, refused: 0, made: 0 };
+    host.followProgram();
+    /** Those out, as `list` has them. @type {number[]} */
+    let out = [];
+    /** @param {number} entry @param {number} top */
+    const look = (entry, top)=>{
+        const here = host.warm(entry, top);
+        if (here === null)
+        {
+            out.push(entry, top);
+        }
+        else
+        {
+            told[here ? 'taken' : 'refused']++;
+        }
+    };
+    for (let next = 0;;)
+    {
+        const asked = out;
+        out = [];
+        for (let at = 0; at < asked.length; at += 2)
+        {
+            look(asked[at], asked[at + 1]);
+        }
+        for (; next < list.length && out.length < WARM_AT_ONCE * 2; next += 2)
+        {
+            look(list[next], list[next + 1]);
+        }
+        if (out.length === 0 || performance.now() >= until)
+        {
+            told.made = host.newCodeBytes();
+            return told;
+        }
+        host.formPending();
+        // cold: once an opening.
+        await new Promise(resolve=>setTimeout(resolve, WARM_LOOK_MS));
+    }
+};
 /** That side, once the process attached this worker. @type {import('@bottlify/cellar').Link | null} */
 let opened = null;
 
@@ -247,7 +317,8 @@ function framesAcross(link){
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken,
-    awaitedAnswers: awaitedPlaced, posts: postsPlaced, store, paged, cache, records,
+    awaitedAnswers: awaitedPlaced, posts: postsPlaced, calls: callsModule = null, store, paged,
+    cache, records,
     interpreter, known = null }, here)
 {
     const link = side.open(here.parent);
@@ -261,7 +332,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     // asks the run's cache for room and says a refusal (`createRemoteExecutor`).
     const across = (/** @type {string} */ method, /** @type {any[]} */ args)=>
         link.ask('executor', method, args);
+    const words = openWords(stateBuffer), bellWords = openWords(bell);
     const host = createCorkHost({ ...config, engine, memory, run: here,
+        // cold: once an executor
+        counted: { memory: /** @type {WebAssembly.Memory} */ (words.place.memory), state: words.view, epoch: Word.EPOCH, retired: Word.RETIRED, plays: Word.PLAYS,
+            bell: bellWords.view, go: Bell.GO_ON },
         memoryRoom: (/** @type {number} */ bytes)=>across('room', [bytes]) === true,
         onMemoryRefused: (/** @type {any} */ refusal)=>{
             across('refused', [refusal]);
@@ -283,7 +358,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             across('departs', [detail]);
         },
         // cold: once an executor
-        keepKnown: sentIfRoom(body=>void across('known', [body]),
+        keepKnown: sentIfRoom((body, n)=>void across('known', [body, n]),
             // cold: once an executor
             detail=>void across('departs', [detail])),
         tellInterpreted: (/** @type {Record<string, any>} */ brief)=>{
@@ -305,8 +380,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     }
     running = host;
     // cold: once an executor
-    known && cache && readWaited(joinedSpace(cache, known.space).space, known.key, body=>
-        host.knownCode(body));
+    known && cache && readPieces(joinedSpace(cache, known.space).space, known.name, host.knownCode);
     /** @type {Map<number, ReturnType<typeof portTranslator>>} */
     const lent = new Map();
     loans.start({
@@ -330,29 +404,21 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             }
         },
     });
-    const bellWords = openWords(bell);
     const routines = unbroken === undefined ? null : unbrokenTable(unbroken);
     // How long a wait looks before it sleeps: longer while the host has a core
     // to spare, which the slices out say (`Bell.RUNNING`).
     const look = lookFor(bellWords, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
     calls.look = look;
     calls.interrupt = ()=>host.interruptProcess();
-    const words = openWords(stateBuffer);
     waits = link;
     /**
-     * A slice, its run of guest code counted (`Word.EPOCH`), what it retired
-     * (`Word.RETIRED`), and the processor it plays (`Word.PLAYS`).
-     * @param {number} budget
+     * Slices until `until` or something else is to be done, counted by the host (`counted`).
+     * @param {number} budget @param {number} until
      */
-    const runSlice = budget=>{
-        const plays = words.load(Word.PLAYS);
-        host.playProcessor(plays === 0 ? undefined : plays - 1);
-        words.add(Word.EPOCH, 1);
+    const runSlices = (budget, until)=>{
         inGuest = true;
-        const retired = host.runSlice(budget);
+        const retired = host.runSlices(budget, until);
         inGuest = false;
-        words.add(Word.EPOCH, 1);
-        words.add(Word.RETIRED, retired);
         if (reportsAsked.length > 0)
         {
             for (const { resolve, whole } of reportsAsked.splice(0))
@@ -391,7 +457,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         for (let step = 0; step < UNBROKEN_STEPS && !host.halted() && !host.stopRequested()
             && host.fault() === null && routines.inside(host.eip()); step++)
         {
-            retired += runSlice(UNBROKEN_STEP);
+            retired += runSlices(UNBROKEN_STEP, 0);
         }
         return retired;
     };
@@ -411,34 +477,140 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const posts = postsPlaced === undefined ? null : openPosts(postsPlaced);
     const processBell = openDoorbell({ index: bell.at / 4 + Bell.RUNG,
         buffer: /** @type {SharedArrayBuffer} */ (bellWords.view.buffer) });
-    const guestWord = (/** @type {number} */ at)=>host.readU32(at);
-    const writeGuestWord = (/** @type {number} */ at, /** @type {number} */ value)=>
-        host.writeU32Data(at, value);
-    /** An argument of the call being made, by its place: a dword. @param {number} at */
-    const argument = at=>(host.bits() === 64
-        ? host.readRegHalf(LONG_ARGUMENTS[at], false) >>> 0
-        : host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4) >>> 0);
-    /** The call of trap `value` posted, its answer 1; false where it is to be asked.
-     * @param {number} value */
-    const posted = value=>{
-        const kind = posts?.kindOf(value) ?? Posted.NOTHING;
-        // A semaphore's count before the call is the host's to say.
-        if (kind === Posted.NOTHING || kind === Posted.SEMAPHORE && !noPrevious()
-            || !posts?.post(kind, argument(0), kind === Posted.SEMAPHORE ? argument(1) | 0 : 0,
-                guestWord, writeGuestWord))
+    const ring = (postsPlaced?.at ?? 0) / 4;
+    const call = stateBuffer.at / 4 + Word.THREAD;
+    /** Answers the call in the record by the table beside the ring, or has the process asked; the
+     * sleep of a thread it put in a queue.
+     * @type {Record<'answers' | 'sleeps_on' | 'sleep_ends', (...at: number[]) => number>} */
+    const { answers, sleeps_on: sleepsOn, sleep_ends: sleepEnds } = callsModule === null
+        ? { answers: ()=>0, sleeps_on: ()=>0, sleep_ends: ()=>0 }
+        : /** @type {any} */ (linkedTo(here.memory, callsModule));
+    /** A dword of the call being made, whole at 64 bits. @param {number} at  which argument
+     * @param {number} to  where its two words go */
+    const putArgument = (at, to)=>{
+        const { view } = words;
+        if (host.bits() === 64)
+        {
+            view[to] = host.readRegHalf(LONG_ARGUMENTS[at], false);
+            view[to + 1] = host.readRegHalf(LONG_ARGUMENTS[at], true);
+            return;
+        }
+        view[to] = host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4);
+        view[to + 1] = 0;
+    };
+    /** The handles of the set the call waits for, where they are few: the one call of so many
+     * arguments. What cannot be read is no handle, and the process's to answer. */
+    const putSet = ()=>{
+        const { view } = words;
+        const long = host.bits() === 64;
+        const from = (view[Word.ARGUMENTS + 2] >>> 0)
+            + (long ? (view[Word.ARGUMENTS + 3] >>> 0) * 2 ** 32 : 0);
+        const count = Math.min(view[Word.ARGUMENTS] >>> 0, MOST_OF_SET);
+        for (let at = 0; at < count; at++)
+        {
+            view[Word.SET + at] = host.readU32(from + at * (long ? 8 : 4));
+        }
+    };
+    /** The sleep under way: until when, and since. */
+    const sleep = new Float64Array(2);
+    const isWanted = ()=>bellWords.load(Bell.GO_ON) !== 1;
+    const isOver = ()=>isWanted() || sleepsOn(words.load(Word.SLEEPER)) === 0;
+    /** Asleep till its row says otherwise, its thread is wanted back or its time is over, serving
+     * the process's asks as any wait does. */
+    const sleepHere = ()=>{
+        for (let now = sleep[1]; now < sleep[0] && !isOver(); now = performance.now())
+        {
+            link.idle(sleep[0] - now, isOver);
+        }
+    };
+    /** How long from now a wait of `ms` of the guest's lasts: till the whole millisecond of its
+     * clock it is over at (`dueAfter`), by the clock as the process last moved it.
+     * @param {number} ms */
+    const lastsFor = ms=>{
+        const at = words.load(Word.CLOCK) * 4;
+        const clock = clockAt?.byteOffset === at ? clockAt
+            : clockAt = new Float64Array(bufferReaching(here.memory, at + CLOCK_BYTES), at,
+                CLOCK_BYTES / 8);
+        // Its moment is counted from 1970, as every thread can.
+        const now = clock[UPTIME_MS]
+            + Math.max(0, sleep[1] + performance.timeOrigin - clock[MACHINE_MS]);
+        return dueAfter(now, ms) - now;
+    };
+    /** @type {Float64Array | null} */
+    let clockAt = null;
+    /**
+     * A wait, in whose objects' queues its thread is, slept through here: its answer is its
+     * caller's. False where the process is to be asked, for as long as is left of it.
+     * @param {number} last  which argument says how long
+     */
+    const sleeps = last=>{
+        const sleeper = words.load(Word.SLEEPER);
+        const ms = words.view[Word.ARGUMENTS + last * 2] >>> 0;
+        sleep[1] = performance.now();
+        const lasts = ms === INFINITE ? Infinity : lastsFor(ms);
+        sleep[0] = sleep[1] + Math.min(lasts, SLEEP_MS);
+        words.store(Word.ASLEEP, 1);
+        words.add(Word.EPOCH, 1);
+        bellWords.add(Bell.RUNNING, -1);
+        host.outsideFrames(sleepHere);
+        bellWords.add(Bell.RUNNING, 1);
+        words.add(Word.EPOCH, 1);
+        words.store(Word.ASLEEP, 0);
+        const handed = sleepEnds(ring, sleeper);
+        const slept = performance.now() - sleep[1];
+        words.add(Word.SLEPT, Math.round(slept * 1000));
+        spent.sleeps++;
+        spent.sleptMs += slept;
+        if (handed !== 0 || slept >= lasts)
+        {
+            const answer = handed !== 0 ? handed - 1 : WAIT_TIMEOUT;
+            spent.sleptThrough++;
+            host.bits() === 64 ? host.writeRegHalves('rax', answer, 0)
+                : host.writeReg32('eax', answer);
+            return true;
+        }
+        if (ms !== INFINITE)
+        {
+            // What the process is asked for is the rest: the argument is the callee's to change.
+            const left = Math.ceil(lasts - slept);
+            host.bits() === 64 ? host.writeRegHalves(LONG_ARGUMENTS[last], left, 0)
+                : host.writeU32Data((host.readReg32('esp') >>> 0) + 4 + last * 4, left);
+        }
+        return false;
+    };
+    /** Whether the call of trap `value` was answered here, by the table of those that are
+     * (`calls.rs`); else the process is asked. @param {number} value */
+    const answered = value=>{
+        const count = posts === null ? -1 : posts.argumentsOf(value);
+        if (count < 0)
         {
             return false;
         }
-        host.bits() === 64 ? host.writeRegHalves('rax', 1, 0) : host.writeReg32('eax', 1);
-        processBell.ring();
-        calls.interrupt();
+        const { view } = words;
+        view[Word.TRAP] = value;
+        for (let at = 0; at < count; at++)
+        {
+            putArgument(at, Word.ARGUMENTS + at * 2);
+        }
+        count === MOST_ARGUMENTS && putSet();
+        const said = answers(ring, call);
+        if (said !== ANSWERED)
+        {
+            return said === SLEEPS && sleeps(count - 1);
+        }
+        host.bits() === 64
+            ? host.writeRegHalves('rax', view[Word.ANSWER], view[Word.ANSWER + 1])
+            : host.writeReg32('eax', view[Word.ANSWER]);
+        if (/** @type {NonNullable<typeof posts>} */ (posts).waiting())
+        {
+            processBell.ring();
+            calls.interrupt();
+        }
         spent.posted++;
         return true;
     };
-    const noPrevious = ()=>argument(2) === 0
-        && (host.bits() === 32 || host.readRegHalf('r8', true) === 0);
     host.onTrap((/** @type {number} */ value)=>{
-        if (posted(value))
+        if (answered(value))
         {
             return;
         }
@@ -600,7 +772,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const chain = ()=>{
         for (;;)
         {
-            retired += runSlice(budget);
+            retired += runSlices(budget, Math.min(time.lookedAt + YIELD_MS,
+                time.fedAt + FEED_MS, time.chained + CHAIN_MS));
             time.sliceEnd = performance.now();
             const go = bellWords.load(Bell.GO_ON);
             const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'

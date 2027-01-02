@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 213,
-  "made": 17276,
+  "made": 17674,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -53,6 +53,7 @@
    "emit/x87.js instructionFacts": 639,
    "emit/x87.js keepsCompare": 64,
    "emit/x87.js planStack": 48,
+   "emit/x87.js quadwordCrosses": 398,
    "hash.js hexOf": 641,
    "kept-list.js items": 46,
    "region.js copied": 54,

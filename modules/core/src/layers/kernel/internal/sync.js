@@ -16,6 +16,7 @@
 
 import { HANDLE_CHANGE } from './handles.js';
 import { createContention } from './contention.js';
+/** @import { Sleeper } from './wait-rows.js' */
 import { NOBODY, Waiters, createWaitRows } from './wait-rows.js';
 
 export { NOBODY };
@@ -224,6 +225,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
     // Only the queues it stood in are searched: a thread remembers them when
     // it is queued, and a scan of every object for every expiry was a cost
     // paid tens of thousands of times a second by a program that polls.
+    /** @param {any} owner */
+    const heldBy = owner=>(owner ? `held by ${owner.name}` : 'free');
     /** What a wait on an object is said to be, made once for each. @param {any} object */
     const labelOf = object=>(object.label ??= `${object.kind} "${object.name}"`);
     /** @param {any} thread */
@@ -348,7 +351,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
     const disown = object=>{
         const { owner } = object;
         hold(object, null, 0);
-        for (let one = owner.held, after = null; one; after = one, one = one.heldBefore)
+        // Given up by another executor since it was asked whose it is (`calls.rs`).
+        for (let one = owner?.held, after = null; one; after = one, one = one.heldBefore)
         {
             if (one === object)
             {
@@ -395,7 +399,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
         {
             object[HANDLE_CHANGE]?.(object, 0);
         }
-        if (object.kind === SyncKind.MUTEX && object.owner && ours(object.owner))
+        const owner = object.kind === SyncKind.MUTEX ? object.owner : null;
+        if (owner && ours(owner))
         {
             abandon(object);
         }
@@ -452,7 +457,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
     /** @param {any} object @param {number} delta */
     const change = (object, delta)=>{
         object.handleRefs = (object.handleRefs ?? 0) + delta;
-        if (object.handleRefs === 0 && object.waiters.place === 0)
+        if (object.handleRefs === 0 && !object.waiters.any && !(object.watchers?.length > 0))
         {
             words?.forget?.(object);
             settle(object);
@@ -483,6 +488,19 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
         set.objects = objects_;
         set.all = all;
         thread.waitSet = set;
+    };
+
+    /** Queues a thread for what it was looked for and could not be given. False, and it is in no
+     * queue, where one of them came meanwhile: the caller looks anew.
+     * @param {any} thread @param {any[]} objects_ @param {boolean} all */
+    const isQueued = (thread, objects_, all)=>{
+        rows.begin(thread, objects_, all);
+        if (rows.missed(thread))
+        {
+            leaveQueues(thread);
+            return false;
+        }
+        return true;
     };
 
     /** @param {any} object */
@@ -692,6 +710,12 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
         thread.queuedOn = null;
         thread.waitSet = wait;
         rows.begin(thread, objects_, false, isHere);
+        if (rows.missed(thread))
+        {
+            leaveQueues(thread);
+            takeBack(thread, wait, false);
+            return api.pollAny(objects_, thread) ?? waitAcross(objects_, thread, label, timed);
+        }
         scheduler.block(thread, label, timed);
         return null;
     };
@@ -945,6 +969,16 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
             return rows.again(thread, hand);
         },
 
+        /** What the queues' lock goes by, for the words' rows (`pinWords`) and who sleeps by
+         * himself. */
+        queues: ()=>rows.woken(),
+        /** A row by which an executor puts `thread` to sleep itself (`sleeps.rs`).
+         * @param {any} thread @param {() => void} ring  wakes it there, handed what it waits for */
+        sleeper: (thread, ring)=>rows.sleeper(thread, ring),
+        /** @param {Sleeper} sleeper */
+        unsleeper: sleeper=>rows.unsleeper(sleeper),
+        /** @param {Sleeper} sleeper */
+        sleeperEnded: sleeper=>rows.sleeperEnded(sleeper),
         /** What other executors posted done: as `posts.js` has its taker answer.
          * @param {number} ring @param {number} tables  by word */
         takePosts: (ring, tables)=>rows.posted(ring, tables, hand, watched),
@@ -953,6 +987,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
          * ended by the first to come. @param {any} wait @param {any[]} objects_ */
         standIn(wait, objects_){
             rows.begin(wait, objects_, false);
+            rows.missed(wait) && rows.again(wait, hand);
         },
 
         /**
@@ -990,15 +1025,19 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
             }
 
             countWait(object.kind, 'blocked');
-            if (object.kind === SyncKind.MUTEX && object.owner !== null)
+            if (object.kind === SyncKind.MUTEX)
             {
-                contention.met(object, thread);
+                contention.met(object, thread, object.owner);
             }
             thread.waitSet = null;
             thread.queuedOn = object;
             ONE[0] = object;
-            rows.begin(thread, ONE, false);
+            const queued = isQueued(thread, ONE, false);
             ONE[0] = null;
+            if (!queued)
+            {
+                return api.wait(object, thread, timed);
+            }
             scheduler.block(thread, labelOf(object), timed);
             return null;
         },
@@ -1076,7 +1115,10 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
             if (!ready)
             {
                 setWaitedOn(thread, objects_, true);
-                rows.begin(thread, objects_, true);
+                if (!isQueued(thread, objects_, true))
+                {
+                    return api.waitAll(objects_, thread, timed);
+                }
                 // Named rather than counted: "all of 2 objects" is the one thing
                 // a report of a stalled thread cannot be read without.
                 scheduler.block(thread, labelOfSet(thread, 'all', objects_), timed);
@@ -1126,7 +1168,10 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
             // index of the object that came -- and by the time one does, the
             // call that named the set has long since returned.
             setWaitedOn(thread, objects_, false);
-            rows.begin(thread, objects_, false);
+            if (!isQueued(thread, objects_, false))
+            {
+                return api.waitAny(objects_, thread, timed);
+            }
             scheduler.block(thread, labelOfSet(thread, 'any', objects_), timed);
             return null;
         },
@@ -1333,8 +1378,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
                 kind: object.kind,
                 name: object.name,
                 waiters: object.waiters.count,
-                state: object.kind === SyncKind.MUTEX
-                    ? (object.owner ? `held by ${object.owner.name}` : 'free')
+                state: object.kind === SyncKind.MUTEX ? heldBy(object.owner)
                     : object.kind === SyncKind.SEMAPHORE
                         ? `${object.count}/${object.maximum}`
                         : (object.signalled ? 'signalled' : 'unsignalled'),

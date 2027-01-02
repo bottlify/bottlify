@@ -20,16 +20,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { at, held, run as runProgram, widthProgram } from '../../../../../../tools/fixtures/width-program.mjs';
+import { at, held, run, widthProgram } from '../../../../../../tools/fixtures/width-program.mjs';
 
 /** @typedef {import('../../../../../../tools/fixtures/width-program.mjs').Writer} Writer */
 
 const PEEKS = /!PeekMessage[AW]$/;
 const IN_HOST = { win32: { userWords: false } };
 
-/** A run with the guest's words, unless its options say otherwise. @type {typeof runProgram} */
-const run = (executable, crossed, options = {}, during = undefined)=>runProgram(executable, crossed,
-    { ...options, win32: { userWords: true, ...options.win32 } }, during);
 const APP = 0x8000;
 const [WM_TIMER, WM_MOUSEMOVE, WM_MOUSEHOVER, WM_KEYDOWN] = [0x113, 0x200, 0x2a1, 0x100];
 const [SW_HIDE, SW_SHOWNA] = [0, 8];
@@ -307,7 +304,9 @@ test('while a timer is set, a look before it is due is the guest\'s', { timeout:
             });
             const inGuest = await run(executable, PEEKS);
             assert.equal(inGuest.code, (await run(executable, PEEKS, IN_HOST)).code);
-            assert.ok(inGuest.calls < 60, `${bits} bits: ${inGuest.calls} looks crossed, by`
+            // The looks of the last third of a millisecond before each timer cross, the word naming
+            // the moment rounded down: under a hundred, of 50,000 to 90,000 asked of the host.
+            assert.ok(inGuest.calls < 600, `${bits} bits: ${inGuest.calls} looks crossed, by`
                 + ` ${JSON.stringify(inGuest.looks)}`);
         }
     });

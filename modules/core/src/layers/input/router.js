@@ -202,7 +202,7 @@ function codeForNamedVk(vk, extended){
  *     Where each event goes as the device reported it, for the WM_INPUT of a
  *     program that registered for raw input: user32 decides who is told.
  *     Absent in a build with no windows.
- * @property {(width: number, height: number) => ({ x: number, y: number } | null)} [origin]
+ * @property {(width: number, height: number) => ({ left: number, top: number } | null)} [origin]
  *     Where a viewport of that size starts on the screen, when what it shows
  *     is one window's client rather than the screen: that client's upper left.
  *     Absent or null, the viewport is the screen from its corner.
@@ -213,6 +213,9 @@ function codeForNamedVk(vk, extended){
  *     program's here; the program's placements are the reason it cannot keep
  *     the position itself.
  */
+
+/** Where a viewport that is the screen begins. */
+const CORNER = Object.freeze({ left: 0, top: 0 });
 
 /**
  * @param {RouterDeps} deps
@@ -228,7 +231,7 @@ export function createInputRouter(
      *
      * @param {{ width: number, height: number } | null} box
      */
-    const originOf = box=>(box && origin?.(box.width, box.height)) || { x: 0, y: 0 };
+    const originOf = box=>(box && origin?.(box.width, box.height)) || CORNER;
     /** The configured screen, or nothing: what the cursor falls back to. */
     const screen = bounds ?? null;
     // Where the cursor may go. The configured screen until something wires a
@@ -560,9 +563,9 @@ export function createInputRouter(
         const clip = clipRect;
         const scaleX = acrossScale(clip, box);
         const scaleY = downScale(clip, box);
-        const corner = clip ? null : originOf(box);
-        moved((cursor.x - (corner?.x ?? /** @type {any} */ (clip).left)) / scaleX / box.width,
-            (cursor.y - (corner?.y ?? /** @type {any} */ (clip).top)) / scaleY / box.height);
+        const from = clip ?? originOf(box);
+        moved((cursor.x - from.left) / scaleX / box.width,
+            (cursor.y - from.top) / scaleY / box.height);
     };
 
     /** @param {HostInputEvent} event */
@@ -610,13 +613,13 @@ export function createInputRouter(
         const py = cursor.y;
         // A clip is the program's own space on the screen; without one the
         // viewport is, from wherever its picture starts.
-        const from = clip ? { x: clip.left, y: clip.top } : originOf(box);
+        const from = clip ?? originOf(box);
         let nx = event.x === undefined || placed
             ? cursor.x + stepX
-            : from.x + Math.round((event.x | 0) * scaleX);
+            : from.left + Math.round((event.x | 0) * scaleX);
         let ny = event.y === undefined || placed
             ? cursor.y + stepY
-            : from.y + Math.round((event.y | 0) * scaleY);
+            : from.top + Math.round((event.y | 0) * scaleY);
         if (clip)
         {
             nx = confineRange(nx, clip.left, clip.right);
@@ -624,8 +627,8 @@ export function createInputRouter(
         }
         else if (box)
         {
-            nx = confineRange(nx, from.x, from.x + box.width);
-            ny = confineRange(ny, from.y, from.y + box.height);
+            nx = confineRange(nx, from.left, from.left + box.width);
+            ny = confineRange(ny, from.top, from.top + box.height);
         }
         putCursor(nx, ny);
 

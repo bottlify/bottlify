@@ -190,6 +190,7 @@ const SILENT_MS = 60_000;
  *     workerUrl?: URL, open?: typeof openWorker, bell?: ReturnType<typeof createBell>,
  *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
  *     posts?: import('../../../system/placed-words.js').PlacedWords,
+ *     calls?: WebAssembly.Module | null,
  *     awaitedAnswers?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
@@ -200,15 +201,15 @@ const SILENT_MS = 60_000;
  *         warm?: (space: string, key: string) => boolean | string | Promise<void>,
  *         thread?: (id: number) => void,
  *         lost: (detail: string) => void, departs?: (detail: string) => void,
- *         keepKnown?: (body: Uint8Array) => void,
- *         known?: { space: string, key: string } | null },
+ *         keepKnown?: (body: Uint8Array, n: number) => void,
+ *         known?: { space: string, name: string } | null },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
  *     the process's thread opened it, which attaches the executor's worker; open: how its
  *     worker is opened (`openWorker`, one a test watches); config: the
  *     configuration it was made with; bell: the one its executors share, when it waits on several;
  *     unbroken: the routines no slice ends inside (`unbroken.js`), the process's table;
- *     posts: the calls it makes and does not wait for (`posts.js`);
+ *     posts: the calls it makes and does not wait for (`posts.js`), and calls: what answers them;
  *     awaitedAnswers: the process's table of its long answers (`awaited-answers.js`);
  *     store: the run's translation store, which the executor's translator asks through here;
  *     cache: the run's cache as this process reaches it (`join`, and its `STORE_SPACE`
@@ -222,7 +223,8 @@ const SILENT_MS = 60_000;
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
     workerUrl = new URL('./executor.worker.js', import.meta.url), open = openWorker,
     bell = createBell(run), unbroken = undefined,
-    awaitedAnswers = undefined, posts = undefined, store = null, cache = null, account,
+    awaitedAnswers = undefined, posts = undefined, calls: callsModule = null, store = null,
+    cache = null, account,
     storeFailed })
 {
     const room = host.makeRoomFor?.(index) ?? null;
@@ -561,8 +563,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             lost: (/** @type {string} */ detail)=>{
                 account.lost(detail);
             },
-            known: (/** @type {Uint8Array} */ body)=>{
-                account.keepKnown?.(body);
+            known: (/** @type {Uint8Array} */ body, /** @type {number} */ n)=>{
+                account.keepKnown?.(body, n);
             },
             brief: (/** @type {string} */ text)=>{
                 // cold: a run under observation has it, every few seconds
@@ -588,7 +590,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /** @param {import('../engine.js').WasmInterpreterModule | null} interpreter */
         const attach = interpreter=>run.attach(worker.raw, {
             extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
-                awaitedAnswers, posts, interpreter,
+                awaitedAnswers, posts, calls: callsModule, interpreter,
                 paged: (account.pageFile ?? null) !== null,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined), known: account.known ?? null,
@@ -709,7 +711,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 link.pump();
             }
             quit.ended = false;
-            // cold: an answer asked for by a report or a stop.
+            // cold: an answer asked for by a report, a stop or an opening.
             await bell.waitAsync(seen, Infinity, quit);
         }
     };
@@ -731,8 +733,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * block, the thread it holds; `step` answers what it raises.
          *
          * @param {number} budget
+         * @param {number} [thread]  its place, by word of the run's memory
+         * @param {{ place: number, clock: number } | null} [sleeper]  by what its thread may be put
+         *     to sleep there (`Word.SLEEPER`)
          */
-        start(budget){
+        start(budget, thread = 0, sleeper = null){
             if (failed !== null)
             {
                 throw new Error(`executor ${index}: ${failed}`);
@@ -743,7 +748,14 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             }
             running = true;
             state.store(Word.RETIRED, 0);
+            state.store(Word.SLEPT, 0);
+            state.store(Word.SLEEPER, sleeper === null ? 0 : sleeper.place);
+            if (sleeper !== null)
+            {
+                state.store(Word.CLOCK, sleeper.clock);
+            }
             link.request[0] = budget;
+            state.view[Word.THREAD] = thread;
             stampUs(state.view, Word.GIVEN);
             try
             {
@@ -876,6 +888,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         block: ()=>theirBlock,
         /** Its runs of guest code so far, odd while one is on (`Word.EPOCH`). */
         epoch: ()=>state.load(Word.EPOCH),
+        /** Whether its thread sleeps there by itself, and how long it did in the slice out. */
+        asleep: ()=>state.load(Word.ASLEEP) === 1,
+        sleptMs: ()=>state.load(Word.SLEPT) / 1000,
+        /** Has a thread that sleeps there look what became of its wait. */
+        rouse(){
+            running && lost === null && !link.closed() && link.tell('worker', 'rouse');
+        },
         /** What the slice out has retired so far; 0 with none out (`Word.RETIRED`). */
         retiredSoFar: ()=>(running ? state.load(Word.RETIRED) >>> 0 : 0),
         /** The process's side of its link: what it sent, and the executor's sleeps it woke. */
@@ -917,6 +936,27 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         diagnostics: (whole = true)=>answerOf(callInParts(link, 'worker', 'diagnostics', [whole])),
         /** What it ran since the last asking, and where most (`paceOver`). */
         paceOver: ()=>answerOf(link.call('worker', 'paceOver', [])),
+        /**
+         * Has it take the code at `list` (`enteredLately`) before a thread runs there, by whole
+         * batches: the store answers one in some 40 ms however few are in it, and by sixteens a
+         * game's thread waited 20 s for half its code. After `mostMs` the rest comes as it is met.
+         *
+         * @param {number[]} list @param {number} mostMs
+         * @returns {Promise<{ listed: number, taken: number, refused: number, made: number }>}
+         */
+        async warm(list, mostMs){
+            // Code is made by the state of the processor it is to run on, its stack's bounds and
+            // its x87 precision: the thread's that runs now, as if it stood there already. Not over
+            // one that does run there: it has a state of its own.
+            if (!running)
+            {
+                theirBlock.set(host.block());
+            }
+            // cold: once an opening.
+            return { listed: list.length / 2,
+                // cold: the same.
+                ...await answerOf(link.call('worker', 'warm', [list, mostMs])) };
+        },
         lendTranslator: loans.lend,
         recallTranslator: loans.recall,
         /** The milliseconds its translator emitted on its own thread, ever. */

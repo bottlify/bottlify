@@ -19,6 +19,7 @@
  * the highlight colour are.
  */
 
+import { once } from '../../../system/once.js';
 import { PROGRESS_CLASS, PROGRESS_ATOM, createProgressProcedure } from './progress.js';
 import { TREEVIEW_CLASS, TREEVIEW_ATOM, createTreeViewProcedure } from './treeview.js';
 import { TAB_CLASS, TAB_ATOM, createTabProcedure } from './tab.js';
@@ -40,6 +41,18 @@ const CS_DBLCLKS = 0x0008;
 
 /** The face colour's brush, as a class's background names it: the index plus one. */
 const FACE_BACKGROUND = 15 + 1;
+
+/**
+ * A window procedure made at its first message: a program has windows of a few of the classes,
+ * and each is a file of code of its own.
+ *
+ * @param {() => (record: any, message: any, thread?: unknown) => any} make
+ */
+const atFirst = make=>{
+    const made = once(make);
+    return (/** @type {any} */ record, /** @type {any} */ message, /** @type {unknown} */ thread)=>
+        made()(record, message, thread);
+};
 
 /**
  * The classes, in the order a program is likeliest to meet them.
@@ -67,82 +80,83 @@ export function createCommonControls(host, toolkit, images, resources){
         {
             name: PROGRESS_CLASS,
             atom: PROGRESS_ATOM,
-            procedure: createProgressProcedure(host, toolkit),
+            procedure: atFirst(()=>createProgressProcedure(host, toolkit)),
         },
         {
             name: TREEVIEW_CLASS,
             atom: TREEVIEW_ATOM,
-            procedure: createTreeViewProcedure(host, toolkit, resources?.subclassing),
+            procedure: atFirst(()=>createTreeViewProcedure(host, toolkit, resources?.subclassing)),
             style: CS_DBLCLKS,
         },
         {
             name: TAB_CLASS,
             atom: TAB_ATOM,
-            procedure: createTabProcedure(host, toolkit, images),
+            procedure: atFirst(()=>createTabProcedure(host, toolkit, images)),
         },
         {
             name: TOOLBAR_CLASS,
             atom: TOOLBAR_ATOM,
-            procedure: createToolbarProcedure(host, toolkit, images, resources),
+            procedure: atFirst(()=>createToolbarProcedure(host, toolkit, images, resources)),
             background: FACE_BACKGROUND,
         },
         {
             name: STATUSBAR_CLASS,
             atom: STATUSBAR_ATOM,
-            procedure: createStatusBarProcedure(host, toolkit),
+            procedure: atFirst(()=>createStatusBarProcedure(host, toolkit)),
             style: CS_DBLCLKS,
             background: FACE_BACKGROUND,
         },
         {
             name: TRACKBAR_CLASS,
             atom: TRACKBAR_ATOM,
-            procedure: createTrackbarProcedure(host, toolkit),
+            procedure: atFirst(()=>createTrackbarProcedure(host, toolkit)),
         },
         {
             name: UPDOWN_CLASS,
             atom: UPDOWN_ATOM,
-            procedure: createUpDownProcedure(host, toolkit, resources?.subclassing),
+            procedure: atFirst(()=>createUpDownProcedure(host, toolkit, resources?.subclassing)),
         },
         {
             name: TOOLTIPS_CLASS,
             atom: TOOLTIPS_ATOM,
-            procedure: createTooltipProcedure(host, toolkit, resources),
+            procedure: atFirst(()=>createTooltipProcedure(host, toolkit, resources)),
         },
         {
             name: HEADER_CLASS,
             atom: HEADER_ATOM,
-            procedure: createHeaderProcedure(host, toolkit),
+            procedure: atFirst(()=>createHeaderProcedure(host, toolkit)),
         },
         {
             name: LISTVIEW_CLASS,
             atom: LISTVIEW_ATOM,
-            procedure: createListViewProcedure(host, toolkit, resources?.setBkMode),
+            procedure: atFirst(()=>createListViewProcedure(host, toolkit, resources?.setBkMode)),
             style: CS_DBLCLKS,
         },
         {
             name: REBAR_CLASS,
             atom: REBAR_ATOM,
-            procedure: createRebarProcedure(host, toolkit, images),
+            procedure: atFirst(()=>createRebarProcedure(host, toolkit, images)),
         },
         {
             name: PAGER_CLASS,
             atom: PAGER_ATOM,
-            procedure: createPagerProcedure(host, toolkit),
+            procedure: atFirst(()=>createPagerProcedure(host, toolkit)),
         },
         {
             name: MONTHCAL_CLASS,
             atom: MONTHCAL_ATOM,
-            procedure: createMonthCalProcedure(host, toolkit, resources),
+            procedure: atFirst(()=>createMonthCalProcedure(host, toolkit, resources)),
         },
         {
             name: DATETIMEPICK_CLASS,
             atom: DATETIMEPICK_ATOM,
-            procedure: createDateTimePickProcedure(host, toolkit, resources),
+            procedure: atFirst(()=>createDateTimePickProcedure(host, toolkit, resources)),
         },
         {
             name: COMBOBOXEX_CLASS,
             atom: COMBOBOXEX_ATOM,
-            procedure: createComboBoxExProcedure(host, toolkit, images, resources?.subclassing),
+            procedure: atFirst(
+                ()=>createComboBoxExProcedure(host, toolkit, images, resources?.subclassing)),
         },
     ];
 }

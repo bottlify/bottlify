@@ -23,9 +23,9 @@ import { linkedGraphics } from './worker.fixture.js';
  * A graphics worker opened with `rust`, asked to bring `api`.
  *
  * @param {import('./apis.js').RustAsked | undefined} rust @param {string} api
- * @param {{ fails?: boolean, shaders?: boolean, left?: string | null }} [how]
+ * @param {{ fails?: boolean }} [how]
  */
-async function brought(rust, api, { fails = false, shaders = false, left = null } = {}){
+async function brought(rust, api, { fails = false } = {}){
     const gpu = createFakeDevice();
     const linking = linkedGraphics(await lendingOver(1 << 20));
     /** @type {string[]} */
@@ -52,8 +52,8 @@ async function brought(rust, api, { fails = false, shaders = false, left = null 
     {
         await linking.shows.call('graphics', 'rust', [rust]);
     }
-    await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
-    await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
+    await linking.shows.call('graphics', 'bring', [api]);
+    await linking.shows.call('graphics', 'bring', [api]);
     const said = linking.told.filter(({ type })=>type === 'unloaded')
         .map(({ message })=>message);
     await served.close?.();
@@ -61,7 +61,7 @@ async function brought(rust, api, { fails = false, shaders = false, left = null 
     return { loaded, said };
 }
 
-test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL but with GLSL', async()=>{
+test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL', async()=>{
     for (const rust of /** @type {const} */ ([undefined, 'direct3d']))
     {
         for (const api of ['d3d7', 'd3d8', 'd3d9'])
@@ -70,23 +70,7 @@ test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL but with
         }
         assert.deepEqual(await brought(rust, 'opengl'),
             { loaded: rust ? [] : ['opengl'], said: [] });
-        assert.deepEqual(await brought(rust, 'opengl', { shaders: true }),
-            { loaded: [], said: [] });
     }
-    assert.deepEqual(await brought(true, 'opengl', { shaders: true }),
-        { loaded: ['opengl'], said: [] }, 'asked for, it is there whatever the program asks');
-});
-
-test('by what is linked, OpenGL is in Rust unless Rust leaves some of it undrawn', async()=>{
-    assert.deepEqual(await brought('glsl', 'opengl'), { loaded: ['opengl'], said: [] });
-    assert.deepEqual(await brought('glsl', 'opengl', { shaders: true }),
-        { loaded: ['opengl'], said: [] });
-    assert.deepEqual(await brought('glsl', 'opengl', { shaders: true, left: 'an image' }),
-        { loaded: [], said: [] });
-    assert.deepEqual(await brought('glsl', 'd3d9'), { loaded: ['d3d9'], said: [] });
-    assert.deepEqual(await brought('glsl', 'd3d10'), { loaded: [], said: [] });
-    assert.deepEqual(await brought(true, 'opengl', { left: 'an image' }),
-        { loaded: ['opengl'], said: [] }, 'asked for, it is there whatever the program links');
 });
 
 test('one that says no, or names another, has none of it', async()=>{

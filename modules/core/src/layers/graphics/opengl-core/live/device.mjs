@@ -9,7 +9,7 @@
 import { passEnded, sentEarly } from '../../webgpu/internal/gpu-work.js';
 import { utf8 } from '../../../../system/text.js';
 import { indexKind } from '../../opengl/kept-ranges.js';
-import { FAR, farther, reach } from './far.mjs';
+import { FAR, farther } from './far.mjs';
 import { NAMES } from '../../gpu-core/names.mjs';
 
 
@@ -227,8 +227,9 @@ export function createDevice(services, s, f, wasm, holder){
     /** @param {string} name */
     const can = name=>gpu.features?.has(name) ?? false;
     wasm.device_can(['rg11b10ufloat-renderable', 'float32-filterable', 'float32-blendable',
-        'dual-source-blending']
-        .reduce((bits, name, k)=>bits | Number(can(name)) << k, 0));
+        'dual-source-blending', 'texture-compression-bc']
+        .reduce((bits, name, k)=>bits | Number(can(name)) << k, 0),
+    gpu.limits?.maxTextureDimension2D ?? 8192);
     wasm.attach_buffers(s.byteOffset, plan);
     if (services.inThread)
     {
@@ -857,8 +858,6 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         addressModeU: addressMode(flags>>4), addressModeV: addressMode(flags>>7),
         addressModeW: addressMode(flags>>10), magFilter: 'nearest', minFilter: 'nearest',
         mipmapFilter: 'nearest' });
-    const bc = can('texture-compression-bc');
-    const maxTexture = gpu.limits?.maxTextureDimension2D ?? 8192;
     /** @param {number} required */
     function scratch(required){
         if (uploadBytes < required)
@@ -974,8 +973,6 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     }
     /** @type {any} */
     let pixelLayout;
-    /** @type {any} */
-    let pixelCopy;
     /** @param {any} w @param {number} i @param {any} source */
     function snapshotPixels(w, i, source){
         end('pixels read');
@@ -990,11 +987,11 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const size = w[i+5]*4;
         const table = gpu.createBuffer({ size, usage: 136 });
         queue.writeBuffer(table, 0, w.buffer, w[i+4], size);
-        const group = gpu.createBindGroup({ layout: pixelLayout, entries: [
+        writtenHere = gpu.createBindGroup({ layout: pixelLayout, entries: [
             { binding: 0, resource: image.createView() },
             { binding: 1, resource: { buffer: table } },
         ] });
-        pixelCopy = { image, table, group };
+        retired.push(image, table);
     }
     /** The layout of what a pipeline reads: its uniforms and its textures.
      * @param {any} linked @param {number} visibility */
@@ -1061,20 +1058,14 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 alpha: component(s[P+15] >>> 8*k & lone, ops >>> 3) } : undefined;
             return into;
         });
-        const bindGroupLayouts = [group];
-        const written = linked.written.length ? storeLayout(linked.written, 2) : null;
-        written && bindGroupLayouts.push(written);
-        const copyPixels = !!(s[P+7] & 1024);
-        if (copyPixels)
-        {
-            pixelLayout ??= gpu.createBindGroupLayout({ entries: [
+        // What a copy of pixels reads is a second group too (`snapshotPixels`).
+        const written = linked.written.length ? storeLayout(linked.written, 2)
+            : s[P+7] & 1024 ? pixelLayout ??= gpu.createBindGroupLayout({ entries: [
                 { binding: 0, visibility: 2, texture: {} },
-                { binding: 1, visibility: 2, buffer: { type: 'read-only-storage' } },
-            ] });
-            bindGroupLayouts.push(pixelLayout);
-        }
+                { binding: 1, visibility: 2, buffer: { type: 'read-only-storage' } }] }) : null;
         const handle = gpu.createRenderPipeline({
-            layout: gpu.createPipelineLayout({ bindGroupLayouts }),
+            layout: gpu.createPipelineLayout({
+                bindGroupLayouts: written ? [group, written] : [group] }),
             vertex: { module, buffers, entryPoint: 'vertexMain' },
             fragment: { module, targets, entryPoint: 'fragmentMain' },
             primitive: {
@@ -1088,8 +1079,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 stencilReadMask: s[P+10], stencilWriteMask: s[P+11] } : undefined,
         });
         wasm.layout(plan, id, buffers.length, linked.bytes);
-        pipelines.set(id, { group, handle, slot, points, copyPixels, streams: buffers.length,
-            constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes, written });
+        pipelines.set(id, { group, handle, slot, points, streams: buffers.length,
+            constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes, written,
+            through: s[P+7] & 139264 });
         return slot;
     }
 
@@ -1455,10 +1447,11 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** The layout of a group of what a stage writes. @param {number[]} words
      * @param {number} visibility */
     const storeLayout = (words, visibility)=>gpu.createBindGroupLayout({
-        entries: words.map(word=>({ binding: word & 255, visibility, ...word >> 8 & 127
-            ? { storageTexture: { ...shownAs(word),
-                access: ['read-only', 'write-only', 'read-write'][word >> 20 & 3] } }
-            : { buffer: { type: word >> 20 & 3 ? 'storage' : 'read-only-storage' } } })) });
+        entries: words.map(word=>({ binding: word & 255, visibility: word >>> 24 || visibility,
+            ...word >> 8 & 127
+                ? { storageTexture: { ...shownAs(word),
+                    access: ['read-only', 'write-only', 'read-write'][word >> 20 & 3] } }
+                : { buffer: { type: word >> 20 & 3 ? 'storage' : 'read-only-storage' } } })) });
     /** An image a shader may write, for no key a texel nothing keeps. @param {number} word
      * @param {number} key @param {number} mip @param {number} layers */
     function writableImage(word, key, mip, layers){
@@ -1549,6 +1542,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     function transferBytes(id, to, length, sourceId, from){
         const dst = storeOf(id);
         const src = sourceId ? storeOf(sourceId) : null;
+        if (!src && !((from | to | length) & 3))
+        {
+            return queue.writeBuffer(dst, to, new Uint8Array(run.memory.buffer), from, length);
+        }
         if (src && src !== dst && !((from | to | length) & 3))
         {
             const copyHere = gpu.createCommandEncoder();
@@ -1745,19 +1742,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
         close(){
             closed = true;
             flush();
-            wasm.release_runs(s.byteOffset);
-            wasm.release_curves(s.byteOffset);
-            wasm.release_lists(s.byteOffset);
-            wasm.release_attributes(s.byteOffset);
-            wasm.release_vaos(s.byteOffset);
-            wasm.release_glsl(s.byteOffset);
-            wasm.release_programs(s.byteOffset);
-            wasm.release_queries(s.byteOffset);
-            wasm.release_debug(s.byteOffset);
-            wasm.release_syncs(s.byteOffset);
-            wasm.release_textures(s.byteOffset);
-            wasm.release_framebuffers(s.byteOffset);
-            wasm.release_polygons(s.byteOffset);
+            wasm.release_context(s.byteOffset);
             for (const p of pipelines.values())
             {
                 run.give(p.slot);
@@ -1809,16 +1794,6 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             switch (op)
             {
                 case 1: clear(mode&65535, mode>>16&15, mode>>20&255); break;
-                case 3: case 4:
-                    if (op === 4 && wasm.buffer_in_use(plan, s[23]))
-                    {
-                        early('buffer updated under draws');
-                    }
-                    if (!wasm.store(plan, s[23], w.byteOffset+4*i, length, op === 4, s[FAR]))
-                    {
-                        throw new Error('invalid buffer update ' + s[23]);
-                    }
-                    break;
                 case 95: transferBytes(w[i], w[i+1], w[i+2], w[i+3], w[i+4]); break;
                 case 94: compute(w, i, length, mode); break;
                 case 97:
@@ -1911,27 +1886,29 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     offsets[0] = w[i+2];
                     pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
                     last.written && pass.setBindGroup(1, writtenHere);
-                    if (mode)
-                    {
-                        const args = mode >>> 2;
-                        pass.drawIndexed(w[i+4], w[args], w[i+3], w[args+1] | 0);
-                    }
-                    else
-                    {
-                        pass.drawIndexed(w[i+4], 1, w[i+3]);
-                    }
+                    // A count only the device knows is in the arguments (`glsl_keep.rs`).
+                    mode === 1 ? pass.drawIndexedIndirect(storeOf(8210), 16)
+                        : mode ? pass.drawIndexed(w[i+4], w[mode >>> 2], w[i+3],
+                            w[(mode >>> 2)+1] | 0) : pass.drawIndexed(w[i+4], 1, w[i+3]);
                     issued++;
                     break;
                 case 33:
                     offsets[0] = w[i+2];
                     pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
-                    if (last.copyPixels)
+                    last.written && pass.setBindGroup(1, writtenHere);
+                    // What a geometry shader made (`glsl_geometry.rs` Between).
+                    if (last.through)
                     {
-                        pass.setBindGroup(1, pixelCopy.group);
-                        retired.push(pixelCopy.image, pixelCopy.table);
-                        pixelCopy = null;
+                        last.through > 8192 ? pass.drawIndirect(storeOf(8206), 0)
+                            : (pass.setIndexBuffer(storeOf(8198), 'uint32'),
+                            pass.drawIndexedIndirect(storeOf(8197), 0));
+                        break;
                     }
-                    if (last.points)
+                    if (mode === 1)
+                    {
+                        pass.drawIndirect(storeOf(8210), last.points ? 36 : 0);
+                    }
+                    else if (last.points)
                     {
                         pass.draw(6, w[i+4], 0, w[i+3]);
                     }
@@ -2006,6 +1983,13 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 51: selectTarget(w, i, length, mode); break;
                 case 64: resizeChain(imageOf(length), mode); break;
                 case 99: return storeInto(length, mode);
+                // What the tessellator was asked for, told as a query is.
+                case 100: {
+                    const readback = gpu.createBuffer({ size: 8, usage: 9 });
+                    commands().copyBufferToBuffer(storeOf(length), 16, readback, 0, 8);
+                    resolves.push({ ids: [mode], readback, count: 1 });
+                    break;
+                }
                 case 63: end('a depth read beside its draws'); z.depthReadOnly = !!length; break;
                 case 53:
                 case 54:
@@ -2043,16 +2027,6 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 case 17: return retained(w, i, length, mode);
                 case 62: leaveIndices(w, i, length, mode); break;
-                case 8: case 9: case 19: case 49: {
-                    const kind = op === 49 ? 3 : op === 19 ? 2 : op - 8;
-                    const taken = wasm.image(s.byteOffset, s[23], w.byteOffset+4*i, kind, bc,
-                        maxTexture);
-                    if (!taken)
-                    {
-                        throw new Error('invalid texture level or unsupported pixel type');
-                    }
-                    break;
-                }
                 case 60: textureView(w, i); break;
                 case 61: snapshotPixels(w, i, mode); break;
                 case 59: {
@@ -2069,33 +2043,6 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 case 41: writeTexture(w, i); break;
                 case 42: copy(w, i, mode, length); break;
-                case 38: {
-                    const address = run.place(length, ROOM);
-                    if (mode)
-                    {
-                        try
-                        {
-                            guest.snapshot(given(w[i+3]), length,
-                                new Uint8Array(run.memory.buffer), address);
-                        }
-                        catch (e){
-                            run.give(address);
-                            throw e;
-                        }
-                    }
-                    return address;
-                }
-                case 39: run.give(length); break;
-                case 46: return reach(s, services.allocate?.(length) ?? 0);
-                case 47: services.free?.(farther(mode, length)); break;
-                case 48:
-                    seen((mode >>> 0) + length);
-                    guest.setBytes(farther(w[i+1], w[i]), heap, mode >>> 0, length);
-                    break;
-                case 43:
-                    seen((mode >>> 0) + length);
-                    guest.snapshot(farther(w[i+1], w[i]), length, heap, mode >>> 0);
-                    break;
                 case 11:
                     flush(true, !!mode);
                     if (mode)

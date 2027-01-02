@@ -136,6 +136,11 @@ for (const keepsBound of [true, false])
                     assert.deepEqual(plain(seen[field]), plain(wanted[field]),
                         `seed ${seed} ${field}`);
                 }
+                const { stages, renderTargets, depthStencilView, topology, viewports } = wanted;
+                assert.deepEqual(plain({ ...state.counted() }), plain({ topology,
+                    shades: stages.vs.shader !== null, colours: stages.ps.shader !== null,
+                    viewport: viewports[0], target: renderTargets.find(Boolean)
+                        ?? depthStencilView }), `seed ${seed}, what a draw is counted by`);
             }
         }
     });

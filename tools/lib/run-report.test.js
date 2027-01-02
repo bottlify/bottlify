@@ -82,11 +82,18 @@ test('how long woken threads stood is told by where they ran, what is not measur
 test('what opening an executor cost a frame is read beside the frames before it', ()=>{
     const frames = [[1000, 90], [16_000, 12], [19_990, 30], [20_100, 41], [25_000, 20],
         [25_400, 70]].map(([startedAt, ms])=>({ startedAt, ms }));
-    assert.deepEqual(describeOpenings([{ index: 1, asked: 20_000, open: 20_250 }], frames), [
-        'executor 1 asked for at 20.0 s, open 250 ms later: longest frame 41.0 ms from then to'
-            + ' 5 s after, 30.0 ms in the 5 s before']);
-    assert.match(describeOpenings([{ index: 1, asked: 500, open: 600 }], [])[0],
-        /longest frame not measured from .*, not measured in/);
+    frames.push({ startedAt: 31_000, ms: 150 }, { startedAt: 40_000, ms: 260 });
+    assert.deepEqual(describeOpenings([{ index: 1, asked: 20_000, open: 20_250, ready: 20_900,
+        listed: 3000, taken: 2990, made: 2048 }], frames), [
+        'executor 1 asked for at 20.0 s, open 250 ms later, to threads 650 ms after, with 2990 of'
+            + ' 3000 regions, 2 KB of them made anew',
+        '  longest frame 70.0 ms from the asking to 10 s after that, 30.0 ms in the 10 s before',
+        '  in the minute after: 2 past 100 ms, 1 past 200 ms;'
+            + ' in the minute before: 0 past 100 ms, 0 past 200 ms']);
+    const unseen = describeOpenings([{ index: 1, asked: 500, open: 600 }], []);
+    assert.match(unseen[0], /to threads 0 ms after, with no code taken ahead$/);
+    assert.match(unseen[1], /longest frame not measured from .*, not measured in/);
+    assert.match(unseen[2], /after: not measured; .*before: not measured$/);
     assert.deepEqual(describeOpenings([], frames), []);
 });
 
@@ -507,8 +514,9 @@ test('the module lives line says what is alive past what is held, and an engine 
         + ' this executor made 60.0 MB in 700 modules and holds 1.0 MB; its regions left:'
         + ' cold 30, moved 2');
     assert.equal(describeCodeRoom({}), 'room for code: not measured');
-    assert.equal(describeRounds({ turnsInWasm: 20, rounds: { slices: 5, calls: 9, stretches: 11,
-        host: 2, asked: { 'x87 top': 1, budget: 4 } } }), 'rounds of 5 slices: in wasm 20 regions'
+    assert.equal(describeRounds({ turnsInWasm: 20, rounds: { slices: 5, whole: 3, calls: 9,
+        stretches: 11, host: 2, asked: { 'x87 top': 1, budget: 4 } } }),
+    'rounds of 5 slices, 3 of them whole in wasm: in wasm 20 regions'
         + ' and 11 stretches interpreted, by 9 calls; the host\'s 2; asked for: budget 4,'
         + ' x87 top 1');
     assert.equal(describeRounds({}), 'rounds of the slices: not measured');

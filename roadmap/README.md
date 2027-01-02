@@ -27,6 +27,12 @@
   executor, with no JavaScript between: who calls whom, what still goes out, whose files (a plan).
 - **[`calls-in-rust.md`](calls-in-rust.md):** the table of calls an executor answers by itself with no wait for the process: its
   rows, its rules, a thread's sleep where it stands, and which calls come first (agreed, no code).
+- **[`d3d10-recorded-in-rust.md`](d3d10-recorded-in-rust.md):** the program's side of Direct3D 10 and 11: what the crates cost
+  as they are, and the pieces it goes in.
+- **[`directdraw-rust.md`](directdraw-rust.md):** DirectDraw by the crate that is there: what it has, how fast it blits, and
+  what it waits for before it is joined.
+- **[`sound-effects-in-rust.md`](sound-effects-in-rust.md):** DirectSound's 3D voices and standard effects by the crates
+  that are there: who owns what, and what each has not.
 - **[`files-in-rust.md`](files-in-rust.md):** how the files written in Rust are joined: who owns what, what the guest reads
   by itself, what is missing first, and the parts, the path and whether a file is there being the first (a plan).
 - **[`scheduler-in-rust.md`](scheduler-in-rust.md):** the scheduler and the waits in Rust: what lies in words, what stays in

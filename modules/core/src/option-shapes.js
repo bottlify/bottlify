@@ -39,6 +39,7 @@ const SHAPE = {
     nap: 'function',
     memoryHolder: 'number',
     heapSize: 'number',
+    heapBase: '"away"|number',
     traceStrings: 'boolean',
     unattended: ['boolean|object', {
         answer: 'function',
@@ -102,6 +103,7 @@ const SHAPE = {
         executorNeed: 'object',
         executorsAfterMs: 'number',
         fillerBeside: 'boolean',
+        takeCode: 'boolean',
         posts: 'boolean',
         stretch: 'boolean',
         outlived: ['object', {
@@ -161,7 +163,8 @@ const SHAPE = {
         presenter: '*',
         compressedTextures: 'boolean',
         maxFrameLatency: 'number',
-        rust: '"direct3d"|"direct3d10"|"direct3d10-census"|"direct3d9"|"glsl"|"opengl"|boolean',
+        rust: '"direct3d"|"direct3d10"|"direct3d10-census"|"direct3d9"|"opengl"'
+            + '|"opengl-whole"|boolean',
         videoMemory: 'number',
         guestCode: 'boolean',
         guestTraps: 'array',

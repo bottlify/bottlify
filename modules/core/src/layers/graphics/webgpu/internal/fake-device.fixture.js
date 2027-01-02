@@ -1102,8 +1102,13 @@ export function createFakeDevice(options = {}){
             };
             /** @param {any} buffer @param {number} offset */
             pass.dispatchWorkgroupsIndirect = (buffer, offset)=>{
+                if (!(buffer?.usage & 0x100))
+                {
+                    refuse('dispatchWorkgroupsIndirect: the buffer has no INDIRECT usage');
+                }
                 calls.push({ op: 'dispatchWorkgroups', encoder, pipeline, group,
-                    groups: [...groups], indirect: { buffer, offset } });
+                    groups: [...groups], bound: [...ranges], grid: [],
+                    indirect: { buffer, offset } });
             };
             pass.end = ()=>{};
             return pass;
@@ -1126,6 +1131,18 @@ export function createFakeDevice(options = {}){
             });
             calls.push({ op: 'copyBufferToBuffer', encoder, source, sourceOffset,
                 destination, destinationOffset, size });
+        };
+        /** @param {any} buffer @param {number} offset @param {number} size */
+        encoder.clearBuffer = (buffer, offset = 0, size = buffer.size - offset)=>{
+            closed('clearBuffer');
+            hold(mappedRefusal(buffer, 'clearBuffer'));
+            if (offset % 4 !== 0 || size % 4 !== 0 || offset + size > buffer.size)
+            {
+                refuse(`clearBuffer: ${size} bytes at ${offset} of ${buffer.size}`);
+            }
+            encoder.named.push(['clearBuffer', buffer]);
+            deferred.push(()=>void (empty || buffer.bytes.fill(0, offset, offset + size)));
+            calls.push({ op: 'clearBuffer', encoder, buffer, offset, size });
         };
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyTextureToBuffer = (from, to, extent)=>{
@@ -1219,10 +1236,17 @@ export function createFakeDevice(options = {}){
         // A part asked for is that part alone, as a device gives it; only one read is ever a part.
         buffer.getMappedRange = (/** @type {number} */ from = 0, /** @type {number} */ bytes = 0)=>
             (bytes === 0 ? buffer.bytes.buffer : buffer.bytes.buffer.slice(from, from + bytes));
+        // A range handed out is detached, as a browser does: its memory goes at once or on to what
+        // the buffer keeps. Only let go of, it would wait for a collection no browser needs.
+        const detach = (/** @type {boolean} */ keeps)=>{
+            const bytes = buffer.bytes?.buffer.transfer(keeps ? undefined : 0);
+            buffer.bytes = keeps && bytes ? new Uint8Array(bytes) : null;
+        };
         let initial = descriptor.mappedAtCreation;
         buffer.mapped = Boolean(initial);
         buffer.unmap = ()=>{
             buffer.mapped = false;
+            detach(!empty || mappable);
             if (initial)
             {
                 initial = false;
@@ -1233,16 +1257,17 @@ export function createFakeDevice(options = {}){
                     // Initial staging bytes stay unchanged until submission.
                     calls.push({ op: 'unmap', buffer, size: descriptor.size, bytes: buffer.bytes });
                 }
-                if (empty && !mappable)
-                {
-                    buffer.bytes = null;
-                }
             }
         };
         // A destroyed buffer's memory goes at once, as a device's does.
         buffer.destroy = ()=>{
             calls.push({ op: 'destroy', buffer });
             buffer.destroyed = true;
+            // Bytes the log was told of stay readable there.
+            if (quiet || initial)
+            {
+                detach(false);
+            }
             buffer.bytes = null;
         };
         calls.push({ op: 'createBuffer', createBuffer: buffer, descriptor });

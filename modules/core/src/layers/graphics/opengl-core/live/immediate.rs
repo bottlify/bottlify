@@ -32,7 +32,7 @@ pub(super) unsafe fn begin(s: &mut State, mode: u32) -> bool {
     if mode > 9 {
         return fail(s, 0x500);
     }
-    if !buffer::feedback_accepts(s, mode) { return fail(s, 0x502); }
+    if !takes(s, mode) { return fail(s, 0x502); }
     open(s, mode);
     true
 }
@@ -100,6 +100,11 @@ unsafe fn snapshot(s: &mut State, write: impl FnOnce(&mut [u32])) -> bool {
     if s[ACTIVE] == 0 {
         return true;
     }
+    if encoder::modelled(s) {
+        // Only whether there was one is asked, by `end`.
+        s[END] = s[START] + stride(s);
+        return true;
+    }
     let Some((_, address)) = space(s, stride(s)) else {
         // One primitive of more than there is room for is drawn without the rest.
         fail(s, 0x505);
@@ -162,8 +167,12 @@ pub(super) unsafe fn assembled(s: &mut State, mode: u32, packet: &[u32]) -> bool
     let row = mask.count_ones() as usize * 4;
     let data = &packet[65..];
     if mask & 1 == 0 || mask >> 16 != 0 || data.len() % row != 0 { return false; }
-    if s[ACTIVE] != 0 || !buffer::feedback_accepts(s, mode) { return fail(s, 0x502); }
+    if s[ACTIVE] != 0 || !takes(s, mode) { return fail(s, 0x502); }
     open(s, mode);
+    if encoder::modelled(s) {
+        s[END] += stride(s);
+        return end(s);
+    }
     let step = stride(s);
     let count = (data.len() / row) as u32;
     let Some((_, address)) = count.checked_mul(step).and_then(|bytes| space(s, bytes)) else {
@@ -205,7 +214,7 @@ pub(super) unsafe fn end(s: &mut State) -> bool {
     let ok = if count == 0 {
         true
     } else {
-        publish(s, s[END]);
+        if !encoder::modelled(s) { publish(s, s[END]); }
         arrays(s, mode, 0, count)
     };
     s[ACTIVE] = 0;
@@ -241,14 +250,15 @@ pub(super) unsafe fn sequence(
     count: u32,
     indexed: bool,
 ) -> bool {
-    let Some(n) = expanded(mode, count) else {
+    let Some(n) = glsl::spread(s, mode, count) else {
         return false;
     };
     if n == 0 {
         return true;
     }
     let phase = buffer::feedback_phase(s);
-    if raster::last(s) && phase == buffer::Phase::Both && buffer::feedback_running(s) {
+    let through = glsl::through(s);
+    if !through && raster::last(s) && phase == buffer::Phase::Both && buffer::feedback_running(s) {
         // What is captured is in the order of the primitives, and what is drawn starts each at the
         // vertex that gives its flat values.
         buffer::set_phase(s, buffer::Phase::Captured);
@@ -272,8 +282,13 @@ pub(super) unsafe fn sequence(
     // By default GL chooses the last vertex of each primitive, except a polygon
     // uses its first. WebGPU reads flat attributes from the first vertex.
     // Rotate triangles without changing winding or interpolated attributes.
-    let flat = raster::last(s) && phase != buffer::Phase::Captured;
+    let flat = raster::last(s) && phase != buffer::Phase::Captured && !through;
     match mode {
+        10..=13 if through => {
+            for (k, to) in dest.iter_mut().enumerate() {
+                *to = first + glsl::order(mode, count, k as u32);
+            }
+        }
         1 | 4 => {
             let width = if mode == 1 { 2 } else { 3 };
             for (k, primitive) in dest.chunks_exact_mut(width).enumerate() {

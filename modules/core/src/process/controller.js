@@ -67,7 +67,8 @@ export function processController(deps){
     const {
         allocateFromHeap, blocksSeen, bridge, bundleReads,
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
-        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
+        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld,
+        heapBase, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules,
         nextDeadlineMs, nextTimerDue,
@@ -186,6 +187,8 @@ export function processController(deps){
                     // What the program holds of its RAM. The run's cache, the bundle's
                     // blocks in it, is a kind of the run's account, counted there once.
                     bytesHeld: { guest: guestHeld() },
+                    // Where the program's heap began (`options.heapBase`).
+                    heapBase,
                 },
             }] : []];
         // The buffers of a megabyte or more (`system/buffers.js`), this

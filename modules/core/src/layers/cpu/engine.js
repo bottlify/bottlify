@@ -523,12 +523,21 @@ export function engineContractProblem(engineModule, url){
  */
 
 /**
+ * @typedef {{ at: number, end: number, retired: number, traps: number, halted: boolean }} SliceEnd
+ *     where a slice began and ended, what it ran, its calls of the host and whether it halted
+ * @typedef {{ full: () => boolean,
+ *     take: (tell: (entry: number, ran: number, interpreted: number, took: number) => void)
+ *         => void, note: (began: number, ended: number, ran: number, traps: number,
+ *         halted: boolean) => void, recent: () => SliceEnd[], began: () => number }} SliceEnds
+ */
+
+/**
  * @typedef {{ enter: (label: number, budget: number, index: number) => number, at: number,
- *     rounds: () => number, words: Int32Array, slices: Int32Array }}
- *     RegionTurns  what enters the region at a place in
- *     the functions' table, answering its way out, and where its words lie (`Turn` in cork's
- *     interp-wasm.js); what makes the rounds of a slice, answering a `Round`, and the words the
- *     two tell each other (`Rounds`)
+ *     rounds: () => number, words: Int32Array, slices: Int32Array, ends: SliceEnds,
+ *     calls: { read: () => void, at: number, told: Int32Array } }}
+ *     RegionTurns  what enters the region at a place in the functions' table, answering its way
+ *     out, and where its words lie (`Turn` of interp-wasm.js); what makes a slice's rounds and the
+ *     words told of them (`Rounds`, `Slices`, `SliceEnds`); the calls noted (`call_pairs.rs`)
  */
 
 /**
@@ -560,6 +569,7 @@ export function engineContractProblem(engineModule, url){
  * @property {(read: (address: number) => number, address: number) => any} instructionAt  what the
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not
+ * @property {SliceEnds} sliceEnds  how the last slices ended, whoever ran them
  * @property {() => any} module  its exports, which the runtime's tables are kept by (`mapIn`)
  * @property {(range?: number, interrupt?: number, runsFrom?: number) => RegionTurns | null}
  *     [turnsOf]  turns of translated regions (`wasmRuntime`), null where the module has none;
@@ -1106,10 +1116,12 @@ export function engineContractProblem(engineModule, url){
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
  * @property {() => number} [codeRoom]  The bytes of machine code the engine has room for.
- * @property {{ begin: (body: Uint8Array) => void, kept: () => Uint8Array | null,
+ * @property {{ begin: (body: Uint8Array) => boolean,
+ *     kept: (send: (body: Uint8Array, n: number) => boolean) => void,
  *     heard: (tell: () => void) => void, figures: () => Record<string, number> }} [knownCode]
- *     What the last run translated, to be translated in this one before it is asked for, and what
- *     the next one is to begin with, null where nothing came since (cork's `known-code.js`).
+ *     What the last run translated, piece after piece while one says that another follows, to be
+ *     translated in this one before it is asked for; and the pieces the next one is to begin with,
+ *     none where nothing came since (cork's `known-code.js`).
  * @property {(configure: (...pages: number[]) => void,
  *     tell?: (brief: Record<string, any>) => void) => void} [countInterpreted]  With
  *     `interpretedBy`, what the interpreter runs is counted by why it is not translated, and told
@@ -1117,6 +1129,9 @@ export function engineContractProblem(engineModule, url){
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
  * @property {() => boolean} [awaitsTurn]  Whether something it waits for comes by a turn of this
  *     thread's event loop. Without it every turn may bring something.
+ * @property {() => boolean} [slicesSeen]  Whether somebody looks at each slice as it begins and
+ *     ends: none runs whole in wasm meanwhile.
+ * @property {() => boolean} [readyEnds]  Before a slice whole in wasm: whether it is to be timed.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
  * @property {(took: Float64Array, ran: number, interpreted: number, crossings: number,
@@ -1148,9 +1163,14 @@ export function engineContractProblem(engineModule, url){
  * @property {(kindOf?: import('@bottlify/cellar').Frames['kindOf']) => EngineDiagnostics}
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
+ * @property {() => number} [newCodeBytes]  Bytes made for code that had none before, all told.
+ * @property {() => number[]} [enteredLately]  Each region the program entered lately: its
+ *     address and x87 top, one after the other.
+ * @property {(eip: number, top: number) => boolean | null} [warm]  Asks for a region ahead of
+ *     running it: true once it is here, false where it is not to be had, null till then.
  * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
  *     walk of what it holds, so it may be asked while the program plays.
- * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
+ * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations' | 'heldBytes'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
  *     & { timed: boolean, translateUs: number }} counters
  *     The slice-cheap subset, read by the frame counters every slice: one record the

@@ -25,6 +25,7 @@
  * publishes code for bytes that changed while it was being compiled.
  */
 
+import { enteredLately } from './lately.js';
 import { Exit, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/module.js';
 import { FrameFallback } from '../emit/module-options.js';
 import { RANGE, SHAPE } from '../emit/exit-vectors.js';
@@ -561,8 +562,12 @@ export function createRuntimeBy(emitter, env){
     };
     /** The region a slice's budget ended in: for who times slices (`notePace`), and counted. */
     const noteEnded = ()=>{
-        endedIn = rt.recordOf.get(entries.entryOf(view().getUint32(layout.eip, true),
-            view().getUint8(layout.x87Top))) ?? null;
+        endedAt(entries.entryOf(view().getUint32(layout.eip, true),
+            view().getUint8(layout.x87Top)));
+    };
+    /** @param {number} entry  the region's, none's as no region has it */
+    const endedAt = entry=>{
+        endedIn = rt.recordOf.get(entry) ?? null;
         if (endedIn !== null)
         {
             counts.sliceEnds[rt.mapped || (endedIn.frameFallback ?? 0) & FrameFallback.TABLE
@@ -594,7 +599,20 @@ export function createRuntimeBy(emitter, env){
         words[Rounds.BARE] = 0;
         words[Rounds.SPENT] = 0;
     };
-    join(rt, { foldExits });
+    /** One of a slice whole in wasm, counted as the host counts its own.
+     * @param {number} entry @param {number} ran @param {number} interpreted @param {number} took */
+    const sliceEnded = (entry, ran, interpreted, took)=>{
+        entry >= 0 && endedAt(entry);
+        if (took > 0)
+        {
+            wholeTook[0] = took;
+            rt.regionPace?.slice(entry >= 0 ? endedIn : null, wholeTook, ran, interpreted, 0);
+        }
+        endedIn = null;
+    };
+    const wholeTook = new Float64Array(2);
+    const takeEnds = ()=>turns?.ends.take(sliceEnded);
+    join(rt, { foldExits, takeEnds, callsRead: ()=>turns?.calls ?? null });
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
         pages,
@@ -910,6 +928,34 @@ export function createRuntimeBy(emitter, env){
             }
             return this.entryOf(eip, top);
         },
+        /** Where the program ran lately (`lately.js`). */
+        enteredLately: ()=>enteredLately(rt),
+        /**
+         * Asks for the region at `eip` as for the hottest code, and says how that stands: it is
+         * here, it is not to be had, or it is still asked for (null).
+         *
+         * @param {number} eip @param {number} top @returns {boolean | null}
+         */
+        warm(eip, top){
+            if (entries.entryOf(eip, top) >= 0)
+            {
+                return true;
+            }
+            if (coveredOut(eip, top & 7))
+            {
+                // Formed, and here once its batch is published.
+                rt.refillCredit();
+                return null;
+            }
+            if (!settings.translate || barrenHas(eip, top) || !translatable(eip)
+                || closedIn.has(eip))
+            {
+                return false;
+            }
+            rt.refillCredit();
+            this.noteHot(eip, top, 256);
+            return null;
+        },
         seedRecords,
         attachTranslator,
         translatedHere: rt.translatorDemand,
@@ -1018,11 +1064,22 @@ export function createRuntimeBy(emitter, env){
         workMs: ()=>rt.workMs(),
         /** Whether something it waits for comes by a turn of the event loop (`forming.js`). */
         awaitsTurn: ()=>rt.awaitsTurn(),
+        /** Whether each slice is looked at by who counts or times them. */
+        slicesSeen: ()=>rt.metCode !== null,
+        /** Whether slices whole in wasm are to be timed, what those before told taken where no
+         * more finds room. */
+        readyEnds(){
+            turns?.ends.full() === true && takeEnds();
+            return rt.regionPace?.wanted() === true;
+        },
         slicePaced(){
             rt.metCode?.slice();
             return rt.regionPace?.wanted() === true;
         },
-        paceOver: ()=>rt.regionPace?.over() ?? null,
+        paceOver(){
+            takeEnds();
+            return rt.regionPace?.over() ?? null;
+        },
         notePace(took, ran, interpreted, crossings, inCall){
             rt.regionPace?.slice(endedIn, took, ran, interpreted, crossings, inCall);
             rt.metCode?.passed();
@@ -1049,6 +1106,8 @@ export function createRuntimeBy(emitter, env){
         refusedFirst,
         counters,
         figures,
+        /** Wasm bytes made of code that had none: a relink's and a merge's make old code again. */
+        newCodeBytes: ()=>counts.moduleBytes - counts.relinkBytes,
         diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),
             writeWatch: env.writeWatch?.() }) : diagnostics,
     };

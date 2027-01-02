@@ -6,6 +6,7 @@
 
 //! Bytes of the GPU's on their way back: what a frame copies where it can be read is asked for as
 //! the frame has gone, and given out in the order it was asked in, whenever it comes.
+use crate::held::room;
 use crate::counts::Counted;
 use crate::frame::Frame;
 use crate::staged::Landing;
@@ -22,6 +23,8 @@ pub enum What {
     /// What vertices streamed out are counted by, for a number of the host's.
     Streams(u32),
     Landing(Landing),
+    /// What draws through the tessellator asked for, and the room they had.
+    Divided([u32; 3]),
 }
 
 pub struct Returned {
@@ -97,6 +100,12 @@ impl Returns {
             return None;
         }
         self.all.pop_front()
+    }
+    /// The bytes that come back and those kept for the next, and the buffers they come by.
+    pub fn held(&self) -> (usize, usize) {
+        let of = self.all.iter().map(|one| (room(&one.bytes), one.room))
+            .chain(self.spares.iter().map(|one| (room(&one.2), one.1)));
+        of.fold((0, 0), |all, one| (all.0 + one.0, all.1 + one.1 as usize))
     }
     pub fn spare(&mut self, one: Returned) {
         if one.buffer != NONE {

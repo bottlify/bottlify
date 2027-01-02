@@ -37,6 +37,8 @@ const SOONER = 0.9;
 /** The thread's own clock. */
 const TIMER = { now: ()=>performance.now(),
     after: (/** @type {() => void} */ then, /** @type {number} */ ms)=>void setTimeout(then, ms) };
+/** How often the engine's thread is told what the canvas was given, while frames come. */
+const TOLD_EVERY_MS = 1000;
 /** Frames further apart than this, in milliseconds, are a pause. */
 const SLOWEST_MS = 100;
 
@@ -120,8 +122,28 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     };
     const show = ()=>{
         waiting = 0;
+        soon = false;
         newest.forEach(showOne);
+        const ms = timer.now() - newsAt;
+        stood.ms = Math.max(stood.ms, ms);
+        stood.times += Number(refresh > 0 && ms > 2 * refresh);
+        if (newsAt - toldAt > TOLD_EVERY_MS)
+        {
+            toldAt = newsAt;
+            const { shown = 0, within = 0 } = screen?.figures() ?? {};
+            // cold: once a second
+            tell('given', [{ shown, within, unseen, stoodMs: stood.ms, stoodLong: stood.times,
+                refreshMs: refresh }]);
+        }
     };
+    /** Whether what waits is shown as this task ends. */
+    let soon = false;
+    /** When the first frame not shown yet came, and how long the canvas stood so since one had: the
+     * longest, and how many times past two refreshes. */
+    let newsAt = 0;
+    const stood = { ms: 0, times: 0 };
+    /** When the engine's thread was told of it last. */
+    let toldAt = 0;
     /** The run's frame clock: every frame presented is in it, seen or not.
      * @type {{ tick: (at: number) => void } | null} */
     let frameClock = null;
@@ -151,11 +173,20 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             show();
         }
     };
-    /** Shows what nothing waits before, when it is to be. @param {number} now */
+    /**
+     * Shows what came when it is to be. One that is due takes along whatever waits for its time: a
+     * thread with much to play comes to its timers late, and those after it would wait with it.
+     * @param {number} now
+     */
     const showSoon = now=>{
+        if (soon)
+        {
+            return;
+        }
         if (atOnce(now))
         {
             shownAt = now;
+            soon = true;
             queueMicrotask(show);
         }
         else if (!timed)
@@ -200,8 +231,9 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         const now = timer.now();
         if (waiting === 0)
         {
-            showSoon(now);
+            newsAt = now;
         }
+        showSoon(now);
         apart += (Math.min(now - cameAt, SLOWEST_MS) - apart) / 8;
         cameAt = now;
         let one = newest.get(source);
@@ -422,7 +454,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             ownDevice?.destroy?.();
         },
         showing: ()=>make !== null,
-        figures: ()=>(make && { unseen, lost: lostFrames, ...screen?.figures() }),
+        figures: ()=>(make && { unseen, lost: lostFrames, refresh, stood, ...screen?.figures() }),
         answers: {
             /**
              * Whether this browser gives a worker's canvas a WebGPU context, asked of another

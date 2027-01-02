@@ -8,7 +8,8 @@
  * A triangle of Direct3D 10 drawn by the core in Rust alone (`graphics/d3d10-core/drawing.rs`) on a
  * real device: its shaders from bytecode, its vertices, indices, constants, texture and depth
  * test, and the pixels of the image it shows; the same through a geometry shader, and streamed out
- * and drawn again; and its depth texture read back, a word a texel.
+ * and drawn again; and its depth texture read back, a word a texel. And bytes that are no whole
+ * words, written and copied between buffers; and what compute shaders and clears write.
  *
  *   node tools/gates/d3d10-core-gate.mjs [--headed] [--chrome-flag FLAG]...
  *
@@ -47,6 +48,24 @@ function pageRunner(){
         device.destroy();
         return refused ? { error: refused.message } : { texels, depths: [...depths] };
     };
+    /** What of a fixture comes out otherwise. @param {string} file @param {string} name
+     * @param {...any} args */
+    page.wrongOf = async(file, name, ...args)=>{
+        const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter();
+        if (!adapter)
+        {
+            return { error: 'no adapter' };
+        }
+        const device = await adapter.requestDevice();
+        device.pushErrorScope('validation');
+        const at = '/src/layers/graphics/d3d10-core/';
+        const { [name]: made } = await import(`${at}${file}`);
+        const wrong = await made(await WebAssembly.compile(
+            await (await fetch(`${at}drawing.wasm`)).arrayBuffer()), device, ...args);
+        const refused = await device.popErrorScope();
+        device.destroy();
+        return refused ? { error: refused.message } : { wrong };
+    };
 }
 
 /** DXGI_FORMAT_D24_UNORM_S8_UINT: the near triangle's depth or the clear's, under the stencil.
@@ -72,15 +91,29 @@ export function wrongDepths(depths){
 if (isMain(import.meta.url))
 {
     const ways = /** @type {const} */ (['plain', 'geometry', 'streamed']);
+    const ROUNDS = 40;
+    /** @type {Record<string, string[]>} */
+    const otherwise = {};
     const drawn = await onGatePage([pageRunner], async call=>{
         /** @type {any[]} */
         const all = [];
+        otherwise[`${ROUNDS} rounds of copies`] = sound(await call('wrongOf', 'bytes.fixture.js',
+            'copyBytes', ROUNDS)).wrong;
+        otherwise['compute shaders and clears'] = sound(await call('wrongOf',
+            'computing.fixture.js', 'compute')).wrong;
+        otherwise.patches = sound(await call('wrongOf', 'dividing.fixture.js', 'divide')).wrong;
         for (const way of ways)
         {
             all.push(sound(await call('drawTriangle', SIDE, way)));
         }
         return all;
     });
+    for (const [what, wrong] of Object.entries(otherwise))
+    {
+        console.log(`d3d10 core, ${what}: ${wrong.length === 0 ? 'as asked'
+            : `${wrong.length} differ: ${wrong.slice(0, 3).join('\n')}`}`);
+        process.exitCode ||= wrong.length === 0 ? 0 : 1;
+    }
     drawn.forEach(({ texels, depths }, at)=>{
         const wrong = [...wrongPixels(texels), ...wrongDepths(depths)];
         console.log(wrong.length === 0 ? `d3d10 core, ${ways[at]}: a triangle of ${SIDE} by ${SIDE}`

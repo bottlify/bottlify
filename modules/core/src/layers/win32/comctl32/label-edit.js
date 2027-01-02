@@ -11,9 +11,9 @@
  * leaving it keep the text, Escape drops it.
  */
 
-import { after } from '../common/after.js';
 import { wholeAddress } from '../common/pointers.js';
 import { WM_GETDLGCODE, WM_KEYDOWN, WM_SETTEXT } from '../user32/controls.js';
+import { afterWait } from '../after-wait.js';
 
 /** The most a label is, in characters: MAX_PATH with its terminator. */
 const LABEL_ROOM = 260;
@@ -51,6 +51,7 @@ const LABEL_SUBCLASS = 0x4c45;
  *     Escape are the edit's own and only the focus leaving it ends it.
  */
 export function createLabelEditing(host, tk, subclassing){
+    const after = afterWait(host);
     const { guest } = host;
     /**
      * The edit a control has open.

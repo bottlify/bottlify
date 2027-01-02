@@ -31,6 +31,12 @@ import { sourcesOfRoot } from '../../../tools/lib/wasm-atomics.mjs';
 const SRC = new URL('../src/', import.meta.url);
 /** The modules: the source and the bytes, from `src`, and what the two arrays are called. */
 export const PARTS = Object.freeze({
+    // Keep word offsets distinct and the calls' table out of shared memory.
+    bindings: { source: 'layers/graphics/d3d10/bindings-rust/lib.rs',
+        target: 'layers/graphics/d3d10/bindings-rust/bindings.bytes.js', name: 'BINDINGS',
+        own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    clock: { source: 'layers/kernel/internal/clock-rust/lib.rs',
+        target: 'layers/kernel/internal/clock.bytes.js', name: 'CLOCK' },
     blocks: { source: 'layers/graphics/d3d10/blocks-rust/lib.rs',
         target: 'layers/graphics/d3d10/blocks-rust/blocks.bytes.js', name: 'BLOCKS' },
     tessellator: { source: 'layers/graphics/d3d10/tessellator-rust/lib.rs',
@@ -94,7 +100,7 @@ export const PARTS = Object.freeze({
     // Keep the D3D8 adapter table out of shared memory.
     d3dDevice: { source: 'layers/graphics/d3d-device-rust/lib.rs',
         target: 'layers/graphics/d3d-device-rust/device.bytes.js', name: 'D3D_DEVICE',
-        own: ['-Cjump-tables=no'] },
+        own: ['-Cjump-tables=no', '-C', 'target-feature=+atomics'] },
     mix: { source: 'layers/audio/output/mix-rust/lib.rs',
         target: 'layers/audio/output/mix.bytes.js', name: 'MIX' },
     // The same, which calls a test before every word it shares with the engine.
@@ -116,6 +122,10 @@ export const PARTS = Object.freeze({
     words: { source: 'layers/cpu/internal/words-rust/lib.rs',
         target: 'layers/cpu/internal/words.bytes.js', name: 'WORDS',
         own: ['-C', 'target-feature=+atomics'] },
+    spans: { source: 'system/byte-spans-rust/lib.rs', target: 'system/byte-spans.bytes.js',
+        name: 'SPANS' },
+    writeClock: { source: 'layers/cpu/internal/write-clock-rust/lib.rs',
+        target: 'layers/cpu/internal/write-clock.bytes.js', name: 'WRITE_CLOCK' },
     // Keep word offsets distinct and the palette lookup out of shared memory.
     raster: { source: 'layers/graphics/gdi/raster-rust/lib.rs',
         target: 'layers/graphics/gdi/raster-rust/raster.bytes.js', name: 'RASTER',

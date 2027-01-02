@@ -21,7 +21,9 @@
  */
 
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE, parseDxbc } from './dxbc.js';
-import { MODIFIER, OPCODE, OPERAND, SELECTION } from './sm4.js';
+import {
+    MODIFIER, OPCODE, OPERAND, RESOURCE_DIMENSION, RETURN_TYPE, SELECTION,
+} from './sm4.js';
 
 const COMPONENT_INDEX = { x: 0, y: 1, z: 2, w: 3 };
 
@@ -81,10 +83,10 @@ export const vpc = (index, components)=>register(OPERAND.INPUT_PATCH_CONSTANT, [
 const vOutputControlPointID = components=>
     register(OPERAND.OUTPUT_CONTROL_POINT_ID, [], components);
 /** @param {string} [components] */
-const vForkInstanceID = components=>
+export const vForkInstanceID = components=>
     register(OPERAND.INPUT_FORK_INSTANCE_ID, [], components);
 /** @param {string} [components] */
-const vDomain = components=>register(OPERAND.INPUT_DOMAIN_POINT, [], components);
+export const vDomain = components=>register(OPERAND.INPUT_DOMAIN_POINT, [], components);
 /** @param {string} [components] */
 const vPrim = components=>register(OPERAND.INPUT_PRIMITIVE_ID, [], components);
 /** @param {number} slot @param {number} index @param {string} [components] */
@@ -577,7 +579,7 @@ export const dclThreadGroup = (x, y, z)=>op(OPCODE.DCL_THREAD_GROUP, [], { extra
 // 2 line, 3 triangle cw, 4 triangle ccw), as the token numbers them.
 export const hsDecls = ()=>op(OPCODE.HS_DECLS, []);
 export const hsControlPointPhase = ()=>op(OPCODE.HS_CONTROL_POINT_PHASE, []);
-const hsForkPhase = ()=>op(OPCODE.HS_FORK_PHASE, []);
+export const hsForkPhase = ()=>op(OPCODE.HS_FORK_PHASE, []);
 export const hsJoinPhase = ()=>op(OPCODE.HS_JOIN_PHASE, []);
 /** @param {number} count */
 export const dclInputControlPointCount = count=>
@@ -612,7 +614,7 @@ export const vgs = (vertex, index, components)=>
 export const emit = ()=>op(OPCODE.EMIT, []);
 export const cut = ()=>op(OPCODE.CUT, []);
 /** @param {number} count */
-const dclHsForkPhaseInstanceCount = count=>
+export const dclHsForkPhaseInstanceCount = count=>
     op(OPCODE.DCL_HS_FORK_PHASE_INSTANCE_COUNT, [], { extra: [count] });
 /** @param {number} slot */
 export const dclUavRaw = slot=>op(OPCODE.DCL_UAV_RAW, [u(slot)]);
@@ -881,8 +883,11 @@ export function solidPixelShader(rgba){
 /**
  * A vertex shader that carries a colour beside the position, and a pixel
  * shader that paints it.
+ *
+ * @param {number} [constants]  how many rows of its first constant buffer it declares, the last of
+ *     them added to the colour: a buffer no shader reads is given to no GPU
  */
-export function colouredVertexShader(){
+export function colouredVertexShader(constants = 0){
     return assemble({
         kind: SHADER_KIND.VERTEX,
         inputs: [POSITION_IN, { name: 'COLOR', register: 1 }],
@@ -891,10 +896,35 @@ export function colouredVertexShader(){
             { name: 'COLOR', register: 1 },
         ],
         instructions: [
+            ...constants > 0 ? [dclConstantBuffer(0, constants)] : [],
             dclInput(v(0)),
             dclInput(v(1)),
             dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
             dclOutput(o(1)),
+            mov(o(0), v(0)),
+            constants > 0 ? add(o(1), v(1), cb(0, constants - 1)) : mov(o(1), v(1)),
+            ret(),
+        ],
+    });
+}
+
+/** The same of one that stores a word through the view in slot 1 too, which no renderer draws. */
+export function storingVertexShader(){
+    return assemble({
+        kind: SHADER_KIND.VERTEX,
+        major: 5,
+        inputs: [POSITION_IN, { name: 'COLOR', register: 1 }],
+        outputs: [
+            { name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+            { name: 'COLOR', register: 1 },
+        ],
+        instructions: [
+            dclUavTyped(1, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
+            dclInput(v(0)),
+            dclInput(v(1)),
+            dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
+            dclOutput(o(1)),
+            storeUavTyped(u(1), lu(0, 0, 0, 0), lu(1, 1, 1, 1)),
             mov(o(0), v(0)),
             mov(o(1), v(1)),
             ret(),

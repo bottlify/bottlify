@@ -526,6 +526,24 @@ pub(super) unsafe fn generated(s: &mut State, mode: u32, count: u32) {
     }
 }
 
+/// Whether a query counts primitives.
+pub(super) fn primitives(s: &State) -> bool {
+    s[ACTIVE + 4] | s[ACTIVE + 8] != 0
+}
+
+/// The measurements of those the device will tell what a draw made and kept, 0 for none.
+pub(super) unsafe fn told_later(s: &mut State) -> [u32; 2] {
+    [4, 8].map(|k| {
+        let id = s[ACTIVE + k];
+        if id == 0 { return 0; }
+        let i = live_index(s, id);
+        let q = &mut table(s)[i];
+        if q.pending == UNTOLD { return 0; }
+        q.pending += 1;
+        q.serial
+    })
+}
+
 /// Primitives transform feedback had room for.
 pub(super) unsafe fn written(s: &mut State, primitives: u32) {
     let id = s[ACTIVE + 8];
@@ -557,9 +575,14 @@ pub(super) unsafe fn record(s: &mut State) -> u32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn query_samples(s: &mut State, serial: u32, first: u64, second: u64) {
+    if serial == glsl::ASKED { return glsl::asked(s, first as u32, (first >> 32) as u32); }
     if let Some(i) = table(s).iter().position(|q| q.serial == serial && q.pending > 0 && q.pending != UNTOLD) {
         let q = &mut table(s)[i];
-        q.value += first + second;
+        q.value += match q.target {
+            WRITTEN => first & 0xffff_ffff,
+            GENERATED => first >> 32,
+            _ => first + second,
+        };
         q.pending -= 1;
         if q.pending == 0 && q.ended != 0 {
             finish(s, i);

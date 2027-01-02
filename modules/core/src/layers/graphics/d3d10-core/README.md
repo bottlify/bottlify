@@ -52,9 +52,14 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | File | What it does |
 | --- | --- |
 | `device.rs` | the objects, what is bound, the records, and a draw from the one to the other |
+| `clears.rs` | a clear of what a shader writes through, by the view's format |
 | `copies.rs` | bytes and texels written, copied, and brought back for the program to read |
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
 | `geometry.rs` | the compute passes of a draw through a geometry shader, and what is streamed out |
+| `tessellation.rs` | a draw of patches: the passes of its vertex and hull shaders and of the tessellator (`../shader-core/tessellator.rs`), for a domain or a geometry shader after them |
+| `indirect.rs` | draws and runs by counts a buffer has: known here, or the GPU's alone |
+| `passes.rs` | compute passes, each made once, and how one is run |
+| `held.rs` | the bytes the core holds, by kind, for a report |
 | `kin.rs` | a typeless texture seen in several formats: a texture each, and which has what was last written |
 | `depths.rs` | a program's bytes into a depth texture, drawn into it, and out of one by a compute stage |
 | `objects.rs` | each object read from its description |
@@ -79,19 +84,35 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
 **It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
 or wholly the other way:
 
-- the tessellator, compute, and what writes through views; through a geometry shader a strip of
-  triangles with their neighbours, `DrawAuto`, and a strip too long for the buffers between its
-  passes, each said as lost;
-- a write into a buffer that begins or ends inside a word;
-- an indirect draw, a predicate;
+- a vertex or a geometry shader that writes through views; a texture written in a
+  format a GPU neither stores nor has here as words (B8G8R8A8); through a geometry shader a strip of
+  triangles with their neighbours, `DrawAuto`, an indirect draw of patches, and a strip too long for
+  the buffers between its passes, each said as lost; a predicate, which neither renderer asks: every
+  draw runs, and that is said;
 - a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
   between two textures whose texels are kept in other ways;
 - a typeless texture of many samples, or kept as wider texels, seen in a second format; a volume of
   blocks;
 - a copy between textures of other samples, or between a depth texture and another; of a buffer's
-  constants out of what only the GPU has, and one that begins or ends inside a word;
+  constants out of what only the GPU has;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.
+
+**It answers otherwise than the JavaScript, and right**, so the gates do not hold it to that:
+
+- an append buffer with nothing bound: the JavaScript binds one buffer twice to be written, and the
+  GPU refuses the frame (`writes.itest.js`);
+- a texture slot a compute shader writes with nothing bound: what is written there goes nowhere, where
+  the JavaScript leaves out the whole run;
+- a clear through a view in another format than the texture's own: the JavaScript stores the values as
+  the texture's;
+- an indirect draw through a geometry shader whose count no shader wrote: it is sized by the
+  program's own word, where the JavaScript makes room for 16384 primitives an instance, and by
+  that word again once the program writes over a count it copied there;
+- a resource a draw wrote through a view and the next reads: each has a pass of its own, where the
+  JavaScript has both in one and the GPU refuses it (`writes.itest.js`);
+- a clear that waits, of a texture the vertex shader reads ahead of a geometry shader: it is made
+  first (`drawing-edges.itest.js`).
 
 **A swap chain's back buffers** are textures of the core's like any other. `present` ends the frame and
 hands the host the texture a canvas takes: the back buffer, or one it is copied or drawn into.

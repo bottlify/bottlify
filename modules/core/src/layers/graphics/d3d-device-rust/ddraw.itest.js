@@ -1160,6 +1160,20 @@ function overlapping(p){
     }
     compare(p, b, a, { flags: dd.DDBLT_DDFX, mirror: 4, srcRect: rect(0, 0, 6, 7) }, true);
     compare(p, a, b, { flags: 0, fast: true, srcRect: rect(1, 1, 6, 7) }, true);
+    // Rows of two strides part as they go down: no one order of them keeps what is read.
+    const apart = p.make({ ...user, surfacePointer: user.surfacePointer + 5, pitch: 76,
+        height: 4 });
+    for (let i = 0; i < 36; i++)
+    {
+        const [dest, src] = [[apart, a], [a, apart], [a, b], [a, a]][i % 4];
+        const width = 3 + pick(6);
+        const height = 2 + pick(3);
+        const [left, top] = [pick(9 - width), pick(src.js.height + 1 - height)];
+        compare(p, dest, src, { flags: 0, fast: true, x: pick(9 - width),
+            y: pick(dest.js.height + 1 - height),
+            srcRect: rect(left, top, left + width, top + height) });
+    }
+    p.drop(apart);
     const negative = { ...user, pitch: -36, surfacePointer: user.surfacePointer + 7 * 36 };
     const replacement = { ...negative, caps: 0, flags: flags & ~dd.DDSD_CAPS };
     p.descriptor(replacement, 7);
@@ -1238,6 +1252,16 @@ function signedPitch(p){
     p.refuse(NEED + 120, ()=>call(119));
     assert.equal(call(), hr);
     assert.deepEqual(before, reverse(oracle));
+    // Moved within itself up, down and aside: which row is read first goes by the stride's sign.
+    for (const [x, y] of [[1, 0], [1, 3], [0, 2], [2, 2], [1, 1]])
+    {
+        const moved = reverse(before);
+        assert.equal(bltFast({ memory: memoryOver(moved), rooms: ROOMS, src: surface, dest: surface,
+            srcRect, x, y, flags: 0 }), 0);
+        assert.equal(w.dd_blt(h, id, id, 7, 1, 0, x, y, ...NONE, ...from, ...NONE, ALL, ALL,
+            ...p.span(WORK)), 0);
+        assert.deepEqual(before, reverse(moved), `to ${x}, ${y}`);
+    }
     assert.equal(p.ref(id, 2), 0);
 }
 

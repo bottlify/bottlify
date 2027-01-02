@@ -14,10 +14,12 @@
  *
  * Both have the same text of a shader (`shader-language/gate.itest.js`): what this finds is in
  * what stands around it - attributes, uniforms, blocks, textures, varyings, state. A program
- * the Rust says it does not draw is counted by its reason and fails no run: the list of the
- * reasons is its `LEFT`, and one that is not there does. Exits 1 on any other difference.
+ * the Rust says it does not draw for what is bound (`BOUND`) is counted and fails no run. Exits 1
+ * on any other difference.
  */
 
+import { SPIRV_FIXTURES, spirvBytes } from
+    '../../modules/core/src/layers/graphics/opengl/spirv-fixtures.js';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { onGatePage, sound } from './gate-page.mjs';
@@ -35,11 +37,6 @@ const CORPUS = new URL('../../modules/core/src/layers/graphics/opengl-core/shade
 const TOLERANCE = 2;
 /** What hangs on the texture bound, not on the program. */
 const BOUND = /a sampler reads a texture of other numbers than its own|its unit has no texture/;
-/** Why the renderer in Rust may say it does not draw a program. */
-const LEFT = [/is a \w+, whose textures are not drawn/, /an image of/,
-    BOUND, /ends where its buffer/,
-    /reads \d+ textures, more than/];
-
 const PLAIN_VERTEX = `#version 120
 void main() {
     gl_Position = gl_Vertex;
@@ -200,6 +197,50 @@ function storeCases(){
     }));
 }
 
+/** Uniform blocks past what one binding holds: the first where the window is, the last of it
+ * read. Held to what they say: the JavaScript binds them all as one. @returns {Case[]} */
+function blockCases(){
+    const row = 'int(gl_FragCoord.x) + int(gl_FragCoord.y) * 16';
+    const shown = (/** @type {number} */ at)=>[0, 1, 2, 3].map(k=>((at * 4 + k) * 7 & 255));
+    return [3, 4, 7].map(count=>({ name: `${count} uniform blocks of 16 KB`, seed: 5, blocks: count,
+        vertex: `#version 140\n#extension GL_ARB_compatibility : enable
+            layout(std140) uniform Own0 { uvec4 v[1024]; } own0; flat out uvec4 first;
+            void main() { gl_Position = gl_Vertex; first = own0.v[1023]; }`,
+        expected: Array.from({ length: 256 }, (_, k)=>shown(k + 768)
+            .map((v, n)=>(n ? v : (v + count - 1) & 255))).flat(),
+        fragment: `#version 140\n#extension GL_ARB_compatibility : enable
+            flat in uvec4 first; ${Array.from({ length: count }, (_, k)=>
+            `layout(std140) uniform Own${k} { uvec4 v[1024]; } own${k};`).join('\n')}
+            void main() { int at = 768 + ${row}; uvec4 v = own${count - 1}.v[at];
+            if (first != own0.v[1023]) v = uvec4(0u);
+            ${Array.from({ length: count }, (_, k)=>`if (own${k}.v[at].x
+            != (own0.v[at].x + ${k}u) % 256u) v = uvec4(0u);`).join(' ')}
+            gl_FragColor = vec4(v) / 255.0; }` }));
+}
+
+/** Programs of SPIR-V (GL_ARB_gl_spirv), by the modules of the tests. @returns {Case[]} */
+function spirvCases(){
+    const of = (/** @type {string} */ name, /** @type {Record<string, [string, string?]>} */ stages,
+        /** @type {any} */ more = {})=>({ name: `SPIR-V: ${name}`, seed: 5,
+        arrays: { what: 'mode', mode: 4, count: 9 }, ...more,
+        binary: Object.fromEntries(Object.entries(stages).map(([stage, [fixture, entry]])=>
+            [stage, { entry: entry ?? 'main', words: [...new Uint32Array(Uint8Array.from(
+                spirvBytes(SPIRV_FIXTURES[fixture].binary)).buffer)] }])) });
+    /** @type {Record<string, [string, string?]>} */
+    const two = { vertex: ['twoEntries', 'vs'], fragment: ['twoEntries', 'fs'] };
+    return [
+        of('uniforms, a block and a texture', { vertex: ['vertex'], fragment: ['fragment'] }),
+        of('specialized', { vertex: ['vertex'], fragment: ['fragment'] },
+            { constants: [[3, 0x3f000000], [4, 1], [7, 2]] }),
+        of('two entries of a module', two), of('their colour specialized', two,
+            { constants: [[9, 0x3e800000]] }),
+        ...['textures', 'texturesOptimized'].map(fragment=>of(fragment,
+            { vertex: ['texturesVertex'], fragment: [fragment] })),
+        of('a geometry shader between', { vertex: ['texturesVertex'], geometry: ['geometry'],
+            fragment: ['twoEntries', 'fs'] }),
+    ];
+}
+
 /** A 1D array's layers and levels. @returns {Case[]} */
 function rowCases(){
     return /** @type {[string, number, string, boolean?, boolean?][]} */ ([
@@ -313,6 +354,9 @@ function imageCases(){
     const byPlace = (x, y)=>[x * 255 / 16, y * 255 / 16, 63.75, 255];
     /** @type {Shown} */
     const inAll = x=>[191.25, x * 255 / 16, 127.5, 255];
+    const row = 'vec4(0.75, float(at.x) / 16.0, 0.5, 1.0)';
+    /** @type {Shown} */
+    const line = x=>[191.25, x * 255 / 16, 127.5, 255];
     /** What the texture was given. @type {Shown} */
     const given = (x, y)=>[0, 1, 2, 3].map(k=>((y * 16 + x) * 4 + k) * 7 % 120);
     const plain = 'rgba8) writeonly uniform image2D', internal = 0x8058;
@@ -347,6 +391,21 @@ function imageCases(){
             { internal, depth: 4, layer: 2, layered: true }, inAll],
         ['a volume', 'rgba8) writeonly uniform image3D', all,
             { internal, depth: 4, solid: true, layer: 2, layered: true }, inAll],
+        ['a line', 'rgba8) writeonly uniform image1D', `imageStore(own, at.x, ${row});`,
+            { internal, line: true }, line],
+        ['a level of a line', 'rgba8) writeonly uniform image1D', `imageStore(own, at.x, ${row});`,
+            { internal, line: true, level: 1 }, line],
+        ['a line, read', 'rgba8) readonly uniform image1D',
+            'gl_FragColor = imageLoad(own, at.x).bgra + vec4(imageSize(own) / 64.0, 0, 0, 0);',
+            { internal, line: true, hidden: true }, x=>{
+                const [r, g, b, a] = given(x, 0);
+                return [b + 63.75, g, r, a];
+            }],
+        ['every row', 'rgba8) writeonly uniform image1DArray',
+            `imageStore(own, ivec2(at.x, 2), ${row});`,
+            { internal, line: true, depth: 4, layer: 2, layered: true }, line],
+        ['a row of several', 'rgba8) writeonly uniform image1D', `imageStore(own, at.x, ${row});`,
+            { internal, line: true, depth: 4, layer: 3 }, line],
         ['its size', plain,
             'gl_FragColor = vec4(vec2(imageSize(own)) / 64.0, at.x / 16, 1.0);',
             { internal, hidden: true }, ()=>[63.75, 63.75, 0, 255]],
@@ -416,8 +475,16 @@ function computeCases(){
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
  *     made?: boolean, tall?: number },
- *     compute?: string, written?: boolean, expected?: number[], listed?: boolean,
- *     arrays?: { what: string, divided?: number, restarts?: boolean },
+ *     control?: string, evaluation?: string,
+ *     patches?: { takes: number, culled?: boolean,
+ *         outer?: number[], inner?: number[] },
+ *     viewports?: { boxes?: boolean, ranges?: boolean }, layers?: 'array' | 'cube',
+ *     blocks?: number, binary?: Record<string, { entry: string, words: number[] }>,
+ *     constants?: [number, number][], direct?: string, primitives?: string | null,
+ *     compute?: string, geometry?: string, byList?: boolean,
+ *     written?: boolean, expected?: number[], listed?: boolean,
+ *     arrays?: { what: string, divided?: number, restarts?: boolean, mode?: number,
+ *         count?: number, last?: boolean },
  *     image?: import('./gl-language-draw.mjs').ImageCase,
  *     depths?: { sampler: number, target: number, layers: number } }} Case */
 
@@ -574,6 +641,232 @@ function listCases(){
             fragment: 'varying vec4 seen; void main() { gl_FragColor = seen; }' }];
 }
 
+/**
+ * Draws through a geometry shader: what it takes, what it makes and what it reads; and values flat
+ * by the last vertex without one.
+ *
+ * @returns {Case[]}
+ */
+function geometryCases(){
+    const head = '#version 400 compatibility\n';
+    const fan = `for (int k = 0; k < gl_in.length(); k++) { vec4 at = gl_in[k].gl_Position;
+        seen = tint[k]; gl_Position = at; EmitVertex();
+        gl_Position = at + vec4(0.3, 0.05 * float(k + 1), 0.0, 0.0); EmitVertex();
+        gl_Position = at + vec4(0.1, 0.35, 0.0, 0.0); EmitVertex(); EndPrimitive(); }`;
+    const own = (/** @type {string} */ name, /** @type {any} */ arrays,
+        { input = 'triangles', output = 'triangle_strip, max_vertices = 18', body = fan,
+            declared = '', flat = '', runs = '', fragment = 'gl_FragColor = seen;' } = {})=>({
+        name: `through geometry: ${name}`, seed: 5, arrays: { what: 'mode', ...arrays },
+        vertex: `${head}layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
+            out vec4 tint; void main() { gl_Position = vec4(place * 0.8 + vec2(
+            float(gl_InstanceID) * 0.2, 0.0), 0.0, 1.0); tint = tinted; }`,
+        geometry: `${head}layout(${input}${runs}) in; layout(${output}) out; in vec4 tint[];
+            ${flat} out vec4 seen; ${declared} void main() { ${body} }`,
+        fragment: `${head}${flat} in vec4 seen; ${declared.includes('uniform') ? declared : ''}
+            void main() { ${fragment} }` });
+    const whole = (/** @type {number} */ n)=>`for (int k = 0; k < ${n}; k++) { seen = tint[k];
+        gl_Position = gl_in[k].gl_Position; EmitVertex(); }`;
+    // Each vertex beside a primitive, as a triangle of its own in its place.
+    const beside = `for (int k = 0; k < gl_in.length(); k++) { vec4 at = gl_in[k].gl_Position;
+        seen = vec4(float(k) / 6.0, tint[k].gb, 1.0);
+        gl_Position = at; EmitVertex(); gl_Position = at + vec4(0.25, 0.0, 0.0, 0.0);
+        EmitVertex(); gl_Position = at + vec4(0.0, 0.25, 0.0, 0.0); EmitVertex();
+        EndPrimitive(); }`;
+    // The same with no geometry shader between: values flat by the last vertex, as GL has it.
+    const plain = (/** @type {number} */ mode, /** @type {number} */ count)=>({
+        name: `flat values of the last vertex of mode ${mode}`, seed: 5,
+        arrays: { what: 'mode', mode, count, last: true },
+        vertex: `${head}layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
+            flat out vec4 seen; void main() { gl_Position = vec4(place, 0.0, 1.0);
+            seen = tinted; }`,
+        fragment: `${head}flat in vec4 seen; void main() { gl_FragColor = seen; }` });
+    const lines = { input: 'lines' }, points = { input: 'points' };
+    const newer = (/** @type {any} */ one)=>({ ...one, ...Object.fromEntries(['vertex',
+        'geometry', 'fragment'].map(stage=>[stage, one[stage].replace('400', '430')])) });
+    // Three of each triangle, each where `goes` says: there is a viewport for every sixteen.
+    const sent = (/** @type {string} */ name, /** @type {string} */ goes, /** @type {any} */ more,
+        fragment = 'gl_FragColor = seen;', arrays = {})=>newer({
+        ...own(name, arrays, { output: 'triangle_strip, max_vertices = 9', fragment,
+            body: `for (int n = 0; n < 3; n++) { for (int k = 0; k < 3; k++) {
+                seen = tint[k].gbra; gl_Position = gl_in[k].gl_Position * vec4(1.4, 1.4, 1.0, 1.0)
+                    + vec4(0.1 * float(n), 0.0, 0.3 * float(n), 0.0);
+                ${goes} EmitVertex(); } EndPrimitive(); }` }), ...more });
+    const view = 'gl_ViewportIndex = (n * 5 + gl_PrimitiveIDIn) & 15;';
+    const layer = 'gl_Layer = (n + gl_PrimitiveIDIn) & 3;';
+    // To the renderer's own fragments, as from a vertex shader with none after it.
+    const alone = (/** @type {string} */ name, /** @type {string} */ body)=>({
+        ...own(name, {}, { body: fan.replaceAll('seen = tint[k];', body) }), fragment: null,
+        // The JavaScript draws none such: it is given the fragment shader that would do the same.
+        direct: `${head}void main() { gl_FragColor = gl_Color; }` });
+    return [
+        alone('with no fragment shader', 'gl_FrontColor = tint[k].brga;'),
+        alone('with no fragment shader, textured', `gl_FrontColor = vec4(tint[k].rgb, 1.0);
+            gl_FrontSecondaryColor = vec4(0.5); gl_FogFragCoord = tint[k].x;
+            for (int n = 0; n < 8; n++) { gl_TexCoord[n] = vec4(tint[k].gr, 0.0, 1.0); }`),
+        sent('by viewports', view, { viewports: {} }),
+        sent('by viewports, each with its scissor', view, { viewports: { boxes: true } }),
+        sent('by viewports, each with its depth range', view, { viewports: { ranges: true } }),
+        sent('by viewports, as they are at first', view, {}),
+        sent('by viewports, told the fragments', view, { viewports: {} },
+            'gl_FragColor = vec4(float(gl_ViewportIndex) / 15.0, seen.gb, 1.0);'),
+        sent('by layers', layer, { layers: 'array' }), sent('by faces', layer, { layers: 'cube' }),
+        sent('by layers of instances', layer, { layers: 'array' }, undefined,
+            { what: 'instances of a mode', count: 6 }),
+        sent('by layers and viewports', `${view} ${layer}`,
+            { layers: 'array', viewports: { boxes: true } }),
+        sent('by layers, told the fragments', layer, { layers: 'array' },
+            'gl_FragColor = vec4(float(gl_Layer) / 3.0, seen.gb, 1.0);'),
+        sent('by layers of a target of none', layer, {}),
+        sent('into layers, none chosen', '', { layers: 'array' }),
+        plain(4, 9), plain(5, 6), plain(6, 6), plain(1, 8), plain(3, 6),
+        own('triangles', {}),
+        ...['mode', 'a mode by indices', 'instances of a mode'].map(what=>({
+            ...own(`a list of ${what}`, { what, mode: 5, count: 4 }), byList: true })),
+        own('triangles as they are', {}, { output: 'triangle_strip, max_vertices = 3',
+            body: whole(3) }),
+        own('a strip', { mode: 5, count: 7 }), own('a fan', { mode: 6, count: 7 }),
+        own('lines', { mode: 1, count: 8 }, lines), own('a line strip', { mode: 3 }, lines),
+        own('a line loop', { mode: 2, count: 5 }, lines), own('points', { mode: 0 }, points),
+        own('lines with adjacency', { mode: 10, count: 9 },
+            { input: 'lines_adjacency', body: beside }),
+        own('a line strip with adjacency', { mode: 11, count: 7 },
+            { input: 'lines_adjacency', body: beside }),
+        own('triangles with adjacency', { mode: 12, count: 13 },
+            { input: 'triangles_adjacency', body: beside }),
+        ...[6, 8, 10, 13].map(count=>own(`a strip of ${count} with adjacency`, { mode: 13, count },
+            { input: 'triangles_adjacency', body: beside })),
+        own('indices', { what: 'a mode by indices', mode: 5, count: 4 }),
+        own('indices restarted', { what: 'a mode by indices', mode: 5, count: 10,
+            restarts: true }),
+        own('instances', { what: 'instances of a mode', count: 6 }),
+        own('lines made', {}, { output: 'line_strip, max_vertices = 4',
+            body: `${whole(3)} seen = tint[0]; gl_Position = gl_in[0].gl_Position;
+                EmitVertex();` }),
+        own('points made', {}, { output: 'points, max_vertices = 3', body: whole(3) }),
+        own('a long strip', { mode: 0, count: 2 }, { ...points,
+            output: 'triangle_strip, max_vertices = 40',
+            body: `for (int k = 0; k < 40; k++) { seen = vec4(float(k) / 40.0, tint[0].g,
+                float(k & 1), 1.0); gl_Position = vec4(float(k) / 20.0 - 1.0,
+                float(k & 1) * 0.5 - 0.5 + float(gl_PrimitiveIDIn) * 0.6, 0.0, 1.0);
+                EmitVertex(); }` }),
+        ...[false, true].map(last=>own(`flat values of the ${last ? 'last' : 'first'} vertex`,
+            { last }, { flat: 'flat', output: 'triangle_strip, max_vertices = 4',
+                body: `${whole(3)} seen = vec4(0.0, 1.0, 1.0, 1.0);
+                    gl_Position = vec4(0.9, 0.9, 0.0, 1.0); EmitVertex();` })),
+        own('some primitives dropped', { count: 18 }, { body: `if ((gl_PrimitiveIDIn & 1) == 0)
+            { ${fan} }` }),
+        own('more emitted than may be', {}, { output: 'triangle_strip, max_vertices = 5' }),
+        own('run more than once', {}, { runs: ', invocations = 3',
+            body: `for (int k = 0; k < 3; k++) { seen = tint[k] * (1.0 - float(gl_InvocationID)
+                * 0.3); gl_Position = gl_in[k].gl_Position + vec4(float(gl_InvocationID) * 0.2,
+                0.0, 0.0, 0.0); EmitVertex(); }` }),
+        own('its number given on', { count: 12 }, { body: `gl_PrimitiveID = gl_PrimitiveIDIn * 3;
+            ${fan.replaceAll('EmitVertex', 'gl_PrimitiveID = gl_PrimitiveIDIn * 3; EmitVertex')}`,
+        fragment: 'gl_FragColor = vec4(float(gl_PrimitiveID) / 12.0, seen.gb, 1.0);' }),
+        own('uniforms of both', {}, { declared: 'uniform vec4 shift; uniform float by[3];',
+            body: fan.replace('vec4 at = ', 'vec4 at = shift * 0.2 * by[k] + '),
+            fragment: 'gl_FragColor = seen + shift * 0.25;' }),
+        own('a texture of both', {}, { declared: 'uniform sampler2D own;',
+            body: fan.replace('tint[k]', 'textureLod(own, at.xy, 0.0)'),
+            fragment: 'gl_FragColor = seen * texture(own, gl_FragCoord.xy / 16.0);' }),
+        { name: 'through geometry: glBegin with what GL gives', seed: 5,
+            vertex: `${head}out vec3 n; void main() { gl_Position = gl_ModelViewProjectionMatrix
+                * gl_Vertex; gl_FrontColor = gl_Color; gl_TexCoord[0] = gl_MultiTexCoord0;
+                n = gl_Normal; }`,
+            geometry: `${head}layout(triangles) in; layout(triangle_strip, max_vertices = 3) out;
+                in vec3 n[]; void main() { for (int k = 0; k < 3; k++) {
+                gl_Position = gl_in[k].gl_Position; gl_FrontColor = gl_in[k].gl_FrontColor;
+                gl_TexCoord[0] = gl_in[k].gl_TexCoord[0] + vec4(n[k], 0.0); EmitVertex(); } }`,
+            fragment: `${head}void main() { gl_FragColor = gl_Color * 0.5
+                + fract(gl_TexCoord[0]) * 0.5; }` },
+    ];
+}
+
+/** Draws of patches: each mode, spacing and order, what the control shader makes, what the
+ * evaluation shader reads, and a geometry shader after. @returns {Case[]} */
+function patchCases(){
+    const head = '#version 400 compatibility\n';
+    const levels = (/** @type {number[]} */ outer, /** @type {number[]} */ inner)=>outer.map((v, k)=>
+        `gl_TessLevelOuter[${k}] = ${v.toFixed(2)};`).concat(inner.map((v, k)=>
+        `gl_TessLevelInner[${k}] = ${v.toFixed(2)};`)).join(' ');
+    const corners = { quads: 'mix(mix(p(0), p(1), at.x), mix(p(3), p(2), at.x), at.y)',
+        triangles: 'p(0) * at.x + p(1) * at.y + p(2) * at.z',
+        isolines: 'mix(mix(p(0), p(1), at.x), mix(p(3), p(2), at.x), at.y + 0.1)' };
+    const own = (/** @type {string} */ name, { mode = 'quads', layout = '', takes = 4,
+        count = 0, outer = [3, 5, 4, 2], inner = [4, 3], control = true, makes = 0,
+        declared = '', made = '', seen = 'vec4(at, 1.0)', read = '', geometry = '', flat = '',
+        arrays = {}, patches = {}, fragment = 'gl_FragColor = seen;',
+        counts = 0 } = {})=>({
+        name: `patches: ${name}`, seed: 5, primitives: counts ? `${counts},0` : null,
+        patches: { takes, ...patches },
+        arrays: { what: 'mode', mode: 14, count: count || takes, ...arrays },
+        vertex: `${head}layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
+            out vec4 tint; void main() { gl_Position = vec4(place * 1.3 + vec2(
+            float(gl_InstanceID) * 0.2, 0.0), 0.0, 1.0); tint = tinted; }`,
+        ...control ? { control: `${head}layout(vertices = ${makes || takes}) out; in vec4 tint[];
+            out vec4 kept[]; ${declared} void main() {
+            gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;
+            kept[gl_InvocationID] = tint[gl_InvocationID];
+            ${levels(outer, inner)} ${made} }` } : {},
+        evaluation: `${head}layout(${mode}${layout}) in; in vec4 ${control ? 'kept' : 'tint'}[];
+            ${read} ${flat} out vec4 ${geometry ? 'passed' : 'seen'};
+            vec4 p(int k) { return gl_in[k].gl_Position; } void main() { vec3 at = gl_TessCoord;
+            gl_Position = ${corners[/** @type {keyof typeof corners} */ (mode)]};
+            ${geometry ? 'passed' : 'seen'} = ${seen}; }`,
+        ...geometry ? { geometry: `${head}${geometry}` } : {},
+        fragment: `${head}${flat} in vec4 seen; void main() { ${fragment} }` });
+    const shrunk = `layout(triangles) in; layout(triangle_strip, max_vertices = 3) out;
+        in vec4 passed[]; out vec4 seen; void main() { vec4 middle = (gl_in[0].gl_Position
+        + gl_in[1].gl_Position + gl_in[2].gl_Position) / 3.0; for (int k = 0; k < 3; k++) {
+        gl_Position = mix(gl_in[k].gl_Position, middle, 0.25); seen = passed[k];
+        EmitVertex(); } }`;
+    return [
+        ...['quads', 'triangles', 'isolines'].flatMap(mode=>['', ', fractional_even_spacing',
+            ', fractional_odd_spacing'].map(layout=>own(`${mode}${layout}`, { mode, layout,
+            takes: mode === 'triangles' ? 3 : 4, outer: [3.4, 5.2, 4.7, 2.3],
+            counts: layout ? 0 : { quads: 28, triangles: 27, isolines: 24 }[mode] ?? 0 }))),
+        own('points', { layout: ', point_mode', counts: 20 }),
+        own('clockwise', { layout: ', cw' }), own('the other way, culled', { layout: ', cw',
+            patches: { culled: true } }),
+        own('culled', { patches: { culled: true } }),
+        own('none of a level 0', { outer: [0, 3, 3, 3] }),
+        own('the most there is', { outer: [64, 64, 64, 64], inner: [64, 64] }),
+        own('with no control shader', { control: false }),
+        own('with no control shader, by levels set', { control: false, mode: 'triangles', takes: 3,
+            patches: { outer: [5, 2, 3, 1], inner: [6, 1] } }),
+        own('several', { mode: 'triangles', takes: 3, count: 12, seen: 'kept[1]' }),
+        own('with a tail', { mode: 'triangles', takes: 3, count: 11, seen: 'kept[2]' }),
+        own('instances', { arrays: { what: 'instances of a mode' } }),
+        own('numbers of a patch of instances', { mode: 'triangles', takes: 3, count: 6,
+            arrays: { what: 'instances of a mode' },
+            seen: 'vec4(float(gl_PrimitiveID) / 4.0, 0.5, float(gl_PatchVerticesIn) / 8.0, 1.0)' }),
+        own('by indices', { arrays: { what: 'a mode by indices' } }),
+        { ...own('by a list', { mode: 'triangles', takes: 3, count: 6 }), byList: true },
+        own('fewer points made than taken', { mode: 'triangles', takes: 5, makes: 3 }),
+        own('numbers of a patch', { mode: 'triangles', takes: 3, count: 12,
+            seen: 'vec4(float(gl_PrimitiveID) / 4.0, float(gl_PatchVerticesIn) / 8.0,'
+                + ' gl_TessLevelOuter[0] / 8.0, gl_TessLevelInner[0] / 8.0)' }),
+        own('levels by the patch', { mode: 'triangles', takes: 3, count: 12,
+            made: 'gl_TessLevelInner[0] = float(gl_PrimitiveID * 2 + 1);', seen: 'fract(vec4('
+                + 'at * 3.0, 1.0))' }),
+        own('values of the patch', { declared: 'patch out vec4 whole; patch out float part[3];',
+            made: `barrier(); whole = kept[0] + kept[(gl_InvocationID + 1) & 3] * 0.5;
+                part[gl_InvocationID % 3] = 0.75;`.replace('kept[(gl_InvocationID + 1) & 3]',
+                    'kept[2]'),
+            read: 'patch in vec4 whole; patch in float part[3];',
+            seen: 'vec4(whole.rgb * part[1], part[0] + part[2])' }),
+        own('uniforms', { declared: 'uniform float finer;', made: `gl_TessLevelInner[0]
+            = 4.0 + finer;`, read: 'uniform vec4 shift; uniform sampler2D own;',
+        seen: 'textureLod(own, at.xy, 0.0) + shift * 0.2' }),
+        { ...own('with no fragment shader', { mode: 'triangles', takes: 3, count: 6,
+            seen: 'kept[0]; gl_FrontColor = vec4(at, 1.0)' }), fragment: null,
+        direct: `${head}void main() { gl_FragColor = gl_Color; }` },
+        own('through geometry', { mode: 'triangles', takes: 3, count: 6, geometry: shrunk }),
+        own('through geometry, with no control shader', { mode: 'triangles', takes: 3,
+            control: false, patches: { outer: [3, 4, 5, 1], inner: [3, 1] }, geometry: shrunk }),
+    ];
+}
+
 /** What transform feedback keeps of a program's vertices, drawn from where it was kept.
  * @returns {Case[]} */
 function capturedCases(){
@@ -589,19 +882,72 @@ function capturedCases(){
                 tint = vec3(float(gl_VertexID & 7) / 7.0, float(gl_InstanceID) / 3.0,
                     abs(place.x) + age * 0.5); }`,
         fragment: '#version 330\nout vec4 c; void main() { c = vec4(1.0); }' });
-    return [own('triangles'), own('points', { mode: 0 }), own('lines', { mode: 1, count: 8 }),
-        own('a line loop', { mode: 2, count: 5 }), own('a line strip', { mode: 3, count: 5 }),
-        own('a strip', { mode: 5, count: 7 }), own('a fan', { mode: 6, count: 7 }),
-        own('a strip flat by its last', { mode: 5, count: 7, last: true }),
-        own('triangles flat by their last', { last: true }),
-        own('a strip by indices', { mode: 5, count: 4, indexed: true }),
-        own('instances', { times: 3, count: 6 }),
-        own('words skipped', { names: ['gl_Position', 'gl_SkipComponents2', 'tint'], stride: 36 }),
-        own('whole numbers beside them', { names: ['gl_Position', 'whole', 'tint'], stride: 36 }),
-        own('buffers apart', { apart: true, stride: 16 }),
-        own('more than there is room for', { room: 28 * 7 }),
-        own('what was captured', { again: true }),
-        { ...own('a texture and the scene'), vertex: `#version 130
+    // What a geometry or an evaluation shader makes, in place of a vertex shader's.
+    const by = (/** @type {string} */ name, /** @type {any} */ more, /** @type {any} */ stages)=>{
+        const one = own(name, { stride: 28, ...more });
+        return { ...one, vertex: one.vertex.replace('330', '400')
+            .replace('out vec3 tint', 'out vec3 given').replace('tint =', 'given ='), ...stages };
+    };
+    const head = '#version 400 compatibility\n';
+    const grown = (/** @type {string} */ input, /** @type {string} */ output, n = 4)=>({
+        geometry: `${head}layout(${input}) in; layout(${output}, max_vertices = ${n}) out;
+            in vec3 given[]; flat out ivec2 whole; out vec3 tint; void main() {
+            for (int k = 0; k < ${n}; k++) { int i = k % gl_in.length(); tint = given[i].bgr;
+                whole = ivec2(k, gl_PrimitiveIDIn); gl_PointSize = 1.0;
+                gl_Position = gl_in[i].gl_Position + vec4(float(k & 1) * 0.3, float(k >> 1) * 0.4,
+                    0.0, 0.0); EmitVertex(); } }` });
+    const strips = grown('triangles', 'triangle_strip');
+    const patched = (/** @type {string} */ mode)=>({ patches: { takes: 3, outer: [2, 3, 2, 1],
+        inner: [2, 1] },
+    evaluation: `${head}layout(${mode}) in; in vec3 given[]; out vec3 tint; void main() {
+        vec3 at = gl_TessCoord; tint = given[0] * at.x + given[1] * at.y + given[2] * at.z;
+        gl_Position = gl_in[0].gl_Position * at.x + gl_in[1].gl_Position * at.y
+            + gl_in[2].gl_Position * at.z; }` });
+    const made = [
+        by('geometry', { made: 4 }, strips), by('geometry, seen', { made: 4, seen: true }, strips),
+        by('geometry by points', { mode: 0, made: 4 }, grown('points', 'triangle_strip')),
+        by('points of geometry', { made: 0 }, grown('triangles', 'points', 3)),
+        by('lines of geometry', { made: 1 }, grown('triangles', 'line_strip', 3)),
+        by('geometry flat by its last', { made: 4, last: true }, strips),
+        by('geometry of instances', { made: 4, times: 3, count: 6 }, strips),
+        by('geometry, more than there is room for', { made: 4, room: 28 * 16 }, strips),
+        by('geometry, words skipped', { made: 4, stride: 36,
+            names: ['gl_Position', 'gl_SkipComponents2', 'tint'] }, strips),
+        by('geometry, whole numbers', { made: 4, stride: 36,
+            names: ['gl_Position', 'whole', 'tint'] }, strips),
+        by('geometry, buffers apart', { made: 4, apart: true, stride: 16 }, strips),
+        by('patches', { made: 4, mode: 14, count: 3 }, patched('triangles')),
+        by('patches, seen', { made: 4, mode: 14, count: 3, seen: true }, patched('triangles')),
+        by('points of patches', { made: 0, mode: 14 }, patched('triangles, point_mode')),
+        by('patches through geometry', { made: 4, mode: 14 }, { ...patched('triangles'), ...strips,
+            evaluation: patched('triangles').evaluation.replace('vec3 tint', 'vec3 given2')
+                .replace('tint =', 'given2 ='),
+            geometry: strips.geometry.replaceAll('given', 'given2') }),
+    ];
+    const counted = [[4, 4], [0, 0], [5, 0], [6, 0], [1, 1], [3, 0]].map(([mode, kind])=>
+        by(`geometry, drawn by its count as mode ${mode}`, { made: kind, recalled: mode },
+            kind === 4 ? strips : grown('triangles', kind ? 'line_strip' : 'points', 3)));
+    return [...made, ...counted, ...[1, 3].map(times=>by(
+        `geometry, drawn through it again by ${times}`,
+        { made: 4, recalled: 4, again: true, times, count: 6, has: times * 12 + 12 }, strips)),
+    // The JavaScript captures no patches: it draws them as what was captured is shown.
+    ...made.filter(one=>one.evaluation && !one.geometry).map(one=>({ ...one,
+        name: `${one.name}, held to them drawn`, direct: one.fragment.replace(
+            'out vec4 c; void main() { c = vec4(1.0); }',
+            'in vec3 tint; out vec4 c; void main() { c = vec4(tint, 1.0); }') })),
+    own('triangles'), own('points', { mode: 0 }), own('lines', { mode: 1, count: 8 }),
+    own('a line loop', { mode: 2, count: 5 }), own('a line strip', { mode: 3, count: 5 }),
+    own('a strip', { mode: 5, count: 7 }), own('a fan', { mode: 6, count: 7 }),
+    own('a strip flat by its last', { mode: 5, count: 7, last: true }),
+    own('triangles flat by their last', { last: true }),
+    own('a strip by indices', { mode: 5, count: 4, indexed: true }),
+    own('instances', { times: 3, count: 6 }),
+    own('words skipped', { names: ['gl_Position', 'gl_SkipComponents2', 'tint'], stride: 36 }),
+    own('whole numbers beside them', { names: ['gl_Position', 'whole', 'tint'], stride: 36 }),
+    own('buffers apart', { apart: true, stride: 16 }),
+    own('more than there is room for', { room: 28 * 7 }),
+    own('what was captured', { again: true }),
+    { ...own('a texture and the scene'), vertex: `#version 130
             in vec2 place; uniform sampler2D seen; out vec3 tint;
             void main() { gl_Position = gl_ModelViewProjectionMatrix * vec4(place, 0.0, 1.0);
                 tint = texture(seen, place + 0.5).rgb; }` }];
@@ -624,7 +970,7 @@ function pageRunner(){
 
 /** What the two did differently, null for nothing. @param {any} js @param {any} rust */
 function difference(js, rust){
-    for (const key of ['linked', 'error'])
+    for (const key of ['linked', 'error', 'primitives'])
     {
         if (js[key] !== rust[key])
         {
@@ -656,10 +1002,12 @@ async function main(){
     };
     const sets = { state: stateCases(),
         formats: [...formatCases(), ...targetCases(), ...sampleCases(),
-            ...storeCases(), ...depthCases(), ...rowCases(), ...imageCases(),
+            ...storeCases(), ...depthCases(), ...rowCases(), ...blockCases(), ...spirvCases(),
+            ...imageCases(),
             // Last: a case may read what the window holds, and the JavaScript draws none of these.
             ...writtenCases(), ...computeCases()],
-        lists: listCases(), captured: capturedCases(),
+        lists: listCases(), captured: capturedCases(), geometry: geometryCases(),
+        patches: patchCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
@@ -671,8 +1019,6 @@ async function main(){
         }
     }
     let failed = 0;
-    /** Programs given to the JavaScript that Rust draws. */
-    let careful = 0;
     await onGatePage([pageRunner], async call=>{
         for (const [set, cases] of Object.entries(sets))
         {
@@ -685,17 +1031,13 @@ async function main(){
                 const some = cases.slice(first, first + 50);
                 const { results } = sound(await call('languageRun', some));
                 some.forEach((c, k)=>{
-                    const [js, rust, left] = c.expected ? [{ linked: true, pixels: c.expected,
+                    const [js, rust] = c.expected ? [{ linked: true, pixels: c.expected,
                         said: [], refused: null, error: 0 }, ...results[k].slice(1)] : results[k];
-                    const lost = rust.said.some((/** @type {string} */ one)=>
-                        LEFT.some(re=>re.test(one) && !BOUND.test(one)));
-                    if (left === null && lost)
+                    // The JavaScript counts nothing of patches: a count is worked out by hand.
+                    if (c.expected || c.evaluation)
                     {
-                        // The choice of who draws would have sent it to Rust (`left-by-rust.js`).
-                        failed++;
-                        console.log(`${c.name}: said to be drawn whole, and lost in Rust`);
+                        js.primitives = c.primitives ?? rust.primitives;
                     }
-                    careful += Number(left !== null && !lost && rust.linked);
                     if (c.awaited)
                     {
                         const sure = js ? !js.refused && js.linked && js.said.length === 0 : true;
@@ -714,8 +1056,7 @@ async function main(){
                         }
                         return;
                     }
-                    const why = rust.said.find((/** @type {string} */ one)=>
-                        LEFT.some(re=>re.test(one)));
+                    const why = rust.said.find((/** @type {string} */ one)=>BOUND.test(one));
                     if (why)
                     {
                         counts.left++;
@@ -768,7 +1109,6 @@ async function main(){
             }
         }
     });
-    console.log(`who draws: ${careful} programs go to the JavaScript that Rust draws too`);
     process.exitCode = failed === 0 ? 0 : 1;
 }
 

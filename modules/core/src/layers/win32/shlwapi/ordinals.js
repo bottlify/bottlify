@@ -279,9 +279,9 @@ export function createOrdinalFunctions(host){
             {
                 return 0;
             }
-            return await scratch(4, async out=>((await kernel32(as, 'DuplicateHandle', [source,
-                handle, target, out, access, 0,
-                options | (access === 0 ? DUPLICATE_SAME_ACCESS : 0)]))
+            return await scratch(guest.pointerSize, async out=>((await kernel32(as,
+                'DuplicateHandle', [source, handle, target, out, access, 0,
+                    options | (access === 0 ? DUPLICATE_SAME_ACCESS : 0)]))
                 ? guest.u32(out) : 0));
         }
         finally

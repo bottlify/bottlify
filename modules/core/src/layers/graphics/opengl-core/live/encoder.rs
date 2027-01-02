@@ -68,6 +68,8 @@ pub struct Encoder {
     bytes: u32,
     submitted: bool,
     batch_indices: bool,
+    // The engine's copy of a context another thread draws: `model.mjs`.
+    models: bool,
     // Bytes only what is not sent holds: of stores written anew, and texels for it.
     waiting: u32,
     // The image `fit_some` looks at next.
@@ -108,6 +110,19 @@ pub unsafe extern "C" fn encoder_init(e: *mut Encoder, batch_indices: bool) {
     (*e).batch_indices = batch_indices;
     (*e).pixels.init();
     (*e).reset();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn attach_model(s: &mut State, e: *mut Encoder) {
+    encoder_init(e, false);
+    (*e).models = true;
+    buffer::attach_buffers(s, e as u32);
+}
+
+/// Whether nothing draws this context here: a draw ends once it is checked, as it has no room
+/// for its vertices, indices and parameters.
+pub(super) fn modelled(s: &State) -> bool {
+    unsafe { (s[buffer::PLAN] as *const Encoder).as_ref().is_some_and(|e| e.models) }
 }
 
 #[no_mangle]
@@ -290,8 +305,10 @@ pub unsafe extern "C" fn encode(
                 e.vertices[k] = v;
             }
         }
-        let group = d[1] & !instances::EXTENDED;
-        let args = if group == d[1] {
+        let group = d[1] & !(instances::EXTENDED | instances::RECALLED);
+        let args = if d[1] & instances::RECALLED != 0 {
+            1
+        } else if group == d[1] {
             0
         } else {
             e.extra[i].as_ptr() as u32
@@ -506,6 +523,26 @@ const DEPTH_TEXELS: u32 = 4;
 const STENCILS: u32 = 5;
 /// And how a colour's are, kept in more than eight bits or fewer channels (`texels.rs`).
 pub(super) const AS_KEPT: u32 = 6;
+
+/// What the program gives a buffer (3 whole, 4 a part) or a level (8 and 9 blocks, 19 and 49 blocks
+/// for a part of one), for the object `UNIT_TEX` names: false where it cannot be taken.
+#[no_mangle]
+pub unsafe extern "C" fn given(s: &mut State, what: u32, words: *const u32, n: usize) -> bool {
+    let id = s[UNIT_TEX] as usize;
+    if s[buffer::PLAN] == 0 { return false; }
+    let kind = match what {
+        3 | 4 => {
+            if what == 4 { buffer::before_update(s, id); }
+            let e = &mut *(s[buffer::PLAN] as *mut Encoder);
+            return buffer::store(e, id, words, n, what == 4, s[FAR]);
+        }
+        19 => 2,
+        49 => 3,
+        _ => what - 8,
+    };
+    if n < if kind == 1 { 8 } else { 9 } { return false; }
+    image(s, id, words, kind, texels::can(texels::BLOCKS), texels::widest())
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn image(
@@ -1325,7 +1362,7 @@ pub unsafe extern "C" fn named_sub_image(
         args[8] = address;
         drain(s);
         s[UNIT_TEX] = id as u32;
-        emit(if compressed { 49 } else { 19 }, args.as_ptr(), 9, 0);
+        if !given(s, if compressed { 49 } else { 19 }, args.as_ptr(), 9) { fail(s, 0x502); return; }
     }
 }
 

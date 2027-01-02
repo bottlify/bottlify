@@ -48,14 +48,19 @@ pub struct Options<'a> {
     pub uniforms: &'a str,
     /// What a uniform block is named by, before its place in the program: an array of vec4u.
     pub blocks: &'a str,
+    /// Whether a uniform block is in a buffer of its own, `far` and its place, and not with those.
+    pub far: &'a dyn Fn(usize) -> bool,
     pub storage: Memory<'a>,
     /// Whether the storage blocks in their buffers, the images and the counters are a second bind
-    /// group, each block said to be only read where it is; else they are as JavaScript's.
+    /// group, each block said to be only read where it is, and an image of one dimension is held a
+    /// texel high; else they are as JavaScript's.
     pub apart: bool,
     /// The swizzle of the texture a sampler reads, of `rgba01`, where it has one.
     pub swizzle: &'a dyn Fn(usize) -> Option<[u8; 4]>,
     /// Of a geometry stage, its pass; else the entry point is the caller's.
     pub geometry: Option<GeometryPass<'a>>,
+    /// Of a tessellation stage, whether it is written as its pass runs it.
+    pub tessellates: bool,
     /// The key of the function a subroutine uniform names, where the program chose.
     pub subroutine: &'a dyn Fn(&str) -> Option<Rc<str>>,
 }
@@ -63,9 +68,10 @@ pub struct Options<'a> {
 impl<'a> Options<'a> {
     /// What reads a word of a uniform block or of a storage one's copy, and what either is named
     /// with.
-    pub(super) fn copied(&self, storage: bool) -> (&'static str, &'a str) {
+    pub(super) fn copied(&self, storage: bool, index: usize) -> (&'static str, &'a str) {
         match self.storage {
             Memory::Copied(name) if storage => ("sbw", name),
+            _ if (self.far)(index) => ("ubw", "far"),
             _ => ("ubw", self.blocks),
         }
     }
@@ -104,6 +110,7 @@ pub struct StageText {
     /// The uniform structure's members, in `code` already where it has any.
     pub plan: Option<Plan>,
     /// The entry point of a stage that is a pass.
+    /// A pass's own, or of an evaluation stage what its entry point does.
     pub entry: Option<String>,
     /// The globals' initializers, which the entry point runs before `main`.
     pub initial: Lines,
@@ -262,7 +269,7 @@ fn lies_whole(ty: &Type) -> bool {
 }
 
 /// A number as the shortest text that reads back as it, in the form WGSL and JavaScript share.
-fn number(value: f64) -> String {
+pub(super) fn number(value: f64) -> String {
     let text = format!("{value:e}");
     let (mantissa, power) = text.split_once('e').unwrap_or((&text, "0"));
     let power: i32 = power.parse().unwrap_or(0);
@@ -768,7 +775,13 @@ impl<'a> Writer<'a> {
     ) -> Written<StageText> {
         let p = self.p;
         let asked = self.options.geometry.as_ref();
-        let entry = asked.map(|asked| self.geometry_pass(asked, &initial));
+        let entry = match stage {
+            Stage::TessControl if self.options.tessellates => Some(self.control_pass(&initial)),
+            Stage::TessEvaluation if self.options.tessellates => {
+                Some(self.evaluation_run(&initial))
+            }
+            _ => asked.map(|asked| self.geometry_pass(asked, &initial)),
+        };
         let mut parts = self.memory()?;
         parts.append(&mut self.declarations);
         let plan = (!self.members.is_empty()).then(|| {
@@ -792,7 +805,7 @@ impl<'a> Writer<'a> {
         self.used.dynamic.sort_unstable();
         let options = self.options;
         parts.extend(self.used.dynamic.iter().map(|&(storage, b)| {
-            let (name, kept) = options.copied(storage);
+            let (name, kept) = options.copied(storage, b);
             format!(
                 "fn {p}{name}{b}(o: u32) -> u32 {{\n    \
                  return {kept}{b}[o >> 4u][(o >> 2u) & 3u];\n}}"
