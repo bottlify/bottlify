@@ -1102,7 +1102,7 @@
    "guest -> host, string": 3,
    "guest -> unverified destination": 4,
    "guest read use": 5,
-   "host -> guest (writeMemory)": 19
+   "host -> guest (writeMemory)": 18
   },
   "src/layers/win32/gdi32/metafiles.js": {
    "block into block (.set)": 6,
@@ -1963,9 +1963,8 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/shell32/extras.js": {
-   "block into block (.set)": 2,
    "guest -> host, string": 4,
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/shell32/functions.js": {
    "guest -> host, string": 1,
@@ -2010,7 +2009,7 @@
   "src/layers/win32/shlwapi/ordinals.js": {
    "block into block (.set)": 1,
    "guest -> host, string": 10,
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/shlwapi/path.js": {
    "host -> guest (writeMemory)": 15
@@ -2040,8 +2039,7 @@
    "block into a JS array (Array.from)": 1
   },
   "src/layers/win32/shlwapi/url.js": {
-   "block into block (.set)": 5,
-   "host -> guest (writeMemory)": 6
+   "host -> guest (writeMemory)": 5
   },
   "src/layers/win32/shlwapi/uskey.js": {
    "guest -> host, string": 2,
