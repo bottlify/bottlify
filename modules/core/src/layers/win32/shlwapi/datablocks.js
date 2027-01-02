@@ -62,8 +62,7 @@ const STREAM_SEEK_CUR = 1;
  * @property {(address: number) => void} [free]
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
- * @property {(steps: Generator<{ entry: number,
- *     args: (number | bigint)[] }, any, number>) => any} [drive]
+ * @property {(steps: Generator<any, any, number>) => any} [drive]
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process: the STATSTG it is given is wider.
  */
 

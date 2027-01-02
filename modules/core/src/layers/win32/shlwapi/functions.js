@@ -173,8 +173,7 @@ const SHLWAPI_VERSION = /** @type {[number, number, number, number]} */ ([6, 0, 
  * @property {(code: number) => void} [setLastError]
  *           For the calls that set one: PathCanonicalize refusing a missing
  *           argument. Absent, the last error is left as it was.
- * @property {(steps: Generator<{ entry: number,
- *     args: (number | bigint)[] }, any, number>) => any} [drive]
+ * @property {(steps: Generator<any, any, number>) => any} [drive]
  *           Runs a handler's calls into the guest: the COM helpers call
  *           methods of the program's own objects. Absent, they answer E_NOTIMPL.
  * @property {(object: any, iid: string) => number} [publish]
