@@ -60,6 +60,22 @@ test('what is not an address says so rather than becoming one', ()=>{
     }
 });
 
+test('inet_addr reads hexadecimal and octal, and stops at a blank after the address', ()=>{
+    for (const [text, host] of /** @type {[string, number][]} */ ([
+        ['1.2.3.0xaA', 0x010203aa], ['1.2.3.010', 0x01020308], ['1.2.3.00', 0x01020300],
+        ['0xa1a2b3b4 ', 0xa1a2b3b4], ['017700000001', 0x7f000001], ['0777', 0x1ff],
+        ['1 2 3 4', 1], ['1.2.3 .4', 0x01020003], ['3.4.5.6  7', 0x03040506], ['1.2\t', 0x01000002],
+        [' ', 0]]))
+    {
+        assert.equal(parseAddress(text), host, JSON.stringify(text));
+    }
+    for (const text of ['1.2.3. 4', ' 3.4.5.6', '\t3.4.5.6', '3. 4.5.6', '.1.2.3', '.', '\t', '  ',
+        '1.1.1.0x', '1.2.3.0a', '1.1.1.0b10', '1234BEEF', '127.127.127.255:123', '::1'])
+    {
+        assert.equal(parseAddress(text), INADDR_NONE, JSON.stringify(text));
+    }
+});
+
 test('an address formats back to what it parsed from', ()=>{
     for (const text of ['0.0.0.0', '127.0.0.1', '192.168.1.255', '255.255.255.255'])
     {

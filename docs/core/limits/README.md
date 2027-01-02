@@ -189,6 +189,10 @@ event, an error. Neither stops the program.
 
 - No raw TCP or UDP. Sockets go through the relay over WebSocket; without `network` only the
   loopback adapter exists.
+- A name resolves to IPv4 addresses alone: of `getaddrinfo` and `GetAddrInfoW`'s hints, those of
+  IPv6 and of the DNS (AI_V4MAPPED, AI_ALL, AI_ADDRCONFIG, AI_DNS_ONLY) are taken and change
+  nothing. A name in letters past ASCII is asked as it is written, not in its DNS form. What a
+  refused address leaves in the output (`inet_pton`, `WSAStringToAddress`) is not Windows'.
 - The relay links tabs in one room and reaches outside hosts only from its server's allow list.
 - crypt32 builds a certificate chain from the certificates it was given and the ROOT store
   (`win32.trustedRoots`); it fetches nothing, so a missing intermediate is a partial chain and
