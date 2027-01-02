@@ -235,6 +235,8 @@ export function engineContractProblem(engineModule, url){
  *     only grow). Default 67108864.
  * @property {boolean} [warmCode]  Code a program comes to a few times a frame is translated, for
  *     the memory it takes. Default true.
+ * @property {number} [knownHeld]  Bytes of the program's code translated from the last run's list
+ *     and held until the program comes to it. Default 1048576.
  * @property {number} [warmWhile]  With `warmCode`: of so many instructions retired one is to be
  *     read again by the interpreter for that; 0: none has to. Default 0.
  * @property {number} [maxRegionBlocks]  Default 128.
