@@ -84,9 +84,19 @@ const found = who=>{
     return pages;
 };
 
+/** Code held on pages, without which an executor is told of no store there.
+ * @param {ReturnType<typeof executor>} who @param {number} first @param {number} last */
+const holds = (who, first, last)=>{
+    for (let page = first; page <= last; page++)
+    {
+        who.hold(page);
+    }
+};
+
 test('each executor finds the pages the others wrote, once however often, and not its own', ()=>{
     const m = memory();
     const [a, b, c] = [0, 1, 2].map(index=>executor(m, index));
+    [a, b, c].forEach(who=>holds(who, 1, 4));
     for (let i = 0; i < 10_000; i++)
     {
         a.mark(1, 1);
@@ -101,12 +111,20 @@ test('each executor finds the pages the others wrote, once however often, and no
     assert.deepEqual(found(c), [1], 'written again since');
     // One that joins later finds only what was written after it.
     const d = executor(m, 3);
+    holds(d, 1, 4);
     assert.deepEqual(found(d), []);
     b.mark(4, 4);
     assert.deepEqual(found(d), [4]);
     assert.deepEqual(a.counts(), { stores: 10_002, marked: 6, looks: 1, pages: 1 },
         'three pages, each new to two');
     assert.deepEqual(c.counts(), { stores: 0, marked: 0, looks: 2, pages: 4 });
+    // A page it holds no code on, or no more, is none of its.
+    c.take(()=>{});
+    a.mark(5, 5);
+    c.release(4);
+    a.mark(4, 4);
+    assert.deepEqual(found(c), []);
+    assert.deepEqual(found(d), [4]);
 });
 
 test('executors marking and looking in any order find what a set of pages each would hold', ()=>{
@@ -116,7 +134,7 @@ test('executors marking and looking in any order find what a set of pages each w
         const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
         const m = memory();
         const all = Array.from({ length: EXECUTORS }, (_, index)=>executor(m, index));
-        const waiting = all.map(()=>new Set());
+        const waiting = all.map(()=>new Set()), held = all.map(()=>new Set());
         const LAST = 2 ** 20 - 1;
         for (let step = 0; step < 4000; step++)
         {
@@ -127,18 +145,32 @@ test('executors marking and looking in any order find what a set of pages each w
                 waiting[who].clear();
                 continue;
             }
+            if (pick(3) === 0)
+            {
+                // Of a word of the marks, or two: most of the stores below fall near some.
+                const from = [0, 32 * pick(2 ** 15), LAST - 69][pick(3)];
+                for (let page = from; page < from + 70 && page <= LAST; page++)
+                {
+                    const on = pick(2) === 1;
+                    on ? all[who].hold(page) : all[who].release(page);
+                    held[who][on ? 'add' : 'delete'](page);
+                }
+                continue;
+            }
             // Close together, at the edges of words and of the block, and now and then long.
             const first = [pick(70), pick(2 ** 20), LAST - pick(70), 32 * pick(2 ** 15)][pick(4)];
             const last = Math.min(LAST, first + (pick(50) === 0 ? pick(5000) : pick(3)));
             all[who].mark(first, last);
             for (let page = first; page <= last; page++)
             {
-                waiting.forEach((pages, reader)=>reader !== who && pages.add(page));
+                waiting.forEach((pages, reader)=>reader !== who && held[reader].has(page)
+                    && pages.add(page));
             }
         }
     }
     const m = memory();
     const [a, b] = [0, 1].map(index=>executor(m, index));
+    holds(b, 0, 2 ** 20 - 1);
     a.mark(0, 2 ** 20 - 1);
     assert.equal(b.take(()=>{}), 2 ** 20, 'the whole block');
 });
@@ -150,6 +182,7 @@ test('threads writing and looking at once: a store marked before a look is seen 
     const [PAGES, WRITERS, ROUNDS] = [96, 3, 300_000];
     const m = memory();
     const reader = executor(m, 0);
+    holds(reader, 0, PAGES - 1);
     const [code, said] = [0, 1].map(()=>new Int32Array(new SharedArrayBuffer(PAGES * 4)));
     // How many writers ended, and whether the reader has met them at work: on a machine with no
     // core to spare they were through before it looked, so they go on until it has.
@@ -346,6 +379,7 @@ test('a store to a page found marked already is seen all the same, however the r
     const ROUNDS = 300_000;
     const m = memory();
     const reader = executor(m, 0);
+    holds(reader, 5, 5);
     /** The code; the round asked for; the round done, each on a line of its own. */
     const words = new Int32Array(new SharedArrayBuffer(192));
     words[32] = -1;
@@ -396,6 +430,65 @@ test('a store to a page found marked already is seen all the same, however the r
     assert.equal(missed, 0, `of ${ROUNDS} rounds`);
 });
 
+test('code held as it is written over: either its bytes are read after the store, or its page is'
+    + ' found written', async()=>{
+    // Round by round the writer stores once and marks, while the reader comes to hold the page and
+    // then reads the bytes, as a region is published.
+    const ROUNDS = 200_000;
+    const m = memory();
+    const reader = executor(m, 0);
+    const words = new Int32Array(new SharedArrayBuffer(192));
+    words[32] = -1;
+    const worker = new Worker(`
+        const { workerData: { m, words, url, ROUNDS } } = require('node:worker_threads');
+        import(url).then(({ createSharedCode })=>{
+            const own = createSharedCode(m, 0, 1);
+            const far = new Int32Array(1 << 23);
+            Atomics.store(words, 32, 0);
+            for (let n = 1; n <= ROUNDS; n++)
+            {
+                while (Atomics.load(words, 16) !== n) {}
+                for (let k = 0; k < n % 24; k++)
+                {
+                    far[Math.imul(24 * n + k, 0x9e3779b1) >>> 9] = n;
+                }
+                words[0] = n;
+                own.mark(5, 5);
+                Atomics.store(words, 32, n);
+            }
+        });`, { eval: true, workerData: { m, words, ROUNDS,
+        url: new URL('./shared-code.js', import.meta.url).href } });
+    const ended = new Promise((resolve, reject)=>{
+        worker.on('error', reject);
+        worker.on('exit', resolve);
+    });
+    while (Atomics.load(words, 32) !== 0)
+    {
+        await new Promise(resolve=>setImmediate(resolve));
+    }
+    let missed = 0, before = 0, after = 0;
+    for (let n = 1; n <= ROUNDS; n++)
+    {
+        reader.release(5);
+        reader.take(()=>{});
+        Atomics.store(words, 16, n);
+        for (let k = (n * 7) % 97; k > 0; k--)
+        {
+            Atomics.load(words, 48 - 1);
+        }
+        reader.hold(5);
+        const read = words[0];
+        while (Atomics.load(words, 32) !== n);
+        const told = reader.take(()=>{}) > 0;
+        missed += read !== n && !told ? 1 : 0;
+        before += told ? 1 : 0;
+        after += read === n ? 1 : 0;
+    }
+    await ended;
+    assert.equal(missed, 0, `of ${ROUNDS} rounds, told in ${before}, read after in ${after}`);
+    assert.ok(before > 100 && after > 100, `told in ${before}, read after in ${after}`);
+});
+
 test('stack pages one executor is told of, and switches one flips, every executor reads', ()=>{
     const m = memory();
     const [a, b] = [0, 1].map(index=>executor(m, index));
@@ -411,6 +504,7 @@ test('stack pages one executor is told of, and switches one flips, every executo
     a.raise(SharedSwitch.STACKS_TESTED);
     assert.equal(a.switches(), SharedSwitch.READS_CHECKED | SharedSwitch.STACKS_TESTED);
     // The marks are untouched by either.
+    b.hold(1);
     a.mark(1, 1);
     assert.deepEqual(found(b), [1]);
 });

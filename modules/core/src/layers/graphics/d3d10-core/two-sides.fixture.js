@@ -24,7 +24,7 @@ import { D3D10CreateDevice, D3D11CreateDevice } from '../d3d10/device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { shownOf, watchDraws } from './drawn.fixture.js';
-import { COMPUTE, HOLDS_COUNTS, OBJECT, SAID, createDrawing } from './drawing.mjs';
+import { BINDS, HOLDS_COUNTS, OBJECT, SAID, STAGE, createDrawing } from './drawing.mjs';
 import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 const MODULE = new WebAssembly.Module(readFileSync(new URL('./drawing.wasm', import.meta.url)));
@@ -313,16 +313,21 @@ export function inJavaScript(can){
         drawAuto: ()=>(out.context ?? device).DrawAuto(),
         /** @param {number} number @param {Uint8Array} bytes */
         computeShader: (number, bytes)=>made(number, 'CreateComputeShader', bytes),
+        hullShader: (/** @type {number} */ number, /** @type {Uint8Array} */ bytes)=>
+            made(number, 'CreateHullShader', bytes),
+        domainShader: (/** @type {number} */ number, /** @type {Uint8Array} */ bytes)=>
+            made(number, 'CreateDomainShader', bytes),
         /** What a shader writes through: a buffer's elements, or a texture's level.
          * @param {number} number @param {WrittenSpec} spec */
         writtenView: (number, { of, desc })=>made(number, 'CreateUnorderedAccessView', objects[of],
             desc),
-        /** @param {'Shader' | 'ConstantBuffers' | 'ShaderResources' | 'Samplers'} what
+        /** @param {'CS' | 'HS' | 'DS'} stage
+         * @param {'Shader' | 'ConstantBuffers' | 'ShaderResources' | 'Samplers'} what
          * @param {number} start @param {readonly number[]} numbers */
-        setCompute(what, start, numbers){
+        setStage(stage, what, start, numbers){
             const all = numbers.map(number=>objects[number] ?? null);
-            what === 'Shader' ? out.context.CSSetShader(all[0])
-                : out.context[`CSSet${what}`](start, all);
+            what === 'Shader' ? out.context[`${stage}SetShader`](all[0])
+                : out.context[`${stage}Set${what}`](start, all);
         },
         /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
         setWritten: (start, views, counts)=>out.context.CSSetUnorderedAccessViews(start,
@@ -552,6 +557,10 @@ export function inRust(can){
         drawAuto: ()=>drawing.drawAuto(),
         /** @param {number} number @param {Uint8Array} bytes */
         computeShader: (number, bytes)=>drawing.make(OBJECT.SHADER, number, bytes),
+        hullShader: (/** @type {number} */ number, /** @type {Uint8Array} */ bytes)=>
+            drawing.make(OBJECT.SHADER, number, bytes),
+        domainShader: (/** @type {number} */ number, /** @type {Uint8Array} */ bytes)=>
+            drawing.make(OBJECT.SHADER, number, bytes),
         /** @param {number} number @param {WrittenSpec} spec */
         writtenView(number, { of, desc, bytes = 0 }){
             desc.ViewDimension === 1 ? drawing.make(OBJECT.WRITTEN, number, of, 0, desc.Format,
@@ -559,11 +568,13 @@ export function inRust(can){
                 : drawing.make(OBJECT.WRITTEN, number, of, 1, desc.Format, desc.MipSlice ?? 0,
                     desc.FirstArraySlice ?? 0, desc.ArraySize ?? 1);
         },
-        /** @param {'Shader' | 'ConstantBuffers' | 'ShaderResources' | 'Samplers'} what
+        /** @param {'CS' | 'HS' | 'DS'} stage
+         * @param {'Shader' | 'ConstantBuffers' | 'ShaderResources' | 'Samplers'} what
          * @param {number} start @param {readonly number[]} numbers */
-        setCompute: (what, start, numbers)=>drawing.setCompute({ Shader: COMPUTE.SHADER,
-            ConstantBuffers: COMPUTE.CONSTANTS, ShaderResources: COMPUTE.VIEWS,
-            Samplers: COMPUTE.SAMPLERS }[what], start, numbers),
+        setStage: (stage, what, start, numbers)=>drawing.setStage({ CS: STAGE.COMPUTE,
+            HS: STAGE.HULL, DS: STAGE.DOMAIN }[stage], { Shader: BINDS.SHADER,
+            ConstantBuffers: BINDS.CONSTANTS, ShaderResources: BINDS.VIEWS,
+            Samplers: BINDS.SAMPLERS }[what], start, numbers),
         /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
         setWritten: (start, views, counts)=>drawing.setWritten(3, start, views, counts),
         /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
