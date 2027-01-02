@@ -92,6 +92,16 @@ test('a frame of fixed-function and half-shaded draws fills its blocks with noth
     }
 });
 
+test('a draw with a depth bias keeps no fraction of it on the heap, whatever compiles it',
+    { skip: REALTIME ? false : ALONE }, ()=>{
+        // Compiled by neither optimizer: those hide such a number here, and not in a game's draw.
+        const sites = garbageSitesOf(BENCH, [...PLAIN, '--decals'],
+            ['--no-turbofan', '--no-maglev']);
+        const made = sites.filter(({ side, site })=>side === 'worker'
+            && /^(pipeline|draw|wantedAre) adapter\.mjs/.test(site));
+        assert.deepEqual(made.filter(({ kb })=>kb > 3), []);
+    });
+
 test('a frame of buffers filled between its draws is sent in no more parts than JavaScript\'s',
     { skip: REALTIME ? false : ALONE }, ()=>{
         const args = ['--runs', '1', '--warm', '10', '--frames', '30', '--stream', 'appended',
