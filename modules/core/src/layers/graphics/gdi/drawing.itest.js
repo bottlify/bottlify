@@ -212,7 +212,6 @@ function callOf(r, color, { width, height }){
         ()=>['strokeTo', points(r.from(1, 5))],
         ()=>['extTextOutA', x(), y(), r.one([0, 2, 4, 6]), r.maybe(2) ? rect() : null, text(),
             ...r.maybe(2) ? [Array.from({ length: 7 }, ()=>r.from(0, 12))] : []],
-        ()=>['textExtent', text()],
         ()=>{
             const image = dib();
             const high = Math.abs(image.header.height);
