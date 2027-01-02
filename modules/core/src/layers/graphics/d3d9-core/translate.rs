@@ -1526,6 +1526,15 @@ o4_0=vec4f(screen.x-1.0,screen.y+1.0,v0.z,1.0)*clipW;"
     meta[0] = highest as u32;
     Ok(())
 }
+/// The kinds of texture a read takes beside the one declared, a bit each: a flat one and a volume
+/// stand in for one another, and a program of version 1, which declares none, takes a cube too.
+fn read_as(version: Version, declared: u32) -> u32 {
+    match declared {
+        _ if version.major == 1 => 0b11100 & !(1 << declared),
+        2 | 4 => 0b10100 & !(1 << declared),
+        _ => 0,
+    }
+}
 // Shader Model 1 has implicit color inputs and returns the last value of r0.
 // In pre-1.4 pixel shaders each t register changes from a coordinate to a
 // writable temporary. Lower it separately on each pass through the stream.
@@ -1538,12 +1547,8 @@ struct Legacy {
 const LOADED: [u32; 16] = [
     0, 1, 2, 3, 4, 10, 0x10a, 5, 0x105, 0x205, 0x305, 0x405, 0x505, 0x605, 0x705, 0x100,
 ];
-/// Whether the device is Direct3D 8's.
-static mut BY_REGISTER: bool = false;
-#[no_mangle]
-pub unsafe extern "C" fn legacy_inputs() {
-    BY_REGISTER = true;
-}
+/// Whether the device is Direct3D 8's, whose vertex shaders declare no inputs.
+pub static mut BY_REGISTER: bool = false;
 impl Legacy {
     fn lower(&mut self, i: &mut Instruction, info: &mut Info) -> Result {
         if i.token & 0x0f000000 != 0 {
@@ -1763,10 +1768,7 @@ fn translate(
     for &slot in &info.sampler_list[..info.samples] {
         let kind = info.style[slot] >> 24;
         if kind != 0 {
-            // A program of version 1 names no kind: it reads what is bound.
-            if !(matches!((info.sampler[slot], kind), (2, 4) | (4, 2))
-                || v.major == 1 && kind == 3)
-            {
+            if kind > 4 || read_as(v, info.sampler[slot]) >> kind & 1 == 0 {
                 return Err(Error::Layout);
             }
             info.sampler[slot] = kind;
@@ -1863,7 +1865,8 @@ fn translate(
     };
     meta[4..8].copy_from_slice(&info.opcodes);
     for (j, &n) in info.sampler_list[..info.samples].iter().enumerate() {
-        meta[8 + j] = n as u32 | (info.sampler[n] << 8);
+        let declared = info.sampler[n];
+        meta[8 + j] = n as u32 | declared << 8 | read_as(info.version, declared) << 16;
     }
     for n in 0..16 {
         if info.input[n] != NONE {

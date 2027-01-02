@@ -544,7 +544,7 @@ test('SM2 PS sampler bindings, partial precision and projective texture lookup',
         0x03010042, 0x800f0000, 0xb0e40000, 0xa0e40803,
         0x02000001, 0x800f0800, 0x80e40000, 0xffff]);
     assert.deepEqual([...meta.slice(0, 4)], [0, 1, 4, 1]);
-    assert.equal(meta[8], 0x203);
+    assert.equal(meta[8], 0x100203);
     assert.match(text, /@group\(2\) @binding\(0\) var tex3:texture_2d/);
     assert.match(text, /textureSample\(tex3,samp3,s0.xy\/s0.w\)/);
 });
@@ -1776,7 +1776,7 @@ test('PS 1.1 TEXM3x2 samples the signed row product at the final stage only', ()
         72, 0xb00f0002, 0xb4e40000,
         1, 0x800f0000, 0xb0e40002, 65535]);
     assert.ok(length > 0, 'compile_shader returned ' + length);
-    assert.deepEqual([...meta.slice(8, 8 + meta[1])], [0x200, 0x202]);
+    assert.deepEqual([...meta.slice(8, 8 + meta[1])], [0x180200, 0x180202]);
     assert.equal(new Uint32Array(core.memory.buffer, core.wgsl_meta(), 41)[40], 0b11100);
     assert.match(text, /@location\(3\) t1:vec4f/);
     assert.match(text, /@location\(4\) t2:vec4f/);
@@ -1797,7 +1797,8 @@ test('PS 1.x TEXM3x3 emits the product, sample or reflected sample with the corr
             73, 0xb00f0001, 0xb0e40000,
             op, 0xb00f0003, 0xb0e40000, ...op === 76 ? [0xa0e40002] : [],
             1, 0x800f0000, 0xb0e40003, 65535]);
-        assert.deepEqual([...meta.slice(8, 8 + meta[1])], op === 86 ? [0x200] : [0x200, 0x203]);
+        assert.deepEqual([...meta.slice(8, 8 + meta[1])], op === 86 ? [0x180200]
+            : [0x180200, 0x180203]);
         assert.ok(text.includes('let row3=dot(arg.t2.xyz,r16.xyz);'));
         assert.ok(text.includes('let row6=dot(arg.t1.xyz,r16.xyz);'));
         assert.ok(
@@ -1900,7 +1901,7 @@ test('PS 1.1 and 1.4 lower implicit samplers, readbacks and output r0', ()=>{
     {
         const { text, meta } = translate(core, [version, ...op, 65535]);
         assert.deepEqual([...meta.slice(0, 4)], [0, 1, 2, 1]);
-        assert.equal(meta[8], 512);
+        assert.equal(meta[8], 0x180200);
         assert.match(text, /textureSample\(tex0,samp0,s0.xy\)/);
         assert.match(text, /o8_0=r0;/);
     }
