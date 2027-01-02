@@ -32,7 +32,7 @@ import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_OF_SET, Said,
     signalStopped, sinceUs } from './executor-channel.js';
 import { bufferReaching, joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
-import { CALL_QUEUED, LONG, WANTED_BACK, openPosts } from './posts.js';
+import { CALL_QUEUED, LONG, OTHERS_WAIT, WANTED_BACK, openPosts } from './posts.js';
 import { linkedTo } from '../../../system/rust-module.js';
 import { MACHINE_MS, UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -595,7 +595,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                 : host.writeReg32('eax', answer);
             return true;
         }
-        posts?.refused(isCalled() ? CALL_QUEUED : isWanted() ? WANTED_BACK : LONG);
+        const go = bellWords.load(Bell.GO_ON);
+        posts?.refused(isCalled() ? CALL_QUEUED : go === 1 ? LONG
+            : go === 2 ? OTHERS_WAIT : WANTED_BACK);
         if (ms !== INFINITE)
         {
             // The process is asked for the rest of it. Beside the call: what its program gave it

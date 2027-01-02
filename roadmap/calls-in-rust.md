@@ -86,7 +86,10 @@ look at a clock is a new one (`timePassed`), or its program would find its sleep
 
 A wait is asked of the process where something posted and not done yet changes what it waits for: done with the
 thread in the queue already, a signal made before would go to it, or past one that waits for two together. Why each
-wait was asked is counted (`waitsAsked` of the cpu's report).
+wait was asked is counted (`waitsAsked` of the cpu's report). With more threads at work than executors nearly
+all are asked as `others wait`, and rightly: in a program of a pair handing a turn to and fro beside one or three
+more threads, two executors, node, a ready thread without an executor was there at 97 % of some 9,000 such
+and more. What would spare the asking is an executor that takes the next thread itself (executor-loop.md).
 
 An executor never changes what an object is: a word the host keeps and that can be taken is the process's to
 answer. A call that does change one, as a mutex let go is, may do so between the process's look at it and its
