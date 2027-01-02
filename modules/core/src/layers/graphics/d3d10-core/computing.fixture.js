@@ -15,9 +15,10 @@ import { utf8 } from '../../../system/text.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    assemble, atomicIadd, colouredVertexShader, dclInputPs, dclTemps, dclThreadGroup, dclUavRaw,
-    dclUavStructured, dclUavTyped, immAtomicAlloc, ishl, l, lu, mov, r, ret, storeRaw,
-    storeStructured, storeUavTyped, u, v, vThreadID,
+    assemble, atomicIadd, colouredVertexShader, dclGsInputPrimitive, dclGsOutputTopology, dclInput,
+    dclInputPs, dclInputSiv, dclMaxOutputVertexCount, dclOutput, dclOutputSiv, dclTemps,
+    dclThreadGroup, dclUavRaw, dclUavStructured, dclUavTyped, emit, immAtomicAlloc, ishl, l, lu,
+    mov, o, r, ret, storeRaw, storeStructured, storeUavTyped, u, v, vThreadID, vgs,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { COMPUTE, HOLDS_COUNTS, OBJECT, createDrawing } from './drawing.mjs';
@@ -43,6 +44,16 @@ const packed = ()=>shader([dclUavTyped(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_T
 /** A draw's counts past a word, and a run's. */
 const counts = ()=>shader([dclUavRaw(0), dclThreadGroup(1, 1, 1), storeRaw(u(0), lu(4),
     lu(3, 1, 0, 2)), storeRaw(u(0), lu(32), lu(1, 1, 1, 0))]);
+/** Each triangle as it is. */
+const handsOn = ()=>{
+    const both = [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+        { name: 'COLOR', register: 1 }];
+    return assemble({ kind: SHADER_KIND.GEOMETRY, inputs: both, outputs: both, instructions: [
+        dclGsInputPrimitive(3), dclGsOutputTopology(5), dclMaxOutputVertexCount(3),
+        dclInputSiv(vgs(3, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(3, 1)),
+        dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), ...[0, 1, 2].flatMap(at=>[
+            mov(o(0), vgs(at, 0)), mov(o(1), vgs(at, 1)), emit()]), ret()] });
+};
 /** The colour of its vertices, past the first word. */
 const pixelWords = ()=>assemble({ kind: SHADER_KIND.PIXEL, major: 5,
     inputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
@@ -55,17 +66,20 @@ const pixelWords = ()=>assemble({ kind: SHADER_KIND.PIXEL, major: 5,
  */
 export async function compute(module, device){
     const memory = new Uint8Array(PLACE + 4096);
+    /** @type {string[]} */
+    const said = [];
     const drawing = createDrawing(module, device, {
         guest: /** @type {any} */ ({ memory: {
             setBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
                 memory.set(bytes, at) } }),
         say(detail){
-            throw new Error(detail);
+            said.push(detail);
         },
     });
     const [RAW, STRUCTURES, IMAGE, COLOUR, STAGED, STAGED_IMAGE, RAW_VIEW, APPEND, STORE, CLEARED,
         WORDS, ADDS, TEXELS, ATOMIC, PACKED, TENS, TEN_VIEW, CORNERS, VERTEX, PIXEL, LAYOUT,
-        DRAWS, DRAWS_VIEW, COUNTS, COLOURS, STEPPED] = Array.from({ length: 26 }, (_, at)=>at + 1);
+        DRAWS, DRAWS_VIEW, COUNTS, COLOURS, STEPPED, THROUGH]
+        = Array.from({ length: 27 }, (_, at)=>at + 1);
     /** @type {string[]} */
     const wrong = [];
     /** @param {string} what @param {number} from  a resource @param {readonly number[]} expected
@@ -172,6 +186,15 @@ export async function compute(module, device){
     drawing.drawIndirect(false, DRAWS, 4);
     await found('a draw by counts a shader wrote', RAW, [0, 0, 0, 0, 0, ...colour, 0]);
 
+    // The same through a geometry shader, which stops at them, and begins where the program says.
+    drawing.make(OBJECT.SHADER, THROUGH, handsOn());
+    play(['IASetInputLayout', LAYOUT], ['GSSetShader', THROUGH]);
+    drawing.update(RAW, 0, new Uint8Array(256));
+    drawing.setWritten(1, 1, [RAW_VIEW], [-1]);
+    drawing.drawIndirect(false, DRAWS, 4);
+    await found('through a geometry shader by counts a shader wrote', RAW,
+        [0, 0, 0, 0, 0, ...colour, 0]);
+
     // And runs by them.
     drawing.clearWritten(RAW_VIEW, [5, 0, 0, 0], false);
     drawing.setCompute(COMPUTE.SHADER, 0, [WORDS]);
@@ -179,5 +202,8 @@ export async function compute(module, device){
     drawing.dispatchIndirect(DRAWS, 32);
     await found('a run by counts a shader wrote', RAW, [0, 0, 0, 0, ...[0, 1, 2, 3, 5].flatMap(
         of=>[of, of, of, of])]);
+    // Once: the draw through a geometry shader had no more to be sized by.
+    (said.length === 1 && /at most 16384 primitives an instance/.test(said[0]))
+        || wrong.push(`said: ${said.join('; ')}`);
     return wrong;
 }

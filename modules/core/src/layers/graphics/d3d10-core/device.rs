@@ -564,10 +564,6 @@ impl Device {
             self.draw_stage(&draw, format, self.now.vertex.program, source);
             return;
         };
-        if let Source::Indirect(_) = source {
-            lacks("a draw through a geometry shader whose counts only the GPU has");
-            return;
-        }
         let own = program.geometry.is_ok();
         let dropped = program.out.as_ref().is_some_and(|out| out.drawn == u32::MAX);
         if !program.writes.is_empty() {
@@ -576,7 +572,8 @@ impl Device {
         }
         // It runs, and streams out, whether or not anything is drawn then. One that only streams
         // out what the vertex shader wrote is drawn as if there were none.
-        self.through(&draw, format, &mut |device, draw, made| {
+        let limit = if let Source::Indirect(counts) = &source { Some(counts) } else { None };
+        self.through(&draw, format, limit, &mut |device, draw, made| {
             if let (true, Some(made)) = (own, made) {
                 device.draw_stage(draw, format, made.drawn.program, Source::Made(made));
             }

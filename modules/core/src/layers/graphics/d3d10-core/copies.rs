@@ -99,7 +99,8 @@ impl Device {
             buffer.laid.frame = 0;
             return;
         }
-        if buffer.known {
+        buffer.counted.retain(|&(at, _)| at + 4 <= offset || at >= offset + count);
+        if !buffer.kept.is_empty() {
             bytes.read(0, &mut buffer.kept[offset as usize..][..count as usize]);
         }
         // A queue takes whole words. Past a buffer's end there is nobody's byte.
@@ -245,9 +246,8 @@ impl Device {
 
     /// The GPU alone knows what a buffer holds from here on.
     pub fn write_unknown(&mut self, number: u32) {
-        self.write(number);
         if let Object::Buffer(buffer) = &mut self.objects[number as usize].object {
-            buffer.known = false;
+            buffer.write_unknown(self.frame.number);
         }
     }
     /// A buffer a command of the frame writes into.
@@ -425,8 +425,9 @@ impl Device {
             self.merge(source, into, bytes);
         }
     }
-    /// A word the GPU has into a buffer or a staged one, as far as that has room.
-    pub fn copy_word(&mut self, from: Number, to: u32, offset: u32) {
+    /// A count the GPU has, `most` at the most, into a buffer or a staged one, as far as that has
+    /// room.
+    pub fn copy_word(&mut self, from: Number, to: u32, offset: u32, most: u32) {
         let Some(room) = size_of(&self.objects[to as usize].object) else { return };
         let bytes = room.saturating_sub(offset).min(4);
         if bytes == 0 {
@@ -447,7 +448,10 @@ impl Device {
             return;
         }
         let into = (buffer.gpu, offset);
-        self.write_unknown(to);
+        (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
+        buffer.known = false;
+        buffer.counted.retain(|one| one.0 != offset);
+        buffer.counted.push((offset, most));
         if offset % 4 == 0 {
             self.frame.copy_part((from, 0), into, 4);
         } else {

@@ -35,7 +35,7 @@ const HERE = new URL('./', import.meta.url);
 const { VERTEX_BUFFER, CONSTANT_BUFFER, SHADER_RESOURCE, RENDER_TARGET,
     DEPTH_STENCIL } = D3D10_BIND;
 const { STAGING } = D3D10_USAGE;
-const UNORDERED = 0x80, INDIRECT = 0x10, READ = 0x20000, SHARED = 2;
+const UNORDERED = 0x80, READ = 0x20000, SHARED = 2;
 const { R8G8B8A8_UNORM, B8G8R8A8_UNORM, R32_UINT, R32_FLOAT,
     R32_TYPELESS, R16_FLOAT, R16_UNORM, D32_FLOAT,
     BC1_UNORM, R32G32B32A32_FLOAT } = DXGI_FORMAT;
@@ -194,15 +194,6 @@ const PROGRAMS = {
         world.texture(R32_TYPELESS, SHADER_RESOURCE), world.texture(R32_TYPELESS, DEPTH_STENCIL)),
     'a texture shared between devices': world=>{
         world.texture(R8G8B8A8_UNORM, RENDER_TARGET, { MiscFlags: SHARED });
-    },
-    'a draw through a geometry shader whose counts only the GPU has': world=>{
-        bound(world);
-        world.device.GSSetShader(world.made('CreateGeometryShader', assemble({
-            kind: SHADER_KIND.GEOMETRY, inputs: [], outputs: [], instructions: [
-                dclGsInputPrimitive(3), dclGsOutputTopology(5), dclMaxOutputVertexCount(3),
-                ret()] })));
-        world.device.DrawInstancedIndirect(world.buffer(16, UNORDERED,
-            { MiscFlags11: INDIRECT }), 0);
     },
     'a device context opened over a texture': world=>world.texture(DXGI_FORMAT.B8G8R8A8_UNORM,
         RENDER_TARGET, { MiscFlags: 0x20 }).OpenDC(false),
