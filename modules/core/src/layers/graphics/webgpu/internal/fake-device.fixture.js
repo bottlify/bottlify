@@ -1127,6 +1127,18 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'copyBufferToBuffer', encoder, source, sourceOffset,
                 destination, destinationOffset, size });
         };
+        /** @param {any} buffer @param {number} offset @param {number} size */
+        encoder.clearBuffer = (buffer, offset = 0, size = buffer.size - offset)=>{
+            closed('clearBuffer');
+            hold(mappedRefusal(buffer, 'clearBuffer'));
+            if (offset % 4 !== 0 || size % 4 !== 0 || offset + size > buffer.size)
+            {
+                refuse(`clearBuffer: ${size} bytes at ${offset} of ${buffer.size}`);
+            }
+            encoder.named.push(['clearBuffer', buffer]);
+            deferred.push(()=>void (empty || buffer.bytes.fill(0, offset, offset + size)));
+            calls.push({ op: 'clearBuffer', encoder, buffer, offset, size });
+        };
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyTextureToBuffer = (from, to, extent)=>{
             // Read at the call, as WebGPU does: the caller may write them over for its next.

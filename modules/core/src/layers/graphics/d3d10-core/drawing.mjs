@@ -18,7 +18,9 @@ import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/cha
 /** What can be made, by `objects.rs`. */
 export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, RASTER: 5,
     SAMPLER: 6, BUFFER: 7, BUFFER_VIEW: 10,
-    TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14 });
+    TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14, WRITTEN: 15 });
+/** What a compute shader is bound, as `setCompute` names it. */
+export const COMPUTE = Object.freeze({ SHADER: 0, CONSTANTS: 1, VIEWS: 2, SAMPLERS: 3 });
 
 /** What the core says of a draw: otherwise than asked, lost, or that it cannot and stops. */
 export const SAID = Object.freeze({ DIVERGED: 0, LOST: 1, CANNOT: 2, LACKS: 3 });
@@ -321,6 +323,34 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
                 core.room(buffers.length * 2) >>> 2);
             core.stream_to(buffers.length);
         },
+        /** What a compute shader is bound from a slot on, by the kind. @param {number} what
+         * @param {number} start @param {readonly number[]} objects */
+        setCompute(what, start, objects){
+            new Uint32Array(core.memory.buffer).set([start, objects.length, ...objects],
+                core.room(objects.length + 2) >>> 2);
+            core.set_compute(what, objects.length);
+        },
+        /** What a stage, 1 the pixels' and 3 the compute one, writes through from a slot on, and
+         * the count each append view goes on from, ~0 its own. @param {number} stage
+         * @param {number} start @param {readonly number[]} views
+         * @param {readonly number[]} counts */
+        setWritten(stage, start, views, counts){
+            new Uint32Array(core.memory.buffer).set([...views, ...counts],
+                core.room(views.length * 2) >>> 2);
+            core.set_written(stage, start, views.length);
+        },
+        /** @param {number} x @param {number} y @param {number} z */
+        dispatch: (x, y, z)=>core.dispatch(x, y, z),
+        /** All a view written through reaches, to four values. @param {number} view
+         * @param {ArrayLike<number>} values @param {boolean} float */
+        clearWritten(view, values, float){
+            new (float ? Float32Array : Uint32Array)(core.memory.buffer).set(values,
+                core.room(4) >>> 2);
+            core.clear_written(view, float);
+        },
+        /** An append view's count into a buffer. @param {number} to @param {number} offset
+         * @param {number} view */
+        copyCount: (to, offset, view)=>core.copy_count(to, offset, view),
         drawAuto: ()=>core.draw_auto(),
         /** What the streams have counted until here, asked for under a number. @param {number} of */
         countStreams: of=>core.stream_counts(of),
