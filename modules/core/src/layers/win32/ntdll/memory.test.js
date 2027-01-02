@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { createMemoryFunctions } from './memory.js';
 import { RELEASE_PART } from '../kernel32/heap.js';
 import { VIRTUAL_MEMORY } from '../kernel32/process-memory.js';
@@ -246,32 +246,37 @@ test('a call answered later by another process answers its status then, from its
             STATUS_PARTIAL_COPY);
     });
 
-test('MemoryMappedFilenameInformation is the mapped file\'s name after its UNICODE_STRING', ()=>{
-    const name = '\\Device\\HarddiskVolume1\\Windows\\System32\\ntdll.dll';
-    const { fns, view, memory } = setup({ K32GetMappedFileNameW: (/** @type {number[]} */ [
-        , , buffer])=>{
-        for (let i = 0; i < name.length; i++)
-        {
-            view.setUint16(buffer + i * 2, name.charCodeAt(i), true);
-        }
-        return name.length;
-    } });
-    const needed = 8 + name.length * 2 + 2;
-    view.setUint32(0x200, 0xcccccccc, true);
-    assert.equal(fns.NtQueryVirtualMemory.handler([SELF, 0x7000, 2, 0x200, 0x18, 0x1f0]),
-        0x80000005, 'STATUS_BUFFER_OVERFLOW');
-    assert.equal(view.getUint32(0x1f0, true), needed, 'the length it needs');
-    assert.equal(view.getUint32(0x200, true), 0xcccccccc, 'nothing written');
+testAtWidths('MemoryMappedFilenameInformation is the mapped file\'s name after its UNICODE_STRING',
+    pointerSize=>{
+        const name = '\\Device\\HarddiskVolume1\\Windows\\System32\\ntdll.dll';
+        const bytes = new Uint8Array(0x2000);
+        const guest = guestOver(bytes, pointerSize);
+        const view = new DataView(bytes.buffer);
+        const { fns } = setup({ K32GetMappedFileNameW: (/** @type {number[]} */ [
+            , , buffer])=>{
+            for (let i = 0; i < name.length; i++)
+            {
+                view.setUint16(buffer + i * 2, name.charCodeAt(i), true);
+            }
+            return name.length;
+        } }, 0, { guest, pointerSize });
+        const head = 2 * pointerSize;
+        const needed = head + name.length * 2 + 2;
+        view.setUint32(0x200, 0xcccccccc, true);
+        assert.equal(fns.NtQueryVirtualMemory.handler([SELF, 0x7000, 2, 0x200, 0x18, 0x1f0]),
+            0x80000005, 'STATUS_BUFFER_OVERFLOW');
+        assert.equal(guest.ptr(0x1f0), needed, 'the length it needs');
+        assert.equal(view.getUint32(0x200, true), 0xcccccccc, 'nothing written');
 
-    assert.equal(fns.NtQueryVirtualMemory.handler([SELF, 0x7000, 2, 0x200, 0x400, 0x1f0]), 0);
-    assert.equal(view.getUint16(0x200, true), name.length * 2, 'Length');
-    assert.equal(view.getUint16(0x202, true), name.length * 2 + 2, 'MaximumLength');
-    assert.equal(view.getUint32(0x204, true), 0x208, 'Buffer, right after it');
-    assert.equal(new TextDecoder('utf-16le').decode(memory.subarray(0x208,
-        0x208 + name.length * 2)), name);
-    assert.equal(view.getUint16(0x208 + name.length * 2, true), 0, 'terminated');
-    assert.equal(view.getUint32(0x1f0, true), needed);
-});
+        assert.equal(fns.NtQueryVirtualMemory.handler([SELF, 0x7000, 2, 0x200, 0x400, 0x1f0]), 0);
+        assert.equal(view.getUint16(0x200, true), name.length * 2, 'Length');
+        assert.equal(view.getUint16(0x202, true), name.length * 2 + 2, 'MaximumLength');
+        assert.equal(guest.ptr(0x200 + pointerSize), 0x200 + head, 'Buffer, right after it');
+        assert.equal(new TextDecoder('utf-16le').decode(bytes.subarray(0x200 + head,
+            0x200 + head + name.length * 2)), name);
+        assert.equal(view.getUint16(0x200 + head + name.length * 2, true), 0, 'terminated');
+        assert.equal(guest.ptr(0x1f0), needed);
+    });
 
 test('MemoryMappedFilenameInformation of memory no file backs is STATUS_INVALID_ADDRESS', ()=>{
     const { fns } = setup({ K32GetMappedFileNameW: ()=>0 }, 1240);
