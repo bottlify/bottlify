@@ -227,7 +227,8 @@ function noteReads(gpu){
     gpu.queue.submit = (/** @type {any[]} */ buffers)=>{
         submit(buffers);
         gpu.calls.push({ op: 'reads', bytes: reads(drawn.filter(one=>!one.destroyed))
-            .map(one=>one.bytes).filter(bytes=>bytes.some(byte=>byte !== 0)) });
+            .map((/** @type {any} */ { bytes })=>bytes)
+            .filter((/** @type {Uint8Array} */ bytes)=>bytes.some(byte=>byte !== 0)) });
     };
 }
 

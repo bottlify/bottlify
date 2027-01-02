@@ -2823,7 +2823,8 @@ export function createRecording(options){
                     return answer;
                 }
             }
-            if ((name === 'Lock' || name === 'Unlock') && depth === 0 && keptHere(target, locking, args[3] ?? 0))
+            if ((name === 'Lock' || name === 'Unlock') && depth === 0
+                && keptHere(target, locking, args[3] ?? 0))
             {
                 return lockedHere(target, method, args);
             }

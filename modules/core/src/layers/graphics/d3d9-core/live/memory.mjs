@@ -6,9 +6,6 @@
 
 import { WRITTEN_SPANS, unsentOf, writtenSpans } from '../../webgpu/internal/changed.js';
 
-/** D3DUSAGE_DYNAMIC. */
-const DYNAMIC = 0x200;
-
 /**
  * Memory handed to the worker belongs to a call only until it returns.
  * Keep the actual bytes in Rust storage. A repeated draw may have no lend.
@@ -208,8 +205,8 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
             }
             const address = owner.base;
             // A dynamic one's lock brings what it was lent and no more: each draw is lent the rest.
-            const count = gather(id, address, owner.length, offset,
-                (owner.usage & DYNAMIC) === 0 ? size : 0, offset, offset + size);
+            const count = gather(id, address, owner.length, offset, owner.usage & 0x200 ? 0 : size,
+                offset, offset+size);
             if (count)
             {
                 bring(probe, id, address, count);
