@@ -3790,7 +3790,7 @@ A window of 16 KB answered 7 in a hundred of Call of Duty 4's 10,677 reads: an a
 30 bytes, a seek, and pieces of 9 to 12 KB, each of which filled a window for itself. One is 64 KB where a
 read is of more than 4 KB or a second window follows the first, and there are 32 of them, made as they are
 asked for and handed on, 2 MB at the most. Of a read by itself the guest has the file pointer alone, so a
-seek is its own wherever it goes. The same pattern in node, 2,961 reads and 800 seeks: 2,959 reads
+seek is its own wherever it goes, of an open that no two threads share. The same pattern in node, 2,961 reads and 800 seeks: 2,959 reads
 came to the host, 1,019 now, and no seek. *2027-01-02.*
 
 **A371. The workers of a canvas end as the page says that it is over, or a second after it is off the

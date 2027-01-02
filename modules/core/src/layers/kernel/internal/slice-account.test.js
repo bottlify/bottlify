@@ -18,6 +18,7 @@ import { ROW } from './sched-kernel.js';
 import { ASKED, BEGAN, CLEAR, FROM, HELD, TO, createScheduling } from './scheduling.js';
 import { referenceScheduling } from './scheduling.reference.fixture.js';
 import { halved } from './slice-account.reference.fixture.js';
+import { ENDS } from './sched-kernel.js';
 import { ThreadState } from './thread-state.js';
 
 const COLUMNS = 20;
@@ -27,7 +28,7 @@ const COLUMNS = 20;
 function counted(make, row, turnMs){
     /** @type {any} */
     const thread = { id: 1, state: ThreadState.READY, priority: 0, suspendCount: 0, place: null,
-        gaveTurn: false, away: false, rejoined: false };
+        gaveTurn: false, away: false, rejoined: false, ranHere: false, crossSeen: false };
     const { queue, slices } = make({ run: testRun, numbers: ()=>row, columns: ROW,
         clock: new Float64Array(8),
         starvation: 4000, quantumMs: 3, leadMs: 5, boostMs: 4, quantum: 5000,
@@ -51,19 +52,19 @@ for (const turnMs of [0, 0.25])
         for (let turn = 0; turn < 20_000; turn++)
         {
             const clear = [Infinity, -1, below(400) / 64, below(4000) / 7][below(4)];
-            const [solo, others, away, blocks, gave] = Array.from({ length: 5 },
+            const [solo, others, away, blocks, gave, dwells] = Array.from({ length: 6 },
                 ()=>below(3) === 0);
             const did = [0, 1, below(100_000), below(5_000_000)][below(4)];
             const held = [0, below(1000) / 1000, below(64) / 3][below(3)];
             const calls = below(2) * below(300);
             const beside = below(4);
+            const more = below(3) === 0 ? below(50_000) : 0;
             // Mostly on, one within another's time now and then, and a pause of seconds.
             began = Math.max(0, began + [below(40) / 8, below(40) / 8, -below(20), below(2000),
                 turn % 97 === 0 ? below(30_000) : 1][below(5)]);
-            const asked = both.map(({ queue, thread, slices, row })=>{
+            const asked = both.map(({ thread, slices, row })=>{
                 const become = (/** @type {string} */ state)=>{
                     thread.state = state;
-                    queue.changed(thread, 'state', state);
                 };
                 become(ThreadState.RUNNING);
                 slices.of[CLEAR] = clear;
@@ -73,16 +74,17 @@ for (const turnMs of [0, 0.25])
                 slices.of[FROM] = did * 3;
                 slices.of[TO] = did * 7;
                 slices.of[ASKED] = length;
-                slices.rated(thread, did, length);
-                calls > 0 && slices.calledIn(thread, did, calls);
                 thread.gaveTurn = gave;
-                become(blocks ? ThreadState.BLOCKED : ThreadState.READY);
-                const long = slices.ended(thread, did, away, !blocks, beside);
+                blocks && become(ThreadState.BLOCKED);
+                const long = slices.closes(thread, did, did + more, calls,
+                    (away ? ENDS.ELSEWHERE : 0) | (dwells ? ENDS.DWELLS : 0)
+                    | (calls > 0 ? ENDS.CALLS : 0) | beside * ENDS.COULD);
                 /** @type {number[]} */
                 const since = [];
                 turn % 50 === 0 && slices.endedSince(began - 300,
                     (/** @type {number[]} */ ...turnOf)=>since.push(...turnOf));
-                return [length, ...row, thread.away, long, slices.busyMs(thread),
+                return [length, ...row, thread.away, thread.ranHere, thread.crossSeen,
+                    thread.rejoined, thread.state, long, slices.busyMs(thread),
                     slices.betweenMs(), slices.cpuMs(), ...Object.values(slices.sums()).flat(),
                     turn % 7 === 0 ? slices.heaviestFrom() : 0, since.sort().join()];
             });

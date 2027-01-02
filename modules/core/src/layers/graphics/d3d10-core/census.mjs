@@ -17,8 +17,9 @@ import { createLive } from './live.mjs';
 /** So many lines of a report: a program that fills them has said enough. */
 const MOST = 400;
 /** Methods that only answer, and the JavaScript's answer is the program's. */
-const ANSWERS = new Set(['map', 'guestOf', 'addStorage', 'pendingReadback', 'stillRead', 'recorded',
-    'submitted', 'diagnostics', 'streamStatistics', 'bufferBytes', 'gpuArguments', 'capture']);
+const ANSWERS = new Set(['map', 'guestOf', 'addStorages', 'pendingReadback', 'stillRead',
+    'recorded', 'submitted', 'diagnostics', 'streamStatistics', 'bufferBytes', 'gpuArguments',
+    'capture']);
 
 /** Anything of a GPU, which does nothing. @type {any} */
 const NOTHING = new Proxy(()=>{}, { apply: ()=>NOTHING,

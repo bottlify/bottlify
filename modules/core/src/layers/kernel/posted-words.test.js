@@ -7,7 +7,8 @@
 /**
  * The gate of calls that are posted and not waited for (`cpu/internal/posts.js`): seeded programs
  * of three threads whose calls are the guest's own code's, else posted, else the host's, and what
- * is posted done late, as another executor's is. What they saw is played again in its order over
+ * is posted done late, as another executor's is; waits are slept through by their own threads too
+ * (`sched-rust/sleeps.rs`). What they saw is played again in its order over
  * objects with no words and no posts: every answer and every wake is the same.
  */
 
@@ -24,7 +25,7 @@ function play(seed, late){
     const next = random(seed);
     const pick = (/** @type {any[]} */ list)=>list[Math.floor(next() * list.length)];
     const { threads, objects, wakes, answers, posts, table, taker, tables, byTable, inGuest,
-        close } = postedKernel(guestCode);
+        falls, wakesByTime, close } = postedKernel(guestCode);
     const kept = ()=>objects.filter(table.keeps).length;
     posts.takenBy((/** @type {number} */ ring)=>{
         const before = kept();
@@ -37,6 +38,9 @@ function play(seed, late){
     /** @type {Record<string, number>} */
     const posted = {};
     let setsInGuest = 0;
+    // Slept through by their own threads, and of them those with something of others' posted.
+    let sleeps = 0;
+    let beside = 0;
     for (let step = 0; step < 300; step++)
     {
         if (next() < late)
@@ -58,7 +62,7 @@ function play(seed, late){
             {
                 const ends = { op: 'runsOut' };
                 history.push({ thread: threads.indexOf(thread), call: ends,
-                    answer: answers.runsOut(thread, ends) });
+                    answer: thread.asleep ? wakesByTime(thread) : answers.runsOut(thread, ends) });
             }
             continue;
         }
@@ -83,6 +87,13 @@ function play(seed, late){
             answer = 1;
             posted[op] = (posted[op] ?? 0) + 1;
         }
+        if (answer === HOST && op.startsWith('wait') && next() < 0.7 && falls(thread, asked))
+        {
+            sleeps++;
+            beside += posts.waiting() ? 1 : 0;
+            history.push({ thread: threads.indexOf(thread), call: asked, answer: 'blocked' });
+            continue;
+        }
         if (answer === HOST)
         {
             posts.take();
@@ -94,7 +105,7 @@ function play(seed, late){
     }
     posts.take();
     close();
-    return { history, wakes, posted, setsInGuest };
+    return { history, wakes, posted, setsInGuest, sleeps, beside };
 }
 
 for (const [name, late] of /** @type {[string, number][]} */ ([['seldom', 0.05], ['soon', 0.5]]))
@@ -103,9 +114,13 @@ for (const [name, late] of /** @type {[string, number][]} */ ([['seldom', 0.05],
         /** @type {Record<string, number>} */
         const all = { set: 0, release: 0, unlock: 0 };
         let sets = 0;
+        let slept = 0;
+        let passed = 0;
         for (let seed = 1; seed <= 1500; seed++)
         {
-            const { history, wakes, posted, setsInGuest } = play(seed, late);
+            const { history, wakes, posted, setsInGuest, sleeps, beside } = play(seed, late);
+            slept += sleeps;
+            passed += beside;
             for (const [op, count] of Object.entries(posted))
             {
                 all[op] += count;
@@ -126,6 +141,8 @@ for (const [name, late] of /** @type {[string, number][]} */ ([['seldom', 0.05],
         {
             assert.ok(count > 1000, `${op}: ${count} posted`);
         }
-        assert.ok(sets > 5000, `${sets} waits for a set answered in the guest`);
+        assert.ok(slept > 5000 && passed > 500,
+            `${slept} slept through, ${passed} beside what was posted`);
+        assert.ok(sets > 3000, `${sets} waits for a set answered in the guest`);
     });
 }
