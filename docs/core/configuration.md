@@ -163,6 +163,10 @@ and each then puts the thread behind its equals.
 | `audio.drained` | `false` | Something really reads the output, so play cursors follow the sound rather than a clock. |
 | `audio.sampleRate` | none | The output's rate. |
 
+DirectShow audio renderers open the same output on the first nonempty PCM or float sample.
+The DirectSound default playback and voice settings both select this device.
+Inspecting the renderer's volume and balance through Automation needs no open audio device.
+
 `openSpeaker().audioOptions()` gives both ([api.md](api.md#the-speaker)). The output's table is
 placed in the run's memory with the first steps of its arenas (1.5 MiB) at the program's first sound
 device, not at the start; with no room for it the program is told there is no sound device, and the
