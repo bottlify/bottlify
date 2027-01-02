@@ -818,6 +818,7 @@ export function processesBeside(deps){
         };
         reach.left = code=>{
             left = code;
+            // cold: once a process
             reachable.delete(request.id);
             exited?.(code, {});
             exited && events.emit('process-resumed', { image: request.imagePath, code });
