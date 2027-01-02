@@ -113,3 +113,47 @@ test('a target read, drawn over by the command ring and read again is the second
     }
     assert.deepEqual(seen, ['ffff0000', 'ff00ddee', 'ff00ff00']);
 });
+
+for (const volume of [false, true])
+{
+    test(`each UpdateTexture of a ${volume ? 'volume' : 'texture'} is drawn with what it carried,`
+        + ' and not with the one before', async()=>{
+        const { gpu, here, device: d3d } = device(D3DFMT.X8R8G8B8);
+        const made = (/** @type {number} */ pool)=>{
+            /** @type {any} */
+            const out = {};
+            assert.equal(volume
+                ? d3d.CreateVolumeTexture(SIDE, SIDE, 2, 1, 0, D3DFMT.X8R8G8B8, pool, out)
+                : d3d.CreateTexture(SIDE, SIDE, 1, 0, D3DFMT.X8R8G8B8, pool, out), D3D_OK);
+            return out.texture;
+        };
+        const from = made(D3DPOOL.SYSTEMMEM), to = made(D3DPOOL.DEFAULT);
+        const seen = [];
+        for (const value of [0x11, 0x22, 0x33])
+        {
+            /** @type {any} */
+            const lock = {};
+            assert.equal(volume ? from.LockBox(0, lock, null, 0) : from.LockRect(0, lock, null, 0),
+                D3D_OK);
+            here.guest.setBytes(lock.pBits,
+                new Uint8Array(SIDE * SIDE * 4 * (volume ? 2 : 1)).fill(value));
+            volume ? from.UnlockBox(0) : from.UnlockRect(0);
+            const held = {};
+            assert.equal(await d3d.UpdateTexture(from, to, held), D3D_OK);
+            here.applyMoves(held);
+            d3d.BeginScene();
+            assert.equal(d3d.SetTexture(0, to), D3D_OK);
+            d3d.SetVertexShader(FVF.XYZRHW | 1 << FVF.TEXCOUNT_SHIFT);
+            assert.equal(d3d.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(72), 24),
+                D3D_OK);
+            d3d.EndScene();
+            await d3d.idle();
+            const sampled = gpu.of('setBindGroup').flatMap((/** @type {any} */ call)=>
+                (call.group?.entries ?? []).map((/** @type {any} */ one)=>one.resource?.texture))
+                .filter(one=>one?.bytes && one.width !== 1).at(-1);
+            seen.push(sampled.bytes[0]);
+        }
+        assert.deepEqual(seen, [0x11, 0x22, 0x33]);
+        assert.deepEqual(gpu.errors, []);
+    });
+}

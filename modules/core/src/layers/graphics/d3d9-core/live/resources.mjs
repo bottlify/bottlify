@@ -830,6 +830,18 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         }
         return spans[level];
     }
+    /**
+     * What a recorded update wrote, while its record lends it. Direct3D 8's is written and lent
+     * after the record, as its CopyRects is: the next draw takes it, or it was the bytes before.
+     *
+     * @param {number} id
+     */
+    const takeMoved = id=>{
+        if (replayed && loans?.handed && !eight)
+        {
+            probe.takeMoves(id);
+        }
+    };
     // UpdateTexture writes guest memory without going through a destination
     // lock. Invalidate only the levels hit by the device's actual copy list.
     const update = device.UpdateTexture;
@@ -868,10 +880,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 image.layout = layout;
             }
             probe.invalidateMoves(ref.id, image.layout, out.moves);
-            if (replayed && loans?.handed)
-            {
-                probe.takeMoves(ref.id);
-            }
+            takeMoved(ref.id);
             return result;
         }
         // A volume can have one move per slice. Its upload is still 3D.
@@ -888,10 +897,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 }
             }
         }
-        if (replayed && loans?.handed)
-        {
-            probe.takeMoves(ref.id);
-        }
+        takeMoved(ref.id);
         return result;
     };
     // Only the synchronous upload may reuse these bytes. A contiguous lend
