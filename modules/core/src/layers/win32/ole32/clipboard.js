@@ -25,6 +25,7 @@ import {
     DATADIR_GET, DVASPECT_CONTENT, FORMATETC, SLOT, STGMEDIUM, TYMED, createOleUtil,
 } from './oleutil.js';
 import { wholeAddress } from '../common/pointers.js';
+import { write } from '../../../system/layout.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -316,7 +317,7 @@ export function createClipboardFunctions(env){
                             {
                                 return E_INVALIDARG;
                             }
-                            guest.set32s(medium, [0, 0, 0]);
+                            guest.fill(medium, 0, M.SIZE);
                             const thread = env.callerThread();
                             const source_ = await delegate(thread);
                             if (source_ !== 0)
@@ -347,7 +348,8 @@ export function createClipboardFunctions(env){
                                 const tymed = util.tymedOf(wanted.format);
                                 return tymed === TYMED.HGLOBAL ? E_OUTOFMEMORY : DV_E_FORMATETC;
                             }
-                            guest.set32s(medium, [util.tymedOf(wanted.format), copy, 0]);
+                            guest.set32(medium + M.tymed, util.tymedOf(wanted.format));
+                            write(guest, medium, M, 'value', copy);
                             return S_OK;
                         },
                     },

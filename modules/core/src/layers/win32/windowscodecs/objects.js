@@ -73,7 +73,7 @@ export function createCodecs(host){
     const { guest } = host;
     const STATSTG = statstgLayout(guest.pointerSize);
     const kit = createKit(host);
-    const { make, hand, doubleOf, rect, method, diverge } = kit;
+    const { make, hand, doubleOf, rect, method, seekTo, diverge } = kit;
     const access = { guest, heap: host.heap, method };
     const thread = ()=>host.currentThread();
 
@@ -929,8 +929,7 @@ export function createCodecs(host){
         }),
         readInto: (caller, at, length, out, privateBlock)=>withBlock(access,
             privateBlock ? 4 : 16 + length, async block=>{
-                const seek = await method(caller, pointer, 5, [at >>> 0,
-                    Math.floor(at / 0x100000000), STREAM_SEEK.SET, 0]);
+                const seek = await seekTo(caller, pointer, at);
                 if (seek < 0)
                 {
                     throw new CodecError(seek, 'IStream::Seek');
@@ -957,8 +956,7 @@ export function createCodecs(host){
         write: (caller, at, source, count)=>withBlock(access, 16 + count, async block=>{
             // Seek can run application code and change the source.
             guest.copy(block + 16, source, count, true);
-            await method(caller, pointer, 5, [at >>> 0, Math.floor(at / 0x100000000),
-                STREAM_SEEK.SET, 0]);
+            await seekTo(caller, pointer, at);
             const hr = await method(caller, pointer, 4, [block + 16, count, block]);
             if (hr < 0)
             {
@@ -967,7 +965,7 @@ export function createCodecs(host){
             return guest.u32(block);
         }),
         rewind: async caller=>{
-            await method(caller, pointer, 5, [0, 0, STREAM_SEEK.SET, 0]);
+            await seekTo(caller, pointer, 0);
         },
     });
 

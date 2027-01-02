@@ -136,7 +136,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'SHFOLDER.dll': [[1, 0, 2], [1, 0, 2]],
     'MSIMG32.dll': [[1, 0, 3], [1, 0, 3]],
     'OLEPRO32.dll': [[1, 0, 5], [1, 0, 5]],
-    'CRTDLL.dll': [[5, 0, 851], [5, 0, 932]],
+    'CRTDLL.dll': [[5, 0, 851], [6, 0, 932]],
     'IMAGEHLP.dll': [[1, 0, 28], [1, 0, 28]],
     'MSVCR80.dll': [[6, 0, 1047], [7, 0, 1131]],
     'MSVCP80.dll': [[1, 0, 14], [1, 0, 17]],

@@ -277,7 +277,7 @@ export function createInfos(kit, host, makers){
                             return E_INVALIDARG;
                         }
                         const caller = host.currentThread();
-                        await kit.method(caller, stream, 5, [0, 0, 0, 0]);
+                        await kit.seekTo(caller, stream, 0);
                         const at = wholeAddress(host.heap.allocate(16));
                         try
                         {

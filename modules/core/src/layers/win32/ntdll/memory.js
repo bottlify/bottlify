@@ -34,7 +34,6 @@ const MEMORY_BASIC_INFORMATION = 0;
  * from, a UNICODE_STRING whose characters follow it, terminated.
  */
 const MEMORY_MAPPED_FILENAME_INFORMATION = 2;
-/** A 32-bit UNICODE_STRING: two USHORT lengths and a pointer. */
 /** The longest name read back, in characters: a path past it is cut, and said. */
 const NAME_ROOM = 1024;
 
@@ -412,7 +411,7 @@ export function createMemoryFunctions(host){
                 + 'SIZE_T MemoryInformationLength, PSIZE_T ReturnLength)',
             /** @param {number[]} args */
             handler: ([process, base, infoClass, buffer, length, returned])=>{
-                if (infoClass === MEMORY_MAPPED_FILENAME_INFORMATION && pointer === 4
+                if (infoClass === MEMORY_MAPPED_FILENAME_INFORMATION
                     && kernel32.K32GetMappedFileNameW)
                 {
                     return mappedFileName(process, base, buffer, length, returned);

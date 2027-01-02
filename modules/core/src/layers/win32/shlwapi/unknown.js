@@ -17,6 +17,7 @@ import { IID_IUNKNOWN, IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { parseGuid } from '../../../system/guid.js';
 import { asCaller } from '../after-wait.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -92,9 +93,13 @@ const CTF_PROCESS_REF = 0x4;
 const CTF_COINIT = 0x8;
 
 
+/** QITAB: an interface's IID and where its table's pointer is in the object, a null IID last. */
+const QITAB = struct([['piid', 'ptr'], ['dwOffset', 'i32']]);
+
 /** @param {UnknownHost} host */
 export function createUnknownFunctions(host){
     const { guest } = host;
+    const TABLE = QITAB.at(guest.pointerSize);
     /**
      * A method of an object, `this` first, as a COM method takes it.
      *
@@ -535,22 +540,22 @@ export function createUnknownFunctions(host){
                     return E_POINTER;
                 }
                 guest.setPtr(out, 0);
-                if ((iid >>> 0) === 0 || wholeAddress(entries) === 0)
+                if (iid === 0 || wholeAddress(entries) === 0)
                 {
                     return E_NOINTERFACE;
                 }
                 const isUnknown = guestBytesEqual(guest.foldBytes, iid, IID_IUNKNOWN_BYTES);
                 const thread = host.callerThread();
-                for (let at = wholeAddress(entries); ; at += 8)
+                for (let at = wholeAddress(entries); ; at += TABLE.SIZE)
                 {
-                    const entry = guest.u32(at);
+                    const entry = guest.ptr(at + TABLE.piid);
                     if (entry === 0)
                     {
                         return E_NOINTERFACE;
                     }
                     if (isUnknown || compareGuestBytes(guest.foldBytes, entry, iid, 16) === 0)
                     {
-                        const found = (wholeAddress(base) + guest.u32(at + 4)) >>> 0;
+                        const found = wholeAddress(base) + guest.i32(at + TABLE.dwOffset);
                         guest.setPtr(out, found);
                         await callMethod(found, SLOT_ADD_REF, [], thread);
                         return S_OK;

@@ -13,6 +13,9 @@
   (Present's override, else its swap chain's window) is shown, whichever window the device was
   made on; pictures presented into two shown windows take the screen in turn, each whole, and
   this is reported once.
+- A 64-bit process has Direct3D 1 to 7, which Windows' 64-bit `ddraw.dll` has not; only a texture
+  made through `IDirectDraw7` is refused there with `E_NOINTERFACE`, as Windows refuses it
+  (`roadmap/decisions.md` A333).
 - No Direct3D 12. Direct3D 11 makes devices at feature levels 11.0, 10.1 and 10.0; a program
   that asks only for 11.1 or the 9.x levels is refused. Its deferred contexts record calls that
   the immediate context plays (`DriverCommandLists` is false). A context state

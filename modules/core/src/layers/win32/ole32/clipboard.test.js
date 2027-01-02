@@ -10,6 +10,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { testAtWidths } from '../common/guest.fixture.js';
 import { createClipboardFunctions } from './clipboard.js';
 import { E_INVALIDARG, S_FALSE, S_OK, oleProcess } from './ole2.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -78,7 +79,7 @@ function source(p, text, options = {}){
     return { object, counts };
 }
 
-/** @param {{ system?: boolean }} [options] */
+/** @param {{ system?: boolean, pointerSize?: 4 | 8 }} [options] */
 function setup(options){
     const p = oleProcess(options);
     const { table, uninitialize } = createClipboardFunctions(p.env);
@@ -93,8 +94,11 @@ function setup(options){
     };
     /** A FORMATETC. @param {number} format @param {number} [tymed] */
     const formatEtc = (format, tymed = TYMED_HGLOBAL, aspect = 1, lindex = -1)=>{
-        const at = p.out(0, 20);
-        [format, 0, aspect, lindex, tymed].forEach((word, field)=>p.put(at + field * 4, word));
+        const at = p.out(0, 32);
+        // cfFormat, ptd, then three dwords after the pointer.
+        const after = 2 * p.env.guest.pointerSize;
+        [[0, format], [after, aspect], [after + 4, lindex], [after + 8, tymed]]
+            .forEach(([offset, word])=>p.put(at + offset, word));
         return at;
     };
     return { p, fns, run, get, formatEtc, uninitialize };
@@ -239,26 +243,32 @@ test('the clipboard\'s object checks a format as clipboard.c test_get_clipboard 
         assert.equal(await p.callMethod(data, D.DADVISE, [0, 0, 0, 0]), OLE_E_ADVISENOTSUPPORTED);
     });
 
-test('what user32\'s clipboard holds is read through the object, by copy and in place',
-    async()=>{
-        const { p, get, formatEtc } = setup();
+testAtWidths('what user32\'s clipboard holds is read through the object, by copy and in place',
+    async pointerSize=>{
+        const { p, get, formatEtc } = setup({ pointerSize });
+        /** STGMEDIUM: tymed, the union's pointer, pUnkForRelease. */
+        const [VALUE, RELEASE, SIZE] = [pointerSize, 2 * pointerSize, 3 * pointerSize];
         const block = p.heap.allocate(3);
         p.bytes.set([0x41, 0x42, 0], block);
         p.user32.clipboard.set(CF_TEXT, block);
         const data = await get();
-        const medium = p.out(0, 12);
+        const medium = p.out(0, SIZE + 8);
+        p.bytes.fill(0xcc, medium, medium + SIZE + 8);
         assert.equal(await p.callMethod(data, D.GET, [formatEtc(CF_TEXT), medium]), S_OK);
-        assert.deepEqual([...p.bytes.subarray(p.u32(medium + 4), p.u32(medium + 4) + 3)],
-            [0x41, 0x42, 0]);
+        assert.equal(p.u32(medium), TYMED_HGLOBAL);
+        const copy = p.env.guest.ptr(medium + VALUE);
+        assert.deepEqual([...p.bytes.subarray(copy, copy + 3)], [0x41, 0x42, 0]);
+        assert.equal(p.env.guest.ptr(medium + RELEASE), 0, 'the caller\'s to release');
+        assert.equal(p.u32(medium + SIZE), 0xcccccccc, 'nothing past it');
         assert.equal(await p.callMethod(data, D.GET, [formatEtc(CF_UNICODETEXT), medium]),
             DV_E_FORMATETC);
 
         const target = p.heap.allocate(8);
         p.put(medium, TYMED_HGLOBAL);
-        p.put(medium + 4, target);
+        p.env.guest.setPtr(medium + VALUE, target);
         assert.equal(await p.callMethod(data, D.GET_HERE, [formatEtc(CF_TEXT), medium]), S_OK);
         assert.equal(p.bytes[target + 1], 0x42);
-        p.put(medium + 4, p.heap.allocate(1));
+        p.env.guest.setPtr(medium + VALUE, p.heap.allocate(1));
         assert.equal(await p.callMethod(data, D.GET_HERE, [formatEtc(CF_TEXT), medium]),
             0x80030070 | 0, 'STG_E_MEDIUMFULL');
     });

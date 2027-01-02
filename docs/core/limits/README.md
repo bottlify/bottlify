@@ -23,8 +23,9 @@ event, an error. Neither stops the program.
   engines measured (Cellar's `createMemory`), is refused before anything is built.
   The exports that are
   i386 code alone (`_chkesp`, `_EH_prolog`, `RtlInterlockedPushListSList`) are not in a 64-bit
-  process's modules. A 16-bit (NE) image is
-  refused when it is loaded.
+  process's modules. `PEB->GdiSharedHandleTable` is null: GDI's handles here are the kernel's and
+  carry no type, so a table of them would answer falsely. A 16-bit (NE) image is refused when it
+  is loaded.
 - Only user mode. There is no kernel underneath; the engine's layers answer every system call.
 - Below `0x10000` a write or running code faults, as an access violation, as on Windows; a read
   there finds zeros where Windows would fault too (`roadmap/decisions.md` A79).
