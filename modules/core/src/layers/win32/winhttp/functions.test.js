@@ -88,11 +88,109 @@ test('a URL is cracked with WinHTTP\'s scheme numbers, into the URL or into buff
     assert.equal(fns.WinHttpCrackUrl.handler([wide(0x1000, 'ftp://example.test/'), 0, 0, parts]),
         0);
     assert.equal(errors.at(-1), 12006, 'ERROR_WINHTTP_UNRECOGNIZED_SCHEME');
-    assert.equal(fns.WinHttpCrackUrl.handler([wide(0x1000, 'example'), 0, 0, parts]), 0);
-    assert.equal(errors.at(-1), 12005, 'ERROR_WINHTTP_INVALID_URL');
     view.setUint32(parts, 56, true);
     assert.equal(fns.WinHttpCrackUrl.handler([url, 0, 0, parts]), 0);
     assert.equal(errors.at(-1), 87);
+});
+
+/** URL_COMPONENTS' six strings, by where each pointer stands: its length is the next word. */
+const PARTS = { scheme: 4, host: 16, user: 28, password: 36, path: 44, extra: 52 };
+/** Its pieces given `rooms`, a buffer and how many characters it holds or a length alone, and what
+ * cracking answers: the error, or each piece as its text and where in the URL it lies.
+ * @param {ReturnType<typeof setup>} at @param {string} url @param {number} [flags]
+ * @param {Record<string, [number, number]>} [rooms]
+ * @returns {{ error?: number, scheme: number, port: number, lengths: Record<string, number>,
+ *     at?: Record<string, (string | number)[] | null> }} */
+const cracked = ({ view, errors, fns, wide, readWide }, url, flags = 0, rooms = undefined)=>{
+    const [from, parts] = [0x1000, 0x2000];
+    wide(from, url);
+    for (let word = 0; word < 60; word += 4)
+    {
+        view.setUint32(parts + word, word === 0 ? 60 : 0, true);
+    }
+    for (const [name, where] of Object.entries(PARTS))
+    {
+        const [buffer, room] = rooms ? rooms[name] ?? [0, 0] : [0, 0xffffffff];
+        view.setUint32(parts + where, buffer, true);
+        view.setUint32(parts + where + 4, room, true);
+    }
+    errors.push(0xdead);
+    const answer = fns.WinHttpCrackUrl.handler([from, 0, flags, parts]);
+    const lengths = Object.fromEntries(Object.entries(PARTS).map(([name, where])=>
+        [name, view.getUint32(parts + where + 4, true)]));
+    const told = { error: errors.at(-1), scheme: view.getUint32(parts + 12, true),
+        port: view.getUint16(parts + 24, true), lengths };
+    return answer === 0 ? told : { ...told, at: Object.fromEntries(Object.entries(PARTS)
+        .map(([name, where])=>{
+            const pointer = view.getUint32(parts + where, true);
+            return [name, pointer === 0 ? null : [readWide(pointer, lengths[name]),
+                pointer >= 0x3000 ? 'buffer' : (pointer - from) / 2]];
+        })) };
+};
+
+test('a URL\'s part that is not in it lies empty at its end, and a user who is not is none', ()=>{
+    const at = setup();
+    assert.deepEqual(cracked(at, 'http://me:pw@example.test/a'), { error: 0, scheme: 1, port: 80,
+        lengths: { scheme: 4, host: 12, user: 2, password: 2, path: 2, extra: 0 },
+        at: { scheme: ['http', 0], host: ['example.test', 13], user: ['me', 7],
+            password: ['pw', 10], path: ['/a', 25], extra: ['', 27] } });
+    const bare = cracked(at, 'https://example.test');
+    assert.deepEqual([bare.port, bare.at], [443, { scheme: ['https', 0],
+        host: ['example.test', 8], user: null, password: null, path: ['', 20], extra: ['', 20] }]);
+    assert.deepEqual(cracked(at, 'http://a/b;c?').at?.extra, ['?', 12]);
+});
+
+test('a URL of no scheme WinHTTP knows is told from one that is no address', ()=>{
+    const at = setup();
+    for (const url of ['www.example.test', 'example', 'http', '', 'ftp://example.test/'])
+    {
+        assert.equal(cracked(at, url).error, 12006, `"${url}"`);
+    }
+    for (const url of ['HTTP:example.test', 'http:/example.test', 'http://', 'http:///a',
+        'http://a:65536', 'http://a:b/'])
+    {
+        assert.equal(cracked(at, url).error, 12005, `"${url}"`);
+    }
+    assert.deepEqual(['a:0', 'a:', 'a:/', 'a:65535'].map(host=>cracked(at, `http://${host}`).port),
+        [0, 80, 80, 65535]);
+});
+
+test('every part with no room is told the room it needs, the rest their length', ()=>{
+    const at = setup();
+    const url = 'http://example.test/a?b';
+    const short = cracked(at, url, 0, { scheme: [0x3000, 1], host: [0x3100, 1],
+        path: [0x3200, 40], extra: [0, 1] });
+    assert.deepEqual([short.error, short.lengths], [122,
+        { scheme: 5, host: 13, user: 0, password: 0, path: 2, extra: 2 }]);
+    const none = cracked(at, url, 0, { scheme: [0x3000, 0], user: [0, 9] });
+    assert.deepEqual(none, { error: 87, scheme: 0, port: 0,
+        lengths: { scheme: 0, host: 0, user: 9, password: 0, path: 0, extra: 0 } },
+    'a buffer of no length is refused and nothing written');
+});
+
+test('a query nobody asked for is of the path', ()=>{
+    const at = setup();
+    const url = 'https://example.test/a?b=1';
+    assert.deepEqual(cracked(at, url, 0, { path: [0x3200, 40] }).at?.path, ['/a?b=1', 'buffer']);
+    assert.deepEqual(cracked(at, url, 0, { path: [0, 1] }).at?.path, ['/a?b=1', 20]);
+    assert.deepEqual(cracked(at, url, 0, { path: [0, 1], extra: [0, 1] }).at?.path, ['/a', 20]);
+});
+
+test('a URL is cracked decoded or escaped into buffers alone', ()=>{
+    const at = setup();
+    const rooms = /** @type {Record<string, [number, number]>} */ ({ host: [0x3100, 40],
+        path: [0x3200, 40], extra: [0x3300, 40] });
+    const [ESCAPE, DECODE] = [0x80000000, 0x10000000];
+    const url = 'http://ex.te st/a%20%3F%23b c%?d%5B%zz';
+    const pieces = (/** @type {number} */ flags)=>{
+        const { at: found } = cracked(at, url, flags, rooms);
+        return ['host', 'path', 'extra'].map(name=>found?.[name]?.[0]);
+    };
+    assert.deepEqual(pieces(DECODE), ['ex.te st', '/a ?#b c%', '?d[%zz']);
+    assert.deepEqual(pieces(ESCAPE | DECODE),
+        ['ex.te st', '/a%20?%23b%20c%25', '?d%5B%25zz']);
+    assert.equal(cracked(at, url, DECODE).error, 87, 'into the URL itself');
+    assert.equal(cracked(at, url, ESCAPE).error, 87);
 });
 
 test('handles form a tree; a request is refused when sent, and closing the session closes it',

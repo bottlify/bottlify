@@ -22,13 +22,12 @@
 import { struct } from '../../../system/layout.js';
 import { createRequests } from './requests.js';
 import { parseInternetTime } from '../wininet/time.js';
-import { URL_COMPONENTS, crackUrl, createUrl } from '../wininet/url.js';
+import { URL_COMPONENTS, createUrl } from '../wininet/url.js';
+import { ICU_ESCAPE, SCHEMES, crackInto, escaped } from './url.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
-const ERROR_WINHTTP_INVALID_URL = 12005;
-const ERROR_WINHTTP_UNRECOGNIZED_SCHEME = 12006;
 const ERROR_WINHTTP_INVALID_OPTION = 12009;
 const ERROR_WINHTTP_INCORRECT_HANDLE_TYPE = 12018;
 const ERROR_WINHTTP_INCORRECT_HANDLE_STATE = 12019;
@@ -48,17 +47,10 @@ const IE_PROXY_CONFIG = struct([['fAutoDetect', 'u32'], ['lpszAutoConfigUrl', 'p
     ['lpszProxy', 'ptr'], ['lpszProxyBypass', 'ptr']]);
 const PROXY_INFO = struct([['dwAccessType', 'u32'], ['lpszProxy', 'ptr'],
     ['lpszProxyBypass', 'ptr']]);
-/** WinHTTP's own scheme numbers. */
-const SCHEMES = Object.freeze({ http: 1, https: 2 });
-
 /** The names an HTTP date gives the days of the week (SYSTEMTIME's 0 Sunday) and months. */
 const HTTP_DAYS = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
 const HTTP_MONTHS = Object.freeze(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep',
     'Oct', 'Nov', 'Dec']);
-
-/** ICU_ESCAPE, and the characters it leaves of a path as they are. */
-const ICU_ESCAPE = 0x80000000;
-const NOT_KEPT = /[^!$&'()*+,\-./0-9:;=?@A-Z_a-z]/g;
 
 /**
  * WINHTTP_OPTION_*: what an option is where nobody set it, `pointer` for one as wide as a pointer,
@@ -406,68 +398,14 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        /**
-         * WinINet's split, with WinHTTP's two schemes and their numbers
-         * (INTERNET_SCHEME_HTTP 1, HTTPS 2). A component asked for with a
-         * NULL pointer and a nonzero length is pointed into the URL; one with
-         * a buffer is copied with its terminator.
-         */
         WinHttpCrackUrl: {
             sig: 'BOOL WinHttpCrackUrl(LPCWSTR pwszUrl, DWORD dwUrlLength, DWORD dwFlags, '
                 + 'LPURL_COMPONENTS lpUrlComponents)',
             /** @param {number[]} args */
-            handler: ([url, length, , components])=>{
-                if (!url || !components
-                    || guest.u32(components) !== URL.SIZE)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
-                const text = (length >>> 0) === 0 ? guest.wstr(url, MAX_URL * 2)
-                    : guest.text(url, true, (length >>> 0) * 2, true);
-                const cracked = crackUrl(text);
-                if (!cracked)
-                {
-                    return fail(ERROR_WINHTTP_INVALID_URL);
-                }
-                const scheme = /** @type {Record<string, number>} */ (SCHEMES)[
-                    cracked.scheme.text.toLowerCase()];
-                if (scheme === undefined)
-                {
-                    return fail(ERROR_WINHTTP_UNRECOGNIZED_SCHEME);
-                }
-                const base = components;
-                guest.set32(base + URL.nScheme, scheme);
-                guest.set16(base + URL.nPort, cracked.port);
-                for (const [part, pointerAt, lengthAt] of /** @type {const} */ ([
-                    ['scheme', URL.lpszScheme, URL.dwSchemeLength],
-                    ['host', URL.lpszHostName, URL.dwHostNameLength],
-                    ['user', URL.lpszUserName, URL.dwUserNameLength],
-                    ['password', URL.lpszPassword, URL.dwPasswordLength],
-                    ['path', URL.lpszUrlPath, URL.dwUrlPathLength],
-                    ['extra', URL.lpszExtraInfo, URL.dwExtraInfoLength]]))
-                {
-                    const value = cracked[part];
-                    const pointer = guest.ptr(base + pointerAt);
-                    const room = guest.u32(base + lengthAt);
-                    if (pointer === 0)
-                    {
-                        if (room !== 0)
-                        {
-                            guest.setPtr(base + pointerAt,
-                                value.text === '' ? 0 : url + value.at * 2);
-                            guest.set32(base + lengthAt, value.text.length);
-                        }
-                        continue;
-                    }
-                    if (room <= value.text.length)
-                    {
-                        guest.set32(base + lengthAt, value.text.length + 1);
-                        return fail(ERROR_INSUFFICIENT_BUFFER);
-                    }
-                    guest.setText(pointer, value.text, true);
-                    guest.set32(base + lengthAt, value.text.length);
-                }
-                return 1;
+            handler: ([url, length, flags, components])=>{
+                const error = crackInto(guest, url, length >>> 0, flags, components);
+                host.setLastError(error);
+                return error === 0 ? 1 : 0;
             },
         },
 
@@ -490,7 +428,6 @@ export function createWinhttpFunctions(host){
                     return pointer === 0 ? null
                         : guest.text(pointer, true, guest.u32(components + lengthAt) * 2, true);
                 };
-                const escaped = (flags & ICU_ESCAPE) !== 0;
                 const pieces = {
                     scheme: part(URL.lpszScheme, URL.dwSchemeLength)
                         ?? (guest.u32(components + URL.nScheme) === SCHEMES.https ? 'https'
@@ -503,13 +440,14 @@ export function createWinhttpFunctions(host){
                     path: part(URL.lpszUrlPath, URL.dwUrlPathLength),
                     extra: part(URL.lpszExtraInfo, URL.dwExtraInfoLength),
                 };
-                /** @param {string} char */
-                const escape = char=>
-                    `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`;
-                const url = createUrl(pieces,
-                    escaped ? text=>text.replace(NOT_KEPT, escape) : undefined);
-                // A character past a byte has no escape.
-                if (url === null || escaped && /[^\0-\xff]/.test(`${pieces.path}${pieces.extra}`))
+                /** Whether what was to be escaped can be. */
+                let whole = true;
+                const url = createUrl(pieces, (flags & ICU_ESCAPE) === 0 ? undefined : text=>{
+                    const safe = escaped(text);
+                    whole = safe !== null;
+                    return safe ?? '';
+                });
+                if (url === null || !whole)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
