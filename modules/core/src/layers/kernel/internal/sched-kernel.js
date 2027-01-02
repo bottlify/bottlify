@@ -109,7 +109,8 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     took_turns: (place: number, turns: number, wall: number) => void }} OfExecutors
  */
 /**
- * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfSleeps & OfWords & OfExecutors & { join: OfPlace,
+ * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfSleeps & OfWords & OfExecutors & {
+ *     join: OfPlace,
  *     to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
  *     pick: (head: number, at: number) => number,

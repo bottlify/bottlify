@@ -514,8 +514,9 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     none: no frame of this thread's goes out or comes back
  * @property {(brief: Record<string, any>) => void} [tellInterpreted]  Takes what `interpretedBy`
  *     counted, every so often: of an executor that answers no report while it is at work.
- * @property {(body: Uint8Array) => void} [keepKnown]  Takes what the next run of the program is
- *     to translate before it is asked for (`knownCode`), a while after the last of it came.
+ * @property {(body: Uint8Array, n: number) => boolean} [keepKnown]  Takes a piece of what the next
+ *     run of the program is to translate before it is asked for (`knownCode`), a while after the
+ *     last of it came: whether it had room.
  * @property {((name: string, options?: { disk?: 'kept' | 'run' | 'never',
  *     idle?: 'go' | 'stay' }) => {
  *     with: <T>(key: string, read: (body: Uint8Array) => T,
@@ -3928,11 +3929,9 @@ export function createCorkHost(config){
     /** Keeps what this run translates for the next one, where somebody takes it; not on the
      * virtual clock: what a timer puts in a full cache, another body goes for. */
     const knownLater = config.keepKnown === undefined || !runtime.knownCode || virtualClock ? null
-        : keptLater(()=>{
-            const body = /** @type {NonNullable<typeof runtime.knownCode>} */ (runtime.knownCode)
-                .kept();
-            body && config.keepKnown?.(body);
-        });
+        // cold: once in two and a half seconds at the most
+        : keptLater(()=>runtime.knownCode?.kept((/** @type {Uint8Array} */ body,
+            /** @type {number} */ n)=>config.keepKnown?.(body, n) !== false));
     knownLater && runtime.knownCode?.heard(knownLater.came);
     wasmTier?.configureMet && runtime.countInterpreted?.(wasmTier.configureMet,
         // cold: once a host
@@ -5991,9 +5990,9 @@ export function createCorkHost(config){
                 }
             }
         },
-        /** What the last run translated (`keepKnown`), to be translated before it is asked for.
-         * @param {Uint8Array} body */
-        knownCode: body=>runtime.knownCode?.begin(body),
+        /** A piece of what the last run translated (`keepKnown`), to be translated before it is
+         * asked for: whether another follows. @param {Uint8Array} body @returns {boolean} */
+        knownCode: body=>runtime.knownCode?.begin(body) === true,
         /**
          * What the translator took of the tab's memory given back, as the
          * process or the executor goes (its modules go with it, unlet).

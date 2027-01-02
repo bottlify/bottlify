@@ -21,10 +21,9 @@
 import '../../../system/last-words.js';
 import { watchSleeps } from '../../../system/sleeps.js';
 import { joinedSpace } from '../../cache/module.js';
-import { readWaited } from '../../../system/waited.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
-import { sentIfRoom } from './store-writes.js';
+import { readPieces, sentIfRoom } from './store-writes.js';
 import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
@@ -35,6 +34,7 @@ import { Asked, awaitedAnswers } from './awaited-answers.js';
 import { Posted, openPosts } from './posts.js';
 import { SLEEPS_32, SLEEPS_64 } from './sleeps.bytes.js';
 import { rustModule } from '../../../system/rust-module.js';
+import { MACHINE_MS, UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -64,8 +64,8 @@ import { tellOpen } from '../../../system/link-tell.js';
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
  * @property {boolean} [paged]  the process has a page file, which its frames go out to as well
- * @property {{ space: string, key: string } | null} [known]  the body of the run's cache that
- *     says what it translated in the program's last run
+ * @property {{ space: string, name: string } | null} [known]  the pieces in the run's cache that
+ *     say what it translated in the program's last run
  * @property {string} [records]  its record prefix when held in the same cache
  * @property {import('../../cache/module.js').Joined | null} [cache]  the run's cache as
  *     the process joined this executor to it, where it reads the records put there
@@ -351,7 +351,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             across('departs', [detail]);
         },
         // cold: once an executor
-        keepKnown: sentIfRoom(body=>void across('known', [body]),
+        keepKnown: sentIfRoom((body, n)=>void across('known', [body, n]),
             // cold: once an executor
             detail=>void across('departs', [detail])),
         tellInterpreted: (/** @type {Record<string, any>} */ brief)=>{
@@ -373,8 +373,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     }
     running = host;
     // cold: once an executor
-    known && cache && readWaited(joinedSpace(cache, known.space).space, known.key, body=>
-        host.knownCode(body));
+    known && cache && readPieces(joinedSpace(cache, known.space).space, known.name, host.knownCode);
     /** @type {Map<number, ReturnType<typeof portTranslator>>} */
     const lent = new Map();
     loans.start({
@@ -519,6 +518,19 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             link.idle(sleep[0] - now, isOver);
         }
     };
+    /** How long from now a wait of `ms` of the guest's lasts: till the whole millisecond of its
+     * clock it is over at (`dueAfter`), by the clock as the process last moved it. @param {number} ms */
+    const lastsFor = ms=>{
+        const at = words.load(Word.CLOCK) * 4;
+        const clock = clockAt?.byteOffset === at ? clockAt
+            : clockAt = new Float64Array(here.memory.buffer, at, MACHINE_MS + 1);
+        // Its moment is counted from 1970, as every thread can.
+        const now = clock[UPTIME_MS]
+            + Math.max(0, sleep[1] + performance.timeOrigin - clock[MACHINE_MS]);
+        return dueAfter(now, ms) - now;
+    };
+    /** @type {Float64Array | null} */
+    let clockAt = null;
     /**
      * A wait on one object slept through here: its answer is its caller's. False where the process
      * is to be asked, for as long as is left of it.
@@ -539,7 +551,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             return false;
         }
         sleep[1] = performance.now();
-        sleep[0] = sleep[1] + Math.min(ms, SLEEP_MS);
+        const lasts = ms === INFINITE ? Infinity : lastsFor(ms);
+        sleep[0] = sleep[1] + Math.min(lasts, SLEEP_MS);
         words.store(Word.ASLEEP, 1);
         words.add(Word.EPOCH, 1);
         bellWords.add(Bell.RUNNING, -1);
@@ -552,7 +565,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         words.add(Word.SLEPT, Math.round(slept * 1000));
         spent.sleeps++;
         spent.sleptMs += slept;
-        if (handed || slept >= ms)
+        if (handed || slept >= lasts)
         {
             spent.sleptThrough++;
             host.bits() === 64 ? host.writeRegHalves('rax', handed ? 0 : WAIT_TIMEOUT, 0)
@@ -562,7 +575,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         if (ms !== INFINITE)
         {
             // What the process is asked for is the rest: the argument is the callee's to change.
-            const left = Math.ceil(ms - slept);
+            const left = Math.ceil(lasts - slept);
             host.bits() === 64 ? host.writeRegHalves(LONG_ARGUMENTS[1], left, 0)
                 : host.writeU32Data((host.readReg32('esp') >>> 0) + 8, left);
         }

@@ -37,17 +37,85 @@ in order, by one thread: they fit a readback or a query, not a frame.
 
 ## What it has not, and has to have before it is wired
 
-1. **An entry for a run.** Each call is one crossing from JavaScript. It needs `play(run, from, to)`: our
-   records, our slots, draws passed over but for what a draw by pointer unbinds, stopping at one it refuses.
-   Without it nothing is won.
+1. **An entry for a run.** There since 2027-01-02 for Direct3D 9 (`play`): 26 ns a record, 10.7 us for a run
+   of the bench, some 0.4 ms of a frame. It leaves targets, copies and dirty rectangles to the host yet.
 2. **Room for a game.** 4,096 objects for all devices, and 512 KB of shaders and declarations, both fixed.
-   Call of Duty 4's count is not measured; a program past either is refused. The rooms have to grow.
+   Call of Duty 4 made 841 textures and 675 pixel shaders in 125 s of play, on one thread of two; how many
+   live at once is not measured. A program past either is refused. The rooms have to grow.
 3. **One count of references.** The crate keeps its own. The guest's AddRef and Release count in words of
-   the guest's (`createCountCells`). Two owners would part: it has to count in those words.
+   the guest's (`createCountCells`). Two owners would part: it has to count in those words, and
+   [can](#one-count-of-references).
 4. **Storage as we have it.** One window of the program's memory, and a buffer's spares in one piece with it.
    Ours lie apart and a page may be closed or away. It takes no page fault and pins nothing.
 5. **What it says itself it has not**: COM, windows, modes, pacing, cursors, readbacks. They stay in the
    seam and the glue, as calls with an answer.
+
+## One count of references
+
+Status: what it rests on is held by a test of the engine as it is (`getters-contract.itest.js`, "only the
+host takes a count to zero"), 32 bits, one thread, 2027-01-02. The crate can keep a count so (`countAt`,
+`count.itest.js`), a second thread moving it meanwhile, both widths. Nothing is wired.
+
+**It can be one.** The count stays where the program's AddRef and Release move it, a word of guest memory
+(`createCountCells`). The crate keeps its address in the object's row and no number of its own. What the
+device holds (bound, recorded, in a state block) stays the crate's own word, `HELD`.
+
+Why nothing is missed, for an object with no owner: the routines (`COUNT_CODE`, `bridge/internal/vtable.js`)
+go to the host at a count of 0 and at the last Release, and so does a getter of what is bound
+(`boundGetterCode`). So another thread's guest code may move the count, but only the host takes it to zero
+or from it. The crate asks nothing else of it: whether it is zero, as a binding goes or a Release comes.
+
+**But it has to move the word too, not only read it.** An object of Direct3D 9 that the device owns, a back
+buffer, crosses zero in the guest, and the routine then moves the device's word with it (Direct3D 8's has no
+such word, and goes to the host). The first
+reference to any object takes one on the device as well. So the crate moves the device's word by
+compare and exchange, as the routines do, and never by a store.
+
+| the program | count | `HELD` | the device's count | made by |
+| --- | --- | --- | --- | --- |
+| CreateTexture | 1 | 0 | 2 | the host |
+| AddRef, Release | 2, 1 | 0 | 2 | the guest |
+| SetTexture, a record of the ring | 1 | 1 once the run is read | 2 | the crate |
+| Release, answers 0 | 0 | 1 | 1 | the host, the run read first: it lives |
+| GetTexture, the same pointer | 1 | 1 | 2 | the host, as the count was 0 |
+| Release, answers 0 | 0 | 1 | 1 | the host |
+| SetTexture of none | 0 | 0 | 1 | the crate: it ends here, and the pointer leaves the table |
+
+**An end has a third condition** once the graphics thread reads the ring: it may still have to read a record
+that names the object. So the row and its storage are given back when the count is zero, `HELD` is zero and
+`READ` is past the last record that named it. Until then the pointer is not another's.
+
+**For Direct3D 10 and 11 as well** (gone through by reading, `d3d10/com.js`): no object there has an owner
+word, so every crossing of zero is the host's. Three things are theirs, and the form has room for them:
+
+- a swap chain's buffer begins at 0 and passes it at every GetBuffer and Release: the chain is in `HELD`;
+- a view holds its resource, and hands it out at a count of 0: a hold too;
+- Direct3D 10 keeps nothing alive by a binding but the rasterizer state, and unbinds what ends; 11 keeps
+  all that is bound. So whether a binding holds is the device's to say, not a rule for all.
+
+The pages with the counts are held in the RAM (`placedRun`), as a ring's are: 512 objects a page. What would
+refute it: a crossing of zero in the guest for an object with no owner, or a count the host stores rather
+than exchanges. Both are to be looked for by the gate, with a second executor taking references meanwhile.
+
+## What another thread of the program waits for
+
+Call of Duty 4, its second executor waiting for the engine's thread, 125 s (the stand's count of
+2027-01-01, times and milliseconds): UpdateTexture 1,813 and 1,064; a texture's LockRect 6,065 and 340,
+UnlockRect 6,067 and 227; CreateTexture 841 and 305; a vertex buffer's Lock 184 and 265, Unlock 661 and 282;
+an index buffer's Lock 385 and 215; CreatePixelShader 675 and 158. 2.9 s of the 16.8 it waited in all.
+
+So the form has to let that thread answer some of it, where it stands:
+
+- **What a lock asks is a word, not a call.** Whether a level is locked, its range and where its bytes lie are
+  words of the row that guest code may read and change under the device's lock (`SHADOW.HELD`), as a buffer's
+  block is today (`seam/routines/locks.js`). The crate finds there what was done and keeps no second state of
+  it. A level in system memory asks the GPU nothing, so its lock can always be answered so.
+- **UpdateTexture is a record of the ring**: both pointers, with the dirty rectangles taken out of the source
+  as it is written. Its bytes are read later, so a lock of the source that may write waits for `READ` to pass
+  the record, or has them copied: the rule of a buffer, for a texture.
+- **Creating** needs a row and memory. It stays the engine's until rows are handed out ahead.
+
+Direct3D 9 refuses a program little here that is not known from the row: the same checks as a draw's.
 
 ## The table by pointer
 

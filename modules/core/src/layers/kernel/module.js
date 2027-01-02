@@ -387,7 +387,7 @@ export function createKernelModule(){
             state.switcher = createSwitcher({ cpu, memory });
             const hostClock = createHostClock(()=>cpu.virtualNow());
             // A clock a test moves has no date to be held to but its own.
-            state.clock = createClock({ now: hostClock.now,
+            state.clock = createClock({ run: config?.run, now: hostClock.now,
                 date: config?.clock?.now ? null : hostClock.date, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
@@ -396,7 +396,7 @@ export function createKernelModule(){
                 ()=>state.refreshClock?.());
             // cold: as a thread is first placed on another executor.
             const makeSleeper = (/** @type {any} */ thread)=>{
-                const one = { place: 0, woken: 0, tables: 0, remote: /** @type {any} */ (null),
+                const one = { place: 0, woken: 0, tables: 0, clock: 0, remote: /** @type {any} */ (null),
                     row: /** @type {any} */ (null) };
                 // cold: the same.
                 one.row = state.sync.sleeper(thread, ()=>one.remote.rouse());
@@ -406,7 +406,7 @@ export function createKernelModule(){
             };
             state.scheduler = createScheduler({
                 run: config?.run,
-                // By what its thread may sleep on `remote` with nobody asked; null where it may not.
+                // By what its thread may sleep on `remote` with nobody asked; null: it may not.
                 sleeperOf: (/** @type {any} */ thread, /** @type {any} */ remote)=>{
                     if (state.sleeps === null || hostClock.virtual)
                     {
@@ -416,6 +416,7 @@ export function createKernelModule(){
                     one.remote = remote;
                     one.woken = state.sleeps.woken;
                     one.tables = state.sleeps.tables;
+                    one.clock = state.clock.reading().byteOffset / 4;
                     return one;
                 },
                 sleeperGone: (/** @type {any} */ thread)=>letSleeper(thread),
@@ -1878,6 +1879,7 @@ export function createKernelModule(){
                 current.handles?.dispose();
                 current.processes?.dispose();
                 current.scheduler?.dispose();
+                current.clock?.dispose();
             }
             current = null;
         },

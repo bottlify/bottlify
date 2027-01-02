@@ -5018,7 +5018,8 @@ export function createWin32Module(){
                         },
                         /** @param {number} handle */
                         closeHandle: handle=>kernel.handles.close(handle),
-                        exit: (/** @type {number} */ code)=>detachAndEnd(code),
+                        exit: (/** @type {number} */ code, /** @type {any} */ thread)=>
+                            bridge.answering(thread, ()=>detachAndEnd(code)),
                         atProcessEnd: task=>endTasks.push(task),
                         // The high half of an __int64 answer, which a program
                         // reads from EDX.

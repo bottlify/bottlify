@@ -24,7 +24,7 @@ The explicit raw initializer is
 `open_guest(head, bytes, devices, blocks, pointerSize, hostLo, hostHi, guestLo,
 guestHi, sizeLo, sizeHi)`. Use a fresh placement for either initializer. Layout
 0x4433440b appends 25,227 words for receipt cursors, hold masks and protected
-generations after the Wave 9 share counters. Payload storage is separate.
+generations after the Wave 9 share counters, and 0x4433440c a word in every row for where its count is. Payload storage is separate.
 Obtain the size from `bytes` again. Reopen fresh placements with matching module bytes.
 
 All grants, stream tables, resource storage, `resourceInfo` bases and command
@@ -194,6 +194,29 @@ A misaligned element offset or type >= 17 gives E_FAIL. SetFVF caches a declarat
 nonzero format for the device lifetime, including across Reset. These implicit objects
 start at zero references and need no binding holds. A lone explicit XYZ or XYZRHW also
 reports its position format. SetFVF(0) leaves the current declaration alone.
+
+### One count, in the program's word
+
+`count_at(head, id, number, lo, hi)`, `countAt` at the entry, keeps the count of an object, or of the device
+for number 0, in a word of the program's from then on: the one its AddRef and Release move in the guest
+(`bridge/internal/vtable.js`). The word is given what the count is, and every step of the crate's own is a
+compare and exchange there. Holds stay in the row. An address of zero takes the count back into the row. The
+word has to be whole, outside the placement, and in memory until then. `count.itest.js` has another thread
+take and give back references meanwhile.
+
+### A run of the ring
+
+`play(head, id, pointers, run, words, told)`, `play` at the entry, makes the calls of a Direct3D 9 device's
+command ring (`../d3d9/commands.js`) at once: states, transforms, lights, constants, bindings, scenes, and a
+state block captured or applied. A record names an object by its pointer, whose number is beside it in a
+table: 8,192 pointers as `remote/walk-rust/lib.rs` looks them up, then as many numbers. A draw is passed
+over, and one by pointer unbinds stream zero and the indices. It answers the place of the first record that
+is the host's, with all before it done: a method it has not (targets, StretchRect, dirty rectangles, a
+buffer's other storage), a pointer with no number, or no whole record. `told` is four words: draws passed
+over, calls refused, and the slot and result of the last of those.
+
+`play.itest.js` holds it to the JavaScript device's own `runCommands`. 76 runs of the ring's bench, 420
+records each of which 61 are draws, take 10.7 us a run (node 24.24.0, 32 bits, three runs, medians of 40).
 
 ## Resources and storage
 

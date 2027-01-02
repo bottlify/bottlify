@@ -64,6 +64,107 @@ const turns = bits=>widthProgram(bits, {
     w.call('ExitProcess', [held('late')]);
 });
 
+/**
+ * What becomes of one asleep there, told in the exit code, a digit each: one suspended and then
+ * set goes on only once it is resumed; a wait of 120 ms, longer than it sleeps by itself, lasts
+ * so long and no less; one ended while asleep ends, and what is set after is another's to take.
+ * @param {32 | 64} bits
+ */
+const troubled = bits=>widthProgram(bits, {
+    imports: { 'KERNEL32.dll': ['CreateEventA', 'SetEvent', 'WaitForSingleObject', 'CreateThread',
+        'SuspendThread', 'ResumeThread', 'TerminateThread', 'GetExitCodeThread', 'Sleep',
+        'ExitProcess'] },
+    data: { go: 8, steps: 8, t: 8, said: 8, code: 8, ready: 8 },
+    routines: { other: { args: 1, body: w=>{
+        // Waited for once by the process's doing, an object is slept on here.
+        for (let turn = 0; turn < 3; turn++)
+        {
+            works(w);
+            w.call('WaitForSingleObject', [held('go'), 1]);
+        }
+        w.store('ready', 0, 1);
+        w.label('asleep');
+        w.call('WaitForSingleObject', [held('go'), FOREVER]);
+        w.add('steps', 1);
+        works(w);
+        w.jump('jmp', 'asleep');
+    } } },
+}, w=>{
+    w.call('CreateEventA', [0, 0, 0, 0]);
+    w.keep('go');
+    w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+    w.keep('t');
+    /** Until it has gone on so many times. @param {number} steps */
+    const comesTo = steps=>{
+        w.label(`at${steps}`);
+        w.call('Sleep', [1]);
+        w.compare('steps', 0, steps);
+        w.jump('jnz', `at${steps}`);
+    };
+    w.label('warms');
+    w.call('Sleep', [1]);
+    w.compare('ready', 0, 1);
+    w.jump('jnz', 'warms');
+    for (let turn = 1; turn <= 6; turn++)
+    {
+        w.call('SetEvent', [held('go')]);
+        comesTo(turn);
+    }
+    w.add('said', 1);
+    w.call('SuspendThread', [held('t')]);
+    w.call('SetEvent', [held('go')]);
+    w.call('Sleep', [30]);
+    w.compare('steps', 0, 6);
+    w.jump('jnz', 'bad');
+    w.add('said', 10);
+    w.call('ResumeThread', [held('t')]);
+    comesTo(7);
+    w.add('said', 100);
+    w.call('TerminateThread', [held('t'), 5]);
+    w.call('WaitForSingleObject', [held('t'), FOREVER]);
+    w.call('GetExitCodeThread', [held('t'), at('code')]);
+    w.compare('code', 0, 5);
+    w.jump('jnz', 'bad');
+    w.add('said', 1000);
+    // Not the dead one's: whoever asks next has it.
+    w.call('SetEvent', [held('go')]);
+    w.call('WaitForSingleObject', [held('go'), 0]);
+    w.test();
+    w.jump('jnz', 'bad');
+    w.add('said', 10000);
+    w.label('bad');
+    w.call('ExitProcess', [held('said')]);
+});
+
+/** A wait there that is longer than its thread sleeps by itself: the exit code is how long it took,
+ * in ms. @param {32 | 64} bits */
+const long = bits=>widthProgram(bits, {
+    imports: { 'KERNEL32.dll': ['CreateEventA', 'WaitForSingleObject', 'CreateThread',
+        'GetTickCount', 'ExitProcess'] },
+    data: { never: 8, t: 8, took: 8 },
+    routines: { other: { args: 1, body: w=>{
+        for (let turn = 0; turn < 3; turn++)
+        {
+            works(w);
+            w.call('WaitForSingleObject', [held('never'), 1]);
+        }
+        w.call('GetTickCount');
+        // mov esi, eax; and sub eax, esi: a register both conventions keep over a call
+        w.put(0x89, 0xc6);
+        w.call('WaitForSingleObject', [held('never'), 120]);
+        w.call('GetTickCount');
+        w.put(0x29, 0xf0);
+        w.keep('took');
+    } } },
+}, w=>{
+    w.call('CreateEventA', [0, 0, 0, 0]);
+    w.keep('never');
+    w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+    w.keep('t');
+    w.call('WaitForSingleObject', [held('t'), FOREVER]);
+    w.call('ExitProcess', [held('took')]);
+});
+
 /** What the second executor says it did, once it answers. @param {any} app */
 const spentOf = async app=>{
     for (const until = performance.now() + 10_000; performance.now() < until;)
@@ -85,7 +186,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
     for (const posts of [true, false])
     {
         test(`a turn handed to and fro between two executors, ${bits} bits, ${posts
-            ? 'each asleep by itself' : 'the process asked each time'}`, { timeout: 60_000 }, async t=>{
+            ? 'each asleep by itself' : 'the process asked each time'}`,
+        { timeout: 60_000 }, async t=>{
             const app = await createApp({ executable: turns(bits), exitNotice: false,
                 cpu: { cores: 2, eager: true, posts } });
             try
@@ -101,5 +203,40 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 await app.dispose();
             }
         });
+    }
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    for (const posts of [true, false])
+    {
+        const how = `${bits} bits, ${posts ? 'by itself' : 'by the process'}`;
+        const cpu = { cores: 2, eager: true, posts };
+        test(`one asleep on an executor of its own is suspended, resumed and ended: ${how}`,
+            { timeout: 60_000 }, async()=>{
+                const app = await createApp({ executable: troubled(bits), exitNotice: false, cpu });
+                try
+                {
+                    assert.equal(await app.run({ timeoutMs: 50_000 }) >>> 0, 11_111);
+                    posts && assert.ok((await spentOf(app)).sleeps > 5);
+                }
+                finally
+                {
+                    await app.dispose();
+                }
+            });
+        test(`a wait there longer than it sleeps by itself lasts as long as was asked: ${how}`,
+            { timeout: 60_000 }, async()=>{
+                const app = await createApp({ executable: long(bits), exitNotice: false, cpu });
+                try
+                {
+                    const took = await app.run({ timeoutMs: 50_000 }) >>> 0;
+                    assert.ok(took >= 119 && took < 1000, `${took} ms`);
+                }
+                finally
+                {
+                    await app.dispose();
+                }
+            });
     }
 }

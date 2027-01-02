@@ -144,6 +144,7 @@ function hostOver(replace = {}){
             placeCode: ()=>{},
             callGuest: ()=>Promise.resolve(0),
             callerThread: ()=>apis.kernel.currentThread(),
+            answering: (/** @type {any} */ _, /** @type {() => unknown} */ fn)=>fn(),
             label: ()=>{},
             onGuestFault: ()=>{},
             callbackCaller: ()=>null,

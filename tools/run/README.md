@@ -449,7 +449,9 @@ Reading it:
   may refuse such a room with several times as much free in smaller pieces.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
-  program's thread, which with a graphics worker records and holds a copy of its own.
+  program's thread, which with a graphics worker records and holds a copy of its own. Where the
+  core in Rust draws them it is the core's memory instead (`d3d10-core/held.rs`): all of it, each
+  kind, what is free of it, and the GPU's buffers that rest till they are used again.
 - An unresolved import is a real answer, not noise: a program that cannot bind
   one may take a different path silently.
 - With several executors, each other executor's line has two under it.

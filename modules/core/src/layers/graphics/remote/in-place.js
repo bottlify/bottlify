@@ -95,9 +95,13 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
 
     /** What reaches the range `lentWhole` looks at: a start and an end each. @type {number[]} */
     const reach = [];
-    /** Whether a read of no memory was said: once a root. */
-    /** @type {Set<string>} */
-    const saidMissing = new Set();
+    /**
+     * The reads of no memory by whose they were and why, and their bytes: said at the first, the
+     * second, the fourth and so on, as one said once hid how many came after.
+     *
+     * @type {Map<string, { times: number, bytes: number }>}
+     */
+    const zeroed = new Map();
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
     let playedNow = '';
@@ -434,11 +438,16 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
                     ? 'are out on the disk, and no call was lent them'
                     : 'lie in no memory of the program';
                 const who = playedNow === '' ? 'a call' : `a ${playedNow}`;
-                if (!saidMissing.has(who + why))
+                // cold: a read that is lost.
+                const count = zeroed.get(who + why) ?? { times: 0, bytes: 0 };
+                zeroed.set(who + why, count);
+                count.times++;
+                count.bytes += end - at;
+                if ((count.times & (count.times - 1)) === 0)
                 {
-                    saidMissing.add(who + why);
                     borrower.lost(`${end - at} bytes at 0x${at.toString(16)} ${who}`
-                        + ` reads ${why}: read as zeros`);
+                        + ` reads ${why}: read as zeros${count.times === 1 ? ''
+                            : `, ${count.times} such reads by now, ${count.bytes} bytes`}`);
                 }
             }
             else
@@ -452,7 +461,7 @@ export function createInPlace({ borrower, forward, takesIn = false, owing = null
     /**
      * The bytes copied out: what `readBytes` is asked for, and a span that lies
      * nowhere as one - frames not one after another, or lends over parts of it.
-     * Zeros where no RAM is, said the first time. Into `out` from `from` when given, the
+     * Zeros where no RAM is, counted (`zeroed`). Into `out` from `from` when given, the
      * caller's (`readInto`).
      *
      * @param {number} address @param {number} length

@@ -12,12 +12,16 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { schedKernelOf } from './internal/sched-kernel.js';
 import { EVENT_WORD, SEMAPHORE_WORD } from './internal/sync-words.js';
-import { random } from '../../../../cork/src/testing/sequences.js';
 
 const { memory, woken, tables, sleeper, bell, objects, seed, waits, last } = workerData;
 const kernel = schedKernelOf(memory);
 const words = new Int32Array(memory.buffer);
-const next = random(seed);
+let drawn = seed * 7919;
+/** From 0 to 1, by the seed. */
+const next = ()=>{
+    drawn = Math.imul(drawn, 1664525) + 1013904223 | 0;
+    return (drawn >>> 8) / 2 ** 24;
+};
 const told = { given: objects.map(()=>0), slept: 0, handed: 0, timedOut: 0, refused: 0 };
 
 /** As the guest's own code takes it. @param {any} object */

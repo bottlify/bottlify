@@ -180,9 +180,9 @@ function devices(p){
     const header = new DataView(p.env.arena.buffer, p.env.arena.byteOffset);
     // The first row starts after the four header words. An impossible recording
     // flag must make even a scalar setter refuse without damaging the placement.
-    header.setUint32(32, 2, true);
+    header.setUint32(36, 2, true);
     p.refuse(BAD, ()=>p.state(20, 7, 42));
-    header.setUint32(32, 0, true);
+    header.setUint32(36, 0, true);
     p.refuse(NEED + 236, ()=>p.state(3, 0, 0, 0, ARG, 235));
     p.both(3, [], true);
     if (p.env.hi)

@@ -24,14 +24,15 @@ import { doorbellBytes } from '@bottlify/cellar';
  * it plays, one more than its number, while not its own (the kernel trades them), else zero, set
  * between slices. `EMITTED` is the milliseconds its translator emitted on its own thread: what a
  * pool lending it a worker reads as a want. `GIVEN` is when the process gave it the slice
- * (`stampUs`). `SLEEPER` is the row by which its thread is put to sleep here (`sleeps.rs`), 0 for
- * none, and `WOKEN` and `TABLES` where that looks; `ASLEEP` is whether it is, `SLEPT` the
- * microseconds of this slice it was.
+ * (`stampUs`).
+ * `SLEEPER` is the row by which its thread is put to sleep here (`sleeps.rs`), 0 for none, `WOKEN`
+ * and `TABLES` where that looks, `CLOCK` the guest's clock (`clock.rs`); `ASLEEP` is whether it is,
+ * and `SLEPT` the microseconds of this slice it was.
  */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
     GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9, SLEEPER: 11, WOKEN: 12,
-    TABLES: 13, ASLEEP: 14, SLEPT: 15 });
-export const STATE_WORDS = 16;
+    TABLES: 13, ASLEEP: 14, SLEPT: 15, CLOCK: 16 });
+export const STATE_WORDS = 17;
 
 /**
  * The words that say what an executor's own interpreters and translator did since it opened, each

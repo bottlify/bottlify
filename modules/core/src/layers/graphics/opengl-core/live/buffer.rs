@@ -946,7 +946,7 @@ unsafe fn resolve(s: &mut State, which: u32, named: bool) -> Option<usize> {
 
 // Submit earlier uses of the destination before a queue write. BufferData
 // can orphan a GPU buffer, but a sub-range update must keep its neighbours.
-unsafe fn before_update(s: &mut State, id: usize) {
+pub(super) unsafe fn before_update(s: &mut State, id: usize) {
     if s[BUFFER_READS + id / 32] & (1 << (id % 32)) != 0 {
         drain(s);
     }
@@ -1104,8 +1104,8 @@ pub(super) struct Feedback {
     table: u32,
     current: usize,
     phase: Phase,
-    /// The bytes of the scratch its passes have.
-    scratch: u32,
+    /// The bytes of each buffer its passes have, and a geometry shader's.
+    scratch: [u32; 7],
 }
 
 /// What a draw does while vertices are captured: both, or one of the two, where the order of its
@@ -1244,12 +1244,13 @@ pub(crate) unsafe fn set_phase(s: &State, phase: Phase) {
     (*(s[PLAN] as *mut Encoder)).feedback.phase = phase;
 }
 
-/// Whether the scratch is to be made anew to hold so much.
-pub(crate) unsafe fn grow_scratch(s: &State, bytes: u32) -> bool {
-    let feedback = &mut (*(s[PLAN] as *mut Encoder)).feedback;
-    let grows = feedback.scratch < bytes;
-    if grows { feedback.scratch = bytes.next_power_of_two(); }
-    grows
+/// Has a buffer of the passes hold so much at the least, by its place among them.
+pub(crate) unsafe fn hold_scratch(s: &State, k: usize, bytes: u32) {
+    let held = &mut (*(s[PLAN] as *mut Encoder)).feedback.scratch[k];
+    if *held < bytes {
+        *held = bytes.next_power_of_two();
+        emit(30, [glsl::SCRATCH + k as u32, *held].as_ptr(), 2, 0);
+    }
 }
 
 pub(crate) unsafe fn replaying(s: &State) -> bool {

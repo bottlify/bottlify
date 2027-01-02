@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-/** What the graphics worker plays OpenGL roots with where `graphics.rust` asks for it (`apis.js`). */
+/** What the graphics worker plays OpenGL roots with unless a run says otherwise (`apis.js`). */
 
 import { rustPlayer } from '../opengl-core/live/bridge.mjs';
 import { createDevice } from '../opengl-core/live/device.mjs';
