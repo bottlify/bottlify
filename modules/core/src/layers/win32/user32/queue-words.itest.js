@@ -304,7 +304,9 @@ test('while a timer is set, a look before it is due is the guest\'s', { timeout:
             });
             const inGuest = await run(executable, PEEKS);
             assert.equal(inGuest.code, (await run(executable, PEEKS, IN_HOST)).code);
-            assert.ok(inGuest.calls < 60, `${bits} bits: ${inGuest.calls} looks crossed, by`
+            // The looks of the last third of a millisecond before each timer cross: the word names
+            // the moment rounded down.
+            assert.ok(inGuest.calls < 200, `${bits} bits: ${inGuest.calls} looks crossed, by`
                 + ` ${JSON.stringify(inGuest.looks)}`);
         }
     });

@@ -222,10 +222,10 @@ export function createUserWords(host, mirrorForeground){
             {
                 return;
             }
-            // The moment first: the thread reads it only past the other word. Rounded up, or the
-            // last looks before it would all be the host's.
+            // The moment first: the thread reads it only past the other word. Rounded down: a look
+            // just past it, called too early, left the timer to the look after the next sleep.
             until !== Infinity && guest.set32(teb + clientInfo + 4,
-                Math.ceil(until / perUnit) % 2 ** 32);
+                Math.floor(until / perUnit) % 2 ** 32);
             guest.set32(teb + clientInfo, until === Infinity ? QUEUE_WORD.EMPTY
                 : QUEUE_WORD.UNTIL);
             resting.set(id, teb);
