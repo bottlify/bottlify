@@ -130,6 +130,10 @@ function transformScenes(device, rust, texture, vertex, sample){
             0x02000001, 0x800f0800, 0xb0e40003, 65535]],
         [815, [0xffff0101, 66, 0xb00f0000, 1, 0x800f0000, 0xb0e40000, 65535]],
         [816, [0xffff0104, 66, 0x800f0000, 0xb0e40000, 65535]],
+        // texld r0, t0_dw.xyw; and texcrd r0.rgb, t0.xyw; phase; texld r0, r0_dz
+        [821, [0xffff0104, 66, 0x800f0000, 0xbaf40000, 65535]],
+        [822, [0xffff0104, 64, 0x80070000, 0xb0f40000, 0xfffd,
+            66, 0x800f0000, 0x89e40000, 65535]],
         [817, [0xffff0103, 66, 0xb00f0000, 67, 0xb00f0001, 0xb0e40000,
             1, 0x800f0000, 0xb0e40001, 65535]],
     ])
@@ -222,6 +226,8 @@ function transformScenes(device, rust, texture, vertex, sample){
         scene('vs11-ps11-varying-w', 818, 815, 0x102),
         scene('vs11-ps13-bump', 818, 817, 0x102),
         scene('vs-ps14', 811, 816, 0x102),
+        scene('vs-ps14-dw', 818, 821, 0),
+        scene('vs-ps14-dz', 818, 822, 0),
         scene('vs-ps20', 811, 812, 0x102),
         camera('position', 2, 819),
         camera('normal', 1, 819),
