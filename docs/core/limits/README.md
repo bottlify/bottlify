@@ -57,6 +57,10 @@ event, an error. Neither stops the program.
   AssocIsDangerous answers from a fixed list of types (`roadmap/decisions.md` A260). UrlFixupW
   mends no mistyped scheme. SHCreateThread runs its callback on the caller's thread and gives the
   new thread no reference or COM apartment of the caller's. Each is said once.
+- The Internet security and zone managers know the five zones as Windows sets them up: a file is the
+  local machine's, anything else the Internet's. An action is allowed in the first three zones and
+  refused in the Internet and restricted ones; a policy, attribute or mapping a program sets is
+  refused (E_NOTIMPL) and said once.
 - The WebBrowser control (ieframe, shdocvw) is there without an HTML engine
   (`roadmap/decisions.md` A240): a program embeds it, navigates and hears its events, but the
   page is not drawn and has no document; each address not drawn is said once as a loss. The

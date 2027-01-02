@@ -186,6 +186,22 @@ const creates = clsid=>buildExe({
     ],
 });
 
+test('urlmon\'s managers are made by their classes, in a program that never loaded it', async()=>{
+    for (const clsid of ['{7B8A2D94-0AC9-11D1-896C-00C04FB6BFC4}',
+        '{7B8A2D95-0AC9-11D1-896C-00C04FB6BFC4}'])
+    {
+        const app = await createApp(/** @type {any} */ ({ executable: creates(clsid) }));
+        try
+        {
+            assert.equal(await app.run({ timeoutMs: 30000 }) >>> 0, 0, clsid);
+        }
+        finally
+        {
+            await app.dispose();
+        }
+    }
+});
+
 test('a class of a later Windows is not registered, and its server is not asked for', async()=>{
     /** @type {string[]} */
     const loaded = [];

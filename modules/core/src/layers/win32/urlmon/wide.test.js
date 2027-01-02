@@ -48,6 +48,12 @@ const security = async(/** @type {WideProcess} */ process)=>{
     assert.equal(make.handler([0, out, 0]) | 0, 0);
     return guestOf(process).ptr(out);
 };
+const zones = async(/** @type {WideProcess} */ process)=>{
+    const out = process.allocateFar(8);
+    const { CoInternetCreateZoneManager: make } = createSecurityManager(hostOf(process));
+    assert.equal(make.handler([0, out, 0]) | 0, 0);
+    return guestOf(process).ptr(out);
+};
 /** @type {Before} */
 const room = (process, _, part)=>guestOf(process).set32(part(2), 4096);
 
@@ -60,6 +66,9 @@ const ANSWERED = ['GetClassID', 'BindToStorage', 'Reduce', 'Enum', 'Hash', 'Inve
 const INTERFACES = [
     interfaceOf('IMoniker', moniker, { only: ANSWERED, before: { BindToStorage: (process, _, part)=>
         guestOf(process).setGuid(part(2), IID_ISTREAM) } }),
+    interfaceOf('IInternetZoneManager', zones, {
+        only: ['GetZoneAttributes', 'GetZoneActionPolicy'],
+        given: { GetZoneActionPolicy: [[0, 0, null, 4, 0]] } }),
     interfaceOf('IInternetSecurityManager', security, {
         only: ['GetSecuritySite', 'MapUrlToZone', 'GetSecurityId', 'ProcessUrlAction',
             'GetZoneMappings'],

@@ -331,6 +331,8 @@ const OWN_CODE = {
             import('./urlmon/security.js'),
             import('./ole32/objects.js')),
         needs: ['SHLWAPI.dll', 'ole32.dll'],
+        classes: ['{7B8A2D94-0AC9-11D1-896C-00C04FB6BFC4}',
+            '{7B8A2D95-0AC9-11D1-896C-00C04FB6BFC4}'],
     },
     'UXTHEME.dll': {
         code: ()=>import('./uxtheme/functions.js'),
