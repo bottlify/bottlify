@@ -10,7 +10,8 @@
  * `win32.http` names `docs/core/examples/fetch-http.js`, and a server of this tool's answers. By a
  * proxy of the page's origin and straight, where the server allows the page or does not; a body
  * posted, a redirect, a server that is not there, and a child process in a worker of its own. What
- * the program read is its exit code, and what reached the server is checked beside it.
+ * the program read is its exit code, and what reached the server is checked beside it. Then the
+ * player page with `--http`, its button pressed, in Chrome.
  *
  *     node tools/gates/http-gate.mjs [--browser chrome | webkit]
  *
@@ -25,10 +26,14 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { httpProgram } from '../fixtures/http-program.mjs';
 import { waitingParent } from '../fixtures/spawn-program.mjs';
+import { launchWithGpu, shutdown } from '../lib/browser.mjs';
+import { CdpEndpoint, openPage as openTab } from '../lib/cdp.mjs';
 import { REPO_ROOT, isMain, option } from '../lib/common.mjs';
 import { httpProxy } from '../lib/http-proxy.mjs';
 import { serveStatic } from '../lib/server.mjs';
+import { servePlayer } from '../run/play.mjs';
 import { openPage, wordsOf } from '../run/webkit.mjs';
+import { packBottle } from './player-gate.mjs';
 
 const PROXY = '/program-http';
 const CANNOT_CONNECT = 12029;
@@ -211,16 +216,65 @@ async function wrongIn(browser){
     }
 }
 
+/** The player page (`tools/run/play.mjs --http`), its button pressed: what is wrong, or null. */
+async function wrongInPlayer(){
+    const home = mkdtempSync(join(tmpdir(), 'http-gate-play-'));
+    /** @type {string[]} */
+    const reached = [];
+    const asked = answering(reached);
+    const port = await portOf(asked);
+    await packBottle(home, 'asks', httpProgram(32, { library: 'winhttp', port, path: '/in' }));
+    const server = await servePlayer({ bundles: join(home, 'bundles'), http: ['127.0.0.1'] });
+    const browser = await launchWithGpu();
+    const cdp = new CdpEndpoint(browser.browserWs);
+    try
+    {
+        await cdp.open();
+        const { sessionId } = await openTab(cdp,
+            `http://127.0.0.1:${server.port}/?bottle=asks&http=1`);
+        let status = '';
+        for (let left = 120; left > 0 && !/^(exited|failed)/.test(status); left--)
+        {
+            await sleep(250);
+            const { result } = await cdp.send('Runtime.evaluate', { returnByValue: true,
+                userGesture: true, expression: `(()=>{
+                    const start = document.getElementById('start');
+                    start && !start.hidden && start.click();
+                    return document.getElementById('status')?.textContent ?? '';
+                })()` }, sessionId);
+            status = result.value ?? '';
+        }
+        return status === `exited with ${word('here')}` && reached.join() === 'GET /in' ? null
+            : `"${status}", the server was asked ${JSON.stringify(reached)}`;
+    }
+    finally
+    {
+        cdp.close();
+        await shutdown(browser);
+        await server.close();
+        asked.closeAllConnections();
+        asked.close();
+        rmSync(home, { recursive: true, force: true });
+    }
+}
+
 if (isMain(import.meta.url))
 {
     const browser = /** @type {'chrome' | 'webkit'} */ (
         option(process.argv, '--browser', 'chrome'));
-    const wrong = await wrongIn(browser).catch(e=>{
+    /** @type {(e: Error) => never} */
+    const unmeasured = e=>{
         console.error(`not measured: ${e.message}`);
         process.exit(3);
-    });
+    };
+    const wrong = await wrongIn(browser).catch(unmeasured);
     const names = [...CASES.map(({ name, bits })=>`${bits} bits: ${name}`),
         'a function for an engine in a worker is refused'];
+    if (browser === 'chrome')
+    {
+        wrong.push(await wrongInPlayer().catch(unmeasured));
+        names.push('the player page, asked by play.mjs --http');
+    }
     wrong.forEach((one, at)=>console.log(`${one === null ? 'ok ' : 'NO '} ${names[at]}${
         one === null ? '' : `: ${one}`}`));
     process.exit(wrong.every(one=>one === null) ? 0 : 1);

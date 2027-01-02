@@ -75,6 +75,7 @@ import { MARK as FAULT_REPORT } from '../lib/fault-report.mjs';
 import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
+import { httpHosts, programHttp } from '../lib/http-proxy.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { shippedScript } from '../lib/shipped-script.mjs';
 import { commitHere } from '../lib/commit.mjs';
@@ -801,6 +802,8 @@ function parse(argv){
         // The relay the run's Winsock reaches the world through, as the
         // launcher names it: `--network wss://host/relay` joins room `harness`.
         network: argv.includes('--network') ? argv[argv.indexOf('--network') + 1] : null,
+        // The servers its WinINet and WinHTTP may ask: `--http HOST[,*.HOST]`.
+        http: httpHosts(argv),
         fog: !argv.includes('--no-fog'),
         mips: !argv.includes('--no-mips'),
         // Fields of the graphics layer's configuration, as `createApp` takes
@@ -2873,6 +2876,7 @@ export async function game(options){
         : {};
     let automatic = '';
     const compactDir = join(entryDirectory, 'compact');
+    const asks = options.http && programHttp(options.http);
     const server = await serveStatic({
         ...hooked([options.rustD3d9Page
             ? (await import('./rust-d3d9-live.mjs')).workerHooks(()=>automatic) : {},
@@ -2964,6 +2968,7 @@ export async function game(options){
             ...(options.disc ? [{ prefix: '/disc/', root: dirname(options.disc) }] : []),
             // The translator package beside core, where app.js resolves it.
             { prefix: '/cork/', root: join(PACKAGE_DIR, '..', 'cork') },
+            ...asks ? [asks.extra] : [],
             // The networking client, for a run that names a relay.
             { prefix: '/networking/', root: join(PACKAGE_DIR, '..', 'networking', 'src') },
             // The Steam client's own files, from this machine's cache of Valve's
@@ -2971,6 +2976,7 @@ export async function game(options){
             ...steamClient ? [{ prefix: '/steam-client/', root: steamClient.folder }] : [],
         ],
         coi: options.coi,
+        ...asks ? { take: asks.take } : {},
         port: options.port,
         // What the page hands back that no answer over the protocol carries.
         receive: [...options.graphicsCapture
@@ -2978,9 +2984,12 @@ export async function game(options){
             : [],
         ...options.stretch ? [{ path: STRETCH_PATH, file: options.stretch.file }] : []],
     });
-    const win32Config = options.faultReport ? { ...options.win32Config, faultWatch: {
-        module: `http://127.0.0.1:${server.port}/fault-report/fault-report.mjs`,
-        asked: options.faultReport } } : options.win32Config;
+    const win32Config = options.faultReport || asks ? { ...options.win32Config,
+        ...options.faultReport ? { faultWatch: {
+            module: `http://127.0.0.1:${server.port}/fault-report/fault-report.mjs`,
+            asked: options.faultReport } } : {},
+        ...asks ? { http: asks.http(`http://127.0.0.1:${server.port}/`) } : {},
+    } : options.win32Config;
     const pageUrl = `http://127.0.0.1:${server.port}/sandbox/test/page/game/index.html`
         + (options.worker ? '?worker=1' : '');
     function requestForPage(){

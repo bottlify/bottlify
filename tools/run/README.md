@@ -207,7 +207,9 @@ transfers' targets there at each status, for
 each call a program makes to an import of a library of its own, as it returns, with the
 arguments read as it was made (`modules/core/src/watch-arguments.js`: strings, bytes
 through a pointer or a field, `$N*len` the stack itself, a double passed by value) - what a
-program hands a library and never shows, a benchmark's results before they are sent. `--network ws://127.0.0.1:8787/` puts the run
+program hands a library and never shows, a benchmark's results before they are sent. `--http HOST[,*.HOST]` lets
+the program's WinINet and WinHTTP ask those servers, by this machine, and a line names each one it
+asked and was refused; with none they have no network. `--network ws://127.0.0.1:8787/` puts the run
 on a relay's network and `--roots FILE` adds a PEM bundle to the trusted roots, as for
 game.mjs (`tools/lib/relay-option.mjs`); launch-probe takes both too. The relay for a machine
 whose only way out is an HTTP proxy (a cloud container) is

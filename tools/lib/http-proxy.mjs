@@ -10,6 +10,14 @@
  * is handed on as it is: the library the program asked follows it, or the program does.
  */
 
+import { join } from 'node:path';
+import { REPO_ROOT } from './common.mjs';
+
+/** Where a run's page finds the proxy, and the module that asks it. */
+const AT = '/program-http';
+const MODULE = { prefix: '/program-http-module/', file: 'fetch-http.js',
+    root: join(REPO_ROOT, 'docs', 'core', 'examples') };
+
 const HOP = new Set(['connection', 'content-length', 'host', 'keep-alive', 'transfer-encoding',
     'upgrade']);
 /** What fetch has undone of the body it hands over. */
@@ -54,3 +62,45 @@ export const httpProxy = ({ at, allows })=>(req, res)=>{
     })().catch(()=>res.headersSent ? res.destroy() : res.writeHead(502).end());
     return true;
 };
+
+/**
+ * The servers `--http HOST[,HOST]` names, more than once if need be: `launcher.example.com`, or
+ * `*.example.com` for every one under it. Null where the command line has no `--http`.
+ *
+ * @param {string[]} argv
+ */
+export function httpHosts(argv){
+    const hosts = argv.flatMap((arg, at)=>(arg === '--http' ? (argv[at + 1] ?? '').split(',') : []))
+        .map(host=>host.trim().toLowerCase());
+    if (hosts.some(host=>!/^(\*\.)?[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*$/.test(host)))
+    {
+        throw new Error('--http names the servers a program may ask: HOST or *.HOST, by commas');
+    }
+    return hosts.length > 0 ? hosts : null;
+}
+
+/**
+ * What a run's server and page need for a program to reach `hosts`: `serveStatic`'s `take` and
+ * folder, and `win32.http`. A server that is not named is refused and told of once, as what a
+ * launcher asks is found by running it.
+ *
+ * @param {string[]} hosts @param {(line: string) => void} [tell]
+ */
+export function programHttp(hosts, tell = console.log){
+    /** @type {Set<string>} */
+    const refused = new Set();
+    const allows = (/** @type {URL} */ { hostname })=>{
+        const named = hosts.some(host=>(host.startsWith('*.') ? hostname.endsWith(host.slice(1))
+            : hostname === host));
+        if (!named && !refused.has(hostname))
+        {
+            refused.add(hostname);
+            tell(`[http] refused ${hostname}: --http ${hostname} lets the program ask it`);
+        }
+        return named;
+    };
+    return { take: httpProxy({ at: AT, allows }),
+        extra: { prefix: MODULE.prefix, root: MODULE.root },
+        http: (/** @type {string} */ page)=>({ proxy: AT,
+            module: new URL(`${MODULE.prefix}${MODULE.file}`, page).href }) };
+}

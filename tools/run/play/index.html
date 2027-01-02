@@ -46,7 +46,7 @@ import { MODES, modeOf, settingsOf } from '/modes.js';
 const query = new URLSearchParams(location.search);
 const id = query.get('bottle');
 // What the run is measured under, from the address.
-const { mode, cores, cork, options, mount, sound, network } = settingsOf(query, ['bottle']);
+const { mode, cores, cork, options, mount, sound, network } = settingsOf(query, ['bottle', 'http']);
 network && console.warn('bottlify: this page has no relay: the program has no network');
 
 /**
@@ -131,6 +131,10 @@ async function play(){
         id,
         media: { wasmUrl: new URL('/bottlify/vendor/video-decoder.wasm', location.href).href },
         ...options,
+        // The servers `play.mjs --http` lets the program ask.
+        win32: { ...options.win32, ...query.has('http')
+            ? { http: { proxy: '/program-http', module: new URL(
+                '/program-http-module/fetch-http.js', location.href).href } } : {} },
         graphics: { ...options.graphics, pipelines },
         ...running ? { audio: speaker.audioOptions() } : {},
     });

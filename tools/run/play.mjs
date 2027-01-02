@@ -12,10 +12,11 @@
  * cross-origin isolated (the engine needs shared memory). A bottle without its
  * program's image beside it has it extracted first (`make-btl.mjs extract`).
  *
- *   node tools/run/play.mjs <bundle-id> [--bundles bundles] [--port 8080]
+ *   node tools/run/play.mjs <bundle-id> [--bundles bundles] [--port 8080] [--http HOST[,HOST]]
  *
- * then open the address it prints. What it serves is what a page on any static
- * host needs: the same three paths.
+ * `--http`: the servers the program's WinINet and WinHTTP may ask, `*.HOST` for all under one; with
+ * none it has no such network. Then open the address it prints. What it serves is what a page on
+ * any static host needs: the same three paths.
  */
 
 import { existsSync } from 'node:fs';
@@ -25,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { openBundle } from '../lib/btl.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { isMain } from '../lib/common.mjs';
+import { httpHosts, programHttp } from '../lib/http-proxy.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const PAGE = join(ROOT, 'tools', 'run', 'play');
@@ -60,12 +62,16 @@ export async function ensureEntry(directory){
 }
 
 /**
- * @param {{ bundles: string, port?: number }} options
+ * @param {{ bundles: string, port?: number, http?: string[] | null }} options
+ *     `http`: the servers the program may ask, by the page's `?http=1`
  */
-export function servePlayer({ bundles, port = 0 }){
+export function servePlayer({ bundles, port = 0, http = null }){
+    const asks = http && programHttp(http);
     return serveStatic({
         sandboxDir: PAGE, srcDir: PAGE, coi: true, port,
+        ...asks ? { take: asks.take } : {},
         extra: [
+            ...asks ? [asks.extra] : [],
             { prefix: '/bottlify/', root: DIST },
             { prefix: '/bundles/', root: bundles },
             { prefix: '/', root: PAGE },
@@ -82,10 +88,11 @@ if (isMain(import.meta.url))
         return at >= 0 ? args[at + 1] : fallback;
     };
     const id = args.find((arg, at)=>!arg.startsWith('--')
-        && !['--bundles', '--port'].includes(args[at - 1]));
+        && !['--bundles', '--port', '--http'].includes(args[at - 1]));
     if (!id)
     {
-        console.error('usage: node tools/run/play.mjs <bundle-id> [--bundles bundles] [--port 8080]');
+        console.error('usage: node tools/run/play.mjs <bundle-id> [--bundles bundles] [--port 8080]'
+            + ' [--http HOST[,HOST]]');
         process.exit(2);
     }
     if (!existsSync(join(DIST, 'core.js')))
@@ -95,6 +102,8 @@ if (isMain(import.meta.url))
     }
     const bundles = resolve(option('bundles', join(ROOT, 'bundles')));
     await ensureEntry(join(bundles, id));
-    const server = await servePlayer({ bundles, port: Number(option('port', '8080')) });
-    console.log(`http://127.0.0.1:${server.port}/?bottle=${encodeURIComponent(id)}`);
+    const http = httpHosts(args);
+    const server = await servePlayer({ bundles, http, port: Number(option('port', '8080')) });
+    console.log(`http://127.0.0.1:${server.port}/?bottle=${encodeURIComponent(id)}${
+        http ? '&http=1' : ''}`);
 }

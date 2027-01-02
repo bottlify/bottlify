@@ -7,7 +7,7 @@
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { httpProxy } from './http-proxy.mjs';
+import { httpHosts, httpProxy, programHttp } from './http-proxy.mjs';
 
 /** @param {import('node:http').RequestListener} answer @param {import('node:test').TestContext} t */
 const serve = async(answer, t)=>{
@@ -50,4 +50,32 @@ test('a request goes out as the program made it, and its answer comes back whole
     assert.equal((await ask('http://127.0.0.1:1/')).status, 502);
     assert.equal((await ask(`${origin}/in`, '/other')).status, 404);
     assert.equal(reached.length, 1);
+});
+
+test('a program asks the servers named, and one that is not is told of once', async t=>{
+    assert.equal(httpHosts(['game', '--port', '1']), null);
+    assert.deepEqual(httpHosts(['--http', 'a.test,*.B.test', 'game', '--http', '127.0.0.1']),
+        ['a.test', '*.b.test', '127.0.0.1']);
+    for (const none of [[], [''], ['*'], ['http://a.test/'], ['--worker']])
+    {
+        assert.throws(()=>httpHosts(['--http', ...none]), /names the servers/);
+    }
+    const origin = await serve((_, res)=>{
+        res.end('here');
+    }, t);
+    /** @type {string[]} */
+    const told = [];
+    const { take, http } = programHttp(['127.0.0.1', '*.a.test'], line=>told.push(line));
+    const own = await serve((req, res)=>{
+        take(req, res) || res.writeHead(404).end();
+    }, t);
+    const { proxy, module } = http(`${own}/`);
+    assert.match(module, /^http:.*fetch-http\.js$/);
+    const ask = async(/** @type {string} */ url)=>(await fetch(own + proxy, { method: 'POST',
+        headers: { 'X-Program-Request': encodeURIComponent(JSON.stringify(
+            { method: 'GET', url, headers: {} })) } })).status;
+    assert.equal(await ask(origin), 200);
+    assert.deepEqual([await ask('http://a.test/'), await ask('http://a.test/b'),
+        await ask('http://nota.test/')], [403, 403, 403], '*.a.test is those under it alone');
+    assert.deepEqual(told.map(line=>line.split(' ')[2]), ['a.test:', 'nota.test:']);
 });
