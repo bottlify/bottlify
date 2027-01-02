@@ -147,13 +147,21 @@ export function createLive(module, options, eleven, cannot = stops){
         const number = drawing.name();
         drawing.make(kind, number, ...parts);
         object.drawnAs = number;
-        // The swap chain's are there while it has them, whoever else does.
+        // A swap chain's are there while it or the program has them (`retain`).
         [object.drawnGone, object.drawnAgain] = object.backBufferIndex === undefined
             ? [gone, again] : [null, null];
     };
     const gone = (/** @type {any} */ object)=>drawing.letGo(object.drawnAs);
     /** It is there yet: what gave it to the program holds it. */
     const again = (/** @type {any} */ object)=>drawing.takeBack(object.drawnAs);
+
+    /** How many hold each buffer of a swap chain: the chain, and the program.
+     * @type {WeakMap<any, number>} */
+    const chained = new WeakMap();
+    /** Whether it is such a buffer, and no view that holds it. @param {any} resource
+     * @param {any} holder */
+    const isChained = (resource, holder)=>resource.backBufferIndex !== undefined
+        && holder.dimensionName === undefined;
 
     // --- what the program maps ---
 
@@ -338,12 +346,23 @@ export function createLive(module, options, eleven, cannot = stops){
         pendingReadback: resource=>drawing.landed(numberOf(resource)),
         stillRead: ()=>false,
         readBack: ()=>cannot('a device context opened over a texture'),
-        retain(){},
-        /** @param {any} resource @param {any} holder  a view, or the swap chain */
-        letGo(resource, holder){
-            if (resource.backBufferIndex !== undefined && holder.dimensionName === undefined)
+        /** @param {any} resource @param {any} holder  a view, the swap chain, or itself for the
+         *     program */
+        retain(resource, holder){
+            if (isChained(resource, holder))
             {
-                gone(resource);
+                const held = chained.get(resource) ?? 0;
+                chained.set(resource, held + 1);
+                held || again(resource);
+            }
+        },
+        /** @param {any} resource @param {any} holder */
+        letGo(resource, holder){
+            if (isChained(resource, holder))
+            {
+                const held = (chained.get(resource) ?? 0) - 1;
+                chained.set(resource, held);
+                held || gone(resource);
             }
         },
         shareBacking: ()=>cannot('a texture shared between devices'),

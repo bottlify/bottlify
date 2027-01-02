@@ -669,13 +669,26 @@ Chrome 159 on SwiftShader: at most 330 MB in any step, and back where it began a
 One file, opened as it is or served; with no address it lists its arms. It makes 500 textures and 500
 buffers and stands with all of them held. `?act=` says what is done to them (`nothing`, `destroy`
 each, `device`, or `terminate` with `&worker=1`), `&when=hide` in `pagehide` or `&when=before` a
-second ahead of the close; `&leave=1` goes to a blank page instead. Count the objects or the memory of
+second ahead of the close; `&leave=1` goes to a blank page instead. `&pipelines=300` makes shaders
+and pipelines as well, which no call destroys, of a text each or `&same=1`, with `&fresh=1` of texts no
+page before had: with `&textures=0&buffers=0` it is what a browser keeps of a game's shaders.
+`&gpus=5` and `&sleeper=5` add workers that only read `navigator.gpu` and that sleep on
+`Atomics.wait` (served with COOP and COEP), and `&ends=1` has the page end all its workers as it goes. Count the objects or the memory of
 the graphics process from outside: before, once the title says "ready to close", and 60 s after the
 close. If `before` leaves nothing where `hide` does, the act never got through; if both leave it, the
 browser keeps it whatever a page does. The next page opened says what the last one asked in time.
 Chrome 159 on SwiftShader with `&side=256`: about 155 MB more while it stands, and within 5 MB of
 where it began 2.5 s after the close, in every arm. `destroy` before the close does not lower it there
 while the page stands: the textures are cut from pools that go with the device.
+
+## `../webkit-probe/frame-shown.html`: what a browser keeps to show a canvas's frames
+
+One file, opened as it is or served; with no address it lists its ways. It clears a canvas sixty times a
+second and nothing else: `?way=offscreen` on the page's canvas in a worker, as the engine, `bitmap` by
+`transferToImageBitmap`, `page` on the page itself, `nothing` with no frame. Count the regions of a
+frame's size in the tab's memory map once the title says "count now", and take off those of
+`nothing`. `&pace=screen`, `&pace=one` and `&ahead=2` hand over no faster than the page shows;
+`&resize=1` changes the size after five seconds, and `&busy=300` holds the page's thread then, once.
 
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 

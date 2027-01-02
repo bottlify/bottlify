@@ -24,6 +24,7 @@ import { joinedSpace } from '../../cache/module.js';
 import { readWaited } from '../../../system/waited.js';
 import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
+import { sentIfRoom } from './store-writes.js';
 import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
@@ -281,9 +282,10 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         onDeparture: (/** @type {string} */ detail)=>{
             across('departs', [detail]);
         },
-        keepKnown: (/** @type {Uint8Array} */ body)=>{
-            across('known', [body]);
-        },
+        // cold: once an executor
+        keepKnown: sentIfRoom(body=>void across('known', [body]),
+            // cold: once an executor
+            detail=>void across('departs', [detail])),
         tellInterpreted: (/** @type {Record<string, any>} */ brief)=>{
             across('brief', [JSON.stringify(Object.assign(brief, { spent: spentNow() }))]);
         },

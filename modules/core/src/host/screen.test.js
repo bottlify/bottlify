@@ -209,7 +209,13 @@ test('a display\'s refresh is measured by the page\'s animation frames, some of 
         const asked = [];
         /** @type {number[]} */
         const told = [];
-        measureRefresh({ requestAnimationFrame: take=>asked.push(take) }, ms=>told.push(ms));
+        /** @type {(() => void)[]} */
+        const again = [];
+        measureRefresh({ requestAnimationFrame: take=>asked.push(take) }, ms=>told.push(ms),
+            then=>{
+                again.push(then);
+                return ()=>{};
+            });
         // Two of three are missed, as by a page busy with a start.
         for (let k = 0; asked.length > 0; k += k % 3 === 0 ? 1 : 2)
         {
@@ -217,6 +223,14 @@ test('a display\'s refresh is measured by the page\'s animation frames, some of 
         }
         assert.equal(told.length, 1);
         assert.ok(Math.abs(told[0] - 1000 / hz) < 0.001, `${told[0]} at ${hz}`);
+        // And later again, the display another one.
+        /** @type {any} */ (again.shift())();
+        for (let k = 0; asked.length > 0; k++)
+        {
+            /** @type {any} */ (asked.shift())(90_000 + k * 1000 / 75);
+        }
+        assert.equal(told.length, 2);
+        assert.ok(Math.abs(told[1] - 1000 / 75) < 0.001);
     }
 });
 

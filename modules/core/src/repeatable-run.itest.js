@@ -63,7 +63,7 @@ async function runOf(options){
 async function underNoise(run){
     const { now } = performance;
     const date = Date.now;
-    const interval = globalThis.setInterval;
+    const { setInterval: interval, setTimeout: timeout } = globalThis;
     let ahead = 0;
     let reads = 0;
     performance.now = ()=>{
@@ -73,6 +73,8 @@ async function underNoise(run){
     Date.now = ()=>date() + ahead;
     globalThis.setInterval = /** @type {any} */ (
         (/** @type {any} */ call, /** @type {number} */ ms)=>interval(call, ms / 300));
+    globalThis.setTimeout = /** @type {any} */ (
+        (/** @type {any} */ call, /** @type {number} */ ms)=>timeout(call, ms / 300));
     try
     {
         return await run();
@@ -82,6 +84,7 @@ async function underNoise(run){
         performance.now = now;
         Date.now = date;
         globalThis.setInterval = interval;
+        globalThis.setTimeout = timeout;
     }
 }
 
