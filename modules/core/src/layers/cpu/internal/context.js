@@ -88,6 +88,7 @@ export class BlockContext {
          *     fill: (value: number) => unknown }} */
         // cold: once a thread, as it is made.
         this.reg32 = layout.bits === 64 ? /** @type {any} */ (
+            // cold: the same.
             new LowDwords(this.words.subarray(from, from + 16)))
             : this.words.subarray(from, from + 8); // cold: the same.
     }
