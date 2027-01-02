@@ -36,14 +36,10 @@ import {
     DDSCAPS_ZBUFFER,
     DD_OK,
 } from './constants.js';
+import { D3DERR_SURFACENOTINVIDMEM, validateDeviceTarget } from './caps.js';
 import {
-    D3DERR_SURFACENOTINVIDMEM,
-    acceptsMalformedLockRect,
-    backBufferCaps,
-    validateDeviceTarget,
-    validateSurfaceCaps,
-    validateSurfaceSize,
-} from './caps.js';
+    acceptsMalformedLockRect, backBufferCaps, validateSurfaceCaps, validateSurfaceSize,
+} from './caps.reference.fixture.js';
 
 /** Where a surface with no memory preference of its own ends up. */
 const IN_VIDEO = DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM;

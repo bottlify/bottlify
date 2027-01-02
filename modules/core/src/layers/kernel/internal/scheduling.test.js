@@ -92,13 +92,11 @@ test('closed, a scheduling writes nothing where it lay, whatever it is asked', t
         {
             ask(thread);
         }
-        choice.ran(thread, 1);
         choice.settle();
         slices.of[CLEAR] = slices.of[HELD] = 3;
-        slices.asked(thread, true, true);
-        slices.rated(thread, 10, 5);
-        slices.calledIn(thread, 10, 5);
-        slices.ended(thread, 10, true, true, 0);
+        slices.opens(thread, null, 0);
+        slices.stoodFor();
+        slices.closes(thread, 10, 10, 5, 0, 1);
         slices.heaviestFrom();
         assert.equal(choice.outranked(thread), false);
         assert.equal(choice.isRaised(thread), false);

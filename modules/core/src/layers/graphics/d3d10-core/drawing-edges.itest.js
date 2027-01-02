@@ -108,7 +108,11 @@ test('every call of the ring is one the core has', ()=>{
         const side = inRust(PLAIN);
         play(side, record(name, 0, 0, 0, 0, 0, 0, 0));
     }
-    assert.throws(()=>play(inRust(PLAIN), [97, 8]), /could not have written/);
+    const refusing = inRust(PLAIN);
+    assert.throws(()=>play(refusing, [97, 8]), /could not have written/);
+    assert.ok(refusing.said.some((/** @type {any} */ line)=>
+        String(line).includes('a record of slot 97 and 8 bytes, 8 on from it')),
+    JSON.stringify(refusing.said));
     assert.throws(()=>play(inRust(PLAIN), [D3D10_COMMANDS.commandSlot('Draw'), 400]),
         /could not have written/);
 });
@@ -272,6 +276,46 @@ test('a buffer mapped between two draws is read by each as it was, and the pass 
         [op, bufferOffset, size]), [['writeBuffer', 0, PAGE], ['writeBuffer', PAGE * 2, PAGE]]);
 });
 
+test('a buffer filled at rising places between its draws sends the frame in no more parts than'
+    + ' JavaScript\'s', async()=>{
+    // A program's buffer of a frame's vertices, and one of indices: no overwrite, a part a draw.
+    const [LENGTH, DRAWS, place, indices] = [3 * 32, 120, 0x10000, 0x20000];
+    /** @type {number[][]} */
+    const frames = [];
+    for (const make of [inRust, inJavaScript])
+    {
+        const side = make(PLAIN);
+        scene(side);
+        side.mapped(MAPPED, LENGTH * DRAWS, 1, [place]);
+        side.mapped(OTHER, 6 * DRAWS, 2, [indices]);
+        play(side, record('IASetVertexBuffers', 0, 1, MAPPED, 32, 0),
+            record('IASetIndexBuffer', OTHER, DXGI_FORMAT.R16_UINT, 0));
+        const counted = [];
+        for (let frame = 0; frame < 3; frame++)
+        {
+            const before = ['submit', 'beginRenderPass', 'copyBufferToBuffer']
+                .map(op=>side.gpu.count(op));
+            for (let at = 0; at < DRAWS; at++)
+            {
+                // The first of a frame takes the buffer anew, as programs do.
+                side.store(place + at * LENGTH, vertices(at + frame).subarray(0, LENGTH));
+                side.store(indices + at * 6,
+                    new Uint8Array(Uint16Array.of(at * 3, at * 3 + 1, at * 3 + 2).buffer));
+                play(side, record('Buffer.Unmap', MAPPED, place, at === 0 ? 4 : 5),
+                    record('Buffer.Unmap', OTHER, indices, at === 0 ? 4 : 5),
+                    record('DrawIndexed', 3, at * 3, 0));
+            }
+            const drawn = await side.frame();
+            counted.push([drawn.length, ...['submit', 'beginRenderPass', 'copyBufferToBuffer']
+                .map((op, n)=>side.gpu.count(op) - before[n])]);
+        }
+        assert.deepEqual(side.gpu.errors, []);
+        frames.push(counted[2]);
+    }
+    const [core, reference] = frames;
+    assert.ok(core.every((count, n)=>count <= reference[n]), `${core} and ${reference}`);
+});
+
 test('of a buffer written in many places no page between them is read', async()=>{
     // One that was not written may be on a disk, and read as zeros.
     const [PAGE, PLACES, place] = [4096, 40, 0x10000];
@@ -329,8 +373,7 @@ test('every format is kept in what the JavaScript keeps it in, or is refused by 
                     sixteenBitStandIn: has(FILTERS) });
                 const make = ()=>side.drawing.make(OBJECT.TEXTURE, 1, 3, 4, 4, 1, 1, 1, format, 1,
                     bind);
-                // Blocks a GPU has none of are to be made into texels.
-                if (!kept || kept.conversion?.startsWith('bc'))
+                if (!kept)
                 {
                     assert.throws(make, new RegExp(`a texture of format ${format},`));
                     continue;
@@ -1128,6 +1171,48 @@ test('a texture the program maps is read as it was last unmapped', async()=>{
         }
         assert.deepEqual(seen[1], seen[0]);
         assert.notDeepEqual(seen[1][0].groups, seen[1][1].groups);
+    }
+});
+
+test('blocks a GPU has none of are kept as the texels they make, in every format', async()=>{
+    const { BC1_UNORM, BC1_UNORM_SRGB, BC2_UNORM, BC3_UNORM, BC4_UNORM, BC4_SNORM, BC5_UNORM,
+        BC5_SNORM, BC6H_UF16, BC6H_SF16, BC7_UNORM, BC7_UNORM_SRGB } = DXGI_FORMAT;
+    /** @type {number[]} */
+    const SHORT = [BC1_UNORM, BC1_UNORM_SRGB, BC4_UNORM, BC4_SNORM];
+    for (const [format, Depth, features] of [BC1_UNORM, BC1_UNORM_SRGB, BC2_UNORM, BC3_UNORM,
+        BC4_UNORM, BC4_SNORM, BC5_UNORM, BC5_SNORM, BC6H_UF16, BC6H_SF16, BC7_UNORM,
+        BC7_UNORM_SRGB].map(one=>/** @type {const} */ ([one, undefined, []])).concat(
+        // A volume of them is a feature of its own.
+        /** @type {any} */ ([[BC3_UNORM, 3, ['texture-compression-bc']]])))
+    {
+        const { sides } = pair({ features, unclips: false, blocks: false, eleven: true });
+        sides.forEach(scene);
+        // Its second level ends inside a block.
+        const desc = { ...described(format, 8, 12), Height: 8, MipLevels: 2, ...Depth
+            ? { Depth } : {} };
+        const block = SHORT.includes(format) ? 8 : 16;
+        const images = [6, 2].map((count, level)=>({ bytes: counted(count * block * 3, level * 50),
+            pitch: [3, 2][level] * block, slice: count * block }));
+        const seen = [];
+        for (const side of sides)
+        {
+            side.texture(OTHER, 'blocks', desc, images);
+            side.view(VIEW, { of: OTHER, desc: null, whole: desc });
+            side.shader(SLICES, Depth ? solidPixelShader([1, 0, 0, 1]) : texelPixelShader(), true);
+            play(side, record('PSSetShader', SLICES), record('PSSetShaderResources', 0, 1, VIEW),
+                TRIANGLE);
+            // And a part of it, on a block's edge.
+            side.updateTexture(OTHER, 0, { left: 4, top: 4, front: 0, right: 12, bottom: 8,
+                back: 1 }, { bytes: counted(2 * block, 9), pitch: 2 * block, slice: 0 });
+            play(side, TRIANGLE);
+            seen.push([await side.frame(), side.gpu.of('createTexture').map(
+                (/** @type {any} */ one)=>one.texture).filter((/** @type {any} */ one)=>
+                one.width === 12).map(shownOf)]);
+            assert.deepEqual(side.gpu.errors, [], `DXGI format ${format}`);
+        }
+        assert.deepEqual(seen[1], seen[0], `DXGI format ${format}`);
+        assert.equal(seen[0][1].length, 1);
+        assert.match(seen[0][1][0], /0:0=.*1:0=/);
     }
 });
 

@@ -79,15 +79,12 @@ const VIEW_SHAPE = Object.freeze({
  *     The GPU work a map of this resource has to wait for, if any.
  * @property {(resource: any, subresource: number) => boolean} [stillRead]  whether a map would
  *     wait for a copy out of it
- * @property {(resource: any) => Promise<void> | null} [readBack]
- *     The GPU's copy of the first subresource brought into the host bytes,
- *     settled when it has arrived; null when the host bytes are current.
  * @property {(resource: any) => { base: number, length: number } | null} [guest]
  *     Where a resource the program maps keeps its bytes in guest memory, if it does.
  * @property {(resource: any, holder: object) => void} retain  an object over the resource
  *     is there: what the GPU keeps of it stays until it lets go
  * @property {(resource: any, holder: object) => void} letGo
- * @property {(resource: any) => number} [addStorage]
+ * @property {(resource: any, count: number, stride: number) => number} [addStorages]
  * @property {(resource: any, base: number, discard: boolean, noOverwrite: boolean) => void}
  *     [unmapStorage]
  */
@@ -262,15 +259,16 @@ class Resource extends ComObject {
     }
 
     /**
-     * Another storage in guest memory for a buffer whose bytes live there,
+     * More storages in guest memory for a buffer whose bytes live there,
      * which the guest's map moves the buffer onto for a DISCARD while the
      * device's command ring still holds the unmap of the one before
      * (`seam/d3d10-inguest.js`). Not Direct3D's: the seam's.
      *
-     * @returns {number} its address, or 0 for none
+     * @param {number} count @param {number} stride  the bytes from one to the next
+     * @returns {number} the first's address, or 0 for none
      */
-    AddStorage(){
-        return this.#isBuffer ? this.#options.storage.addStorage?.(this) ?? 0 : 0;
+    AddStorages(count, stride){
+        return this.#isBuffer ? this.#options.storage.addStorages?.(this, count, stride) ?? 0 : 0;
     }
 
     /**
@@ -302,48 +300,32 @@ class Resource extends ComObject {
     }
 
     /**
-     * The surface's pixels opened to GDI (IDXGISurface1::GetDC): only a
-     * texture made GDI-compatible, of one subresource and one sample, in
-     * a format GDI draws as it is, and only once at a time and never
-     * while it is mapped (d3d10_1.c:712-744). Unless the program
-     * discards them, the pixels are what the GPU last drew, which
-     * `ready` waits for.
+     * Whether the surface's pixels may be opened to GDI (IDXGISurface1::GetDC), and from here on
+     * they are (`surface-dc.js`): only a texture made GDI-compatible, of one subresource and one
+     * sample, in a format GDI draws as it is, and only once at a time and never while it is mapped
+     * (d3d10_1.c:712-744).
      *
-     * @param {boolean} discard
-     * @returns {{ hr: number, data?: Uint8Array, rowPitch?: number,
-     *             ready?: Promise<void> | null }}
+     * @returns {number}
      */
-    OpenDC(discard){
+    OpenDC(){
         const gdi = ((this.desc.MiscFlags ?? 0) & D3D10_RESOURCE_MISC.GDI_COMPATIBLE) !== 0;
         if (!gdi || this.#dcHeld || this.#mapped.size > 0 || this.#subresources !== 1
             || !DC_FORMATS.has(this.#options.desc.Format)
             || (this.#options.desc.SampleDesc?.Count ?? 1) !== 1)
         {
-            return { hr: DXGI_ERROR_INVALID_CALL };
+            return DXGI_ERROR_INVALID_CALL;
         }
         this.#dcHeld = true;
-        const ready = discard ? null : this.#options.storage.readBack?.(this) ?? null;
-        const held = this.#options.storage.map(this, 0);
-        if (!held)
-        {
-            this.#dcHeld = false;
-            return { hr: E_OUTOFMEMORY };
-        }
-        return { hr: S_OK, data: held.data ?? undefined, rowPitch: held.rowPitch, ready };
+        return S_OK;
     }
 
-    /**
-     * GDI done with the pixels: what it drew goes to the GPU.
-     *
-     * @returns {number}
-     */
+    /** GDI is done with them. @returns {number} */
     CloseDC(){
         if (!this.#dcHeld)
         {
             return DXGI_ERROR_INVALID_CALL;
         }
         this.#dcHeld = false;
-        this.#options.storage.unmap(this, 0, false, false);
         return S_OK;
     }
 

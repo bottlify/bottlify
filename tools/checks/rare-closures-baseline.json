@@ -259,8 +259,7 @@
   "depthWritePipelines",
   "fillDepthFloats",
   "gpuCopy",
-  "mipPipelineFor",
-  "readBack"
+  "mipPipelineFor"
  ],
  "modules/core/src/layers/graphics/d3d10/resources.js": [
   "resolveViewDesc"
@@ -473,15 +472,9 @@
   "select",
   "swizzle"
  ],
- "modules/core/src/layers/graphics/ddraw/blit.js": [
-  "bltIntoBlocks"
- ],
  "modules/core/src/layers/graphics/ddraw/objects.js": [
   "an empty default of setCooperativeLevel",
-  "an empty default of testCooperativeLevel",
-  "deleteAttachedSurface",
-  "setEntries",
-  "setSurfaceDesc"
+  "an empty default of testCooperativeLevel"
  ],
  "modules/core/src/layers/graphics/ddraw/structs.js": [
   "readSurfaceDesc"

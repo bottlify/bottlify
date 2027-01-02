@@ -487,6 +487,8 @@ export function createReferenceAmong({ executors = ALONE, queue, choice, numbers
             tellBeside();
             return waitsHere(thread, visitor);
         },
+        block: ()=>0,
+        looks(){},
         staying: ()=>staying,
         nobodyStays(){
             staying = null;

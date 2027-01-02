@@ -65,6 +65,7 @@ import {
     SHADER_TYPE_DESC, SHADER_TYPE_DESC11, SHADER_VARIABLE_DESC, SHADER_VARIABLE_DESC11,
 } from '../d3d10/reflection-structs.js';
 import { STATE_BLOCK_MASK_SIZE, createStateBlock, stateBlockMask } from '../d3d10/stateblock.js';
+import { NOWHERE, closeSurface, openSurface } from '../d3d10/surface-dc.js';
 import { createCompilerSeam } from './d3dcompiler.js';
 import { wholeAddress } from '../../../system/address.js';
 import { slotsOf } from '../../../system/signature.js';
@@ -110,7 +111,7 @@ const RING_METHODS = Object.freeze(['UpdateSubresource', 'VSSetShader', 'PSSetSh
     'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer', 'OMSetRenderTargets',
     'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetViewports', 'RSSetScissorRects', 'Draw',
     'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-    'ClearDepthStencilView']);
+    'ClearDepthStencilView', 'CopyResource', 'CopySubresourceRegion']);
 
 /**
  * Direct3D 11's immediate context's methods that run in the guest, by the
@@ -124,7 +125,8 @@ export const CONTEXT_RING = Object.freeze({
         'PSSetSamplers', 'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer',
         'OMSetRenderTargets', 'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetScissorRects',
         'Draw', 'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-        'ClearDepthStencilView', 'UpdateSubresource'].map(name=>[name, name])),
+        'ClearDepthStencilView', 'UpdateSubresource', 'CopyResource', 'CopySubresourceRegion']
+        .map(name=>[name, name])),
     VSSetShader: 'ContextVSSetShader',
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',
@@ -2679,61 +2681,57 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             {
                 return E_INVALIDARG;
             }
-            if (!gdi || !allocate)
+            if (!gdi)
             {
                 return DXGI_ERROR_INVALID_CALL;
             }
-            const opened = texture.OpenDC(discard !== 0);
-            if (opened.hr !== S_OK)
-            {
-                return opened.hr;
-            }
-            const open = ()=>{
-                const data = /** @type {Uint8Array} */ (opened.data);
-                const address = allocate(Math.max(data.length, 4));
-                const handle = address === 0 ? 0 : gdi.createSurfaceDc({
-                    width: texture.desc.Width, height: texture.desc.Height,
-                    pitch: /** @type {number} */ (opened.rowPitch), bitCount: 32,
-                    bits: address, palette: null, format: '555', sizeImage: 0,
-                });
-                if (handle === 0)
-                {
-                    if (address !== 0)
-                    {
-                        free?.(address);
-                    }
-                    texture.CloseDC();
-                    return DXGI_ERROR_INVALID_CALL;
-                }
-                memory.writeMemory(address, data);
-                contexts.set(texture, { address, handle, data });
-                guest.setPtr(out, handle);
-                return S_OK;
-            };
-            return opened.ready ? opened.ready.then(open) : open();
+            const opened = openSurface(texture, discard !== 0);
+            // cold: a device context asked for.
+            return opened instanceof Promise ? opened.then(one=>contextOver(texture, one, out))
+                : contextOver(texture, opened, out);
         },
-        /** @param {any} texture */
-        ReleaseDC: texture=>{
-            const held = contexts.get(texture);
-            if (!held || !gdi)
+        /**
+         * The rectangle is what the program says it drew into, and none is all of it.
+         *
+         * @param {any} texture @param {number[]} args
+         */
+        ReleaseDC: (texture, [rect])=>{
+            const handle = contexts.get(texture);
+            if (handle === undefined || !gdi)
             {
                 return DXGI_ERROR_INVALID_CALL;
             }
             contexts.delete(texture);
-            memory.guest.snapshot(held.address, held.data.length, held.data);
-            gdi.deleteSurfaceDc(held.handle);
-            free?.(held.address);
-            return texture.CloseDC();
+            gdi.deleteSurfaceDc(handle);
+            return closeSurface(texture, rect === 0 ? null : {
+                left: fields.readU32(rect) | 0, top: fields.readU32(rect + 4) | 0,
+                right: fields.readU32(rect + 8) | 0, bottom: fields.readU32(rect + 12) | 0 });
         },
     };
 
-    /**
-     * The device context a surface has open, and the guest memory it draws
-     * into.
-     *
-     * @type {WeakMap<object, { address: number, handle: number, data: Uint8Array }>}
-     */
+    /** The device context a surface has open. @type {WeakMap<object, number>} */
     const contexts = new WeakMap();
+    /**
+     * @param {any} texture @param {import('../d3d10/surface-dc.js').Opened} opened
+     * @param {number} out  where the program is answered
+     */
+    const contextOver = (texture, opened, out)=>{
+        if (opened.hr !== S_OK)
+        {
+            return opened.hr;
+        }
+        const handle = gdi?.createSurfaceDc({ width: texture.desc.Width,
+            height: texture.desc.Height, pitch: opened.rowPitch, bitCount: 32,
+            bits: opened.address, palette: null, format: '555', sizeImage: 0 }) ?? 0;
+        if (handle === 0)
+        {
+            closeSurface(texture, NOWHERE);
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        contexts.set(texture, handle);
+        guest.setPtr(out, handle);
+        return S_OK;
+    };
 
     /**
      * Direct3D 11's faces of the same objects (`d3d11.js`), each list below

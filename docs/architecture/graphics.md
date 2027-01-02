@@ -36,9 +36,7 @@ flowchart TB
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
-  Direct3D 7 to 9's and OpenGL's are in Rust; for
-  Direct3D 10 and 11 the same one with its shaders translated in Rust, or their core in Rust whole,
-  `d3d10-core`, where asked) and
+  Direct3D 7 to 9's, Direct3D 10 and 11's and OpenGL's are in Rust) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
   made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
@@ -137,7 +135,10 @@ flowchart TB
   outstanding. A thread's stack is not held while its stores through `esp` go untested (cork's
   `looseStacks`), as no closed page would stop them: a range there - a stack array handed to
   `glBufferData` - is lent and stashed at once, its copy's room taken at the lend (`untested`,
-  `lending.js` `stashed`), the copy a store's claim would have made. So is a range the
+  `lending.js` `stashed`), the copy a store's claim would have made. So is a range of 16 KB or less (`SHORT`, `fence.js`),
+  which costs less to copy than to hold, held only where the stash has no room - of OpenGL's and
+  Direct3D 10 and 11's, whose played sides read nothing beside what they are lent; Direct3D 7 to 9's
+  reads a page written again whole. So is a longer one the
   program wrote while a lend of it was still to be read (`raced`), for some 640 KB of its copies
   (`rewritten`), about what such a store's fault costs; it is then held again, and copied for
   twice as long if raced for at once. A store that finds the read ended is no race, and mostly
@@ -243,10 +244,11 @@ flowchart TB
   one the cache has no room for as that one does. Direct3D 10's
   converted formats, each volume slice in its place, are bytes of the call, gone when it
   returns. A
-  DirectDraw blit works in rooms kept between blits - its copy of the source rectangle, it
-  converted to the destination's format, a DXTn source's texels and the row it builds - each a
-  scratch held in the run's cache (`ddraw/blit.js` `blitRooms`, `cache/scratch.js`): a program
-  that blits its whole screen every frame grows them once. The WebGPU backend's copy of its
+  DirectDraw blit goes over the program's memory in place, each surface where its rows lie, by the
+  crate that keeps every surface of the process
+  (`d3d-device-rust`, `ddraw/table.js`); a surface whose pages are apart or away goes
+  by a copy of its rows and back, and a copy over itself or into DXTn blocks has a room to work in:
+  three scratches held in the run's cache. The WebGPU backend's copy of its
   uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), in
   pages of 1 MiB, as many as a frame needs and a recorded frame still holds
   (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
@@ -415,6 +417,7 @@ flowchart TB
   A routine that finds the device's lock held by another routine looks at it again for up to some
   two microseconds and then goes to the host; held by the host, which may be playing the ring, it
   goes there at once. The report counts the three apart (`left.held`, `left.host`, `left.waited`).
+  Direct3D 10's and 11's routines do the same.
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last

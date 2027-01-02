@@ -40,6 +40,7 @@ import { sharedGuest } from './lending.fixture.js';
 import { constantPixelShader, guestMemory } from './played-fixtures.js';
 import { refusingRooms } from './refused-rooms.fixture.js';
 import { placeRings } from './ring.js';
+import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 const FRAMES = 6;
 const STRIDE = 24;
@@ -196,6 +197,7 @@ async function direct3D10(eleven, refuse, reserved){
     const root = recordedDirect3D10(createDirect3D10, { ...own.services, guest: guest.storage,
         run: devicesRun, holdPages: guest.shared.holdPages },
     playedAtOnce(playedDirect3D10(createDirect3D10, { ...rooms.services,
+        ...drawnInJavaScript,
         backend: createBackend({ scratches: rooms.backendScratches, device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),

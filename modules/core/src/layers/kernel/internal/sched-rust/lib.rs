@@ -24,6 +24,8 @@ mod lock;
 mod owned;
 mod posts;
 mod sleeps;
+mod stops;
+mod turn;
 mod waits;
 mod words;
 
@@ -760,8 +762,7 @@ unsafe fn ranked(head: u32, first: u32, at: f64) -> u32 {
 }
 
 /// A slice of it on the process's own executor took `held` ms, its boost's.
-#[no_mangle]
-pub unsafe extern "C" fn ran(head: u32, place: u32, held: f64) {
+unsafe fn ran(head: u32, place: u32, held: f64) {
     if place != get(head + RAISED_ONE) {
         return;
     }
@@ -803,8 +804,7 @@ fn whole(of: f64) -> f64 {
 
 /// The instructions its slice is given. `solo`: nobody is ready beside it; `others`: other
 /// executors' threads do not wait for its end.
-#[no_mangle]
-pub unsafe extern "C" fn asked(head: u32, place: u32, solo: u32, others: u32) -> f64 {
+unsafe fn asked(head: u32, place: u32, solo: u32, others: u32) -> f64 {
     let its = number(cell(place, RATE));
     let per_ms = if its == 0.0 { number(head + LAST_RATE) } else { its };
     let clear = number(head + CLEAR);
@@ -828,8 +828,7 @@ fn nearer(was: f64, new: f64) -> f64 {
 }
 
 /// Its rate, of a slice that ran its length: `did` instructions of `asked` in HELD_MS.
-#[no_mangle]
-pub unsafe extern "C" fn rated(head: u32, place: u32, did: f64, asked: f64) {
+unsafe fn rated(head: u32, place: u32, did: f64, asked: f64) {
     let held = number(head + HELD_MS);
     let turn = number(head + TURN_MS);
     if held > 0.0 && (did >= asked || turn > 0.0 && held >= turn) {
@@ -862,8 +861,7 @@ fn halved(x: f64) -> f64 {
 
 /// Its rate of calls, once it ran `instructions` more and called `calls` times in them: before the
 /// slice is counted.
-#[no_mangle]
-pub unsafe extern "C" fn called_in(place: u32, instructions: f64, calls: f64) {
+unsafe fn called_in(place: u32, instructions: f64, calls: f64) {
     let ran = if instructions > 0.0 { instructions } else { 1.0 };
     let kept = halved(ran / CROSS_HALF);
     // The part of the window it had filled before, and has now.
@@ -941,8 +939,7 @@ unsafe fn sum(head: u32, place: u32, instructions: f64, could: u32) {
 /// Its slice began at BEGAN, took HELD_MS, ran from FROM to TO and was given ASKED instructions;
 /// one that `runs` on and used its quantum gives way. `away`: it ran on another executor; `could`:
 /// how many stood ready beside it. Whether it took LONG_MS.
-#[no_mangle]
-pub unsafe extern "C" fn ended(
+unsafe fn ended(
     head: u32,
     place: u32,
     instructions: f64,
@@ -1058,6 +1055,11 @@ unsafe fn down(of: u32, mut at: u32) {
         at = child;
     }
     sit(of, at, id);
+}
+
+/// When the soonest is due, infinity for none.
+unsafe fn soonest(of: u32) -> f64 {
+    if get(of + SIZE) == 0 { f64::INFINITY } else { number(due_at(of, get(ids(of, HEAP)))) }
 }
 
 unsafe fn is_scheduled(of: u32, id: u32) -> bool {

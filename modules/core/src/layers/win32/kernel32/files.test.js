@@ -3828,6 +3828,7 @@ test('a library standing in the system folder is held by its mapping past its ha
         section: ()=>{
             throw new Error('a stand-in has no section of the volume');
         },
+        changeKind: (/** @type {any} */ node)=>node.tree.stat(),
     });
     const volume = withSystemLibraries(real, ()=>['KERNEL32.dll'],
         { imageOf: ()=>image });
@@ -3840,6 +3841,7 @@ test('a library standing in the system folder is held by its mapping past its ha
     image.length);
     assert.deepEqual(target, image);
     assert.equal(volume.section?.(node, 'image'), null, 'the mapping holds the stand-in itself');
+    assert.equal(volume.changeKind(node), 0, 'nothing changes it: the volume is not asked');
     volume.retain?.(node);
     volume.close(node);
     assert.deepEqual([...volume.read(node, 0, 2)], [0x4d, 0x5a],

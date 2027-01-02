@@ -305,28 +305,32 @@ export class DwordReader {
         {
             return -1;
         }
-        let data = this.data;
+        const data = this.data;
         const span = data === null ? -1 : this.spanOf(address, address + width, this.oneAt);
-        if (span >= 0)
+        if (data !== null && span >= 0)
         {
             this.oneAt = span;
-        }
-        else
-        {
-            this.check(address, width);
-        }
-        const placed = this.place(address);
-        if (data === null || !data.buffer.byteLength || data.byteLength < placed + width)
-        {
-            data = this.ram(placed + width);
-            if (data === null)
+            const placed = this.place(address);
+            try
             {
-                return -1;
+                return width === 1 ? data.getUint8(placed) : data.getUint16(placed, true);
             }
+            catch {
+                // Detached, or too short by now. Its length is not asked first: past 1 GiB that
+                // is a number made at each read.
+                this.data = null;
+            }
+        }
+        this.check(address, width);
+        const placed = this.place(address);
+        const fresh = this.ram(placed + width);
+        if (fresh === null)
+        {
+            return -1;
         }
         try
         {
-            return width === 1 ? data.getUint8(placed) : data.getUint16(placed, true);
+            return width === 1 ? fresh.getUint8(placed) : fresh.getUint16(placed, true);
         }
         catch {
             // Detached: asked for again by the next read.

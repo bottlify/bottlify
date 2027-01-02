@@ -978,6 +978,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
         /** @param {Sleeper} sleeper */
         unsleeper: sleeper=>rows.unsleeper(sleeper),
         /** @param {Sleeper} sleeper */
+        sleeperOver: sleeper=>rows.sleeperOver(sleeper),
+        /** @param {Sleeper} sleeper */
         sleeperEnded: sleeper=>rows.sleeperEnded(sleeper),
         /** What other executors posted done: as `posts.js` has its taker answer.
          * @param {number} ring @param {number} tables  by word */

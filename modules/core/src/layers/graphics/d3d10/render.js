@@ -1151,14 +1151,14 @@ export function createRenderer(services){
      * watch over the program's writes there; null for any other, or where
      * there is no guest memory to have.
      *
-     * A dynamic buffer may be given more storages (`addStorage`), which the
+     * A dynamic buffer may be given more storages (`addStorages`), which the
      * guest's map moves it between for a DISCARD while the ring holds the
      * unmap of the one before (`seam/d3d10-inguest.js`): `base` and `tracked`
      * are the storage it is on.
      *
      * @param {any} desc @param {number} length
      * @returns {{ base: number, length: number, tracked: any,
-     *     storages: { base: number, tracked: any }[] } | null}
+     *     storages: Map<number, { base: number, tracked: any }>, blocks: number[] } | null}
      */
     const guestStorageOf = (desc, length)=>{
         const guest = services.guest;
@@ -1174,7 +1174,8 @@ export function createRenderer(services){
         }
         const { memory, unseen = memory } = /** @type {GuestStorage} */ (guest);
         (writtenAlone(desc) ? unseen : memory).fill(storage.base, 0, length);
-        return { ...storage, length, storages: [storage] };
+        return { ...storage, length, storages: new Map([[storage.base, storage]]),
+            blocks: [storage.base] };
     };
 
     /**
@@ -1200,7 +1201,11 @@ export function createRenderer(services){
         {
             return null;
         }
-        const watch = guest.watchWrites?.(base, length) ?? null;
+        return watchedAt(base, length);
+    };
+    /** @param {number} base @param {number} length */
+    const watchedAt = (base, length)=>{
+        const watch = services.guest?.watchWrites?.(base, length) ?? null;
         return { base, tracked: watch ? { watch, dirty: unsentOf(watch, base, length) } : null };
     };
 
@@ -1447,15 +1452,21 @@ export function createRenderer(services){
         putBytes(backing.bytes, 0, spanIn(backing, 0, length));
     };
 
+    /** Whether a staging resource's bytes lie with the program alone. @param {any} resource
+     * @param {any} backing */
+    const stagedHere = (resource, backing)=>backing.inGuest && backing.guest !== null
+        && resource.desc.Usage === D3D10_USAGE.STAGING;
+
     /**
-     * What a copy out of a resource whose bytes are the program's alone reads there: lent, by a
+     * What a copy out of a staging resource reads where the program wrote it: lent, by a
      * recording, for the one that makes the copy.
      *
      * @param {any} source @param {number} subresource @param {Box | null} box  null for all of it
      */
     const noteCopied = (source, subresource, box)=>{
         const backing = backingOf(source);
-        if (!backing.lent || services.side !== 'recorded')
+        if (services.side !== 'recorded'
+            || !(backing.lent || (stagedHere(source, backing) && !backing.due)))
         {
             return;
         }
@@ -2533,9 +2544,10 @@ export function createRenderer(services){
     };
 
     /** Whether a copy not played yet reads a range of a resource where the program writes it.
-     * @param {any} backing @param {number} address @param {number} length */
-    const stillRead = (backing, address, length)=>backing.lent === true
-        && services.guest?.reading?.(address, length) === true;
+     * @param {any} resource @param {any} backing @param {number} address @param {number} length */
+    const stillRead = (resource, backing, address, length)=>
+        (backing.lent === true || stagedHere(resource, backing))
+            && services.guest?.reading?.(address, length) === true;
 
     /** What a map answers, read before the next. */
     const MAPPED = { data: /** @type {Uint8Array | null} */ (null), rowPitch: 0,
@@ -2559,7 +2571,7 @@ export function createRenderer(services){
         MAPPED.address = address;
         MAPPED.bytes = lengthOf(resource, subresource);
         // As on Windows, a map waits until a copy out of it was made.
-        if (stillRead(backing, address, MAPPED.bytes))
+        if (stillRead(resource, backing, address, MAPPED.bytes))
         {
             services.guest?.playedFirst?.();
         }
@@ -2578,6 +2590,7 @@ export function createRenderer(services){
             // Read by the copy that takes it.
             return;
         }
+        backing.due = false;
         const at = startOf(resource, subresource);
         const length = lengthOf(resource, subresource);
         if (backing.texture)
@@ -4468,6 +4481,7 @@ export function createRenderer(services){
             return false;
         }
         destination.playedHolds = true;
+        to.due = recorded;
         to.hostNewer &&= !recorded;
         return recorded;
     };
@@ -6444,9 +6458,9 @@ export function createRenderer(services){
             const backing = backings.get(resource);
             if (backing?.guest)
             {
-                for (const storage of backing.guest.storages)
+                for (const block of backing.guest.blocks)
                 {
-                    services.guest?.free?.(storage.base);
+                    services.guest?.free?.(block);
                 }
                 backing.guest = null;
                 backing.lent = false;
@@ -6615,25 +6629,31 @@ export function createRenderer(services){
         },
 
         /**
-         * Another storage for a guest-backed buffer, which the guest's map
+         * More storages for a guest-backed buffer, in one block, which the guest's map
          * may move it onto for a DISCARD (`seam/d3d10-inguest.js`).
          *
-         * @param {any} resource
-         * @returns {number} its address, or 0 for none
+         * @param {any} resource @param {number} count @param {number} stride
+         * @returns {number} the first's address, or 0 for none
          */
-        addStorage(resource){
+        addStorages(resource, count, stride){
             const backing = backingOf(resource);
             // Only with a watch: an unmap from a storage the buffer moved onto
             // sends the pages written there, and the GPU keeps the rest as a
             // DISCARD's rename carries it. Without one it would send all of a
             // storage that holds only what was written since the move.
-            const storage = backing.guest?.tracked ? storageOf(backing.guest.length) : null;
-            if (!storage)
+            const base = backing.guest?.tracked
+                ? /** @type {GuestStorage} */ (services.guest).allocate(count * stride) : 0;
+            if (!base)
             {
                 return 0;
             }
-            backing.guest.storages.push(storage);
-            return storage.base;
+            backing.guest.blocks.push(base);
+            for (let at = 0; at < count; at++)
+            {
+                backing.guest.storages.set(base + at * stride,
+                    watchedAt(base + at * stride, backing.guest.length));
+            }
+            return base;
         },
 
         /**
@@ -6647,13 +6667,7 @@ export function createRenderer(services){
          */
         unmapStorage(resource, base, discard, noOverwrite){
             const backing = backingOf(resource);
-            const storages = backing.guest?.storages ?? NO_VIEWS;
-            let index = 0;
-            while (index < storages.length && storages[index].base !== base)
-            {
-                index++;
-            }
-            const storage = storages[index];
+            const storage = backing.guest?.storages.get(base);
             if (!storage)
             {
                 return;
@@ -7566,7 +7580,7 @@ export function createRenderer(services){
          */
         stillRead(resource, subresource){
             const backing = backings.get(resource);
-            return backing?.lent === true && stillRead(backing,
+            return !!backing?.guest && stillRead(resource, backing,
                 backing.guest.base + startOf(resource, subresource),
                 lengthOf(resource, subresource));
         },
@@ -7595,71 +7609,6 @@ export function createRenderer(services){
                 this.flush();
             }
             return waiting.promise;
-        },
-
-        /**
-         * The GPU's copy of a texture's first subresource read back into its
-         * own host bytes, for a caller that hands those bytes to the
-         * processor: sent to the GPU now, and settled when the bytes are
-         * there. Null when the host bytes are already what the GPU holds, or
-         * the texture is one that cannot be read back.
-         *
-         * @param {any} resource
-         * @returns {Promise<void> | null}
-         */
-        readBack(resource){
-            if (!backend || !gpuWritten(resource))
-            {
-                return null;
-            }
-            const backing = backingOf(resource);
-            if (!backing.texture || !readable(backing))
-            {
-                return null;
-            }
-            touch(backing);
-            const level = backing.layout.levels[0];
-            const texel = programTexel(backing);
-            /** @type {() => void} */
-            let arrive = ()=>{};
-            const arrived = new Promise(done=>{
-                arrive = ()=>done(undefined);
-            });
-            let delivered = false;
-            record({
-                kind: 'readback',
-                sourceId: backing.id,
-                surface: {
-                    texture: backing.texture, mipLevel: 0, layer: 0,
-                    width: level.width, height: level.height,
-                    bytesPerTexel: TEXEL_BYTES[backing.layout.storage.format],
-                },
-                deliver: asProgramTexels(backing, image=>{
-                    if (delivered)
-                    {
-                        return;
-                    }
-                    delivered = true;
-                    if (image && hasBytes(resource, 'a read back'))
-                    {
-                        const into = subresourceBytes(resource, 0);
-                        for (let row = 0; row < level.height; row++)
-                        {
-                            const start = row * image.width * texel;
-                            into.bytes.set(image.data.subarray(start, start + level.width * texel),
-                                row * into.rowPitch);
-                        }
-                    }
-                    else
-                    {
-                        diverge('a read back that did not arrive leaves the pixels a device'
-                            + ' context is opened over as they were');
-                    }
-                    arrive();
-                }),
-            });
-            this.flush();
-            return arrived;
         },
 
         /** @returns {number} commands recorded so far */

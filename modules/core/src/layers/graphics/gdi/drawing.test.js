@@ -31,7 +31,7 @@ import {
     DDPF_RGB,
     DD_OK,
 } from '../ddraw/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { guestOver } from '../../win32/common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
 import { liesIn } from '../../../system/buffer-now.js';

@@ -26,3 +26,17 @@ export function dropBinding(object){
         leftUnbound(object);
     }
 }
+
+/**
+ * The hidden counts views are bound with; none named, each keeps its own.
+ *
+ * @param {readonly any[] | null | undefined} views
+ * @param {ArrayLike<number> | null | undefined} counts
+ */
+export const countsSet = (views, counts)=>{
+    const count = views?.length ?? 0;
+    for (let index = 0; index < count; index++)
+    {
+        views?.[index]?.setInitialCount?.(counts?.[index] ?? 0xffffffff);
+    }
+};

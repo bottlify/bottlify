@@ -1375,6 +1375,18 @@
    "read": "Build first (npm run build). --chrome starts a fresh headless Chrome with the project V8 defaults and engine diagnostics switched off as for release. --chrome --diagnostics enables them for comparison with the source runs. --safari PORT uses a running safaridriver -p PORT. --capture adds the marked game.mjs recording to the three generated scenes. Each stream has two checked replays with identical GPU commands and complete memory, then three fresh timed replays and three separate splits. Times are worker microseconds per GL draw call (including rejected calls), with a fake GPU and no engine thread. Renderer time covers synchronous drawing, clear, blit and present. The rest includes state, dispatch and waiting. Node and Chrome sample graphics allocations including garbage on separate runs (256-byte interval, fake device and capture files excluded). Chrome maps the worker profile to the source files, checks a deliberate allocation and excludes it. allocationProfiles contains bytes per window by site. workerHeapAtMark and workerHeapAfterGC cover the whole worker after forced GC at each boundary. workerHeapBeforeGC is taken after the profiler stops and before the final forced collection. Node reports the whole process JS heap after GC. These heap readings include the open replay. Missing measurements are null. Chunk sizes include shader translation. The hashes of commands and of queue write payloads are separate. Compare counts and bytes across runtimes before reading the times."
   },
   {
+   "path": "tools/bench/gl-executor-waits.mjs",
+   "category": "bench",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does an OpenGL program on another executor wait for the process's thread, by the call, when that thread has a computing thread of its own?",
+   "command": "node --import ./modules/cork/src/testing/workspace.preload.js tools/bench/gl-executor-waits.mjs [FRAMES] [DRAWS] [lists]",
+   "tests": [],
+   "sample": "2000 frames of 60 draws in 2232 ms, exit code 0\ncalls executors waited on: 5081, 1.34 s waited, 5 for 5 ms or more (call, times, ms in all, the longest, of 5 ms or more):\n  OPENGL32.dll!glDrawElements 2640 720.5 6.54 1\n  GDI32.dll!SwapBuffers 2000 477.8 5.11 1\n  (a held page) 406 52.1 3.61 0\n  GDI32.dll!SetPixelFormat 1 30.1 30.14 1\n  GDI32.dll!ChoosePixelFormat 1 25.7 25.72 1\n  OPENGL32.dll!wglCreateContext 1 6.4 6.43 1\n  OPENGL32.dll!wglMakeCurrent 1 5.0 4.99 0\n  OPENGL32.dll!wglGetProcAddress 9 4.6 2.18 0\n  and 11 calls more",
+   "source": "node tools/bench/gl-executor-waits.mjs 2000 60 lists on dc63b10ee4, node 24.24.0, a shared Xeon at 2.30 GHz with 4 cores, a fake GPU, one run, 2027-01-02",
+   "read": "The same list a game's report has (calls executors waited on). SwapBuffers waits once a frame; any other call of a frame is one that found the command ring full, whichever it was, so simple calls are there as often as they are made, each as long as a draw. In both the ring is played before the call is answered. With lists a frame writes about 1.5 MB into the ring of one; without, a frame fits."
+  },
+  {
    "path": "tools/bench/gl-ring-draws.mjs",
    "category": "bench",
    "browser": false,
@@ -1438,12 +1450,12 @@
    "path": "tools/bench/d3d11-frame.mjs",
    "category": "bench",
    "browser": false,
-   "question": "What does a frame of thousands of Direct3D 11 draws cost the graphics worker by a game's whole way, by the JavaScript and by the core in Rust?",
+   "question": "What does a frame of thousands of Direct3D 11 draws cost the graphics worker by a game's whole way?",
    "command": "node tools/bench/d3d11-frame.mjs [--draws 2000] [--runs 3] [--seconds 6] [--settle 12] [--bits 32|64] [--sites 0]",
    "tests": [],
-   "sample": "2000 draws a frame, 32 bits, 3 windows of 6 s after 15 s; node 24.24.0\nJavaScript: 17.21, 14.57, 14.89 ms a frame; renderer 70.3%, recording 17.3%, engine, other 7.0%, cache 4.8%, built in 0.3%, garbage 0.2%, fake GPU 0.1%\nRust: 7.10, 7.04, 7.48 ms a frame; recording 23.6%, core 20.9%, cache 14.4%, renderer 13.5%, engine, other 11.6%, its player 9.1%, built in 6.3%, garbage 0.6%, fake GPU 0.1%\nRust: 5.95, 5.77, 5.46 ms a frame; core 22.4%, recording 22.1%, cache 15.9%, renderer 13.9%, its player 10.1%, engine, other 9.8%, built in 5.2%, garbage 0.5%, fake GPU 0.1%\nJavaScript: 16.77, 14.20, 15.40 ms a frame; renderer 70.7%, recording 16.2%, engine, other 7.5%, cache 5.0%, built in 0.5%, garbage 0.0%\nJavaScript: 18.28, 14.73, 12.64 ms a frame; renderer 66.8%, recording 16.7%, engine, other 10.9%, cache 5.0%, built in 0.4%, garbage 0.3%, fake GPU 0.1%\nRust: 6.32, 6.11, 6.47 ms a frame; recording 24.3%, core 21.4%, cache 14.3%, renderer 13.2%, engine, other 11.1%, its player 9.5%, built in 5.3%, garbage 0.7%, fake GPU 0.1%\nmedian: JavaScript 14.89 ms, Rust 6.32 ms a frame, 7.45 and 3.16 us a draw",
-   "source": "node tools/bench/d3d11-frame.mjs --runs 3 --seconds 6 --settle 15 on 1d828fe0 with this tool, node 24.24.0 on a 4-core Linux VM with nothing else running, 2027-01-01",
-   "read": "A line a run: the processor time of the worker's thread a frame, in three windows, then where a fourth went by V8's profiler. The program runs under the engine, so the ring, the recording and the run's memory are a game's; the fake GPU keeps nothing and takes next to no time, and a driver's is not in it. It fails where another renderer draws than the one asked for. Every draw here maps and updates a constant buffer and makes no object: what a game's own frame costs is the stand's to say. --sites n names the costliest functions.",
+   "sample": "2000 draws a frame, 32 bits, 3 windows of 6 s after 12 s; node 24.24.0\n5.19, 4.93, 4.77 ms a frame; core 32.6%, recording 19.6%, cache 12.9%, its player 12.5%, engine, other 9.7%, renderer 7.0%, built in 5.2%, garbage 0.5%, fake GPU 0.0%\n5.28, 4.80, 4.79 ms a frame; core 28.7%, recording 24.1%, engine, other 12.2%, cache 10.8%, its player 9.6%, renderer 9.1%, built in 5.0%, garbage 0.4%, fake GPU 0.1%\nmedian: 4.87 ms a frame, 2.43 us a draw",
+   "source": "node tools/bench/d3d11-frame.mjs --runs 2 on the change that made Rust draw Direct3D 10 and 11 alone, node 24.24.0 on a 4-core Linux VM with nothing else running, 2027-01-02",
+   "read": "A line a run: the processor time of the worker's thread a frame, in three windows, then where a fourth went by V8's profiler. The program runs under the engine, so the ring, the recording and the run's memory are a game's; the fake GPU keeps nothing and takes next to no time, and a driver's is not in it. Every draw here maps and updates a constant buffer and makes no object: what a game's own frame costs is the stand's to say. --sites n names the costliest functions.",
    "kind": "instrument"
   },
   {
@@ -1938,6 +1950,20 @@
    "question": "Does the OpenGL renderer in Rust hold a depth texture as the specification has it: given by the program, copied or blitted from a depth buffer, compared as it is read?",
    "command": "npm run cdp:depths",
    "tests": [],
+   "parts": [
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
+   "path": "tools/gates/gl-assembly-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL renderer in Rust draw ARB vertex and fragment programs as their extensions have them: every instruction, state, parameter, target and result?",
+   "command": "npm run cdp:assembly",
+   "tests": [
+    "tools/gates/gl-assembly-gate.test.js"
+   ],
    "parts": [
     "tools/gates/gl-depth-draw.mjs"
    ]
@@ -4287,6 +4313,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/ddraw-still-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A DirectDraw program that leaves its last picture standing: fills, a sprite through its colour key, GDI by a surface's DC and a flip, at each depth a mode has or in a window, for the picture gates",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/gdi-frames-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -4359,12 +4394,12 @@
    "tests": []
   },
   {
-   "path": "tools/fixtures/d3d9-two-threads-program.mjs",
+   "path": "tools/fixtures/direct3d-two-threads-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
    "browser": false,
-   "question": "A Direct3D 9 program whose two threads, each held to an executor of its own, lock buffers and set states of one device at once, for what the race for the device's lock costs and whether it loses anything",
-   "command": "twoThreadsProgram({ rounds }) (imported by modules/core/src/device-lock.itest.js)",
+   "question": "A Direct3D 9 or 10 program whose two threads, each held to an executor of its own, lock buffers and set states of one device at once, for what the race for the device's lock costs and whether it loses anything",
+   "command": "twoThreadsProgram({ rounds, version }) (imported by modules/core/src/device-lock.itest.js)",
    "tests": []
   },
   {

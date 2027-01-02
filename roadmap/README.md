@@ -18,6 +18,8 @@
   measured, and the layers left (a plan).
 - **[`rust-emitter-64.md`](rust-emitter-64.md):** 64 bits in the Rust emitter: what is shared, the pieces and how each is
   judged (a plan).
+- **[`vulkan-in-rust.md`](vulkan-in-rust.md):** Vulkan, which draws nothing yet: what there is, what the other cores give it,
+  the pieces and their hours (a plan).
 - **[`no-translation-store.md`](no-translation-store.md):** what leaves the tree with the translation store, and what rests
   on it past the start (a plan).
 - **[`runtime-in-wasm.md`](runtime-in-wasm.md):** what of the translator's runtime on the engine's thread could follow the
@@ -29,8 +31,8 @@
   rows, its rules, a thread's sleep where it stands, and which calls come first (agreed, no code).
 - **[`d3d10-recorded-in-rust.md`](d3d10-recorded-in-rust.md):** the program's side of Direct3D 10 and 11: what the crates cost
   as they are, and the pieces it goes in.
-- **[`directdraw-rust.md`](directdraw-rust.md):** DirectDraw by the crate that is there: what it has, how fast it blits, and
-  what it waits for before it is joined.
+- **[`directdraw-rust.md`](directdraw-rust.md):** DirectDraw by the crate, joined: who does what, where it parts from the
+  JavaScript it took the place of, how fast it blits, and what is left.
 - **[`sound-effects-in-rust.md`](sound-effects-in-rust.md):** DirectSound's 3D voices and standard effects by the crates
   that are there: who owns what, and what each has not.
 - **[`files-in-rust.md`](files-in-rust.md):** how the files written in Rust are joined: who owns what, what the guest reads

@@ -15,18 +15,14 @@ import { bufferReaching } from '@bottlify/cellar';
 import { createAmong } from './among.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
 import { createRustDeadlines } from './rust-deadlines.js';
-import {
-    ASK, CHOICE, FLAG, HEAD, NEXT, PLACE, RECENT_TURNS, ROW, SECONDS, SUMS, closedKernel,
-    schedKernelOf,
-} from './sched-kernel.js';
+import { ASK, CHOICE, ENDS, FLAG, HEAD, NEXT, PLACE, RECENT_TURNS, ROW, SECONDS, SUMS,
+    closedKernel, schedKernelOf } from './sched-kernel.js';
 import { KeptList } from '../../../system/kept-list.js';
 import { UPTIME_MS } from '../../../system/guest-time.js';
 
 /** What `slices.of` is given of a slice: the guest's ms to the soonest deadline, the host's it took
  * and when it began, the addresses it ran from and to, and the instructions it was given. */
 export const [CLEAR, HELD, BEGAN, FROM, TO, ASKED] = [0, 1, 2, 3, 4, 5];
-/** How far off, in guest ms, the soonest deadline must be for a turn to be a solo one. */
-const SOLO_CLEAR_MS = 16;
 /** @type {any[]} */
 const NONE = [];
 /** Of a process of one executor. */
@@ -43,8 +39,11 @@ const [STATE, AWAITING, SUSPENDED] = [0, 1, 2];
 /** Where a thread's place is: `place` by its word in the run's memory, and the same at `at` of
  * `words`. Given back, it is a copy of its own, which the report and a late write have. */
 class Seat {
-    /** @param {Uint32Array} words @param {number} at @param {number} slot */
-    constructor(words, at, slot){
+    /** @param {Uint32Array} words @param {number} at @param {number} slot
+     * @param {{ changed: (thread: any, field: string, value: any) => void }} queue  told of a
+     *     state by whoever sets it */
+    constructor(words, at, slot, queue){
+        this.queue = queue;
         this.words = words;
         this.at = at;
         this.place = words.byteOffset / 4 + at;
@@ -76,13 +75,19 @@ const flagged = flag=>({ configurable: true, enumerable: true, // cold: once a f
     /** @this {any} @param {boolean} on */
     set(on){ this.seat.put(flag, on); } });
 /** What of a thread's record its place has. */
-const SEATED = { rejoined: flagged(FLAG.REJOINED), hostContinues: flagged(FLAG.CONTINUES),
-    away: flagged(FLAG.AWAY), gaveTurn: flagged(FLAG.GAVE_TURN),
-    takesTurn: flagged(FLAG.TAKES_TURN), boosted: flagged(FLAG.BOOSTED),
-    ranHere: flagged(FLAG.RAN_HERE), crossSeen: flagged(FLAG.CROSS_SEEN),
-    boosts: { configurable: true, enumerable: true,
-        /** @this {any} */
-        get(){ return this.seat.get(PLACE.BOOSTS); } } };
+const SEATED = { state: { configurable: true, enumerable: true,
+    /** @this {any} */
+    get(){ return STATE_OF[this.seat.get(PLACE.STATE)]; },
+    /** @this {any} @param {string} state */
+    set(state){ this.seat.queue.changed(this, 'state', state); } },
+shortWait: flagged(FLAG.SHORT_WAIT), stoodWoken: flagged(FLAG.STOOD_WOKEN),
+rejoined: flagged(FLAG.REJOINED), hostContinues: flagged(FLAG.CONTINUES),
+away: flagged(FLAG.AWAY), gaveTurn: flagged(FLAG.GAVE_TURN),
+takesTurn: flagged(FLAG.TAKES_TURN), boosted: flagged(FLAG.BOOSTED),
+ranHere: flagged(FLAG.RAN_HERE), crossSeen: flagged(FLAG.CROSS_SEEN),
+boosts: { configurable: true, enumerable: true,
+    /** @this {any} */
+    get(){ return this.seat.get(PLACE.BOOSTS); } } };
 
 /**
  * @param {{ run: import('../../../system/slot-rows.js').Run,
@@ -263,7 +268,7 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             const slot = /** @type {number} */ (spare.pop());
             const words = pieces[Math.floor(slot / TOGETHER)];
             const at = slot % TOGETHER * PLACE.WORDS;
-            const seat = new Seat(words, at, slot); // cold: a thread is made.
+            const seat = new Seat(words, at, slot, queue); // cold: a thread is made.
             words.fill(0, at, at + PLACE.WORDS);
             words[at + PLACE.STATE] = STATES[/** @type {keyof typeof STATES} */ (thread.state)];
             words[at + PLACE.LEVEL] = absolutePriority(thread.priority);
@@ -420,6 +425,28 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
             }
             return place === 0 ? null : threadAt(place);
         },
+        /** It waits from the host's `at` till `due` of the guest's time, Infinity for no end, and
+         * `gives` its turn away as it does. @param {any} thread @param {number} due
+         * @param {number} at @param {boolean} gives */
+        blocks(thread, due, at, gives){
+            read = false;
+            fractions[HEAD.AT / 2] = at;
+            fractions[HEAD.DUE / 2] = due;
+            if (kernel.blocks(head, thread.seat.place, waits.place(), thread.waitId,
+                clock[UPTIME_MS], gives ? 1 : 0) < 0)
+            {
+                throw new RangeError(`deadline id ${thread.waitId} is not claimed`);
+            }
+        },
+        /** Its wait was ended at the host's `at`, by `current` or by nobody: which count its
+         * length is of, and `OUTRANKS`. @param {any} thread @param {number} at
+         * @param {any} current */
+        wakes(thread, at, current){
+            read = false;
+            fractions[HEAD.AT / 2] = at;
+            return kernel.wakes(head, thread.seat.place, waits.place(), thread.waitId,
+                clock[UPTIME_MS], current === null ? 0 : current.seat.place);
+        },
         /** To the back of the queue, its quantum whole again: what it had is used, or given away.
          * @param {any} thread */
         giveWay(thread){
@@ -435,9 +462,6 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
         settle: ()=>kernel.settle(head),
         /** A new thread has had as much as its equals. @param {any} thread */
         begins: thread=>kernel.begins(head, thread.seat.place),
-        /** A slice of it here took `held` ms, its boost's. @param {any} thread
-         * @param {number} held */
-        ran: (thread, held)=>kernel.ran(head, thread.seat.place, held),
         /** Whether its boost lasts. @param {any} thread */
         isRaised: thread=>own[HEAD.RAISED] !== 0 && own[HEAD.RAISED] === thread.seat.place,
         /** Whether a ready thread would be chosen before the one that runs. @param {any} thread */
@@ -458,35 +482,52 @@ export function createScheduling({ run, numbers, columns, clock, starvation, qua
     const slices = {
         /** What is told of a slice: a fraction or an address handed over is an object made. */
         of: fractions.subarray(CHOICE.SLICE / 2, CHOICE.SLICE / 2 + 6),
-        /** Whether the soonest deadline is far enough for a turn longer than others'. */
-        isClear: ()=>slices.of[CLEAR] > SOLO_CLEAR_MS,
         /**
-         * The instructions its slice is given, by its rate and the soonest deadline.
-         * @param {any} thread @param {boolean} solo  nobody is ready beside it
-         * @param {boolean} others  other executors' threads do not wait for its end
+         * Its slice here begins: `before` leaves the processor, who stands ready beside it is
+         * known, and by its rate and the soonest deadline the instructions it is given.
+         * @param {any} thread @param {any} before  who had the processor, or null
+         * @param {number} how  `BEGINS`
          */
-        asked: (thread, solo, others)=>
-            kernel.asked(head, thread.seat.place, solo ? 1 : 0, others ? 1 : 0),
-        /** Its rate, of a slice that ran its length: `did` instructions of `asked` in `of[HELD]`.
-         * @param {any} thread @param {number} did @param {number} asked */
-        rated: (thread, did, asked)=>kernel.rated(head, thread.seat.place, did, asked),
-        /** Its rate of calls, once it ran `instructions` more and called `calls` times in them:
-         * before the slice is counted (`ended`).
-         * @param {any} thread @param {number} instructions @param {number} calls */
-        calledIn: (thread, instructions, calls)=>
-            kernel.called_in(thread.seat.place, instructions, calls),
-        /**
-         * Its slice ended, all of `of` told but how far the deadline was; one that `runs` on and
-         * used its quantum gives way.
-         * @param {any} thread @param {number} instructions @param {boolean} away  on another
-         *     executor @param {boolean} runs
-         * @param {number} could  how many stood ready beside it, to three
-         * @returns {boolean} whether it was a long one
-         */
-        ended(thread, instructions, away, runs, could){
+        opens(thread, before, how){
             read = false;
-            return kernel.ended(head, thread.seat.place, instructions, away ? 1 : 0, runs ? 1 : 0,
-                could) === 1;
+            return kernel.opens(head, thread.seat.place, before === null ? 0 : before.seat.place,
+                waits.place(), timers.place(), clock[UPTIME_MS], how);
+        },
+        /** Whether it is alone on the machine, with no deadline near: as it began. */
+        isSolo: ()=>own[HEAD.SOLO] !== 0,
+        /** How long those ready stood beside slices and it was not told, in ms: told now. */
+        stoodFor(){
+            const stood = fractions[HEAD.STOOD_FOR / 2];
+            fractions[HEAD.STOOD_FOR / 2] = 0;
+            return stood;
+        },
+        /** Whether another executor would have freed one of those. */
+        needed: ()=>own[HEAD.NEEDS] !== 0,
+        /** The times `closes` said are to be told. @param {number} which */
+        told: which=>fractions[HEAD.TELLS / 2 + which],
+        /**
+         * Its slice is over, all of `of` told but how far the deadline was: its rates, what it had
+         * and may still give its visits, and, where it runs on, its place among the ready.
+         * @param {any} thread @param {number} instructions
+         * @param {number} did  with its work past them
+         * @param {number} crossed  its calls into the host in it
+         * @param {number} how  `ENDS`
+         * @param {number} at  the host's time now
+         * @returns {number} `SAYS`
+         */
+        closes(thread, instructions, did, crossed, how, at){
+            read = false;
+            // Its end, a slice's elsewhere too: `of` has what it ran of the time.
+            fractions[HEAD.AT / 2] = at;
+            if ((how & ENDS.ELSEWHERE) === 0 && own[HEAD.STAND] !== 0
+                && ((how & ENDS.LOOKS) !== 0 || own[HEAD.STAND] !== own[HEAD.STOOD_BESIDE])
+                && !thread.seat.has(FLAG.GAVE_TURN))
+            {
+                // Whom another executor would free is looked at (`stood_by`).
+                among.looks();
+            }
+            return kernel.closes(head, among.block(), thread.seat.place, instructions, did,
+                slices.of[ASKED], crossed, clock[UPTIME_MS], how);
         },
 
         // For a report, all of it read where it lies.

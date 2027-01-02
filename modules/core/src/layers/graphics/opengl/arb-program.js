@@ -174,7 +174,8 @@
  * @property {string | null} address  the one address register's name
  * @property {readonly { name: string, target: string }[]} aliases
  * @property {readonly ParamDecl[]} params
- * @property {readonly { name: string, binding: VertexBinding, position: number }[]} attribs
+ * @property {readonly { name: string, binding: VertexBinding | FragmentBinding,
+ *     position: number }[]} attribs
  * @property {readonly { name: string, binding: ResultBinding }[]} outputs
  * @property {readonly Instruction[]} instructions
  * @property {ProgramCounts} counts
@@ -602,7 +603,7 @@ function parse(tokens, text){
      * @typedef {Object} NameEntry
      * @property {'temp' | 'param' | 'attrib' | 'output' | 'address' | 'alias'} table
      * @property {ParamDecl} [decl]
-     * @property {VertexBinding} [binding]
+     * @property {VertexBinding | FragmentBinding} [binding]
      * @property {ResultBinding} [result]
      * @property {string} [target]   the name an alias stands for
      */
@@ -636,7 +637,7 @@ function parse(tokens, text){
     const aliases = [];
     /** @type {ParamDecl[]} */
     const params = [];
-    /** @type {{ name: string, binding: VertexBinding, position: number }[]} */
+    /** @type {{ name: string, binding: VertexBinding | FragmentBinding, position: number }[]} */
     const attribs = [];
     /** @type {{ name: string, binding: ResultBinding }[]} */
     const outputs = [];
@@ -1234,6 +1235,15 @@ function parse(tokens, text){
         {
             return parseProgramBinding(multi);
         }
+        // A number by itself is all four of a constant.
+        const minus = token.type === 'symbol' && token.value === '-';
+        const number = minus || (token.type === 'symbol' && token.value === '+') ? next() : token;
+        if (number.type === 'float' || number.type === 'int')
+        {
+            const value = Number(number.value) * (minus ? -1 : 1);
+            // cold: once a program's text, here and below
+            return [{ kind: 'constant', values: [value, value, value, value] }];
+        }
         fail('a parameter binds to state, a program parameter or a constant', token.position);
     };
 
@@ -1267,11 +1277,11 @@ function parse(tokens, text){
         const name = expectName();
         expectSymbol('=');
         const from = expectIdentifier();
-        if (from.value !== 'vertex')
+        if (from.value !== kind)
         {
-            fail('an attribute binds to vertex....', from.position);
+            fail(`an attribute binds to ${kind}....`, from.position);
         }
-        const binding = parseVertexBinding();
+        const binding = vertex ? parseVertexBinding() : parseFragmentBinding();
         establish(name.value, { table: 'attrib', binding }, name.position);
         attribs.push({ name: name.value, binding, position: name.position });
     };
@@ -1294,9 +1304,10 @@ function parse(tokens, text){
         let size = -1;
         if (acceptSymbol('['))
         {
-            size = expectInt();
+            // With none written it is as long as its list.
+            size = peekSymbol(']') ? 0 : expectInt();
             expectSymbol(']');
-            if (size < 1)
+            if (size < 1 && tokens[at - 2].type === 'int')
             {
                 fail('a parameter array has at least one element', name.position);
             }
@@ -1325,7 +1336,7 @@ function parse(tokens, text){
                     break;
                 }
                 expectSymbol('}');
-                if (slots.length !== size)
+                if (size > 0 && slots.length !== size)
                 {
                     fail(`the array declares ${size} parameters and the list binds`
                         + ` ${slots.length}`, name.position);
@@ -1447,14 +1458,10 @@ function parse(tokens, text){
         }
         if (token.value === (vertex ? 'vertex' : 'fragment'))
         {
-            if (bare)
-            {
-                fail('a SWZ source is a declared name or a parameter', token.position);
-            }
             const binding = vertex ? parseVertexBinding() : parseFragmentBinding();
             return {
                 kind: 'attrib', name: null, binding, index: null, relative: null,
-                components: normalise(parseSuffix(scalar, token.position), negate),
+                components: normalise(bare ? null : parseSuffix(scalar, token.position), negate),
                 mask: null, saturate: false, extended: false,
             };
         }
@@ -1483,11 +1490,14 @@ function parse(tokens, text){
         {
             fail('a result register cannot be read', token.position);
         }
+        if (entry.table === 'address')
+        {
+            fail('the address register only reaches an array', token.position);
+        }
         /** @type {Operand} */
         const operand = {
             kind: entry.table === 'param' ? 'param'
-                : entry.table === 'attrib' ? 'attrib'
-                    : entry.table === 'address' ? 'address' : 'temp',
+                : entry.table === 'attrib' ? 'attrib' : 'temp',
             name: token.value,
             binding: null,
             index: null,
@@ -1862,10 +1872,6 @@ function parse(tokens, text){
                     continue;
                 }
                 case 'ATTRIB':
-                    if (!vertex)
-                    {
-                        fail('a fragment program declares no attributes', token.position);
-                    }
                     at++;
                     parseAttrib();
                     expectSymbol(';');

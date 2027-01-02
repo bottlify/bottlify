@@ -49,6 +49,6 @@ export async function guestInRun(){
     };
 }
 
-/** The renderer of Direct3D 7 to 9 here, as a program that loads one of their libraries has it.
+/** The renderers of Direct3D here, as a program that loads its libraries has them.
  * @param {any} api  the layer's */
-export const bringDirect3D = api=>api.bring('D3D9.dll');
+export const bringDirect3D = api=>Promise.all([api.bring('D3D9.dll'), api.bring('D3D11.dll')]);

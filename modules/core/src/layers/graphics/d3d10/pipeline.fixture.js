@@ -19,7 +19,7 @@
  * holds may be gone, and every read goes through `stillAlive`.
  */
 
-import { dropBinding as drop } from './binding.js';
+import { countsSet, dropBinding as drop } from './binding.js';
 import { isPast, pastSlots } from './slot-calls.js';
 import {
     D3D10_DEFAULTS, D3D10_LIMITS, D3D10_PRIMITIVE_TOPOLOGY,
@@ -258,20 +258,6 @@ function emptyPipeline(){
 }
 
 /** @typedef {ReturnType<typeof emptyPipeline>} Pipeline */
-
-/**
- * The hidden counts views are bound with; none named, each keeps its own.
- *
- * @param {readonly any[] | null | undefined} views
- * @param {ArrayLike<number> | null | undefined} counts
- */
-export const countsSet = (views, counts)=>{
-    const count = views?.length ?? 0;
-    for (let index = 0; index < count; index++)
-    {
-        views?.[index]?.setInitialCount?.(counts?.[index] ?? 0xffffffff);
-    }
-};
 
 /**
  * The bindings as they stand, apart from the ones a context goes on to

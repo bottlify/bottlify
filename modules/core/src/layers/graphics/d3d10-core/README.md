@@ -1,13 +1,13 @@
 # Direct3D 10 and 11 in Rust
 
-What stands: ordinary drawing whole (*Drawing* below), which a run asks for by `graphics.rust:
-'direct3d10'`; and the shaders and the pipelines by themselves, for the renderer in JavaScript.
+All that Direct3D 10 and 11 draw, in the graphics worker or, in a run without one, on the program's own
+thread (`../remote/direct3d10-here.js`). Nothing else draws them: the renderer in JavaScript
+(`../d3d10/render.js`) is the gates' reference, which a test hands a device (`direct3d10Renderer`)
+and a build refuses (`scripts/package-code.mjs`).
 
 **Shaders and pipelines.** A compiled program of Shader Model 4 or 5 (DXBC) is translated into WGSL and
 linked with the stages it is drawn with, and a draw's states, streams and targets become every field
-of its pipeline. The renderer is still `../d3d10/render.js`; it asks either
-`../d3d10/wgsl.js` and `../d3d10/pipeline-description.js` or this core, which answer the same, and takes this one where `graphics.rust` is
-`true` (`../remote/plays-d3d10-rust.js`), in programs of either width.
+of its pipeline.
 
 ```sh
 node modules/core/scripts/build-d3d10-core.mjs          # the module, with rustc 1.100.1
@@ -81,19 +81,18 @@ what is called meanwhile is of the next, and frames go in their turn. A draw who
 refused is taken out of it. What a frame
 makes is kept by the next: one drawn again makes nothing and takes no more memory.
 
-**It cannot yet**, and stops with the name of it (`cannot`), so that a program is drawn wholly by it
-or wholly the other way:
+**It has not yet**, and says so each time as a loss (`lacks`), the call left out:
 
 - a vertex or a geometry shader that writes through views; a texture written in a
   format a GPU neither stores nor has here as words (B8G8R8A8); through a geometry shader a strip of
   triangles with their neighbours, `DrawAuto`, an indirect draw of patches, and a strip too long for
   the buffers between its passes, each said as lost; a predicate, which neither renderer asks: every
   draw runs, and that is said;
-- a texture shared between devices, a device context over one;
-- blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
-  between two textures whose texels are kept in other ways;
-- a typeless texture of many samples, or kept as wider texels, seen in a second format; a volume of
-  blocks;
+- a shared texture seen in a second format;
+- blocks out of a texture whose GPU has none of them: it is kept as the texels they make
+  (`../d3d10/blocks-rust/decode.rs`), which are never made blocks again; B5G6R5 and its like, which
+  the JavaScript has not either; a copy between two textures whose texels are kept in other ways;
+- a typeless texture of many samples, or kept as wider texels, seen in a second format;
 - a copy between textures of other samples, or between a depth texture and another; of a buffer's
   constants out of what only the GPU has;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.
@@ -121,6 +120,10 @@ hands the host the texture a canvas takes: the back buffer, or one it is copied 
 what was written there since the last look (`guest_writes`, by pages), which `watch` begins as the
 place is given to the buffer. A texture's unmap (`unmapTexture`) sends the rows written in.
 
+**A texture shared between devices** is one texture of the GPU's: a device that opens it takes the other's
+by a number outside the core's own (`OBJECT.GIVEN`), and the last that lets it go destroys it
+(`../internal/sharing.js`).
+
 **What a program reads back** is kept nowhere but in its own memory: a copy into a staging resource
 lands there once the frame that makes it has gone, and a map waits for that (`landed`), having the
 frame sent first where it is still being made. A copy to the GPU of what has not landed yet begins
@@ -129,22 +132,18 @@ a frame, which waits for it.
 ## In a run
 
 `live.mjs` stands in the device (`../d3d10/device.js`) in the place of the renderer and of what it holds
-bound, on the side that plays (`../remote/plays-d3d10-whole.js`). The objects and the rules of the API
+bound, on the side that plays (`../remote/plays-d3d10.js`). The objects and the rules of the API
 stay in JavaScript; each object has a number the core gives (`name`) and ends in the core as it ends
 there, but while a view sees it or, by Direct3D 11, while it is bound. The program's ring goes to the
 core as it is, the objects in it by number; a call beside it becomes the same record. What is bound
 is known to the core alone: a getter is answered by the side that records, and the other is sent the
 references it takes (`../remote/replay.js`). `../remote/d3d10-played.itest.js`, `d3d11-played.itest.js`
 and `../seam/d3d10-ring.itest.js` hold all of that way to the JavaScript, and `node
-tools/gates/player-gate.mjs --only once-d3d11 --rust-as direct3d10` shows it in a browser.
+tools/gates/player-gate.mjs --only once-d3d11` shows it in a browser.
 
-**What a program would stop at**, all of it in one run: `graphics.rust: 'direct3d10-census'`
-(`census.mjs`). The JavaScript draws as it did, and the core beside it is given the same calls on a
-GPU that does nothing. What it has not is left out and counted: a line in the journal as a kind is
-first met, and all of them in the report's `d3d10Lacks`, with how many times, in which frames and
-the numbers of the first. Frames are slower by it. It reads zeros for what the program maps, so
-what hangs on those bytes alone it does not see.
-A new word the core stops with needs a program in `census-words.itest.js`, which is red without it.
+What it has not is a loss each time it is asked for, and the call is left out; a report's `d3d10Lacks`
+has every kind with how many times, in which frames and the numbers of the first. A new word of that
+needs a program in `lacks-words.itest.js`, which is red without it.
 
 ## The gate
 

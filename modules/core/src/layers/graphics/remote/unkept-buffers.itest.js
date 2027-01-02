@@ -25,6 +25,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { guestMemory, random } from './played-fixtures.js';
+import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 /** @typedef {{ resource: any, usage: number, blind: boolean, into: boolean, bind: number,
  *     bytes: Uint8Array, id: number }} One */
@@ -46,7 +47,7 @@ async function run(seed, recorded, eleven, bits){
     /** @param {typeof rooms} from */
     const holding = from=>({ holds: (/** @type {string} */ name, /** @type {number} */ length,
         /** @type {boolean | undefined} */ whole)=>from.hold(name, length, whole) });
-    const drawing = { ...holding(rooms),
+    const drawing = { ...holding(rooms), ...drawnInJavaScript,
         backend: createBackend({ scratches: name=>shadows.scratch(name), device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),

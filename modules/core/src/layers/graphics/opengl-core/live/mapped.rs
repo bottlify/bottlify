@@ -289,9 +289,9 @@ unsafe fn write_back(s: &mut State, id: usize, m: Map, offset: u32, length: u32)
     if length == 0 {
         return;
     }
-    before_update(s, id);
-    let e = &mut *(s[PLAN] as *mut Encoder);
     let start = m.offset + offset;
+    reads::before_write(s, id, start, start.saturating_add(length));
+    let e = &mut *(s[PLAN] as *mut Encoder);
     let from = m.address + offset;
     if e.given(id, [from, m.origin], length) { return; }
     read_guest(m.origin, from, length, e.stores[id].at + start);
