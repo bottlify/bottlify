@@ -26,7 +26,16 @@ const ROWS = 512;
 /** A row's words: the number and four, zero while it is free; the count; the microseconds in
  * all, good for 71 minutes of waiting, and at the most; how many were long. */
 const [KEY, COUNT, SUM, MOST, LONG, ROW] = [0, 1, 2, 3, 4, 5];
-export const AWAITED_WORDS = ROWS * ROW;
+const TABLE = ROWS * ROW;
+/** The waits of a length that holds a frame, one by one, the last of them: how many there were,
+ * then each one's number, its microseconds and when it was over, in ms of the epoch's low dword. */
+const LATEST = 256;
+const ONE = 3;
+/** From how long on a wait is kept so. */
+const KEPT_US = 8000;
+export const AWAITED_WORDS = TABLE + 1 + LATEST * ONE;
+/** The epoch's milliseconds, as a thread of any executor has them. */
+const epochMs = ()=>performance.timeOrigin + performance.now();
 
 /** @param {import('../../../system/placed-words.js').PlacedWords} placed */
 export function awaitedAnswers(placed){
@@ -64,6 +73,14 @@ export function awaitedAnswers(placed){
                 const had = Atomics.compareExchange(view, at + MOST, most, us);
                 most = had === most ? us : had;
             }
+            // One asleep holds up nobody, and is no call to cure.
+            if (us >= KEPT_US && asked < ASLEEP)
+            {
+                const one = TABLE + 1 + (Atomics.add(view, TABLE, 1) >>> 0) % LATEST * ONE;
+                Atomics.store(view, one + 1, us);
+                Atomics.store(view, one + 2, Math.floor(epochMs() % 2 ** 32) | 0);
+                Atomics.store(view, one, asked + 4);
+            }
         },
         /**
          * What was waited since this was last asked, a call each; the waits still on are the next
@@ -83,7 +100,7 @@ export function awaitedAnswers(placed){
         /** The rows there are, the longest in all first; `asked` as noted. */
         rows(){
             const rows = [];
-            for (let at = 0; at < AWAITED_WORDS; at += ROW)
+            for (let at = 0; at < TABLE; at += ROW)
             {
                 const key = Atomics.load(view, at + KEY);
                 const count = Atomics.load(view, at + COUNT);
@@ -96,6 +113,21 @@ export function awaitedAnswers(placed){
                 }
             }
             return rows.sort((a, b)=>b.ms - a.ms);
+        },
+        /** The long ones one by one, `at` when each began by this thread's `performance.now()`. */
+        latest(){
+            const all = []; // cold: a report
+            const now = Math.floor(epochMs() % 2 ** 32);
+            for (let k = Math.min(Atomics.load(view, TABLE) >>> 0, LATEST); k-- > 0;)
+            {
+                const one = TABLE + 1 + k * ONE;
+                const ms = Atomics.load(view, one + 1) / 1000;
+                const ago = now - Atomics.load(view, one + 2) >>> 0;
+                // cold: a report
+                all.push({ asked: Atomics.load(view, one) - 4, ms,
+                    at: performance.now() - ago - ms });
+            }
+            return all;
         },
     };
 }

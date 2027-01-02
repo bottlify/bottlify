@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { viewReaching } from '@bottlify/cellar';
+import { putBytes } from '../../../system/byte-source.js';
 import { ShaderStage, TextureUsage } from '../webgpu/gpu-flags.js';
 import { HANDED } from '../internal/handed.js';
 import { textureBytes } from '../webgpu/ledger.js';
@@ -224,6 +226,13 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         out[2] = z;
         return out;
     };
+    /** The core's memory whole, one view until it grows. */
+    let inMemory = new Uint8Array(0);
+    const memoryBytes = ()=>{
+        const end = core.texels() + core.texel_capacity();
+        inMemory = viewReaching(inMemory, core.memory, end);
+        return inMemory;
+    };
     /** @param {number} id @param {number} level @param {any} bytes @param {number} pitch */
     function write(id, level, bytes, pitch, face = 0, slicePitch = 0, t = get(id),
         left = 0, top = 0, width = 0, height = 0, slice = -1)
@@ -260,7 +269,6 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 invalid();
             }
-            const input = new Uint8Array(core.memory.buffer, core.texels(), chunk);
             for (let z = 0; z < layers; z++)
             {
                 to.origin[2] = z + (slice < 0 ? face : slice);
@@ -269,19 +277,19 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                     const count = Math.min(step, rows - y);
                     const offset = slicePitch * z + pitch * y;
                     to.origin[1] = top + y * t.block;
-                    const src = bytes.subarray(offset, offset + (count - 1) * pitch + row);
                     if (t.convert)
                     {
-                        input.set(src);
+                        const whole = memoryBytes();
+                        putBytes(whole, core.texels(), bytes, offset, (count - 1) * pitch + row);
                         const at = checked(core.convert_texels(t.convert, cols, count, pitch));
                         const wide = cols * t.block * t.outputUnit;
                         const high = Math.min(h - y * t.block, count * t.block);
-                        put(t, to, new Uint8Array(core.memory.buffer), layoutOf(at, wide, high),
+                        put(t, to, whole, layoutOf(at, wide, high),
                             three(extents, w, high, 1), wide, high);
                     }
                     else
                     {
-                        put(t, to, src, layoutOf(0, pitch, count),
+                        put(t, to, bytes, layoutOf(offset, pitch, count),
                             three(extents, cols * t.block, count * t.block, 1), row, count);
                     }
                 }
@@ -406,9 +414,9 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         const cols = Math.ceil(w / t.block), rows = Math.ceil(h / t.block);
         const pitch = cols * t.unit, wide = cols * t.block * t.outputUnit;
         const step = Math.min(rows, Math.floor(core.texel_capacity() / pitch));
-        new Uint8Array(core.memory.buffer, core.texels(), step * pitch).fill(0);
+        memoryBytes().fill(0, core.texels(), core.texels() + step * pitch);
         const offset = checked(core.convert_texels(t.convert, cols, step, pitch));
-        const texels = new Uint8Array(core.memory.buffer);
+        const texels = memoryBytes();
         for (let z = 0; z < Math.max(1, t.d >> level); z++)
         {
             for (let y = 0; y < h; y += step * t.block)
@@ -655,6 +663,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             key = Math.imul(key ^ state[at + 5 + slot], 16777619);
             key = Math.imul(key ^ state[at + 25 + slot], 16777619);
         }
+        // A small number: a hash past 2^30 is an object of V8's at each draw.
+        key >>>= 2;
         let cached = groups.get(key);
         if (cached?.signature === ps.signature)
         {
@@ -1000,7 +1010,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 const format = parent.gpuFormat ?? 1;
                 const pitch = (endX - x) * checked(core.fill_unit(format));
-                const texels = new Uint8Array(core.memory.buffer);
+                const texels = memoryBytes();
                 const rows = Math.min(endY - y, Math.floor(core.texel_capacity() / pitch));
                 const offset = checked(core.fill_color(format, value, pitch * rows));
                 const filled = { texture: t.gpu, mipLevel: level, origin: [x, y, t.face ?? 0] };

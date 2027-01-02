@@ -2284,6 +2284,8 @@ export function createCpuModule(){
                 awaitedSince: visit=>state.awaitedAnswers?.since(visit === null ? null
                     // cold: a long frame's.
                     : (asked, ms)=>visit(asked % ASLEEP, ms, asked >= ASLEEP)),
+                /** Those of them that hold a frame, one by one. */
+                longAnswers: ()=>state.awaitedAnswers?.latest() ?? [],
                 /**
                  * Tells this executor's translator when another executor waits
                  * for this one's answer: it stops forming at the next region and

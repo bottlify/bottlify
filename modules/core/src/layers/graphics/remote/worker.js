@@ -1225,8 +1225,6 @@ export function serveGraphics(scope, deps){
                 cacheLink: undefined,
                 run: here,
                 gpuDevice: device,
-                // Where the calls' ring lies in the run's memory, for a reader of it in place.
-                glRing: places.length ? rings.calls.data.buffer : null,
                 texelCache,
                 // The RGBA its contexts on the processor sample, held as the rooms are.
                 holds: roomServices.holds,

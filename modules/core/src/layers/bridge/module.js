@@ -9,6 +9,7 @@ import { createParking } from './internal/parking.js';
 import { createDispatcher, GOES_ON, placedBytes, qualified } from './internal/dispatch.js';
 import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
+import { createLongCalls } from './internal/long-calls.js';
 import { driven, isDriven } from './internal/drive.js';
 import { wholeAddress } from '../../system/address.js';
 import { LateAnswer } from '../../system/late-answer.js';
@@ -173,6 +174,9 @@ export function createBridgeModule(){
              * own dispatcher, parking and vtables.
              *
              * @type {{ awaitedAnswers: () => any[] | null,
+             *          longCalls: () => { count: number, origin: number,
+             *              calls: import('./internal/long-calls.js').LongCall[],
+             *              asked: { name: string, at: number, ms: number }[] } | null,
              *          dispatcher: any, parking: any, callbacks: any, vtables: any,
              *          failure: Error | null, disposed: boolean,
              *          drive: { steps: number, parked: number, ms: number, worstMs: number,
@@ -183,8 +187,9 @@ export function createBridgeModule(){
                 /** The calls executors waited for, by name; null with one executor. */
                 awaitedAnswers: ()=>cpu.awaitedAnswers()?.map((/** @type {any} */ row)=>{
                     const { asked, ...figures } = row;
-                    return { name: nameOfAsked(asked), ...figures };
+                    return { name: nameOfAsked(asked), ...figures }; // cold: a report
                 }) ?? null,
+                longCalls: ()=>null,
                 dispatcher: null,
                 parking: null,
                 callbacks: null,
@@ -218,21 +223,6 @@ export function createBridgeModule(){
             };
 
             kernel.answerCrossingsBy(answering);
-            /** @param {number} asked */
-            const nameOfAsked = asked=>NO_CALL[asked] ?? (asked === state.callbacks.sentinel()
-                ? '(a callback\'s return)'
-                : state.dispatcher.nameOfTrap(asked) ?? `trap ${asked}`);
-            /** @param {number} asked @param {number} ms @param {boolean} asleep */
-            const tellAwaited = (asked, ms, asleep)=>{
-                // cold: of a long frame.
-                ms >= 1 && driveProfiler.note(`executors ${asleep ? 'asleep in' : 'waited on'} ${
-                    nameOfAsked(asked)}`, ms);
-            };
-            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-            {
-                driveProfiler.metrics.onFrame(()=>cpu.awaitedSince(
-                    driveProfiler.openFor() >= LONG_FRAME_MS ? tellAwaited : null));
-            }
             state.parking = createParking({
                 kernel,
                 onBegin: record === undefined
@@ -251,9 +241,39 @@ export function createBridgeModule(){
             const reserveTrap = (name, popBytes, options)=>
                 cpu.registerTrap(name, popBytes, options);
 
+            /** What an executor waited for, by name. @param {number} asked */
+            const nameOfAsked = asked=>NO_CALL[asked] ?? (asked === state.callbacks.sentinel()
+                ? '(a callback\'s return)' : state.dispatcher.nameOfTrap(asked)
+                    ?? `trap ${asked}`);
+            /** @param {number} asked @param {number} ms @param {boolean} asleep */
+            const tellAwaited = (asked, ms, asleep)=>{
+                // cold: of a long frame.
+                ms >= 1 && driveProfiler.note(`executors ${asleep ? 'asleep in' : 'waited on'} ${
+                    nameOfAsked(asked)}`, ms);
+            };
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+            {
+                driveProfiler.metrics.onFrame(()=>cpu.awaitedSince(
+                    driveProfiler.openFor() >= LONG_FRAME_MS ? tellAwaited : null));
+            }
+            const long = import.meta.BOTTLIFY_DIAGNOSTICS === false ? null : createLongCalls();
+            state.longCalls = ()=>{
+                if (long === null)
+                {
+                    return null;
+                }
+                const asked = []; // cold: a report
+                for (const { asked: call, at, ms } of cpu.longAnswers())
+                {
+                    asked.push({ name: nameOfAsked(call), at, ms }); // cold: a report
+                }
+                // cold: a report
+                return { count: long.count(), origin: performance.timeOrigin, calls: long.list(),
+                    asked };
+            };
             state.callbacks = createCallbacks({ cpu, kernel, memory, reserveTrap,
                 regionAt: memory.find, release: call=>state.dispatcher.release(call),
-                divergence: config?.divergence });
+                divergence: config?.divergence, longCalls: long });
             kernel.onThreadEnd((/** @type {any} */ thread)=>state.callbacks.ended(thread));
 
             /**
@@ -553,6 +573,7 @@ export function createBridgeModule(){
             // error behind, and that is the only cheap way to find out where a
             // code a program later complains about actually came from.
             state.dispatcher = createDispatcher({
+                long,
                 cpu, memory, parking: state.parking, suspend, lastError: config?.lastError,
                 goOn: frame=>{
                     const { name, callerStack, restingStack, thread } = frame;
@@ -1523,6 +1544,8 @@ export function createBridgeModule(){
                 metrics: {
                     ...instance.dispatcher.figures(),
                     awaitedAnswers: instance.awaitedAnswers(),
+                    // Each that held a thread for 8 ms or more, by when.
+                    longCalls: instance.longCalls(),
                     // Per-hook, not folded into `hot`: a hook's own share of the
                     // trace is one line among thousands, and whether it is
                     // answering the call or falling through to the guest is

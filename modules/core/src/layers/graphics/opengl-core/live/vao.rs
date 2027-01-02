@@ -8,6 +8,7 @@
 //! pointer changes never need a table lookup. Objects acquire backing storage
 //! only on first use. Current generic values belong to the context.
 use super::*;
+use alloc::{boxed::Box, vec, vec::Vec};
 
 const TABLE: usize = 5850;
 const NAME: usize = 5851;
@@ -21,10 +22,10 @@ pub const EXTRA: usize = INDEX + 4;
 const LOCK: usize = EXTRA + 1;
 const POINTS: usize = ARRAYS + 128;
 pub const CURRENT_BASE: usize = WORDS + 65536;
-const LIMIT: usize = 4096;
 const RESERVED: u32 = 1;
 const LIVE: u32 = 2;
-type Table = [u32; LIMIT];
+/// By the name, which glGenVertexArrays alone gives: 0, one of the two above, or where it is kept.
+type Table = Vec<u32>;
 type Values = [[f64; 4]; 16];
 
 #[repr(C)]
@@ -121,6 +122,9 @@ pub fn init(s: &mut State) {
         s[a + 128 + 4] = i as u32;
     }
 }
+fn made_names(s: &State) -> &[u32] {
+    unsafe { (s[TABLE] as *const Table).as_ref().map_or(&[], |names| names) }
+}
 fn enter(s: &mut State) -> bool {
     if s[immediate::ACTIVE] != 0 {
         fail(s, 0x502);
@@ -155,40 +159,27 @@ pub unsafe extern "C" fn gen_vaos(s: &mut State, count: i32, out: *mut u32, crea
     if count == 0 {
         return true;
     }
-    if count as usize >= LIMIT {
+    // The words for them (`bridge.mjs` MOST_NAMES).
+    if count > 1 << 20 {
         fail(s, 0x505);
         return false;
     }
     if s[TABLE] == 0 {
-        s[TABLE] = zeroed::<Table>(s);
-        if s[TABLE] == 0 {
-            return false;
-        }
+        s[TABLE] = Box::into_raw(Box::new(vec![0])) as u32;
     }
     let names = &mut *(s[TABLE] as *mut Table);
-    let mut found = 0;
-    for (i, &v) in names.iter().enumerate().skip(1) {
-        if v == 0 {
-            out.add(found).write(i as u32);
-            found += 1;
-            if found == count as usize {
-                break;
-            }
-        }
-    }
-    if found < count as usize {
-        fail(s, 0x505);
-        return false;
-    }
-    for k in 0..found {
-        names[*out.add(k) as usize] = if create { LIVE } else { RESERVED };
+    let mut next = 1;
+    for k in 0..count as usize {
+        while names.get(next).is_some_and(|&v| v != 0) { next += 1; }
+        if next == names.len() { names.push(0); }
+        names[next] = if create { LIVE } else { RESERVED };
+        out.add(k).write(next as u32);
     }
     true
 }
 #[no_mangle]
 pub unsafe extern "C" fn is_vao(s: &mut State, id: usize) -> u32 {
-    (enter(s) && id > 0 && id < LIMIT && s[TABLE] != 0 && (*(s[TABLE] as *const Table))[id] >= LIVE)
-        as u32
+    (enter(s) && id > 0 && made_names(s).get(id).is_some_and(|&v| v >= LIVE)) as u32
 }
 #[no_mangle]
 pub unsafe extern "C" fn bind_vao(s: &mut State, id: usize, named: bool) -> i32 {
@@ -199,7 +190,7 @@ pub unsafe extern "C" fn bind_vao(s: &mut State, id: usize, named: bool) -> i32 
     if old == id {
         return old as i32;
     }
-    if s[TABLE] == 0 || id >= LIMIT {
+    if id >= made_names(s).len() {
         fail(s, 0x502);
         return -1;
     }
@@ -241,7 +232,7 @@ pub unsafe extern "C" fn delete_vaos(s: &mut State, ids: *const u32, n: usize) {
     }
     for k in 0..n {
         let id = *ids.add(k) as usize;
-        if id == 0 || id >= LIMIT {
+        if id == 0 || id >= made_names(s).len() {
             continue;
         }
         if id == s[NAME] as usize && bind_vao(s, 0, false) < 0 {
@@ -255,11 +246,12 @@ pub unsafe extern "C" fn delete_vaos(s: &mut State, ids: *const u32, n: usize) {
 #[no_mangle]
 pub unsafe extern "C" fn release_vaos(s: &mut State) {
     if s[TABLE] != 0 {
-        for &v in &*(s[TABLE] as *const Table) {
+        for v in *Box::from_raw(s[TABLE] as *mut Table) {
             give(v);
         }
+        s[TABLE] = 0;
     }
-    for k in [TABLE, CURRENT, STACK] {
+    for k in [CURRENT, STACK] {
         give(s[k]);
         s[k] = 0;
     }
@@ -272,7 +264,7 @@ pub unsafe fn detach(s: &mut State, id: u32) {
         }
     }
     if s[TABLE] != 0 {
-        for &v in &*(s[TABLE] as *const Table) {
+        for &v in made_names(s) {
             if v > LIVE {
                 (*(v as *mut Image)).detach(id);
             }

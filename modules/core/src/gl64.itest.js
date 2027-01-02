@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 import { runInGraphicsThread } from './host/graphics-thread.fixture.js';
+import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const FIXTURE = new URL('../test/fixtures/gl64.exe', import.meta.url);
@@ -116,3 +117,25 @@ for (const rust of [false, true])
         assert.equal(graphics.worker.lent.unplaced, 0, JSON.stringify(graphics.worker.lent));
     });
 }
+
+test('a program writes its ring round and round while the graphics worker plays it where it lies',
+    { timeout: 120000 }, async()=>{
+        // Lists of indices of every length, and stores: twenty times what the ring holds.
+        const executable = glFramesProgram({ frames: 10, draws: 200, buffered: true, lists: true,
+            stream: true });
+        for (const [ringReads, said] of /** @type {const} */ ([['copy', /^null$/],
+            ['compare', /[1-9]\d* runs of [1-9]\d{6,} bytes compared, 0 others$/],
+            ['place', /^[1-9]\d{6,} bytes played where they lie$/]]))
+        {
+            const { code, text, divergences, graphics } = await runInGraphicsThread(executable,
+                undefined, 0, { graphics: { ringReads } });
+            assert.equal(code, 0, text);
+            // A run that differs from its copy is a loss.
+            assert.deepEqual(divergences, [], ringReads);
+            assert.match(String(graphics.worker.ringCheck), said, ringReads);
+            const told = Number(/ runs of (\d+) bytes told of/.exec(
+                String(graphics.ringReads))?.[1] ?? 0);
+            assert.ok(ringReads === 'copy' ? told === 0 : told > 20 * 2 ** 20,
+                `${ringReads}: ${told} bytes told of`);
+        }
+    });

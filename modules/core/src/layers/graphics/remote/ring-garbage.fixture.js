@@ -45,12 +45,13 @@ export function garbageOf(bench, args){
  * Each site that made garbage in a frame, with its side and KB. A run whose sites cannot be
  * told from their callers fails.
  *
- * @param {string} bench @param {readonly string[]} args
+ * @param {string} bench @param {readonly string[]} args @param {readonly string[]} [node]  more of
+ *     node's own words: how far its compilers go
  * @returns {{ side: string, site: string, kb: number }[]}
  */
-export function garbageSitesOf(bench, args){
+export function garbageSitesOf(bench, args, node = []){
     const out = saidBy(bench, [...args, '--sites', '1000'],
-        ['--no-turbo-inlining', '--no-maglev-inlining']);
+        ['--no-turbo-inlining', '--no-maglev-inlining', ...node]);
     assert.ok(out.includes(`\n${SITES_TOLD}\n`), `the sites were told apart:\n${out.slice(-2000)}`);
     const sites = [...out.matchAll(/^ {2}(engine|worker) +(\d+) KB {2}(.+)$/gm)]
         .map(([, side, kb, site])=>({ side, site, kb: Number(kb) }));

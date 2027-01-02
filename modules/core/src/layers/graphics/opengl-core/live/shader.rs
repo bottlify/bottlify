@@ -1224,8 +1224,10 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
         slots[LEAD_AT] = if kind & raster::FIXED == 0 { glsl::lead(&*state) } else { 0 };
         let all: &[glsl::Kept] =
             if kind & raster::COMPUTES != 0 && kind != raster::COMPUTES { &[] } else { glsl::kept(&*state) };
-        let ours = glsl::words(kind).iter().copied();
-        for (k, word) in all.iter().map(|one| one.word()).chain(ours).take(glsl::MOST).enumerate() {
+        let ours = glsl::words(kind);
+        // Each has a place, or the draw is lost and said (`device.mjs` madeOf).
+        if all.len() + ours.len() > glsl::MOST { return -5; }
+        for (k, word) in all.iter().map(|one| one.word()).chain(ours.iter().copied()).enumerate() {
             slots[KEPT_AT] = k as u32 + 1;
             slots[KEPT_AT + 1 + k] = word;
         }

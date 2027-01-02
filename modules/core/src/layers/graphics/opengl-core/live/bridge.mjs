@@ -7,6 +7,7 @@
 /** GL wire adapter. The remote worker consumes a transport stream. The direct
  * worker installs local query and memory hooks on the same Rust context. */
 import { createIndexCopies } from '../../opengl/index-copies.js';
+import { partOf } from '../../../../system/buffer-now.js';
 import { utf8 } from '../../../../system/text.js';
 import { putBytes } from '../../../../system/byte-source.js';
 import { storeReads } from '../../opengl/context-arrays.js';
@@ -22,7 +23,7 @@ import { createModel } from './model.mjs';
 
 /** What each call reads stores for. @type {Map<string, number>} */
 const reads = new Map();
-/** The most names made at once (buffer.rs). */
+/** The most names made at once (`gen_*` and `reserve_*`). */
 const MOST_NAMES = 1 << 20;
 /** The buffers it asks for, filled again by the next. @type {number[]} */
 const wanted = [];
@@ -452,13 +453,7 @@ export function createRustRoot(given, module, createDevice, local){
         let playMs = 0;
         /** The whole address of a map just made, 0 for none. @param {number} offset */
         const mappedAt = offset=>offset && farther(words[FAR], offset);
-        /**
-         * Whether it lies in our memory. Growing that replaces its buffer, and the ring opened by
-         * the worker still names the same.
-         * @param {any} bytes
-         */
-        const ours = bytes=>bytes.buffer === memory.buffer
-            || (bytes.buffer !== undefined && bytes.buffer === given.glRing);
+        const ours = partOf(memory);
         /** @param {number} length @param {number} mode */
         const execute = (length, mode, address = at, pagedAt = -1)=>{
             if (failure)
@@ -719,15 +714,17 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 fn(state, first, count, copy ? view.byteOffset : 0);
             };
+        /** Where the names are put, as many as are made at once. @param {number} n */
+        const wordsFor = n=>(grow(n > MOST_NAMES ? 0 : n * 4), input.byteOffset);
         /** @param {number} count */
         function samplerNames(count){
-            const address = input.byteOffset;
+            const address = wordsFor(count);
             return wasm.gen_samplers(state, count, address)
                 ? new Uint32Array(run.memory.buffer, address, count).slice() : [];
         }
         /** @param {number} count @param {any} [target] */
         function textureNames(count, target){
-            const address = input.byteOffset;
+            const address = wordsFor(count);
             const first = target === undefined ? wasm.reserve_textures(state, count, address)
                 : wasm.create_textures(state, target, count, address);
             if (count === 1 && first)
@@ -740,7 +737,7 @@ export function createRustRoot(given, module, createDevice, local){
         /** @param {boolean} rb @param {boolean} makeLive */
         function targetNames(rb, makeLive){
             return (/** @type {any} */ count)=>{
-                const address = input.byteOffset;
+                const address = wordsFor(count);
                 return wasm.gen_targets(state, rb, makeLive, count, address)
                     ? new Uint32Array(run.memory.buffer, address, count).slice() : [];
             };
@@ -784,8 +781,7 @@ export function createRustRoot(given, module, createDevice, local){
             wasm.get_parameter(state, target, index, isLocal) ? parameter : null;
         /** @param {any} instantiate */
         const bufferNames = instantiate=>(/** @type {any} */ count)=>{
-            grow(Math.min(count, MOST_NAMES) * 4);
-            const address = input.byteOffset;
+            const address = wordsFor(count);
             if (!wasm.reserve_buffers(state, count, address, instantiate))
             {
                 return [];
@@ -1415,8 +1411,7 @@ export function createRustRoot(given, module, createDevice, local){
                 direct(1006, [x, y, width, height, format, type, to, limit]),
             /** @param {number} count */
             glGenProgramsARB(count){
-                grow(Math.min(count, MOST_NAMES) * 4);
-                const address = input.byteOffset;
+                const address = wordsFor(count);
                 return wasm.reserve_programs(state, count, address)
                     ? new Uint32Array(run.memory.buffer, address, count) : [];
             },
@@ -2319,7 +2314,7 @@ export function createRustRoot(given, module, createDevice, local){
         /** @param {any} generate @param {boolean} [make] */
         const objectNames =
             (generate, make)=>(/** @type {number} */ count, /** @type {any} */ made)=>{
-                const address = input.byteOffset;
+                const address = wordsFor(count);
                 return generate(state, count, address, make ?? made)
                     ? new Uint32Array(run.memory.buffer, address, count).slice() : [];
             };
