@@ -275,9 +275,10 @@ export function guestDdsPlan(image, info, address, say){
  * @param {import('./dds10.js').DxgiImage} image
  * @param {LoadInfo} info
  * @param {(detail: string) => void} say  a departure, said
+ * @param {import('../images-rust/commands.js').Run} [run]  where its texels are worked on
  * @returns {Plan | { hr: number }}
  */
-export function planTexture(image, info, say){
+export function planTexture(image, info, say, run){
     const shape = textureShape(image, info, say);
     if ('hr' in shape)
     {
@@ -301,7 +302,7 @@ export function planTexture(image, info, say){
             if (level < loaded)
             {
                 const source = fileLevel(image, layer, first + level);
-                const data = load(source, image.dxgi, w, h, d, format, filter);
+                const data = load(run, source, image.dxgi, w, h, d, format, filter);
                 if (!data)
                 {
                     say(`a level of format ${image.dxgi} made format ${format} or another size:`
@@ -314,7 +315,7 @@ export function planTexture(image, info, say){
             const above = chain[level - 1];
             const mipFilter = unasked(info.mipFilter) ? FILTER.LINEAR : info.mipFilter;
             chain.push({ width: w, height: h, depth: d,
-                data: smaller(above, format, w, h, d, mipFilter) });
+                data: smaller(run, above, format, w, h, d, mipFilter) });
         }
         for (const level of chain)
         {
@@ -340,12 +341,13 @@ function gammaTarget(from, format, filter){
  * format, through linear colour where the filter or a format says sRGB on
  * one side only. Null where a format has no codec here.
  *
+ * @param {import('../images-rust/commands.js').Run | undefined} run
  * @param {{ width: number, height: number, depth: number, data: Uint8Array }} source
  * @param {number} from @param {number} toWidth @param {number} toHeight @param {number} toDepth
  * @param {number} format @param {number} filter
  * @returns {Uint8Array | null}
  */
-function load(source, from, toWidth, toHeight, toDepth, format, filter){
+function load(run, source, from, toWidth, toHeight, toDepth, format, filter){
     const gamma = gammaTarget(from, format, filter);
     const sameSize = source.width === toWidth && source.height === toHeight
         && source.depth === toDepth;
@@ -366,7 +368,8 @@ function load(source, from, toWidth, toHeight, toDepth, format, filter){
     }
     if (padded && !gamma)
     {
-        const texels = decodeLevel(from, source.data, source.width, source.height, source.depth);
+        const texels = decodeLevel(run, from, source.data, source.width, source.height,
+            source.depth);
         const filled = new Float32Array(toWidth * toHeight * toDepth * 4);
         for (let z = 0; z < toDepth; z++)
         {
@@ -381,13 +384,13 @@ function load(source, from, toWidth, toHeight, toDepth, format, filter){
                 }
             }
         }
-        return encodeLevel(format, filled, toWidth, toHeight, toDepth);
+        return encodeLevel(run, format, filled, toWidth, toHeight, toDepth);
     }
     if (!hasCodec(from) || !hasCodec(format))
     {
         return null;
     }
-    let rgba = decodeLevel(from, source.data, source.width, source.height, source.depth);
+    let rgba = decodeLevel(run, from, source.data, source.width, source.height, source.depth);
     if (gamma === 'linear')
     {
         convertGamma(rgba, true);
@@ -401,7 +404,7 @@ function load(source, from, toWidth, toHeight, toDepth, format, filter){
     {
         convertGamma(rgba, false);
     }
-    return encodeLevel(format, rgba, toWidth, toHeight, toDepth);
+    return encodeLevel(run, format, rgba, toWidth, toHeight, toDepth);
 }
 
 /**
@@ -422,12 +425,13 @@ function canHalve(format, width, height, depth, filter){
  * LINEAR, which samples between the same texels there), else through its
  * texels.
  *
+ * @param {import('../images-rust/commands.js').Run | undefined} run
  * @param {{ width: number, height: number, depth: number, data: Uint8Array }} above
  * @param {number} format @param {number} width @param {number} height @param {number} depth
  * @param {number} filter
  * @returns {Uint8Array}
  */
-function smaller(above, format, width, height, depth, filter){
+function smaller(run, above, format, width, height, depth, filter){
     if (depth === 1 && width === Math.max(1, above.width >> 1)
         && height === Math.max(1, above.height >> 1)
         && canHalve(format, above.width, above.height, above.depth, filter))
@@ -436,6 +440,6 @@ function smaller(above, format, width, height, depth, filter){
             dxgiLayout(format, 1, 1));
         return halveTexels(above.data, above.width, above.height, rowBytes, true).data;
     }
-    return /** @type {Uint8Array} */ (load(above, format, width, height, depth, format,
+    return /** @type {Uint8Array} */ (load(run, above, format, width, height, depth, format,
         filter));
 }

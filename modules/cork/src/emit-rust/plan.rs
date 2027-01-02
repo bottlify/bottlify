@@ -306,6 +306,20 @@ fn writes_first_alone(one: &Ins) -> bool {
         || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && simd::is_followed(one)
 }
 
+/// Whether an instruction is known to leave a register, not the stack's, as it was: of few
+/// operations, and the same in both emitters (`leavesAlone` in `register-values.js`).
+pub fn leaves_alone(one: &Ins, r: i8) -> bool {
+    let dst = &one.ops[0];
+    match one.op {
+        PUSH | CMP | TEST | NOP | BT => true,
+        IMUL if one.n < 2 => false,
+        ADD | SUB | ADC | SBB | AND | OR | XOR | INC | DEC | NOT | NEG | SHL | SHR | SAR | ROL
+            | ROR | RCL | RCR | SHLD | SHRD | MOV | MOVZX | MOVSX | MOVSXD | LEA | BSF | BSR
+            | BSWAP | IMUL | SETCC | CMOVCC => one.n == 0 || dst.kind != REG || dst.reg != r,
+        _ => false,
+    }
+}
+
 /// The registers a block leaves otherwise than it found them.
 pub fn registers_changed(code: &[Ins], regs: usize) -> u32 {
     let mut values = Values::new(regs);

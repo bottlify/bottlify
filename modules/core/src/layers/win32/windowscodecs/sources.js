@@ -19,13 +19,15 @@ import { writeRecords } from '../../../system/records.js';
 import { CodecError, WINCODEC, cropRows, shiftRow } from './frames.js';
 import { ImageBytes } from '../../media/internal/encoded-image.js';
 import { MADE_BYTES, guestFields } from '../../../system/port.js';
-import { convertRow, converts, formatOf, rowByte, rowBytes } from './formats.js';
+import { converts, formatOf, putRow, rowBytes } from './formats.js';
+import { rowsOf } from '../images-rust/rows.js';
 import { GUID } from './layout.js';
 import { wholeAddress } from '../common/pointers.js';
 
 const E_INVALIDARG = 0x80070057 | 0;
 
 /** @typedef {import('./formats.js').PixelFormat} PixelFormat */
+/** @typedef {ReturnType<typeof rowsOf>} Pixels */
 /** @typedef {{ x: number, y: number, width: number, height: number }} Rect */
 
 /**
@@ -117,12 +119,6 @@ export class PixelWork extends ImageBytes {
         this.block = at;
         access.guest.fill(at, 0, size);
         return at;
-    }
-
-    /** @param {number} count */
-    doubles(count){
-        const bytes = this.allocate(count * 8);
-        return new Float64Array(bytes.buffer, bytes.byteOffset, count);
     }
 
     dispose(){
@@ -539,9 +535,11 @@ export function convertedSource(source, to, palette){
                 return source.prepare(thread, rect, work, dest);
             }
             const input = await readRows(source, thread, rect, from, work, dest);
-            const fromPalette = from.indexed && from !== to ? await source.palette(thread) : null;
-            const rgba = from === to ? undefined : work.doubles(rect.width * 4);
+            const fromPalette = from.indexed && from !== to
+                ? words(await source.palette(thread), work) : null;
+            const toPalette = to.indexed && from !== to ? words(palette, work) : null;
             const row = rowBytes(to, rect.width);
+            const pixels = rowsOf(work.run ?? dest?.access.guest.run);
             return { row, fill: (out, y)=>{
                 for (let at = 0; at < out.length; at += row, y++)
                 {
@@ -550,18 +548,8 @@ export function convertedSource(source, to, palette){
                         out.guest.copy(out.address + at, input.address(y), row);
                         continue;
                     }
-                    const sourceRow = input(y);
-                    if (from === to)
-                    {
-                        encodeRow(out, at, row, bytes=>convertRow(from, to, sourceRow,
-                            rect.width, fromPalette, palette, rgba, bytes));
-                        continue;
-                    }
-                    const read = /** @type {NonNullable<PixelFormat['read']>} */ (from.read);
-                    const write = /** @type {NonNullable<PixelFormat['write']>} */ (to.write);
-                    const decoded = read(sourceRow, rect.width, fromPalette, rgba);
-                    encodeRow(out, at, row, bytes=>write(decoded, rect.width, from.linear,
-                        palette, bytes));
+                    encodeRow(out, at, row, bytes=>void pixels.convert(from, to, input(y),
+                        rect.width, fromPalette, toPalette, bytes));
                 }
             } };
         }, source);
@@ -619,67 +607,25 @@ export function clippedSource(source, clip){
     };
 }
 
+/** A palette where the crate reads it. @param {number[] | null} colours @param {PixelWork} work */
+function words(colours, work){
+    if (!colours)
+    {
+        return null;
+    }
+    const bytes = work.allocate(colours.length * 4);
+    const held = new Uint32Array(bytes.buffer, bytes.byteOffset, colours.length);
+    held.set(colours);
+    return held;
+}
+
 /**
- * Move a pixel into a zeroed row without constructing per-pixel views.
+ * A source whose rows are made of others than their own: `draw` makes one, or `band` several.
  *
- * @param {Output} out @param {number} dest @param {number} x
- * @param {import('./formats.js').PixelRow | number} bytes
- * @param {number} col @param {number} bpp @param {number} width
- */
-function movePixel(out, dest, x, bytes, col, bpp, width){
-    const target = dest + Math.floor(x * bpp / 8);
-    const from = Math.floor(col * bpp / 8);
-    if (out instanceof Uint8Array)
-    {
-        if (typeof bytes === 'number')
-        {
-            throw new TypeError('a row address requires a guest destination');
-        }
-        if (bpp < 8)
-        {
-            const value = rowByte(bytes, from) >>> (8 - bpp - (col * bpp & 7));
-            out[target] |= (value & ((1 << bpp) - 1)) << (8 - bpp - (x * bpp & 7));
-            return;
-        }
-        for (let i = 0; i < bpp / 8; i++)
-        {
-            out[target + i] = rowByte(bytes, from + i);
-        }
-        return;
-    }
-    const { guest, address } = out;
-    if (bpp < 8)
-    {
-        const byte = typeof bytes === 'number' ? guest.u8(bytes + from) : rowByte(bytes, from);
-        const value = byte >>> (8 - bpp - (col * bpp & 7)) & ((1 << bpp) - 1);
-        const shift = 8 - bpp - (x * bpp & 7);
-        out.packed |= value << shift;
-        if (!shift || x + 1 === width)
-        {
-            guest.set8(address + target, out.packed);
-            out.packed = 0;
-        }
-        return;
-    }
-    for (let i = 0; i < bpp / 8; i++)
-    {
-        const value = typeof bytes === 'number' ? guest.u8(bytes + from + i)
-            : rowByte(bytes, from + i);
-        guest.set8(address + target + i, value);
-    }
-}
-
-/**
- * @param {Output} out @param {ReadRow} input @param {number} y
- */
-function pixelSource(out, input, y){
-    return !(out instanceof Uint8Array) && input.address ? input.address(y) : input(y);
-}
-
-/**
+ * @typedef {(y: number, bytes: Uint8Array) => void} DrawRow
  * @param {Source} source @param {Source['describe']} describe
- * @param {(d: Description, f: PixelFormat, rect: Rect, input: ReadRow, row: number,
- *     work: PixelWork) => Render} render
+ * @param {(pixels: Pixels, d: Description, f: PixelFormat, rect: Rect, input: ReadRow,
+ *     work: PixelWork) => DrawRow} render
  * @returns {Transform}
  */
 function geometrySource(source, describe, render){
@@ -693,27 +639,37 @@ function geometrySource(source, describe, render){
         const whole = { x: 0, y: 0, width: d.width, height: d.height };
         const input = await readRows(source, thread, whole, f, work, dest);
         const row = rowBytes(f, rect.width);
-        const draw = render(d, f, rect, input, row, work);
+        const draw = render(rowsOf(work.run ?? dest?.access.guest.run), d, f, rect, input, work);
         return { row, fill: (chunk, y)=>{
-            if (f.bpp < 8)
+            for (let at = 0; at < chunk.length; at += row, y++)
             {
-                if (!(chunk instanceof Uint8Array))
-                {
-                    // A transpose interleaves rows. Finish each output row
-                    // before reusing its scalar partial byte.
-                    const line = { ...chunk, length: row };
-                    for (let at = 0; at < chunk.length; at += row)
-                    {
-                        line.address = chunk.address + at;
-                        draw(line, y++);
-                    }
-                    return;
-                }
-                chunk.fill(0);
+                encodeRow(chunk, at, row, bytes=>draw(y, bytes));
             }
-            draw(chunk, y);
         } };
     });
+}
+
+/**
+ * A source's rows one after another in a plane of the work's, for a picture that is read down its
+ * columns. Made at the first row asked for, once every guest callback is done.
+ *
+ * @param {PixelFormat} f @param {Description} d @param {ReadRow} input @param {PixelWork} work
+ */
+function planeOf(f, d, input, work){
+    const pitch = rowBytes(f, d.width);
+    /** @type {Uint8Array | null} */
+    let plane = null;
+    return ()=>{
+        if (!plane)
+        {
+            plane = work.allocate(pitch * d.height);
+            for (let y = 0; y < d.height; y++)
+            {
+                putRow(plane, y * pitch, input(y), pitch);
+            }
+        }
+        return plane;
+    };
 }
 
 /**
@@ -731,27 +687,18 @@ export function flippedSource(source, options){
         const d = await source.describe(thread);
         return swap ? { ...d, width: d.height, height: d.width, dpiX: d.dpiY, dpiY: d.dpiX }
             : d;
-    }, (d, f, rect, input, row)=>{
-        const reverseX = !!(options & 8) !== (turns === 1 || turns === 2);
-        const reverseY = !!(options & 16) !== (turns >= 2);
-        return (out, first)=>{
-            // Transpose the band by source row, borrowing each row just once.
-            const count = out.length / row;
-            const rows = swap ? rect.width : count;
-            const cols = swap ? count : rect.width;
-            for (let i = 0; i < rows; i++)
-            {
-                const y = swap ? rect.x + i : rect.y + first + i;
-                const bytes = pixelSource(out, input,
-                    (swap ? reverseX : reverseY) ? d.height - 1 - y : y);
-                for (let j = 0; j < cols; j++)
-                {
-                    const x = swap ? rect.y + first + j : rect.x + j;
-                    const sx = (swap ? reverseY : reverseX) ? d.width - 1 - x : x;
-                    movePixel(out, (swap ? j : i) * row, swap ? i : j, bytes, sx, f.bpp,
-                        rect.width);
-                }
-            }
+    }, (pixels, d, f, rect, input, work)=>{
+        if (swap)
+        {
+            const plane = planeOf(f, d, input, work);
+            return (y, bytes)=>pixels.turn(f, plane(), rowBytes(f, d.width), d, options,
+                { x: rect.x, y: rect.y + y, width: rect.width, height: 1 }, bytes);
+        }
+        const reverseX = !!(options & 8) !== (turns === 2);
+        const reverseY = !!(options & 16) !== (turns === 2);
+        return (y, bytes)=>{
+            const row = input(reverseY ? d.height - 1 - rect.y - y : rect.y + y);
+            pixels[reverseX ? 'mirror' : 'part'](f, row, d.width, rect.x, rect.width, bytes);
         };
     });
 }
@@ -769,78 +716,38 @@ export function flippedSource(source, options){
 export function scaledSource(source, width, height, mode){
     return geometrySource(source, async thread=>{
         return { ...await source.describe(thread), width, height };
-    }, (d, f, rect, input, row, work)=>{
-        const sx = d.width / width;
+    }, (pixels, d, f, rect, input, work)=>{
         const sy = d.height / height;
-        const { read, write } = f;
-        if (mode === 0 || f.indexed || !read || !write)
+        if (mode === 0 || f.indexed || !f.codec)
         {
-            return (out, first)=>{
-                for (let at = 0, y = first; at < out.length; at += row, y++)
-                {
-                    const from = Math.min(d.height - 1, Math.floor((rect.y + y + 0.5) * sy));
-                    const bytes = pixelSource(out, input, from);
-                    for (let x = 0; x < rect.width; x++)
-                    {
-                        const col = Math.min(d.width - 1, Math.floor((rect.x + x + 0.5) * sx));
-                        movePixel(out, at, x, bytes, col, f.bpp, rect.width);
-                    }
-                }
-            };
+            return (y, bytes)=>pixels.pick(f, input(Math.min(d.height - 1,
+                Math.floor((rect.y + y + 0.5) * sy))), d.width, width, rect.x, rect.width, bytes);
         }
-        // Adjacent output rows share at most the last input row.
-        const decoded = work.doubles(d.width * 4);
-        const line = work.doubles(rect.width * 4);
-        const totals = work.doubles(rect.width);
-        let last = -1;
-        /** @param {Output} out @param {number} dest @param {number} y */
-        const draw = (out, dest, y)=>{
-            const top = (rect.y + y) * sy;
-            const bottom = top + sy;
-            line.fill(0);
-            totals.fill(0);
-            for (let v = Math.floor(top); v < Math.min(d.height, Math.ceil(bottom)); v++)
+        // The rows under one of the target's, packed: adjacent ones share at most the last.
+        const pitch = rowBytes(f, d.width);
+        const held = work.allocate(pitch * Math.min(d.height, Math.ceil(sy) + 1));
+        let first = -1;
+        let past = -1;
+        return (y, bytes)=>{
+            const top = Math.floor((rect.y + y) * sy);
+            const bottom = Math.min(d.height, Math.ceil((rect.y + y) * sy + sy));
+            if (top !== first || bottom > past)
             {
-                if (v !== last)
+                for (let v = top; v < bottom; v++)
                 {
-                    read(input(v), d.width, null, decoded);
-                    last = v;
-                }
-                const wy = Math.min(bottom, v + 1) - Math.max(top, v);
-                for (let x = 0; x < rect.width; x++)
-                {
-                    const left = (rect.x + x) * sx;
-                    const right = left + sx;
-                    for (let u = Math.floor(left); u < Math.min(d.width, Math.ceil(right)); u++)
+                    if (v === past - 1 && v > first)
                     {
-                        const w = wy * (Math.min(right, u + 1) - Math.max(left, u));
-                        const alpha = decoded[u * 4 + 3];
-                        // Weight by alpha so transparent neighbours do not bleed.
-                        for (let c = 0; c < 3; c++)
-                        {
-                            line[x * 4 + c] += decoded[u * 4 + c] * w * alpha;
-                        }
-                        line[x * 4 + 3] += alpha * w;
-                        totals[x] += w;
+                        held.copyWithin((v - top) * pitch, (v - first) * pitch,
+                            (v - first + 1) * pitch);
+                        continue;
                     }
+                    putRow(held, (v - top) * pitch, input(v), pitch);
                 }
+                first = top;
+                past = bottom;
             }
-            for (let x = 0; x < rect.width; x++)
-            {
-                const alpha = line[x * 4 + 3];
-                for (let c = 0; c < 3; c++)
-                {
-                    line[x * 4 + c] = alpha > 0 ? line[x * 4 + c] / alpha : 0;
-                }
-                line[x * 4 + 3] = totals[x] > 0 ? alpha / totals[x] : 0;
-            }
-            encodeRow(out, dest, row, bytes=>write(line, rect.width, f.linear, null, bytes));
-        };
-        return (out, first)=>{
-            for (let at = 0; at < out.length; at += row)
-            {
-                draw(out, at, first++);
-            }
+            pixels.average(f, held, first, pitch, d, { width, height }, rect.x, rect.y + y,
+                rect.width, bytes);
         };
     });
 }

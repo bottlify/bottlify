@@ -13,10 +13,15 @@ import { FLAT, block, encode } from '../../media/internal/jpeg.fixture.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { PICTURES } from '../../media/internal/pictures.fixture.js';
 import { CONTAINERS, WINCODEC, cropRows, decodeContainer, sniff } from './frames.js';
-import { FORMATS, convertRow, formatOf, putRow, rowBytes } from './formats.js';
+import { FORMATS, formatOf, putRow, rowBytes } from './formats.js';
+import { codecOf, convertRow } from './reference/codecs.js';
+import { medianCut } from './reference/median-cut.js';
+import { testRun } from '../../log/testing.fixture.js';
 import { GUID } from './layout.js';
-import { PALETTE_TYPE, medianCut, predefinedPalette } from './palettes.js';
-import { bgraOf, convertedSource, flippedSource, heldSource, scaledSource } from './sources.js';
+import { PALETTE_TYPE, predefinedPalette } from './palettes.js';
+import {
+    PixelWork, bgraOf, convertedSource, flippedSource, heldSource, scaledSource,
+} from './sources.js';
 import { liesIn } from '../../../system/buffer-now.js';
 
 /** @param {string} name */
@@ -239,20 +244,26 @@ test('a rectangle of sub-byte pixels is shifted to start its row', ()=>{
         [0b01100000, 0b10000000]);
 });
 
+/** Where a render has its planes. */
+const IN_RUN = new PixelWork(testRun);
+
 test('flip-rotate and nearest scaling move whole pixels', async()=>{
     const source = heldSource({ width: 2, height: 1, format: GUID.PixelFormat8bppGray, dpiX: 96,
         dpiY: 96 }, ()=>null, ()=>({ bytes: Uint8Array.of(1, 2), stride: 2 }));
     const turned = flippedSource(source, 1);
     assert.deepEqual(await turned.describe(null), { width: 1, height: 2,
         format: GUID.PixelFormat8bppGray, dpiX: 96, dpiY: 96 });
-    assert.deepEqual([...await turned.copy(null, { x: 0, y: 0, width: 1, height: 2 })], [1, 2]);
+    assert.deepEqual([...await turned.copy(null, { x: 0, y: 0, width: 1, height: 2 },
+        IN_RUN)], [1, 2]);
     const flipped = flippedSource(source, 8);
-    assert.deepEqual([...await flipped.copy(null, { x: 0, y: 0, width: 2, height: 1 })], [2, 1]);
+    assert.deepEqual([...await flipped.copy(null, { x: 0, y: 0, width: 2, height: 1 },
+        IN_RUN)], [2, 1]);
     const scaled = scaledSource(source, 4, 1, 0);
-    assert.deepEqual([...await scaled.copy(null, { x: 0, y: 0, width: 4, height: 1 })],
+    assert.deepEqual([...await scaled.copy(null, { x: 0, y: 0, width: 4, height: 1 }, IN_RUN)],
         [1, 1, 2, 2]);
     const averaged = scaledSource(source, 1, 1, 3);
-    assert.deepEqual([...await averaged.copy(null, { x: 0, y: 0, width: 1, height: 1 })], [2]);
+    assert.deepEqual([...await averaged.copy(null, { x: 0, y: 0, width: 1, height: 1 },
+        IN_RUN)], [2]);
 });
 
 test('WIC scaling shares edge rows and ignores transparent colours in partial scans', async()=>{
@@ -261,10 +272,10 @@ test('WIC scaling shares edge rows and ignores transparent colours in partial sc
         dpiX: 96, dpiY: 96 }, ()=>null, ()=>({ bytes: pixels, stride: 4 }));
     const reduced = scaledSource(source, 1, 2, 3);
     const area = { x: 0, y: 0, width: 1, height: 2 };
-    assert.deepEqual([...await reduced.copy(null, area)], [0, 0, 255, 170, 255, 0, 0, 170]);
+    assert.deepEqual([...await reduced.copy(null, area, IN_RUN)], [0, 0, 255, 170, 255, 0, 0, 170]);
     const enlarged = scaledSource(source, 1, 6, 3);
-    assert.deepEqual([...await enlarged.copy(null, { ...area, y: 2 })], Array(8).fill(0));
-    assert.deepEqual([...await enlarged.copy(null, { ...area, y: 4 })],
+    assert.deepEqual([...await enlarged.copy(null, { ...area, y: 2 }, IN_RUN)], Array(8).fill(0));
+    assert.deepEqual([...await enlarged.copy(null, { ...area, y: 4 }, IN_RUN)],
         [255, 0, 0, 255, 255, 0, 0, 255]);
 });
 
@@ -274,21 +285,22 @@ test('all WIC codecs reuse a row at a nonzero offset without touching its neighb
     const colours = Float64Array.from({ length: width * 4 }, (_, i)=>(i % 7) / 6);
     for (const f of FORMATS)
     {
-        if (!f.read || !f.write)
+        if (!f.codec)
         {
             continue;
         }
+        const codec = codecOf(f);
         const length = rowBytes(f, width);
         const area = new Uint8Array(length + 2).fill(0xee);
         const row = area.subarray(1, length + 1);
-        const expected = f.write(colours, width, false, palette);
-        assert.equal(f.write(colours, width, false, palette, row), row, f.name);
+        const expected = codec.write(colours, width, false, palette);
+        assert.equal(codec.write(colours, width, false, palette, row), row, f.name);
         assert.deepEqual(row, expected, f.name);
         assert.equal(area[0], 0xee);
         assert.equal(area[length + 1], 0xee);
         const decoded = new Float64Array(width * 4).fill(NaN);
-        assert.equal(f.read(row, width, palette, decoded), decoded, f.name);
-        assert.deepEqual(decoded, f.read(expected, width, palette), f.name);
+        assert.equal(codec.read(row, width, palette, decoded), decoded, f.name);
+        assert.deepEqual(decoded, codec.read(expected, width, palette), f.name);
     }
 });
 
@@ -436,7 +448,7 @@ test('an identity conversion lets a transform fill the final output directly', a
         } };
     };
     const convert = convertedSource(flip, bgra, null);
-    const result = await convert.copy(null, { x: 0, y: 0, width: 2, height: 1 });
+    const result = await convert.copy(null, { x: 0, y: 0, width: 2, height: 1 }, IN_RUN);
     assert.deepEqual([...result], [4, 5, 6, 255, 1, 2, 3, 255]);
     assert.equal(written, result.buffer);
     result.fill(0);

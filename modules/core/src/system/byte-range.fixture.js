@@ -14,9 +14,9 @@ export async function trackedRun(){
     return {
         memory: memory.memory,
         growIfRoom: memory.growIfRoom,
-        /** @param {number} size */
-        place(size){
-            const at = memory.place(size);
+        /** @param {number} size @param {{ name?: string }} [how] */
+        place(size, how){
+            const at = memory.place(size, how);
             assert.ok(!held.has(at));
             held.add(at);
             return at;
