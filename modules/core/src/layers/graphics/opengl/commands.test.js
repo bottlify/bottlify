@@ -15,7 +15,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createOpengl, declarationOf } from './exports.js';
-import { GL_COMMANDS, PASSED, RING_HANDED, RING_KEPT, playPieces, playRing } from './commands.js';
+import { GL_COMMANDS, PASSED, playMarked, playRing } from './commands.js';
+import { RING_HANDED, RING_KEPT } from './kept-ranges.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -298,61 +299,25 @@ test('a scalar parameter reaches the context as one value; a list keeps its own'
         'the list plays the value it was given, not the next call\'s');
 });
 
-test('a ring run\'s pieces are its records while the run is played, a run inside it included',
-    ()=>{
-        const bytes = new Uint8Array(0x1000);
-        const guest = portOver(bytes);
-        /**
-     * Three records at `at`, the middle one a draw: three pieces.
-     *
-     * @param {number} at @param {number} value
-     */
-        const ring = (at, value)=>{
-            const words = new Uint32Array(bytes.buffer, at, 24);
-            for (let k = 0; k < 3; k++)
-            {
-                words.set([GL_COMMANDS.commandSlot('glColor4f'), 24, value, value + 1, value + 2,
-                    value + 3], k * 6);
-            }
-            return new GuestSpan(guest, at, 72);
-        };
-        /** @param {import('../internal/guest-span.js').BytePieces} pieces */
-        const read = pieces=>Array.from({ length: pieces.count }, (_, k)=>[...guest.snapshot(
-            /** @type {GuestSpan} */ (pieces.records).address + pieces.cuts[k * 2],
-            pieces.cuts[k * 2 + 1] - pieces.cuts[k * 2])]);
-        /** @type {number[][][]} */
-        const played = [];
-        let inner = /** @type {GuestSpan | null} */ (null);
-        const context = {
-            ringMarks: ()=>({ draws: [6, RING_HANDED], count: 2, written: 0, writes: 0 }),
-            leaves: ()=>{},
-            /** @param {import('../internal/guest-span.js').BytePieces} pieces */
-            commands(pieces){
-                const before = read(pieces);
-                if (inner)
-                {
-                    const records = inner;
-                    inner = null;
-                    playRing(context, records, 0, { kept: 0, handed: 0, written: 0 });
-                }
-                assert.deepEqual(read(pieces), before,
-                    'a run inside it leaves its pieces as they were');
-                played.push(before);
-                return pieces.count;
-            },
-        };
-        const first = ring(0x100, 1);
-        const second = ring(0x200, 9);
-        const third = ring(0x300, 20);
-        /** The pieces a run would be cut into, read off its bytes. @param {GuestSpan} records */
-        const cut = records=>[[0, 24], [24, 48], [48, 72]].map(([from, to])=>
-            [...guest.snapshot(records.address + from, to - from)]);
-        inner = second;
-        playRing(context, first, 0, { kept: 0, handed: 0, written: 0 });
-        playRing(context, third, 0, { kept: 0, handed: 0, written: 0 });
-        assert.deepEqual(played, [cut(second), cut(first), cut(third)],
-            'each run played its own records, in the order they ran');
-    });
+test('a ring run\'s marks are its own while it is played, a run inside it included', ()=>{
+    /** @type {number[]} */
+    const told = [];
+    let inner = 2;
+    const context = {
+        leaves: ()=>{},
+        /** @param {Uint8Array} records @param {import('../internal/guest-span.js').RunMarks} marks */
+        commands(records, marks){
+            marks.take(Uint32Array.of(1, records[0], RING_HANDED));
+            inner-- > 0 && playRing(context, Uint8Array.of(records[0] + 1), 0,
+                { kept: 0, handed: 0, written: 0 });
+            told.push(marks.words[marks.at]);
+            return 1;
+        },
+    };
+    playRing(context, Uint8Array.of(7), 0, { kept: 0, handed: 0, written: 0 });
+    playRing(context, Uint8Array.of(20), 0, { kept: 0, handed: 0, written: 0 });
+    assert.deepEqual(told, [9, 8, 7, 20]);
+});
 
 test('a call is left out for what the block keeps only where its routine keeps it', ()=>{
     const known = Object.entries(GL_COMMANDS.COMMANDS).filter(([, entry])=>entry.knownFrom);
@@ -840,8 +805,6 @@ test('a run with a long draw named by its address makes every call after it, how
                 /** @type {string[]} */
                 const refused = [];
                 const context = /** @type {any} */ ({
-                    ringMarks: ()=>({ draws: [before.length, how, second, how], count: 4,
-                        written: 0, writes: 0 }),
                     leaves: ()=>{},
                     passedOn: ()=>false,
                     ringIndices: ()=>0,
@@ -850,8 +813,10 @@ test('a run with a long draw named by its address makes every call after it, how
                     glBindBufferARB: (/** @type {number[]} */ ...args)=>void log.push(args),
                     glDrawElements: (/** @type {number[]} */ ...args)=>void log.push(
                         ['draw', ...args.slice(0, 3)]),
-                    commands: (/** @type {any} */ pieces, /** @type {any} */ copies)=>playPieces(
-                        context, pieces, copies, call=>void refused.push(call)),
+                    commands(/** @type {any} */ run, /** @type {any} */ marks){
+                        marks.take(Uint32Array.of(2, before.length, how, second, how));
+                        return playMarked(context, run, marks, call=>void refused.push(call));
+                    },
                 });
                 const made = playRing(context, records(), 0, { kept: 0, handed: 0, written: 0 });
                 const drawn = ['draw', GL.TRIANGLES, 600, GL.UNSIGNED_INT];

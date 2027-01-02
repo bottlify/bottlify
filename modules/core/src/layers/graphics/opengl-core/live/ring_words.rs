@@ -161,18 +161,128 @@ pub unsafe extern "C" fn take_bound(s: &mut State, block: *const u32, bound: usi
     s[immediate::ACTIVE] = active;
 }
 
+/// How the runs played from here on are to be (`play_ring`): `table` has a byte a call of `slots`,
+/// what is left of it to the context that draws and, above, what it is (`RING_WALK`, commands.js);
+/// a table more, each `step` bytes on, for each mix of kinds a run has written into. 0 for one that
+/// is told what the run's lists are. A record of `least` words or more has its list looked at.
 #[no_mangle]
-pub extern "C" fn leaves(s: &mut State, table: u32) {
-    s[LEAVES] = table;
+pub extern "C" fn leaves(s: &mut State, table: u32, slots: u32, step: u32, least: u32) {
+    s[LEAVES..LEAVES + 4].copy_from_slice(&[table, slots, step, least]);
 }
 
-/// What a run leaves of this call to the context that draws, by the table of commands it was told
-/// (`PASSED`): 0 where it is made, `UNDONE` where the next of its kind undoes it.
-pub unsafe fn left(s: &State, op: u32) -> u8 {
-    if s[LEAVES] == 0 { 0 } else { *((s[LEAVES] + op) as *const u8) }
+/// Left where the next of its kind undoes it: made before a call that is made.
+const UNDONE: u8 = 2;
+/// What is left of a call, the kinds it writes into, and where the count of a draw by indices is.
+const LEFT: u8 = 3;
+const WRITES: u8 = 3;
+const COUNT: u8 = 3;
+/// The most lists a run marks: those of the longest ring.
+const MARKS: usize = 1024;
+/// Whether a list's bytes are the program's still, and both sides have it (1), or the record's are
+/// to be handed on (2); 0 for a draw by its record.
+const STILL: u32 = 101;
+
+/// Plays a run of the ring. `marks`: how many lists are named by the program's address, and a pair
+/// each, its record's first word and how: told of, or found and written where this context answers
+/// for one that draws (`leaves`), in the one pass it makes.
+#[no_mangle]
+pub unsafe extern "C" fn play_ring(state: *mut State, data: *const u32, words: u32, marks: *mut u32)
+    -> i32 {
+    let input = core::slice::from_raw_parts(data, words as usize);
+    let (table, slots, step, least) = {
+        let s = &*state;
+        (s[LEAVES], s[LEAVES + 1], s[LEAVES + 2], s[LEAVES + 3] as usize)
+    };
+    let of = |op: u32, woken: u32| if table == 0 || op >= slots { 0 }
+        else { *((table + woken * step + op) as *const u8) };
+    let told = if table == 0 { *marks as usize } else { 0 };
+    let pairs = marks.add(1);
+    let (mut at, mut calls, mut mark, mut woken) = (0, 0, 0, 0);
+    let mut waiting = None;
+    let unit = (*state)[UNIT];
+    while at < input.len() {
+        if at + 2 > input.len() { return -1; }
+        let length = input[at + 1] as usize;
+        let next = at + length / 4;
+        if length < 8 || length & 3 != 0 || next > input.len() { return -1; }
+        let op = input[at];
+        let kind = of(op, woken);
+        let writes = (kind >> 2 & WRITES) as u32;
+        if step != 0 && writes & !woken != 0 {
+            // What it writes into is bound by calls left until now.
+            let before = woken;
+            woken |= writes;
+            // From the unit the run began at, as its choices of one are made again.
+            (*state)[UNIT] = unit;
+            waiting = catch_up(&mut *state, &input[..at], |op| of(op, before), |op| of(op, woken));
+        }
+        let p = &input[at + 2..next];
+        let mut mode = 0;
+        if table == 0 {
+            if mark < told && *pairs.add(2 * mark) as usize == at {
+                mode = *pairs.add(2 * mark + 1);
+                mark += 1;
+            }
+        } else if kind >> 4 & COUNT != 0 && next - at >= least && mark < MARKS {
+            mode = still(p, (kind >> 4 & COUNT) as usize);
+            if mode != 0 {
+                *pairs.add(2 * mark) = at as u32;
+                *pairs.add(2 * mark + 1) = mode;
+                mark += 1;
+            }
+        }
+        let left = kind & LEFT;
+        if left == UNDONE { waiting = Some(at); }
+        if left == 0 {
+            if let Some(from) = waiting.take() { make(&mut *state, input, from); }
+        }
+        if (left == 0 || checked(op)) && !apply(&mut *state, op, p, mode) {
+            left_out(&mut *state, op);
+        }
+        at = next;
+        calls += 1;
+    }
+    if table != 0 { *marks = mark as u32; }
+    if (*state)[DEFER] == 0 { drain(&mut *state); }
+    calls
 }
 
-pub const UNDONE: u8 = 2;
+unsafe fn make(s: &mut State, input: &[u32], at: usize) {
+    apply(s, input[at], &input[at + 2..at + input[at + 1] as usize / 4], 0);
+}
+
+/// Makes the calls of a run's records that were left by `was` and are not by `now`, and answers the
+/// last of those the next one undoes, which is to be made before any other.
+unsafe fn catch_up(s: &mut State, input: &[u32], was: impl Fn(u32) -> u8, now: impl Fn(u32) -> u8)
+    -> Option<usize> {
+    let (mut at, mut waiting, mut last) = (0, None, None);
+    while at < input.len() {
+        let op = input[at];
+        let left = was(op) & LEFT;
+        if left == UNDONE {
+            waiting = Some(at);
+            last = waiting;
+        } else if left != 0 && now(op) & LEFT == 0 {
+            if let Some(from) = waiting.take() { make(s, input, from); }
+            make(s, input, at);
+        }
+        at += input[at + 1] as usize / 4;
+    }
+    last
+}
+
+/// `STILL` asked of a draw by 16- or 32-bit indices that go to the device as they lie, all of them
+/// in its record: `count` is where their count is among its arguments, their type and address after.
+unsafe fn still(p: &[u32], count: usize) -> u32 {
+    let args = count + 3;
+    if p.len() < args { return 0; }
+    let width = match p[count + 1] { 0x1403 => 2, 0x1405 => 4, _ => return 0 };
+    let many = p[count] as i32;
+    let bytes = many as i64 * width as i64;
+    if many <= 0 || p[count + 2] % width != 0 || !matches!(p[0], 0 | 1 | 4)
+        || bytes > ((p.len() - args) * 4) as i64 { return 0; }
+    emit(STILL, p.as_ptr().add(count), bytes as u32, 0)
+}
 
 /// A draw is checked here all the same: its error is the program's.
 pub fn checked(op: u32) -> bool {
