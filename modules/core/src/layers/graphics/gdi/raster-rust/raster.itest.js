@@ -9,11 +9,11 @@ import { test } from 'node:test';
 import { rustModule } from '../../../../system/rust-module.js';
 import { createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs';
-import { alphaBlend, bitBlt, sourceConversion, stretchBlt, transparentBlt } from '../blit.js';
+import { alphaBlend, bitBlt, sourceConversion, stretchBlt, transparentBlt } from '../reference/blit.js';
 import { painted as gdiMachine } from '../../../win32/gdi32/fixtures.test.js';
-import { createPattern } from '../brush.js';
+import { createPattern } from '../reference/brush.js';
 import { createSurface, MONOCHROME, RGB_555, RGB_565 } from '../surface.js';
-import { PATCOPY, SRCCOPY, SRCINVERT } from '../rop.js';
+import { PATCOPY, SRCCOPY, SRCINVERT } from '../reference/rop.js';
 import { RASTER_32, RASTER_64, SOURCE_SHA256 } from './raster.bytes.js';
 import { createRaster } from './raster.js';
 

@@ -13,9 +13,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     PS_SOLID, WINDING, createPainter, ellipse, polyPolygon, polyline, rectangle,
-} from './shapes.js';
-import { TRANSPARENT_PIXEL, solidPattern } from './brush.js';
-import { R2_XORPEN } from './rop.js';
+} from './reference/shapes.js';
+import { TRANSPARENT_PIXEL, solidPattern } from './reference/brush.js';
+import { R2_XORPEN } from './reference/rop.js';
 import { createSurface } from './surface.js';
 import { nibOf, strokeFigures } from '../../win32/gdi32/wide.js';
 
@@ -35,7 +35,7 @@ const penOf = (width, extended, more = {})=>{
  * What a draw covers, a row of the surface as a string.
  *
  * @param {number} width @param {number} height
- * @param {(painter: import('./shapes.js').Painter) => void} draw
+ * @param {(painter: import('./reference/shapes.js').Painter) => void} draw
  * @returns {string[]}
  */
 const covered = (width, height, draw)=>{

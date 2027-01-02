@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGdiDrawing } from '../../graphics/gdi/context.js';
+import { createGdiDrawing } from '../../graphics/gdi/drawing.fixture.js';
 import * as surfaces from '../../graphics/gdi/surface.js';
 import { createScreen } from '../../graphics/gdi/screen.js';
 import { setupBars, TEXT, OUT } from './bars.fixture.js';

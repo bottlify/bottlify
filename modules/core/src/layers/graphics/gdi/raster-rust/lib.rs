@@ -431,6 +431,31 @@ impl Surface {
         }
     }
 
+    // A row's pixels from l to r made one word, for a depth of whole bytes.
+    unsafe fn fill(&self, l: i64, r: i64, y: i64, word: u32) {
+        if l >= r {
+            return;
+        }
+        let row = self.row(y);
+        let n = (r - l) as usize;
+        match self.depth() {
+            8 => write_bytes((row + l as usize) as *mut u8, word as u8, n),
+            32 => {
+                let at = row + l as usize * 4;
+                let pair = word as u64 * 0x1_0000_0001;
+                for k in 0..n / 2 {
+                    write_unaligned((at + k * 8) as *mut u64, pair);
+                }
+                if n & 1 != 0 {
+                    write_unaligned((at + (n - 1) * 4) as *mut u32, word);
+                }
+            }
+            depth => for x in l as usize..r as usize {
+                Self::write_at(depth, row, x, word);
+            },
+        }
+    }
+
     unsafe fn pixel(&self, word: u32) -> u32 {
         match self.format {
             MONO => word * 0xffffff,
@@ -635,6 +660,61 @@ impl Axis {
     }
 }
 
+// The low edges of `Axis::sample` one after another, without a division for each. Below 2^20 the
+// reference's Number quotient and the exact one have the same whole part.
+struct Steps {
+    low: i64,
+    rest: i64,
+    whole: i64,
+    part: i64,
+    extent: i64,
+    mirrored: bool,
+}
+
+impl Steps {
+    #[inline(always)]
+    fn small(axis: Axis) -> bool {
+        axis.extent < 1 << 20 && axis.source_extent < 1 << 20 && axis.extent > 0
+    }
+
+    #[inline(always)]
+    fn new(axis: Axis) -> Self {
+        let offset = axis.from - axis.dest_start;
+        let i = if axis.mirrored { axis.extent - 1 - offset } else { offset };
+        let scaled = i * axis.source_extent;
+        Self { low: axis.src_start + scaled / axis.extent, rest: scaled % axis.extent,
+            whole: axis.source_extent / axis.extent, part: axis.source_extent % axis.extent,
+            extent: axis.extent, mirrored: axis.mirrored }
+    }
+
+    // The box of this pixel before the source's edges are met, and a step to the next.
+    #[inline(always)]
+    fn next(&mut self) -> (i64, i64) {
+        let low = self.low;
+        let up = (self.rest + self.part >= self.extent) as i64;
+        let high = low + self.whole + up;
+        if self.mirrored {
+            let down = (self.rest < self.part) as i64;
+            self.low -= self.whole + down;
+            self.rest += down * self.extent - self.part;
+        } else {
+            self.low = high;
+            self.rest += self.part - up * self.extent;
+        }
+        (low, high.max(low + 1))
+    }
+}
+
+// Words in a row of a 32-bit surface under one operation and one pattern word.
+unsafe fn combine_row(to: usize, from: usize, n: usize, table: u32, p: u32, back: bool) {
+    for k in 0..n {
+        let i = if back { n - 1 - k } else { k } * 4;
+        let d = (to + i) as *mut u32;
+        let s = read_unaligned((from + i) as *const u32);
+        write_unaligned(d, ternary(table, p, s, read_unaligned(d)));
+    }
+}
+
 // An overlap with no safe traversal uses only the visible source box, as native words.
 // A packed index and the unused high bit of a 555 word both survive.
 #[derive(Clone, Copy)]
@@ -765,6 +845,12 @@ impl Call {
         *solid
     }
 
+    // The one word of a solid brush, or nothing where the operation has no pattern.
+    #[inline(always)]
+    unsafe fn brush_word(&self, used: bool, solid: &mut Option<u32>) -> u32 {
+        if used { self.pattern(0, 0, solid, false).unwrap_or(0) } else { 0 }
+    }
+
     unsafe fn converted(&self, pixel: u32, background: u32) -> u32 {
         if self.src.format == MONO && self.dest.format != MONO {
             let value = if pixel & 0xffffff == 0 { self.text } else { self.background };
@@ -801,7 +887,7 @@ impl Call {
             && (!self.gdi() || self.device().dest_masks.same(&self.device().src_masks));
         let masked = self.operation == MASK_BLT && self.device().mask_bitmap.id != 0;
         let live = self.live_mask();
-        let bounds = if self.tracks_blend() { self.extra().result() } else { 0 };
+        let bounds = if self.tracks_pixels() { self.extra().result() } else { 0 };
         let transparent = if self.gdi() && self.operation == TRANSPARENT_BLT {
             self.source_pixel(self.source_match(self.key))
         } else { self.key };
@@ -810,6 +896,39 @@ impl Call {
         let match_word = if mono { self.source_match(self.src_background) } else { 0 };
         let background = if mono { self.source_pixel(match_word) } else { 0 };
         let mode = if self.operation == STRETCH_BLT { self.mode } else { COLOR_ON_COLOR };
+        // One word of a brush and no mask: whole rows, where both sides are words as well.
+        let even = !masked && (!use_pattern || self.brush == 0 && dst.format != MONO);
+        if even && bit && !use_src && dst.depth() >= 8 && horizontal.from < horizontal.to {
+            let p = self.brush_word(use_pattern, &mut solid);
+            let constant = table & 0x55 == table >> 1 & 0x55;
+            for y in vertical.from..vertical.to {
+                if constant {
+                    dst.fill(horizontal.from, horizontal.to, y, ternary(table, p, 0, 0));
+                } else if dst.storage() == 32 {
+                    let to = dst.row(y) + horizontal.from as usize * 4;
+                    let n = (horizontal.to - horizontal.from) as usize;
+                    combine_row(to, to, n, table, p, false);
+                } else {
+                    for x in horizontal.from..horizontal.to {
+                        dst.put(x, y, ternary(table, p, 0, dst.raw(x, y)));
+                    }
+                }
+            }
+            if bounds != 0 && vertical.from < vertical.to {
+                grow_bounds(bounds, horizontal.from as i32, vertical.from as i32,
+                    horizontal.to as i32, vertical.to as i32);
+            }
+            return;
+        }
+        let words = even && use_src && source.saved == 0 && !rows && dst.format == 32
+            && src.storage() == 32 && (!self.gdi() || self.device().dest_masks.custom == 0
+                && self.device().src_masks.custom == 0);
+        if words && !bit && Steps::small(horizontal) {
+            let p = self.brush_word(use_pattern, &mut solid);
+            self.stretch_words(horizontal, vertical, table, p, mode, transparent, bounds);
+            return;
+        }
+        let word = self.brush_word(words && use_pattern, &mut solid);
         let mut loaded = -1;
         let mut past = -1;
         for j in vertical.from..vertical.to {
@@ -835,6 +954,21 @@ impl Call {
                 let from = src.row(t) + (horizontal.from + shift_x) as usize * size;
                 copy(from as *const u8, to as *mut u8,
                     (horizontal.to - horizontal.from) as usize * size);
+                if bounds != 0 && horizontal.from < horizontal.to {
+                    grow_bounds(bounds, horizontal.from as i32, y as i32, horizontal.to as i32,
+                        y as i32 + 1);
+                }
+                continue;
+            }
+            if words && bit {
+                let to = dst.row(y) + horizontal.from as usize * 4;
+                let from = src.row(t) + (horizontal.from + shift_x) as usize * 4;
+                combine_row(to, from, (horizontal.to - horizontal.from) as usize, table, word,
+                    backward && shift_x < 0);
+                if bounds != 0 && horizontal.from < horizontal.to {
+                    grow_bounds(bounds, horizontal.from as i32, y as i32, horizontal.to as i32,
+                        y as i32 + 1);
+                }
                 continue;
             }
             let mut end = horizontal.from;
@@ -916,10 +1050,115 @@ impl Call {
                 };
                 dst.put(x, y, out);
                 if bounds != 0 {
-                    grow_bounds(bounds, x as i32, y as i32);
+                    grow_bounds(bounds, x as i32, y as i32, x as i32 + 1, y as i32 + 1);
                 }
             }
         }
+    }
+
+    // A stretch between two surfaces whose words are their pixels: `transfer`'s loop without what
+    // the others need at each of them.
+    #[inline(always)]
+    unsafe fn stretch_words(&self, across: Axis, down: Axis, table: u32, p: u32, mode: u32,
+        transparent: u32, bounds: usize)
+    {
+        let dst = &self.dest;
+        let src = &self.src;
+        let blends = self.operation == ALPHA_BLEND;
+        let keyed = self.operation == TRANSPARENT_BLT;
+        let alpha = if !blends { 0 } else if self.gdi() { self.device().blend_function >> 16 }
+            else { self.constant_alpha & 255 | self.per_pixel << 8 };
+        let n = (across.to - across.from) as usize;
+        if across.from >= across.to {
+            return;
+        }
+        let copies = table == 0xcc && !blends && !keyed
+            && !overlap(src.start(), src.bytes, dst.start(), dst.bytes);
+        let mut last = (-1, -1, 0);
+        for y in down.from..down.to {
+            let (t, b) = down.sample(y);
+            if t >= b {
+                continue;
+            }
+            let to = dst.row(y) + across.from as usize * 4;
+            // A row made of the same source rows is the last one again, but for what no source
+            // pixel reached.
+            if copies && (t, b) == (last.0, last.1) && across.first <= across.src_start
+                && across.past >= across.src_start + across.source_extent
+            {
+                copy(last.2 as *const u8, to as *mut u8, n * 4);
+            } else {
+                let row = src.row(t);
+                let mut steps = Steps::new(across);
+                for k in 0..n {
+                    let (low, high) = steps.next();
+                    let l = low.max(across.first);
+                    let r = high.min(across.past);
+                    if l >= r {
+                        continue;
+                    }
+                    let read = if mode == COLOR_ON_COLOR || mode != HALFTONE && r - l == 1
+                        && b - t == 1
+                    {
+                        read_unaligned((row + l as usize * 4) as *const u32)
+                    } else {
+                        self.fold_words(l, t, r, b, mode)
+                    };
+                    let at = (to + k * 4) as *mut u32;
+                    let out = if blends {
+                        let spare = if src.depth() < 32 { 0xff000000 } else { 0 };
+                        blend(read | spare, read_unaligned(at), alpha & 255, alpha > 255)
+                    } else if keyed {
+                        if (read ^ transparent) & 0xffffff == 0 {
+                            continue;
+                        }
+                        read
+                    } else if table == 0xcc {
+                        read
+                    } else {
+                        ternary(table, p, read, read_unaligned(at))
+                    };
+                    write_unaligned(at, out);
+                    if bounds != 0 {
+                        let x = across.from as i32 + k as i32;
+                        grow_bounds(bounds, x, y as i32, x + 1, y as i32 + 1);
+                    }
+                }
+            }
+            if bounds != 0 && copies && last.2 != 0 && (t, b) == (last.0, last.1) {
+                grow_bounds(bounds, across.from as i32, y as i32, across.to as i32, y as i32 + 1);
+            }
+            last = (t, b, to);
+        }
+    }
+
+    // `Source::fold` of a box of words.
+    unsafe fn fold_words(&self, l: i64, t: i64, r: i64, b: i64, mode: u32) -> u32 {
+        let (mut red, mut green, mut blue) = (0u64, 0u64, 0u64);
+        let dark = mode == BLACK_ON_WHITE;
+        let mut result = if dark { u32::MAX } else { 0 };
+        for j in t..b {
+            let row = self.src.row(j);
+            for i in l..r {
+                let p = read_unaligned((row + i as usize * 4) as *const u32);
+                if mode == HALFTONE {
+                    red += (p >> 16 & 255) as u64;
+                    green += (p >> 8 & 255) as u64;
+                    blue += (p & 255) as u64;
+                } else {
+                    result = if dark { result & p } else { result | p };
+                }
+            }
+        }
+        if mode != HALFTONE {
+            return result;
+        }
+        let count = ((r - l) * (b - t)) as u64;
+        if count <= 1 {
+            return (red << 16 | green << 8 | blue) as u32;
+        }
+        let mean = |sum| ((sum + count / 2) / count) as u32;
+        mean(red) << 16 | mean(green) << 8 | mean(blue)
     }
 
     fn conflict(&self, command: u64, room: u64, capacity: u32, present: bool) -> bool {
@@ -1630,6 +1869,8 @@ impl Dib {
                     let from = row + left as usize * 4;
                     let dest = to + (left + dx) as usize * 4;
                     copy(from as *const u8, dest as *mut u8, (right - left) as usize * 4);
+                    call.wrote((left + dx) as i32, (y + dy) as i32, (right + dx) as i32,
+                        (y + dy) as i32 + 1);
                     continue;
                 }
                 for x in left..right {
@@ -1643,6 +1884,8 @@ impl Dib {
                         call.source_word(pixel)
                     };
                     dst.put_at(to, (x + dx) as usize, word);
+                    call.wrote((x + dx) as i32, (y + dy) as i32, (x + dx) as i32 + 1,
+                        (y + dy) as i32 + 1);
                 }
             }
         }
@@ -1702,6 +1945,8 @@ impl Dib {
             let word = if dib.surface_masked != 0 { dib.surface_channels().pack(pixel) }
                 else { call.packed(pixel) };
             dst.put(x + i as i64 + dx, y + dy, word);
+            let (to_x, to_y) = ((x + i as i64 + dx) as i32, (y + dy) as i32);
+            call.wrote(to_x, to_y, to_x + 1, to_y + 1);
         }
     }
 
@@ -2098,7 +2343,12 @@ impl Call {
             _ => self.shape().point_count,
         };
         if visible {
+            let clip = (self.clipped, self.left, self.top, self.right, self.bottom);
+            if matches!(self.operation, POLYGON | POLY_POLYGON | POLYLINE | POLY_POLYLINE) {
+                self.narrow(points, n);
+            }
             self.figure(points, points + generated as usize * 16, n);
+            (self.clipped, self.left, self.top, self.right, self.bottom) = clip;
         }
         if self.moving() {
             let last = self.stroke_vertex(points, 0, n - 1);
@@ -2109,6 +2359,29 @@ impl Call {
             shape.current_y = mapped_word(before.y + (last.y - origin.y));
         }
         1
+    }
+
+    // The clip as far as the figure and its pen reach: each row of cells is as long as the clip is
+    // wide, and a small polygon on a whole screen paid for the screen.
+    unsafe fn narrow(&mut self, points: usize, n: u32) {
+        let limit = if self.join() == MITER { self.miter().max(2.0) } else { 2.0 };
+        let reach = limit * self.nib_width() as f64 / 2.0 + 2.0;
+        let (mut l, mut t) = (f64::INFINITY, f64::INFINITY);
+        let (mut r, mut b) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for i in 0..n {
+            let at = self.vertex(points, i);
+            l = l.min(at.x);
+            r = r.max(at.x);
+            t = t.min(at.y);
+            b = b.max(at.y);
+        }
+        let (left, top) = (self.clip_l(), self.clip_t());
+        let (right, bottom) = (self.clip_r(), self.clip_b());
+        self.left = left.max((l - reach) as i32).min(right);
+        self.top = top.max((t - reach) as i32).min(bottom);
+        self.right = right.min((r + reach) as i32).max(self.left);
+        self.bottom = bottom.min((b + reach) as i32).max(self.top);
+        self.clipped = 1;
     }
 
     // At 2^52 a half pixel no longer fits in a Number. Check mapped stroke
@@ -2560,6 +2833,7 @@ impl Call {
             ternary(self.rop - 1, 0, p, self.dest.raw(x as i64, y as i64))
         };
         self.dest.put(x as i64, y as i64, out);
+        self.wrote(x, y, x + 1, y + 1);
     }
 
     // Query a palette once per solid span, including colours without an exact match.
@@ -2579,9 +2853,23 @@ impl Call {
         let table = self.rop - 1;
         let word = if table & 3 == table >> 2 { 0 }
             else { self.ink_word(if brush { self.color } else { self.key }) };
-        if self.rop == 13 && self.dest.format == 8 {
-            let start = self.dest.row(y as i64) + l as usize;
-            write_bytes(start as *mut u8, word as u8, (r - l) as usize);
+        self.mark_row(l, r, y, word);
+    }
+
+    // `mark` along a row.
+    unsafe fn mark_row(&self, l: i32, r: i32, y: i32, word: u32) {
+        if l >= r {
+            return;
+        }
+        if self.rop == 13 {
+            self.dest.fill(l as i64, r as i64, y as i64, word);
+            self.wrote(l, y, r, y + 1);
+        } else if self.dest.storage() == 32 {
+            // The pen of an R2 code in the place of the pattern of a ROP3, its source unused.
+            let code = self.rop - 1;
+            let to = self.dest.row(y as i64) + l as usize * 4;
+            combine_row(to, to, (r - l) as usize, (code & 3) * 5 | (code >> 2) * 0x50, word, false);
+            self.wrote(l, y, r, y + 1);
         } else {
             for x in l..r {
                 self.mark(x, y, word);
@@ -3539,7 +3827,7 @@ impl Call {
         if query == 0 && v.result() != 0 && v.result_ready == 0 {
             return NEED_RESULT;
         }
-        if self.tracks_blend() && v.result() != 0 && query == 0 {
+        if self.tracks_pixels() && v.result() != 0 && query == 0 {
             if v.result_bytes < 16 { return NEED_RESULT; }
             let p = v.result();
             if load(p, 0) > load(p, 2) || load(p, 1) > load(p, 3) {
@@ -3596,7 +3884,7 @@ impl Call {
             return self.direct_curve(at, room, capacity, query);
         }
         if query == 2 {
-            return if self.tracks_blend() && self.extra().result() != 0 { 16 } else { 0 };
+            return if self.tracks_pixels() && self.extra().result() != 0 { 16 } else { 0 };
         }
         let answer = self.execute(at, room, capacity, query != 0);
         if answer == 1 && query == 0 && !state.is_null() && self.moving() {
@@ -5611,21 +5899,35 @@ impl Gdi {
     }
 }
 
-unsafe fn grow_bounds(p: usize, x: i32, y: i32) {
+unsafe fn grow_bounds(p: usize, left: i32, top: i32, right: i32, bottom: i32) {
     let l = load(p, 0);
     let t = load(p, 1);
     let r = load(p, 2);
     let b = load(p, 3);
     if l == r || t == b {
-        rect(p, x, y, x + 1, y + 1);
+        rect(p, left, top, right, bottom);
     } else {
-        rect(p, l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
+        rect(p, l.min(left), t.min(top), r.max(right), b.max(bottom));
     }
 }
 
 impl Call {
-    fn tracks_blend(&self) -> bool {
-        self.version == GDI_VERSION as u32 && matches!(self.operation, ALPHA_BLEND | TRANSPARENT_BLT)
+    // The calls whose bounds are the pixels they write. Those of a line, a box or a gradient are
+    // its shape's, which the caller knows.
+    fn tracks_pixels(&self) -> bool {
+        self.version == GDI_VERSION as u32 && matches!(self.operation, BIT_BLT | STRETCH_BLT
+            | MASK_BLT | PLG_BLT | PAT_BLT | ALPHA_BLEND | TRANSPARENT_BLT | FILL_RECT | FRAME_RECT
+            | POLYGON | POLY_POLYGON | GLYPHS | SET_DIBITS_TO_DEVICE | DRAW_PICTURE)
+    }
+
+    // The bounds asked for, if any, take in a rectangle that is being written.
+    #[inline(always)]
+    unsafe fn wrote(&self, l: i32, t: i32, r: i32, b: i32) {
+        if self.version == GDI_VERSION as u32 && self.extra().result() != 0
+            && self.tracks_pixels()
+        {
+            grow_bounds(self.extra().result(), l, t, r, b);
+        }
     }
 
     fn live_mask(&self) -> bool {
@@ -5969,6 +6271,7 @@ impl Call {
             let boxed = g.has_rect != 0 && g.text_flags & 2 != 0;
             let ink = self.resolve(self.text, false);
             let bg = self.resolve(self.background, false);
+            let words = self.rop == 13 && self.dest.format == 32 && g.dest_masks.custom == 0;
             for k in 0..self.piece_count() {
                 let (mut x0, mut y0, mut x1, mut y1) = self.clip_piece(k);
                 // ExtTextOut takes x and y as signed words, but compares the
@@ -5981,9 +6284,7 @@ impl Call {
                     if from_x < to_x && from_y < to_y {
                         if boxed {
                             for y in from_y as i32..to_y as i32 {
-                                for x in from_x as i32..to_x as i32 {
-                                    self.text_pixel(x, y, bg);
-                                }
+                                self.text_row(from_x as i32, to_x as i32, y, bg);
                             }
                         }
                         if narrow {
@@ -5998,9 +6299,8 @@ impl Call {
                 }
                 if !boxed && self.opaque != 0 {
                     for y in y0.max(top)..y1.min(top + g.cell_height as i64) {
-                        for x in x0.max(left)..x1.min(left + width) {
-                            self.text_pixel(x as i32, y as i32, bg);
-                        }
+                        let (from, to) = (x0.max(left), x1.min(left + width));
+                        self.text_row(from as i32, to as i32, y as i32, bg);
                     }
                 }
                 let mut pen = left;
@@ -6017,6 +6317,19 @@ impl Call {
                     let base = read_unaligned(glyph as *const u64) as usize;
                     for py in y0.max(y)..y1.min(y + h) {
                         let row = base + (py - y) as usize * pitch as usize;
+                        if words {
+                            let to = self.dest.row(py);
+                            for px in x0.max(x)..x1.min(x + w) {
+                                let alpha = *((row + (px - x) as usize) as *const u8) as u32;
+                                if alpha == 0 { continue; }
+                                let at = (to + px as usize * 4) as *mut u32;
+                                let pixel = if alpha == 255 { ink }
+                                    else { blend(ink, read_unaligned(at), alpha, false) };
+                                write_unaligned(at, pixel & 0xffffff);
+                                self.wrote(px as i32, py as i32, px as i32 + 1, py as i32 + 1);
+                            }
+                            continue;
+                        }
                         for px in x0.max(x)..x1.min(x + w) {
                             let alpha = *((row + (px - x) as usize) as *const u8) as u32;
                             if alpha != 0 {
@@ -6039,6 +6352,15 @@ impl Call {
         }
         self.device_mut().text_width = width as i32;
         1
+    }
+
+    // `text_pixel` along a row.
+    unsafe fn text_row(&self, l: i32, r: i32, y: i32, pixel: u32) {
+        if self.rop != 11 {
+            let code = self.rop - 1;
+            let p = if code & 3 == code >> 2 { 0 } else { self.packed(pixel) };
+            self.mark_row(l, r, y, p);
+        }
     }
 
     unsafe fn text_pixel(&self, x: i32, y: i32, pixel: u32) {
@@ -6564,6 +6886,7 @@ impl Call {
                         self.packed(blend(over, under, over >> 24, false) & 0xffffff)
                     };
                     self.dest.put(i, j, word);
+                    self.wrote(i as i32, j as i32, i as i32 + 1, j as i32 + 1);
                 }
             }
         }

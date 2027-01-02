@@ -1175,6 +1175,7 @@ export function createDrawingFunctions(
      * @param {number} [lines]  How many rows the bits hold: all of them by default.
      * @param {number} [into]  The bitmap it is drawn into.
      * @returns {{ header: import('./structs.js').BitmapInfoHeaderFields, bits: Uint8Array,
+     *     inPlace: () => Uint8Array | null,
      *     rows?: (row: number, from: number, length: number, into: Uint8Array,
      *         at: number) => void, colors: number[], masks: number[] } | null}
      *     Its bits and colours read as the drawing asks for them, before the call
@@ -1235,6 +1236,11 @@ export function createDrawingFunctions(
             header,
             masks,
             ...byRows,
+            // Drawn from where they lie, if that is one piece: known to be there first.
+            inPlace(){
+                verifyGuestRange(guest, bits, length);
+                return guest.contiguous(bits, length);
+            },
             get bits(){
                 const bytes = read ?? readBits();
                 read = bytes;

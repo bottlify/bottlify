@@ -7,20 +7,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    ETO_CLIPPED,
-    ETO_OPAQUE,
-    TA_BASELINE,
-    TA_BOTTOM,
-    TA_CENTER,
-    TA_LEFT,
-    TA_RIGHT,
-    TA_TOP,
+    ETO_CLIPPED, ETO_OPAQUE, TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_LEFT, TA_RIGHT, TA_TOP,
     extTextOut,
-    textExtent,
 } from './text.js';
+import { textExtent } from '../glyphs.js';
 import { OPAQUE, TRANSPARENT } from './brush.js';
 import { createPainter } from './shapes.js';
-import { clearSurface, colorToPixel, createSurface } from './surface.js';
+import { clearSurface, colorToPixel, createSurface } from '../surface.js';
 
 const BACKGROUND = 0x00303030;
 const INK_COLOR = 0x000000ff;
@@ -39,7 +32,7 @@ function canvas(width, height){
 }
 
 /**
- * @param {import("./contract.js").Surface} surface
+ * @param {import("../contract.js").Surface} surface
  * @param {Partial<import("./text.js").TextOptions>} options
  */
 function draw(surface, options){

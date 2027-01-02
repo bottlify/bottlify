@@ -75,6 +75,13 @@
  *           word for a colour, but for their colour tables.
  * @property {number[] | null} [palette]  What an index means, up to eight bits.
  * @property {(pixel: number) => number} [nearest]
+ * @property {{ root: Surface, left: number, top: number, over: boolean }} [of]  The surface it is
+ *           a view of, where on it, and whether it hangs past an edge of it.
+ * @property {(into: Uint8Array, rect: Rect) => void} [gather]  Brings a rectangle's bytes to a
+ *           copy of the whole, where the surface lies in no one piece (`rows.js`).
+ * @property {(from: Uint8Array, rect: Rect) => void} [scatter]  Takes them back from it.
+ * @property {number[] | null} [masks]  Its channels, for a layout of its own.
+ * @property {string} [format]  Which of the two a 16-bit surface is.
  *           What a write of `pixel` reads back as: the entry an indexed
  *           surface would store, the colour sixteen bits keep. A 32-bit
  *           surface keeps the pixel whole, its unused byte included.
@@ -150,3 +157,35 @@
  */
 
 // Intentionally no runtime exports: types are used through JSDoc-import.
+
+/**
+ * Reads `length` bytes of a supplied row from byte `from`, where they lie, into `into`.
+ *
+ * @typedef {(row: number, from: number, length: number, into: Uint8Array, at: number) => void}
+ *     DibRows
+ */
+
+/**
+ * @typedef {{ rows?: DibRows, inPlace?: () => Uint8Array | null } & DibParts} DibImage
+ *     Read where the program has it, if that is one piece (`inPlace`); else, uncompressed, by its
+ *     `rows`, where it has them, instead of its `bits`.
+ */
+
+/**
+ * @typedef {Object} DibParts
+ * @property {import("../../win32/gdi32/structs.js").BitmapInfoHeaderFields} header
+ * @property {Uint8Array} bits
+ * @property {number} [offset]     Where the first supplied row starts inside `bits`.
+ * @property {number[]} [colors]   The colour table, as 32-bit pixels.
+ * @property {number[]} [masks]    A BI_BITFIELDS DIB's red, green and blue masks.
+ * @property {number} [startScan]  Which DIB row the supplied rows begin at.
+ * @property {number} [scanLines]  How many rows are supplied; the whole image by default.
+ */
+
+/**
+ * A TRIVERTEX: a point, in the surface's coordinates, and its colour, each
+ * channel sixteen bits.
+ *
+ * @typedef {{ x: number, y: number, red: number, green: number, blue: number,
+ *     alpha: number }} Vertex
+ */
