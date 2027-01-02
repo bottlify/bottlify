@@ -13,32 +13,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testScratch } from '../../cache/testing.fixture.js';
-import { deviceRooms } from '../device-rooms.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
-import { createDirect3D8 } from '../d3d8/device.js';
-import { createDirect3D9 } from '../d3d9/device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
-import { playedAtOnce, playedDirect3D, recordedDirect3D } from './direct3d.js';
-import { sharedGuest } from './lending.fixture.js';
+import { machineHere } from './drawn-here.fixture.js';
 
+const BASE = 0x10000;
 const { A8R8G8B8 } = D3DFMT;
 const SIDE = 32;
 const BYTES = SIDE * SIDE * 4;
 
-for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
-    [9, createDirect3D9]]))
+for (const version of /** @type {const} */ ([8, 9]))
 {
     test(`Direct3D ${version}: a target drawn elsewhere that no lock reaches is not cleared here,`
         + ' and one the program reads is zeros', async()=>{
-        const shared = await sharedGuest({ ramBytes: 4 << 20 });
-        const { ram } = shared;
-        // The heap's blocks were others' before.
-        ram.fill(0xee);
-        let next = 0x10000;
-        let cleared = 0;
         const gpu = createFakeDevice();
-        const root = recordedDirect3D(create, { ...deviceRooms(), guest: shared.guest,
+        const here = machineHere({ gpu, base: BASE });
+        // The heap's blocks were others' before.
+        here.ram.fill(0xee);
+        let next = BASE;
+        let cleared = 0;
+        const root = here[`createDirect3D${version}`]({
+            backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+                presentTo: ()=>{}, now: ()=>0 }),
             // As `allocateCleared` (process-layout.js) takes it.
             allocate: (/** @type {number} */ bytes, /** @type {boolean | undefined} */ clear)=>{
                 const at = next;
@@ -46,15 +43,10 @@ for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
                 if (clear !== false)
                 {
                     cleared += bytes;
-                    ram.fill(0, at, at + bytes);
+                    here.guest.setBytes(at, new Uint8Array(bytes));
                 }
                 return at;
-            },
-            free: ()=>{}, holdPages: shared.holdPages, watchWrites: null },
-        playedAtOnce(playedDirect3D(create, { ...deviceRooms(), guest: shared.guest,
-            createSampler: ()=>({ kind: 'sampler' }), borrower: shared.borrower,
-            backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
-                presentTo: ()=>{}, now: ()=>0 }), writeBack: shared.raw.setBytes }), shared));
+            } });
         /** @type {any} */
         const out = {};
         assert.equal(root.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -72,7 +64,7 @@ for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
             /** @type {any} */
             const rect = {};
             assert.equal(await surface.LockRect(rect, null, 0), D3D_OK);
-            const bytes = ram.slice(rect.pBits, rect.pBits + BYTES);
+            const bytes = here.ram.slice(rect.pBits - BASE, rect.pBits - BASE + BYTES);
             assert.equal(surface.UnlockRect(), D3D_OK);
             return bytes;
         };
@@ -96,6 +88,7 @@ for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
             const held = {};
             assert.equal(await device.CopyRects(unlockable, null, 0, out.surface, null, held),
                 D3D_OK);
+            here.applyMoves(held);
         }
         else
         {

@@ -73,7 +73,6 @@
   "modules/core/src/layers/graphics/remote/refused-rooms.itest.js",
   "modules/core/src/layers/graphics/remote/unkept-buffers.itest.js",
   "modules/core/src/layers/graphics/remote/unkept-textures.itest.js",
-  "modules/core/src/layers/graphics/remote/unread-targets.test.js",
   "modules/core/src/layers/graphics/seam/d3d10-wide.test.js",
   "modules/core/src/layers/graphics/seam/d3d10.test.js",
   "modules/core/src/layers/graphics/seam/d3d11-wide.test.js",
