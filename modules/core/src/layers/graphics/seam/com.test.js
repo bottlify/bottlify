@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 
 import { createCountCells, createPublisher } from './com.js';
 import { attachCom } from '../d3d10/com.js';
-import { createPipelineState } from '../d3d10/pipeline.js';
+import { createPipelineState } from '../d3d10/pipeline.fixture.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 

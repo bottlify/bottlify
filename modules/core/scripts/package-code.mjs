@@ -17,7 +17,7 @@ const REFERENCE = new RegExp('(?:^|/)(cork/src/(?:(?:emit|decode)/.+'
     + '|(?:interp|interp64|fast|ir|ir64|ir-\\w+'
     + '|region|region-module|region-switch\\w*)\\.js)'
     + '|core/src/layers/graphics/(?:d3d8/render|remote/plays-d3d|d3d10/(?:render|geometry'
-    + '|linked-passes|draw-records|pipeline-description|pipeline-key))\\.js)$');
+    + '|linked-passes|draw-records|pipeline-description|pipeline-key|pipeline\\.fixture))\\.js)$');
 
 /** Names and widths others go by too: no code of a decoder. */
 const KEPT = new Set(['cork/src/decode/flag-bits.js', 'cork/src/decode/mode.js']);

@@ -3,7 +3,7 @@
 Disabled. No runtime import, flag, COM dispatch or GPU calls. The engine is the sole
 writer of this place. The graphics thread can consume sealed records and immutable
 objects, never a device or resource table. The references are [device](../device.js),
-[pipeline](../pipeline.js), [states](../states.js), [state blocks](../stateblock.js),
+[pipeline](../pipeline.fixture.js), [states](../states.js), [state blocks](../stateblock.js),
 [queries](../queries.js), [validity](../validity.js), [bindings](../binding.js),
 [commands](../commands.js), [draw records](../draw-records.js) and
 [contexts](../../d3d11/context.js).
@@ -165,7 +165,7 @@ ID except CBs, which take `id first count` in constants. Whole windows are 0 and
 4096. Both values are multiples of 16, count at most 4096. All six stages apply
 output conflicts both when reading a target and when binding it. Mips and array
 slices must overlap. Volumes compare mips only. DSV read-only depth and stencil
-flags are independent. SO and UAV aliases remain bound as in pipeline.js and
+flags are independent. SO and UAV aliases remain bound as in pipeline.fixture.js and
 draw/dispatch packets flag simultaneous accesses for the consumer.
 
 | k | Coverage and rows |
@@ -381,7 +381,7 @@ changing either owner. Start at step zero for each zero-based packet. Stop at 5.
 Only with W6, for a deferred UAV setter also use the context ID as batch and all ones
 as index immediately after recording, before the next context call. This borrows
 the last journal payload for the initial count applied at recording time. Execute
-applies that count again, like pipeline.js. The ten output words are
+applies that count again, like pipeline.fixture.js. The ten output words are
 
 | Words | Meaning |
 | --- | --- |
@@ -673,7 +673,7 @@ The cursor after the first initial count will still report step zero instead of 
   Fixed journal exhaustion is a retry refusal. No JS allocation failure emulation,
   automatic splitting or unbounded growth. Nested validation checks all live lists
   when a nested edge is present. Planning may rescan long prefixes many times.
-- pipeline.js, slot-calls.js and stateblock.js still need guest scatter into separate
+- pipeline.fixture.js, slot-calls.js and stateblock.js still need guest scatter into separate
   optional arrays, divergence reporting and forwarding of SO bind records on Apply. Existing
   state-only callers do not schedule SO. D3D10 weak lifetimes and D3D11 internal
   holds are separate from guest bridge counts.
