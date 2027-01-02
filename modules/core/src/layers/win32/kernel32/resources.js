@@ -22,6 +22,7 @@
 
 /** Codes this surface reports. */
 import { forwarded, pointerArg, wholeAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
@@ -47,6 +48,7 @@ const address = (args, index)=>args.high ? pointerArg(args, index) : wholeAddres
 
 /**
  * @typedef {Object} ResourceHost
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(instance: number, type: number | string, name: number | string,
@@ -72,6 +74,7 @@ const address = (args, index)=>args.high ? pointerArg(args, index) : wholeAddres
  * @param {ResourceHost} host
  */
 export function createResourceFunctions(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     /**
      * A resource type or name argument. Below 64 KiB it is an integer; above,
@@ -215,7 +218,7 @@ export function createResourceFunctions(host){
                         forwarded(args, 2), languages[at++], forwarded(args, 4, true)]), thread);
                 if (typeof answer !== 'number')
                 {
-                    return answer.then(resume);
+                    return andThen(answer, resume);
                 }
                 if ((answer | 0) === 0)
                 {
@@ -289,7 +292,7 @@ export function createResourceFunctions(host){
                 if (typeof answer !== 'number')
                 {
                     const done = pointer ? answer.finally(()=>host.free?.(pointer)) : answer;
-                    return done.then(resume);
+                    return andThen(done, resume);
                 }
                 if (pointer)
                 {

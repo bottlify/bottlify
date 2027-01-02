@@ -29,7 +29,6 @@
  */
 
 import { messageAddress } from '../common/pointers.js';
-import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_PRINTCLIENT,
     WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_CHAR, WM_LBUTTONDOWN, WM_CREATE,
@@ -49,6 +48,7 @@ import {
     MCSC_BACKGROUND, MCSC_TRAILINGTEXT, daysIn, isTimeOfDay, compareTimes, withWeekday,
     noTime, takeRange, calendarNames, localNow,
 } from './monthcal.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const DATETIMEPICK_CLASS = 'SysDateTimePick32';
@@ -281,6 +281,7 @@ export const DATETIME_STRUCTURES = new Map([[DTM_SETSYSTEMTIME, SYSTEMTIME],
  *     thread?: unknown) => number | Promise<number>}
  */
 export function createDateTimePickProcedure(host, tk, sources = {}){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put, getTime, putTime, getPeriod, putPeriod, amendPeriod } = fieldsIn(guest);
     const [HEADER, CHANGE, CHOSEN, STYLES] = [NMHDR, NMDATETIMECHANGE, NMSELCHANGE, STYLESTRUCT]

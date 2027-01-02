@@ -55,6 +55,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { foldName } from '../../../system/text.js';
 import { dueAfter } from '../../../system/guest-time.js';
+import { afterWait, asCaller } from '../after-wait.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -249,6 +250,8 @@ const DEVICE_CONTROLS = new Map([
  * What a process gives the pipes to finish its operations with.
  *
  * @typedef {Object} PipeHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'give' | 'memory'>} run
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
  *     laid out wider (`overlappedLayout`); absent, 4.
@@ -661,6 +664,7 @@ function firstListener(pipe){
 
 /** @param {PipeHost} host */
 export function createNamedPipes(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     const layout = overlappedLayout(host.pointerSize);
     const { kernel } = host;
@@ -2479,8 +2483,7 @@ export function createNamedPipes(host){
             host.setLastErrorFor(thread, toDosError(answer.status));
             return 0;
         };
-        return later ? /** @type {Promise<AcrossAnswer>} */ (got).then(answered)
-            : answered(now);
+        return andThen(got, answered);
     };
 
     /**
@@ -2869,6 +2872,8 @@ export function createNamedPipes(host){
                 return fail(ERROR_INVALID_FUNCTION);
             }
             const thread = host.currentThread();
+            // Its waits and its transaction are its caller's too, whoever runs by then.
+            const as = asCaller(host);
             /** @param {string} api @param {number[]} values */
             const step = async(api, values)=>(await call(api, values, thread)) >>> 0;
             const openPipe = ()=>step(wide ? 'CreateFileW' : 'CreateFileA', [name,
@@ -2880,8 +2885,9 @@ export function createNamedPipes(host){
                 // already waits on this call, and only a call's own thread
                 // in flight may be parked.
                 if (await step('GetLastError', []) !== ERROR_PIPE_BUSY
-                    || await settled(tell=>/** @type {number | typeof WAITING} */ (
-                        waitForInstance(name, timeout, wide, tell))) === 0)
+                    // cold: after a wait
+                    || await settled(tell=>as(()=>/** @type {number | typeof WAITING} */ (
+                        waitForInstance(name, timeout, wide, tell)))) === 0)
                 {
                     return 0;
                 }
@@ -2898,8 +2904,9 @@ export function createNamedPipes(host){
             }
             const ok = mode !== 0
                 && await step('SetNamedPipeHandleState', [handle, mode, 0, 0]) !== 0
-                && await settled(tell=>transact(
-                    [handle, input, inputSize, output, outputSize, count, 0], tell)) !== 0;
+                // cold: after a wait
+                && await settled(tell=>as(()=>transact(
+                    [handle, input, inputSize, output, outputSize, count, 0], tell))) !== 0;
             const error = ok ? 0 : await step('GetLastError', []);
             if (mode !== 0)
             {
@@ -3021,7 +3028,7 @@ export function createNamedPipes(host){
                 : toDosError(status));
             return status === STATUS.SUCCESS ? 1 : 0;
         };
-        const later = /** @type {Promise<AcrossAnswer>} */ (got).then(answered);
+        const later = andThen(got, answered);
         if (!tell)
         {
             return later;
