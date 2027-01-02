@@ -500,7 +500,8 @@ export function createRustRoot(given, module, createDevice, local){
                 catch (e){
                     top.value = state;
                     abort(e);
-                    made = pagedAt < 0 ? wasm.played() : length;
+                    // None was begun where it says 0: the run is given up, not begun again.
+                    made = pagedAt < 0 && wasm.played() || length;
                 }
                 address += made*4;
                 length -= made;
