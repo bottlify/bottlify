@@ -23,10 +23,10 @@ const MUTEX: u32 = 2;
 /// its are in queues (0: it waits for nothing), where they begin, which of them was handed it, and
 /// its links in the list of the woken.
 const FLAGS: u32 = 0;
-const ALL: u32 = 1;
+pub const ALL: u32 = 1;
 const WAITS: u32 = 2;
 pub const LINKS: u32 = 3;
-const TAKEN: u32 = 4;
+pub const TAKEN: u32 = 4;
 pub const WOKEN: u32 = 5;
 const IS_SUSPENDED: u32 = 2;
 /// And of a row by which an executor puts its thread to sleep itself (`sleeps.rs`): how that
@@ -44,7 +44,9 @@ pub const ENDED: u32 = 5;
 pub const OBJECT: u32 = 0;
 const THREAD: u32 = 1;
 const NEAR: u32 = 2;
-const LINK: u32 = 4;
+pub const LINK: u32 = 4;
+/// As many as a row has room for.
+pub const LINKS_INSIDE: u32 = 5;
 
 const SIGNALLED: u32 = 1;
 const MANUAL: u32 = 2;
@@ -209,7 +211,7 @@ unsafe fn look_again(woken: u32, thread: u32) -> u32 {
 
 /// Which of the `count` it waits for it could be handed now, the first for all of them; `count`
 /// for none.
-unsafe fn ready_at(thread: u32, count: u32) -> u32 {
+pub unsafe fn ready_at(thread: u32, count: u32) -> u32 {
     if get(thread + ALL) == 0 {
         first_ready(thread, count)
     } else if all_ready(thread, count) {

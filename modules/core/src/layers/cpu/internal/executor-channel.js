@@ -24,17 +24,18 @@ import { doorbellBytes } from '@bottlify/cellar';
  * plays, one more than its number, while not its own (the kernel trades them), else zero.
  * `EMITTED`: the ms its translator emitted here, by which a pool lends it a worker. `GIVEN`: when
  * the process gave it the slice (`stampUs`). `SLEEPER`: the row by which its thread sleeps here
- * (`sleeps.rs`), 0 for none, `ASLEEP` whether it does, `SLEPT` the us it did, by the `CLOCK`.
+ * (`sleeps.rs`), 0 for none, on the `SET`; `ASLEEP`: it does, `SLEPT` us, by the `CLOCK`.
  */
 /* `THREAD`, the place of the thread it runs, begins the record of a call it answers by itself
  * (`kernel/internal/sched-rust/calls.rs`): its trap, the answer, and the arguments, two words each. */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
     GIVEN: 5, INTERPRETED: 6, MODULES: 7, TRANSLATED: 8, EXITS: 9,
-    THREAD: 10, TRAP: 11, ANSWER: 12, ARGUMENTS: 14, SLEEPER: 20, ASLEEP: 21, SLEPT: 22,
-    CLOCK: 23 });
-/** As many arguments as a call answered so has. */
-export const MOST_ARGUMENTS = 3;
-export const STATE_WORDS = 24;
+    THREAD: 10, TRAP: 11, ANSWER: 12, ARGUMENTS: 14, SLEEPER: 22, SET: 23, ASLEEP: 28,
+    SLEPT: 29, CLOCK: 30 });
+/** As many arguments as a call answered so has, and handles a set it sleeps on (`calls.rs`). */
+export const MOST_ARGUMENTS = 4;
+export const MOST_OF_SET = 5;
+export const STATE_WORDS = 31;
 
 /**
  * The words that say what an executor's own interpreters and translator did since it opened, each
