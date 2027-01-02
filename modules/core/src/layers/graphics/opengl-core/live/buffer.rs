@@ -199,6 +199,7 @@ pub(crate) unsafe fn release_objects(table: &mut BufferObjects) {
 
 #[no_mangle]
 pub unsafe extern "C" fn release_buffers(e: &mut Encoder) {
+    e.pipelines.close();
     // release_textures may already have released the group's table.
     if e.shared.is_null() {
         release_objects(&mut e.local);
@@ -1397,6 +1398,7 @@ pub unsafe extern "C" fn gen_feedback(s: &mut State, count: i32, out: *mut u32, 
         }
     }
     if found < count as usize {
+        glsl::refuse("transform feedback objects past 4095 at once");
         fail(s, 0x505);
         return false;
     }

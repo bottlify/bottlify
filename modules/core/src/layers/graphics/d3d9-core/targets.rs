@@ -40,9 +40,52 @@ pub struct Bindings {
     // What the fixed stages' pixels are shaded by (`combiner::number`), 0 for none.
     pub shape: u32,
 }
+// D3DFMT_D16.
+const D16: u32 = 80;
+// A number the adapter holds without an object.
+const MOST_STEPS: i32 = (1 << 30) - 1;
+pub const KEPT_WORDS: usize = 14;
 // Of a sampler's word: a level bias (`sampler`).
 pub const BIASED: u32 = 1 << 30;
 impl Bindings {
+    // What of a draw's state its pipeline is kept by, in the order of `KEPT` (adapter.mjs): zero
+    // where the rest leaves a word without effect, so that it makes no pipeline of its own.
+    pub fn pipeline(&self, key: u32, stride: u32) -> [u32; KEPT_WORDS] {
+        let when = |on: bool, word: u32| if on { word } else { 0 };
+        // -0 is 0.
+        let float = |word: u32| when(key & 2 != 0 && word << 1 != 0, word);
+        let (blends, on) = (key & 0xff0000 != 0, self.stencil_on != 0);
+        let tested = self.alpha_test != 0 && self.alpha_func != 8;
+        [
+            key,
+            stride,
+            when(on, self.stencil),
+            when(on, self.stencil_read),
+            when(on, self.stencil_write),
+            when(on, if self.ccw & 65536 != 0 { self.ccw } else { self.stencil }),
+            float(self.slope),
+            self.bias_steps(key) as u32,
+            when(blends && self.alpha_blend & 65536 != 0, self.alpha_blend),
+            when(self.colors[1..] != [0; 3], self.masks),
+            if blends { self.blend_op } else { 1 },
+            tested as u32,
+            self.shape,
+            // Whether the device clamps a bias: the adapter says.
+            0,
+        ]
+    }
+    // A depth bias in whole steps of the format, less than one being one, or each number is a
+    // pipeline. In the pipeline, never by the shader: one that writes depth is tested late.
+    fn bias_steps(&self, key: u32) -> i32 {
+        let bias = f32::from_bits(self.bias) as f64;
+        if key & 2 == 0 || bias == 0. || bias.is_nan() {
+            return 0;
+        }
+        let short = color(self.depth, false).is_ok_and(|(_, format)| format == DEPTH | D16);
+        let all = if short { 65536. } else { 16777216. };
+        let steps = ((bias.abs() * all + 0.5) as i32).clamp(1, MOST_STEPS);
+        if bias < 0. { -steps } else { steps }
+    }
     // Whether the pixel shader may read a texture with a bias to its level.
     pub fn biased(&self) -> bool {
         self.samplers[..16].iter().any(|s| s & BIASED != 0)

@@ -10,7 +10,7 @@ use super::*;
 
 pub const EYE: usize = 262144 + 1024;
 const WIDE: usize = EYE + 128;
-const _: () = assert!(WIDE + 512 <= assembly::FOG_INPUT);
+const _: () = assert!(WIDE + 512 <= assembly::WORDS_END);
 const MODE: usize = GENERATED + 1; // three bit planes, one bit per coordinate
 
 pub fn transform_plane(m: [f64; 16], v: [f64; 4]) -> [f64; 4] {
@@ -167,7 +167,7 @@ pub extern "C" fn get_tex_gen(s: &mut State, id: u32, key: u32) -> usize {
 pub const CLIP: usize = WIDE + 512;
 const EQUATIONS: usize = CLIP + 24;
 pub const MASK: usize = EQUATIONS + 48;
-const _: () = assert!(MASK < assembly::FOG_INPUT);
+const _: () = assert!(MASK < assembly::WORDS_END);
 pub fn clip(s: &mut State, p: &[u32]) -> bool {
     if p.len() != 9 {
         return false;

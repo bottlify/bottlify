@@ -1219,6 +1219,7 @@ export function createGraphicsModule(){
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory, placedRun: services.placedRun,
                     unpinRun: services.unpinRun, ringMemory: services.ringMemory,
+                    outsideFrames: services.outsideFrames,
                     screen: ()=>services.screen,
                     // A device queues the frame itself. A headless build
                     // draws on the processor and presents guest pixels.
@@ -2265,7 +2266,7 @@ export function createGraphicsModule(){
                 opengl: guarded('opengl', ()=>state.seam.opengl),
 
                 /**
-                 * The Direct3D 8 and 9 and OpenGL command rings played where they hold
+                 * The command rings of Direct3D 8 to 11 and OpenGL played where they hold
                  * `RING_DRAIN_BYTES` or more: called between the engine's turns.
                  */
                 drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),

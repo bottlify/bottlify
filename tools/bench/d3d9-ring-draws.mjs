@@ -21,7 +21,7 @@
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--put-out]
  *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]
  *       [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>] [--rust] [--asks]
- *       [--whole] [--one-by-one]
+ *       [--decals] [--whole] [--one-by-one]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
@@ -120,6 +120,8 @@ const floor = args.includes('--floor');
 const rust = args.includes('--rust');
 const { rustTwin } = rust ? await import(inGraphics('d3d9-core/live/twin.fixture.mjs'))
     : { rustTwin: null };
+/** Every third draw has a depth bias, half of those a slope too, as what lies on a wall has. */
+const decals = args.includes('--decals');
 const asks = args.includes('--asks');
 /** The engine plays every record of the ring itself, none taken by the walk in Rust. */
 const whole = args.includes('--whole');
@@ -599,6 +601,11 @@ async function run(profiler = null, capture = null, kept = null){
         record('SetRenderState', D3DRS.ZWRITEENABLE, d % 11 ? 1 : 0);
         record('SetRenderState', D3DRS.CULLMODE, d % 2 ? D3DCULL.CCW : D3DCULL.NONE);
         record('SetRenderState', D3DRS.ZFUNC, D3DCMP.LESSEQUAL);
+        if (decals)
+        {
+            record('SetRenderState', D3DRS.DEPTHBIAS, floatBits(d % 3 === 2 ? -0.0001 : 0));
+            record('SetRenderState', D3DRS.SLOPESCALEDEPTHBIAS, floatBits(d % 6 === 2 ? -1.1 : 0));
+        }
         record('SetSamplerState', 0, D3DSAMP.MAGFILTER, D3DTEXF.LINEAR);
         record('SetSamplerState', 0, D3DSAMP.MINFILTER, d % 2 ? D3DTEXF.LINEAR : D3DTEXF.POINT);
         record('SetSamplerState', 0, D3DSAMP.ADDRESSU, D3DTADDRESS.WRAP);

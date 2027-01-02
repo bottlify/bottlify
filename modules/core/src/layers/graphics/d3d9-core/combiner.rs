@@ -72,16 +72,19 @@ const SLOTS: usize = 1024;
 struct Shapes {
     held: [(u32, Shape); SLOTS],
     count: usize,
-    first: u32,
+    // One less than the number of the first.
+    before: u32,
 }
-static mut SHAPES: Shapes = Shapes { held: [(0, Shape::NONE); SLOTS], count: 0, first: 1 };
+// Nothing but zeros, or the whole table is written out in the module's file.
+const FREE: (u32, Shape) = (0, Shape { alpha_func: 0, ..Shape::NONE });
+static mut SHAPES: Shapes = Shapes { held: [FREE; SLOTS], count: 0, before: 0 };
 
 pub unsafe fn number(shape: &Shape) -> u32 {
     let all = &mut *addr_of_mut!(SHAPES);
     if all.count == SLOTS * 3 / 4 {
-        all.held.fill((0, Shape::NONE));
+        all.held.fill(FREE);
         all.count = 0;
-        all.first += SLOTS as u32;
+        all.before += SLOTS as u32;
     }
     let mut at = shape.hash() % SLOTS;
     while all.held[at].0 != 0 {
@@ -91,11 +94,12 @@ pub unsafe fn number(shape: &Shape) -> u32 {
         at = (at + 1) % SLOTS;
     }
     all.count += 1;
-    all.held[at] = (all.first + at as u32, *shape);
-    all.first + at as u32
+    let number = all.before + 1 + at as u32;
+    all.held[at] = (number, *shape);
+    number
 }
 pub unsafe fn live(number: u32) -> bool {
-    number >= (*addr_of!(SHAPES)).first
+    number > (*addr_of!(SHAPES)).before
 }
 
 fn argument(t: &mut Text, name: char, bits: u32, read: u32) -> fmt::Result {

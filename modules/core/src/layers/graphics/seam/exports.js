@@ -114,6 +114,7 @@ export function createGraphicsLibraries(deps){
          * @param {number} least
          */
         drainRings: least=>(parts.direct3d.made()?.drainRings(least) ?? 0)
+            + (parts.direct3d10.made()?.drainRings(least) ?? 0)
             + (parts.opengl.made()?.drainRings(least) ?? 0),
 
         diagnostics(){
