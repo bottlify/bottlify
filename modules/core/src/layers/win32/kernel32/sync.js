@@ -38,7 +38,8 @@ import { COMPILED } from './inguest.calls.js';
  * trap: the means to register the traps it falls back to.
  *
  * @typedef {Object} GuestBuilder
- * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: Function }) => number}
+ * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: Function,
+ *     posted?: import('../../bridge/internal/dispatch.js').HostFunction['posted'] }) => number}
  *     register
  */
 

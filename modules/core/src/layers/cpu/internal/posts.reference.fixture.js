@@ -10,8 +10,9 @@
  */
 
 import { wordsAt } from '../../../system/placed-words.js';
+import { ENTRY } from './posts.js';
 
-const [TAIL, HEAD, OUT, ENTRY, ENTRIES, WIDTH] = [0, 1, 2, 36, 256, 4];
+const [TAIL, HEAD, OUT, ENTRIES, WIDTH] = [0, 1, 2, 256, 4];
 
 /**
  * @param {import('../../../system/placed-words.js').PlacedWords} placed

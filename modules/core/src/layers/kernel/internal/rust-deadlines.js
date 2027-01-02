@@ -21,7 +21,8 @@ const SCHEDULED = 0xfffffffd;
 /**
  * @param {import('../../../system/slot-rows.js').Run} run
  * @param {number} [capacity]  how many ids there is room for at first
- * @returns {import('../../../system/deadlines.js').Deadlines & { dispose: () => void }}
+ * @returns {import('../../../system/deadlines.js').Deadlines & { dispose: () => void,
+ *     place: () => number }}
  */
 export function createRustDeadlines(run, capacity = 8){
     const { memory } = run;
@@ -64,6 +65,8 @@ export function createRustDeadlines(run, capacity = 8){
     const has = id=>id >= 0 && id < room && words[DUES + room * 5 + id] < SCHEDULED;
     let visiting = false;
     return {
+        /** Where they lie, by word, till there is room for more. */
+        place: ()=>of,
         claim(){
             const id = kernel.due_claim(of);
             if (id >= 0)
