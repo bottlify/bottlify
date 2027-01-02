@@ -29,6 +29,9 @@ knows.
   did not ask for goes, as what is made of it is memory of the GPU's process.
 - **When**: from the device's opening, one at a time by `createRenderPipelineAsync` in the order the
   last run came to them, the next a frame after the last is done. A draw that needs one not ready yet makes it as today and waits for nothing else.
+- **Modules**: one of a text the last run kept is built only where a pipeline is made of it after
+  all: the renderer has to name a module to ask for a pipeline that is ready, and a battle's second
+  run built each of its 189 modules twice for that. A new text's is built as it is asked for.
 - **Cost a frame**: nothing. The wrapper is in the way of a pipeline's making alone.
 - **Failure**: one the device refuses is dropped from the file, inside an error scope: no loss said.
 
