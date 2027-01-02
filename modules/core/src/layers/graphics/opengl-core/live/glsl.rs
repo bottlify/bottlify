@@ -40,7 +40,7 @@ pub use capture::{capture, write as write_capture, NUMBERS, SCRATCH};
 pub use geometry::{accepts, fields, made, made_by_tessellator, order, routes, spread, through, vertex_fields, write_fixed};
 pub use kept::{bind_kept, kept, ready_kept, words, Kept, MOST};
 pub use reflection::glsl_choose_subroutines;
-pub use uniforms::{command, fill, glsl_write, lead, lose, refuse, Layout, WRITTEN};
+pub use uniforms::{command, fill, glsl_write, lead, lose, refuse, state, Derived, Layout, WRITTEN};
 
 const TABLE: usize = 5845;
 pub const CURRENT: usize = 5846;
@@ -369,7 +369,7 @@ pub unsafe extern "C" fn glsl_is(s: &mut State, id: u32, program: bool) -> bool 
 
 #[no_mangle]
 pub unsafe extern "C" fn glsl_delete(s: &mut State, id: u32, kind: u32) {
-    if id == 0 {
+    if !enter(s) || id == 0 {
         return;
     }
     if let Some(one) = lookup(s, id, kind) {
