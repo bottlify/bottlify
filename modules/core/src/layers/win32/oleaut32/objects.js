@@ -435,7 +435,18 @@ function writeElemDesc(block, at, type, flags){
  */
 
 /**
- * @typedef {Object} TypeLibraryObjects
+ * @typedef {Object} Dispatch
+ * @property {(library: TypeLibrary, type: TypeInfoDescription) => number} openTypeInfo
+ * @property {(library: TypeLibrary, type: TypeInfoDescription, names: number,
+ *     count: number, out: number) => number} getIDsOfNames
+ * @property {(library: TypeLibrary, type: TypeInfoDescription, instance: number,
+ *     member: number, flags: number, params: number, result: number, exception: number,
+ *     argError: number) => number | Promise<number>} invoke
+ */
+
+/**
+ * @typedef {Dispatch & LibraryFiles} TypeLibraryObjects
+ * @typedef {Object} LibraryFiles
  * @property {(library: TypeLibrary, path: string) => number} open
  *           Publishes a library and answers with its ITypeLib pointer, or 0.
  * @property {(pointer: number) => LoadedLibrary | null} libraryAt
@@ -868,6 +879,17 @@ export function createTypeLibraryObjects(host){
         ? recordLayout(owner.library, description, P).offsets[index]
         : description.variables[index].offset);
 
+    /** @type {TypeLibraryObjects['invoke']} */
+    const invoke = (library, type, instance, memid, flags, params, result, excepInfo, argErr)=>{
+        if (instance === 0 || params === 0)
+        {
+            return E_INVALIDARG;
+        }
+        const fn = invoker.find(inheritedFunctionsOf(library, type), memid | 0, flags & 0xffff);
+        return fn ? invoker.invoke(library, type, fn, instance, flags & 0xffff,
+            params, result, excepInfo, argErr) : DISP_E_MEMBERNOTFOUND;
+    };
+
     /** @type {readonly import('../../bridge/com-seam.js').ComMethodDescription[]} */
     const TYPEINFO_METHODS = Object.freeze([
         ...IUNKNOWN_METHODS,
@@ -1119,25 +1141,10 @@ export function createTypeLibraryObjects(host){
         { sig: 'HRESULT Invoke(PVOID pvInstance, MEMBERID memid, WORD wFlags, '
               + 'DISPPARAMS *pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, '
               + 'UINT *puArgErr)',
-        name: 'Invoke', invoke: (object, [instance, memid, flags, params, result, excepInfo,
-            argErr])=>
-        {
-            /** @type {TypeInfoState} */
-            const state = object.state;
-            const type = state.description;
-            if (instance === 0 || params === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const fn = invoker.find(inheritedFunctionsOf(state.owner.library, type),
-                memid | 0, flags & 0xffff);
-            if (!fn)
-            {
-                return DISP_E_MEMBERNOTFOUND;
-            }
-            return invoker.invoke(state.owner.library, type, fn, instance,
-                flags & 0xffff, params, result, excepInfo, argErr);
-        } },
+        name: 'Invoke',
+        invoke: (object, [instance, memid, flags, params, result, excepInfo, argErr])=>
+            invoke(object.state.owner.library, object.state.description, instance,
+                memid, flags, params, result, excepInfo, argErr) },
         { sig: 'HRESULT GetDocumentation(INT index, BSTR *pBstrName, BSTR *pBstrDocString, DWORD '
                 + '*pdwHelpContext, BSTR *pBstrHelpFile)',
         name: 'GetDocumentation',
@@ -1282,22 +1289,39 @@ export function createTypeLibraryObjects(host){
             } },
     ]);
 
+    /** @param {TypeLibrary} library @param {string} path */
+    const open = (library, path)=>{
+        /** @type {LibraryState} */
+        const state = {
+            library, path, pointer: 0, typeInfos: new Map(),
+            object: /** @type {ComAdapter} */ (/** @type {unknown} */ (null)),
+        };
+        state.object = adapter(state, TYPELIB_METHODS, IID_ITYPELIB, ()=>{
+            byPointer.delete(state.pointer);
+        });
+        state.pointer = host.publish(state.object, IID_ITYPELIB);
+        if (state.pointer !== 0)
+        {
+            byPointer.set(state.pointer, state);
+        }
+        return state;
+    };
+
     return {
-        open(library, path){
-            /** @type {LibraryState} */
-            const state = {
-                library, path, pointer: 0, typeInfos: new Map(),
-                object: /** @type {ComAdapter} */ (/** @type {unknown} */ (null)),
-            };
-            state.object = adapter(state, TYPELIB_METHODS, IID_ITYPELIB, ()=>{
-                byPointer.delete(state.pointer);
-            });
-            state.pointer = host.publish(state.object, IID_ITYPELIB);
-            if (state.pointer !== 0)
+        open: (library, path)=>open(library, path).pointer,
+        getIDsOfNames,
+        invoke,
+        openTypeInfo(library, type){
+            const owner = open(library, '');
+            try
             {
-                byPointer.set(state.pointer, state);
+                return owner.pointer ? typeInfoFor(owner, type.hreftype, type) : 0;
             }
-            return state.pointer;
+            finally
+            {
+                // A published ITypeInfo now holds its own reference to the library.
+                owner.object.release();
+            }
         },
         libraryAt: pointer=>byPointer.get(wholeAddress(pointer)) ?? null,
         typeInfoAt(pointer){

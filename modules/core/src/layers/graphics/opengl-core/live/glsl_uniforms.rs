@@ -106,7 +106,7 @@ impl Executable {
         true
     }
 
-    fn laid(&self) -> Result<Layout, String> {
+    pub(super) fn laid(&self) -> Result<Layout, String> {
         let mut layout = Layout {
             stages: Default::default(),
             blocks: Vec::new(),

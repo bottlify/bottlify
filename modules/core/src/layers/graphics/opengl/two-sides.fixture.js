@@ -24,6 +24,7 @@ import { createGpuRenderer } from './gpu.js';
 import { glRun } from './run.fixture.js';
 import { rustPlayer } from '../opengl-core/live/bridge.mjs';
 import { createDevice } from '../opengl-core/live/device.mjs';
+import { namesHeld } from '../opengl-core/live/named-text.fixture.js';
 import { MODELS, coreOf, modelRoot, roomOf } from '../opengl-core/live/model.fixture.js';
 
 export const HDC = 0x900d;
@@ -63,17 +64,21 @@ const heldIn = held=>{
  * One side: OPENGL32 over a memory of its own, `remote` with its calls played across rings.
  *
  * @param {boolean} remote
- * @param {{ tebs?: boolean, told?: boolean, room?: { most: number } }} [how]  whether threads
+ * @param {{ tebs?: boolean, told?: boolean, room?: { most: number },
+ *     onDevice?: (gpu: any) => void }} [how]  whether threads
  *     have TEBs, and contexts so command rings; whether the device keeps what it is told
- *     (`gpu.calls`); the player's room, where that is Rust (`roomOf`)
+ *     (`gpu.calls`); the player's room, where that is Rust (`roomOf`); what is done to the device
+ *     before anything is asked of it
  */
-export async function side(remote, { tebs = false, told: logged = false, room } = {}){
+export async function side(remote, { tebs = false, told: logged = false, room, onDevice } = {}){
     // The rings of contexts need more than the rest.
     const ramBytes = tebs ? 0x400000 : 0x80000;
     const shared = await sharedGuest({ ramBytes });
     const gpu = createFakeDevice({ quiet: !logged, occlusionSamples: ()=>7 });
     Object.assign(gpu.device, { queue: gpu.queue,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
+    const named = namesHeld(gpu.device);
+    onDevice?.(gpu);
     const backend = createBackend({ scratches: testScratch, device: gpu.device,
         queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {string[]} */
@@ -136,8 +141,9 @@ export async function side(remote, { tebs = false, told: logged = false, room } 
             const reading = { ...services, occlusionCounted: ()=>receiver?.counted(),
                 borrower: /** @type {any} */ (shared).borrower, writeBack: shared.raw.setBytes };
             // In Rust as a program has it, or in JavaScript, which the tests alone do.
-            const played = MODELS === 'both' ? rustPlayer({ ...reading, run: roomOf(room),
-                gpuDevice: gpu.device }, coreOf(), createDevice) : playedOpengl(factory, reading);
+            const played = MODELS === 'both' ? rustPlayer({ ...reading, translator: 'build',
+                run: roomOf(room), gpuDevice: gpu.device }, coreOf(), createDevice)
+                : playedOpengl(factory, reading);
             receiver = createReceiver({ played: /** @type {any} */ (played), rings });
             const sender = createSender({ rings, lending: shared.lent });
             sends = sender.flush;
@@ -201,7 +207,10 @@ export async function side(remote, { tebs = false, told: logged = false, room } 
                 }
             }
         },
-        end: ()=>ends.forEach(end=>end()),
+        end: ()=>{
+            named.held();
+            ends.forEach(end=>end());
+        },
     };
 }
 

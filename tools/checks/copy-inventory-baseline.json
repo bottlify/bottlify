@@ -593,6 +593,9 @@
   "src/layers/graphics/webgpu/internal/word-table.js": {
    "block copied (.slice)": 1
   },
+  "src/layers/graphics/webgpu/late-pipelines.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/input/dinput/devices.js": {
    "block into block (.set)": 2
   },
@@ -1862,7 +1865,6 @@
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/quartz/colorspace.js": {
-   "block into block (.set)": 1,
    "guest -> unverified destination": 1,
    "host -> guest (writeMemory)": 1
   },
@@ -1872,10 +1874,10 @@
   },
   "src/layers/win32/quartz/filter.js": {
    "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 5
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/quartz/graph.js": {
-   "guest -> host, string": 4,
+   "guest -> host, string": 3,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/quartz/mapper.js": {
@@ -1893,10 +1895,6 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/quartz/transforms.js": {
-   "block copied (.slice)": 4,
-   "block into block (.set)": 2,
-   "guest -> host (readMemory)": 1,
-   "guest read use": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/riched/format-structures.js": {

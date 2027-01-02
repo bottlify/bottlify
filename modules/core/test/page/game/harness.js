@@ -1340,6 +1340,8 @@ export function scalars(layers){
     return layers.map(layer=>{
         /** @type {Record<string, string | number>} */
         const metrics = {};
+        /** @type {string[]} */
+        const left = [];
         for (const [name, value] of Object.entries(layer.metrics ?? {}))
         {
             if (typeof value === 'number' || typeof value === 'string')
@@ -1385,8 +1387,15 @@ export function scalars(layers){
                         || typeof held === 'string'))
                 {
                     metrics[name] = /** @type {any} */ (value);
+                    continue;
                 }
             }
+            // Named, or a counter grown too large reads as one nobody has.
+            value !== null && value !== undefined && typeof value !== 'boolean' && left.push(name);
+        }
+        if (left.length > 0)
+        {
+            metrics.leftOut = left.join(' ');
         }
         return { name: layer.name, status: layer.status, metrics };
     });
@@ -2154,7 +2163,8 @@ export function createHarness(canvas, how = {}){
             screen: request.screen ?? undefined,
             // The graphics layer's own configuration, whatever fields the run
             // names: a switch the layer defaults off is turned on per run here.
-            graphics: request.graphics ?? undefined,
+            graphics: request.pipelines ? { ...request.graphics,
+                pipelines: fromBase64(request.pipelines) } : request.graphics ?? undefined,
             // The bottle's graphics choice, as the launcher passes it.
             graphicsApi: request.graphicsApi ?? undefined,
             // Peeks every pointer argument on every call, which the launcher
@@ -2610,6 +2620,10 @@ export function createHarness(canvas, how = {}){
         // What the graphics worker answers across its link, or why it did not: a readout
         // refused there (a record its link cannot carry) is said, not the report lost.
         const played = graphicsWorker ? await app.debug.devices().catch(notAnswered) : null;
+        // The list for another's first run, for the tool to put beside the bottle.
+        const listed = graphicsWorker && request.keepPipelines
+            ? await app.debug.pipelines().catch(notAnswered) : null;
+        result.pipelines = listed instanceof Uint8Array ? toBase64(listed) : null;
         result.graphics = {
             created: graphics.created ?? [],
             // count:bytes:hash of every compressed block handed to OpenGL.

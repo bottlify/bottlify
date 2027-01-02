@@ -30,6 +30,12 @@ the executor waiting for answers and the process busy answering are one cost see
 sides. A slow frame is one thread working and the others waiting for it; find which. No
 restart with fewer cores is needed to see it.
 
+What froze is in the report after the run: `slowFrames` of the `log` layer's metrics has the 16
+longest frames, each with the second it began at, the program's share, and what was waited for:
+`main waited: event "#48" x1 ended by thread-3 261ms` is the thread that shows the frames, and
+`executors waited on` and `executors asleep in` are the calls of every thread on another executor.
+What they do not add up to is work, the program's or ours.
+
 `live.mjs modules` says of each executor how many wasm modules were made and let go by the half
 minute, and which regions it is in with the nanoseconds an instruction of each: one several times
 slower than the rest is code the engine has not compiled.

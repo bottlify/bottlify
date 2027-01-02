@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ArgumentKind, argumentPlan, readLongArguments, typedArguments } from './arguments.js';
+import { ArgumentKind, argumentPlan, longStackWords, readLongArguments, typedArguments,
+} from './arguments.js';
 import { halvesOf } from './long-machine.fixture.js';
 
 /*
@@ -289,7 +290,11 @@ function firstDifference(decode, plan, seed, cases){
         const is = { args: new Array(d.count).fill(0), high: new Array(d.count).fill(0) };
         oldDecode(d, m.cpu, m.memory, m.rsp, was.args, was.high);
         patched(d, was.args);
-        decode(plan(d.count, d), m.cpu, m.memory, m.rsp, is.args, is.high);
+        // Its stack read at once, as a crossing does, and a dword at a time in every other case.
+        const made = plan(d.count, d);
+        const words = Array.from({ length: longStackWords(made.kinds.length) },
+            (_, word)=>m.memory.readU32(m.rsp + word * 4) | 0);
+        decode(made, m.cpu, m.memory, m.rsp, is.args, is.high, n % 2 === 0 ? words : null);
         for (let i = 0; i < d.count; i++)
         {
             if (!Object.is(was.args[i], is.args[i]) || was.high[i] !== is.high[i])
@@ -336,9 +341,11 @@ async function mutant(from, to){
 }
 
 test('the gate fails a decode that reads an unsigned high dword as signed', async()=>{
-    const m = await mutant('upper = memory.readU32(stack + 4) >>> 0;',
-        'upper = memory.readU32(stack + 4) | 0;');
-    assert.notEqual(firstDifference(m.readLongArguments, m.argumentPlan, 1, 4000), null);
+    for (const read of ['memory.readU32(onStack + 4)', 'stack[at + 1]'])
+    {
+        const m = await mutant(`upper = ${read} >>> 0;`, `upper = ${read} | 0;`);
+        assert.notEqual(firstDifference(m.readLongArguments, m.argumentPlan, 1, 4000), null);
+    }
     const r = await mutant('upper = cpu.readRegHalf(REGISTERS[slot], true) >>> 0;',
         'upper = cpu.readRegHalf(REGISTERS[slot], true);');
     assert.notEqual(firstDifference(r.readLongArguments, r.argumentPlan, 1, 4000), null);

@@ -112,6 +112,14 @@ export function liveDumpOf(worker, control){
             return request({ captured: true });
         },
         /**
+         * The pipelines this run asked for, as `graphics.pipelines` of another machine's first
+         * run takes them: by hashes of the shaders' bytecode and what was drawn with them, and
+         * nothing of the program's. Null before there is a device.
+         *
+         * @returns {Promise<Uint8Array | null>}
+         */
+        pipelines: ()=>request({ pipelines: true }),
+        /**
          * The figures of every OpenGL renderer the graphics worker plays, its frames
          * written down (`dumpEvery`) among them, and the digests of the texels its
          * contexts were handed (`compressed`, `images`); nothing without a worker.

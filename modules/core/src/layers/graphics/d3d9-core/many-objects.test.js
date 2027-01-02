@@ -80,8 +80,8 @@ test('a run moves buffers and draws by them however often its records do', ()=>{
     for (const id of [1, 2])
     {
         probe.createVertexBuffer(id, 64, 520, 0, 0);
-        probe.addStorage(id, 4096, true);
-        probe.addStorage(id, 8192);
+        probe.storage(id, 4096, 3);
+        probe.storage(id, 8192);
     }
     // Each name is the next of a list beside the records, as a recorded run has it.
     /** @type {number[]} */

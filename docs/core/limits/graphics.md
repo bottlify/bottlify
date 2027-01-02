@@ -57,7 +57,7 @@
   `glGetTexImage`, `glGetTextureImage`, `glGetTextureSubImage` and `glGetnTexImage` are answered
   by the side that draws (the program's own thread, or the graphics worker), which reads such a
   level back from the device, the calling thread waiting as for `glReadPixels`; a sized level the
-  device holds converted (a depth, a 16-bit normalized or a decoded compressed format) is
+  device holds converted (a 16-bit normalized or a decoded compressed format) is
   answered from the bytes kept there, a loss said. `glGetCompressedTexImage`
   answers an S3TC level's blocks while they are held and refuses them (`GL_INVALID_OPERATION`, a
   loss said) once they were let go.
@@ -65,6 +65,8 @@
   `GL_COMPRESSED_RGBA` (which become DXT1 and DXT5), are compressed by the GPU where it takes BC;
   the blocks differ from any one Windows driver's. Such a level is no colour attachment
   (`GL_FRAMEBUFFER_UNSUPPORTED`).
+- OpenGL reads a depth back, the window's, a framebuffer's and an image's (`GL_DEPTH_COMPONENT`);
+  a stencil (`GL_STENCIL_INDEX`, `GL_DEPTH_STENCIL`) is not read, a loss said.
 - OpenGL keeps 8191 textures at once in a share group, of any names; one past them is
   `GL_OUT_OF_MEMORY` and said as a loss, as are 65535 renderbuffers and 4095 transform feedback
   objects. Objects of the other kinds are as many as the memory holds.
@@ -82,7 +84,7 @@
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the
   edge (decisions A244, A186); a combiner source naming another unit (`GL_TEXTUREn`) reads the
-  previous unit's result; `GL_COORD_REPLACE` is not done; a 3D texture enabled on the fixed pipeline
+  previous unit's result; `GL_COORD_REPLACE` is not done; a 3D texture, a rectangle or one of one dimension enabled on the fixed pipeline
   is not sampled (a loss); an image's border texels are sampled as part of the image; the sRGB
   luminance formats are sampled without their decode; the mipmaps generated of a compressed sized
   format are not made on the device; a texture sampled by a draw into a framebuffer it is attached

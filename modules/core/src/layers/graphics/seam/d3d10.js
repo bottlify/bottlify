@@ -34,6 +34,7 @@ import { checkedSpan } from '../../../system/byte-source.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { describe as describeSlots } from './vtables.js';
 import { compiledAt } from '../../../system/guest-code.js';
+import { isBoundGetter, markView, mayBind } from './d3d10-bound.js';
 import { createDeviceRing } from './d3d10-ring.js';
 import { createPresentedWindow } from './present-window.js';
 import { createDirect3D11Seam } from './d3d11.js';
@@ -48,7 +49,7 @@ import {
     D3D10_CPU_ACCESS, D3D10_LIMITS, D3D10_MAP, D3D10_MAP_FLAG_DO_NOT_WAIT,
     D3D10_RESOURCE_DIMENSION, D3D10_USAGE,
     DXGI_ERROR_INVALID_CALL, DXGI_ERROR_MORE_DATA, DXGI_ERROR_UNSUPPORTED, E_FAIL, E_INVALIDARG,
-    E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, IID, S_OK, formatPitch,
+    D3D10_QUERY, E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, IID, S_OK, formatPitch,
 } from '../d3d10/constants.js';
 import {
     DXGI_MODE_DESC, VIEW_UNION, readModeDesc, readSwapChainDesc, readSwapChainDesc1,
@@ -94,11 +95,20 @@ const DXGI_MWA_VALID = 7;
  * @param {Record<string, (target: any, args: number[]) => number | void | Promise<number>>}
  *     implemented
  * @param {Record<string, (builder: { trap: number }) => number>} [guests]
- * @param {(target: any, pointers: Iterable<number>) => void} [released]
+ * @param {((target: any, pointers: Iterable<number>) => void)[]} [released]
  */
 const describeAt = (id, slots, implemented, guests = {}, released = undefined)=>describeSlots(id,
     slots, /** @type {Record<string, (target: any, args: number[]) => number>} */ (implemented),
     guests, released);
+
+/** The getters of what is bound that both versions' contexts have with the same arguments. */
+const BOUND_GETTERS = Object.freeze(['VSGetConstantBuffers', 'PSGetConstantBuffers',
+    'GSGetConstantBuffers', 'VSGetShaderResources', 'PSGetShaderResources',
+    'GSGetShaderResources', 'VSGetSamplers', 'PSGetSamplers', 'GSGetSamplers',
+    'IAGetInputLayout', 'IAGetPrimitiveTopology', 'IAGetVertexBuffers',
+    'IAGetIndexBuffer', 'RSGetState', 'RSGetScissorRects', 'OMGetRenderTargets',
+    'OMGetBlendState', 'OMGetDepthStencilState']);
+const SHADER_GETTERS = Object.freeze(['VSGetShader', 'PSGetShader', 'GSGetShader']);
 
 /**
  * ID3D10Device's methods that run in the guest (`d3d10-inguest.js`): each
@@ -111,7 +121,8 @@ const RING_METHODS = Object.freeze(['UpdateSubresource', 'VSSetShader', 'PSSetSh
     'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer', 'OMSetRenderTargets',
     'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetViewports', 'RSSetScissorRects', 'Draw',
     'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-    'ClearDepthStencilView', 'CopyResource', 'CopySubresourceRegion']);
+    'ClearDepthStencilView', 'CopyResource', 'CopySubresourceRegion', ...BOUND_GETTERS,
+    ...SHADER_GETTERS, 'RSGetViewports']);
 
 /**
  * Direct3D 11's immediate context's methods that run in the guest, by the
@@ -125,12 +136,18 @@ export const CONTEXT_RING = Object.freeze({
         'PSSetSamplers', 'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer',
         'OMSetRenderTargets', 'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetScissorRects',
         'Draw', 'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-        'ClearDepthStencilView', 'UpdateSubresource', 'CopyResource', 'CopySubresourceRegion']
-        .map(name=>[name, name])),
+        'ClearDepthStencilView', 'UpdateSubresource', 'CopyResource', 'CopySubresourceRegion',
+        ...BOUND_GETTERS].map(name=>[name, name])),
     VSSetShader: 'ContextVSSetShader',
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',
     RSSetViewports: 'ContextRSSetViewports',
+    Begin: 'ContextBegin',
+    End: 'ContextEnd',
+    VSGetShader: 'ContextVSGetShader',
+    PSGetShader: 'ContextPSGetShader',
+    GSGetShader: 'ContextGSGetShader',
+    RSGetViewports: 'ContextRSGetViewports',
     Map: 'ContextMap',
     Unmap: 'ContextUnmap',
 });
@@ -903,6 +920,8 @@ const APART = new Set(['GetPrivateData', 'SetPrivateData', 'SetPrivateDataInterf
     'CheckCounter', 'CheckFeatureSupport']);
 const MADE = new RegExp('^Create(Buffer|Texture|\\w+View|\\w+Shader|InputLayout|\\w+State|Query'
     + '|Predicate|Counter|ClassLinkage)');
+/** A part of an effect or of a shader's reflection, found as either was made. */
+const PART_OF = /^Get\w+By(Index|Name|Semantic)$/;
 /** A pipeline of the context's own, which holds what the rings have bound. */
 const HELD_STATE = 'CreateDeviceContextState';
 
@@ -913,7 +932,8 @@ const HELD_STATE = 'CreateDeviceContextState';
  *
  * @param {string} name
  */
-export const apartFromRings = name=>APART.has(name) || (MADE.test(name) && name !== HELD_STATE);
+export const apartFromRings = name=>APART.has(name) || PART_OF.test(name)
+    || (MADE.test(name) && name !== HELD_STATE);
 
 /**
  * @param {Deps} deps
@@ -951,6 +971,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @type {Set<NonNullable<ReturnType<typeof createDeviceRing>>>}
      */
     const rings = new Set();
+    /** @param {NonNullable<ReturnType<typeof createDeviceRing>>} ring */
+    const outOfDate = ring=>ring.bound();
+    /** The object said to be gone last: each of its interfaces' descriptions says it. @type {any} */
+    let gone = null;
     const drains = { least: 0, played: 0 };
     /** @param {NonNullable<ReturnType<typeof createDeviceRing>>} ring */
     const drainOne = ring=>{
@@ -964,6 +988,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      */
     const syncRings = ()=>{
         let spent = 0;
+        gone = null;
         for (const ring of rings)
         {
             spent += ring.sync();
@@ -1010,11 +1035,16 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             }
             const held = playedFor.get(name) ?? { calls: 0, playedMs: 0 };
             playedFor.set(name, held);
+            const binds = mayBind(name);
+            const hands = isBoundGetter(name);
             /** @param {any} target @param {number[]} args */
             const made = (target, args)=>{
                 held.calls++;
                 held.playedMs += syncRings();
-                return method(target, args);
+                binds && rings.forEach(outOfDate);
+                const answer = method(target, args);
+                hands && noteBound(name, target, args);
+                return answer;
             };
             return [name, heldToSlots(name, made, detail=>divergence?.('Direct3D', detail))];
         })));
@@ -1028,7 +1058,29 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {(target: any, pointers: Iterable<number>) => void} [released]
      */
     const describe = (id, slots, implemented, guests, released)=>describeAt(id, slots,
-        synced(implemented), guests, released);
+        synced(implemented), guests, released ? [released, unbound] : [unbound]);
+    /** @param {any} target @param {Iterable<number>} pointers */
+    const unbound = (target, pointers)=>{
+        if (gone !== target)
+        {
+            gone = target;
+            // cold: once an object.
+            for (const ring of rings)
+            {
+                ring.forget(pointers);
+            }
+        }
+    };
+    /** What a getter handed out of a device's or an immediate context's bindings.
+     * @param {string} name @param {any} target @param {readonly number[]} args */
+    const noteBound = (name, target, args)=>{
+        const block = target?.guestState?.() ?? 0;
+        // cold: the guest's getter hands it out from then on.
+        for (const ring of rings)
+        {
+            ring.address() === block && ring.note(name, args);
+        }
+    };
     /** @param {(at: number) => Uint8Array} code */
     const placeCode = code=>{
         // Sized by a throwaway rendering: the bytes depend on where they land
@@ -1079,6 +1131,20 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             }
         }
     };
+    /**
+     * A query begun and ended in its device's ring, but for one that asks the time of the call.
+     *
+     * @param {any} device @param {any} query
+     */
+    const attachQuery = (device, query)=>{
+        const ring = ringOf(device);
+        const kind = query.desc.Query;
+        if (ring && kind !== D3D10_QUERY.TIMESTAMP && kind !== D3D10_QUERY.TIMESTAMP_DISJOINT)
+        {
+            query.guestState = ring.address;
+        }
+        return query;
+    };
     /** The buffers whose maps the guest makes. @type {WeakSet<object>} */
     const mappedInGuest = new WeakSet();
     /** @type {Record<string, number>} usage -> maps of buffers the guest does not map */
@@ -1108,6 +1174,14 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             .filter(([name])=>!traps.has(`Buffer.${name}`)).map(([name, routine])=>[name,
                 guestOf(routine)]))
         : {};
+    /** A query's begin and end, the same. */
+    /** @type {Record<string, (options: { trap: number }) => number>} */
+    const queryGuests = {};
+    if (ringAllocate)
+    {
+        traps.has('Query.Begin') || (queryGuests.Begin = guestOf('QueryBegin'));
+        traps.has('Query.End') || (queryGuests.End = guestOf('QueryEnd'));
+    }
     /** The device's methods that run in the guest, where a device has a ring. */
     const ringGuests = ringAllocate
         ? Object.fromEntries(RING_METHODS.filter(name=>!traps.has(name))
@@ -3080,7 +3154,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     // A predicate is a query and a query is an asynchronous object, one vtable
     // for all three; which of them an object answers to is its own to say.
     const queryDescriptors = [IID.ID3D10Query, IID.ID3D10Asynchronous, IID.ID3D10Predicate]
-        .map(id=>describe(id, ID3D10QUERY_SLOTS, queryMethods))
+        .map(id=>describe(id, ID3D10QUERY_SLOTS, queryMethods, queryGuests))
         .concat(describe(IID.ID3D10DeviceChild, ID3D10DEVICECHILD_SLOTS, queryMethods),
             eleven.faces.query);
 
@@ -3480,6 +3554,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 }
                 return hr;
             }
+            method.startsWith('CreateShaderResourceView') && markView(held.view);
             return handBack(held.view, interfaces, id, out);
         };
 
@@ -4007,7 +4082,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     }
                     return hr;
                 }
-                return handBack(held.query, queryDescriptors, IID.ID3D10Query, out);
+                return handBack(attachQuery(device, held.query), queryDescriptors, IID.ID3D10Query,
+                    out);
             },
             /** @param {any} device @param {number[]} args */
             CreatePredicate: (device, [descAt, out])=>{
@@ -4024,7 +4100,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     }
                     return hr;
                 }
-                return handBack(held.query, queryDescriptors, IID.ID3D10Predicate, out);
+                return handBack(attachQuery(device, held.query), queryDescriptors,
+                    IID.ID3D10Predicate, out);
             },
             /** @param {any} device @param {number[]} args */
             CreateCounter: (device, [descAt, out])=>{
@@ -4280,7 +4357,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         writeQueryDesc: (desc, out)=>{
             fields.writeStruct(out, D3D10_QUERY_DESC, desc);
         },
-        mapInto, unmapFrom, ringOf, attachRing, attachBuffer,
+        mapInto, unmapFrom, ringOf, attachRing, attachBuffer, attachQuery, markView,
         created: device=>{
             created.push(device);
         },

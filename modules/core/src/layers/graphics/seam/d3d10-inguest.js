@@ -60,7 +60,7 @@ const HELD_WAITED = 5948;
 const FLAG_SLOW_PATH = 1;
 const HELD_GUEST = 1;
 const HELD_HOST = 2;
-const HELD_TRIES = 1000;
+const HELD_TRIES = 100000;
 /** Where a record's arguments begin. */
 const ARGS = 8;
 
@@ -100,6 +100,9 @@ const UPDATE_SUBRESOURCE = 34;
 const BUFFER_UNMAP = 98;
 /** Direct3D 11's viewports, six floats each: the record after the buffer's unmap. */
 const RS_SET_VIEWPORTS11 = 99;
+/** A query's begin and end, which the host makes between two runs (`d3d10-ring.js`). */
+const QUERY_BEGIN = 100;
+const QUERY_END = 101;
 
 /** `BUFFER10`'s offsets (`d3d10-ring.js`): a dynamic buffer's block. */
 const B_FLAGS = 0;
@@ -117,6 +120,48 @@ const B_CHUNKS = 44;
 /** D3D10_MAP_WRITE_DISCARD and _WRITE_NO_OVERWRITE. */
 const WRITE_DISCARD = 4;
 const WRITE_NO_OVERWRITE = 5;
+
+/**
+ * `BOUND10`'s (`d3d10-bound.js`): what the device has bound, kept by the routines that bind it and
+ * handed out by the getters here. An entry is a word - the pointer the program gave, a count, a
+ * topology - and the turn it was written in: of another turn, it is the host's to say.
+ */
+const TURN = 6144;
+const OWED = 6148;
+const ENTRIES = 6160;
+const STREAM_WORDS = 10264;
+const INDEX_WORDS = 10392;
+const BLEND_WORDS = 10400;
+const STENCIL_WORD = 10420;
+const VIEWPORT_WORDS = 10424;
+const SCISSOR_WORDS = 10808;
+const OWED_LIST = 11064;
+/** What a view has beside its pointer where nothing but shaders can bind its resource. */
+const PLAIN_VIEW = 1;
+/** The entries: a stage's, from its own on, then the others'. */
+const VS = 0;
+const PS = 160;
+const GS = 320;
+const CONSTANTS = 1;
+const SAMPLERS = 16;
+const RESOURCES = 32;
+const LAYOUT = 480;
+const TOPOLOGY = 481;
+const INDICES = 482;
+const RASTERIZER = 483;
+const BLEND = 484;
+const DEPTH_STATE = 485;
+const VIEWPORTS = 486;
+const SCISSORS = 487;
+const STREAMS = 488;
+const TARGETS = 504;
+const DEPTH_VIEW = 512;
+/** What a stage has places for (D3D10_COMMONSHADER_*_SLOT_COUNT). */
+const CONSTANT_SLOTS = 14;
+const SAMPLER_SLOTS = 16;
+/** Whose viewports an entry counts, over the count: integers of Direct3D 10's, floats of 11's. */
+const WHOLE_VIEWPORTS = 0x100;
+const FLOAT_VIEWPORTS = 0x200;
 
 /**
  * The most elements of an array a record copies: a call past it is the
@@ -159,8 +204,8 @@ export function touch({ u32 }, array, bytes){
 }
 
 /**
- * Takes the device's lock: 1, or 0 where the host holds it, at once, or a routine on another
- * executor still does after `HELD_TRIES` looks, as `takeHeld` of Direct3D 8 and 9 does
+ * Takes the device's lock: 1, or 0 where the host or a routine on another executor holds it yet
+ * after `HELD_TRIES` looks, as `takeHeld` of Direct3D 8 and 9 does
  * (`routines/assemble.js`). Read before it is exchanged again, so that who waits does not write
  * over the word of who holds it.
  *
@@ -174,7 +219,7 @@ export function take({ u32, compareExchange }, device){
     {
         return 1;
     }
-    for (let tries = HELD_TRIES; tries > 0 && held !== HELD_HOST; tries--)
+    for (let tries = HELD_TRIES; tries > 0; tries--)
     {
         held = u32(device + HELD);
         if (held === 0)
@@ -216,8 +261,7 @@ export function tally({ u32, compareExchange }, word){
  * nothing was taken.
  *
  * @guestCode stdcall
- * @param {Pick<Guest, 'u32' | 'compareExchange'>} guest @param {u32} block
- * @param {u32} length
+ * @param {Pick<Guest, 'u32' | 'compareExchange'>} guest @param {u32} block @param {u32} length
  * @returns {u32}
  */
 export function reserve({ u32, compareExchange }, block, length){
@@ -257,20 +301,37 @@ export function publish({ setU32, compareExchange }, block, record, slot, length
 }
 
 /**
+ * What a place has bound, kept for its getter: under the device's lock, as its record is written.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32'>} guest @param {u32} block @param {u32} entry
+ * @param {u32} value
+ * @returns {u32}
+ */
+export function keep({ u32, setU32 }, block, entry, value){
+    setU32(block + ENTRIES + entry * 8, value);
+    setU32(block + ENTRIES + entry * 8 + 4, u32(block + TURN));
+    return 0;
+}
+
+/**
  * A record of one argument: a shader, a layout, a state, a topology.
  *
  * @guestCode stdcall
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
- * @param {ptr} self @param {u32} slot @param {u32} value
+ * @param {ptr} self @param {u32} slot @param {u32} value @param {u32} entry  what it is bound as
  * @returns {u32}
  */
-export function one({ u32, setU32, compareExchange, pointerBytes }, self, slot, value){
+export function one({ u32, setU32, compareExchange, pointerBytes }, self, slot, value,
+    entry)
+{
     const record = reserve({ u32, compareExchange }, u32(self + pointerBytes), ARGS + 4);
     if (record === 0)
     {
         return 1;
     }
     setU32(record + ARGS, value);
+    keep({ u32, setU32 }, u32(self + pointerBytes), entry, value);
     return publish({ setU32, compareExchange }, u32(self + pointerBytes), record, slot, ARGS + 4);
 }
 
@@ -281,10 +342,11 @@ export function one({ u32, setU32, compareExchange, pointerBytes }, self, slot, 
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
  * @param {ptr} self @param {u32} slot @param {u32} start
  * @param {u32} count @param {ptr} objects @param {u32} most  the most a record copies
+ * @param {u32} entry  its first place's @param {u32} places  a call past them binds nothing
  * @returns {u32}
  */
 export function slots({ u32, setU32, compareExchange, pointerBytes }, self, slot, start, count,
-    objects, most)
+    objects, most, entry, places)
 {
     if (count > most || (objects === 0 && count !== 0)
         || touch({ u32 }, objects, Math.imul(count, pointerBytes) >>> 0) !== 0)
@@ -299,11 +361,21 @@ export function slots({ u32, setU32, compareExchange, pointerBytes }, self, slot
     }
     setU32(record + ARGS, start);
     setU32(record + ARGS + 4, count);
+    const block = u32(self + pointerBytes);
+    const turn = u32(block + TURN);
+    const kept = (block + ENTRIES + ((entry + start) >>> 0) * 8) >>> 0;
+    const within = start <= places && count <= ((places - start) >>> 0) ? 1 : 0;
     for (let index = 0; index < (count | 0); index++)
     {
-        setU32(record + ARGS + 8 + index * 4, u32(objects + index * pointerBytes));
+        const object = u32(objects + index * pointerBytes);
+        setU32(record + ARGS + 8 + index * 4, object);
+        if (within !== 0)
+        {
+            setU32(kept + index * 8, object);
+            setU32(kept + index * 8 + 4, turn);
+        }
     }
-    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record, slot, length);
+    return publish({ setU32, compareExchange }, block, record, slot, length);
 }
 
 /**
@@ -314,7 +386,8 @@ export function slots({ u32, setU32, compareExchange, pointerBytes }, self, slot
  * @returns {u32}
  */
 export function VSSetShader({ u32, setU32, compareExchange, host, pointerBytes }, self, shader){
-    if (one({ u32, setU32, compareExchange, pointerBytes }, self, VS_SET_SHADER, shader) !== 0)
+    if (one({ u32, setU32, compareExchange, pointerBytes }, self, VS_SET_SHADER, shader,
+        VS) !== 0)
     {
         return host();
     }
@@ -329,7 +402,8 @@ export function VSSetShader({ u32, setU32, compareExchange, host, pointerBytes }
  * @returns {u32}
  */
 export function PSSetShader({ u32, setU32, compareExchange, host, pointerBytes }, self, shader){
-    if (one({ u32, setU32, compareExchange, pointerBytes }, self, PS_SET_SHADER, shader) !== 0)
+    if (one({ u32, setU32, compareExchange, pointerBytes }, self, PS_SET_SHADER, shader,
+        PS) !== 0)
     {
         return host();
     }
@@ -344,7 +418,8 @@ export function PSSetShader({ u32, setU32, compareExchange, host, pointerBytes }
  * @returns {u32}
  */
 export function GSSetShader({ u32, setU32, compareExchange, host, pointerBytes }, self, shader){
-    if (one({ u32, setU32, compareExchange, pointerBytes }, self, GS_SET_SHADER, shader) !== 0)
+    if (one({ u32, setU32, compareExchange, pointerBytes }, self, GS_SET_SHADER, shader,
+        GS) !== 0)
     {
         return host();
     }
@@ -366,7 +441,7 @@ export function ContextVSSetShader({ u32, setU32, compareExchange, host, pointer
     instances, count)
 {
     if (count !== 0 || one({ u32, setU32, compareExchange, pointerBytes }, self, VS_SET_SHADER,
-        shader) !== 0)
+        shader, VS) !== 0)
     {
         return host();
     }
@@ -387,7 +462,7 @@ export function ContextPSSetShader({ u32, setU32, compareExchange, host, pointer
     instances, count)
 {
     if (count !== 0 || one({ u32, setU32, compareExchange, pointerBytes }, self, PS_SET_SHADER,
-        shader) !== 0)
+        shader, PS) !== 0)
     {
         return host();
     }
@@ -408,7 +483,7 @@ export function ContextGSSetShader({ u32, setU32, compareExchange, host, pointer
     instances, count)
 {
     if (count !== 0 || one({ u32, setU32, compareExchange, pointerBytes }, self, GS_SET_SHADER,
-        shader) !== 0)
+        shader, GS) !== 0)
     {
         return host();
     }
@@ -426,7 +501,7 @@ export function IASetInputLayout({ u32, setU32, compareExchange, host, pointerBy
     layout)
 {
     if (one({ u32, setU32, compareExchange, pointerBytes }, self, IA_SET_INPUT_LAYOUT,
-        layout) !== 0)
+        layout, LAYOUT) !== 0)
     {
         return host();
     }
@@ -444,7 +519,7 @@ export function IASetPrimitiveTopology({ u32, setU32, compareExchange, host, poi
     self, topology)
 {
     if (one({ u32, setU32, compareExchange, pointerBytes }, self, IA_SET_PRIMITIVE_TOPOLOGY,
-        topology) !== 0)
+        topology, TOPOLOGY) !== 0)
     {
         return host();
     }
@@ -459,7 +534,8 @@ export function IASetPrimitiveTopology({ u32, setU32, compareExchange, host, poi
  * @returns {u32}
  */
 export function RSSetState({ u32, setU32, compareExchange, host, pointerBytes }, self, state){
-    if (one({ u32, setU32, compareExchange, pointerBytes }, self, RS_SET_STATE, state) !== 0)
+    if (one({ u32, setU32, compareExchange, pointerBytes }, self, RS_SET_STATE, state,
+        RASTERIZER) !== 0)
     {
         return host();
     }
@@ -480,7 +556,7 @@ export function VSSetConstantBuffers({ u32, setU32, compareExchange, host, point
 {
     if (slots({ u32, setU32, compareExchange, pointerBytes }, self, VS_SET_CONSTANT_BUFFERS,
         start, count,
-        buffers, MOST) !== 0)
+        buffers, MOST, VS + CONSTANTS, CONSTANT_SLOTS) !== 0)
     {
         return host();
     }
@@ -501,7 +577,7 @@ export function PSSetConstantBuffers({ u32, setU32, compareExchange, host, point
 {
     if (slots({ u32, setU32, compareExchange, pointerBytes }, self, PS_SET_CONSTANT_BUFFERS,
         start, count,
-        buffers, MOST) !== 0)
+        buffers, MOST, PS + CONSTANTS, CONSTANT_SLOTS) !== 0)
     {
         return host();
     }
@@ -522,7 +598,7 @@ export function GSSetConstantBuffers({ u32, setU32, compareExchange, host, point
 {
     if (slots({ u32, setU32, compareExchange, pointerBytes }, self, GS_SET_CONSTANT_BUFFERS,
         start, count,
-        buffers, MOST) !== 0)
+        buffers, MOST, GS + CONSTANTS, CONSTANT_SLOTS) !== 0)
     {
         return host();
     }
@@ -544,7 +620,7 @@ export function VSSetShaderResources({ u32, setU32, compareExchange, host, point
 {
     if (slots({ u32, setU32, compareExchange, pointerBytes }, self, VS_SET_SHADER_RESOURCES,
         start, count,
-        views, MOST_RESOURCES) !== 0)
+        views, MOST_RESOURCES, VS + RESOURCES, MOST_RESOURCES) !== 0)
     {
         return host();
     }
@@ -566,7 +642,7 @@ export function PSSetShaderResources({ u32, setU32, compareExchange, host, point
 {
     if (slots({ u32, setU32, compareExchange, pointerBytes }, self, PS_SET_SHADER_RESOURCES,
         start, count,
-        views, MOST_RESOURCES) !== 0)
+        views, MOST_RESOURCES, PS + RESOURCES, MOST_RESOURCES) !== 0)
     {
         return host();
     }
@@ -588,7 +664,7 @@ export function GSSetShaderResources({ u32, setU32, compareExchange, host, point
 {
     if (slots({ u32, setU32, compareExchange, pointerBytes }, self, GS_SET_SHADER_RESOURCES,
         start, count,
-        views, MOST_RESOURCES) !== 0)
+        views, MOST_RESOURCES, GS + RESOURCES, MOST_RESOURCES) !== 0)
     {
         return host();
     }
@@ -608,7 +684,7 @@ export function VSSetSamplers({ u32, setU32, compareExchange, host, pointerBytes
     samplers)
 {
     if (slots({ u32, setU32, compareExchange, pointerBytes }, self, VS_SET_SAMPLERS, start, count,
-        samplers, MOST) !== 0)
+        samplers, MOST, VS + SAMPLERS, SAMPLER_SLOTS) !== 0)
     {
         return host();
     }
@@ -628,7 +704,7 @@ export function PSSetSamplers({ u32, setU32, compareExchange, host, pointerBytes
     samplers)
 {
     if (slots({ u32, setU32, compareExchange, pointerBytes }, self, PS_SET_SAMPLERS, start, count,
-        samplers, MOST) !== 0)
+        samplers, MOST, PS + SAMPLERS, SAMPLER_SLOTS) !== 0)
     {
         return host();
     }
@@ -648,7 +724,7 @@ export function GSSetSamplers({ u32, setU32, compareExchange, host, pointerBytes
     samplers)
 {
     if (slots({ u32, setU32, compareExchange, pointerBytes }, self, GS_SET_SAMPLERS, start, count,
-        samplers, MOST) !== 0)
+        samplers, MOST, GS + SAMPLERS, SAMPLER_SLOTS) !== 0)
     {
         return host();
     }
@@ -688,14 +764,27 @@ export function IASetVertexBuffers({ u32, setU32, compareExchange, host, pointer
     setU32(record + ARGS + 4, count);
     const stridesAt = (record + ARGS + 8 + count * 4) >>> 0;
     const offsetsAt = (stridesAt + count * 4) >>> 0;
+    const block = u32(self + pointerBytes);
+    const turn = u32(block + TURN);
     for (let index = 0; index < (count | 0); index++)
     {
-        setU32(record + ARGS + 8 + index * 4, u32(buffers + index * pointerBytes));
-        setU32(stridesAt + index * 4, u32(strides + index * 4));
-        setU32(offsetsAt + index * 4, u32(offsets + index * 4));
+        const buffer = u32(buffers + index * pointerBytes);
+        const stride = u32(strides + index * 4);
+        const offset = u32(offsets + index * 4);
+        setU32(record + ARGS + 8 + index * 4, buffer);
+        setU32(stridesAt + index * 4, stride);
+        setU32(offsetsAt + index * 4, offset);
+        // One past the sixteen kept is the host's to hand out.
+        const place = (start + index) >>> 0;
+        if (start < MOST && place < MOST)
+        {
+            setU32(block + ENTRIES + ((STREAMS + place) >>> 0) * 8, buffer);
+            setU32(block + ENTRIES + ((STREAMS + place) >>> 0) * 8 + 4, turn);
+            setU32(block + STREAM_WORDS + place * 8, stride);
+            setU32(block + STREAM_WORDS + place * 8 + 4, offset);
+        }
     }
-    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record,
-        IA_SET_VERTEX_BUFFERS, length);
+    return publish({ setU32, compareExchange }, block, record, IA_SET_VERTEX_BUFFERS, length);
 }
 
 /**
@@ -718,8 +807,11 @@ export function IASetIndexBuffer({ u32, setU32, compareExchange, host, pointerBy
     setU32(record + ARGS, buffer);
     setU32(record + ARGS + 4, format);
     setU32(record + ARGS + 8, offset);
-    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record,
-        IA_SET_INDEX_BUFFER, ARGS + 12);
+    const block = u32(self + pointerBytes);
+    keep({ u32, setU32 }, block, INDICES, buffer);
+    setU32(block + INDEX_WORDS, format);
+    setU32(block + INDEX_WORDS + 4, offset);
+    return publish({ setU32, compareExchange }, block, record, IA_SET_INDEX_BUFFER, ARGS + 12);
 }
 
 /**
@@ -750,12 +842,21 @@ export function OMSetRenderTargets({ u32, setU32, compareExchange, host, pointer
     }
     setU32(record + ARGS, count);
     setU32(record + ARGS + 4, depth);
-    for (let index = 0; index < (count | 0); index++)
+    const block = u32(self + pointerBytes);
+    const turn = u32(block + TURN);
+    const targets = (block + ENTRIES + TARGETS * 8) >>> 0;
+    for (let index = 0; index < 8; index++)
     {
-        setU32(record + ARGS + 8 + index * 4, u32(views + index * pointerBytes));
+        const view = index < (count | 0) ? u32(views + index * pointerBytes) : 0;
+        setU32(targets + index * 8, view);
+        setU32(targets + index * 8 + 4, turn);
+        if (index < (count | 0))
+        {
+            setU32(record + ARGS + 8 + index * 4, view);
+        }
     }
-    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record,
-        OM_SET_RENDER_TARGETS, length);
+    keep({ u32, setU32 }, block, DEPTH_VIEW, depth);
+    return publish({ setU32, compareExchange }, block, record, OM_SET_RENDER_TARGETS, length);
 }
 
 /**
@@ -785,12 +886,17 @@ export function OMSetBlendState({ u32, setU32, compareExchange, host, pointerByt
     setU32(record + ARGS, state);
     setU32(record + ARGS + 4, mask);
     setU32(record + ARGS + 8, factor === 0 ? 0 : 1);
+    const block = u32(self + pointerBytes);
     for (let index = 0; index < 4; index++)
     {
-        setU32(record + ARGS + 12 + index * 4, factor === 0 ? 0 : u32(factor + index * 4));
+        const value = factor === 0 ? 0 : u32(factor + index * 4);
+        setU32(record + ARGS + 12 + index * 4, value);
+        // No factor is one of ones.
+        setU32(block + BLEND_WORDS + index * 4, factor === 0 ? 0x3f800000 : value);
     }
-    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record,
-        OM_SET_BLEND_STATE, ARGS + 28);
+    setU32(block + BLEND_WORDS + 16, mask);
+    keep({ u32, setU32 }, block, BLEND, state);
+    return publish({ setU32, compareExchange }, block, record, OM_SET_BLEND_STATE, ARGS + 28);
 }
 
 /**
@@ -811,8 +917,10 @@ export function OMSetDepthStencilState({ u32, setU32, compareExchange, host, poi
     }
     setU32(record + ARGS, state);
     setU32(record + ARGS + 4, reference);
-    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record,
-        OM_SET_DEPTH_STENCIL_STATE,
+    const block = u32(self + pointerBytes);
+    setU32(block + STENCIL_WORD, reference);
+    keep({ u32, setU32 }, block, DEPTH_STATE, state);
+    return publish({ setU32, compareExchange }, block, record, OM_SET_DEPTH_STENCIL_STATE,
         ARGS + 8);
 }
 
@@ -827,8 +935,7 @@ export function RSSetViewports({ u32, setU32, compareExchange, host, pointerByte
     viewports)
 {
     if (counted({ u32, setU32, compareExchange, pointerBytes }, self, RS_SET_VIEWPORTS, count,
-        viewports, 6)
-        !== 0)
+        viewports, 6, VIEWPORTS, VIEWPORT_WORDS, WHOLE_VIEWPORTS) !== 0)
     {
         return host();
     }
@@ -848,8 +955,7 @@ export function ContextRSSetViewports({ u32, setU32, compareExchange, host, poin
     viewports)
 {
     if (counted({ u32, setU32, compareExchange, pointerBytes }, self, RS_SET_VIEWPORTS11, count,
-        viewports, 6)
-        !== 0)
+        viewports, 6, VIEWPORTS, VIEWPORT_WORDS, FLOAT_VIEWPORTS) !== 0)
     {
         return host();
     }
@@ -857,17 +963,16 @@ export function ContextRSSetViewports({ u32, setU32, compareExchange, host, poin
 }
 
 /**
- * A record of how many items, then the items, `words` dwords each, copied:
- * 0 once written, 1 where the host has to make the call.
+ * A record of how many items, then the items, `words` dwords each, copied: 0 once written, 1 where
+ * the host has to make the call. Kept in the block at `kept`, `kind` over their count.
  *
  * @guestCode stdcall
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
- * @param {ptr} self @param {u32} slot @param {u32} count @param {ptr} items
- * @param {u32} words
- * @returns {u32}
+ * @param {ptr} self @param {u32} slot @param {u32} count @param {ptr} items @param {u32} words
+ * @param {u32} entry @param {u32} kept @param {u32} kind @returns {u32}
  */
 export function counted({ u32, setU32, compareExchange, pointerBytes }, self, slot, count, items,
-    words)
+    words, entry, kept, kind)
 {
     const copied = Math.imul(count, words);
     if (count > MOST || (items === 0 && count !== 0)
@@ -882,11 +987,15 @@ export function counted({ u32, setU32, compareExchange, pointerBytes }, self, sl
         return 1;
     }
     setU32(record + ARGS, count);
+    const block = u32(self + pointerBytes);
     for (let index = 0; index < (copied | 0); index++)
     {
-        setU32(record + ARGS + 4 + index * 4, u32(items + index * 4));
+        const word = u32(items + index * 4);
+        setU32(record + ARGS + 4 + index * 4, word);
+        setU32(block + kept + index * 4, word);
     }
-    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record, slot, length);
+    keep({ u32, setU32 }, block, entry, (kind | count) >>> 0);
+    return publish({ setU32, compareExchange }, block, record, slot, length);
 }
 
 /**
@@ -899,24 +1008,12 @@ export function counted({ u32, setU32, compareExchange, pointerBytes }, self, sl
 export function RSSetScissorRects({ u32, setU32, compareExchange, host, pointerBytes }, self,
     count, rects)
 {
-    if (count > MOST || (rects === 0 && count !== 0)
-        || touch({ u32 }, rects, (count * 16) >>> 0) !== 0)
+    if (counted({ u32, setU32, compareExchange, pointerBytes }, self, RS_SET_SCISSOR_RECTS, count,
+        rects, 4, SCISSORS, SCISSOR_WORDS, 0) !== 0)
     {
         return host();
     }
-    const length = (ARGS + 4 + count * 16) >>> 0;
-    const record = reserve({ u32, compareExchange }, u32(self + pointerBytes), length);
-    if (record === 0)
-    {
-        return host();
-    }
-    setU32(record + ARGS, count);
-    for (let index = 0; index < (count * 4 | 0); index++)
-    {
-        setU32(record + ARGS + 4 + index * 4, u32(rects + index * 4));
-    }
-    return publish({ setU32, compareExchange }, u32(self + pointerBytes), record,
-        RS_SET_SCISSOR_RECTS, length);
+    return 0;
 }
 
 /**
@@ -1403,4 +1500,836 @@ export function updateBuffer({ u32, setU32, compareExchange, pointerBytes }, sel
         setU32(record + ARGS + 16 + at, u32(data + at));
     }
     return publish({ setU32, compareExchange }, device, record, UPDATE_SUBRESOURCE, length);
+}
+
+/**
+ * Whether a place says what is bound there now: the host left every routine its way, and the
+ * entry is of this turn.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32'>} guest @param {u32} block @param {u32} entry
+ * @returns {u32}
+ */
+export function told({ u32 }, block, entry){
+    return block !== 0 && (u32(block) & FLAG_SLOW_PATH) === 0
+        && u32(block + ENTRIES + entry * 8 + 4) === u32(block + TURN) ? 1 : 0;
+}
+
+/**
+ * Whether the guest may hand an object out: somebody has a reference of it still, and a view of a
+ * shader's (`views`) is one no other binding undoes.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'pointerBytes'>} guest @param {u32} object @param {u32} views
+ * @returns {u32}
+ */
+export function handable({ u32, pointerBytes }, object, views){
+    const count = u32(object + pointerBytes * 2);
+    return count !== 0 && u32(count) !== 0
+        && (views === 0 || u32(object + pointerBytes) === PLAIN_VIEW) ? 1 : 0;
+}
+
+/**
+ * One reference more on what a place holds: 1, or 0 where nobody has one left, which is the host's
+ * to hand out. A place with nothing is 1.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'compareExchange' | 'pointerBytes'>} guest @param {u32} object
+ * @returns {u32}
+ */
+export function refer({ u32, compareExchange, pointerBytes }, object){
+    if (object === 0)
+    {
+        return 1;
+    }
+    const count = u32(object + pointerBytes * 2);
+    let was = count === 0 ? 0 : u32(count);
+    while (was !== 0)
+    {
+        const seen = compareExchange(count, was, (was + 1) >>> 0);
+        if (seen === was)
+        {
+            return 1;
+        }
+        was = seen;
+    }
+    return 0;
+}
+
+/**
+ * An interface written to an out-parameter, as wide as the process's pointers are.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'setU32' | 'pointerBytes'>} guest @param {ptr} out @param {u32} object
+ * @returns {u32}
+ */
+export function hand({ setU32, pointerBytes }, out, object){
+    setU32(out, object);
+    if (pointerBytes === 8)
+    {
+        setU32(out + 4, 0);
+    }
+    return 0;
+}
+
+/**
+ * What `count` places from `entry` on hold, and `second` where `secondOut` is given, each with a
+ * reference: 0, or 1 where the host has to. Of `views` only those nothing else unbinds.
+ *
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
+ * @param {ptr} self @param {u32} entry @param {u32} count @param {ptr} out
+ * @param {u32} second @param {ptr} secondOut @param {u32} views
+ * @returns {u32}
+ */
+export function handOut({ u32, setU32, compareExchange, pointerBytes }, self, entry, count, out,
+    second, secondOut, views)
+{
+    const block = u32(self + pointerBytes);
+    if (block === 0 || (u32(block) & FLAG_SLOW_PATH) !== 0)
+    {
+        return 1;
+    }
+    // Written as it was: an array the program may not write faults here, and not with the lock.
+    if (count !== 0)
+    {
+        setU32(out, u32(out));
+        const last = (Math.imul(count, pointerBytes) - 4) >>> 0;
+        setU32(out + last, u32(out + last));
+    }
+    if (secondOut !== 0)
+    {
+        setU32(secondOut, u32(secondOut));
+        setU32(secondOut + pointerBytes - 4, u32(secondOut + pointerBytes - 4));
+    }
+    if (take({ u32, compareExchange }, block) === 0)
+    {
+        return 1;
+    }
+    // Held until all are referred to, so no other thread unbinds one between. Where one has no
+    // reference left by then, those before it are owed back: the host gives them (`OWED`).
+    const all = (count + (secondOut === 0 ? 0 : 1)) >>> 0;
+    let good = u32(block + OWED) === 0 ? 1 : 0;
+    let done = 0;
+    for (let index = 0; index < (all | 0) && good !== 0; index++)
+    {
+        const place = index < (count | 0) ? (entry + index) >>> 0 : second;
+        const object = u32(block + ENTRIES + place * 8);
+        if (told({ u32 }, block, place) === 0 || (object !== 0
+            && handable({ u32, pointerBytes }, object, views) === 0))
+        {
+            good = 0;
+        }
+    }
+    for (let index = 0; index < (all | 0) && good !== 0; index++)
+    {
+        const place = index < (count | 0) ? (entry + index) >>> 0 : second;
+        const object = u32(block + ENTRIES + place * 8);
+        if (refer({ u32, compareExchange, pointerBytes }, object) === 0)
+        {
+            good = 0;
+        }
+        else
+        {
+            done++;
+        }
+    }
+    for (let index = 0; index < done; index++)
+    {
+        const place = index < (count | 0) ? (entry + index) >>> 0 : second;
+        const object = u32(block + ENTRIES + place * 8);
+        if (good === 0)
+        {
+            setU32(block + OWED_LIST + index * 4, object);
+        }
+        else if (index < (count | 0))
+        {
+            hand({ setU32, pointerBytes }, out + index * pointerBytes, object);
+        }
+        else
+        {
+            hand({ setU32, pointerBytes }, secondOut, object);
+        }
+    }
+    if (good === 0 && done !== 0)
+    {
+        setU32(block + OWED, done);
+    }
+    letGo({ compareExchange }, block);
+    return good === 0 ? 1 : 0;
+}
+
+/**
+ * `words` dwords of the block for a getter, where it asks for them.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32'>} guest @param {u32} from @param {ptr} out
+ * @param {u32} words
+ * @returns {u32}
+ */
+export function handWords({ u32, setU32 }, from, out, words){
+    if (out !== 0)
+    {
+        for (let index = 0; index < (words | 0); index++)
+        {
+            setU32(out + index * 4, u32(from + index * 4));
+        }
+    }
+    return 0;
+}
+
+/**
+ * A getter of a run of a stage's places: 0, or 1 where the host has to make it.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
+ * @param {ptr} self @param {u32} entry @param {u32} places @param {u32} start @param {u32} count
+ * @param {ptr} out @param {u32} views
+ * @returns {u32}
+ */
+export function handRun({ u32, setU32, compareExchange, pointerBytes }, self, entry, places, start,
+    count, out, views)
+{
+    if (out === 0 || start > places || count > ((places - start) >>> 0))
+    {
+        return 1;
+    }
+    return handOut({ u32, setU32, compareExchange, pointerBytes }, self, (entry + start) >>> 0,
+        count, out, 0, 0, views);
+}
+
+/**
+ * What was copied in `counted`: how many into `countAt` where there is no `out`; else as many as it
+ * has room for, zeros after them, and how many those were. 0, or 1 for the host's.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'pointerBytes'>} guest
+ * @param {ptr} self @param {u32} entry @param {u32} kept @param {u32} words @param {u32} kind
+ * @param {ptr} countAt @param {ptr} out
+ * @returns {u32}
+ */
+export function handCounted({ u32, setU32, pointerBytes }, self, entry, kept, words, kind, countAt,
+    out)
+{
+    const block = u32(self + pointerBytes);
+    if (countAt === 0 || told({ u32 }, block, entry) === 0)
+    {
+        return 1;
+    }
+    const value = u32(block + ENTRIES + entry * 8);
+    const bound = (value & 0xff) >>> 0;
+    if (((value - bound) >>> 0) !== (kind >>> 0))
+    {
+        return 1;
+    }
+    if (out === 0)
+    {
+        setU32(countAt, bound);
+        return 0;
+    }
+    const room = u32(countAt) > MOST ? MOST : u32(countAt);
+    const given = room < bound ? room : bound;
+    for (let index = 0; index < (Math.imul(room, words) | 0); index++)
+    {
+        setU32(out + index * 4, index < (Math.imul(given, words) | 0)
+            ? u32(block + kept + index * 4) : 0);
+    }
+    setU32(countAt, given);
+    return 0;
+}
+
+/**
+ * void VSGetShader(this, ID3D10VertexShader **shader)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out
+ * @returns {u32}
+ */
+export function VSGetShader({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, VS, 1, 0, 1,
+        out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D11DeviceContext::VSGetShader(this, ID3D11VertexShader **shader,
+ * ID3D11ClassInstance **instances, UINT *count): no instance is ever bound.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out @param {ptr} instances
+ * @param {ptr} countAt
+ * @returns {u32}
+ */
+export function ContextVSGetShader({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out, instances, countAt)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, VS, 1, 0, 1,
+        out, 0) !== 0)
+    {
+        return host();
+    }
+    if (countAt !== 0)
+    {
+        setU32(countAt, 0);
+    }
+    return 0;
+}
+
+/**
+ * void VSGetConstantBuffers(this, UINT start, UINT count, ID3D10Buffer **buffers)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @returns {u32}
+ */
+export function VSGetConstantBuffers({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, VS + CONSTANTS,
+        CONSTANT_SLOTS, start, count, out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void VSGetShaderResources(this, UINT start, UINT count, ID3D10ShaderResourceView **views)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @returns {u32}
+ */
+export function VSGetShaderResources({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, VS + RESOURCES,
+        MOST_RESOURCES, start, count, out, 1) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void VSGetSamplers(this, UINT start, UINT count, ID3D10SamplerState **samplers)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @returns {u32}
+ */
+export function VSGetSamplers({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, VS + SAMPLERS,
+        SAMPLER_SLOTS, start, count, out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void PSGetShader(this, ID3D10PixelShader **shader)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out
+ * @returns {u32}
+ */
+export function PSGetShader({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, PS, 1, 0, 1,
+        out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D11DeviceContext::PSGetShader(this, ID3D11PixelShader **shader,
+ * ID3D11ClassInstance **instances, UINT *count): no instance is ever bound.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out @param {ptr} instances
+ * @param {ptr} countAt
+ * @returns {u32}
+ */
+export function ContextPSGetShader({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out, instances, countAt)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, PS, 1, 0, 1,
+        out, 0) !== 0)
+    {
+        return host();
+    }
+    if (countAt !== 0)
+    {
+        setU32(countAt, 0);
+    }
+    return 0;
+}
+
+/**
+ * void PSGetConstantBuffers(this, UINT start, UINT count, ID3D10Buffer **buffers)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @returns {u32}
+ */
+export function PSGetConstantBuffers({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, PS + CONSTANTS,
+        CONSTANT_SLOTS, start, count, out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void PSGetShaderResources(this, UINT start, UINT count, ID3D10ShaderResourceView **views)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @returns {u32}
+ */
+export function PSGetShaderResources({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, PS + RESOURCES,
+        MOST_RESOURCES, start, count, out, 1) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void PSGetSamplers(this, UINT start, UINT count, ID3D10SamplerState **samplers)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @returns {u32}
+ */
+export function PSGetSamplers({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, PS + SAMPLERS,
+        SAMPLER_SLOTS, start, count, out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void GSGetShader(this, ID3D10GeometryShader **shader)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out
+ * @returns {u32}
+ */
+export function GSGetShader({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, GS, 1, 0, 1,
+        out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D11DeviceContext::GSGetShader(this, ID3D11GeometryShader **shader,
+ * ID3D11ClassInstance **instances, UINT *count): no instance is ever bound.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out @param {ptr} instances
+ * @param {ptr} countAt
+ * @returns {u32}
+ */
+export function ContextGSGetShader({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out, instances, countAt)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, GS, 1, 0, 1,
+        out, 0) !== 0)
+    {
+        return host();
+    }
+    if (countAt !== 0)
+    {
+        setU32(countAt, 0);
+    }
+    return 0;
+}
+
+/**
+ * void GSGetConstantBuffers(this, UINT start, UINT count, ID3D10Buffer **buffers)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @returns {u32}
+ */
+export function GSGetConstantBuffers({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, GS + CONSTANTS,
+        CONSTANT_SLOTS, start, count, out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void GSGetShaderResources(this, UINT start, UINT count, ID3D10ShaderResourceView **views)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @returns {u32}
+ */
+export function GSGetShaderResources({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, GS + RESOURCES,
+        MOST_RESOURCES, start, count, out, 1) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void GSGetSamplers(this, UINT start, UINT count, ID3D10SamplerState **samplers)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @returns {u32}
+ */
+export function GSGetSamplers({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, GS + SAMPLERS,
+        SAMPLER_SLOTS, start, count, out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void IAGetInputLayout(this, ID3D10InputLayout **layout)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out
+ * @returns {u32}
+ */
+export function IAGetInputLayout({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, LAYOUT, 1, 0, 1,
+        out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void RSGetState(this, ID3D10RasterizerState **state)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out
+ * @returns {u32}
+ */
+export function RSGetState({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, RASTERIZER, 1, 0,
+        1, out, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void IAGetPrimitiveTopology(this, D3D10_PRIMITIVE_TOPOLOGY *topology)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out
+ * @returns {u32}
+ */
+export function IAGetPrimitiveTopology({ u32, setU32, host, pointerBytes }, self,
+    out)
+{
+    if (out === 0 || (told({ u32 }, u32(self + pointerBytes), TOPOLOGY) === 0 ? 1 : 0) !== 0)
+    {
+        return host();
+    }
+    setU32(out, u32(u32(self + pointerBytes) + ENTRIES + TOPOLOGY * 8));
+    return 0;
+}
+
+/**
+ * void IAGetVertexBuffers(this, UINT start, UINT count, ID3D10Buffer **buffers,
+ *                         UINT *strides, UINT *offsets)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count @param {ptr} out
+ * @param {ptr} strides @param {ptr} offsets
+ * @returns {u32}
+ */
+export function IAGetVertexBuffers({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    start, count, out, strides, offsets)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, STREAMS, MOST, start,
+        count, out, 0) !== 0)
+    {
+        return host();
+    }
+    const words = (u32(self + pointerBytes) + STREAM_WORDS + start * 8) >>> 0;
+    for (let index = 0; index < (count | 0); index++)
+    {
+        if (strides !== 0)
+        {
+            setU32(strides + index * 4, u32(words + index * 8));
+        }
+        if (offsets !== 0)
+        {
+            setU32(offsets + index * 4, u32(words + index * 8 + 4));
+        }
+    }
+    return 0;
+}
+
+/**
+ * void IAGetIndexBuffer(this, ID3D10Buffer **buffer, DXGI_FORMAT *format, UINT *offset)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out @param {ptr} format @param {ptr} offset
+ * @returns {u32}
+ */
+export function IAGetIndexBuffer({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out, format, offset)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, INDICES, 1, 0, 1,
+        out, 0) !== 0)
+    {
+        return host();
+    }
+    const words = (u32(self + pointerBytes) + INDEX_WORDS) >>> 0;
+    handWords({ u32, setU32 }, words, format, 1);
+    handWords({ u32, setU32 }, (words + 4) >>> 0, offset, 1);
+    return 0;
+}
+
+/**
+ * void OMGetRenderTargets(this, UINT count, ID3D10RenderTargetView **views,
+ *                         ID3D10DepthStencilView **depth)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} count @param {ptr} views @param {ptr} depth
+ * @returns {u32}
+ */
+export function OMGetRenderTargets({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    count, views, depth)
+{
+    if (count > 8 || handOut({ u32, setU32, compareExchange, pointerBytes }, self, TARGETS,
+        views === 0 ? 0 : count, views, DEPTH_VIEW, depth, 0) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void OMGetBlendState(this, ID3D10BlendState **state, FLOAT factor[4], UINT *mask)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out @param {ptr} factor @param {ptr} mask
+ * @returns {u32}
+ */
+export function OMGetBlendState({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out, factor, mask)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, BLEND, 1, 0, 1,
+        out, 0) !== 0)
+    {
+        return host();
+    }
+    const words = (u32(self + pointerBytes) + BLEND_WORDS) >>> 0;
+    handWords({ u32, setU32 }, words, factor, 4);
+    handWords({ u32, setU32 }, (words + 16) >>> 0, mask, 1);
+    return 0;
+}
+
+/**
+ * void OMGetDepthStencilState(this, ID3D10DepthStencilState **state, UINT *reference)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} out @param {ptr} reference
+ * @returns {u32}
+ */
+export function OMGetDepthStencilState({ u32, setU32, compareExchange, host, pointerBytes }, self,
+    out, reference)
+{
+    if (handRun({ u32, setU32, compareExchange, pointerBytes }, self, DEPTH_STATE, 1,
+        0, 1, out, 0) !== 0)
+    {
+        return host();
+    }
+    handWords({ u32, setU32 }, (u32(self + pointerBytes) + STENCIL_WORD) >>> 0, reference, 1);
+    return 0;
+}
+
+/**
+ * void RSGetViewports(this, UINT *count, D3D10_VIEWPORT *viewports)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} countAt @param {ptr} out
+ * @returns {u32}
+ */
+export function RSGetViewports({ u32, setU32, host, pointerBytes }, self,
+    countAt, out)
+{
+    if (handCounted({ u32, setU32, pointerBytes }, self, VIEWPORTS, VIEWPORT_WORDS, 6,
+        WHOLE_VIEWPORTS, countAt, out) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D11DeviceContext::RSGetViewports(this, UINT *count, D3D11_VIEWPORT *viewports)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} countAt @param {ptr} out
+ * @returns {u32}
+ */
+export function ContextRSGetViewports({ u32, setU32, host, pointerBytes }, self,
+    countAt, out)
+{
+    if (handCounted({ u32, setU32, pointerBytes }, self, VIEWPORTS, VIEWPORT_WORDS, 6,
+        FLOAT_VIEWPORTS, countAt, out) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void RSGetScissorRects(this, UINT *count, D3D10_RECT *rects)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {ptr} countAt @param {ptr} out
+ * @returns {u32}
+ */
+export function RSGetScissorRects({ u32, setU32, host, pointerBytes }, self,
+    countAt, out)
+{
+    if (handCounted({ u32, setU32, pointerBytes }, self, SCISSORS, SCISSOR_WORDS, 4,
+        0, countAt, out) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * A query's record: 0 once written, 1 for the host's. The query's word is its device's block, or
+ * zero where the moment of the call is what it asks (a timestamp's).
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
+ * @param {u32} block @param {u32} query @param {u32} slot
+ * @returns {u32}
+ */
+export function asked({ u32, setU32, compareExchange, pointerBytes }, block, query, slot){
+    if (query === 0 || block === 0 || u32(query + pointerBytes) !== block)
+    {
+        return 1;
+    }
+    const record = reserve({ u32, compareExchange }, block, ARGS + 4);
+    if (record === 0)
+    {
+        return 1;
+    }
+    setU32(record + ARGS, query);
+    return publish({ setU32, compareExchange }, block, record, slot, ARGS + 4);
+}
+
+/**
+ * void ID3D10Asynchronous::Begin(this)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self
+ * @returns {u32}
+ */
+export function QueryBegin({ u32, setU32, compareExchange, host, pointerBytes }, self){
+    if (asked({ u32, setU32, compareExchange, pointerBytes }, u32(self + pointerBytes), self >>> 0,
+        QUERY_BEGIN) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D11DeviceContext::Begin(this, ID3D11Asynchronous *query): a deferred context has no ring.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} query
+ * @returns {u32}
+ */
+export function ContextBegin({ u32, setU32, compareExchange, host, pointerBytes }, self, query){
+    if (asked({ u32, setU32, compareExchange, pointerBytes }, u32(self + pointerBytes), query,
+        QUERY_BEGIN) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D10Asynchronous::End(this)
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self
+ * @returns {u32}
+ */
+export function QueryEnd({ u32, setU32, compareExchange, host, pointerBytes }, self){
+    if (asked({ u32, setU32, compareExchange, pointerBytes }, u32(self + pointerBytes), self >>> 0,
+        QUERY_END) !== 0)
+    {
+        return host();
+    }
+    return 0;
+}
+
+/**
+ * void ID3D11DeviceContext::End(this, ID3D11Asynchronous *query): a deferred context has no ring.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} self @param {u32} query
+ * @returns {u32}
+ */
+export function ContextEnd({ u32, setU32, compareExchange, host, pointerBytes }, self, query){
+    if (asked({ u32, setU32, compareExchange, pointerBytes }, u32(self + pointerBytes), query,
+        QUERY_END) !== 0)
+    {
+        return host();
+    }
+    return 0;
 }

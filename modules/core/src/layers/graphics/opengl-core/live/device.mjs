@@ -7,12 +7,12 @@
 /** WebGPU sink for the Rust GL worker. All GL records have already been decoded.
  * Rust produces WGSL. The browser owns native handles and the device queue. */
 import { passEnded, sentEarly } from '../../webgpu/internal/gpu-work.js';
+import { pipelineSoon, takesStandIn } from '../../webgpu/late-pipelines.js';
 import { utf8 } from '../../../../system/text.js';
 import { indexKind } from '../../opengl/kept-ranges.js';
 import { FAR, farther } from './far.mjs';
 import { ObjectList } from '../../internal/object-list.js';
 import { NAMES } from '../../gpu-core/names.mjs';
-
 
 const compare = ['never', 'less', 'equal', 'less-equal',
     'greater', 'not-equal', 'greater-equal', 'always'];
@@ -43,7 +43,7 @@ const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
 /** The first name of the core's own stores (named.rs OWN). */
 const SCRATCH = -256;
-const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2597];
+const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2598];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
 const DEPTH_KEY = 1 << 21;
@@ -949,23 +949,40 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** A call of the module's in a stack for shaders (`bridge.mjs`). @type {any} */
     const inDeepStack = holder?.deep
         ?? ((/** @type {any} */ call, /** @type {any[]} */ ...args)=>call(...args));
-    /** The text of the state's pipeline, what its draws gather put in a place. @param {any} slot */
-    function translate(slot){
-        const size = inDeepStack(wasm.link, s.byteOffset, slot);
+    /** The text of the state's pipeline, what its draws gather put in a place; or of a name that
+     * lies behind the place (`named_text.rs`), null while its programs are not there.
+     * @param {any} slot @param {number} [name]  its length */
+    function translate(slot, name = 0){
+        const size = name ? inDeepStack(wasm.text_named, s.byteOffset, slot + SLOT_WORDS*4, name,
+            slot) : inDeepStack(wasm.link, s.byteOffset, slot);
         if (size <= 0)
         {
             run.give(slot);
+            if (name)
+            {
+                return null;
+            }
             throw new Error('Rust shader link ' + s[60] + '/' + s[61] + ' failed at ' + size);
         }
         const words = new Uint32Array(run.memory.buffer, slot, SLOT_WORDS);
         const [count, lead, text, owner] = words.subarray(COUNT_AT);
-        const code = utf8.decode(new Uint8Array(run.memory.buffer, text, size).slice());
+        const all = new Uint8Array(run.memory.buffer, text, size + words[SLOT_WORDS-1]).slice();
         wasm.link_over(owner);
         const sampled = [...words.subarray(TEXTURES_AT, COUNT_AT)]
             .map((encoded, unit)=>({ unit, encoded, target: VIEWS[encoded >>> 28] }));
-        return { code, textures: sampled.filter(one=>one.encoded), bytes: (count + lead)*16,
+        return { code: utf8.decode(all.subarray(0, size)), source: utf8.decode(all.subarray(size)),
+            textures: sampled.filter(one=>one.encoded), bytes: (count + lead)*16,
             written: [...words.subarray(KEPT_AT+1, KEPT_AT+1+words[KEPT_AT])] };
     }
+    /** The text of a name, another run's too. @param {string} source */
+    function textOf(source){
+        const name = utf8.encode(source), slot = run.place(SLOT_WORDS*4 + name.length, ROOM);
+        new Uint8Array(run.memory.buffer, slot + SLOT_WORDS*4, name.length).set(name);
+        const made = translate(slot, name.length);
+        made && run.give(slot);
+        return made?.code ?? null;
+    }
+    const sources = gpu.sources?.(services.translator ?? '', textOf);
     /** @type {any} */
     let pixelLayout;
     /** @param {any} w @param {number} i @param {any} source */
@@ -1037,8 +1054,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 offset: s[a+7], format });
         }
         const slot = run.place(SLOT_WORDS*4, ROOM);
-        const linked = translate(slot);
-        const module = gpu.createShaderModule({ code: linked.code });
+        const linked = /** @type {any} */ (translate(slot));
+        const module = gpu.createShaderModule({ code: linked.code,
+            ...linked.source && { source: linked.source, by: services.translator ?? '' } });
         const group = readLayout(linked, 3);
         /** @param {any} at */
         const face = at=>s[at] ? { compare: compare[s[at]-512],
@@ -1060,7 +1078,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             : s[P+7] & 1024 ? pixelLayout ??= gpu.createBindGroupLayout({ entries: [
                 { binding: 0, visibility: 2, texture: {} },
                 { binding: 1, visibility: 2, buffer: { type: 'read-only-storage' } }] }) : null;
-        const handle = gpu.createRenderPipeline({
+        // No list of draws is kept here with it: each names it by its number.
+        const handle = pipelineSoon(gpu, [], {
             layout: gpu.createPipelineLayout({
                 bindGroupLayouts: written ? [group, written] : [group] }),
             vertex: { module, buffers, entryPoint: 'vertexMain' },
@@ -1075,6 +1094,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 depthBiasSlopeScale: f[P+6], stencilFront: face(P+8), stencilBack: face(P+16),
                 stencilReadMask: s[P+10], stencilWriteMask: s[P+11] } : undefined,
         });
+        // Commands begun before one was late take no stand-in for it: those after it do.
+        handle.pipeline.made === null && frame && !takesStandIn(encoder)
+            && early('a pipeline on its way');
         wasm.layout(plan, id, buffers.length, linked.bytes);
         pipelines.set(id, { group, handle, slot, points, streams: buffers.length,
             constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes, written,
@@ -1321,8 +1343,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         end('a copy');
         transferOffset === 65536 && early('transfer parameters full');
         ends.length = 0;
-        const src = w[i] ? imageView(w[i], ends, deep)
-            : deep ? deepen(reader).depthRead : reader.surface.view;
+        // The window's colour is filtered, so what is loaded of it is its depth.
+        const src = w[i] ? imageView(w[i], ends, how > 1)
+            : how > 1 ? deepen(reader).depthRead : reader.surface.view;
         const dst = w[i+1] ? imageView(w[i+1], ends) : deep ? depthView : surface.view;
         destination.depthSlice = w[i+1] && spot.image.solid ? spot.layer : undefined;
         ends.forEach(note);
@@ -1509,14 +1532,15 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** A compute program's pipeline, among those of draws. @param {number} id */
     function createKernel(id){
         const slot = run.place(SLOT_WORDS*4, ROOM);
-        const linked = translate(slot);
+        const linked = /** @type {any} */ (translate(slot));
         const group = readLayout(linked, 4);
         const written = linked.written.length ? storeLayout(linked.written, 4) : null;
-        pipelines.set(id, { ...linked, slot, group, written, handle: gpu.createComputePipeline({
-            layout: gpu.createPipelineLayout({
-                bindGroupLayouts: written ? [group, written] : [group] }),
-            compute: { module: gpu.createShaderModule({ code: linked.code,
-                label: 'gl-rust:compute' }), entryPoint: 'computeMain' } }) });
+        pipelines.set(id, { ...linked, slot, group, written, handle: {
+            pipeline: gpu.createComputePipeline({
+                layout: gpu.createPipelineLayout({
+                    bindGroupLayouts: written ? [group, written] : [group] }),
+                compute: { module: gpu.createShaderModule({ code: linked.code,
+                    label: 'gl-rust:compute' }), entryPoint: 'computeMain' } }) } });
         return slot;
     }
     /** @param {any} w @param {number} i @param {number} id @param {number} bound */
@@ -1524,7 +1548,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const kernel = pipelines.get(id);
         const grid = w[i+4] ? writable(w[i]) : null;
         const computePass = commands().beginComputePass();
-        computePass.setPipeline(kernel.handle);
+        computePass.setPipeline(kernel.handle.pipeline);
         offsets[0] = w[i+3];
         computePass.setBindGroup(0, groupFor(bound), offsets, 0, 1);
         kernel.written && computePass.setBindGroup(1, writtenHere);
@@ -1754,6 +1778,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             closed = true;
             flush();
             wasm.release_context(s.byteOffset);
+            sources?.end();
             letPipelinesGo();
             for (const t of textures.values())
             {
@@ -1870,17 +1895,11 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 20: end('a long pass in Safari'); begin(); break;
                 case 21:
                     last = pipelines.get(length);
-                    pass.setPipeline(last.handle);
-                    if (last.constant)
-                    {
-                        setConstant();
-                    }
+                    pass.setPipeline(last.handle.pipeline);
+                    last.constant && setConstant();
                     break;
                 case 37:
-                    if (pass && last?.constant)
-                    {
-                        setConstant();
-                    }
+                    pass && last?.constant && setConstant();
                     break;
                 case 22: {
                     const at = i - s.byteOffset/4;
@@ -1912,18 +1931,9 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                             pass.drawIndexedIndirect(storeOf(SCRATCH + 5), 0));
                         break;
                     }
-                    if (mode === 1)
-                    {
-                        pass.drawIndirect(storeOf(SCRATCH + 18), last.points ? 36 : 0);
-                    }
-                    else if (last.points)
-                    {
-                        pass.draw(6, w[i+4], 0, w[i+3]);
-                    }
-                    else
-                    {
-                        pass.draw(w[i+4], mode ? w[mode >>> 2] : 1, w[i+3]);
-                    }
+                    mode === 1 ? pass.drawIndirect(storeOf(SCRATCH + 18), last.points ? 36 : 0)
+                        : last.points ? pass.draw(6, w[i+4], 0, w[i+3])
+                            : pass.draw(w[i+4], mode ? w[mode >>> 2] : 1, w[i+3]);
                     issued++;
                     break;
                 case 34:
@@ -1998,15 +2008,14 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     resolves.push({ ids: [mode], readback, count: 1 });
                     break;
                 }
+                case 101: sources?.came(utf8.decode(
+                    new Uint8Array(run.memory.buffer, i*4, length).slice())); break;
                 case 63: end('a depth read beside its draws'); z.depthReadOnly = !!length; break;
                 case 53:
                 case 54:
                 case 50: {
                     const image = imageOf(length);
-                    if (image?.gpu)
-                    {
-                        letGo(image.gpu);
-                    }
+                    image?.gpu && letGo(image.gpu);
                     imagesFor(length).delete(length);
                     if (op === 53 && w[i] && w[i+1])
                     {
@@ -2024,14 +2033,8 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 case 18:
                     // The program's own thread lends nothing: its memory is as the call left it.
-                    if (services.inThread)
-                    {
-                        guest.snapshot(given(w[i+3]), mode, indexBytes, length*4);
-                    }
-                    else
-                    {
-                        retained(w, i, length, 4);
-                    }
+                    services.inThread ? guest.snapshot(given(w[i+3]), mode, indexBytes, length*4)
+                        : retained(w, i, length, 4);
                     break;
                 case 17: return retained(w, i, length, mode);
                 case 62: leaveIndices(w, i, length, mode); break;
@@ -2053,10 +2056,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 42: copy(w, i, mode, length); break;
                 case 11:
                     flush(true, !!mode);
-                    if (mode)
-                    {
-                        generation++;
-                    }
+                    mode && generation++;
                     break;
                 case 12: return read(w[i], w[i+1], w[i+2], w[i+3], w[i+4], w[i+5],
                     w[i+6], w[i+7], mode, length === 9 ? w[i+8] : undefined);

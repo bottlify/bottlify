@@ -871,9 +871,9 @@ held {watch,from,length}: 17618 (0.40 MB shallow), by what keeps them:
 
 From `node tools/read/heap-held.mjs <engine-255s> --top 5 --tree 3.5 --diff <engine-190s> --held '^\{watch,from,length\}$' on two snapshots of the Doom 3 demo's engine worker in its level (bundle 3f84befac918afe335547b36, game.mjs --route --worker --graphics-worker --coi --memory 512 --heap-snapshot 190,255, dev 6c57f934d, Chrome headless on an 8 GB Mac, 2026-12-18)`. "by kind" is shallow bytes by class or a plain object's first keys (V8's own code by its kind, `code:BytecodeArray`); "native" is array buffers and wasm memory, not the JS heap, so the JS heap is the total less it. "top-level owners" adds up, by kind, what the roots alone hold and all it keeps; "owners" is the dominator tree from the roots down to owners retaining the threshold, each by the edge that first holds it (a context's variable, an object's property): here the GL model's textures, the GL ranges' write watches (`watched`), cork's entry hash. "grown" is by kind against the earlier snapshot: what keeps growing in play. Each "held" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first). `--path '^Memory$'` prints instead the shortest way from the roots to each object of that name, a run's memory by this one: a memory of a run that is over is held by the last step that is not V8's.
 
-### In a saved CPU profile, how much of its time did the thread work, wait in a spin, sleep in a wait, and stand idle?
+### In a saved CPU profile, how much of its time did the thread work, wait in a spin, sleep in a wait, and stand idle, and what was the work made of?
 
-[`read/thread-time.mjs`](read/thread-time.mjs): `node tools/read/thread-time.mjs <file.cpuprofile>...`
+[`read/thread-time.mjs`](read/thread-time.mjs): `node tools/read/thread-time.mjs [--work [--most N]] <file.cpuprofile>...`
 
 ```
 game-2026-12-25T06-32-32-610Z-cpu-0.cpuprofile: WORK 92.1 %, garbage collector 0.8 %, waiting in a spin 0.0 %, asleep in a wait 0.3 % (the event loop 0.2 %), idle 6.8 %
@@ -881,7 +881,7 @@ game-2026-12-25T06-32-32-610Z-cpu-1.cpuprofile: WORK 4.7 %, garbage collector 0.
 game-2026-12-25T06-32-32-610Z-cpu-2.cpuprofile: WORK 56.2 %, garbage collector 0.7 %, waiting in a spin 0.0 %, asleep in a wait 0.0 %, idle 43.1 %; no wait of ours is in it: it made none, or the page is built and its spins and sleeps are under WORK
 ```
 
-From `game.mjs doom3 --worker --graphics-worker --fake-gpu --memory 512 --cpu-config '{"cores":1}' --cpu-profile 20 on dev c119cf6bc: the engine's thread, the graphics worker, a translator, 2026-12-25`. WORK is all that is not a wait: the program's own idle loop is in it. A spin shows as busy in every system monitor and here does not. The functions are those that asked for the wait. A built page has other names for our functions, so its waits lie in WORK, and the line says so; the graphics here are the stand-in's.
+From `game.mjs doom3 --worker --graphics-worker --fake-gpu --memory 512 --cpu-config '{"cores":1}' --cpu-profile 20 on dev c119cf6bc: the engine's thread, the graphics worker, a translator, 2026-12-25`. WORK is all that is not a wait: the program's own idle loop is in it. A spin shows as busy in every system monitor and here does not. The functions are those that asked for the wait. A built page has other names for our functions, so its waits lie in WORK, and the line says so; the graphics here are the stand-in's. With `--work` the work is our JavaScript, wasm, the browser's calls by what they are of, and what is not told apart; our functions follow until they are 95 % of our JavaScript (the sample in `bench/hot-js.mjs`).
 
 ### Which JS functions made a run's garbage, worker by worker, in bytes a second and a frame, a built-in's bytes given to the function that called it?
 
@@ -1002,7 +1002,7 @@ From `a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs 
 
 ### How many of the render pipelines a program asked for could be made before its draws ask, and by which rule?
 
-[`read/pipeline-recipes.mjs`](read/pipeline-recipes.mjs): `node tools/read/pipeline-recipes.mjs <body> [<part 1> ...] (what a run keeps under pipelines/<bottle> in its cache)`
+[`read/pipeline-recipes.mjs`](read/pipeline-recipes.mjs): `node tools/read/pipeline-recipes.mjs <body> [<part 1> ...] (what a run keeps under pipelines/<bottle> in its cache), or <bottle>/pipelines (the list of --keep-pipelines)`
 
 ```
 recipes 113, of them only the run before asked for 0
@@ -1010,6 +1010,9 @@ vertex shaders 7, pixel shaders 27, pairs 27 of 189 there could be, sets of targ
 vertex shaders with one layout of vertices 7 (100 %), two 0, more 0 (the most 1)
 pixel shaders a vertex shader goes with: one 1, two 1, more 5 (the most 6)
 states 63; a pair has one 5 (19 %), two 5, more 17 (the most 12)
+pixel shaders with their blend, format and mask 66, of 5 such; a pixel shader has one 8, two 4, more 15
+vertex shaders by source 1, translated one way 0 (0 %), two 0, more 1 (the most 4)
+pixel shaders by source 2, translated one way 0 (0 %), two 0, more 2 (the most 7)
 as it was asked for, both its modules were there 86 (76 %), its pair 86 (76 %)
 a pair made with the 1 commonest state: 5 (4 %) ready, 27 made
 a pair made with the 2 commonest states: 9 (8 %) ready, 54 made
@@ -1019,7 +1022,7 @@ a pair made with the 8 commonest states: 31 (27 %) ready, 216 made
 a pair made with the 12 commonest states: 43 (38 %) ready, 324 made
 ```
 
-From `what the core in Rust asked for over three seeded scenes of 40 draws (modules/core/src/layers/graphics/d3d9-core/born-once.test.js, seeds 1 to 3), node 24.24.0, the fake GPU, 2027-01-02`. Numbers alone: no text, name or hash of a shader is printed, so what it says of a game may be passed on. A rule's line says how many recipes it would have had ready and how many pipelines it makes for that, the pair of shaders and the layout being known. Both modules there and the pair not is what making modules ahead leaves to the draw.
+From `what the core in Rust asked for over three seeded scenes of 40 draws (modules/core/src/layers/graphics/d3d9-core/born-once.test.js, seeds 1 to 3), node 24.24.0, the fake GPU, 2027-01-02`. Numbers alone: no text, name or hash of a shader is printed, so what it says of a game may be passed on. A rule's line says how many recipes it would have had ready and how many pipelines it makes for that, the pair of shaders and the layout being known. Both modules there and the pair not is what making modules ahead leaves to the draw. A pixel shader with its blend is what costs on a card; a new pair of known ones is nearly free. Translated one way: how many texts a shader of the program's came to, by fog, alpha test, clip planes and the kinds of its samplers. A list that holds anything but hashes, states and formats is refused.
 
 ### Does our HLSL compiler agree with Microsoft's on a title's own shaders?
 
@@ -1098,7 +1101,7 @@ frames of 33 ms and more: 706 of 1839, 39819 ms in all
    26652       37.75        10.80       682  guest: translated
     3016        4.27         1.19         6  the program waits: an answer on its way
     2080        2.95         0.81         7  the program waits: graphics at work
-    1048        1.48         1.94        10  the program waits: all threads asleep
+    1048        1.48         1.94        10  the program waits: no thread seen here at work
      812        1.15         0.32         0  engine: the loop itself
      514        0.73         0.24         0  the engine's thread, asked: host call: stored exports.js
      503        0.71         0.10         0  guest: translated, a function's first run
@@ -1107,7 +1110,7 @@ frames of 33 ms and more: 706 of 1839, 39819 ms in all
 the longest frames: seconds since the first frame, ms, what it was in
     131.39    272.5  guest: translated 130.9; guest: interpreted 29.6; guest: translated, a function's first run 23.0; translator: publishing 15.6
     135.25    269.7  guest: translated 181.1; the program waits: an answer on its way 39.1; engine: the loop itself 8.2; the engine's thread, asked: g
-    147.38    258.3  guest: translated 196.4; the program waits: an answer on its way 17.1; the program waits: all threads asleep 11.8; engine: the lo
+    147.38    258.3  guest: translated 196.4; the program waits: an answer on its way 17.1; the program waits: no thread seen here at work 11.8; engine: the lo
 the program did more in 627 of the 706: its instructions grew with the time
 ...
 ```
@@ -1873,6 +1876,33 @@ Rust, 2000 DXT1 of 256, 1 a level: 87.4 MB unlocked, worker 721 ms of 1086; 1800
 
 From `node tools/bench/d3d9-level-load.mjs --textures 2000 --size 256, without and with --rust, on a752726 with the lends' lookup by address as of this change, node 24.24.0 on a 4-core Linux VM shared with a test run, 2026-12-31`. The worker's time is what the program's thread waits out while a level loads. It is to grow with the bytes: before the textures were found by address the second line took 101978 ms, as each of 18000 ranges looked at every level of every texture. The renderer in JavaScript sends BC blocks through a staging buffer, so its texture writes read 0. The fake GPU takes no time of its own, and a driver's is not in it.
 
+### How much of each hot thread's time is still our JavaScript, and which functions is it?
+
+[`bench/hot-js.mjs`](bench/hot-js.mjs): `node tools/bench/hot-js.mjs [scene...] [--seconds 8] [--most 25] [--save DIR]`
+
+```
+% of a thread's time          ours   wasm  cross    api     gc  sleep   spin  other
+d3d11        engine       60.3   28.7    0.2    0.0    0.6    4.4    0.0    5.8
+d3d11        graphics     26.5   11.8    1.0    0.0    0.2   58.2    0.0    2.2
+d3d11        translator    0.0    0.0    0.0    0.0    0.4   99.0    0.0    0.7
+gl           engine       45.5   35.8    0.3    0.0    0.4   11.3    0.0    6.7
+gl           graphics     15.0   65.4    1.3    0.0    0.4   15.2    0.0    2.6
+gl           translator    0.0    0.0    0.0    0.0    0.4   99.0    0.0    0.6
+sound-heard  engine        1.9    0.0    0.0    0.0    1.0   94.7    0.0    2.3
+
+d3d11, engine: OUR JAVASCRIPT 60.3 %, wasm 28.7 %, the way between them 0.2 %, calls of the browser's 0.0 %, garbage collector 0.6 %, asleep or idle 4.4 %, a spin 0.0 %, the browser's own code 1.1 %, a stand-in's 4.4 %, not told apart 0.3 %
+  not told apart: enqueueMicrotask 0.1 %, toggleImmediateRef 0.1 %, getLibuvNow 0.1 %
+    8.3 % wake cellar/src/bell.js:1560
+    5.1 % commandObjects modules/core/src/layers/graphics/d3d8/commands.js:402
+    2.5 % call modules/core/src/layers/graphics/remote/replay.js:3322
+    2.1 % take modules/core/src/layers/graphics/seam/d3d10-ring.js:159
+    1.9 % putBytes modules/core/src/system/byte-source.js:136
+    1.8 % list modules/core/src/layers/graphics/remote/wire.js:699
+    ...
+```
+
+From `node tools/bench/hot-js.mjs d3d11 gl sound-heard on cloud/cork-quality a975ed63ae, one run, node 24.24.0 on a 4-core Linux VM, nothing else running, 2027-01-02`. A row a thread, shares of all its time; `ours` has the language's own functions our code called (a typed array's `set`), `cross` is V8's way between wasm and JavaScript, `other` the browser's own code, stand-ins and native functions of no list. Then each thread's functions, the costliest first, until they are 95 % of its JavaScript. The engine's thread runs the program too here, in `wasm`. The GPU, the disk and the sound card are stand-ins: `api` is not what a browser's calls cost, and the audio thread is not measured; for those and for a game, `game.mjs --cpu-profile` in Chrome and `read/thread-time.mjs --work`. A short call V8 compiles in place (Atomics) is in the function that made it.
+
 ### What does a frame of thousands of Direct3D 11 draws cost the graphics worker by a game's whole way?
 
 [`bench/d3d11-frame.mjs`](bench/d3d11-frame.mjs): `node tools/bench/d3d11-frame.mjs [--draws 2000] [--runs 3] [--seconds 6] [--settle 12] [--bits 32|64] [--sites 0]`
@@ -2016,7 +2046,7 @@ From `region-garbage.mjs --rust --rows 3 over 4ef0370abd with the translator's b
 
 ### Are a frame's pipelines there sooner asked for together (createRenderPipelineAsync) than one by one, and on how many threads of the browser's GPU process is each step made?
 
-[`bench/pipelines-together.mjs`](bench/pipelines-together.mjs): `node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3]; on a real card open tools/bench/pipelines-together.html, which needs nothing beside it`
+[`bench/pipelines-together.mjs`](bench/pipelines-together.mjs): `node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3] [--card]; on a real card of another machine open tools/bench/pipelines-together.html, which needs nothing beside it`
 
 ```
 100 pipelines of 15 lines, 3 rounds by turns; 4 cores, Intel(R) Xeon(R) Processor @ 2.10GHz; load 0.9
@@ -2268,6 +2298,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/d3dx-copy-gate.mjs`](gates/d3dx-copy-gate.mjs) - Does D3DXLoadSurfaceFromSurface between render targets leave the same texels copied by the device as by the program's memory, whatever the formats, rectangles, levels and overlap? (`npm run cdp:copies`)
 - [`gates/kept-textures-gate.mjs`](gates/kept-textures-gate.mjs) - Does every draw show the textures bound at it, by its pixels, where one binding, texel or shader changed since the draw before (Direct3D 8 and 9, OpenGL by ARB programs and by GLSL)? (`npm run cdp:kept`)
 - [`gates/spirv-gate.mjs`](gates/spirv-gate.mjs) - Does OpenGL's SPIR-V path compute what its GLSL source does? (`npm run cdp:spirv`)
+- [`gates/scenes-run.mjs`](gates/scenes-run.mjs) - After a merge, does every endless program of ours still run? (`node tools/gates/scenes-run.mjs [scene...] [--seconds 4] [--jobs 4]`)
 
 ### `checks/`
 
@@ -2327,6 +2358,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-source-characters.mjs`](checks/check-source-characters.mjs) - Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread? (`node tools/checks/check-source-characters.mjs`)
 - [`checks/check-bundle-characters.mjs`](checks/check-bundle-characters.mjs) - Every built Core JavaScript file fits in Latin-1, including regular expressions (`npm run build && node tools/checks/check-bundle-characters.mjs`)
 - [`checks/check-package-files.mjs`](checks/check-package-files.mjs) - Core's package ships what its files import (`npm run check:boundaries`)
+- [`checks/check-reference-tests.mjs`](checks/check-reference-tests.mjs) - Which tests run what moved to Rust in the JavaScript no package has, and does each new one say why? (`node tools/checks/check-reference-tests.mjs [--list]`)
 - [`checks/check-routine-leaves.mjs`](checks/check-routine-leaves.mjs) - A 64-bit process's graphics routine, and each compiled function the build marks one, is a leaf to the unwinder, and it can follow the others (`npm run check:boundaries`)
 - [`checks/check-scan-windows.mjs`](checks/check-scan-windows.mjs) - A scan of guest memory stays in its region (`npm run check:boundaries`)
 - [`checks/check-stack-pointer.mjs`](checks/check-stack-pointer.mjs) - A thread's stack pointer is read and moved whole, never by its low half (`npm run check:boundaries`)
@@ -2416,6 +2448,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/thread-time.mjs`](lib/thread-time.mjs) - What a thread did with its time by its CPU profile: worked, waited in a spin, slept in a wait, by who asked for it, or was idle. In every profile's report; a wait under a name it does not know fails its test.
 - [`lib/known-differences.mjs`](lib/known-differences.mjs) - Which scenes the Rust and the JavaScript Direct3D 9 are known to draw apart, on which adapter and by how much, so that `d3d9-compare.mjs` fails on any other
 - [`lib/draw-repeats.mjs`](lib/draw-repeats.mjs) - How much of a frame's drawing says again what the draw before it said, or the frame before: what joining draws or a recorded bundle could save, counted at the browser's own calls on any build (`/draws?seconds=10` of `game.mjs --control PORT`)
+- [`lib/pipeline-list.mjs`](lib/pipeline-list.mjs) - The list of pipelines beside a bottle, read for a run and written after it (`game.mjs --keep-pipelines`)
 - [`lib/threads-stand.mjs`](lib/threads-stand.mjs) - Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)
 - [`lib/fault-report.mjs`](lib/fault-report.mjs) - Who holds the memory a program goes wrong over, at the moment it does: every pointer to it in all of the program's memory, by the kind of place each is in, the managed array that held a bad one, and where each thread stands; or stop it at an address where a value is out of its bounds (`game.mjs --fault-report JSON`, off unless asked for)
 - [`lib/long-calls.mjs`](lib/long-calls.mjs) - Which single call of Windows held the program for 8 ms or more, when, and was the engine at work on it, at something else, or waiting for its answer? In the report of `game.mjs`, from the second the level began
@@ -2488,12 +2521,14 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`fixtures/ddraw-still-program.mjs`](fixtures/ddraw-still-program.mjs) - A DirectDraw program that leaves its last picture standing: fills, a sprite through its colour key, GDI by a surface's DC and a flip, at each depth a mode has or in a window, for the picture gates
 - [`fixtures/gdi-frames-program.mjs`](fixtures/gdi-frames-program.mjs) - A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate
 - [`fixtures/tone-program.mjs`](fixtures/tone-program.mjs) - Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test
-- [`fixtures/still-programs.mjs`](fixtures/still-programs.mjs) - Programs that show a few frames and leave the last standing, each with the pixels it has: Direct3D 8, OpenGL, Vulkan, a GDI window from a worker of the program's own and one over a device's picture, one that ends
+- [`fixtures/film-programs.mjs`](fixtures/film-programs.mjs) - Programs of either width that play a film made here through the filter graph and its video window, and stop at the first picture, paused in the middle and played out, each with the pixels it has
+- [`fixtures/still-programs.mjs`](fixtures/still-programs.mjs) - Programs that show a few frames and leave the last standing, each with the pixels it has: Direct3D 8, OpenGL, Vulkan, a GDI window from a worker of the program's own and one over a device's picture, one that ends, a film
 - [`fixtures/sound-delivery-run.mjs`](fixtures/sound-delivery-run.mjs) - One run of the sound delivery test in a worker of its own: the engine, the real audio worklet on its own clock, and what it played measured
 - [`fixtures/managed-exe.mjs`](fixtures/managed-exe.mjs) - A managed (.NET) program image for the packages' tests
 - [`fixtures/d3d9-program.mjs`](fixtures/d3d9-program.mjs) - A Direct3D 9 test program
 - [`fixtures/d3d9-frames-program.mjs`](fixtures/d3d9-frames-program.mjs) - A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport (`node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]`)
 - [`fixtures/graphics-wait-program.mjs`](fixtures/graphics-wait-program.mjs) - A Direct3D 9 program that lends the graphics worker more than its stash holds, beside a thread of priority 15 that wakes every 20 ms, for what a stall of the worker holds up (`graphicsWaitProgram({ by: 'stores' | 'updates', rounds }) (imported by modules/core/src/graphics-wait.itest.js)`)
+- [`fixtures/d3d9-beside-program.mjs`](fixtures/d3d9-beside-program.mjs) - A Direct3D 9 program that draws on a thread held to another executor while its first thread has the engine at the same device by UpdateTexture, for how often a setter leaves for the engine because of the device's lock (`besideProgram({ frames, draws }) (imported by modules/core/src/device-lock.itest.js)`)
 - [`fixtures/direct3d-two-threads-program.mjs`](fixtures/direct3d-two-threads-program.mjs) - A Direct3D 9 or 10 program whose two threads, each held to an executor of its own, lock buffers and set states of one device at once, for what the race for the device's lock costs and whether it loses anything (`twoThreadsProgram({ rounds, version }) (imported by modules/core/src/device-lock.itest.js)`)
 - [`fixtures/d3d9-scene-program.mjs`](fixtures/d3d9-scene-program.mjs) - A Direct3D 9 program shaped like a game's scene: draws by shader out of dynamic and managed buffers, textures with levels of detail, constants, a blend by a colour, a stencil, a scissor and an occlusion query, in a pass into a texture and one onto the screen, for what the graphics worker allocates a frame (`node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]`)
 - [`fixtures/d3d11-frames-program.mjs`](fixtures/d3d11-frames-program.mjs) - A Direct3D 11 program of either width shaped like a game's frame: draws that map and update constants, polled occlusion queries, the pipeline read back by the getters and a present a frame, for counting what each of its calls costs in crossings (`node tools/fixtures/d3d11-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [SAVES] [64]`)

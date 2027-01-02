@@ -41,7 +41,7 @@ function blocks(count){
         const bytes = k % 2 ? zlib.zstdCompressSync(plain) : zlib.deflateRawSync(plain);
         const from = take(bytes.length);
         from.set(bytes);
-        return { plain, packed: { codec, from, into: take(BLOCK), wanted: false,
+        return { plain, packed: { codec, from, into: take(BLOCK), isWanted: ()=>false,
             crc: /** @type {number | null} */ (crc32(bytes)) } };
     }) };
 }
@@ -51,12 +51,12 @@ test('blocks are unpacked into their rooms on one worker, closed once idle, open
         const { desk, run, all } = blocks(12);
         const unpacker = createUnpacker({ ...run, idleMs: 30 });
         const [first, ...rest] = all;
-        assert.equal(await unpacker.unpack({ ...first.packed, wanted: true }), null,
+        assert.equal(await unpacker.unpack({ ...first.packed, isWanted: ()=>true }), null,
             'a read does not wait for a worker to start');
         assert.deepEqual(await Promise.all(rest.map(({ packed })=>unpacker.unpack(packed))),
             rest.map(()=>BLOCK));
         rest.forEach(({ plain, packed })=>assert.deepEqual(new Uint8Array(packed.into), plain));
-        assert.equal(await unpacker.unpack({ ...first.packed, wanted: true }), BLOCK);
+        assert.equal(await unpacker.unpack({ ...first.packed, isWanted: ()=>true }), BLOCK);
         await new Promise(resolve=>setTimeout(resolve, 120));
         assert.deepEqual(unpacker.counts(),
             { blocks: 12, bytes: 12 * BLOCK, requests: 0, opened: 1, lost: 0 });
@@ -75,7 +75,7 @@ test('one a read waits for goes before those asked ahead, and damaged bytes are 
         /** @type {number[]} */
         const order = [];
         await Promise.all(all.map(({ packed }, index)=>unpacker.unpack({ ...packed,
-            wanted: index === 7 }).then(()=>order.push(index))));
+            isWanted: ()=>index === 7 }).then(()=>order.push(index))));
         assert.ok(order.indexOf(7) <= 2, `${order}`);
         all[2].packed.from.fill(0xff);
         all[2].packed.into.fill(7);
@@ -84,7 +84,7 @@ test('one a read waits for goes before those asked ahead, and damaged bytes are 
         assert.equal(await unpacker.unpack({ ...all[2].packed, crc: null }), null,
             'not checked, it does not unpack');
         const stored = { codec: Codec.STORED, from: all[3].packed.into, into: all[3].packed.into,
-            crc: crc32(all[3].plain), wanted: false };
+            crc: crc32(all[3].plain), isWanted: ()=>false };
         assert.equal(await unpacker.unpack(stored), BLOCK, 'a stored one is checked where it is');
         stored.into[9] ^= 1;
         assert.equal(await unpacker.unpack(stored), DAMAGED);
@@ -92,6 +92,18 @@ test('one a read waits for goes before those asked ahead, and damaged bytes are 
         await unpacker.close();
         assert.equal(desk.out, 0, 'its words given back');
     });
+
+test('one that waits its turn goes next once a read wants it', async()=>{
+    const { run, all } = blocks(12);
+    const unpacker = createUnpacker({ ...run });
+    await unpacker.unpack(all[0].packed);
+    /** @type {number[]} */
+    const order = [];
+    await Promise.all(all.map(({ packed }, index)=>unpacker.unpack({ ...packed,
+        isWanted: ()=>index === 11 && order.length > 0 }).then(()=>order.push(index))));
+    assert.ok(order.indexOf(11) <= 2, `${order}`);
+    await unpacker.close();
+});
 
 test('what a lost worker had is answered once it writes no more, and after three none is opened',
     async()=>{

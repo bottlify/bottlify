@@ -34,8 +34,9 @@ engine goes over the ring no more: up to a third of its thread in this program. 
 
 ## What is in the way
 
-1. **A run is not one call.** Copies have no slot in the table, so the host cuts the run at each and makes
-   it by the device's method (`seam/d3d10-ring.js`, `copy`). `ring.lies()` says where the whole run
+1. **A run is not one call.** Copies, and since 2027-01-02 a query's begin and end, have no slot in the
+   table, so the host cuts the run at each and makes it by its object's method (`seam/d3d10-ring.js`,
+   `apart`). `ring.lies()` says where the whole run
    begins, not its part, and a part cut from a span has no hand. Either the hand is told of parts, each with
    its own beginning, or copies get slots, which both walks then have to know: the engine's since
    2a9ffa2345, the drawing core's not. Parts first, as the smaller step; slots before the last.
@@ -70,6 +71,9 @@ waits for the place. The first is what Direct3D 9's block does, and is proposed.
 2. **In place.** No copy of a run; the ring as long as the comparison says it has to be.
 3. **Slots for copies**, in both walks. A run is one call again.
 4. **Bindings in the guest's block**, and the getters answered from it. Useful alone: those crossings go.
+   Built first, 2027-01-02 (`BOUND10`, `seam/d3d10-ring.js`): the stages of shader model 4, the input
+   assembler, the rasterizer and the output merger. Not in it: stream output, hull, domain and compute
+   stages, constant buffers' windows, which the routines do not carry.
 5. **Objects by pointer in the worker**, let go of at a place.
 6. **The engine goes over the ring no more**, but for devices that have bytes on the host. Until a gate has
    both ways the same, one run plays as today beside it and compares.
@@ -83,4 +87,6 @@ counted. Each is worth merging by itself but the fifth.
   read from a run first: fewer calls that reach the host may pay before step 6 does, as copies did.
 - Buffers' DISCARD and NO_OVERWRITE by place are another's work, under way (`seam/d3d10-ring.js`,
   `moveOnto`): `PLAYED` goes up only for the oldest storage left, as the guest counts them in order.
-- Direct3D 11's deferred contexts do not write the ring.
+- Not in the ring: Direct3D 11's deferred contexts; the begin and end of a timestamp and of the disjoint
+  query around it, whose answer is the moment of the call; an answer asked for (`GetData`), which plays
+  the ring first.

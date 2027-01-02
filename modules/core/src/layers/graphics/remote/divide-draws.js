@@ -60,6 +60,15 @@ export function divideDraws(device){
         const kept = copied(descriptor);
         return makeLater(descriptor).then((/** @type {any} */ made)=>keep(made, kept));
     };
+    const makeSoon = device.createRenderPipelineSoon;
+    if (makeSoon)
+    {
+        device.createRenderPipelineSoon = (/** @type {any} */ descriptor, /** @type {any} */ ready)=>{
+            const kept = copied(descriptor);
+            return keep(makeSoon(descriptor, (/** @type {any} */ made, /** @type {any} */ before)=>
+                ready(keep(made, kept), before)), kept);
+        };
+    }
     /** The pipeline with one colour for its pixels. @param {any} one  what is kept of it */
     // cold: once a pipeline.
     const flatOf = one=>{

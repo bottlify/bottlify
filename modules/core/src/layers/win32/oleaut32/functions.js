@@ -27,6 +27,7 @@
  */
 
 import { HKEY_CLASSES_ROOT } from '../advapi32/registry.js';
+import { TYPE_LIBRARIES } from './builtins.js';
 import { createAdapter, createTypeLibraryObjects } from './objects.js';
 import { createErrorInfoObjects } from './errorinfo.js';
 import { IID_IPICTURE, IID_IPICTUREDISP, createPictureObjects } from './picture.js';
@@ -5368,6 +5369,7 @@ export function createAutomationFunctions(host){
             },
         },
     };
+    Object.defineProperty(table, TYPE_LIBRARIES, { value: typeLibraries });
     return table;
 }
 

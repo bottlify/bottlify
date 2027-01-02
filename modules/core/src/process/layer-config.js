@@ -553,6 +553,7 @@ export async function layerConfig(deps){
             // The program showed a frame, at whichever API it did.
             presented: ()=>{
                 core().api('cpu').presented();
+                core().api('kernel').shows();
             },
             // Where the graphics worker played a present of a process whose frames
             // another thread shows: its frame ends there.
