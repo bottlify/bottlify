@@ -652,7 +652,7 @@ const LARGER = 'larger than the arena';
  * which is what makes a heap bug reproducible.
  *
  * @param {{ base: number, size: number, alignment?: number,
- *     back?: (from: number, to: number, caller?: string) => boolean,
+ *     back?: (from: number, to: number, caller?: string, given?: number[]) => boolean,
  *     unback?: (from: number, to: number, caller?: string) => void,
  *     isRead?: (from: number, to: number) => boolean,
  *     returning?: () => boolean, dirtyTo?: number,
@@ -1120,10 +1120,12 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
      * The kept frames [start, end) meets, taken out: given back before any other block is
      * backed (`reuse` false); a heap's block zeroes them, as frames committed again read,
      * or has one it cannot zero mapped again. Doom 3 read a pointer from a block on a kept
-     * frame it had found zero when the frame was committed afresh, and faulted.
+     * frame it had found zero when the frame was committed afresh, and faulted. How many of a
+     * heap's read zero now.
      * @param {number} start @param {number} end @param {boolean} reuse @param {boolean} own
      */
     const takeKept = (start, end, reuse, own)=>{
+        let zeroed = 0;
         for (let frame = start - start % FRAME; frame < end; frame += FRAME)
         {
             const later = kept.addedAfter(frame / FRAME);
@@ -1136,22 +1138,28 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             kept.delete(frame / FRAME);
             if (reuse && clean?.(frame, FRAME))
             {
+                zeroed++;
                 continue;
             }
             giveFrame(frame);
             if (reuse)
             {
                 giveRun();
-                back?.(frame, frame + FRAME, own ? 'heap large' : 'heap');
+                back?.(frame, frame + FRAME, own ? 'heap large' : 'heap', backedNow);
             }
         }
         giveRun();
+        return zeroed;
     };
+    /** The spans of frames the block under way was given, which read zero: where each begins and
+     * ends. @type {number[]} */
+    const backedNow = [];
     /** Backs [start, end), the kept frames given back first where the memory has no room. */
     const backed = (/** @type {number} */ start, /** @type {number} */ end,
         /** @type {string | undefined} */ caller)=>
     {
-        if (back === undefined || back(start, end, caller))
+        backedNow.length = 0;
+        if (back === undefined || back(start, end, caller, backedNow))
         {
             return true;
         }
@@ -1165,7 +1173,8 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             giveFrame(kept.shift() * FRAME);
         }
         giveRun();
-        return back(start, end, caller);
+        backedNow.length = 0;
+        return back(start, end, caller, backedNow);
     };
 
     /** How many frames are kept for a heap's next blocks. */
@@ -1286,11 +1295,22 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         {
             return refuse('the memory could not hold it', bytes, start);
         }
-        if (kept.size > 0 && reuse)
-        {
-            takeKept(start, end, true, own);
-        }
+        let zeroed = kept.size > 0 && reuse ? takeKept(start, end, true, own) * FRAME : 0;
         takeOf(span, start, end, bytes, owner, reserving);
+        if (own)
+        {
+            for (let i = 0; i < backedNow.length; i += 2)
+            {
+                zeroed += backedNow[i + 1] - backedNow[i];
+            }
+            // Whole frames of its own, each read zero by now: to zero them again was a third of
+            // such a call.
+            const block = zeroed === capacity ? blockAt(start) : null;
+            if (block !== null && block.stale === undefined)
+            {
+                block.fresh = true;
+            }
+        }
         handedTo = Math.max(handedTo, end);
         return start;
     };
