@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { deviceRooms, testScratch } from '../../modules/core/src/layers/cache/testing.fixture.js';
+import { testScratch } from '../../modules/core/src/layers/cache/testing.fixture.js';
+import { deviceRooms } from '../../modules/core/src/layers/graphics/device-rooms.fixture.js';
 import { portOver } from '../../modules/core/src/layers/memory/pointers.fixture.js';
 import { createBackend } from '../../modules/core/src/layers/graphics/webgpu/backend.js';
 import { gpuLimitsOf } from '../../modules/core/src/layers/graphics/webgpu/features.js';

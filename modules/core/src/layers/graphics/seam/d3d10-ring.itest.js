@@ -27,7 +27,8 @@
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { createHash } from 'node:crypto';
 import { createGraphicsLibraries } from './exports.js';
 import { TRAPS, callMachine, countedHeap } from './call-machine.itest.js';

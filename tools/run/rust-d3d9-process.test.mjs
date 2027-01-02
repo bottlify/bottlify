@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -56,7 +57,8 @@ function fixture(t){
     /** @type {any} */
     const out = {};
     assert.equal(factory.make({ ...services, gpuDevice,
-        watchWrites: ()=>({ brought: ()=>0, take: ()=>[] }) }).CreateDevice({ ...PARAMETERS },
+        watchWrites: ()=>({ sets: testSpanSets,
+            brought: ()=>0, take: ()=>[] }) }).CreateDevice({ ...PARAMETERS },
         out), 0);
     /** @type {any} */
     const js = {};

@@ -40,15 +40,18 @@ export function direct3dHere(api, factory, services, process){
         throw new Error(`${api}: its renderer in Rust was not brought before its root was made`);
     }
     const { run, device, holdPages } = process;
-    const here = placedHere(process, detail=>services.divergence?.('Direct3D', detail, 'loss'));
+    const here = placedHere(process,
+        // cold: once a root.
+        detail=>services.divergence?.('Direct3D', detail, 'loss'), services.guest);
     // cold: once a root.
     const played = player.PLAY[api]({ ...services, run, gpuDevice: device, borrower: here.borrower,
-        writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-            services.guest?.setBytes(address, bytes) });
+        writeBack: here.writeBack });
+    // cold: once a root.
     const recorded = { ...services, holdPages };
     const transport = here.carrier(played);
     const root = api === 'd3d7' ? recordedDirect3D7(services.ddraw, recorded, transport)
         : recordedDirect3D(factory, recorded, transport);
+    // cold: once a root.
     return { root, close(){
         played.root.close?.();
         here.close();

@@ -12,7 +12,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import {
     D3DCLEAR, D3DCULL, D3DFMT, D3DFMT_INDEX, D3DFOG, D3DLIGHTTYPE, D3DPOOL, D3DPT, D3DRS,
     D3DSWAPEFFECT, D3DTS, D3DTSS, D3D_OK,

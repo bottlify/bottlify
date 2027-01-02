@@ -11,8 +11,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { random } from '../../../../../cork/src/testing/sequences.js';
 import { guidBytes } from '../../../system/guid.js';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { D3D7_COMMANDS } from '../d3d7/commands.js';
 import { DEVICE_IDS } from '../d3d7/constants.js';
 import { createDirect3D7 } from '../d3d7/device.js';
@@ -24,7 +25,7 @@ import { DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_TEXTURE, DD
     DDSD_CAPS, DDSD_HEIGHT, DDSD_PIXELFORMAT, DDSD_WIDTH } from '../ddraw/constants.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { world } from './memory.fixture.js';
-import { TABLE_WORDS, bitsOf, floatsOf, namesIn, random } from './play.fixture.js';
+import { TABLE_WORDS, bitsOf, floatsOf, namesIn, picksOf } from './play.fixture.js';
 
 const HIGH = 2 ** 32;
 const ALL = 0xffffffff;
@@ -56,7 +57,8 @@ async function stand(wide, seed){
     /** @param {number} offset @returns {[number, number]} */
     const place = offset=>[(at + offset) >>> 0, Math.floor((at + offset) / HIGH)];
     return { ...env, view, words, place, out: (/** @type {number} */ k = 0)=>
-        view.getUint32(OUT + 4 * k, true), rng: random(seed), ...namesIn(words, TABLE_AT / 4),
+        view.getUint32(OUT + 4 * k, true), rng: picksOf(random(seed)),
+    ...namesIn(words, TABLE_AT / 4),
     /** @param {readonly number[]} values @param {number} offset */
     put: (values, offset)=>values.forEach((value, k)=>
         view.setUint32(offset + 4 * k, value, true)) };
@@ -225,7 +227,7 @@ function seven(on){
             [34, 'GetTexture', [stage], 'surface', ()=>[]])) };
 }
 
-/** The records both versions have. @param {ReturnType<typeof random>} rng
+/** The records both versions have. @param {ReturnType<typeof picksOf>} rng
  * @param {(count: number) => number[]} floats @param {number[]} transforms
  * @returns {[string, () => number[]][]} */
 const sharedRecords = (rng, floats, transforms)=>[

@@ -32,8 +32,11 @@ const STASH_BYTES = 64 << 10;
 /**
  * @param {Process} process
  * @param {(detail: string) => unknown} lost  told of bytes that could not be lent or read
+ * @param {import('../../../system/port.js').Port | undefined} guest  the program's memory
  */
-export function placedHere({ run, ram, table: { frames, frameCount, base, entryBytes } }, lost){
+export function placedHere({ run, ram, table: { frames, frameCount, base, entryBytes } }, lost,
+    guest)
+{
     const lending = placeLending(run, STASH_BYTES);
     const { places, calls } = placeRings(run, {});
     // cold: once a root.
@@ -41,8 +44,12 @@ export function placedHere({ run, ram, table: { frames, frameCount, base, entryB
         length, entryBytes, frameCount), openMemory(run.memory), lost, base);
     /** @type {ReturnType<typeof playedAtOnce> | null} */
     let transport = null;
+    // cold: once a root.
     return {
         borrower,
+        /** What the player reads back, where the program has it. */
+        writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
+            guest?.setBytes(address, bytes),
         /** @param {Parameters<typeof playedAtOnce>[0]} played @param {() => boolean} [held] */
         carrier(played, held){
             // cold: once a root.

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -82,7 +83,7 @@ function fixture(){
     /** @type {any[]} */
     let incoming = [];
     const storage = storageReads({
-        watchWrites: ()=>({
+        watchWrites: ()=>({ sets: testSpanSets,
             take: ()=>[],
             /** @param {any} address @param {any} size @param {any} out */
             brought(address, size, out){
@@ -155,7 +156,7 @@ test('a managed buffer sharing a page with another resource uses only its own le
     let incoming = [0, 40];
     let dirty = false;
     const memory = storageReads({
-        watchWrites: ()=>({
+        watchWrites: ()=>({ sets: testSpanSets,
             take: ()=>dirty ? [1] : [],
             /** @param {any} _base @param {any} _length @param {number[]} out */
             brought(_base, _length, out){

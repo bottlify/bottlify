@@ -13,7 +13,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { utf8 } from '../../../system/text.js';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import {

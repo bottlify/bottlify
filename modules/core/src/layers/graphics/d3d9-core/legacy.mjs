@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { sendFrame } from './live/shown.mjs';
 import { stampOf } from '../internal/command-table.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { DDERR_INVALIDPARAMS, transformStateOf } from '../d3d7/constants.js';
@@ -206,37 +207,10 @@ export function attach(services, create, device, p, seven){
         return 0;
     };
     const screens = new WeakMap();
+    const sent = { backend, probe, frames, label: 'Direct3D ' + api };
     /** @param {boolean} shown @param {number} [id] */
     function show(shown, id = 0){
-        if (shown)
-        {
-            const ticket = frames?.recorded();
-            const frame = backend.beginFrame();
-            try
-            {
-                const texture = probe.flush(id, frame.ahead);
-                let screen = screens.get(texture);
-                if (!screen)
-                {
-                    screen = backend.surfaceOver(texture, { label: 'Direct3D ' + api,
-                        width: texture.width, height: texture.height, format: texture.format });
-                    screens.set(texture, screen);
-                }
-                frame.present(screen);
-            }
-            finally
-            {
-                frame.end();
-                probe.settled();
-            }
-            frames?.submitted(ticket);
-        }
-        else
-        {
-            const ticket = frames?.recorded();
-            probe.flush(id);
-            frames?.submitted(ticket);
-        }
+        sendFrame(sent, screens, id, shown);
         counts.presents++;
         store.sweep();
         const wait = frames?.held();

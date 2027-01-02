@@ -34,7 +34,9 @@ export const bringPlayer = ()=>players.load('rust');
  */
 export function openglHere(factory, services, process){
     const { run, device, pointerSize, holdPages, rust } = process;
-    const here = placedHere(process, detail=>services.divergence?.(detail, 'loss'));
+    // cold: once a process.
+    const here = placedHere(process, detail=>services.divergence?.(detail, 'loss'),
+        services.guest);
     /** @type {import('./apis.js').GlslSeen} */
     const glsl = { shaders: false, left: null };
     /** Made at the first call that waits or draws: until then the program may show GLSL.
@@ -44,13 +46,14 @@ export function openglHere(factory, services, process){
     const made = ()=>player ??= players.get(inRust() ? 'rust' : 'script').PLAY.opengl({
         // cold: once a process.
         ...services, pointerSize, run, gpuDevice: device, borrower: here.borrower,
-        writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
-            services.guest?.setBytes(address, bytes) });
+        writeBack: here.writeBack });
+    /** Whether it is not known yet who plays. */
+    const unsettled = ()=>player === null;
     const transport = here.carrier({
         read: (buffer, each, length, start)=>made().read(buffer, each, length, start),
         play: call=>made().play(call),
         spent: (buffer, give)=>made().spent(buffer, give),
-    }, ()=>player === null);
+    }, unsettled);
     // cold: once a process.
     const root = recordedOpengl(factory, { ...services,
         keepsVertices: ()=>{

@@ -420,6 +420,9 @@
    "block copied (.slice)": 2,
    "block into block (.set)": 1
   },
+  "src/layers/graphics/remote/at-once.js": {
+   "host -> guest (writeMemory)": 1
+  },
   "src/layers/graphics/remote/capture-memory.js": {
    "block into block (.set)": 1,
    "guest window (may join frames)": 2
@@ -429,9 +432,6 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/remote/connect.js": {
-   "host -> guest (writeMemory)": 1
-  },
-  "src/layers/graphics/remote/here.js": {
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/remote/in-place.js": {

@@ -21,6 +21,7 @@ export { dumpDigits, srgbHonoured } from '../d3d8/render.js';
 export const PLAY = {
     // cold: each once a root.
     d3d7: services=>playedDirect3D7({ ...services, direct3dRenderer }),
+    // cold: as above.
     d3d8: services=>playedDirect3D(createDirect3D8, { ...services, direct3dRenderer }),
     // cold: as above.
     d3d9: services=>playedDirect3D(createDirect3D9, { ...services, direct3dRenderer }),

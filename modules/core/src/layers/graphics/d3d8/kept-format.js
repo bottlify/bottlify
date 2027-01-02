@@ -98,17 +98,9 @@ const SIGNED_FORMAT = 'rgba8snorm';
 const FLOAT_FORMAT = Object.freeze({ 1: 'r32float', 2: 'rg32float', 4: 'rgba32float' });
 
 /**
- * The block-compressed formats, by the D3DFMT they arrive as.
- *
- * These are uploaded as they lie rather than expanded: the blocks are what the
- * program has, the GPU samples them directly, and decompressing on the way
- * through would throw away both the memory saving and the work the program
- * already did to keep them compressed.
- *
- * DXT2 and DXT4 carry colour already multiplied by alpha. The block layout is
- * identical to DXT3 and DXT5 and WebGPU has no separate format for them, so
- * they sample as their unmultiplied siblings; a program that uses them gets a
- * picture whose blending is wrong where alpha is not one, and is told so.
+ * The block-compressed formats, by the D3DFMT they arrive as, uploaded as they lie. DXT2 and DXT4,
+ * whose colour is multiplied by alpha already, sample as DXT3 and DXT5: WebGPU has no format of
+ * theirs, and a program is told that its blending is wrong where alpha is not one.
  *
  * @type {Readonly<Record<number, string>>}
  */
@@ -129,16 +121,15 @@ const DEPTH_FORMAT = Object.freeze({
 });
 
 /**
- * Whether a compressed surface of this base size can be created as a BC
- * texture. WebGPU validates a compressed texture's own (base level) size
- * against the block size -- unlike a copy's tail mip, the base level itself
- * does not round up -- so a base narrower or shorter than one block (legal in
- * Direct3D, whose data is one block wide) must decode instead.
+ * Whether a compressed surface of this base size can be a BC texture: WebGPU asks for whole blocks
+ * at the base level, where Direct3D takes one narrower than a block, which is decoded then.
  *
  * @param {number} width @param {number} height
  */
 const blockAligned = (width, height)=>width % 4 === 0 && height % 4 === 0;
 
+/** @type {string[]} */
+const NO_TWIN = [];
 /**
  * The sRGB twin a colour surface of a GPU format is also viewed through, for
  * a stage that reads it as sRGB (D3DSAMP_SRGBTEXTURE): the eight-bit and BC
@@ -149,7 +140,8 @@ const blockAligned = (width, height)=>width % 4 === 0 && height % 4 === 0;
  */
 export const srgbViewFormats = format=>(
     /^(rgba8unorm|bgra8unorm|bc[1237]-rgba-unorm|astc-4x4-unorm)$/.test(format)
-        ? [`${format}-srgb`] : []);
+        // cold: once a surface made, and a format asked about.
+        ? [`${format}-srgb`] : NO_TWIN);
 
 /**
  * @param {number} format  D3DFMT

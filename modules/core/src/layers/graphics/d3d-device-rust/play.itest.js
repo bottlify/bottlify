@@ -12,7 +12,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { random } from '../../../../../cork/src/testing/sequences.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { D3DFMT_INDEX } from '../d3d8/constants.js';
 import { D3D9_COMMANDS } from '../d3d9/commands.js';
 import { D3DFMT, D3DPOOL, D3DRTYPE, D3DSWAPEFFECT } from '../d3d9/constants.js';
@@ -20,7 +21,7 @@ import { D3DDECLTYPE, D3DDECLUSAGE, declarationEnd } from '../d3d9/declaration.j
 import { createDirect3D9 } from '../d3d9/device.js';
 import { IDIRECT3DDEVICE9_SLOTS } from '../d3d9/interfaces.js';
 import { world } from './memory.fixture.js';
-import { TABLE_WORDS, bitsOf, floatsOf, namesIn, random } from './play.fixture.js';
+import { TABLE_WORDS, bitsOf, floatsOf, namesIn, picksOf } from './play.fixture.js';
 
 const D = Object.fromEntries(IDIRECT3DDEVICE9_SLOTS.map(([name], k)=>[name, k + 3]));
 const SLOT = D3D9_COMMANDS.commandSlot;
@@ -54,7 +55,7 @@ async function stand(wide, seed){
     const { byPointer, named: name, one } = namesIn(words, TABLE_AT / 4);
     /** @param {any} ref @param {string} kind */
     const named = (ref, kind)=>name(ref, kind, out());
-    const rng = random(seed);
+    const rng = picksOf(random(seed));
     return { ...env, device, id, view, words, lo, hi, out, byPointer, named, one, rng, root };
 }
 /** @typedef {Awaited<ReturnType<typeof stand>>} Stand */

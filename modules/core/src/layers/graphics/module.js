@@ -752,6 +752,7 @@ export function createGraphicsModule(){
                     || inWorker.has(drawn.played)) ? null : broughtNow(drawn);
             };
             /** What a root played on this thread reads of the process (`remote/at-once.js`). */
+            // cold: once a root.
             const processHere = ()=>({
                 run: config?.run, device: device?.device, rust: config?.rust,
                 ram: /** @type {Uint8Array} */ (memory.shared()),
@@ -779,7 +780,9 @@ export function createGraphicsModule(){
                     {
                         throw new Error('the program\'s memory is not one its threads share');
                     }
+                    // cold: once a process.
                     await apiCode.load('direct3dHere');
+                    // cold: as above.
                     await apiCode.get('direct3dHere').bringPlayer();
                 }
                 catch (e){
@@ -1862,8 +1865,10 @@ export function createGraphicsModule(){
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
                         ? (/** @type {any} */ ddraw, /** @type {any} */ renderServices)=>
+                            // cold: once a root, here or there.
                             remote.root('d3d7', ()=>null, { ...renderServices, ddraw }, cache)
                         : drawsHere ? (/** @type {any} */ ddraw, /** @type {any} */ renderServices)=>
+                            // cold: as above.
                             rootHere('d3d7', null, { ...renderServices, ddraw })
                             : undefined,
                     backend: device && !remote ? api.backend() : undefined,

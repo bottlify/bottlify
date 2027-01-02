@@ -12,7 +12,6 @@
  */
 
 import { createReader, openKeeper } from '@bottlify/cellar';
-import { createRenderer as direct3dRenderer } from '../graphics/d3d8/render.js';
 import { cacheSpace, createCacheModule } from './module.js';
 
 /**
@@ -120,19 +119,6 @@ export const testScratch = name=>{
     out.push(one);
     return one;
 };
-
-/**
- * What a device that draws is handed from `roomy`: names of its own for the texels it keeps, and
- * the cache's scratches and holds. And for Direct3D 7 to 9 the renderer in JavaScript, which only
- * tests draw by.
- */
-export const deviceRooms = ()=>({
-    direct3dRenderer,
-    texelCache: /** @type {NonNullable<ReturnType<typeof roomy.api.owner>>} */ (
-        roomy.api.owner('texels')),
-    scratches: testScratch,
-    holds: (/** @type {string} */ name, /** @type {number} */ length)=>roomy.api.hold(name, length),
-});
 
 /** Memory an object keeps for its life, held in `roomy` (the cache's `hold`). */
 export const testHold = (/** @type {string} */ name, /** @type {number} */ length)=>

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { GuestSpan, viewOf, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { commandWord, recordWords, wordBase } from '../d3d8/commands.js';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import {
     HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, settledAfter, syncedMethods,
     wordsInPlace,
