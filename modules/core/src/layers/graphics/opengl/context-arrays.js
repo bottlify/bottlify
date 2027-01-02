@@ -2760,13 +2760,14 @@ export function installArrayCalls(context, kernel){
         // --- instances and base vertices (OpenGL 3.1, 3.2, 4.2) ---
 
         /**
-         * A draw call made as the `index`-th of a multi-draw
-         * (glMultiDrawArrays and glMultiDrawElements, `exports-later.js`).
+         * The draws from here on are the `index`-th of a multi-draw, 0 for one of its own
+         * (glMultiDrawArrays and glMultiDrawElements, `exports-later.js`): a call of its own, as
+         * the recording of a context for another thread carries no function.
          *
-         * @param {number} index @param {() => void} draw
+         * @param {number} index
          */
-        numberedDraw(index, draw){
-            numbered(index, draw);
+        drawNumber(index){
+            drawID = index;
         },
 
         /**

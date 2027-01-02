@@ -40,8 +40,8 @@ const WATCHED = [
         'looksHere(bridge.answeredSoon(step.ran))'],
     ['/kernel/internal/threads.js', "thread.queue.changed(thread, 'awaitingHost', value);",
         "thread.queue.changed(thread, 'awaitingHost', value); hostHolds(thread, value);"],
-    ['/kernel/internal/threads.js', 'queue.resumed(next, false);',
-        'queue.resumed(next, false); hasRun(next);'],
+    ['/kernel/internal/threads.js', 'counters.add(0, 1, 1);',
+        'counters.add(0, 1, 1); hasRun(next);'],
 ];
 registerHooks({ load(url, context, next){
     const got = next(url, context);

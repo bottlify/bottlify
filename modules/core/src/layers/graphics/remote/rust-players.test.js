@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
-import { PLAYED_APIS, RUST_APIS, drawnInRust } from './apis.js';
+import { RUST_APIS } from './apis.js';
 import { lendingOver } from './lending.fixture.js';
 import { serveGraphics } from './worker.js';
 import { linkedGraphics } from './worker.fixture.js';
@@ -55,8 +55,7 @@ async function brought(rust, api, { fails = false } = {}){
     {
         await linking.shows.call('graphics', 'bring', [api]);
         await linking.shows.call('graphics', 'bring', [api]);
-        return { loaded, said: linking.told.filter(({ type })=>type === 'unloaded')
-            .map(({ message })=>message) };
+        return loaded;
     }
     finally
     {
@@ -65,68 +64,31 @@ async function brought(rust, api, { fails = false } = {}){
     }
 }
 
-test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL', async()=>{
-    for (const rust of /** @type {const} */ ([undefined, 'direct3d']))
+const APIS = ['d3d7', 'd3d8', 'd3d9', 'd3d10', 'opengl'];
+
+test('every API is in Rust whatever is asked, loaded once, but for Direct3D 7 to 9 by a test\'s'
+    + ' false', async()=>{
+    for (const rust of /** @type {const} */ ([undefined, true, 'direct3d10', false]))
     {
-        for (const api of ['d3d7', 'd3d8', 'd3d9'])
+        for (const api of APIS)
         {
-            assert.deepEqual(await brought(rust, api), { loaded: [api], said: [] });
-        }
-        assert.deepEqual(await brought(rust, 'opengl'),
-            { loaded: rust ? [] : ['opengl'], said: [] });
-    }
-});
-
-test('one that says no, or names another, has none of it', async()=>{
-    assert.deepEqual(await brought(false, 'opengl'), { loaded: [], said: [] });
-    assert.deepEqual(await brought('direct3d9', 'opengl'), { loaded: [], said: [] });
-});
-
-test('Direct3D 10 and 11 have no other: nothing is asked to be loaded in their place', async()=>{
-    for (const rust of /** @type {const} */ ([undefined, true, false, 'direct3d10']))
-    {
-        assert.deepEqual(await brought(rust, 'd3d10'), { loaded: [], said: [] }, `${rust}`);
-    }
-});
-
-test('Direct3D 7 to 9 are in Rust whatever is asked but false, which only a test does', async()=>{
-    for (const rust of /** @type {const} */ ([undefined, true, 'direct3d9', 'direct3d10', 'opengl']))
-    {
-        for (const api of ['d3d7', 'd3d8', 'd3d9'])
-        {
-            assert.deepEqual(await brought(rust, api), { loaded: [api], said: [] });
+            assert.deepEqual(await brought(rust, api),
+                rust === false && /^d3d[789]$/.test(api) ? [] : [api], `${api}, ${rust}`);
         }
     }
-    assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
 });
 
-test('where the renderer of Direct3D 7 to 9 does not load it is an error: there is no other',
-    async()=>{
-        for (const api of ['d3d7', 'd3d8', 'd3d9'])
-        {
-            await assert.rejects(brought(undefined, api, { fails: true }),
-                new RegExp(`${api} is not drawn: .*renderer.wasm: 404`));
-        }
-    });
-
-test('asked for, it is loaded once, as a library is brought', async()=>{
-    assert.deepEqual(await brought(true, 'd3d7'), { loaded: ['d3d7'], said: [] });
-    assert.deepEqual(await brought(true, 'd3d8'), { loaded: ['d3d8'], said: [] });
-    assert.deepEqual(await brought(true, 'opengl'), { loaded: ['opengl'], said: [] });
-    assert.deepEqual(await brought('direct3d9', 'd3d9'), { loaded: ['d3d9'], said: [] });
-});
-
-test('where it does not load the JavaScript draws, and it is said once', async()=>{
-    const { loaded, said } = await brought(true, 'opengl', { fails: true });
-    assert.deepEqual(loaded, ['opengl'], 'not asked for again');
-    assert.deepEqual(said, ['opengl is drawn in JavaScript: its renderer in Rust did not load:'
-        + ' renderer.wasm: 404']);
+test('where a renderer does not load it is an error: no other is', async()=>{
+    for (const api of APIS)
+    {
+        await assert.rejects(brought(undefined, api, { fails: true }),
+            new RegExp(`${api} is not drawn: .*renderer.wasm: 404`));
+    }
 });
 
 test('the parts themselves load, each playing its API', async()=>{
-    for (const [api, load] of Object.entries({ ...RUST_APIS, d3d10: PLAYED_APIS.d3d10 }))
+    for (const [api, load] of Object.entries(RUST_APIS))
     {
-        assert.equal(drawnInRust(true, api), api !== 'd3d10');
         assert.equal(typeof (await load()).PLAY[api], 'function');
     }
 });

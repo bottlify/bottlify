@@ -402,7 +402,7 @@ test('a bottle that names its DirectX gets every DirectX up to it, and nothing e
 });
 
 test('an API is made by name, and an unknown one says so', async()=>{
-    const api = await graphicsModule.create({}, await hostWith(fakeMemory()));
+    const api = await graphicsModule.create({ run: testRun }, await hostWith(fakeMemory()));
 
     const ddraw = api.create('ddraw');
     assert.ok(ddraw, 'DirectDraw is one of them');
@@ -419,6 +419,7 @@ test('a DirectDraw surface\'s pixels are guest memory the configuration hands ou
     /** @type {number[]} */
     const freed = [];
     const api = await graphicsModule.create({
+        run: testRun,
         allocate: ()=>0x123000,
         free: (/** @type {number} */ address)=>{
             freed.push(address);
@@ -436,7 +437,7 @@ test('a DirectDraw surface\'s pixels are guest memory the configuration hands ou
 });
 
 test('diagnostics report what a program asked for, not what was on offer', async()=>{
-    const api = await graphicsModule.create({}, await hostWith(fakeMemory()));
+    const api = await graphicsModule.create({ run: testRun }, await hostWith(fakeMemory()));
     api.create('ddraw');
     api.create('d3d9');
     api.create('ddraw');
@@ -506,6 +507,7 @@ test('the display\'s raster runs on the guest\'s clock when the caller hands one
     const published = [];
     let guest = 0;
     const api = await graphicsModule.create({
+        run: testRun,
         guestNow: ()=>guest,
         publishInterface: (/** @type {any} */ object)=>{
             published.push(object);
@@ -1245,8 +1247,8 @@ test('a disposed machine answers as a build with graphics disabled', async()=>{
 });
 
 test('diagnostics answers for the live instance', async()=>{
-    await graphicsModule.create({}, await hostWith(fakeMemory()));
-    const second = await graphicsModule.create({}, await hostWith(fakeMemory()));
+    await graphicsModule.create({ run: testRun }, await hostWith(fakeMemory()));
+    const second = await graphicsModule.create({ run: testRun }, await hostWith(fakeMemory()));
     second.create('ddraw');
 
     const diagnostics = graphicsModule.diagnostics();

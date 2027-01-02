@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "d8027e80e",
+  "commit": "1a89cf976",
   "node": "v24.24.0"
  },
  "scenarios": {
@@ -454,14 +454,10 @@
    "engine": {
     "sites": {
      "(no JS caller)": 435,
-     "answered modules/core/src/layers/bridge/internal/callback.js": 275,
-     "called modules/core/src/layers/graphics/remote/channel.js": 278,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 125,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 13.8,
      "lookAsync cellar/src/bell.js": 295,
-     "nextTurn cellar/src/bell.js": 23,
+     "nextTurn cellar/src/bell.js": 1.99,
      "run modules/core/src/process/controller.js": 516,
-     "settleLater modules/core/src/layers/bridge/module.js": 120,
-     "settledLater modules/core/src/layers/graphics/seam/shadow.js": 123,
      "sleptAsync cellar/src/bell.js": 233,
      "woken cellar/src/bell.js": 10.5
     },
@@ -471,18 +467,10 @@
    },
    "graphics": {
     "sites": {
-     "#rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.07,
      "(no JS caller)": 142,
      "lookAsync cellar/src/bell.js": 15.1,
      "sleptAsync cellar/src/bell.js": 10.6,
      "woken cellar/src/bell.js": 3.24
-    },
-    "debts": {
-     "putBytes modules/core/src/system/byte-source.js": {
-      "bytes": 117,
-      "was": 0,
-      "owner": "the ring for Direct3D 9 (roadmap/one-ring-d3d9.md): the core reads the program's memory itself"
-     }
     },
     "numbers": 163
    },

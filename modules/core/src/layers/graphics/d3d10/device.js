@@ -882,7 +882,7 @@ function createDevice(options = {}){
         guest: resource=>renderer.guestOf(resource),
         retain: (resource, holder)=>renderer.retain(resource, holder),
         letGo: (resource, holder)=>renderer.letGo(resource, holder),
-        addStorage: resource=>renderer.addStorage(resource),
+        addStorages: (resource, count, stride)=>renderer.addStorages(resource, count, stride),
         unmapStorage: (resource, base, discard, noOverwrite)=>
             renderer.unmapStorage(resource, base, discard, noOverwrite),
     };

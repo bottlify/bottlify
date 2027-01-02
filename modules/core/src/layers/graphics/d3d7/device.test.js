@@ -31,7 +31,8 @@ import { FVF } from '../webgpu/internal/vertexformat.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { UNIFORM_AT } from '../d3d8/render.js';
-import { createDirectDraw, depthFormatForDepth } from '../ddraw/objects.js';
+import { depthFormatForDepth } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_FOURCC, DDPF_RGB, DDPF_STENCILBUFFER, DDSCAPS_3DDEVICE,
     DDSCAPS_COMPLEX,

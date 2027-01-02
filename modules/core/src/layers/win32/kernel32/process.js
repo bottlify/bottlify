@@ -1201,6 +1201,8 @@ export function createProcessFunctions(host){
         const entry = ex ?? table.Sleep;
         const trap = builder.register(`KERNEL32.dll!${name}`, {
             ...entry,
+            // Slept through on the executor of the thread's own (`cpu/internal/posts.js`).
+            posted: { kind: ex ? 'sleepEx' : 'sleep', handles: 0 },
             /** @param {number[]} args */
             handler: args=>entry.handler(args),
         });

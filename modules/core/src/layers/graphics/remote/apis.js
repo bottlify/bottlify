@@ -13,13 +13,13 @@
  */
 
 /**
- * A part: `PLAY`, the played device of a root by its API; `DRAWS`, what a report says draws it
- * where it is not Rust throughout; the rest is what the page's debug switches set and read.
+ * A part: `PLAY`, the played device of a root by its API; the rest is what the page's debug
+ * switches set and read.
  *
- * @typedef {{ PLAY: Record<string, (services: any) => any>, DRAWS?: string }
+ * @typedef {{ PLAY: Record<string, (services: any) => any> }
  *     & Partial<typeof import('./plays-d3d.js')>
  *     & Partial<Pick<typeof import('./plays-d3d9-rust.js'), 'spentLine'>>
- *     & Partial<typeof import('./plays-opengl.js')>} PlayedPart
+ *     & Partial<typeof import('./plays-opengl-rust.js')>} PlayedPart
  */
 
 /** Whether Direct3D 7 to 9's renderer in JavaScript is here: in the tree, for the gates, and in no
@@ -31,48 +31,21 @@ const direct3d = import.meta.BOTTLIFY_D3D_SCRIPT === false
     ? ()=>Promise.reject(new Error('a package draws Direct3D 7 to 9 in Rust alone'))
     : ()=>import('./plays-d3d.js');
 
-/** @type {Readonly<Record<string, () => Promise<PlayedPart>>>} */
-export const PLAYED_APIS = Object.freeze({
-    d3d7: direct3d,
-    d3d8: direct3d,
-    d3d9: direct3d,
-    // In Rust, whatever a run asks for.
-    d3d10: ()=>import('./plays-d3d10.js'),
-    opengl: ()=>import('./plays-opengl.js'),
-});
+/** In JavaScript, for the gates and a test that asks by `false`: the others have none.
+ * @type {Readonly<Record<string, () => Promise<PlayedPart>>>} */
+export const PLAYED_APIS = Object.freeze({ d3d7: direct3d, d3d8: direct3d, d3d9: direct3d });
 
-/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'opengl' | 'opengl-whole'} RustAsked  `graphics.rust` */
+/** @typedef {boolean | 'direct3d10'} RustAsked  `graphics.rust` */
 
-/**
- * The same in Rust, for the APIs that have both: in place of the part above, never beside it,
- * where the run asks for it (`graphics.rust`, `drawnInRust`).
- *
- * @type {Readonly<Record<string, () => Promise<PlayedPart>>>}
- */
+/** What draws in every run, in Rust. @type {Readonly<Record<string, () => Promise<PlayedPart>>>} */
 export const RUST_APIS = Object.freeze({
     d3d7: ()=>import('./plays-d3d9-rust.js'),
     d3d8: ()=>import('./plays-d3d9-rust.js'),
     d3d9: ()=>import('./plays-d3d9-rust.js'),
+    d3d10: ()=>import('./plays-d3d10.js'),
     opengl: ()=>import('./plays-opengl-rust.js'),
 });
-/** What each name asks for beside Direct3D, which is so whatever is asked.
- * @type {Readonly<Record<string, readonly string[]>>} */
-const ASKED = Object.freeze({ direct3d: [], direct3d9: [], direct3d10: [], opengl: ['opengl'],
-    'opengl-whole': ['opengl'] });
-/** Whether the program's OpenGL is answered by the core that draws it, with no JavaScript to draw
- * what that leaves. @param {RustAsked | undefined} asked */
-export const answersInRust = asked=>asked === 'opengl-whole';
 
-/** The APIs of `RUST_APIS` with no other renderer. Direct3D 10 and 11 have one in all. */
-export const DIRECT3D = new Set(['d3d7', 'd3d8', 'd3d9']);
-
-/**
- * Whether what plays an API is loaded in place of `PLAYED_APIS`'s, of either width of pointer.
- * Direct3D 7 to 9 always are, but where a test says `false`, and OpenGL in a run that says nothing.
- *
- * @param {RustAsked | undefined} asked  `graphics.rust`
- * @param {string} api
- */
-export const drawnInRust = (asked, api)=>(DIRECT3D.has(api) ? !SCRIPTED || asked !== false
-    : Object.hasOwn(RUST_APIS, api) && (asked === undefined || asked === true
-        || (asked !== false && ASKED[asked]?.includes(api) === true)));
+/** Whether an API is drawn in Rust. @param {RustAsked | undefined} asked @param {string} api */
+export const drawnInRust = (asked, api)=>
+    asked !== false || !SCRIPTED || !Object.hasOwn(PLAYED_APIS, api);

@@ -23,9 +23,9 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DFMT, D3DPOOL } from '../d3d9/constants.js';
 import { DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_TEXTURE, DDSCL_NORMAL,
     DDSD_CAPS, DDSD_HEIGHT, DDSD_PIXELFORMAT, DDSD_WIDTH } from '../ddraw/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/objects.reference.fixture.js';
 import { world } from './memory.fixture.js';
-import { TABLE_WORDS, bitsOf, floatsOf, namesIn, picksOf } from './play.fixture.js';
+import { TABLE_WORDS, bitsOf, floatsOf, namesIn, picksOf, shortRefused } from './play.fixture.js';
 
 const HIGH = 2 ** 32;
 const ALL = 0xffffffff;
@@ -376,4 +376,26 @@ for (const [version, make] of /** @type {const} */ ([[8, eight], [7, seven]]))
             t.diagnostic(`${records} records, ${refusals} refused`);
         });
     }
+}
+
+for (const [version, make, methods] of /** @type {const} */ ([[8, eight, 16], [7, seven, 9]]))
+{
+    test(`a record a word short is the host's, whichever of Direct3D ${version}'s methods it is of`,
+        async t=>{
+            const on = await stand(false, 3);
+            t.after(on.close);
+            const { id, commands, records } = make(on);
+            const { engine, frame, words, rng } = on;
+            const first = (frame.byteOffset + RUN_AT) / 4;
+            shortRefused(()=>{
+                const [name, what] = rng.chance(0.1)
+                    ? /** @type {const} */ (['ApplyStateBlock', ()=>[1]]) : rng.pick(records);
+                const args = what();
+                return { name, words: [commands.commandSlot(name), 8 + 4 * args.length, ...args] };
+            }, run=>{
+                words.set(run, RUN_AT / 4);
+                return engine.play(id, (frame.byteOffset + TABLE_AT) / 4, first, run.length,
+                    (frame.byteOffset + TOLD) / 4) - first;
+            }, methods);
+        });
 }

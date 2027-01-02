@@ -11,7 +11,7 @@
  * getters.
  */
 
-import { PLAYED_APIS } from './apis.js';
+import { RUST_APIS } from './apis.js';
 import { placedHere } from './at-once.js';
 import { recordedDirect3D10 } from './d3d10.js';
 
@@ -21,7 +21,7 @@ let player = null;
 /** Loads the Rust before a program calls a library of theirs, which waits for nothing then. */
 export const bringPlayer = async()=>{
     // cold: once a thread.
-    player ??= await PLAYED_APIS.d3d10();
+    player ??= await RUST_APIS.d3d10();
 };
 
 /**

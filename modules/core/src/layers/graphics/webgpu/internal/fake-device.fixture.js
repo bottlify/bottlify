@@ -880,14 +880,14 @@ export function createFakeDevice(options = {}){
          * @param {number} [count]
          */
         pass.setBindGroup = (index, group, list, from = 0, count = list?.length)=>{
-            // All of a list, or the part of a typed array that is named.
-            const offsets = list?.slice(from, from + (count ?? 0));
             stats.bindGroups++;
             hold(rules.group(group));
             if (quiet)
             {
                 return;
             }
+            // All of a list, or the part of a typed array that is named.
+            const offsets = list?.slice(from, from + (count ?? 0));
             const resolved = rangesOf(group, offsets);
             groups[index] = { group, resolved };
             // Copied, as a device copies them: the caller may write the

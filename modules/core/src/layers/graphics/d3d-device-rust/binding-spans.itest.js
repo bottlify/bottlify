@@ -373,6 +373,9 @@ for (const wide of [false, true])
         words[32769] = 0x7ffdfffe;
         const make = ()=>engine.device(id, D.CreateVertexShader, words.length, lo, hi,
             data >>> 0, Math.floor(data / HIGH), words.byteLength);
+        // The crate's own answer, before its tables are laid out larger for the call (`grow`).
+        const asked = (/** @type {number[]} */ ...args)=>
+            engine.native.device_args(engine.head, id, ...args) >>> 0;
         assert.equal(make(), 0);
         const first = out.getUint32(5, true);
         assert.equal(engine.device(id, D.SetVertexShader, first), 0);
@@ -381,8 +384,9 @@ for (const wide of [false, true])
         const second = out.getUint32(5, true);
         const before = arena.slice();
         const argument = frame.slice();
-        assert.equal(make(), FULL);
-        assert.equal(engine.device(id, D.SetFVF, 2), FULL);
+        assert.equal(asked(D.CreateVertexShader, words.length, lo, hi, data >>> 0,
+            Math.floor(data / HIGH), words.byteLength, 4), FULL);
+        assert.equal(asked(D.SetFVF, 2, 0, 0, 0, 0, 0xffffffff, 4), FULL);
         assert.deepEqual(frame, argument);
         assert.deepEqual(arena, before);
         assert.equal(engine.device(id, D.SetVertexShader, 0), 0);

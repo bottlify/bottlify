@@ -407,6 +407,20 @@ pub(crate) unsafe fn refresh_all(s: &mut State) {
     }
 }
 
+/// Whether a call may not take its data from a buffer, or put it there, for it is mapped (OpenGL 4.6
+/// section 6.3.2): an error of the program's that loses `what`, said as older drivers let it pass.
+pub(super) fn barred(store: &Store, what: &str) -> bool {
+    let barred = store.exclusive();
+    if barred {
+        glsl::refuse(what);
+    }
+    barred
+}
+
+const DRAW: &str = "a draw from a buffer that is mapped (glMapBuffer): an error, as OpenGL says";
+pub(super) const PIXELS: &str =
+    "pixels from or to a buffer that is mapped (glMapBuffer): an error, as OpenGL says";
+
 pub(crate) unsafe fn draw_ready(s: &mut State, indexed: bool) -> bool {
     let plan = s[PLAN] as *const Encoder;
     if plan.is_null() || (&*plan).mapped == 0 || s[immediate::ACTIVE] != 0 {
@@ -418,14 +432,14 @@ pub(crate) unsafe fn draw_ready(s: &mut State, indexed: bool) -> bool {
         0
     };
     let mut mask = s[VERTEX_MASK] | generic;
-    if indexed && s[ELEMENT] != 0 && (&*plan).stores[s[ELEMENT] as usize].exclusive() {
+    if indexed && s[ELEMENT] != 0 && barred(&(&*plan).stores[s[ELEMENT] as usize], DRAW) {
         fail(s, 0x502);
         return false;
     }
     while mask != 0 {
         let i = mask.trailing_zeros() as usize;
         let id = s[ARRAYS + 8 * i] as usize;
-        if id != 0 && (&*plan).stores[id].exclusive() {
+        if id != 0 && barred(&(&*plan).stores[id], DRAW) {
             fail(s, 0x502);
             return false;
         }

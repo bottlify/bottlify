@@ -12,7 +12,7 @@ import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { machine, PARAMETERS } from '../d3d9/kept-draws.fixture.js';
 import { createDirect3D7 } from '../d3d7/device.js';
 import { DEVICE_IDS } from '../d3d7/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { DDSD_CAPS, DDSD_WIDTH, DDSD_HEIGHT, DDSCAPS_3DDEVICE, DDSCL_NORMAL,
     DDSCAPS_OFFSCREENPLAIN } from '../ddraw/constants.js';
 import { spentLine } from './adapter.mjs';

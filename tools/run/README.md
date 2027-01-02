@@ -146,15 +146,14 @@ too).
 | `--peek address:length` | none | guest memory as the run left it, printed as hex bytes in the report: a flag, a counter or a table a program decides on without calling anything (a middleware's timer slots, a driver's state), which no call log shows. Repeatable |
 | `--headed` | headless | a browser window on the machine's own GPU, as the launcher has it: a headless browser's adapter is not the one a person plays on, so a question about speed or about what the screen shows is asked headed |
 | `--worker` | page thread | run the engine in a worker with the page's canvas transferred to it, which is how the launcher runs it |
-| `--rust-graphics` | off | OpenGL and Direct3D 9 drawn by the renderers in Rust: `graphics.rust` of [the configuration](../../docs/core/configuration.md#graphics) set to `true`. Use `--worker --graphics-worker --coi` and no `--fake-gpu`; a build (`--as-shipped`) takes it too. `--rust-gl` and `--rust-d3d9` ask for one. |
+| `--rust-graphics` | off | The shaders of Direct3D 10 and 11 in Rust too: `graphics.rust` of [the configuration](../../docs/core/configuration.md#graphics) set to `true`. Use `--worker --graphics-worker --coi` and no `--fake-gpu`; a build (`--as-shipped`) takes it too. Direct3D 7 to 9 and OpenGL are in Rust without it. |
 | `--rust-gl-direct` | off | Experimental Rust/WASM OpenGL on the engine worker with direct Cellar access. Use `--worker --coi --memory 512 --graphics-config '{"compressedTextures":true}'`. Headed interactive runs have no default deadline. |
 | `--rust-gl-yield-ms N` | unchanged (4 ms) | With `--rust-gl-direct`, set the game worker's periodic event-loop interval on the test server only. For Safari try `--executors 1 --rust-gl-yield-ms 12`. Check input latency and memory as well as FPS. |
 | `--rust-gl-compact` | off | With `--rust-gl-page`, bundle and minify the engine worker with esbuild at launch and set the bundle block cache target to 8 MiB. Restart the server to pick up source changes. Check FPS and peak memory together. |
 | `--rust-gl-page` | off | With `--rust-gl-direct`, print a loopback URL. The server opens no window. The page presents every frame, including in headless Chrome. No CDP reports. See [the launch command with Doom FPS](../../modules/core/src/layers/graphics/opengl-core/live/README.md). |
-| `--rust-d3d9` | off | Direct3D 9 in Rust alone, as `--rust-graphics`. |
+| `--rust-d3d9` | off | What `--rust-d3d9-page` needs, checked: `--worker --graphics-worker --coi` and a real GPU. Direct3D 9 is in Rust without it. |
 | `--rust-d3d9-page` | off | With `--rust-d3d9`, print a loopback URL and open no window. |
 | `--rust-d3d9-bytecode` | off | The JavaScript Direct3D 9 with its shaders' instructions read by the Rust reader. |
-| `--rust-gl` | off | Experimental wasm32 OpenGL worker for the Doom 3 demo in Chrome. Use with `--worker --graphics-worker --coi --memory 512 --graphics-config '{"compressedTextures":true}'`. Rust consumes ring records and direct calls and builds WebGPU draw lists. The game thread still answers GL queries. No JS renderer fallback. Add `--headed` to play. See [the worker notes](../../modules/core/src/layers/graphics/opengl-core/live/README.md). |
 | `--graphics-worker` | engine thread | Direct3D and OpenGL drawn in a graphics worker, as the player draws them; a speed run goes with `--worker --graphics-worker --coi`, the launcher's configuration (without `--coi` the guest's RAM is not shared: the clocks are written into it through the checked path every turn, and Direct3D buffers are copied to the worker rather than lent). The worker has the page's canvas and shows there, as in the player: the engine's thread has no GPU device, and of the pictures only what is asked for (`/shot`, `/frames`, the last one) is read back. The report says which way the frames took (`frames presented: N, shown ...`). **Until 2026-12-24 every frame was sent back to the engine's thread and copied there, which no player's run does: times, memory and `--clicks`-like counts of presents from before are not comparable with those after.** `--graphics-worker bitmap` is that way still, for a pair with an old number, and `--snap-frame` takes it; with `--use-webgpu-adapter=swiftshader` frames come back as bytes (`pixels`), unless `canvas` is named and the browser has `--use-vulkan=swiftshader --use-angle=swiftshader` (a headless shell also `--disable-vulkan-surface`) |
 | `--fake-gpu` | off | a GPU that takes every call and draws nothing, the devices played in a graphics worker over it: a run that measures the engine alone. A software adapter (SwiftShader, where the machine has no GPU) takes the same cores as the engine and holds it waiting for frames, which is not what a person's GPU does; nothing is drawn, so nothing about the picture can be asked of such a run |
 | `--fake-pipeline-ms N` | 0 | with `--fake-gpu`: each pipeline takes N ms to build, as a GPU compiling its shaders does, so frames wait in the graphics worker behind their pipelines while the next ones are recorded |
@@ -411,8 +410,11 @@ Reading it:
   layer's metrics) says per device how often the command ring was played on the host's way into its own methods
   and how long that took (`syncs`, `syncMs`: the time a trapped call spends before its own
   work), and why a dynamic buffer's maps reached the host (`maps`: not a write map, mapped
-  already, a DISCARD with no storage free that was `added` one or found the buffer at the count's
-  cap (`capped`) or the bytes' (`cappedBytes`, `largest` the biggest such buffer), or `otherwise`); `unattachedMaps` counts maps of buffers with no guest block, by usage.
+  already, a DISCARD with no storage free that was `added` as many as it had or found the buffer at
+  the cap (`capped`, `largest` the biggest such buffer), or `otherwise`; `storages` and
+  `storageBytes` are what was added in all),
+  and how a routine's finding the device's lock taken ended (`its lock`: past another's hold, the
+  host's, or had by waiting); `unattachedMaps` counts maps of buffers with no guest block, by usage.
 - What Direct3D 8 and 9 resources take of the program's memory, by pool: `d3d9Held` on the
   graphics line. A managed texture's copy is owed by contract, a default one's is not. A default
   buffer is counted by whether it is DYNAMIC. `texture-systemmem-idle` is what of

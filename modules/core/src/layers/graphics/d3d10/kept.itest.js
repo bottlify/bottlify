@@ -280,15 +280,20 @@ test('what is kept is what the renderer with no GPU keeps', ()=>{
                 if (dimension === BUFFER && desc.Usage === DYNAMIC)
                 {
                     const bytes = bytesOf(50);
+                    // A block of them, and the buffer on one, then on another or the same again.
+                    const count = 1 + roll(3);
+                    const stride = Math.ceil(desc.ByteWidth / 16) * 16;
+                    const onto = [roll(count), roll(count)];
                     alike(side=>{
-                        const base = side.kept.addStorage(side.resources[at]);
-                        if (base)
+                        const block = side.kept.addStorages(side.resources[at], count, stride);
+                        for (const one of block ? onto : [])
                         {
-                            side.store(base, bytes);
-                            side.kept.unmapStorage(side.resources[at], base, true, false);
+                            side.store(block + one * stride, bytes);
+                            side.kept.unmapStorage(side.resources[at], block + one * stride, true,
+                                false);
                         }
-                        return base;
-                    }, `another storage of ${at}`);
+                        return block;
+                    }, `more storages of ${at}`);
                 }
             },
             ()=>{

@@ -712,6 +712,21 @@ async function play(seed, steps, guestCode, worker, bits, live){
         present: ()=>{
             call('#1', 'chain', 'Present', [0, 0]);
         },
+        constants: ()=>{
+            // A frame's: one small buffer, other constants for each draw, more of them than
+            // it had storages for when it came.
+            bindWhole(device, { vs, ps: pixel[1], layout, vertices: fixed, indices, target,
+                viewport: [0, 0, 16, 16, floatWord(0), floatWord(1)] });
+            device('PSSetConstantBuffers', [0, 1, { pointers: [constants] }]);
+            for (let left = 20 + pick.below(60); left > 0; left--)
+            {
+                call(constants, 'buffer', 'Map', [D3D10_MAP.WRITE_DISCARD, 0, 'out']);
+                m.writeBytes(m.readU32(OUT), new Uint8Array(Float32Array.from([pick.float(),
+                    pick.float(), pick.float(), 1]).buffer));
+                call(constants, 'buffer', 'Unmap');
+                device('Draw', [3, pick.below(VERTICES - 3)]);
+            }
+        },
     };
     const names = /** @type {(keyof typeof actions)[]} */ (Object.keys(actions));
     for (let step = 0; step < steps; step++)
@@ -722,7 +737,7 @@ async function play(seed, steps, guestCode, worker, bits, live){
     await idle(m.gpu);
     return { answers, reads: m.reads, drawn: clearsAsSeen()(m.drawn()),
         trapped, trappedBy, carried, inGuest,
-        resourcesTrapped };
+        resourcesTrapped, maps: m.libraries.diagnostics().direct3d10.rings?.[0]?.maps };
 }
 
 for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5, 6, 7].map(
@@ -746,6 +761,8 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5, 6, 7].map(
         assert.ok(ring.trapped < traps.trapped / 4, `the ring carried the calls (${ring.trapped}`
             + ` of ${traps.trapped} trapped: ${JSON.stringify([...ring.trappedBy])})`);
         assert.ok(traps.resourcesTrapped > 0, 'shader resources were bound');
+        assert.ok(ring.maps.storages > 40, `the turn went round: ${JSON.stringify(ring.maps)}`);
+        assert.equal(ring.maps.capped, 0, 'no small buffer meets the cap');
         assert.equal(ring.resourcesTrapped, 0, 'every stage\'s 128 resources go in the ring');
         assert.deepEqual(ring.answers, traps.answers, 'every answer, through the ring');
         assert.deepEqual(ring.reads, traps.reads, 'what every draw read, through the ring');
@@ -846,8 +863,8 @@ WIDTHS.forEach(bits=>test(`Direct3D 10 at ${bits} bits: a buffer the guest maps 
     for (let round = 0; round < 12; round++)
     {
         let traps = 0;
-        // Eight maps in a frame, then a call of the host's, which plays the ring.
-        for (let map = 0; map < 8; map++)
+        // Two hundred maps in a frame, then a call of the host's, which plays the ring.
+        for (let map = 0; map < 200; map++)
         {
             const answer = m.run({ on: dynamic, kind: 'buffer', method: 'Map',
                 args: [D3D10_MAP.WRITE_DISCARD, 0, 'out'] }, false);
@@ -859,14 +876,41 @@ WIDTHS.forEach(bits=>test(`Direct3D 10 at ${bits} bits: a buffer the guest maps 
         trapped.push(traps);
     }
     // A buffer of a storage traps every DISCARD it cannot move off; the host
-    // gives it one more each time, and a frame's eight then fit.
-    assert.ok(trapped[0] > 0, `the first maps trapped: ${trapped}`);
+    // gives it as many more as it has each time, and a frame's then fit.
+    assert.equal(trapped.reduce((sum, count)=>sum + count, 0), 8,
+        `each doubles them, to 256: ${trapped}`);
     assert.deepEqual(trapped.slice(-4), [0, 0, 0, 0], `none trapped in the end: ${trapped}`);
     // The ring says why: every trapped DISCARD found no storage free and was given one.
     const [ring] = m.libraries.diagnostics().direct3d10.rings;
     assert.equal(ring.maps.added, trapped.reduce((sum, count)=>sum + count, 0));
     assert.ok(ring.syncs >= 12, `the ring was played at each host call: ${ring.syncs}`);
 }));
+
+WIDTHS.forEach(bits=>[undefined, rustLive].forEach(live=>test(`Direct3D 10 at ${bits} bits: the`
+    + ` storages of a buffer go back with it, drawn elsewhere by ${live ? 'the core'
+        : 'the JavaScript'}`, async()=>{
+    const m = await machine(true, true, { bits, live });
+    const create = ()=>/** @type {string} */ (m.run({ on: '#0', kind: 'device',
+        method: 'CreateBuffer', args: [{ words: [400, D3D10_USAGE.DYNAMIC,
+            D3D10_BIND.CONSTANT_BUFFER, D3D10_CPU_ACCESS.WRITE, 0] }, 0, 'out'] }, true).out);
+    /** @param {string} on @param {string} method @param {Given[]} [args] */
+    const buffer = (on, method, args = [])=>m.run({ on, kind: 'buffer', method, args }, false);
+    // What the device keeps for its first buffer stays: the second's own is counted.
+    buffer(create(), 'Release');
+    const before = m.heap.held();
+    const one = create();
+    for (let map = 0; map < 100; map++)
+    {
+        buffer(one, 'Map', [D3D10_MAP.WRITE_DISCARD, 0, 'out']);
+        buffer(one, 'Unmap');
+    }
+    assert.ok(m.heap.held() >= before + 64 * 400, 'a storage for most of them');
+    assert.equal(buffer(one, 'Release').eax, 0);
+    await idle(m.gpu);
+    m.run({ on: '#0', kind: 'device', method: 'IAGetPrimitiveTopology', args: ['out'] }, false);
+    assert.equal(m.heap.held(), before, 'nothing of it is left');
+    assert.deepEqual(m.heap.writtenFreed(), []);
+})));
 
 /** The routines Direct3D 11's immediate context runs in the guest. */
 const CARRIED11 = new Set(Object.values(CONTEXT_RING));

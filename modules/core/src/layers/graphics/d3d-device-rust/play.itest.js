@@ -21,7 +21,7 @@ import { D3DDECLTYPE, D3DDECLUSAGE, declarationEnd } from '../d3d9/declaration.j
 import { createDirect3D9 } from '../d3d9/device.js';
 import { IDIRECT3DDEVICE9_SLOTS } from '../d3d9/interfaces.js';
 import { world } from './memory.fixture.js';
-import { TABLE_WORDS, bitsOf, floatsOf, namesIn, picksOf } from './play.fixture.js';
+import { TABLE_WORDS, bitsOf, floatsOf, namesIn, picksOf, shortRefused } from './play.fixture.js';
 
 const D = Object.fromEntries(IDIRECT3DDEVICE9_SLOTS.map(([name], k)=>[name, k + 3]));
 const SLOT = D3D9_COMMANDS.commandSlot;
@@ -389,3 +389,17 @@ test('a run is left at the first record that is the host\'s, with what came befo
             first + 4, 4, (frame.byteOffset + TOLD) / 4), first + 8);
         assert.equal(read(), 2);
     });
+
+test('a record a word short is the host\'s, whichever of Direct3D 9\'s methods it is of', async t=>{
+    const on = await stand(false, 3);
+    t.after(on.close);
+    furnish(on);
+    block(on, 1);
+    const { engine, id, words, frame } = on;
+    const first = (frame.byteOffset + RUN_AT) / 4;
+    shortRefused(()=>recordOf(on), run=>{
+        words.set(run, RUN_AT / 4);
+        return engine.play(id, (frame.byteOffset + TABLE_AT) / 4, first, run.length,
+            (frame.byteOffset + TOLD) / 4) - first;
+    }, 26);
+});

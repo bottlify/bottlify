@@ -5,7 +5,7 @@
  */
 
 /**
- * The OpenGL in Rust asks no more of the GPU than the one in JavaScript, a frame's scenes of a
+ * OpenGL asks no more of the GPU than its renderer in JavaScript did, a frame's scenes of a
  * game each: passes, submits and writes, counted by the graphics worker's device (`gpu-work.js`).
  * A pass more is the whole target's load and store on a tiled GPU: World of Goo took three times
  * the GPU's time a frame for passes nobody counted.
@@ -26,18 +26,18 @@ const ONCE = 20;
 /**
  * What a run of the program asked of its device.
  *
- * @param {object} shape  `glFramesProgram`'s @param {boolean} rust
+ * @param {object} shape  `glFramesProgram`'s
  * @returns {Promise<{ passes: number, submits: number, writes: number, textures: number,
  *     said: string }>}
  */
-async function workOf(shape, rust){
+async function workOf(shape){
     const gpu = createFakeDevice();
     /** @type {any} */ (gpu.device).features = new Set();
     const { thread, openWorker } = graphicsThread({ frames: 'none' });
     try
     {
         const app = await createApp({ executable: glFramesProgram({ frames: FRAMES, draws: 40,
-            ...shape }), graphics: { rust }, device: { device: gpu.device, queue: gpu.queue,
+            ...shape }), device: { device: gpu.device, queue: gpu.queue,
             screen: gpu.screen, canvas: gpu.canvas, openWorker,
             adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
         try
@@ -57,7 +57,7 @@ async function workOf(shape, rust){
                 await setTimeout(20);
             }
             const { gpuWork: said, drawnBy } = told();
-            assert.equal(drawnBy, `opengl in ${rust ? 'Rust' : 'JavaScript'}: 1`);
+            assert.equal(drawnBy, 'opengl in Rust: 1');
             const [, passes, submits, writes, , textures] = said.match(/\d+(\.\d+)?/g).map(Number);
             return { passes, submits, writes, textures, said };
         }
@@ -72,26 +72,35 @@ async function workOf(shape, rust){
     }
 }
 
-for (const [name, shape] of Object.entries({
-    'client arrays and immediate mode': {},
-    'client arrays written before each draw': { moves: true },
-    'a texture patched before each draw': { patches: true },
-    'a texture of its own patched before each draw': { patches: 'each', draws: 15 },
-    'buffers, a list of indices each': { buffered: true, lists: true },
-    'lights, each in a scissor box of its own': { buffered: true, lights: true },
-    'lights, the stencil cleared before each': { buffered: true, lights: 'cleared' },
-    'buffers and textures made and deleted': { makes: true },
-    'stores of every size, four writes a frame aside': { stream: true },
-}))
+/** Each scene, and the passes, submits, writes and textures JavaScript had for its run
+ * (2027-01-02, the same twice). @type {Record<string, [any, number[]]>} */
+const SCENES = {
+    'client arrays and immediate mode': [{}, [200, 100, 202, 0]],
+    'client arrays written before each draw': [{ moves: true }, [200, 100, 202, 0]],
+    'a texture patched before each draw': [{ patches: true }, [4100, 100, 502, 100]],
+    'a texture of its own patched before each draw': [{ patches: 'each', draws: 15 },
+        [215, 100, 201, 1500]],
+    'buffers, a list of indices each': [{ buffered: true, lists: true }, [200, 100, 661, 0]],
+    'lights, each in a scissor box of its own': [{ buffered: true, lights: true },
+        [200, 100, 201, 0]],
+    'lights, the stencil cleared before each': [{ buffered: true, lights: 'cleared' },
+        [200, 100, 202, 0]],
+    'buffers and textures made and deleted': [{ makes: true }, [200, 100, 4100, 4000]],
+    'stores of every size, four writes a frame aside': [{ stream: true }, [200, 100, 402, 1]],
+};
+
+for (const [name, [shape, [passes, submits, writes, textures]]] of Object.entries(SCENES))
 {
-    test(`${name}: in Rust no more passes, submits or writes than in JavaScript`,
+    test(`${name}: no more passes, submits or writes than JavaScript had`,
         { timeout: 240000 }, async()=>{
-            const [wanted, had] = [await workOf(shape, false), await workOf(shape, true)];
-            assert.ok(wanted.submits >= FRAMES, wanted.said);
+            /** @type {Record<string, number>} */
+            const wanted = { passes, submits, writes, textures };
+            const had = await workOf(shape);
+            assert.ok(had.submits >= FRAMES, had.said);
             for (const what of /** @type {const} */ (['passes', 'submits', 'textures']))
             {
                 assert.ok(had[what] <= wanted[what] + ONCE, `${what}: ${had.said}; in JavaScript ${
-                    wanted.said}`);
+                    wanted[what]}`);
             }
             // A clear among a frame's draws is one of them, where JavaScript begins a pass.
             'lights' in shape && assert.ok(had.passes <= FRAMES + ONCE, had.said);
@@ -101,6 +110,6 @@ for (const [name, shape] of Object.entries({
             const more = 'stream' in shape ? 4 * FRAMES
                 : shape.lights === 'cleared' ? 40 * FRAMES : 0;
             assert.ok(had.writes <= wanted.writes + ONCE + more, `writes: ${had.said}; in`
-                + ` JavaScript ${wanted.said}`);
+                + ` JavaScript ${writes}`);
         });
 }

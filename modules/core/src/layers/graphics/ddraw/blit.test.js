@@ -18,8 +18,8 @@ import {
     DDBLT_WAIT, DDERR_INVALIDPARAMS, DDERR_INVALIDRECT, DDERR_UNSUPPORTED, DDBLT_ROP, DDBLT_DDFX,
     DDBLTFX_MIRRORLEFTRIGHT, DDBLTFX_MIRRORUPDOWN, DDERR_NORASTEROPHW, ROP,
 } from './constants.js';
-import * as blit from './blit.js';
-import { readPixel, writePixel } from './blit.js';
+import * as blit from './blit.reference.fixture.js';
+import { readPixel, writePixel } from './blit.reference.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { compressedBytes, decodeS3tc, encodeS3tc } from '../../media/internal/s3tc.js';
 

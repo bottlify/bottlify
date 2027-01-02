@@ -604,6 +604,13 @@ const pageOf = address=>(address < LOW_END ? address >>> 12 : Math.floor(address
 const RUNS_KEPT_HALVINGS = 128;
 /** One instruction read again, some 60 ns, in so many retired is a loss worth 4 MB of the run. */
 const READ_AGAIN = 512;
+/** Instructions retired between two looks at it. */
+const READ_LOOKED = 2 ** 27;
+/** After so many of them the counts of hot starts are halved, however little was interpreted. It is
+ * the machine's time and no number of frames, which nothing here knows: some 9 s at 500 million a
+ * second, so what a start is to be met in is every second frame at 10 a second and every eighth at
+ * 30. Under 4 frames a second a start of every frame may stay interpreted. */
+const LOOKS_HALVE = 32;
 
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
 const LEAST_CACHE = 8 << 20;
@@ -845,7 +852,10 @@ export function createCorkHost(config){
         ? Tables.BLOCK_PROFILE_SIZE : 0;
     const wasmWanted = typeof engine.createWasmInterpreter === 'function'
         && corkConfig?.wasmInterpreter !== false;
-    const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0);
+    /** Room for the most instructions read, its own from the start. */
+    const manyRead = wasmWanted && corkConfig?.manyRead === true;
+    const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0)
+        + (manyRead ? engine.MOST_RECORDS_BYTES : 0);
     // A space whose code block lies past 4 GiB: the block below it, where the libraries that could
     // be moved, the heap and a JIT's pages lie, is translated by a runtime of its own
     // (`twoBlockRuntime`), its tables past everything of the first's on each executor.
@@ -1477,7 +1487,7 @@ export function createCorkHost(config){
     const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
         keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
     /** Room for more of the instructions its interpreter read, while the run has it. */
-    const lentRecords = mapped && wasmWanted ? createLentRoom({ index: executor,
+    const lentRecords = mapped && wasmWanted && !manyRead ? createLentRoom({ index: executor,
         words: new Int32Array(reaching(memory, keptAt + keptBytes),
             keptAt + keptBytes - lentRoomBytes(executors), executors),
         pages: /** @type {import('./lent-room.js').HomePages} */ (spacePages),
@@ -3243,6 +3253,7 @@ export function createCorkHost(config){
     const wasmTier = wasmWanted
         ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
             hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
+            warmCode: corkConfig?.warmCode === true, manyRead,
             atomic: corkConfig?.atomic === true,
             bring: bringBeside, rdtsc: (/** @type {number} */ budget)=>putTsc(budget),
             // Made below: the machine's clock is theirs too.
@@ -4109,7 +4120,8 @@ export function createCorkHost(config){
     // once; a slot two addresses share only brings a count to the threshold early.
     const hotCounts = wasmTier?.hotCounts ?? new Uint8Array(engine.HOT_SLOTS);
     const HOT_MASK = hotCounts.length - 1;
-    const hotStarts = wasmTier?.hotStarts ?? createHotStarts(hotCounts, hotThreshold);
+    const hotStarts = wasmTier?.hotStarts ?? createHotStarts(hotCounts, hotThreshold,
+        corkConfig?.warmCode === true);
     /** A start is to be translated: the runtime is told. @param {number} address
      * @param {number} count */
     const noteHotStart = (address, count)=>{
@@ -4119,18 +4131,31 @@ export function createCorkHost(config){
         }
         runtime.noteHot(address, x87Top(), count);
     };
-    // Hotness as a rate: every `hotDecay` instructions this host retires, the counts
+    // Hotness as a rate: every `hotDecay` instructions this host interprets, the counts
     // halve, so a start's count says how often it ran lately. Code a load meets in a
     // burst and never again cools before it is translated; a loop stays hot. Counted in
     // the guest's instructions, not time: what is translated is then the same however
     // fast or busy the machine. 0: counts only grow.
-    const hotDecay = corkConfig?.hotDecay ?? 2 ** 27;
+    const warmCode = corkConfig?.warmCode === true;
+    const hotDecay = corkConfig?.hotDecay ?? (warmCode ? 2 ** 26 : 2 ** 27);
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset,
         hotCounts.length >>> 2);
     let halvingsSinceForgot = 0;
-    /** Instructions retired since the counts were halved: small, where their sum is no small
-     * integer, and a number made at each slice. */
-    let hotSince = 0;
+    /** Instructions interpreted since the counts were halved, and retired since it was looked at
+     * how many were read again: small, where their sums are no small integers, and a number made
+     * at each slice. By what is interpreted: the more of a program is translated, the seldomer the
+     * rest is met among all it runs, and what it runs once a frame was never told of. */
+    let hotSince = 0, ranSince = 0, looksSince = 0;
+    const readLooked = (warmCode ? 2 : 1) * (corkConfig?.hotDecay ?? 0) || READ_LOOKED;
+    /** What the tier had run from translated code as it was last counted there. */
+    let enteredSeen = 0;
+    /** @param {number} ran @param {number} interpreted  of them, past the tier's own runs */
+    const noteRan = (ran, interpreted)=>{
+        const inTier = tierInstalled && wasmTier !== null ? wasmTier.entered() | 0 : 0;
+        hotSince = hotSince + (warmCode ? interpreted + (inTier - enteredSeen | 0) : ran) | 0;
+        enteredSeen = inTier;
+        ranSince = ranSince + ran | 0;
+    };
     let readAgainThen = 0;
     /**
      * Of so many instructions retired, more than one in `READ_AGAIN` read again: what it interprets
@@ -4147,18 +4172,28 @@ export function createCorkHost(config){
     /** Where the lent room lies that it keeps them in, 0 for its own. */
     let recordsAt = 0;
     const decayHot = ()=>{
+        if (ranSince >= readLooked)
+        {
+            keepMoreRead(ranSince);
+            ranSince = 0;
+            // What is interpreted grows less as code is translated, and the counts with it ever
+            // older: code of every tenth frame would be had for the memory of every frame's.
+            if (++looksSince >= LOOKS_HALVE && hotSince < hotDecay)
+            {
+                hotSince = hotDecay;
+            }
+        }
         if (hotSince < hotDecay)
         {
             return;
         }
-        const since = hotSince;
         let halvings = 0;
         for (; halvings < 8 && hotSince >= hotDecay; halvings++)
         {
             hotSince -= hotDecay;
         }
+        looksSince = 0;
         halveCounts(hotWords, halvings);
-        keepMoreRead(since);
         hotStarts.forget();
         halvingsSinceForgot += halvings;
         if (halvingsSinceForgot >= RUNS_KEPT_HALVINGS && interpreter)
@@ -5263,6 +5298,13 @@ export function createCorkHost(config){
         }
         fold();
         words[Slices.TINY] !== 0 && tinyFloats.note(words[Slices.TINY]);
+        if (hotDecay > 0 && words[Slices.RAN] >>> 0 >= readLooked)
+        {
+            // Where little is interpreted nothing else has the host look, and the count would wrap.
+            foldSlices();
+            decayHot();
+            words[Slices.COOL] = hotDecay - hotSince;
+        }
         return words[Slices.RAN_ALL] >>> 0;
     };
     /** This thread in the section of the frames, and a slice deeper. */
@@ -5834,7 +5876,7 @@ export function createCorkHost(config){
     const foldSlices = ()=>{
         const words = /** @type {Int32Array} */ (sliceWords);
         const { Slices } = engine;
-        hotSince = hotSince + words[Slices.RAN] | 0;
+        noteRan(words[Slices.RAN], words[Slices.INTERPRETED]);
         wasmRetired += words[Slices.INTERPRETED] >>> 0;
         words[Slices.RAN] = words[Slices.INTERPRETED] = 0;
         fold();
@@ -5852,6 +5894,7 @@ export function createCorkHost(config){
         words[Slices.COOL] = hotDecay > 0
             ? Math.min(hotDecay - hotSince, 2 ** 31 - 1) : 2 ** 31 - 1;
         words[Slices.STRETCHES] = STRETCHES;
+        words[Slices.BY_RAN] = warmCode ? 0 : 1;
         watchWord(0, runWord === null ? 0 : runWord.byteOffset, runSeen);
         watchWord(1, topWord === null ? 0 : topWord.byteOffset, topSeen);
         const places = runtime.codeWaitsAt ?? null;
@@ -5986,7 +6029,7 @@ export function createCorkHost(config){
             trapDepth > 0);
             trapDepth > 0 && hostBegins();
         }
-        hotSince = hotSince + one.ran | 0;
+        noteRan(one.ran, one.interpreted);
         return one.ran;
     };
 
@@ -7852,6 +7895,10 @@ export function createCorkHost(config){
 
     /** The host's clock on `clock: 'virtual'`: the milliseconds the instructions retired are. */
     host.virtualNow = virtualClock ? now : null;
+    /** Time went by with no instruction run, as in a thread's sleep: the next read looks anew. */
+    host.timePassed = ()=>{
+        tscLooks = 0;
+    };
 
     /**
      * Runs the time-stamp counter on the guest's clock from here on.

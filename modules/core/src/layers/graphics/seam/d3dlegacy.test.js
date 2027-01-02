@@ -50,7 +50,7 @@ import { D3DPRIMCAPS, D3DVERTEXBUFFERDESC } from './structs.js';
 import { guidBytes } from '../../../system/guid.js';
 import { bufferPort } from '../../../system/port.js';
 import { COMMAND_RING_BYTES, SHADOW } from './block.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { DDSURFACEDESC, DDSURFACEDESC2, readSurfaceDesc, writeSurfaceDesc }
     from '../ddraw/structs.js';
 import { d3dFormatOf } from '../d3d7/device.js';

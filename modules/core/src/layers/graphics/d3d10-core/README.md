@@ -2,7 +2,8 @@
 
 All that Direct3D 10 and 11 draw, in the graphics worker or, in a run without one, on the program's own
 thread (`../remote/direct3d10-here.js`). Nothing else draws them: the renderer in JavaScript
-(`../d3d10/render.js`) is the gates' reference.
+(`../d3d10/render.js`) is the gates' reference, which a test hands a device (`direct3d10Renderer`)
+and a build refuses (`scripts/package-code.mjs`).
 
 **Shaders and pipelines.** A compiled program of Shader Model 4 or 5 (DXBC) is translated into WGSL and
 linked with the stages it is drawn with, and a draw's states, streams and targets become every field

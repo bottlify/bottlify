@@ -3950,9 +3950,23 @@ with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL alone),
 `driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
 *2027-01-02.*
 
+**A391. Direct3D 10 and 11 are drawn in Rust or not at all.** As Direct3D 7 to 9 are (A388), with the
+graphics worker and without one. The renderer in JavaScript, 268 KB of a package, is the gates'
+reference and in no package. What the core has not is a loss each time it is asked for, and the call
+is left out. Lost with it: DXT kept as ASTC on a card with no BC, where its textures are texels and
+take more memory (how much was not measured).
+*2027-01-02.*
+
 **A389. The pixels of pictures are counted in Rust alone; their files are still read in JavaScript.**
 D3DX's texels, WIC's conversions, scaling, turning and palettes, and GDI+'s, go to one crate
 (`win32/images-rust`), and the JavaScript before it is the tests' reference, in no package. PNG, JPEG,
 GIF and TIFF are parsed and unpacked by `media/internal`, which the crate has not. A grey averaged to
 the very middle of two may fall to the other of them than before: it goes through the sRGB curve and
 back, whose last bit is the machine's. *2027-01-02.*
+
+**A390. DirectDraw's objects and blits are the crate's alone.** Surfaces, palettes, clippers and every
+pixel of Blt and BltFast are in Rust (`d3d-device-rust`, `dd_*`), with no JavaScript kept in any package to
+fall back on: it is the gates' reference. 16,384 objects of a process and 16 locks of a surface at once are
+the most, and a program past them is refused as for want of memory, said as a loss: no program has met
+either. Where the two part, in the JavaScript's mistakes, is in `directdraw-rust.md`.
+*2027-01-02.*

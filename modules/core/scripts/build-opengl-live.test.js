@@ -294,12 +294,20 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
     let indices;
     const keep = playedKeep({}, ()=>false);
     const packets = new Uint32Array(memory.buffer);
+    /** What was lost, as the journal says it. */
+    const said = [];
     const wasm = new WebAssembly.Instance(module, { env: {
         memory, __indirect_function_table: new WebAssembly.Table(
             { initial: 128, element: 'anyfunc' }),
         __memory_base: 0, __table_base: 0,
         __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true }, STATE_AT),
         emit(op, address, length, mode){
+            if (op === 96)
+            {
+                said.push(new TextDecoder().decode(new Uint8Array(memory.buffer, address,
+                    length).slice()));
+                return 0;
+            }
             return (ofMemory(op) ? asked : target).issue(op, packets, address >>> 2, length, mode);
         },
     } }).exports;
@@ -333,7 +341,7 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
         packets.set(words, data.byteOffset/4);
         return madeOf(wasm, state.byteOffset, data.byteOffset, words.length, mode);
     };
-    return { fake, target, issue, indices, state, play, wasm, run };
+    return { fake, target, issue, indices, state, play, wasm, run, said };
 }
 
 test('adjacent sub-data uploads coalesce without writing a gap', ()=>{
@@ -3712,8 +3720,8 @@ test('unchanged persistent vertices cause no queue write and changed words retai
 test('failed guest allocation leaves no map, exclusive maps reject draws until release', ()=>{
     let room = false;
     const freed = [];
-    const { target, fake, play, wasm, state } = sink(portOver(new Uint8Array(65536)), true, true,
-        { allocate: ()=>room ? 8192 : 0, free: block=>freed.push(block) });
+    const { target, fake, play, wasm, state, said } = sink(portOver(new Uint8Array(65536)), true,
+        true, { allocate: ()=>room ? 8192 : 0, free: block=>freed.push(block) });
     const ab = GL.ARRAY_BUFFER;
     const at = state.byteOffset;
     assert.equal(play(0, record('glBindBuffer', ab, 1),
@@ -3728,6 +3736,7 @@ test('failed guest allocation leaves no map, exclusive maps reject draws until r
     room = true;
     assert.equal(map(), 8192);
     assert.equal(play(0, triangle, record('glDrawArrays', 4, 0, 3)), 2);
+    assert.ok(said.length > 0 && said.every(one=>/^a draw from a buffer that is mapped/.test(one)));
     assert.equal(wasm.error(at, 0, 1), GL.INVALID_OPERATION);
     assert.equal(fake.count('drawIndexed')+fake.count('draw'), 0);
     assert.equal(wasm.unmap_buffer(at, ab), 1);

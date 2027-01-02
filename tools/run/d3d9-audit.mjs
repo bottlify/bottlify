@@ -11,6 +11,7 @@ import { createGunzip } from 'node:zlib';
 import { CAPTURE, captureRecords } from '../../modules/core/src/layers/graphics/remote/capture.js';
 import { OP, createReader } from '../../modules/core/src/layers/graphics/remote/wire.js';
 import { COMMANDS, commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
+import { coreAlone } from './d3d9-core-alone.mjs';
 
 if (!process.argv[2])
 {
@@ -41,7 +42,7 @@ function device(root, token){
     const key = root + '/' + token;
     if (!devices.has(key))
     {
-        const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+        const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
         const memory = core.memory.buffer;
         devices.set(key, { core,
             counts: new Uint32Array(memory, core.audit_counts(), 256 + properties.length),
