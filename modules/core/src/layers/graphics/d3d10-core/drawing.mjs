@@ -19,6 +19,8 @@ import { WRITTEN_SPANS, unsentOf, writtenSpans } from '../webgpu/internal/change
 export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, RASTER: 5,
     SAMPLER: 6, BUFFER: 7, BUFFER_VIEW: 10,
     TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14, WRITTEN: 15 });
+/** Of a buffer's flags, beside D3D10_BIND_FLAG's: draws may have their counts in it. */
+export const HOLDS_COUNTS = 1 << 31;
 /** What a compute shader is bound, as `setCompute` names it. */
 export const COMPUTE = Object.freeze({ SHADER: 0, CONSTANTS: 1, VIEWS: 2, SAMPLERS: 3 });
 
@@ -75,6 +77,8 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         WRITTEN_SPANS[1] = length;
         return 2;
     };
+    /** The spans the last look found. */
+    let found = 0;
     /** @type {any} */
     let core = null;
     /** Who waits for what the GPU answers next. @type {((value?: any) => void)[]} */
@@ -116,17 +120,17 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         /** @param {number} from @param {number} into @param {number} bytes */
         given_read: (from, into, bytes)=>putBytes(
             new Uint8Array(core.memory.buffer, into >>> 0, bytes), 0, lent, from, bytes),
-        /** @param {number} place @param {number} bytes @param {number} spans
-         * @param {number} most @param {number} grain */
-        guest_writes(place, bytes, spans, most, grain){
-            const count = spansOf(place, bytes);
+        /** @param {number} place @param {number} bytes @param {number} first
+         * @param {number} spans @param {number} most @param {number} grain */
+        guest_writes(place, bytes, first, spans, most, grain){
+            found = first ? found : spansOf(place, bytes) / 2;
             const words = new Uint32Array(core.memory.buffer, spans >>> 0, most * 2);
-            const told = Math.min(count / 2, most);
+            const told = Math.min(found - first, most);
             for (let span = 0; span < told; span++)
             {
-                const last = span === told - 1 ? count - 1 : span * 2 + 1;
-                const from = Math.floor(WRITTEN_SPANS[span * 2] / grain) * grain;
-                const to = Math.min(Math.ceil(WRITTEN_SPANS[last] / grain) * grain, bytes);
+                const at = (first + span) * 2;
+                const from = Math.floor(WRITTEN_SPANS[at] / grain) * grain;
+                const to = Math.min(Math.ceil(WRITTEN_SPANS[at + 1] / grain) * grain, bytes);
                 words[span * 2] = from;
                 words[span * 2 + 1] = to;
             }
@@ -341,6 +345,10 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         },
         /** @param {number} x @param {number} y @param {number} z */
         dispatch: (x, y, z)=>core.dispatch(x, y, z),
+        /** @param {number} buffer @param {number} offset */
+        dispatchIndirect: (buffer, offset)=>core.dispatch_indirect(buffer, offset),
+        /** @param {boolean} indexed @param {number} buffer @param {number} offset */
+        drawIndirect: (indexed, buffer, offset)=>core.draw_indirect(indexed, buffer, offset),
         /** All a view written through reaches, to four values. @param {number} view
          * @param {ArrayLike<number>} values @param {boolean} float */
         clearWritten(view, values, float){

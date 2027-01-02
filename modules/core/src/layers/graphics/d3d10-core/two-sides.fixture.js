@@ -18,13 +18,13 @@ import { portOver } from '../../memory/pointers.fixture.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import {
     D3D10_CPU_ACCESS, D3D10_DRIVER_TYPE, D3D10_MAP, D3D10_QUERY, D3D10_SDK_VERSION,
-    D3D10_SRV_DIMENSION, D3D10_USAGE, D3D_FEATURE_LEVEL, S_OK,
+    D3D10_SRV_DIMENSION, D3D10_USAGE, D3D_FEATURE_LEVEL, FORMAT_INFO, S_OK,
 } from '../d3d10/constants.js';
 import { D3D10CreateDevice, D3D11CreateDevice } from '../d3d10/device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { shownOf, watchDraws } from './drawn.fixture.js';
-import { COMPUTE, OBJECT, SAID, createDrawing } from './drawing.mjs';
+import { COMPUTE, HOLDS_COUNTS, OBJECT, SAID, createDrawing } from './drawing.mjs';
 import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 const MODULE = new WebAssembly.Module(readFileSync(new URL('./drawing.wasm', import.meta.url)));
@@ -107,6 +107,22 @@ function guestMemory(){
     let next = FIRST;
     /** @type {Set<number>} */
     const written = new Set();
+    /** Whether each page that is watched was lent to who reads it: one that was not may be on a
+     * disk, and read as zeros. @type {Map<number, boolean>} */
+    const lent = new Map();
+    const port = /** @type {any} */ (portOver(memory));
+    /** @param {number} address @param {number} bytes */
+    const pagesOf = (address, bytes)=>{
+        const first = address >>> 12;
+        return Array.from({ length: bytes ? (address + bytes - 1 >>> 12) - first + 1 : 0 },
+            (_, at)=>first + at);
+    };
+    /** @param {number} address @param {number} bytes @param {any[]} rest */
+    const snapshot = (address, bytes, ...rest)=>{
+        pagesOf(address, bytes).forEach(page=>assert.notEqual(lent.get(page), false,
+            `page ${page} is read, and was not lent`));
+        return port.snapshot(address, bytes, ...rest);
+    };
     return {
         /** The program's store. @param {number} address @param {Uint8Array} bytes */
         store(address, bytes){
@@ -125,16 +141,22 @@ function guestMemory(){
                 return at;
             },
             free: ()=>{},
-            memory: portOver(memory),
-            watchWrites: ()=>({
-                sets: testSpanSets,
-                take: (/** @type {number} */ address, /** @type {number} */ length)=>{
-                    const pages = [...written].filter(page=>page >= address >>> 12
-                        && page <= address + length - 1 >>> 12);
-                    pages.forEach(page=>written.delete(page));
-                    return pages;
-                },
-            }),
+            memory: { ...port, snapshot },
+            watchWrites: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+                pagesOf(from, bytes).forEach(page=>lent.set(page, true));
+                let first = true;
+                return {
+                    sets: testSpanSets,
+                    take: (/** @type {number} */ address, /** @type {number} */ length)=>{
+                        const all = pagesOf(address, length);
+                        const pages = all.filter(page=>written.delete(page));
+                        // At the first look all of it is.
+                        first || all.forEach(page=>lent.set(page, pages.includes(page)));
+                        first = false;
+                        return pages;
+                    },
+                };
+            },
         },
     };
 }
@@ -312,6 +334,12 @@ export function inJavaScript(can){
                 views.length, views.map(number=>objects[number] ?? null), counts),
         /** @param {number} x @param {number} y @param {number} z */
         dispatch: (x, y, z)=>out.context.Dispatch(x, y, z),
+        /** Counts a buffer has. @param {number} of @param {number} at */
+        dispatchIndirect: (of, at)=>out.context.DispatchIndirect(objects[of], at),
+        /** @param {boolean} indexed @param {number} of @param {number} at */
+        drawIndirect: (indexed, of, at)=>(indexed
+            ? out.context.DrawIndexedInstancedIndirect(objects[of], at)
+            : out.context.DrawInstancedIndirect(objects[of], at)),
         /** @param {number} view @param {readonly number[]} values @param {boolean} float */
         clearWritten: (view, values, float)=>out.context[`ClearUnorderedAccessView${float ? 'Float'
             : 'Uint'}`](objects[view], values),
@@ -441,7 +469,8 @@ export function inRust(can){
             if (name)
             {
                 drawing.make(OBJECT.TEXTURE, number, ...sides, 1, desc.BindFlags);
-                drawing.watch(place, placeOf(desc, 0, { bytes: 4 }).length);
+                const { bytesPerPixel: bytes, blockEdge: edge } = FORMAT_INFO[desc.Format];
+                drawing.watch(place, placeOf(desc, 0, { bytes, edge }).length);
                 named(from, name);
             }
             else
@@ -501,9 +530,11 @@ export function inRust(can){
             const count = desc ? desc.ArraySize ?? desc.WSize ?? 1 : whole.Depth ?? whole.ArraySize;
             drawing.make(OBJECT.TEXTURE_TARGET, number, of, Format, MipSlice, first, count, Flags);
         },
-        /** @param {number} number @param {Uint8Array} bytes @param {number} bind */
-        buffer(number, bytes, bind){
-            drawing.make(OBJECT.BUFFER, number, bytes.length, 0, bind);
+        /** @param {number} number @param {Uint8Array} bytes @param {number} bind
+         * @param {any} [eleven]  what Direct3D 11 says of it besides */
+        buffer(number, bytes, bind, eleven){
+            drawing.make(OBJECT.BUFFER, number, bytes.length, 0, bind
+                | ((eleven?.MiscFlags11 ?? 0) & 0x10 ? HOLDS_COUNTS : 0));
             drawing.update(number, 0, bytes);
         },
         /** @param {number} number @param {Uint8Array} bytes */
@@ -539,6 +570,10 @@ export function inRust(can){
         setDrawnWritten: (start, views, counts)=>drawing.setWritten(1, start, views, counts),
         /** @param {number} x @param {number} y @param {number} z */
         dispatch: (x, y, z)=>drawing.dispatch(x, y, z),
+        /** @param {number} of @param {number} at */
+        dispatchIndirect: (of, at)=>drawing.dispatchIndirect(of, at),
+        /** @param {boolean} indexed @param {number} of @param {number} at */
+        drawIndirect: (indexed, of, at)=>drawing.drawIndirect(indexed, of, at),
         /** @param {number} view @param {readonly number[]} values @param {boolean} float */
         clearWritten: (view, values, float)=>drawing.clearWritten(view, values, float),
         /** @param {number} to @param {number} offset @param {number} view */

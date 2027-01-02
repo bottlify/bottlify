@@ -523,12 +523,21 @@ export function engineContractProblem(engineModule, url){
  */
 
 /**
+ * @typedef {{ at: number, end: number, retired: number, traps: number, halted: boolean }} SliceEnd
+ *     where a slice began and ended, what it ran, its calls of the host and whether it halted
+ * @typedef {{ full: () => boolean,
+ *     take: (tell: (entry: number, ran: number, interpreted: number, took: number) => void)
+ *         => void, note: (began: number, ended: number, ran: number, traps: number,
+ *         halted: boolean) => void, recent: () => SliceEnd[], began: () => number }} SliceEnds
+ */
+
+/**
  * @typedef {{ enter: (label: number, budget: number, index: number) => number, at: number,
- *     rounds: () => number, words: Int32Array, slices: Int32Array }}
+ *     rounds: () => number, words: Int32Array, slices: Int32Array, ends: SliceEnds }}
  *     RegionTurns  what enters the region at a place in
  *     the functions' table, answering its way out, and where its words lie (`Turn` in cork's
  *     interp-wasm.js); what makes the rounds of a slice, answering a `Round`, and the words the
- *     two tell each other (`Rounds`)
+ *     two tell each other (`Rounds`, `Slices`), and the ends of slices that ran whole there
  */
 
 /**
@@ -560,6 +569,7 @@ export function engineContractProblem(engineModule, url){
  * @property {(read: (address: number) => number, address: number) => any} instructionAt  what the
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not
+ * @property {SliceEnds} sliceEnds  how the last slices ended, whoever ran them
  * @property {() => any} module  its exports, which the runtime's tables are kept by (`mapIn`)
  * @property {(range?: number, interrupt?: number, runsFrom?: number) => RegionTurns | null}
  *     [turnsOf]  turns of translated regions (`wasmRuntime`), null where the module has none;
@@ -1119,6 +1129,9 @@ export function engineContractProblem(engineModule, url){
  * @property {() => number} [workMs]  Its own work, in milliseconds of a million instructions.
  * @property {() => boolean} [awaitsTurn]  Whether something it waits for comes by a turn of this
  *     thread's event loop. Without it every turn may bring something.
+ * @property {() => boolean} [slicesSeen]  Whether somebody looks at each slice as it begins and
+ *     ends: none runs whole in wasm meanwhile.
+ * @property {() => boolean} [readyEnds]  Before a slice whole in wasm: whether it is to be timed.
  * @property {() => boolean} [slicePaced]  Whether somebody looks at how fast regions go: the slice
  *     that begins is then timed for `notePace`.
  * @property {(took: Float64Array, ran: number, interpreted: number, crossings: number,

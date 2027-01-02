@@ -30,9 +30,12 @@ export function shlwapiMachine({ pointerSize = 4, ...extra } = {}){
     const errors = [];
     /** @type {string[]} */
     const divergences = [];
+    /** What each block was asked to hold. @type {number[]} */
+    const taken = [];
     const base = {
         guest: guestOver(memory, pointerSize),
         allocate: (/** @type {number} */ bytes)=>{
+            taken.push(bytes);
             const at = heap;
             heap += (bytes + 15) & ~15;
             return at;
@@ -79,5 +82,6 @@ export function shlwapiMachine({ pointerSize = 4, ...extra } = {}){
     };
     /** @param {number} address */
     const dwordAt = address=>view.getUint32(address, true);
-    return { fns, memory, view, base, put, read, count, dwordAt, freed, errors, divergences };
+    return { fns, memory, view, base, put, read, count, dwordAt, taken, freed,
+        errors, divergences };
 }

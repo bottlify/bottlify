@@ -628,18 +628,18 @@ export function createUnknownFunctions(host){
                     const iid = out + 8;
                     const got = iid + 16;
                     guest.setBytes(block, Uint8Array.from(name));
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     if (await callMethod(wholeAddress(context), SLOT_GET_OBJECT_PARAM, [block,
                         out], thread)
-                        < 0 || guest.u32(out) === 0)
+                        < 0 || guest.ptr(out) === 0)
                     {
                         return 0;
                     }
-                    const object = guest.u32(out);
+                    const object = guest.ptr(out);
                     guest.setBytes(iid, IID_IPERSIST);
-                    guest.set32(out + 4, 0);
-                    const persist = await callMethod(object, SLOT_QUERY_INTERFACE, [iid, out + 4],
-                        thread) >= 0 ? guest.u32(out + 4) : 0;
+                    guest.setPtr(out, 0);
+                    const persist = await callMethod(object, SLOT_QUERY_INTERFACE, [iid, out],
+                        thread) >= 0 ? guest.ptr(out) : 0;
                     let same = false;
                     if (persist !== 0)
                     {

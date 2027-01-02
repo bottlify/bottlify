@@ -62,6 +62,7 @@ import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
 import { rustLive } from '../d3d10-core/rust-shaders.fixture.js';
 import { videoCard } from '../../win32/devices.js';
 import { bringDrawingApis } from '../api-code.fixture.js';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 await bringDrawingApis();
 
@@ -157,6 +158,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32, live } = {}){
     const watchWrites = (base, length)=>{
         let seen = readBytes(base, length);
         return {
+            sets: testSpanSets,
             take: (/** @type {number} */ address, /** @type {number} */ size)=>{
                 const now = readBytes(base, length);
                 /** @type {number[]} */

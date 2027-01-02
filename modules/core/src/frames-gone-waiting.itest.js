@@ -14,7 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { d3d11FramesProgram } from '../../../tools/fixtures/d3d11-frames-program.mjs';
+import { constantsOf, d3d11FramesProgram } from '../../../tools/fixtures/d3d11-frames-program.mjs';
 import { d3d7FramesProgram } from '../../../tools/fixtures/ddraw-frames-program.mjs';
 import { d3d8FramesProgram } from '../../../tools/fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../../../tools/fixtures/d3d9-frames-program.mjs';
@@ -31,14 +31,21 @@ const GONE = 0xdb;
 const GONE_WORD = 0xdbdbdbdb | 0;
 const SHAPE = { frames: 4, draws: 12 };
 
+/** A program that stops drawing after a frame passes nothing here. */
+const DRAWN = SHAPE.frames * SHAPE.draws;
+const OF_NO_BYTES = /^16384 bytes at \S+ a call reads (lie in no memory|are out on the disk, and no)/;
+
+/** What each draw of Direct3D 11's maps: a page read once it is gone is zeros, and no mark. */
+const MAPPED = Array.from({ length: DRAWN }, (_, draw)=>constantsOf(draw));
+
 /** @type {Record<string, () => Uint8Array>} */
 const PROGRAMS = {
     'Direct3D 7': ()=>d3d7FramesProgram({ frames: 12 }),
     'Direct3D 8': ()=>d3d8FramesProgram(SHAPE),
     'Direct3D 9': ()=>framesProgram({ ...SHAPE, queries: 0, immediate: true }),
-    'Direct3D 11, 32 bits': ()=>d3d11FramesProgram({ ...SHAPE, queries: 0 }),
-    'Direct3D 11, 64 bits': ()=>d3d11FramesProgram({ ...SHAPE, queries: 0, bits: 64 }),
-    'Direct3D 11, a geometry shader': ()=>d3d11FramesProgram({ ...SHAPE, queries: 0,
+    'Direct3D 11, 32 bits': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0 }),
+    'Direct3D 11, 64 bits': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0, bits: 64 }),
+    'Direct3D 11, a geometry shader': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0,
         geometry: true }),
     OpenGL: ()=>glFramesProgram({ ...SHAPE, stream: true }),
     'OpenGL\'s lists': ()=>glFramesProgram({ ...SHAPE, buffered: true, lists: true }),
@@ -104,32 +111,38 @@ function evictor(){
 
 for (const [name, program] of Object.entries(PROGRAMS))
 {
-    test(`${name}: every frame that may go gone at each wait for the graphics worker, the program`
-        + ' and the GPU see its memory as it was', { timeout: 300_000 }, async t=>{
-        const { seen, whileOutside, giveBack } = evictor();
-        const quota = 4 * RAM;
-        const disk = fakeOpfs({ quota });
-        // The quota says how large the page file is; node has no storage manager of its own.
-        Object.defineProperty(navigator, 'storage', { configurable: true,
-            value: { estimate: async()=>({ quota, usage: disk.used() }) } });
-        t.after(()=>Reflect.deleteProperty(navigator, 'storage'));
-        const mark = new Uint8Array(32).fill(GONE);
-        const { code, divergences, draws, given, text } = await runInGraphicsThread(
-            program(), [], SHAPE.draws, { memorySize: RAM, machineMemory: 2 * RAM,
-                cpu: { cores: 1, whileOutside }, pageFile: { root: disk.root },
-                graphics: { ringBytes: 512 } },
-            [mark]);
-        assert.equal(code, 0, text);
-        // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.
-        assert.deepEqual(divergences.filter(detail=>
-            !/^16384 bytes at \S+ a call reads (lie in no memory|are out on the disk, and no call)/
-                .test(detail)), []);
-        assert.ok(draws >= SHAPE.draws, `${draws} draws`);
-        assert.deepEqual(given, [false], 'the GPU was given what lay in a frame gone');
-        giveBack();
-        assert.equal(seen.written, 0, 'pages written after their frames went');
-        // Or nobody told the graphics layer how to wait. How often it waits is the machine's: a
-        // busy one lets the worker read meanwhile.
-        assert.ok(seen.waits > 2 && seen.went > 20, JSON.stringify(seen));
-    });
+    const eleven = name.startsWith('Direct3D 11');
+    for (const rust of eleven ? [undefined, /** @type {const} */ ('direct3d10')] : [undefined])
+    {
+        test(`${name}${rust ? ', drawn in Rust' : ''}: every frame that may go gone at each wait`
+            + ' for the graphics worker, the program and the GPU see its memory as it was',
+        { timeout: 300_000 }, async t=>{
+            const { seen, whileOutside, giveBack } = evictor();
+            const quota = 4 * RAM;
+            const disk = fakeOpfs({ quota });
+            // The quota says how large the page file is; node has no storage manager of its own.
+            Object.defineProperty(navigator, 'storage', { configurable: true,
+                value: { estimate: async()=>({ quota, usage: disk.used() }) } });
+            t.after(()=>Reflect.deleteProperty(navigator, 'storage'));
+            const mark = new Uint8Array(32).fill(GONE);
+            const ran = await runInGraphicsThread(program(), eleven ? MAPPED : [], DRAWN,
+                { memorySize: RAM, machineMemory: 2 * RAM, cpu: { cores: 1, whileOutside },
+                    pageFile: { root: disk.root }, graphics: { ringBytes: 512, rust } }, [mark]);
+            const { by, code, divergences, draws, given, text } = ran;
+            assert.equal(code, 0, text);
+            // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.
+            assert.deepEqual(divergences.filter(detail=>
+                !OF_NO_BYTES.test(detail)), []);
+            assert.ok(draws >= DRAWN, `${draws} draws`);
+            assert.deepEqual(ran.seen.flatMap((there, draw)=>(there ? [] : [draw])), [],
+                'draws whose constants the GPU was not given');
+            rust && assert.match(by, /in Rust/);
+            assert.deepEqual(given, [false], 'the GPU was given what lay in a frame gone');
+            giveBack();
+            assert.equal(seen.written, 0, 'pages written after their frames went');
+            // Or nobody told the graphics layer how to wait. How often it waits is the machine's: a
+            // busy one lets the worker read meanwhile.
+            assert.ok(seen.waits > 2 && seen.went > 20, JSON.stringify(seen));
+        });
+    }
 }
