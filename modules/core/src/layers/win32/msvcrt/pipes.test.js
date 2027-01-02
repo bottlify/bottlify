@@ -7,7 +7,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IOINFO_LAYOUTS, createDescriptors, createIoFunctions } from './io.js';
-import { withPipes } from './pipes.js';
+import { Pipe, withPipes } from './pipes.js';
+import { createStreamRows } from './stream-rows.js';
+import { CHANGE_WORDS } from '../../../system/change-kinds.js';
 import { fakeMemory, fakeVolume } from './harness.test.js';
 
 const O_BINARY = 0x8000;
@@ -105,4 +107,32 @@ test('the pipe flags its ends in __pioinfo, and is let go when both ends close',
     assert.equal(pipeNode.bytes.length, 3, 'one end open keeps what is in it');
     assert.equal(fns._close.handler([reader]), 0);
     assert.equal(pipeNode.bytes.length, 0, 'the last end closed lets it go');
+});
+
+test('a pipe read ahead for a stream is never taken for unchanged, and no volume is asked', ()=>{
+    /** @type {any[]} */
+    const asked = [];
+    /** A volume's own, of a file it opened: it knows no other. @param {any} node */
+    const ofFile = node=>{
+        asked.push(node);
+        return node.tree.length;
+    };
+    const files = withPipes(/** @type {any} */ ({ ...fakeVolume({}), changeKind: ofFile,
+        versionOf: ofFile, sizeOf: ofFile, hasWritableView: ofFile }));
+    const words = new Int32Array(CHANGE_WORDS);
+    const rows = createStreamRows({ guest: /** @type {any} */ ({}), allocate: ()=>0,
+        compareExchange: ()=>0, files, changes: ()=>/** @type {any} */ ({ words, at: 0 }) });
+    const end = /** @type {any} */ ({ node: new Pipe(), kind: -1, named: -1, was: 0 });
+    for (let round = 0; round < 2; round++)
+    {
+        rows.looked(end);
+        assert.equal(rows.changed(end), true);
+    }
+    assert.deepEqual([files.sizeOf(end.node), files.versionOf(end.node),
+        files.hasWritableView(end.node)], [undefined, '', false]);
+    assert.deepEqual(asked, []);
+    const file = { tree: [0, 0, 0] };
+    const held = /** @type {any} */ ({ node: file, kind: -1, named: -1, was: 0 });
+    rows.looked(held);
+    assert.deepEqual([held.kind, rows.changed(held), asked], [3, false, [file]]);
 });
