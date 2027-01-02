@@ -84,6 +84,10 @@ all storages that wait are under the bound; else it waits for the oldest place, 
 - **The buffer let go of**: each storage is given back at its own place, the current one at `now`.
 - **A GPU's copy is not this.** A place says the bytes were read, not that the GPU has drawn with them.
 
+Direct3D 10 has the rule by counts since 2027-01-02, as its storages go round in one order: the next is free
+where the moves the host has played (`BUFFER10.PLAYED`) are fewer than `COUNT` - 1 behind those made. When
+the worker reads the ring, `PLAYED` is its to count.
+
 Three owners, one rule: the words and the order above are this page's, the routine that plays them each
 one's own. Two spares are what Direct3D 9 has; how often a third would save a wait is not measured.
 

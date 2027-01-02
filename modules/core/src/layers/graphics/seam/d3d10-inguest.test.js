@@ -43,11 +43,11 @@ const WIDTHS = [[4, same], [8, (name, input, double)=>sameAt64(name, input, doub
 const SELF = DATA;
 const BLOCK = DATA + 0x100;
 const RING = BLOCK + 0x1800;
-/** What the host is left with: the call as it was made, and why it got there counted. */
-const HANDED = { host: ()=>0x0badf00d,
-    counters: [BLOCK + SHADOW.LEFT_HELD, BLOCK + SHADOW.LEFT_HOST, BLOCK + SHADOW.HELD_WAITED] };
 const RING_BYTES = 0x400;
 const ARRAYS = RING + RING_BYTES;
+/** What the host is left with: the call as it was made, and why it got there counted. */
+const HANDED = { host: ()=>0x0badf00d, counters: [ARRAYS + 0x200 + BUFFER10.WANTED,
+    BLOCK + SHADOW.LEFT_HELD, BLOCK + SHADOW.LEFT_HOST, BLOCK + SHADOW.HELD_WAITED] };
 
 test('a routine takes each address of its method\'s signature whole, past 4 GiB too', ()=>{
     // An interface lies where the engine published it, below 4 GiB, and the instances are
@@ -111,7 +111,9 @@ test('the offsets and slots the guest code reads are the block\'s and the device
     for (const [name, offset] of Object.entries({ B_FLAGS: BUFFER10.FLAGS,
         B_DEVICE: BUFFER10.DEVICE, B_CURRENT: BUFFER10.CURRENT, B_LENGTH: BUFFER10.LENGTH,
         B_MAPPED: BUFFER10.MAPPED,
-        B_FREE: BUFFER10.FREE, B_STORAGES: BUFFER10.STORAGES }))
+        B_COUNT: BUFFER10.COUNT, B_STRIDE: BUFFER10.STRIDE, B_AT: BUFFER10.AT,
+        B_MOVES: BUFFER10.MOVES, B_PLAYED: BUFFER10.PLAYED, B_WANTED: BUFFER10.WANTED,
+        B_CHUNKS: BUFFER10.CHUNKS }))
     {
         assert.equal(literal(name), offset, name);
     }
@@ -226,12 +228,20 @@ for (const [pointer, judged, seed] of WIDTHS.flatMap(([bytes, judge])=>
                 true);
             view.setUint32(at + BUFFER10.LENGTH, [0x800, 16, 64, 18, 0x2000][next() % 5], true);
             view.setUint32(at + BUFFER10.MAPPED, [0, 0, 0, 4, 5][next() % 5], true);
-            const storages = stored ? 1 + next() % 4 : 0;
+            const storages = stored ? [1, 2, 3, 4, 8, 11, 64, 0x10000][next() % 8] : 0;
             view.setUint32(at + BUFFER10.COUNT, storages, true);
-            view.setUint32(at + BUFFER10.FREE, next() & ((1 << storages) - 1), true);
-            for (let index = 0; index < storages; index++)
+            view.setUint32(at + BUFFER10.STRIDE, 0x200, true);
+            // At either end of a chunk, or within one.
+            view.setUint32(at + BUFFER10.AT, [0, storages - 1, 1, 2, 6, 7][next() % 6]
+                % Math.max(storages, 1), true);
+            // As many left and not played as there can be, or fewer; the counts go round.
+            const moves = [0, 5, 0xffffffff, 0x80000000][next() % 4];
+            view.setUint32(at + BUFFER10.MOVES, moves, true);
+            view.setUint32(at + BUFFER10.PLAYED, moves - [0, 1, storages - 2, storages - 1][
+                next() % 4], true);
+            for (let chunk = 0; chunk < BUFFER10.MOST_CHUNKS; chunk++)
             {
-                view.setUint32(at + BUFFER10.STORAGES + index * 4, 0x20000 + index * 0x1000, true);
+                view.setUint32(at + BUFFER10.CHUNKS + chunk * 4, 0x20000 + chunk * 0x1000, true);
             }
             const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]);
             const type = [4, 4, 5, 5, 1, 2, 3, next()][next() % 8];

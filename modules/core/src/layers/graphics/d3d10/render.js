@@ -1151,14 +1151,14 @@ export function createRenderer(services){
      * watch over the program's writes there; null for any other, or where
      * there is no guest memory to have.
      *
-     * A dynamic buffer may be given more storages (`addStorage`), which the
+     * A dynamic buffer may be given more storages (`addStorages`), which the
      * guest's map moves it between for a DISCARD while the ring holds the
      * unmap of the one before (`seam/d3d10-inguest.js`): `base` and `tracked`
      * are the storage it is on.
      *
      * @param {any} desc @param {number} length
      * @returns {{ base: number, length: number, tracked: any,
-     *     storages: { base: number, tracked: any }[] } | null}
+     *     storages: Map<number, { base: number, tracked: any }>, blocks: number[] } | null}
      */
     const guestStorageOf = (desc, length)=>{
         const guest = services.guest;
@@ -1174,7 +1174,8 @@ export function createRenderer(services){
         }
         const { memory, unseen = memory } = /** @type {GuestStorage} */ (guest);
         (writtenAlone(desc) ? unseen : memory).fill(storage.base, 0, length);
-        return { ...storage, length, storages: [storage] };
+        return { ...storage, length, storages: new Map([[storage.base, storage]]),
+            blocks: [storage.base] };
     };
 
     /**
@@ -1200,7 +1201,11 @@ export function createRenderer(services){
         {
             return null;
         }
-        const watch = guest.watchWrites?.(base, length) ?? null;
+        return watchedAt(base, length);
+    };
+    /** @param {number} base @param {number} length */
+    const watchedAt = (base, length)=>{
+        const watch = services.guest?.watchWrites?.(base, length) ?? null;
         return { base, tracked: watch ? { watch, dirty: unsentOf(watch, base, length) } : null };
     };
 
@@ -6444,9 +6449,9 @@ export function createRenderer(services){
             const backing = backings.get(resource);
             if (backing?.guest)
             {
-                for (const storage of backing.guest.storages)
+                for (const block of backing.guest.blocks)
                 {
-                    services.guest?.free?.(storage.base);
+                    services.guest?.free?.(block);
                 }
                 backing.guest = null;
                 backing.lent = false;
@@ -6615,25 +6620,31 @@ export function createRenderer(services){
         },
 
         /**
-         * Another storage for a guest-backed buffer, which the guest's map
+         * More storages for a guest-backed buffer, in one block, which the guest's map
          * may move it onto for a DISCARD (`seam/d3d10-inguest.js`).
          *
-         * @param {any} resource
-         * @returns {number} its address, or 0 for none
+         * @param {any} resource @param {number} count @param {number} stride
+         * @returns {number} the first's address, or 0 for none
          */
-        addStorage(resource){
+        addStorages(resource, count, stride){
             const backing = backingOf(resource);
             // Only with a watch: an unmap from a storage the buffer moved onto
             // sends the pages written there, and the GPU keeps the rest as a
             // DISCARD's rename carries it. Without one it would send all of a
             // storage that holds only what was written since the move.
-            const storage = backing.guest?.tracked ? storageOf(backing.guest.length) : null;
-            if (!storage)
+            const base = backing.guest?.tracked
+                ? /** @type {GuestStorage} */ (services.guest).allocate(count * stride) : 0;
+            if (!base)
             {
                 return 0;
             }
-            backing.guest.storages.push(storage);
-            return storage.base;
+            backing.guest.blocks.push(base);
+            for (let at = 0; at < count; at++)
+            {
+                backing.guest.storages.set(base + at * stride,
+                    watchedAt(base + at * stride, backing.guest.length));
+            }
+            return base;
         },
 
         /**
@@ -6647,13 +6658,7 @@ export function createRenderer(services){
          */
         unmapStorage(resource, base, discard, noOverwrite){
             const backing = backingOf(resource);
-            const storages = backing.guest?.storages ?? NO_VIEWS;
-            let index = 0;
-            while (index < storages.length && storages[index].base !== base)
-            {
-                index++;
-            }
-            const storage = storages[index];
+            const storage = backing.guest?.storages.get(base);
             if (!storage)
             {
                 return;

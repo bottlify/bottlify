@@ -105,8 +105,13 @@ const B_DEVICE = 4;
 const B_CURRENT = 8;
 const B_LENGTH = 12;
 const B_MAPPED = 16;
-const B_FREE = 24;
-const B_STORAGES = 28;
+const B_COUNT = 20;
+const B_STRIDE = 24;
+const B_AT = 28;
+const B_MOVES = 32;
+const B_PLAYED = 36;
+const B_WANTED = 40;
+const B_CHUNKS = 44;
 /** D3D10_MAP_WRITE_DISCARD and _WRITE_NO_OVERWRITE. */
 const WRITE_DISCARD = 4;
 const WRITE_NO_OVERWRITE = 5;
@@ -1067,8 +1072,8 @@ export function ClearDepthStencilView({ u32, setU32, compareExchange, host, poin
 /**
  * HRESULT ID3D10Buffer::Map(this, D3D10_MAP, UINT flags, void **data), for a
  * dynamic buffer whose bytes live in guest memory: NO_OVERWRITE hands out the
- * storage the buffer is on; DISCARD moves it onto a storage the host has
- * let go of (`B_FREE`), whose bytes no unmap in the ring still names. Every
+ * storage the buffer is on; DISCARD moves it onto the next of its storages,
+ * which go round, where no unmap in the ring still names it. Every
  * other map, a buffer mapped already, and a DISCARD with no storage free are
  * the host's.
  *
@@ -1153,20 +1158,37 @@ export function mapStorage({ u32, setU32, compareExchange, pointerBytes }, buffe
     {
         return 0;
     }
-    const free = u32(block + B_FREE);
-    if (type === WRITE_DISCARD && free === 0 && letGo({ compareExchange }, device) !== 0)
+    const moves = u32(block + B_MOVES);
+    const count = u32(block + B_COUNT);
+    // The storages left and not played yet are the ones behind: all but the one it is on, and
+    // the next is the oldest of them.
+    if (type === WRITE_DISCARD && ((moves - u32(block + B_PLAYED) + 1) >>> 0) >= count
+        && (tally({ u32, compareExchange }, (block + B_WANTED) >>> 0)
+            & letGo({ compareExchange }, device)) !== 0)
     {
         return 0;
     }
     if (type === WRITE_DISCARD)
     {
-        let index = 0;
-        while (((free >>> index) & 1) === 0)
+        let at = (u32(block + B_AT) + 1) >>> 0;
+        if (at >= count)
         {
-            index++;
+            at = 0;
         }
-        setU32(block + B_FREE, (free & ~(1 << index)) >>> 0);
-        setU32(block + B_CURRENT, u32(block + B_STORAGES + index * 4));
+        let next = (u32(block + B_CURRENT) + u32(block + B_STRIDE)) >>> 0;
+        if ((at & (at - 1)) === 0)
+        {
+            // The first of a chunk: of the n-th, from 1 on, number 2^(n-1).
+            let chunk = 0;
+            while ((at >>> chunk) !== 0)
+            {
+                chunk++;
+            }
+            next = u32(block + B_CHUNKS + chunk * 4);
+        }
+        setU32(block + B_AT, at);
+        setU32(block + B_CURRENT, next);
+        setU32(block + B_MOVES, (moves + 1) >>> 0);
     }
     setU32(block + B_MAPPED, type);
     const storage = u32(block + B_CURRENT);

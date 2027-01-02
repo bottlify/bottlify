@@ -225,7 +225,7 @@ export function inJavaScript(can){
         mapped: (number, ByteWidth, BindFlags)=>{
             const buffer = made(number, 'CreateBuffer', { ByteWidth, Usage: D3D10_USAGE.DYNAMIC,
                 BindFlags, CPUAccessFlags: D3D10_CPU_ACCESS.WRITE, MiscFlags: 0 }, null);
-            return [buffer.base, buffer.AddStorage()];
+            return [buffer.base, buffer.AddStorages(1, Math.ceil(ByteWidth / 16) * 16)];
         },
         /**
          * A resource the program maps and nothing draws with, or one it writes and a shader reads
