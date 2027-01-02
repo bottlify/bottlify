@@ -105,7 +105,7 @@ test('a level bias under a pixel shader is a number of the draw\'s, and a read a
     const made = gpu.of('createRenderPipeline')
         .map((/** @type {any} */ one)=>one.descriptor.fragment.module.descriptor.code);
     assert.deepEqual(made.map((/** @type {string} */ code)=>
-        code.includes('textureSampleBias(tex1,samp1,s0.xy,bank.lods[0].y)')), [false, true]);
+        code.includes('textureSampleBias(tex1,samp1,s0.xy,bank.sampling[1].bias)')), [false, true]);
     const sent = gpu.of('writeBuffer').map((/** @type {any} */ call)=>
         new Uint32Array(call.bytes.slice().buffer)).map((/** @type {Uint32Array} */ all)=>[...all]);
     for (const one of [-1, 2.5])
@@ -134,6 +134,32 @@ function playing(options){
     } };
 }
 const CULL = 22;
+
+test('an address mode WebGPU has not is a number of the draw\'s, and a read goes by it', ()=>{
+    const gpu = createFakeDevice();
+    const probe = createHere(Object.assign(gpu.device, { queue: gpu.queue }), 64, 64,
+        { recordedPackets: true });
+    probe.createTexture(7, 4, 4, 1, 0, 21, 1);
+    probe.createPixelShader(8, SAMPLING);
+    const set = (/** @type {number} */ state, /** @type {number} */ to)=>
+        record('SetSamplerState', 1, state, to);
+    const calls = [record('SetFVF', XYZ_TEX1), record('SetPixelShader', 0),
+        record('SetTexture', 1, 1), quad, set(1, 5), quad, set(1, 4), set(4, 0xff00ff00), quad,
+        set(4, 0), quad, set(1, 1), set(4, 0x80ffffff), quad];
+    const words = Uint32Array.from(calls.flat());
+    probe.input.set(new Uint8Array(words.buffer));
+    assert.equal(probe.replay(words.byteLength, [8, 7]), calls.length);
+    probe.flush();
+    assert.deepEqual(gpu.errors, []);
+    // Once mirrored and with a colour at its end it is read by numbers; black needs none.
+    assert.deepEqual(gpu.of('createRenderPipeline')
+        .map((/** @type {any} */ one)=>one.descriptor.fragment.module.descriptor.code)
+        .map((/** @type {string} */ code)=>[code.includes('abs(s0.xy)'),
+            code.includes('bank.sampling[1].border,false || (s0.x < 0.0)'),
+            code.includes('vec4f(0.0),false || (s0.x < 0.0)')]),
+    [[false, false, false], [true, false, false], [true, true, false], [false, false, true]]);
+    probe.destroy();
+});
 
 test('a program of version 1 reads a cube and then a volume, each by its own layout', ()=>{
     const gpu = createFakeDevice();

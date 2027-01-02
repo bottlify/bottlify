@@ -764,8 +764,10 @@ fn declaration(t: &mut Text, i: &Instruction) -> Result {
     }
     Ok(())
 }
-// Of a sampler's style: its reads add a bias to their level.
+// Of a sampler's style: its reads add a bias to their level, or mirror an axis once or end in a
+// colour, by the numbers that come with the constants (`Sampling`).
 const BIASED: u32 = 1 << 12;
+const AIMED: u32 = 1 << 13;
 fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     let p = info.version.pixel;
     if p && info.color_out != 0 {
@@ -776,6 +778,10 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     }
     // The second VS tail register contains point limits.
     let used = info.highest + 1 + usize::from(!p);
+    let sampled = info.style.iter().any(|style| style & (BIASED | AIMED) != 0);
+    if sampled {
+        t.write_str("struct Sampling { border:vec4f, mirror:vec3u, bias:f32 }\n")?;
+    }
     writeln!(t, "struct Constants {{ c:array<vec4f,{used}>,")?;
     if info.ints != 0 {
         writeln!(t, "ints:array<vec4i,{}>,", info.ints)?;
@@ -792,8 +798,8 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
     if p && info.fog {
         t.write_str("curve:vec4f, tint:vec4f,\n")?;
     }
-    if p && info.style.iter().any(|style| style & BIASED != 0) {
-        t.write_str("lods:array<vec4f,4>,\n")?;
+    if sampled {
+        writeln!(t, "sampling:array<Sampling,{}>,", if p { 16 } else { 4 })?;
     }
     t.write_str("}\n")?;
     writeln!(
@@ -1219,8 +1225,7 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
                 t.write_str("vec4f(")?;
             }
             // D3DSAMP_MIPMAPLODBIAS is added to the level a read takes, whoever names it.
-            let biased = info.version.pixel && style & BIASED != 0;
-            let bias = (n / 4, LANES[n % 4]);
+            let biased = style & BIASED != 0;
             let how = if op == 93 {
                 "textureSampleGrad"
             } else if op == 95 {
@@ -1230,18 +1235,20 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
             } else {
                 "textureSample"
             };
-            write!(t, "{how}(tex{n},samp{n},s0.{coords}")?;
-            if ctl == 1 {
-                t.write_str("/s0.w")?;
+            write!(t, "{how}(tex{n},samp{n},")?;
+            if style & AIMED != 0 && info.sampler[n] != 3 {
+                // D3DTADDRESS_MIRRORONCE: the sampler clamps what is mirrored here.
+                write!(t, "select(s0.{coords}{proj},abs(s0.{coords}{proj}),\
+                    bank.sampling[{n}].mirror.{coords}!=vec{}u(0u))", coords.len())?;
+            } else {
+                write!(t, "s0.{coords}{proj}")?;
             }
             if op == 93 {
-                write!(t,",s2.{coords}")?;
-                if biased {
-                    write!(t, "*exp2(bank.lods[{}].{})", bias.0, bias.1)?;
-                }
-                write!(t,",s3.{coords}")?;
-                if biased {
-                    write!(t, "*exp2(bank.lods[{}].{})", bias.0, bias.1)?;
+                for step in ["s2", "s3"] {
+                    write!(t, ",{step}.{coords}")?;
+                    if biased {
+                        write!(t, "*exp2(bank.sampling[{n}].bias)")?;
+                    }
                 }
             }
             if ctl == 2 || op == 95 {
@@ -1252,10 +1259,10 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
                     write!(t, "-{}.0", style >> 7 & 31)?;
                 }
                 if biased {
-                    write!(t, "+bank.lods[{}].{}", bias.0, bias.1)?;
+                    write!(t, "+bank.sampling[{n}].bias")?;
                 }
             } else if biased && op != 93 {
-                write!(t, ",bank.lods[{}].{}", bias.0, bias.1)?;
+                write!(t, ",bank.sampling[{n}].bias")?;
             }
             t.write_char(')')?;
             if style & 32 != 0 {
@@ -1268,7 +1275,11 @@ fn expression(t: &mut Text, info: &Info, i: &Instruction) -> Result {
                 t.write_str(".xy,1.0,1.0)")?;
             }
             if border != 0 {
-                t.write_str(",vec4f(0.0),false")?;
+                if style & AIMED != 0 {
+                    write!(t, ",bank.sampling[{n}].border,false")?;
+                } else {
+                    t.write_str(",vec4f(0.0),false")?;
+                }
                 for (j, axis) in LANES.iter().enumerate().take(3) {
                     if (border >> j) & 1 != 0 {
                         write!(t, " || (s0.{axis}{proj} < 0.0) || (s0.{axis}{proj} > 1.0)")?;

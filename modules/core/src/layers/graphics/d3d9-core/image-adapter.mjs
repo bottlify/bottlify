@@ -666,7 +666,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
                 const slot = reads[i] & 255;
                 const t = refs[2*i];
                 const id = state[at + 5 + slot];
-                let bits = state[at + 25 + slot];
+                let bits = state[at + 25 + slot] | 0;
                 if (!t.id)
                 {
                     // A missing or wrong-dimensional texture sampled the blank.
@@ -785,7 +785,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             let mode = '';
             if ((bits >>> 17 & 127) || bits >>> 30 || !(bits & 3) || !(bits & 12) || !(bits & 48))
             {
-                mode += '/' + slot + ':' + (bits & 0x40c6003f);
+                mode += '/' + slot + ':' + (bits & 0xc0c6003f);
             }
             const t = refs[2*i];
             if (t.kind !== (reads[i] >> 8 & 255))
