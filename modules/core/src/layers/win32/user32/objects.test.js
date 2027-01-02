@@ -1212,6 +1212,44 @@ test('SetScrollPos answers with where the thumb was, not where it went', ()=>{
     assert.equal(memory.u32(INFO + SCROLLINFO.nPos), 100, 'and clamps what it was given');
 });
 
+test('a call on a scroll bar control is the control\'s own message, and its answer the call\'s',
+    async()=>{
+        /** @type {number[][]} */
+        const told = [];
+        const [ANSWER, SCRATCH] = [7, 0x9000];
+        /** @type {number[]} */
+        const freed = [];
+        /** @param {number} _procedure @param {any} sent */
+        const dispatch = (_procedure, sent)=>{
+            if (sent.message >= 0xe0 && sent.message <= 0xea)
+            {
+                told.push([sent.message, sent.wParam, sent.lParam]);
+            }
+            return ANSWER;
+        };
+        const { memory, fns } = setup({ dispatch, allocate: ()=>SCRATCH,
+            release: (/** @type {number} */ at)=>void freed.push(at) });
+        const SB_CTL = 2;
+        const hwnd = makeWindow(memory, fns);
+        memory.putU32s(INFO, [SCROLLINFO.SIZE, SIF_POS, 0, 0, 0, 20, 0]);
+        freed.length = 0;
+        const answers = [];
+        for (const [call, args] of /** @type {[string, number[]][]} */ ([
+            ['SetScrollRange', [0, 10, 0]], ['SetScrollRange', [0, 10, 1]],
+            ['GetScrollRange', [OUT, OUT + 4]], ['SetScrollPos', [5, 1]], ['GetScrollPos', []],
+            ['SetScrollInfo', [INFO, 1]], ['GetScrollInfo', [INFO]]]))
+        {
+            answers.push(await fns[call].handler([hwnd, SB_CTL, ...args]));
+        }
+        assert.deepEqual(told, [[0xe9, 0, SCRATCH], [0xe9, 1, SCRATCH],
+            [0xe3, OUT, OUT + 4], [0xe0, 5, 1],
+            [0xe1, 0, 0], [0xe9, 1, INFO], [0xea, 0, INFO]]);
+        assert.deepEqual(answers, [1, 1, 1, ANSWER, ANSWER, ANSWER, 1]);
+        assert.deepEqual([0, 4, 8, 12].map(at=>memory.u32(SCRATCH + at)),
+            [SCROLLINFO.SIZE, SIF_RANGE, 0, 10]);
+        assert.deepEqual(freed, [SCRATCH, SCRATCH]);
+    });
+
 test('a range set through SCROLLINFO is read through GetScrollRange, and the other way round', ()=>{
     // One state behind both halves: a program of the era sets the range with
     // the old call and reads it with the new one, or the reverse.

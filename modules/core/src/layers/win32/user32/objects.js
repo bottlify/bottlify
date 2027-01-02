@@ -195,6 +195,12 @@ const MIIM_FTYPE = 0x0100;
 /** HBMMENU_CALLBACK is -1, the system's own bitmaps 1 to 11; a handle is above them. */
 const HBMMENU_LAST = 11;
 
+/** A scroll bar control's messages. */
+const SBM_SETPOS = 0x00e0;
+const SBM_GETPOS = 0x00e1;
+const SBM_GETRANGE = 0x00e3;
+const SBM_SETSCROLLINFO = 0x00e9;
+const SBM_GETSCROLLINFO = 0x00ea;
 /** SCROLLINFO. */
 const SCROLLINFO = Object.freeze({
     cbSize: 0,
@@ -216,6 +222,7 @@ const SIF_TRACKPOS = 0x0010;
 /** Which bar: the two a window has, or a scroll-bar control. */
 const SB_HORZ = 0;
 const SB_VERT = 1;
+const SB_CTL = 2;
 const SB_BOTH = 3;
 
 /** EnableScrollBar's wArrows: both arrows usable is the state a bar starts in. */
@@ -1841,6 +1848,23 @@ export function createObjectFunctions(options){
         return match ? runAccelerator(target, match.command) : 0;
     };
 
+    const itself = (/** @type {number} */ answer)=>answer;
+    /**
+     * A call on a scroll bar control (SB_CTL) is the control's to answer, its procedure's or one
+     * put over it: sent to it as the message Windows makes of the call.
+     *
+     * @param {any} record @param {number} message @param {number} wParam @param {number} lParam
+     * @param {(answer: number) => number} [answered]
+     * @returns {any}
+     */
+    const askBar = (record, message, wParam, lParam, answered = itself)=>{
+        const answer = send?.(record.hwnd, message, wParam, lParam, host.callerThread?.());
+        return typeof answer?.then === 'function' ? answer.then(answered) : answered(answer ?? 0);
+    };
+    const succeeded = ()=>1;
+    /** @param {number} bar */
+    const isControl = bar=>(bar | 0) === SB_CTL && send !== undefined;
+
     /** @param {any} record @param {number} bar */
     const scrollOf = (record, bar)=>{
         record.scroll ??= new Map();
@@ -3357,6 +3381,10 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
+                if (isControl(bar))
+                {
+                    return askBar(record, SBM_GETSCROLLINFO, 0, info, succeeded);
+                }
                 const mask = guest.u32(info + SCROLLINFO.fMask);
                 const held = scrollOf(record, bar);
                 if ((mask & SIF_RANGE) !== 0)
@@ -3388,12 +3416,16 @@ export function createObjectFunctions(options){
         SetScrollInfo: {
             sig: 'int SetScrollInfo(HWND hwnd, int nBar, LPCSCROLLINFO lpsi, BOOL redraw)',
             /** @param {number[]} args */
-            handler: ([hwnd, bar, info])=>{
+            handler: ([hwnd, bar, info, redraw])=>{
                 const record = live(hwnd);
                 if (!record || wholeAddress(info) === 0
                     || guest.u32(info + SCROLLINFO.cbSize) !== SCROLLINFO.SIZE)
                 {
                     return 0;
+                }
+                if (isControl(bar))
+                {
+                    return askBar(record, SBM_SETSCROLLINFO, redraw, info);
                 }
                 const mask = guest.u32(info + SCROLLINFO.fMask);
                 const held = scrollOf(record, bar);
@@ -3417,11 +3449,15 @@ export function createObjectFunctions(options){
         SetScrollPos: {
             sig: 'int SetScrollPos(HWND hWnd, int nBar, int nPos, BOOL bRedraw)',
             /** @param {number[]} args */
-            handler: ([hwnd, bar, position])=>{
+            handler: ([hwnd, bar, position, redraw])=>{
                 const record = live(hwnd);
                 if (!record)
                 {
                     return 0;
+                }
+                if (isControl(bar))
+                {
+                    return askBar(record, SBM_SETPOS, position, redraw);
                 }
                 const held = scrollOf(record, bar);
                 const previous = held.pos;
@@ -3444,6 +3480,10 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
+                if (isControl(bar))
+                {
+                    return askBar(record, SBM_GETRANGE, minOut, maxOut, succeeded);
+                }
                 const held = scrollOf(record, bar);
                 if (wholeAddress(minOut) !== 0)
                 {
@@ -3460,11 +3500,27 @@ export function createObjectFunctions(options){
         SetScrollRange: {
             sig: 'BOOL SetScrollRange(HWND hWnd, int nBar, int nMinPos, int nMaxPos, BOOL bRedraw)',
             /** @param {number[]} args */
-            handler: ([hwnd, bar, min, max])=>{
+            handler: ([hwnd, bar, min, max, redraw])=>{
                 const record = live(hwnd);
                 if (!record)
                 {
                     return 0;
+                }
+                if (isControl(bar))
+                {
+                    // The structure's message, as Windows NT sends it, not SBM_SETRANGE.
+                    const info = host.allocate?.(SCROLLINFO.SIZE) ?? 0;
+                    if (info === 0)
+                    {
+                        return 0;
+                    }
+                    guest.fill(info, 0, SCROLLINFO.SIZE);
+                    guest.set32s(info, [SCROLLINFO.SIZE, SIF_RANGE, min, max]);
+                    // cold: a range set on a control
+                    return askBar(record, SBM_SETSCROLLINFO, redraw, info, ()=>{
+                        host.release?.(info);
+                        return 1;
+                    });
                 }
                 const held = scrollOf(record, bar);
                 held.min = min | 0;
@@ -3479,7 +3535,8 @@ export function createObjectFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, bar])=>{
                 const record = live(hwnd);
-                return record ? scrollOf(record, bar).pos : 0;
+                return !record ? 0
+                    : isControl(bar) ? askBar(record, SBM_GETPOS, 0, 0) : scrollOf(record, bar).pos;
             },
         },
 
