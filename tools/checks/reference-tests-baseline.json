@@ -13,7 +13,6 @@
   "modules/core/src/layers/graphics/d3d9/kept-texels.test.js",
   "modules/core/src/layers/graphics/d3d9/last-sampled.itest.js",
   "modules/core/src/layers/graphics/d3d9/level-rooms.test.js",
-  "modules/core/src/layers/graphics/d3d9/long-frame.test.js",
   "modules/core/src/layers/graphics/d3d9/managed-vertices.test.js",
   "modules/core/src/layers/graphics/d3d9/sequence.test.js",
   "modules/core/src/layers/graphics/d3d9/upload-rooms.test.js",
