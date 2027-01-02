@@ -1102,8 +1102,13 @@ export function createFakeDevice(options = {}){
             };
             /** @param {any} buffer @param {number} offset */
             pass.dispatchWorkgroupsIndirect = (buffer, offset)=>{
+                if (!(buffer?.usage & 0x100))
+                {
+                    refuse('dispatchWorkgroupsIndirect: the buffer has no INDIRECT usage');
+                }
                 calls.push({ op: 'dispatchWorkgroups', encoder, pipeline, group,
-                    groups: [...groups], indirect: { buffer, offset } });
+                    groups: [...groups], bound: [...ranges], grid: [],
+                    indirect: { buffer, offset } });
             };
             pass.end = ()=>{};
             return pass;

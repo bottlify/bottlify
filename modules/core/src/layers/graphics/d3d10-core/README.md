@@ -86,7 +86,7 @@ or wholly the other way:
   format a GPU neither stores nor has here as words (B8G8R8A8); through a geometry shader a strip of
   triangles with their neighbours, `DrawAuto`, and a strip too long for the buffers between its
   passes, each said as lost;
-- an indirect draw, a predicate;
+- through a geometry shader a draw whose counts only the GPU has;
 - a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
   between two textures whose texels are kept in other ways;

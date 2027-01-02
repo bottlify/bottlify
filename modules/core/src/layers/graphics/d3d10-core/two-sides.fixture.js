@@ -24,7 +24,7 @@ import { D3D10CreateDevice, D3D11CreateDevice } from '../d3d10/device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { shownOf, watchDraws } from './drawn.fixture.js';
-import { COMPUTE, OBJECT, SAID, createDrawing } from './drawing.mjs';
+import { COMPUTE, HOLDS_COUNTS, OBJECT, SAID, createDrawing } from './drawing.mjs';
 
 const MODULE = new WebAssembly.Module(readFileSync(new URL('./drawing.wasm', import.meta.url)));
 
@@ -310,6 +310,12 @@ export function inJavaScript(can){
                 views.length, views.map(number=>objects[number] ?? null), counts),
         /** @param {number} x @param {number} y @param {number} z */
         dispatch: (x, y, z)=>out.context.Dispatch(x, y, z),
+        /** Counts a buffer has. @param {number} of @param {number} at */
+        dispatchIndirect: (of, at)=>out.context.DispatchIndirect(objects[of], at),
+        /** @param {boolean} indexed @param {number} of @param {number} at */
+        drawIndirect: (indexed, of, at)=>(indexed
+            ? out.context.DrawIndexedInstancedIndirect(objects[of], at)
+            : out.context.DrawInstancedIndirect(objects[of], at)),
         /** @param {number} view @param {readonly number[]} values @param {boolean} float */
         clearWritten: (view, values, float)=>out.context[`ClearUnorderedAccessView${float ? 'Float'
             : 'Uint'}`](objects[view], values),
@@ -499,9 +505,11 @@ export function inRust(can){
             const count = desc ? desc.ArraySize ?? desc.WSize ?? 1 : whole.Depth ?? whole.ArraySize;
             drawing.make(OBJECT.TEXTURE_TARGET, number, of, Format, MipSlice, first, count, Flags);
         },
-        /** @param {number} number @param {Uint8Array} bytes @param {number} bind */
-        buffer(number, bytes, bind){
-            drawing.make(OBJECT.BUFFER, number, bytes.length, 0, bind);
+        /** @param {number} number @param {Uint8Array} bytes @param {number} bind
+         * @param {any} [eleven]  what Direct3D 11 says of it besides */
+        buffer(number, bytes, bind, eleven){
+            drawing.make(OBJECT.BUFFER, number, bytes.length, 0, bind
+                | ((eleven?.MiscFlags11 ?? 0) & 0x10 ? HOLDS_COUNTS : 0));
             drawing.update(number, 0, bytes);
         },
         /** @param {number} number @param {Uint8Array} bytes */
@@ -537,6 +545,10 @@ export function inRust(can){
         setDrawnWritten: (start, views, counts)=>drawing.setWritten(1, start, views, counts),
         /** @param {number} x @param {number} y @param {number} z */
         dispatch: (x, y, z)=>drawing.dispatch(x, y, z),
+        /** @param {number} of @param {number} at */
+        dispatchIndirect: (of, at)=>drawing.dispatchIndirect(of, at),
+        /** @param {boolean} indexed @param {number} of @param {number} at */
+        drawIndirect: (indexed, of, at)=>drawing.drawIndirect(indexed, of, at),
         /** @param {number} view @param {readonly number[]} values @param {boolean} float */
         clearWritten: (view, values, float)=>drawing.clearWritten(view, values, float),
         /** @param {number} to @param {number} offset @param {number} view */
