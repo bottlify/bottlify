@@ -58,9 +58,7 @@ const SHOWN_STATES = new Map([
  */
 
 /**
- * A film and the play of it going on, or the last.
- *
- * @typedef {OfFilm & OfPlay} FilmDevice
+ * The play of a film going on, or the last.
  *
  * @typedef {Object} OfPlay
  * @property {boolean} cut  stopped short of its end
@@ -69,6 +67,8 @@ const SHOWN_STATES = new Map([
  * @property {boolean} repeat  starts again where it ends
  * @property {import('./mci.js').Ended | null} ended  Told when the play going on or paused ends.
  */
+
+/** @typedef {OfFilm & OfPlay} FilmDevice */
 
 /**
  * At once where the value is here, or once it is.
