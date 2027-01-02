@@ -34,6 +34,8 @@ enum Takes {
     Pulled(usize),
     Texture(Sampled, ViewDimension, bool),
     Sampler(SamplerBinding),
+    /// The depth a pixel shader tests itself against, and whether it has several samples.
+    Early(bool),
     /// A buffer's bytes, through the view in the slot, and what the view says of them.
     Elements(usize),
     Told(usize),
@@ -77,6 +79,8 @@ pub struct Pulls<'a> {
     /// Each one's start, stride, length and first instance, and then the draw's first vertex.
     pub words: &'a [u32],
     pub buffers: &'a [Number],
+    /// The depth image a pixel shader tests itself against.
+    pub early: Number,
 }
 
 fn sampled(of: declare::Sampled) -> Sampled {
@@ -109,6 +113,7 @@ fn bind(entry: &Entry) -> Bind {
         Asked::Texture(of, in_shape, multisampled) if at < binding::SAMPLER => {
             Takes::Texture(sampled(of), shape(in_shape), multisampled)
         }
+        Asked::Texture(_, _, multisampled) => Takes::Early(multisampled),
         Asked::Sampler(filter) => Takes::Sampler(match filter {
             declare::Filter::Filtering => SamplerBinding::Filtering,
             declare::Filter::NonFiltering => SamplerBinding::NonFiltering,
@@ -172,6 +177,9 @@ impl Bindings {
                     Binding::Texture(of, shape, multisampled)
                 }
                 Takes::Sampler(ty) => Binding::Sampler(ty),
+                Takes::Early(multisampled) => {
+                    Binding::Texture(Sampled::Depth, ViewDimension::Two, multisampled)
+                }
             },
         }).collect();
         Self { layout: groups.layout(Words::layout(&layout), numbers), binds }
@@ -367,6 +375,9 @@ impl Groups {
                 Takes::Told(slot) => {
                     let told = told(bound.views[slot], objects, frame);
                     words.words(&[1, told.unwrap_or_else(|| frame.zeros(NOTHING)), 0, NOTHING]);
+                }
+                Takes::Early(_) => {
+                    words.words(&[0, pulls.early, 0, 0]);
                 }
                 Takes::Put(slot) => {
                     let to = writes::bytes(bound.writes[slot], objects, said);

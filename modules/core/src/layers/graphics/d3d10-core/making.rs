@@ -13,13 +13,14 @@ use crate::setting::Stream as BoundStream;
 use crate::dxbc;
 use crate::frame::Frame;
 use crate::ir::Statement;
-use crate::link::Pass;
+use crate::link::{Early, Pass};
 use crate::objects::{translated, Blending, Object, Program, Target};
 use crate::pipeline::{self, describe, Asked, Blend, Depth, Made, Raster, Refused};
 use crate::said::{lacks, Said};
 use crate::shader::{dimension, returned, Options, Shader};
 use crate::stages;
 use crate::table::{self, *};
+use crate::writes;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -77,6 +78,9 @@ pub struct State<'a> {
     pub viewport: Option<Pass>,
     /// What a geometry shader made is drawn, and not what the streams have.
     pub drawn: Option<Drawn>,
+    /// The test a pixel shader makes itself ahead of what it writes through views, and the samples of
+    /// the depth it reads for it.
+    pub early: Option<(&'static str, u32)>,
 }
 /// A geometry shader's stream, and the registers of a vertex.
 #[derive(Clone, Copy)]
@@ -125,6 +129,8 @@ enum Varies {
     Stencil,
     Bias,
     Reach,
+    /// The format a texture it writes is declared in.
+    Stored,
 }
 
 impl State<'_> {
@@ -155,6 +161,9 @@ impl State<'_> {
                 each(Varies::Stencil, one.slot, 0);
             }
         }
+        writes::formats(program, bound, self.objects, |slot, format| {
+            each(Varies::Stored, slot, format as u32);
+        });
         for one in &program.samplers {
             let number = bound.samplers.get(one.slot as usize).copied().unwrap_or(0);
             if let Object::Sampler(state) = self.object(number) {
@@ -191,6 +200,7 @@ impl State<'_> {
         let strip = if strips(self.topology) { self.strip } else { IndexFormat::None };
         key.extend([self.topology as u32, strip as u32, self.samples, self.sample_mask,
             of(&self.viewport), of(&self.layer),
+            // One tested early is read only, and by the depth state's own comparison.
             self.over.map_or(0, |one| one.format as u32 | one.read_only << 16),
             self.colours.len() as u32]);
         key.extend(self.colours.iter().map(|one| {
@@ -216,6 +226,7 @@ impl State<'_> {
             Varies::Stencil => options.stencil.push(slot),
             Varies::Bias => options.biases.push((slot, value)),
             Varies::Reach => options.sizes.push((slot, value)),
+            Varies::Stored => options.formats.push((slot, Format::NAMES[value as usize])),
         });
         options
     }
@@ -347,9 +358,9 @@ impl Pipelines {
                 shader
             }
         };
-        if !vs.uavs.is_empty() || !ps.uavs.is_empty() {
-            lacks("a shader that writes through views");
-            return Err("it writes through views".into());
+        if !vs.uavs.is_empty() {
+            lacks("a vertex shader that writes through views");
+            return Err("its vertex shader writes through views".into());
         }
 
         let mut asked = ask(state, can);
@@ -419,7 +430,7 @@ fn ask<'a>(state: &State<'a>, can: &Can) -> Asked<'a> {
         samples: state.samples,
         layer: state.layer.as_ref().map(one_of),
         viewport: state.viewport.as_ref().map(one_of),
-        early: None,
+        early: state.early.map(|(compare, samples)| Early { compare, multisampled: samples > 1 }),
         raster: match object(state.raster) {
             Object::Raster(raster, _) => *raster,
             _ => DEFAULT_RASTER,
