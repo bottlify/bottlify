@@ -883,6 +883,7 @@ unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, tak
     // With no vertex array nothing is drawn, and a list of the program's memory is not lent.
     if s[ELEMENT]==0 && mode==LENT && s[VERTEX_MASK]&1==0 {return true;}
     if !buffer::mapped::draw_ready(s,true){return true;}
+    if encoder::modelled(s) {framebuffer::ready(s);return true;}
     let rings=polygon::needed(s,primitive);
     let expanded=if rings || native_order(s,primitive){0}else{
         let Some(n)=glsl::spread(s,primitive,count) else{return false;};
@@ -945,6 +946,10 @@ unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool 
     if primitive>PATCHES {return fail(s,0x500);}
     if primitive==PATCHES || !takes(s,primitive) {return fail(s,0x502);}
     if count!=0 && !buffer::mapped::draw_ready(s,false){return true;}
+    if encoder::modelled(s) {
+        if count!=0 {framebuffer::ready(s);}
+        return true;
+    }
     if !native_order(s,primitive) && !polygon::needed(s,primitive) { return immediate::sequence(s,primitive,first,count,false); }
     if count == 0 { return true; }
     if reserve(s,0).is_none() { return false; }
@@ -1616,6 +1621,13 @@ mod lists {
         if count > INDEX_CAPACITY { return Err(0x505); }
         buffer::mapped::refresh_all(s);
         if !buffer::mapped::draw_ready(s, indexed) { return Err(0x502); }
+        if encoder::modelled(s) {
+            // Made again, it is only checked: a packet of no vertices of a position.
+            let packet = packet(s, glDrawArrays, primitive, 65).ok_or(0x505u32)?;
+            packet.fill(0);
+            packet[0] = 1;
+            return Ok(());
+        }
         // At compile time keep only the assembled values. On ordinary client
         // calls the recorder lent the index bytes explicitly, not by address key.
         let mut step = width;
@@ -2162,7 +2174,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             if !buffer::validate(s,id,p,op==glBufferSubDataARB){return true;}
             s[UNIT_TEX]=id as u32;
             if s[BUFFER_READS+(id/32) as usize] & (1<<(id%32)) != 0 { drain(s); }
-            emit(if op == glBufferDataARB { 3 } else { 4 },p.as_ptr(),p.len() as u32,mode);
+            return encoder::given(s, if op == glBufferDataARB { 3 } else { 4 }, p.as_ptr(), p.len());
         }
         glBindProgramARB => return assembly::bind(s,a,b),
         glProgramEnvParameter4fvARB | glProgramLocalParameter4fvARB
@@ -2236,20 +2248,22 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             if update && !encoder::validate_update(s, id, &args, false) { return true; }
             drain(s);
             s[UNIT_TEX] = id as u32;
-            emit(if update { 19 } else { 8 }, args.as_ptr(), 9, mode);
+            return encoder::given(s, if update { 19 } else { 8 }, args.as_ptr(), 9);
         }
         1000 | 1008 if matches!(a, 0x8c18) || (op == 1000 && a == 0x8c19) =>
             return texture::rows_image(s, p, op == 1008),
         1000 | 1001 => {
             if matches!(a, 0xde0 | 0x8063) { return fail(s, 0x500); }
             s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
-            send!(if op == 1000 { 8 } else { 9 });
+            drain(s);
+            return encoder::given(s, if op == 1000 { 8 } else { 9 }, p.as_ptr(), p.len());
         }
         1008 | 1021 => {
             if a == 0xde0 { return fail(s, 0x500); }
             s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
             if !encoder::validate_update(s, s[UNIT_TEX] as usize, p, op == 1021) { return true; }
-            send!(if op==1021 {49} else {19});
+            drain(s);
+            return encoder::given(s, if op == 1021 { 49 } else { 19 }, p.as_ptr(), p.len());
         }
         1002 => return assembly::upload(s,p),
         1005 => {
@@ -2548,6 +2562,25 @@ fn scalar(s: &mut State, key: u32) -> i32 {
 mod shader;
 mod encoder;
 use encoder::buffer;
+
+/// Gives back what a context holds in the run but its buffers, which a group may keep: lists name
+/// attributes, and what a program is current for goes before the programs.
+#[no_mangle]
+pub unsafe extern "C" fn release_context(s: &mut State) {
+    instances::release_runs(s);
+    immediate::eval::release_curves(s);
+    lists::release_lists(s);
+    server::release_attributes(s);
+    vao::release_vaos(s);
+    glsl::release_glsl(s);
+    assembly::release_programs(s);
+    queries::release_queries(s);
+    debug::release_debug(s);
+    sync::release_syncs(s);
+    texture::release_textures(s);
+    framebuffer::release_framebuffers(s);
+    polygon::release_polygons(s);
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn direct_encoder(state:*mut State, encoder:u32) {

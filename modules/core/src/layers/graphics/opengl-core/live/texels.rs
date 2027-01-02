@@ -31,10 +31,14 @@ const DRAWS_PACKED: u32 = 1;
 const FILTERS_WHOLE: u32 = 2;
 const BLENDS_WHOLE: u32 = 4;
 const BLENDS_SECOND: u32 = 8;
+/// Blocks as they are, which are texels where a device has none.
+pub const BLOCKS: u32 = 16;
 /// Of the one device this memory's pictures are on.
 static CAN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The widest texture it has.
+static WIDEST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(8192);
 
-fn can(what: u32) -> bool {
+pub fn can(what: u32) -> bool {
     CAN.load(core::sync::atomic::Ordering::Relaxed) & what != 0
 }
 
@@ -44,8 +48,13 @@ pub fn blends_second() -> bool {
 }
 
 #[no_mangle]
-pub extern "C" fn device_can(what: u32) {
+pub extern "C" fn device_can(what: u32, widest: u32) {
     CAN.store(what, core::sync::atomic::Ordering::Relaxed);
+    WIDEST.store(widest, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn widest() -> u32 {
+    WIDEST.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// What a format of OpenGL's is kept in; blocks are their own functions'.

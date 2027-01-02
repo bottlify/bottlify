@@ -946,7 +946,7 @@ unsafe fn resolve(s: &mut State, which: u32, named: bool) -> Option<usize> {
 
 // Submit earlier uses of the destination before a queue write. BufferData
 // can orphan a GPU buffer, but a sub-range update must keep its neighbours.
-unsafe fn before_update(s: &mut State, id: usize) {
+pub(super) unsafe fn before_update(s: &mut State, id: usize) {
     if s[BUFFER_READS + id / 32] & (1 << (id % 32)) != 0 {
         drain(s);
     }
