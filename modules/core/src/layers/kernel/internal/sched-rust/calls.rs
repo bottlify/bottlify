@@ -3,17 +3,18 @@
 //! any executor, and touching only words any thread may: an object's own, by its HOST bit and an
 //! exchange, and the ring of what is left for the process to do (`posts.rs`).
 //!
-//! The three there are wake somebody, whom the process's thread finds and sets going. Their
+//! Three wake somebody, whom the process's thread finds and sets going. Their
 //! answer is known before that, so the caller goes on.
 
 use super::posts::{self, shared};
-use super::{get, set, ID};
+use super::{get, set, sleeps, ID};
 use core::sync::atomic::Ordering::SeqCst;
 
 /// Of `answers`: the process is to be asked and nothing was touched; the answer is in the call.
-/// 2 is kept for a thread that sleeps here, whose answer who wakes it writes.
 const ASKED: i32 = 0;
 const ANSWERED: i32 = 1;
+/// Its thread is in the queue of what it waits for, and its executor is to sleep (`sleeps.rs`).
+const ASLEEP: i32 = 2;
 
 /// A row: its trap and one, 0 where there is none; what it does; how often it was answered here.
 /// How many arguments it has is the caller's to read.
@@ -29,6 +30,8 @@ const THREAD: u32 = 0;
 const TRAP: u32 = 1;
 const ANSWER: u32 = 2;
 const ARGUMENTS: u32 = 4;
+/// Past them, the row by which its thread may sleep where it is, 0 for none.
+const SLEEPER: u32 = 10;
 
 /// Handles with a word of their own; the word past them says something is posted.
 const HANDLE_WORDS: u32 = 0x4000;
@@ -133,6 +136,13 @@ unsafe fn mutex_released(ring: u32, tables: u32, call: u32) -> bool {
     taken
 }
 
+/// WaitForSingleObject of what cannot be had now. With something posted it is the process's, which
+/// does that first.
+unsafe fn falls_asleep(ring: u32, tables: u32, call: u32) -> bool {
+    let (sleeper, ms) = (get(call + SLEEPER), argument(call, 1));
+    sleeper != 0 && ms != 0 && !posts::waiting(ring) && sleeps::falls(tables, sleeper, argument(call, 0))
+}
+
 /// The call at `call`, by the table beside `ring`.
 #[no_mangle]
 pub unsafe extern "C" fn answers(ring: u32, call: u32) -> i32 {
@@ -141,6 +151,9 @@ pub unsafe extern "C" fn answers(ring: u32, call: u32) -> i32 {
         let row = ring + posts::CALLS + index * ROW;
         if shared(row + KEY).load(SeqCst) != key {
             continue;
+        }
+        if get(row + WHAT) == posts::WAIT {
+            return if falls_asleep(ring, tables, call) { ASLEEP } else { ASKED };
         }
         let answered = match get(row + WHAT) {
             posts::EVENT => event_set(ring, tables, call),

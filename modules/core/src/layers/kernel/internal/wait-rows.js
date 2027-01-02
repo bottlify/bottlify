@@ -70,6 +70,12 @@ export class Waiters {
         return this.list().length;
     }
 
+    /** Whether anyone is: a place may stay while nobody is. */
+    get any(){
+        return this.place > 0
+            && /** @type {Rows} */ (this.rows).words()[this.place + FIRST] !== 0;
+    }
+
     /** @param {any} thread */
     has(thread){
         return this.list().includes(thread);
@@ -85,7 +91,8 @@ export class Waiters {
             const words = at.words();
             for (let link = words[this.place + FIRST]; link !== 0; link = words[link + NEXT])
             {
-                threads.push(at.threadAt(words[link + THREAD]));
+                const one = at.threadAt(words[link + THREAD]);
+                threads.push(one instanceof Sleeper ? one.thread : one);
             }
         }
         return threads;
@@ -105,6 +112,17 @@ class Wait {
         this.objects = new KeptList();
         /** Whether a scheduler's queue has it, and says there that it is suspended. */
         this.seated = false;
+    }
+}
+
+/** A thread another executor puts to sleep itself (`sleeps.rs`): a row of its own for that, and how
+ * it is rung there. */
+export class Sleeper {
+    /** @param {any} thread @param {number} place @param {() => void} ring */
+    constructor(thread, place, ring){
+        this.thread = thread;
+        this.place = place;
+        this.ring = ring;
     }
 }
 
@@ -248,15 +266,12 @@ export function createWaitRows(run, left){
         told(object);
         return queue.place;
     };
-    /** @param {any} object */
+    /** Its place back, which nobody waits by: one with a word keeps it while it has the word, as
+     * another executor may be about to wait for it there. @param {any} object */
     const unplace = object=>{
         const queue = object.waiters;
         queue.rows.back(OBJECT_WORDS, queue.place);
         queue.place = 0;
-        if (object.placeAt > 0)
-        {
-            queue.rows.reach(object.placeAt)[object.placeAt] = 0;
-        }
     };
     /** Objects the host itself waits for (`watch`). */
     const watching = /** @type {KeptList<any>} */ (new KeptList());
@@ -273,7 +288,8 @@ export function createWaitRows(run, left){
         const words = at.words();
         for (let link = words[place + FIRST]; link !== 0; link = words[link + NEXT])
         {
-            sayWhether(at.threadAt(words[link + THREAD]), words);
+            const one = at.threadAt(words[link + THREAD]);
+            one instanceof Sleeper || sayWhether(one, words);
         }
     };
     /** @param {Rows} at @param {(thread: any, object: any) => void} hand */
@@ -282,6 +298,11 @@ export function createWaitRows(run, left){
             place = at.kernel.woken_next(at.woken))
         {
             const thread = at.threadAt(place);
+            if (thread instanceof Sleeper)
+            {
+                thread.ring();
+                continue;
+            }
             hand(thread, thread.wait.objects.items[at.words()[place + TAKEN]]);
         }
     };
@@ -320,7 +341,18 @@ export function createWaitRows(run, left){
                 : wait.place + OWN_FLAGS;
             at.seatless += wait.seated ? 0 : 1;
             sayWhether(thread, words);
-            at.kernel.wait_begin(wait.place, count, all ? 1 : 0);
+            at.kernel.wait_begin(at.woken, wait.place, count, all ? 1 : 0);
+        },
+        /** Whether what it has just begun to wait for came meanwhile: another executor lets go of
+         * an object by its word. @param {any} thread */
+        missed(thread){
+            const { place, rows: at, objects } = thread.wait;
+            for (let index = 0; index < objects.count; index++)
+            {
+                // A mutex's owner is told, not read where it lies.
+                told(objects.items[index]);
+            }
+            return at.kernel.wait_missed(at.woken, place) !== 0;
         },
         /** It waits for nothing any more, whoever ended that. @param {any} thread */
         over(thread){
@@ -330,7 +362,7 @@ export function createWaitRows(run, left){
                 return;
             }
             const at = wait.rows;
-            at.kernel.wait_over(wait.place);
+            at.kernel.wait_over(at.woken, wait.place);
             at.seatless -= wait.seated ? 0 : 1;
             at.unseat(wait.place);
             at.back(THREAD_WORDS, wait.place);
@@ -348,7 +380,7 @@ export function createWaitRows(run, left){
                 if (queue.place > 0 && at.words()[queue.place + FIRST] === 0
                     && !(object.watchers?.length > 0))
                 {
-                    unplace(object);
+                    object.placeAt > 0 || unplace(object);
                     left(object);
                 }
                 else
@@ -399,15 +431,21 @@ export function createWaitRows(run, left){
         unwatch(object){
             watching.remove(object);
             const { place, rows: at } = object.waiters;
-            place > 0 && at.words()[place + FIRST] === 0 && unplace(object);
+            place > 0 && !(object.placeAt > 0) && at.words()[place + FIRST] === 0
+                && unplace(object);
         },
         /** The word its state is in is the program's no more: a place of its own goes on with it.
          * @param {any} object */
         keepState(object){
             const { place, rows: at } = object.waiters;
+            const gone = place > 0 && at.kernel.place_free(at.woken, place, object.placeAt) === 1;
             object.stateAt = 0;
             object.placeAt = 0;
-            if (place > 0)
+            if (gone)
+            {
+                unplace(object);
+            }
+            else if (place > 0)
             {
                 at.words()[place + STATE] = place + OWN_STATE;
                 told(object);
@@ -433,6 +471,31 @@ export function createWaitRows(run, left){
             }
             return did;
         },
+        /** @param {any} thread  one of a scheduler's queue @param {() => void} ring
+         * @returns {Sleeper} */
+        sleeper(thread, ring){
+            const at = open();
+            const place = at.take(THREAD_WORDS);
+            const sleeper = new Sleeper(thread, place, ring);
+            at.seat(sleeper, place);
+            at.words()[place + LINKS] = place + OWN_LINKS;
+            at.words()[place + FLAGS] = thread.seat.place + PLACE.FLAGS;
+            return sleeper;
+        },
+        /** Its thread was ended, and its executor may not know yet. @param {Sleeper} sleeper */
+        sleeperEnded({ place }){
+            const at = open();
+            at.kernel.sleeper_ended(at.woken, place);
+        },
+        /** It sleeps there no more, nor will. @param {Sleeper} sleeper */
+        unsleeper({ place }){
+            const at = open();
+            at.kernel.sleep_over(at.woken, place);
+            at.unseat(place);
+            at.back(THREAD_WORDS, place);
+        },
+        /** What the queues' lock goes by (`lock.rs`), by word. */
+        woken: ()=>open().woken,
         close(){
             watching.clear();
             if (rows !== null && --rows.users === 0)

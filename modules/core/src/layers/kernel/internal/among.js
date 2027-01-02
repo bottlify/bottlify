@@ -23,7 +23,7 @@ const GONE = 0xffffffff;
  * @property {() => any[]} open  those open beside this one, by number
  * @property {() => number} processors  how many there can be, this one counted
  * @property {(index: number) => boolean} canOpen  whether one opens, or is opening, once asked for
- * @property {() => number} wall  the host's time
+ * @property {() => number} wall  the host's time as last read: a choice follows a reading
  * @property {boolean} byNeed  whether one is asked for by need (`executor-need.js`)
  * @property {string | null} [placement]  how threads are placed (`createScheduler`)
  */
@@ -54,14 +54,17 @@ export function createAmong(how){
     const tellOpen = open=>{
         let are = 0;
         let free = 0;
+        let asleep = 0;
         for (let at = 0; at < open.length; at++)
         {
             const bit = 1 << open[at].index;
             are |= bit;
             free |= open[at].busy() ? 0 : bit;
+            asleep |= open[at].asleep?.() === true ? bit : 0;
         }
         words[AMONG.OPEN] = are;
         words[AMONG.FREE] = free;
+        words[AMONG.ASLEEP] = asleep;
     };
     /** For a rule asked between choices: where each goes beside, whether one is open has a say. */
     const tellBeside = ()=>{
