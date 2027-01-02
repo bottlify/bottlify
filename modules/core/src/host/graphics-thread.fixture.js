@@ -20,7 +20,8 @@ import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device
 /**
  * @param {Record<string, unknown>} open  the `open` message's options
  * @param {Uint8Array[]} [look]  bytes to look for in what the thread's device is given
- * @param {{ vendor?: string, features?: string[], keeps?: boolean, lag?: number }} [card]  its
+ * @param {{ vendor?: string, features?: string[], keeps?: boolean, lag?: number,
+ *     late?: number }} [card]  its
  *     adapter, and whether its device keeps the bytes it is given, for a test that reads them back
  *
  * Not said, it keeps them only where bytes are looked for or a picture is asked: a
@@ -112,15 +113,15 @@ export async function runInGraphicsThread(executable, look, draws = 0, options =
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
             output.push(text));
         // Asked as it runs: a root let go of answers no more. A look shows what was answered last.
-        // One takes milliseconds of the program's thread where its memory lies in many runs, so
-        // the next comes ten times as long after.
+        // One takes milliseconds of the program's thread where its memory lies in many runs: once
+        // it was told, the next comes ten times as long after.
         let by = '';
         const ask = ()=>{
             const began = performance.now();
             const said = app.debug.tables().find((/** @type {any} */ one)=>
                 one.name === 'graphics')?.metrics.drawnBy ?? '';
             by = /not said/.test(said) ? by : said;
-            asking = setTimeout(ask, Math.max(2, 10 * (performance.now() - began)));
+            asking = setTimeout(ask, by === '' ? 2 : Math.max(2, 10 * (performance.now() - began)));
         };
         let asking = setTimeout(ask, 2);
         const code = await app.run({ timeoutMs: 100000 }).catch(async(/** @type {any} */ error)=>{
