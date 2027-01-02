@@ -3509,11 +3509,14 @@ export function createScheduler(options){
                 }
                 return;
             }
-            const above = threads.find(one=>one.state === ThreadState.READY
-                && !(one.suspendCount > 0) && !placedElsewhere(one) && ranksAbove(one, thread));
-            if (above)
+            for (const one of threads)
             {
-                noteReady(above);
+                if (one.state === ThreadState.READY && !(one.suspendCount > 0)
+                    && !placedElsewhere(one) && ranksAbove(one, thread))
+                {
+                    noteReady(one);
+                    return;
+                }
             }
         },
 

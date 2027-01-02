@@ -73,8 +73,9 @@ export function machineHere({ gpu, ramBytes = 4 << 20, base = FRAME, pointerSize
     new Int32Array(run.memory.buffer, frames, LOW_FRAMES).fill(FRAME_CHECK)
         .fill((from - base) / FRAME << 16, base / FRAME, (base + bytes) / FRAME);
     closing(()=>[at, frames].forEach(place=>run.give(place)));
-    const holds = createPageHolds({ close: ()=>true, open(){}, pin: ()=>true, unpin(){},
-        lost: detail=>divergence('the test\'s memory', detail, 'loss') });
+    const holds = createPageHolds(/** @type {any} */ ({ close: ()=>true, open(){},
+        pin: ()=>true, unpin(){}, lost: (/** @type {string} */ detail)=>
+            divergence('the test\'s memory', detail, 'loss') }));
     const stamps = createWriteStamps(run);
     /** A store: after the holds over it, and seen by the watch. @param {number} address
      * @param {number} length */
@@ -114,6 +115,18 @@ export function machineHere({ gpu, ramBytes = 4 << 20, base = FRAME, pointerSize
     return {
         guest, ram, writing,
         watchWrites: stamps.watch,
+        /** What a copy between surfaces of the program's memory leaves its caller to make (`moves`
+         * of its last argument), made as the seam makes them. @param {{ moves?: any[] }} out */
+        applyMoves({ moves = [] }){
+            for (const { from: source, to, rowBytes, rows, fromPitch, toPitch } of moves)
+            {
+                for (let row = 0; row < rows; row++)
+                {
+                    guest.setBytes(to + row * toPitch,
+                        guest.snapshot(source + row * fromPitch, rowBytes));
+                }
+            }
+        },
         /** @param {any} services */
         createDirect3D8: services=>rootOf(
             direct3dHere('d3d8', createDirect3D8, given(services), process)),
