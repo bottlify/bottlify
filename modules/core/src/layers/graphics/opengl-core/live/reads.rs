@@ -59,6 +59,10 @@ impl Watched {
     }
 }
 
+unsafe fn element_name(s: &State, source: u32) -> usize {
+    (*(s[buffer::PLAN] as *const encoder::Encoder)).element_name(source) as usize
+}
+
 /// The least and the greatest index of a draw, none where they are not here to be looked at.
 unsafe fn bounds(s: &State, source: u32, first: u32, count: u32) -> Option<(u32, u32)> {
     if count == 0 { return None; }
@@ -70,7 +74,7 @@ unsafe fn bounds(s: &State, source: u32, first: u32, count: u32) -> Option<(u32,
             .fold((u32::MAX, 0), |(low, high), &index| around(low, high, index)));
     }
     let width = if source & SHORT_INDEX != 0 { 2 } else { 4 };
-    let at = buffer::held(s, (source & 8191) as usize, first.checked_mul(width)?,
+    let at = buffer::held(s, element_name(s, source), first.checked_mul(width)?,
         count.checked_mul(width)?)?;
     Some((0..count as usize).fold((u32::MAX, 0), |(low, high), k| around(low, high,
         if width == 2 { *(at as *const u16).add(k) as u32 } else { *(at as *const u32).add(k) })))
@@ -85,7 +89,7 @@ pub unsafe fn draw(s: &mut State, source: u32, first: u32, count: u32) {
         && s[instances::MASK] | s[instances::NATIVE] == 0 && buffer::recalled(s).is_none();
     let mut looked: Option<Option<(u32, u32)>> = None;
     if source != 0 && source != NON_INDEXED {
-        let name = source & 8191;
+        let name = element_name(s, source) as u32;
         if watching {
             let width = if source & SHORT_INDEX != 0 { 2 } else { 4 };
             let start = first.saturating_mul(width);
@@ -124,7 +128,7 @@ unsafe fn read(s: &State, e: *mut encoder::Encoder, name: u32, start: u32, end: 
 }
 
 fn queued(s: &State, id: usize) -> bool {
-    s[BUFFER_READS + id / 32] & (1 << (id % 32)) != 0
+    read_by_queued(s, id)
 }
 
 /// Bytes of a buffer are about to be written on the queue: the draws that read them go first.

@@ -41,6 +41,7 @@ const MAPPED = Array.from({ length: DRAWN }, (_, draw)=>constantsOf(draw));
 /** @type {Record<string, () => Uint8Array>} */
 const PROGRAMS = {
     'Direct3D 7': ()=>d3d7FramesProgram({ frames: 12 }),
+    'Direct3D 7, its ring copied': ()=>d3d7FramesProgram({ frames: 12 }),
     'Direct3D 8': ()=>d3d8FramesProgram(SHAPE),
     'Direct3D 9': ()=>framesProgram({ ...SHAPE, queries: 0, immediate: true }),
     'Direct3D 11, 32 bits': ()=>d3d11FramesProgram({ ...SHAPE, reads: true, queries: 0 }),
@@ -50,6 +51,15 @@ const PROGRAMS = {
     OpenGL: ()=>glFramesProgram({ ...SHAPE, stream: true }),
     'OpenGL\'s lists': ()=>glFramesProgram({ ...SHAPE, buffered: true, lists: true }),
 };
+
+/**
+ * How many waits a program has at the least, 3 where it is not said. All that Direct3D 7's had were
+ * for room in the ring of calls, and played where it lies its ring sends next to nothing there: two
+ * are left, a flush and its end. The copies, sent as they were, have it wait some thirty times.
+ *
+ * @type {Record<string, number>}
+ */
+const WAITS = { 'Direct3D 7': 1, 'Direct3D 7, its ring copied': 10 };
 
 /** Puts out every frame that may go, at each wait, and says what was written where one lay. */
 function evictor(){
@@ -125,7 +135,8 @@ for (const [name, program] of Object.entries(PROGRAMS))
         const mark = new Uint8Array(32).fill(GONE);
         const ran = await runInGraphicsThread(program(), eleven ? MAPPED : [], DRAWN,
             { memorySize: RAM, machineMemory: 2 * RAM, cpu: { cores: 1, whileOutside },
-                pageFile: { root: disk.root }, graphics: { ringBytes: 512 } }, [mark]);
+                pageFile: { root: disk.root }, graphics: { ringBytes: 512,
+                    ...name.endsWith('copied') ? { ringReads: 'copy' } : {} } }, [mark]);
         const { by, code, divergences, draws, given, text } = ran;
         assert.equal(code, 0, text);
         // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.
@@ -140,6 +151,6 @@ for (const [name, program] of Object.entries(PROGRAMS))
         assert.equal(seen.written, 0, 'pages written after their frames went');
         // Or nobody told the graphics layer how to wait. How often it waits is the machine's: a
         // busy one lets the worker read meanwhile.
-        assert.ok(seen.waits > 2 && seen.went > 20, JSON.stringify(seen));
+        assert.ok(seen.waits >= (WAITS[name] ?? 3) && seen.went > 20, JSON.stringify(seen));
     });
 }

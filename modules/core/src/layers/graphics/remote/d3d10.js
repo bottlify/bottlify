@@ -107,6 +107,9 @@ export function recordedDirect3D10(factory, options, transport){
             }), guest.memory.pointerSize),
             reading: (/** @type {number} */ address, /** @type {number} */ length)=>
                 (transport.lender?.reader.reads(address, length) ?? -1) >= 0,
+            promised: (/** @type {object} */ of, /** @type {number} */ address,
+                /** @type {number} */ length, /** @type {boolean} */ noOverwrite)=>
+                recording?.readPromised(of, address, length, noOverwrite),
             playedFirst: ()=>recording?.playedFirst(),
             keeps: (/** @type {number} */ address)=>recording?.unplaced(address),
             // What the device reads and writes there the played side is told of.
