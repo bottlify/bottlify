@@ -149,8 +149,8 @@ const D3D9 = {
     dll: 'D3D9.dll',
     entry: 'Direct3DCreate9',
     // What it is set to is kept as a program's is.
-    factory: (/** @type {any} */ options)=>createDirect3D9({
-        direct3dValues: valuesInCrate(valuesRun), ...options }),
+    factory: (/** @type {any} */ options)=>createDirect3D9({ ...options,
+        direct3dValues: valuesInCrate(valuesRun) }),
     slots: {
         root: IDIRECT3D9_SLOTS, device: IDIRECT3DDEVICE9_SLOTS, surface: IDIRECT3DSURFACE9_SLOTS,
         texture: IDIRECT3DTEXTURE9_SLOTS, block: IDIRECT3DSTATEBLOCK9_SLOTS,

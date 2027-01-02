@@ -143,7 +143,7 @@ function createValues(run, divergence, of){
                 }
             }
             const hr = callAt(name, start, n);
-            if (hr !== D3D_OK && name === 'SetVertexShaderConstantF')
+            if (hr !== D3D_OK && name.startsWith('SetVertex'))
             {
                 of.pastHardware();
             }
