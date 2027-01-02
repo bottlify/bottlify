@@ -2340,6 +2340,15 @@ export function createCpuModule(){
 
                 /** The work the last slice did past the instructions it retired. */
                 sliceWork: ()=>state.host?.sliceWork() ?? 0,
+                /**
+                 * Whether the thread on the processor goes round and waits for another's write
+                 * (`internal/still-loop.js`), `most` instructions of it run to tell.
+                 *
+                 * @param {number} most
+                 */
+                standsStill: most=>state.host?.standsStill?.(most) ?? false,
+                /** Instructions the last `standsStill` ran. */
+                stillRan: ()=>state.host?.stillRan?.() ?? 0,
 
                 /**
                  * Runs at most `maxInstructions` and reports how many were retired.

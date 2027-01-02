@@ -199,6 +199,11 @@ event, an error. Neither stops the program.
   request goes on from further back: a server on the same machine that broke at every megabyte of
   16 MiB cost up to 393 KB a break, and sending as fast as it could it was given up on after 6
   attempts (WebKitGTK 2.52.6, one run a speed; Chrome lost nothing).
+- A thread that goes round a word another is to write gives its turn, but not where it also reads
+  the time-stamp counter as it looks: on one processor it may hold a thread below it for four seconds.
+- `SetEvent` by a thread on the second executor does not wait for its answer: of two threads bound to
+  that one processor, the one woken has the processor soon after and not by the setter's next
+  instruction, though it is of a higher priority.
 - `WSAPoll` waits without running an APC queued to its thread, which Windows runs during the wait;
   it runs at the thread's next alertable wait.
 
