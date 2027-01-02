@@ -39,7 +39,7 @@ pub struct Bindings {
     pub fog: u32,
     // What the fixed stages' pixels are shaded by (`combiner::number`), 0 for none.
     pub shape: u32,
-    // How many world matrices a vertex is blended of, 0 where it is not.
+    // What the fixed stages make a vertex of (`Blend::key`), 0 where it is its own.
     pub blend: u32,
 }
 // Of a sampler's word: a level bias (`sampler`).

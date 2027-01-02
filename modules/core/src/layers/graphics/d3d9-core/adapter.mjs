@@ -242,7 +242,7 @@ export function createProbeSync(device, compiledModule, width, height,
     // four packed boolean registers. Only the active prefixes are uploaded.
     const vertexFloats = core.configure_vertex_processing(options.vertexProcessing ?? 0);
     const vsBytes = (256 + 2 + 20 + 6) * 16, highBytes = (vertexFloats - 256) * 16;
-    const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 4*16 + 32*28)*4;
+    const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 4 + 256*16 + 32*28)*4;
     const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0,
         visibility: ShaderStage.VERTEX | ShaderStage.FRAGMENT,
         buffer: { hasDynamicOffset: true, minBindingSize: fixedBytes } }] });
@@ -833,11 +833,11 @@ export function createProbeSync(device, compiledModule, width, height,
         const mixed = !vs && !!ps;
         const fixedStage = !vs && !!which;
         // Blended vertices are the whole stage's: it has the FVF, the normal and the weights.
-        const blend = !vs && state[at + 113] !== 0;
-        const point = !vs && (blend || Boolean((key >>> 26 & 3)));
+        const blend = vs ? 0 : state[at + 113];
+        const point = !vs && Boolean(blend || (key >>> 26 & 3));
         const attributes = variantInfo?.attrs[0] ?? attributesOf(new Uint32Array(
             core.memory.buffer, core.fvf_attributes(key, state[at + 109], Number(!!vs),
-                Number(fixedStage || mixed || point), Number(blend)), 28)).attrs[0];
+                Number(fixedStage || mixed || point), blend), 30)).attrs[0];
         const baseEntry = vs ? 'vs_main' : normal ? plain ? 'plainNormal' : 'modelNormal'
             : plain ? screen ? 'screenPlain' : 'plain' : screen ? 'screen' : 'model';
         const many = !!which && state[at + 110] > 2;
@@ -2007,23 +2007,30 @@ export function createProbeSync(device, compiledModule, width, height,
      * A source with the lines marked for a use it has, kept beside it.
      *
      * @param {any} shared @param {string} use
+     * @param {number} [worlds]  the world matrices it has room for
      */
-    const marked = (shared, use)=>shared[use] ??= { name: shared.name && `${shared.name}+${use}`,
+    const marked = (shared, use, worlds = 0)=>(shared.uses ??= {})[use + (worlds || '')] ??= {
+        name: shared.name && `${shared.name}+${use}`,
         code: use === 'flat' ? shared.code.replaceAll('/*flat*/', '@interpolate(flat) ')
             : shared.code.replaceAll(new RegExp(`/\\*${use}\\s(.*?)\\*/`, 'gs'), '$1')
-                + (use === 'clip' || use === 'blend' && shared.code.includes('blendPosition(')
+                .replace('kWorlds', String(worlds || 'kWorlds'))
+                + (use === 'clip' || use === 'blend' && shared.code.includes('blendVertex(')
                     ? library(use) : '') };
     /** @param {string} use */
     const library = use=>libraries[use] ??= utf8.decode(new Uint8Array(core.memory.buffer,
         core.library(+(use === 'blend')), core.library_size(+(use === 'blend'))));
     /**
      * @param {any} shared @param {boolean} flat @param {boolean} clip @param {boolean} [tested]
-     * @param {boolean} [blend]
+     * @param {number} [blend]  what a vertex is made of (`Blend::key`)
      */
-    function nativeShader(shared, flat, clip, tested = false, blend = false){
+    function nativeShader(shared, flat, clip, tested = false, blend = 0){
         shared = tested ? marked(shared, 'tested') : shared;
         shared = clip ? marked(shared, 'clip') : shared;
-        shared = blend ? marked(shared, 'blend') : shared;
+        if (blend)
+        {
+            shared = marked(shared, blend & 4 ? 'tween' : 'blend', blend >>> 8);
+            shared = blend & 2 ? marked(shared, 'indexed') : shared;
+        }
         shared = flat && shared.code.includes('/*flat*/') ? marked(shared, 'flat') : shared;
         let shader = native.get(shared);
         // Put back last: the order is the order of the asking.
@@ -2060,7 +2067,7 @@ export function createProbeSync(device, compiledModule, width, height,
     /** @param {any} shared */
     function dropNative(shared){
         letModuleGo(shared);
-        ['flat', 'tested', 'clip', 'blend'].forEach(use=>shared[use] && dropNative(shared[use]));
+        Object.values(shared.uses ?? {}).forEach(dropNative);
     }
     /** @param {any} shared */
     function drop(shared){
@@ -2077,14 +2084,14 @@ export function createProbeSync(device, compiledModule, width, height,
     const declarations = new Map();
     const shapes = new Map();
     let nextDeclaration = 0;
-    /** @param {number} decl @param {number} [blend]  how many matrices a vertex is blended of */
+    /** @param {number} decl @param {number} [blend]  as `nativeShader` has it */
     function fixedVariant(decl, blend = 0){
         const shape = declarations.get(decl);
-        const kept = blend ? 'blended' : 'fixed';
+        const kept = 'fixed' + (blend & 255);
         if (!shape[kept])
         {
             const fixed = new Uint32Array(core.memory.buffer,
-                core.fixed_attributes(decl, blend), 28);
+                core.fixed_attributes(decl, blend), 30);
             const { attrs, streams } = attributesOf(fixed);
             // WebKit can reject overrides unused by the selected vertex entry.
             // Set the absolute channel order only for declared colour inputs.

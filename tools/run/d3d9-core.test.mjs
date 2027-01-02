@@ -286,7 +286,7 @@ test('UP unbinds stream zero and unsupported declaration draws fail before GPU w
     assert.equal(log.filter(entry=>entry[0] === 'draw').length, 1);
     // BLENDWEIGHT is a genuine unsupported fixed input. Preserve the
     // transactional rejection test with this declaration instead.
-    elements[5] = 0x1000a;
+    elements[5] = 0x3000a;
     new Uint32Array(core.memory.buffer, core.decl_input(), elements.length).set(elements);
     assert.equal(core.create_declaration(23, elements.byteLength), 0);
     assert.equal(send(core, [record('SetVertexDeclaration', 23), bind]), 2);

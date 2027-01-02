@@ -265,7 +265,7 @@ impl Batch<'_> {
     fn indexed_vb(&mut self, kind: u32, start: u32, n: u32, count: u32,
         indices: &[u32]) -> Checked<()> {
         let s = self.state;
-        let width = s.layout(false, &self.numeric)?;
+        let width = s.layout(false)?;
         let slot = self.physical(s.vb)?;
         let length = self.buffers.bound(slot)?.length;
         let elements = primitives(kind, count)? as usize;

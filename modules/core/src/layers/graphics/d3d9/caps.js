@@ -156,6 +156,7 @@ const D3DVTXPCAPS_MATERIALSOURCE7 = 0x00000002;
 const D3DVTXPCAPS_DIRECTIONALLIGHTS = 0x00000008;
 const D3DVTXPCAPS_POSITIONALLIGHTS = 0x00000010;
 const D3DVTXPCAPS_LOCALVIEWER = 0x00000020;
+const D3DVTXPCAPS_TWEENING = 0x00000040;
 
 /** The high words of a shader version, which the two macros put there. */
 const D3DVS_VERSION_MARK = 0xfffe0000;
@@ -259,11 +260,11 @@ export function capabilityWords(caps, identity = {}){
         MaxSimultaneousTextures: caps.maxSimultaneousTextures,
         VertexProcessingCaps: D3DVTXPCAPS_TEXGEN | D3DVTXPCAPS_MATERIALSOURCE7
             | D3DVTXPCAPS_DIRECTIONALLIGHTS | D3DVTXPCAPS_POSITIONALLIGHTS
-            | D3DVTXPCAPS_LOCALVIEWER,
+            | D3DVTXPCAPS_LOCALVIEWER | D3DVTXPCAPS_TWEENING,
         MaxActiveLights: caps.maxActiveLights,
         MaxUserClipPlanes: caps.maxUserClipPlanes,
         MaxVertexBlendMatrices: caps.maxVertexBlendMatrices,
-        MaxVertexBlendMatrixIndex: 0,
+        MaxVertexBlendMatrixIndex: caps.maxVertexBlendMatrixIndex,
         MaxPointSize: caps.maxPointSize,
         MaxPrimitiveCount: caps.maxPrimitiveCount,
         MaxVertexIndex: caps.maxVertexIndex,

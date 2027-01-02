@@ -51,7 +51,7 @@ function reference(gpu, rust){
     {
         throw new Error('JS CreateDevice failed, HRESULT ' + hr);
     }
-    const scenes = [...blendScenes(), ...inlineScenes,
+    const scenes = [...blendScenes(rust), ...inlineScenes,
         ...bufferScenes(out.device, ram, 0x40000000, rust),
         ...stageScenes(out.device, rust), ...flatScenes(out.device, rust),
         ...resourceScenes(out.device, ram, 0x40000000, rust),
