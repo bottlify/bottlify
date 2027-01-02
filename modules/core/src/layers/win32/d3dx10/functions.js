@@ -23,6 +23,7 @@ import { DIMENSION, halveInto } from './dds10.js';
 import { createComObject } from '../ole32/objects.js';
 import { createDataLoaders, publishBare } from './loaders.js';
 import { createEffectFunctions } from './effects.js';
+import { createTextureLoad } from './load-texture.js';
 import { createThreadPumps } from './pump.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { struct } from '../../../system/layout.js';
@@ -41,6 +42,7 @@ const E_FAIL = 0x80004005;
 const E_INVALIDARG = 0x80070057;
 const E_NOTIMPL = 0x80004001;
 const E_OUTOFMEMORY = 0x8007000e;
+const D3DERR_INVALIDCALL = 0x8876086c;
 /** D3DX10_ERR_INVALID_DATA. */
 const D3DX10_ERR_INVALID_DATA = 0x88760b59;
 
@@ -62,7 +64,7 @@ const DEVICE = Object.freeze({ CreateTexture1D: 72, CreateTexture2D: 73, CreateT
     IASetIndexBuffer: 13, GSSetConstantBuffers: 16, GSSetShader: 17, VSSetShaderResources: 19,
     VSSetSamplers: 20, GSSetShaderResources: 22, GSSetSamplers: 23, OMSetRenderTargets: 24,
     OMSetBlendState: 25, OMSetDepthStencilState: 26, SOSetTargets: 27, RSSetState: 29,
-    SetPredication: 21,
+    SetPredication: 21, CopySubresourceRegion: 32,
 });
 
 /** Each shader stage's constant buffers, resources, samplers and shader. */
@@ -135,7 +137,8 @@ const DDS_HEADERS = 148;
  *
  * @typedef {{ prefix: string, sdk: number, fileNotFound: number, device: {
  *     CreateTexture1D: number,
- *     CreateTexture2D: number, CreateTexture3D: number, CreateShaderResourceView: number } }}
+ *     CreateTexture2D: number, CreateTexture3D: number, CreateShaderResourceView: number },
+ *     resource: import('./load-texture.js').ResourceCalls }}
  *     D3dxProfile
  */
 
@@ -145,7 +148,10 @@ const D3DX10_PROFILE = Object.freeze({ prefix: 'D3DX10', sdk: D3D10_SDK_VERSION,
     fileNotFound: 0x88790002 | 0,
     device: { CreateTexture1D: DEVICE.CreateTexture1D, CreateTexture2D: DEVICE.CreateTexture2D,
         CreateTexture3D: DEVICE.CreateTexture3D,
-        CreateShaderResourceView: DEVICE.CreateShaderResourceView } });
+        CreateShaderResourceView: DEVICE.CreateShaderResourceView },
+    resource: { getDesc: 12, copy: device=>[device, DEVICE.CopySubresourceRegion],
+        map: (_, texture, index)=>[texture, 10, [index]],
+        unmap: (_, texture, index)=>[texture, 11, [index]] } });
 
 /**
  * The library's own functions, with D3DX 9's mathematics laid under them by
@@ -364,7 +370,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 plan.dimension === DIMENSION.TEXTURE3D ? profile.device.CreateTexture3D
                     : plan.dimension === DIMENSION.TEXTURE1D ? profile.device.CreateTexture1D
                         : profile.device.CreateTexture2D,
-                [block, block + descBytes, out]);
+                [block, subresources.length === 0 ? 0 : block + descBytes, out]);
         }
         finally
         {
@@ -954,6 +960,9 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         return answer(hrAt, E_FAIL);
     };
 
+    const loadTexture = createTextureLoad(host, { method, calls: profile.resource,
+        create: (device, plan, out, thread)=>create(device, plan, out, thread) });
+
     return {
         ...loaders,
         ...createThreadPumps(host, prefix),
@@ -1192,6 +1201,19 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                     'the texture\'s levels are kept as loaded, not filtered again');
                 return S_OK;
             },
+        },
+        [`${prefix}LoadTextureFromTexture`]: prefix === 'D3DX11' ? {
+            sig: 'HRESULT D3DX11LoadTextureFromTexture(ID3D11DeviceContext *pContext, '
+                + 'ID3D11Resource *pSrcTexture, D3DX11_TEXTURE_LOAD_INFO *pLoadInfo, '
+                + 'ID3D11Resource *pDstTexture)',
+            handler: (/** @type {number[]} */ [context, source, info, target])=>(context === 0
+                ? D3DERR_INVALIDCALL
+                : loadTexture('D3DX11LoadTextureFromTexture', context, source, info, target)),
+        } : {
+            sig: 'HRESULT D3DX10LoadTextureFromTexture(ID3D10Resource *pSrcTexture, '
+                + 'D3DX10_TEXTURE_LOAD_INFO *pLoadInfo, ID3D10Resource *pDstTexture)',
+            handler: (/** @type {number[]} */ [source, info, target])=>
+                loadTexture('D3DX10LoadTextureFromTexture', 0, source, info, target),
         },
         /**
          * Refused; the texture's bytes are the GPU's and no read-back is made for it.

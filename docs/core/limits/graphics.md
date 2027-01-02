@@ -47,8 +47,9 @@
   So do D3DX 10's effects and effect pools (`D3DX10CreateEffect[Pool]FromMemory`, `...FromFile`,
   `...FromResource`) and the preprocessor of D3DX 10 and 11, here or on a thread pump; the effect
   itself is Direct3D 10's. A source whose variables an effect pool shares is not compiled.
-  `D3DX10SaveTextureToFile`, `D3DX11SaveTextureToFile`, `D3DX11SaveTextureToMemory` and
-  `D3DX11LoadTextureFromTexture` answer `E_NOTIMPL`.
+  `D3DX10SaveTextureToFile`, `D3DX11SaveTextureToFile` and `D3DX11SaveTextureToMemory` answer
+  `E_NOTIMPL`. `D3DX10LoadTextureFromTexture` and `D3DX11LoadTextureFromTexture` make another
+  size or format on the processor, and only of the formats the loaders read.
 - Direct3D 9's software vertex processing has 2,048 float constants of the 8,192 it may have: a
   shader of `vs_2_sw` or `vs_3_sw` that reads past c2047 is not drawn, a loss said. Every other
   kind of shader the Direct3D 8 and 9 specifications allow is taken, versions 1.0 to 3.0

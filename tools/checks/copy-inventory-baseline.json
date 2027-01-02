@@ -942,6 +942,9 @@
   "src/layers/win32/d3dx10/image10.js": {
    "block into block (.set)": 1
   },
+  "src/layers/win32/d3dx10/load-texture.js": {
+   "guest -> new host destination": 1
+  },
   "src/layers/win32/d3dx10/load.js": {
    "block into block (.set)": 2
   },
