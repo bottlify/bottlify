@@ -108,7 +108,7 @@ import {
     describeOnHomes, describeFootprint,
     describeMappings, describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeAccounts, describeAwaitedAnswers, describeLongCalls, describePageWaits,
+    describeAccounts, describeAwaitedAnswers, describeHanded, describeLongCalls, describePageWaits,
     describeReadSwitches,
     liveWriteWatch,
     parseWriteWatches,
@@ -2351,6 +2351,11 @@ function describe(result, context, calls, symbols){
     }
 
     for (const line of describeAwaitedAnswers(result.bridge?.awaitedAnswers))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeHanded((result.layers ?? [])
+        .find((/** @type {any} */ layer)=>layer.name === 'win32')?.metrics))
     {
         say(`  ${line}`);
     }
