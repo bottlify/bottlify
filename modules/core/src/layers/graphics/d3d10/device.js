@@ -107,9 +107,12 @@ const sameExtent = (one, other)=>{
 /** What `subresourceExtent` answers in. */
 const EXTENT = { width: 0, height: 1, depth: 1 };
 
-/** No buffer's elements are of these: an sRGB format and the extended range are a texture's. */
+/** No buffer's elements are of these: an sRGB format, the extended range and a part of a depth's
+ * are a texture's. @type {ReadonlySet<number>} */
 const UNREAD_IN_BUFFERS = new Set([DXGI_FORMAT.R8G8B8A8_UNORM_SRGB, DXGI_FORMAT.B8G8R8A8_UNORM_SRGB,
-    DXGI_FORMAT.B8G8R8X8_UNORM_SRGB, DXGI_FORMAT.R10G10B10_XR_BIAS_A2_UNORM]);
+    DXGI_FORMAT.B8G8R8X8_UNORM_SRGB, DXGI_FORMAT.R10G10B10_XR_BIAS_A2_UNORM,
+    DXGI_FORMAT.R24_UNORM_X8_TYPELESS, DXGI_FORMAT.X24_TYPELESS_G8_UINT,
+    DXGI_FORMAT.R32_FLOAT_X8X24_TYPELESS, DXGI_FORMAT.X32_TYPELESS_G8X24_UINT]);
 
 /** D3D10_FORMAT_SUPPORT bits, the ones this device can claim. */
 const FORMAT_SUPPORT = Object.freeze({

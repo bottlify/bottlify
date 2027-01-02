@@ -447,7 +447,7 @@ function translated(container, source, reply, bodyOf){
         textures: reply.list(()=>{
             const [slot, dimension, returnType, facts, structure, stride] = reply.some(6);
             return { slot, dimension, returnType, comparison: (facts & 1) !== 0,
-                ...said(facts, { multisampled: 1, depth: 2, stencil: 3 }),
+                ...said(facts, { multisampled: 1, depth: 2, stencil: 3, sampled: 4 }),
                 ...structure === 0 ? {} : { stride,
                     structure: /** @type {'raw' | 'structured'} */ (STRUCTURES[structure]) } };
         }),

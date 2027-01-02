@@ -105,8 +105,9 @@ impl Translator<'_, '_> {
         let coordinate = self.program.operand(instruction, 1);
         let operand = self.program.operand(instruction, resource);
         let sampler = self.program.operand(instruction, resource + 1);
-        let found = self.texture_of(&operand).and_then(|(_, texture)| {
+        let found = self.texture_of(&operand).and_then(|(at, texture)| {
             let shaped = self.shape(&texture, self.f(&coordinate), false)?;
+            self.shader.borrow_mut().textures[at].sampled = true;
             Some((texture, shaped))
         });
         let Some((texture, mut shaped)) = found else {

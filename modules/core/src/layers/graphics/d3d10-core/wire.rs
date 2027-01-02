@@ -396,7 +396,7 @@ impl Reply {
         self.list(&shader.textures, |reply, one| {
             for word in [one.slot, one.dimension, one.returned, one.comparison as u32
                 | (one.multisampled as u32) << 1 | (one.depth as u32) << 2
-                | (one.stencil as u32) << 3, one.structure as u32, one.stride]
+                | (one.stencil as u32) << 3 | (one.sampled as u32) << 4, one.structure as u32, one.stride]
             {
                 reply.word(word);
             }

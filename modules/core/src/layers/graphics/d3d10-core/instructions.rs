@@ -256,6 +256,7 @@ impl<'a> Translator<'_, 'a> {
             dimension,
             returned: if typed { extra & 0xf } else { returned::UINT },
             comparison: false,
+            sampled: false,
             multisampled: typed && dimension == dimension::TEXTURE2DMS
                 && options.multisampled.contains(&slot),
             depth: typed && options.depth.contains(&slot),

@@ -292,6 +292,14 @@ impl Device {
 
     /// A part of a subresource into another, in its turn among the draws.
     pub fn copy(&mut self, from: (u32, u32, Option<[u32; 6]>), to: (u32, u32, [u32; 3])) {
+        if let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
+            &self.objects[to.0 as usize].object)
+        {
+            // What a depth of sixteen bits is copied into is read as R16_UNORM, as the depth is.
+            if source.kept.format == Format::Depth16 && image.asked == 53 && !image.kept.depth() {
+                self.seen_as(to.0, 56);
+            }
+        }
         let (source, image) = match (&self.objects[from.0 as usize].object,
             &self.objects[to.0 as usize].object)
         {
@@ -351,6 +359,19 @@ impl Device {
         let size = [one[0].min(other[0]), one[1].min(other[1]), one[2]];
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
+        }
+        let (from_number, to_number) = (from.0, to.0);
+        if kept.depth() && !image.kept.depth() && !image.carried() {
+            // Kept as wider floats, it is given the depth as one.
+            let level = |part: &Part, format, aspect| Level { level: part.level,
+                layer: part.corner[2], format, aspect };
+            let from = (source, level(&copied.from, kept.format, Aspect::Depth));
+            let to = (image, level(&copied.to, image.kept.format, Aspect::All));
+            self.blits.draw_apart(Way::Copy, from, to, &mut self.resolved,
+                (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
+            self.touch(from_number);
+            self.touch(to_number);
+            return;
         }
         if kept.made != image.kept.made {
             lacks(&format!("a copy between textures whose texels are kept in other ways: from {} to \
@@ -554,22 +575,10 @@ impl Device {
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
         }
-        // One only read by shaders is made to be drawn into by no GPU: a copy of it is, which it takes.
-        let (drawn, at) = if image.drawn { (image, (level, layer)) } else {
-            let numbers = &mut self.frame.numbers;
-            (&*self.resolved.entry(image.serial)
-                .or_insert_with(|| textures::stand_in(image, image.kept.format, numbers)), (0, 0))
-        };
-        self.blits.draw(Way::Resolve, (source, Level { level: 0, layer: from.1 / source.levels,
-            format, aspect: Aspect::All }), (drawn, Level { level: at.0, layer: at.1, format,
-            aspect: Aspect::All }), (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
-        if !image.drawn {
-            let place = |texture, level, z| Place { texture, level, x: 0, y: 0, z,
-                aspect: Aspect::All };
-            let size = [0, 1].map(|at| (image.size[at] >> level).max(1));
-            self.frame.copy_image(&place(drawn.gpu, 0, 0), &place(image.gpu, level, layer),
-                [size[0], size[1], 1]);
-        }
+        self.blits.draw_apart(Way::Resolve, (source, Level { level: 0, layer: from.1 / source.levels,
+            format, aspect: Aspect::All }), (image, Level { level, layer, format,
+            aspect: Aspect::All }), &mut self.resolved,
+            (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
         self.touch(from.0);
         self.touch(to.0);
     }

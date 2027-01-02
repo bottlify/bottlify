@@ -12,7 +12,7 @@ use crate::making::Pipelines;
 use crate::objects::{Range, Target};
 use crate::said::Said;
 use crate::table::{self, *};
-use crate::textures::Image;
+use crate::textures::{stand_in, Image};
 use alloc::collections::BTreeMap;
 
 const FRAGMENT: u32 = 2;
@@ -125,6 +125,25 @@ impl Blits {
             frame.numbers.let_go(Kind::Shader, module);
             number
         })
+    }
+
+    /// The same into one a GPU may not draw into, being only read by shaders: into a texture beside
+    /// it, kept in `beside` by its serial, and from there copied.
+    pub fn draw_apart(&mut self, way: Way, from: (&Image, Level), to: (&Image, Level),
+        beside: &mut BTreeMap<u32, Image>,
+        (pipelines, groups, frame): (&mut Pipelines, &mut Groups, &mut Frame), said: &mut Said)
+    {
+        let (image, at) = to;
+        if image.drawn {
+            return self.draw(way, from, to, (pipelines, groups, frame), said);
+        }
+        let other = &*beside.entry(image.serial)
+            .or_insert_with(|| stand_in(image, image.kept.format, &mut frame.numbers));
+        self.draw(way, from, (other, Level { level: 0, layer: 0, ..at }),
+            (pipelines, groups, frame), said);
+        let place = |texture, level, z| Place { texture, level, x: 0, y: 0, z, aspect: Aspect::All };
+        frame.copy_image(&place(other.gpu, 0, 0), &place(image.gpu, at.level, at.layer),
+            [image.side(at.level, 0), image.side(at.level, 1), 1]);
     }
 
     /// The first drawn into the second, whole: into each slice of a volume's level.

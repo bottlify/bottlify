@@ -31,6 +31,8 @@ import { bits, inJavaScript, inRust, placeOf, record } from './two-sides.fixture
 /** @typedef {import('./two-sides.fixture.js').Side} Side */
 
 const PLAIN = { features: [], unclips: false };
+/** With this both keep sixteen bits in 32-bit floats; without it, the core in halves. */
+const FILTERS = { features: ['float32-filterable'], unclips: false };
 const SIDE = 8;
 const [VERTEX, PIXEL, LAYOUT, STREAM, COLOUR, DEPTH, TESTS, OTHER, MAPPED, VIEW, IMAGE,
     DEPTH_IMAGE, SLICES] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
@@ -357,12 +359,14 @@ test('a viewport of Direct3D 11 is of floats, its corner past the edge a whole p
 
 /** R32G8X24's and R24G8's: the typeless, and the views of the depth and of the stencil. */
 const DEPTHS = new Set([19, 21, 22, 44, 46, 47]);
+/** The normalised formats of sixteen bits a channel. */
+const SIXTEEN = new Set([11, 13, 35, 37, 56, 58]);
 test('every format is kept in what the JavaScript keeps it in, or is refused by name', ()=>{
     const ALL = ['texture-compression-bc', 'depth32float-stencil8', 'texture-formats-tier1'];
     const numbers = [...new Set(Object.values(DXGI_FORMAT))].filter(one=>one > 0 && one < 100);
     let made = 0;
-    const FILTERS = 'float32-filterable';
-    for (const features of [ALL, [...ALL, FILTERS], []])
+    const WIDE = 'float32-filterable';
+    for (const features of [ALL, [...ALL, WIDE], []])
     {
         const has = (/** @type {string} */ name)=>features.includes(name);
         for (const bind of [8, 0x48])
@@ -372,7 +376,7 @@ test('every format is kept in what the JavaScript keeps it in, or is refused by 
             {
                 const kept = textureStorage(format, bind, { compressed: has(ALL[0]),
                     depth32Stencil: has(ALL[1]), formatsTier1: has(ALL[2]),
-                    sixteenBitStandIn: has(FILTERS) })
+                    sixteenBitStandIn: has(WIDE) })
                     // A depth's family is kept as one, where the JavaScript had nothing for it.
                     ?? (DEPTHS.has(format) && { viewFormats: [], format: format > 22 || !has(ALL[1])
                         ? 'depth24plus-stencil8' : 'depth32float-stencil8' });
@@ -387,6 +391,11 @@ test('every format is kept in what the JavaScript keeps it in, or is refused by 
                 made++;
                 const { descriptor } = side.gpu.of('createTexture').at(-1);
                 // The JavaScript names the twin of a typeless one alone; a back buffer has one too.
+                if (SIXTEEN.has(format) && !has(WIDE))
+                {
+                    assert.match(descriptor.format, /^(r|rg|rgba)16float$/, `${format}`);
+                    continue;
+                }
                 const [of, srgb] = kept.format.split(/-(?=srgb$)/);
                 const twins = kept.viewFormats.length > 0 || /^(rgba8unorm|bgra8unorm|bc[1237].*)$/
                     .test(of) ? [srgb ? of : `${of}-srgb`] : [];
@@ -768,7 +777,7 @@ test('a format a GPU has in something wider is kept in that, and comes back as i
         [F.R32G32B32_UINT, 12], [F.R32G32B32_SINT, 12]];
     for (const [format, bytes] of formats)
     {
-        const { sides, placed } = pair();
+        const { sides, placed } = pair(FILTERS);
         const whole = { ...described(format, 8), MipLevels: 2 };
         const place = placed(OTHER, whole);
         // Every code of sixteen bits there is a place for: the ends and the middle among them.
@@ -811,7 +820,7 @@ test('a format a GPU has in something wider is kept in that, and comes back as i
 });
 
 test('what is drawn into one of sixteen bits comes back in its range, and that is said', async()=>{
-    const { sides, placed, found } = pair();
+    const { sides, placed, found } = pair(FILTERS);
     for (const [at, format] of [DXGI_FORMAT.R16_UNORM, DXGI_FORMAT.R16G16B16A16_SNORM,
         DXGI_FORMAT.A8_UNORM].entries())
     {
@@ -830,6 +839,30 @@ test('what is drawn into one of sixteen bits comes back in its range, and that i
     }
     assert.deepEqual(sides[1].said, sides[0].said);
     assert.equal(sides[1].said.length, 2);
+});
+
+test('sixteen bits are kept in the nearest halves where a GPU filters no 32-bit floats', async()=>{
+    const halfOf = (/** @type {number} */ value)=>{
+        // Each half there is, and the nearest: of two as near the even one.
+        const all = Array.from({ length: 0x3c01 }, (_, bits)=>(bits < 0x400 ? bits / 2 ** 24
+            : (1 + (bits & 1023) / 1024) * 2 ** ((bits >> 10) - 15)));
+        const near = all.reduce((best, one, at)=>{
+            const [was, is] = [Math.abs(all[best] - value), Math.abs(one - value)];
+            return is < was || is === was && at % 2 === 0 ? at : best;
+        }, 0);
+        return near;
+    };
+    const codes = [0, 1, 2, 3, 15, 16, 127, 4095, 4097, 21845, 32767, 32768, 49153, 65503, 65534,
+        65535];
+    const side = inRust(PLAIN);
+    side.texture(IMAGE, 'codes', { ...described(DXGI_FORMAT.R16_UNORM, 8), Width: 16, Height: 1 },
+        [{ bytes: new Uint8Array(Uint16Array.from(codes).buffer), pitch: 32 }]);
+    await side.frame();
+    const { texture } = side.gpu.of('createTexture').at(-1);
+    assert.equal(texture.format, 'r16float');
+    assert.deepEqual([...new Uint16Array(texture.levels.get('0:0').slice().buffer)],
+        codes.map(code=>halfOf(Math.fround(code / 65535))));
+    assert.deepEqual(side.gpu.errors, []);
 });
 
 /** Two sides, the core's with pipelines that take their time, and a scene of both. */
