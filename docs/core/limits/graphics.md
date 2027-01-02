@@ -67,6 +67,8 @@
   (`GL_FRAMEBUFFER_UNSUPPORTED`).
 - OpenGL keeps 8191 textures at once in a share group, of any names; one past them is
   `GL_OUT_OF_MEMORY` and said as a loss. Buffer objects are as many as the memory holds.
+- OpenGL keeps 256 buffer names for itself, from 0xd5c05a00. `glGenBuffers` gives none of them, and
+  a program that binds one it chose itself is answered GL_OUT_OF_MEMORY.
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
   GLSL 1.10 to 4.60, and OpenGL ES's 1.00 to 3.20 (`#version 300 es`). A feature the shader
   translator does not write fails the program's link with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
