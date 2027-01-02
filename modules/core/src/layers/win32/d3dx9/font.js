@@ -6,16 +6,15 @@
 
 import { guestFields } from '../../../system/port.js';
 import { logFontBytes } from '../gdi32/structs.js';
-import { DEVICE, LOCKED_RECT_BYTES, TEXTURE, UNKNOWN_ADDREF, UNKNOWN_RELEASE, createDeviceCalls }
-    from './device.js';
+import { UNKNOWN_ADDREF, createDeviceCalls } from './device.js';
 import { createDeviceObjects } from './device-object.js';
-import { SPRITE } from './sprite.js';
 
 /**
- * ID3DXFont: text drawn on the program's device, as D3DX draws it -- each
- * character rasterised once by the font engine GDI draws with, kept in a page
- * of a texture (white, its coverage in alpha) on the device, and placed with
- * a sprite: the program's own when it passes one, else one of the font's.
+ * ID3DXFont and ID3DX10Font: text drawn on the program's device, as D3DX draws it - each
+ * character rasterised once by the font engine GDI draws with, kept in a page of a texture
+ * (white, its coverage in alpha) on the device, and placed with a sprite: the program's own
+ * when it passes one, else one of the font's. What a page is on a device, and how its glyphs
+ * are drawn, is the Direct3D's (`font-pages.js`, `../d3dx10/font-pages.js`).
  *
  * DrawText lays text out by DrawText's rules in user32, with what differs in D3DX as
  * Windows answers it: a vertical alignment applies to many lines too, the height
@@ -58,8 +57,8 @@ const GGO_GLYPH_INDEX = 0x80;
 const GLYPHMETRICS_BYTES = 20;
 /** TEXTMETRICW's bytes: eleven LONGs, four characters and five flags, to a LONG. */
 const TEXTMETRICW_BYTES = 60;
-const D3DFMT_A8R8G8B8 = 21;
-const D3DPOOL_MANAGED = 1;
+/** What a locked level or a pointer is asked for in. */
+const SCRATCH_BYTES = 24;
 
 /**
  * @typedef {Object} FontDesc
@@ -86,6 +85,41 @@ const D3DPOOL_MANAGED = 1;
  *     whose answer is the call's
  */
 
+/**
+ * A page of glyphs: its texture on the device (0 before it is made), where the next glyph goes,
+ * and what is still to be written.
+ *
+ * @typedef {{ texture: number, x: number, y: number, row: number, writes: any[],
+ *     [more: string]: any }} Page
+ */
+
+/**
+ * A glyph to draw: a part of a page, its corner where the text has it.
+ *
+ * @typedef {{ page: Page, source: number[], at: number[] }} Placed
+ */
+
+/** @typedef {import('./device.js').Steps} Steps */
+
+/**
+ * The part of a font that is its Direct3D's. `make` sets `page.texture`; `lock` answers the
+ * level's bytes; `view` is what GetGlyphData hands out; `color` as DrawText was given it.
+ *
+ * @typedef {FontCalls & { texture: string, sprite: string, color: string,
+ *     methods: import('../ole32/objects.js').ComMethod[], view: (page: Page) => number,
+ *     letGo: (state: any, thread: any) => Promise<void> }} FontPages
+ */
+
+/**
+ * @typedef {{ make: (state: any, page: Page, size: number, levels: number, scratch: number,
+ *         thread: any) => Steps,
+ *     lock: (page: Page, level: number, scratch: number, thread: any) =>
+ *         Generator<any, number | { bits: number, pitch: number }, any>,
+ *     unlock: (page: Page, level: number, thread: any) => Steps,
+ *     written?: (page: Page, thread: any) => Steps, draw: (state: any, sprite: number,
+ *         placed: Placed[], color: number[], thread: any) => Steps }} FontCalls
+ */
+
 /** @typedef {import('../gdi32/drawing.js').GlyphRead} GlyphRead */
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -98,10 +132,10 @@ const boxOf = ({ advance, left, top, width, height })=>({ advance, left, top, wi
 
 /**
  * @param {FontHost} host
- * @param {ReturnType<typeof import('./sprite.js').createSprites>} sprites
+ * @param {FontPages} pages
  */
-export function createFonts(host, sprites){
-    const { answerWith, lockedRect, method, methodStep } = createDeviceCalls(host);
+export function createFonts(host, pages){
+    const { answerWith, methodStep } = createDeviceCalls(host);
     const objects = createDeviceObjects(host);
     const { guest } = host;
     const heap = ()=>/** @type {NonNullable<FontHost['heap']>} */ (host.heap);
@@ -252,8 +286,11 @@ export function createFonts(host, sprites){
      * @param {(glyph: GlyphRead, arg: A) => T} read @param {A} [arg]
      * @returns {T}
      */
-    const glyphRead = (state, code, read, arg)=>(host.glyph?.(code, state.logFont, read, arg)
-        ?? read(missingGlyph(state, code), /** @type {A} */ (arg)));
+    const glyphRead = (state, code, read, arg)=>{
+        // Glyph 0 is every font's box for a character it lacks; a text has no character 0.
+        const own = code === 0 ? null : host.glyph?.(code, state.logFont, read, arg);
+        return own ?? read(missingGlyph(state, code), /** @type {A} */ (arg));
+    };
 
     /**
      * A character's place in the font's pages, rasterised and put there the
@@ -376,7 +413,7 @@ export function createFonts(host, sprites){
             {
                 continue;
             }
-            const scratch = heap().allocate(LOCKED_RECT_BYTES);
+            const scratch = heap().allocate(SCRATCH_BYTES);
             if (scratch === 0)
             {
                 return E_OUTOFMEMORY;
@@ -388,27 +425,23 @@ export function createFonts(host, sprites){
             {
                 if (page.texture === 0)
                 {
-                    guest.setPtr(scratch, 0);
-                    const made = yield* methodStep(thread, state.device, DEVICE.CreateTexture,
-                        [size, size, levels, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, scratch, 0]);
+                    const made = yield* pages.make(state, page, size, levels, scratch, thread);
                     if (made !== D3D_OK)
                     {
                         return made;
                     }
-                    page.texture = guest.ptr(scratch);
                     // A page starts transparent: what lies between glyphs is never drawn,
                     // but a filtered edge reads it.
                     page.writes.unshift({ x: 0, y: 0, width: size, height: size, code: -1 });
                 }
                 for (let level = 0; level < levels; level++)
                 {
-                    const answer = yield* methodStep(thread, page.texture, TEXTURE.LockRect,
-                        [level, scratch, 0, 0]);
-                    if (answer !== D3D_OK)
+                    const into = yield* pages.lock(page, level, scratch, thread);
+                    if (typeof into === 'number')
                     {
-                        return answer;
+                        return into;
                     }
-                    locked.push(lockedRect(scratch));
+                    locked.push(into);
                 }
                 for (const write of page.writes)
                 {
@@ -433,9 +466,13 @@ export function createFonts(host, sprites){
             {
                 for (let level = 0; level < locked.length; level++)
                 {
-                    yield* methodStep(thread, page.texture, TEXTURE.UnlockRect, [level]);
+                    yield* pages.unlock(page, level, thread);
                 }
                 heap().free(scratch);
+            }
+            if (pages.written)
+            {
+                yield* pages.written(page, thread);
             }
         }
         return D3D_OK;
@@ -511,34 +548,31 @@ export function createFonts(host, sprites){
     };
 
     /**
-     * A glyph queued on a sprite, the part of it outside `clip` cut away.
+     * Where a glyph is drawn, the part of it outside `clip` cut away; null for nothing to draw.
      *
-     * @param {any} target @param {any} state @param {any} glyph @param {number} x
-     * @param {number} y @param {number} color @param {number[] | null} clip
-     * @returns {number}  The page it is on, or -1 for nothing to draw.
+     * @param {any} state @param {any} glyph @param {number} x @param {number} y
+     * @param {number[] | null} clip
+     * @returns {Placed | null}
      */
-    const place = (target, state, glyph, x, y, color, clip)=>{
+    const place = (state, glyph, x, y, clip)=>{
         const at = [x + glyph.left, y + glyph.top];
         const cut = clip ? [Math.max(0, clip[0] - at[0]), Math.max(0, clip[1] - at[1]),
             Math.max(0, at[0] + glyph.width - clip[2]),
             Math.max(0, at[1] + glyph.height - clip[3])] : [0, 0, 0, 0];
         if (glyph.page < 0 || cut[0] + cut[2] >= glyph.width || cut[1] + cut[3] >= glyph.height)
         {
-            return -1;
+            return null;
         }
-        target.queue.push({ texture: state.pages[glyph.page].texture,
+        return { page: state.pages[glyph.page], at: [at[0] + cut[0], at[1] + cut[1]],
             source: [glyph.x + cut[0], glyph.y + cut[1], glyph.x + glyph.width - cut[2],
-                glyph.y + glyph.height - cut[3]],
-            center: [0, 0, 0], position: [at[0] + cut[0], at[1] + cut[1], 0],
-            color: color >>> 0, transform: target.transform });
-        return glyph.page;
+                glyph.y + glyph.height - cut[3]] };
     };
 
     /**
      * DrawText's work: the height from the rectangle's top to the end of the text.
      *
      * @param {any} state @param {number} spriteAt @param {number[]} codes
-     * @param {number} rectAt @param {number} format @param {number} color @param {any} thread
+     * @param {number} rectAt @param {number} format @param {number[]} color @param {any} thread
      * @returns {import('./device.js').Steps}
      */
     const draw = function*(state, spriteAt, codes, rectAt, format, color, thread){
@@ -574,35 +608,20 @@ export function createFonts(host, sprites){
         const clip = bounded && !(format & DT.NOCLIP) ? [left, top, right, bottom] : null;
         // Broken lines are counted one past the bottom, as Windows counts them.
         const last = clip ? bottom + (format & DT.WORDBREAK ? lineHeight : 0) : Infinity;
-        const own = spriteAt === 0 ? null : sprites.stateAt(spriteAt);
-        if (spriteAt !== 0 && !own)
-        {
-            host.divergence?.('ID3DXFont::DrawText', 'a sprite that is not D3DX\'s own: drawn '
-                + 'with the font\'s');
-        }
-        const target = own ?? sprites.detached(state.device);
-        if (!own)
-        {
-            yield* sprites.start(target, SPRITE.ALPHABLEND, thread);
-        }
-        const pages = new Set();
+        /** @type {Placed[]} */
+        const placed = [];
         let at = y;
         for (let i = 0; i < lines.length && at < last; i++, at += lineHeight)
         {
             const line = lines[i];
             const from = startOf(line);
-            line.codes.forEach((code, k)=>(code === TAB ? -1 : pages.add(place(target, state,
-                glyphOf(state, code), from + line.at[k], at, color, clip))));
+            line.codes.forEach((code, k)=>{
+                const one = code === TAB ? null
+                    : place(state, glyphOf(state, code), from + line.at[k], at, clip);
+                one && placed.push(one);
+            });
         }
-        pages.delete(-1);
-        for (const page of pages)
-        {
-            yield* sprites.hold(target, state.pages[page].texture, thread);
-        }
-        if (!own)
-        {
-            yield* sprites.finish(target, thread);
-        }
+        yield* pages.draw(state, spriteAt, placed, color, thread);
         return at - top;
     };
 
@@ -695,7 +714,7 @@ export function createFonts(host, sprites){
 
     /** DrawText in either width. @param {Text} text */
     const drawText = text=>(/** @type {any} */ object, /** @type {number[]} */ args)=>{
-        const [spriteAt, at, count, rect, format, color] = args;
+        const [spriteAt, at, count, rect, format, ...color] = args;
         if (at === 0)
         {
             return 0;
@@ -722,7 +741,7 @@ export function createFonts(host, sprites){
         const inked = glyph.page >= 0;
         if (textureOut !== 0)
         {
-            const texture = inked ? state.pages[glyph.page].texture : 0;
+            const texture = inked ? pages.view(state.pages[glyph.page]) : 0;
             if (inked)
             {
                 yield* methodStep(thread, texture, UNKNOWN_ADDREF, []);
@@ -751,7 +770,7 @@ export function createFonts(host, sprites){
             getTextMetricsA,
             getTextMetricsW,
             { sig: 'HDC GetDC()', name: 'GetDC', invoke: object=>contextOf(object.state) },
-            { sig: 'HRESULT GetGlyphData(UINT Glyph, LPDIRECT3DTEXTURE9 *ppTexture, '
+            { sig: `HRESULT GetGlyphData(UINT Glyph, ${pages.texture} *ppTexture, `
                   + 'RECT *pBlackBox, POINT *pCellInc)',
             name: 'GetGlyphData', invoke: (object, [code, ...outs])=>answerWith(glyphData(
                 object.state, code >>> 0, outs, host.currentThread?.())) },
@@ -763,15 +782,13 @@ export function createFonts(host, sprites){
                 name: 'PreloadTextA', invoke: preloadText(guest.A) },
             { sig: 'HRESULT PreloadTextW(LPCWSTR pString, INT Count)',
                 name: 'PreloadTextW', invoke: preloadText(guest.W) },
-            { sig: 'INT DrawTextA(LPD3DXSPRITE pSprite, LPCSTR pString, INT Count, LPRECT pRect, '
-                  + 'DWORD Format, D3DCOLOR Color)',
+            { sig: `INT DrawTextA(${pages.sprite} pSprite, LPCSTR pString, INT Count, `
+                  + `LPRECT pRect, DWORD Format, ${pages.color} Color)`,
             name: 'DrawTextA', invoke: drawText(guest.A) },
-            { sig: 'INT DrawTextW(LPD3DXSPRITE pSprite, LPCWSTR pString, INT Count, LPRECT pRect, '
-                  + 'DWORD Format, D3DCOLOR Color)',
+            { sig: `INT DrawTextW(${pages.sprite} pSprite, LPCWSTR pString, INT Count, `
+                  + `LPRECT pRect, DWORD Format, ${pages.color} Color)`,
             name: 'DrawTextW', invoke: drawText(guest.W) },
-            // The pages are in the managed pool, which a reset keeps.
-            { sig: 'HRESULT OnLostDevice()', name: 'OnLostDevice', invoke: ()=>D3D_OK },
-            { sig: 'HRESULT OnResetDevice()', name: 'OnResetDevice', invoke: ()=>D3D_OK },
+            ...pages.methods,
         ],
     };
 
@@ -785,15 +802,7 @@ export function createFonts(host, sprites){
         return { descriptor: font,
             state: { desc, logFont: logFontOf(desc), glyphs: new Map(), pages: [], metrics: null,
                 context: 0, gdiFont: 0 },
-            letGo: async(state, thread)=>{
-                for (const { texture } of state.pages)
-                {
-                    if (texture !== 0)
-                    {
-                        await method(thread, texture, UNKNOWN_RELEASE, []);
-                    }
-                }
-            },
+            letGo: pages.letGo,
             destroy: state=>{
                 if (state.context !== 0)
                 {
@@ -803,5 +812,48 @@ export function createFonts(host, sprites){
             } };
     });
 
-    return { create, layout, font, objectAt: objects.objectAt };
+    /** A face name, as much of it as a description holds. @param {number} at @param {Text} text */
+    const faceAt = (at, text)=>(at === 0 ? ''
+        : guest.text(at, text.wide, FACE_NAME * text.unit).slice(0, FACE_NAME - 1));
+
+    /**
+     * A font's description from its numbers in the order of D3DXFONT_DESC, and its face name.
+     *
+     * @param {number[]} numbers @param {number} face @param {Text} text
+     * @returns {FontDesc}
+     */
+    const descOf = (numbers, face, text)=>{
+        const [height, width, weight, mipLevels, italic] = Uint32Array.from(numbers);
+        const [charSet, outputPrecision, quality, pitchAndFamily] = Uint8Array.from(
+            numbers.slice(5));
+        return { height: height | 0, width, weight, mipLevels, italic: italic ? 1 : 0, charSet,
+            outputPrecision, quality, pitchAndFamily, faceName: faceAt(face, text) };
+    };
+
+    /**
+     * The library's four functions that make a font, as `prefix` names them.
+     *
+     * @param {string} prefix @param {string} device @param {string} made  What they take and make.
+     * @returns {Record<string, { sig: string, handler: (args: number[]) => any }>}
+     */
+    const functions = (prefix, device, made)=>Object.fromEntries([guest.A, guest.W].flatMap(text=>{
+        const suffix = text.wide ? 'W' : 'A';
+        const string = text.wide ? 'LPCWSTR' : 'LPCSTR';
+        return [[`${prefix}CreateFont${suffix}`, {
+            sig: `HRESULT ${prefix}CreateFont${suffix}(${device} pDevice, INT Height, `
+                + 'UINT Width, UINT Weight, UINT MipLevels, BOOL Italic, DWORD CharSet, '
+                + 'DWORD OutputPrecision, DWORD Quality, DWORD PitchAndFamily, '
+                + `${string} pFaceName, ${made} *ppFont)`,
+            handler: (/** @type {number[]} */ args)=>create(args[0],
+                ()=>descOf(args.slice(1, 10), args[10], text), args[11]),
+        }], [`${prefix}CreateFontIndirect${suffix}`, {
+            sig: `HRESULT ${prefix}CreateFontIndirect${suffix}(${device} pDevice, `
+                + `const ${prefix}FONT_DESC${suffix} *pDesc, ${made} *ppFont)`,
+            handler: (/** @type {number[]} */ [on, at, out])=>(at === 0 ? D3DERR_INVALIDCALL
+                : create(on, ()=>descOf([0, 4, 8, 12, 16].map(o=>guest.u32(at + o))
+                    .concat([20, 21, 22, 23].map(o=>guest.u8(at + o))), at + 24, text), out)),
+        }]];
+    }));
+
+    return { create, functions, layout, font, objectAt: objects.objectAt };
 }

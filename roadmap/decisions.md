@@ -3998,3 +3998,10 @@ D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficient
 written when the output is an input (the values Wine's d3dx9 math test holds), and the SDK says nothing
 of it. Here the inputs are read first, so the answer is the rotation or the product: a program that
 turns its light in place gets the light turned. *2027-01-02.*
+
+**A396. ID3DX10Font's text lies in the viewport's pixels, and is blended when it has no sprite.** The
+SDK does not say where DrawText puts a glyph on a Direct3D 10 device, nor under which blend state.
+Here a pixel of the rectangle is a pixel of the first viewport, through the sprite's own view and
+projection, which a program that draws text leaves the identity. With the program's sprite the blend
+state is the program's, as for every sprite; with none the font's own blends by alpha and puts back
+all it set, since text drawn without would be white boxes. *2027-01-02.*

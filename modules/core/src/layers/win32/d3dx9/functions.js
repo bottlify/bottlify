@@ -38,6 +38,7 @@
 
 import { latin1, latinPart, sourceAt } from './source.js';
 import { createFonts } from './font.js';
+import { createFontPages } from './font-pages.js';
 import { createSprites } from './sprite.js';
 import { createLines } from './line.js';
 import { createRenderToSurface } from './render-to-surface.js';
@@ -229,7 +230,7 @@ export function createD3dxFunctions(host, options = {}){
     const { guest } = host;
     const textures = createTextureLoader(host);
     const sprites = createSprites(host);
-    const fonts = createFonts(host, sprites);
+    const fonts = createFonts(host, createFontPages(host, sprites));
     const polylines = createLines(host);
     const textureTools = createTextureTools(host);
     const filterTexture = createFilterTexture(host, textures.loadSurface);
@@ -316,49 +317,6 @@ export function createD3dxFunctions(host, options = {}){
             throw e;
         }
         return publishBuffer(out, data, size);
-    };
-
-    /**
-     * A font as D3DXCreateFont's arguments describe it.
-     *
-     * @param {number[]} args @param {boolean} isWide
-     */
-    const createFont = (args, isWide)=>{
-        const [device, height, width, weight, mips, italic, charSet, precision, quality, pitch,
-            face, out] = args;
-        return fonts.create(device, ()=>({ height: height | 0, width: width >>> 0,
-            weight: weight >>> 0, mipLevels: mips >>> 0, italic: italic ? 1 : 0,
-            charSet: charSet & 0xff, outputPrecision: precision & 0xff, quality: quality & 0xff,
-            pitchAndFamily: pitch & 0xff, faceName: faceNameAt(face, isWide) }), out);
-    };
-
-    /**
-     * A font as a D3DXFONT_DESC describes it.
-     *
-     * @param {number[]} args @param {boolean} isWide
-     */
-    const createFontIndirect = ([device, described, out], isWide)=>{
-        const desc = wholeAddress(described);
-        if (desc === 0)
-        {
-            return D3DERR_INVALIDCALL;
-        }
-        return createFont([device, guest.i32(desc), guest.u32(desc + 4), guest.u32(desc + 8),
-            guest.u32(desc + 12), guest.u32(desc + 16), guest.u8(desc + 20), guest.u8(desc + 21),
-            guest.u8(desc + 22), guest.u8(desc + 23), desc + 24, out], isWide);
-    };
-
-    /** A face name, at most 31 characters. @param {number} at @param {boolean} isWide */
-    const faceNameAt = (at, isWide)=>{
-        if ((at >>> 0) === 0)
-        {
-            return '';
-        }
-        if (!isWide)
-        {
-            return latinAt(at).slice(0, 31);
-        }
-        return guest.wstr(at, 32 * 2).slice(0, 31);
     };
 
     /**
@@ -854,30 +812,7 @@ export function createD3dxFunctions(host, options = {}){
             handler: environments.create,
         },
 
-        D3DXCreateFontA: { sig: 'HRESULT D3DXCreateFontA(LPDIRECT3DDEVICE9 pDevice, INT Height, '
-                               + 'UINT Width, UINT Weight, UINT MipLevels, BOOL Italic, '
-                               + 'DWORD CharSet, DWORD OutputPrecision, DWORD Quality, '
-                               + 'DWORD PitchAndFamily, LPCSTR pFaceName, LPD3DXFONT *ppFont)',
-        handler: (/** @type {number[]} */ args)=>createFont(args, false) },
-        /** The same, the face name wide. */
-        D3DXCreateFontW: { sig: 'HRESULT D3DXCreateFontW(LPDIRECT3DDEVICE9 pDevice, INT Height, '
-                               + 'UINT Width, UINT Weight, UINT MipLevels, BOOL Italic, '
-                               + 'DWORD CharSet, DWORD OutputPrecision, DWORD Quality, '
-                               + 'DWORD PitchAndFamily, LPCSTR pFaceName, LPD3DXFONT *ppFont)',
-        handler: (/** @type {number[]} */ args)=>createFont(args, true) },
-        D3DXCreateFontIndirectA: {
-            sig: 'HRESULT D3DXCreateFontIndirectA(LPDIRECT3DDEVICE9 pDevice, '
-            + 'CONST D3DXFONT_DESCA *pDesc, LPD3DXFONT *ppFont)',
-            handler: (/** @type {number[]} */ args)=>
-                createFontIndirect(args, false),
-        },
-        /** The same, D3DXFONT_DESCW. */
-        D3DXCreateFontIndirectW: {
-            sig: 'HRESULT D3DXCreateFontIndirectW(LPDIRECT3DDEVICE9 pDevice, '
-            + 'CONST D3DXFONT_DESCA *pDesc, LPD3DXFONT *ppFont)',
-            handler: (/** @type {number[]} */ args)=>
-                createFontIndirect(args, true),
-        },
+        ...fonts.functions('D3DX', 'LPDIRECT3DDEVICE9', 'LPD3DXFONT'),
 
         /**
          * An ID3DXBuffer over a block of that many bytes, zeroed, which goes

@@ -23,6 +23,9 @@ import { DIMENSION, halveInto } from './dds10.js';
 import { createComObject } from '../ole32/objects.js';
 import { createDataLoaders, publishBare } from './loaders.js';
 import { createEffectFunctions } from './effects.js';
+import { createFonts } from '../d3dx9/font.js';
+import { createFontPages10 } from './font-pages.js';
+import { createSprites10 } from './sprite.js';
 import { createTextureLoad } from './load-texture.js';
 import { createThreadPumps } from './pump.js';
 import { roomDenied } from '../../../system/byte-range.js';
@@ -963,8 +966,17 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
     const loadTexture = createTextureLoad(host, { method, calls: profile.resource,
         create: (device, plan, out, thread)=>create(device, plan, out, thread) });
 
+    const sprites = createSprites10(host, version);
+    const fonts = createFonts(host, createFontPages10(host, sprites));
+
     return {
         ...loaders,
+        ...fonts.functions(prefix, 'ID3D10Device *', 'ID3DX10Font *'),
+        [`${prefix}CreateSprite`]: {
+            sig: 'HRESULT D3DX10CreateSprite(ID3D10Device *pDevice, UINT cDeviceBufferSize, '
+                + 'ID3DX10Sprite **ppSprite)',
+            handler: sprites.create,
+        },
         ...createThreadPumps(host, prefix),
         ...createEffectFunctions(host, { prefix, version, method, found, releaseFile, pumped,
             answer, giveBlob, fileInclude }),

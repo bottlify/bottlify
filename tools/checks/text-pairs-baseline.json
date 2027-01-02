@@ -108,9 +108,9 @@
   "factories": 0
  },
  "win32/d3dx9": {
-  "pairs": 2,
+  "pairs": 0,
   "bodies": 0,
-  "flags": 10,
+  "flags": 7,
   "factories": 0
  },
  "win32/dbghelp": {
