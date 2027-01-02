@@ -1459,30 +1459,16 @@ export function createDirect3D9Seam(
             deviceGuest(), retire), settles, maker: deviceOf },
     ];
 
-    /**
-     * What a state block's apply changed of what the device's block mirrors:
-     * what the state block holds, and nothing else.
-     *
-     * @param {any} record
-     */
-    const touchedBy = record=>({
-        renderStates: record.renderStates.keys(),
-        transforms: record.transforms.keys(),
-        stageStates: record.stageStates.keys(),
-        viewport: Boolean(record.viewport),
-        scissor: Boolean(record.scissor),
-        samplerStates: record.samplerStates.keys(),
-    });
     /** The state blocks this seam handed out, which a run of records may name. */
     const stateBlocks = new WeakSet();
     /**
      * Whether a block holds what a draw's checks read (`FLAG_DRAW_STALE`):
      * which states a block holds is fixed when it is made.
      *
-     * @param {any} record
+     * @param {any} bound
      */
-    const touchesDraws = record=>record.vertexDeclaration !== undefined
-        || record.indices !== undefined || record.streams.size > 0;
+    const touchesDraws = bound=>bound.vertexDeclaration !== undefined
+        || bound.indices !== undefined || bound.streams.size > 0;
     /** @param {string} name @param {boolean} [staleDraws] */
     const stateBlockGuest = (name, staleDraws = false)=>builtWide(
         (/** @type {{ trap: number }} */ { trap })=>placeCode(at=>commandCode(at, trap,
@@ -1506,7 +1492,7 @@ export function createDirect3D9Seam(
                 const hr = block.Apply();
                 // What the block holds is all it changed, and the getters in
                 // the guest read only these of it; what it bound, they and the draws do.
-                shadow?.remirror(touchedBy(block.record));
+                shadow?.remirror(block.values.holds);
                 shadow?.settled();
                 return hr;
             },
@@ -1526,7 +1512,7 @@ export function createDirect3D9Seam(
      */
     const handBackStateBlock = (block, device, out)=>{
         stateBlocks.add(block);
-        return handBack(block, touchesDraws(block.record) ? drawingStateBlockInterfaces
+        return handBack(block, touchesDraws(block.bound) ? drawingStateBlockInterfaces
             : stateBlockInterfaces, IID_IDirect3DStateBlock9, out, E_OUTOFMEMORY, device);
     };
 
@@ -3873,7 +3859,7 @@ export function createDirect3D9Seam(
                         {
                             if (stateBlocks.has(object))
                             {
-                                shadow.remirror(touchedBy(object.record));
+                                shadow.remirror(object.values.holds);
                             }
                         }
                         shadow.remirror({ viewport: true, scissor: true });

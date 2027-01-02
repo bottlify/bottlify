@@ -953,7 +953,8 @@ export function connectGraphicsWorker(options){
                     // occlusion counts into the query blocks itself.
                     return apiCode.get('direct3d').recordedDirect3D(factory,
                         { ...services,
-                            ...api === 'd3d9' ? { sharing } : {},
+                            ...api === 'd3d9' ? { sharing, direct3dValues:
+                                apiCode.get('direct3d').valuesInCrate(run) } : {},
                             gone: letGo,
                             walkRoom: rooms?.room,
                             countsInGuest: Boolean(lending) && countsInGuest,

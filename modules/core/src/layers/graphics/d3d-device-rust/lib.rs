@@ -2492,6 +2492,47 @@ unsafe fn finish9(head: u32, row: u32, kind: u32, at: u64, ready: u32) -> u32 {
     OK
 }
 
+/// A Direct3D 9 device of which only what it is set to is kept here (`d3d9/values-in-crate.js`),
+/// its surfaces and its Reset being another's.
+unsafe fn valued(head: u32, id: u32) -> u32 {
+    if !valid(head) { return 0; }
+    let Some(row) = find(head, id, false, false) else { return 0 };
+    if get(row + VERSION) == 9 { row } else { 0 }
+}
+
+/// A block being recorded is let go of.
+#[no_mangle]
+pub unsafe extern "C" fn cancel_block(head: u32, id: u32) -> u32 {
+    let row = valued(head, id);
+    if row == 0 { return INVALID; }
+    if get(row + RECORDING) != 0 {
+        unbind_saved(head, row + PENDING);
+        put(row + RECORDING, 0);
+    }
+    OK
+}
+
+/// What it is set to put back to what a new device has; `whole_view` is called after.
+#[no_mangle]
+pub unsafe extern "C" fn reset_values(head: u32, id: u32, depth: u32) -> u32 {
+    let row = valued(head, id);
+    if row == 0 || get(row + RECORDING) != 0 || !valid_live(head, row) { return INVALID; }
+    unbind(head, row + LIVE, ALL_BINDINGS);
+    defaults9(row + LIVE, depth, f32::from_bits(get(row + POINT)), 1, 1);
+    OK
+}
+
+/// The viewport and the scissor are all of a target, the depth range what it was or a new one's.
+#[no_mangle]
+pub unsafe extern "C" fn whole_view(
+    head: u32, id: u32, width: u32, height: u32, keeps_depth: u32,
+) -> u32 {
+    let row = valued(head, id);
+    if row == 0 { return INVALID; }
+    whole_target(row, width, height, keeps_depth != 0);
+    OK
+}
+
 /// # Safety
 /// As for create. Slot numbers include the three IUnknown methods.
 #[no_mangle]

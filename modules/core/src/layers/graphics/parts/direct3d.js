@@ -13,3 +13,4 @@ export { createDirect3DLibraries } from '../seam/direct3d-libraries.js';
 export { recordedDirect3D } from '../remote/direct3d.js';
 export { recordedDirect3D7 } from '../remote/d3d7.js';
 export { ringWalks } from '../remote/ring-walk.js';
+export { valuesInCrate } from '../d3d9/values-in-crate.js';

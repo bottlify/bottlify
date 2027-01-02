@@ -35,6 +35,7 @@ import { playedOpengl, recordedOpengl } from './layers/graphics/remote/opengl.js
 import { createBackend } from './layers/graphics/webgpu/backend.js';
 import { createGpuRenderer } from './layers/graphics/opengl/gpu.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { createValuesInScript } from './layers/graphics/d3d9/values-in-script.js';
 
 const HDC = 0x900d;
 const SEEDS = 12;
@@ -182,7 +183,8 @@ function direct3d9(memory, worker){
     const { backend, createSampler, divergence, ...gpu } = gpuHere(memory);
     const { allocate, free, watchWrites } = storageOf(memory);
     const services = { ...memory.rooms, allocate, free, guest: memory.guest, watchWrites };
-    const drawing = { backend, direct3dRenderer: createRenderer, createSampler, divergence };
+    const drawing = { backend, direct3dRenderer: createRenderer,
+        direct3dValues: createValuesInScript, createSampler, divergence };
     const root = worker ? recordedDirect3D(createDirect3D9, { ...services,
         holdPages: memory.lent.holdPages }, playedAtOnce(playedDirect3D(createDirect3D9, {
         ...memory.rooms, ...drawing, writeBack: memory.lent.raw.setBytes,

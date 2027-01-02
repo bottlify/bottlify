@@ -70,6 +70,8 @@ const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.
 const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
 const { createDirect3D9 } = await import(inGraphics('d3d9/device.js'));
 const { createRenderer: direct3dRenderer } = await import(inGraphics('d3d8/render.js'));
+const { createValuesInScript: direct3dValues } =
+    await import(inGraphics('d3d9/values-in-script.js'));
 const { D3D9_COMMANDS, commandSlot } = await import(inGraphics('d3d9/commands.js'));
 const { createRingNames } = await import(inGraphics('seam/ring-names.js'));
 const { D3DDECLTYPE, D3DDECLUSAGE } = await import(inGraphics('d3d9/declaration.js'));
@@ -297,7 +299,7 @@ async function run(profiler = null, capture = null, kept = null){
         scratches: (/** @type {string} */ name)=>cache.api.scratch(name),
         holds: (/** @type {string} */ name, /** @type {number} */ length)=>
             cache.api.hold(name, length),
-        backend, direct3dRenderer,
+        backend, direct3dRenderer, direct3dValues,
         guest: shared.guest,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),

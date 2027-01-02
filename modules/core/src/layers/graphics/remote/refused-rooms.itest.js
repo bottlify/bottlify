@@ -39,6 +39,7 @@ import { sharedGuest } from './lending.fixture.js';
 import { constantPixelShader, guestMemory } from './played-fixtures.js';
 import { refusingRooms } from './refused-rooms.fixture.js';
 import { placeRings } from './ring.js';
+import { createValuesInScript } from '../d3d9/values-in-script.js';
 
 const FRAMES = 6;
 const STRIDE = 24;
@@ -73,6 +74,7 @@ async function direct3D(version, refuse, reserved){
     let heap = 0x10000;
     const services = { ...rooms.services, guest: shared.guest, watchWrites: shared.watchWrites,
         direct3dRenderer: createRenderer,
+        direct3dValues: createValuesInScript,
         backend: createBackend({ scratches: rooms.backendScratches, device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
         divergence: losses(lost),

@@ -16,6 +16,7 @@ import { stateBlocks } from './state-blocks.mjs';
 import { bindings } from './bindings.mjs';
 import { constantLimit, individual, packets } from './packets.mjs';
 import { sendFrame } from './shown.mjs';
+import { createBlockValues } from './block-values.mjs';
 
 /**
  * Retain the existing COM/guest-memory ABI. The JS device receives no GPU backend.
@@ -27,11 +28,17 @@ export function rustFactory(services, create, notify, replayed = false){
     /** @param {any} options */
     function make(options){
         const { gpuDevice: gpu, backend, frames, guest, ...rest } = options;
+        /** Of the device being made. @type {ReturnType<typeof createBlockValues> | null} */
+        let values = null;
         const root = createDirect3D9({ ...rest, guest, backend: undefined,
-            createSampler: undefined, renderedElsewhere: true, extendedVertexFloats: true });
+            createSampler: undefined, renderedElsewhere: true,
+            extendedVertexFloats: true,
+            direct3dValues: (/** @type {import('../../d3d9/states.js').ValuesOf} */ of)=>
+                (values = createBlockValues(of)) });
         after(root, 'CreateDevice',
             (/** @type {any} */ parameters, /** @type {any} */ created, flags = 0)=>{
                 const { device } = created;
+                const { take } = /** @type {NonNullable<typeof values>} */ (values);
                 const width = parameters.backBufferWidth;
                 const height = parameters.backBufferHeight;
                 const counts = { width, height, presents: 0, batches: 0, records: 0,
@@ -250,7 +257,7 @@ export function rustFactory(services, create, notify, replayed = false){
                         throw e;
                     }
                 };
-                const installBlocks = stateBlocks(device, probe, pipe, individual);
+                const installBlocks = stateBlocks(device, probe, pipe, individual, take);
                 for (const name of individual)
                 {
                     const limit = name === 'SetVertexShaderConstantF' && (flags & 0xa0)

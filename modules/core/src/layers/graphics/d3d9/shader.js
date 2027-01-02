@@ -793,6 +793,14 @@ export const CONSTANT_FILE = Object.freeze({
 });
 
 /**
+ * How long a file's arrays are, for one whose registers are kept elsewhere.
+ *
+ * @param {{ floats: number, ints: number, bools: number }} sizes
+ */
+export const constantLengths = ({ floats, ints, bools })=>({ floats: { length: 4 * floats },
+    ints: { length: 4 * ints }, bools: { length: bools } });
+
+/**
  * @param {{ floats: number, ints: number, bools: number }} sizes
  * @returns {ConstantFile}
  */

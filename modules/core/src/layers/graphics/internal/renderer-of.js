@@ -18,3 +18,17 @@ export function rendererOf({ direct3dRenderer }){
     }
     return direct3dRenderer;
 }
+
+/**
+ * Who keeps the values a Direct3D 9 device is set to: handed to it too.
+ *
+ * @template T
+ * @param {{ direct3dValues?: T }} services @returns {T}
+ */
+export function valuesOf({ direct3dValues }){
+    if (!direct3dValues)
+    {
+        throw new Error('a Direct3D 9 device is given who keeps the values it is set to');
+    }
+    return direct3dValues;
+}

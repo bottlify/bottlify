@@ -7,7 +7,7 @@
 import { COMMANDS, commandSlot, runCommands } from '../../d3d9/commands.js';
 import { D3DSBT } from '../../d3d9/stateblock.js';
 import { putBytes } from '../../internal/guest-span.js';
-import { packets } from './packets.mjs';
+import { VALUE_SLOTS } from './block-values.mjs';
 
 const capture = commandSlot('StateBlock.Capture');
 const apply = commandSlot('StateBlock.Apply');
@@ -19,17 +19,15 @@ for (const [name, entry] of Object.entries(COMMANDS))
 }
 /** @param {any} object */
 const isBlock = object=>typeof object?.Apply === 'function' && typeof object.Capture === 'function';
-/** @param {any} n */
-const bit = n=>new Uint32Array(Float32Array.of(n).buffer)[0];
-
 /**
  * Compile once per Capture, never on a repeated Apply. Keep actual COM references,
  * not numeric guest pointers that may be reused after a block is released.
  *
- * @param {any} probe @param {any} r @param {boolean} current
+ * @param {any} probe @param {import('./block-values.mjs').RecordedValues} values
+ * @param {any} bound @param {boolean} current  the values are the device's of now
  */
-function compile(probe, r, current){
-    const words = [];
+function compile(probe, values, bound, current){
+    const words = values.words.slice();
     /** @type {any[]} */
     const refs = [];
     /**
@@ -44,31 +42,19 @@ function compile(probe, r, current){
             words[words.length - args.length + index] = 0;
         }
     }
-    for (const [state, v] of r.renderStates)
-    {
-        add('SetRenderState', state, v);
-    }
-    for (const [k, v] of r.stageStates)
-    {
-        add('SetTextureStageState', k >>> 8, k & 255, v);
-    }
-    for (const [k, v] of r.samplerStates)
-    {
-        add('SetSamplerState', k >>> 8, k & 255, v);
-    }
-    for (const [i, v] of r.textures)
+    for (const [i, v] of bound.textures)
     {
         add('SetTexture', i, v);
     }
-    for (const [i, v] of r.streams)
+    for (const [i, v] of bound.streams)
     {
         add('SetStreamSource', i, v.buffer, v.offset, v.stride);
     }
-    for (const [i, v] of r.streamFrequencies)
+    for (const [i, v] of bound.streamFrequencies)
     {
         add('SetStreamSourceFreq', i, v);
     }
-    const decl = r.vertexDeclaration;
+    const decl = bound.vertexDeclaration;
     if (decl?.fvf)
     {
         add('SetFVF', decl.fvf);
@@ -77,82 +63,29 @@ function compile(probe, r, current){
     {
         add('SetVertexDeclaration', decl.declaration);
     }
-    if (r.indices !== undefined)
+    if (bound.indices !== undefined)
     {
-        add('SetIndices', r.indices);
+        add('SetIndices', bound.indices);
     }
     for (const stage of ['vertex', 'pixel'])
     {
         const name = stage === 'vertex' ? 'SetVertexShader' : 'SetPixelShader';
-        if (r[stage+'Shader'] !== undefined)
+        if (bound[stage+'Shader'] !== undefined)
         {
-            add(name, r[stage+'Shader']);
-        }
-        for (const kind of ['F', 'I', 'B'])
-        {
-            const file = r[stage+'Constants'+kind];
-            let at = -1, first = -2;
-            for (const [i, v] of file)
-            {
-                if (i !== first + 1)
-                {
-                    at = words.length;
-                    words.push(commandSlot(name+'Constant'+kind), 20, i, 0, 0);
-                }
-                first = i;
-                if (kind === 'B')
-                {
-                    words.push(v);
-                }
-                else
-                {
-                    words.push(...new Uint32Array(v.buffer, v.byteOffset, 4));
-                }
-                words[at+1] = (words.length - at)*4;
-                words[at+4]++;
-            }
+            add(name, bound[stage+'Shader']);
         }
     }
-    if (r.viewport)
+    for (const [index, { light, enabled }] of values.lights)
     {
-        const rect = r.viewport.rect;
-        add('SetViewport', 0, rect.x, rect.y, rect.width, rect.height,
-            bit(rect.minDepth), bit(rect.maxDepth));
-    }
-    if (r.scissor)
-    {
-        const { left, top, right, bottom } = r.scissor;
-        add('SetScissorRect', 0, left, top, right, bottom);
-    }
-    // Use the ordinary packet writer for structured fixed-function records.
-    const input = new Uint8Array(128);
-    const writer = packets({ input, replay(/** @type {any} */ n){
-        words.push(...new Uint32Array(input.buffer, 0, n/4));
-        return 1;
-    } });
-    for (const [i, v] of r.transforms)
-    {
-        writer.single('SetTransform', [i, v]);
-    }
-    for (const [i, v] of r.clipPlanes)
-    {
-        writer.single('SetClipPlane', [i, v]);
-    }
-    if (r.material)
-    {
-        writer.single('SetMaterial', [r.material]);
-    }
-    for (const [i, v] of r.lights)
-    {
-        if (current && probe.fixedWords(3, i))
+        if (current && probe.fixedWords(3, index))
         {
-            add('SetLight', i, 0, ...Array(26).fill(0));
+            add('SetLight', index, 0, ...Array(26).fill(0));
         }
-        else if (v.light && !current)
+        else if (!current && light)
         {
-            writer.single('SetLight', [i, v.light]);
+            words.push(...light);
         }
-        add('LightEnable', i, Number(v.enabled));
+        add('LightEnable', index, enabled);
     }
     const bytes = new Uint8Array(Uint32Array.from(words).buffer);
     if (current)
@@ -162,12 +95,14 @@ function compile(probe, r, current){
     return { bytes, refs };
 }
 
-/** @param {any} device @param {any} probe @param {any} pipe @param {string[]} individual */
-export function stateBlocks(device, probe, pipe, individual){
+/** @param {any} device @param {any} probe @param {any} pipe @param {string[]} individual
+ * @param {(record: ArrayLike<number>) => void} take  keeps a value's record for the block being
+ *     recorded (`block-values.mjs`) */
+export function stateBlocks(device, probe, pipe, individual, take){
     // COM accumulates the shape of a recorded block. No rendering backend is
     // attached to this device. Non-recordable commands remain on the Rust path.
     const recorded = new Map();
-    const setters = new Set([commandSlot('SetViewport'), commandSlot('SetScissorRect')]);
+    const setters = new Set(VALUE_SLOTS);
     for (const name of individual)
     {
         if (name.startsWith('Set') && !['SetRenderTarget', 'SetDepthStencilSurface'].includes(name)
@@ -181,27 +116,27 @@ export function stateBlocks(device, probe, pipe, individual){
     let recording = false;
     /** @param {any} block @param {boolean} current @param {number} [type] */
     function wrap(block, current, type){
-        const { record, Capture, Apply } = block;
+        const { bound, values, Capture, Apply } = block;
         if (type === D3DSBT.ALL)
         {
             for (const key of probe.fixedKeys(false))
             {
-                record.transforms.set(key, new Float32Array(16));
+                values.name('SetTransform', [key, 0], 16);
             }
         }
         if (type === D3DSBT.ALL || type === D3DSBT.VERTEXSTATE)
         {
             for (const index of probe.fixedKeys(true))
             {
-                record.lights.set(index, { light: null, enabled: false });
+                values.lights.set(index, { light: null, enabled: 0 });
             }
         }
-        let packet = compile(probe, record, current);
+        let packet = compile(probe, values, bound, current);
         block.Capture = ()=>{
             const hr = Capture();
             if (hr === 0)
             {
-                packet = compile(probe, record, true);
+                packet = compile(probe, values, bound, true);
             }
             return hr;
         };
@@ -241,11 +176,19 @@ export function stateBlocks(device, probe, pipe, individual){
                     total += commands(data, refs.slice(start, object), head*4, at*4);
                 }
                 const next = object + (entry.objects?.length ?? 0);
-                // Only COM setters run here. Scene, draw and copy commands go
+                // Only setters are kept here. Scene, draw and copy commands go
                 // through the normal Rust device even inside BeginStateBlock.
-                total += runCommands(device, data, refs.slice(object, next), (name, hr)=>{
-                    throw new Error('D3D9 block recording rejected ' + name + ' with ' + hr);
-                }, at*4, at*4+n);
+                if (VALUE_SLOTS.has(slot))
+                {
+                    take(words.subarray(at, at + n/4));
+                    total++;
+                }
+                else
+                {
+                    total += runCommands(device, data, refs.slice(object, next), (name, hr)=>{
+                        throw new Error('D3D9 block recording rejected ' + name + ' with ' + hr);
+                    }, at*4, at*4+n);
+                }
                 start = object = next;
                 head = at + n/4;
             }

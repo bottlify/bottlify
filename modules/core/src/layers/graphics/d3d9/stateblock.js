@@ -25,13 +25,11 @@
  * it writes into.
  */
 
-import { copyLight } from '../d3d8/state-values.js';
 import { D3DRS } from './constants.js';
 import { MAX_STREAMS } from './declaration.js';
-import { IDENTITY } from '../d3d8/matrix.js';
-import { BlockResources, captureInto } from '../d3d8/stateblock.js';
+import { BlockResources } from '../d3d8/stateblock.js';
 import { rebound } from './resources.js';
-import { D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY } from './samplerstates.js';
+import { D3DSAMP, D3DTSS9 } from './samplerstates.js';
 
 /** D3DSTATEBLOCKTYPE. */
 export const D3DSBT = Object.freeze({ ALL: 1, PIXELSTATE: 2, VERTEXSTATE: 3 });
@@ -86,11 +84,8 @@ const VERTEX_SAMPLER_FIRST = 257;
 const VERTEX_SAMPLER_COUNT = 4;
 
 /**
- * @typedef {Record9 & RecordStates} StateBlockRecord
- */
-/**
- * @typedef {Object} RecordStates
- *     Everything a block can hold. A map with no entry, or a field left
+ * @typedef {Object} ValueRecord
+ *     The values a block can hold. A map with no entry, or a field left
  *     undefined, is a state the block does not hold and Apply leaves alone.
  * @property {Map<number, number>} renderStates
  * @property {Map<number, number>} stageStates    Keyed by (stage << 8) | type.
@@ -103,7 +98,6 @@ const VERTEX_SAMPLER_COUNT = 4;
  * @property {Map<number, Float32Array>} pixelConstantsF
  * @property {Map<number, Int32Array>} pixelConstantsI
  * @property {Map<number, number>} pixelConstantsB
- * @property {Map<number, number>} streamFrequencies
  * @property {Map<number, Float32Array>} clipPlanes
  * @property {any} [material]
  * @property {any} [viewport]
@@ -111,8 +105,34 @@ const VERTEX_SAMPLER_COUNT = 4;
  * @property {number} [nPatchMode]
  */
 
-/** Direct3D 9's resources, each undefined where the block does not name it and null for none. */
-class Record9 extends BlockResources {
+/** The stages' and the samplers' states, by `(stage << 8) | state`. @param {number} first
+ * @param {number} count @param {{ [name: string]: number }} states */
+const keysOf = (first, count, states)=>Array.from({ length: count }, (_, k)=>
+    Object.values(states).map(state=>(first + k) << 8 | state)).flat();
+const STAGE_KEYS = keysOf(0, STAGES, D3DTSS9);
+const SAMPLER_KEYS = keysOf(0, SAMPLERS, D3DSAMP);
+const VERTEX_SAMPLER_KEYS = keysOf(VERTEX_SAMPLER_FIRST, VERTEX_SAMPLER_COUNT, D3DSAMP);
+
+/**
+ * What of the states with a number each a block of a predefined kind holds.
+ *
+ * @param {number} type  D3DSBT
+ */
+export function statesOfKind(type){
+    const pixel = type !== D3DSBT.VERTEXSTATE;
+    const vertex = type !== D3DSBT.PIXELSTATE;
+    return {
+        renderStates: new Set([...pixel ? PIXEL_STATES : [], ...vertex ? VERTEX_STATES : []]),
+        stageStates: pixel ? STAGE_KEYS : [],
+        samplerStates: [...pixel ? SAMPLER_KEYS : [], ...vertex ? VERTEX_SAMPLER_KEYS : []],
+    };
+}
+
+/** What a block binds, each undefined where the block does not name it and null for none. */
+export class BoundRecord extends BlockResources {
+    /** @type {Map<number, number>} */
+    streamFrequencies = new Map();
+
     /** @type {any} */
     #indices;
     /** @type {any} */
@@ -161,143 +181,38 @@ class Record9 extends BlockResources {
     }
 }
 
-/** @returns {StateBlockRecord} a record holding nothing yet */
-export function emptyRecord(){
-    return Object.assign(new Record9(), {
-        renderStates: new Map(),
-        stageStates: new Map(),
-        samplerStates: new Map(),
-        transforms: new Map(),
-        lights: new Map(),
-        vertexConstantsF: new Map(),
-        vertexConstantsI: new Map(),
-        vertexConstantsB: new Map(),
-        pixelConstantsF: new Map(),
-        pixelConstantsI: new Map(),
-        pixelConstantsB: new Map(),
-        streamFrequencies: new Map(),
-        clipPlanes: new Map(),
-    });
-}
-
 /**
- * @typedef {Object} StateView
- *     The device's state, as a block reads and writes it. Every member is
- *     live; the block never keeps one of these.
- * @property {Map<number, number>} renderStates
- * @property {(stage: number) => Map<number, number>} stageStates
+ * @typedef {Object} BoundView  what the device has bound, as a block reads and writes it
  * @property {Map<number, any>} textures
- * @property {Map<number, Float32Array>} transforms
- * @property {Map<number, { light: any, enabled: boolean }>} lights
- * @property {() => void} lightsChanged
- * @property {() => any} defaultLight   What enabling an unwritten light brings into being.
- * @property {import('./shader.js').ConstantFile} vertexConstants
- * @property {import('./shader.js').ConstantFile} pixelConstants
  * @property {Map<number, { buffer: any, offset: number, stride: number }>} streams
  * @property {Map<number, number>} streamFrequencies
- * @property {Map<number, Float32Array>} clipPlanes
- * @property {number} maxClipPlanes
- * @property {any} material
- * @property {any} viewport
- * @property {any} scissor
  * @property {{ declaration: any, fvf: number }} vertexDeclaration
  * @property {any} vertexShader
  * @property {any} pixelShader
  * @property {any} indices
- * @property {number} nPatchMode
  */
 
 /**
- * Names every state of the given kind into the record, at its current value.
+ * Names every binding of the given kind into the record, as it is now.
  *
- * @param {StateBlockRecord} record
- * @param {number} type   D3DSBT
- * @param {StateView} view
+ * @param {BoundRecord} record @param {number} type   D3DSBT @param {BoundView} view
  */
-export function fillRecord(record, type, view){
-    const pixel = type !== D3DSBT.VERTEXSTATE;
-    const vertex = type !== D3DSBT.PIXELSTATE;
-    const all = type === D3DSBT.ALL;
-
-    for (const state of view.renderStates.keys())
+export function fillBound(record, type, view){
+    if (type !== D3DSBT.VERTEXSTATE)
     {
-        if ((pixel && PIXEL_STATES.has(state)) || (vertex && VERTEX_STATES.has(state)))
-        {
-            record.renderStates.set(state, 0);
-        }
-    }
-    if (pixel)
-    {
-        for (let stage = 0; stage < STAGES; stage++)
-        {
-            for (const state of Object.values(D3DTSS9))
-            {
-                record.stageStates.set((stage << 8) | state, 0);
-            }
-        }
-        for (let sampler = 0; sampler < SAMPLERS; sampler++)
-        {
-            for (const state of Object.values(D3DSAMP))
-            {
-                record.samplerStates.set((sampler << 8) | state, 0);
-            }
-        }
         record.pixelShader = null;
-        for (let register = 0; register < view.pixelConstants.floats.length / 4; register++)
-        {
-            record.pixelConstantsF.set(register, new Float32Array(4));
-        }
-        for (let register = 0; register < view.pixelConstants.ints.length / 4; register++)
-        {
-            record.pixelConstantsI.set(register, new Int32Array(4));
-        }
-        for (let register = 0; register < view.pixelConstants.bools.length; register++)
-        {
-            record.pixelConstantsB.set(register, 0);
-        }
     }
-    if (vertex)
+    if (type !== D3DSBT.PIXELSTATE)
     {
-        for (let index = 0; index < VERTEX_SAMPLER_COUNT; index++)
-        {
-            for (const state of Object.values(D3DSAMP))
-            {
-                record.samplerStates.set(((VERTEX_SAMPLER_FIRST + index) << 8) | state, 0);
-            }
-        }
-        for (const index of view.lights.keys())
-        {
-            record.lights.set(index, { light: null, enabled: false });
-        }
         record.vertexDeclaration = { declaration: null, fvf: 0 };
         record.vertexShader = null;
-        for (let register = 0; register < view.vertexConstants.floats.length / 4; register++)
-        {
-            record.vertexConstantsF.set(register, new Float32Array(4));
-        }
-        for (let register = 0; register < view.vertexConstants.ints.length / 4; register++)
-        {
-            record.vertexConstantsI.set(register, new Int32Array(4));
-        }
-        for (let register = 0; register < view.vertexConstants.bools.length; register++)
-        {
-            record.vertexConstantsB.set(register, 0);
-        }
-        record.nPatchMode = 0;
     }
-    if (all)
+    if (type === D3DSBT.ALL)
     {
         for (let stage = 0; stage < STAGES; stage++)
         {
             record.textures.set(stage, null);
         }
-        for (const key of view.transforms.keys())
-        {
-            record.transforms.set(key, new Float32Array(16));
-        }
-        record.material = null;
-        record.viewport = null;
-        record.scissor = null;
         // Every stream, set or not: a capture of a block of everything takes
         // a stream set after it was made.
         for (let index = 0; index < MAX_STREAMS; index++)
@@ -306,104 +221,21 @@ export function fillRecord(record, type, view){
             record.streamFrequencies.set(index, 1);
         }
         record.indices = null;
-        for (let index = 0; index < view.maxClipPlanes; index++)
-        {
-            record.clipPlanes.set(index, new Float32Array(4));
-        }
     }
-    captureRecord(record, view);
+    captureBound(record, view);
 }
 
 /**
- * @param {Map<number, Float32Array>} floats
- * @param {Map<number, Int32Array>} ints
- * @param {Map<number, number>} bools
- * @param {import('./shader.js').ConstantFile} file
- */
-function captureConstants(floats, ints, bools, file){
-    for (const register of floats.keys())
-    {
-        captureInto(floats, register, file.floats.subarray(register * 4, register * 4 + 4),
-            Float32Array);
-    }
-    for (const register of ints.keys())
-    {
-        captureInto(ints, register, file.ints.subarray(register * 4, register * 4 + 4),
-            Int32Array);
-    }
-    for (const register of bools.keys())
-    {
-        bools.set(register, file.bools[register]);
-    }
-}
-
-/** A boolean register's value, handed to its setter. */
-const ONE = [0];
-
-/**
- * @param {Map<number, Float32Array>} floats
- * @param {Map<number, Int32Array>} ints
- * @param {Map<number, number>} bools
- * @param {import('./shader.js').ConstantFile} file
- */
-function applyConstants(floats, ints, bools, file){
-    for (const [register, values] of floats)
-    {
-        file.setF(register, values, 1);
-    }
-    for (const [register, values] of ints)
-    {
-        file.setI(register, values, 1);
-    }
-    for (const [register, value] of bools)
-    {
-        ONE[0] = value;
-        file.setB(register, ONE, 1);
-    }
-}
-
-/**
- * The record's states take the device's current values. Which states it
- * holds does not change.
+ * The record takes what the device has bound. Which bindings it holds does not change.
  *
- * @param {StateBlockRecord} record
- * @param {StateView} view
+ * @param {BoundRecord} record @param {BoundView} view
  * @param {{ keepOffsets?: boolean }} [options]  keepOffsets: a stream keeps
  *     the offset it had, as Capture does on Windows: it takes a stream's
  *     buffer and stride, not its offset (Wine's stateblock test, a block made
  *     with D3DSBT_ALL, captured, then applied).
  */
-export function captureRecord(record, view, options = {}){
-    for (const state of record.renderStates.keys())
-    {
-        record.renderStates.set(state, view.renderStates.get(state) ?? 0);
-    }
-    for (const key of record.stageStates.keys())
-    {
-        record.stageStates.set(key, view.stageStates(key >>> 8).get(key & 0xff) ?? 0);
-    }
-    for (const key of record.samplerStates.keys())
-    {
-        record.samplerStates.set(key,
-            view.stageStates(key >>> 8).get(SAMPLER_STATE_KEY[key & 0xff]) ?? 0);
-    }
+export function captureBound(record, view, options = {}){
     record.captureTextures(view.textures);
-    for (const type of record.transforms.keys())
-    {
-        captureInto(record.transforms, type, view.transforms.get(type) ?? IDENTITY,
-            Float32Array);
-    }
-    for (const index of record.lights.keys())
-    {
-        const held = view.lights.get(index);
-        record.lights.set(index, held
-            ? { light: copyLight(held.light), enabled: held.enabled }
-            : { light: null, enabled: false });
-    }
-    captureConstants(record.vertexConstantsF, record.vertexConstantsI, record.vertexConstantsB,
-        view.vertexConstants);
-    captureConstants(record.pixelConstantsF, record.pixelConstantsI, record.pixelConstantsB,
-        view.pixelConstants);
     for (const index of record.streams.keys())
     {
         const held = view.streams.get(index);
@@ -416,23 +248,6 @@ export function captureRecord(record, view, options = {}){
     for (const index of record.streamFrequencies.keys())
     {
         record.streamFrequencies.set(index, view.streamFrequencies.get(index) ?? 1);
-    }
-    for (const index of record.clipPlanes.keys())
-    {
-        captureInto(record.clipPlanes, index, view.clipPlanes.get(index) ?? [0, 0, 0, 0],
-            Float32Array);
-    }
-    if (record.material !== undefined)
-    {
-        record.material = view.material;
-    }
-    if (record.viewport !== undefined)
-    {
-        record.viewport = view.viewport;
-    }
-    if (record.scissor !== undefined)
-    {
-        record.scissor = view.scissor;
     }
     if (record.vertexDeclaration !== undefined)
     {
@@ -450,30 +265,10 @@ export function captureRecord(record, view, options = {}){
     {
         record.indices = view.indices;
     }
-    if (record.nPatchMode !== undefined)
-    {
-        record.nPatchMode = view.nPatchMode;
-    }
 }
 
-/**
- * Writes the record into the device. Only what the record holds.
- *
- * @param {StateBlockRecord} record
- * @param {StateView} view
- */
-export function applyRecord(record, view){
-    // By forEach: an entry array per state, made by `for (const [k, v] of map)`,
-    // was most of what a block applied between draws allocated.
-    record.renderStates.forEach((value, state)=>{
-        view.renderStates.set(state, value);
-    });
-    record.stageStates.forEach((value, key)=>{
-        view.stageStates(key >>> 8).set(key & 0xff, value);
-    });
-    record.samplerStates.forEach((value, key)=>{
-        view.stageStates(key >>> 8).set(SAMPLER_STATE_KEY[key & 0xff], value);
-    });
+/** Binds what the record holds. @param {BoundRecord} record @param {BoundView} view */
+export function applyBound(record, view){
     record.textures.forEach((texture, stage)=>{
         if (texture)
         {
@@ -484,25 +279,6 @@ export function applyRecord(record, view){
             view.textures.delete(stage);
         }
     });
-    for (const [type, matrix] of record.transforms)
-    {
-        view.transforms.set(type, new Float32Array(matrix));
-    }
-    if (record.lights.size > 0)
-    {
-        for (const [index, held] of record.lights)
-        {
-            // A light recorded by enabling alone keeps whatever light the
-            // device holds at that index, brought into being if none was.
-            const light = held.light ?? view.lights.get(index)?.light ?? view.defaultLight();
-            view.lights.set(index, { light: copyLight(light), enabled: held.enabled });
-        }
-        view.lightsChanged();
-    }
-    applyConstants(record.vertexConstantsF, record.vertexConstantsI, record.vertexConstantsB,
-        view.vertexConstants);
-    applyConstants(record.pixelConstantsF, record.pixelConstantsI, record.pixelConstantsB,
-        view.pixelConstants);
     for (const [index, held] of record.streams)
     {
         view.streams.set(index, { buffer: held.buffer, offset: held.offset, stride: held.stride });
@@ -510,22 +286,6 @@ export function applyRecord(record, view){
     for (const [index, frequency] of record.streamFrequencies)
     {
         view.streamFrequencies.set(index, frequency);
-    }
-    for (const [index, plane] of record.clipPlanes)
-    {
-        view.clipPlanes.set(index, new Float32Array(plane));
-    }
-    if (record.material)
-    {
-        view.material = record.material;
-    }
-    if (record.viewport)
-    {
-        view.viewport = record.viewport;
-    }
-    if (record.scissor)
-    {
-        view.scissor = record.scissor;
     }
     // A block that holds no declaration leaves the device's as it is, though
     // it captured that nothing: Windows applies none (Wine's
@@ -547,15 +307,12 @@ export function applyRecord(record, view){
     {
         view.indices = record.indices;
     }
-    if (record.nPatchMode !== undefined)
-    {
-        view.nPatchMode = record.nPatchMode;
-    }
 }
 
 /**
  * @typedef {Object} StateBlock
- * @property {StateBlockRecord} record
+ * @property {BoundRecord} bound
+ * @property {import('./states.js').ValueBlock} values
  * @property {number} refCount
  * @property {boolean} destroyed  whether its last reference has gone for good
  * @property {() => number} addRef
@@ -566,7 +323,8 @@ export function applyRecord(record, view){
 
 /**
  * @param {Object} options
- * @param {StateBlockRecord} options.record
+ * @param {BoundRecord} options.bound
+ * @param {import('./states.js').ValueBlock} options.values
  * @param {import('./resources.js').ReferenceCount} options.count
  * @param {() => number} options.capture   The device's, which knows whether it is recording.
  * @param {() => number} options.apply
@@ -574,7 +332,8 @@ export function applyRecord(record, view){
  */
 export function createStateBlock(options){
     return {
-        record: options.record,
+        bound: options.bound,
+        values: options.values,
         get refCount(){
             return options.count.value;
         },

@@ -75,7 +75,7 @@ import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
 import { STAGE_COUNT } from '../d3d8/constants.js';
 import { gpuFormatOf, srgbViewFormats } from '../d3d8/kept-format.js';
-import { rendererOf } from '../internal/renderer-of.js';
+import { rendererOf, valuesOf } from '../internal/renderer-of.js';
 import { WORD_COLOUR } from '../d3d8/word-colour.js';
 import {
     chainBytes, createReferenceCount, createSurface, createTexture, createVideoMemory,
@@ -579,6 +579,9 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {() => void} [gone]  told as the object that makes devices is let go of for
  *     good, by the program and by every device of it
  * @property {any} [backend]
+ * @property {import('./states.js').StatesOf['values']} [direct3dValues]
+ *     Who keeps the values a device is set to, and each has to have: no program's device has the
+ *     one in script (`values-in-script.js`), which only `direct3dRenderer` reads
  * @property {typeof import('../d3d8/render.js').createRenderer} [direct3dRenderer]
  *     What draws through the backend, required with one: a device whose drawing is another's
  *     has neither.
@@ -709,7 +712,7 @@ const CONVERTED_RGB = new Set([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, 
  */
 export function createDirect3D9(options = {}){
     const {
-        backend, direct3dRenderer, guest, createSampler, allocate: guestMemory,
+        backend, direct3dRenderer, direct3dValues, guest, createSampler, allocate: guestMemory,
         free: giveBack, divergence, keepsFloat32,
         dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
@@ -726,7 +729,7 @@ export function createDirect3D9(options = {}){
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
     /** @type {HeldServices} */
     const services = {
-        backend, direct3dRenderer, guest, createSampler, allocate: guestMemory,
+        backend, direct3dRenderer, direct3dValues, guest, createSampler, allocate: guestMemory,
         free: giveBack, divergence, keepsFloat32, dumpDraws, dumpEvery,
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
@@ -1553,6 +1556,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     let depthStencil = autoDepthStencil;
 
     const states = createStates({
+        values: valuesOf(services),
         caps,
         present: ()=>presentParameters,
         marks,
@@ -1566,7 +1570,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     });
     const { now } = states;
     /** The record `stageProcessing` answers with. */
-    const stages = createStageProcessing(now.vertexConstants, now.pixelConstants);
+    const stages = createStageProcessing(now.values.vertexConstants, now.values.pixelConstants);
 
     const swapChainCount = implicitCount();
     const swapChain = {
@@ -1742,9 +1746,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     const model = {
         get renderStates(){
-            return now.renderStates;
+            return now.values.renderStates;
         },
-        stageStates: now.stageStates,
+        stageStates: now.values.stageStates,
         textures: now.textures,
         // Which streams step by instance, and how many instances a draw has.
         streamFrequencies: now.streamFrequencies,
@@ -1753,7 +1757,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         },
         streamAt: now.streamAt,
         get scissor(){
-            return now.scissor;
+            return now.values.scissor;
         },
         get indices(){
             return now.indices;
@@ -1766,7 +1770,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return baseVertexIndex;
         },
         get viewport(){
-            return now.viewport;
+            return now.values.viewport;
         },
         get renderTarget(){
             return renderTargets[0];
@@ -1779,24 +1783,24 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return depthStencil;
         },
         get transforms(){
-            return now.transforms;
+            return now.values.transforms;
         },
         get lights(){
-            return now.lights;
+            return now.values.lights;
         },
         // The user clip planes, which D3DRS_CLIPPLANEENABLE says are in force.
         get clipPlanes(){
-            return now.clipPlanes;
+            return now.values.clipPlanes;
         },
         get lightsVersion(){
-            return now.lightsVersion;
+            return now.values.lightsVersion;
         },
         marks,
         get material(){
-            return now.material;
+            return now.values.material;
         },
         get materialVersion(){
-            return now.materialVersion;
+            return now.values.materialVersion;
         },
         get backBuffer(){
             return backBuffers[0];
@@ -2911,7 +2915,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
                 services.renderedElsewhere === true || services.drawsNothing === true ? 1 : 0);
             write.validate(0, now.vertexDeclaration.fvf >>> 0);
-            write.scissor(now.scissor);
+            write.scissor(now.values.scissor);
             write.software(softwareVertexProcessing);
             write.targets(proxyOf && target ? proxyOf(target) : target ?? null,
                 proxyOf && depthStencil ? proxyOf(depthStencil) : depthStencil ?? null);
@@ -3280,9 +3284,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 drewTargets();
             }
-            const cut = (now.renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0;
-            renderer?.clear(model, rects, flags, color >>> 0, z, stencil, rectCount,
-                cut ? now.scissor : undefined);
+            if (renderer)
+            {
+                const cut = (now.values.renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0;
+                renderer.clear(model, rects, flags, color >>> 0, z, stencil, rectCount,
+                    cut ? now.values.scissor : undefined);
+            }
             return D3D_OK;
         },
 
@@ -3355,7 +3362,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 reportDynamicReads(services.drawsFrom, drawnStreams(), base + minIndex, numVertices,
                     now.indices, startIndex, vertexCountOf(type, primitiveCount),
                     indexedRead);
-                reportProcessorReads(services.drawReads, services.guest, now.renderStates, type,
+                reportProcessorReads(services.drawReads, services.guest,
+                    now.values.renderStates, type,
                     model.stream, base + minIndex, numVertices, now.indices, startIndex,
                     vertexCountOf(type, primitiveCount));
             }
@@ -3546,7 +3554,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * derive the vertex-stage constants and get them subtly wrong.
          */
         get viewportState(){
-            return now.viewport;
+            return now.values.viewport;
         },
 
         /**
@@ -4498,7 +4506,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         ValidateDevice(out){
             const hr = now.pixelShader ? D3D_OK
-                : validateStages(now.stageStates, STAGE_COUNT, { temp: true, constant: true });
+                : validateStages(now.values.stageStates, STAGE_COUNT,
+                    { temp: true, constant: true });
             if (hr === D3D_OK)
             {
                 out.passes = 1;
@@ -4750,7 +4759,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     if (services.renderedElsewhere === true)
     {
         ringDevice = settlingFirst(device, ()=>owed?.settle());
-        const files = { Vertex: now.vertexConstants, Pixel: now.pixelConstants };
+        const files = { Vertex: now.values.vertexConstants, Pixel: now.values.pixelConstants };
         owed = createOwedStates({ commandSlot }, ringDevice, Object.fromEntries(
             Object.entries(files).flatMap(([stage, { floats, ints, bools }])=>[
                 [`Set${stage}ShaderConstantF`, [floats.length / 4, 4, 'floats']],
@@ -4760,7 +4769,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         { room: services.walkRoom, known(of, asks){
             if (!checkMixed && !asks && readsWrittenAlone())
             {
-                return leavesFit(now.renderStates);
+                return leavesFit(now.values.renderStates);
             }
             if (checkMixed || (streamBias(false) ?? DRAWS_NOTHING) < 0)
             {
@@ -4772,7 +4781,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 ? now.vertexDeclaration.declaration?.elements : undefined;
             (elements && streamsRead.get(elements) || STREAM_ZERO).forEach(of.reads);
             return tellKnown(asks ? services.sentFrom : undefined, read, now.indices,
-                now.renderStates, of);
+                now.values.renderStates, of);
         },
         moves: ()=>now.moves + now.streams.moves });
     }
