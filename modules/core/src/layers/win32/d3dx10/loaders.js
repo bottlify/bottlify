@@ -29,6 +29,17 @@ const D3DX_ERR_INVALID_DATA = 0x88760b59 | 0;
 const RT_RCDATA = 10;
 
 /**
+ * A file's bytes, or what the call answers for having none: an argument no loader can be made of
+ * at once (`early`), a file that is not read as the load's result (`hr`, pHResult too).
+ *
+ * @typedef {{ at: number, size: number, borrowed?: true } | { bytes: Uint8Array }} FileData
+ * @typedef {FileData | { early: number } | { hr: number }} Found
+ *
+ * Where a call's file is: the loader's creating function and its arguments.
+ * @typedef {{ kind: 'Memory' | 'File' | 'Resource', wide: boolean, args: number[] }} Source
+ */
+
+/**
  * @typedef {Object} LoaderHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
@@ -51,7 +62,7 @@ const LOADER_ID = 'ID3DXDataLoader';
  * @param {{ name: string, argBytes?: number, sig?: string,
  *     invoke: (self: any, args: number[]) => number | Promise<number> }[]} methods
  *     every method but Destroy, in the table's order
- * @param {() => void} end  what Destroy lets go
+ * @param {() => void | Promise<void>} end  what Destroy lets go
  * @returns {number}
  */
 export function publishBare(host, id, methods, end){
@@ -62,9 +73,9 @@ export function publishBare(host, id, methods, end){
     const record = Object.freeze({ object, id, methods: [...methods,
         { sig: 'HRESULT Destroy()',
             name: 'Destroy', invoke: ()=>{
-                end();
+                const ended = end();
                 host.vtables?.unpublish?.(object, id);
-                return S_OK;
+                return ended ? ended.then(()=>S_OK) : S_OK;
             } }] });
     return host.vtables?.publish(object, id) ?? 0;
 }

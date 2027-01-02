@@ -480,7 +480,7 @@
  "modules/core/src/layers/win32/crypto/signature.js": 1,
  "modules/core/src/layers/win32/crypto/x509.js": 1,
  "modules/core/src/layers/win32/d3dx10/dds10.js": 1,
- "modules/core/src/layers/win32/d3dx10/functions.js": 3,
+ "modules/core/src/layers/win32/d3dx10/functions.js": 2,
  "modules/core/src/layers/win32/d3dx10/image10.js": 2,
  "modules/core/src/layers/win32/d3dx10/load.js": 4,
  "modules/core/src/layers/win32/d3dx10/loaders.js": 2,
