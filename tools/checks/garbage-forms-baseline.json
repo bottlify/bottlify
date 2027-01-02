@@ -4350,40 +4350,6 @@
   "widenedTriple: object answered": 1,
   "widenedTriple: spread": 1
  },
- "modules/core/src/layers/graphics/opengl/proofs.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 4,
-  "by: empty default": 1,
-  "by: object answered": 1,
-  "by: spread": 1,
-  "placeProofs: set or map walked": 1
- },
- "modules/core/src/layers/graphics/opengl/commands.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 3,
-  "addProofs: arrow handed over": 2,
-  "addProofs: spread": 1,
-  "copiesOf: object answered": 1,
-  "countOf: object answered": 1,
-  "direct: object answered": 2,
-  "inlineFloats: object answered": 1,
-  "integerParameter: object answered": 1,
-  "listed: object answered": 1,
-  "listedDoubles: object answered": 1,
-  "matrix: object answered": 1,
-  "parameterVector: arrow handed over": 1,
-  "parameterVector: object answered": 1,
-  "prioritized: object answered": 1,
-  "programParameterVector: object answered": 1,
-  "record: view made": 2,
-  "sizedVector: arrow handed over": 1,
-  "sizedVector: object answered": 1,
-  "sizedVector: spread": 1,
-  "vectored: object answered": 1,
-  "view: view made": 1,
-  "widened: object answered": 1,
-  "widenedBytes: object answered": 1
- },
  "modules/core/src/layers/graphics/opengl/buffer-reads.js": {
   "stats: object answered": 1
  },
@@ -4810,6 +4776,38 @@
   "chooseContextVersion: object answered": 8,
   "chooseContextVersion: spread": 1,
   "versionState: list answered": 1
+ },
+ "modules/core/src/layers/graphics/opengl/proofs.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 4,
+  "by: empty default": 1,
+  "by: object answered": 1,
+  "by: spread": 1,
+  "placeProofs: set or map walked": 1
+ },
+ "modules/core/src/layers/graphics/opengl/commands.js": {
+  "(anonymous): arrow handed over": 1,
+  "(anonymous): list answered": 3,
+  "addProofs: arrow handed over": 2,
+  "addProofs: spread": 1,
+  "countOf: object answered": 1,
+  "direct: object answered": 2,
+  "inlineFloats: object answered": 1,
+  "integerParameter: object answered": 1,
+  "listed: object answered": 1,
+  "listedDoubles: object answered": 1,
+  "matrix: object answered": 1,
+  "parameterVector: arrow handed over": 1,
+  "parameterVector: object answered": 1,
+  "prioritized: object answered": 1,
+  "programParameterVector: object answered": 1,
+  "sizedVector: arrow handed over": 1,
+  "sizedVector: object answered": 1,
+  "sizedVector: spread": 1,
+  "vectored: object answered": 1,
+  "view: view made": 1,
+  "widened: object answered": 1,
+  "widenedBytes: object answered": 1
  },
  "modules/core/src/layers/graphics/opengl/extensions.js": {
   "(anonymous): arrow handed over": 7,
@@ -9351,6 +9349,12 @@
   "flatOf: arrow handed over": 2,
   "flatOf: spread": 1
  },
+ "modules/core/src/system/recode.js": {
+  "done: view made": 1,
+  "recode: arrow handed over": 2,
+  "recode: awaited": 4,
+  "recode: view made": 1
+ },
  "modules/core/src/layers/graphics/remote/screen-watch.js": {
   "read: arrow handed over": 2
  },
@@ -9473,12 +9477,6 @@
   "openGraphicsWorker: awaited": 6,
   "openGraphicsWorker: empty default": 1,
   "openGraphicsWorker: object answered": 3
- },
- "modules/core/src/system/recode.js": {
-  "done: view made": 1,
-  "recode: arrow handed over": 2,
-  "recode: awaited": 4,
-  "recode: view made": 1
  },
  "modules/core/src/process/module-table.js": {
   "atPath: set or map walked": 1,

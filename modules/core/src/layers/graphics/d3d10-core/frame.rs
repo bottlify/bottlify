@@ -209,6 +209,8 @@ struct Whole {
 pub struct Frame {
     /// From one: zero is a frame that never was.
     pub number: u32,
+    /// How often constants changed.
+    pub changes: u32,
     pub numbers: Numbers,
     now: Whole,
     /// Those that wait, the first first, and those to be filled again.

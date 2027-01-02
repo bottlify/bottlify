@@ -103,7 +103,7 @@ export async function compute(module, device){
     /** @param {number} program @param {number} view @param {number} count @param {number} x
      * @param {number} y */
     const run = (program, view, count, x, y)=>{
-        drawing.setStage(STAGE.COMPUTE, BINDS.SHADER, 0, [program]);
+        drawing.setStage(STAGE.CS, BINDS.SHADER, 0, [program]);
         drawing.setWritten(3, 0, [view], [count]);
         drawing.dispatch(x, y, 1);
     };
@@ -187,7 +187,7 @@ export async function compute(module, device){
 
     // And runs by them.
     drawing.clearWritten(RAW_VIEW, [5, 0, 0, 0], false);
-    drawing.setStage(STAGE.COMPUTE, BINDS.SHADER, 0, [WORDS]);
+    drawing.setStage(STAGE.CS, BINDS.SHADER, 0, [WORDS]);
     drawing.setWritten(3, 0, [RAW_VIEW], [-1]);
     drawing.dispatchIndirect(DRAWS, 32);
     await found('a run by counts a shader wrote', RAW, [0, 0, 0, 0, ...[0, 1, 2, 3, 5].flatMap(

@@ -8,13 +8,14 @@
 //! has bound there, found again by what is in it.
 use crate::declare::{self, binding, Dimension, Entry, Kind as Asked};
 use crate::frame::{any_usage, Frame, Numbers};
-use crate::objects::{Laid, Object, View};
+use crate::objects::{Buffer, Laid, Object, View};
 use crate::said::{cannot, lacks, Said};
 use crate::table::*;
 use crate::writes::{self, SLOTS_WRITTEN};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 /// The constant buffers of a stage bound at an offset given with each draw: a pipeline's two share
 /// the eight every GPU allows. The group is then the same wherever their bytes lie.
@@ -57,11 +58,26 @@ pub struct Bindings {
     binds: Vec<Bind>,
 }
 
+/// All a shader may see of a constant buffer.
+pub const WHOLE: [u32; 2] = [0, 4096];
+/// A part of a constant buffer as it was laid among a frame's uniforms.
+#[derive(Clone, Copy, Default)]
+pub struct Part {
+    buffer: u32,
+    window: [u32; 2],
+    /// Which change of any buffer its bytes are of.
+    change: u32,
+    laid: Laid,
+}
 /// The stage's half of what the program has bound, by slot, in the program's numbers.
 #[derive(Clone)]
 pub struct Bound {
     pub program: u32,
     pub constants: [u32; 14],
+    /// What the shader sees of each: its first constant, and how many.
+    pub windows: [[u32; 2]; 14],
+    /// Where the bytes of a part were last laid.
+    pub seen: [Cell<Part>; 14],
     pub views: [u32; 128],
     pub samplers: [u32; 16],
     /// What it writes through.
@@ -69,7 +85,8 @@ pub struct Bound {
 }
 impl Default for Bound {
     fn default() -> Self {
-        Self { program: 0, constants: [0; 14], views: [0; 128], samplers: [0; 16],
+        Self { program: 0, constants: [0; 14], windows: [WHOLE; 14],
+            seen: core::array::from_fn(|_| Cell::default()), views: [0; 128], samplers: [0; 16],
             writes: [0; SLOTS_WRITTEN] }
     }
 }
@@ -319,9 +336,15 @@ impl Groups {
             words.word(one.binding);
             let uniform = match one.takes {
                 Takes::Constants(declared) => {
-                    let number = bound.constants[one.binding as usize];
+                    let slot = one.binding as usize;
+                    let number = bound.constants[slot];
                     let object = &mut objects[number as usize].object;
-                    Some((constants(object, declared, &mut self.zeros, frame), declared))
+                    let window = bound.windows[slot];
+                    Some((match object {
+                        Object::Buffer(buffer) if buffer.constant && window != WHOLE => part_of(
+                            buffer, number, window, declared, &bound.seen[slot], frame, said),
+                        _ => constants(object, declared, &mut self.zeros, frame),
+                    }, declared))
                 }
                 Takes::Pulls => Some((pulls.laid.unwrap_or_else(|| self.pulls(pulls.words, frame)),
                     pulls.words.len() as u32 * 4)),
@@ -557,6 +580,28 @@ fn constants(object: &mut Object, declared: u32, zeros: &mut Laid, frame: &mut F
         _ => (&[], zeros),
     };
     laid_in(laid, bytes, declared, frame)
+}
+/// The same of a part of one: what is past it is zero.
+fn part_of(buffer: &mut Buffer, number: u32, window: [u32; 2], declared: u32, seen: &Cell<Part>,
+    frame: &mut Frame, said: &mut Said) -> (Number, u32)
+{
+    let [from, to] = [window[0], window[0].saturating_add(window[1])]
+        .map(|at| at.saturating_mul(16).min(buffer.size));
+    if buffer.gpu != NONE {
+        buffer.touched = frame.number;
+        if from + declared > to && to < buffer.size {
+            said.diverge("a window of a constant buffer the GPU wrote is read on past its end: what \
+                the buffer has there, and not zero");
+        }
+        return (buffer.gpu, from);
+    }
+    let mut part = seen.get();
+    if (part.buffer, part.window, part.change) != (number, window, buffer.change) {
+        part = Part { buffer: number, window, change: buffer.change, laid: Laid::default() };
+    }
+    let place = laid_in(&mut part.laid, &buffer.kept[from as usize..to as usize], declared, frame);
+    seen.set(part);
+    place
 }
 fn laid_in(laid: &mut Laid, bytes: &[u8], declared: u32, frame: &mut Frame) -> (Number, u32) {
     if laid.frame != frame.number || laid.bytes < declared {

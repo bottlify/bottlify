@@ -6,7 +6,7 @@
 
 //! A device: the objects of a program, what it has bound, and its draws made into a frame's
 //! commands. This is the one owner of that state; nobody outside keeps a second.
-use crate::bindings::{Groups, Pulls};
+use crate::bindings::{Bound, Groups, Pulls, WHOLE};
 use crate::blits::Blits;
 use crate::counts::Counts;
 use crate::depths::Depths;
@@ -278,6 +278,12 @@ impl Device {
     }
     fn is_held(&mut self, number: u32) -> bool {
         let held = &self.objects[number as usize];
+        // One a copy of a frame to come reads is there until its bytes have come.
+        if let Object::Staged(staged) = &held.object {
+            if staged.waits > 0 && self.frame.holds(staged.read) {
+                return true;
+            }
+        }
         held.seen > 0 || self.is_kin_seen(number) || ((self.can.keeps || matches!(held.object, Object::Raster(..)))
             && (self.now.binds(number)
                 || self.aside.iter_mut().flatten().any(|one| one.binds(number))))
@@ -404,14 +410,14 @@ impl Device {
             call::RASTER => self.now.raster = w[0],
             call::TOPOLOGY => self.now.topology = w[0],
             call::DEPTH => (self.now.depth, self.now.stencil) = (w[0], w[1]),
-            call::VERTEX_CONSTANTS => set(&mut self.now.vertex.constants, w),
-            call::PIXEL_CONSTANTS => set(&mut self.now.pixel.constants, w),
+            call::VERTEX_CONSTANTS => set_constants(&mut self.now.vertex, w),
+            call::PIXEL_CONSTANTS => set_constants(&mut self.now.pixel, w),
             call::VERTEX_SAMPLERS => set(&mut self.now.vertex.samplers, w),
             call::PIXEL_SAMPLERS => set(&mut self.now.pixel.samplers, w),
             call::VERTEX_VIEWS => self.set_views(0, w),
             call::PIXEL_VIEWS => self.set_views(1, w),
             call::GEOMETRY_VIEWS => self.set_views(2, w),
-            call::GEOMETRY_CONSTANTS => set(&mut self.now.geometry.constants, w),
+            call::GEOMETRY_CONSTANTS => set_constants(&mut self.now.geometry, w),
             call::GEOMETRY_SAMPLERS => set(&mut self.now.geometry.samplers, w),
             call::STREAMS => self.set_streams(w),
             call::INDICES => {
@@ -540,8 +546,26 @@ impl Device {
     pub fn set_stage(&mut self, stage: usize, what: u32, w: &[u32]) {
         match what {
             0 => self.now.stage(stage).program = w[2],
-            1 => set(&mut self.now.stage(stage).constants, w),
+            1 => set_constants(self.now.stage(stage), w),
             2 => self.set_views(stage, w),
+            4 => {
+                let (slots, all) = (w[1] as usize / 3, &w[2..]);
+                let windows = all.get(slots..).unwrap_or(&[]);
+                // One that is no whole sixteens, or told by half, drops the call.
+                if all.len() != slots * 3 || windows.iter().any(|one| one % 16 != 0)
+                    || windows[slots..].iter().any(|&count| count > WHOLE[1])
+                {
+                    return;
+                }
+                let bound = self.now.stage(stage);
+                let place = w[0] as usize;
+                let Some(buffers) = bound.constants.get_mut(place..place + slots) else { return };
+                buffers.copy_from_slice(&all[..slots]);
+                let (firsts, counts) = windows.split_at(slots);
+                let parts = firsts.iter().zip(counts).map(|(&first, &count)| [first, count]);
+                bound.windows[place..].iter_mut().zip(parts)
+                    .for_each(|(one, part)| *one = part);
+            }
             _ => set(&mut self.now.stage(stage).samplers, w),
         }
     }
@@ -1243,6 +1267,12 @@ pub fn name_objects(mut records: &mut [u32], objects: &[u32], calls: &mut [u32; 
 
 fn floats<const N: usize>(words: &[u32]) -> [f32; N] {
     core::array::from_fn(|at| f32::from_bits(words.get(at).copied().unwrap_or(0)))
+}
+
+/// Constant buffers, each seen whole until it is said otherwise.
+fn set_constants(bound: &mut Bound, w: &[u32]) {
+    set(&mut bound.constants, w);
+    bound.windows.iter_mut().skip(w[0] as usize).take(w[1] as usize).for_each(|one| *one = WHOLE);
 }
 
 /// A call's numbers into the slots from its first on: one that would go past them does nothing.

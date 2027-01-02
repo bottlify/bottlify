@@ -15,7 +15,8 @@ import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testScratch } from '../../cache/testing.fixture.js';
-import { deviceRooms } from '../device-rooms.fixture.js';
+import { machineHere } from '../remote/drawn-here.fixture.js';
+import { deviceCaches } from '../device-caches.fixture.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createPublisher } from './com.js';
 import { createDirect3D10Seam } from './d3d10.js';
@@ -34,7 +35,8 @@ import {
 } from '../d3d10/constants.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { playedAtOnce } from '../remote/direct3d.js';
-import { playedDirect3D10, recordedDirect3D10 } from '../remote/d3d10.js';
+import { recordedDirect3D10 } from '../remote/d3d10.js';
+import { PLAY } from '../remote/plays-d3d10.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
@@ -68,8 +70,15 @@ const RELEASE = 2;
  *     resolve: (handle: number) => number | null } }} [options]
  */
 function seamed(options = {}){
-    // Drawn elsewhere, the program's memory lies in a run's memory both sides read.
-    const bytes = options.elsewhere?.ram ?? new Uint8Array(4 << 20);
+    const gpu = createFakeDevice();
+    /** @type {string[]} */
+    const divergences = [];
+    const divergence = (/** @type {string} */ api, /** @type {string} */ detail)=>
+        void divergences.push(`${api}: ${detail}`);
+    const here = options.elsewhere ? null : machineHere({ gpu, divergence, base: 0,
+        pointerSize: options.pointerSize });
+    // The program's memory lies in a run's memory both sides read.
+    const bytes = options.elsewhere?.ram ?? /** @type {any} */ (here).ram;
     let next = 0x100;
     /** @param {number} size */
     const allocate = size=>{
@@ -83,12 +92,14 @@ function seamed(options = {}){
         readBytes: (address, length)=>bytes.slice(address, address + length),
         /** @param {number} address @param {Uint8Array} value */
         writeBytes: (address, value)=>{
+            here?.writing(address, value.length);
             bytes.set(value, address);
         },
         /** @param {number} address */
         readU32: address=>new DataView(bytes.buffer, bytes.byteOffset).getUint32(address, true),
         /** @param {number} address @param {number} value */
         writeU32: (address, value)=>{
+            here?.writing(address, 4);
             new DataView(bytes.buffer, bytes.byteOffset).setUint32(address, value >>> 0, true);
         },
     }, options.pointerSize ?? 4);
@@ -110,12 +121,9 @@ function seamed(options = {}){
         publishInterface: (object, id)=>vtables.publish(object, id),
         unpublishInterface: (object, id)=>vtables.unpublish(object, id),
     });
-    const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    /** @type {string[]} */
-    const divergences = [];
     /** @type {number[]} where the seam read the program's bytes through a copy */
     const copiedFrom = [];
     const seam = createDirect3D10Seam({
@@ -132,32 +140,24 @@ function seamed(options = {}){
         }, options.pointerSize ?? 4),
         allocate,
         root: factoryOptions=>{
-            const drawing = {
-                factoryOptions, backend,
-                createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
-                    descriptor }),
-                divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
-                    divergences.push(`${api}: ${detail}`),
-            };
             const guest = { ...heap, memory: memory.guest };
             const shared = options.elsewhere;
             // A lending of its own for every root, as each root has.
             const own = shared?.another();
             if (!shared || !own)
             {
-                return createDirect3D10({ ...deviceRooms(), ...drawing, guest });
+                return /** @type {any} */ (here).createDirect3D10({ factoryOptions, backend, guest });
             }
-            const player = playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
-                borrower: own.borrower, writeBack: memory.writeBytes });
-            const transport = playedAtOnce({ ...player, play: call=>{
+            const player = PLAY.d3d10({ ...deviceCaches(), factoryOptions, backend, divergence,
+                gpuDevice: gpu.device, borrower: own.borrower, writeBack: memory.writeBytes });
+            const transport = playedAtOnce({ ...player, play: (/** @type {any} */ call)=>{
                 options.played?.(call);
                 return player.play(call);
             } }, own);
-            return recordedDirect3D10(createDirect3D10, { ...deviceRooms(), factoryOptions, guest,
+            return recordedDirect3D10(createDirect3D10, { ...deviceCaches(), factoryOptions, guest,
                 holdPages: shared.holdPages }, transport);
         },
-        divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
-        sharedHandles: options.sharedHandles,
+        divergence, sharedHandles: options.sharedHandles,
         ...options.pointerSize ? { pointerSize: options.pointerSize } : {},
         // A command ring with the guest's routines: memory for it and its code.
         ...options.ring ? { ringAllocate: allocate, allocateCode: allocate } : {},

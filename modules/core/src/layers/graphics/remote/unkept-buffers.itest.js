@@ -5,10 +5,10 @@
  */
 
 /**
- * The gate of buffers whose bytes are the GPU's alone (`d3d10/render.js`, `keptBuffer`), as
+ * The gate of buffers whose bytes are the GPU's alone, as
  * `unkept-textures.itest.js` is of textures: seeded programs that make, update, copy, map and let
  * go of buffers, at any byte, every read held to a model that keeps all bytes and does each call
- * as it is made. Drawn here, and recorded and played on another device.
+ * as it is made. Recorded, and played on another device.
  */
 
 import { test } from 'node:test';
@@ -20,23 +20,26 @@ import {
 } from '../d3d10/constants.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { GuestSpan } from '../internal/guest-span.js';
+import { watchDraws } from '../d3d10-core/drawn.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from './direct3d.js';
-import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
+import { recordedDirect3D10 } from './d3d10.js';
+import { PLAY } from './plays-d3d10.js';
 import { guestMemory, random } from './played-fixtures.js';
-import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 /** @typedef {{ resource: any, usage: number, blind: boolean, into: boolean, bind: number,
  *     bytes: Uint8Array, id: number }} One */
 
 /**
- * @param {number} seed @param {boolean} recorded @param {boolean} eleven
+ * @param {number} seed @param {boolean} eleven
  * @param {32 | 64} bits  the program's width
  */
-async function run(seed, recorded, eleven, bits){
+async function run(seed, eleven, bits){
     const pick = random(seed);
     const gpu = createFakeDevice();
+    // The core copies bytes that are no whole words by a shader, which a fake GPU has to be taught.
+    watchDraws(gpu, ()=>undefined);
     const guest = await guestMemory(bits);
     const programAt = (bits === 64 ? 2 ** 32 : 0) + 0x800;
     /** @type {string[]} */
@@ -47,19 +50,15 @@ async function run(seed, recorded, eleven, bits){
     /** @param {typeof rooms} from */
     const holding = from=>({ holds: (/** @type {string} */ name, /** @type {number} */ length,
         /** @type {boolean | undefined} */ whole)=>from.hold(name, length, whole) });
-    const drawing = { ...holding(rooms), ...drawnInJavaScript,
+    const drawing = { ...holding(rooms),
         backend: createBackend({ scratches: name=>shadows.scratch(name), device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
-        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`) };
-    const root = recorded
-        ? recordedDirect3D10(createDirect3D10, { ...holding(own), guest: guest.storage,
-            run: devicesRun, holdPages: guest.shared.holdPages },
-        playedAtOnce(playedDirect3D10(createDirect3D10, { ...drawing,
-            borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
-        guest.shared))
-        : createDirect3D10({ ...drawing, guest: guest.storage });
+    const root = recordedDirect3D10(createDirect3D10, { ...holding(own), guest: guest.storage,
+        run: devicesRun, holdPages: guest.shared.holdPages },
+    playedAtOnce(PLAY.d3d10({ ...drawing, gpuDevice: gpu.device,
+        borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }), guest.shared));
     const made = /** @type {any} */ ({ wantDevice: true, wantContext: true });
     assert.equal(eleven ? root.CreateDevice11(null, 1, null, 0, null, made)
         : root.CreateDevice(null, 0, null, 0, D3D10_SDK_VERSION, made), S_OK);
@@ -134,15 +133,25 @@ async function run(seed, recorded, eleven, bits){
             const whole = bytes(one.bytes.length);
             handing(whole, span=>context.WriteMapped(one.resource, span));
             one.bytes.set(whole);
+            deferred.add(one);
             return;
         }
-        const discard = !written.has(one) || pick.below(2) === 0;
+        // NO_OVERWRITE promises that nothing the GPU may still read is written: a copy does.
+        const discard = pick.below(2) === 0 || !written.has(one) || copied.has(one);
         written.add(one);
+        copied.delete(one);
         const out = /** @type {any} */ ({});
         assert.equal(await one.resource.Map(0, discard ? D3D10_MAP.WRITE_DISCARD
             : D3D10_MAP.WRITE_NO_OVERWRITE, 0, out), S_OK);
         const times = pick.below(3);
         trace.push(`rewrite b${one.id} ${discard ? 'DISCARD' : 'NO_OVERWRITE'} ${times} times`);
+        if (discard && deferred.delete(one))
+        {
+            // What a DISCARD leaves unwritten is undefined, and another context wrote it last.
+            const whole = bytes(one.bytes.length);
+            guest.store(out.pData, whole);
+            one.bytes.set(whole);
+        }
         for (let time = 0; time < times; time++)
         {
             const at = pick.below(one.bytes.length);
@@ -157,6 +166,10 @@ async function run(seed, recorded, eleven, bits){
         }
         one.resource.Unmap(0);
     };
+    /** Those copied out of since they were mapped for a DISCARD. @type {Set<One>} */
+    const copied = new Set();
+    /** Those a deferred context wrote last. @type {Set<One>} */
+    const deferred = new Set();
     /** Those mapped once: the first map of a dynamic buffer is a DISCARD. @type {Set<One>} */
     const written = new Set();
     /** Anywhere, or whole words. @param {number} below */
@@ -215,6 +228,7 @@ async function run(seed, recorded, eleven, bits){
                 { left, right: left + size, top: 0, bottom: 1, front: 0, back: 1 });
             to.bytes.set(one.bytes.slice(left, left + size), at);
             to.into = true;
+            copied.add(one);
         }
         else if (choice < 11)
         {
@@ -256,25 +270,16 @@ async function run(seed, recorded, eleven, bits){
         !/buffer-(given|later)$/.test(name)), [], 'what is mapped the recording side keeps not');
     assert.ok(constants || own.figures().held === 0, `seed ${seed}: the recording side's`);
     assert.ok(constants || kept.length === 0, `seed ${seed}: ${kept}`);
-    // The backend's copy of a dynamic one is the only one where it is drawn.
-    const dynamic = live.filter(one=>one.usage === D3D10_USAGE.DYNAMIC).length;
-    assert.ok(constants || shadows.figures().held === dynamic,
-        `seed ${seed}: the backend's own copies`);
-    assert.ok(constants || rooms.figures().held === live.filter(one=>
-        one.usage === D3D10_USAGE.STAGING && (!one.blind || one.into)).length,
-    `seed ${seed}: of staging ones the program reads, or something was copied into`);
+    // Where it is drawn no byte of theirs is kept beside the GPU's.
+    assert.deepEqual([shadows.figures().held, rooms.figures().held], [0, 0], `seed ${seed}`);
 }
 
 /** Forty, and those that found a copy landing over newer bytes, or beside older ones. */
 const SEEDS = [...Array.from({ length: 40 }, (_, at)=>at + 1), 138, 190, 565, 866, 868];
 
-for (const recorded of [false, true])
-{
-    test(`buffers the GPU alone keeps read back as if all were kept, ${recorded
-        ? 'recorded and played' : 'drawn here'}`, async()=>{
-        for (const seed of SEEDS)
-        {
-            await run(seed, recorded, seed % 2 === 0, seed % 3 === 0 ? 64 : 32);
-        }
-    });
-}
+test('buffers the GPU alone keeps read back as if all were kept', async()=>{
+    for (const seed of SEEDS)
+    {
+        await run(seed, seed % 2 === 0, seed % 3 === 0 ? 64 : 32);
+    }
+});

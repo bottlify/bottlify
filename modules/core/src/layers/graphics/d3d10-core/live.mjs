@@ -586,22 +586,24 @@ function viewMade(view, bind, made){
 function stateOf(drawing, record, diverge){
     /** @param {string} name */
     const one = name=>(/** @type {any} */ object)=>record(name, numberOf(object));
-    /** @param {string} name */
-    const slots = name=>(/** @type {number} */ start, /** @type {readonly any[]} */ objects)=>
-        record(name, start, objects.length, ...objects.map(numberOf));
     const nothing = ()=>{};
-    /** A stage by its records, or by its number where it has none.
-     * @param {string} name @param {number} [number] */
-    const stage = (name, number)=>{
-        /** @param {number} what */
-        const binds = what=>(/** @type {number} */ start, /** @type {readonly any[]} */ objects)=>
-            drawing.setStage(/** @type {number} */ (number), what, start, objects.map(numberOf));
+    /** What a stage is bound. @param {[string, number]} of  its name and its number */
+    const stage = ([name, number])=>{
+        /** @param {number} what @returns {(start: number, objects: readonly any[],
+         *     more?: number[]) => void} */
+        const binds = what=>(start, objects, more = [])=>drawing.setStage(number, what, start,
+            [...objects.map(numberOf), ...more]);
         return {
-            [`${name}SetShader`]: number ? (/** @type {any} */ shader)=>binds(BINDS.SHADER)(0,
-                [shader]) : one(`${name}SetShader`),
-            ...Object.fromEntries(Object.entries({ ConstantBuffers: BINDS.CONSTANTS,
-                ShaderResources: BINDS.VIEWS, Samplers: BINDS.SAMPLERS }).map(([kind, what])=>
-                [`${name}Set${kind}`, number ? binds(what) : slots(`${name}Set${kind}`)])) };
+            [`${name}SetShader`]: (/** @type {any} */ shader)=>binds(BINDS.SHADER)(0, [shader]),
+            [`${name}SetShaderResources`]: binds(BINDS.VIEWS),
+            [`${name}SetSamplers`]: binds(BINDS.SAMPLERS),
+            /** @param {number} start @param {readonly any[]} objects
+             * @param {readonly number[] | null} [first]  the first constant seen of each
+             * @param {readonly number[] | null} [count]  and how many */
+            [`${name}SetConstantBuffers`]: (start, objects, first, count)=>(first || count
+                // Told by half, the call is dropped: a one is no window's.
+                ? binds(BINDS.WINDOWS)(start, objects, [...first ?? [1], ...count ?? [1]])
+                : binds(BINDS.CONSTANTS)(start, objects)) };
     };
     /** @param {number} at  the stage @param {number} start @param {readonly any[] | null} views
      * @param {readonly number[] | null} counts */
@@ -618,8 +620,7 @@ function stateOf(drawing, record, diverge){
         /** @param {number} kept */
         letGo: kept=>drawing.forget(kept),
         methods: /** @type {any} */ ({
-            ...stage('VS'), ...stage('GS'), ...stage('PS'),
-            ...stage('HS', STAGE.HULL), ...stage('DS', STAGE.DOMAIN), ...stage('CS', STAGE.COMPUTE),
+            ...Object.assign({}, ...Object.entries(STAGE).map(stage)),
             /** @param {number} start @param {readonly any[] | null} views
              * @param {readonly number[]} counts */
             CSSetUnorderedAccessViews: (start, views, counts)=>write(3, start, views, counts),
