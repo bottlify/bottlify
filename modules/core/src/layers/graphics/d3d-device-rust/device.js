@@ -154,6 +154,7 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
 /** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry, count_at: Entry, play: Entry,
  *     create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
+ *     larger: Entry, grow: Entry,
  *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry,
  *     make_resource: Entry, payload: Entry, payload_result: Entry, resource_info: Entry,
  *     update_surface: Entry, target_data: Entry, format_conversion: Entry,
@@ -171,6 +172,11 @@ function unsigned(value){
     }
     return value;
 }
+
+/** E_OUTOFMEMORY, which a creation answers where its rows or pages are full. */
+const FULL = 0x8007000e;
+/** What the crate answers of a placement it does not take. */
+const WRONG_LAYOUT = 0xffffffff;
 
 /** @param {number} value */
 function scalar(value){
@@ -247,6 +253,40 @@ export function createD3DDevices(run, settings){
         }
     }
 
+    /** Where the tables that grow lie once they left the arena (`grow`), 0 till then. */
+    let tables = 0;
+    /** Gives the crate room for twice the rows or pages it is short of; false where it is not
+     * short, has as many as there may be, or the run has no room. */
+    function grow(){
+        const more = kernel.larger(head);
+        if (more === 0)
+        {
+            return false;
+        }
+        let to;
+        try
+        {
+            to = run.place(more, { name: 'device' });
+        }
+        catch (e){
+            divergence?.('Direct3D', `no room for more objects: ${
+                e instanceof Error ? e.message : String(e)}`, 'loss');
+            return false;
+        }
+        const old = kernel.grow(head, to / 4, more) >>> 0;
+        if (old === WRONG_LAYOUT)
+        {
+            run.give(to);
+            throw new Error('Direct3D device: its tables would not grow');
+        }
+        tables = to;
+        if (old !== 0)
+        {
+            run.give(old * 4);
+        }
+        return true;
+    }
+
     /** @param {number} result @param {number} object @param {number} slot */
     function checked(result, object, slot, canCount = false){
         const bits = result >>> 0;
@@ -286,26 +326,51 @@ export function createD3DDevices(run, settings){
                 unsigned(ready), unsigned(flags), unsigned(ex), unsigned(extended),
                 unsigned(vs), unsigned(ps)), 0, version),
         /** @param {number} id @param {number} slot */
-        device: (id, slot, a = 0, b = 0, c = 0, lo = 0, hi = 0, ready = 0xffffffff, outReady = 4)=>
-            checked(kernel.device_args(head, unsigned(id), unsigned(slot), scalar(a),
-                scalar(b), scalar(c), unsigned(lo), unsigned(hi), unsigned(ready),
-                unsigned(outReady)), id, slot, true),
+        device(id, slot, a = 0, b = 0, c = 0, lo = 0, hi = 0, ready = 0xffffffff, outReady = 4){
+            for (;;)
+            {
+                const answer = checked(kernel.device_args(head, unsigned(id), unsigned(slot),
+                    scalar(a), scalar(b), scalar(c), unsigned(lo), unsigned(hi), unsigned(ready),
+                    unsigned(outReady)), id, slot, true);
+                if (answer !== FULL || !grow())
+                {
+                    return answer;
+                }
+            }
+        },
         /** @param {number} id @param {number} kind @param {number} pool @param {number} lo */
-        resource: (id, kind, pool, lo, hi = 0, ready = 4)=>
-            checked(kernel.resource(head, unsigned(id), unsigned(kind), unsigned(pool),
-                unsigned(lo), unsigned(hi), unsigned(ready)), id, 0),
+        resource(id, kind, pool, lo, hi = 0, ready = 4){
+            for (;;)
+            {
+                const answer = checked(kernel.resource(head, unsigned(id), unsigned(kind),
+                    unsigned(pool), unsigned(lo), unsigned(hi), unsigned(ready)), id, 0);
+                if (answer !== FULL || !grow())
+                {
+                    return answer;
+                }
+            }
+        },
         /** @param {number} id @param {number} slot @param {number} width
          * @param {number} height @param {number} depth @param {number} levels
          * @param {number} usage @param {number} format @param {number} pool
          * @param {number} options @param {number} baseLo @param {number} baseHi
          * @param {number} capacity @param {number} lo */
-        makeResource: (id, slot, width, height, depth, levels, usage, format, pool, options,
-            baseLo, baseHi, capacity, lo, hi = 0, ready = 4, resident = 0xffffffff)=>
-            checked(kernel.make_resource(head, unsigned(id), unsigned(slot), unsigned(width),
-                unsigned(height), unsigned(depth), unsigned(levels), scalar(usage), scalar(format),
-                unsigned(pool), unsigned(options), unsigned(baseLo), unsigned(baseHi),
-                unsigned(capacity), unsigned(lo), unsigned(hi), unsigned(ready),
-                unsigned(resident)), id, slot),
+        makeResource(id, slot, width, height, depth, levels, usage, format, pool, options, baseLo,
+            baseHi, capacity, lo, hi = 0, ready = 4, resident = 0xffffffff)
+        {
+            for (;;)
+            {
+                const answer = checked(kernel.make_resource(head, unsigned(id), unsigned(slot),
+                    unsigned(width), unsigned(height), unsigned(depth), unsigned(levels),
+                    scalar(usage), scalar(format), unsigned(pool), unsigned(options),
+                    unsigned(baseLo), unsigned(baseHi), unsigned(capacity), unsigned(lo),
+                    unsigned(hi), unsigned(ready), unsigned(resident)), id, slot);
+                if (answer !== FULL || !grow())
+                {
+                    return answer;
+                }
+            }
+        },
         /** @param {number} id @param {number} number @param {number} slot */
         payload: (id, number, slot, a = 0, b = 0, c = 0, lo = 0, hi = 0, ready = 0xffffffff,
             areaLo = 0, areaHi = 0, available = 0xffffffff, resident = 0xffffffff,
@@ -416,6 +481,10 @@ export function createD3DDevices(run, settings){
                 if (records)
                 {
                     run.give(records);
+                }
+                if (tables)
+                {
+                    run.give(tables);
                 }
                 run.give(at);
             }

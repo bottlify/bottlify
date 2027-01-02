@@ -219,7 +219,22 @@ What a record holds is one table for the three versions (`record` in `lib.rs`); 
 before Direct3D 7's is the host's whole.
 
 `play.itest.js` and `play-old.itest.js` hold it to the JavaScript devices' own `runCommands`. 76 runs of the ring's bench, 420
-records each of which 61 are draws, take 10.7 us a run (node 24.24.0, 32 bits, three runs, medians of 40).
+records each of which 61 are draws, take 11.9 us a run, 28 ns a record (node 24.24.0, 32 bits, the median
+of nine processes' medians of 40; 10.9 to 12.0 among them).
+
+### The tables grow
+
+Objects' rows, the pages of shaders and descriptions, and the storages' ranges begin with room for 4,096,
+512 KB and 4,096, inside the arena. `larger(head)` says how many bytes tables of twice that want, of rows
+where under a quarter is free, of pages where that is so or no run is left for the longest shader; 0 where
+neither is short, they are as large as they go (65,536 rows, 2^20 pages), or a queue of receipts is open.
+`grow(head, at, bytes)` lays them out there and answers the place to give back. No number, page or range
+changes, and the arena stays where it is. `device.js` asks for it where a creation answered E_OUTOFMEMORY,
+and makes the call again. A number has 16 bits for its row and 15 for how often the row was had before.
+
+`growth.itest.js`: 20,000 objects with 2,000 shaders, both widths. A creation and a release with 4,000
+objects alive took 4.7 us while the free row was looked for from the first, and take 0.2. State blocks,
+devices, and DirectDraw's own table (`dd_open`) do not grow.
 
 ## Resources and storage
 
