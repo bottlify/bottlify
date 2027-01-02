@@ -1064,6 +1064,19 @@ test('a paused or stopped film sent to its start stays so until it is run', ()=>
     }
 });
 
+test('a film run again after a pause goes on at once, not once it has stood as long', ()=>{
+    const { object, tick } = rendered();
+    call(object, IID_IMEDIA_CONTROL, 'Run');
+    tick(0);
+    tick(100);
+    assert.equal(tick(200)?.bgra?.[0], 2);
+    call(object, IID_IMEDIA_CONTROL, 'Pause');
+    tick(5000);
+    call(object, IID_IMEDIA_CONTROL, 'Run');
+    tick(9000);
+    assert.equal(tick(9100)?.bgra?.[0], 3);
+});
+
 test('a film paused before it is run shows its first picture and no more, and plays on', ()=>{
     const plain = rendered();
     const cued = rendered();
