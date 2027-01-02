@@ -31,6 +31,7 @@
     "cdp:clip": "node tools/gates/shader-clip.mjs",
     "cdp:tess": "node tools/gates/tess-gate.mjs",
     "cdp:gs": "node tools/gates/gs-gate.mjs",
+    "cdp:sm5": "node tools/gates/sm5-gate.mjs",
     "cdp:pull": "node tools/gates/vertex-pull-gate.mjs",
     "cdp:triangle": "node tools/gates/triangle.mjs",
     "cdp:glsl": "node tools/gates/triangle.mjs --glsl --graphics-worker",

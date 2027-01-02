@@ -9,7 +9,7 @@
 //! eight more a bit each of its stencil, cleared to zero first; out, a compute stage writes them.
 use crate::bindings::Groups;
 use crate::blits::{Blits, Level};
-use crate::frame::{Grid, Frame, CLEAR_STENCIL};
+use crate::frame::{Grid, Frame, ALIGNED, CLEAR_STENCIL};
 use crate::making::Pipelines;
 use crate::objects::{Range, Target};
 use crate::said::Said;
@@ -32,8 +32,9 @@ pub struct Depths {
     /// By the format, the bytes of the program's texel, and the bit.
     pipelines: BTreeMap<(u32, u32, u32), Number>,
     layout: Number,
-    /// What reads one, by the format and the bytes, and its layout with a stencil and without.
-    readers: BTreeMap<(u32, u32), Number>,
+    /// What reads one, by the format, the bytes and whether its rows are as far apart as a copy's,
+    /// and its layout with a stencil and without.
+    readers: BTreeMap<(u32, u32, bool), Number>,
     reads: [Number; 2],
     /// The words of the next: how wide the level is, and its texels.
     words: Vec<u8>,
@@ -62,8 +63,9 @@ fn text(format: Format, bytes: u32, bit: u32) -> String {
     }
 }
 
-/// What writes a level's texels as those words.
-fn reading(bytes: u32, stencil: bool) -> String {
+/// What writes a level's texels as those words, a row after another or as far `apart` as a copy
+/// has them: what is past a row's end is nobody's.
+fn reading(bytes: u32, stencil: bool, apart: bool) -> String {
     let (bound, word) = match (bytes, stencil) {
         (8, _) => ("w / 2u", "words[w] = select(bitcast<u32>(depthAt(w / 2u)), stencilAt(w / 2u), \
             (w & 1u) == 1u);"),
@@ -78,9 +80,14 @@ fn reading(bytes: u32, stencil: bool) -> String {
     } else {
         ("", "")
     };
-    format!("@group(0) @binding(0) var depthTexture: texture_depth_2d;\n{texture}{}{at}{}    \
+    let text = format!("@group(0) @binding(0) var depthTexture: texture_depth_2d;\n{texture}{}{at}{}    \
         let bound = {bound};\n    if (bound >= texels) {{ return; }}\n    {word}\n}}",
-        include_str!("helpers/depthRead.wgsl"), include_str!("helpers/depthReadMain.wgsl"))
+        include_str!("helpers/depthRead.wgsl"), include_str!("helpers/depthReadMain.wgsl"));
+    if !apart {
+        return text;
+    }
+    let past = ALIGNED as u32 / bytes - 1;
+    text.replace("size.x", &format!("((size.x + {past}u) & ~{past}u)"))
 }
 
 impl Depths {
@@ -123,7 +130,7 @@ impl Depths {
         (blits, pipelines, groups, frame): (&mut Blits, &mut Pipelines, &mut Groups, &mut Frame),
         said: &mut Said)
     {
-        let (format, bytes) = (image.kept.format, image.kept.bytes);
+        let bytes = image.kept.bytes;
         let [width, height, _] = part.size;
         if [width, height] != [image.side(part.level, 0), image.side(part.level, 1)] {
             said.lose("a part of a depth texture is not updated: Direct3D takes none of one");
@@ -146,6 +153,34 @@ impl Depths {
         let room = size.next_power_of_two();
         let buffer = frame.buffer(room);
         write_buffer(buffer, 0, &self.words);
+        self.draw_words(image, part, (buffer, size), (blits, pipelines, groups, &mut *frame), said);
+        frame.rest(buffer, room);
+    }
+    /// A level of a texture of colours, its texels the words of this one's format.
+    pub fn copy(&mut self, from: (&Image, &Place), to: (&Image, &Part),
+        (blits, pipelines, groups, frame): (&mut Blits, &mut Pipelines, &mut Groups, &mut Frame),
+        said: &mut Said)
+    {
+        let ([width, height, _], bytes) = (to.1.size, to.0.kept.bytes);
+        let row = (width * bytes).next_multiple_of(ALIGNED as u32);
+        let size = 4 + row * height;
+        let room = size.next_power_of_two();
+        let buffer = frame.buffer(room);
+        frame.settle(from.0.serial, said);
+        frame.write_after(buffer, 0, &(row / bytes).to_le_bytes());
+        frame.read_image(from.1, buffer, &Rows { offset: 4, bytes: row, rows: height },
+            [width, height, 1]);
+        self.draw_words(to.0, to.1, (buffer, size), (blits, pipelines, groups, &mut *frame), said);
+        frame.rest(buffer, room);
+    }
+    /// The triangles that write a level out of the words in a buffer, the first of them how many
+    /// texels a row has there.
+    fn draw_words(&mut self, image: &Image, part: &Part, (buffer, size): (Number, u32),
+        (blits, pipelines, groups, frame): (&mut Blits, &mut Pipelines, &mut Groups, &mut Frame),
+        said: &mut Said)
+    {
+        let (format, bytes) = (image.kept.format, image.kept.bytes);
+        let [width, height, _] = part.size;
         if self.layout == NONE {
             self.layout = groups.layout(Words::layout(&[LayoutEntry { binding: 0,
                 visibility: FRAGMENT, kind: Binding::Buffer(BufferBinding::ReadOnly, 0, false) }]),
@@ -176,17 +211,18 @@ impl Depths {
             frame.draw(pipeline, |commands| commands.draw(3, 1, 0, 0));
         }
         frame.close();
-        frame.rest(buffer, room);
     }
-    /// A level of a layer as the program's words, one row after another: the buffer they are in,
-    /// and its room.
-    pub fn read(&mut self, image: &Image, part: &Part,
+    /// A level of a layer as the program's words, one row after another or as far `apart` as a
+    /// copy's: the buffer they are in, its room, and the bytes from a row to the next.
+    pub fn read(&mut self, image: &Image, part: &Part, apart: bool,
         (blits, pipelines, groups, frame): (&mut Blits, &mut Pipelines, &mut Groups, &mut Frame),
-        said: &mut Said) -> (Number, u32)
+        said: &mut Said) -> (Number, u32, u32)
     {
         let (format, bytes) = (image.kept.format, image.kept.bytes);
         let stencil = Format::NAMES[format as usize].ends_with("stencil8");
-        let size = (part.size[0] * part.size[1] * bytes).next_multiple_of(4);
+        let row = part.size[0] * bytes;
+        let row = if apart { row.next_multiple_of(ALIGNED as u32) } else { row };
+        let size = (row * part.size[1]).next_multiple_of(4);
         let room = size.max(16).next_power_of_two();
         frame.settle(image.serial, said);
         let buffer = frame.buffer(room);
@@ -203,8 +239,8 @@ impl Depths {
             self.reads[stencil as usize] = groups.layout(words, &mut frame.numbers);
         }
         let layout = self.reads[stencil as usize];
-        let pipeline = *self.readers.entry((format as u32, bytes)).or_insert_with(|| {
-            let text = reading(bytes, stencil);
+        let pipeline = *self.readers.entry((format as u32, bytes, apart)).or_insert_with(|| {
+            let text = reading(bytes, stencil, apart);
             let module = frame.numbers.make(Kind::Shader, &Words::shader(&text));
             let number = pipelines.ask(Kind::Compute, &Words::compute(&[layout], module), frame);
             frame.numbers.let_go(Kind::Shader, module);
@@ -222,6 +258,6 @@ impl Depths {
         let group = groups.group(words, frame);
         frame.compute(pipeline, &[(group, &[])], 
             Grid::Of([(size / 4).div_ceil(GROUP), 1, 1]));
-        (buffer, room)
+        (buffer, room, row)
     }
 }

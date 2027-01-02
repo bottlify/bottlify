@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms } from '../device-rooms.fixture.js';
 import {
-    D3D10_BIND, D3D10_DRIVER_TYPE, D3D10_SDK_VERSION, E_FAIL, E_INVALIDARG, S_OK,
+    D3D10_BIND, D3D10_DRIVER_TYPE, D3D10_SDK_VERSION, DXGI_FORMAT, E_FAIL, E_INVALIDARG, S_OK,
 } from './constants.js';
 import { D3D10CreateDevice } from './device.js';
 import { SHADER_KIND, SYSTEM_VALUE } from './dxbc.js';
@@ -1300,6 +1300,38 @@ test('a state variable hands out its state objects and backing stores by index',
     assert.deepEqual(rast.GetState(3), { hr: E_FAIL, state: null });
     assert.equal(effect.release(), 0);
     assert.equal(device.release(), 0, 'every reference handed out came back');
+});
+
+test('a pass binds the texture buffer its shader reads as a view of four floats', ()=>{
+    const ps = withChunks(solidPixelShader([1, 1, 1, 1]), [{ name: 'RDEF',
+        bytes: resourceDefinitions({ target: 0xffff0400, flags: 0,
+            bindings: [{ name: 'tb', type: 1, bindPoint: 2 }] }) }]);
+    /** @type {string[]} */
+    const reports = [];
+    const { effect, device } = made({
+        buffers: [{ name: 'tb', size: 48, textureBuffer: true,
+            variables: [{ name: 'g', offset: 0, type: FLOAT }] }],
+        techniques: [{ name: 't', passes: [{ name: 'p',
+            assignments: [{ state: PASS_STATE.PIXEL_SHADER, shader: ps }] }] }],
+    }, reports);
+    const pass = effect.GetTechniqueByIndex(0).GetPassByIndex(0);
+    assert.equal(pass.Apply(0), S_OK);
+    /** @type {{ views?: any[] }} */
+    const slots = {};
+    device.PSGetShaderResources(2, 1, slots);
+    const [view] = /** @type {any[]} */ (slots.views);
+    const desc = descOf(view);
+    assert.deepEqual([desc.Format, desc.ElementOffset, desc.ElementWidth],
+        [DXGI_FORMAT.R32G32B32A32_FLOAT, 0, 3]);
+    view.release();
+    const mask = new Uint8Array(STATE_BLOCK_MASK_SIZE);
+    pass.ComputeStateBlockMask(mask);
+    assert.ok(stateBlockMask.GetSetting(mask, D3D10_DST.PS_SHADER_RESOURCES, 2));
+    assert.deepEqual(reports, []);
+    device.PSSetShaderResources(2, [null]);
+    device.PSSetShader(null);
+    assert.equal(effect.release(), 0);
+    assert.equal(device.release(), 0, 'the view went with the effect');
 });
 
 test('a constant buffer can be one of the program\'s own, which a pass then binds', ()=>{

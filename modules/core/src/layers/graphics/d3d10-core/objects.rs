@@ -207,8 +207,8 @@ impl BufferView {
     /// Whether the shader knows the format. One of words or of structures is read as its program
     /// says, whatever it is.
     pub fn is_read(&self) -> bool {
-        matches!(self.elements[0], 0 | 2..=4 | 6..=8 | 10..=14 | 16..=18 | 24 | 25 | 28 | 30..=32
-            | 34..=39 | 41..=43 | 49..=52 | 54 | 56..=59 | 61..=64 | 87)
+        matches!(self.elements[0], 0 | 2..=4 | 6..=8 | 10..=14 | 16..=18 | 24..=26 | 28 | 30..=32
+            | 34..=39 | 41..=43 | 49..=52 | 54 | 56..=59 | 61..=65 | 67 | 87 | 88)
     }
 }
 

@@ -567,6 +567,36 @@ test('CreateEnvironmentBlock hands out the process\'s block, and Destroy frees i
     assert.deepEqual(errors, [87], 'no pointer is ERROR_INVALID_PARAMETER');
 });
 
+test('userenv tells the user\'s profile folder and the folder of all of them', ()=>{
+    const memory = new Uint8Array(0x1000);
+    const view = new DataView(memory.buffer);
+    /** @type {number[]} */
+    const errors = [];
+    const guest = guestOver(memory);
+    const fns = createUserenvFunctions({ block: ()=>0, free: ()=>1, guest,
+        profile: 'C:\\Users\\player', setLastError: code=>errors.push(code) });
+    for (const letter of /** @type {const} */ (['A', 'W']))
+    {
+        for (const [name, before, folder] of /** @type {[string, number[], string][]} */ ([
+            ['GetUserProfileDirectory', [0x99], 'C:\\Users\\player'],
+            ['GetProfilesDirectory', [], 'C:\\Users']]))
+        {
+            const ask = (/** @type {number} */ out, /** @type {number} */ size)=>
+                /** @type {any} */ (fns)[`${name}${letter}`].handler([...before, out, size]);
+            view.setUint32(8, 1, true);
+            assert.equal(ask(0x100, 8), 0);
+            assert.deepEqual([errors.at(-1), view.getUint32(8, true)], [122, folder.length + 1]);
+            assert.equal(ask(0x100, 8), name === 'GetProfilesDirectory' ? folder.length + 1 : 1);
+            assert.equal(guest[letter].read(0x100), folder);
+            assert.equal(ask(0x100, 0), 0);
+            assert.equal(errors.at(-1), 87, 'no length');
+            assert.equal(ask(0, 8), 0);
+            assert.equal(errors.at(-1), letter === 'A' ? 87 : 122,
+                'no buffer: the wide one is asked so for the length');
+        }
+    }
+});
+
 test('a name finds its variable whatever its case, and the block keeps the first spelling', ()=>{
     const host = fakeHost();
     const fns = createEnvironmentFunctions(host);
