@@ -3632,6 +3632,19 @@ const INTERPOLATION = Object.freeze(/** @type {Record<number, string>} */ ({
 }));
 
 /** The members a primitive's render target array index and viewport index travel as. */
+/** Whether a stage is given a system value. @param {TranslatedShader} shader
+ * @param {number} value @param {number} index */
+function readsSystem(shader, value, index){
+    for (const input of shader.inputs)
+    {
+        if (input.systemValue === value && input.index === index)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /** What one stage may hand the next as it does any value of its own. */
 const HANDED = /** @type {ReadonlySet<number>} */ (new Set([SYSTEM_VALUE.UNDEFINED, SYSTEM_VALUE.CLIP_DISTANCE,
     SYSTEM_VALUE.CULL_DISTANCE, SYSTEM_VALUE.VERTEX_ID, SYSTEM_VALUE.PRIMITIVE_ID,
@@ -3908,8 +3921,7 @@ export function linkProgram(vs, ps, options = {}){
                 }
             }
             // Read by the pixel shader, it is handed on as well.
-            if (!ps.inputs.some(one=>one.systemValue === element.systemValue
-                && one.index === element.index))
+            if (!readsSystem(ps, element.systemValue, element.index))
             {
                 continue;
             }
@@ -3998,7 +4010,7 @@ export function linkProgram(vs, ps, options = {}){
     travelling(culls.map(value=>`select(0.0, 1.0, ${value} >= 0.0)`), 'cullKept',
         '$ == vec4<f32>(0.0)');
     const patch = options.vertexLoad?.primitive;
-    if (patch && ps.inputs.some(one=>one.systemValue === SYSTEM_VALUE.PRIMITIVE_ID))
+    if (patch && readsSystem(ps, SYSTEM_VALUE.PRIMITIVE_ID, 0))
     {
         routes.set('primitive', patch);
     }
