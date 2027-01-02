@@ -239,7 +239,11 @@ fn {name}_store(i: u32, value: u32) {{
     return bufferElement({name}view.x, vec4<u32>({name}_word(w), {name}_word(w + 1u), \
 {name}_word(w + 2u), {name}_word(w + 3u)), (byte % 4u) * 8u);
 }}
-fn {name}_storeElement(index: u32, value: vec4<u32>) {{
+");
+            if let Some(one) = view.packed.and_then(texel) {
+                packed_element(&name, one, view.atomic, &mut self.text);
+            } else {
+                part!(self.text, "fn {name}_storeElement(index: u32, value: vec4<u32>) {{
     if (index >= {name}view.z) {{ return; }}
     let e = storeElement({name}view.x, value);
     let n = storeElementCount({name}view.x);
@@ -250,6 +254,7 @@ fn {name}_storeElement(index: u32, value: vec4<u32>) {{
     if (n > 3u) {{ {name}_put(w + 3u, e.w); }}
 }}
 ");
+            }
         }
         if view.counted {
             self.bind(binding::UAV_COUNTER + view.slot, Kind::Buffer(Buffer::Storage, 0));
@@ -384,6 +389,34 @@ fn {name}_unpack(i: u32) -> vec4<u32> {{
     return {};
 }}
 ", texel.unpack);
+}
+
+/// The store of a buffer's typed view whose format is packed in a word or a part of one.
+fn packed_element(name: &str, texel: &Texel, atomic: bool, text: &mut Text) {
+    let (lanes, bits) = (4 / texel.bytes, texel.bytes * 8);
+    let mask = if lanes == 1 {
+        String::from("0xffffffffu")
+    } else {
+        format!("{}u", (1u32 << bits) - 1)
+    };
+    part!(*text, "fn {name}_storeElement(index: u32, v: vec4<u32>) {{
+    if (index >= {name}view.z) {{ return; }}
+    let i = {name}view.y + index;
+    let w = i / {lanes}u;
+    if (w >= arrayLength(&{name})) {{ return; }}
+    let bits = ({}) & {mask};
+", texel.pack);
+    if lanes > 1 {
+        part!(*text, "    let shift = (i % {lanes}u) * {bits}u;
+    atomicAnd(&{name}[w], ~({mask} << shift));
+    atomicOr(&{name}[w], bits << shift);
+}}
+");
+    } else if atomic {
+        line!(*text, "    atomicStore(&{name}[w], bits);\n}}");
+    } else {
+        line!(*text, "    {name}[w] = bits;\n}}");
+    }
 }
 
 /// The immediate constants as an array called `name`.

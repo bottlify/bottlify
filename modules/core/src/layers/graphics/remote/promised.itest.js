@@ -15,6 +15,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { DXGI_FORMAT, FORMAT_INFO, FORMAT_KIND, S_OK } from '../d3d10/constants.js';
+import { SHADER_KIND } from '../d3d10/dxbc.js';
+import { assemble, dclThreadGroup, dclUavTyped, lu, ret, storeUavTyped, u } from
+    '../d3d10/shader-fixtures.js';
+import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { compileShader4 } from '../d3dcompiler/compile.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
@@ -145,7 +149,7 @@ async function bench(features, eleven){
         device.CheckFormatSupport(format, held);
         return held.support ?? 0;
     };
-    return { device, context, make, texture, pixel, ready, tried, supportOf, broken };
+    return { gpu, device, context, make, texture, pixel, ready, tried, supportOf, broken };
 }
 
 /** How a shader reads each shape of texture, whole numbers and the others.
@@ -344,3 +348,41 @@ for (const [gpu, features] of GPUS)
         });
     }
 }
+
+test('a store through a typed view of a buffer is made in the format the view is of', async()=>{
+    const on = await bench([], true);
+    const { context, make, gpu } = on;
+    const kinds = { UINT: RETURN_TYPE.UINT, SINT: RETURN_TYPE.SINT, UNORM: RETURN_TYPE.UNORM,
+        SNORM: RETURN_TYPE.SNORM, FLOAT: RETURN_TYPE.FLOAT };
+    /** @type {Record<string, number>} */
+    const ways = {};
+    for (const [name, Format] of Object.entries(DXGI_FORMAT))
+    {
+        const [, channels, kind] = /^((?:[RGBA]\d+)+)_(UINT|SINT|UNORM|SNORM|FLOAT)$/.exec(name)
+            ?? [];
+        if (!kind || /^(R1_|B|A8)/.test(name))
+        {
+            continue;
+        }
+        const bits = [...channels.matchAll(/\d+/g)].reduce((sum, [one])=>sum + Number(one), 0);
+        await on.tried(name, ()=>{
+            const buffer = make('CreateBuffer', { ByteWidth: 96, Usage: 0, BindFlags: 0x80,
+                CPUAccessFlags: 0, MiscFlags: 0, StructureByteStride: 0 }, null);
+            const view = make('CreateUnorderedAccessView', buffer, { Format, ViewDimension: 1,
+                FirstElement: 1, NumElements: 4, Flags: 0 });
+            context.CSSetShader(make('CreateComputeShader', assemble({ kind: SHADER_KIND.COMPUTE,
+                major: 5, instructions: [dclUavTyped(0, RESOURCE_DIMENSION.BUFFER,
+                    kinds[/** @type {keyof typeof kinds} */ (kind)]), dclThreadGroup(1, 1, 1),
+                storeUavTyped(u(0), lu(1, 1, 1, 1), lu(1, 2, 3, 4)), ret()] })));
+            context.CSSetUnorderedAccessViews(0, [view], [-1]);
+            context.Dispatch(1, 1, 1);
+        }, false);
+        const { code } = gpu.of('createShaderModule').at(-1).descriptor;
+        const way = /storeElement\(format/.test(code) ? 'whole' : /atomicOr/.test(code) ? 'part'
+            : 'packed';
+        assert.equal(way, bits < 32 ? 'part' : way === 'part' ? 'of whole words' : way, name);
+        ways[way] = (ways[way] ?? 0) + 1;
+    }
+    assert.deepEqual(on.broken, []);
+    assert.deepEqual(ways, { whole: 24, packed: 5, part: 13 });
+});

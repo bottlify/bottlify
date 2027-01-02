@@ -77,8 +77,8 @@ const TEXELS: &[Texel] = &[
     Texel {
         format: "rgb10a2unorm",
         bytes: 4,
-        pack: "dot(vec4<u32>(round(clamp(select(bitcast<vec4<f32>>(v), vec4<f32>(0.0), \
-            bitcast<vec4<f32>>(v) != bitcast<vec4<f32>>(v)), vec4<f32>(0.0), vec4<f32>(1.0)) * \
+        pack: "dot(vec4<u32>(round(clamp(select(vec4<f32>(0.0), bitcast<vec4<f32>>(v), \
+            bitcast<vec4<f32>>(v) == bitcast<vec4<f32>>(v)), vec4<f32>(0.0), vec4<f32>(1.0)) * \
             vec4<f32>(1023.0, 1023.0, 1023.0, 3.0))), vec4<u32>(1u, 1024u, 1048576u, \
             1073741824u))",
         unpack: "bitcast<vec4<u32>>(vec4<f32>(fma(vec3<f32>(f32(extractBits(b, 0u, 10u)), \
@@ -113,7 +113,8 @@ const TEXELS: &[Texel] = &[
     Texel {
         format: "rg16snorm",
         bytes: 4,
-        pack: "pack2x16snorm(bitcast<vec4<f32>>(v).xy)",
+        pack: "pack2x16snorm(select(vec4<f32>(0.0), bitcast<vec4<f32>>(v), bitcast<vec4<f32>>(v) \
+            == bitcast<vec4<f32>>(v)).xy)",
         unpack: "vec4<u32>(bitcast<vec2<u32>>(max(fma(vec2<f32>(f32(extractBits(bitcast<i32>(b), \
             0u, 16u)), f32(extractBits(bitcast<i32>(b), 16u, 16u))), \
             vec2<f32>(0.000030517578125), vec2<f32>(f32(extractBits(bitcast<i32>(b), 0u, \
@@ -150,7 +151,8 @@ const TEXELS: &[Texel] = &[
     Texel {
         format: "r16snorm",
         bytes: 2,
-        pack: "(pack2x16snorm(vec2<f32>(bitcast<vec4<f32>>(v).x, 0.0)) & 0xffffu)",
+        pack: "(pack2x16snorm(vec2<f32>(select(vec4<f32>(0.0), bitcast<vec4<f32>>(v), \
+            bitcast<vec4<f32>>(v) == bitcast<vec4<f32>>(v)).x, 0.0)) & 0xffffu)",
         unpack: "vec4<u32>(bitcast<u32>(max(fma(f32(extractBits(bitcast<i32>(b), 0u, 16u)), \
             0.000030517578125, f32(extractBits(bitcast<i32>(b), 0u, 16u)) * \
             9.31350996324909e-10), -1.0)), 0u, 0u, 0x3f800000u)",
@@ -179,7 +181,8 @@ const TEXELS: &[Texel] = &[
     Texel {
         format: "rg8snorm",
         bytes: 2,
-        pack: "(pack4x8snorm(vec4<f32>(bitcast<vec4<f32>>(v).xy, 0.0, 0.0)) & 0xffffu)",
+        pack: "(pack4x8snorm(vec4<f32>(select(vec4<f32>(0.0), bitcast<vec4<f32>>(v), \
+            bitcast<vec4<f32>>(v) == bitcast<vec4<f32>>(v)).xy, 0.0, 0.0)) & 0xffffu)",
         unpack: "vec4<u32>(bitcast<vec2<u32>>(max(fma(vec2<f32>(f32(extractBits(bitcast<i32>(b), \
             0u, 8u)), f32(extractBits(bitcast<i32>(b), 8u, 8u))), \
             vec2<f32>(0.007874011993408203), vec2<f32>(f32(extractBits(bitcast<i32>(b), 0u, \
@@ -210,7 +213,8 @@ const TEXELS: &[Texel] = &[
     Texel {
         format: "r8snorm",
         bytes: 1,
-        pack: "(pack4x8snorm(vec4<f32>(bitcast<vec4<f32>>(v).x, 0.0, 0.0, 0.0)) & 0xffu)",
+        pack: "(pack4x8snorm(vec4<f32>(select(vec4<f32>(0.0), bitcast<vec4<f32>>(v), \
+            bitcast<vec4<f32>>(v) == bitcast<vec4<f32>>(v)).x, 0.0, 0.0, 0.0)) & 0xffu)",
         unpack: "vec4<u32>(bitcast<u32>(max(fma(f32(extractBits(bitcast<i32>(b), 0u, 8u)), \
             0.007874011993408203, f32(extractBits(bitcast<i32>(b), 0u, 8u)) * \
             3.75462327895093e-9), -1.0)), 0u, 0u, 0x3f800000u)",
