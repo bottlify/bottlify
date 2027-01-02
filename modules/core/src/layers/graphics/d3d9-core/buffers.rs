@@ -80,6 +80,9 @@ pub struct Buffer {
     read_in: u32,
     read: [usize; 2],
     reads: [usize; 2],
+    // Where the run in hand has moved it, and which run that was.
+    moved: usize,
+    moved_in: u32,
 }
 static mut CHANGED_END: usize = 0;
 /// Bytes brought for a mirror put over it from the first that differs to the last: where the first
@@ -226,6 +229,8 @@ impl ReadSet {
 
 pub struct Resources {
     entries: [Buffer; SLOTS + 1],
+    /// Which run of records this is.
+    run: u32,
     locks: usize,
     base: usize,
     high: usize,
@@ -480,6 +485,19 @@ impl Resources {
         }
         Ok(())
     }
+    /// What a run moves is moved for that run alone until it is found sound.
+    pub fn begin_run(&mut self) {
+        self.run = self.run.wrapping_add(1).max(1);
+    }
+    pub fn moving(&mut self, owner: usize, slot: usize) {
+        let b = &mut self.entries[owner];
+        b.moved = slot;
+        b.moved_in = self.run;
+    }
+    pub fn moved(&self, owner: usize) -> Option<usize> {
+        let b = &self.entries[owner];
+        (b.moved_in == self.run).then_some(b.moved)
+    }
     // Answers the storage left.
     pub fn activate(&mut self, owner: usize, slot: usize) -> usize {
         core::mem::replace(&mut self.entries[owner].active, slot)
@@ -653,7 +671,10 @@ pub static mut BUFFERS: Resources = Resources {
         read_in: 0,
         read: [0; 2],
         reads: [0; 2],
+        moved: 0,
+        moved_in: 0,
     }; SLOTS + 1],
+    run: 0,
     locks: 0,
     base: 0,
     high: 0,
