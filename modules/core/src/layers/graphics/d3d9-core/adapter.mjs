@@ -1638,7 +1638,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const info =
                 program ? (pixelModule?.textured ? pixelModule : null) : pixelModule.mixed ??= {
                     reads: pixelModule.reads, salt: 1 << 21,
-                    signature: 'mixed/' + pixelModule.signature,
+                    signature: 'mixed/' + pixelModule.signature, asBound: pixelModule.asBound,
                     explicit: pixelModule.explicit };
             sampled = images.binding(info, state, at,
                 program ? vertex.bind : groupLayout, pixel.bind, vtf);
@@ -2188,6 +2188,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const reads = meta.slice(8, 8 + meta[1]), explicit = meta[41];
         which.modules.set(id, { shared, explicit, locations: meta[40], program, reads,
             legacy: Boolean(varies) && old, textured: meta[1] > 0,
+            asBound: which === pixel && (tokens[0] >>> 8 & 255) === 1,
             signature: reads.join(',') + '/' + explicit, tokens: varies ? kept : null,
             variants: varies ? new Map() : null });
     }

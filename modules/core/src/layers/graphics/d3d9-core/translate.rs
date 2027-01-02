@@ -1763,7 +1763,10 @@ fn translate(
     for &slot in &info.sampler_list[..info.samples] {
         let kind = info.style[slot] >> 24;
         if kind != 0 {
-            if !matches!((info.sampler[slot], kind), (2, 4) | (4, 2)) {
+            // A program of version 1 names no kind: it reads what is bound.
+            if !(matches!((info.sampler[slot], kind), (2, 4) | (4, 2))
+                || v.major == 1 && kind == 3)
+            {
                 return Err(Error::Layout);
             }
             info.sampler[slot] = kind;

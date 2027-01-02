@@ -133,14 +133,17 @@ export async function run(reference, controls, point){
         }
         return new Uint8Array(pixels.buffer);
     }
-    const plan = modes.map((mode, i)=>({ kind: 'wine', uv: dir, filter: 2, mode: i+1 }));
+    // Each as the fixed function reads it, and as a program of version 1 does.
+    const plan = [false, true].flatMap(one=>modes.map(
+        (mode, i)=>({ kind: 'wine', uv: dir, filter: 2, mode: i+1, one })));
+    const judged = plan.length;
     if (controls)
     {
         for (const kind of ['wine', 'labels', 'solid'])
         {
             for (const filter of [1, 2])
             {
-                for (const uv of directions)plan.push({ kind, uv, filter, mode: 3 });
+                for (const uv of directions)plan.push({ kind, uv, filter, mode: 3, one: false });
             }
         }
     }
@@ -148,19 +151,23 @@ export async function run(reference, controls, point){
     {
         const /** @type {any} */ out = {}, /** @type {any} */ decl = {},
             /** @type {any} */ back = {}, /** @type {any} */ dest = {},
-            /** @type {any} */ surface = {}, /** @type {any} */ cube = {};
+            /** @type {any} */ surface = {}, /** @type {any} */ cube = {},
+            /** @type {any} */ program = {};
         ok(build.CreateDevice({ ...config }, out, 0x40));
         const d = out.device;
         ok(d.GetRenderTarget(0, back));
         ok(d.CreateVertexDeclaration(elements, decl));
         ok(d.SetVertexDeclaration(decl.declaration));
+        // ps_1_1: tex t0; mov r0, t0
+        ok(d.CreatePixelShader(Uint32Array.of(
+            0xffff0101, 0x42, 0xb00f0000, 1, 0x800f0000, 0xb0e40000, 0xffff), program));
         ok(d.CreateOffscreenPlainSurface(W, W, 21, 2, surface));
         ok(d.CreateCubeTexture(W, 1, 0, 21, 0, cube));
         ok(d.CreateOffscreenPlainSurface(640, 480, 21, 2, dest));
         let current = null, currentFilter = 0;
         for (const row of plan)
         {
-            const { kind, uv, filter, mode } = row;
+            const { kind, uv, filter, mode, one } = row;
             if (current!==kind)
             {
                 if (current!==null)
@@ -206,6 +213,7 @@ export async function run(reference, controls, point){
                     Float32Array.from(
                         [[-1, -1], [-1, 1], [1, -1], [1, 1]].flatMap(([x, y])=>[x, y, 0, ...uv]))
                         .buffer);
+            ok(d.SetPixelShader(one ? program.shader : null));
             ok(d.BeginScene());
             ok(d.DrawPrimitiveUP(5, 2, quad, 24));
             ok(d.EndScene());
@@ -217,7 +225,7 @@ export async function run(reference, controls, point){
             ok(dest.surface.UnlockRect());
             const rgb = hex((r<<16)+(g<<8)+b);
             const different =
-                results.filter(a=>a.path===path).length<5?Number(r>1||g>1||b<254):null;
+                results.filter(a=>a.path===path).length<judged?Number(r>1||g>1||b<254):null;
             results.push({ path, ...row, rgb, different });
             ok(await d.Present(true));
             ok(d.Clear(0, null, 1, 0, 0, 0));
