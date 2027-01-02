@@ -168,6 +168,13 @@ const PEAK_SHARE = 1 / 8;
 const SWEEP_MS = 1000;
 
 /**
+ * Free pages zeroed ahead at a time, a quarter of a millisecond, and after each sweep at the most:
+ * 64 MiB, the 11 ms a VirtualAlloc of as many held a program.
+ */
+const ZEROED_PART = 32;
+const ZEROED_MOST = 1024;
+
+/**
  * The scratches of a process joined to the run's cache (`options.cache`: the
  * reader it reads through and the `own` that names its owners) rather than
  * opening one: held under names of its own, as the run's are (`scratch` of
@@ -593,7 +600,7 @@ export async function openRunCache(opened = {}){
             served: served.size, asked: { lingered: { ...asked.lingered },
                 byKind: Object.fromEntries(Object.entries(asked.byKind)
                     .map(([kind, one])=>[kind, { ...one }])) }, diskLost, storeLost,
-            persistent, saves: { ...saves },
+            persistent, saves: { ...saves }, zeroedAhead,
             // Whose bodies lie where the program's frames belong, by its address, and what keeps
             // them there. cold: a report asks
             onHomes: keeper.onHomes().map(one=>({ ...one,
@@ -659,11 +666,22 @@ export async function openRunCache(opened = {}){
         saving.begin();
     };
     const sweep = inParts(()=>keeper.sweepPart());
+    let toZero = 0;
+    let zeroedAhead = 0;
+    /** The pages a program gave back zeroed here, so it waits for no zeros where it asks again. */
+    const zeroing = inParts(()=>{
+        const done = pages?.zeroAhead(ZEROED_PART) ?? 0;
+        toZero -= done;
+        zeroedAhead += done;
+        return done === ZEROED_PART && toZero > 0;
+    });
     const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
         peak.sweep();
         everGiven?.sweep();
         sweep.begin();
+        toZero = ZEROED_MOST;
+        pages && zeroing.begin();
     }, sweepMs);
     // A run's timer is not what keeps a host's process alive.
     /** @type {any} */ (sweeping)?.unref?.();
@@ -838,6 +856,7 @@ export async function openRunCache(opened = {}){
             clearTimeout(later);
             saving.stop();
             sweep.stop();
+            zeroing.stop();
             runRooms?.rooms.releaseAll();
             runRooms?.owner.close();
             runRooms = null;
