@@ -19,8 +19,6 @@
   "modules/core/src/layers/graphics/d3d9/sequence.test.js",
   "modules/core/src/layers/graphics/d3d9/upload-rooms.test.js",
   "modules/core/src/layers/graphics/d3d9/wideformats.test.js",
-  "modules/core/src/layers/graphics/d3dcompiler/gate4.test.js",
-  "modules/core/src/layers/graphics/d3dcompiler/geometry4.test.js",
   "modules/core/src/layers/graphics/internal/grown-rooms.test.js",
   "modules/core/src/layers/graphics/no-room.test.js",
   "modules/core/src/layers/graphics/opengl/blocks-let-go.test.js",
@@ -97,16 +95,7 @@
   "modules/core/src/layers/graphics/webgpu/internal/carries.itest.js",
   "modules/core/src/layers/graphics/webgpu/internal/lent-devices.itest.js",
   "modules/core/src/layers/graphics/webgpu/lost-answers.test.js",
-  "modules/core/src/layers/win32/d3dx9/compileshader.test.js",
-  "modules/core/src/layers/win32/d3dx9/hlsl-backend.test.js",
-  "modules/core/src/layers/win32/d3dx9/hlsl-fuzz.test.js",
-  "modules/core/src/layers/win32/d3dx9/hlsl-gate.test.js",
-  "modules/core/src/uploads-apart.itest.js",
-  "tools/gates/gl-lighting-gate.mjs",
-  "tools/gates/shader-gate.mjs",
-  "tools/gates/spirv-gate.mjs",
-  "tools/gates/tess-gate.mjs",
-  "tools/gates/vertex-pull-gate.mjs"
+  "modules/core/src/uploads-apart.itest.js"
  ],
  "beside": [
   "modules/core/scripts/build-opengl-live.test.js",
@@ -360,12 +349,7 @@
   "modules/core/src/layers/graphics/seam/ring-contract.itest.js",
   "modules/core/src/layers/graphics/seam/seam.test.js",
   "modules/core/src/layers/graphics/seam/shadow.test.js",
-  "tools/bench/gl-core-stand.test.js",
-  "tools/gates/d3dx-copy-gate.mjs",
-  "tools/gates/d3dx-copy-gate.test.js",
-  "tools/gates/gl-stages-gate.mjs",
-  "tools/gates/gl-texel-gate.mjs",
-  "tools/gates/kept-textures-gate.mjs"
+  "tools/bench/gl-core-stand.test.js"
  ],
  "harness": [
   "modules/core/scripts/import-ahead.test.js",

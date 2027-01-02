@@ -41,6 +41,7 @@ import { createFonts } from './font.js';
 import { createSprites } from './sprite.js';
 import { createLines } from './line.js';
 import { createRenderToSurface } from './render-to-surface.js';
+import { createRenderToEnvMap } from './render-to-env-map.js';
 import { createEffects } from './effect.js';
 import { createTextureLoader } from './texture.js';
 import { createTextureTools } from './texture-tools.js';
@@ -49,6 +50,8 @@ import { guestEntry } from '../msvcrt/guest-code.js';
 import { createComObject } from '../ole32/objects.js';
 import { createConstantTableObjects } from './constants.js';
 import { createShaderSemantics } from './semantics.js';
+import { createSphericalHarmonics } from './sh.js';
+import { createMatrixStacks } from './matrix-stack.js';
 import { createMeshFunctions } from './mesh.js';
 import { createMeshObjects } from './mesh-object.js';
 import { createShapes } from './shapes.js';
@@ -164,6 +167,10 @@ const IN_GUEST = [[inGuest, COMPILED], [matrix, MATRIX], [vector, VECTOR],
  *     => any} [drive]
  *           Steps that call the guest, run by the bridge in the slice the call came in
  *           (`bridge.drive`); what a handler returns in place of a promise.
+ * @property {import('../msvcrt/float.js').FloatHost} [fpu]
+ *           Where a method answering a FLOAT leaves it.
+ * @property {(name: string, args: number[]) => number} [gdi]
+ *           A function of gdi32's, called: a font's device context and text metrics.
  * @property {() => any} [currentThread]
  *           Whose call is in flight: a call into the guest made after an await names it.
  * @property {(name: string) => { run: (job: (thread: any) => Promise<void>) => void }}
@@ -211,7 +218,11 @@ export function createD3dxFunctions(host, options = {}){
     const sprites = createSprites(host);
     const fonts = createFonts(host, sprites);
     const polylines = createLines(host);
+    const textureTools = createTextureTools(host, textures);
     const renderTargets = createRenderToSurface(host, textures);
+    const environments = createRenderToEnvMap(host, { loadSurface: textures.loadSurface,
+        checkCube: textureTools.D3DXCheckCubeTextureRequirements.handler,
+        filterTexture: textureTools.D3DXFilterTexture.handler });
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const buffer = {
         id: IID_ID3DXBUFFER,
@@ -301,18 +312,10 @@ export function createD3dxFunctions(host, options = {}){
     const createFont = (args, isWide)=>{
         const [device, height, width, weight, mips, italic, charSet, precision, quality, pitch,
             face, out] = args;
-        if ((out >>> 0) !== 0)
-        {
-            guest.setPtr(out, 0);
-        }
-        if ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.vtables)
-        {
-            return D3DERR_INVALIDCALL;
-        }
-        return fonts.create(device, { height: height | 0, width: width >>> 0,
+        return fonts.create(device, ()=>({ height: height | 0, width: width >>> 0,
             weight: weight >>> 0, mipLevels: mips >>> 0, italic: italic ? 1 : 0,
             charSet: charSet & 0xff, outputPrecision: precision & 0xff, quality: quality & 0xff,
-            pitchAndFamily: pitch & 0xff, faceName: faceNameAt(face, isWide) }, out);
+            pitchAndFamily: pitch & 0xff, faceName: faceNameAt(face, isWide) }), out);
     };
 
     /**
@@ -320,14 +323,15 @@ export function createD3dxFunctions(host, options = {}){
      *
      * @param {number[]} args @param {boolean} isWide
      */
-    const createFontIndirect = ([device, desc, out], isWide)=>{
-        if ((desc >>> 0) === 0)
+    const createFontIndirect = ([device, described, out], isWide)=>{
+        const desc = wholeAddress(described);
+        if (desc === 0)
         {
             return D3DERR_INVALIDCALL;
         }
         return createFont([device, guest.i32(desc), guest.u32(desc + 4), guest.u32(desc + 8),
             guest.u32(desc + 12), guest.u32(desc + 16), guest.u8(desc + 20), guest.u8(desc + 21),
-            guest.u8(desc + 22), guest.u8(desc + 23), (desc >>> 0) + 24, out], isWide);
+            guest.u8(desc + 22), guest.u8(desc + 23), desc + 24, out], isWide);
     };
 
     /** A face name, at most 31 characters. @param {number} at @param {boolean} isWide */
@@ -736,9 +740,21 @@ export function createD3dxFunctions(host, options = {}){
         return assembleWork(api, source(include), macrosAt(defines), shaderOut, errorsOut);
     };
 
+    const maths = Object.fromEntries(IN_GUEST.flatMap(([source, compiled])=>
+        Object.keys(compiled).map(name=>[name, guestEntry(source[name], compiled[name], host)])));
+    const matrixStacks = createMatrixStacks(host, (name, args)=>maths[name].handler(args));
+
     return {
-        ...Object.fromEntries(IN_GUEST.flatMap(([source, compiled])=>Object.keys(compiled)
-            .map(name=>[name, guestEntry(source[name], compiled[name], host)]))),
+        ...maths,
+
+        /** See sh.js. */
+        ...createSphericalHarmonics(host),
+
+        /** See matrix-stack.js. */
+        D3DXCreateMatrixStack: {
+            sig: 'HRESULT D3DXCreateMatrixStack(DWORD Flags, LPD3DXMATRIXSTACK *ppStack)',
+            handler: matrixStacks.create,
+        },
 
         ...constantTables.exports,
 
@@ -758,7 +774,7 @@ export function createD3dxFunctions(host, options = {}){
         ...createDeclarationFunctions(host),
 
         /** See texture-tools.js. */
-        ...createTextureTools(host),
+        ...textureTools,
 
         /** See save-texture.js. */
         ...createTextureSaver(host, { giveBuffer, publishBuffer }),
@@ -786,26 +802,10 @@ export function createD3dxFunctions(host, options = {}){
         /** See texture.js. */
         ...textures.exports,
 
+        /** See sprite.js. */
         D3DXCreateSprite: {
             sig: 'HRESULT D3DXCreateSprite(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE *ppSprite)',
-            /** @param {number[]} args */
-            handler: ([device, out])=>{
-                if (wholeAddress(out) !== 0)
-                {
-                    guest.setPtr(out, 0);
-                }
-                if (wholeAddress(device) === 0 || wholeAddress(out) === 0 || !host.vtables)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                const { pointer } = sprites.create(device);
-                if (pointer === 0)
-                {
-                    return E_OUTOFMEMORY;
-                }
-                guest.setPtr(out, pointer);
-                return 0;
-            },
+            handler: sprites.create,
         },
 
         /** See line.js. */
@@ -821,6 +821,13 @@ export function createD3dxFunctions(host, options = {}){
                 + 'BOOL DepthStencil, D3DFORMAT DepthStencilFormat, '
                 + 'LPD3DXRENDERTOSURFACE *ppRenderToSurface)',
             handler: renderTargets.create,
+        },
+        /** See render-to-env-map.js. */
+        D3DXCreateRenderToEnvMap: {
+            sig: 'HRESULT D3DXCreateRenderToEnvMap(LPDIRECT3DDEVICE9 pDevice, UINT Size, '
+                + 'UINT MipLevels, D3DFORMAT Format, BOOL DepthStencil, '
+                + 'D3DFORMAT DepthStencilFormat, LPD3DXRENDERTOENVMAP *ppRenderToEnvMap)',
+            handler: environments.create,
         },
 
         D3DXCreateFontA: { sig: 'HRESULT D3DXCreateFontA(LPDIRECT3DDEVICE9 pDevice, INT Height, '

@@ -18,19 +18,12 @@
  */
 
 import { assemble, execute } from '../../modules/core/src/layers/win32/d3dx9/d3d9-machine.fixture.js';
-import { parseShader } from '../../modules/core/src/layers/graphics/d3d9/shader.js';
-import { translateShader } from '../../modules/core/src/layers/graphics/d3d9/wgsl.js';
 import {
-    D3DFMT, FORMAT_INFO, sampledOnes,
+    D3DFMT, FORMAT_INFO,
 } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { fromHalf, toHalf } from '../../modules/core/src/system/floats.js';
-import {
-    D3DTADDRESS, D3DTEXF, D3DTSS,
-} from '../../modules/core/src/layers/graphics/d3d8/constants.js';
-import { samplerDescriptorOf }
-    from '../../modules/core/src/layers/graphics/d3d8/render.js';
-import { addressVariantOf, lodBiasOf }
-    from '../../modules/core/src/layers/graphics/d3d8/sampling.js';
+import { D3DTADDRESS, D3DTEXF } from '../../modules/core/src/layers/graphics/d3d8/constants.js';
+import { D3DSAMP } from '../../modules/core/src/layers/graphics/d3d9/samplerstates.js';
 
 /** @param {number} seed */
 export function generator(seed){
@@ -54,32 +47,28 @@ const between = (next, low, high)=>Math.fround(low + next() * (high - low));
 export const SAMPLER_BYTES = [[64, 128, 192, 255], [255, 32, 96, 160], [16, 240, 128, 8],
     [200, 100, 50, 25]];
 
-/**
- * The format each sampler's texture may be: four channels of bytes, or a wide
- * format of one or two channels, kept as the engine keeps it (r16float,
- * rg16float), whose missing channels the translation fills with one
- * (`sampledOnes`) and the machine reads as one.
- */
-const SAMPLER_FORMATS = [null, D3DFMT.R16F, D3DFMT.G16R16F];
-/** @type {Record<number, string>} */
-const KEPT_AS = { 1: 'r16float', 2: 'rg16float' };
+/** The format each sampler's texture may be: four channels of bytes, or a wide one of one or two
+ * channels, whose missing ones Direct3D reads as one. */
+const SAMPLER_FORMATS = [D3DFMT.A8R8G8B8, D3DFMT.R16F, D3DFMT.G16R16F];
 
 /**
  * @typedef {Object} SamplerTexel
- * @property {string} format     The WebGPU format of the 1x1 texture.
- * @property {number[]} bytes    Its one texel as uploaded.
- * @property {number[]} values   What Direct3D samples from it, the filled channels one.
- * @property {number} ones       The channels the read fills (`sampledOnes`).
- * @property {number} [size]     A sampling profile's: the texture's width and height.
- * @property {number[][]} [levels]  A sampling profile's: each level's one colour, as bytes.
- * @property {number[]} [image]  An address profile's: its one level, texel by texel, as bytes.
+ * @property {number} format     D3DFMT of the texture.
+ * @property {number} size       Its width and height.
+ * @property {number[][]} levels  Each level's texels, as the program writes them.
+ * @property {'2d' | 'cube' | 'volume'} [dimension]  Flat where none is given; a cube's faces,
+ *     one colour each, and a volume's layers are its `levels` of one.
+ * @property {[number, number][]} states  What its sampler is set to: D3DSAMP and the value.
+ * @property {number[]} [values]  What Direct3D reads of a texture of one colour.
+ * @property {number[][]} [colours]  A 'lod' profile's: each level's one colour.
+ * @property {number} [lodBias]
+ * @property {number[]} [image]  An address profile's: its one level, texel by texel, red first.
  * @property {number[]} [modes]  An address profile's: D3DTADDRESS of u and v.
  * @property {number} [border]   An address profile's: D3DSAMP_BORDERCOLOR, a D3DCOLOR.
- * @property {any} [sampler]     A sampling profile's: the GPU sampler the engine makes for
- *     the sampler's state (`samplerDescriptorOf`); absent, linear and repeating.
- * @property {import('../../modules/core/src/layers/graphics/d3d9/wgsl.js').SamplerVariant}
- *     [variant]  What the state asks of the reads beyond that sampler.
  */
+
+/** Red, green, blue and alpha as D3DFMT_A8R8G8B8 lays them. @param {number[]} bytes */
+const argb = bytes=>bytes.map((_, at)=>bytes[(at & ~3) + [2, 1, 0, 3][at & 3]]);
 
 /**
  * Each sampler's texture for a case, by sampler number. Drawn from a generator
@@ -93,18 +82,14 @@ export function samplerTexels(seed){
     return Array.from({ length: SAMPLER_BYTES.length }, (_, sampler)=>{
         const bytes = SAMPLER_BYTES[sampler];
         const format = pick(next, SAMPLER_FORMATS);
-        const channels = format === null ? 4 : FORMAT_INFO[format].wide?.channels ?? 4;
-        if (format === null || channels === 4)
-        {
-            return { format: 'rgba8unorm', bytes, values: bytes.map(byte=>Math.fround(byte / 255)),
-                ones: 0 };
-        }
+        const channels = FORMAT_INFO[format].wide?.channels ?? 4;
         const halves = bytes.slice(0, channels).map(byte=>toHalf(byte / 255));
         return {
-            format: KEPT_AS[channels],
-            bytes: [...new Uint8Array(Uint16Array.from(halves).buffer)],
-            values: [0, 1, 2, 3].map(at=>(at < channels ? fromHalf(halves[at]) : 1)),
-            ones: sampledOnes(format),
+            format, size: 1, states: [],
+            levels: [channels === 4 ? argb(bytes)
+                : [...new Uint8Array(Uint16Array.from(halves).buffer)]],
+            values: channels === 4 ? bytes.map(byte=>Math.fround(byte / 255))
+                : [0, 1, 2, 3].map(at=>(at < channels ? fromHalf(halves[at]) : 1)),
         };
     });
 }
@@ -122,8 +107,12 @@ const ADDRESS_MODES = [D3DTADDRESS.WRAP, D3DTADDRESS.MIRROR, D3DTADDRESS.CLAMP,
     D3DTADDRESS.BORDER, D3DTADDRESS.BORDER, D3DTADDRESS.MIRRORONCE, D3DTADDRESS.MIRRORONCE];
 /** An address profile's textures: four texels by four. */
 const ADDRESS_SIZE = 4;
+/** A volume of as many layers, and how near two axes of a direction may be and a cube be compared. */
+const FACES = 6;
+const AXIS_MARGIN = 0.02;
 /** How near a texel's edge, in texels, a point read may come and be compared. */
 const TEXEL_MARGIN = 0.02;
+const FAR = 1000;
 
 /**
  * Each sampler's texture and state for a profile that samples under a state
@@ -145,30 +134,64 @@ export function samplingTexels(seed, kind){
                 (__, at)=>(37 * at + 61 * sampler + 11) & 0xff);
             const modes = [pick(next, ADDRESS_MODES), pick(next, ADDRESS_MODES)];
             const border = Math.floor(next() * 0x100000000) >>> 0;
-            /** @type {Map<number, number>} */
-            const states = new Map([[D3DTSS.MAGFILTER, D3DTEXF.POINT],
-                [D3DTSS.MINFILTER, D3DTEXF.POINT], [D3DTSS.MIPFILTER, D3DTEXF.NONE],
-                [D3DTSS.ADDRESSU, modes[0]], [D3DTSS.ADDRESSV, modes[1]],
-                [D3DTSS.BORDERCOLOR, border]]);
             return {
-                format: 'rgba8unorm', bytes: image.slice(0, 4), values: [], ones: 0,
-                size: ADDRESS_SIZE, image, modes, border, sampler: samplerDescriptorOf(states),
-                variant: addressVariantOf(state=>states.get(state) ?? 0, '2d'),
+                format: D3DFMT.A8R8G8B8, size: ADDRESS_SIZE, levels: [argb(image)], image, modes,
+                border, states: [[D3DSAMP.MAGFILTER, D3DTEXF.POINT],
+                    [D3DSAMP.MINFILTER, D3DTEXF.POINT], [D3DSAMP.MIPFILTER, D3DTEXF.NONE],
+                    [D3DSAMP.ADDRESSU, modes[0]], [D3DSAMP.ADDRESSV, modes[1]],
+                    [D3DSAMP.BORDERCOLOR, border]],
             };
         });
     }
     return Array.from({ length: SAMPLER_BYTES.length }, (_, sampler)=>{
-        const levels = [0, 1, 2].map(level=>LEVEL_BYTES[(level + sampler) % LEVEL_BYTES.length]);
-        const lodBias = kind === 'lod' ? pick(next, LOD_BIASES) : 0;
-        const states = new Map([[D3DTSS.MAGFILTER, D3DTEXF.LINEAR],
-            [D3DTSS.MINFILTER, D3DTEXF.LINEAR], [D3DTSS.MIPFILTER, D3DTEXF.POINT],
-            [D3DTSS.MIPMAPLODBIAS, new Uint32Array(Float32Array.of(lodBias).buffer)[0]]]);
+        const colours = [0, 1, 2]
+            .map(level=>LEVEL_BYTES[(level + sampler) % LEVEL_BYTES.length]);
+        const lodBias = pick(next, LOD_BIASES);
         return {
-            format: 'rgba8unorm', bytes: levels[0], values: levels[0].map(byte=>byte / 255),
-            ones: 0, size: 4, levels, sampler: samplerDescriptorOf(states),
-            variant: { lodBias: lodBiasOf(states.get(D3DTSS.MIPMAPLODBIAS) ?? 0) },
+            format: D3DFMT.A8R8G8B8, size: 4, colours, lodBias,
+            levels: colours.map((colour, level)=>Array.from({ length: (4 >> level) ** 2 },
+                ()=>argb(colour)).flat()),
+            states: [[D3DSAMP.MAGFILTER, D3DTEXF.LINEAR], [D3DSAMP.MINFILTER, D3DTEXF.LINEAR],
+                [D3DSAMP.MIPFILTER, D3DTEXF.POINT],
+                [D3DSAMP.MIPMAPLODBIAS, new Uint32Array(Float32Array.of(lodBias).buffer)[0]]],
         };
     });
+}
+
+/**
+ * A texture of each kind a shader declares, its texels all of their own, read through point
+ * filters and repeated: what is read says where.
+ *
+ * @param {number} seed @param {('2d' | 'cube' | 'volume')[]} dimensions  by sampler
+ * @returns {SamplerTexel[]}
+ */
+function textureKinds(seed, dimensions){
+    return dimensions.map((dimension, sampler)=>{
+        const layers = dimension === '2d' ? 1 : dimension === 'cube' ? FACES : ADDRESS_SIZE;
+        const size = dimension === 'cube' ? 1 : ADDRESS_SIZE;
+        const image = Array.from({ length: size * size * layers * 4 },
+            (_, at)=>(37 * at + 61 * sampler + 11 * seed + (at >> 6) * 7) & 0xff);
+        const each = size * size * 4;
+        return {
+            format: D3DFMT.A8R8G8B8, size, image, dimension,
+            levels: Array.from({ length: layers }, (_, layer)=>
+                argb(image.slice(layer * each, (layer + 1) * each))),
+            modes: dimension === 'cube' ? [] : [1, 1, 1].slice(0, dimension === '2d' ? 2 : 3),
+            border: 0, states: [[D3DSAMP.MAGFILTER, D3DTEXF.POINT],
+                [D3DSAMP.MINFILTER, D3DTEXF.POINT], [D3DSAMP.ADDRESSW, D3DTADDRESS.WRAP]],
+        };
+    });
+}
+
+/** The face of a cube a direction names, null where two axes are too near to say.
+ * @param {number[]} direction */
+function faceOf(direction){
+    const sizes = direction.slice(0, 3).map(Math.abs);
+    const most = Math.max(...sizes);
+    const axis = sizes.indexOf(most);
+    const near = sizes.some((size, at)=>at !== axis && size > most * (1 - AXIS_MARGIN));
+    return near || most === 0 || !Number.isFinite(most) ? null
+        : axis * 2 + Number(direction[axis] < 0);
 }
 
 /**
@@ -183,12 +206,12 @@ export function samplingTexels(seed, kind){
  * @returns {number[] | null}
  */
 function sampledLevel(texel, mode){
-    const levels = /** @type {number[][]} */ (texel.levels);
+    const levels = /** @type {number[][]} */ (texel.colours);
     if (mode.kind !== 'lod')
     {
         return levels[0].map(byte=>byte / 255);
     }
-    const lod = Math.fround(/** @type {number} */ (mode.value) + (texel.variant?.lodBias ?? 0));
+    const lod = Math.fround(/** @type {number} */ (mode.value) + (texel.lodBias ?? 0));
     if (lod > 0 && lod < levels.length - 0.5
         && Math.abs(lod - Math.floor(lod) - 0.5) < LEVEL_MARGIN)
     {
@@ -210,6 +233,11 @@ function sampledLevel(texel, mode){
 function addressedTexel(coordinate, mode){
     const near = (/** @type {number} */ value, /** @type {number} */ edge)=>
         Math.abs(value - edge) < TEXEL_MARGIN / ADDRESS_SIZE;
+    // Far out a float is coarser than the margin.
+    if (!(Math.abs(coordinate) < FAR))
+    {
+        return null;
+    }
     if (mode === D3DTADDRESS.BORDER && (near(coordinate, 0) || near(coordinate, 1)))
     {
         return null;
@@ -249,27 +277,28 @@ function addressedTexel(coordinate, mode){
 
 /**
  * What an address profile's texture answers a read at `coord`, as Direct3D
- * addresses it: the border colour if either axis is outside under the border
- * mode, else the texel both axes name; null where either is unsettled.
+ * addresses it: the border colour if an axis is outside under the border
+ * mode, else the texel the axes name; null where one is unsettled.
  *
  * @param {SamplerTexel} texel @param {number[]} coord
  * @returns {number[] | null}
  */
 function addressedRead(texel, coord){
     const modes = /** @type {number[]} */ (texel.modes);
-    const u = addressedTexel(Math.fround(coord[0]), modes[0]);
-    const v = addressedTexel(Math.fround(coord[1]), modes[1]);
-    if (u === null || v === null)
+    const at = texel.dimension === 'cube' ? [faceOf(coord)]
+        : modes.map((mode, axis)=>addressedTexel(Math.fround(coord[axis]), mode));
+    if (at.includes(null))
     {
         return null;
     }
-    if (u === 'border' || v === 'border')
+    if (at.includes('border'))
     {
         const colour = /** @type {number} */ (texel.border);
         return [16, 8, 0, 24].map(shift=>((colour >>> shift) & 0xff) / 255);
     }
-    const at = (v * ADDRESS_SIZE + u) * 4;
-    return /** @type {number[]} */ (texel.image).slice(at, at + 4).map(byte=>byte / 255);
+    const first = 4 * at.reduceRight((/** @type {number} */ sum, one)=>
+        sum * ADDRESS_SIZE + Number(one), 0);
+    return /** @type {number[]} */ (texel.image).slice(first, first + 4).map(byte=>byte / 255);
 }
 
 /**
@@ -296,9 +325,15 @@ function addressedRead(texel, coord){
  * @property {boolean} [predicated]  Whether p0 exists: setp, predicated writes, if p0, breakp.
  * @property {'lod' | 'address'} [sampling]  The samplers' state the GPU sampler
  *     cannot hold (`samplingTexels`).
- * @property {number} [clip]  User clip planes, carried as varyings: a vertex
- *     shader writes each plane's distance from its position, out of the
- *     registers past its own; a pixel shader discards where one is below zero.
+ * @property {(next: () => number, minor: number) => Shape} [shape]  The lines that read textures,
+ *     at random: what of them the rest of the program goes on with.
+ * @property {number} [clip]  How many user clip planes cut what is drawn.
+ */
+
+/**
+ * @typedef {Object} Shape
+ * @property {string[]} head @property {string[]} init @property {string[]} [reads]
+ * @property {('2d' | 'cube' | 'volume')[]} dimensions  Of each sampler's texture.
  */
 
 /** @param {() => number} next @param {string} r @param {string} s */
@@ -320,32 +355,34 @@ const SINCOS_DEFS = ['def c20, -1.5500992e-006, -2.1701389e-005, 0.0026041667, 0
 export const PROFILES = {
     vs_1_1: {
         name: 'vs_1_1', vertex: true, special: ['lit', 'm4x4', 'm3x3'],
-        head: ['dcl_position v0', 'dcl_texcoord0 v1', 'dcl_color v2'],
+        head: ['dcl_position v0', 'dcl_texcoord0 v1', 'dcl_color v2', 'dcl_texcoord1 v3'],
         init: ['mov r0, v0', 'mov r1, v1', 'mov r2, c0', 'mov r3, v2'],
         temps: ['r0', 'r1', 'r2', 'r3'], reads: ['v0', 'v1', 'v2', 'c1', 'c2', 'c3', 'c9'],
         masks: MASKS, swizzles: SWIZZLES, scalars: SCALARS,
         unary: ['mov', 'frc'], scalar: ['rcp', 'rsq', 'exp', 'log', 'expp', 'logp'],
         binary: ['add', 'sub', 'mul', 'min', 'max', 'dp3', 'dp4', 'slt', 'sge', 'dst'],
         ternary: ['mad'], dmods: [''], sourceForms: [plain, plain, negated],
-        tail: ['mov oPos, r0', 'mov oT0, r1', 'mov oD0, r3'],
+        tail: ['mov oPos, v3', 'mov oT1, r0', 'mov oT0, r1', 'mov oD0, r3'],
     },
     vs_2_0: {
         name: 'vs_2_0', vertex: true, flow: true,
         special: ['pow', 'lit', 'm4x4', 'm3x3', 'sincos2'],
-        head: [...SINCOS_DEFS, 'dcl_position v0', 'dcl_texcoord0 v1', 'dcl_color v2'],
+        head: [...SINCOS_DEFS, 'dcl_position v0', 'dcl_texcoord0 v1', 'dcl_color v2',
+            'dcl_texcoord1 v3'],
         init: ['mov r0, v0', 'mov r1, v1', 'mov r2, c0', 'mov r3, v2'],
         temps: ['r0', 'r1', 'r2', 'r3'], reads: ['v0', 'v1', 'v2', 'c1', 'c2', 'c3', 'c9'],
         masks: MASKS, swizzles: SWIZZLES, scalars: SCALARS,
         unary: ['mov', 'frc', 'abs', 'nrm'], scalar: ['rcp', 'rsq', 'exp', 'log', 'expp', 'logp'],
         binary: ['add', 'sub', 'mul', 'min', 'max', 'dp3', 'dp4', 'slt', 'sge', 'dst', 'crs'],
         ternary: ['mad', 'lrp'], dmods: [''], sourceForms: [plain, plain, negated],
-        tail: ['mov oPos, r0', 'mov oT0, r1', 'mov oD0, r3'],
+        tail: ['mov oPos, v3', 'mov oT1, r0', 'mov oT0, r1', 'mov oD0, r3'],
     },
     vs_3_0: {
         name: 'vs_3_0', vertex: true, flow: true, predicated: true,
         special: ['pow', 'lit', 'm4x4', 'm3x3', 'sincos3', 'texldl'],
-        head: ['dcl_position v0', 'dcl_texcoord0 v1', 'dcl_color v2', 'dcl_position o0',
-            'dcl_texcoord0 o1', 'dcl_color o2', 'dcl_2d s0', 'dcl_2d s1'],
+        head: ['dcl_position v0', 'dcl_texcoord0 v1', 'dcl_color v2', 'dcl_texcoord1 v3',
+            'dcl_position o0', 'dcl_texcoord0 o1', 'dcl_color o2', 'dcl_texcoord1 o3',
+            'dcl_2d s0', 'dcl_2d s1'],
         init: ['mov r0, v0', 'mov r1, v1', 'mov r2, c0', 'mov r3, v2'],
         temps: ['r0', 'r1', 'r2', 'r3'], reads: ['v0', 'v1', 'v2', 'c1', 'c2', 'c3', 'c9'],
         masks: MASKS, swizzles: SWIZZLES, scalars: SCALARS,
@@ -353,7 +390,7 @@ export const PROFILES = {
         binary: ['add', 'sub', 'mul', 'min', 'max', 'dp3', 'dp4', 'slt', 'sge', 'crs'],
         ternary: ['mad', 'lrp'], dmods: ['', '_sat'],
         sourceForms: [plain, plain, negated, absolute],
-        tail: ['mov o0, r0', 'mov o1, r1', 'mov o2, r3'],
+        tail: ['mov o0, v3', 'mov o3, r0', 'mov o1, r1', 'mov o2, r3'],
     },
     ps_2_0: {
         name: 'ps_2_0', vertex: false, samplers: 2, special: ['pow', 'sincos2', 'texkill'],
@@ -432,11 +469,90 @@ PROFILES.ps_3_0_address = { ...PROFILES.ps_3_0, name: 'ps_3_0', sampling: 'addre
     special: ['texldl', 'pow'], flow: false, predicated: false };
 PROFILES.vs_3_0_address = { ...PROFILES.vs_3_0, name: 'vs_3_0', sampling: 'address',
     special: ['texldl', 'texldl', 'm4x4'], flow: false, predicated: false };
-// User clip planes where the device does not clip by distances: three and six
-// planes' distances out of a vertex shader, five planes' discard in a pixel one.
+// Under user clip planes, which cut what is drawn whatever the program is.
 PROFILES.vs_1_1_clip = { ...PROFILES.vs_1_1, clip: 3 };
 PROFILES.vs_2_0_clip = { ...PROFILES.vs_2_0, clip: 6 };
 PROFILES.ps_2_0_clip = { ...PROFILES.ps_2_0, clip: 5 };
+
+const KINDS = /** @type {const} */ (['2d', 'cube', 'volume']);
+
+/**
+ * The texture instructions ps_1_1 to ps_1_3 have beside tex: bumps, dependent reads and the rows
+ * of a matrix.
+ *
+ * @param {() => number} next @param {number} minor @returns {Shape}
+ */
+function oldReads(next, minor){
+    /** @type {('2d' | 'cube' | 'volume')[]} */
+    const dimensions = [pick(next, KINDS), '2d', '2d', '2d'];
+    const signed = pick(next, ['', '_bx2']);
+    const pad = (/** @type {number} */ n)=>`texm3x3pad t${n}, t0${signed}`;
+    const forms = [
+        ()=>[`texbem t1, t0${signed}`, 'tex t2'],
+        ()=>[`texbeml t1, t0${signed}`, 'texcoord t2'],
+        ()=>['texreg2ar t1, t0', 'texreg2gb t2, t0'],
+        ()=>[`texm3x2pad t1, t0${signed}`, `texm3x2tex t2, t0${signed}`],
+        ...['tex', 'spec', 'vspec'].map(kind=>()=>{
+            dimensions[3] = pick(next, ['cube', 'volume']);
+            return [pad(1), pad(2),
+                `texm3x3${kind} t3, t0${signed}${kind === 'spec' ? ', c5' : ''}`];
+        }),
+        ...(minor < 2 ? [] : [
+            ()=>[`texdp3tex t1, t0${signed}`, `texdp3 t2, t0${signed}`],
+            ()=>[pad(1), pad(2), `texm3x3 t3, t0${signed}`],
+            ()=>{
+                dimensions[1] = pick(next, KINDS);
+                return ['texreg2rgb t1, t0', 'tex t2'];
+            },
+        ]),
+    ];
+    const head = ['tex t0', ...pick(next, forms)()];
+    const left = head.filter(line=>!line.includes('pad')).map(line=>/** @type {string} */ (
+        /t\d/.exec(line)?.[0]));
+    return { head, init: [`mov r0, ${left[left.length - 1]}`, `mov r1, ${left[1]}`],
+        reads: [...left, 'v0', 'v1', 'c0', 'c1'], dimensions };
+}
+
+/** ps_1_4's two phases: coordinates reckoned in the first, read by in the second.
+ * @param {() => number} next @returns {Shape} */
+function phasedReads(next){
+    /** @type {('2d' | 'cube' | 'volume')[]} */
+    const dimensions = ['2d', pick(next, KINDS), pick(next, KINDS), pick(next, KINDS)];
+    return { head: ['texld r0, t0', 'texcrd r1.rgb, t1', `texld r2, t${pick(next, [0, 1])}`,
+        pick(next, ['add r1.rgb, r1, r0', 'mad r1.rgb, r0_bx2, c1, r1', 'mov r1.rgb, r2_bx2']),
+        pick(next, ['mul r4.rgb, r1, c2', 'bem r4.rg, r1, r0_bx2', 'mov r4.rgb, 1-r1']),
+        'mov r4.b, r0', 'phase', 'texld r1, r1', 'texld r3, r4',
+        pick(next, ['texld r2, t2', 'texcrd r2.rgb, t2'])],
+    init: ['mov r0, r1', 'mov r2.a, r3', 'mov r4, r3', 'mov r5, v0'], dimensions };
+}
+
+/** A cube, a volume or a flat texture at each of two samplers. @param {string[]} head
+ * @param {string[]} init @returns {(next: () => number) => Shape} */
+const declared = (head, init)=>next=>{
+    const dimensions = [pick(next, KINDS), pick(next, KINDS)];
+    return { head: [...head.filter(line=>!line.startsWith('dcl_2d')),
+        ...dimensions.map((kind, at)=>`dcl_${kind} s${at}`)], init, dimensions };
+};
+for (const minor of [1, 2, 3])
+{
+    PROFILES[`ps_1_${minor}_reads`] = { ...PROFILES[`ps_1_${minor}`], shape: oldReads };
+}
+PROFILES.ps_1_4_reads = { ...PROFILES.ps_1_4, shape: phasedReads };
+for (const [name, reads] of /** @type {[string, string[]][]} */ ([
+    ['ps_2_0', ['texld', 'texldp', 'texldb']],
+    ['ps_3_0', ['texld', 'texldp', 'texldb', 'texldd', 'texldl']],
+    ['vs_3_0', ['texldl']]]))
+{
+    const base = PROFILES[name];
+    PROFILES[`${name}_reads`] = { ...base, special: [...reads, ...reads, 'm3x2'], flow: false,
+        shape: declared(base.head, base.init) };
+}
+for (const name of ['vs_1_1', 'vs_2_0', 'vs_3_0'])
+{
+    PROFILES[`${name}_indexed`] = { ...PROFILES[name], flow: false,
+        special: ['indexed', 'indexed', 'm4x3', 'm3x4', 'm3x2',
+            ...name === 'vs_1_1' ? [] : ['sgn']] };
+}
 
 /**
  * One instruction, at random from what the profile names.
@@ -505,6 +621,21 @@ function special(p, next, name, source, dest){
         case 'lit': return [`lit ${dest()}, ${source(false)}`];
         case 'm4x4': return [`m4x4 ${temp()}, ${source(false)}, c${pick(next, [4, 8])}`];
         case 'm3x3': return [`m3x3 ${temp()}.xyz, ${source(false)}, c${pick(next, [4, 8])}`];
+        case 'm4x3': return [`m4x3 ${temp()}.xyz, ${source(false)}, c${pick(next, [4, 8])}`];
+        case 'm3x4': return [`m3x4 ${temp()}, ${source(false)}, c${pick(next, [4, 8])}`];
+        case 'm3x2': return [`m3x2 ${temp()}.xy, ${source(false)}, c${pick(next, [4, 8])}`];
+        case 'sgn': return [`sgn ${dest()}, ${source(false)}, r0, r1`];
+        // By a constant, which keeps what is read among the registers there are.
+        case 'indexed': {
+            const lane = pick(next, p.name === 'vs_1_1' ? ['.x'] : SCALARS);
+            return [`${p.name === 'vs_1_1' ? 'mov' : 'mova'} a0${lane},`
+                + ` c${pick(next, [1, 2, 3])}${pick(next, SCALARS)}`,
+            `add ${dest()}, c[a0${lane} + ${10 + Math.floor(next() * 20)}], ${source(false)}`];
+        }
+        case 'texld': case 'texldp': case 'texldb':
+            return [`${name} ${dest()}, ${source(false)}, s${Math.floor(next() * 2)}`];
+        case 'texldd':
+            return [`texldd ${dest()}, ${source(false)}, s${Math.floor(next() * 2)}, c1, c2`];
         case 'sincos2':
             return [`sincos ${temp()}${pick(next, ['.x', '.y', '.xy'])}, ${source(true)},`
                 + ' c20, c21'];
@@ -559,7 +690,10 @@ function block(p, next){
         case 2:
             return [`if_${pick(next, ['gt', 'lt', 'ge', 'le', 'eq', 'ne'])} ${temp}.x, c1.y`,
                 ...inner(), 'endif'];
-        case 3: return ['rep i0', ...inner(), 'endrep'];
+        case 3: return ['rep i0', ...inner(), ...next() < 0.5 ? [] : pick(next, [
+            [`break_${pick(next, ['gt', 'lt', 'ge', 'le', 'eq', 'ne'])} ${temp}.y, c2.x`,
+                ...inner()],
+            [`if_lt ${temp}.x, c1.y`, 'break', 'endif', ...inner()]]), 'endrep'];
         default:
             return ['loop aL, i1', `add ${temp}, ${temp}, c[aL + 10]`, ...inner(), 'endloop'];
     }
@@ -614,23 +748,29 @@ const programText = (p, body, subs = [])=>[p.name, ...p.head, ...p.init, ...body
  * @property {number} seed
  * @property {string} text
  * @property {boolean} vertex
- * @property {string} wgsl
- * @property {string} entry
- * @property {{ index: number, type: string }[]} samplers
- * @property {SamplerTexel[]} texels  Each sampler's texture, by sampler number.
- * @property {number[]} constants      The float constants as the GPU reads them, flat.
- * @property {number[]} ints
- * @property {number[]} bools
+ * @property {number[]} tokens
+ * @property {SamplerTexel[]} texels  Each sampler's texture, by sampler number, none where the
+ *     profile reads none.
+ * @property {{ m00: number, m01: number, m10: number, m11: number, lscale: number,
+ *     loffset: number }[]} bump  Each stage's bump matrix and luminance.
+ * @property {number[]} constants  The float constants, flat.
+ * @property {number[]} ints @property {number[]} bools
  * @property {Record<string, number[]>} inputs   By register name: v0, t1 ...
+ * @property {number[][]} planes  The user clip planes.
  * @property {Record<string, number[]>} expected  By output name, unwritten components NaN.
  * @property {Record<string, number>} written
- * @property {number | undefined} viewportRegister
- * @property {number | undefined} biasRegister  Where the samplers' level biases go.
+ * @property {Record<string, { usage: string, index: number }>} semantics  Of a vertex shader's.
  * @property {boolean} killed
- * @property {boolean} [unsettled]  A read lay where the GPU's rounding decides it
+ * @property {boolean} unsettled  A read lay where the GPU's rounding decides it
  *     (`sampledLevel`): not compared.
- * @property {string | null} error
  */
+
+/** Where every pixel compared lies, in clip space: the middle of the target. */
+export const DRAWN_AT = [0, 0, 0.5, 1];
+/** And its place among the target's pixels. */
+export const DRAWN_PIXEL = 2;
+/** How near a plane may pass to it and the pixel still be compared. */
+const PLANE_MARGIN = 0.02;
 
 /**
  * A random shader of the profile and both sides of the gate for it.
@@ -639,8 +779,10 @@ const programText = (p, body, subs = [])=>[p.name, ...p.head, ...p.init, ...body
  * @returns {GateCase}
  */
 export function buildCase(profile, seed, length = 10){
-    const p = PROFILES[profile];
     const next = generator(seed);
+    const asked = PROFILES[profile];
+    const shape = asked.shape?.(next, Number(asked.name.slice(-1)));
+    const p = { ...asked, ...shape };
     // Subroutines only where the version has them and the bodies assemble.
     let subs = p.flow ? subroutines(p, next) : [];
     try
@@ -688,16 +830,26 @@ export function buildCase(profile, seed, length = 10){
         const unit = ps1 || name.startsWith('t') || (!p.vertex && name === 'v0');
         inputs[name] = Array.from({ length: 4 }, ()=>between(next, unit ? 0 : -3, unit ? 1 : 3));
     }
-    const texels = p.sampling ? samplingTexels(seed, p.sampling) : samplerTexels(seed);
+    for (const name of ['t2', 't3'])
+    {
+        inputs[name] = Array.from({ length: 4 }, ()=>between(next, 0, 1));
+    }
+    const bump = Array.from({ length: 6 }, ()=>({ m00: between(next, -1, 1),
+        m01: between(next, -1, 1), m10: between(next, -1, 1), m11: between(next, -1, 1),
+        lscale: between(next, 0, 1), loffset: between(next, 0, 1) }));
+    const texels = shape ? textureKinds(seed, shape.dimensions)
+        : p.sampling ? samplingTexels(seed, p.sampling) : samplerTexels(seed);
     let unsettled = false;
     const result = execute(tokens, {
         constants: { f: constants, i: ints, b: bools },
-        inputs: { v: [inputs.v0, inputs.v1, inputs.v2], t: [inputs.t0, inputs.t1] },
-        position: [0, 0],
+        inputs: { v: [inputs.v0, inputs.v1, inputs.v2, DRAWN_AT],
+            t: [inputs.t0, inputs.t1, inputs.t2, inputs.t3] },
+        bump, dimensions: shape?.dimensions,
+        position: [DRAWN_PIXEL, DRAWN_PIXEL],
         frontFacing: true,
         sample: (sampler, dimension, coord, mode)=>{
             const texel = texels[sampler % texels.length];
-            if (!texel.levels && !texel.image)
+            if (texel.values)
             {
                 return texel.values;
             }
@@ -707,49 +859,19 @@ export function buildCase(profile, seed, length = 10){
         },
         derivative: ()=>[0, 0, 0, 0],
     });
-    const clip = p.clip ? { count: p.clip, distances: false } : null;
-    const translated = translateShader(parseShader(tokens), {
-        ones: texels.map(texel=>texel.ones),
-        ...(p.sampling ? { sampling: texels.map(texel=>texel.variant) } : {}),
-        ...(clip ? { clip } : {}),
-    });
-    const expected = Object.fromEntries(Object.entries(result.outputs)
-        .map(([name, values])=>[name, Array.from(values, Number)]));
-    const written = { ...result.written };
-    let killed = result.killed;
-    if (clip && p.vertex)
-    {
-        // Each plane, from the registers past the shader's own, against the
-        // position it wrote: a distance of one past the last plane.
-        const at = /** @type {number} */ (translated.clipRegister);
-        const position = expected.oPos ?? [0, 0, 0, 1];
-        const distances = Array.from({ length: Math.ceil(clip.count / 4) * 4 }, (_, plane)=>(
-            plane < clip.count ? [0, 1, 2, 3].reduce((sum, axis)=>Math.fround(sum
-                + Math.fround(constants[(at + plane) * 4 + axis] * position[axis])), 0) : 1));
-        for (let group = 0; group * 4 < clip.count; group++)
-        {
-            expected[`clip${group}`] = distances.slice(group * 4, group * 4 + 4);
-            written[`clip${group}`] = 0xf;
-        }
-    }
-    else if (clip)
-    {
-        // The distances the vertex stage handed on, drawn apart from the program.
-        const nextClip = generator(seed ^ 0x6c1f3a09);
-        for (let group = 0; group * 4 < clip.count; group++)
-        {
-            inputs[`clip${group}`] = [0, 1, 2, 3].map(at=>(group * 4 + at < clip.count
-                ? between(nextClip, -0.2, 1) : 1));
-        }
-        killed ||= Object.keys(inputs).some(name=>name.startsWith('clip')
-            && inputs[name].some(value=>value < 0));
-    }
+    const nextPlane = generator(seed ^ 0x6c1f3a09);
+    const planes = Array.from({ length: p.clip ?? 0 }, ()=>[between(nextPlane, -1, 1),
+        between(nextPlane, -1, 1), between(nextPlane, -1, 1), between(nextPlane, -0.2, 1)]);
+    const distances = planes.map(plane=>plane.reduce((sum, value, axis)=>
+        sum + value * DRAWN_AT[axis], 0));
+    unsettled ||= distances.some(distance=>Math.abs(distance) < PLANE_MARGIN);
     return {
-        profile, seed, text, vertex: p.vertex,
-        wgsl: translated.wgsl, entry: translated.entry, samplers: translated.samplers, texels,
-        constants, ints, bools, inputs, expected, written,
-        viewportRegister: translated.viewportRegister, biasRegister: translated.biasRegister,
-        killed, unsettled,
-        error: translated.error,
+        profile, seed, text, vertex: p.vertex, tokens: Array.from(tokens),
+        texels: p.samplers || /dcl_(2d|cube|volume)/.test(text) ? texels : [], bump,
+        constants, ints, bools, inputs, planes,
+        expected: Object.fromEntries(Object.entries(result.outputs)
+            .map(([name, values])=>[name, Array.from(values, Number)])),
+        written: { ...result.written }, semantics: result.semantics,
+        killed: result.killed || distances.some(distance=>distance < 0), unsettled,
     };
 }

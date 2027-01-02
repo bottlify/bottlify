@@ -10,7 +10,7 @@ import { assemble } from './hlsl-backend.js';
 import { PC, PT, USAGE, profileOf } from './hlsl-ir.js';
 import { findConstantTable, parseConstantTable } from './constants.js';
 import { parseShader } from '../../graphics/d3d9/shader.js';
-import { translateShader } from '../../graphics/d3d9/wgsl.js';
+import { translated } from '../../graphics/d3d9-core/shaders.fixture.js';
 
 /** @typedef {import('./hlsl-ir.js').IrProgram} IrProgram */
 
@@ -104,8 +104,7 @@ test('the translator accepts what the back half writes', ()=>{
     for (const name of ['vs_1_1', 'vs_2_0', 'vs_3_0'])
     {
         const tokens = /** @type {Uint32Array} */ (assemble(transform(name)).tokens);
-        const translated = translateShader(parseShader(tokens));
-        assert.equal(translated.error, null, name);
+        translated(tokens, name);
     }
 });
 

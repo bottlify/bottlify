@@ -8,9 +8,9 @@
  * The SPIR-V gate: compute programs down both of OpenGL's shader paths, from
  * their GLSL source (glShaderSource) and from the SPIR-V glslang made of the
  * same source, plain and through `spirv-opt -O` (glShaderBinary and
- * glSpecializeShader, `spirv-glsl.js` writing the module back as GLSL), each
- * dispatched by the engine's GL context, what it gave the device replayed on
- * a real WebGPU device and every word it wrote compared with the source's.
+ * glSpecializeShader, `shader-language/spirv_lift.rs` writing the module back as
+ * GLSL), each dispatched by OpenGL's own calls and the renderer in Rust on a real
+ * WebGPU device, and every word it wrote compared with the source's.
  *
  * The cases (`spirv-gate-fixtures.mjs`) cover integer and float arithmetic,
  * GLSL.std.450, matrices and composites, loops with breaks and continues,
@@ -31,7 +31,6 @@
 import { GATE_FIXTURES } from './spirv-gate-fixtures.mjs';
 import { onGatePage, sound } from './gate-page.mjs';
 import { GL } from '../../modules/core/src/layers/graphics/opengl/constants.js';
-import { computeRig } from '../../modules/core/src/layers/graphics/opengl/compute-fixture.js';
 import { isMain } from '../lib/common.mjs';
 import { spirvBytes } from '../../modules/core/src/layers/graphics/opengl/spirv-fixtures.js';
 
@@ -85,144 +84,70 @@ function sourceArm(source, spec){
         });
 }
 
-/**
- * Dispatches one arm on the recording device and keeps what it handed the
- * device: the module, the layouts, every bound buffer's bytes, the grid.
- *
- * @param {typeof CASES[number]} c @param {'source' | 'spirv' | 'optimized'} arm
- */
-async function record(c, arm){
-    const r = computeRig();
-    const { gl } = r;
+const [STORAGE, STATIC_DRAW] = [GL.SHADER_STORAGE_BUFFER, 0x88e4];
+/** What the first shader and the first program of a context are called. */
+const [SHADER, PROGRAM] = [1, 2];
+/** The most of a log that is read. */
+const LOG_BYTES = 2000;
+
+/** Makes the program of one arm. @param {typeof CASES[number]} c
+ * @param {'source' | 'spirv' | 'optimized'} arm @returns {any[][]} */
+function making(c, arm){
     const fixture = GATE_FIXTURES[`gate_${c.name}${arm === 'optimized' ? '_O' : ''}`];
-    /** @type {number} */
-    let program;
-    if (arm === 'source')
-    {
-        program = r.program([[GL.COMPUTE_SHADER, sourceArm(fixture.source, c.spec ?? {})]]);
-    }
-    else
-    {
-        const bytes = spirvBytes(fixture.binary);
-        const shader = gl.glCreateShader(GL.COMPUTE_SHADER);
-        gl.glShaderBinary([shader], GL.SHADER_BINARY_FORMAT_SPIR_V, bytes.length, bytes);
-        const spec = Object.entries(c.spec ?? {});
-        gl.glSpecializeShader(shader, 'main', spec.map(([id])=>Number(id)),
-            spec.map(([, value])=>value));
-        if (gl.glGetShaderiv(shader, GL.COMPILE_STATUS)[0] !== 1)
-        {
-            return { error: gl.glGetShaderInfoLog(shader) };
-        }
-        program = gl.glCreateProgram();
-        gl.glAttachShader(program, shader);
-        gl.glLinkProgram(program);
-    }
-    if (gl.glGetProgramiv(program, GL.LINK_STATUS)[0] !== 1)
-    {
-        return { error: gl.glGetProgramInfoLog(program) };
-    }
-    gl.glUseProgram(program);
-    gl.glBindBufferBase(GL.SHADER_STORAGE_BUFFER, 0,
-        r.buffer(GL.SHADER_STORAGE_BUFFER, new Uint8Array(c.outWords * 4)));
-    gl.glBindBufferBase(GL.SHADER_STORAGE_BUFFER, 1,
-        r.buffer(GL.SHADER_STORAGE_BUFFER, new Uint8Array(new Uint32Array(INPUT).buffer)));
-    gl.glDispatchCompute(GROUPS, 1, 1);
-    await r.swap();
-    if (r.renderer.diagnostics().failures.length > 0)
-    {
-        return { error: r.renderer.diagnostics().failures.join('; ') };
-    }
-    const [dispatched] = r.gpu.of('dispatchWorkgroups');
-    const pipeline = dispatched.pipeline.descriptor;
-    return {
-        code: pipeline.compute.module.descriptor.code,
-        entry: pipeline.compute.entryPoint,
-        layouts: pipeline.layout.descriptor.bindGroupLayouts.map((/** @type {any} */ l)=>
-            l.descriptor.entries),
-        groups: dispatched.groups.map((/** @type {any} */ g)=>g.descriptor.entries
-            // The bytes bound alone: a small buffer lies in a room of megabytes with others.
-            .map((/** @type {any} */ e)=>{
-                const { buffer, offset = 0, size = buffer.bytes.length - offset } = e.resource;
-                return { binding: e.binding,
-                    bytes: Array.from(buffer.bytes.subarray(offset, offset + size)) };
-            })),
-        grid: dispatched.grid,
-    };
+    const spec = Object.entries(c.spec ?? {});
+    const words = (/** @type {number[]} */ of)=>({ bytes: [...new Uint8Array(
+        Uint32Array.from(of).buffer)] });
+    const text = (/** @type {string} */ of)=>[...new TextEncoder().encode(of), 0];
+    const binary = [...spirvBytes(fixture.binary)];
+    return [['glCreateShader', GL.COMPUTE_SHADER], ...arm === 'source' ? [
+        ['glShaderSource', SHADER, 1, { pointers: [text(sourceArm(fixture.source, c.spec ?? {}))] },
+            0], ['glCompileShader', SHADER]] : [
+        ['glShaderBinary', 1, words([SHADER]), GL.SHADER_BINARY_FORMAT_SPIR_V, { bytes: binary },
+            binary.length],
+        ['glSpecializeShader', SHADER, { bytes: text('main') }, spec.length,
+            words(spec.map(([id])=>Number(id))), words(spec.map(([, value])=>value))]],
+    ['glCreateProgram'], ['glAttachShader', PROGRAM, SHADER], ['glLinkProgram', PROGRAM]];
 }
 
-/** What runs in the page: each recorded dispatch on the device, every buffer read back. */
+/** Dispatches it, and reads what it wrote. @param {typeof CASES[number]} c @returns {any[][]} */
+const running = c=>[['glUseProgram', PROGRAM],
+    ['glBindBuffer', STORAGE, 2], ['glBufferData', STORAGE, INPUT.length * 4,
+        { bytes: [...new Uint8Array(Uint32Array.from(INPUT).buffer)] }, STATIC_DRAW],
+    ['glBindBufferBase', STORAGE, 1, 2],
+    ['glBindBuffer', STORAGE, 1], ['glBufferData', STORAGE, c.outWords * 4, 0, STATIC_DRAW],
+    ['glBindBufferBase', STORAGE, 0, 1],
+    ['glDispatchCompute', GROUPS, 1, 1], ['glMemoryBarrier', 0xffffffff | 0],
+    ['glGetBufferSubData', STORAGE, 0, c.outWords * 4, { answer: c.outWords * 4 }]];
+
+/** What runs in the page: the calls of each arm in a context of its own. */
 function pageRunner(){
     const page = /** @type {any} */ (globalThis);
-    const { GPUBufferUsage, GPUMapMode } = page;
-    /** @param {any[]} plans */
-    page.spirvRun = async plans=>{
+    /** @param {{ makes: any[][], runs: any[][], log: any[][] }[]} arms */
+    page.spirvRun = async arms=>{
         const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter();
         if (!adapter)
         {
             return { error: 'no adapter' };
         }
+        const { openGl } = await import('/sandbox/gl-depth-draw.mjs');
         const device = await adapter.requestDevice({ requiredLimits: {
             maxStorageBuffersPerShaderStage: adapter.limits.maxStorageBuffersPerShaderStage } });
         const results = [];
-        for (const plan of plans)
+        for (const { makes, runs, log } of arms)
         {
+            const draw = await openGl(device, 16, true);
             device.pushErrorScope('validation');
-            const module = device.createShaderModule({ code: plan.code });
-            const info = await module.getCompilationInfo();
-            const errors = info.messages.filter((/** @type {any} */ m)=>m.type === 'error')
-                .map((/** @type {any} */ m)=>`${m.lineNum}: ${m.message}`);
-            if (errors.length > 0)
+            const { error, said, answer } = await draw([...makes, ...runs]);
+            const refused = await device.popErrorScope();
+            if (error || refused || said.length > 0)
             {
-                await device.popErrorScope();
-                results.push({ error: errors.join('\n') });
+                const told = await draw(log);
+                results.push({ error: [error, refused?.message, ...said,
+                    new TextDecoder().decode(Uint8Array.from(told.answer)).split('\0')[0]]
+                    .filter(Boolean).join('; ') });
                 continue;
             }
-            const layouts = plan.layouts.map((/** @type {any} */ entries)=>
-                device.createBindGroupLayout({ entries }));
-            const pipeline = device.createComputePipeline({ compute: { module,
-                entryPoint: plan.entry }, layout: device.createPipelineLayout({
-                bindGroupLayouts: layouts }) });
-            const encoder = device.createCommandEncoder();
-            const pass = encoder.beginComputePass();
-            pass.setPipeline(pipeline);
-            /** @type {{ buffer: any, size: number }[]} */
-            const made = [];
-            plan.groups.forEach((/** @type {any[]} */ entries, /** @type {number} */ index)=>{
-                pass.setBindGroup(index, device.createBindGroup({ layout: layouts[index],
-                    entries: entries.map(e=>{
-                        const size = Math.max(16, Math.ceil(e.bytes.length / 4) * 4);
-                        const buffer = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE
-                            | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_SRC
-                            | GPUBufferUsage.COPY_DST });
-                        const bytes = new Uint8Array(size);
-                        bytes.set(e.bytes);
-                        device.queue.writeBuffer(buffer, 0, bytes);
-                        made.push({ buffer, size });
-                        return { binding: e.binding, resource: { buffer } };
-                    }) }));
-            });
-            pass.dispatchWorkgroups(...plan.grid);
-            pass.end();
-            const reads = made.map(({ buffer, size })=>{
-                const read = device.createBuffer({ size,
-                    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-                encoder.copyBufferToBuffer(buffer, 0, read, 0, size);
-                return read;
-            });
-            device.queue.submit([encoder.finish()]);
-            const failed = await device.popErrorScope();
-            if (failed)
-            {
-                results.push({ error: failed.message });
-                continue;
-            }
-            const buffers = [];
-            for (const read of reads)
-            {
-                await read.mapAsync(GPUMapMode.READ);
-                buffers.push(Array.from(new Uint32Array(read.getMappedRange())));
-            }
-            results.push({ buffers });
+            results.push({ words: [...new Uint32Array(Uint8Array.from(answer).buffer)] });
         }
         const info = adapter.info ?? {};
         return { adapter: [info.vendor, info.architecture, info.device, info.description]
@@ -260,48 +185,30 @@ function differences(c, source, other){
 
 async function main(){
     const arms = /** @type {const} */ (['source', 'spirv', 'optimized']);
-    /** @type {any[]} */
-    const plans = [];
     let bad = 0;
-    for (const c of CASES)
-    {
-        for (const arm of arms)
-        {
-            const plan = await record(c, arm);
-            if (plan.error)
-            {
-                console.log(`${c.name} ${arm}: ${plan.error}`);
-                bad++;
-            }
-            plans.push(plan);
-        }
-    }
     await onGatePage([pageRunner], async call=>{
-        const ran = sound(await call('spirvRun', plans.filter(p=>!p.error)));
+        const ran = sound(await call('spirvRun', CASES.flatMap(c=>arms.map(arm=>({
+            makes: making(c, arm), runs: running(c),
+            log: [['glGetShaderInfoLog', SHADER, LOG_BYTES, 0, { answer: LOG_BYTES }]] })))));
         console.log(`adapter: ${ran.adapter || 'not said'}`);
-        let next = 0;
-        const outputs = plans.map(p=>(p.error ? null : ran.results[next++]));
         CASES.forEach((c, k)=>{
-            /** @param {any} result */
-            const output = result=>(result?.buffers ?? [])
-                .find((/** @type {number[]} */ b)=>b.length === c.outWords);
-            const [source, ...others] = outputs.slice(k * arms.length, (k + 1) * arms.length);
-            if (!source || source.error || !output(source))
+            const [source, ...others] = ran.results.slice(k * arms.length, (k + 1) * arms.length);
+            if (source.error)
             {
-                console.log(`${c.name} source: ${source?.error ?? 'no output'}`);
+                console.log(`${c.name} source: ${source.error}`);
                 bad++;
                 return;
             }
-            const written = output(source).filter((/** @type {number} */ w)=>w !== 0).length;
-            others.forEach((result, at)=>{
+            const written = source.words.filter((/** @type {number} */ w)=>w !== 0).length;
+            others.forEach((/** @type {any} */ result, /** @type {number} */ at)=>{
                 const arm = arms[at + 1];
-                if (!result || result.error || !output(result))
+                if (result.error)
                 {
-                    console.log(`${c.name} ${arm}: ${result?.error ?? 'no output'}`);
+                    console.log(`${c.name} ${arm}: ${result.error}`);
                     bad++;
                     return;
                 }
-                const differ = differences(c, output(source), output(result));
+                const differ = differences(c, source.words, result.words);
                 const verdict = differ.length === 0 ? 'the same'
                     : `${differ.length} words differ, the first at ${differ.slice(0, 4)
                         .join(', ')}`;

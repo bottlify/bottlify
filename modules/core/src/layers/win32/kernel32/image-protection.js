@@ -7,8 +7,8 @@
 /**
  * The protection each page of a mapped image has, as Windows' loader gives
  * it: the headers read-only, each section by its characteristics, a page no
- * section covers closed. Read from the image's own headers where it lies in
- * memory, so what a program finds there is what VirtualQuery answers.
+ * section covers closed. Read from the image's own headers in memory as it is
+ * mapped; what a program writes over them later changes no page (heap.js).
  */
 
 import { putPageRun } from './page-runs.js';

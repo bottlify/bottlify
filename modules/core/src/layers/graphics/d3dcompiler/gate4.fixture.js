@@ -24,7 +24,7 @@ import { createEvaluator } from '../../win32/d3dx9/hlsl-eval.js';
 import { flattenValue } from '../../win32/d3dx9/hlsl-types.js';
 import { parseDxbc } from '../d3d10/dxbc.js';
 import { reflectShader } from '../d3d10/reflection.js';
-import { translateShader } from '../d3d10/wgsl.js';
+import { rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { compileShader4 } from './compile.js';
 import { asBits, asFloat, runSm4 } from './sm4-machine.fixture.js';
 
@@ -211,9 +211,8 @@ export async function runGate4(source, profileName, options = {}){
     }
     const bytes = result.bytes;
     const container = /** @type {import('../d3d10/dxbc.js').DxbcContainer} */ (parseDxbc(bytes));
-    // Direct3D 10 takes model 4 alone; a model 5 program is for a device not made here.
-    const translated = container.shader?.major === 4 ? translateShader(container) : null;
-    if (translated?.unsupported && translated.unsupported.length > 0)
+    const translated = rustShaders.translateShader(/** @type {any} */ (container));
+    if (translated.unsupported.length > 0)
     {
         throw new Error(`the translator refused it: ${translated.unsupported.join('; ')}`);
     }

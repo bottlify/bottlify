@@ -46,6 +46,10 @@
   saying so. A program that ships its shaders compiled asks only for what its cache lacks.
   `D3DX10SaveTextureToFile`, `D3DX11SaveTextureToFile`, `D3DX11SaveTextureToMemory` and
   `D3DX11LoadTextureFromTexture` answer `E_NOTIMPL`.
+- Direct3D 9's software vertex processing has 2,048 float constants of the 8,192 it may have: a
+  shader of `vs_2_sw` or `vs_3_sw` that reads past c2047 is not drawn, a loss said. Every other
+  kind of shader the Direct3D 8 and 9 specifications allow is taken, versions 1.0 to 3.0
+  (`npm run cdp:kinds`).
 - D3DX 10 and 11 read DDS (classic and DX10), BMP, PNG, JPEG, GIF and TIFF (strips, plain,
   LZW or PackBits); a JPEG XR file is refused with `E_FAIL`, as some Windows installs refuse it.
   BC6H and BC7 files are loaded as they are: a size or format asked of them that their file does
@@ -186,6 +190,8 @@
 - The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images; `D3DXCreateTeapot`,
   `D3DXCreateTextA`, `D3DXSimplifyMesh`, `D3DXUVAtlasPartition` and `D3DXComputeNormalMap` answer
   `E_NOTIMPL`.
+- `ID3DXRenderToEnvMap` draws into cube maps; `BeginSphere`, `BeginHemisphere` and
+  `BeginParabolic` answer `E_NOTIMPL`. A glyph index of `ID3DXFont` is the character's code.
 - No DirectX redistributables ship with the engine: a program brings `d3dx9_*`, XAudio2 and the
   rest itself (through its installer's DirectX setup, or as DLLs beside its exe); without them the
   engine's own `d3dx9` table answers.

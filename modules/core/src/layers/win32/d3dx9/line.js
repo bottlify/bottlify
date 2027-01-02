@@ -4,11 +4,11 @@
  * See LICENSE for details
  */
 
-import { createComObject } from '../ole32/objects.js';
-import { DEVICE, STATEBLOCK_APPLY, UNKNOWN_ADDREF, UNKNOWN_RELEASE, createDeviceCalls }
+import { DEVICE, STATEBLOCK_APPLY, UNKNOWN_RELEASE, createDeviceCalls }
     from './device.js';
-import { wholeAddress } from '../common/pointers.js';
-import { bitsFloat, floatBits } from '../../../system/floats.js';
+import { createDeviceObjects } from './device-object.js';
+import { bitsFloat } from '../../../system/floats.js';
+import { setSingle } from '../msvcrt/float.js';
 import { writeMade } from '../../../system/port.js';
 
 /**
@@ -48,15 +48,6 @@ const RENDER_STATES = [[137, 0], [22, 1], [27, 1], [19, 5], [20, 6], [171, 1], [
 const STAGE_STATES = [[0, 1, 2], [0, 2, 0], [0, 4, 2], [0, 5, 0], [1, 1, 1], [1, 4, 1]];
 
 /**
- * A FLOAT a method answers is left in ST0, which a trap cannot reach: the
- * slot is code that calls the method's own trap for the float's bits and
- * loads them.
- *
- *     push dword [esp+4]; call <trap>; push eax; fld dword [esp]; pop eax; ret 4
- */
-const FLOAT_RETURN_LENGTH = 17;
-
-/**
  * @typedef {Object} LineHost
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(api: string, detail: string) => void} [divergence]
@@ -64,6 +55,7 @@ const FLOAT_RETURN_LENGTH = 17;
  *     allocateCode?: (bytes: number) => number }} [heap]
  * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [callGuest]
+ * @property {import('../msvcrt/float.js').FloatHost} [fpu]  Where a method answering a FLOAT leaves it.
  * @property {() => any} [currentThread]
  * @property {{ publish: (object: any, interfaceId: string) => number }} [vtables]
  */
@@ -113,7 +105,8 @@ function segment(out, at, a, b, color, width){
  * @param {LineHost} host
  */
 export function createLines(host){
-    const { method } = createDeviceCalls(host);
+    const { method, stepped, toPixels } = createDeviceCalls(host);
+    const objects = createDeviceObjects(host);
     const { guest } = host;
 
     /**
@@ -154,7 +147,7 @@ export function createLines(host){
         {
             await call(DEVICE.SetTextureStageState, [stage, name, value]);
         }
-        return D3D_OK;
+        return stepped(toPixels(state.device, thread));
     };
 
     /** End's work: the device's state put back. @param {any} state @param {any} thread */
@@ -404,60 +397,31 @@ export function createLines(host){
         }
     };
 
-    /** Lines by the interface pointer a program holds. @type {Map<number, any>} */
-    const byPointer = new Map();
-    /** The code of each slot that answers a FLOAT, by method, once placed. */
-    /** @type {Map<string, number>} */
-    const floatSlots = new Map();
-
     /**
-     * A slot whose method answers a FLOAT: its code, placed once and shared by
-     * every line, calls the trap of the first table built -- a trap finds its
-     * object by the interface pointer, so any line's will do.
+     * A method answering a FLOAT, left where the process's caller reads one.
      *
      * @param {string} name @param {(state: any) => number} value
      * @returns {import('../ole32/objects.js').ComMethod}
      */
-    const floatMethod = (name, value)=>/** @type {any} */ ({
-        name, sig: `FLOAT ${name}()`,
-        invoke: (/** @type {any} */ object)=>floatBits(value(object.state)),
-        guest: (/** @type {{ trap: number }} */ { trap })=>{
-            const placed = floatSlots.get(name);
-            if (placed !== undefined)
+    const floatMethod = (name, value)=>({ name, sig: `FLOAT ${name}()`,
+        invoke: object=>{
+            if (host.fpu)
             {
-                return placed;
+                setSingle(host.fpu, value(object.state));
             }
-            const heap = /** @type {NonNullable<LineHost['heap']>} */ (host.heap);
-            const at = (heap.allocateCode ?? heap.allocate)(FLOAT_RETURN_LENGTH);
-            if (at === 0)
+            else
             {
-                return trap;
+                host.divergence?.(`ID3DXLine::${name}`,
+                    'a float answer with no floating-point register to give it in');
             }
-            const relative = (trap - (at + 9)) | 0;
-            guest.setBytes(at, Uint8Array.of(0xff, 0x74, 0x24, 0x04, 0xe8,
-                relative & 0xff, relative >>> 8 & 0xff, relative >>> 16 & 0xff,
-                relative >>> 24 & 0xff, 0x50, 0xd9, 0x04, 0x24, 0x58, 0xc2, 0x04, 0x00));
-            floatSlots.set(name, at);
-            return at;
-        },
-    });
+            return 0;
+        } });
 
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const line = {
         id: IID_ID3DXLINE,
         methods: [
-            { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
-                name: 'GetDevice', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
-                    {
-                        return D3DERR_INVALIDCALL;
-                    }
-                    guest.setPtr(out, object.state.device);
-                    // A reference the caller releases.
-                    const thread = host.currentThread?.();
-                    return Promise.resolve().then(()=>method(thread, object.state.device,
-                        UNKNOWN_ADDREF, [])).then(()=>D3D_OK);
-                } },
+            objects.getDevice,
             { sig: 'HRESULT Begin()',
                 name: 'Begin', invoke: object=>{
                     const state = object.state;
@@ -548,36 +512,10 @@ export function createLines(host){
      * nor OpenGL-style.
      *
      * @param {number[]} args
-     * @returns {number}
      */
-    const create = ([device, out])=>{
-        if ((out >>> 0) !== 0)
-        {
-            guest.setPtr(out, 0);
-        }
-        if ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.vtables)
-        {
-            return D3DERR_INVALIDCALL;
-        }
-        let pointer = 0;
-        const object = createComObject(IID_ID3DXLINE, { interfaces: [line],
-            state: { device: wholeAddress(device), width: 1, pattern: SOLID, patternScale: 1,
-                antialias: 0, glLines: 0, begun: false, saved: 0 },
-            destroy: ()=>byPointer.delete(pointer) });
-        pointer = host.vtables.publish(object, IID_ID3DXLINE);
-        if (pointer === 0)
-        {
-            object.release();
-            return E_OUTOFMEMORY;
-        }
-        byPointer.set(pointer, object);
-        guest.setPtr(out, pointer);
-        return D3D_OK;
-    };
+    const create = ([device, out])=>objects.create(device, out, ()=>({ descriptor: line,
+        state: { width: 1, pattern: SOLID, patternScale: 1, antialias: 0, glLines: 0,
+            begun: false, saved: 0 } }));
 
-    return { create, line,
-        /** @param {number} pointer */
-        objectAt: pointer=>byPointer.get(pointer >>> 0) ?? null,
-        /** @param {string} name  Where that FLOAT slot's code is, once a table is built. */
-        floatSlot: name=>floatSlots.get(name) ?? 0 };
+    return { create, line, objectAt: objects.objectAt };
 }

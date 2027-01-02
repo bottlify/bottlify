@@ -53,24 +53,44 @@ test('a run-length TGA of 32 bits, top row first, keeps its alpha', ()=>{
     assert.deepEqual([...image.levels[0].data], [1, 2, 3, 40, 1, 2, 3, 40, 5, 6, 7, 80]);
 });
 
-test('TGA packets span rows and keep right-to-left 16-bit palette entries and alpha', ()=>{
-    const header = tgaHeader(9, 2, 2, 8, 0x31);
+test('a right-to-left TGA of 16-bit palette entries keeps the alpha bit of each', ()=>{
+    const header = tgaHeader(9, 2, 2, 8, 0x30);
     header[1] = 1;
     header[3] = 5;
     header[5] = 2;
     header[7] = 16;
-    const file = Uint8Array.of(...header, 0x1f, 0x80, 0, 0x7c, 0x82, 5, 0, 6);
+    const file = Uint8Array.of(...header, 0x1f, 0x80, 0, 0x7c, 0x81, 5, 1, 6, 5);
     const result = readImage(file);
     file.fill(0);
+    assert.equal(result.format, FMT.P8);
     assert.deepEqual([...result.levels[0].data],
-        [255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 0, 255, 0, 0, 255]);
+        [255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 0]);
 });
 
-test('missing bytes in an RLE TGA stay zero and a short raw image is refused', ()=>{
-    const file = Uint8Array.of(...tgaHeader(10, 2, 1, 24, 0), 0x81, 5, 6);
-    assert.deepEqual([...readImage(file).levels[0].data], [5, 6, 0, 255, 5, 6, 0, 255]);
-    file[2] = 2;
-    assert.throws(()=>readImage(file), ImageError);
+test('a TGA packet longer than its row, and a file short of a texel, are refused', ()=>{
+    const packed = (/** @type {number[]} */ ...data)=>
+        Uint8Array.of(...tgaHeader(10, 2, 2, 24, 0), ...data);
+    assert.equal(readImage(packed(0x81, 1, 2, 3, 0x81, 4, 5, 6)).levels[0].data.length, 16);
+    for (const file of [packed(0x83, 1, 2, 3), packed(0x00, 1, 2, 3, 0x81, 4, 5, 6, 0, 7, 8, 9),
+        packed(0x81, 1, 2, 3, 0x81, 4, 5), packed(0x81, 1, 2, 3, 0x80, 4, 5, 6),
+        Uint8Array.of(...tgaHeader(2, 2, 1, 24, 0), 1, 2, 3, 4, 5)])
+    {
+        assert.throws(()=>readImage(file), ImageError);
+        // Its header is all a description asks for.
+        assert.equal(readImage(file, undefined, file.length).format, FMT.R8G8B8);
+    }
+});
+
+test('a true-colour TGA names its format by its bits, whatever its descriptor says of alpha', ()=>{
+    for (const [depth, descriptor, format] of [[15, 0, FMT.X1R5G5B5], [16, 0, FMT.A1R5G5B5],
+        [24, 0, FMT.R8G8B8], [32, 8, FMT.A8R8G8B8], [32, 0, FMT.A8R8G8B8]])
+    {
+        const file = Uint8Array.of(...tgaHeader(2, 1, 1, depth, descriptor), 0, 0x80, 0, 0);
+        assert.equal(readImage(file, undefined, file.length).format, format, `${depth} bits`);
+    }
+    const [texel, half] = [0x8000, 0x7fff].map(value=>readImage(Uint8Array.of(
+        ...tgaHeader(2, 1, 1, 16, 0), value & 255, value >> 8)).levels[0].data);
+    assert.deepEqual([[...texel], [...half]], [[0, 0, 0, 255], [255, 255, 255, 0]]);
 });
 
 test('a 24-bit bitmap is read bottom-up, each row padded to four bytes', ()=>{
@@ -261,7 +281,7 @@ test('a JPEG is read through the media decoder, its YCbCr made RGB', ()=>{
     const colour = readImage(encode({ width: 8, height: 8, quant: FLAT, components: [
         { h: 1, v: 1, blocks: [block(40)] }, { h: 1, v: 1, blocks: [block(0)] },
         { h: 1, v: 1, blocks: [block(320)] }] }));
-    assert.equal(colour.format, FMT.R8G8B8);
+    assert.equal(colour.format, FMT.X8R8G8B8);
     // Y 133, Cb 0, Cr +40: red 133 + 1.402 * 40, green 133 - 0.714136 * 40, blue 133.
     assert.deepEqual([...colour.levels[0].data.subarray(0, 4)], [133, 104, 189, 255]);
 });

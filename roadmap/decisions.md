@@ -2475,7 +2475,8 @@ thread's stack is an allocation of its own, `PAGE_READWRITE`, wherever it lies. 
 loaded image, and a view of a `SEC_IMAGE` section, answers as Windows maps one: `MEM_IMAGE` from its base, allocated
 `PAGE_EXECUTE_WRITECOPY`, its headers `PAGE_READONLY`, each section by its characteristics (a
 writable one copy-on-write unless shared), a page no section covers `PAGE_NOACCESS`, read from the
-image's own headers; `VirtualProtect` of its pages is kept and handed back, a section view's
+image's own headers as it is mapped (what a packer writes over them later changes no page);
+`VirtualProtect` of its pages is kept and handed back, a section view's
 writable protection kept as its copy-on-write form. A view's copy-on-write page reads
 `PAGE_READWRITE` (`PAGE_EXECUTE_READWRITE`) once it is written, as on Windows: the view is
 watched from its first such page by the engine's page marks, which every store tests anyway, and
@@ -3970,9 +3971,21 @@ GIF and TIFF are parsed and unpacked by `media/internal`, which the crate has no
 the very middle of two may fall to the other of them than before: it goes through the sRGB curve and
 back, whose last bit is the machine's. *2027-01-02.*
 
+**A394. Direct3D 9's UpdateTexture reads its source as the ring is played.** The guest answers it and writes a
+record, so the texels are read some time after the call, before any lock of either texture is answered. A
+program that writes the source through a pointer kept from a lock it has let go of may have those bytes
+carried too, where Windows copies within the call. The interface forbids such a write, and nothing but a
+watch of the source's pages would see it. *2027-01-02.*
+
 **A390. DirectDraw's objects and blits are the crate's alone.** Surfaces, palettes, clippers and every
 pixel of Blt and BltFast are in Rust (`d3d-device-rust`, `dd_*`), with no JavaScript kept in any package to
 fall back on: it is the gates' reference. 16,384 objects of a process and 16 locks of a surface at once are
 the most, and a program past them is refused as for want of memory, said as a loss: no program has met
 either. Where the two part, in the JavaScript's mistakes, is in `directdraw-rust.md`.
 *2027-01-02.*
+
+**A395. D3DX's spherical harmonics turned or multiplied in place are as out of place.** Windows'
+D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficients they have already
+written when the output is an input (the values Wine's d3dx9 math test holds), and the SDK says nothing
+of it. Here the inputs are read first, so the answer is the rotation or the product: a program that
+turns its light in place gets the light turned. *2027-01-02.*
