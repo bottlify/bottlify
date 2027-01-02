@@ -106,6 +106,7 @@ const generation = readFileSync(join(root, 'generation.rs'));
 const fog = readFileSync(join(root, 'fog.rs'));
 const pixels = readFileSync(join(root, 'pixels.rs'));
 const mapped = readFileSync(join(root, 'mapped.rs'));
+const away = readFileSync(join(root, 'away.rs'));
 const buffer = readFileSync(join(root, 'buffer.rs'));
 const instances = readFileSync(join(root, 'instances.rs'));
 const ringWords = readFileSync(join(root, 'ring_words.rs'));
@@ -142,7 +143,8 @@ const digest =
         .update(listed).update(vao)
         .update(client).update(matrices)
         .update(generation).update(lighting).update(paged).update(env).update(fog)
-        .update(clearBuffer).update(pixels).update(mapped).update(queries).update(raster)
+        .update(clearBuffer).update(pixels).update(mapped).update(away)
+        .update(queries).update(raster)
         .update(polygon).update(framebuffer).update(sampler).update(sync).update(debug).update(
             objects)
         .update(texture).update(texels).update(assembly)
@@ -182,6 +184,7 @@ try
         writeFileSync(join(dir, 'fog.rs'), fog);
         writeFileSync(join(dir, 'pixels.rs'), pixels);
         writeFileSync(join(dir, 'mapped.rs'), mapped);
+        writeFileSync(join(dir, 'away.rs'), away);
         writeFileSync(join(dir, 'buffer.rs'), buffer);
         writeFileSync(join(dir, 'instances.rs'), instances);
         writeFileSync(join(dir, 'ring_words.rs'), ringWords);

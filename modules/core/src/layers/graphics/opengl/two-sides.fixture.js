@@ -22,6 +22,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { createGpuRenderer } from './gpu.js';
 import { glRun } from './run.fixture.js';
+import { MODELS, modelRoot } from '../opengl-core/live/model.fixture.js';
 
 export const HDC = 0x900d;
 /** Where the program's client arrays lie. */
@@ -79,6 +80,8 @@ export async function side(remote, { tebs = false } = {}){
     /** What the program's own side holds, and the side that draws. @type {Map<any, string>} */
     const held = new Map();
     const heldThere = new Map();
+    /** The engine's contexts in Rust, which hold stores in the run. @type {WeakRef<any>[]} */
+    const models = [];
     /** @type {(() => void)[]} */
     const ends = [];
     /** Sends what is recorded, and whether any of it is still to be played. */
@@ -136,7 +139,18 @@ export async function side(remote, { tebs = false } = {}){
                 sender.close();
                 receiver?.close();
             });
-            return recordedOpengl(factory, { ...services, holds: heldIn(held) }, sender,
+            const own = (/** @type {any} */ given)=>{
+                const root = modelRoot(given);
+                const create = root.CreateContext;
+                root.CreateContext = (/** @type {any} */ options)=>{
+                    const made = create(options);
+                    models.push(new WeakRef(made));
+                    return made;
+                };
+                return root;
+            };
+            return recordedOpengl(MODELS ? own : factory,
+                { ...services, holds: heldIn(held) }, sender,
                 shared.holdPages);
         },
     });
@@ -148,7 +162,9 @@ export async function side(remote, { tebs = false } = {}){
         threadEnds: thread=>enders.forEach(told=>told({ id: thread + 1, teb: tebOf(thread + 1) })),
         /** How many blocks of the program's memory are taken now. */
         taken: ()=>sizes.size - [...freed.values()].reduce((sum, { length })=>sum + length, 0),
-        stores: ()=>[...held.values()].filter(name=>name === 'gl/buffer').length,
+        stores: ()=>(MODELS ? models.map(one=>one.deref()).filter(one=>
+            one && !one.destroyed && one.stats().bufferBytes > 0)
+            : [...held.values()].filter(name=>name === 'gl/buffer')).length,
         /** @param {string} name @param {number[]} args */
         gl: async(name, ...args)=>table[name].handler(args.map(arg=>arg >>> 0)),
         /** @param {number} at @param {Uint8Array} bytes */

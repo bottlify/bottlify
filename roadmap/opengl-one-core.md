@@ -67,9 +67,7 @@ What is missing, all of it found by those runs or by looking up every member the
 of a context:
 
 1. A model with no device: made, 2027-01-02 (`model.mjs`).
-2. What the ring's block is filled from, checked by and taken back into: done, 2027-01-02
-   (`ring_words.rs`). Two members are left, `storeVersion` and `takeStore` (a buffer's bytes brought
-   back). context-rust has them.
+2. The members the engine's side asks for: done, 2027-01-02 (`ring_words.rs`, `away.rs`).
 3. Arrays of the program's memory lent for a draw, and its indices kept: done with it.
 4. What the engine leaves out of a run (`PASSED`): done with it.
 5. **Its memory in the run**, one place, without the device's arenas.
@@ -93,8 +91,7 @@ median; the rounds of one call lay within 8 % but for `glColor4f` in JavaScript 
 
 Of a context made so, in the run: 1.27 MB of its words and 0.56 MB of its objects, 1.83 MB, all given
 back with it; a device has two arenas of 8 MB besides. 500 textures and 200 buffers of no bytes add
-nothing. Not in it: a buffer's bytes, which it keeps a second time until piece 3 and the JavaScript
-does not; the module's code on the engine's thread (1.45 MB of wasm); a program's run, not measured.
+nothing, nor do a buffer's bytes until a call asks for them. Not in it: the module's code on the engine's thread (1.45 MB of wasm); a program's run, not measured.
 
 Garbage of sixteen calls through the DLL's table (V8's heap over 20 000 calls each, node 24.24, the
 median of five): the same as the JavaScript context's, 3 bytes for thirteen of them, which is the
@@ -112,14 +109,16 @@ A call of the program's is to reach the core with nothing made in JavaScript on 
 given as they are: the garbage of the engine's thread is of that way, not of the context.
 
 1. Done, 2027-01-02. The model without a device. *Gate:* `build-opengl-model.test.js`, every test of
-   the core again with the core on the engine's side too; three of them ask what piece 3 brings
-   (`ASKS_BACK`). Nothing uses it in a program yet, so there is no word of `graphics.rust` for it.
+   the core again with the core on the engine's side too. Nothing uses it in a program yet, so there is no word of `graphics.rust` for it.
 2. Done, 2027-01-02. The block's words, `takeBound`, ranges lent, and what runs leave out. *Gates:*
    `gl-threads-model.itest.js`, 80 programs of two threads, the engine in Rust against every call made
    in JavaScript, to the GPU's every read; `gl-threads-rust.itest.js`, both sides in Rust, and
    `gl-threads-played.itest.js`, as it ships now, 29 cases each.
-3. Stores asked back, and none kept a second time. *Gate:* `far-memory`, `stores-away`, the three of
-   `ASKS_BACK`; garbage of the four gl scenes.
+3. Done, 2027-01-02. A buffer's bytes are the graphics thread's until a call asks for them
+   (`away.rs`). *Gate:* `model-gates.itest.js`: `stores-away`, `left-behind`, `thread-ended` and
+   `far-memory` with the core there. Found by it: texels of the program's memory were lent by no one.
+   Rust refuses a draw from a mapped buffer and an image from one, as OpenGL says; JavaScript makes
+   them, so until piece 6 such a draw of a program is lost and the program is not told.
 4. The word of `graphics.rust` for it in a program. *Gate:* `left-out.itest.js`, `graphics-told`.
 5. context-rust's seeded programs (state, matrices, objects, pixels, programs) through the DLL's calls
    at the core. Each difference is the core's fault or a decision. Then its parts worth having come

@@ -317,6 +317,7 @@ pub unsafe extern "C" fn clear_buffer(
     }
     before_update(s, id);
     let e = &mut *(s[PLAN] as *mut Encoder);
+    if e.given(id, [0; 2], 0) { return; }
     let end = (start + len + 3) & !3;
     let Some(at) = materialize(e, id, end, u32::MAX) else {
         fail(s, 0x505);
