@@ -67,8 +67,8 @@ export async function openGl(device, size, whole = false){
             if (whole)
             {
                 return openglHere(openglModel(own, factory, { answered: 0 }), all, {
-                    run: own,
-                    device, ram: new Uint8Array(own.memory.buffer), pointerSize: 4, rust: 'opengl-whole',
+                    run: own, device, ram: new Uint8Array(own.memory.buffer), pointerSize: 4,
+                    rust: 'opengl-whole',
                     table: { frames: -1, frameCount: 0, base: 0, entryBytes: 4 },
                     holdPages: ()=>({ lend: -1 }) });
             }
