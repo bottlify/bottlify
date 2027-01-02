@@ -148,9 +148,9 @@ impl core::ops::Deref for Image {
 /// format where it is bound as one.
 fn typed(format: u32, depth: bool) -> u32 {
     match (format, depth) {
-        (19, true) => 20,
+        (19 | 21 | 22, true) => 20,
         (39, true) => 40,
-        (44, true) => 45,
+        (44 | 46 | 47, true) => 45,
         (53, true) => 55,
         (1 | 5 | 9 | 15 | 23 | 27 | 33 | 48 | 53 | 60 | 70 | 73 | 76 | 79 | 82 | 94 | 97, _) => {
             format + 1
@@ -256,7 +256,7 @@ fn of_tier1(format: Format) -> bool {
     use Format::*;
     matches!(format, R16Unorm | Rg16Unorm | Rgba16Unorm | R16Snorm | Rg16Snorm | Rgba16Snorm)
 }
-fn drawn_into(format: Format, can: &Can) -> bool {
+pub fn drawn_into(format: Format, can: &Can) -> bool {
     match format {
         Format::R8Snorm | Format::Rg8Snorm | Format::Rgba8Snorm => can.tier1,
         Format::Rg11b10 => can.draws_rg11b10 || can.tier1,
@@ -314,9 +314,9 @@ fn kept(asked: u32, bind: u32, volume: bool, can: &Can) -> Option<Kept> {
     if let Some((format, bytes, held, made)) = wider(own, can) {
         return Some(Kept { format, twin: twin(format), bytes, held, edge: 1, made });
     }
-    // Of no one format where nothing binds it: a depth's family, mapped alone.
+    // A depth's family is a depth's whatever binds it: a copy of a depth buffer is read as one.
     let (mut on_gpu, bytes) = of_gpu(own)
-        .or_else(|| if bind == 0 { of_gpu(typed(asked, true)) } else { None })?;
+        .or_else(|| if volume { None } else { of_gpu(typed(asked, true)) })?;
     if on_gpu == Format::Depth32Stencil8 && !can.depth32_stencil {
         on_gpu = Format::Depth24Stencil8;
     }
@@ -380,7 +380,8 @@ fn drawn_by(shape: &Shape, can: &Can) -> bool {
     // One written through a view that a GPU stores none of is cleared as it is drawn into, and one
     // shared another device may draw into.
     let unstored = bind & BIND_WRITTEN != 0 && !stored(kept.format);
-    (bind & (BIND_TARGET | BIND_DEPTH | BIND_SHARED) != 0 || samples > 1 || unstored)
+    // A depth's texels are drawn into it, whoever gives them.
+    (bind & (BIND_TARGET | BIND_DEPTH | BIND_SHARED) != 0 || samples > 1 || unstored || kept.depth())
         && drawn_into(kept.format, can)
 }
 
@@ -481,7 +482,8 @@ fn sampled(format: Format, aspect: Aspect, can: &Can) -> Sampled {
 pub fn filtered(format: Format) -> bool {
     use Format::*;
     matches!(format, Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb | Rgba16Float
-        | Rg16Float | R16Float | Rgb10a2Unorm | Rg8Unorm | R8Unorm)
+        | Rg16Float | R16Float | Rgb10a2Unorm | Rg8Unorm | R8Unorm | Rg11b10 | R8Snorm | Rg8Snorm
+        | Rgba8Snorm)
 }
 /// Whether a format is of whole numbers, of which there is no mean.
 pub fn whole(format: Format) -> bool {
@@ -621,7 +623,10 @@ pub fn copied(from: (&Shape, u32, Option<[u32; 6]>), to: (&Shape, u32, [u32; 3])
     if source.samples != image.samples || (source.samples > 1 && !(whole && alike)) {
         return refused("textures of other samples");
     }
-    if (source.kept.depth() || image.kept.depth()) && !(whole && (alike || mapped)) {
+    // A depth's bytes a GPU gives out, as those of the colour of as many; and takes none in.
+    let given = matches!((source.kept.format, image.kept.format),
+        (Format::Depth32, Format::R32Float) | (Format::Depth16, Format::R16Unorm));
+    if (source.kept.depth() || image.kept.depth()) && !(whole && (alike || mapped || given)) {
         return refused("a depth texture and another, or a part of one");
     }
     if source.kept.bytes != image.kept.bytes {

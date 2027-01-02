@@ -14,7 +14,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DXGI_FORMAT } from '../d3d10/constants.js';
+import { D3D10_BIND, DXGI_FORMAT } from '../d3d10/constants.js';
+import { MIPS_GENERATED, textureStorage } from '../d3d10/gpuformats.js';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
     assemble, colouredVertexShader, dclOutput, dclResource, dclTemps, l, ld, mov, o, r, ret, t,
@@ -333,6 +334,12 @@ async function program(seed){
         mips(){
             // Of the format the JavaScript keeps it in: it makes them as that whatever the view is.
             const [[format]] = family.views;
+            if (!MIPS_GENERATED.test(
+                textureStorage(format, D3D10_BIND.SHADER_RESOURCE)?.format ?? ''))
+            {
+                // Of these it makes none: `promised.itest.js` is theirs.
+                return;
+            }
             const shown = view(false, pick(textures), format, 0, roll(ArraySize), true);
             both(one=>one.mips(shown));
         },

@@ -20,6 +20,8 @@ const FRAGMENT: u32 = 2;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Way {
     Mip,
+    /// The same of what no sampler filters.
+    MipOfTexels,
     MipOfVolume,
     Resolve,
     Copy,
@@ -29,6 +31,7 @@ impl Way {
         // Without the last end of line, as the JavaScript joins them.
         match self {
             Way::Mip => include_str!("helpers/blitMip.wgsl"),
+            Way::MipOfTexels => include_str!("helpers/blitMipTexels.wgsl"),
             Way::MipOfVolume => include_str!("helpers/blitMipVolume.wgsl"),
             Way::Resolve => include_str!("helpers/blitResolve.wgsl"),
             Way::Copy => include_str!("helpers/blitCopy.wgsl"),
@@ -91,7 +94,7 @@ impl Blits {
                     sampler]),
                 Way::MipOfVolume => Words::layout(&[texture(Sampled::Float, ViewDimension::Three,
                     false), sampler]),
-                Way::Resolve | Way::Copy => Words::layout(&[texture(Sampled::Unfilterable,
+                Way::Resolve | Way::Copy | Way::MipOfTexels => Words::layout(&[texture(Sampled::Unfilterable,
                     ViewDimension::Two, way == Way::Resolve)]),
             };
             groups.layout(words, &mut frame.numbers)
@@ -146,7 +149,7 @@ impl Blits {
         }
         let bound: &[(u32, Bound)] = &[(0, Bound::Object(source)),
             (1, Bound::Object(self.sampler))];
-        let bound = if matches!(way, Way::Resolve | Way::Copy) { &bound[..1] } else { bound };
+        let bound = if matches!(way, Way::Resolve | Way::Copy | Way::MipOfTexels) { &bound[..1] } else { bound };
         let group = groups.group(Words::group(layout, bound), frame);
         let side = |at: usize| (to.0.size[at] >> to.1.level).max(1);
         for slice in 0..if to.0.volume { side(2) } else { 1 } {

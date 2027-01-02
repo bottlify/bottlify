@@ -507,9 +507,10 @@ impl Device {
             return;
         };
         let format = image.kept.format;
-        if !textures::filtered(format) || image.samples > 1 {
-            self.said.diverge(&format!("GenerateMips on a {} texture is not generated: only \
-                eight-bit four-channel formats are filtered", Format::NAMES[format as usize]));
+        let filtered = textures::filtered(format);
+        if textures::whole(format) || image.kept.depth() || (image.volume && !filtered) {
+            self.said.lose(&format!("GenerateMips on a {} texture{} makes none",
+                Format::NAMES[format as usize], if image.volume { " of a volume" } else { "" }));
             return;
         }
         if !image.drawn {
@@ -523,7 +524,8 @@ impl Device {
         self.reach(view.from, &Range { levels: (top + 1, levels - 1), ..view.of }, true, true);
         let Object::Image(image) = &self.objects[view.from as usize].object else { return };
         self.frame.settle(image.serial, &mut self.said);
-        let way = if image.volume { Way::MipOfVolume } else { Way::Mip };
+        let way = if image.volume { Way::MipOfVolume } else if filtered { Way::Mip }
+            else { Way::MipOfTexels };
         for layer in first..first + count {
             for level in top + 1..top + levels {
                 self.blits.draw(way, (image, Level { level: level - 1, layer, format,
@@ -539,7 +541,9 @@ impl Device {
         let (Object::Image(source), Object::Image(image)) = (&self.objects[from.0 as usize].object,
             &self.objects[to.0 as usize].object) else { return };
         let format = textures::seen(source, format, &self.can).0;
-        if format == Format::None || textures::whole(format) || !image.drawn {
+        if format == Format::None || textures::whole(format)
+            || !textures::drawn_into(image.kept.format, &self.can)
+        {
             self.said.lose(&format!("a resolve as {} is not made", Format::NAMES[format as usize]));
             return;
         }
@@ -550,9 +554,22 @@ impl Device {
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
         }
+        // One only read by shaders is made to be drawn into by no GPU: a copy of it is, which it takes.
+        let (drawn, at) = if image.drawn { (image, (level, layer)) } else {
+            let numbers = &mut self.frame.numbers;
+            (&*self.resolved.entry(image.serial)
+                .or_insert_with(|| textures::stand_in(image, image.kept.format, numbers)), (0, 0))
+        };
         self.blits.draw(Way::Resolve, (source, Level { level: 0, layer: from.1 / source.levels,
-            format, aspect: Aspect::All }), (image, Level { level, layer, format,
+            format, aspect: Aspect::All }), (drawn, Level { level: at.0, layer: at.1, format,
             aspect: Aspect::All }), (&mut self.pipelines, &mut self.groups, &mut self.frame), &mut self.said);
+        if !image.drawn {
+            let place = |texture, level, z| Place { texture, level, x: 0, y: 0, z,
+                aspect: Aspect::All };
+            let size = [0, 1].map(|at| (image.size[at] >> level).max(1));
+            self.frame.copy_image(&place(drawn.gpu, 0, 0), &place(image.gpu, level, layer),
+                [size[0], size[1], 1]);
+        }
         self.touch(from.0);
         self.touch(to.0);
     }

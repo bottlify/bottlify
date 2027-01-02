@@ -747,11 +747,12 @@ test('a buffer element is decoded by the view\'s format', ()=>{
         'a narrow element from the bit it starts at');
     for (const format of [FORMAT.R32G32B32A32_FLOAT, FORMAT.R32G32B32_UINT,
         FORMAT.R16G16B16A16_FLOAT, FORMAT.R16G16_SNORM, FORMAT.R16_FLOAT, FORMAT.R8G8B8A8_SINT,
-        FORMAT.R8G8_UINT, FORMAT.R8_UNORM, FORMAT.R10G10B10A2_UNORM])
+        FORMAT.R8G8_UINT, FORMAT.R8_UNORM, FORMAT.R10G10B10A2_UNORM, FORMAT.R11G11B10_FLOAT,
+        FORMAT.R9G9B9E5_SHAREDEXP, FORMAT.A8_UNORM, FORMAT.B8G8R8X8_UNORM])
     {
         assert.ok(BUFFER_VIEW_FORMATS.has(format), `format ${format}`);
     }
-    assert.ok(!BUFFER_VIEW_FORMATS.has(FORMAT.R11G11B10_FLOAT), 'one it does not decode');
+    assert.ok(!BUFFER_VIEW_FORMATS.has(FORMAT.R8G8B8A8_UNORM_SRGB), 'a texture\'s alone');
     assert.match(text, /default: \{ return vec4<u32>\(0u\); \}/);
 });
 
