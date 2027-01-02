@@ -1030,11 +1030,11 @@ export function createOpengl(services){
             {
                 if (other !== context && other.shareGroup === context.shareGroup)
                 {
-                    readRing(rings.get(other));
+                    readRing(other);
                 }
             }
         }
-        readRing(rings.get(context));
+        readRing(context);
     };
     /**
      * Empties what the routines proved for the calling thread's context and those that share
@@ -1069,13 +1069,20 @@ export function createOpengl(services){
             }
         }
     };
-    /** @param {{ since: number, reader: { take: () => void } } | undefined} ring */
-    const readRing = ring=>{
+    /** @param {any} context  whose ring is played, by a call of its thread or of another's */
+    const readRing = context=>{
+        const ring = rings.get(context);
         if (ring)
         {
             const since = keptLooks();
             ring.reader.take();
             ring.since = since;
+            if (context !== settling && context.errorFlag > 0)
+            {
+                // Taken off at its thread's next call, which another run may come before: the
+                // side that draws raised it too, and is told now that it is the program's.
+                context.raised?.(context.errorFlag);
+            }
         }
     };
     /**
