@@ -248,13 +248,14 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     /**
      * What the GPU drew into a target, brought to its place in the program's memory.
      *
-     * @param {any} surface @param {any} [locked]  the same, where a lock asks
-     * @returns {Promise<number>}
+     * It is told when that is drawn over, so that the next to ask has it brought again.
+     *
+     * @param {any} surface @returns {Promise<number>}
      */
-    function bringTarget(surface, locked){
+    function bringTarget(surface){
         /** @type {any} */
         const { desc } = describedAs(surface);
-        return probe.readTarget(identify(surface), backend, desc.Width, desc.Height, locked,
+        return probe.readTarget(identify(surface), backend, desc.Width, desc.Height, surface,
             // cold: a whole picture read back, for which the program waits.
             (/** @type {Uint8Array} */ pixels)=>
                 probe.writeTarget(pixels, guest, surface.base, desc)).then(()=>0);
@@ -290,7 +291,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
                 {
                     return result;
                 }
-                return bringTarget(this, this).catch((/** @type {any} */ error)=>{
+                return bringTarget(this).catch((/** @type {any} */ error)=>{
                     this.pixelsLost();
                     throw error;
                 });

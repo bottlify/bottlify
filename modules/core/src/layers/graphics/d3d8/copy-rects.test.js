@@ -10,7 +10,9 @@ import { testScratch } from '../../cache/testing.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { machineHere } from '../remote/drawn-here.fixture.js';
-import { D3DCLEAR, D3DFMT, D3DPOOL, D3DPT, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js';
+import { D3D8_COMMANDS } from './commands.js';
+import { D3DCLEAR, D3DFMT, D3DLOCK, D3DPOOL, D3DPT, D3DSWAPEFFECT, D3DUSAGE,
+    D3D_OK } from './constants.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 
 const BASE = 0x40000000;
@@ -86,3 +88,28 @@ for (const [name, format] of Object.entries({ X8R8G8B8: D3DFMT.X8R8G8B8, R5G6B5:
         });
     }
 }
+
+// What is drawn by the command ring says nothing to the device's own calls.
+test('a target read, drawn over by the command ring and read again gives the second picture', async()=>{
+    const { here, device: d3d } = device(D3DFMT.X8R8G8B8);
+    const { surface } = levelOf(d3d, D3DFMT.X8R8G8B8, 0, D3DPOOL.SYSTEMMEM);
+    /** @type {any} */
+    const out = {};
+    assert.equal(d3d.GetRenderTarget(out), D3D_OK);
+    const seen = [];
+    for (const colour of [0xffff0000, 0xff00ddee, 0xff00ff00])
+    {
+        const words = Uint32Array.of(D3D8_COMMANDS.commandSlot('Clear'), 32, 0, 0, D3DCLEAR.TARGET,
+            colour, 0, 0);
+        d3d.commands(new Uint8Array(words.buffer), []);
+        const held = {};
+        assert.equal(await d3d.CopyRects(out.surface, null, 0, surface, null, held), D3D_OK);
+        here.applyMoves(held);
+        /** @type {any} */
+        const lock = {};
+        assert.equal(await surface.LockRect(lock, null, D3DLOCK.READONLY), D3D_OK);
+        seen.push(here.guest.u32(lock.pBits).toString(16));
+        surface.UnlockRect();
+    }
+    assert.deepEqual(seen, ['ffff0000', 'ff00ddee', 'ff00ff00']);
+});
