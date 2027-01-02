@@ -2046,7 +2046,7 @@ From `region-garbage.mjs --rust --rows 3 over 4ef0370abd with the translator's b
 
 ### Are a frame's pipelines there sooner asked for together (createRenderPipelineAsync) than one by one, and on how many threads of the browser's GPU process is each step made?
 
-[`bench/pipelines-together.mjs`](bench/pipelines-together.mjs): `node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3] [--card]; on a real card of another machine open tools/bench/pipelines-together.html, which needs nothing beside it`
+[`bench/pipelines-together.mjs`](bench/pipelines-together.mjs): `node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3] [--card]; on a real card of another machine open tools/bench/pipelines-together.html, which needs nothing beside it; tools/bench/known-shaders.html?n=40, on the same terms, asks whether a shader met before makes a new set of it cheaper`
 
 ```
 100 pipelines of 15 lines, 3 rounds by turns; 4 cores, Intel(R) Xeon(R) Processor @ 2.10GHz; load 0.9
@@ -2064,7 +2064,7 @@ blockingMade, traced: module: 100 times, 123 ms in all, 1 threads; pipeline, ask
 togetherMade, traced: module: 100 times, 135 ms in all, 1 threads; pipeline, made aside: 100 times, 6053 ms in all, 3 threads; of it the shader written for the driver: 200 times, 1009 ms in all, 3 threads
 ```
 
-From `node tools/bench/pipelines-together.mjs --pipelines 100 --lines 15 --rounds 3, headless Chrome 159 on SwiftShader, a 4-core VM with nothing else running, 2027-01-02`. Milliseconds, the median of the rounds. `ready`: every pipeline can be drawn with; `drawn with`: the GPU drew with each once, where SwiftShader compiles again on one thread, which is its own. Together is worth it where its `ready` is well under `blocking`'s. Each step's time in all under the trace says why not: here one is on three threads and takes two to three times as long on each. The main thread's time is what stands in the way of everything else the browser draws. No two shaders are alike and none was met before, so no cache helps. SwiftShader is no driver: what a card's takes, and whether it compiles on several threads, only a card says.
+From `node tools/bench/pipelines-together.mjs --pipelines 100 --lines 15 --rounds 3, headless Chrome 159 on SwiftShader, a 4-core VM with nothing else running, 2027-01-02`. Milliseconds, the median of the rounds. `ready`: every pipeline can be drawn with; `drawn with`: the GPU drew with each once, where SwiftShader compiles again on one thread, which is its own. Together is worth it where its `ready` is well under `blocking`'s. Each step's time in all under the trace says why not: here one is on three threads and takes two to three times as long on each. The main thread's time is what stands in the way of everything else the browser draws. No two shaders are alike and none was met before, so no cache helps. SwiftShader is no driver: what a card's takes, and whether it compiles on several threads, only a card says. The other page's rows are sets of two shaders, both new or either met before, in milliseconds until all are drawn with, a round a column: a row well under the first says that the browser or the driver keeps what it made of a shader.
 
 ### How long does one write to the GPU stand while hundreds of pipelines are made, and which way of asking for them, or of writing, ends it?
 
