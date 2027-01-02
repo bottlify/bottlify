@@ -18,6 +18,33 @@ import { placeRings } from './ring.js';
 /** Of copies of what the program writes before it is read: here it is read at once. */
 const STASH_BYTES = 64 << 10;
 
+/** This thread's second part in each run, which its players borrow by: one for all the roots played
+ * here, as a run has places for some threads and a program makes a root as often as it likes.
+ * @type {WeakMap<any, { part: ReturnType<typeof openMemory>, roots: number }>} */
+const borrowing = new WeakMap();
+
+/** @param {any} run */
+const partOf = run=>{
+    let one = borrowing.get(run);
+    if (one === undefined)
+    {
+        one = { part: openMemory(run.memory), roots: 0 };
+        borrowing.set(run, one);
+    }
+    one.roots++;
+    return one.part;
+};
+
+/** A root is done with it: the last one gives the place back. @param {any} run */
+const letGoOf = run=>{
+    const one = borrowing.get(run);
+    if (one !== undefined && --one.roots === 0)
+    {
+        borrowing.delete(run);
+        one.part.close();
+    }
+};
+
 /**
  * What of the process a root here reads: the run's memory, the program's in it and that one's
  * frame table, as a lending is told it (`connect.js`); and the GPU's device.
@@ -39,7 +66,7 @@ export function placedHere({ run, ram, table: { frames, frameCount, base, entryB
     const { places, calls } = placeRings(run, {});
     // cold: once a root.
     const borrower = createBorrower(lending, (address, length)=>placeOf(ram, frames, 0, address,
-        length, entryBytes, frameCount), openMemory(run.memory), lost, base);
+        length, entryBytes, frameCount), partOf(run), lost, base);
     /** @type {ReturnType<typeof playedAtOnce> | null} */
     let transport = null;
     // cold: once a root.
@@ -58,6 +85,7 @@ export function placedHere({ run, ram, table: { frames, frameCount, base, entryB
         close(){
             transport?.lender?.close();
             borrower.close();
+            letGoOf(run);
             // cold: as a process ends.
             places.forEach((/** @type {number} */ at)=>run.give(at));
         },
