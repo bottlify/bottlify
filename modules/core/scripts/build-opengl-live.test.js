@@ -1144,8 +1144,9 @@ test('host matrices and typed vector arguments preserve double precision', ()=>{
 
 /** With the core as the engine's context too, where a test does not say (`model` beside this). */
 const MODELS = process.env.BOTTLIFY_GL_MODELS === '1' ? ()=>{} : false;
-/** What the model has no answer for yet: a draw's ranges of the program's memory lent, and a
- * buffer's bytes asked of the thread that draws (roadmap/opengl-one-core.md, piece 3). */
+/** What the model has no answer for yet, a buffer's bytes asked of the thread that draws
+ * (roadmap/opengl-one-core.md, piece 3); and a draw of JavaScript's player, which keeps the ranges
+ * it is lent in a way of its own. */
 const ASKS_BACK = { rustModel: false };
 /** A model draws nothing. */
 const noDevice = ()=>assert.fail('a model made a device');

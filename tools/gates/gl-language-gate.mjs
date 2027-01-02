@@ -226,6 +226,7 @@ function spirvCases(){
         binary: Object.fromEntries(Object.entries(stages).map(([stage, [fixture, entry]])=>
             [stage, { entry: entry ?? 'main', words: [...new Uint32Array(Uint8Array.from(
                 spirvBytes(SPIRV_FIXTURES[fixture].binary)).buffer)] }])) });
+    /** @type {Record<string, [string, string?]>} */
     const two = { vertex: ['twoEntries', 'vs'], fragment: ['twoEntries', 'fs'] };
     return [
         of('uniforms, a block and a texture', { vertex: ['vertex'], fragment: ['fragment'] }),

@@ -23,8 +23,7 @@ import { D3D11CreateDevice } from '../d3d10/device.js';
 import {
     add, assemble, cb, colouredVertexShader, dclConstantBuffer, dclGsInputPrimitive,
     dclGsOutputTopology, dclInput, dclMaxOutputVertexCount, dclOutput, dclOutputSiv, dclThreadGroup,
-    dclUavTyped, lu, mov, o, ret, solidPixelShader, storeUavTyped,
-    u, v,
+    dclUavTyped, lu, mov, o, ret, solidPixelShader, storeUavTyped, u, v,
 } from '../d3d10/shader-fixtures.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
@@ -196,20 +195,19 @@ const PROGRAMS = {
     'a texture shared between devices': world=>{
         world.texture(R8G8B8A8_UNORM, RENDER_TARGET, { MiscFlags: SHARED });
     },
-    'a draw whose counts a buffer has': world=>{
+    'a draw through a geometry shader whose counts only the GPU has': world=>{
         bound(world);
-        world.device.DrawInstancedIndirect(world.buffer(16, 0, { MiscFlags11: INDIRECT }), 0);
+        world.device.GSSetShader(world.made('CreateGeometryShader', assemble({
+            kind: SHADER_KIND.GEOMETRY, inputs: [], outputs: [], instructions: [
+                dclGsInputPrimitive(3), dclGsOutputTopology(5), dclMaxOutputVertexCount(3),
+                ret()] })));
+        world.device.DrawInstancedIndirect(world.buffer(16, UNORDERED,
+            { MiscFlags11: INDIRECT }), 0);
     },
     'a device context opened over a texture': world=>world.texture(DXGI_FORMAT.B8G8R8A8_UNORM,
         RENDER_TARGET, { MiscFlags: 0x20 }).OpenDC(false),
     'a texture written through a view': world=>computed(world, B8G8R8A8_UNORM, RETURN_TYPE.FLOAT,
         storeUavTyped(u(0), lu(0, 0, 0, 0), lu(0, 0, 0, 0))),
-    'a draw that hangs on a predicate': world=>{
-        bound(world);
-        world.device.SetPredication(world.made('CreatePredicate', { Query: 5, MiscFlags: 0 }),
-            true);
-        world.device.Draw(3, 0);
-    },
 };
 /** What the census does not tell yet, and why. One it learns to tell leaves this list. */
 const UNTOLD = {

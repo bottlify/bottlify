@@ -28,6 +28,7 @@ mod geometry;
 #[path = "../gpu-core/heap.rs"]
 mod heap;
 mod held;
+mod indirect;
 mod instructions;
 #[path = "../shader-core/ir.rs"]
 mod ir;
@@ -248,6 +249,15 @@ pub extern "C" fn set_written(stage: usize, first: usize, count: usize) {
 #[no_mangle]
 pub extern "C" fn dispatch(x: u32, y: u32, z: u32) {
     device().dispatch(frame::Grid::Of([x, y, z]));
+}
+/// The same whose counts are in a buffer.
+#[no_mangle]
+pub extern "C" fn dispatch_indirect(buffer: u32, offset: u32) {
+    device().dispatch_indirect(buffer, offset);
+}
+#[no_mangle]
+pub extern "C" fn draw_indirect(indexed: bool, buffer: u32, offset: u32) {
+    device().draw_indirect(indexed, buffer, offset);
 }
 /// All a view written through reaches, cleared to four values: the room has them, floats as bits.
 #[no_mangle]

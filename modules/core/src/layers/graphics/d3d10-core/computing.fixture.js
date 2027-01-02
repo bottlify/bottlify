@@ -20,7 +20,7 @@ import {
     storeStructured, storeUavTyped, u, v, vThreadID,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
-import { COMPUTE, OBJECT, createDrawing } from './drawing.mjs';
+import { COMPUTE, HOLDS_COUNTS, OBJECT, createDrawing } from './drawing.mjs';
 
 const PLACE = 256, SIDE = 8;
 const WRITTEN = 0x80, R32_UINT = 42, RGBA8 = 28, TYPELESS = 39, TEN_BITS = 24, FLOATS = 2;
@@ -40,6 +40,9 @@ const atomic = ()=>shader([dclUavTyped(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_T
     dclThreadGroup(4, 4, 1), atomicIadd(u(0), vThreadID(), lu(3))]);
 const packed = ()=>shader([dclUavTyped(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT),
     dclThreadGroup(4, 4, 1), storeUavTyped(u(0), vThreadID(), l(1, 0, 0, 1))]);
+/** A draw's counts past a word, and a run's. */
+const counts = ()=>shader([dclUavRaw(0), dclThreadGroup(1, 1, 1), storeRaw(u(0), lu(4),
+    lu(3, 1, 0, 2)), storeRaw(u(0), lu(32), lu(1, 1, 1, 0))]);
 /** The colour of its vertices, past the first word. */
 const pixelWords = ()=>assemble({ kind: SHADER_KIND.PIXEL, major: 5,
     inputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
@@ -61,8 +64,8 @@ export async function compute(module, device){
         },
     });
     const [RAW, STRUCTURES, IMAGE, COLOUR, STAGED, STAGED_IMAGE, RAW_VIEW, APPEND, STORE, CLEARED,
-        WORDS, ADDS, TEXELS, ATOMIC, PACKED, TENS, TEN_VIEW, CORNERS, VERTEX, PIXEL, LAYOUT]
-        = Array.from({ length: 21 }, (_, at)=>at + 1);
+        WORDS, ADDS, TEXELS, ATOMIC, PACKED, TENS, TEN_VIEW, CORNERS, VERTEX, PIXEL, LAYOUT,
+        DRAWS, DRAWS_VIEW, COUNTS, COLOURS, STEPPED] = Array.from({ length: 26 }, (_, at)=>at + 1);
     /** @type {string[]} */
     const wrong = [];
     /** @param {string} what @param {number} from  a resource @param {readonly number[]} expected
@@ -148,7 +151,33 @@ export async function compute(module, device){
         ['RSSetViewports', 1, 0, 0, SIDE, SIDE, 0, ONE]);
     drawing.setWritten(1, 1, [RAW_VIEW], [-1]);
     play(['Draw', 3, 0]);
-    await found('a draw with no target', RAW, [0, 0, 0, 0, 0,
-        ...new Uint32Array(Float32Array.of(1, 2, 3, 4).buffer), 0]);
+    const colour = [...new Uint32Array(Float32Array.of(1, 2, 3, 4).buffer)];
+    await found('a draw with no target', RAW, [0, 0, 0, 0, 0, ...colour, 0]);
+
+    // By counts a shader wrote, past a word: three vertices of one instance, which is the
+    // third of a stream by instance.
+    drawing.update(RAW, 0, new Uint8Array(256));
+    drawing.make(OBJECT.BUFFER, DRAWS, 64, 0, WRITTEN | HOLDS_COUNTS);
+    drawing.make(OBJECT.WRITTEN, DRAWS_VIEW, DRAWS, 0, TYPELESS, 0, 16, 4);
+    drawing.make(OBJECT.SHADER, COUNTS, counts());
+    run(COUNTS, DRAWS_VIEW, -1, 1, 1);
+    drawing.make(OBJECT.BUFFER, COLOURS, 48, 0, 1);
+    drawing.update(COLOURS, 0, new Uint8Array(Float32Array.of(9, 9, 9, 9, 9, 9, 9, 9, 1, 2, 3, 4)
+        .buffer));
+    drawing.make(OBJECT.LAYOUT, STEPPED, 2, utf8.encode('POSITION'), 0, FLOATS, 0, 0, 0, 0,
+        utf8.encode('COLOR'), 0, FLOATS, 1, 0, 1, 1);
+    play(['IASetInputLayout', STEPPED], ['IASetVertexBuffers', 0, 2, CORNERS, COLOURS, 32, 16, 0,
+        0]);
+    drawing.setWritten(1, 1, [RAW_VIEW], [-1]);
+    drawing.drawIndirect(false, DRAWS, 4);
+    await found('a draw by counts a shader wrote', RAW, [0, 0, 0, 0, 0, ...colour, 0]);
+
+    // And runs by them.
+    drawing.clearWritten(RAW_VIEW, [5, 0, 0, 0], false);
+    drawing.setCompute(COMPUTE.SHADER, 0, [WORDS]);
+    drawing.setWritten(3, 0, [RAW_VIEW], [-1]);
+    drawing.dispatchIndirect(DRAWS, 32);
+    await found('a run by counts a shader wrote', RAW, [0, 0, 0, 0, ...[0, 1, 2, 3, 5].flatMap(
+        of=>[of, of, of, of])]);
     return wrong;
 }

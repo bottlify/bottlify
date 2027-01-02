@@ -128,6 +128,8 @@ pub struct Made<'a> {
     pub linked: Linked<'a>,
     /// The slots the vertex stage reads itself, and whether it is told the draw's first vertex.
     pub pulled: Vec<u32>,
+    /// Which of those step by instance.
+    pub instanced: Vec<bool>,
     pub based: bool,
     /// By slot, from the lowest.
     pub buffers: Vec<(u32, Stepped)>,
@@ -385,6 +387,9 @@ pub fn describe<'a>(vs: &Shader<'a>, ps: &Shader<'a>, load: Option<&Load>, asked
     let based = vs.inputs.iter().any(|one| one.system == system::VERTEX_ID);
     let (pull, slots) = pulled(&placed, asked, vs).map_or((None, Vec::new()),
         |(pull, slots)| (Some(pull), slots));
+    let instanced = pull.as_ref().map_or(Vec::new(), |pull| {
+        pull.streams.iter().map(|one| one.instanced).collect()
+    });
     let dual_source = asked.dual_source && asked.blends.first().is_some_and(|one| {
         one.enabled && [one.colour, one.alpha].iter().any(|part| second(part[1]) || second(part[2]))
     });
@@ -429,6 +434,7 @@ pub fn describe<'a>(vs: &Shader<'a>, ps: &Shader<'a>, load: Option<&Load>, asked
     Ok(Made {
         linked,
         pulled: slots,
+        instanced,
         based,
         buffers,
         targets,

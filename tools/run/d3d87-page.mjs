@@ -20,6 +20,7 @@ import { createDirect3D8 } from '../../modules/core/src/layers/graphics/d3d8/dev
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { sevenServices } from '../../modules/core/src/layers/graphics/d3d9-core/live/seven.mjs';
 import { eightRoot } from '../../modules/core/src/layers/graphics/d3d9-core/legacy.mjs';
+import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
 
 const edge = 64;
 const base = 0x40000000;
@@ -106,7 +107,7 @@ async function frame(gpu, module, version, seed){
             cursor += size + 256;
             return at;
         },
-        gpuDevice: gpu, watchWrites: ()=>({ take: ()=>[], brought: ()=>0 }),
+        gpuDevice: gpu, watchWrites: ()=>({ sets: testSpanSets, take: ()=>[], brought: ()=>0 }),
         divergence: (/** @type {string} */ api, /** @type {string} */ reason)=>fail(api + reason),
     };
     /** @type {any} */
