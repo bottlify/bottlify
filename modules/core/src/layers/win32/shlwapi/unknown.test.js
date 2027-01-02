@@ -380,3 +380,37 @@ test('the class a junction is skipped for is asked of an object past 4 GiB', asy
     assert.equal(await fns.SHSkipJunction.handler([CONTEXT, CLSID]), 1);
     assert.equal(released, 2);
 });
+
+for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8, 2 ** 32]]))
+{
+    test(`QISearch steps through a QITAB of a ${pointerSize * 8}-bit program`, async()=>{
+        const guest = guestOver(new Uint8Array(0x1000), pointerSize, [], 0, base);
+        const [OBJECT, VTABLE, TABLE, FIRST, SECOND, OUT] = [0x100, 0x140, 0x200, 0x300, 0x320,
+            0x40].map(at=>base + at);
+        /** @type {number[]} */
+        const referenced = [];
+        const fns = /** @type {any} */ (createUnknownFunctions(/** @type {any} */ ({ guest,
+            callerThread: ()=>'main',
+            call: (/** @type {number} */ _entry, /** @type {number[]} */ [self])=>{
+                referenced.push(self);
+                return 2;
+            } })));
+        for (const at of [OBJECT, OBJECT + 16])
+        {
+            guest.setPtr(at, VTABLE);
+        }
+        guest.set32(FIRST, 0x11111111);
+        guest.set32(SECOND, 0x22222222);
+        // An IID's pointer and a DWORD: eight bytes, or sixteen with the DWORD's padding.
+        const entry = 2 * pointerSize;
+        guest.fill(TABLE, 0, 3 * entry);
+        guest.setPtr(TABLE, FIRST);
+        guest.setPtr(TABLE + entry, SECOND);
+        guest.set32(TABLE + entry + pointerSize, 16);
+        assert.equal(await fns.QISearch.handler([OBJECT, TABLE, SECOND, OUT]), 0);
+        assert.equal(guest.ptr(OUT), OBJECT + 16);
+        assert.deepEqual(referenced, [OBJECT + 16]);
+        guest.set32(OUT + 0x10, 0x33333333);
+        assert.equal(await fns.QISearch.handler([OBJECT, TABLE, OUT + 0x10, OUT]), E_NOINTERFACE);
+    });
+}
