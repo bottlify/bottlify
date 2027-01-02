@@ -39,12 +39,14 @@ pub struct Bindings {
     pub fog: u32,
     // What the fixed stages' pixels are shaded by (`combiner::number`), 0 for none.
     pub shape: u32,
+    // What the fixed stages make a vertex of (`Blend::key`), 0 where it is its own.
+    pub blend: u32,
 }
 // D3DFMT_D16.
 const D16: u32 = 80;
 // A number the adapter holds without an object.
 const MOST_STEPS: i32 = (1 << 30) - 1;
-pub const KEPT_WORDS: usize = 14;
+pub const KEPT_WORDS: usize = 15;
 // Of a sampler's word: a level bias, and an axis mirrored once or ending in a colour, which no
 // sampler of WebGPU does. The numbers go with the constants of the stage that reads (`samplings`).
 pub const BIASED: u32 = 1 << 30;
@@ -74,6 +76,7 @@ impl Bindings {
             if blends { self.blend_op } else { 1 },
             tested as u32,
             self.shape,
+            self.blend,
             // Whether the device clamps a bias: the adapter says.
             0,
         ]
@@ -124,6 +127,7 @@ impl Bindings {
         second_stage: 0,
         fog: 0,
         shape: 0,
+        blend: 0,
     };
     pub fn texture(&mut self, stage: u32, texture: u32) -> Checked<()> {
         let slot = sampler_slot(stage)?;
@@ -194,8 +198,11 @@ impl Bindings {
     }
     pub fn primary_format(&self) -> Checked<u32> {
         let id = self.colors[0];
-        if id == 0 || id == unsafe { DEFAULTS[0] } {
+        if id == 0 {
             return Ok(0);
+        }
+        if id == unsafe { DEFAULTS[0] } {
+            return Ok(unsafe { COLOR_FORMAT });
         }
         Ok(crate::textures::lookup(id)?.format)
     }
@@ -258,6 +265,8 @@ pub fn sampler_slot(stage: u32) -> Checked<usize> {
     }
 }
 static mut DEFAULTS: [u32; 2] = [0; 2];
+// The first back buffer's: whether it has alpha is no matter of its storage.
+static mut COLOR_FORMAT: u32 = 0;
 static mut DEPTH_FORMAT: u32 = 75;
 pub const DEPTH: u32 = 1 << 31;
 #[no_mangle]
@@ -273,16 +282,18 @@ static mut SIZE: [u32; 2] = [0; 2];
 pub unsafe fn reset(w: u32, h: u32) {
     *addr_of_mut!(SIZE) = [w, h];
     *addr_of_mut!(DEFAULTS) = [0; 2];
+    COLOR_FORMAT = 0;
     DEPTH_FORMAT = 75;
 }
 #[no_mangle]
-pub unsafe extern "C" fn default_surfaces(color: u32, depth: u32) -> i32 {
+pub unsafe extern "C" fn default_surfaces(color: u32, depth: u32, format: u32) -> i32 {
     if color == 0 || color == depth {
         return INVALID;
     }
     *addr_of_mut!(DEFAULTS) = [color, depth];
     let device = &mut *addr_of_mut!(crate::DEVICE);
-    device.target_format = 0;
+    COLOR_FORMAT = format;
+    device.target_format = format;
     let b = &mut device.bindings;
     b.colors[0] = color;
     b.depth = depth;

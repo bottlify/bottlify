@@ -876,6 +876,10 @@ pub fn reads_vertex_id(s: &State) -> bool {
     active(s).is_some_and(|exe| exe.reads(Stage::Vertex, "gl_VertexID"))
 }
 
+pub fn counts_primitives(s: &State) -> bool {
+    active(s).is_some_and(|exe| exe.reads(Stage::Fragment, "gl_PrimitiveID"))
+}
+
 pub fn flat(s: &State) -> bool {
     s[RUNNING] | s[TABLE] != 0 && active(s).is_some_and(|exe| exe.flat)
 }

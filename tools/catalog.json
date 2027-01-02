@@ -1878,6 +1878,20 @@
    "tests": []
   },
   {
+   "path": "tools/gates/sm5-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does every command of Shader Model 4 to 5 that computes answer the specification's number, by each modifier and saturated, and is every form of texture, memory and system value taken?",
+   "command": "npm run cdp:sm5",
+   "tests": [],
+   "parts": [
+    "tools/gates/sm5-forms.mjs",
+    "tools/gates/sm5-memory.mjs",
+    "tools/gates/sm5-texels.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/vertex-pull-gate.mjs",
    "category": "gates",
    "kind": "gate",

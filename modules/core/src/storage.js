@@ -878,7 +878,8 @@ export function opfsSession(key, directory){
  */
 
 /**
- * Changes added to those noted before, each file once, by its last change.
+ * Changes added to those noted before, each file once, by its last change. One 'named' changed
+ * no bytes, so it never takes the place of a change that did and is still to be saved.
  *
  * @param {Map<string, SessionChange>} into  by path, or by kind for a change without one
  * @param {SessionChange[]} changes
@@ -887,6 +888,10 @@ export function noted(into, changes){
     for (const change of changes)
     {
         const key = change.path ?? `:${change.kind}`;
+        if (change.kind === 'named' && into.has(key))
+        {
+            continue;
+        }
         into.delete(key);
         into.set(key, change);
     }

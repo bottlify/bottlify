@@ -37,6 +37,10 @@ fn bufferElement(format: u32, w: vec4<u32>, s: u32) -> vec4<u32> {
         case 64u: { return vec4<u32>(bitcast<u32>(bitcast<i32>(((w.x >> s) & 0xffu) << 24u) >> 24u), 0u, 0u, 1u); }
         case 24u: { return bitcast<vec4<u32>>(vec4<f32>(fma(vec3<f32>(f32(extractBits(w.x, 0u, 10u)), f32(extractBits(w.x, 10u, 10u)), f32(extractBits(w.x, 20u, 10u))), vec3<f32>(0.0009775161743164062), vec3<f32>(f32(extractBits(w.x, 0u, 10u)), f32(extractBits(w.x, 10u, 10u)), f32(extractBits(w.x, 20u, 10u))) * 9.322329574956711e-10), fma(f32(w.x >> 30u), 0.33333325386047363, f32(w.x >> 30u) * 7.947286206899662e-8))); }
         case 25u: { return (vec4<u32>(w.x) >> vec4<u32>(0u, 10u, 20u, 30u)) & vec4<u32>(0x3ffu, 0x3ffu, 0x3ffu, 3u); }
+        case 26u: { return bitcast<vec4<u32>>(vec4<f32>(unpack2x16float(((w.x & 0x7ffu) << 4u) | ((w.x & 0x3ff800u) << 9u)), unpack2x16float((w.x >> 22u) << 5u).x, 1.0)); }
+        case 67u: { return bitcast<vec4<u32>>(vec4<f32>(vec3<f32>((w.xxx >> vec3<u32>(0u, 9u, 18u)) & vec3<u32>(0x1ffu)) * bitcast<f32>(((w.x >> 27u) + 103u) << 23u), 1.0)); }
+        case 65u: { return bitcast<vec4<u32>>(vec4<f32>(0.0, 0.0, 0.0, fma(f32(extractBits(((w.x >> s) & 0xffu), 0u, 8u)), 0.0039215087890625, f32(extractBits(((w.x >> s) & 0xffu), 0u, 8u)) * 5.983839201917363e-8))); }
+        case 88u: { return bitcast<vec4<u32>>(vec4<f32>(fma(vec3<f32>(f32(extractBits(w.x, 0u, 8u)), f32(extractBits(w.x, 8u, 8u)), f32(extractBits(w.x, 16u, 8u))), vec3<f32>(0.0039215087890625), vec3<f32>(f32(extractBits(w.x, 0u, 8u)), f32(extractBits(w.x, 8u, 8u)), f32(extractBits(w.x, 16u, 8u))) * 5.983839201917363e-8).zyx, 1.0)); }
         default: { return vec4<u32>(0u); }
     }
 }

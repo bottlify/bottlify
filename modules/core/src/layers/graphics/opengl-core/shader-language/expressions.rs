@@ -46,6 +46,18 @@ impl Expr {
                 if args.iter().all(Expr::is_constant))
     }
 
+    /// The constants of its leaves, one after another: of a structure too, and of an array before
+    /// 1.30, neither of which is a constant expression's value.
+    pub fn leaves(&self) -> Option<Vec<f64>> {
+        match (&self.constant, &self.kind) {
+            (Some(all), _) => Some(all.to_vec()),
+            (None, ExprKind::Construct(args)) => {
+                args.iter().map(Expr::leaves).collect::<Option<Vec<_>>>().map(|all| all.concat())
+            }
+            _ => None,
+        }
+    }
+
     /// The variable it reads, or a part of.
     pub fn root(&self) -> Option<SymbolId> {
         match &self.kind {

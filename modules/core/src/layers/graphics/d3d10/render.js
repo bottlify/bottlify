@@ -3734,7 +3734,8 @@ export function createRenderer(services){
     /** What of the device a pipeline hangs on. */
     const deviceCan = { dualSource: backend?.hasFeature?.('dual-source-blending') === true,
         clips: backend?.hasFeature?.('clip-distances') === true, float32Blending,
-        unclips: services.depthClipControl === true };
+        unclips: services.depthClipControl === true,
+        numbers: backend?.hasFeature?.('primitive-index') === true };
     /**
      * What a draw's state asks of its pipeline (`pipeline-description.js`).
      *
@@ -5654,7 +5655,7 @@ export function createRenderer(services){
             : tessellated ? tessellated.topology : TOPOLOGY[pipeline.topology];
         if (!topology)
         {
-            diverge(`primitive topology ${pipeline.topology} cannot be drawn`);
+            lose(`primitive topology ${pipeline.topology} cannot be drawn`);
             return;
         }
         const indexFormat = INDEX_FORMAT[pipeline.indexFormat] ?? null;

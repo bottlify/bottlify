@@ -25,6 +25,7 @@ import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bu
 import { decompressZstd } from '../zstd.js';
 import { inflateRaw } from '../storage.js';
 import { crc32 } from '../system/hash.js';
+import { utf8 } from '../system/text.js';
 import { placesFrom, placesLength } from '../bundle-fetch.js';
 import { createUnionSource } from '../layers/filesystem/internal/union-source.js';
 import { keepOriginStorageWithin } from '../storage-budget.js';
@@ -1063,7 +1064,7 @@ async function mountOneBundle(deps){
     const registryFile = bundle.find(BOTTLE_REGISTRY_PATH);
     const registry = registryFile === null ? Promise.resolve(null)
         : readMember(registryFile, 'the registry').then(bytes=>(bytes === null ? null
-            : JSON.parse(new TextDecoder().decode(bytes)))).catch((/** @type {any} */ e)=>{
+            : JSON.parse(utf8.decode(bytes)))).catch((/** @type {any} */ e)=>{
             events.emit('bundle-registry-unreadable', { reason: e?.message ?? String(e) });
             return null;
         });

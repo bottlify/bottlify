@@ -139,7 +139,8 @@ test('a failed large vertex copy releases the map and leaves subsequent draws us
     const data =
         new GuestSpan(/** @type {any} */ ({ snapshot(){ throw copyError; } }), 0, 65536*20);
     const first = gpu.calls.length;
-    assert.throws(()=>d.DrawPrimitiveUP(5, 65534, data, 20), error=>error===copyError);
+    d.DrawPrimitiveUP(5, 65534, data, 20);
+    assert.equal(d.diagnostics().rustD3D9.refused, 1);
     const calls = gpu.calls.slice(first);
     const temp = calls.find(c=>c.op === 'createBuffer' && c.descriptor.mappedAtCreation);
     assert.ok(temp.createBuffer.destroyed);

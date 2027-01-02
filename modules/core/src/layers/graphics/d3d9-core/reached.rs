@@ -42,6 +42,33 @@ pub fn sections(t: &mut Text, source: &str, level: u32) -> fmt::Result {
     Ok(())
 }
 
+// What a text has for a use alone, between `/*use` and `*/`, made its own in place, and how many
+// matrices it has room for.
+pub fn mark(text: &mut [u8], using: &str, worlds: u32) {
+    let find = |text: &[u8], from: usize, what: &[u8]| {
+        text[from..].windows(what.len()).position(|w| w == what).map(|i| from + i)
+    };
+    let mut at = 0;
+    while let Some(open) = find(text, at, b"/*") {
+        let Some(close) = find(text, open, b"*/") else { return };
+        let name = &text[open + 2..close];
+        if name.starts_with(using.as_bytes())
+            && name.get(using.len()).is_some_and(u8::is_ascii_whitespace)
+        {
+            text[open..open + 2 + using.len()].fill(b' ');
+            text[close..close + 2].fill(b' ');
+            if let Some(room) = find(&text[..close], open, b"kWorlds") {
+                let mut n = worlds;
+                for digit in text[room..room + 7].iter_mut().rev() {
+                    *digit = if n == 0 { b' ' } else { b'0' + (n % 10) as u8 };
+                    n /= 10;
+                }
+            }
+        }
+        at = close + 2;
+    }
+}
+
 // The names in a text, in their order: WGSL's words are among them.
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| !w.is_empty())

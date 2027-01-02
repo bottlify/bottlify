@@ -426,6 +426,7 @@ export function createPalettes(holds){
  * @property {number} maxTextureBlendStages
  * @property {number} maxSimultaneousTextures
  * @property {number} maxVertexBlendMatrices
+ * @property {number} maxVertexBlendMatrixIndex
  * @property {number} maxVertexW
  * @property {readonly string[]} driverFormats  The drivers' own formats it has (`FORMAT_INFO`).
  * @property {boolean} [fullscreenGamma]
@@ -466,7 +467,8 @@ export const DEFAULT_CAPS = Object.freeze({
     maxStreamStride: 256,
     maxTextureBlendStages: 8,
     maxSimultaneousTextures: 8,
-    maxVertexBlendMatrices: 0,
+    maxVertexBlendMatrices: 4,
+    maxVertexBlendMatrixIndex: 255,
     maxVertexW: 1e10,
 });
 

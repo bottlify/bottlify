@@ -1100,6 +1100,9 @@ pub(super) const KEEPS: u32 = 1 << 23;
 pub(super) const KEEPS_TESSELLATED: u32 = KEEPS | TESSELLATED;
 pub(super) const TOLD: u32 = 1 << 24;
 pub(super) const RECALLS: u32 = 1 << 25;
+/// Its triangles are two a quad, or all one polygon, to a program that counts primitives.
+pub(super) const QUADS: u32 = 1 << 26;
+pub(super) const POLYGON: u32 = 1 << 27;
 /// Those whose text has nothing of a program's stages.
 pub(super) const FIXED: u32 = SUMS | LISTS | LEVELS | DIVIDE | DIVIDED | KEEPS | TOLD | RECALLS;
 

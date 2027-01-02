@@ -9,6 +9,7 @@ import { utf8 } from '../../../system/text.js';
 import { contentName } from '../../../system/hash.js';
 import { ownedBuffer } from '../../../system/buffers.js';
 import { relayed } from '../internal/relayed.js';
+import { createRefusals } from '../internal/core-refusals.js';
 import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
@@ -105,6 +106,11 @@ const DRAWN_AND_COPIED = TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
 export const DRAW_WORDS = Object.freeze({ key: 0, view: 1, scissor: 7, kept: 11 });
 /** An area's, in the order of `merge_dirty`'s. */
 const SIDES = ['left', 'top', 'right', 'bottom', 'front', 'back'];
+/** The code of a shader that did not compile, which is told with its compiler's words. */
+const UNAVAILABLE = -4;
+/** What of the core's calls is lost alone where the GPU's side throws. */
+const OPERATIONS = Object.freeze({ upload: 'the upload of a packet, and its draws', draw: 'a draw',
+    clear: 'Clear', clear_rect: 'Clear', stretch: 'StretchRect', submit: 'a submit' });
 const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
 /** The most arenas a submit fills, 4 MB each, and the submits one is kept unused. */
 const ARENAS = 8, SPARE_SUBMITS = 120;
@@ -118,10 +124,13 @@ const LANE = 1 << 18;
 export function createProbeSync(device, compiledModule, width, height,
     /** @type {any} */ options = {})
 {
+    const refusals = createRefusals(options), { checked } = refusals;
     const { core, letGo } = relayed(compiledModule, { gpu: {
-        upload, clear, draw, submit, stretch, clear_rect: clearRect,
+        upload, clear, draw, submit, stretch, clear_rect: clearRect, refused,
         make_buffer: makeBuffer, write_buffer: writeBuffer,
-        read_buffer: readBuffer, drop_buffer: dropBuffer, idle_buffer: idleBuffer } });
+        read_buffer: readBuffer, drop_buffer: dropBuffer, idle_buffer: idleBuffer } },
+    OPERATIONS, lost);
+    options.refused && core.leave_out_refused();
     if (core.reset(width, height) !== 0)
     {
         throw new RangeError('Bad D3D9 probe extent');
@@ -243,7 +252,7 @@ export function createProbeSync(device, compiledModule, width, height,
     // four packed boolean registers. Only the active prefixes are uploaded.
     const vertexFloats = core.configure_vertex_processing(options.vertexProcessing ?? 0);
     const vsBytes = (256 + 2 + 20 + 6 + 2 * 4) * 16, highBytes = (vertexFloats - 256) * 16;
-    const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 32*28)*4;
+    const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 4 + 256*16 + 32*28)*4;
     const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0,
         visibility: ShaderStage.VERTEX | ShaderStage.FRAGMENT,
         buffer: { hasDynamicOffset: true, minBindingSize: fixedBytes } }] });
@@ -329,7 +338,8 @@ export function createProbeSync(device, compiledModule, width, height,
     const submitWord = core.submit_number() / 4;
     state[submitWord] = serial;
     /** @type {any} */
-    const stats = { passes: 0, programmable: 0, draws: 0, uploads: 0, bytes: 0, submits: 0,
+    const stats = { get refused(){ return refusals.count; },
+        passes: 0, programmable: 0, draws: 0, uploads: 0, bytes: 0, submits: 0,
         shaderCreates: 0, shaderHits: 0, liveShaders: 0,
         pipelineCreates: 0, pipelineHits: 0, liveImages: 0, textureWrites: 0,
         mipsGenerated: 0, mipPasses: 0,
@@ -743,7 +753,7 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     /** What of a draw's state its pipeline is kept by, by Rust (`Bindings::pipeline`): a number
      * held in a variable was an object of V8's at every draw, past 2^30 or a fraction. */
-    const KEPT = Object.freeze({ STENCIL: 2, CCW: 5, SLOPE: 6, BIAS: 7, CLAMP: 13, WORDS: 14 });
+    const KEPT = Object.freeze({ STENCIL: 2, CCW: 5, SLOPE: 6, BIAS: 7, CLAMP: 14, WORDS: 15 });
     /** @param {Int32Array} kept  another draw's @param {number} from  where this one's are */
     const keptAre = (kept, from)=>{
         let k = 0;
@@ -807,32 +817,26 @@ export function createProbeSync(device, compiledModule, width, height,
      */
     function buildPipeline(kept, vs, ps, variantInfo, sampled, targets, at, cache, prior){
         const [key, stride, stencil, stencilReadMask, stencilWriteMask, ccw, , bias, separate,
-            masks, operation, alphaTest, , clamp] = kept;
+            masks, operation, alphaTest, , , clamp] = kept;
         const [slope] = new Float32Array(kept.buffer, KEPT.SLOPE * 4);
         // Or a device of Direct3D 7 has colour keys.
         const tested = Boolean(options.readDepth || alphaTest);
         const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
-        const screen = (key & 16) !== 0;
-        const plain = (key & 0x1000000) !== 0;
         const factors = blendPart(key >> 16, operation);
         const alpha = separate ? blendPart(separate, separate >> 8 & 15) : factors;
         /** @type {any} */
         const signature = !vs && (state[at + 109] & 0xffff4fbe);
-        const normal = signature & 16;
-        const specular = signature & 128;
         const which = sampled?.fixed;
         const mixed = !vs && !!ps;
-        const fixedStage = !vs && !!which;
-        const point = !vs && Boolean((key >>> 26 & 3));
-        const attributes = variantInfo?.attrs[0] ?? attributesOf(new Uint32Array(
-            core.memory.buffer, core.fvf_attributes(key, state[at + 109], Number(!!vs),
-                Number(fixedStage || mixed || point)), 26)).attrs[0];
-        const baseEntry = vs ? 'vs_main' : normal ? plain ? 'plainNormal' : 'modelNormal'
-            : plain ? screen ? 'screenPlain' : 'plain' : screen ? 'screen' : 'model';
+        // Blended vertices are the whole stage's: it has the FVF, the normal and the weights.
+        const blend = vs ? 0 : state[at + 113];
         const many = !!which && state[at + 110] > 2;
-        const entryPoint = mixed ? 'fixedForPixel' : many && !vs ? 'texturedMany'
-            : fixedStage || point ? 'textured'
-                : specular ? baseEntry + 'Spec' : baseEntry;
+        const through = vs ? 0 : mixed ? 3 : many ? 2 : +!!(which || blend || key >>> 26 & 3);
+        const attributes = variantInfo?.attrs[0] ?? attributesOf(new Uint32Array(
+            core.memory.buffer, core.fvf_attributes(key, state[at + 109], Number(!!vs), through,
+                blend), 30)).attrs[0];
+        const entryPoint = vs ? 'vs_main' : textMade(
+            core.vertex_entry(key, state[at + 109], through));
         const buffers = [{ arrayStride: stride, stepMode: (key >>> 26 & 3) ? 'instance' : 'vertex',
             attributes }];
         if (variantInfo)
@@ -856,7 +860,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 attributes: attrs.filter((/** @type {any} */ a)=>a.offset >= stride)
                     .map((/** @type {any} */ a)=>({ ...a, offset: a.offset - stride })) });
         }
-        if (fixedStage || mixed || point)
+        if (through)
         {
             // Alias unused inputs to the first position word. Their values
             // are masked out by the FVF in the fixed-function shader.
@@ -883,11 +887,11 @@ export function createProbeSync(device, compiledModule, width, height,
             : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
         const began = performance.now(), before = MODULES.calls;
         const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
-            state[at + 112]), flat, clip, tested);
+            state[at + 112], blend), flat, clip, tested);
+        const module = nativeShader(vs ?? fixedText(entryPoint, level, 0, 0, blend), flat, clip);
         const item = pipelineSoon(device, lists, {
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
-            vertex: { module: nativeShader(vs ?? fixedText(entryPoint, level), flat, clip),
-                entryPoint, buffers, constants: variantInfo?.order },
+            vertex: { module, entryPoint, buffers, constants: variantInfo?.order },
             primitive: { topology: (key >> 2 & 3) === 3 ? 'point-list' : topology[key & 3],
                 stripIndexFormat: format[key >> 2 & 3],
                 cullMode: face[key >> 5 & 3] },
@@ -1351,12 +1355,6 @@ export function createProbeSync(device, compiledModule, width, height,
             }
         }
         slots.length = count;
-        // A Rust draw may bypass COM's draw methods. A later lock must
-        // ask for these pixels again, even if an earlier read was cached.
-        for (let i = 0; i < count; i++)
-        {
-            slots[i]?.lockedTarget?.pixelsLost();
-        }
         bound.z = images.surface(zId, true);
         bound.signature = targetSignature(slots, bound.z);
         bound.id = id;
@@ -1459,6 +1457,9 @@ export function createProbeSync(device, compiledModule, width, height,
         for (let i = 0; i < slots.length; i++)
         {
             writing(slots[i], !!(flags & 1) && !targets.copies);
+            // A command of the ring is no call of the device's, whose account of what the
+            // program's memory holds of a target is told here.
+            slots[i]?.lockedTarget?.pixelsLost();
         }
         if (targets.copies && !(flags & 1))
         {
@@ -1577,7 +1578,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         pixelOffset += baseOffset;
         const targets = bindings(at);
-        if (!targets.z && !targets.colors.length)
+        if (unfed || !targets.z && !targets.colors.length)
         {
             return; // A NULL color target without depth has no WebGPU attachments.
         }
@@ -1659,7 +1660,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const specialized = passthrough || vertexModule?.tokens
             ? variant(program, decl, (key >>> 26 & 3) | (post ? 4 : 0), requested,
                 state[at + 109], sampled, fog)
-            : !vs && decl ? fixedVariant(decl) : undefined;
+            : !vs && decl ? fixedVariant(decl, state[at + 113]) : undefined;
         if (vertexModule && !specialized && !vertexModule.shared)
         {
             throw new Error('D3D9 programmable draw needs an active declaration or typed FVF');
@@ -1767,6 +1768,10 @@ export function createProbeSync(device, compiledModule, width, height,
         return queries.full() ? 'a set of counts filled' : 'a texture to refresh';
     }
     function submit(){
+        unfed = false;
+        // One of them in a submit: there is always the next.
+        const said = core.unread_said();
+        said && options.unlike?.(textMade(said));
         // A pass goes on over the runs of calls, as every pass begun costs a tiled GPU the load
         // and the store of its targets. Arena offsets stay disjoint until submission; what
         // changes, reads, copies or lets go of a target ends the pass itself.
@@ -1869,15 +1874,22 @@ export function createProbeSync(device, compiledModule, width, height,
         images.submitted();
         renames.submitted();
     }
-    /** @param {number} result */
-    function checked(result){
-        if (result < 0)
+    /** A queued command left out of its packet. @param {number} slot @param {number} code */
+    function refused(slot, code){
+        if (code !== UNAVAILABLE)
         {
-            const why = ['invalid record, resource or state', 'unsupported D3D9 command or value',
-                'batch or resource capacity exceeded'];
-            throw new Error(why[-result - 1]);
+            return refusals.refused(slot, code);
         }
-        return result;
+        stats.refusedShaderDraws = (stats.refusedShaderDraws ?? 0) + 1;
+        reportRefusal(vertex, core.bound_shader(0) >>> 0);
+        reportRefusal(pixel, core.bound_shader(1) >>> 0);
+    }
+    /** Whether what the draws until the next submit read did not come: they are lost with it. */
+    let unfed = false;
+    /** @param {string} what @param {any} e */
+    function lost(what, e){
+        refusals.lost(what, e);
+        unfed ||= what === OPERATIONS.upload;
     }
     /**
      * A caller of a direct API can receive INVALIDCALL. A queue whose
@@ -1901,16 +1913,36 @@ export function createProbeSync(device, compiledModule, width, height,
             stats.mixedRefusals = (stats.mixedRefusals ?? 0) + 1;
             return -5; // rejected draw, but COM bindings must still be synchronized
         }
-        if (result === -4)
+        if (result < 0)
         {
-            stats.refusedShaderDraws = (stats.refusedShaderDraws ?? 0) + 1;
-            // Direct calls on a playback device have no return channel.
-            // Report the actual bound shader(s) once, even without Present.
-            reportRefusal(vertex, core.bound_shader(0) >>> 0);
-            reportRefusal(pixel, core.bound_shader(1) >>> 0);
+            // Where it is played, no one reads the answer.
+            (result !== -1 || options.recordedPackets)
+                && refused(new Uint32Array(core.memory.buffer, core.last_command(), 2)[1], result);
             return -1;
         }
-        return result === -1 ? result : completed(result);
+        return completed(result);
+    }
+    /** What a played packet came to, its draws left out told. @param {number} result */
+    function played(result){
+        const undrawn = core.undrawn();
+        if (undrawn > 0)
+        {
+            stats.undrawn = (stats.undrawn ?? 0) + undrawn;
+            options.undrawn?.();
+        }
+        if (result & 0x40000000)
+        {
+            // IDs recorded at the first refusal, before later commands
+            // in the packet can replace or unbind the failed program.
+            const [count, command, slot, offset, vs, ps] =
+                new Uint32Array(core.memory.buffer, core.refused_draws(), 6);
+            stats.refusedShaderDraws = (stats.refusedShaderDraws ?? 0) + count;
+            const refusal = { command, slot, offset };
+            reportRefusal(vertex, vs, refusal);
+            reportRefusal(pixel, ps, refusal);
+            return result & 0x3fffffff;
+        }
+        return result;
     }
     /** @param {any} result */
     function completed(result){
@@ -1919,7 +1951,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const [index, slot, offset] = new Uint32Array(core.memory.buffer,
                 core.last_command(), 3);
             throw new Error('D3D9 error ' + result + ' at command ' + index + ', slot ' + slot
-                + ', byte ' + offset + (result === -4 ? ' (unavailable shader)' : ''));
+                + ', byte ' + offset + (result === UNAVAILABLE ? ' (unavailable shader)' : ''));
         }
         if (result & mixedRefusal)
         {
@@ -1973,16 +2005,16 @@ export function createProbeSync(device, compiledModule, width, height,
      *
      * @param {string} entry @param {number} level  0, a chain of them 1, more than two reads 2
      * @param {number} [reads]  their kinds @param {number} [shape]  what the stages do
+     * @param {number} [blend]  what a vertex is made of (`Blend::key`)
      */
-    function fixedText(entry, level, reads = 0, shape = 0){
-        const key = [entry, level, reads, shape].join();
+    function fixedText(entry, level, reads = 0, shape = 0, blend = 0){
+        const key = [entry, level, reads, shape, blend].join();
         if (!fixedTexts.has(key))
         {
             new Uint8Array(core.memory.buffer, core.token_input(), 64)
                 .set(Uint8Array.from(entry, one=>one.charCodeAt(0)));
-            const size = checked(core.compile_fixed(level, reads, shape, entry.length));
-            fixedTexts.set(key, { code: utf8.decode(
-                new Uint8Array(core.memory.buffer, core.wgsl(), size)) });
+            fixedTexts.set(key, { code: textMade(
+                core.compile_fixed(level, reads, shape, entry.length, blend)) });
         }
         return fixedTexts.get(key);
     }
@@ -2053,20 +2085,21 @@ export function createProbeSync(device, compiledModule, width, height,
     const declarations = new Map();
     const shapes = new Map();
     let nextDeclaration = 0;
-    /** @param {number} decl */
-    function fixedVariant(decl){
-        const shape = declarations.get(decl);
-        if (!shape.fixed)
+    /** @param {number} decl @param {number} [blend]  as `fixedText` has it */
+    function fixedVariant(decl, blend = 0){
+        const shape = declarations.get(decl), all = shape.fixed ??= [];
+        if (!all[blend & 255])
         {
-            const fixed = new Uint32Array(core.memory.buffer, core.fixed_attributes(decl), 26);
+            const at = core.fixed_attributes(decl, blend);
+            const fixed = new Uint32Array(core.memory.buffer, at, 30);
             const { attrs, streams } = attributesOf(fixed);
             // WebKit can reject overrides unused by the selected vertex entry.
             // Set the absolute channel order only for declared colour inputs.
             const order = { ...fixed[3] !== 255 && { rgbaDiffuse: fixed[3] !== 4 },
                 ...fixed[7] !== 255 && { rgbaSpecular: fixed[7] !== 4 } };
-            shape.fixed = { attrs, streams, order, signature: shape.bytes };
+            all[blend & 255] = { attrs, streams, order, signature: shape.bytes };
         }
-        return shape.fixed;
+        return all[blend & 255];
     }
     /**
      * @param {any} entry @param {number} decl @param {any} points @param {any} requested
@@ -2599,63 +2632,34 @@ export function createProbeSync(device, compiledModule, width, height,
             }
         },
         /** @param {number} length @param {any} ids */
-        replayDirect(length, ids){
+        replayDirect(length, ids, api = 9){
             settleOwed();
-            for (let i=0; i<ids.length; i++)
-            {
-                list[i] = unsigned(ids[i]);
-            }
-            const result = core.replay_objects(length, ids.length);
-            return directResult(result);
+            ids.forEach((/** @type {number} */ id, /** @type {number} */ i)=>
+                void (list[i] = unsigned(id)));
+            const result = core.replay_one(api, length, ids.length);
+            return api === 9 || result < 0 ? directResult(result) : played(result);
         },
         /** @param {number} length @param {any} [objectIds] @param {any} [identify] */
         replay(length, objectIds, identify, api = 9){
             settleOwed();
-            if (!Number.isInteger(length) || length < 0 || length > input.byteLength)
-            {
-                throw new RangeError('Bad D3D9 input length');
-            }
             if (objectIds === undefined)
             {
                 return completed(core.replay(length));
-            }
-            if (unsigned(objectIds.length) > objectCapacity)
-            {
-                throw new RangeError('Too many object references');
             }
             for (let i = 0; i < objectIds.length; i++)
             {
                 const ref = objectIds[i];
                 // Lazy resource creation can grow memory and replace list.
                 // Evaluate the destination only after resolving this reference.
-                const id = identify ? (ref == null ? 0 : identify(ref)) : ref;
+                const id = identify ? (ref == null ? 0 : refusals.identified(identify, ref)) : ref;
                 list[i] = unsigned(id);
             }
             if (!options.recordedPackets && api === 9)
             {
                 return completed(core.replay_objects(length, objectIds.length));
             }
-            const result = completed(api === 9 ? core.replay_played(length, objectIds.length)
-                : core.replay_legacy(api, length, objectIds.length));
-            const undrawn = core.undrawn();
-            if (undrawn > 0)
-            {
-                stats.undrawn = (stats.undrawn ?? 0) + undrawn;
-                options.undrawn?.();
-            }
-            if (result & 0x40000000)
-            {
-                // IDs recorded at the first refusal, before later commands
-                // in the packet can replace or unbind the failed program.
-                const [count, command, slot, offset, vs, ps] =
-                    new Uint32Array(core.memory.buffer, core.refused_draws(), 6);
-                stats.refusedShaderDraws = (stats.refusedShaderDraws ?? 0) + count;
-                const refusal = { command, slot, offset };
-                reportRefusal(vertex, vs, refusal);
-                reportRefusal(pixel, ps, refusal);
-                return result & 0x3fffffff;
-            }
-            return result;
+            return played(completed(api === 9 ? core.replay_played(length, objectIds.length)
+                : core.replay_legacy(api, length, objectIds.length)));
         },
         destroy(){
             drain('its end');

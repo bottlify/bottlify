@@ -8,6 +8,8 @@ import { wholeView } from '../../../system/buffer-now.js';
 import { putBytes } from '../../../system/byte-source.js';
 import { ShaderStage, TextureUsage } from '../webgpu/gpu-flags.js';
 import { HANDED } from '../internal/handed.js';
+import { CallRefused } from '../internal/lost-rooms.js';
+import { D3DERR_INVALIDCALL } from '../d3d9/constants.js';
 import { textureBytes } from '../webgpu/ledger.js';
 
 // Hardware-facing part only. Wasm owns format, conversion, sampler and target decisions.
@@ -22,7 +24,7 @@ const twins = formats.map((format, i)=>[1, 2, 7, 8, 9].includes(i) ? [format + '
 export function depthFormatOf(value, format){
     if (value < 0)
     {
-        throw new RangeError('Unsupported D3D9 depth format ' + format);
+        throw new CallRefused('Unsupported D3D9 depth format ' + format, D3DERR_INVALIDCALL);
     }
     return formats[value];
 }
@@ -73,7 +75,9 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     const fallback = { color: { gpu: color, view: color.createView() },
         depth: { gpu: depth, view: depth.createView() } };
     let hasDefaults = false;
-    const invalid = ()=>{ throw new RangeError('Bad D3D9 texture, surface or level'); };
+    const invalid = ()=>{
+        throw new CallRefused('Bad D3D9 texture, surface or level', D3DERR_INVALIDCALL);
+    };
     /** @param {number} id */
     const get = id=>images.get(id) ?? invalid();
     // The submit being kept, and in each image the last one with a command
@@ -719,7 +723,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const kind = reads[i] >> 8 & 255;
             const bound = id ? get(id) : null;
             const t = bound && accepts(bound, reads[i]) ? bound : unbound(kind);
-            bound && t !== bound && options.unlikeTexture?.(`a ${dimensions[bound.kind]} texture at`
+            bound && t !== bound && options.unlike?.(`a ${dimensions[bound.kind]} texture at`
                 + ` stage ${slot} is read as black: the shader declares ${dimensions[kind]}`);
             if (t.kind !== kind)
             {
@@ -1153,9 +1157,9 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             }
             return previous;
         },
-        /** @param {number} colorId @param {number} depthId */
-        setDefaultSurfaces(colorId, depthId){
-            checked(core.default_surfaces(word(colorId), word(depthId)));
+        /** @param {number} colorId @param {number} depthId @param {number} [format]  D3DFORMAT */
+        setDefaultSurfaces(colorId, depthId, format = 0){
+            checked(core.default_surfaces(word(colorId), word(depthId), format));
             hasDefaults = true;
             surfaces.set(colorId, fallback.color);
             if (depthId)

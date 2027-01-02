@@ -12,7 +12,7 @@ use crate::making::Pipelines;
 use crate::objects::{Range, Target};
 use crate::said::Said;
 use crate::table::{self, *};
-use crate::textures::Image;
+use crate::textures::{stand_in, Image};
 use alloc::collections::BTreeMap;
 
 const FRAGMENT: u32 = 2;
@@ -20,6 +20,8 @@ const FRAGMENT: u32 = 2;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Way {
     Mip,
+    /// The same of what no sampler filters.
+    MipOfTexels,
     MipOfVolume,
     Resolve,
     Copy,
@@ -29,6 +31,7 @@ impl Way {
         // Without the last end of line, as the JavaScript joins them.
         match self {
             Way::Mip => include_str!("helpers/blitMip.wgsl"),
+            Way::MipOfTexels => include_str!("helpers/blitMipTexels.wgsl"),
             Way::MipOfVolume => include_str!("helpers/blitMipVolume.wgsl"),
             Way::Resolve => include_str!("helpers/blitResolve.wgsl"),
             Way::Copy => include_str!("helpers/blitCopy.wgsl"),
@@ -91,7 +94,7 @@ impl Blits {
                     sampler]),
                 Way::MipOfVolume => Words::layout(&[texture(Sampled::Float, ViewDimension::Three,
                     false), sampler]),
-                Way::Resolve | Way::Copy => Words::layout(&[texture(Sampled::Unfilterable,
+                Way::Resolve | Way::Copy | Way::MipOfTexels => Words::layout(&[texture(Sampled::Unfilterable,
                     ViewDimension::Two, way == Way::Resolve)]),
             };
             groups.layout(words, &mut frame.numbers)
@@ -124,6 +127,25 @@ impl Blits {
         })
     }
 
+    /// The same into one a GPU may not draw into, being only read by shaders: into a texture beside
+    /// it, kept in `beside` by its serial, and from there copied.
+    pub fn draw_apart(&mut self, way: Way, from: (&Image, Level), to: (&Image, Level),
+        beside: &mut BTreeMap<u32, Image>,
+        (pipelines, groups, frame): (&mut Pipelines, &mut Groups, &mut Frame), said: &mut Said)
+    {
+        let (image, at) = to;
+        if image.drawn {
+            return self.draw(way, from, to, (pipelines, groups, frame), said);
+        }
+        let other = &*beside.entry(image.serial)
+            .or_insert_with(|| stand_in(image, image.kept.format, &mut frame.numbers));
+        self.draw(way, from, (other, Level { level: 0, layer: 0, ..at }),
+            (pipelines, groups, frame), said);
+        let place = |texture, level, z| Place { texture, level, x: 0, y: 0, z, aspect: Aspect::All };
+        frame.copy_image(&place(other.gpu, 0, 0), &place(image.gpu, at.level, at.layer),
+            [image.side(at.level, 0), image.side(at.level, 1), 1]);
+    }
+
     /// The first drawn into the second, whole: into each slice of a volume's level.
     pub fn draw(&mut self, way: Way, from: (&Image, Level), to: (&Image, Level),
         (pipelines, groups, frame): (&mut Pipelines, &mut Groups, &mut Frame), said: &mut Said)
@@ -146,7 +168,7 @@ impl Blits {
         }
         let bound: &[(u32, Bound)] = &[(0, Bound::Object(source)),
             (1, Bound::Object(self.sampler))];
-        let bound = if matches!(way, Way::Resolve | Way::Copy) { &bound[..1] } else { bound };
+        let bound = if matches!(way, Way::Resolve | Way::Copy | Way::MipOfTexels) { &bound[..1] } else { bound };
         let group = groups.group(Words::group(layout, bound), frame);
         let side = |at: usize| (to.0.size[at] >> to.1.level).max(1);
         for slice in 0..if to.0.volume { side(2) } else { 1 } {

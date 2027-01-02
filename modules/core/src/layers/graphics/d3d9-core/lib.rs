@@ -18,12 +18,14 @@ mod combiner;
 mod declarations;
 mod fixed;
 mod legacy;
+use legacy::{OBJECTS7, OBJECTS8};
 mod process;
 mod reached;
 mod regions;
 mod stages;
 mod targets;
 mod textures;
+use declarations::Blend;
 use targets::Bindings;
 mod translate;
 use buffers::{Resources, BUFFERS};
@@ -89,6 +91,8 @@ extern "C" {
         bindings: *const Bindings,
     );
     fn submit();
+    // A queued command left out: its slot, the error and which of its packet it is.
+    fn refused(slot: u32, code: i32, command: u32);
 }
 
 /// What of a draw is no small integer, read in place by `adapter.mjs` (`DRAW_WORDS`): as arguments
@@ -113,6 +117,28 @@ pub extern "C" fn blit() -> *const u8 {
 pub extern "C" fn blit_size() -> usize {
     BLIT.len()
 }
+// Of the states no draw reads, those a program set to what would be seen: a bit each, and another
+// once it was told.
+static mut UNREAD: [u64; 2] = [0; 2];
+fn unread(rs: u32, value: u32) {
+    if let Some(i) = UNREAD_RS.iter().position(|one| one.0 == rs && one.1 != value) {
+        let [new, told] = unsafe { &mut *addr_of_mut!(UNREAD) };
+        *new |= 1 << i & !*told;
+        *told |= 1 << i;
+    }
+}
+// What is to be said of one of them, at `wgsl`, and its bytes: 0 when all is said.
+#[no_mangle]
+pub unsafe extern "C" fn unread_said() -> usize {
+    let [new, _] = &mut *addr_of_mut!(UNREAD);
+    if *new == 0 {
+        return 0;
+    }
+    let i = new.trailing_zeros() as usize;
+    *new &= *new - 1;
+    translate::say(UNREAD_RS[i].2)
+}
+const BLEND: &str = include_str!("blend.wgsl");
 const CLIP_SHADER: &[u8] = include_bytes!("clip.wgsl");
 #[no_mangle]
 pub extern "C" fn clip_shader() -> *const u8 {
@@ -378,7 +404,7 @@ impl State {
     fn xyzb(&self) -> bool {
         matches!(self.bindings.fvf & 0x400e, 6 | 8 | 10 | 12 | 14)
     }
-    fn layout(&self, programmable: bool, numeric: &Numeric) -> Checked<u32> {
+    fn layout(&self, programmable: bool) -> Checked<u32> {
         if (programmable || self.bindings.fvf != u32::MAX) && self.bindings.declaration != 0 {
             return Ok(declarations::widths(self.bindings.declaration, programmable)?[0]);
         }
@@ -392,9 +418,8 @@ impl State {
         if self.xyzb() {
             // Fixed XYZB1..5 still occupy all beta slots when blending is
             // disabled. from_fvf includes a packed LASTBETA in the byte count.
-            // Neither VERTEXBLEND (151) nor indexed skinning (167) is emulated.
             if fvf & !0xffff_dffe != 0 || fvf & 0x9000 == 0x9000
-                || self.fvf_width == 0 || numeric.render[151] != 0 || numeric.render[167] != 0
+                || self.fvf_width == 0
             {
                 return Err(UNSUPPORTED);
             }
@@ -643,6 +668,7 @@ struct Batch<'a> {
     state: State,
     uniform: Option<usize>,
     uniform_points: bool,
+    uniform_blend: Blend,
     // How the fixed stages shade by that block (`combiner::number`).
     shape: u32,
     /// The last uniform blocks of each kind (globals, VS, PS): where, and their words.
@@ -825,7 +851,8 @@ impl Batch<'_> {
     // At most two aligned blocks per draw (globals, VS, PS). The largest
     // pair is a fully lit fixed fragment and a VS with all aux registers.
     const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80)
-        + 20 * targets::SAMPLING + 2 * fixed::CLIP_WORDS + 2 * 63;
+        + 20 * targets::SAMPLING + 2 * fixed::CLIP_WORDS
+        + fixed::BLEND_WORDS + fixed::MOST_WORLDS * 16 + 2 * 63;
 
     unsafe fn emit_part(&self) {
         for (all, sent) in (*addr_of_mut!(VERTEX_SENT)).iter_mut().zip(self.sent) {
@@ -936,8 +963,34 @@ impl Batch<'_> {
             && (self.state.bindings.second_stage != 0
                 || color & 0xffff != 0x102 || alpha & 0xffff != 0x102)
     }
-    fn globals(&mut self, points: bool, chain: CombinerChain) -> Checked<usize> {
-        if points != self.uniform_points {
+    fn blended(&self) -> Checked<Blend> {
+        let asked = self.numeric.render[VERTEXBLEND as usize];
+        let by_index = self.numeric.render[INDEXEDVERTEXBLENDENABLE as usize] != 0;
+        let b = &self.state.bindings;
+        // No vertex blended is most of them, and costs no search of its format.
+        if asked == 0 && !by_index || self.stages.active_vertex() != 0
+            || b.fvf & 0x400e == 4 || self.state.custom_transformed()
+        {
+            return Ok(Blend::None);
+        }
+        Blend::of(b.declaration, b.fvf, if asked == 0 { 256 } else { asked }, by_index)
+    }
+    // The world matrices a blended vertex's shader has room for. Of the sizes there are few, a
+    // pipeline being made for each.
+    fn worlds(&self, blend: Blend) -> usize {
+        match blend {
+            Blend::Worlds { indexed: true, .. } => match self.fixed.last_world() {
+                0..=15 => 16,
+                16..=63 => 64,
+                _ => fixed::MOST_WORLDS,
+            },
+            Blend::Worlds { .. } => 4,
+            _ => 0,
+        }
+    }
+    fn globals(&mut self, points: bool, blend: Blend, chain: CombinerChain) -> Checked<usize> {
+        if points != self.uniform_points || blend != self.uniform_blend {
+            self.uniform_blend = blend;
             self.uniform = None;
             self.uniform_points = points;
         }
@@ -972,6 +1025,12 @@ impl Batch<'_> {
         let textured = bound || self.stages.ps.id != 0 || constant;
         let short = if active && textured { 1 + second as usize } else { 0 };
         let clip = self.clip_mask();
+        let worlds = self.worlds(blend);
+        let made = match blend {
+            Blend::None => 0,
+            _ => fixed::BLEND_WORDS + worlds * 16,
+        };
+        let added = made + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
         let fixed_end = if chain.many() {
             fixed::LIGHTS + CombinerChain::READ_WORDS
         } else if chain.count != 0 {
@@ -979,8 +1038,8 @@ impl Batch<'_> {
         } else {
             fixed::COMBINERS
         };
-        let size = if clip != 0 {
-            fixed_end + fixed::CLIP_WORDS + count * 28
+        let size = if added != 0 {
+            fixed_end + added + count * 28
         } else if lit || chain.count != 0 {
             fixed_end + count * 28
         } else if textured || points {
@@ -998,7 +1057,19 @@ impl Batch<'_> {
         let at = start - self.base;
         // A word the draw has no use for is zero, or equal blocks differ in it.
         self.tail[at..at + size].fill(0);
-        let [world, view, projection] = self.state.transforms;
+        let [mut world, view, projection] = self.state.transforms;
+        let end = at + if made != 0 { fixed::COMBINERS + added } else { 0 };
+        let (head, matrices) = self.tail[end - made..end].split_at_mut(made.min(fixed::BLEND_WORDS));
+        match blend {
+            Blend::None => {}
+            Blend::Tween => head[0] = self.numeric.render[TWEENFACTOR as usize],
+            Blend::Worlds { count, swapped, .. } => {
+                head.copy_from_slice(&[count, swapped as u32, worlds as u32 - 1, 0]);
+                self.fixed.worlds(matrices);
+                // The vertex comes to the rest of the stage in the world already.
+                world = IDENTITY;
+            }
+        }
         if clip != 0 {
             let offset = at + fixed::COMBINERS;
             self.fixed.clip_planes(
@@ -1066,7 +1137,7 @@ impl Batch<'_> {
             Ok(textures::lookup(b.textures[slot])?.key)
         };
         let mut world_view = fog;
-        if textured || points {
+        if textured || points || blend != Blend::None {
             let decl = if b.declaration != 0 {
                 Some(declarations::declaration(b.declaration)?)
             } else {
@@ -1112,15 +1183,15 @@ impl Batch<'_> {
                 }
             }
         }
-        if self.stages.ps.id != 0 {
+        if self.stages.ps.id != 0 || blend != Blend::None {
             self.tail[at + 80] = fvf;
-        } else if textured {
+        }
+        if self.stages.ps.id == 0 && textured {
             for i in 0..chain.count {
                 let stage = &self.numeric.stages[i];
                 let sample = chain.sources[..chain.reads].iter()
                     .position(|&slot| slot == i).map_or(0, |j| j as u32 + 1);
-                let planes = if clip == 0 { 0 } else { fixed::CLIP_WORDS };
-                let offset = at + fixed::COMBINERS + planes + i * 4;
+                let offset = at + fixed::COMBINERS + added + i * 4;
                 self.tail[offset..offset+4].copy_from_slice(&[
                     stage_op(stage, 1, 26, sample != 0),
                     stage_op(stage, 4, 27, sample != 0),
@@ -1129,7 +1200,6 @@ impl Batch<'_> {
                 ]);
             }
             if chain.many() {
-                let planes = if clip == 0 { 0 } else { fixed::CLIP_WORDS };
                 for (j, &i) in chain.sources[..chain.reads].iter().enumerate() {
                     let sampler = &self.numeric.samplers[i];
                     let mirror = (sampler[1] == 5) as u32
@@ -1138,7 +1208,7 @@ impl Batch<'_> {
                     let bias = f32::from_bits(sampler[8]);
                     let prev = &self.numeric.stages[i.saturating_sub(1)];
                     let bump = if j > 0 && chain.sources[j - 1] + 1 == i { prev[1] } else { 0 };
-                    let at = at + fixed::LIGHTS + planes + j * 12;
+                    let at = at + fixed::LIGHTS + added + j * 12;
                     self.tail[at..at + 12].copy_from_slice(&[
                         b.samplers[i] & !(7 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
                         if bias.is_finite() { bias.to_bits() } else { 0 },
@@ -1428,7 +1498,7 @@ impl Batch<'_> {
             self.stages.active_vertex() != 0 || (self.stages.ps.id != 0 && s.custom_transformed());
         // A refused UP still owns an inline packet. Check its complete layout
         // and indices without requesting a shader layout or borrowing data.
-        let stride = if refused { 4 } else { s.layout(programmable, &self.numeric)? };
+        let stride = if refused { 4 } else { s.layout(programmable)? };
         if !refused && s.bindings.declaration != 0 {
             let widths = declarations::widths(s.bindings.declaration, programmable)?;
             if widths[1..].iter().any(|&w| w != 0) {
@@ -1613,7 +1683,7 @@ impl Batch<'_> {
         let s = self.state;
         let programmable =
             self.stages.active_vertex() != 0 || (self.stages.ps.id != 0 && s.custom_transformed());
-        let width = s.layout(programmable, &self.numeric)?;
+        let width = s.layout(programmable)?;
         let indexed = a.len() == 6;
         let n = a[a.len() - 1] as usize;
         let (mut topology, vertices) = shape(a[0], n)?;
@@ -1898,7 +1968,9 @@ impl Batch<'_> {
         }
         let constant = if vs != 0 && ps == 0 && s.bindings.textures[0] == 0 {
             let t = &self.numeric.stages[0];
-            self.constant_stage(stage_op(t, 1, 26, false), stage_op(t, 4, 27, false))
+            // The highlight is added after the stages, those that only pass the colour on too.
+            (self.numeric.render[SPECULARENABLE as usize] != 0
+                || self.constant_stage(stage_op(t, 1, 26, false), stage_op(t, 4, 27, false)))
                 && self.numeric.stages.iter().enumerate()
                     .take_while(|(_, stage)| stage[1] != 1)
                     .all(|(i, _)| s.bindings.textures[i] == 0)
@@ -1919,8 +1991,9 @@ impl Batch<'_> {
         let key = key | (((chain.count != 0 && !chain.many()) as u32) << 30);
         // Else the pixels are the program's shader's, or a vertex shader's colour alone.
         let mut shaped = vs == 0 && ps == 0;
+        let blend = self.blended()?;
         let (uniform, pixel_uniform) = match (vs, ps) {
-            (0, 0) => (self.globals(topology == 4, chain)?, 0),
+            (0, 0) => (self.globals(topology == 4, blend, chain)?, 0),
             (_, 0) if stages::typed_vertex(vs) => {
                 let texture = if s.bindings.textures[0] == 0 && s.bindings.second_stage != 0 {
                     s.bindings.textures[1]
@@ -1935,7 +2008,7 @@ impl Batch<'_> {
                     // The fixed fragment reads its ordinary global block and texture
                     // group. Only the vertex register file moves to a third group.
                     shaped = true;
-                    (self.globals(false, chain)?, self.vertex_constants()?)
+                    (self.globals(false, Blend::None, chain)?, self.vertex_constants()?)
                 } else {
                     (self.vertex_constants()?, self.pixel_constants()?)
                 }
@@ -1946,7 +2019,7 @@ impl Batch<'_> {
                 }
                 (self.vertex_constants()?, self.pixel_constants()?)
             }
-            (0, _) => (self.globals(topology == 4, chain)?, self.pixel_constants()?),
+            (0, _) => (self.globals(topology == 4, blend, chain)?, self.pixel_constants()?),
             (_, 0) => return Err(UNSUPPORTED),
             _ => (self.vertex_constants()?, self.pixel_constants()?),
         };
@@ -1961,7 +2034,10 @@ impl Batch<'_> {
             uniform,
             vs,
             ps,
-            bindings: chain.bind(Bindings { shape: if shaped { self.shape } else { 0 }, ..s.bindings }),
+            bindings: chain.bind(Bindings {
+                shape: if shaped { self.shape } else { 0 },
+                blend: blend.key() | (self.worlds(blend) as u32) << 8, ..s.bindings
+            }),
             pixel_uniform,
             vb,
             ib,
@@ -2067,6 +2143,7 @@ impl Batch<'_> {
                 Ok(raw)
             }
         };
+        let undrawn = self.undrawn;
         let s = &mut self.state;
         match (slot, a) {
             (STRETCHRECT, [source, sr, dest, dr, filter, values @ ..]) if *filter <= 2 => {
@@ -2300,6 +2377,7 @@ impl Batch<'_> {
                 if VALID_RS.get(*rs as usize) != Some(&true) {
                     return Err(INVALID);
                 }
+                unread(*rs, *v);
                 self.numeric.render[*rs as usize] = *v;
                 s.set(*rs, *v);
                 if matches!(
@@ -2385,7 +2463,7 @@ impl Batch<'_> {
             }
             (SETTRANSFORM | MULTIPLYTRANSFORM, [kind, _, m @ ..]) if m.len() == 16 => {
                 let m = self.fixed.begin().matrix(*kind, m, slot == MULTIPLYTRANSFORM)?;
-                if (16..24).contains(kind) {
+                if (16..24).contains(kind) || (257..512).contains(kind) {
                     self.uniform = None;
                 }
                 if *kind == 3 && s.bindings.fog != 0 {
@@ -2477,16 +2555,19 @@ impl Batch<'_> {
             ) => return Err(INVALID),
             _ => return Err(UNSUPPORTED),
         }
-        if let Some(com) = changes {
+        // A draw left out unbinds nothing, as its state here stands.
+        if let Some(com) = changes.as_mut().filter(|_| undrawn == self.undrawn) {
             com.record(slot, a, index as u32, first)?;
         }
         Ok(())
     }
-    fn parse(&mut self, words: &[u32], external: usize, api: u32) -> Checked<i32> {
-        let mut at = 0;
-        let mut calls = 0;
-        let refs = self.ids.map_or(0, |ids| ids.len());
-        let mut changes = unsafe { com::begin() };
+    fn parse(&mut self, words: &[u32], part: Part, external: usize, api: u32) -> Checked<i32> {
+        unsafe { CARRIED_OUT = None };
+        let words = &words[..part.to];
+        let mut at = part.from;
+        let mut calls = part.calls;
+        let refs = part.objects + self.ids.map_or(0, |ids| ids.len());
+        let mut changes = unsafe { com::begin(part.changes) };
         while at < words.len() {
             let slot = words[at];
             unsafe {
@@ -2497,12 +2578,14 @@ impl Batch<'_> {
                 return Err(INVALID);
             }
             let next = at + bytes / 4;
+            unsafe { CARRIED_OUT = Some((at, refs - self.ids.map_or(0, |ids| ids.len()))) };
             let a = &words[at + 2..next];
             if api == 7 || api == 8 {
                 self.legacy(api, slot, a, at, calls, refs, &mut changes)?;
             } else {
                 self.issue(slot, a, at, calls, external, refs, &mut changes)?;
             }
+            unsafe { CARRIED_OUT = None };
             calls += 1;
             at = next;
         }
@@ -2557,6 +2640,43 @@ pub unsafe extern "C" fn reset_state(width: u32, height: u32, extended: u32) -> 
     0
 }
 static mut LAST: [u32; 3] = [0; 3];
+// The command being carried out, by its first word and the objects named before it: none where the
+// fault is the packet's own.
+static mut CARRIED_OUT: Option<(usize, usize)> = None;
+/// A stretch of a packet carried out at once: its words, and how many objects, calls and changes of
+/// the COM objects' come before it.
+#[derive(Clone, Copy)]
+struct Part {
+    from: usize,
+    to: usize,
+    objects: usize,
+    calls: i32,
+    changes: usize,
+}
+static mut LEAVES_OUT: bool = false;
+/// Has a queued command that is refused left out, told by `refused`, and the rest carried out.
+#[no_mangle]
+pub unsafe extern "C" fn leave_out_refused() {
+    LEAVES_OUT = true;
+}
+/// How many of a packet's objects a command names, or nothing for a slot of no command.
+fn objects_of(api: u32, slot: u32) -> Option<usize> {
+    let named = match api {
+        7 => OBJECTS7.get(slot as usize),
+        8 => OBJECTS8.get(slot as usize),
+        _ => AUDIT_SHAPE.get(slot as usize).filter(|s| s.0 != 255).map(|s| &s.1),
+    };
+    named.filter(|&&n| n != 255).map(|&n| n as usize)
+}
+/// A single call of the program's, which its refusal is answered to.
+#[no_mangle]
+pub unsafe extern "C" fn replay_one(api: u32, bytes: usize, count: usize) -> i32 {
+    if count > MAX_IDS || bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
+        return INVALID;
+    }
+    let ids = &(&*addr_of!(IDS))[..count];
+    run_parts(bytes / 4, Some(ids), 0, if api == 9 { 0 } else { api }, false)
+}
 #[no_mangle]
 pub extern "C" fn last_command() -> *const u32 {
     addr_of!(LAST).cast()
@@ -2630,7 +2750,7 @@ pub unsafe extern "C" fn replay_played(bytes: usize, count: usize) -> i32 {
     if count > MAX_IDS || bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), false, 0, 9)
+    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), 0, 9, LEAVES_OUT)
 }
 /// Passed a byte length in the instance-owned input area. Returns the command count or
 /// a negative error. Host imports must be synchronous and must not re-enter this instance.
@@ -2642,7 +2762,7 @@ unsafe fn run(bytes: usize, ids: Option<&[u32]>) -> i32 {
     if bytes > capacity() || bytes % 4 != 0 || DEVICE.size[0] == 0 {
         return INVALID;
     }
-    run_parts(bytes / 4, ids, false, 0, 0)
+    run_parts(bytes / 4, ids, 0, 0, LEAVES_OUT)
 }
 
 /// A single direct UP call. The adapter lends the validated vertex bytes
@@ -2656,12 +2776,53 @@ pub unsafe extern "C" fn replay_up(bytes: usize, vertex_bytes: usize) -> i32 {
     {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&[]), false, vertex_bytes, 0)
+    run_parts(bytes / 4, Some(&[]), vertex_bytes, 0, false)
 }
 
 // Ordinary packets validate and emit in one pass. Oversized live packets
 // reuse the fixed arena by replaying the immutable input once after validation.
-unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
+// Where `leaves_out`, a command refused is stepped over: what comes before it is carried out as a part
+// of its own, and the rest from after it, so each is read twice at most.
+unsafe fn run_parts(base: usize, ids: Option<&[u32]>, external: usize, api: u32,
+    leaves_out: bool) -> i32 {
+    UNDRAWN = 0;
+    REFUSED = [0; 6];
+    let named = ids.map_or(0, |ids| ids.len());
+    let mut part = Part { from: 0, to: base, objects: 0, calls: 0, changes: 0 };
+    let mut flags = 0;
+    while part.from < base || part.calls == 0 {
+        let result = run_part(base, part, ids.map(|all| &all[part.objects..]), false, external, api);
+        if result >= 0 {
+            return result | flags;
+        }
+        let Some((at, objects)) = CARRIED_OUT.filter(|_| leaves_out) else {
+            return result;
+        };
+        let [command, slot, _] = LAST;
+        let after = match objects_of(api, slot) {
+            Some(more) if ids.is_none() => objects + more,
+            Some(more) if objects + more <= named => objects + more,
+            _ => return result,
+        };
+        if at > part.from {
+            let before = Part { to: at, ..part };
+            let ids = ids.map(|all| &all[part.objects..objects]);
+            let carried = run_part(base, before, ids, false, external, api);
+            if carried < 0 {
+                return carried;
+            }
+            flags |= carried & (WITH_REFUSALS | MIXED_REFUSAL);
+            part.changes = com::count();
+        }
+        refused(slot, result, command);
+        part.from = at + WORD_ARENA[at + 1] as usize / 4;
+        part.objects = if ids.is_none() { 0 } else { after };
+        part.calls = command as i32 + 1;
+    }
+    com::begin(part.changes);
+    if part.objects < named { INVALID } else { part.calls | flags }
+}
+unsafe fn run_part(base: usize, part: Part, ids: Option<&[u32]>, emitting: bool,
     external: usize, api: u32) -> i32 {
     let (words, tail) = (&mut *addr_of_mut!(WORD_ARENA)).split_at_mut(base);
     let mut batch = Batch {
@@ -2682,6 +2843,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         state: DEVICE,
         uniform: None,
         uniform_points: false,
+        uniform_blend: Blend::None,
         shape: 0,
         last: [[(0, 0); KEPT_BLOCKS]; 3],
         has_draw: false,
@@ -2696,7 +2858,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         undrawn: 0,
     };
     batch.buffers.begin_run();
-    let parsed = batch.parse(words, external, api);
+    let parsed = batch.parse(words, part, external, api);
     if batch.captured {
         batch.buffers.settle_blocks(parsed.is_ok() && (!batch.split || emitting));
     }
@@ -2705,11 +2867,15 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         Ok(n) => n,
         Err(e) => {
             batch.buffers.drawn(false);
+            if emitting {
+                // Part of it is drawn: it is not carried out twice.
+                CARRIED_OUT = None;
+            }
             return e;
         }
     };
     if batch.split && !emitting {
-        return run_parts(base, ids, true, external, api);
+        return run_part(base, part, ids, true, external, api);
     }
     batch.emit_part();
     batch.buffers.drawn(true);
@@ -2735,10 +2901,15 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         stages::commit_extra(extra);
     }
     DEVICE = next;
-    UNDRAWN = batch.undrawn;
+    UNDRAWN += batch.undrawn;
     let calls = if batch.mixed_refusal { calls | MIXED_REFUSAL } else { calls };
     if batch.refused[0] != 0 {
-        REFUSED = batch.refused;
+        let before = REFUSED[0];
+        if before == 0 {
+            REFUSED = batch.refused;
+        } else {
+            REFUSED[0] = before + batch.refused[0];
+        }
         return calls | WITH_REFUSALS;
     }
     calls

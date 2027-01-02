@@ -47,7 +47,7 @@ pub unsafe extern "C" fn replay_legacy(api: u32, bytes: usize, count: usize) -> 
     {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), false, 0, api)
+    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), 0, api, LEAVES_OUT)
 }
 
 #[no_mangle]
@@ -172,6 +172,7 @@ impl Batch<'_> {
                 if api == 7 && *rs == 41 {
                     self.uniform = None;
                 }
+                crate::unread(*rs, a[1]);
                 self.numeric.render[*rs as usize] = a[1];
                 Ok(())
             }
@@ -265,7 +266,7 @@ impl Batch<'_> {
     fn indexed_vb(&mut self, kind: u32, start: u32, n: u32, count: u32,
         indices: &[u32]) -> Checked<()> {
         let s = self.state;
-        let width = s.layout(false, &self.numeric)?;
+        let width = s.layout(false)?;
         let slot = self.physical(s.vb)?;
         let length = self.buffers.bound(slot)?.length;
         let elements = primitives(kind, count)? as usize;

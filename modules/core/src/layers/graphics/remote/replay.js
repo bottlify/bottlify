@@ -36,7 +36,7 @@ import { createDrawPlaces } from './draw-places.js';
 import { createBreaches } from './breaches.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
-import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
+import { loseToRoom, losesCall, lostCalls, playedCall } from '../internal/lost-rooms.js';
 import { createBlockSizes } from '../internal/block-sizes.js';
 import { NumberList } from '../internal/number-list.js';
 import { sizedList } from '../internal/sized-list.js';
@@ -4320,14 +4320,14 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
         settled.then(done, done);
     };
 
-    /** What came of a call later was refused its room: its loss is told, and answered as one. */
+    /** What came of a call later was refused: its loss is told, and answered as one. */
     const lostLater = (/** @type {any} */ e)=>{
-        if (!refusedRoom(e))
+        if (!losesCall(e))
         {
             throw e;
         }
         lose(`a call not made: ${e.message}`);
-        return lostAnswer;
+        return e.answer ?? lostAnswer;
     };
     /**
      * What a call answered later hands back. Apart from `play`: the closure there would cost
@@ -4478,8 +4478,8 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             }
             catch (e){
                 loseToRoom(e);
-                // The program was answered already, or is told what a full memory answers it.
-                answer = lostAnswer;
+                // The program was answered already, or is told what Windows answers it then.
+                answer = /** @type {any} */ (e).answer ?? lostAnswer;
                 remaining = 0;
             }
             finally
