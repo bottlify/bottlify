@@ -84,6 +84,8 @@ export async function side(remote, { tebs = false, told: logged = false, room, o
     /** @type {string[]} */
     const said = [];
     const calling = { thread: 0 };
+    /** Of every window. */
+    const shape = { width: 16, height: 16 };
     /** Each device context is a window of its number, but those destroyed. */
     const destroyed = new Set();
     /** @type {((thread: { id: number, teb: number }) => void)[]} */
@@ -130,7 +132,7 @@ export async function side(remote, { tebs = false, told: logged = false, room, o
         ...tebs ? { currentTeb: ()=>tebOf(calling.thread + 1) } : {},
         onThreadEnd: listener=>enders.push(listener),
         describeDrawable: hdc=>(hdc >>> 0 === 0 || destroyed.has(hdc >>> 0) ? null
-            : { key: `window:${hdc >>> 0}`, window: hdc >>> 0, width: 16, height: 16,
+            : { key: `window:${hdc >>> 0}`, window: hdc >>> 0, ...shape,
                 memory: false }),
         windowLives: window=>!destroyed.has(window),
         remote: !remote ? undefined : (factory, services)=>{
@@ -170,7 +172,7 @@ export async function side(remote, { tebs = false, told: logged = false, room, o
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
     return {
-        opengl, said, held, heldThere, shared, calling, gpu, destroyed,
+        opengl, said, held, heldThere, shared, calling, gpu, destroyed, shape,
         /** The thread that calls as `calling.thread` ends. @param {number} thread */
         threadEnds: thread=>enders.forEach(told=>told({ id: thread + 1, teb: tebOf(thread + 1) })),
         /** How many blocks of the program's memory are taken now. */

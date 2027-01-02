@@ -107,7 +107,7 @@ pub fn has(s: &State, b: u32) -> bool {
     s[BITS] & b != 0
 }
 pub fn key(s: &State) -> u32 {
-    s[H] | (s[OUTPUTS] << 21) | (s[BITS] << 16) | ((offscreen(s) as u32) << 20) | (s[SLOTS] << 24)
+    (s[OUTPUTS] << 21) | (s[BITS] << 16) | ((offscreen(s) as u32) << 20) | (s[SLOTS] << 24)
 }
 fn check(s: &mut State) -> bool {
     if s[immediate::ACTIVE] != 0 {
