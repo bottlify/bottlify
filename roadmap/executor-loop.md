@@ -166,3 +166,9 @@ schedule says who comes first, and real threads race for the lock beside it.
   `openSlices`; its gates run it on the process's own thread alone. That it is right beside a second
   executor's stores into code is to be held by a gate before the fourth part.
 - **A sleep with the slices open** is never: a section held asleep keeps frames from every other executor.
+- **Code that does not pay for itself.** Of the process's own executor in Doom 3's demo (c5751bbb35, 90 s,
+  one run, a count of every block in another) the regions run less than 100 times a second hold 49 % of the
+  live wasm and do 1.4 % of its work. They are written as the hot ones are, 20.6 and 20.5 bytes of wasm for a
+  byte of the program's. Without callees formed in, the wasm for a byte of distinct code is 22 % less, with
+  regions of 32 blocks at most 15 %, both together 18 %. To be tried: a start is made into code for what it
+  costs to interpret against what its code takes, both ways of the rule in `decayHot`.

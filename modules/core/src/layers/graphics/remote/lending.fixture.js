@@ -164,7 +164,8 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
             return last;
         },
         /** The memory layer's hold (`holdPages`). @type {import('./fence.js').PageHold['hold']} */
-        holdPages: (address, length, reader, anyway)=>holds.hold(address, length, reader, anyway),
+        holdPages: (address, length, reader, anyway, short)=>holds.hold(address, length, reader,
+            anyway, short),
         /** The sender's lending (`createSender({ lending })`). */
         lent: { lending, identity: run.identity, ramAt: ram.byteOffset, ramBytes: ram.length,
             base },

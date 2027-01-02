@@ -37,6 +37,8 @@ const ROWS = [
     { why: 'a short frame on each of two executors', places: 400, frame: 1e6, executors: 2,
         left: [0, 1] },
     { why: 'a frame of a large game', places: 200, frame: 2e7, left: [0, 1] },
+    { why: 'a frame 2 in 100 of whose time they are', places: 400, frame: 2e7, interprets: 10_000,
+        left: [0, 1] },
     { why: 'a frame with 250,000 instructions of such', places: 400, frame: 2e7,
         interprets: 250_000, left: [0, 1] },
     // At 5 frames of 67 M a second, as Mono's code in a game of the kind: 15 times a second.
@@ -61,7 +63,7 @@ for (const { why, left: [from, to], frame, places, interprets, ...of } of ROWS)
             const part = interprets === undefined ? 1 : places * PLACE_RUNS / interprets;
             const island = await createIsland({ engineUrl, places, bits, ...of,
                 frame: Math.round(interprets === undefined ? frame / SHORTER : frame * part),
-                cork: { warmCode: true, hotDecay: HALVED_EVERY * part } });
+                cork: { hotDecay: HALVED_EVERY * part } });
             try
             {
                 await island.run(WARM);
@@ -94,8 +96,7 @@ const LOADS = [
 for (const [what, load] of LOADS)
 {
     test(`code a load ${what} and never again is not translated`, async()=>{
-        const island = await createIsland({ engineUrl, places: LOADED, frame: 0,
-            cork: { warmCode: true } });
+        const island = await createIsland({ engineUrl, places: LOADED, frame: 0 });
         try
         {
             await load(island);
@@ -112,7 +113,7 @@ for (const [what, load] of LOADS)
 
 test('without `warmCode` a large game\'s frame outruns the halving', async()=>{
     const island = await createIsland({ engineUrl, places: 200, frame: 2e7 / SHORTER,
-        cork: { hotDecay: 2 ** 27 / SHORTER } });
+        cork: { warmCode: false, hotDecay: 2 ** 27 / SHORTER } });
     try
     {
         await island.run(WARM);
