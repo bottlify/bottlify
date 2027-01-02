@@ -6,6 +6,7 @@
 
 import { createStamps } from '@bottlify/cellar/advanced';
 import { wholeAddress } from '../../../system/address.js';
+import { createSpanSets } from '../../../system/byte-spans.js';
 
 /** The pages a take found: one list for every watch, filled again by the next. @type {number[]} */
 const pages = [];
@@ -14,9 +15,12 @@ const pages = [];
 class WriteWatch {
     #watch;
 
-    /** @param {ReturnType<ReturnType<typeof createStamps>['watch']>} watch */
-    constructor(watch){
+    /** @param {ReturnType<ReturnType<typeof createStamps>['watch']>} watch
+     * @param {import('../../../system/byte-spans.js').SpanSets} sets */
+    constructor(watch, sets){
         this.#watch = watch;
+        /** Where what is known of its range is kept (`changed.js`). */
+        this.sets = sets;
     }
 
     /**
@@ -49,6 +53,7 @@ class WriteWatch {
  */
 export function createWriteStamps(run){
     const stamps = createStamps(run);
+    const sets = createSpanSets(run);
     return {
         /** @param {number} address @param {number} length */
         mark(address, length){
@@ -59,7 +64,10 @@ export function createWriteStamps(run){
         },
         /** @param {number} address @param {number} length */
         watch: (address, length)=>new WriteWatch(stamps.watch(wholeAddress(address),
-            Math.max(length, 1))),
-        close: stamps.close,
+            Math.max(length, 1)), sets),
+        close(){
+            sets.close();
+            stamps.close();
+        },
     };
 }

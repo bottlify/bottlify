@@ -19,12 +19,10 @@ export function directRoot(services, gpuDevice){
     }
     const root = createRustRoot({ ...services, gpuDevice, inThread: true }, renderer,
         createDevice, local);
-    function local(/** @type {any} */ context, /** @type {any} */ _options, /** @type {any} */ { words, wasm, state, execute, grow,
+    function local(/** @type {any} */ context, /** @type {any} */ _options, /** @type {any} */ { words, execute, grow,
         abort, input, direct })
     {
         const { run, guest } = services;
-        const sources = words.subarray(5504, 5513);
-        const bound = words.subarray(5513, 5513+282);
         /** @type {any} */
         let pinned = null;
         let directBytes = 0;
@@ -246,12 +244,6 @@ export function directRoot(services, gpuDevice){
                 return direct(1006, [x, y, width, height, format, type, offset,
                     limit ?? 0x7fffffff, limit === null ? 2 : 1]);
             },
-        });
-        Object.defineProperties(context, {
-            errorFlag: { get: ()=>wasm.error(state, 0, 0) },
-            drawSources: { get(){ wasm.mirror_sources(state); return sources; } },
-            boundWords: { get(){ wasm.mirror(state); return bound; } },
-            parametersWritten: { get: ()=>words[5803] },
         });
     }
     const swap = root.Swap;

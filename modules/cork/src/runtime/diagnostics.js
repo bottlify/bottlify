@@ -728,6 +728,7 @@ export function createDiagnostics(state){
      * may ask while the program plays (`diagnostics` has the rest).
      */
     const figures = ()=>{
+        rt.takeEnds();
         rt.foldExits();
         return {
             regions: rt.regions.size,

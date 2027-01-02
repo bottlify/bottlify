@@ -79,6 +79,8 @@ pub struct Pulls<'a> {
     /// Each one's start, stride, length and first instance, and then the draw's first vertex.
     pub words: &'a [u32],
     pub buffers: &'a [Number],
+    /// Where the words lie, of a draw whose counts are among them.
+    pub laid: Option<(Number, u32)>,
     /// The depth image a pixel shader tests itself against.
     pub early: Number,
 }
@@ -321,7 +323,8 @@ impl Groups {
                     let object = &mut objects[number as usize].object;
                     Some((constants(object, declared, &mut self.zeros, frame), declared))
                 }
-                Takes::Pulls => Some((self.pulls(pulls.words, frame), pulls.words.len() as u32 * 4)),
+                Takes::Pulls => Some((pulls.laid.unwrap_or_else(|| self.pulls(pulls.words, frame)),
+                    pulls.words.len() as u32 * 4)),
                 _ => None,
             };
             if let Some(((page, offset), declared)) = uniform {

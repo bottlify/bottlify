@@ -78,7 +78,7 @@ const copyAt = (into, offset, part)=>{
  *     Bytes another thread wrote in place: a watch of their pages finds them
  *     written. Absent where the engine watches no writes.
  * @property {(address: number, length: number) =>
- *     ({ take: (address: number, length: number) => number[] } | null)} [watchWrites]
+ *     (import('../../../system/byte-spans.js').WriteLook | null)} [watchWrites]
  *     A watch over the range's writes (`write-clock.js`); null where the engine cannot say.
  */
 

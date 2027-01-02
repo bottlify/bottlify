@@ -67,13 +67,11 @@ What is missing, all of it found by those runs or by looking up every member the
 of a context:
 
 1. A model with no device: made, 2027-01-02 (`model.mjs`).
-2. **Eight members**: `drawSources`, `boundWords`, `pointerWords`, `parametersWritten`,
-   `debugHeard` (words the ring's block is filled from and checked by), `takeBound` (the reverse),
-   `storeVersion`, `takeStore` (a buffer's bytes brought back). context-rust has the last three of
-   the eight.
-3. **Arrays of the program's memory**: a draw has to say which ranges it read, to be lent
-   (`kept-ranges.js`). Now each such draw is a loss.
-4. **What the engine leaves out of a run** (`PASSED`, `proofs.js`): the model must be told and skip it.
+2. What the ring's block is filled from, checked by and taken back into: done, 2027-01-02
+   (`ring_words.rs`). Two members are left, `storeVersion` and `takeStore` (a buffer's bytes brought
+   back). context-rust has them.
+3. Arrays of the program's memory lent for a draw, and its indices kept: done with it.
+4. What the engine leaves out of a run (`PASSED`): done with it.
 5. **Its memory in the run**, one place, without the device's arenas.
 6. **Losses said once**: the model repeats what the graphics thread says too.
 
@@ -103,20 +101,26 @@ median of five): the same as the JavaScript context's, 3 bytes for thirteen of t
 measure's own; `glGetIntegerv` 339 for 395, `glTexParameteri` 59 and `glIsEnabled` 131 on both. So the
 garbage is no reason for the change either: one code is.
 
-What a device can do the model is not told (packed floats drawn into, blocks): a framebuffer's
-completeness may differ by it. It is to be told with piece 2.
+What a device can do the model is not told: what a texture is kept in hangs on it, and no answer to
+the program does.
 
 ## Order
 
 Each piece is a change of its own with its gate, behind one word of `graphics.rust`, off until the last.
 With the word on there is no JavaScript context to fall back to: what the core lacks is a loss.
+A call of the program's is to reach the core with nothing made in JavaScript on the way, its numbers
+given as they are: the garbage of the engine's thread is of that way, not of the context.
 
 1. Done, 2027-01-02. The model without a device. *Gate:* `build-opengl-model.test.js`, every test of
    the core again with the core on the engine's side too; three of them ask what piece 3 brings
    (`ASKS_BACK`). Nothing uses it in a program yet, so there is no word of `graphics.rust` for it.
-2. The block's words and `takeBound`. *Gate:* `gl-threads-contract.itest.js`, all 36.
-3. Ranges lent, stores asked back. *Gate:* `far-memory`, `stores-away`; garbage of the four gl scenes.
-4. What the engine leaves out of runs. *Gate:* `left-out.itest.js`.
+2. Done, 2027-01-02. The block's words, `takeBound`, ranges lent, and what runs leave out. *Gates:*
+   `gl-threads-model.itest.js`, 80 programs of two threads, the engine in Rust against every call made
+   in JavaScript, to the GPU's every read; `gl-threads-rust.itest.js`, both sides in Rust, and
+   `gl-threads-played.itest.js`, as it ships now, 29 cases each.
+3. Stores asked back, and none kept a second time. *Gate:* `far-memory`, `stores-away`, the three of
+   `ASKS_BACK`; garbage of the four gl scenes.
+4. The word of `graphics.rust` for it in a program. *Gate:* `left-out.itest.js`, `graphics-told`.
 5. context-rust's seeded programs (state, matrices, objects, pixels, programs) through the DLL's calls
    at the core. Each difference is the core's fault or a decision. Then its parts worth having come
    over: addresses of 64 bits, the debug log, WGL's windows - only where a gate shows the core wanting.

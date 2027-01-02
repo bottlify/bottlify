@@ -65,6 +65,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { ROOM, ringWalks } from './ring-walk.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 const RAM_BASE = 0x40000000;
 const RAM_SIZE = 16 << 20;
@@ -229,6 +230,7 @@ const DRAWN_FROM = 0x10 | 0x20;
  * @param {number} address @param {number} length
  */
 const everyPage = (address, length)=>({
+    sets: testSpanSets,
     /** @param {number} from @param {number} bytes */
     take(from, bytes){
         const first = Math.max(address, from) >>> 12;

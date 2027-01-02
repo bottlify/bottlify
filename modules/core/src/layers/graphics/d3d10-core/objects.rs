@@ -115,6 +115,13 @@ pub struct SamplerState {
     pub made: [Number; 2],
 }
 
+impl Buffer {
+    /// A command of a frame writes it, and the GPU alone knows what it holds from then on.
+    pub fn write_unknown(&mut self, frame: u32) {
+        (self.touched, self.written, self.known) = (frame, frame, false);
+    }
+}
+
 /// Where in the frame's uniforms a constant buffer's bytes were last laid.
 #[derive(Clone, Copy, Default)]
 pub struct Laid {
@@ -137,6 +144,10 @@ pub struct Buffer {
     pub room: u32,
     pub kept: Vec<u8>,
     pub constant: bool,
+    /// Whether draws may have their counts in it.
+    pub counts: bool,
+    /// Whether `kept` has all its bytes: of one that holds counts too, till the GPU writes there.
+    pub known: bool,
     pub laid: Laid,
     /// Where the bytes streamed into it are counted, from one.
     pub counter: u32,
@@ -265,6 +276,10 @@ pub const WRITTEN: u32 = 15;
 /// D3D10_BIND_FLAG.
 const BIND_INDEX: u32 = 2;
 const BIND_CONSTANT: u32 = 4;
+const BIND_STREAMED: u32 = 0x10;
+const BIND_WRITTEN: u32 = 0x80;
+/// No flag of Direct3D's: the buffer was made to hold counts.
+const BIND_COUNTS: u32 = 1 << 31;
 /// D3D10_FILTER: linear between two levels, as enlarged and as reduced; anisotropic; a comparison.
 const LINEAR_MIP: u32 = 1;
 const LINEAR_MAG: u32 = 4;
@@ -359,9 +374,12 @@ pub fn read(kind: u32, request: &mut Request) -> Option<Object> {
             let [size, usage, bind] = request.some();
             let place = request.place();
             let constant = bind & BIND_CONSTANT != 0;
+            let (counts, known) = (bind & BIND_COUNTS != 0, bind & (BIND_STREAMED | BIND_WRITTEN) == 0);
+            let held = constant || (counts && known);
             let room = size.next_multiple_of(4).max(4);
             Object::Buffer(Buffer { size, usage, place, indices: bind & BIND_INDEX != 0, gpu: NONE, room,
-                kept: if constant { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
+                kept: if held { alloc::vec![0; size as usize] } else { Vec::new() }, constant,
+                counts, known: held,
                 laid: Laid::default(), counter: 0, touched: 0, written: 0 })
         }
         BUFFER_VIEW => Object::BufferView(BufferView { buffer: request.word(),
