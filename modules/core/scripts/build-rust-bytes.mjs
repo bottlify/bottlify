@@ -89,6 +89,8 @@ export const PARTS = Object.freeze({
     glContext: { source: 'layers/graphics/opengl/context-rust/lib.rs',
         target: 'layers/graphics/opengl/context-rust/context.bytes.js', name: 'GL_CONTEXT',
         own: ['-Zmerge-functions=disabled', '-Cjump-tables=no'] },
+    jpegWriter: { source: 'layers/win32/windowscodecs/jpeg-rust/lib.rs',
+        target: 'layers/win32/windowscodecs/jpeg-rust/jpeg.bytes.js', name: 'JPEG_WRITER' },
     inflate: { source: 'system/inflate-rust/lib.rs', target: 'system/inflate.bytes.js',
         name: 'INFLATE' },
     layer3: { source: 'layers/audio/asi/layer3-rust/lib.rs',
