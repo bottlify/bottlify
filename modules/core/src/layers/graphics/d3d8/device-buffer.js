@@ -10,27 +10,32 @@ import { D3DPOOL, D3DRTYPE } from '../d3d9/constants.js';
 import { createReferenceCount } from '../d3d9/resources.js';
 import { bufferKind } from '../internal/held-by.js';
 import { BufferLocks } from './buffer-locks.js';
+import { spareStorages } from './spare-storages.js';
 import { TURNED, forgetStrips, noStrips } from './drawn.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
 const DYNAMIC = 0x200;
 
 /**
- * How many storages a dynamic buffer has at most: the one it is made with,
- * and the spares a DISCARD in the guest trades it for (`seam/shadow.js`,
- * `BUFFER.SPARES`).
+ * How many storages a dynamic buffer has at most: the one it is made with, and the spares a DISCARD
+ * trades it for (`seam/shadow.js`, `BUFFER.SPARES` and `moveOff`): three of any length, and as
+ * many as eight while they are `SPARE_BYTES` together, and those beyond three of all a device's
+ * buffers `MORE_BYTES`. One not needed for a while goes back (`DropStorage`).
  */
 const STORAGES = 3;
+const STORAGES_MOST = 8;
+const SPARE_BYTES = 8 << 20;
+const MORE_BYTES = 32 << 20;
 
 /**
  * What a device's buffers have of it, one record for all of them: its `renderer` or null; its
  * heap, `spare` answering 0 where that has no room for another storage; `counts` of the bytes a
  * pool holds more, or less; `refers`, the program's first reference to a buffer or its last
- * gone; `gone`, the last of all; the format a vertex buffer says it has; and whether one only
- * bound is `reachable` by its pointer still.
+ * gone; `gone`, the last of all; `more`, the bytes of its storages beyond three; the format a
+ * vertex buffer says it has; and whether one only bound is `reachable` by its pointer still.
  *
  * @typedef {BufferServices & BufferHeap & BufferCounts
- *     & { vertexFormat: number, reachable: boolean }} BufferHome
+ *     & { vertexFormat: number, reachable: boolean, more: number }} BufferHome
  */
 /**
  * @typedef {{ renderer: any,
@@ -140,6 +145,10 @@ export class DeviceBuffer {
         const home = this.#home;
         home.gone?.(this);
         home.counts(this.pool, -this.length);
+        const spare = this.storages.length - 1;
+        const more = Math.max(0, this.storages.length - STORAGES) * this.length;
+        home.more -= more;
+        spare > 0 && spareStorages.took(-spare, -spare * this.length, -more);
         for (let index = 0; index < this.storages.length; index++)
         {
             home.free(this.storages[index]);
@@ -232,16 +241,43 @@ export class DeviceBuffer {
      * @returns {number} the storage's address, or 0 for none
      */
     AddStorage(){
-        if ((this.usage & DYNAMIC) === 0 || this.storages.length >= STORAGES)
+        const home = this.#home;
+        const more = this.storages.length >= STORAGES ? this.length : 0;
+        if ((this.usage & DYNAMIC) === 0 || more > 0 && (home.more + more > MORE_BYTES
+            || this.storages.length >= Math.min(STORAGES_MOST,
+                Math.floor(SPARE_BYTES / this.length))))
         {
             return 0;
         }
-        const address = this.#home.spare(this.length, bufferKind(this.pool, this.usage));
+        const address = home.spare(this.length, bufferKind(this.pool, this.usage));
         if (address !== 0)
         {
             this.storages.push(address);
+            home.more += more;
+            spareStorages.took(1, this.length, more);
         }
         return address;
+    }
+
+    /**
+     * A storage nobody reads and the buffer is not on, given back to the heap: never the first,
+     * which the recording knows the buffer itself by (`storageOf`).
+     *
+     * @param {number} address
+     * @returns {boolean} whether it was given back
+     */
+    DropStorage(address){
+        const at = this.storages.indexOf(address);
+        if (at < 1 || address === this.base || this.destroyed)
+        {
+            return false;
+        }
+        const more = this.storages.length > STORAGES ? this.length : 0;
+        this.#home.more -= more;
+        spareStorages.took(-1, -this.length, -more);
+        this.storages.splice(at, 1);
+        this.#home.free(address);
+        return true;
     }
 
     /**

@@ -3682,6 +3682,16 @@
    "tests": []
   },
   {
+   "path": "tools/lib/long-calls.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Which single call of Windows held the program for 8 ms or more, when, and was the engine at work on it, at something else, or waiting for its answer? In the report of `game.mjs`, from the second the level began",
+   "tests": [
+    "tools/lib/long-calls.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/run-opening.mjs",
    "category": "lib",
    "kind": "library",

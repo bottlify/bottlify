@@ -4168,22 +4168,14 @@ export function createCorkHost(config){
         ranSince = ranSince + ran | 0;
     };
     let readAgainThen = 0;
-    /** How many instructions were read again since it was last asked. */
-    const readAgainSince = ()=>{
-        const count = wasmTier?.readAgain() ?? 0;
-        const since = count - readAgainThen >>> 0;
-        readAgainThen = count;
-        return since;
-    };
-    /** `warmWhile`: of so many instructions retired one is to be read again; 0: none has to. */
-    const warmWhile = corkConfig?.warmWhile ?? 0;
     /**
-     * Of so many instructions retired, more than one in `READ_AGAIN` read anew: what it interprets
-     * is longer than what it keeps, and room for more is asked.
-     * @param {number} readAnew @param {number} retired
+     * Of so many instructions retired, more than one in `READ_AGAIN` read again: what it interprets
+     * is longer than what it keeps, and room for more is asked. @param {number} retired
      */
-    const keepMoreRead = (readAnew, retired)=>{
-        const many = readAnew * READ_AGAIN > retired;
+    const keepMoreRead = retired=>{
+        const count = wasmTier?.readAgain() ?? 0;
+        const many = (count - readAgainThen >>> 0) * READ_AGAIN > retired;
+        readAgainThen = count;
         // In the outermost slice no run of the interpreter is under way.
         const at = many && depth === 0 && lentRecords !== null ? lentRecords.take() : 0;
         at !== 0 && at !== recordsAt && wasmTier?.useRecords(recordsAt = at);
@@ -4193,15 +4185,11 @@ export function createCorkHost(config){
     const decayHot = ()=>{
         if (ranSince >= readLooked)
         {
-            const readAnew = readAgainSince();
-            keepMoreRead(readAnew, ranSince);
-            // What it keeps read it runs for a fifth of what it costs to read anew: not worth the
-            // memory of its code.
-            const kept = warmCode && warmWhile > 0 && readAnew * warmWhile < ranSince;
+            keepMoreRead(ranSince);
             ranSince = 0;
             // What is interpreted grows less as code is translated, and the counts with it ever
             // older: code of every tenth frame would be had for the memory of every frame's.
-            if ((++looksSince >= LOOKS_HALVE || kept) && hotSince < hotDecay)
+            if (++looksSince >= LOOKS_HALVE && hotSince < hotDecay)
             {
                 hotSince = hotDecay;
             }

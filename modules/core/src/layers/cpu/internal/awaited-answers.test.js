@@ -42,6 +42,24 @@ test('calls a table\'s length apart have a row each, and past its rows are count
     assert.deepEqual(rows[0], { asked: Asked.OTHERS, count: 89, ms: 445, worstMs: 5, long: 89 });
 });
 
+test('a wait of eight milliseconds or more is kept by itself, with when it began, the last 256',
+    ()=>{
+        const table = awaitedAnswers(placed());
+        table.note(4, 7999);
+        assert.deepEqual(table.latest(), []);
+        const before = performance.now();
+        table.note(4, 12_500);
+        const [one] = table.latest();
+        assert.deepEqual([one.asked, one.ms], [4, 12.5]);
+        assert.ok(Math.abs(one.at + 12.5 - before) < 50, `began at ${one.at}, over at ${before}`);
+        for (let k = 0; k < 300; k++)
+        {
+            table.note(k, 8000);
+        }
+        assert.equal(table.latest().length, 256);
+        assert.equal(Math.min(...table.latest().map(({ asked })=>asked)), 44);
+    });
+
 test('two threads that note at once lose nothing', { timeout: 60_000 }, async()=>{
     const place = placed();
     const run = (/** @type {number} */ more)=>new Promise((resolve, reject)=>{

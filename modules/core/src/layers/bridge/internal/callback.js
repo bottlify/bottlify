@@ -89,9 +89,10 @@ const LONG_FRAME_SLOTS = 10;
  * @param {(address: number) => any} [deps.regionAt]  A region, none where nothing is to be called.
  * @param {(call: any) => void} [deps.release]  A suspended call answered and done with.
  * @param {(api: string, detail: string, kind?: string) => void} [deps.divergence]
+ * @param {ReturnType<typeof import('./long-calls.js').createLongCalls> | null} [deps.longCalls]
  */
 export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = undefined,
-    release = ()=>{}, divergence = undefined })
+    release = ()=>{}, divergence = undefined, longCalls = null })
 {
     /** The stub every guest callback returns to. Taken on first use, once. */
     /** @type {number | null} */
@@ -206,7 +207,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     /**
      * @param {any} thread
      * @returns {KeptList<{ name: string, restingStack: number, hostReturn: number,
-     *     callerStack?: number, at?: number, entry?: any, soon?: boolean,
+     *     callerStack?: number, at?: number, parkedAt?: number, entry?: any, soon?: boolean,
      *     ebx?: number, esi?: number, edi?: number, ebp?: number,
      *     sent?: { eip: number, esp: number, registers: Record<string, any> | null } }>}
      */
@@ -232,6 +233,25 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      */
     const answeredAt = { eip: 0, esp: 0, returnValue: 0, registers: undefined };
 
+    /** A call's thread has nothing to run from now on, till its answer or a routine of the guest's
+     * it sends the thread to. @param {any} call */
+    const heldFrom = call=>{
+        call.parkedAt = import.meta.BOTTLIFY_DIAGNOSTICS !== false && longCalls !== null
+            ? performance.now() : -1;
+    };
+    /** @param {any} call */
+    const heldTill = call=>{
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && longCalls !== null
+            && call?.parkedAt >= 0)
+        {
+            // A frame's turn is waited for by what the call is.
+            call.entry?.answeredElsewhere === true
+                || longCalls.waited(call.name, call.parkedAt,
+                    performance.now() - call.parkedAt);
+            call.parkedAt = -1;
+        }
+    };
+
     const later = createLaterCalls({ hostCalls, callbackFrames, divergence });
 
     /** @param {any} thread */
@@ -241,6 +261,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         {
             throw new Error('bridge: a host call finished that was never suspended');
         }
+        heldTill(call);
         pending--;
         answered(thread);
         return call;
@@ -568,6 +589,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         // Off to run guest code, whatever it was doing before.
         outside.delete(innermost(thread));
         answersSoon(thread);
+        heldTill(hostCalls(thread).last());
         thread.awaitingHost = false;
         return start;
     }
@@ -742,8 +764,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * The suspended call owns its return frame until the thread resumes.
          * @param {any} thread
          * @param {{ name: string, restingStack: number, hostReturn: number, callerStack?: number,
-         *     at?: number, entry?: any, soon?: boolean, ebx?: number, esi?: number,
-         *     edi?: number, ebp?: number }} call  `callerStack`: where the return
+         *     at?: number, parkedAt?: number, entry?: any, soon?: boolean, ebx?: number,
+         *     esi?: number, edi?: number, ebp?: number }} call  `callerStack`: where the return
          *     address is; `soon`: whether its answer may come in microtasks
          */
         suspended(thread, call){
@@ -773,6 +795,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // is a wait like any other, and counted runnable it spun the park
             // loop for as long as the wait lasted.
             thread.awaitingHost = !callingBack;
+            call.parkedAt = -1;
+            callingBack || heldFrom(call);
             // The dispatcher gives up this frame at suspension. Diagnostics time
             // the wait on the frame itself so a nested call has its own stamp.
             call.soon = call.entry?.answeredElsewhere !== true;
@@ -983,6 +1007,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // Back inside whatever host call was waiting for it, which has not
             // answered yet: nothing for this thread to run until it does.
             thread.awaitingHost = suspended.count > 0;
+            made !== undefined && heldFrom(made);
             // A 64-bit routine's answer is RAX whole, which the sentinel's stub
             // kept in RCX: its high half goes beside the dword, for a caller
             // that hands the answer on (an LRESULT).

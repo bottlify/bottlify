@@ -212,9 +212,11 @@ export function createDeviceRing(deps){
     /**
      * The storages buffers moved off, in the order they did, until the side that draws has read
      * what was written there: a buffer and a storage each, from `read` on. It reads in that order
-     * too, so the first it has not read ends a look.
+     * too, so the first it has not read ends a look. `count`: how many of the buffers there are,
+     * the list written over, as one cut to nothing gives its room back.
      */
-    const left = { buffers: /** @type {any[]} */ ([]), storages: new NumberList(), first: 0 };
+    const left = { buffers: /** @type {any[]} */ ([]), storages: new NumberList(), first: 0,
+        count: 0 };
     /**
      * An unmap onto `storage` lets go of the storage the buffer was on before: the guest moved
      * off it, and nothing after the unmap writes it.
@@ -226,7 +228,7 @@ export function createDeviceRing(deps){
         {
             return;
         }
-        left.buffers.push(buffer);
+        left.buffers[left.count++] = buffer;
         left.storages.push(held.last);
         held.last = storage;
     };
@@ -243,7 +245,7 @@ export function createDeviceRing(deps){
     /** Those read by now, which a DISCARD may take as their turn comes. */
     const freeRead = ()=>{
         const { buffers: of, storages } = left;
-        while (left.first < of.length)
+        while (left.first < left.count)
         {
             const buffer = of[left.first];
             const held = buffers.get(buffer);
@@ -254,9 +256,9 @@ export function createDeviceRing(deps){
             held && turnFree(held);
             of[left.first++] = null;
         }
-        if (left.first === of.length)
+        if (left.first === left.count)
         {
-            of.length = left.first = 0;
+            left.count = left.first = 0;
             storages.clear();
         }
     };
@@ -603,7 +605,7 @@ export function createDeviceRing(deps){
         counters: ()=>({ ...counted, syncMs: Math.round(counted.syncMs),
             left: closed ? counted.left : { held: read(block + SHADOW.LEFT_HELD),
                 host: read(block + SHADOW.LEFT_HOST), waited: read(block + SHADOW.HELD_WAITED) },
-            maps: { ...counted.maps, unread: left.buffers.length - left.first } }),
+            maps: { ...counted.maps, unread: left.count - left.first } }),
         taken: ()=>reader.taken(),
     };
 }
