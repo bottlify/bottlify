@@ -638,6 +638,7 @@ export const DESIGN = Object.freeze({
  *
  * @param {boolean} roman @param {boolean} bold @param {boolean} fixed
  */
+// cold: as a face is described
 export const panoseOf = (roman, bold, fixed)=>[2, roman ? 2 : 11, bold ? 8 : 6, fixed ? 9 : 4,
     2, 2, 2, 2, 2, 4];
 
@@ -650,6 +651,7 @@ export const panoseOf = (roman, bold, fixed)=>[2, roman ? 2 : 11, bold ? 8 : 6, 
 export const designedFace = (family, bold, italic)=>{
     const style = bold ? italic ? 'Bold Italic' : 'Bold' : italic ? 'Italic' : 'Regular';
     const full = style === 'Regular' ? family : `${family} ${style}`;
+    // cold: as a face is described
     return { family, style, full, unique: `Bottlify: ${full}`,
         selection: (italic ? 1 : 0) | (bold ? 0x20 : 0) | (bold || italic ? 0 : 0x40) };
 };

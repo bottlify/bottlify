@@ -30,20 +30,29 @@ const NAMES = Object.freeze(['otmpFamilyName', 'otmpFaceName', 'otmpStyleName', 
  */
 export function outlineMetrics(guest, out, room, { metrics, family, fixed, roman }, text){
     const O = OUTLINETEXTMETRIC.at(guest.pointerSize, text.unit);
-    const bold = metrics.weight >= 700;
-    const italic = metrics.italic !== 0;
-    const named = designedFace(family, bold, italic);
+    const named = designedFace(family, metrics.weight >= 700, metrics.italic !== 0);
     const names = [named.family, named.full, named.style, named.unique];
     let whole = O.SIZE;
     for (const name of names)
     {
         whole += (text.length(name) + 1) * text.unit;
     }
-    if (out === 0)
-    {
-        return whole;
-    }
-    const size = Math.min(room, whole);
+    return out === 0 ? whole
+        : fill(guest, out, Math.min(room, whole), { metrics, fixed, roman, named, names }, text);
+}
+
+/**
+ * The structure's first `size` bytes and the names that end in them.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} out @param {number} size
+ * @param {{ metrics: import('./structs.js').TextMetricFields, fixed: boolean, roman: boolean,
+ *     named: ReturnType<typeof designedFace>, names: string[] }} face
+ * @param {import('../common/text.js').Text} text
+ */
+function fill(guest, out, size, { metrics, fixed, roman, named, names }, text){
+    const O = OUTLINETEXTMETRIC.at(guest.pointerSize, text.unit);
+    const bold = metrics.weight >= 700;
+    const italic = metrics.italic !== 0;
     const em = metrics.height - metrics.internalLeading;
     /** A field, where the whole of it fits. @param {string} field @param {number} value */
     const put = (field, value)=>{

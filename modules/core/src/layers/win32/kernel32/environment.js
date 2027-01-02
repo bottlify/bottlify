@@ -319,17 +319,12 @@ export function createEnvironmentFunctions(host){
             return held;
         }
 
-        const address = writeBlock(wide);
-        blocks.set(key, address);
-        return address;
-    };
-    /** The variables as they are, in a block of their own. @param {boolean} wide */
-    const writeBlock = wide=>{
         const entries = variables.entries().map(([name, value])=>`${name}=${value}`);
         const text = `${entries.map(entry=>`${entry}\0`).join('')}\0`;
         // The ANSI page is a byte a character.
         const address = host.allocate(text.length * (wide ? 2 : 1));
         guest.setText(address, text.slice(0, -1), wide);
+        blocks.set(key, address);
         return address;
     };
 
@@ -341,8 +336,11 @@ export function createEnvironmentFunctions(host){
         {
             return;
         }
+        // cold: as the process begins and as it changes a variable
+        const text = variables.entries().map(([name, value])=>`${name}=${value}\0`).join('');
         const before = told.at;
-        told.at = writeBlock(true);
+        told.at = host.allocate((text.length + 1) * 2);
+        guest.writeWide(told.at, text);
         told.tell(told.at);
         if (before !== 0)
         {

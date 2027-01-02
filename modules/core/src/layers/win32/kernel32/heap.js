@@ -747,11 +747,23 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
      * @param {HeapBlock} block @param {HeapBlock} rest  its second half */
     const divideStale = (block, rest)=>{
         const at = rest.address;
-        const stale = block.stale ?? [];
-        block.stale = stale.filter(({ from })=>from < at)
-            .map(({ from, to })=>({ from, to: Math.min(to, at) }));
-        rest.stale = stale.filter(({ to })=>to > at)
-            .map(({ from, to })=>({ from: Math.max(from, at), to }));
+        /** @type {{ from: number, to: number }[]} */
+        const before = [];
+        /** @type {{ from: number, to: number }[]} */
+        const after = [];
+        for (const { from, to } of block.stale ?? [])
+        {
+            if (from < at)
+            {
+                before.push({ from, to: Math.min(to, at) });
+            }
+            if (to > at)
+            {
+                after.push({ from: Math.max(from, at), to });
+            }
+        }
+        block.stale = before;
+        rest.stale = after;
     };
     /**
      * A block placed where a span was: what it holds is told by `settle`, before its place in
@@ -3536,8 +3548,11 @@ export function createHeapFunctions(host){
             protection: protections.get(base),
             watch: watched.get(base),
         };
-        cuts.reduce((from, at)=>(allocator.divide(from, at), at), base);
         const bounds = [base, ...cuts, end];
+        for (let index = 1; index + 1 < bounds.length; index++)
+        {
+            allocator.divide(bounds[index - 1], bounds[index]);
+        }
         for (let index = 0; index + 1 < bounds.length; index++)
         {
             const from = bounds[index];

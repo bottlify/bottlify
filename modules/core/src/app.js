@@ -3361,6 +3361,7 @@ async function buildApp(options){
     });
     threadBlocks = process;
     /** @type {any} */ (allLibraries['KERNEL32.dll'])?.[TELL_ENVIRONMENT]?.(
+        // cold: as the process begins
         (/** @type {number} */ address)=>memory.port(pointerSize).setPtr(process.params
             + blockLayouts(pointerSize).params.ENVIRONMENT, address));
     for (const held of withTls)
