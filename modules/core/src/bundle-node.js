@@ -482,18 +482,32 @@ export function fileFetcher(handle){
  */
 export async function openBundle(path){
     const handle = await open(path, 'r');
+    try {
+        return await readerOf(handle, path);
+    } catch (e){
+        // Node ends the process over a handle left to the collector.
+        await handle.close();
+        throw e;
+    }
+}
+
+/**
+ * The reader over an open bundle, which closes the handle when it is closed.
+ *
+ * @param {import('node:fs/promises').FileHandle} handle
+ * @param {string} path
+ */
+async function readerOf(handle, path){
     const header = Buffer.alloc(HEADER_SIZE);
     await handle.read(header, 0, HEADER_SIZE, 0);
 
     if (header.toString('latin1', 0, 4) !== MAGIC)
     {
-        await handle.close();
         throw new Error(`${path} is not a .btl bundle`);
     }
     const version = header.readUInt32LE(4);
     if (!READABLE_VERSIONS.includes(version))
     {
-        await handle.close();
         throw new Error(`${path} is format version ${version}; this reader knows `
             + READABLE_VERSIONS.join(' and '));
     }
