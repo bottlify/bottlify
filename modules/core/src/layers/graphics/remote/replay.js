@@ -133,6 +133,8 @@ function handsOutByName(name){
  */
 const RUN = 'commands';
 const RUN_LIST = 1;
+/** D3DUSAGE_DYNAMIC. */
+const DYNAMIC = 0x200;
 /** The objects a run sent as its place names at the most, and the numbers of its lends, three each:
  * its record lies in one piece, in less than half the ring of calls. */
 const RUN_OBJECTS_MOST = 65536;
@@ -2205,6 +2207,11 @@ export function createRecording(options){
         const sent = sentTo(target);
         const from = sent ? start - sent.base : -1;
         const to = sent ? Math.min(from + extent, sent.length) : 0;
+        if (sent && from >= 0 && to > from && (target.usage & DYNAMIC) !== 0)
+        {
+            // Each draw of it says what it reads, and the watch has what was written.
+            return;
+        }
         if (sent && from >= 0 && to > from)
         {
             changedIn(sent, from, to, handed);
