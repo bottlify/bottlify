@@ -826,6 +826,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8, run, 
                     return slab !== 0 ? freeSmall(slab, rows.indexOf(slab, at))
                         : long.take(at) && allocator.free(at);
                 },
+                divide: (address, at)=>allocator.divide(address, at),
                 block(address){
                     const at = wholeAddress(address);
                     const slab = slabAt(at);

@@ -740,6 +740,19 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     const spareBlocks = [];
     /** @type {FreeSpan[]} */
     const spareSpans = [];
+    /** A record for a block, in no place yet. @returns {HeapBlock} */
+    const blankBlock = ()=>spareBlocks.pop() ?? { address: 0, size: 0, capacity: 0, owner: null,
+        fresh: false, recycledTo: 0, stale: undefined, gap: null, placing: 0 };
+    /** What a gone process left in a block now divided, to the half it lies in.
+     * @param {HeapBlock} block @param {HeapBlock} rest  its second half */
+    const divideStale = (block, rest)=>{
+        const at = rest.address;
+        const stale = block.stale ?? [];
+        block.stale = stale.filter(({ from })=>from < at)
+            .map(({ from, to })=>({ from, to: Math.min(to, at) }));
+        rest.stale = stale.filter(({ to })=>to > at)
+            .map(({ from, to })=>({ from: Math.max(from, at), to }));
+    };
     /**
      * A block placed where a span was: what it holds is told by `settle`, before its place in
      * the arena is free no more.
@@ -748,8 +761,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
      * @param {any} owner @param {boolean} reserving
      */
     const putBlock = (address, bytes, capacity, owner, reserving)=>{
-        const block = spareBlocks.pop() ?? { address: 0, size: 0, capacity: 0, owner: null,
-            fresh: false, recycledTo: 0, stale: undefined, gap: null, placing: 0 };
+        const block = blankBlock();
         block.address = address;
         block.size = bytes;
         block.capacity = capacity;
@@ -1382,6 +1394,42 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             block.gap = null;
             returnSpan(address, block.capacity, block.owner, before);
             spareBlocks.push(block);
+            return true;
+        },
+
+        /**
+         * A live block made two where it lies, the second from `at` on: nothing is given back to
+         * the arena or taken from it, so each half holds what it held.
+         *
+         * @param {number} address @param {number} at  inside it, on the arena's step
+         * @returns {boolean}
+         */
+        divide(address, at){
+            const block = blockAt(address);
+            if (block === null || at <= address || at >= address + block.capacity
+                || at % least !== 0)
+            {
+                return false;
+            }
+            const first = at - address;
+            const rest = blankBlock();
+            rest.address = at;
+            rest.capacity = block.capacity - first;
+            rest.size = Math.max(0, block.size - first);
+            rest.owner = block.owner;
+            rest.placing = ++placings;
+            rest.fresh = block.fresh;
+            rest.recycledTo = Math.max(at, block.recycledTo ?? at);
+            rest.stale = undefined;
+            block.capacity = first;
+            block.size = Math.min(block.size, first);
+            block.recycledTo = Math.min(at, block.recycledTo ?? at);
+            if (block.stale !== undefined)
+            {
+                divideStale(block, rest);
+            }
+            byAddress.insert(rest);
+            liveBlocks++;
             return true;
         },
 
@@ -3473,7 +3521,7 @@ export function createHeapFunctions(host){
      * Splits a reservation at page boundaries into allocations of their own,
      * each keeping what its pages were: their commit, protections, guards,
      * write watch and contents, none of it handed over again (the allocator's
-     * block is given up and taken back in parts, in place).
+     * block is divided where it lies).
      *
      * @param {number} base @param {number[]} cuts  inside it, ascending
      */
@@ -3488,13 +3536,12 @@ export function createHeapFunctions(host){
             protection: protections.get(base),
             watch: watched.get(base),
         };
-        allocator.free(base);
+        cuts.reduce((from, at)=>(allocator.divide(from, at), at), base);
         const bounds = [base, ...cuts, end];
         for (let index = 0; index + 1 < bounds.length; index++)
         {
             const from = bounds[index];
             const to = bounds[index + 1];
-            allocator.allocateAt(from, to - from, { owner: VIRTUAL, reserving: true });
             /** @param {{ from: number, to: number }[]} ranges */
             const cut = ranges=>ranges.filter(range=>range.from < to && range.to > from)
                 .map(range=>({ from: Math.max(range.from, from), to: Math.min(range.to, to) }));
