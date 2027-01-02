@@ -121,8 +121,8 @@ export function createLive(module, options, eleven){
         options.divergence?.('Direct3D 10', `the core in Rust has not: ${what}`, 'loss');
         return null;
     };
-    /** Calls of the ring by slot, and unmaps by how. */
-    const calls = new Uint32Array(128), unmaps = new Uint32Array(8);
+    /** Unmaps by how. */
+    const unmaps = new Uint32Array(8);
 
     const drawing = createDrawing(module, gpuDevice, {
         say: (detail, what)=>(what === SAID.LACKS ? lacks(detail)
@@ -485,8 +485,9 @@ export function createLive(module, options, eleven){
             lacks: [...lacking.values()].map(one=>`${one.times} times, frames ${one.from} to ${
                 one.to}: ${one.what}`),
             // cold: for a report.
-            ring: Object.fromEntries([...calls.entries()].filter(([, count])=>count > 0)
-                .map(([slot, count])=>[D3D10_COMMANDS.commandName(slot), count])),
+            ring: Object.fromEntries(Array.from({ length: 128 }, (_, slot)=>
+                [D3D10_COMMANDS.commandName(slot), drawing.callsOf(slot)])
+                .filter(([, count])=>count > 0)),
             unmaps: Object.fromEntries([...unmaps.entries()].filter(([, count])=>count > 0)) }),
         /** Once its frames have gone. @returns {Promise<void>} */
         dispose: ()=>drawing.gone().then(drawing.close),
@@ -541,8 +542,7 @@ export function createLive(module, options, eleven){
          * @param {readonly any[]} objects @param {number} [from] @param {number} [to] */
         commands(records, objects, from = 0, to = records.byteLength){
             figures.rings++;
-            return drawing.ring(records, from, to, words=>
-                D3D10_COMMANDS.numbered(words, objects, numberOf, calls));
+            return drawing.ring(records, from, to, objects, numberOf);
         } };
 }
 

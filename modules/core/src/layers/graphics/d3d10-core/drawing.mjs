@@ -403,16 +403,26 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             put(new Uint8Array(records.buffer, records.byteOffset, records.byteLength));
             play(records.length);
         },
-        /** Records of a program's own ring, which `number` is to give the numbers of their objects.
+        /** Records of a program's own ring.
          * @param {import('../internal/guest-span.js').ByteSource} records @param {number} from
-         * @param {number} to @param {(words: Uint32Array) => number} number
-         * @returns {number}  what that answers */
-        ring(records, from, to, number){
-            const words = put(records, from, to - from);
-            const count = number(words);
-            play(words.length);
-            return count;
+         * @param {number} to @param {readonly any[]} objects  those they name, in order
+         * @param {(object: any) => number} numberOf
+         * @returns {number}  how many calls they are */
+        ring(records, from, to, objects, numberOf){
+            const words = to - from >>> 2, count = objects.length;
+            const at = core.room(words + count) >>> 0, names = (at >>> 2) + words;
+            putBytes(bytesIn(at + (words + count) * 4), at, records, from, words * 4);
+            const room = wordsIn();
+            for (let k = 0; k < count; k++)
+            {
+                room[names + k] = numberOf(objects[k]);
+            }
+            const calls = core.name_objects(words, count);
+            play(words);
+            return calls;
         },
+        /** The calls of a slot of the ring so far. @param {number} slot @returns {number} */
+        callsOf: slot=>core.calls_of(slot),
         /** A buffer as its unmap leaves it at a place, or of zero where it was last.
          * @param {number} number @param {number} place @param {number} how */
         unmap: (number, place, how)=>core.unmap(number, place, how),
