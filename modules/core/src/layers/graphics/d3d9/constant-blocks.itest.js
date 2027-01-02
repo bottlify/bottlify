@@ -5,19 +5,19 @@
  */
 
 /**
- * A shader draw's constants, as a gate: whatever a program sets, and however the blocks are
- * kept and laid, each draw's shaders read what the program had set by then. Two answers are
- * compared for every register a shader reads, integers, booleans and indexed floats
- * included (`shader-reads.fixture.js`): against a model of the constant files kept here, and,
- * for the registers the renderer adds of its own (the viewport's scale, the fog, the alpha
- * reference, the clip planes) and the fixed function's whole block, against a device whose
- * draws take blocks of their own (`keepConstantBlocks: false`).
+ * A draw's constants, as a gate: whatever a program sets, and however the blocks are kept and
+ * laid, each draw's shaders are given what the program had set by then. Two answers are compared:
+ * every register a shader reads, integers, booleans and indexed floats included, against a model
+ * of the constant files kept here; and each block whole - what the core adds of its own (the
+ * viewport's scale, the fog, the alpha reference, the clip planes) and the fixed function's -
+ * against the same program with every draw in a frame of its own, where none is given another's.
+ * The calls are made one by one and as runs of the command ring, within which a block is kept.
  *
  * Programs are drawn from a seed: constants of both stages set over any registers, with
  * values whose bits are no number as a float (-1, a NaN with a payload) among them; four
  * shaders a stage switched between, some reading integers, booleans or an indexed register,
  * and none, the fixed function's stage in its place; the transforms it reads;
- * the states behind the renderer's own registers; a state block of everything captured and
+ * the states behind the core's own registers; a state block of everything captured and
  * applied, which writes the files without the setters; draws, frames presented between them
  * and a reset of the device, which clears them. Direct3D 8's own calls draw the
  * same way, through a shader and without.
@@ -28,17 +28,15 @@ import assert from 'node:assert/strict';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { deviceRooms } from '../device-rooms.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from './constants.js';
-import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
-import { createDirect3D9 } from './device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from './shader.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
-import { watchDraws } from '../webgpu/internal/shader-reads.fixture.js';
-import { portOver } from '../../memory/pointers.fixture.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
+import { ringed } from './ringed.fixture.js';
+import { blocksDrawn } from '../d3d9-core/blocks-drawn.fixture.js';
+import { machineHere } from '../remote/drawn-here.fixture.js';
 
-const RAM_BASE = 0x40000000;
 const SEEDS = 24;
 
 /** @param {number} type @param {number} index */
@@ -55,6 +53,8 @@ const dclInput = (usage, register)=>[op(OPCODE.DCL, 2), (0x80000000 | usage) >>>
 
 /** The relative-addressing bit of a source token, the address register's token after it. */
 const RELATIVE = 1 << 13;
+/** a0.x: an address is one component. */
+const ADDRESS = 0xb0000000;
 const { CONST, CONSTBOOL, CONSTINT } = REGISTER;
 const position = dclInput(D3DDECLUSAGE.POSITION, 0);
 const color = dclInput(D3DDECLUSAGE.COLOR, 1);
@@ -92,7 +92,7 @@ const SHADERS = {
         { tokens: [versionToken(SHADER_KIND.VERTEX, 2, 0), ...position, ...transformed(0),
             op(OPCODE.MOVA, 2), dst(REGISTER.ADDR, 0), src(CONST, 1),
             op(OPCODE.MOV, 3), dst(REGISTER.ATTROUT, 0), (src(CONST, 4) | RELATIVE) >>> 0,
-            src(REGISTER.ADDR, 0), END_TOKEN], floats: 'all' },
+            ADDRESS, END_TOKEN], floats: 'all' },
     ],
     Pixel: [
         ...[2, 5].map(register=>({ tokens: [versionToken(SHADER_KIND.PIXEL, 2, 0),
@@ -199,21 +199,21 @@ function programOf(seed){
                 // Now and then far up the file, which only an indexed read reaches.
                 calls.push({ name: `Set${stage}ShaderConstantF`, args: [
                     below(4) === 0 ? 200 + below(20) : below(SET_FLOATS),
-                    Array.from({ length: count * 4 }, ()=>next() * 4 - 2), count] });
+                    Float32Array.from({ length: count * 4 }, ()=>next() * 4 - 2), count] });
             }
             else if (roll < 52)
             {
                 const count = 1 + below(2);
                 const start = below(17 - count);
                 calls.push({ name: `Set${stage}ShaderConstantI`, args: [start,
-                    Array.from({ length: count * 4 }, word), count] });
+                    Int32Array.from({ length: count * 4 }, word), count] });
             }
             else if (roll < 62)
             {
                 const count = 1 + below(3);
                 const start = below(17 - count);
                 calls.push({ name: `Set${stage}ShaderConstantB`, args: [start,
-                    Array.from({ length: count }, ()=>(below(3) === 0 ? word() : below(2))),
+                    Uint32Array.from({ length: count }, ()=>(below(3) === 0 ? word() : below(2))),
                     count] });
             }
             else if (roll < 69)
@@ -263,70 +263,97 @@ const copyFiles = (into, from)=>{
 const hexOf = (words, register)=>[0, 1, 2, 3]
     .map(at=>(words[register * 4 + at] >>> 0).toString(16)).join('.');
 
+/** @typedef {import('../d3d9-core/blocks-drawn.fixture.js').StageBlocks} StageBlocks */
+
 /**
- * What a stage's draw read, a line a register: a float's and an integer's bits, a boolean's
- * truth, which is all a shader reads of it.
- * @param {import('../webgpu/internal/shader-reads.fixture.js').StageDrawn} stage
+ * What a stage's draw was given of a program's register, as the model writes it.
+ *
+ * @param {StageBlocks} stage @param {string} name  `c7`, `ci3`, `cb6`
  */
-const readBy = ({ reads, bits, fixed })=>{
-    /** @type {Record<string, string>} */
-    const read = fixed ? { fixed: fixed.join() } : {};
-    for (const file of /** @type {const} */ (['c', 'ci']))
+const given = ({ blocks, fields }, name)=>{
+    const [, file, number] = /** @type {RegExpExecArray} */ (/^(c[ib]?)(\d+)$/.exec(name));
+    const field = fields.bank[{ c: 'c', ci: 'ints', cb: 'bools' }[file] ?? ''];
+    const at = Number(number) * (file === 'cb' ? 1 : 4);
+    // The last register of the floats is the core's own.
+    if (!field || (at + 1) * 4 > field.size)
     {
-        for (const register of reads[file]?.registers ?? [])
-        {
-            read[`${file}${register}`] = hexOf(/** @type {Uint32Array} */ (bits[file]), register);
-        }
+        return `no ${name} in the block`;
     }
-    for (const register of reads.cb?.registers ?? [])
-    {
-        // Four booleans a register, which names them all.
-        for (let at = 0; at < 4; at++)
-        {
-            read[`cb${register * 4 + at}`] =
-                String(/** @type {Uint32Array} */ (bits.cb)[register * 4 + at] !== 0);
-        }
-    }
-    return read;
+    const words = blocks.bank.subarray(field.at / 4, (field.at + field.size) / 4);
+    return file === 'cb' ? String(words[at] !== 0) : hexOf(words, Number(number));
 };
+/** Whether the fixed function's stage drew. @param {StageBlocks} stage */
+const isFixed = ({ blocks })=>!('bank' in blocks);
+
+/** How a program's calls are made: one by one, as runs of the command ring, or one by one with
+ * each draw in a frame of its own. @typedef {'calls' | 'runs' | 'alone'} How */
+/** @type {readonly How[]} */
+const TOGETHER = ['calls', 'runs'];
+
+/** A machine whose GPU keeps the blocks of every draw. */
+function rig(){
+    const gpu = createFakeDevice();
+    const drawn = blocksDrawn(gpu);
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{}, now: ()=>0 });
+    return { gpu, drawn, machine: machineHere({ gpu }), services: { ...deviceRooms(), backend } };
+}
+/**
+ * The first field two plays of a program gave a draw unlike, or null: a whole diff of every
+ * block is megabytes.
+ *
+ * @param {ReturnType<typeof rig>['drawn']} mine @param {ReturnType<typeof rig>['drawn']} other
+ */
+const firstUnlike = (mine, other)=>{
+    for (const [draw, stages] of mine.entries())
+    {
+        for (const stage of /** @type {const} */ (['vertex', 'pixel']))
+        {
+            const { code, blocks, fields } = stages[stage], second = other[draw]?.[stage];
+            if (code !== second?.code)
+            {
+                return `draw ${draw}: another ${stage} shader`;
+            }
+            for (const [name, words] of Object.entries(blocks))
+            {
+                for (const [field, { at, size }] of Object.entries(fields[name]))
+                {
+                    const from = at / 4, to = (at + size) / 4;
+                    const unlike = words.subarray(from, to)
+                        .findIndex((word, k)=>word !== second.blocks[name][from + k]);
+                    // No program here sets a light, and a shader reads none past those there are.
+                    if (unlike >= 0 && field !== 'lights')
+                    {
+                        return `draw ${draw}, ${stage}: ${name}.${field} at word ${unlike}: ${
+                            words[from + unlike].toString(16)} for ${
+                            second.blocks[name][from + unlike].toString(16)}`;
+                    }
+                }
+            }
+        }
+    }
+    return mine.length === other.length ? null : `${mine.length} draws for ${other.length}`;
+};
+/** @param {ReturnType<typeof rig>['drawn']} drawn */
+const sharedBy = drawn=>drawn.filter(({ vertex })=>vertex.shared).length;
 
 /**
  * Plays a program on a device drawing over the fake GPU, and answers what each draw's shaders
- * read in the order the GPU was given them, and what the program had set of it.
+ * were given in the order the GPU was given them, and what the program had set of it.
  *
- * @param {{ name: string, args: any[] }[]} calls @param {boolean} keep
+ * @param {{ name: string, args: any[] }[]} calls @param {How} how
  */
-async function play(calls, keep){
-    const gpu = createFakeDevice();
-    const backend = createBackend({ scratches: testScratch,
-        device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
-        now: ()=>0 });
-    /** @type {{ Vertex: Record<string, string>, Pixel: Record<string, string> }[]} */
-    const drawn = [];
-    watchDraws(gpu, draw=>{
-        drawn.push({ Vertex: readBy(draw.vertex), Pixel: readBy(draw.pixel) });
-    });
-    const ram = new Uint8Array(1 << 20);
-    let next = RAM_BASE;
-    const d3d = createDirect3D9({ ...deviceRooms(), backend,
-        vertexShaderVersion: { major: 2, minor: 0 },
-        pixelShaderVersion: { major: 2, minor: 0 },
-        guest: portOver(ram, {}, 4, RAM_BASE),
-        createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-        allocate: bytes=>{
-            const address = next;
-            next += bytes + 0x100;
-            return address;
-        },
-        keepConstantBlocks: keep,
-    });
+async function play(calls, how){
+    const { gpu, drawn, machine, services } = rig();
+    const d3d = machine.createDirect3D9({ ...services,
+        vertexShaderVersion: { major: 2, minor: 0 }, pixelShaderVersion: { major: 2, minor: 0 } });
     /** @type {{ device?: any }} */
     const out = {};
     const parameters = { swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
         backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8,
         enableAutoDepthStencil: false };
     assert.equal(d3d.CreateDevice(parameters, out), D3D_OK);
-    const device = out.device;
+    const device = how === 'runs' ? ringed(out.device, 9) : out.device;
     /** @type {{ buffer?: any }} */
     const vb = {};
     assert.equal(device.CreateVertexBuffer(16 * 3, 0, 0, D3DPOOL.MANAGED, vb), D3D_OK);
@@ -391,6 +418,12 @@ async function play(calls, keep){
         {
             set.push({ Vertex: setFor('Vertex'), Pixel: setFor('Pixel') });
             assert.equal(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1), D3D_OK);
+            if (how === 'alone')
+            {
+                assert.equal(device.EndScene(), D3D_OK);
+                assert.equal(device.Present(), D3D_OK);
+                assert.equal(device.BeginScene(), D3D_OK);
+            }
         }
         else if (name === 'Shader')
         {
@@ -400,7 +433,8 @@ async function play(calls, keep){
         }
         else if (name === 'Capture' || name === 'Apply')
         {
-            assert.equal(block.block[name](), D3D_OK);
+            assert.equal(how === 'runs' ? device[`StateBlock.${name}`](block.block)
+                : block.block[name](), D3D_OK);
             for (const stage of /** @type {const} */ (['Vertex', 'Pixel']))
             {
                 if (name === 'Capture')
@@ -451,47 +485,50 @@ async function play(calls, keep){
     }
     await device.idle();
     assert.deepEqual(gpu.errors, [], 'the GPU refused nothing');
-    return { drawn, set, laid: backend.diagnostics().uniforms.laid };
+    return { drawn, set };
 }
 
-test('every draw\'s shaders read what the program had set, however blocks are laid', async()=>{
-    const laid = { kept: 0, own: 0 };
-    /** Reads compared with the model, by file, and of the renderer's own registers. */
-    const compared = { c: 0, ci: 0, cb: 0, added: 0, indexed: 0, fixed: 0, mixed: 0 };
-    for (let seed = 1; seed <= SEEDS; seed++)
-    {
+/** @returns {[number, How][]} */
+const cases = ()=>Array.from({ length: SEEDS }, (_, k)=>k + 1).flatMap(seed=>
+    TOGETHER.map(how=>/** @type {[number, How]} */ ([seed, how])));
+
+/** Registers compared with the model, by file, and the draws of each kind. */
+const compared = { c: 0, ci: 0, cb: 0, indexed: 0, fixed: 0, mixed: 0, shared: 0 };
+for (const [seed, how] of cases())
+{
+    test(`seed ${seed}, by ${how}: every draw's shaders are given what the program had set, however`
+        + ' blocks are laid', async()=>{
         const calls = programOf(seed);
-        const kept = await play(calls, true);
-        const own = await play(calls, false);
-        assert.equal(kept.drawn.length, kept.set.length, `seed ${seed}: every draw was played`);
-        assert.deepEqual(kept.drawn, own.drawn, `seed ${seed}: as with blocks of its own`);
-        for (const [draw, set] of kept.set.entries())
+        const { drawn, set } = await play(calls, how);
+        const alone = await play(calls, 'alone');
+        assert.equal(drawn.length, set.length, `seed ${seed}: every draw was played`);
+        assert.equal(sharedBy(alone.drawn), 0, 'a frame of one draw shares nothing');
+        assert.equal(firstUnlike(drawn, alone.drawn), null, 'as drawn alone');
+        for (const [draw, { Vertex, Pixel }] of set.entries())
         {
-            for (const stage of /** @type {const} */ (['Vertex', 'Pixel']))
+            const { vertex, pixel } = drawn[draw];
+            for (const [stage, registers] of /** @type {const} */ ([[vertex, Vertex],
+                [pixel, Pixel]]))
             {
-                const read = kept.drawn[draw][stage];
-                for (const [register, value] of Object.entries(set[stage]))
+                for (const [register, value] of Object.entries(registers))
                 {
-                    assert.equal(read[register], value,
-                        `seed ${seed}, draw ${draw}: ${stage} ${register}`);
+                    assert.equal(given(stage, register), value,
+                        `seed ${seed}, draw ${draw}: ${stage === vertex ? 'vertex' : 'pixel'} ${
+                            register}`);
                     compared[/** @type {'c' | 'ci' | 'cb'} */ (register.replace(/\d+/, ''))]++;
                 }
-                const reads = Object.keys(read);
-                compared.added += reads.filter(name=>/^c\d/.test(name)
-                    && !(name in set[stage])).length;
-                compared.indexed += reads.length > 200 ? 1 : 0;
-                compared.fixed += 'fixed' in read ? 1 : 0;
+                compared.indexed += Object.keys(registers).length > 200 ? 1 : 0;
+                compared.fixed += isFixed(stage) ? 1 : 0;
             }
-            const { Vertex, Pixel } = kept.drawn[draw];
-            compared.mixed += ('fixed' in Vertex) !== ('fixed' in Pixel) ? 1 : 0;
+            compared.mixed += isFixed(vertex) !== isFixed(pixel) ? 1 : 0;
         }
-        laid.kept += kept.laid;
-        laid.own += own.laid;
-    }
-    // Or the gate compared nothing it was written for.
+        compared.shared += sharedBy(drawn);
+    });
+}
+
+test('those programs compared what the gate is for, and draws were given an earlier one\'s'
+    + ' block', ()=>{
     assert.ok(Object.values(compared).every(count=>count > SEEDS), JSON.stringify(compared));
-    assert.ok(laid.kept < laid.own * 0.9, `${laid.kept} bytes laid, ${laid.own} with blocks`
-        + ' of their own');
 });
 
 /** Direct3D 8's declaration of v0 and v5 in stream zero, c4 loaded with it, and its shader:
@@ -506,26 +543,10 @@ const FVF_8 = 0x42;
 const PIXEL_SHADER_8 = [versionToken(SHADER_KIND.PIXEL, 1, 1), 0x00000005, 0x800f0000, 0x90e40000,
     0xa0e40000, END_TOKEN];
 
-/** @param {number} seed @param {boolean} keep */
-async function play8(seed, keep){
-    const gpu = createFakeDevice();
-    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
-        presentTo: ()=>{}, now: ()=>0 });
-    /** @type {{ Vertex: Record<string, string>, Pixel: Record<string, string> }[]} */
-    const drawn = [];
-    watchDraws(gpu, draw=>{
-        drawn.push({ Vertex: readBy(draw.vertex), Pixel: readBy(draw.pixel) });
-    });
-    const ram = new Uint8Array(1 << 20);
-    let place = RAM_BASE;
-    const d3d = createDirect3D8({ ...deviceRooms(), backend, guest: portOver(ram, {}, 4, RAM_BASE),
-        createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-        allocate: bytes=>{
-            const address = place;
-            place += bytes + 0x100;
-            return address;
-        },
-        keepConstantBlocks: keep });
+/** @param {number} seed @param {How} how */
+async function play8(seed, how){
+    const { gpu, drawn, machine, services } = rig();
+    const d3d = machine.createDirect3D8(services);
     /** @type {{ device?: any, buffer?: any, handle?: number }} */
     const out = {};
     /** @param {number} hr */
@@ -533,7 +554,7 @@ async function play8(seed, keep){
     ok(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 8,
         backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8,
         enableAutoDepthStencil: false }, out));
-    const { device } = out;
+    const device = how === 'runs' ? ringed(out.device, 8) : out.device;
     ok(device.CreateVertexBuffer(16 * 3, 0, 0, D3DPOOL.MANAGED, out));
     ok(device.SetStreamSource(0, out.buffer, 16));
     ok(device.CreateVertexShader(DECLARATION_8, SHADER_8, out));
@@ -612,6 +633,10 @@ async function play8(seed, keep){
             {
                 set.push(through ? [0, 1, 2, 3, 4].map(register=>hexOf(bits, register)) : null);
                 ok(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1));
+                if (how === 'alone')
+                {
+                    [device.EndScene(), device.Present(), device.BeginScene()].forEach(ok);
+                }
             }
         }
         ok(device.EndScene());
@@ -619,35 +644,34 @@ async function play8(seed, keep){
         await device.idle();
     }
     assert.deepEqual(gpu.errors, []);
-    return { drawn, set, laid: backend.diagnostics().uniforms.laid };
+    return { drawn, set };
 }
 
-test('a Direct3D 8 draw reads what the program had set, through a shader and without', async()=>{
-    const count = { shader: 0, fixed: 0, both: 0, planes: 0, kept: 0, own: 0 };
-    for (let seed = 1; seed <= SEEDS; seed++)
-    {
-        const kept = await play8(seed, true);
-        const own = await play8(seed, false);
-        assert.equal(kept.drawn.length, kept.set.length, `seed ${seed}: every draw was played`);
-        assert.deepEqual(kept.drawn, own.drawn, `seed ${seed}: as with blocks of its own`);
-        for (const [draw, set] of kept.set.entries())
+const count = { shader: 0, fixed: 0, both: 0, planes: 0, shared: 0 };
+for (const [seed, how] of cases())
+{
+    test(`seed ${seed}, by ${how}: a Direct3D 8 draw is given what the program had set, through a`
+        + ' shader and without', async()=>{
+        const { drawn, set } = await play8(seed, how);
+        const alone = await play8(seed, 'alone');
+        assert.equal(drawn.length, set.length, `seed ${seed}: every draw was played`);
+        assert.equal(firstUnlike(drawn, alone.drawn), null, 'as drawn alone');
+        for (const [draw, registers] of set.entries())
         {
-            const read = kept.drawn[draw].Vertex;
-            count[set ? 'shader' : 'fixed']++;
-            assert.equal('fixed' in read, set === null
-                && 'fixed' in kept.drawn[draw].Pixel);
-            // Through both, the vertex stage's block may stand: past c4 and the viewport's
-            // scale, a plane or two.
-            const both = set !== null && !('fixed' in kept.drawn[draw].Pixel);
+            const { vertex, pixel } = drawn[draw];
+            count[registers ? 'shader' : 'fixed']++;
+            assert.equal(isFixed(vertex), registers === null);
+            const both = registers !== null && !isFixed(pixel);
             count.both += both ? 1 : 0;
-            count.planes += both && 'c6' in read ? 1 : 0;
-            set?.forEach((value, register)=>assert.equal(read[`c${register}`], value,
+            count.planes += both && 'planes' in vertex.fields.bank ? 1 : 0;
+            registers?.forEach((value, register)=>assert.equal(given(vertex, `c${register}`), value,
                 `seed ${seed}, draw ${draw}: c${register}`));
         }
-        count.kept += kept.laid;
-        count.own += own.laid;
-    }
+        count.shared += sharedBy(drawn);
+    });
+}
+
+test('those programs of Direct3D 8 drew in every way the gate is for', ()=>{
     assert.ok(count.shader > SEEDS * 10 && count.fixed > SEEDS * 5 && count.both > SEEDS * 5
-        && count.planes > SEEDS * 2, JSON.stringify(count));
-    assert.ok(count.kept < count.own * 0.8, JSON.stringify(count));
+        && count.planes > SEEDS * 2 && count.shared > SEEDS, JSON.stringify(count));
 });
