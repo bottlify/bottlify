@@ -38,6 +38,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { ERROR_DISK_FULL, NO_ROOM, fileRange, withFile } from './vfs.js';
 import { saveFile } from '../common/save-file.js';
 import { afterWait } from '../after-wait.js';
+import { struct } from '../../../system/layout.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
@@ -49,8 +50,12 @@ const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_BAD_EXE_FORMAT = 193;
 const ERROR_FILE_INVALID = 1006;
 
-/** The handle kind these three calls share. */
-const UPDATE = 'resource-update';
+/**
+ * What the update handle's memory holds, as a program that looks past the call's contract finds
+ * it: six words of the system's own, zero here, and the file's name as it was given, in an HGLOBAL.
+ */
+const QUEUED_UPDATES = struct([[null, 'ptr', 6], ['pFileName', 'ptr']]);
+const GHND = 0x42;
 
 const DIR_RESOURCE = 2;
 /** IMAGE_DIRECTORY_ENTRY_SECURITY: a file offset where every other directory is an RVA. */
@@ -125,9 +130,8 @@ const payloadSize = item=>('data' in item ? item.data.length : item.size);
  * @property {import('../common/guest.js').Guest} guest
  * @property {import('./vfs.js').ProgramMemory['heap']} heap  files read, resources kept
  * @property {(code: number) => void} setLastError
- * @property {{ open: (type: string, object: any) => number,
- *     resolve: (handle: number, type?: string) => any,
- *     close: (handle: number) => any }} handles
+ * @property {() => Pick<import('./moveable.js').GlobalMemory, 'global' | 'pointer'>} globalMemory
+ *     the memory an update's handle is, as the GlobalAlloc family keeps it
  */
 
 /** @param {number} value @param {number} unit */
@@ -539,6 +543,38 @@ export function createResourceUpdates(host){
     };
 
     /**
+     * The updates begun and not ended, by their handle.
+     *
+     * @type {Map<number, { path: string, resources: HeldResource[], block: number }>}
+     */
+    const updates = new Map();
+    /** An update's handle: moveable memory, as Windows makes it; 0 for no room. @param {string} text */
+    const updateHandle = text=>{
+        const { global, pointer } = host.globalMemory();
+        const Q = QUEUED_UPDATES.at(guest.pointerSize);
+        const handle = global.allocate(GHND, Q.SIZE);
+        const name = handle === 0 ? 0 : global.allocate(GHND, (text.length + 1) * 2);
+        if (name === 0)
+        {
+            if (handle !== 0)
+            {
+                global.free(handle);
+            }
+            return 0;
+        }
+        guest.writeWide(pointer(name), text);
+        guest.setPtr(pointer(handle) + Q.pFileName, name);
+        return handle;
+    };
+    /** @param {number} handle */
+    const closeHandle = handle=>{
+        const { global, pointer } = host.globalMemory();
+        global.free(guest.ptr(pointer(handle) + QUEUED_UPDATES.at(guest.pointerSize).pFileName));
+        global.free(handle);
+        updates.delete(handle);
+    };
+
+    /**
      * The handle's resources and the blocks that hold them let go.
      *
      * @param {{ resources: HeldResource[], block: number }} state
@@ -583,8 +619,9 @@ export function createResourceUpdates(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const path = host.fullPath(wide ? guest.wstr(wholeAddress(name), 0x10000)
-                : guest.cstr(wholeAddress(name), 0x8000));
+            const given = wide ? guest.wstr(wholeAddress(name), 0x10000)
+                : guest.cstr(wholeAddress(name), 0x8000);
+            const path = host.fullPath(given);
             /** @param {Uint8Array} file */
             const open = file=>{
                 if (file.length === 0)
@@ -616,7 +653,17 @@ export function createResourceUpdates(host){
                     at += data.length;
                     return { ...key, address: at - data.length, size: data.length, own: false };
                 });
-                return host.handles.open(UPDATE, { path, resources: kept, block });
+                const handle = updateHandle(given);
+                if (handle === 0)
+                {
+                    if (block !== 0)
+                    {
+                        host.heap.free(block);
+                    }
+                    return fail(ERROR_NOT_ENOUGH_MEMORY);
+                }
+                updates.set(handle, { path, resources: kept, block });
+                return handle;
             };
             return withImage(path, open);
         },
@@ -628,7 +675,7 @@ export function createResourceUpdates(host){
             + 'LPVOID lpData, DWORD cb)',
         /** @param {number[]} args */
         handler: ([handle, type, name, language, data, size])=>{
-            const state = resolve(handle);
+            const state = updates.get(wholeAddress(handle));
             if (!state)
             {
                 return fail(ERROR_INVALID_HANDLE);
@@ -676,28 +723,16 @@ export function createResourceUpdates(host){
         },
     });
 
-    /** @param {number} handle */
-    const resolve = handle=>{
-        try
-        {
-            return host.handles.resolve(handle >>> 0, UPDATE) ?? null;
-        }
-        catch (e){
-            void e;
-            return null;
-        }
-    };
-
     const end = {
         sig: 'BOOL EndUpdateResource(HANDLE hUpdate, BOOL fDiscard)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, discard])=>{
-            const state = resolve(handle);
+            const state = updates.get(wholeAddress(handle));
             if (!state)
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            host.handles.close(handle >>> 0);
+            closeHandle(wholeAddress(handle));
             if ((discard >>> 0) !== 0)
             {
                 release(state);

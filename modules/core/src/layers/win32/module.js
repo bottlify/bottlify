@@ -4865,6 +4865,8 @@ export function createWin32Module(){
                         pointerSize,
                         divergence: config?.divergence,
                         // Asked when called: the table is assembled by then.
+                        globalMemory: ()=>/** @type {any} */ (libraries['KERNEL32.dll'])[
+                            GLOBAL_MEMORY],
                         environmentVariable: name=>Object.entries(/** @type {any} */ (
                             libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
                             .find(([key])=>key.toUpperCase() === name.toUpperCase())?.[1],

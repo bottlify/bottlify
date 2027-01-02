@@ -733,6 +733,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *           How the calling thread's token has SeCreateSymbolicLinkPrivilege.
  *           Absent, it does not.
  * @property {(code: number) => void} setLastError
+ * @property {() => import('./moveable.js').GlobalMemory} [globalMemory]
+ *           What an update of an executable's resources has its handle in; absent, there is none.
  * @property {(name: string) => string | undefined} [environmentVariable]
  *           The process's variable of that name, any case, as it stands now.
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
@@ -7397,7 +7399,8 @@ export function createFileFunctions(host){
         ...createCommFunctions(host),
 
         // A program rewriting an executable's resources on the volume.
-        ...createResourceUpdates({ ...host, fullPath }),
+        ...(host.globalMemory ? createResourceUpdates({ ...host, fullPath,
+            globalMemory: host.globalMemory }) : {}),
     };
 
     // The long spellings are the same calls on Win32, where every count is

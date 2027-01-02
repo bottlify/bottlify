@@ -58,7 +58,7 @@ function image(sections, extra = {}){
     view.setUint32(0x40, 0x4550, true);
     view.setUint16(0x44, bits === 64 ? 0x8664 : 0x14c, true);
     view.setUint16(0x46, sections.length, true);
-    view.setUint16(0x54, 0xe0, true);
+    view.setUint16(0x54, 0xe0 + tail, true);
     view.setUint16(0x56, 0x2102, true);
     const optional = 0x58;
     view.setUint16(optional, bits === 64 ? 0x20b : 0x10b, true);
@@ -69,16 +69,16 @@ function image(sections, extra = {}){
         section.va + section.vsize)), true);
     view.setUint32(optional + 60, 0x200, true);
     view.setUint32(optional + 64, checksum, true);
-    view.setUint32(optional + 92, 16, true);
-    view.setUint32(optional + 96 + 2 * 8, resources, true);
-    view.setUint32(optional + 96 + 2 * 8 + 4, PAGE, true);
+    view.setUint32(optional + 92 + tail, 16, true);
+    view.setUint32(optional + 96 + tail + 2 * 8, resources, true);
+    view.setUint32(optional + 96 + tail + 2 * 8 + 4, PAGE, true);
     for (const [at, rva] of Object.entries(directories))
     {
-        view.setUint32(optional + 96 + Number(at) * 8, rva, true);
-        view.setUint32(optional + 96 + Number(at) * 8 + 4, 0x10, true);
+        view.setUint32(optional + 96 + tail + Number(at) * 8, rva, true);
+        view.setUint32(optional + 96 + tail + Number(at) * 8 + 4, 0x10, true);
     }
     sections.forEach((section, at)=>{
-        const header = optional + 0xe0 + at * 40;
+        const header = optional + 0xe0 + tail + at * 40;
         bytes.set([...section.name].map(c=>c.charCodeAt(0)), header);
         view.setUint32(header + 8, section.vsize, true);
         view.setUint32(header + 12, section.va, true);
@@ -99,9 +99,6 @@ function setup(full = false, absent = ''){
     const disk = new Map();
     const memory = new Uint8Array(8 << 20);
     const heap = heapOver(0x20000, memory.length);
-    /** @type {Map<number, { type: string, object: any }>} */
-    const table = new Map();
-    let next = 0x40;
     /** @type {number[]} */
     const errors = [];
     /** Files open now, how often: as on the volume, one that is open is not opened to be written. */
@@ -167,23 +164,10 @@ function setup(full = false, absent = ''){
         guest: heapGuest(memory),
         heap,
         setLastError: code=>errors.push(code),
-        handles: {
-            open: (type, object)=>{
-                const handle = next;
-                next += 4;
-                table.set(handle, { type, object });
-                return handle;
-            },
-            resolve: (handle, type)=>{
-                const held = table.get(handle);
-                if (!held || (type && held.type !== type))
-                {
-                    throw new Error('bad handle');
-                }
-                return held.object;
-            },
-            close: handle=>table.delete(handle),
-        },
+        // Every block its own handle.
+        globalMemory: ()=>/** @type {any} */ ({ pointer: (/** @type {number} */ at)=>at,
+            global: { free: heap.free, allocate: (/** @type {number} */ flags,
+                /** @type {number} */ bytes)=>heap.allocate(bytes) } }),
     }));
     /** @param {number} at @param {string} text */
     const ansi = (at, text)=>{
@@ -444,10 +428,12 @@ test('an image past a mebibyte is read, kept and rewritten in the program heap',
     assert.notEqual(handle, 0);
     assert.ok(isDeepStrictEqual(memory.subarray(blocks[0], blocks[0] + big.length),
         big), 'Begin read the file into the heap');
-    assert.deepEqual([...heap.live], [], 'and let it go: the image had no resources to keep');
+    // The update's handle and the file's name in it stay until End.
+    const HANDLE = 2;
+    assert.equal(heap.live.size, HANDLE, 'and let it go: the image had no resources to keep');
     const BYTES = put(0x1000, [1, 2, 3, 4, 5]);
     assert.equal(fns.UpdateResourceA.handler([handle, 10, 1, 0, BYTES, 5]), 1);
-    assert.equal(heap.live.size, 1, 'the resource kept in a block of its own');
+    assert.equal(heap.live.size, HANDLE + 1, 'the resource kept in a block of its own');
     memory.fill(0, BYTES, BYTES + 5);
     assert.equal(fns.EndUpdateResourceA.handler([handle, 0]), 1);
     assert.equal(heap.live.size, 0, 'End let the file, the new image and the resource go');
