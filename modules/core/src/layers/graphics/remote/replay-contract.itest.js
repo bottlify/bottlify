@@ -5798,8 +5798,8 @@ test('a texture of the system\'s memory, which nothing samples, has none of the 
                 // By the ring, as a program's goes: the command names the texture.
                 await run.call('AddDirtyRect', ()=>run.on.commands(device,
                     new Uint8Array(Uint32Array.of(
-                    commandSlot('Texture.AddDirtyRect'), 32, 0, 1, 0, 0, EDGE, EDGE).buffer),
-                [filled[frame % 2]]));
+                        commandSlot('Texture.AddDirtyRect'), 32, 0, 1, 0, 0, EDGE, EDGE).buffer),
+                    [filled[frame % 2]]));
                 await run.call('UpdateTexture', ()=>device.UpdateTexture(filled[frame % 2], shown));
                 await run.call('BeginScene', ()=>device.BeginScene());
                 await drawQuad9(run, device, 'shown', shown, 0);

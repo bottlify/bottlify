@@ -115,6 +115,7 @@ draws a frame, 3,552 runs of 23 MB over 22 rounds, none was another. A game is n
 **And without the copy** (`'place'`): the record of a run is where it lies, and the worker plays it there. The
 seeded programs of `replay-contract.itest.js` go this way too (`ring, in place`), and ask the GPU what the
 device that draws itself does. 79 MB of the same program, none copied.
+
 ## Reading, sleeping, and what is out on the disk
 
 - The worker reads the ring where it is pinned, and a buffer's bytes by `Space::hold` of the crate, a frame at
