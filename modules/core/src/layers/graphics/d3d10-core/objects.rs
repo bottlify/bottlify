@@ -275,6 +275,8 @@ pub const TEXTURE_VIEW: u32 = 12;
 pub const TEXTURE_TARGET: u32 = 13;
 pub const STAGED: u32 = 14;
 pub const WRITTEN: u32 = 15;
+/// A texture another device made: its number on the GPU, and then as one of its own.
+pub const GIVEN: u32 = 16;
 
 /// D3D10_BIND_FLAG.
 const BIND_INDEX: u32 = 2;

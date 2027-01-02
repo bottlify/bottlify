@@ -5,11 +5,8 @@
  */
 
 /**
- * What the core has not, counted beside a device in JavaScript (`census.mjs`): each kind is said
- * with its numbers, those after it are met all the same, and the GPU is asked for nothing more.
- * That a program's own answers and draws stay as they were is held by
- * `remote/d3d10-played.itest.js` and `d3d11-played.itest.js`, its count in a report by
- * `graphics-told.itest.js`.
+ * What the core has not is a loss: it is said with its numbers each time and counted for a report,
+ * the call is left out, and the program goes on. Each kind is in `lacks-words.itest.js`.
  */
 
 import { test } from 'node:test';
@@ -18,16 +15,17 @@ import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { D3D11_RESOURCE_MISC, DXGI_FORMAT, S_OK } from '../d3d10/constants.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    assemble, colouredPixelShader, colouredVertexShader, dclInput, dclOutputSiv, dclUavTyped, l,
-    mov, o, passThroughVertexShader, ret, storeUavTyped, u, v,
+    assemble, dclInput, dclOutputSiv, dclUavTyped, l, mov, o, passThroughVertexShader, ret,
+    storeUavTyped, u, v, solidPixelShader,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
-import { rustCensus } from './rust-shaders.fixture.js';
-import { inJavaScript } from './two-sides.fixture.js';
+import { rustLive } from './rust-shaders.fixture.js';
+import { bits, inJavaScript } from './two-sides.fixture.js';
 
-const [VERTEX, PIXEL, STREAM, CAST, VIEW, OTHER, IMAGE, COLOUR, AGAIN, FIRST]
-    = Array.from({ length: 10 }, (_, at)=>at + 1);
+const [VERTEX, PIXEL, STREAM, CAST, VIEW, OTHER, IMAGE, COLOUR, AGAIN, FIRST, LAYOUT]
+    = Array.from({ length: 11 }, (_, at)=>at + 1);
 const [SEEN, TARGET] = [8, 0x20];
+const HAS_NOT = 'the core in Rust has not: ';
 const ELEMENTS = [{ SemanticName: 'POSITION', SemanticIndex: 0,
     Format: DXGI_FORMAT.R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: 0, InputSlotClass: 0,
     InstanceDataStepRate: 0 }];
@@ -39,9 +37,9 @@ const described = (Format, BindFlags)=>({ Width: 16, Height: 16, MipLevels: 1, A
 const record = (name, ...words)=>[D3D10_COMMANDS.commandSlot(name), (words.length + 2) * 4,
     ...words];
 
-/** The same calls on a device drawn in JavaScript. @param {any} [live] */
-async function played(live){
-    const side = inJavaScript({ features: [], unclips: false, live });
+/** Calls the core has no part for, and a draw after them. */
+async function played(){
+    const side = inJavaScript({ features: [], unclips: false, live: rustLive });
     const play = (/** @type {number[][]} */ ...all)=>side.play(Uint32Array.from(all.flat()));
     const F = DXGI_FORMAT;
     const colour = described(F.R8G8B8A8_UNORM, TARGET);
@@ -59,32 +57,34 @@ async function played(live){
         { left: 0, top: 0, front: 0, right: 16, bottom: 1, back: 1 });
     side.texture(IMAGE, 'image', colour);
     side.target(COLOUR, { of: IMAGE, depth: false, desc: null, whole: colour });
-    side.shader(VERTEX, colouredVertexShader(), false);
-    side.shader(PIXEL, colouredPixelShader(), true);
+    side.shader(VERTEX, passThroughVertexShader(), false);
+    side.shader(PIXEL, solidPixelShader([1, 0, 0, 1]), true);
+    side.layout(LAYOUT, ELEMENTS, passThroughVertexShader());
     play(record('VSSetShader', VERTEX), record('PSSetShader', PIXEL),
-        record('IASetPrimitiveTopology', 4),
+        record('IASetInputLayout', LAYOUT), record('IASetPrimitiveTopology', 4),
         record('IASetVertexBuffers', 0, 1, STREAM, 32, 0),
+        record('RSSetViewports', 1, 0, 0, 16, 16, 0, bits(1)),
         record('OMSetRenderTargets', 1, 0, COLOUR), record('Draw', 3, 0));
     await side.frame();
     return side;
 }
 
-test('each thing the core has not is said once with its numbers, and the next is met', async()=>{
-    const [own, counted] = [await played(), await played(rustCensus)];
-    const told = counted.said.filter(one=>one.startsWith('the core has not'));
-    assert.deepEqual(told.map(one=>one.replace('the core has not, frame 0: ', '')), [
-        'a view as DXGI format 42 of a texture of DXGI format 39 kept in r32float, bound as 0x28, '
-            + 'samples 4; 16x16x1, levels 1',
-        'constants copied from what only the GPU has; 16 bytes at 0 of 96 to 0 of 96',
-    ]);
-    assert.deepEqual(counted.said.filter(one=>!told.includes(one)), own.said);
-    const asked = (/** @type {typeof own} */ { gpu })=>gpu.calls.map((/** @type {any} */ { op })=>op);
-    assert.deepEqual(asked(counted), asked(own));
+test('each thing the core has not is a loss with its numbers, and what follows is drawn', async()=>{
+    const { said, gpu, device } = await played();
+    const told = said.filter(one=>one.startsWith(HAS_NOT)).map(one=>one.slice(HAS_NOT.length));
+    const VIEW_OF = 'a view as DXGI format 42 of a texture of DXGI format 39 kept in r32float, '
+        + 'bound as 0x28, samples 4; 16x16x1, levels 1';
+    const CONSTANTS = 'constants copied from what only the GPU has; 16 bytes at 0 of 96 to 0 of 96';
+    assert.deepEqual(told, [VIEW_OF, VIEW_OF, CONSTANTS]);
+    assert.deepEqual(device.diagnostics().lacks, [`2 times, frames 0 to 0: ${VIEW_OF}`,
+        `1 times, frames 0 to 0: ${CONSTANTS}`]);
+    assert.equal(gpu.count('draw'), 1);
+    assert.deepEqual(gpu.errors, []);
 });
 
 test('what else a draw asks for is said beside what it is refused for first', async()=>{
     const { said, device, context } = inJavaScript({ features: [], unclips: false, eleven: true,
-        live: rustCensus });
+        live: rustLive });
     /** @param {string} method @param {any[]} args */
     const made = (method, ...args)=>{
         const held = /** @type {any} */ ({});
@@ -115,9 +115,8 @@ test('what else a draw asks for is said beside what it is refused for first', as
     context.DrawInstancedIndirect(counts, 0);
     context.Flush();
     await device.idle();
-    const told = said.filter(one=>one.startsWith('the core has not')).map(one=>one.replace(
-        'the core has not, frame 0: ', ''));
-    assert.deepEqual(told.filter(one=>!one.startsWith('lost')), [
+    const told = said.filter(one=>one.startsWith(HAS_NOT)).map(one=>one.slice(HAS_NOT.length));
+    assert.deepEqual([...new Set(told)], [
         'a texture written through a view, kept in bgra8unorm',
         'a vertex shader that writes through views']);
 });

@@ -21,13 +21,15 @@ test('the references in JavaScript are found in a package by what was written of
         [at('region-hash.js'), 9], ['/a/tree/modules/core/src/emit/region.js', 9]]), {}).problems, []);
 });
 
-test('and the renderer of Direct3D 7 to 9 in JavaScript is, by whatever brings it', ()=>{
+test('and the renderers of Direct3D in JavaScript are, by whatever brings it', ()=>{
     const graphics = '/a/tree/modules/core/src/layers/graphics/';
-    for (const name of ['d3d8/render.js', 'remote/plays-d3d.js'])
+    for (const name of ['d3d8/render.js', 'remote/plays-d3d.js', 'd3d10/render.js',
+        'd3d10/geometry.js', 'd3d10/linked-passes.js', 'd3d10/draw-records.js',
+        'd3d10/pipeline-description.js', 'd3d10/pipeline-key.js'])
     {
         assert.match(carried(new Map([[graphics + name, 7]]), {}).problems.join(), /7 bytes of it/);
     }
-    assert.deepEqual(carried(new Map([[`${graphics}d3d10/render.js`, 7],
+    assert.deepEqual(carried(new Map([[`${graphics}d3d10/pipeline.js`, 7],
         [`${graphics}remote/plays-d3d10.js`, 7]]), {}).problems, []);
 });
 

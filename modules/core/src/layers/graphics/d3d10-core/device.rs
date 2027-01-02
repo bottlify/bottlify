@@ -151,7 +151,7 @@ impl Device {
     /// Whether the description was one.
     pub fn make(&mut self, kind: u32, number: u32, request: &mut Request) -> bool {
         let object = match kind {
-            objects::TEXTURE | objects::TEXTURE_VIEW | objects::TEXTURE_TARGET => {
+            objects::TEXTURE | objects::GIVEN | objects::TEXTURE_VIEW | objects::TEXTURE_TARGET => {
                 self.read_texture(kind, request)
             }
             objects::STAGED => Some(Object::Staged(textures::staged(request, &self.can))),
@@ -209,10 +209,11 @@ impl Device {
 
     /// A texture, or what is seen of one.
     fn read_texture(&mut self, kind: u32, request: &mut Request) -> Option<Object> {
-        if kind == objects::TEXTURE {
+        if kind == objects::TEXTURE || kind == objects::GIVEN {
+            let given = (kind == objects::GIVEN).then(|| request.word());
             let numbers = &mut self.frame.numbers;
             let serial = (self.serials + 1) | textures::OF_PROGRAM;
-            return Some(Object::Image(textures::image(request, serial, &self.can, numbers,
+            return Some(Object::Image(textures::image(request, serial, given, &self.can, numbers,
                 &mut self.said)));
         }
         let number = request.word();
@@ -233,6 +234,13 @@ impl Device {
                 Object::None
             }
         })
+    }
+
+    pub fn texture_of(&self, number: u32) -> Number {
+        match &self.objects[number as usize].object {
+            Object::Image(image) => image.gpu,
+            _ => NONE,
+        }
     }
 
     /// The program has no reference to it any more. It is there while a view sees it, and while it is

@@ -13,16 +13,18 @@
 
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import {
-    D3D10_BIND, D3D10_RESOURCE_DIMENSION, D3D10_USAGE, D3D11_BIND_UNORDERED_ACCESS,
-    D3D11_RESOURCE_MISC, FORMAT_INFO, formatPitch,
+    D3D10_BIND, D3D10_RESOURCE_DIMENSION, D3D10_RESOURCE_MISC, D3D10_USAGE,
+    D3D11_BIND_UNORDERED_ACCESS, D3D11_RESOURCE_MISC, FORMAT_INFO, formatPitch,
 } from '../d3d10/constants.js';
 import { STATE_KIND } from '../d3d10/states.js';
 import { utf8 } from '../../../system/text.js';
-import { BINDS, HOLDS_COUNTS, OBJECT, SAID, STAGE, createDrawing } from './drawing.mjs';
+import { BINDS, HOLDS_COUNTS, OBJECT, SAID, SHARED, STAGE, createDrawing } from './drawing.mjs';
 
 /** D3D10_MAP's, as an unmap names them. */
 const WRITE = 2, WRITE_DISCARD = 4, WRITE_NO_OVERWRITE = 5;
 const { BUFFER, TEXTURE1D, TEXTURE3D } = D3D10_RESOURCE_DIMENSION;
+/** So many kinds of what the core has not: a program that fills them has said enough. */
+const MOST_KINDS = 400;
 
 const floats = new Float32Array(1);
 const floatWords = new Uint32Array(floats.buffer);
@@ -32,10 +34,6 @@ const bits = value=>{
     return floatWords[0];
 };
 
-/** @param {string} what @returns {any} */
-const stops = what=>{
-    throw new Error(`the Direct3D 10 core cannot draw this yet: ${what}`);
-};
 /** @param {any} object  none is zero */
 const numberOf = object=>(object ? object.drawnAs : 0);
 
@@ -91,13 +89,11 @@ const subresourcesOf = ({ desc })=>(desc.MipLevels ?? 1) * (desc.ArraySize ?? 1)
 
 /**
  * @param {WebAssembly.Module} module  `drawing.wasm`
- * @param {import('../d3d10/device.js').DeviceOptions & { gpuDevice?: any, onScreen?: any }} options
+ * @param {import('../d3d10/device.js').DeviceOptions & { onScreen?: any }} options
  *     what the device is made with
  * @param {boolean} eleven  Direct3D 11 made it
- * @param {(what: string) => any} [cannot]  told what the core has not, where that is counted and
- *     the call left out (`census.mjs`): else it stops
  */
-export function createLive(module, options, eleven, cannot = stops){
+export function createLive(module, options, eleven){
     const { guest, frames, gpuDevice } = options;
     const backend = /** @type {any} */ (options.backend);
     /** The presents whose frames have not gone. @type {(number | undefined)[]} */
@@ -105,15 +101,37 @@ export function createLive(module, options, eleven, cannot = stops){
     /** @type {WeakMap<any, any>} */
     const screens = new WeakMap();
     const figures = { frames: 0, draws: 0, rings: 0 };
+    /** What the core has no part for, by what is said before its numbers: how many times, the first
+     * frame and the last, and all that was said at first.
+     * @type {Map<string, { times: number, from: number, to: number, what: string }>} */
+    const lacking = new Map();
+    /** Such a call is left out, which is a loss. @param {string} what @returns {null} */
+    const lacks = what=>{
+        const [name] = what.split('; ');
+        const known = lacking.get(name);
+        if (known)
+        {
+            known.times++;
+            known.to = figures.frames;
+        }
+        else if (lacking.size < MOST_KINDS)
+        {
+            lacking.set(name, { times: 1, from: figures.frames, to: figures.frames, what });
+        }
+        options.divergence?.('Direct3D 10', `the core in Rust has not: ${what}`, 'loss');
+        return null;
+    };
     /** Calls of the ring by slot, and unmaps by how. */
     const calls = new Uint32Array(128), unmaps = new Uint32Array(8);
 
     const drawing = createDrawing(module, gpuDevice, {
-        say: (detail, what)=>(what === SAID.LACKS ? cannot(detail)
+        say: (detail, what)=>(what === SAID.LACKS ? lacks(detail)
             : options.divergence?.('Direct3D 10', detail,
                 what === SAID.LOST ? 'loss' : undefined)),
         guest, unclips: options.depthClipControl, floors: eleven, keeps: eleven,
-        counted: cannot !== stops, submitting: ()=>options.onScreen?.overwriting(),
+        blocks: options.compressedTextures !== false,
+        leaves: texture=>options.sharing?.leave(texture),
+        submitting: ()=>options.onScreen?.overwriting(),
         show(texture){
             let screen = screens.get(texture);
             if (!screen)
@@ -268,7 +286,16 @@ export function createLive(module, options, eleven, cannot = stops){
             }
             else
             {
-                made(resource, OBJECT.TEXTURE, ...sides, desc.SampleDesc.Count, desc.BindFlags);
+                const { share } = resource;
+                const shares = ((desc.MiscFlags ?? 0) & (D3D10_RESOURCE_MISC.SHARED
+                    | D3D10_RESOURCE_MISC.SHARED_KEYEDMUTEX)) !== 0;
+                // What another device made, where it has drawn with it, or made here for both.
+                const texture = share && options.sharing?.use(share);
+                texture ? made(resource, OBJECT.GIVEN, drawing.take(texture), ...sides,
+                    desc.SampleDesc.Count, desc.BindFlags)
+                    : made(resource, OBJECT.TEXTURE, ...sides, desc.SampleDesc.Count,
+                        desc.BindFlags | (shares || share ? SHARED : 0));
+                share && !texture && options.sharing?.use(share, drawing.share(numberOf(resource)));
                 for (let at = 0; at < (place ? subresourcesOf(resource) : 0); at++)
                 {
                     const part = placeOf(resource, at);
@@ -350,7 +377,7 @@ export function createLive(module, options, eleven, cannot = stops){
         /** @param {any} resource */
         pendingReadback: resource=>drawing.landed(numberOf(resource)),
         stillRead: ()=>false,
-        readBack: ()=>cannot('a device context opened over a texture'),
+        readBack: ()=>lacks('a device context opened over a texture'),
         /** @param {any} resource @param {any} holder  a view, the swap chain, or itself for the
          *     program */
         retain(resource, holder){
@@ -370,8 +397,12 @@ export function createLive(module, options, eleven, cannot = stops){
                 held || gone(resource);
             }
         },
-        shareBacking: ()=>cannot('a texture shared between devices'),
-        adoptBacking: ()=>cannot('a texture shared between devices'),
+        /** What another device opens a texture by: the GPU's own. @param {any} resource */
+        shareBacking: resource=>({ texture: drawing.share(numberOf(resource)) }),
+        /** One over a texture another device made, which its share has. @param {any} resource */
+        adoptBacking(resource){
+            this.resourceCreated(resource, null);
+        },
         // The core has them, or the GPU.
         gpuArguments: ()=>true,
         updateSubresource: update,
@@ -451,11 +482,17 @@ export function createLive(module, options, eleven, cannot = stops){
         },
         idle: async()=>drawing.gone(),
         diagnostics: ()=>({ ...figures, held: drawing.held(),
+            // cold: a line each, for a report (`d3d10Lacks`).
+            lacks: [...lacking.values()].map(one=>`${one.times} times, frames ${one.from} to ${
+                one.to}: ${one.what}`),
             // cold: for a report.
             ring: Object.fromEntries([...calls.entries()].filter(([, count])=>count > 0)
                 .map(([slot, count])=>[D3D10_COMMANDS.commandName(slot), count])),
             unmaps: Object.fromEntries([...unmaps.entries()].filter(([, count])=>count > 0)) }),
-        dispose: ()=>void drawing.gone().then(drawing.close),
+        /** Once its frames have gone. @returns {Promise<void>} */
+        dispose: ()=>drawing.gone().then(drawing.close),
+        /** The GPU's device goes too, and what waits with it. */
+        end: drawing.close,
     };
 
     const state = stateOf(drawing, record, detail=>options.divergence?.('Direct3D 10', detail));
