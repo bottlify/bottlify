@@ -12778,6 +12778,112 @@ mod direct_draw {
         decode(at, (get(p + CODE) >> 24) - 48, (y % 4) * 4 + x % 4)
     }
 
+    /// Rows as they lie. Of two that overlap, a row is read before one written lies over it.
+    unsafe fn move_rows(from: u64, from_pitch: i32, to: u64, to_pitch: i32, bytes: u32, rows: u32) {
+        let last_first = (to > from) == (to_pitch > 0);
+        for i in 0..rows {
+            let y = if last_first { rows - 1 - i } else { i } as i64;
+            core::ptr::copy(from.wrapping_add_signed(y * from_pitch as i64) as *const u8,
+                to.wrapping_add_signed(y * to_pitch as i64) as *mut u8, bytes as usize);
+        }
+    }
+
+    /// A pixel as it lies, of one, two or four bytes.
+    trait Pixel: Copy {
+        fn of(value: u32) -> Self;
+        fn value(self) -> u32;
+    }
+    impl Pixel for u8 {
+        fn of(value: u32) -> u8 { value as u8 }
+        fn value(self) -> u32 { self as u32 }
+    }
+    impl Pixel for u16 {
+        fn of(value: u32) -> u16 { value as u16 }
+        fn value(self) -> u32 { self as u32 }
+    }
+    impl Pixel for u32 {
+        fn of(value: u32) -> u32 { value }
+        fn value(self) -> u32 { self }
+    }
+
+    /// A fill or a copy in one format with no more to it than a source key: `scratch` the source
+    /// as it was, a dword a pixel, or 0 where it is read as it lies. What takes one is inlined: the
+    /// module has no stack for it to lie on.
+    struct Job {
+        dst: u32, src: u32, dx: u32, dy: u32, dw: u32, dh: u32, sx: u32, sy: u32, sw: u32, sh: u32,
+        mirror: u32, fill: u32, source_key: bool, sk: u64, sm: u32, scratch: u64,
+    }
+
+    /// The job over each rectangle of the clip list, or over the whole of it. Where two of them
+    /// overlap the same pixels are written twice.
+    #[inline(always)]
+    unsafe fn landed<P: Pixel>(job: &Job, clip: u32) {
+        let count = clip_count(clip);
+        if count == 0 {
+            return area::<P>(job, 0, 0, job.dw, job.dh);
+        }
+        let start = if get(clip + WINDOW) != 0 { WINDOW_AREA } else { ENTRIES };
+        for i in 0..count {
+            let at = clip + start + i * 4;
+            let edge = |k: u32, from: u32, most: u32| {
+                (get(at + k) as i32 as i64 - from as i64).clamp(0, most as i64) as u32
+            };
+            area::<P>(job, edge(0, job.dx, job.dw), edge(1, job.dy, job.dh),
+                edge(2, job.dx, job.dw), edge(3, job.dy, job.dh));
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn area<P: Pixel>(job: &Job, left: u32, top: u32, right: u32, bottom: u32) {
+        if left >= right || top >= bottom { return; }
+        let size = core::mem::size_of::<P>() as u32;
+        let bytes = ((right - left) * size) as usize;
+        let row = |y: u32| pixel_address(job.dst, job.dx + left, job.dy + y, size);
+        let mut above = u32::MAX;
+        for y in top..bottom {
+            let to = row(y);
+            let v = if job.src == 0 { 0 } else { sample(y, job.sh, job.dh, job.mirror & 4 != 0) };
+            // The same row of the source once more: what was made of it is copied.
+            if v == above && !job.source_key {
+                copy_nonoverlapping(row(y - 1) as *const u8, to as *mut u8, bytes);
+                continue;
+            }
+            above = v;
+            if job.src == 0 {
+                for x in 0..right - left { write_unaligned((to as *mut P).add(x as usize),
+                    P::of(job.fill)); }
+            } else if job.scratch != 0 {
+                let from = job.scratch + v as u64 * job.sw as u64 * 4;
+                sampled::<u32, P>(job, from, to, left, right);
+            } else {
+                sampled::<P, P>(job, pixel_address(job.src, job.sx, job.sy + v, size), to, left, right);
+            }
+        }
+    }
+
+    /// A row: each of its pixels from the source's `i * sw / dw`, told without a division.
+    #[inline(always)]
+    unsafe fn sampled<S: Pixel, P: Pixel>(job: &Job, from: u64, to: u64, left: u32, right: u32) {
+        let (sw, dw) = (job.sw as u64, job.dw as u64);
+        let (step, more) = ((sw / dw) as usize, sw % dw);
+        let first = left as u64 * sw;
+        let (mut u, mut part) = ((first / dw) as usize, first % dw);
+        let across = job.mirror & 2 != 0;
+        for x in 0..(right - left) as usize {
+            let at = if across { job.sw as usize - 1 - u } else { u };
+            let pixel = read_unaligned((from as *const S).add(at));
+            if !job.source_key || !keyed(pixel.value(), job.sk, job.sm) {
+                write_unaligned((to as *mut P).add(x), P::of(pixel.value()));
+            }
+            u += step;
+            part += more;
+            if part >= dw {
+                part -= dw;
+                u += 1;
+            }
+        }
+    }
+
     unsafe fn transfer(
         dst: u32, src: u32, clip: u32, dx: u32, dy: u32, dw: u32, dh: u32,
         sx: u32, sy: u32, sw: u32, sh: u32, mirror: u32, fill: u32, depth: bool,
@@ -12786,6 +12892,15 @@ mod direct_draw {
     ) {
         let bpp = unit(dst);
         let source_unit = if src == 0 { 0 } else { unit(src) };
+        let plain = !depth && !dest_key && !convert_rgb && blocks(dst) == 0
+            && (src == 0 || blocks(src) == 0);
+        let same = sw == dw && sh == dh && mirror == 0 && !source_key;
+        if plain && src != 0 && same && clip_count(clip) == 0
+            && (snapshot == 0 || get(src + PITCH) == get(dst + PITCH)) {
+            move_rows(pixel_address(src, sx, sy, bpp), get(src + PITCH) as i32,
+                pixel_address(dst, dx, dy, bpp), get(dst + PITCH) as i32, dw * bpp, dh);
+            return;
+        }
         let sm = if source_key { key_mask(src) } else { 0 };
         let dm = key_mask(dst);
         let z = if depth && get(dst + FLAGS) & 0x400 != 0 && get(dst + GREEN) != 0 {
@@ -12797,6 +12912,16 @@ mod direct_draw {
                     output(scratch, y * sw + x, texel(src, sx + x, sy + y, source_unit));
                 }
             }
+        }
+        if plain {
+            let job = Job { dst, src, dx, dy, dw, dh, sx, sy, sw, sh, mirror, fill, source_key, sk, sm,
+                scratch: if snapshot != 0 { scratch } else { 0 } };
+            match bpp {
+                1 => landed::<u8>(&job, clip),
+                2 => landed::<u16>(&job, clip),
+                _ => landed::<u32>(&job, clip),
+            }
+            return;
         }
         let tile = scratch + snapshot as u64;
         let block = blocks(dst);

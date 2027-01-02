@@ -9,6 +9,7 @@
 use crate::bindings::{Bindings, Pulls};
 use crate::declare::COMPUTE;
 use crate::device::Device;
+use crate::frame::Grid;
 use crate::stages::Module;
 use crate::table::*;
 use alloc::collections::BTreeMap;
@@ -43,6 +44,8 @@ pub const AUTO: u32 = 7;
 pub const COMPUTED: u32 = 8;
 /// Bytes that are no whole words, from one buffer into another.
 pub const BYTES: u32 = 9;
+/// A value stored in every texel of a format, of layers or of a volume.
+pub const CLEARED: u32 = 10;
 
 /// A binding a pass is given: read, written, or its words.
 #[derive(Clone, Copy)]
@@ -88,14 +91,25 @@ impl Device {
         }
         entries.insert(told, (told as u32, Bound::Buffer(page, 0, bytes.len() as u32)));
         let given = self.groups.group(Words::group(pass.given, &entries), &mut self.frame);
-        let Some(own) = &pass.own else {
-            self.frame.compute(pass.pipeline, &[(given, &[offset])], groups);
+        let (grid, pipeline) = (Grid::Of([groups, 1, 1]), pass.pipeline);
+        let Some((group, offsets)) = self.bound(key, stage) else {
+            self.frame.compute(pipeline, &[(given, &[offset])], grid);
             return;
         };
-        let bound = if stage == 0 { &self.now.vertex } else { &self.now.geometry };
-        let (group, offsets) = self.groups.gather(own, bound, &Pulls { words: &[], buffers: &[] },
-            &mut self.objects, &mut self.frame, &mut self.said);
-        self.frame.compute(pass.pipeline, &[(group, offsets), (given, &[offset])], groups);
+        self.frame.compute(pipeline, &[(group, &offsets), (given, &[offset])], grid);
+    }
+    /// A pass given nothing beside what the program has bound for its shader.
+    pub fn run_bound(&mut self, key: &[u32], stage: usize, grid: Grid) {
+        let Some((group, offsets)) = self.bound(key, stage) else { return };
+        let Ok(pass) = &self.passes[key] else { return };
+        self.frame.compute(pass.pipeline, &[(group, &offsets)], grid);
+    }
+    /// The group of what a stage has bound, as a pass of its shader takes it, if it is one.
+    fn bound(&mut self, key: &[u32], stage: usize) -> Option<(Number, Vec<u32>)> {
+        let own = self.passes[key].as_ref().ok()?.own.as_ref()?;
+        let (group, offsets) = self.groups.gather(own, self.now.stage(stage),
+            &Pulls { words: &[], buffers: &[], early: NONE }, &mut self.objects, &mut self.frame, &mut self.said);
+        Some((group, offsets.to_vec()))
     }
 
     pub fn serial(&self, number: u32) -> u32 {
@@ -127,6 +141,10 @@ impl Device {
                 module.unsupported.join("; ")));
         }
         let own = Bindings::of(&module.entries, 16, &mut self.groups, &mut self.frame.numbers);
+        if given.is_empty() {
+            let pipeline = self.compile(module.code.as_str(), &[own.layout]);
+            return Ok(Pass { pipeline, own: Some(own), given: NONE, streams });
+        }
         let given = self.groups.layout(layout(given), &mut self.frame.numbers);
         let pipeline = self.compile(module.code.as_str(), &[own.layout, given]);
         Ok(Pass { pipeline, own: Some(own), given, streams })
@@ -138,7 +156,7 @@ impl Device {
         self.passes.retain(|key, pass| {
             let of = match key[0] {
                 VERTEX => &key[1..4],
-                GEOMETRY | OUT | OUT_DONE => &key[1..2],
+                GEOMETRY | OUT | OUT_DONE | COMPUTED => &key[1..2],
                 _ => &[],
             };
             let gone = of.contains(&serial);

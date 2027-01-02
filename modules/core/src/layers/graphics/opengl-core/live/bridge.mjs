@@ -244,7 +244,7 @@ export function createRustRoot(given, module, createDevice, local){
         const extensions = omitCompatibility
             ? names.filter((/** @type {any} */ n)=>n !== 'GL_ARB_compatibility') : [...names];
         const memory = run.memory;
-        const stateBytes = 1041 * KB + 192;
+        const stateBytes = 1041 * KB + 224;
         const size = STATE_AT + stateBytes + 64 * KB;
         const base = run.place(size, ROOM);
         const state = base + STATE_AT;
@@ -1496,12 +1496,15 @@ export function createRustRoot(given, module, createDevice, local){
             // The JS renderer checks begin/end but does not force a queue submission.
             glTextureBarrier: ()=>wasm.memory_barrier(state, 0, false),
             glMemoryBarrier: plain(wasm.memory_barrier),
+            glDispatchCompute: plain(wasm.dispatch),
+            glDispatchComputeIndirect: plain(wasm.dispatch_indirect),
             glMapBufferARB: (/** @type {any} */ target, /** @type {any} */ access)=>
                 mappedAt(wasm.map_buffer(state, target, 0, 0, access, true)),
             glMapBufferRange: plain(wasm.map_buffer, mappedAt),
             glFlushMappedBufferRange: plain(wasm.flush_mapped),
             glUnmapBufferARB: (/** @type {any} */ target)=>wasm.unmap_buffer(state, target),
             glBindBufferBase: plain(wasm.bind_indexed_buffer),
+            glBindBufferRange: plain(wasm.bind_buffer_range),
             /**
              * @param {any} target @param {any} first @param {number} count @param {any} strings
              * @param {any} ranges
@@ -1645,6 +1648,8 @@ export function createRustRoot(given, module, createDevice, local){
             glTexBuffer: plain(wasm.tex_buffer),
             glTextureView: plain(wasm.texture_view),
             glTexImageMultisample: plain(wasm.multisample),
+            glTexStorageMultisample: plain(wasm.multisample_storage),
+            glTextureStorageMultisample: plain(wasm.multisample_storage_named),
             glTexStorage1D: plain(wasm.storage_1d),
             glBindTextureUnit: plain(wasm.bind_unit),
             glBindTextures: bindList(wasm.bind_units),
@@ -1868,12 +1873,8 @@ export function createRustRoot(given, module, createDevice, local){
             glInvalidateTexImage: (id, level, box)=>
                 wasm.invalidate_texture(state, id, level, box?.x ?? 0, box?.y ?? 0, box?.z ?? 0,
                     box?.width ?? 0, box?.height ?? 0, box?.depth ?? 0),
-            glDispatchCompute: (x, y, z)=>wasm.dispatch_compute(state, false, x, y, z),
-            glDispatchComputeIndirect: offset=>wasm.dispatch_compute(state, true, offset, 0, 0),
             glBufferStorage: (target, bytes, data, flags)=>
                 wasm.buffer_storage(state, target, bytes, reach(words, data), flags),
-            glBindBufferRange: (target, index, name, offset, extent)=>
-                wasm.bind_indexed_buffer(state, target, index, name, offset, extent, true),
             glGetBufferPointervARB: (target, key)=>
                 wasm.buffer_info(state, target, key, true) ? [farther(words[FAR], info[0])] : null,
             glGetCompressedTexImageARB: (target, level, offset)=>
@@ -1901,10 +1902,6 @@ export function createRustRoot(given, module, createDevice, local){
             glTextureBuffer: (id, internal, buffer, range)=>
                 wasm.tex_buffer(state, id, internal, buffer, true, !!range, range?.offset ?? 0,
                     range?.size ?? 0),
-            glTexStorageMultisample: (target, samples, internal, w, h, d, fixed)=>
-                wasm.multisample(state, target, samples, internal, w, h, d, fixed, true, false),
-            glTextureStorageMultisample: (id, samples, internal, w, h, d, fixed)=>
-                wasm.multisample(state, id, samples, internal, w, h, d, fixed, true, true),
             glTexStorage3D: (target, levels, internal, w, h, d)=>
                 wasm.storage_3d(state, target, levels, internal, w, h, d, nativeBC, false),
             glTexStorage2D: (target, levels, internal, w, h)=>

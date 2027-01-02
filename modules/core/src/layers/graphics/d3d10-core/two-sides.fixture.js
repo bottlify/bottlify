@@ -24,7 +24,7 @@ import { D3D10CreateDevice, D3D11CreateDevice } from '../d3d10/device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { shownOf, watchDraws } from './drawn.fixture.js';
-import { OBJECT, SAID, createDrawing } from './drawing.mjs';
+import { COMPUTE, OBJECT, SAID, createDrawing } from './drawing.mjs';
 
 const MODULE = new WebAssembly.Module(readFileSync(new URL('./drawing.wasm', import.meta.url)));
 
@@ -64,6 +64,8 @@ const STRUCTURES = {
  * @typedef {ViewSpec & { depth: boolean }} TargetSpec
  * @typedef {{ entries: import('../d3d10/streamout.js').StreamOutputEntry[], drawn: number,
  *     strides: number[] | null }} Streamed  what a geometry shader streams out
+ * @typedef {{ of: number, desc: any, bytes?: number }} WrittenSpec  a
+ *     D3D11_UNORDERED_ACCESS_VIEW_DESC, and the bytes of a buffer's element
  * @typedef {{ bytes: Uint8Array, pitch: number, slice?: number }} Image  rows of a subresource, a
  *     pitch apart, and a volume's slices
  * @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
@@ -285,6 +287,35 @@ export function inJavaScript(can){
         streamTo: (buffers, offsets)=>(out.context ?? device).SOSetTargets(buffers.map(number=>
             objects[number] ?? null), offsets),
         drawAuto: ()=>(out.context ?? device).DrawAuto(),
+        /** @param {number} number @param {Uint8Array} bytes */
+        computeShader: (number, bytes)=>made(number, 'CreateComputeShader', bytes),
+        /** What a shader writes through: a buffer's elements, or a texture's level.
+         * @param {number} number @param {WrittenSpec} spec */
+        writtenView: (number, { of, desc })=>made(number, 'CreateUnorderedAccessView', objects[of],
+            desc),
+        /** @param {'Shader' | 'ConstantBuffers' | 'ShaderResources' | 'Samplers'} what
+         * @param {number} start @param {readonly number[]} numbers */
+        setCompute(what, start, numbers){
+            const all = numbers.map(number=>objects[number] ?? null);
+            what === 'Shader' ? out.context.CSSetShader(all[0])
+                : out.context[`CSSet${what}`](start, all);
+        },
+        /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
+        setWritten: (start, views, counts)=>out.context.CSSetUnorderedAccessViews(start,
+            views.map(number=>objects[number] ?? null), counts),
+        /** What a pixel shader writes through, the targets as they are. @param {number} start
+         * @param {readonly number[]} views @param {readonly number[]} counts */
+        setDrawnWritten: (start, views, counts)=>
+            out.context.OMSetRenderTargetsAndUnorderedAccessViews(0xffffffff, [], null, start,
+                views.length, views.map(number=>objects[number] ?? null), counts),
+        /** @param {number} x @param {number} y @param {number} z */
+        dispatch: (x, y, z)=>out.context.Dispatch(x, y, z),
+        /** @param {number} view @param {readonly number[]} values @param {boolean} float */
+        clearWritten: (view, values, float)=>out.context[`ClearUnorderedAccessView${float ? 'Float'
+            : 'Uint'}`](objects[view], values),
+        /** @param {number} to @param {number} offset @param {number} view */
+        copyCount: (to, offset, view)=>out.context.CopyStructureCount(objects[to], offset,
+            objects[view]),
         /** @param {number} number @param {Uint8Array} bytes @param {boolean} pixel */
         shader: (number, bytes, pixel)=>made(number, pixel ? 'CreatePixelShader'
             : 'CreateVertexShader', bytes),
@@ -486,6 +517,30 @@ export function inRust(can){
         /** @param {readonly number[]} buffers @param {readonly number[]} offsets */
         streamTo: (buffers, offsets)=>drawing.streamTo(buffers, offsets),
         drawAuto: ()=>drawing.drawAuto(),
+        /** @param {number} number @param {Uint8Array} bytes */
+        computeShader: (number, bytes)=>drawing.make(OBJECT.SHADER, number, bytes),
+        /** @param {number} number @param {WrittenSpec} spec */
+        writtenView(number, { of, desc, bytes = 0 }){
+            desc.ViewDimension === 1 ? drawing.make(OBJECT.WRITTEN, number, of, 0, desc.Format,
+                desc.FirstElement, desc.NumElements, bytes)
+                : drawing.make(OBJECT.WRITTEN, number, of, 1, desc.Format, desc.MipSlice ?? 0,
+                    desc.FirstArraySlice ?? 0, desc.ArraySize ?? 1);
+        },
+        /** @param {'Shader' | 'ConstantBuffers' | 'ShaderResources' | 'Samplers'} what
+         * @param {number} start @param {readonly number[]} numbers */
+        setCompute: (what, start, numbers)=>drawing.setCompute({ Shader: COMPUTE.SHADER,
+            ConstantBuffers: COMPUTE.CONSTANTS, ShaderResources: COMPUTE.VIEWS,
+            Samplers: COMPUTE.SAMPLERS }[what], start, numbers),
+        /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
+        setWritten: (start, views, counts)=>drawing.setWritten(3, start, views, counts),
+        /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
+        setDrawnWritten: (start, views, counts)=>drawing.setWritten(1, start, views, counts),
+        /** @param {number} x @param {number} y @param {number} z */
+        dispatch: (x, y, z)=>drawing.dispatch(x, y, z),
+        /** @param {number} view @param {readonly number[]} values @param {boolean} float */
+        clearWritten: (view, values, float)=>drawing.clearWritten(view, values, float),
+        /** @param {number} to @param {number} offset @param {number} view */
+        copyCount: (to, offset, view)=>drawing.copyCount(to, offset, view),
         /** @param {number} number @param {any[]} elements */
         layout: (number, elements)=>drawing.make(OBJECT.LAYOUT, number, elements.length,
             ...elements.flatMap(one=>[utf8.encode(one.SemanticName),

@@ -99,8 +99,7 @@ const HIGH_TEXTURES: usize = HIGH_GENERATED + 1;
 const HIGH_PLANES: usize = HIGH_TEXTURES + 1;
 const HIGH_DEPTHS: usize = HIGH_PLANES + 512;
 const HIGH_MATRICES: usize = HIGH_DEPTHS + 8;
-// Patch state belongs to no attribute group. GL_PATCHES requires a linked
-// tessellation evaluation shader, which the live pipeline cannot supply.
+// Patch state belongs to no attribute group.
 const PATCHES: u32 = 0x000e;
 const MAX_PATCH_VERTICES: u32 = 32;
 const PATCH_VERTICES: usize = HIGH_UNITS + 2048;
@@ -112,12 +111,14 @@ const FACTOR_OVERRIDES: usize = ACCUM_CLEAR + 4;
 const SLOT_FACTORS: usize = FACTOR_OVERRIDES + 1; // four enums per slot, slots 1..3
 const PIXEL_REPORTS: usize = SLOT_FACTORS + 12;
 const CLEAR_DEPTH: usize = PIXEL_REPORTS + 1;
+/// What the evaluation shader of a draw of patches is told (`glsl_tessellation.rs`).
+const TESSELLATION: usize = CLEAR_DEPTH + 2;
 /// Each array's last pointer call, as the command ring's block has them (`ring_words.rs`).
-const POINTED: usize = CLEAR_DEPTH + 2;
+const POINTED: usize = TESSELLATION + 8;
 /// The table of what a run leaves to the context that draws, 0 for none.
 const LEAVES: usize = POINTED + ring_words::POINTED_WORDS;
 const WORDS: usize = LEAVES + 4; // keep the following scratch space aligned
-const _: () = assert!(WORDS * 4 == 1041 * 1024 + 192); // as bridge.mjs places it
+const _: () = assert!(WORDS * 4 == 1041 * 1024 + 224); // as bridge.mjs places it
 const _: () = assert!(HIGH_MATRICES + 512 < assembly::FOG_INPUT);
 fn unit_at(unit: usize) -> usize {
     if unit < 8 { UNITS + unit * 32 } else { HIGH_UNITS + (unit - 8) * 32 }
@@ -150,7 +151,7 @@ fn takes(s: &State, mode: u32) -> bool {
 
 fn native_order(s: &State, primitive: u32) -> bool {
     // A geometry shader has each primitive's vertices in the order they were given.
-    if glsl::through(s) { return matches!(primitive, 0 | 1 | 4); }
+    if glsl::through(s) { return matches!(primitive, 0 | 1 | 4 | PATCHES); }
     primitive == 0 || (!raster::last(s) && matches!(primitive, 1 | 4))
 }
 
@@ -884,7 +885,7 @@ unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, tak
         0x1401 => 1, 0x1403 => 2, 0x1405 => 4, _ => return fail(s,0x500),
     };
     if primitive>PATCHES {return fail(s,0x500);}
-    if primitive==PATCHES || !takes(s,primitive) {return fail(s,0x502);}
+    if !takes(s,primitive) {return fail(s,0x502);}
     if count==0 {return true;}
     // With no vertex array nothing is drawn, and a list of the program's memory is not lent.
     if s[ELEMENT]==0 && mode==LENT && s[VERTEX_MASK]&1==0 {return true;}
@@ -953,7 +954,7 @@ unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, tak
 unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool {
     if (count as i32)<0 || (first as i32)<0 { return fail(s,0x501); }
     if primitive>PATCHES {return fail(s,0x500);}
-    if primitive==PATCHES || !takes(s,primitive) {return fail(s,0x502);}
+    if !takes(s,primitive) {return fail(s,0x502);}
     if count!=0 && !buffer::mapped::draw_ready(s,false){return true;}
     if encoder::modelled(s) {
         if count!=0 {
@@ -1015,7 +1016,7 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
     }
     if s[PIPE+4]==u32::MAX || s[PIPE+15]==u32::MAX { return None; }
     s[PIPE+7] = (if (s[WINDING]==0x900)!=framebuffer::offscreen(s) { 4 } else { 0 })
-        | match primitive { 0 => 1, 1 => 2, _ => 0 } | if through { raster::THROUGH } else { 0 };
+        | match primitive { 0 => 1, 1 => 2, _ => 0 } | if !through { 0 } else if glsl::made_by_tessellator(s) { raster::THROUGH_TESSELLATED } else { raster::THROUGH };
     if s[RECT+2] == 0 || s[RECT+3] == 0 || s[RECT+6] == 0 || s[RECT+7] == 0 {
         s[5805] += 1;
         return Some(());
@@ -1626,7 +1627,7 @@ mod lists {
             }
         } else { 0 };
         if primitive > PATCHES { return Err(0x500); }
-        if primitive == PATCHES || !takes(s, primitive) { return Err(0x502); }
+        if !takes(s, primitive) { return Err(0x502); }
         if !framebuffer::ready(s) { return Err(0x506); }
         let mask = s[VERTEX_MASK];
         if count == 0 || how.is_some_and(|how| how.count == 0) { return Ok(()); }

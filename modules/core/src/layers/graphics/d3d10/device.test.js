@@ -1742,6 +1742,45 @@ test('an occlusion query counts the samples its draws cover, and none for no dra
     assertFullyReleased(device);
 });
 
+test('a draw where nothing draws looks at what it is counted by, not at all that is bound', ()=>{
+    // The engine's side of a worker that draws: each look reads a count in the program's memory,
+    // and every slot was looked at before every draw.
+    const device = createDevice();
+    const bound = bindQuad(device, { pixelShader: true });
+    /** @type {any[]} */
+    const views = [];
+    const texture = createTexture2D(device, { BindFlags: D3D10_BIND.SHADER_RESOURCE });
+    for (let slot = 0; slot < 40; slot++)
+    {
+        /** @type {{ view?: any }} */
+        const out = {};
+        assert.equal(device.CreateShaderResourceView(texture, null, out), S_OK);
+        views.push(out.view);
+    }
+    device.PSSetShaderResources(0, views);
+    let looks = 0;
+    for (const object of [...bound, ...views])
+    {
+        if (object)
+        {
+            const { counter } = object;
+            Object.defineProperty(object, 'refCount', { configurable: true, get(){
+                looks++;
+                return counter.value;
+            } });
+        }
+    }
+    device.Draw(4, 0);
+    device.DrawIndexed(6, 0, 0);
+    device.DrawAuto();
+    assert.ok(looks > 0 && looks <= 2 * 5, `${looks} looks for three draws`);
+    for (const object of [...views, texture, ...bound])
+    {
+        object?.release();
+    }
+    assertFullyReleased(device);
+});
+
 test('pipeline statistics count what the input assembler and the shaders were given', ()=>{
     const device = createDevice();
     const bound = bindQuad(device);

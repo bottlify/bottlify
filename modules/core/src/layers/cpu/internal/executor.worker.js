@@ -194,12 +194,66 @@ const side = linkSide({ handlers: { translator: loans.handlers, parts: inParts.h
         }) : report(whole)),
     // In a slice too: a sum over what is kept of the slices before it.
     paceOver: ()=>running?.paceOver() ?? null,
+    warm: (/** @type {number[]} */ list, /** @type {number} */ mostMs)=>warm(list, mostMs),
 } }, lost: detail=>{
     if (opened !== null)
     {
         tellOpen(opened, 'executor', 'lost', [detail]);
     }
 } });
+/** How often regions asked for ahead are looked for, in ms: a batch takes some 40. */
+const WARM_LOOK_MS = 10;
+/** How many are out at once: a few batches. By all at once a batch waits for its slowest read. */
+const WARM_AT_ONCE = 512;
+/**
+ * Takes the regions `list` names (`enteredLately`) before a thread runs them here, for `mostMs`
+ * at most: how many are here, how many are not to be had, and the bytes of code made anew. One
+ * not asked for by then comes as it is met.
+ *
+ * @param {number[]} list @param {number} mostMs
+ * @returns {Promise<{ taken: number, refused: number, made: number }>}
+ */
+const warm = async(list, mostMs)=>{
+    const host = /** @type {ReturnType<typeof createCorkHost>} */ (running);
+    const until = performance.now() + mostMs;
+    const told = { taken: 0, refused: 0, made: 0 };
+    host.followProgram();
+    /** Those out, as `list` has them. @type {number[]} */
+    let out = [];
+    /** @param {number} entry @param {number} top */
+    const look = (entry, top)=>{
+        const here = host.warm(entry, top);
+        if (here === null)
+        {
+            out.push(entry, top);
+        }
+        else
+        {
+            told[here ? 'taken' : 'refused']++;
+        }
+    };
+    for (let next = 0;;)
+    {
+        const asked = out;
+        out = [];
+        for (let at = 0; at < asked.length; at += 2)
+        {
+            look(asked[at], asked[at + 1]);
+        }
+        for (; next < list.length && out.length < WARM_AT_ONCE * 2; next += 2)
+        {
+            look(list[next], list[next + 1]);
+        }
+        if (out.length === 0 || performance.now() >= until)
+        {
+            told.made = host.newCodeBytes();
+            return told;
+        }
+        host.formPending();
+        // cold: once an opening.
+        await new Promise(resolve=>setTimeout(resolve, WARM_LOOK_MS));
+    }
+};
 /** That side, once the process attached this worker. @type {import('@bottlify/cellar').Link | null} */
 let opened = null;
 

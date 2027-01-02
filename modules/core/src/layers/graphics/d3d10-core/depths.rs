@@ -9,7 +9,7 @@
 //! eight more a bit each of its stencil, cleared to zero first; out, a compute stage writes them.
 use crate::bindings::Groups;
 use crate::blits::{Blits, Level};
-use crate::frame::{Frame, CLEAR_STENCIL};
+use crate::frame::{Grid, Frame, CLEAR_STENCIL};
 use crate::making::Pipelines;
 use crate::objects::{Range, Target};
 use crate::said::Said;
@@ -220,7 +220,8 @@ impl Depths {
             Words::group(layout, &[depth, words])
         };
         let group = groups.group(words, frame);
-        frame.compute(pipeline, &[(group, &[])], (size / 4).div_ceil(GROUP));
+        frame.compute(pipeline, &[(group, &[])], 
+            Grid::Of([(size / 4).div_ceil(GROUP), 1, 1]));
         (buffer, room)
     }
 }

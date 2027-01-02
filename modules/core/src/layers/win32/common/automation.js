@@ -53,7 +53,7 @@ const IID_IENUMVARIANT = '{00020404-0000-0000-C000-000000000046}';
 const FIRST_SLOT = 7;
 const RELEASE = 2;
 /** How far a member's name is read. */
-const MAX_NAME = 256;
+const MAX_NAME = 128;
 
 /** What an implementation throws to refuse a call. @param {number} hr */
 export const refusal = hr=>new ExternalError(hr);
@@ -424,7 +424,7 @@ export function createAutomation(host){
                 invoke: (_object, [, names, count, , ids])=>{
                     // The names after the first are of arguments, which have none here.
                     const id = byName.get(foldName(guest.wstr(guest.ptr(names),
-                        MAX_NAME)))?.id;
+                        MAX_NAME * 2)))?.id;
                     for (let k = 0; k < count >>> 0; k++)
                     {
                         guest.set32(ids + k * 4,

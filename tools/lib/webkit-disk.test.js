@@ -17,6 +17,9 @@ import { diskScript } from './webkit-disk.mjs';
 
 const DISK = fileURLToPath(new URL('./webkit-disk.mjs', import.meta.url));
 
+/** The buffers the requests for bytes were given and gave. @type {ArrayBuffer[]} */
+const buffers = [];
+
 /** A request that blocks, as a worker's does, by a process that makes it. */
 class BlockingRequest {
     open(/** @type {string} */ method, /** @type {string} */ url){
@@ -31,7 +34,12 @@ class BlockingRequest {
             process.stdout.write(Buffer.from(await answer.arrayBuffer()));`],
         { input: body ?? '' });
         assert.equal(status, 0);
-        /** @type {any} */ (this).response = new Uint8Array(stdout).buffer;
+        const { buffer } = new Uint8Array(stdout);
+        /** @type {any} */ (this).response = buffer;
+        if (/do=(read|write)&/.test(url))
+        {
+            buffers.push(body === null ? buffer : /** @type {ArrayBuffer} */ (body.buffer));
+        }
     }
 }
 
@@ -81,6 +89,9 @@ test('a file\'s synchronous handle writes, reads and cuts a real file, by its fo
     const into = new Uint8Array(10);
     assert.equal(file.read(into, { at: 4 }), 3, 'as far as the file goes');
     assert.deepEqual([...into.subarray(0, 4)], [2, 3, 4, 0]);
+    assert.equal(shared.byteLength, 4, 'what is written stays its owner\'s');
+    assert.deepEqual(buffers.map(buffer=>buffer.byteLength), [0, 0, 0],
+        'no buffer of the disk\'s own is left to the collector it is there to measure');
     file.truncate(5);
     assert.equal(file.getSize(), 5);
     assert.deepEqual([...readFileSync(join(home, 'disk', '%2Fx'))], [0, 0, 0, 1, 2]);

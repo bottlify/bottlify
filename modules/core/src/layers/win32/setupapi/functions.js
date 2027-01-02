@@ -41,6 +41,7 @@ import { formatGuid, guidBytes } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
 import { partsOf } from '../../../system/signature.js';
 import { afterWait, asCaller } from '../after-wait.js';
+import { FILE_IN_CABINET_INFO_A, FILE_IN_CABINET_INFO_W, setupStructs } from './structs.js';
 
 /**
  * setupapi - INF files, cabinets and file queues: how an installer that
@@ -159,8 +160,6 @@ const SPDIT_COMPATDRIVER = 2;
 const DI_ENUMSINGLEINF = 0x10000;
 /** A driver's strings: description, manufacturer, provider, section. */
 const LINE_LEN = 256;
-/** SP_DRVINFO_DETAIL_DATA: cbSize, InfDate, CompatIDsOffset and -Length, Reserved, then the strings. */
-const DETAIL = Object.freeze({ INF_DATE: 4, COMPAT_OFFSET: 12, COMPAT_LENGTH: 16, SECTION: 24 });
 const ERROR_NO_DRIVER_SELECTED = 0xe0000203;
 const ERROR_NO_COMPAT_DRIVERS = 0xe0000228;
 
@@ -171,8 +170,6 @@ const DIF_SELECTBESTCOMPATDRV = 0x17;
 const DIF_REGISTERDEVICE = 0x19;
 const ERROR_DI_DO_DEFAULT = 0xe000020e;
 const ERROR_DI_POSTPROCESSING_REQUIRED = 0xe0000222;
-/** COINSTALLER_CONTEXT_DATA: PostProcessing, InstallResult, PrivateData. */
-const COINSTALLER_CONTEXT_SIZE = 12;
 const CO_INSTALLERS_KEY = 'SYSTEM\\CurrentControlSet\\Control\\CoDeviceInstallers';
 /** CONFIGRET codes, cfgmgr32.h. */
 const CR_SUCCESS = 0x00;
@@ -282,13 +279,8 @@ export function setupLayouts(pointerSize = 4){
 /** The first DIRID a program may assign with SetupSetDirectoryId. */
 const DIRID_USER = 0x8000;
 
-/**
- * A default queue callback's context as Windows lays it out, which a caller
- * may read: the magic "SPQC", the owner, and past fields of its own the
- * progress window and its message.
- */
-const DEFAULT_CONTEXT = Object.freeze({ SIZE: 80, MAGIC: 0x43515053, OWNER: 4, PROGRESS: 52,
-    MESSAGE: 56 });
+/** A default queue callback's context: "SPQC". */
+const DEFAULT_CONTEXT_MAGIC = 0x43515053;
 
 /** What SetupGetFileCompressionInfo says a file is. */
 const FILE_COMPRESSION = Object.freeze({ NONE: 0, WINLZA: 1, MSZIP: 2, NTCAB: 3 });
@@ -323,15 +315,6 @@ const INFINFO_INF_SPEC_IS_HINF = 1;
 const INFINFO_INF_NAME_IS_ABSOLUTE = 2;
 const INFINFO_REVERSE_DEFAULT_SEARCH = 4;
 const INFINFO_INF_PATH_LIST_SEARCH = 5;
-
-/** FILE_IN_CABINET_INFO_A and _W: the target name buffer, and the whole. */
-const CABINET_TARGET_OFFSET = 18;
-const FILE_IN_CABINET_INFO_SIZE = 280;
-const FILE_IN_CABINET_INFO_W_SIZE = 540;
-
-/** Where each notification's structures are laid out: FILEPATHS_A, SOURCE_MEDIA_A. */
-const FILEPATHS_SIZE = 16;
-const SOURCE_MEDIA_SIZE = 24;
 
 /**
  * @typedef {import('../kernel32/files.js').FileSystem} FileSystem
@@ -399,6 +382,8 @@ export function createSetupapiFunctions(host){
     const { guest } = host;
     const { optionalText } = guest;
     const sizes = setupLayouts(guest.pointerSize);
+    const { INFCONTEXT, CABINET_INFO, FILEPATHS, SOURCE_MEDIA, COINSTALLER_CONTEXT_DATA, DRVINFO,
+        DETAIL, DEFAULT_CONTEXT } = setupStructs(guest.pointerSize);
     const SP_DEVINFO_DATA_SIZE = sizes.devinfoData;
     const SP_DEVICE_INTERFACE_DATA_SIZE = sizes.interfaceData;
     const DETAIL_A_SIZE = sizes.detailA;
@@ -836,6 +821,18 @@ export function createSetupapiFunctions(host){
     };
 
     /**
+     * FILEPATHS, its flags none.
+     *
+     * @param {number} at @param {number} target @param {number} source @param {number} error
+     */
+    const writePaths = (at, target, source, error)=>{
+        guest.setPtr(at + FILEPATHS.Target, target);
+        guest.setPtr(at + FILEPATHS.Source, source);
+        guest.set32(at + FILEPATHS.Win32Error, error);
+        guest.set32(at + FILEPATHS.Flags, 0);
+    };
+
+    /**
      * INFCONTEXT: the INF twice (the one searched, and the one the line is
      * in), then the section's and the line's indices.
      *
@@ -843,14 +840,17 @@ export function createSetupapiFunctions(host){
      * @param {number} section @param {number} line
      */
     const writeContext = (address, handle, section, line)=>{
-        guest.set32s(address, [handle, handle, section, line]);
+        guest.setPtr(address + INFCONTEXT.Inf, handle);
+        guest.setPtr(address + INFCONTEXT.CurrentInf, handle);
+        guest.set32(address + INFCONTEXT.Section, section);
+        guest.set32(address + INFCONTEXT.Line, line);
     };
 
     /** @param {number} address */
     const readContext = address=>({
-        handle: guest.u32(address + 4),
-        section: guest.u32(address + 8),
-        line: guest.u32(address + 12),
+        handle: guest.ptr(address + INFCONTEXT.CurrentInf),
+        section: guest.u32(address + INFCONTEXT.Section),
+        line: guest.u32(address + INFCONTEXT.Line),
     });
 
     /**
@@ -937,35 +937,39 @@ export function createSetupapiFunctions(host){
         const memory = scratch();
         /** @param {number} message @param {number} param1 @param {number} param2 */
         const notify = async(message, param1, param2)=>(await host.call(callback,
-            [context >>> 0, message, param1 >>> 0, param2 >>> 0], thread)) >>> 0;
+            [context, message, param1, param2], thread)) >>> 0;
         /** The file being written, closed if the walk ends inside it. */
         let writing = null;
         try
         {
-            const info = memory.block(16);
-            const infoView = new DataView(new ArrayBuffer(16));
-            infoView.setUint32(0, memory.string(directoryOf(full), wide), true);
-            infoView.setUint32(4, memory.string(cabinet.next ?? '', wide), true);
-            infoView.setUint32(8, memory.string('', wide), true);
-            infoView.setUint16(12, cabinet.setId, true);
-            infoView.setUint16(14, cabinet.index, true);
-            guest.setBytes(info, new Uint8Array(infoView.buffer));
+            const info = memory.block(CABINET_INFO.SIZE);
+            /**
+             * @param {string} next @param {string} disk
+             * @param {number} setId @param {number} index
+             */
+            const describe = (next, disk, setId, index)=>{
+                guest.setPtr(info + CABINET_INFO.CabinetPath,
+                    memory.string(directoryOf(full), wide));
+                guest.setPtr(info + CABINET_INFO.CabinetFile, memory.string(next, wide));
+                guest.setPtr(info + CABINET_INFO.DiskName, memory.string(disk, wide));
+                guest.set16(info + CABINET_INFO.SetId, setId);
+                guest.set16(info + CABINET_INFO.CabinetNumber, index);
+                return info;
+            };
+            describe(cabinet.next ?? '', '', cabinet.setId, cabinet.index);
             const answer = await notify(SPFILENOTIFY.CABINETINFO, info, 0);
             if (answer !== ERROR_SUCCESS)
             {
                 return answer;
             }
 
-            const recordSize = wide ? FILE_IN_CABINET_INFO_W_SIZE : FILE_IN_CABINET_INFO_SIZE;
-            const record = memory.block(recordSize);
-            const paths = memory.block(FILEPATHS_SIZE);
+            const FILE = (wide ? FILE_IN_CABINET_INFO_W : FILE_IN_CABINET_INFO_A)
+                .at(guest.pointerSize);
+            const record = memory.block(FILE.SIZE);
+            const paths = memory.block(FILEPATHS.SIZE);
             /** @param {string} target @param {number} error */
             const extracted = async(target, error)=>{
-                const pathsView = new DataView(new ArrayBuffer(FILEPATHS_SIZE));
-                pathsView.setUint32(0, memory.string(target, wide), true);
-                pathsView.setUint32(4, pathArgument >>> 0, true);
-                pathsView.setUint32(8, error, true);
-                guest.setBytes(paths, new Uint8Array(pathsView.buffer));
+                writePaths(paths, memory.string(target, wide), pathArgument, error);
                 const told = await notify(SPFILENOTIFY.FILEEXTRACTED, paths, 0);
                 if (told !== ERROR_SUCCESS)
                 {
@@ -979,15 +983,8 @@ export function createSetupapiFunctions(host){
              * @param {import('../cabinet/cabinet.js').Cabinet} at
              */
             const nextCabinet = async at=>{
-                const next = memory.block(16);
-                const nextView = new DataView(new ArrayBuffer(16));
-                nextView.setUint32(0, memory.string(directoryOf(full), wide), true);
-                nextView.setUint32(4, memory.string(at.next ?? '', wide), true);
-                nextView.setUint32(8, memory.string(at.nextDisk ?? '', wide), true);
-                nextView.setUint16(12, at.setId, true);
-                nextView.setUint16(14, at.index + 1, true);
-                guest.setBytes(next, new Uint8Array(nextView.buffer));
-                const told = await notify(SPFILENOTIFY.NEEDNEWCABINET, next,
+                const told = await notify(SPFILENOTIFY.NEEDNEWCABINET,
+                    describe(at.next ?? '', at.nextDisk ?? '', at.setId, at.index + 1),
                     memory.block(MAX_PATH * (wide ? 2 : 1)));
                 if (told !== ERROR_SUCCESS)
                 {
@@ -998,25 +995,22 @@ export function createSetupapiFunctions(host){
             };
             await extractCabinet(source, async file=>{
                 const name = memory.string(file.name, wide);
-                const fields = new DataView(new ArrayBuffer(CABINET_TARGET_OFFSET));
-                fields.setUint32(0, name, true);
-                fields.setUint32(4, file.size, true);
-                fields.setUint32(8, 0, true);
-                fields.setUint16(12, file.date, true);
-                fields.setUint16(14, file.time, true);
-                fields.setUint16(16, file.attributes, true);
-                guest.setBytes(record, new Uint8Array(fields.buffer));
-                guest.fill(record + CABINET_TARGET_OFFSET, 0, recordSize - CABINET_TARGET_OFFSET);
+                guest.fill(record, 0, FILE.SIZE);
+                guest.setPtr(record + FILE.NameInCabinet, name);
+                guest.set32(record + FILE.FileSize, file.size);
+                guest.set16(record + FILE.DosDate, file.date);
+                guest.set16(record + FILE.DosTime, file.time);
+                guest.set16(record + FILE.DosAttribs, file.attributes);
                 const operation = await notify(SPFILENOTIFY.FILEINCABINET, record, pathArgument);
                 if (operation === FILEOP.ABORT)
                 {
-                    throw new WalkEnded(guest.u32(record + 8) || ERROR_INVALID_DATA);
+                    throw new WalkEnded(guest.u32(record + FILE.Win32Error) || ERROR_INVALID_DATA);
                 }
                 if (operation !== FILEOP.DOIT)
                 {
                     return null;
                 }
-                const target = optionalText(record + CABINET_TARGET_OFFSET, wide) ?? '';
+                const target = optionalText(record + FILE.FullTargetName, wide) ?? '';
                 const node = openTarget(pathOf(target));
                 if (typeof node === 'number')
                 {
@@ -1111,13 +1105,11 @@ export function createSetupapiFunctions(host){
         {
             return fail(ERROR_NOT_ENOUGH_MEMORY);
         }
-        const bytes = new Uint8Array(DEFAULT_CONTEXT.SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, DEFAULT_CONTEXT.MAGIC, true);
-        view.setUint32(DEFAULT_CONTEXT.OWNER, owner >>> 0, true);
-        view.setUint32(DEFAULT_CONTEXT.PROGRESS, progress >>> 0, true);
-        view.setUint32(DEFAULT_CONTEXT.MESSAGE, message >>> 0, true);
-        guest.setBytes(at, bytes);
+        guest.fill(at, 0, DEFAULT_CONTEXT.SIZE);
+        guest.set32(at, DEFAULT_CONTEXT_MAGIC);
+        guest.setPtr(at + DEFAULT_CONTEXT.owner, owner >>> 0);
+        guest.setPtr(at + DEFAULT_CONTEXT.progress, progress >>> 0);
+        guest.set32(at + DEFAULT_CONTEXT.message, message >>> 0);
         callbackContexts.add(at);
         return at;
     };
@@ -1138,8 +1130,8 @@ export function createSetupapiFunctions(host){
         const memory = scratch();
         try
         {
-            const paths = memory.block(FILEPATHS_SIZE);
-            const media = memory.block(SOURCE_MEDIA_SIZE);
+            const paths = memory.block(FILEPATHS.SIZE);
+            const media = memory.block(SOURCE_MEDIA.SIZE);
             const newPath = memory.block(MAX_PATH * 2);
             return await commitQueue(queue, {
                 exists: path=>exists(pathOf(path)),
@@ -1202,11 +1194,8 @@ export function createSetupapiFunctions(host){
                         let param2 = second;
                         if (first.kind === 'paths')
                         {
-                            const view = new DataView(new ArrayBuffer(FILEPATHS_SIZE));
-                            view.setUint32(0, strings.string(first.target, wide), true);
-                            view.setUint32(4, strings.string(first.source, wide), true);
-                            view.setUint32(8, first.error ?? 0, true);
-                            guest.setBytes(paths, new Uint8Array(view.buffer));
+                            writePaths(paths, strings.string(first.target, wide),
+                                strings.string(first.source, wide), first.error ?? 0);
                             param1 = paths;
                             if (message === SPFILENOTIFY.COPYERROR)
                             {
@@ -1216,13 +1205,15 @@ export function createSetupapiFunctions(host){
                         }
                         else if (first.kind === 'media')
                         {
-                            const view = new DataView(new ArrayBuffer(SOURCE_MEDIA_SIZE));
-                            view.setUint32(4, strings.string(first.tagfile, wide), true);
-                            view.setUint32(8, strings.string(first.description, wide), true);
-                            view.setUint32(12, strings.string(first.path, wide), true);
-                            view.setUint32(16, strings.string(first.file, wide), true);
-                            view.setUint32(20, first.flags, true);
-                            guest.setBytes(media, new Uint8Array(view.buffer));
+                            guest.setPtr(media, 0);
+                            for (const [field, text] of /** @type {[string, string | null][]} */ ([
+                                ['Tagfile', first.tagfile], ['Description', first.description],
+                                ['SourcePath', first.path], ['SourceFile', first.file]]))
+                            {
+                                guest.setPtr(media + SOURCE_MEDIA[field],
+                                    strings.string(text, wide));
+                            }
+                            guest.set32(media + SOURCE_MEDIA.Flags, first.flags);
                             guest.fill(newPath, 0, MAX_PATH * 2);
                             param1 = media;
                             param2 = newPath;
@@ -1232,7 +1223,7 @@ export function createSetupapiFunctions(host){
                             param1 = first.value;
                         }
                         const answer = (await host.call(callback,
-                            [context >>> 0, message, param1 >>> 0, param2 >>> 0], thread)) >>> 0;
+                            [context, message, param1, param2], thread)) >>> 0;
                         const path = param2 === newPath ? optionalText(newPath, wide) ?? '' : '';
                         return { answer, path };
                     }
@@ -1275,7 +1266,7 @@ export function createSetupapiFunctions(host){
         if (extension !== 0 && buffer !== 0)
         {
             guest.setPtr(extension, decoration === '' ? 0
-                : (buffer >>> 0) + section.length * (wide ? 2 : 1));
+                : buffer + section.length * (wide ? 2 : 1));
         }
         return fail(ERROR_SUCCESS, 1);
     };
@@ -2129,8 +2120,8 @@ export function createSetupapiFunctions(host){
         {
             return null;
         }
-        const type = guest.u32(info + 4);
-        const index = guest.u32(info + 8) - 1;
+        const type = guest.u32(info + DRVINFO.DriverType);
+        const index = guest.u32(info + DRVINFO.Reserved) - 1;
         return driverLists.get(owner)?.lists.get(type)?.[index] ?? null;
     };
 
@@ -2143,7 +2134,7 @@ export function createSetupapiFunctions(host){
      */
     const answerDriver = (out, type, index, driver, wide)=>{
         const unit = wide ? 2 : 1;
-        const v1 = 12 + LINE_LEN * 3 * unit;
+        const v1 = DRVINFO.SIZE + LINE_LEN * 3 * unit;
         const size = !out ? 0 : guest.u32(out);
         if (size !== v1 && size !== v1 + 16)
         {
@@ -2152,10 +2143,11 @@ export function createSetupapiFunctions(host){
         const bytes = new Uint8Array(size);
         const view = new DataView(bytes.buffer);
         view.setUint32(0, size, true);
-        view.setUint32(4, type, true);
-        view.setUint32(8, index + 1, true);
+        view.setUint32(DRVINFO.DriverType, type, true);
+        view.setUint32(DRVINFO.Reserved, index + 1, true);
         [driver.description, driver.manufacturer, driver.provider].forEach((value, at)=>
-            bytes.set(encodeIn(value.slice(0, LINE_LEN - 1), wide), 12 + at * LINE_LEN * unit));
+            bytes.set(encodeIn(value.slice(0, LINE_LEN - 1), wide),
+                DRVINFO.SIZE + at * LINE_LEN * unit));
         if (size > v1)
         {
             view.setBigUint64(v1, driver.date, true);
@@ -2170,7 +2162,7 @@ export function createSetupapiFunctions(host){
      *
      * @param {boolean} wide
      */
-    const detailFixed = wide=>DETAIL.SECTION + (LINE_LEN * 2 + MAX_PATH) * (wide ? 2 : 1);
+    const detailFixed = wide=>DETAIL.SIZE + (LINE_LEN * 2 + MAX_PATH) * (wide ? 2 : 1);
 
     /**
      * A device of a set registered: no longer a phantom, nor the set's to
@@ -2280,7 +2272,7 @@ export function createSetupapiFunctions(host){
                 {
                     continue;
                 }
-                const context = memory.block(COINSTALLER_CONTEXT_SIZE);
+                const context = memory.block(COINSTALLER_CONTEXT_DATA.SIZE);
                 const code = (await host.call(entry, [request, handle, data, context], thread))
                     >>> 0;
                 if (code === ERROR_DI_POSTPROCESSING_REQUIRED)
@@ -2305,7 +2297,7 @@ export function createSetupapiFunctions(host){
             for (const { entry: post, context } of after)
             {
                 guest.set32(context, 1);
-                guest.set32(context + 4, result);
+                guest.set32(context + COINSTALLER_CONTEXT_DATA.InstallResult, result);
                 result = (await host.call(post, [request, handle, data, context], thread)) >>> 0;
             }
             return result;
@@ -4414,7 +4406,8 @@ export function createSetupapiFunctions(host){
                 const message = wholeAddress(notification);
                 if (message === SPFILENOTIFY.NEEDMEDIA)
                 {
-                    const path = optionalText(guest.ptr(param1 + 12), false) ?? '';
+                    const path = optionalText(
+                        guest.ptr(param1 + SOURCE_MEDIA.SourcePath), false) ?? '';
                     if (param2 !== 0)
                     {
                         guest.setBytes(param2, ansi(path.slice(0, MAX_PATH - 1)));
@@ -6074,19 +6067,19 @@ export function createSetupapiFunctions(host){
             const view = new DataView(bytes.buffer);
             view.setUint32(0, whole, true);
             const date = fileDate(driver.infPath);
-            view.setBigUint64(DETAIL.INF_DATE, date, true);
+            view.setBigUint64(DETAIL.InfDate, date, true);
             const compat = driver.compatibleIds.length === 0 ? 0
                 : driver.hardwareId.length + 1;
             const compatLength = driver.compatibleIds.length === 0 ? 0
                 : driver.compatibleIds.reduce((sum, id)=>sum + id.length + 1, 1);
-            view.setUint32(DETAIL.COMPAT_OFFSET, compat, true);
-            view.setUint32(DETAIL.COMPAT_LENGTH, compatLength, true);
+            view.setUint32(DETAIL.CompatIDsOffset, compat, true);
+            view.setUint32(DETAIL.CompatIDsLength, compatLength, true);
             const field = (/** @type {string} */ value, /** @type {number} */ at,
                 /** @type {number} */ chars)=>bytes.set(encodeIn(value.slice(0, chars - 1),
                 wide), at);
-            field(driver.section, DETAIL.SECTION, LINE_LEN);
-            field(driver.infPath, DETAIL.SECTION + LINE_LEN * unit, MAX_PATH);
-            field(driver.description, DETAIL.SECTION + (LINE_LEN + MAX_PATH) * unit,
+            field(driver.section, DETAIL.SIZE, LINE_LEN);
+            field(driver.infPath, DETAIL.SIZE + LINE_LEN * unit, MAX_PATH);
+            field(driver.description, DETAIL.SIZE + (LINE_LEN + MAX_PATH) * unit,
                 LINE_LEN);
             guest.setBytes(detail, bytes);
             if ((size >>> 0) < needed)
@@ -6163,8 +6156,8 @@ export function createSetupapiFunctions(host){
                 }
                 return fail(ERROR_SUCCESS, 1);
             }
-            const type = guest.u32(info + 4);
-            const index = guest.u32(info + 8) - 1;
+            const type = guest.u32(info + DRVINFO.DriverType);
+            const index = guest.u32(info + DRVINFO.Reserved) - 1;
             if (!held || !held.lists.get(type)?.[index])
             {
                 return fail(ERROR_INVALID_PARAMETER);

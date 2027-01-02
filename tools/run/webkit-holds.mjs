@@ -21,13 +21,14 @@
  *     node tools/run/webkit-holds.mjs <bundle-id> --symbols DIR [--seconds 180] [--args '...']
  *         [--dist DIR] [--memory MB] [--cork JSON] [--places 3] [--stacks FILE]
  *
- * `--places` stacks under each owner; `--stacks` writes them all as JSON. The build must be the
- * one people get: on an unminified one JavaScriptCore makes an `arguments` object at every call of
- * a function that holds `x => ({ x })`, which minified code has not.
+ * `--places` stacks under each owner; `--stacks` writes them all as JSON, each with its
+ * thread and the half minutes its bytes were asked for in. The build must be the one people get:
+ * on an unminified one JavaScriptCore makes an `arguments` object at every call of a function
+ * that holds `x => ({ x })`, which minified code has not.
  */
 
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync,
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync,
     writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -53,14 +54,19 @@ export function buildLedger(directory){
     return out;
 }
 
+/** What a stack holds. `at`: its return addresses, nearest first; `thread`: whose it is; `born`:
+ * the bytes by the half minute they were asked for in, from the process's first.
+ * @typedef {{ bytes: number, pieces: number, at: number[], thread: number,
+ *     born: number[] }} Held */
+
 /**
  * A ledger's live allocations by stack. `bytes` is an estimate for what is small: each row
  * written stands for those not written (`malloc-ledger.c`); `exact` is counted.
  *
  * @param {Buffer} ledger
- * @returns {{ exact: number, stacks: { bytes: number, pieces: number, at: number[] }[],
- *     code: { place: number, at: number[] }[] }}  `at`: return addresses, nearest first; `code`:
- *     where each of JavaScriptCore's records of a piece of machine code lies
+ * @returns {{ exact: number, stacks: Held[], code: { place: number, at: number[],
+ *     thread: number }[] }}  `code`: where each of JavaScriptCore's records of a piece of machine
+ *     code lies
  */
 export function readLedger(ledger){
     const word = (/** @type {number} */ index)=>Number(ledger.readBigUInt64LE(index * 8));
@@ -75,8 +81,10 @@ export function readLedger(ledger){
             word(11)} mappings have no row`);
     }
     const stacksFrom = HEAD + buckets * ways * LIVE;
+    const placeOf = (/** @type {number} */ id)=>stacksFrom + id * (16 + depth * 8);
+    const threadOf = (/** @type {number} */ id)=>Number(ledger.readBigUInt64LE(placeOf(id) + 8));
     const stackOf = (/** @type {number} */ id)=>{
-        const from = stacksFrom + id * (8 + depth * 8) + 8;
+        const from = placeOf(id) + 16;
         const at = [];
         for (let frame = 0; frame < depth; frame++)
         {
@@ -89,7 +97,7 @@ export function readLedger(ledger){
         }
         return at;
     };
-    /** @type {Map<number, { bytes: number, pieces: number, at: number[] }>} */
+    /** @type {Map<number, Held>} */
     const stacks = new Map();
     const code = [];
     for (let row = HEAD; row < stacksFrom; row += LIVE)
@@ -105,11 +113,14 @@ export function readLedger(ledger){
         const id = ledger.readUInt32LE(row + 24);
         if (stands < 0)
         {
-            code.push({ place, at: stackOf(id) });
+            code.push({ place, at: stackOf(id), thread: threadOf(id) });
             continue;
         }
-        const stack = stacks.get(id) ?? { bytes: 0, pieces: 0, at: stackOf(id) };
+        const stack = stacks.get(id) ?? { bytes: 0, pieces: 0, at: stackOf(id),
+            thread: threadOf(id), born: [] };
+        const when = Math.floor(ledger.readUInt32LE(row + 28) / 30_000);
         stack.bytes += stands;
+        stack.born[when] = (stack.born[when] ?? 0) + stands;
         stack.pieces += size > 0 ? stands / size : 0;
         stacks.set(id, stack);
     }
@@ -195,16 +206,20 @@ export function readHolds(pid, ledger, symbols){
         /** @type {string[]} */ (names.get(address)));
     const memory = openSync(`/proc/${pid}/mem`, 'r');
     const record = Buffer.alloc(8);
-    const pieces = code.map(({ place, at })=>{
+    const pieces = code.map(({ place, at, thread })=>{
         // A piece's size is the second word of its record.
         readSync(memory, record, 0, 8, place);
         // Who asked for the piece stands past the allocator of machine code and the linker.
         const frames = framesOf(at);
         const past = frames.findLastIndex(name=>/LinkBuffer|ExecutableAllocator/.test(name));
-        return { bytes: record.readUInt32LE(4), pieces: 1, frames: frames.slice(past + 1) };
+        return { bytes: record.readUInt32LE(4), pieces: 1, thread,
+            frames: frames.slice(past + 1) };
     });
     closeSync(memory);
-    return { exact, held: stacks.map(({ at, ...stack })=>({ ...stack, frames: framesOf(at) })),
+    const threads = Object.fromEntries(readdirSync(`/proc/${pid}/task`).map(thread=>
+        [thread, readFileSync(`/proc/${pid}/task/${thread}/comm`, 'utf8').trim()]));
+    return { exact, threads,
+        held: stacks.map(({ at, ...stack })=>({ ...stack, frames: framesOf(at) })),
         code: pieces };
 }
 
@@ -238,11 +253,11 @@ if (isMain(import.meta.url))
         executors: 1, cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
         seconds: number(argv, '--seconds', 180), every: 5, gc: false,
         atEnd: pid=>readHolds(pid, readFileSync(join(directory, `ledger-${pid}`)), symbols) });
-        const { exact, held, code } = run.atEnd;
+        const { exact, held, code, threads } = run.atEnd;
         const stacks = option(argv, '--stacks');
         if (stacks)
         {
-            writeFileSync(stacks, JSON.stringify({ held, code }));
+            writeFileSync(stacks, JSON.stringify({ held, code, threads }));
         }
         const mb = (/** @type {number} */ bytes)=>(bytes / MB).toFixed(1).padStart(7);
         const places = number(argv, '--places', 0);
@@ -264,7 +279,15 @@ if (isMain(import.meta.url))
             mb(run.bottle.zero).trim()} of it zeros; files ${mb(run.regions.files).trim()}, the`
             + ` ledger's own among them`);
         table(`asked of malloc (counted exactly: ${mb(exact).trim()})`, held);
+        console.log(`the pool of machine code: ${mb(run.regions.code).trim()} MB resident`);
         table('machine code', code);
+        console.log('asked of malloc, by thread:');
+        for (const [thread, bytes] of [...Map.groupBy(held, one=>one.thread)]
+            .map(([id, list])=>/** @type {const} */ ([id, list.reduce((sum, one)=>
+                sum + one.bytes, 0)])).sort((a, b)=>b[1] - a[1]))
+        {
+            console.log(`${mb(bytes)} MB  ${thread} ${threads[thread] ?? 'ended'}`);
+        }
         console.log(run.losses.length > 0 ? `losses: ${run.losses.join('; ')}`
             : 'no losses');
     }

@@ -844,6 +844,8 @@ function createDevice(options = {}){
     const live = options.live?.(options, d3d11, { renderer: ownRenderer, state: ownState }) ?? null;
     /** @type {ReturnType<typeof createRenderer>} */
     const renderer = live ? live.renderer : ownRenderer();
+    /** Whether a draw has anyone to look at all that is bound for. */
+    const draws = live !== null || renderer.draws;
     const statistics = createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
@@ -1353,8 +1355,6 @@ function createDevice(options = {}){
         return S_OK;
     };
 
-    const snapshot = ()=>state.snapshot();
-
     /**
      * Every draw, as the queries count it and the renderer records it.
      *
@@ -1363,10 +1363,9 @@ function createDevice(options = {}){
      *           startInstance?: number, indirect?: { buffer: any, offset: number } }} request
      */
     const draw = request=>{
-        const bound = snapshot();
         // The side that records answers what is counted of draws.
-        live || statistics.note(bound, request);
-        renderer.draw(bound, request);
+        live || statistics.note(state.counted(), request);
+        draws && renderer.draw(state.snapshot(), request);
     };
 
     /** What a direct draw asks, filled again by each. */
@@ -2148,7 +2147,7 @@ function createDevice(options = {}){
 
         /** A draw of what stream output last left in the buffer at the first vertex slot. */
         DrawAuto(){
-            renderer.drawAuto(snapshot());
+            draws && renderer.drawAuto(state.snapshot());
         },
 
         /** @param {readonly any[]} buffers @param {readonly number[]} offsets */
@@ -2202,14 +2201,14 @@ function createDevice(options = {}){
             {
                 return;
             }
-            renderer.dispatch(state.snapshot(), { x, y, z });
+            draws && renderer.dispatch(state.snapshot(), { x, y, z });
         },
         /** @param {any} buffer @param {number} offset */
         DispatchIndirect(buffer, offset){
             const words = indirectArguments(buffer, offset, 3);
             if (words && !(words instanceof Uint32Array))
             {
-                renderer.dispatch(state.snapshot(), words);
+                draws && renderer.dispatch(state.snapshot(), words);
             }
             else if (words)
             {

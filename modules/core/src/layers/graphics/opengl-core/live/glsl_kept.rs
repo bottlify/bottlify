@@ -180,12 +180,20 @@ impl Image {
 pub fn words(kind: u32) -> &'static [u32] {
     const MADE: u32 = WRITTEN << 20;
     const OF_VERTICES: u32 = 1 << 24;
-    match kind & (raster::CAPTURES | raster::THROUGH | raster::GEOMETRY | raster::FIXED) {
+    const SEEN: [u32; 5] = [OF_VERTICES, 1 | OF_VERTICES, 2 | OF_VERTICES, 3 | OF_VERTICES,
+        4 | OF_VERTICES];
+    match kind & !(raster::COMPUTES | raster::COMPUTES - 1) {
         0 => &[],
-        raster::THROUGH => &[OF_VERTICES],
+        raster::THROUGH => &SEEN[..1],
+        raster::THROUGH_TESSELLATED => &SEEN,
         raster::GEOMETRY => &[0, 1 | MADE, 2 | MADE, 3 | MADE],
+        raster::GEOMETRY_TESSELLATED => &[0, 1 | MADE, 2 | MADE, 3 | MADE, 5],
         raster::SUMS => &[0, 1 | MADE, 2 | MADE],
         raster::LISTS => &[0, 1, 2, 3 | MADE],
+        raster::CONTROL | raster::DIVIDED => &[0, 1 | MADE, 2 | MADE, 3 | MADE],
+        raster::LEVELS => &[MADE, 1 | MADE],
+        raster::DIVIDE => &[0, 1 | MADE, 2, 3 | MADE, 4 | MADE],
+        raster::EVALUATION => &[0, 1, 2, 3, 4, 5 | MADE, 6],
         _ => &[MADE],
     }
 }
@@ -260,7 +268,8 @@ pub unsafe fn bind_kept(s: &mut State, pipe: usize) {
         packet.push(entry);
     }
     if s[PIPE + 7] & raster::THROUGH != 0 {
-        packet.push(geometry::drawn(exe));
+        packet.extend(words(s[PIPE + 7]).iter().zip(&exe.made)
+            .map(|(&word, &[name, at, bytes])| [word, name, at, bytes]));
     }
     emit(97, packet.as_ptr().cast(), packet.len() as u32, pipe as u32);
 }

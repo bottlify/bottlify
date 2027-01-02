@@ -141,7 +141,8 @@ export function readFormat(guest, family, address){
         for (const name of (mask & bit) !== 0 ? names : [])
         {
             said[name] = name === 'szFaceName'
-                ? guest.text(address + table.szFaceName, wide, LF_FACESIZE)
+                ? guest.text(address + table.szFaceName, wide,
+                    wide ? LF_FACESIZE * 2 : LF_FACESIZE)
                 : name === 'rgxTabs' ? Array.from({ length: said.cTabCount },
                     (_, i)=>guest.i32(address + table.rgxTabs + i * 4))
                     : Number(read(guest, address, table, name));

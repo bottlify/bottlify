@@ -1045,8 +1045,18 @@ pub(super) const THROUGH: u32 = 8192;
 pub(super) const GEOMETRY: u32 = 1 << 14;
 pub(super) const SUMS: u32 = 1 << 15;
 pub(super) const LISTS: u32 = 1 << 16;
+/// With `THROUGH` alone the draw of what the tessellator made, with `GEOMETRY` a shader that takes it.
+pub(super) const TESSELLATED: u32 = 1 << 17;
+pub(super) const THROUGH_TESSELLATED: u32 = THROUGH | TESSELLATED;
+pub(super) const GEOMETRY_TESSELLATED: u32 = GEOMETRY | TESSELLATED;
+/// The passes round the tessellator (`glsl_tessellation.rs`).
+pub(super) const CONTROL: u32 = 1 << 18;
+pub(super) const EVALUATION: u32 = 1 << 19;
+pub(super) const LEVELS: u32 = 1 << 20;
+pub(super) const DIVIDE: u32 = 1 << 21;
+pub(super) const DIVIDED: u32 = 1 << 22;
 /// Those whose text is ours alone, of no program.
-pub(super) const FIXED: u32 = SUMS | LISTS;
+pub(super) const FIXED: u32 = SUMS | LISTS | LEVELS | DIVIDE | DIVIDED;
 
 pub(super) fn pixel_plan(s: &mut State) {
     prepare_fragment(s);
