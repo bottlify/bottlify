@@ -418,7 +418,7 @@
  *     lockTouches?: boolean,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,
  *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> },
- *     raster?: boolean, ringBytes?: number }}
+ *     raster?: boolean, ringBytes?: number, pipelines?: Uint8Array }}
  *           [graphics]
  *           The graphics layer's configuration (docs/core/configuration.md,
  *           graphics), forwarded to it as given: `compressedTextures`

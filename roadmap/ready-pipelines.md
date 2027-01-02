@@ -1,7 +1,8 @@
 # Pipelines ready before a draw asks for them
 
-Status: made for a bottle's second run on (`webgpu/ready-pipelines.js`), not measured on a program
-yet; the first run is a plan. 2027-01-01.
+Status: made (`webgpu/ready-pipelines.js`) for a bottle's second run on, for the first run of another
+build of ours, and for a first run that is given another's recipes (`graphics.pipelines`). Not measured
+on a program yet. 2027-01-02.
 
 ## Why
 
@@ -19,24 +20,42 @@ descriptor is handed the one made. It is one wrapper of a `GPUDevice`, as `count
 `divideDraws` are: Direct3D in Rust and in JavaScript and OpenGL have it alike, and none of them
 knows.
 
-- **Key**: that JSON, so what is handed over is what was asked for to the letter. A build of ours
-  that translates a shader otherwise asks for another text and finds nothing: no version to keep.
+- **Key**: that JSON, so what is handed over is what was asked for to the letter. A module is in it by
+  a hash of its text, or by its **source** where the renderer says one (`createShaderModule({ code,
+  source, by })`): for Direct3D 7 to 9 the hash of the program's bytecode, of its vertex declaration,
+  and how the two were translated - fog, clip planes, kinds of its reads. A build that writes the text
+  otherwise finds the same recipe.
+- **Texts from sources**: a renderer registers what makes them (`device.sources(by, textOf)`) and says
+  when a shader or a declaration came. A kept text is taken where its translator (`by`) is the one that
+  runs; otherwise the recipe waits for its shader and has the text of this build.
+- **Recipes alone**: `app.debug.pipelines()` answers those of sources only, with no text, deflated:
+  hashes, declarations, states and formats. 113 of them are 146 KB and 4 KB deflated (a made scene, not
+  a program's). `graphics.pipelines` takes them, after the bottle's own.
 - **Where**: one body of the run's cache kept for the next run (`disk: 'kept'`), as the D3DX
   compiles are, under the bottle's name and the device's features. All of it is written in the first
-  pause and as the program's last device goes, and in the pauses between a part with what came since. WGSL texts are in it once each,
-  and a text is compared whole before a pipeline of it is handed over, its hash being a name.
+  pause and as the program's last device goes, and in the pauses between a part with what came
+  since. WGSL texts are in it once each, and a text is compared whole before a pipeline of it is handed over, its hash being a name.
 - **Limit**: 1,024 pipelines and 4 MB of text, this run's before others; one that two runs in a row
   did not ask for goes, as what is made of it is memory of the GPU's process.
-- **When**: from the device's opening, one at a time by `createRenderPipelineAsync` in the order the
-  last run came to them, the next a frame after the last is done. A draw that needs one not ready yet makes it as today and waits for nothing else.
+- **When**: from the device's opening by `createRenderPipelineAsync`, in the order the last run came to
+  them, four at a time. 160 of them on SwiftShader, four cores, Chrome 159, three rounds: one and a frame
+  between 7.3 to 7.8 s, one at a time 4.2 to 4.4, two 2.9 to 3.3, four 2.4 to 2.6, all at once 2.3 to 2.5;
+  the longest a frame of another pipeline waited for the GPU meanwhile was 20 ms at four, 42 at eight and
+  629 with all. A draw that needs one not ready yet makes it as today and waits for nothing else.
+- **A shader is known as it is created**: the worker makes one of Direct3D 9 when it is first bound, in
+  the frame that draws. Its bytecode is handed to the renderer at its creation (`knowShader`), which
+  translates it then only where a recipe asks.
+- **Modules**: one of a text the last run kept is built only where a pipeline is made of it after
+  all: the renderer has to name a module to ask for a pipeline that is ready, and a battle's second
+  run built each of its 189 modules twice for that. A new text's is built as it is asked for.
 - **Cost a frame**: nothing. The wrapper is in the way of a pipeline's making alone.
 - **Failure**: one the device refuses is dropped from the file, inside an error scope: no loss said.
 
 ## What it does not do
 
-The first run. There the variants a draw will ask for have to be guessed from what was created while
-loading. The file answers how many a rule would guess: count, over a battle's, those whose vertex
-shader has one declaration.
+A first run nobody gave recipes to. Guessing them from the shaders created while loading was counted
+and is not taken ([negative-results.md](negative-results.md), 2027-01-02). The fixed stages and OpenGL
+name no sources yet: theirs are found by text, so by the same build alone.
 
 ## Measured by
 

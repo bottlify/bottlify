@@ -103,6 +103,7 @@ import { trackDevice } from '../webgpu/ledger.js';
 import { countWork } from '../webgpu/internal/gpu-work.js';
 import { divideDraws } from './divide-draws.js';
 import { readyPipelines } from '../webgpu/ready-pipelines.js';
+import { recode } from '../../../system/recode.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
@@ -270,9 +271,27 @@ export function serveGraphics(scope, deps){
     let featuresOf = '';
     /** What one body of them is kept under. @param {number} part  0 for the first, of all */
     const partOf = part=>(part === 0 ? featuresOf : `${featuresOf} and ${part}`);
+    /** Another run's list (`graphics.pipelines`), made after what this bottle's own last asked for.
+     * @type {Uint8Array | null} */
+    let recipesGiven = null;
+    /** Made from what was given. @param {Uint8Array} packed */
+    const beginGiven = async packed=>{
+        try
+        {
+            // cold: once a run.
+            const body = await recode(packed, 'deflate-raw', false);
+            // cold: once a run.
+            await ready?.begin(body, true);
+        }
+        catch (e){
+            // The run draws as one that was given none.
+            tellDisplay('late', [`graphics.pipelines is no file of pipelines: ${errorText(e)}`]);
+        }
+    };
     /** Once there are both the device and the cache. */
     const beginReady = ()=>{
-        noStore && ready?.close('no store');
+        // What the run asks for is listed all the same (`app.debug.pipelines`).
+        noStore && ready?.unstored('no store');
         if (ready && pipelinesKept)
         {
             let part = 0;
@@ -283,6 +302,7 @@ export function serveGraphics(scope, deps){
             }
             void ready.begin();
         }
+        ready && recipesGiven && void beginGiven(recipesGiven);
     };
     /** Divides the GPU's work for a measurement (`divide-draws.js`), once there is a device.
      * @type {ReturnType<typeof divideDraws> | null} */
@@ -1445,7 +1465,7 @@ export function serveGraphics(scope, deps){
         bufferReaching(/** @type {WebAssembly.Memory} */ (runMemory), at + length), at, length);
 
     /** @param {{ at: number, length: number, prefix: string, root: number,
-     *     bottle?: string | null }} cache */
+     *     bottle?: string | null, pipelines?: Uint8Array }} cache */
     const cacheAt = cache=>({
         shared: { memory: /** @type {WebAssembly.Memory} */ (runMemory), root: cache.root },
         channel: rangeAt(cache), prefix: cache.prefix,
@@ -1521,6 +1541,7 @@ export function serveGraphics(scope, deps){
             backendCache?.close();
             backendCache = channelSpace(space, space, { pages: runPages });
             noStore = cache.bottle === null;
+            recipesGiven = cache.pipelines ?? null;
             pipelinesIn = `pipelines/${cache.bottle}`;
             pipelinesKept = noStore ? null : backendCache.named(pipelinesIn, KEPT);
             beginReady();
@@ -1659,6 +1680,11 @@ export function serveGraphics(scope, deps){
                 }
                 const { x, y, tolerance, depth } = data.pick;
                 return liveDump.pick(x, y, tolerance, depth);
+            }
+            if (data.pipelines === true)
+            {
+                // cold: a page asks.
+                return ready ? recode(ready.recipes(), 'deflate-raw', true) : null;
             }
             if (data.devices === true)
             {

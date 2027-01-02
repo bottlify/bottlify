@@ -79,7 +79,8 @@ function probe(t){
     const wasm = new WebAssembly.Module(readFileSync(new URL(
         '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
     const rust = createProbeSync({ ...gpu.device, queue: gpu.queue }, wasm, edge, edge,
-        { modules: 64 });
+        // Room for a few of them: each takes as much and more for its text.
+        { moduleBytes: 9 * 400_000 });
     t.after(()=>rust.destroy());
     /** @param {...any} commands */
     function run(...commands){
@@ -99,8 +100,10 @@ test('unused shaders stay lazy and evicting a module preserves cached pipelines'
         0x02000001, 0xc00f0000, 0x90e40000, 0xffff));
     for (let id = 1; id <= 100; id++)
     {
-        rust.registerPixelShader(id,
-            '@fragment fn ps_main()->@location(0) vec4f { return vec4f('+id+'.0); }', 0);
+        // ps_2_0: def c0, id, 0, 0, 0; mov oC0, c0.
+        rust.createPixelShader(id, Uint32Array.of(0xffff0200, 0x05000051, 0xa00f0000,
+            new Uint32Array(Float32Array.of(id).buffer)[0], 0, 0, 0, 0x02000001, 0x800f0800,
+            0xa0e40000, 0xffff));
     }
     assert.equal(rust.stats.shaderCreates, 0);
     run(record('BeginScene'), record('SetStreamSource', 0, 18, 0, 20),
@@ -111,16 +114,17 @@ test('unused shaders stay lazy and evicting a module preserves cached pipelines'
     {
         draw(id);
     }
-    // All of them go at the limit, and the vertex shader in use is made again.
-    assert.equal(rust.stats.shaderCreates, 72);
-    assert.equal(rust.stats.liveShaders, 8);
-    assert.equal(rust.stats.moduleEvictions, 64);
+    // One goes for each that comes, and never the vertex shader, which every pipeline asks for.
+    assert.equal(rust.stats.shaderCreates, 71);
+    const held = rust.stats.liveShaders;
+    assert.ok(held > 2 && held < 9, `${held} of them`);
+    assert.equal(rust.stats.moduleEvictions, 71 - held);
     draw(1);
-    assert.equal(rust.stats.shaderCreates, 72);
+    assert.equal(rust.stats.shaderCreates, 71);
     assert.equal(rust.stats.pipelineHits, 1);
     run(record('SetRenderState', 22, 1));
     draw(1);
-    assert.equal(rust.stats.shaderCreates, 73);
+    assert.equal(rust.stats.shaderCreates, 72);
     assert.equal(rust.stats.pipelineCreates, 71);
     run(record('SetVertexShader', 0), record('SetPixelShader', 0), record('EndScene'));
     rust.releaseVertexShader(482);
@@ -128,7 +132,8 @@ test('unused shaders stay lazy and evicting a module preserves cached pipelines'
     {
         rust.releasePixelShader(id);
     }
-    assert.equal(rust.stats.liveShaders, 0);
+    // Kept for whoever makes them again (`born-once.test.js`).
+    assert.equal(rust.stats.liveShaders, held);
 });
 
 test('writes after a draw keep their order in one submission', t=>{
