@@ -270,6 +270,13 @@ function blocks(env){
     const other = new Pair(env, 83, 9, 0);
     pair.sweep();
     other.sweep();
+    // A matrix nobody set comes back as the identity it was.
+    pair.make(D3DSBT.ALL);
+    [2, 3, 16, 23, 256].forEach(type=>
+        pair.set('Transform', floats(new Array(16).fill(type)), type));
+    pair.play(0, 'Apply');
+    pair.sweep();
+    pair.drop();
     assert.equal(other.set('ClipPlane', [1, 2, 3, 4]), INVALID);
     assert.equal(pair.set('Viewport', [1, 2, 0, 1, 0, 0]), INVALID);
     pair.make(D3DSBT.ALL);

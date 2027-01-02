@@ -286,6 +286,26 @@ test('a block of everything restores transforms, shaders, the declaration and th
     assert.equal(device.release(), 0);
 });
 
+test('a block of everything brings back a matrix nobody had set', ()=>{
+    const device = createDevice();
+    /** @type {{ block?: any }} */
+    const all = {};
+    assert.equal(device.CreateStateBlock(D3DSBT.ALL, all), D3D_OK);
+    const types = [3, 16, 256];
+    types.forEach(type=>device.SetTransform(type, new Array(16).fill(2)));
+    assert.equal(all.block.Apply(), D3D_OK);
+    for (const type of types)
+    {
+        /** @type {{ matrix?: Float32Array }} */
+        const matrix = {};
+        device.GetTransform(type, matrix);
+        assert.deepEqual([...matrix.matrix ?? []], [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+            `${type}`);
+    }
+    all.block.release();
+    assert.equal(device.release(), 0);
+});
+
 test('a light recorded by enabling alone is applied with the light the device holds', ()=>{
     const device = createDevice();
     device.LightEnable(0, true);
