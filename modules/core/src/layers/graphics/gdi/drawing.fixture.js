@@ -21,6 +21,12 @@ export function inRun(length){
 /** @type {ReturnType<typeof createOver>[]} */
 const open = [];
 afterEach(()=>open.splice(0).forEach(one=>one.dispose()));
+/** One done with before its test is: a test of many large surfaces has no room for all.
+ * @param {ReturnType<typeof createOver>} one */
+export const letGo = one=>{
+    open.splice(open.indexOf(one), 1);
+    one.dispose();
+};
 /** @param {any} [options] */
 export function createGdiDrawing(options = {}){
     const made = createOver({ run,

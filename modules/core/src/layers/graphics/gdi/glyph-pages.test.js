@@ -23,12 +23,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NONANTIALIASED_QUALITY } from '../../win32/gdi32/faces.js';
 import { PAGE_CODES, createFontEngine } from './fonts.js';
-import { extTextOut } from './reference/text.js';
+import { createGdiDrawing, letGo } from './drawing.fixture.js';
 import { textExtent } from './glyphs.js';
-import { OPAQUE, TRANSPARENT } from './reference/brush.js';
-import { createPainter } from './reference/shapes.js';
 import { clearSurface, createSurface } from './surface.js';
 import { testCache, testScratch } from '../../cache/testing.fixture.js';
+
+const [OPAQUE, TRANSPARENT] = [2, 1];
+const [HDC, FONT] = [0x1000, 8];
 
 /** @param {number} seed @returns {() => number} 0 up to 2^32 */
 function random(seed){
@@ -201,6 +202,7 @@ async function run(seed, where, { mutate = false } = {}){
         canvas: fakeCanvas(), space });
     /** @type {string[]} */
     const seen = [];
+    let drew = 0;
     const fonts = Array.from({ length: 3 + next() % 3 }, ()=>({
         faceName: FACE_NAMES[next() % FACE_NAMES.length],
         // Now and then a large face, whose pages outgrow the small cache's segments.
@@ -212,9 +214,19 @@ async function run(seed, where, { mutate = false } = {}){
         strikeOut: next() % 7 === 0 ? 1 : 0,
         quality: next() % 4 === 0 ? NONANTIALIASED_QUALITY : 0,
     }));
+    /** @type {any} */
+    let font = null;
+    /** @type {any} */
+    let metrics = null;
+    const drawing = createGdiDrawing({ metrics: ()=>metrics,
+        objects: { get: (/** @type {number} */ handle)=>
+            (handle === FONT ? { type: 'font', attributes: font } : null) },
+        fonts: where !== 'none' ? engine : { ...engine,
+            string: (/** @type {string} */ text, /** @type {any} */ of, /** @type {any} */ read,
+                /** @type {any} */ arg)=>oneByOne(engine, of)(text, read, arg) } });
     for (let line = 0; line < 30; line++)
     {
-        const font = fonts[next() % fonts.length];
+        font = fonts[next() % fonts.length];
         // Mostly the program's printable bytes, some of its high ones and
         // now and then a wide code, from a page of its own.
         const text = Array.from({ length: 1 + next() % 24 }, ()=>{
@@ -228,7 +240,7 @@ async function run(seed, where, { mutate = false } = {}){
             seen.push(engine.glyph(character.charCodeAt(0), font, taken) ?? 'none');
         }
         const measured = /** @type {import('./fonts.js').FontMetrics} */ (engine.metrics(font));
-        const metrics = { cellWidth: measured.aveCharWidth, cellHeight: measured.height,
+        metrics = { cellWidth: measured.aveCharWidth, cellHeight: measured.height,
             ascent: measured.ascent,
             glyphs: where === 'none' ? oneByOne(engine, font)
                 : (/** @type {string} */ string, /** @type {any} */ read, /** @type {any} */ arg)=>
@@ -241,15 +253,14 @@ async function run(seed, where, { mutate = false } = {}){
         const surface = createSurface({ width: 160, height: 48 });
         clearSurface(surface, 0x00203040);
         const clipped = next() % 3 === 0;
-        const result = extTextOut(createPainter(surface), {
-            x: next() % 40 - 8, y: next() % 16 - 4, text, metrics,
-            textColor: next() & 0xffffff, bkColor: next() & 0xffffff,
-            bkMode: next() % 2 === 0 ? OPAQUE : TRANSPARENT, dx,
-            align: [0, 2, 6][next() % 3] | [0, 8, 24][next() % 3],
-            ...clipped ? { rect: { left: 10, top: 4, right: 120, bottom: 40 },
-                flags: [2, 4, 6][next() % 3] }
-                : {},
-        });
+        const context = /** @type {any} */ (drawing.bind(HDC, surface));
+        const [x, y] = [next() % 40 - 8, next() % 16 - 4];
+        Object.assign(context.state, { font: FONT, textColor: next() & 0xffffff,
+            bkColor: next() & 0xffffff, bkMode: next() % 2 === 0 ? OPAQUE : TRANSPARENT,
+            textAlign: [0, 2, 6][next() % 3] | [0, 8, 24][next() % 3] });
+        const result = drawing.extTextOutA(HDC, x, y, clipped ? [2, 4, 6][next() % 3] : 0,
+            clipped ? { left: 10, top: 4, right: 120, bottom: 40 } : null, text, dx);
+        drew += Number(surface.bytes.some((byte, at)=>byte !== surface.bytes[at % 4]));
         seen.push(JSON.stringify(result), [...surface.bytes].join(','));
         // Idle long enough for the cache to let pages go: drawn again later.
         const idle = next() % 4 === 0;
@@ -258,7 +269,8 @@ async function run(seed, where, { mutate = false } = {}){
             cache.idle(5000);
         }
     }
-    return { seen, figures: /** @type {NonNullable<import('./fonts.js').FontEngine['figures']>} */ (
+    letGo(drawing);
+    return { seen, drew, figures: /** @type {NonNullable<import('./fonts.js').FontEngine['figures']>} */ (
         engine.figures)() };
 }
 
@@ -280,6 +292,7 @@ test('glyphs kept as pages of the run\'s cache answer and draw as glyphs drawn a
                     assert.equal(cached.seen[index], plain.seen[index], `${at}: answer ${index}`);
                 }
                 assert.equal(plain.figures.pagesPut, 0, at);
+                assert.ok(cached.drew > 15, `${at}: ${cached.drew} lines left a mark of 30`);
                 put += cached.figures.pagesPut;
                 drawnAgain += plain.figures.drawn - cached.figures.drawn;
                 refused += cached.figures.pagesRefused;
