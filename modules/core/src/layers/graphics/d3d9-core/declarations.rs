@@ -24,7 +24,7 @@ const EMPTY: Declaration = Declaration {
     len: 0,
     words: [0; ELEMENTS * 2],
 };
-static mut LIST: [Declaration; 1024] = [EMPTY; 1024];
+static mut LIST: [Declaration; 4096] = [EMPTY; 4096];
 static mut INPUT: [u32; ELEMENTS * 2 + 2] = [0; ELEMENTS * 2 + 2];
 
 pub fn resolve(id: u32) -> Checked<u32> {

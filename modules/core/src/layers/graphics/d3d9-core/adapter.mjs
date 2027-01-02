@@ -275,9 +275,9 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         packed.set(new Uint8Array(core.memory.buffer, ptr, bytes), dest);
     }
-    const staged = new Uint32Array(4097), renamed = new Uint32Array(4097);
-    /** The submit whose kept draws read each buffer last. */
-    const consumed = new Uint32Array(4097);
+    const wordEach = ()=>new Uint32Array(core.buffer_slots() + 1);
+    // By buffer, the last is the submit whose kept draws read it last.
+    const staged = wordEach(), renamed = wordEach(), consumed = wordEach();
     let used = 0, baseOffset = 0, serial = 1;
     /** Where Rust reads which submit is being gathered. */
     const submitWord = core.submit_number() / 4;
@@ -352,7 +352,7 @@ export function createProbeSync(device, compiledModule, width, height,
         refreshViews();
     }
     /** Each storage's, for the buffer it has once something is written or drawn from. */
-    const sizes = new Uint32Array(4097), usages = new Uint32Array(4097);
+    const sizes = wordEach(), usages = wordEach();
     /** Whether a storage had one before: written whole again, it takes what another left. */
     const idled = new Uint8Array(4097);
     /** @param {number} slot */
