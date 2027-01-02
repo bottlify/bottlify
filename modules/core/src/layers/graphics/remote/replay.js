@@ -36,7 +36,9 @@ import { createDrawPlaces } from './draw-places.js';
 import { createBreaches } from './breaches.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
-import { Astray, loseCall, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
+import {
+    Astray, answerTo, loseCall, lossOf, lostCalls, playedCall,
+} from '../internal/lost-rooms.js';
 import { createBlockSizes } from '../internal/block-sizes.js';
 import { NumberList } from '../internal/number-list.js';
 import { sizedList } from '../internal/sized-list.js';
@@ -4444,7 +4446,6 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
         settled.then(done, done);
     };
 
-    /** What came of a call later was refused its room: its loss is told, and answered as one. */
     /** How many of each call were lost. @type {Map<string, number>} */
     const lostOf = new Map();
     /** One that fails each time it is made is told at its first, its tenth, its hundredth.
@@ -4457,14 +4458,15 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             lose(count === 1 ? detail : `${detail} (the ${count}th lost so)`);
         }
     };
+    /** What came of a call later failed: its loss is told, and answered as one. */
     const lostLater = (/** @type {any} */ e)=>{
         if (e instanceof Astray)
         {
             throw e;
         }
         loseOne('a call answered later',
-            `a call not made: ${refusedRoom(e) ? e.message : e?.stack ?? e}`);
-        return lostAnswer;
+            `a call not made: ${lossOf(e)}`);
+        return answerTo(e, lostAnswer);
     };
     /**
      * What a call answered later hands back. Apart from `play`: the closure there would cost
@@ -4615,8 +4617,8 @@ export function createPlayer({ root, lend, counting = D3D_COUNTS, lose = neverLo
             }
             catch (e){
                 loseCall(e);
-                // The program was answered already, or is told what a full memory answers it.
-                answer = lostAnswer;
+                // The program was answered already, or is told what Windows answers it then.
+                answer = answerTo(e, lostAnswer);
                 remaining = 0;
             }
             finally

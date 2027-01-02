@@ -126,7 +126,7 @@ function compile(probe, r, current){
     }
     // Use the ordinary packet writer for structured fixed-function records.
     const input = new Uint8Array(128);
-    const writer = packets({ input, replay(/** @type {any} */ n){
+    const writer = packets({ input, replayDirect(/** @type {any} */ n){
         words.push(...new Uint32Array(input.buffer, 0, n/4));
         return 1;
     } });
