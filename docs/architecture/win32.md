@@ -307,6 +307,8 @@ sequenceDiagram
   two writable times. Only requested return times go back to the caller.
   An accepted seek starts a new segment. Stop resets elapsed time to that
   segment's start.
+  A film the graph itself shows goes back to its start only: its file is opened
+  again, and a running one plays on. Any other place answers E_NOTIMPL.
   The graph waits for all renderers before reporting EC_COMPLETE, even
   when the first renderer finishes before Run returns.
   IAMFilterMiscFlags takes precedence over a filter's pin layout. A program

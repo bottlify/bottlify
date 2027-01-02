@@ -23,6 +23,7 @@ import { argBytesOf } from '../../../system/signature.js';
 const S_OK = 0;
 const S_FALSE = 1;
 const E_NOTIMPL = 0x80004001 | 0;
+const E_FAIL = 0x80004005 | 0;
 const E_POINTER = 0x80004003 | 0;
 const E_ABORT = 0x80004004 | 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -95,7 +96,8 @@ function soundMs(blocks){
         (total, block)=>total + block.length / CLIP_CHANNELS * 1000 / CLIP_RATE, 0);
 }
 
-/** @param {{ clip?: ReturnType<typeof fakeClip> | null, width?: 4 | 8 }} [options] */
+/** @param {{ clip?: ReturnType<typeof fakeClip> | (()=>ReturnType<typeof fakeClip>) | null,
+ *     width?: 4 | 8 }} [options] */
 function createHost({ clip, width } = {}){
     const bytes = new Uint8Array(0x4000);
     const view = new DataView(bytes.buffer);
@@ -122,7 +124,7 @@ function createHost({ clip, width } = {}){
             /** @param {string} path */
             open(path){
                 opened.push(path);
-                return clip ?? null;
+                return typeof clip === 'function' ? clip() : clip ?? null;
             },
         },
         /** @param {string} api @param {string} detail */
@@ -142,7 +144,8 @@ function createHost({ clip, width } = {}){
 
 /**
  * @param {string} clsid
- * @param {{ clip?: ReturnType<typeof fakeClip> | null }} [options]
+ * @param {{ clip?: ReturnType<typeof fakeClip> | (()=>ReturnType<typeof fakeClip>) | null,
+ *     width?: 4 | 8 }} [options]
  */
 function createObject(clsid = CLSID_FILTER_GRAPH, options = {}){
     const host = createHost(options);
@@ -952,14 +955,162 @@ test('a file the decoder cannot open leaves the empty graph, not a failure', ()=
     assert.equal(tick(1000), null);
 });
 
-test('seeking and retiming are accepted and say they did nothing', ()=>{
-    const { object, host } = createObject(CLSID_FILTER_GRAPH, { clip: fakeClip() });
+/** A film of three frames a tenth of a second apart, in a graph that rendered it. Each opening is
+ * a clip of its own. @param {4 | 8} [width] */
+function rendered(width){
+    /** @type {ReturnType<typeof fakeClip>[]} */
+    const clips = [];
+    const made = createObject(CLSID_FILTER_GRAPH, { width, clip: ()=>{
+        clips.push(fakeClip());
+        return clips[clips.length - 1];
+    } });
+    const { host, object } = made;
     host.putWide(PATH, MOVIE);
     call(object, IID_IGRAPH_BUILDER, 'RenderFile', [PATH, 0]);
+    const position = ()=>{
+        assert.equal(call(object, IID_IMEDIA_POSITION, 'get_CurrentPosition', [OUT]), S_OK);
+        return host.f64(OUT);
+    };
+    /** The event there is, or null. */
+    const event = ()=>(call(object, IID_IMEDIA_EVENT_EX, 'GetEvent',
+        [OUT, OUT + 8, OUT + 16, 0]) === S_OK ? host.i32(OUT) : null);
+    return { ...made, clips, position, event };
+}
 
-    assert.equal(call(object, IID_IMEDIA_POSITION, 'put_CurrentPosition', [0, 0]), S_OK);
+/** Each way a program asks for a place in the film, in seconds.
+ * @type {Record<string, (made: ReturnType<typeof rendered>, seconds: number) => any>} */
+const SEEKS = {
+    put_CurrentPosition: ({ object }, seconds)=>call(object, IID_IMEDIA_POSITION,
+        'put_CurrentPosition', [...new Uint32Array(new Float64Array([seconds]).buffer)]),
+    SetPositions: ({ object, host }, seconds)=>{
+        host.guest.set64(OUT, BigInt(Math.round(seconds * 1e7)));
+        return call(object, IID_IMEDIA_SEEKING, 'SetPositions', [OUT, 1, 0, 0]);
+    },
+    'SetPositions from where it is': (made, seconds)=>{
+        const from = made.position();
+        made.host.guest.set64(OUT, BigInt(Math.round((seconds - from) * 1e7)));
+        return call(made.object, IID_IMEDIA_SEEKING, 'SetPositions', [OUT, 2, 0, 0]);
+    },
+};
+
+for (const width of /** @type {const} */ ([4, 8]))
+{
+    for (const [name, seek] of Object.entries(SEEKS))
+    {
+        test(`${name}: back to the start plays the film again, ${width * 8} bits`, ()=>{
+            const made = rendered(width);
+            const { object, host, tick, clips, position, event } = made;
+            assert.equal(call(object, IID_IVIDEO_WINDOW, 'SetWindowPosition', [5, 6, 70, 80]),
+                S_OK);
+            assert.equal(seek(made, 0), S_OK);
+            assert.equal(clips.length, 1, 'a film at its start is not opened again');
+            call(object, IID_IMEDIA_CONTROL, 'Run');
+            tick(0);
+            const before = tick(1000);
+            assert.equal(before?.bgra?.[0], 3);
+            tick(1100);
+            assert.equal(event(), EC_COMPLETE);
+
+            assert.equal(seek(made, 0), S_OK);
+            assert.deepEqual(host.opened, [MOVIE, MOVIE]);
+            assert.deepEqual(clips.map(({ closed })=>closed), [true, false]);
+            assert.equal(position(), 0);
+            assert.equal(event(), null, 'its end is told once');
+            // It was running and is: a loop seeks on EC_COMPLETE and calls nothing more.
+            tick(2000);
+            const again = tick(2100);
+            assert.equal(again?.bgra?.[0], 1, 'from the first picture');
+            assert.notEqual(again?.film, before?.film, 'the sound left of the last is not its own');
+            assert.deepEqual([again?.window.left, again?.window.top, again?.window.width,
+                again?.window.height], [5, 6, 70, 80], 'where the program laid it');
+            tick(3000);
+            tick(3100);
+            assert.equal(event(), EC_COMPLETE, 'and ends again');
+        });
+
+        test(`${name}: a place it cannot go to is refused, ${width * 8} bits`, ()=>{
+            const made = rendered(width);
+            const { object, host, tick, clips, position } = made;
+            call(object, IID_IMEDIA_CONTROL, 'Run');
+            tick(0);
+            tick(100);
+            assert.equal(position(), 0.1);
+            assert.equal(seek(made, 0.2), E_NOTIMPL);
+            assert.equal(position(), 0.1);
+            assert.equal(clips.length, 1);
+            assert.ok(host.reported.some(line=>line.includes('only to the start')));
+        });
+    }
+}
+
+test('a paused or stopped film sent to its start stays so until it is run', ()=>{
+    for (const halt of ['Pause', 'Stop'])
+    {
+        const made = rendered();
+        const { object, tick, position } = made;
+        call(object, IID_IMEDIA_CONTROL, 'Run');
+        tick(0);
+        tick(200);
+        call(object, IID_IMEDIA_CONTROL, halt);
+        assert.equal(SEEKS.SetPositions(made, 0), S_OK);
+        tick(5000);
+        tick(9000);
+        assert.equal(position(), 0, halt);
+        call(object, IID_IMEDIA_CONTROL, 'Run');
+        tick(10000);
+        assert.equal(tick(10100)?.bgra?.[0], 1, halt);
+    }
+});
+
+test('a file that does not open again leaves the film where it was and says so', ()=>{
+    const made = rendered();
+    const { object, host, tick, clips, position } = made;
+    call(object, IID_IMEDIA_CONTROL, 'Run');
+    tick(0);
+    tick(100);
+    /** @type {any} */ (host.video).open = ()=>null;
+    assert.equal(SEEKS.SetPositions(made, 0), E_FAIL);
+    assert.deepEqual([position(), clips[0].closed], [0.1, false]);
+});
+
+test('a film rendered while another was being opened again is not replaced by it', async()=>{
+    const made = rendered();
+    const { object, host, tick, clips } = made;
+    call(object, IID_IMEDIA_CONTROL, 'Run');
+    tick(0);
+    tick(100);
+    const { open } = /** @type {any} */ (host.video);
+    /** @type {(clip: any) => void} */
+    let arrive = ()=>{};
+    /** @type {any} */ (host.video).open = ()=>new Promise(done=>{ arrive = done; });
+    const seeking = SEEKS.SetPositions(made, 0);
+    /** @type {any} */ (host.video).open = open;
+    call(object, IID_IGRAPH_BUILDER, 'RenderFile', [PATH, 0]);
+    const late = fakeClip();
+    arrive(late);
+    assert.equal(await seeking | 0, S_OK);
+    assert.deepEqual([late.closed, clips[1].closed], [true, false]);
+});
+
+test('SetPositions gives back the time it was asked for, and refuses a mode there is none of', ()=>{
+    const made = rendered();
+    const { object, host, tick } = made;
+    call(object, IID_IMEDIA_CONTROL, 'Run');
+    tick(0);
+    tick(100);
+    const seek = (/** @type {number[]} */ ...args)=>call(object, IID_IMEDIA_SEEKING,
+        'SetPositions', args);
+    host.guest.set64(OUT, -5_000_000n);
+    assert.equal(seek(OUT, 2 | 8, 0, 0), S_OK);
+    assert.equal(host.i64(OUT), 0n, 'relative given back as a time of the film');
+    assert.equal(seek(0, 1, 0, 0), E_POINTER);
+    assert.equal(seek(OUT, 3, 0, 0), E_INVALIDARG);
+    assert.equal(seek(0, 0, 0, 0), S_OK);
+});
+
+test('a rate is accepted and said to do nothing', ()=>{
+    const { object, host } = rendered();
     assert.equal(call(object, IID_IMEDIA_POSITION, 'put_Rate', [0, 0]), S_OK);
-    assert.ok(host.reported.some(line=>line.includes('does not seek')));
     assert.ok(host.reported.some(line=>line.includes('put_Rate')));
 });
 

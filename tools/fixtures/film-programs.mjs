@@ -14,7 +14,8 @@
 
 import {
     CLSID_FILTER_GRAPH, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
-    IID_IMEDIA_POSITION, IID_IVIDEO_WINDOW, IMEDIA_EVENT_SLOTS, IVIDEO_WINDOW_SLOTS,
+    IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IID_IVIDEO_WINDOW,
+    IMEDIA_EVENT_SLOTS, IVIDEO_WINDOW_SLOTS,
 } from '../../modules/core/src/layers/win32/quartz/interfaces.js';
 import { partsOf } from '../../modules/core/src/system/signature.js';
 import { callProgram, le } from './call-program.mjs';
@@ -100,6 +101,9 @@ const PAUSE = 8;
 const GET_STATE = 10;
 const GET_DURATION = 7;
 const GET_POSITION = 9;
+/** IMediaSeeking's. */
+const SET_POSITIONS = 14;
+const AM_SEEKING_ABSOLUTE = 1;
 /** Said by the program once it is where it is to be looked at. */
 export const THERE = 'the film is there';
 
@@ -114,11 +118,12 @@ const highHalf = value=>new DataView(new Float64Array([value]).buffer).getInt32(
 /**
  * @typedef {Object} Scene  what a program does with its film once it runs
  * @property {(number | 'end')} until  the seconds to play, or to EC_COMPLETE
+ * @property {boolean} [again]  once played out, sent back to its start and played `until` there
  * @property {number} [moveAt]  the seconds at which the picture is moved
  *
  * @param {32 | 64} bits @param {Scene} scene @returns {Uint8Array}
  */
-function filmProgram(bits, { until, moveAt }){
+function filmProgram(bits, { until, again, moveAt }){
     return callProgram({
         bits,
         imports: {
@@ -127,7 +132,8 @@ function filmProgram(bits, { until, moveAt }){
             'ole32.dll': ['CoInitialize', 'CoCreateInstance'],
         },
         cells: [],
-        variables: ['window', 'graph', 'control', 'position', 'event', 'video', 'answer', 'asked',
+        variables: ['window', 'graph', 'control', 'position', 'seeking', 'event', 'video',
+            'answer', 'asked',
             'output', 'written'],
         data: {
             seconds: le(0, 8), later: le(0, 8), rectangle: longs(0, 0, 0, 0),
@@ -135,7 +141,7 @@ function filmProgram(bits, { until, moveAt }){
             name: wide('film.avi'), filterGraph: guid(CLSID_FILTER_GRAPH),
             builder: guid(IID_IGRAPH_BUILDER), ofControl: guid(IID_IMEDIA_CONTROL),
             ofPosition: guid(IID_IMEDIA_POSITION), ofEvent: guid(IID_IMEDIA_EVENT),
-            ofVideo: guid(IID_IVIDEO_WINDOW),
+            ofSeeking: guid(IID_IMEDIA_SEEKING), start: le(0, 8), ofVideo: guid(IID_IVIDEO_WINDOW),
         },
         routines: {},
         room: 0x1800,
@@ -163,12 +169,12 @@ function filmProgram(bits, { until, moveAt }){
                 ask('video', slotIn(IVIDEO_WINDOW_SLOTS, name), ...args);
             /** @param {number} seconds */
             const playedTo = seconds=>{
-                const again = p.bytes.length;
+                const look = p.bytes.length;
                 p.call('Sleep', 10);
                 ask('position', GET_POSITION, p.at('seconds'));
                 p.load(1, p.at('seconds') + 4);
                 p.bytes.push(0x8b, 0x01, 0x3d, ...le(highHalf(seconds), 4), 0x0f, 0x8c); // jl
-                p.bytes.push(...le(again - p.bytes.length - 4 >>> 0, 4));
+                p.bytes.push(...le(look - p.bytes.length - 4 >>> 0, 4));
             };
             /** @param {number[]} place */
             const lay = place=>{
@@ -188,7 +194,7 @@ function filmProgram(bits, { until, moveAt }){
             p.keep('answer');
             expect(p.at('answer'), 0);
             for (const [iid, into] of [['ofControl', 'control'], ['ofPosition', 'position'],
-                ['ofEvent', 'event'], ['ofVideo', 'video']])
+                ['ofSeeking', 'seeking'], ['ofEvent', 'event'], ['ofVideo', 'video']])
             {
                 ask('graph', 0, p.at(iid), p.at(into));
             }
@@ -204,13 +210,18 @@ function filmProgram(bits, { until, moveAt }){
                 playedTo(moveAt);
                 lay(MOVED);
             }
-            if (until === 'end')
+            if (until === 'end' || again)
             {
                 ask('event', slotIn(IMEDIA_EVENT_SLOTS, 'WaitForCompletion'), INFINITE,
                     p.at('asked'));
                 expect(p.at('asked'), EC_COMPLETE);
             }
-            else
+            if (again)
+            {
+                // It runs still: a loop seeks on EC_COMPLETE and calls nothing more.
+                ask('seeking', SET_POSITIONS, p.at('start'), AM_SEEKING_ABSOLUTE, 0, 0);
+            }
+            if (until !== 'end')
             {
                 playedTo(until);
                 ask('control', PAUSE);
@@ -256,11 +267,14 @@ const both = (place, part, scene)=>/** @type {const} */ ([32, 64]).map(bits=>({
 
 const [first32, first64] = both(PLACE, 0, { until: 0.05 });
 const [paused32, paused64] = both(PLACE, 1, { until: 1.5 });
+const [again32, again64] = both(PLACE, 1, { until: 1.5, again: true });
 const [ended32, ended64] = both(MOVED, 2, { until: 'end', moveAt: 2.1 });
 
-/** Paused at its first picture and in its middle; played out, moved on the way. */
+/** Paused at its first picture, in its middle, and there once played again from its end; played
+ * out, moved on the way. */
 export const FILM_STILL = {
     'film-first': first32, 'film-first-64': first64,
     'film-paused': paused32, 'film-paused-64': paused64,
+    'film-again': again32, 'film-again-64': again64,
     'film-ended': ended32, 'film-ended-64': ended64,
 };

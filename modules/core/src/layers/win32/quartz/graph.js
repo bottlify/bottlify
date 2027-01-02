@@ -112,7 +112,6 @@ const DEFAULT_VIDEO_HEIGHT = 480;
 
 /** IMediaSeeking's positioning flags: the low two bits say how to read the position. */
 const AM_SEEKING_POSITIONING_MASK = 0x03;
-const AM_SEEKING_ABSOLUTE = 0x01;
 const AM_SEEKING_RELATIVE = 0x02;
 const AM_SEEKING_RETURN_TIME = 0x08;
 
@@ -181,6 +180,7 @@ const TICKS_PER_SECOND = 10_000_000;
  * @property {import('./controls.js').AudioControls} audio
  * @property {ReturnType<typeof videoControls>} video
  * @property {VideoClip | null} clip   What RenderFile opened, when it opened one.
+ * @property {string} path             The film's file, opened again to go back to its start.
  * @property {number} film             Which clip this is, so that whoever plays
  *                                     the sound can tell one from the next.
  * @property {number} shown            Frames handed over so far: the film's position.
@@ -278,6 +278,7 @@ function newGraphState(){
         audio: audioControls(),
         video: videoControls(DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT),
         clip: null,
+        path: '',
         film: 0,
         shown: 0,
         pictureDone: false,
@@ -707,21 +708,15 @@ function createQuartz(host, base){
      * A new film for the graph's own window: everything counted for the last
      * one starts again, and the clip, when there is one, sizes the window.
      *
-     * @param {FilterGraphState} graph @returns {(clip: VideoClip | null) => number}
+     * @param {FilterGraphState} graph @param {string} path
+     * @returns {(clip: VideoClip | null) => number}
      */
-    const present = graph=>{
+    const present = (graph, path)=>{
         graph.clip?.close();
         graph.loaded = true;
         graph.clip = null;
-        graph.film = ++films;
-        graph.shown = 0;
-        graph.pictureDone = false;
-        graph.soundDone = false;
-        graph.soundMs = 0;
-        graph.heardMs = 0;
-        graph.soundMovedAt = null;
-        graph.startedAt = null;
-        graph.finished = false;
+        graph.path = path;
+        fromStart(graph);
         return clip=>{
             graph.clip = clip;
             shows(graph, clip);
@@ -734,18 +729,31 @@ function createQuartz(host, base){
         };
     };
 
+    /** Nothing of the film is shown or heard yet. @param {FilterGraphState} graph */
+    const fromStart = graph=>{
+        graph.film = ++films;
+        graph.shown = 0;
+        graph.pictureDone = false;
+        graph.soundDone = false;
+        graph.soundMs = 0;
+        graph.heardMs = 0;
+        graph.soundMovedAt = null;
+        graph.startedAt = null;
+        graph.finished = false;
+    };
+
     /**
      * @param {FilterGraphState} graph @param {number} path
      * @param {import('../ole32/objects.js').ComObject} self
      */
     const render = (graph, path, self)=>{
-        const took = present(graph);
+        const file = host.video && path ? guest.wstr(path, WHOLE_NAME * 2) : '';
+        const took = present(graph, file);
         const stream = host.stream;
         if (stream && streaming && graph.filters.length && !graph.source)
         {
             // Capture the caller before opening the file can park its thread.
             const thread = stream.currentThread();
-            const file = path ? guest.wstr(path, WHOLE_NAME * 2) : '';
             return Promise.resolve(openMedia(host, file)).catch(()=>null).then(async clip=>{
                 const source = clip?.hasVideo ? streaming.createSource(clip, file, file, ()=>{
                     self.addRef();
@@ -775,8 +783,7 @@ function createQuartz(host, base){
         // calling thread on a promise the same way it does for any other call
         // that cannot answer yet, and a real graph is no quicker -- building
         // one opens the file and reads its headers before it returns.
-        const opened = openMedia(host, host.video && path
-            ? guest.wstr(path, WHOLE_NAME * 2) : '');
+        const opened = openMedia(host, file);
         return typeof (/** @type {any} */ (opened))?.then === 'function'
             ? /** @type {Promise<VideoClip | null>} */ (opened).then(took, ()=>took(null))
             : took(/** @type {VideoClip | null} */ (opened));
@@ -1044,37 +1051,65 @@ function createQuartz(host, base){
     };
 
     /**
-     * A seek on a graph whose source feeds the program's renderer. Back to the
-     * start is the one this decoder can do -- the file is opened again -- and
-     * it is the one a looping film asks for; anywhere else is said out loud.
+     * A place in the film of a graph that plays one. Its start is the one this decoder can go
+     * to: it reads forward only, so the file is opened again. Any other is refused, for the
+     * program to go on with what does happen.
      *
      * @param {FilterGraphState} graph @param {number} seconds
-     * @returns {number | Promise<number> | null} null for a graph with no such source
+     * @returns {number | Promise<number>}
      */
-    const seekSource = (graph, seconds)=>{
+    const seekFilm = (graph, seconds)=>{
         const source = graph.source;
-        if (!source || !streaming)
+        const clip = source?.clip ?? graph.clip;
+        if (!clip)
         {
-            return null;
-        }
-        if (seconds > 0)
-        {
-            host.divergence?.('DirectShow',
-                'a seek to anywhere but the start is accepted and does not move:'
-                + ' this decoder reads forward only');
             return S_OK;
         }
-        const restart = streaming.restart;
-        /** @param {VideoClip | null} clip */
-        const took = clip=>{
-            if (source.autoAudio)
+        const shown = source?.shown ?? graph.shown;
+        const to = clip.fps > 0 ? Math.round(seconds * clip.fps) : Math.ceil(seconds);
+        if (to > 0)
+        {
+            if (to === shown)
             {
-                present(graph);
+                return S_OK;
             }
-            restart(source, clip);
+            host.divergence?.('DirectShow', 'a seek is refused: this decoder reads forward only'
+                + ' and goes back only to the start of a film');
+            return E_NOTIMPL;
+        }
+        if (shown === 0 && graph.soundMs === 0 && !graph.finished)
+        {
+            return S_OK;
+        }
+        /** @param {VideoClip | null} again */
+        const took = again=>{
+            if ((source?.clip ?? graph.clip) !== clip)
+            {
+                // Another film came, or this one was let go, while the file was opened.
+                again?.close();
+                return S_OK;
+            }
+            if (!again)
+            {
+                return E_FAIL;
+            }
+            if (source)
+            {
+                streaming?.restart(source, again);
+            }
+            else
+            {
+                clip.close();
+                graph.clip = again;
+            }
+            fromStart(graph);
+            if (graph.state === STATE_RUNNING)
+            {
+                playing.add(graph);
+            }
             return S_OK;
         };
-        const opened = host.video?.open(source.path) ?? null;
+        const opened = openMedia(host, source?.path ?? graph.path);
         return typeof (/** @type {any} */ (opened))?.then === 'function'
             ? /** @type {Promise<VideoClip | null>} */ (opened).then(took, ()=>took(null))
             : took(/** @type {VideoClip | null} */ (opened));
@@ -1377,7 +1412,7 @@ function createQuartz(host, base){
             graph.source = null;
             graph.version++;
             streaming?.close(source);
-            return present(graph)(clip);
+            return present(graph, source.path)(clip);
         },
 
         /** HRESULT RenderFile(LPCWSTR lpcwstrFile, LPCWSTR lpcwstrPlayList) */
@@ -1766,25 +1801,8 @@ function createQuartz(host, base){
 
         /**
          * HRESULT put_CurrentPosition(REFTIME llTime)
-         *
-         * Accepted and not acted on: this decoder reads forward only. Refusing
-         * would be worse -- a program seeking to zero before playing is asking
-         * for what it is about to get anyway -- but it is not a seek.
          */
-        put_CurrentPosition: (graph, [low, high])=>{
-            const seeked = seekSource(graph, doubleOf(low, high));
-            if (seeked !== null)
-            {
-                return seeked;
-            }
-            if (graph.clip)
-            {
-                host.divergence?.('DirectShow',
-                    'IMediaPosition::put_CurrentPosition is accepted and does not seek:'
-                    + ' this decoder reads forward only');
-            }
-            return S_OK;
-        },
+        put_CurrentPosition: (graph, [low, high])=>seekFilm(graph, doubleOf(low, high)),
 
         /** HRESULT put_StopTime(REFTIME llTime) */
         put_StopTime: ()=>S_OK,
@@ -1928,13 +1946,26 @@ function createQuartz(host, base){
                 return seekFilters(graph, args);
             }
             const [current, flags] = args;
-            const stream = host.stream;
-            if ((flags & AM_SEEKING_POSITIONING_MASK) !== AM_SEEKING_ABSOLUTE
-                || current === 0 || !stream)
+            const mode = flags & AM_SEEKING_POSITIONING_MASK;
+            if (mode === 0)
             {
                 return S_OK;
             }
-            return seekSource(graph, Number(guest.i64(current)) / TICKS_PER_SECOND) ?? S_OK;
+            if (current === 0)
+            {
+                return E_POINTER;
+            }
+            if (mode > AM_SEEKING_RELATIVE)
+            {
+                return E_INVALIDARG;
+            }
+            const seconds = Number(guest.i64(current)) / TICKS_PER_SECOND
+                + (mode === AM_SEEKING_RELATIVE ? position(graph) : 0);
+            if (flags & AM_SEEKING_RETURN_TIME)
+            {
+                answerTime(current, reference(Math.max(0, seconds)));
+            }
+            return seekFilm(graph, seconds);
         },
 
         /** HRESULT SetRate(double dRate) */
@@ -2280,7 +2311,7 @@ function createQuartz(host, base){
         const video = host.video;
         return {
             open: async name=>{
-                const took = present(graph);
+                const took = present(graph, name);
                 const clip = await Promise.resolve(video.open(name)).catch(()=>null);
                 took(clip);
                 return clip !== null;
