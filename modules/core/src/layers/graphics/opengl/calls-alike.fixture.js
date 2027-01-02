@@ -11,6 +11,7 @@
  * JavaScript took without an error are kept and varied, so that the state they leave is reached.
  */
 
+import { utf8 } from '../../../system/text.js';
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { GL_SIGNATURES } from './registry.js';
@@ -103,7 +104,7 @@ async function begun(on){
     for (const [stage, text] of Object.entries(STAGES))
     {
         const shader = await on.gl('glCreateShader', Number(stage));
-        on.write(TEXT, new TextEncoder().encode(`${text}\0`));
+        on.write(TEXT, utf8.encode(`${text}\0`));
         on.write(TEXT - 16, new Uint8Array(Uint32Array.of(TEXT).buffer));
         await on.gl('glShaderSource', shader, 1, TEXT - 16, 0);
         await on.gl('glCompileShader', shader);
