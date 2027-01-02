@@ -40,7 +40,7 @@ export const ROW = Object.freeze({ lastRanAt: 0, readySince: 1, quantumUsed: 2, 
 export const AMONG = Object.freeze({ OPEN: 0, FREE: 1, CAN_OPEN: 2, PROCESSORS: 3, TRADE: 4,
     DWELLER: 5, DWELLS_ON: 6, HOW: 7, COUNT: 8, RECALL: 9, GO_ON: 10, STAYING: 11, AWAITING: 12,
     ASKS: 13, ASKS_PINNED: 14, WALL: 16, IDLE_SINCE: 18, PLAYED: 20, OUT: 52, SENT: 84,
-    WORDS: 182 });
+    ASLEEP: 181, WORDS: 182 });
 /** How threads are placed there. */
 export const HOW = Object.freeze({ CONCENTRATED: 1, BESIDE: 2, BY_NEED: 4, WANTS: 8 });
 /** Where a place has its next in each list. */
@@ -79,13 +79,24 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     due_back: (of: number, at: number, count: number) => void }} OfDeadlines
  */
 /**
- * @typedef {{ wait_begin: (thread: number, count: number, all: number) => void,
- *     wait_over: (thread: number) => void,
- *     wait_again: (woken: number, thread: number) => number,
+ * @typedef {{ wait_begin: (woken: number, thread: number, count: number,
+ *         all: number) => void,
+ *     wait_over: (woken: number, thread: number) => void,
+ *     place_free: (woken: number, object: number, named: number) => number,
  *     released: (woken: number, object: number) => number,
  *     woken_next: (woken: number) => number,
  *     posts_take: (ring: number, tables: number, woken: number) => number,
  *     answers: (ring: number, call: number) => number }} OfWaits
+ */
+/** Whether what it waits for is there now: handed to it, or only said.
+ * @typedef {Record<'wait_again' | 'wait_missed',
+ *     (woken: number, thread: number) => number>} OfLooks
+ */
+/**
+ * @typedef {{ sleeps_on: (sleeper: number) => number,
+ *     sleep_over: (woken: number, sleeper: number) => number,
+ *     sleeper_ended: (woken: number, sleeper: number) => void,
+ *     sleep_ends: (ring: number, sleeper: number) => number }} OfSleeps
  */
 /**
  * @typedef {{ word_take: (row: number, index: number) => number,
@@ -102,7 +113,8 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     took_turns: (place: number, turns: number, wall: number) => void }} OfExecutors
  */
 /**
- * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfWords & OfExecutors & { join: OfPlace,
+ * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfLooks & OfSleeps & OfWords
+ *     & OfExecutors & { join: OfPlace,
  *     to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
  *     pick: (head: number, at: number) => number,

@@ -359,6 +359,9 @@ const isOpen = (remotes, index)=>remoteAt(remotes, index) !== null;
  * @param {number} [options.boostMs]  Host ms of the processor such a thread stays raised for,
  *        until it waits; one at a time. Unset, the one turn.
  * @param {() => number} [options.now]  The guest's clock, for timed waits and starvation.
+ * @param {(thread: any, remote: any) => { place: number, clock: number } | null}
+ *        [options.sleeperOf]  by what a thread placed on `remote` may sleep there by itself
+ * @param {(thread: any) => void} [options.sleeperGone]  told as one that ended is off it
  * @param {(deadline: number) => boolean} [options.skipTo]
  *        Moves the guest's clock to a deadline when every thread is waiting on
  *        one, and answers whether it moved -- which it does not once the
@@ -536,7 +539,8 @@ export function createScheduler(options){
         soloQuantum, turnMs, quantumMs, leadMs: options.leadMs ?? quantumMs,
         boostMs: options.boostMs ?? 0,
         executors: { open: ()=>cpu.executors(), processors: ()=>cpu.processors(),
-            canOpen: index=>cpu.canOpen(index), wall, byNeed, placement: options.placement } });
+            canOpen: index=>cpu.canOpen(index), wall: ()=>wallMs[0], byNeed,
+            placement: options.placement } });
     const { isReady } = queue;
     /** Whether `thread` may run on an executor, by its mask, and on this one alone (`among.js`). */
     const { allowed: allowedOn, kept: keptHere, playedBy } = among;
@@ -1548,7 +1552,8 @@ export function createScheduler(options){
         let ran = row[CPU] - row[WINDOW_CPU];
         for (let which = 0; which < placed.length; which++)
         {
-            ran += placed[which].thread === thread ? at - placed[which].began : 0;
+            const { thread: its, began, remote } = placed[which];
+            ran += its === thread ? at - began - (remote.sleptMs?.() ?? 0) : 0;
         }
         return Math.min(ran, took);
     };
@@ -1805,7 +1810,7 @@ export function createScheduler(options){
         {
             noteWoken(next, wakes.elsewhere, began);
         }
-        remote.start(quantum, next.seat?.place ?? 0);
+        remote.start(quantum, next.seat?.place ?? 0, options.sleeperOf?.(next, remote) ?? null);
         executorSlices++;
         mostAtOnce = Math.max(mostAtOnce, placed.length + (inSlice ? 1 : 0));
     };
@@ -2090,6 +2095,7 @@ export function createScheduler(options){
                 if (on.thread.state === ThreadState.TERMINATED)
                 {
                     cpu.releaseContext(on.thread.context);
+                    options.sleeperGone?.(on.thread);
                 }
                 const at = takenEip;
                 if (ended.fault !== null)
@@ -2098,7 +2104,8 @@ export function createScheduler(options){
                 }
                 readWall();
                 const { of } = slices;
-                of[HELD] = wallMs[0] - on.began;
+                // Asleep there by itself it ran nothing.
+                of[HELD] = Math.max(0, wallMs[0] - on.began - (remote.sleptMs?.() ?? 0));
                 of[BEGAN] = on.began;
                 of[FROM] = on.from;
                 of[TO] = at;
@@ -2140,7 +2147,8 @@ export function createScheduler(options){
         finally
         {
             answering = false;
-            sharedTime.answerMs += wall() - from;
+            readWall();
+            sharedTime.answerMs += wallMs[0] - from;
             sharedTime.answers++;
         }
         // Inside this executor's turn (a crossing of its thread, or the others'
@@ -2232,9 +2240,13 @@ export function createScheduler(options){
         watchStack(next);
         return switched;
     };
-    /** When the slice begins, and who stands ready beside it. @param {any} next */
-    const beginsHere = next=>{
-        readWall();
+    /** When the slice begins, and who stands ready beside it. @param {any} next
+     * @param {boolean} isRead  the clock was just now */
+    const beginsHere = (next, isRead)=>{
+        if (!isRead)
+        {
+            readWall();
+        }
         times[SLICE_BEGAN] = wallMs[0];
         noteGap(next);
         if (next.stoodWoken)
@@ -2315,7 +2327,7 @@ export function createScheduler(options){
         runsOnce(next);
         const switched = switchTo(next);
         times[SLICE_FROM] = cpu.eip();
-        beginsHere(next);
+        beginsHere(next, shared);
         inSlice = true;
         mostAtOnce = Math.max(mostAtOnce, placed.length + 1);
         const asked = lengthOf(next, shared);
@@ -2394,6 +2406,14 @@ export function createScheduler(options){
         return here;
     };
 
+    /** A thread asleep by itself on another executor looks whether it is wanted back. */
+    const rouse = ()=>{
+        for (let at = 0; at < placed.length; at++)
+        {
+            placed[at].remote.asleep?.() === true && placed[at].remote.rouse();
+        }
+    };
+
     /** Does what `decide` said. @param {any[]} remotes @param {any} bell */
     const carryOut = (remotes, bell)=>{
         for (let at = 0; at < among.sent(); at++)
@@ -2408,9 +2428,12 @@ export function createScheduler(options){
         if (among.goOn() === A_TURN && bell.hold !== undefined)
         {
             bell.hold();
-            return;
         }
-        bell.goOn(among.goOn() === ALL);
+        else
+        {
+            bell.goOn(among.goOn() === ALL);
+        }
+        among.goOn() === ALL || rouse();
     };
 
     /**
@@ -2438,7 +2461,8 @@ export function createScheduler(options){
         }
         finally
         {
-            times[SHARED_END] = wall();
+            // As read when its slice was taken or its wait was over.
+            times[SHARED_END] = wallMs[0];
         }
     };
 
@@ -2469,6 +2493,10 @@ export function createScheduler(options){
      * @param {Turn} turn
      */
     const takeEnding = turn=>{
+        if (!anyEnding())
+        {
+            return turn;
+        }
         const bell = cpu.executorBell();
         readWall();
         const from = wallMs[0];
@@ -2506,7 +2534,7 @@ export function createScheduler(options){
                 const hereFrom = wallMs[0];
                 handovers.begins(here, 0, placed.length, queue.ready());
                 const turn = runHere(here, true);
-                readWall();
+                // The clock is as the slice's end read it.
                 handovers.ends();
                 const elapsed = wallMs[0] - hereFrom;
                 sharedTime.hereMs += elapsed;
@@ -3415,6 +3443,7 @@ export function createScheduler(options){
             if (placedElsewhere(thread))
             {
                 cpu.executorBell()?.goOn(false);
+                rouse();
             }
             return previous - thread.frozen;
         },
@@ -3510,6 +3539,7 @@ export function createScheduler(options){
             }
             const bell = cpu.executorBell();
             bell.goOn(false);
+            rouse();
             readWall();
             const from = wallMs[0];
             while (runs() && wall() - from < ENDING_WAIT_MS)
@@ -3581,6 +3611,7 @@ export function createScheduler(options){
             if (placedElsewhere(thread))
             {
                 cpu.executorBell()?.goOn(false);
+                rouse();
             }
             else if (thread !== onSlice)
             {

@@ -132,11 +132,11 @@ const pin = (/** @type {any} */ table)=>{
     const placed = pinWords(testRun, { pin(kind, where){
         rows.push(where.row);
         table.pin(kind, where);
-    } }, 0, [{ from: EVENTS, at: (RAM.at + EVENTS) / 4,
+    } }, { at: 0, count: 0 }, [{ from: EVENTS, at: (RAM.at + EVENTS) / 4,
         count: (SEMAPHORES - EVENTS) / 4 + SLOTS * 2,
         kinds: [[SyncKind.EVENT, SLOTS], [SyncKind.SEMAPHORE, SLOTS]] },
     { from: MUTEXES, at: (RAM.at + MUTEXES) / 4, count: SLOTS,
-        kinds: [[SyncKind.MUTEX, SLOTS]] }]);
+        kinds: [[SyncKind.MUTEX, SLOTS]] }], placeWords(testRun, 16, 'lock').at / 4);
     const reach = runWords(testRun);
     /** How many words the lists of the host's have. */
     return { listed: ()=>rows.reduce((sum, row)=>sum + reach(row)[row + KEEPS], 0),

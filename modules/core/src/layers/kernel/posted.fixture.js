@@ -98,7 +98,7 @@ export function executorOver({ memory: run, ram, ring, seat, record }, guestCode
         void Atomics.store(words, at >>> 2, value);
     const compareExchange = (/** @type {number} */ at, /** @type {number} */ was,
         /** @type {number} */ value)=>Number(Atomics.compareExchange(words, at >>> 2, was, value));
-    const call = wordsOf(record, Word.ARGUMENTS + 6);
+    const call = wordsOf(record, Word.SLEEPER + 1);
     const own = wordsOf(seat, PLACE.WORDS);
     const { answers } = schedKernelOf(run);
     guestCode.HANDLE_WORDS[0] = HANDLES;
@@ -150,7 +150,7 @@ export function postedKernel(guestCode, step = ()=>{}){
     const ram = placeWords(testRun, RAM / 4, 'ram');
     const placed = placeWords(testRun, POST_WORDS, 'posts');
     const seat = placeWords(testRun, PLACE.WORDS, 'seat');
-    const record = placeWords(testRun, Word.ARGUMENTS + 6, 'record');
+    const record = placeWords(testRun, Word.SLEEPER + 1, 'record');
     wordsAt(ram).fill(0);
     wordsAt(record).fill(0);
     /** @type {Places} */
@@ -169,17 +169,17 @@ export function postedKernel(guestCode, step = ()=>{}){
         writeU32: stepped(memory.writeU32),
         compareExchangeU32: stepped(memory.compareExchangeU32) },
     id=>made.threads.find((/** @type {any} */ one)=>one.id === id) ?? null, undefined, ()=>posts);
-    // As the kernel's `placeWords` has them.
+    made = kernel(table);
+    // As the kernel's `placeTables` has them.
     const { tables, at: pinnedAt } = pinWords(testRun, { pin: (kind, where)=>table.pin(kind,
-        { ...where, read: stepped(where.read) }) }, (ram.at + HANDLES) / 4, [
+        { ...where, read: stepped(where.read) }) }, { at: (ram.at + HANDLES) / 4, count: SLOTS }, [
         { from: EVENTS, at: (ram.at + EVENTS) / 4, count: (SEMAPHORES - EVENTS) / 4 + SLOTS * 2,
             kinds: [[SyncKind.EVENT, SLOTS], [SyncKind.SEMAPHORE, SLOTS]] },
         { from: MUTEXES, at: (ram.at + MUTEXES) / 4, count: SLOTS,
-            kinds: [[SyncKind.MUTEX, SLOTS]] }]);
+            kinds: [[SyncKind.MUTEX, SLOTS]] }], made.sync.queues());
     table.attach(SyncKind.EVENT, EVENTS, SLOTS);
     table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
     table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);
-    made = kernel(table);
     made.objects.forEach((/** @type {any} */ object, /** @type {number} */ which)=>{
         words[(HANDLES >>> 2) + which + 1] = object.word + TAGS[object.kind];
     });
