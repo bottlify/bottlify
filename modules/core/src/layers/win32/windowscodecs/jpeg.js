@@ -10,15 +10,13 @@
  * (`jpeg-rust`); this is the file around it.
  */
 
-import { bufferReaching } from '@bottlify/cellar';
-import { rustModule } from '../../../system/rust-module.js';
 import { putRow } from './formats.js';
 import { JPEG_WRITER_32, JPEG_WRITER_64 } from './jpeg-rust/jpeg.bytes.js';
+import { inStrips, linkedOnce } from './strips.js';
 
 /** @typedef {import('./encode.js').Encodable} Encodable */
 /** @typedef {import('./encode.js').Encoding} Encoding */
-/** @typedef {import('./encode.js').Put} Put */
-/** @typedef {import('../images-rust/commands.js').Run} Run */
+/** @typedef {import('./strips.js').Run} Run */
 /** @typedef {{ quality?: number, sampling?: readonly [across: number, down: number] }} Asked
  * `quality` from 0 to 1, 0.9 where none is said; `sampling`, the points that share a colour. */
 
@@ -79,17 +77,8 @@ const CODES = [
 /** The marker of a file's end. */
 const END = Uint8Array.of(0xff, 0xd9);
 
-/** One for a run's memory. @type {WeakMap<object, Writer>} */
-const linked = new WeakMap();
-
-/** @param {Run} run */
-function writerOf(run){
-    const known = linked.get(run.memory)
-        ?? /** @type {Writer} */ (/** @type {unknown} */ (
-            rustModule(run.memory, JPEG_WRITER_32, JPEG_WRITER_64)));
-    linked.set(run.memory, known);
-    return known;
-}
+const writerOf = /** @type {typeof linkedOnce<Writer>} */ (linkedOnce)(JPEG_WRITER_32,
+    JPEG_WRITER_64);
 
 /** A table's divisors at a quality: as it is at a half, all ones at 1. @param {number} quality */
 const divisorsAt = quality=>{
@@ -134,17 +123,10 @@ const SCALES = Array.from({ length: 8 }, (_, at)=>
 /**
  * A JPEG file of a picture of 8 bits grey, or 24 or 32 blue, green and red.
  *
- * Its data is made twice, for its size and for its bytes: a strip of it is all that is kept, in
- * the run's memory, and only while it is made.
- *
  * @param {Encodable} image @param {Run | undefined} run @param {Asked} [asked]
  * @returns {Encoding}
  */
 export function jpegEncoding(image, run, { quality = QUALITY, sampling = HALVED } = {}){
-    if (!run)
-    {
-        throw new Error('jpeg: a picture is written in the run\'s memory, and there is no run');
-    }
     const { width, height, rows, grey, bpp } = image;
     const [across, down] = grey ? WHOLE : sampling;
     const divisors = divisorsAt(quality);
@@ -176,36 +158,24 @@ export function jpegEncoding(image, run, { quality = QUALITY, sampling = HALVED 
         }
     };
 
-    /** The picture's data, a strip at a time. @param {(bytes: Uint8Array) => void} give */
-    const data = give=>{
-        const room = writer.room(...shape);
-        const start = run.place(room, { name: 'jpeg' });
-        try
+    const data = inStrips(/** @type {Run} */ (run), writer.room(...shape), (place, at, give)=>{
+        fill(new Uint32Array(place.buffer, place.byteOffset, place.length >> 2));
+        const row = place.subarray(writer.row(at));
+        const strip = place.subarray(writer.strip(at));
+        for (let top = 0; top < height; top += 8 * down)
         {
-            const place = new Uint8Array(bufferReaching(run.memory, start + room), start, room)
-                .fill(0);
-            fill(new Uint32Array(place.buffer, start, room >> 2));
-            const at = start / 4;
-            const row = place.subarray(writer.row(at));
-            const strip = place.subarray(writer.strip(at));
-            for (let top = 0; top < height; top += 8 * down)
+            for (let y = 0; y < 8 * down; y++)
             {
-                for (let y = 0; y < 8 * down; y++)
-                {
-                    const from = Math.min(height - 1, top + y);
-                    putRow(row, 0, typeof rows === 'function' ? rows(from) : rows[from],
-                        width * bpp / 8);
-                    writer.take(at, y);
-                }
-                give(strip.subarray(0, writer.code(at)));
+                const from = Math.min(height - 1, top + y);
+                putRow(row, 0, typeof rows === 'function' ? rows(from) : rows[from],
+                    width * bpp / 8);
+                writer.take(at, y);
             }
-            give(strip.subarray(0, writer.finish(at)));
+            give(strip.subarray(0, writer.code(at)));
         }
-        finally
-        {
-            run.give(start);
-        }
-    };
+        give(strip.subarray(0, writer.finish(at)));
+    });
+    // No bound worth the name is known before: the longest codes would be ten bytes a point.
     let bytes = 0;
     data(strip=>{
         bytes += strip.length;

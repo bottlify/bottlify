@@ -15,7 +15,8 @@
 import { VARIANT } from '../common/variant.js';
 import { wholeAddress } from '../common/pointers.js';
 import { guestFields } from '../../../system/port.js';
-import { bmpEncoding, encodeInto, pngEncoding } from './encode.js';
+import { bmpEncoding, encodeInto } from './encode.js';
+import { pngEncoding } from './png.js';
 import { jpegEncoding } from './jpeg.js';
 import { formatOf, rowBytes } from './formats.js';
 import { CodecError, WINCODEC } from './frames.js';
@@ -38,7 +39,8 @@ const PROPBAG2_TYPE_DATA = 1;
 /** WICJpegYCrCbSubsamplingOption's: unsaid, 4:2:0, 4:2:2, 4:4:4 and 4:4:0. */
 const SAMPLINGS = /** @type {const} */ ([undefined, [2, 2], [2, 1], [1, 1], [1, 2]]);
 /** The options kept and not done, but where they are as nobody set them. */
-const NOT_DONE = ['InterlaceOption', 'EnableV5Header32bppBGRA', 'BitmapTransform', 'SuppressApp0'];
+const NOT_DONE = ['InterlaceOption', 'FilterOption', 'EnableV5Header32bppBGRA', 'BitmapTransform',
+    'SuppressApp0'];
 
 /** Where PNG's bytes of a 16-bit channel lie: the high one first. */
 const WORDS = Object.freeze([1, 0, 3, 2, 5, 4, 7, 6]);
@@ -239,14 +241,14 @@ export function createEncoders(tools){
      * @param {number} stream @param {import('./encode.js').Encoding} file @param {unknown} caller
      */
     const writeTo = (stream, file, caller)=>withBlock(access, file.size + 4, async block=>{
-        encodeInto(guest, block + 4, file);
-        const args = [block + 4, file.size, block];
+        const size = encodeInto(guest, block + 4, file);
+        const args = [block + 4, size, block];
         const object = ours(stream);
         const own = object?.interfaceFor(INTERFACES.IStream.iid)?.methods
             .find(each=>each.name === 'Write');
         const hr = object && own?.invoke ? await own.invoke(object, args)
             : await method(caller, stream, 4, args);
-        return (hr | 0) < 0 || guest.u32(block) === file.size ? hr | 0 : STG_E_MEDIUMFULL;
+        return (hr | 0) < 0 || guest.u32(block) === size ? hr | 0 : STG_E_MEDIUMFULL;
     });
 
     /**
