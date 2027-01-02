@@ -12,7 +12,7 @@ import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/dev
 import { runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
-import { xyzbScenes } from './d3d9-xyzb-scenes.mjs';
+import { blendScenes, xyzbScenes } from './d3d9-xyzb-scenes.mjs';
 import { coreAlone } from './d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
@@ -87,8 +87,26 @@ test('fixed beta offsets participate in the pipeline cache even at equal stride'
     assert.equal(rust.stats.pipelineCreates, 6);
 });
 
-test('reject invalid fixed beta layouts, short strides, bad indices and active blending'
-    + ' before upload', ()=>{
+test('a blended vertex has its weights where its format does, and more matrices no pipeline', t=>{
+    const { rust, gpu } = setup(t);
+    const seen = [];
+    for (const scene of blendScenes().slice(0, 6))
+    {
+        rust.input.set(scene.bytes);
+        assert.equal(rust.replay(scene.bytes.length), scene.calls);
+        rust.flush();
+        const { vertex } = gpu.calls.filter(c=>c.op === 'setPipeline').at(-1).pipeline.descriptor;
+        const weights = vertex.buffers[0].attributes.find(
+            (/** @type {any} */ a)=>a.shaderLocation === 13);
+        seen.push([vertex.entryPoint, weights.offset, weights.format]);
+    }
+    assert.deepEqual(seen, ['float32', 'float32x2', 'float32x3', 'float32', 'float32x3',
+        'float32x3'].map(format=>['textured', 12, format]));
+    assert.deepEqual(gpu.errors, []);
+});
+
+test('reject invalid fixed beta layouts, short strides, bad indices and matrices by'
+    + ' an index before upload', ()=>{
     /** @type {any[]} */
     const events = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
@@ -117,10 +135,7 @@ test('reject invalid fixed beta layouts, short strides, bad indices and active b
         assert.equal(send(fvf(layout | 1), up(size)), -2);
         assert.equal(send(fvf(layout), record('DrawIndexedPrimitiveUP',
             5, 0, 4, 2, 1, 101, 1, size, 0x10000, 0x40002, ...Array(size).fill(0))), -1);
-        for (const rs of [151, 167])
-        {
-            assert.equal(send(fvf(layout), record('SetRenderState', rs, 1), up(size)), -2);
-        }
+        assert.equal(send(fvf(layout), record('SetRenderState', 167, 1), up(size)), -2);
     }
     assert.equal(send(fvf(0x1042), up(16)), -2);
     assert.deepEqual(events, []);

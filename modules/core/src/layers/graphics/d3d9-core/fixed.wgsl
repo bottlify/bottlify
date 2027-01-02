@@ -49,6 +49,7 @@ struct Globals {
     coordinates: array<vec4u, 8>,
     textureMatrix: array<mat4x4f, 8>,
     /*clip planes: array<vec4f, 6>, */
+    /*blend worlds: array<mat4x4f, 4>, */
 // @long-chain
     // COLOROP, ALPHAOP, CONSTANT, RESULTARG plus physical sample index.
     combiners: array<vec4u, 8>,
@@ -456,12 +457,20 @@ fn fixedStage(n: u32, pos: vec4f, color: vec4f, normal: vec3f,
     return TexturedOut(out.position, out.color, out.amount, a, secondary, b /*clip , out.clip0, out.clip1 */);
 }
 
-@vertex fn textured(@builtin(vertex_index) n: u32, @location(0) pos: vec4f,
-        @location(1) color: vec4f, @location(2) normal: vec3f,
+@vertex fn textured(@builtin(vertex_index) n: u32, @location(0) at: vec4f,
+        @location(1) color: vec4f, @location(2) facing: vec3f,
         @location(3) spec: vec4f, @location(4) uv: vec4f, @location(5) uv1: vec4f,
         @location(6) pointSize: f32,
         @location(7) uv2: vec4f, @location(8) uv3: vec4f, @location(9) uv4: vec4f,
-        @location(10) uv5: vec4f, @location(11) uv6: vec4f, @location(12) uv7: vec4f) -> TexturedOut {
+        @location(10) uv5: vec4f, @location(11) uv6: vec4f, @location(12) uv7: vec4f
+        /*blend , @location(13) weights: vec3f */) -> TexturedOut {
+    var pos = at;
+    var normal = facing;
+    /*blend
+    let shares = sharesOf(weights, (g.outputFlags >> 16u) & 7u);
+    pos = blendPosition(g.worlds, shares, at);
+    normal = blendNormal(g.worlds, shares, facing, (g.flags & 8u) != 0u);
+    */
     let sets = array(uv, uv1, uv2, uv3, uv4, uv5, uv6, uv7);
     return fixedStage(n, pos, color, normal, spec, sets, pointSize, false);
 }
@@ -485,12 +494,20 @@ struct MixedOut {
     /*clip @location(12) clip0:vec4f, @location(13) clip1:vec2f, */
 }
 
-@vertex fn fixedForPixel(@builtin(vertex_index) n: u32, @location(0) pos: vec4f,
-        @location(1) color: vec4f, @location(2) normal: vec3f,
+@vertex fn fixedForPixel(@builtin(vertex_index) n: u32, @location(0) at: vec4f,
+        @location(1) color: vec4f, @location(2) facing: vec3f,
         @location(3) spec: vec4f, @location(4) uv: vec4f, @location(5) uv1: vec4f,
         @location(6) pointSize: f32,
         @location(7) uv2: vec4f, @location(8) uv3: vec4f, @location(9) uv4: vec4f,
-        @location(10) uv5: vec4f, @location(11) uv6: vec4f, @location(12) uv7: vec4f) -> MixedOut {
+        @location(10) uv5: vec4f, @location(11) uv6: vec4f, @location(12) uv7: vec4f
+        /*blend , @location(13) weights: vec3f */) -> MixedOut {
+    var pos = at;
+    var normal = facing;
+    /*blend
+    let shares = sharesOf(weights, (g.outputFlags >> 16u) & 7u);
+    pos = blendPosition(g.worlds, shares, at);
+    normal = blendNormal(g.worlds, shares, facing, (g.flags & 8u) != 0u);
+    */
     let sets = array(uv, uv1, uv2, uv3, uv4, uv5, uv6, uv7);
     let v = fixedStage(n, pos, color, normal, spec, sets, pointSize, true);
     let size = select(1.0, g.scene.w, (g.flags & 32u) != 0u);
@@ -867,12 +884,20 @@ fn postInput(i: ProgramOut) -> TexturedOut {
 @group(1) @binding(15) var image7: texture_2d<f32>;
 @group(1) @binding(16) var samp7: sampler;
 
-@vertex fn texturedMany(@builtin(vertex_index) n: u32, @location(0) pos: vec4f,
-        @location(1) color: vec4f, @location(2) normal: vec3f,
+@vertex fn texturedMany(@builtin(vertex_index) n: u32, @location(0) at: vec4f,
+        @location(1) color: vec4f, @location(2) facing: vec3f,
         @location(3) spec: vec4f, @location(4) uv: vec4f, @location(5) uv1: vec4f,
         @location(6) pointSize: f32,
         @location(7) uv2: vec4f, @location(8) uv3: vec4f, @location(9) uv4: vec4f,
-        @location(10) uv5: vec4f, @location(11) uv6: vec4f, @location(12) uv7: vec4f) -> MixedOut {
+        @location(10) uv5: vec4f, @location(11) uv6: vec4f, @location(12) uv7: vec4f
+        /*blend , @location(13) weights: vec3f */) -> MixedOut {
+    var pos = at;
+    var normal = facing;
+    /*blend
+    let shares = sharesOf(weights, (g.outputFlags >> 16u) & 7u);
+    pos = blendPosition(g.worlds, shares, at);
+    normal = blendNormal(g.worlds, shares, facing, (g.flags & 8u) != 0u);
+    */
     let sets = array(uv, uv1, uv2, uv3, uv4, uv5, uv6, uv7);
     let v = fixedStage(n, pos, color, normal, spec, sets, pointSize, false);
     let sprite = (g.flags & 32u) != 0u && g.sprite != 0u;

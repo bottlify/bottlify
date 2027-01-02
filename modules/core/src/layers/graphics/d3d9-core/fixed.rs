@@ -14,6 +14,8 @@ pub const MATRICES: usize = 128 + 8 * 4;
 pub const COMBINERS: usize = MATRICES + 8 * 16;
 pub const LIGHTS: usize = COMBINERS + 8 * 4;
 pub const CLIP_WORDS: usize = 6 * 4;
+// The world matrices a vertex is blended of.
+pub const WORLDS: usize = 4 * 16;
 const ONE: u32 = 1f32.to_bits();
 const MATERIAL: [u32; 17] = [
     ONE, ONE, ONE, ONE, ONE, ONE, ONE, ONE, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -162,6 +164,11 @@ impl Edit {
             } else {
                 row.copy_from_slice(plane);
             }
+        }
+    }
+    pub fn worlds(&self, dst: &mut [u32], count: usize) {
+        for (i, row) in dst.chunks_exact_mut(16).take(count).enumerate() {
+            row.copy_from_slice(unsafe { &*read(self.current(), 0, 256 + i as u32).cast::<[u32; 16]>() });
         }
     }
     pub fn texture_matrix(&self, stage: usize) -> [u32; 16] {
