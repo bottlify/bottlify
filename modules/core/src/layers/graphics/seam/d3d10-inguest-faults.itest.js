@@ -18,7 +18,7 @@ import * as cork from '../../../../../cork/src/index.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { loadGuestCode } from '../../../system/guest-code.js';
 import { SHADOW } from './block.js';
-import { BUFFER10 } from './d3d10-ring.js';
+import { BOUND10, BUFFER10 } from './d3d10-ring.js';
 import { COMPILED } from './d3d10-inguest.calls.js';
 import { callOf } from './routine-call.fixture.js';
 
@@ -50,6 +50,30 @@ const READS = {
     UpdateSubresource: at=>({ args: [RESOURCE, 0, 0, at(0), 0, 0], arrays: [UPDATED] }),
     CopySubresourceRegion: at=>({ args: [1, 0, 0, 0, 0, 2, 0, at(0)], arrays: [24] }),
 };
+/** What each getter writes through its pointers, as `READS`: it leaves the block as it was. */
+const GETS = /** @type {typeof READS} */ ({
+    ...Object.fromEntries(['VS', 'PS', 'GS'].flatMap(stage=>[
+        ...['ConstantBuffers', 'ShaderResources', 'Samplers'].map(what=>[`${stage}Get${what}`,
+            (/** @type {any} */ at, /** @type {number} */ word)=>({ args: [0, 3, at(0)],
+                arrays: [3 * word] })]),
+        [`${stage}GetShader`, (/** @type {any} */ at, /** @type {number} */ word)=>({
+            args: [at(0)], arrays: [word] })],
+        [`Context${stage}GetShader`, (/** @type {any} */ at, /** @type {number} */ word)=>({
+            args: [at(0), 0, at(1)], arrays: [word, 4] })]])),
+    IAGetVertexBuffers: (at, word)=>({ args: [0, 2, at(0), at(1), at(2)],
+        arrays: [2 * word, 8, 8] }),
+    IAGetInputLayout: (at, word)=>({ args: [at(0)], arrays: [word] }),
+    IAGetPrimitiveTopology: at=>({ args: [at(0)], arrays: [4] }),
+    IAGetIndexBuffer: (at, word)=>({ args: [at(0), at(1), at(2)], arrays: [word, 4, 4] }),
+    OMGetRenderTargets: (at, word)=>({ args: [2, at(0), at(1)], arrays: [2 * word, word] }),
+    OMGetBlendState: (at, word)=>({ args: [at(0), at(1), at(2)], arrays: [word, 16, 4] }),
+    OMGetDepthStencilState: (at, word)=>({ args: [at(0), at(1)], arrays: [word, 4] }),
+    RSGetState: (at, word)=>({ args: [at(0)], arrays: [word] }),
+    // How many there is room for, which is read first, is two (`THERE`'s words).
+    RSGetViewports: at=>({ args: [at(0), at(1)], arrays: [4, 48] }),
+    ContextRSGetViewports: at=>({ args: [at(0), at(1)], arrays: [4, 48] }),
+    RSGetScissorRects: at=>({ args: [at(0), at(1)], arrays: [4, 32] }),
+});
 /** Those whose pointers are the program's to be written through, or an interface of ours. */
 const WRITES = ['BufferMap', 'ContextMap', 'ContextUnmap', 'ContextVSSetShader',
     'ContextPSSetShader', 'ContextGSSetShader'];
@@ -82,12 +106,15 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                         true);
                 }
                 host.writePhysical(ROUTINE, placed);
-                host.writePhysical(BLOCK, new Uint8Array(SHADOW.SIZE));
+                host.writePhysical(BLOCK, new Uint8Array(BOUND10.END));
                 write(BLOCK + SHADOW.COMMANDS, RING, RING_BYTES);
                 host.writePhysical(BUFFER, new Uint8Array(BUFFER10.SIZE));
                 write(BUFFER + BUFFER10.DEVICE, BLOCK);
                 write(BUFFER + BUFFER10.LENGTH, UPDATED);
-                const before = host.readPhysical(BLOCK, SHADOW.SIZE).slice();
+                write(BLOCK + BOUND10.ENTRIES + BOUND10.VIEWPORTS * 8,
+                    name.startsWith('Context') ? 0x202 : 0x102);
+                write(THERE, 2);
+                const before = host.readPhysical(BLOCK, BOUND10.END).slice();
                 const program = callOf(bits, PROGRAM, ROUTINE, [SELF, ...args]);
                 host.writePhysical(PROGRAM, new Uint8Array(program));
                 host.writePhysical(STACK - 0x200, new Uint8Array(0x200));
@@ -108,7 +135,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                 }
                 const faulted = host.fault() !== null;
                 host.clearFault();
-                const after = host.readPhysical(BLOCK, SHADOW.SIZE);
+                const after = host.readPhysical(BLOCK, BOUND10.END);
                 return { faulted, returned: ip() === PROGRAM + program.length,
                     moved: before.some((/** @type {number} */ byte, /** @type {number} */ at)=>
                         byte !== after[at]) };
@@ -116,15 +143,16 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             const pointed = Object.entries(COMPILED).filter(([name, { params }])=>
                 /^[A-Z]/.test(name) && params.slice(1).some(type=>type === 'ptr'))
                 .map(([name])=>name);
-            assert.deepEqual(pointed.filter(name=>!(name in READS) && !WRITES.includes(name)), [],
-                'every routine that takes a pointer has its reads told');
+            assert.deepEqual(pointed.filter(name=>!(name in READS) && !(name in GETS)
+                && !WRITES.includes(name)), [],
+            'every routine that takes a pointer has its reads told');
             /** @type {string[]} */
             const wrong = [];
-            for (const [name, of] of Object.entries(READS))
+            for (const [name, of] of Object.entries({ ...READS, ...GETS }))
             {
                 const there = of(index=>THERE + index * 0x800, word);
                 const good = call(name, there.args);
-                assert.deepEqual(good, { faulted: false, returned: true, moved: true },
+                assert.deepEqual(good, { faulted: false, returned: true, moved: name in READS },
                     `${name} is taken in the guest with its arrays there`);
                 there.arrays.forEach((length, missing)=>{
                     for (const [lies, at] of /** @type {[string, number][]} */ ([

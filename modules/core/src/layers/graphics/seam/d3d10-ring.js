@@ -108,8 +108,8 @@ BOUND_GETTERS.set('OMGetDepthStencilState', { runs: ([out])=>[[BOUND10.DEPTH_STA
 
 /** The host's calls that bind nothing: after any other, what the block has bound is out of date. */
 const BINDS_NOTHING = new RegExp('Get|^(Present1?|Draw\\w*|Dispatch\\w*|Map|Unmap|Copy\\w+|Begin'
-    + '|End|Update\\w+|Clear(RenderTarget|DepthStencil|Unordered)\\w+|Generate\\w+|Resolve\\w+|Flush'
-    + '|SetPrivateData\\w*)$');
+    + '|End|Update\\w+|Clear(RenderTarget|DepthStencil|Unordered)\\w+|Generate\\w+|Resolve\\w+'
+    + '|Flush|SetPrivateData\\w*)$');
 /** @param {string} name  a method's of the interface the host makes it for */
 export const mayBind = name=>!BINDS_NOTHING.test(name);
 

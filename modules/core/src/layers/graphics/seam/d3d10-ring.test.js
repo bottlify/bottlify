@@ -192,11 +192,12 @@ function boundRing(){
     const guest = /** @type {any} */ ({
         pointerBytes: 4,
         u32: (/** @type {number} */ at)=>words.getUint32(at, true),
-        setU32(/** @type {number} */ at, /** @type {number} */ value){
+        /** @param {number} at @param {number} value */
+        setU32(at, value){
             words.setUint32(at, value, true);
         },
-        compareExchange(/** @type {number} */ at, /** @type {number} */ was,
-            /** @type {number} */ value){
+        /** @param {number} at @param {number} was @param {number} value */
+        compareExchange(at, was, value){
             const now = meanwhile.get(at) ?? words.getUint32(at, true);
             words.setUint32(at, now === was ? value : now, true);
             return now;
