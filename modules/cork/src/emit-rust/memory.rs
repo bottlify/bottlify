@@ -1320,7 +1320,7 @@ impl Emitter<'_> {
             let span = (turns - 1) * range.stride;
             self.loop_value(range.base, range.index, range.scale);
             let bits = if self.reaches_high() { self.cfg.space_bits } else { 32 };
-            self.b.tee(local::T64).long(range.low + span.min(0)).op(op::ADD_64).get(local::T64)
+            self.b.tee(local::T64).long(range.low + if range.ends { 0 } else { span.min(0) }).op(op::ADD_64).get(local::T64)
                 .long(range.high + span.max(0)).op(op::ADD_64).op(op::OR_64).i64(bits as i32)
                 .op(op::SHR_U_64).op(op::WRAP).op(op::OR);
         }

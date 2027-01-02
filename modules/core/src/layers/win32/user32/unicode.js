@@ -346,15 +346,19 @@ function converting(memory, message, toUnicode, call, style){
     }
 }
 
+/** What a procedure on this side holds the text of: a window's own, a list's items'. */
+const HELD_TEXT = new Set([WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, ...ITEM_STRING_IN,
+    ...ITEM_STRING_OUT.keys(), ...ITEM_STRING_OUT.values()]);
+
 /**
- * The encoding a procedure on this side takes a message in: the ANSI page, but for the two that
- * ask what text it holds. It holds UTF-16 and answers those by `message.unicode`, so that a wide
+ * The encoding a procedure on this side takes a message in: the ANSI page, but for those of text
+ * it holds. It holds UTF-16 and takes and answers those by `message.unicode`, so that a wide
  * caller loses nothing to the page.
  *
  * @param {{ message: number, unicode?: boolean }} message
  */
 export const oursReads = message=>message.unicode === true
-    && (message.message === WM_GETTEXT || message.message === WM_GETTEXTLENGTH);
+    && HELD_TEXT.has(message.message);
 
 /**
  * A message to a procedure on this side, in the encoding it takes it in (`oursReads`).

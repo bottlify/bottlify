@@ -205,10 +205,11 @@ const inner = async(root, name, bits, warm, iters, space, hot, causes)=>{
     }
     mark();
     listCode();
-    const { pageFlagsAt } = await import(`${root}/modules/cork/src/runtime/layout.js`);
+    const { mmuAt, pageFlagsAt } = await import(`${root}/modules/cork/src/runtime/layout.js`);
     const layout = host.stateLayout();
     console.log(JSON.stringify({ eax: host.readReg?.(0) ?? null,
-        guest: host.instructionCount() - before, state: stateOf(layout, pageFlagsAt(layout)) }));
+        guest: host.instructionCount() - before, state: stateOf(layout, pageFlagsAt(layout),
+            mmuAt(layout)) }));
 };
 
 /**
