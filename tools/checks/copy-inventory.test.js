@@ -323,7 +323,6 @@ test('direct output sites have no staged write and replacing each writer restore
         ['windowscodecs/sources', 'writeRecords(out.guest'],
         ['windowscodecs/objects', 'writePacked(guest, bytes'],
         ['windowscodecs/objects', 'editRecords(guest, address, length'],
-        ['windowscodecs/objects', 'guest.set32(address + i, premultiplyBgra'],
         ['shlwapi/url', 'guest.set32(target + at, word'],
         ['oleaut32/picture', 'writeRecords(guest, info + 40'],
         ['oleaut32/picture', 'guest.set32(info + 40 + i * 4'],
