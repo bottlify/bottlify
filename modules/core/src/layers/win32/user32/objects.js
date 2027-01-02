@@ -47,6 +47,9 @@ import { MACHINE_LOCALE } from '../kernel32/locales.js';
 /** @typedef {import('../common/text.js').Text} Text */
 /** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
+/** @param {string} text @param {number} _offset @param {Uint8Array} part */
+const appendOem = (text, _offset, part)=>text + decodeOem(part);
+
 /** The resource directories a cursor and an icon are named in. */
 export const RT_GROUP_CURSOR = 12;
 export const RT_GROUP_ICON = 14;
@@ -855,8 +858,8 @@ export function createObjectFunctions(options){
     const textAs = (format, handle)=>{
         const at = host.lockGlobal?.(handle) ?? handle;
         return format === CF_OEMTEXT
-            ? decodeOem(guest.snapshot(at,
-                guest.stringByteLength(at, false, MAX_CLIPBOARD_TEXT)))
+            ? guest.foldBytes(at, guest.stringByteLength(at, false, MAX_CLIPBOARD_TEXT), appendOem,
+                '')
             : guest.text(at, format === CF_UNICODETEXT, MAX_CLIPBOARD_TEXT);
     };
 
@@ -1994,7 +1997,8 @@ export function createObjectFunctions(options){
      * @returns {any}
      */
     const askBar = (record, message, wParam, lParam, answered = itself)=>{
-        const answer = send?.(record.hwnd, message, wParam, lParam, host.callerThread?.());
+        const answer = /** @type {any} */ (send?.(record.hwnd, message, wParam, lParam,
+            host.callerThread?.()));
         return typeof answer?.then === 'function' ? answer.then(answered) : answered(answer ?? 0);
     };
     /** @param {number} bar */

@@ -985,7 +985,7 @@ export function createModuleFunctions(host){
                 const at = info;
                 guest.setPtr(at + fields.lpBaseOfDll, module.base);
                 guest.set32(at + fields.SizeOfImage, module.size);
-                guest.setPtr(at + fields.EntryPoint, module.entry);
+                guest.setPtr(at + fields.EntryPoint, module.entry ?? 0);
                 return 1;
             }),
         },

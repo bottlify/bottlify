@@ -28,6 +28,7 @@ import { partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 
 const SEC_E_OK = 0;
+const SEC_E_INSUFFICIENT_MEMORY = 0x80090300 | 0;
 const SEC_E_INVALID_HANDLE = 0x80090301 | 0;
 const SEC_E_SECPKG_NOT_FOUND = 0x80090305 | 0;
 
@@ -74,13 +75,16 @@ const LSA_HANDLE = 0x5e000004;
  * @property {(name: string) => number} [addressOf]  where an export of secur32's is called at
  */
 
+/** What an export answering a SECURITY_STATUS does for want of memory; an NTSTATUS says its own. */
+const noRoom = (/** @type {string} */ sig)=>(sig.startsWith('SECURITY_STATUS')
+    ? { noRoom: SEC_E_INSUFFICIENT_MEMORY } : {});
 /**
  * Exports that answer the same status whatever they are given.
  *
  * @param {number} status @param {string[]} signatures
  */
 const answering = (status, signatures)=>Object.fromEntries(signatures.map(sig=>
-    [partsOf(sig).name, { sig, handler: ()=>status }]));
+    [partsOf(sig).name, { sig, ...noRoom(sig), handler: ()=>status }]));
 
 /** @param {SecurityHost} host */
 export function createSecur32Functions(host){
