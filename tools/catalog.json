@@ -1786,11 +1786,12 @@
    "category": "gates",
    "kind": "gate",
    "browser": true,
-   "question": "Do Direct3D 9 shaders translate as the reference machine computes them? (CI)",
+   "question": "Does the Direct3D 9 core in Rust draw what the reference machine computes of random shaders? (CI)",
    "command": "npm run cdp:shaders",
    "tests": [],
    "parts": [
     "tools/gates/shader-gate.html",
+    "tools/gates/shader-gate-page.mjs",
     "tools/gates/shader-cases.mjs"
    ]
   },
@@ -1820,6 +1821,20 @@
    "question": "Does the table under the drawing cores in Rust draw a triangle on a real device?",
    "command": "npm run cdp:table",
    "tests": []
+  },
+  {
+   "path": "tools/gates/d3d9-shader-kinds.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the core in Rust take every kind of shader Direct3D 8 and 9 allow, does a browser compile what it writes, and are the shaders once refused, each texture format and each vertex type read as the specification says?",
+   "command": "npm run cdp:kinds",
+   "tests": [],
+   "parts": [
+    "tools/gates/d3d9-shader-kinds-page.mjs",
+    "tools/gates/d3d9-reads-page.mjs",
+    "tools/gates/d3d9-record.mjs"
+   ]
   },
   {
    "path": "tools/gates/d3d10-core-gate.mjs",

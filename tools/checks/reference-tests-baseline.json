@@ -103,7 +103,6 @@
   "modules/core/src/layers/win32/d3dx9/hlsl-gate.test.js",
   "modules/core/src/uploads-apart.itest.js",
   "tools/gates/gl-lighting-gate.mjs",
-  "tools/gates/shader-gate.mjs",
   "tools/gates/spirv-gate.mjs",
   "tools/gates/tess-gate.mjs",
   "tools/gates/vertex-pull-gate.mjs"
@@ -360,12 +359,7 @@
   "modules/core/src/layers/graphics/seam/ring-contract.itest.js",
   "modules/core/src/layers/graphics/seam/seam.test.js",
   "modules/core/src/layers/graphics/seam/shadow.test.js",
-  "tools/bench/gl-core-stand.test.js",
-  "tools/gates/d3dx-copy-gate.mjs",
-  "tools/gates/d3dx-copy-gate.test.js",
-  "tools/gates/gl-stages-gate.mjs",
-  "tools/gates/gl-texel-gate.mjs",
-  "tools/gates/kept-textures-gate.mjs"
+  "tools/bench/gl-core-stand.test.js"
  ],
  "harness": [
   "modules/core/scripts/import-ahead.test.js",

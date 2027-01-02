@@ -92,7 +92,7 @@ static mut DEVICE: Stages = Stages::NEW;
 // over that bank on mixed and software devices. Do not copy its tail in
 // every draw packet, or let a rejected packet mutate committed constants.
 pub const LOW: usize = 256;
-const VS_LIMIT: usize = 2048;
+pub const VS_LIMIT: usize = 2048;
 // Of a vertex shader's `aux`: it reads registers past the hardware's, as many as `high_read`.
 pub const HIGH_READ: u16 = 1 << 12;
 type Tail = [u32; (VS_LIMIT - LOW) * 4];
