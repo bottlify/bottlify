@@ -858,6 +858,11 @@ const foundInRun = (table, flags, frame, runFrames, runBase)=>
  */
 const foundSettled = (settled, ...of)=>settled(()=>foundInRun(...of));
 
+/** The frame table and the pages' flags, as `firstOffRun` looks at them.
+ * @typedef {{ buffer: ArrayBufferLike, table: ReturnType<typeof frameTableOf>,
+ *     flags: Uint8Array }} FlatViews */
+export const NO_RUN = -2;
+
 /**
  * Whether flat addressing finds frames [from, to) of a run's space: each in the run at its own
  * place, or shut. A layout with no run is read by its frame table alone.
@@ -866,17 +871,26 @@ const foundSettled = (settled, ...of)=>settled(()=>foundInRun(...of));
  *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,
  *     runSize?: number }} layout
  * @param {(look: () => boolean) => boolean} [settled]  a look as no frame moves
- * @returns {{ flat: boolean, at?: number }}  at: the first frame not found
+ * @param {Partial<FlatViews>} [kept]  the caller's, filled here: a program maps and unmaps memory
+ *     some hundred times a second, and each time it is asked
+ * @returns {number}  the first frame not found, -1 where there is none; NO_RUN with no run
  */
-export function flatAddressing(memory, layout, from = 0, to = Infinity, settled = look=>look()){
+export function firstOffRun(memory, layout, from = 0, to = Infinity, settled = look=>look(),
+    kept = /** @type {Partial<FlatViews>} */ ({})) // cold: a test's; the runtime keeps one.
+{
     const { runBase } = layout;
     if (runBase === undefined)
     {
-        return { flat: false };
+        return NO_RUN;
     }
-    const table = frameTableOf(memory, layout);
+    if (kept.buffer !== memory.buffer)
+    {
+        kept.buffer = memory.buffer;
+        kept.table = frameTableOf(memory, layout);
+        kept.flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), kept.table.length * 16);
+    }
+    const { table, flags } = /** @type {FlatViews} */ (kept);
     const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
-    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
     // Past 4 GiB flat code leaves by the address, whatever lies there.
     const last = Math.min(to, table.length, LOW_SPACE / 0x10000);
     for (let frame = Math.max(0, from); frame < last; frame++)
@@ -884,10 +898,10 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity, settled 
         if (!foundInRun(table, flags, frame, runFrames, runBase)
             && !foundSettled(settled, table, flags, frame, runFrames, runBase))
         {
-            return { flat: false, at: frame };
+            return frame;
         }
     }
-    return { flat: true };
+    return -1;
 }
 
 /**

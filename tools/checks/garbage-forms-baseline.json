@@ -944,7 +944,6 @@
  },
  "modules/core/src/layers/cpu/internal/cork-host.js": {
   "(anonymous): list answered": 2,
-  "(anonymous): object answered": 1,
   "ask: object answered": 1,
   "back: arrow handed over": 1,
   "backRange: spread": 1,
@@ -952,7 +951,6 @@
   "buildFault: object answered": 1,
   "buildFault: spread": 1,
   "callerTotals: arrow handed over": 1,
-  "checkFrames: arrow handed over": 1,
   "close: key taken off": 1,
   "contiguousPhysical: view made": 1,
   "copyIn: view made": 1,
@@ -962,7 +960,6 @@
   "corkFigures: spread": 4,
   "counted: object answered": 1,
   "counted: spread": 1,
-  "done: key taken off": 1,
   "editRam: view made": 1,
   "executorRange: object answered": 2,
   "executorRoom: object answered": 1,
@@ -972,6 +969,7 @@
   "fileMappings: object answered": 1,
   "fileMappings: spread": 1,
   "foldPieces: view made": 1,
+  "frameFreed: key taken off": 1,
   "frameTable: view made": 1,
   "getWords: list answered": 1,
   "giveBackAll: arrow handed over": 2,
@@ -997,7 +995,6 @@
   "noPage: spread": 1,
   "onFramesMapped: spread": 1,
   "onOverdrawn: spread": 1,
-  "openBacked: arrow handed over": 1,
   "openInterpreter: spread": 2,
   "padded: view made": 1,
   "pageAccess: spread": 1,
@@ -1147,9 +1144,8 @@
   "get: arrow handed over": 1,
   "get: awaited": 1,
   "inflate: arrow handed over": 1,
-  "inflate: awaited": 1,
-  "inflated: arrow handed over": 1,
-  "inflated: awaited": 2,
+  "inflated: awaited": 1,
+  "inflatedIn: awaited": 1,
   "lay: arrow handed over": 1,
   "lay: awaited": 1,
   "put: awaited": 1,
@@ -1211,8 +1207,7 @@
   "unbrokenTable: object answered": 1
  },
  "modules/core/src/layers/cpu/internal/write-clock.js": {
-  "(anonymous): list answered": 1,
-  "startOver: set or map walked": 1
+  "step: set or map walked": 1
  },
  "modules/core/src/layers/cpu/internal/thunks.js": {
   "putSlot: spread": 1,
@@ -1240,7 +1235,7 @@
   "topFrames: arrow handed over": 3
  },
  "modules/core/src/layers/cpu/module.js": {
-  "(anonymous): arrow handed over": 3,
+  "(anonymous): arrow handed over": 2,
   "(anonymous): awaited": 1,
   "(anonymous): key taken off": 7,
   "(anonymous): object answered": 1,
@@ -1251,7 +1246,7 @@
   "boot: spread": 10,
   "bytesHeldOf: object answered": 1,
   "bytesHeldOf: spread": 2,
-  "closeExecutor: arrow handed over": 4,
+  "closeExecutor: arrow handed over": 3,
   "closeExecutor: key taken off": 5,
   "closedRow: object answered": 1,
   "closedRow: spread": 1,
@@ -1275,6 +1270,7 @@
   "stretch: object answered": 2,
   "useGuestClock: arrow handed over": 1,
   "warmBody: arrow handed over": 1,
+  "warmUp: arrow handed over": 1,
   "whole: arrow handed over": 1,
   "whole: object answered": 1
  },
@@ -3180,6 +3176,11 @@
   "viewFormatOf: empty default": 1,
   "viewFormatOf: object answered": 4
  },
+ "modules/core/src/layers/graphics/d3d10/slot-calls.js": {
+  "(anonymous): arrow handed over": 2,
+  "(anonymous): list answered": 2,
+  "(anonymous): spread": 1
+ },
  "modules/core/src/layers/graphics/d3d10/uavclear.js": {
   "(anonymous): object answered": 1,
   "channelBits: arrow handed over": 1,
@@ -3515,32 +3516,6 @@
   "workGroups: arrow handed over": 1,
   "writes: arrow handed over": 1
  },
- "modules/core/src/layers/graphics/d3d10/queries.js": {
-  "measure: arrow handed over": 1,
-  "snapshot: object answered": 1,
-  "snapshot: spread": 1
- },
- "modules/core/src/layers/graphics/d3d10/commands.js": {
-  "(anonymous): object answered": 1,
-  "blankViewport: object answered": 1,
-  "one: object answered": 1,
-  "slots: object answered": 1
- },
- "modules/core/src/layers/graphics/d3d10/resources.js": {
-  "#mappedAfter: arrow handed over": 1,
-  "OpenDC: object answered": 3,
-  "nameOfDimension: arrow handed over": 1,
-  "resolveBufferViewDesc: object answered": 1,
-  "resolveBufferViewDesc: spread": 1,
-  "resolveViewDesc: object answered": 2,
-  "textureInterfaces: list answered": 1,
-  "textureInterfaces: spread": 1
- },
- "modules/core/src/layers/graphics/d3d10/slot-calls.js": {
-  "(anonymous): arrow handed over": 2,
-  "(anonymous): list answered": 2,
-  "(anonymous): spread": 1
- },
  "modules/core/src/layers/graphics/d3d10/pipeline.js": {
   "(anonymous): list answered": 3,
   "(anonymous): object answered": 4,
@@ -3566,6 +3541,27 @@
   "everyBinding: spread": 8,
   "stageMethods: object answered": 1,
   "wholeWindows: object answered": 1
+ },
+ "modules/core/src/layers/graphics/d3d10/queries.js": {
+  "measure: arrow handed over": 1,
+  "snapshot: object answered": 1,
+  "snapshot: spread": 1
+ },
+ "modules/core/src/layers/graphics/d3d10/commands.js": {
+  "(anonymous): object answered": 1,
+  "blankViewport: object answered": 1,
+  "one: object answered": 1,
+  "slots: object answered": 1
+ },
+ "modules/core/src/layers/graphics/d3d10/resources.js": {
+  "#mappedAfter: arrow handed over": 1,
+  "OpenDC: object answered": 3,
+  "nameOfDimension: arrow handed over": 1,
+  "resolveBufferViewDesc: object answered": 1,
+  "resolveBufferViewDesc: spread": 1,
+  "resolveViewDesc: object answered": 2,
+  "textureInterfaces: list answered": 1,
+  "textureInterfaces: spread": 1
  },
  "modules/core/src/layers/graphics/d3d11/context.js": {
   "(anonymous): list answered": 3,
@@ -6329,7 +6325,6 @@
   "busyReport: spread": 1,
   "closedJustBefore: arrow handed over": 1,
   "heldByMask: arrow handed over": 1,
-  "homeOf: entries walked": 1,
   "lookAtNeed: arrow handed over": 1,
   "noteEscape: arrow handed over": 1,
   "runnable: empty default": 1,
@@ -6495,8 +6490,8 @@
   "forEachEnd: entries walked": 1,
   "forEachEnd: spread": 1,
   "handleState: object answered": 1,
-  "handler: arrow handed over": 3,
-  "handler: awaited": 10,
+  "handler: arrow handed over": 1,
+  "handler: awaited": 8,
   "handler: spread": 2,
   "handler: view made": 1,
   "hasPipePrefix: arrow handed over": 1,
@@ -7843,8 +7838,7 @@
   "untilVisualC2013: spread": 1
  },
  "modules/core/src/layers/win32/msvcrt/cxx-files.js": {
-  "(anonymous): arrow handed over": 5,
-  "(anonymous): awaited": 1,
+  "(anonymous): arrow handed over": 4,
   "attributes: arrow handed over": 1,
   "firstOf: arrow handed over": 1,
   "identity: arrow handed over": 1,
@@ -8796,10 +8790,7 @@
  "modules/core/src/layers/win32/user32/user-words.js": {
   "inGuest: object answered": 1,
   "inGuest: spread": 1,
-  "place: arrow handed over": 1,
-  "stirred: arrow handed over": 1,
-  "threadEnded: key taken off": 1,
-  "wake: key taken off": 1
+  "place: arrow handed over": 1
  },
  "modules/core/src/layers/win32/user32/manager.js": {
   "(anonymous): key taken off": 1,
@@ -10494,62 +10485,6 @@
  "modules/core/src/process/directory-translation-store.js": {
   "close: awaited": 1
  },
- "modules/core/src/layers/graphics/d3d10/shader-fixtures.js": {
-  "(anonymous): arrow handed over": 1,
-  "(anonymous): list answered": 2,
-  "(anonymous): object answered": 5,
-  "(anonymous): spread": 1,
-  "addSat: spread": 1,
-  "assemble: spread": 1,
-  "container: arrow handed over": 1,
-  "dclFunctionTable: spread": 1,
-  "dclInterface: spread": 1,
-  "dl: arrow handed over": 1,
-  "dl: object answered": 1,
-  "encodeInstruction: arrow handed over": 1,
-  "encodeInstruction: list answered": 1,
-  "encodeInstruction: spread": 2,
-  "encodeOperand: arrow handed over": 1,
-  "encodeProgram: arrow handed over": 1,
-  "encodeSignature: arrow handed over": 1,
-  "fcall: spread": 1,
-  "forkPhaseHullShader: arrow handed over": 3,
-  "forkPhaseHullShader: spread": 2,
-  "icbAt: object answered": 1,
-  "icbAt: spread": 1,
-  "immediateConstantBuffer: object answered": 1,
-  "indexedBy: object answered": 1,
-  "indexedBy: spread": 1,
-  "l: object answered": 1,
-  "labelOperand: object answered": 1,
-  "lerpQuadDomainShader: spread": 1,
-  "listOf: list answered": 1,
-  "lu: arrow handed over": 1,
-  "lu: object answered": 1,
-  "modified: object answered": 1,
-  "modified: spread": 1,
-  "nullDest: object answered": 1,
-  "oDepth: object answered": 1,
-  "oMask: object answered": 1,
-  "op: empty default": 1,
-  "op: object answered": 1,
-  "op: spread": 1,
-  "passQuadHullShader: arrow handed over": 1,
-  "passQuadHullShader: spread": 1,
-  "quadDomainShader: spread": 1,
-  "quadHullShader: arrow handed over": 1,
-  "quadHullShader: empty default": 1,
-  "quadHullShader: spread": 1,
-  "resourceDefinitions: arrow handed over": 7,
-  "resourceDefinitions: set or map walked": 2,
-  "resourceDefinitions: spread": 1,
-  "s: object answered": 1,
-  "visit: arrow handed over": 1,
-  "wineConstantBuffers: list answered": 1,
-  "withChunks: arrow handed over": 1,
-  "withChunks: empty default": 1,
-  "withChunks: spread": 3
- },
  "modules/core/src/host/page-link.js": {
   "figures: object answered": 1,
   "figures: spread": 1,
@@ -10825,12 +10760,6 @@
   "putAssignments: spread": 1,
   "typeAt: arrow handed over": 1
  },
- "modules/core/src/layers/graphics/remote/played-fixtures.js": {
-  "guestMemory: awaited": 1,
-  "guestMemory: object answered": 1,
-  "load: view made": 1,
-  "random: object answered": 1
- },
  "modules/core/src/layers/graphics/d3d10/wgsl-run.js": {
   "binary: object answered": 5,
   "call: arrow handed over": 1,
@@ -10909,7 +10838,6 @@
   "executorControls: object answered": 1,
   "executorLayout: object answered": 1,
   "executorLayout: spread": 2,
-  "flatAddressing: object answered": 3,
   "flatLayout: object answered": 1,
   "flatLayout: spread": 1,
   "foundSettled: arrow handed over": 1,

@@ -184,7 +184,7 @@ taken out once step 2 stood (B14).
 **2. One run at 64 bits** (built). `flatSpace` for a long process: what lies below 2 GiB has its home in
 the run's window, each access adds the run's constant, and a read makes one unsigned compare of the
 whole 64-bit address, less 64 KiB, with how far the run reaches. The local switch that measured it
-changed Cellar's window (asked for at 64 bits), `inRun`, `flatAddressing` and the emitter's
+changed Cellar's window (asked for at 64 bits), `inRun`, `firstOffRun` and the emitter's
 addresses. One thing is new against 32 bits: **a miss has to lead to a region that reads the table**
 (a variant, as `frameFallback` makes), not to the interpreter. Before, a program that strayed had all
 its code read the table for good. `pieces mixed 11` did so after 222 223 of them, and a Unity
@@ -285,7 +285,7 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    home between two pushes, and a frame in mid-run moved while a plain read's loop runs on another
    executor.
 
-At 64 bits besides: Cellar's window asked for by a long process, `inRun` and `flatAddressing` taking a
+At 64 bits besides: Cellar's window asked for by a long process, `inRun` and `firstOffRun` taking a
 space past 4 GiB, a read's compare on the whole address, and a store's test of the high half.
 
 ## What it costs and brings
