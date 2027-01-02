@@ -379,33 +379,12 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         lose(reason, true);
     });
     const own = /** @type {Uint8Array} */ (host.block());
-    // The two state blocks as words: an answer swaps them in place, so the
-    // other executor's state is the process's for the handler and its own
-    // goes back after, with no third copy of either in memory of our own.
-    const ownWords = new Int32Array(own.buffer, own.byteOffset, own.length >> 2);
     const theirBase = host.executorBase(index);
     const theirBuffer = reaching(memory, theirBase + own.length);
     const theirBlock = new Uint8Array(theirBuffer, theirBase, own.length);
-    const theirWords = new Int32Array(theirBuffer, theirBase, own.length >> 2);
-    // The retired-instruction word in a block is the executor's, not the
-    // thread's (`restoreBlockContext` leaves it where it is for the same
-    // reason): swapped with the rest, the process's own count, folded in a
-    // handler -- a frame presented inside another executor's call -- read the
-    // other executor's word and jumped by its difference.
-    const { counter, regs } = host.blockLayout();
-    const counterWord = counter - regs >= 0 ? (counter - regs) >> 2 : -1;
-    /** Swaps the two blocks but for the retired-instruction word. */
-    const swap = ()=>{
-        for (let i = 0; i < ownWords.length; i++)
-        {
-            if (i !== counterWord)
-            {
-                const word = ownWords[i];
-                ownWords[i] = theirWords[i];
-                theirWords[i] = word;
-            }
-        }
-    };
+    /** The two state blocks in place: the other executor's state is the process's for the handler,
+     * and its own goes back after, with no third copy of either in memory of our own. */
+    const swap = ()=>host.swapBlock(theirBase);
 
     /**
      * Runs `handler` as if on this host, over the executor's block; answers the

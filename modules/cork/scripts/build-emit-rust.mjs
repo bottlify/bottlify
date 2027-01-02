@@ -48,6 +48,7 @@ import { TIER_ENTRY, TIER_SLOT } from '../src/emit/module.js';
 import { ANY_TOP } from '../src/runtime/entries.js';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
     from '@bottlify/cellar';
+import { cellarFile, cellarNumbers } from '../../../tools/lib/cellar-numbers.mjs';
 
 const SOURCES = new URL('../src/emit-rust/', import.meta.url);
 /** For a memory of 32-bit addresses, and of 64-bit ones. */
@@ -496,6 +497,10 @@ export function tablesOf(){
     return { text, names };
 }
 
+/** What of the numbers of Cellar's the sources hold is not Cellar's any more. */
+export const cellarProblems = ()=>cellarNumbers(readFileSync(new URL('section.rs', SOURCES),
+    'utf8'), cellarFile).problems;
+
 /** The sources' digest: every Rust file of the emitter, by name, with LF line ends. */
 export function digestOf(){
     const hash = createHash('sha256');
@@ -561,6 +566,11 @@ export { FILES, RUNS };
  * @returns {{ files: Map<URL, string | Uint8Array>, said: string }}
  */
 export function made(){
+    const problems = cellarProblems();
+    if (problems.length > 0)
+    {
+        throw new Error(`build-emit-rust: section.rs: ${problems.join('; ')}`);
+    }
     const { names } = tablesOf();
     const compiler = rustCompiler('build-emit-rust');
     /** @type {Map<URL, string | Uint8Array>} */

@@ -4072,6 +4072,34 @@ test('a dword the host writes or reads is whole to a thread on the same memory',
     }
 });
 
+for (const wasmInterpreter of [true, false])
+{
+    test('two state blocks change places but for what each retired, '
+        + (wasmInterpreter ? 'in wasm' : 'by the host'), ()=>{
+        const h = host({ cork: { wasmInterpreter } });
+        const ours = /** @type {Uint8Array} */ (h.block());
+        const { counter, regs } = h.blockLayout();
+        const other = 0x40000;
+        const theirs = new Uint8Array(ours.buffer, other, ours.length + 8);
+        const bytes = (/** @type {number} */ seed)=>Uint8Array.from({ length: ours.length },
+            (_, k)=>Math.imul(k + seed, 0x9e3779b1) >>> 24);
+        ours.set(bytes(1));
+        theirs.fill(0xee);
+        theirs.set(bytes(7));
+        /** @param {number} seed @param {number} retired */
+        const expected = (seed, retired)=>{
+            const all = bytes(seed);
+            all.set(bytes(retired).subarray(counter - regs, counter - regs + 4), counter - regs);
+            return [...all];
+        };
+        h.swapBlock(other);
+        assert.deepEqual([...ours], expected(7, 1));
+        assert.deepEqual([...theirs], [...expected(1, 7), ...Array(8).fill(0xee)]);
+        h.swapBlock(other);
+        assert.deepEqual([...ours], [...bytes(1)]);
+    });
+}
+
 test('a slice run inside a trap\'s handler leaves the one around it its own start', ()=>{
     const h = host();
     // mov dx, 0x1234; out dx, eax; hlt - and beside it a hlt the handler runs a slice of.
