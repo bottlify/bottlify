@@ -21,6 +21,7 @@ import {
 } from './process.js';
 import { D3D_OK, DDERR_INVALIDPARAMS } from './constants.js';
 import { D3DLIGHTTYPE, D3DMCS, D3DRS, D3DTS } from '../d3d8/constants.js';
+import { IDENTITY } from '../d3d8/matrix.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -227,21 +228,23 @@ function oracleProcessVertices(request){
             (value >>> 16) & 0xff, (value >>> 24) & 0xff));
     };
 
-    const view = state.transform(D3DTS.VIEW);
-    const projection = state.transform(D3DTS.PROJECTION);
-    const blend = state.renderState(D3DRS.VERTEXBLEND);
+    const transformOf = (/** @type {number} */ type)=>state.transforms.get(type) ?? IDENTITY;
+    const renderState = (/** @type {number} */ which)=>state.renderStates.get(which) ?? 0;
+    const view = transformOf(D3DTS.VIEW);
+    const projection = transformOf(D3DTS.PROJECTION);
+    const blend = renderState(D3DRS.VERTEXBLEND);
     // The weights a vertex carries, up to as many as the state blends by; a
     // vertex without them is carried by the world matrix alone.
     const weights = blend >= 1 && blend <= 3 ? Math.min(blend, from.blendWeights) : 0;
     const worldViews = Array.from({ length: weights + 1 },
-        (_, index)=>multiply(state.transform(D3DTS.WORLD + index), view));
+        (_, index)=>multiply(transformOf(D3DTS.WORLD + index), view));
     const normalMatrices = worldViews.map(matrix=>invert(matrix));
 
     const vp = state.viewport;
     const depthRange = vp.maxDepth > vp.minDepth ? vp.maxDepth - vp.minDepth : DEGENERATE_DEPTH;
 
     const lighting = (request.vertexOp & D3DVOP.LIGHT) !== 0
-        && state.renderState(D3DRS.LIGHTING) !== 0;
+        && state.lit;
     const lights = state.lights.map(light=>({
         ...light,
         cameraDirection: transform([light.Direction.x, light.Direction.y, light.Direction.z, 0],
@@ -249,21 +252,21 @@ function oracleProcessVertices(request){
         cameraPosition: transform([light.Position.x, light.Position.y, light.Position.z, 1],
             view).slice(0, 3),
     }));
-    const specularOn = state.renderState(D3DRS.SPECULARENABLE) !== 0;
-    const normalize = state.renderState(D3DRS.NORMALIZENORMALS) !== 0;
-    const localViewer = state.renderState(D3DRS.LOCALVIEWER) !== 0;
-    const colorVertex = state.renderState(D3DRS.COLORVERTEX) !== 0;
-    const sceneAmbient = colourOf(state.renderState(D3DRS.AMBIENT));
+    const specularOn = renderState(D3DRS.SPECULARENABLE) !== 0;
+    const normalize = renderState(D3DRS.NORMALIZENORMALS) !== 0;
+    const localViewer = renderState(D3DRS.LOCALVIEWER) !== 0;
+    const colorVertex = renderState(D3DRS.COLORVERTEX) !== 0;
+    const sceneAmbient = colourOf(renderState(D3DRS.AMBIENT));
     const material = state.material;
     /** A state's dword as the float it holds. @param {number} which */
-    const floatState = which=>new Float32Array(Uint32Array.of(state.renderState(which)).buffer)[0];
+    const floatState = which=>new Float32Array(Uint32Array.of(renderState(which)).buffer)[0];
     // Vertex fog, which the specular alpha carries when it is on (Wine's
     // test_fog_process_vertices): by depth, or distance with range fog.
-    const fogMode = state.renderState(D3DRS.FOGENABLE) !== 0
-        ? state.renderState(D3DRS.FOGVERTEXMODE) : 0;
+    const fogMode = renderState(D3DRS.FOGENABLE) !== 0
+        ? renderState(D3DRS.FOGVERTEXMODE) : 0;
     /** @param {number[]} at a camera-space position @returns {number} */
     const fogAt = at=>{
-        const d = state.renderState(D3DRS.RANGEFOGENABLE) !== 0
+        const d = renderState(D3DRS.RANGEFOGENABLE) !== 0
             ? Math.sqrt(at[0] * at[0] + at[1] * at[1] + at[2] * at[2]) : at[2];
         const start = floatState(D3DRS.FOGSTART);
         const end = floatState(D3DRS.FOGEND);
@@ -365,11 +368,11 @@ function oracleProcessVertices(request){
                 }
                 return own;
             };
-            const cd = sourceOf(state.renderState(D3DRS.DIFFUSEMATERIALSOURCE), material.Diffuse);
-            const ca = sourceOf(state.renderState(D3DRS.AMBIENTMATERIALSOURCE), material.Ambient);
-            const cs = sourceOf(state.renderState(D3DRS.SPECULARMATERIALSOURCE),
+            const cd = sourceOf(renderState(D3DRS.DIFFUSEMATERIALSOURCE), material.Diffuse);
+            const ca = sourceOf(renderState(D3DRS.AMBIENTMATERIALSOURCE), material.Ambient);
+            const cs = sourceOf(renderState(D3DRS.SPECULARMATERIALSOURCE),
                 material.Specular);
-            const ce = sourceOf(state.renderState(D3DRS.EMISSIVEMATERIALSOURCE),
+            const ce = sourceOf(renderState(D3DRS.EMISSIVEMATERIALSOURCE),
                 material.Emissive);
             const channels = /** @type {const} */ (['r', 'g', 'b']);
             if (destDiffuse)
@@ -530,11 +533,14 @@ function deviceState(random){
         Attenuation2: random() < 0.5 ? 0 : random() * 0.01,
     }));
     return {
-        transform: type=>transforms[type] ?? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+        transforms: new Map(Object.entries(transforms).map(([type, matrix])=>
+            [Number(type), matrix])),
         viewport: { x: Math.floor(random() * 64), y: Math.floor(random() * 64),
             width: 1 + Math.floor(random() * 1280), height: 1 + Math.floor(random() * 960),
             minDepth, maxDepth: random() < 0.2 ? minDepth - random() * 0.1 : minDepth + random() },
-        renderState: state=>states[state] ?? 0,
+        renderStates: new Map(Object.entries(states).map(([state, value])=>
+            [Number(state), value])),
+        lit: (states[D3DRS.LIGHTING] ?? 0) !== 0,
         lights,
         material: { Diffuse: colour(random), Ambient: colour(random), Specular: colour(random),
             Emissive: colour(random), Power: random() * 20 },
@@ -637,7 +643,7 @@ test('overlapping streams use the guest port and keep unread vertices across gro
         data[i] = Math.sin(i);
     }
     const original = expected.slice();
-    const state = { ...deviceState(seeded(5)), renderState: ()=>0 };
+    const state = { ...deviceState(seeded(5)), renderStates: new Map(), lit: false };
     const source = {
         fvf: 2,
         addressOf: (/** @type {string} */ name, /** @type {number} */ k)=>
