@@ -608,7 +608,7 @@ function normalisePresentParameters(parameters){
 }
 
 /** @param {number} format */
-const isColourFormat = format=>FORMAT_INFO[format] !== undefined && !FORMAT_INFO[format].depth;
+const isColourFormat = format=>FORMAT_INFO[format]?.depth === false && !FORMAT_INFO[format].held;
 
 /**
  * The same layout with or without its alpha: A8R8G8B8 for X8R8G8B8 and back. @type {Map<number,

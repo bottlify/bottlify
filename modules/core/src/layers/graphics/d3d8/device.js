@@ -4047,7 +4047,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
 
 /** @param {number} format @returns {boolean} a format this layer lays out, and a colour one */
 function isColourFormat(format){
-    return FORMAT_INFO[format]?.depth === false && !FORMAT_INFO[format].driver;
+    return FORMAT_INFO[format]?.depth === false && !FORMAT_INFO[format].driver
+        && !FORMAT_INFO[format].held;
 }
 
 /** @param {number} format */

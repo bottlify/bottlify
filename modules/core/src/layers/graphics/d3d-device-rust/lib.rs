@@ -3036,6 +3036,11 @@ fn unit(format: u32) -> u32 {
     }
 }
 
+// A colour format, and not one only held in memory: YUY2 and UYVY are no target's.
+fn drawable(format: u32) -> bool {
+    unit(format) != 0 && !depth_format(format) && !matches!(format, 0x3259_5559 | 0x5956_5955)
+}
+
 fn extent(size: u32, level: u32) -> u32 {
     (size >> level).max(1)
 }
@@ -5134,7 +5139,7 @@ pub unsafe extern "C" fn adapter9(
         11 if a != 0 => UNAVAILABLE,
         11 if at == 0 => OK,
         11 => scalar_out(head, at, ready, 1),
-        12 => if unit(a) != 0 && !depth_format(a) && depth_format(b) { OK } else { UNAVAILABLE },
+        12 => if drawable(a) && depth_format(b) { OK } else { UNAVAILABLE },
         13 => format_conversion(head, a, b),
         14 => caps(head, row, a, at, ready, false),
         15 => if adapter == 0 { 0x10001 } else { 0 },
@@ -6339,8 +6344,8 @@ pub unsafe extern "C" fn adapter8(
         10 if matches!(c, VERTEX_BUFFER | INDEX_BUFFER) => INVALID,
         10 => if supports8(head, c, d, b, 0) { OK } else { UNAVAILABLE },
         11 => if a == 0 { OK } else { UNAVAILABLE },
-        12 => if unit(a) != 0 && a != NULL_FORMAT && !depth_format(a)
-            && depth_format(b) && b != INTZ { OK } else { UNAVAILABLE },
+        12 => if drawable(a) && a != NULL_FORMAT && depth_format(b)
+            && b != INTZ { OK } else { UNAVAILABLE },
         13 => caps(head, row, 1, at, ready, true),
         14 => if adapter == 0 { 0x10001 } else { 0 },
         _ => UNSUPPORTED,
