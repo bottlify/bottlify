@@ -571,7 +571,7 @@ export function createEffects(host, helpers, options = {}){
     /** A NUL-ended string, at most 4 KB. @param {number} at */
     const cString = at=>guest.cstr(at, 4096);
     /** @param {number} at */
-    const wideString = at=>guest.wstr(at, 1024);
+    const wideString = at=>guest.wstr(at, 512 * 2);
     /** Text as D3DX's strings are: a byte a character, then a NUL. @param {string} text */
     const encode = text=>Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0) & 0xff);
     /** @typedef {Uint8Array | import('../common/image-work.js').ResourceRange} Input */

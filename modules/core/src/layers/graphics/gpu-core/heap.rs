@@ -50,6 +50,27 @@ impl Heap {
     }
 }
 
+impl Heap {
+    /// The bytes given back and not asked for again: a module's memory never shrinks.
+    pub fn free(&self) -> usize {
+        // One thread, and no piece is given meanwhile.
+        let state = unsafe { &*self.0.get() };
+        state.free.iter().enumerate().map(|(place, &first)| {
+            let size = if place < 4 { (place + 1) * 16 } else {
+                let (doubling, steps) = ((place - 4) / 4 + 6, (place - 4) % 4 + 1);
+                (1 << doubling) + (steps << (doubling - 2))
+            };
+            let mut pieces = 0;
+            let mut next = first;
+            while !next.is_null() {
+                pieces += 1;
+                next = unsafe { *(next as *const *mut u8) };
+            }
+            pieces * size
+        }).sum()
+    }
+}
+
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let state = &mut *self.0.get();

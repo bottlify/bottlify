@@ -15,6 +15,7 @@ use crate::staged::Staged;
 use crate::texels::Made;
 use crate::table::{self, *};
 use crate::wire::Request;
+use crate::writes::stored;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -22,10 +23,13 @@ use alloc::vec::Vec;
 const COPY_SRC: u32 = 1;
 const COPY_DST: u32 = 2;
 const SAMPLED: u32 = 4;
+const STORED: u32 = 8;
 const DRAWN: u32 = 16;
 /// D3D10_BIND_FLAG.
 const BIND_TARGET: u32 = 0x20;
 const BIND_DEPTH: u32 = 0x40;
+/// D3D11_BIND_UNORDERED_ACCESS.
+const BIND_WRITTEN: u32 = 0x80;
 /// What sets the serial of a program's texture apart from the numbers the core's own have.
 pub const OF_PROGRAM: u32 = 1 << 31;
 /// D3D10_RESOURCE_DIMENSION_BUFFER and TEXTURE3D.
@@ -344,14 +348,16 @@ pub fn image(request: &mut Request, serial: u32, can: &Can, numbers: &mut Number
 /// A texture of a shape on the GPU, and whether it can be drawn into.
 pub fn made(shape: &Shape, can: &Can, numbers: &mut Numbers, said: &mut Said) -> (Number, bool) {
     let Shape { kept, size, volume, levels, samples, bind, .. } = *shape;
-    let bound = bind & BIND_TARGET != 0;
+    // One written through a view that a GPU stores none of is cleared as it is drawn into.
+    let unstored = bind & BIND_WRITTEN != 0 && !stored(kept.format);
+    let bound = bind & (BIND_TARGET | BIND_WRITTEN) != 0;
     if let (true, Made::Sixteen { signed }) = (bound, kept.made) {
         said.diverge(&format!("a {}16{}norm target is kept in {}, which this GPU filters: what is drawn \
             into it is not held to its range nor rounded to sixteen bits until it is read back",
             ["r", "rg", "rgba"][kept.held as usize / 8], if signed { "s" } else { "u" },
             kept.name()));
     }
-    let drawn = bind & (BIND_TARGET | BIND_DEPTH) != 0 || samples > 1;
+    let drawn = bind & (BIND_TARGET | BIND_DEPTH) != 0 || samples > 1 || unstored;
     let drawn = drawn && drawn_into(kept.format, can);
     let gpu = numbers.make(Kind::Texture, &Words::texture(&Texture {
         format: kept.format,
@@ -359,7 +365,8 @@ pub fn made(shape: &Shape, can: &Can, numbers: &mut Numbers, said: &mut Said) ->
         size,
         levels,
         samples,
-        usage: COPY_SRC | COPY_DST | SAMPLED | if drawn { DRAWN } else { 0 },
+        usage: COPY_SRC | COPY_DST | SAMPLED | if drawn { DRAWN } else { 0 }
+            | if bind & BIND_WRITTEN != 0 && samples == 1 && stored(kept.format) { STORED } else { 0 },
         views: if kept.twin == Format::None { &[] } else { core::slice::from_ref(&kept.twin) },
     }));
     (gpu, drawn)

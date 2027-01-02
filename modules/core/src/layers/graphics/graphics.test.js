@@ -31,6 +31,7 @@ import { testLog, testRun } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { bringDrawingApis } from './api-code.fixture.js';
 import { bringDirect3D, guestInRun } from './guest-in-run.fixture.js';
+import { testSpanSets } from '../../system/byte-spans.fixture.js';
 
 await bringDrawingApis();
 
@@ -545,7 +546,7 @@ test('a Direct3D 8 and 9 device made by the module watches its buffers\' writes 
         ...await ramMemory(),
         watchWrites: (/** @type {number} */ address, /** @type {number} */ length)=>{
             watched.push([address, length]);
-            return { take: ()=>[] };
+            return { take: ()=>[], sets: testSpanSets };
         },
     };
     const api = await graphicsModule.create({
@@ -594,6 +595,7 @@ test('a dynamic buffer moved onto another of its storages uploads what is writte
             /** @type {Map<number, number>} */
             const seen = new Map();
             return {
+                sets: testSpanSets,
                 take: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
                     /** @type {number[]} */
                     const taken = [];

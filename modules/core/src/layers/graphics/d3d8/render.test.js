@@ -67,6 +67,7 @@ import { floatBits, toHalf } from '../../../system/floats.js';
 import { decodeS3tc } from '../../media/internal/s3tc.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 /**
  * The sampler state of stage zero as the last uniform block on the queue carries it.
@@ -96,7 +97,7 @@ const FVF_TEXTURED_QUAD = FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT);
  *               written?: (lines: string[], frame: number) => void },
  *           maxDraws?: number, fog?: boolean,
  *           mips?: boolean,
- *           watchWrites?: () => { take: () => number[] },
+ *           watchWrites?: () => { take: () => number[], sets: any },
  *           probeTexture?: string,
  *           holds?: typeof testHold,
  *           divergence?: (api: string, detail: string, severity?: 'loss')=>void,
@@ -931,7 +932,7 @@ test('recorded: an unlocked buffer is read through a window, not a copy', async(
 });
 
 test('a watched unlock fills GPU staging from individual guest pages at a lock offset', async()=>{
-    const h = harness({ watchWrites: ()=>({ take: ()=>[] }) });
+    const h = harness({ watchWrites: ()=>({ take: ()=>[], sets: testSpanSets }) });
     const read = h.guest.snapshot;
     let offset = -1;
     h.guest.snapshot = (address, length, into, at)=>{

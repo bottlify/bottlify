@@ -10,20 +10,21 @@
 //! A draw's uniforms are one structure: each stage's own (`wgsl::Plan`), the uniform blocks,
 //! then the vec4s the renderer's own code reads. What is before those is filled here (`fill`).
 use super::*;
-use super::kept::Kept;
+use super::kept::{self, Kept};
 use shader_language::wgsl_blocks::STORAGE_BINDING;
 use shader_language::types::{Base, Type};
-use shader_language::wgsl::{self, Memory, Options, Plan, StageText};
+use shader_language::wgsl::{self, Memory, Options, Passed, Plan, StageText};
+use shader_language::wgsl_passes::GeometryPass;
 
 /// Where a draw's uniforms lie, in words.
 pub struct Layout {
-    stages: [Option<Placed>; 3],
+    stages: [Option<Placed>; 6],
     blocks: Vec<Copied>,
     words: u32,
-    /// What the fragment stage has as it is, if it writes any: then no block of it is copied.
+    /// What the fragment or the compute stage has as it is, where it must: then no storage block of it is copied.
     pub kept: Vec<Kept>,
     /// What the first draw's text is made of.
-    pub texts: [Option<StageText>; 3],
+    pub texts: [Option<StageText>; 6],
 }
 
 /// A block a draw has a copy of: a uniform one, or a storage one nothing writes.
@@ -68,8 +69,10 @@ impl Layout {
 }
 
 /// The stages whose text a pipeline has, and what of the draw's structure is each one's.
-pub const WRITTEN: [(Stage, &str, &str); 3] = [(Stage::Vertex, "u.v", "VertexBlock"),
-    (Stage::Fragment, "u.f", "FragmentBlock"), (Stage::Compute, "u.c", "ComputeBlock")];
+pub const WRITTEN: [(Stage, &str, &str); 6] = [(Stage::Vertex, "u.v", "VertexBlock"),
+    (Stage::Fragment, "u.f", "FragmentBlock"), (Stage::Compute, "u.c", "ComputeBlock"),
+    (Stage::Geometry, "u.g", "GeometryBlock"),
+    (Stage::TessControl, "u.t", "ControlBlock"), (Stage::TessEvaluation, "u.e", "EvaluationBlock")];
 
 impl Executable {
     /// Writes the program's text once, which says what it reads; what WGSL cannot say loses the
@@ -99,10 +102,10 @@ impl Executable {
 
     fn laid(&self) -> Result<Layout, String> {
         let mut layout = Layout {
-            stages: [None, None, None],
+            stages: Default::default(),
             blocks: Vec::new(),
             words: 0,
-            texts: [None, None, None],
+            texts: Default::default(),
             kept: Vec::new(),
         };
         let mut blocks: Vec<(bool, usize)> = Vec::new();
@@ -143,6 +146,9 @@ impl Executable {
             }
             layout.texts[k] = Some(text);
         }
+        if layout.kept.len() > kept::MOST {
+            return Err(format!("it has {} blocks, counters and images", layout.kept.len()));
+        }
         if samplers.len() > shader::TEXTURES {
             return Err(format!("it reads {} textures, more than {}", samplers.len(),
                 shader::TEXTURES));
@@ -169,24 +175,41 @@ impl Executable {
     pub fn text(
         &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
     ) -> Result<StageText, String> {
+        self.text_passing(stage, swizzle, bound, &[])
+    }
+
+    /// The same of a geometry stage with what each of its vertices is passed on with.
+    pub fn text_passing(
+        &self, stage: Stage, swizzle: &dyn Fn(usize) -> Option<[u8; 4]>, bound: bool,
+        fields: &[Passed],
+    ) -> Result<StageText, String> {
         wgsl::write(&self.linked, stage, &Options {
             uniforms: WRITTEN.iter().find(|one| one.0 == stage).map_or("u.v", |one| one.1),
             blocks: "u.b",
             storage: if bound { Memory::Bound(STORAGE_BINDING) } else { Memory::Copied("u.s") },
-            group: 1,
+            apart: true,
+            tessellates: true,
             swizzle,
-            geometry: None,
+            geometry: (stage == Stage::Geometry).then_some(GeometryPass {
+                fields,
+                limited: self.has(Stage::TessEvaluation),
+                params: Some("gsGiven()"),
+            }),
             subroutine: &|name| self.implementation(stage, name),
         })
     }
 
     /// Whether a text that writes no block has a second group all the same: for counters or images,
-    /// or for a block that ends where its buffer does.
+    /// or for a block that ends where its buffer does, or is too large to copy for each draw.
     fn stores(&self, text: &StageText) -> bool {
         !text.counters.is_empty() || !text.images.is_empty()
-            || text.storage.iter().any(|&k| self.linked.storage_blocks[k].open_stride() != 0)
+            || text.storage.iter().map(|&k| &self.linked.storage_blocks[k])
+                .any(|one| one.open_stride() != 0 || one.size > COPIED_BYTES)
     }
 }
+
+/// The most of a storage block that is copied among a draw's uniforms.
+const COPIED_BYTES: u32 = 16384;
 
 /// 64 KB, what every device binds, less the renderer's vec4s.
 const UNIFORM_WORDS: u32 = 16384 - 4 * 128;

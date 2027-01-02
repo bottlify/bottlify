@@ -191,7 +191,7 @@ const MAX_STDIO = 2048;
  *           [stringTypes]  kernel32's GetStringTypeW, for `__crtGetStringTypeW`.
  * @property {number} [processId]  What `_getpid` answers: GetCurrentProcessId's number.
  * @property {(code: number) => any} [exitProcess]
- * @property {(code: number) => void} [exit]
+ * @property {(code: number, caller?: any) => void} [exit]
  *           Records an exit for a call that has already left the bridge and
  *           cannot park: `exit` once its handlers have run.
  *           Ends the process; answers with what the calling thread must return,

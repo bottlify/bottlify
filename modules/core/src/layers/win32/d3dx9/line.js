@@ -553,7 +553,7 @@ export function createLines(host){
     const create = ([device, out])=>{
         if ((out >>> 0) !== 0)
         {
-            guest.set32s(out, [0]);
+            guest.setPtr(out, 0);
         }
         if ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.vtables)
         {
@@ -571,7 +571,7 @@ export function createLines(host){
             return E_OUTOFMEMORY;
         }
         byPointer.set(pointer, object);
-        guest.set32s(out, [pointer]);
+        guest.setPtr(out, pointer);
         return D3D_OK;
     };
 

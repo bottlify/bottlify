@@ -20,13 +20,14 @@ import { createHere } from './live/twin.fixture.mjs';
 import { rustFactory } from './live/root.mjs';
 import { sevenServices } from './live/seven.mjs';
 import { eightRoot } from './legacy.mjs';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 /** @param {any} [onScreen] */
 function devices(onScreen){
     const { gpu, services } = machine({});
     const options = { ...services, onScreen,
         gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }),
-        watchWrites: ()=>({ brought: ()=>0 }) };
+        watchWrites: ()=>({ sets: testSpanSets, brought: ()=>0 }) };
     /** @type {any} */
     const out = {};
     assert.equal(eightRoot(options, createHere).CreateDevice(PARAMETERS, out), 0);
@@ -264,7 +265,7 @@ test('a device the program never released ends with its root, whichever version 
             return made;
         };
         const options = { ...services, gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }),
-            watchWrites: ()=>({ brought: ()=>0 }) };
+            watchWrites: ()=>({ sets: testSpanSets, brought: ()=>0 }) };
         /** @type {() => void} */
         let close;
         if (version === 7)

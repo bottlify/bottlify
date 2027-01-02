@@ -49,12 +49,15 @@ pub struct Options<'a> {
     /// What a uniform block is named by, before its place in the program: an array of vec4u.
     pub blocks: &'a str,
     pub storage: Memory<'a>,
-    /// The bind group of the storage blocks in their buffers, the images and the counters.
-    pub group: usize,
+    /// Whether the storage blocks in their buffers, the images and the counters are a second bind
+    /// group, each block said to be only read where it is; else they are as JavaScript's.
+    pub apart: bool,
     /// The swizzle of the texture a sampler reads, of `rgba01`, where it has one.
     pub swizzle: &'a dyn Fn(usize) -> Option<[u8; 4]>,
     /// Of a geometry stage, its pass; else the entry point is the caller's.
     pub geometry: Option<GeometryPass<'a>>,
+    /// Of a tessellation stage, whether it is written as its pass runs it.
+    pub tessellates: bool,
     /// The key of the function a subroutine uniform names, where the program chose.
     pub subroutine: &'a dyn Fn(&str) -> Option<Rc<str>>,
 }
@@ -103,6 +106,7 @@ pub struct StageText {
     /// The uniform structure's members, in `code` already where it has any.
     pub plan: Option<Plan>,
     /// The entry point of a stage that is a pass.
+    /// A pass's own, or of an evaluation stage what its entry point does.
     pub entry: Option<String>,
     /// The globals' initializers, which the entry point runs before `main`.
     pub initial: Lines,
@@ -767,7 +771,13 @@ impl<'a> Writer<'a> {
     ) -> Written<StageText> {
         let p = self.p;
         let asked = self.options.geometry.as_ref();
-        let entry = asked.map(|asked| self.geometry_pass(asked, &initial));
+        let entry = match stage {
+            Stage::TessControl if self.options.tessellates => Some(self.control_pass(&initial)),
+            Stage::TessEvaluation if self.options.tessellates => {
+                Some(self.evaluation_run(&initial))
+            }
+            _ => asked.map(|asked| self.geometry_pass(asked, &initial)),
+        };
         let mut parts = self.memory()?;
         parts.append(&mut self.declarations);
         let plan = (!self.members.is_empty()).then(|| {

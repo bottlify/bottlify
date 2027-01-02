@@ -292,8 +292,10 @@ export function engineContractProblem(engineModule, url){
  *     diagnostics' `storeTrace`.
  * @property {number} [batchRegions]     Regions per wasm module. Default 32.
  * @property {number} [maxBatchRegions]  The most regions one batch takes when the queue is deep
- *     (a quarter of the queue past `batchRegions`), and with its regions' direct callees.
- *     Default 256.
+ *     (the whole queue for a translator, else a quarter of it past `batchRegions`), and with its
+ *     regions' direct callees. Default 256.
+ * @property {number} [gatherMs]         Milliseconds from a translator's batch of new code to the
+ *     next, for more code to come into it; a full one goes at once. 0: none waits. Default 16.
  * @property {number} [maxQueued]        Candidates kept waiting at most; past it the coldest,
  *     oldest is evicted (the interpreter notes it again should it get hot). Default 8192.
  * @property {number} [missThreshold]    Untranslated exits to one address before the engine
@@ -1104,10 +1106,12 @@ export function engineContractProblem(engineModule, url){
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
  * @property {() => number} [codeRoom]  The bytes of machine code the engine has room for.
- * @property {{ begin: (body: Uint8Array) => void, kept: () => Uint8Array | null,
+ * @property {{ begin: (body: Uint8Array) => boolean,
+ *     kept: (send: (body: Uint8Array, n: number) => boolean) => void,
  *     heard: (tell: () => void) => void, figures: () => Record<string, number> }} [knownCode]
- *     What the last run translated, to be translated in this one before it is asked for, and what
- *     the next one is to begin with, null where nothing came since (cork's `known-code.js`).
+ *     What the last run translated, piece after piece while one says that another follows, to be
+ *     translated in this one before it is asked for; and the pieces the next one is to begin with,
+ *     none where nothing came since (cork's `known-code.js`).
  * @property {(configure: (...pages: number[]) => void,
  *     tell?: (brief: Record<string, any>) => void) => void} [countInterpreted]  With
  *     `interpretedBy`, what the interpreter runs is counted by why it is not translated, and told
@@ -1146,6 +1150,11 @@ export function engineContractProblem(engineModule, url){
  * @property {(kindOf?: import('@bottlify/cellar').Frames['kindOf']) => EngineDiagnostics}
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
+ * @property {() => number} [newCodeBytes]  Bytes made for code that had none before, all told.
+ * @property {() => number[]} [enteredLately]  Each region the program entered lately: its
+ *     address and x87 top, one after the other.
+ * @property {(eip: number, top: number) => boolean | null} [warm]  Asks for a region ahead of
+ *     running it: true once it is here, false where it is not to be had, null till then.
  * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
  *     walk of what it holds, so it may be asked while the program plays.
  * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'

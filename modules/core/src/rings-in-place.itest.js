@@ -31,13 +31,15 @@ for (const api of ['d3d7', 'd3d8', 'd3d9', 'd3d11', 'gl'])
                     canvas: gpu.canvas, adapter: {} } });
             const runs = ()=>app.debug.tables().find((/** @type {any} */ one)=>
                 one.name === 'memory')?.metrics.pinnedRuns;
+            // The kernel keeps its tables of words for the process's life: no device's.
+            const rings = ()=>runs()?.by.rings;
             app.run().catch(()=>{});
             try
             {
                 /** @param {(held: number) => boolean} wanted @param {string} what */
                 const until = async(wanted, what)=>{
                     const deadline = performance.now() + 15_000;
-                    while (!wanted(runs()?.held ?? 0))
+                    while (!wanted(rings()?.held ?? 0))
                     {
                         assert.ok(performance.now() < deadline,
                             `${what}: ${JSON.stringify(runs())}`);
@@ -45,8 +47,10 @@ for (const api of ['d3d7', 'd3d8', 'd3d9', 'd3d11', 'gl'])
                     }
                 };
                 await until(held=>held > 0, 'read in place');
-                const { bytes, ...counts } = runs();
-                assert.deepEqual(counts, { held: 2, apart: 0, refused: 0 }, 'ring and block');
+                const { by, ...counts } = runs();
+                const { bytes } = by.rings;
+                assert.deepEqual({ held: by.rings.held, ...counts },
+                    { held: 2, apart: 0, refused: 0 }, 'ring and block');
                 assert.ok(bytes > 0x10000 && bytes < 1.2 * 2 ** 20, `${bytes} bytes held`);
                 await until(held=>held === 0, 'let go of with the device');
             }

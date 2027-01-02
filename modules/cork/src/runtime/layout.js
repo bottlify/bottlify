@@ -1074,6 +1074,10 @@ export const usedSlot = eip=>Math.imul(eip | 0, HASH_FACTOR) >>> USED_SHIFT;
 export const executorBytes = layout=>PAGE
     + Math.ceil((tablesSize(layout) - Tables.OWN) / PAGE) * PAGE;
 
+/** The bytes of them that are its tables: what a second code block's take once more.
+ * @param {{ hashShift?: number }} layout */
+export const executorTablesBytes = layout=>executorBytes(layout) - PAGE;
+
 /**
  * Where the first executor's state page lies, which `executorLayout` and
  * `sharedLayout` take every state field's place in a page from.
@@ -1120,9 +1124,11 @@ export function blockFields(layout){
  *     executor's (`ownLayout`)
  * @param {number} base
  * @param {number} [index]  which executor: 1 for the first past the process's own
+ * @param {number} [tablesAt]  where its own tables begin, past its state page unless told: a
+ *     second code block's have a place of their own
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
-export function executorLayout(layout, base, index = 1){
+export function executorLayout(layout, base, index = 1, tablesAt = base + PAGE){
     // In a run's memory it lies anywhere the first's do not.
     if (base % PAGE !== 0 || base + PAGE < Tables.OWN || (base < layout.tables + tablesSize(layout)
         && base + executorBytes(layout) > Math.min(statePageOf(layout), layout.tables)))
@@ -1141,7 +1147,7 @@ export function executorLayout(layout, base, index = 1){
     }
     // Only its own tables lie past its page: every offset is from where the process's
     // would begin before them, which are the first executor's, named below.
-    fields.tables = base + PAGE - Tables.OWN;
+    fields.tables = tablesAt - Tables.OWN;
     if (layout.processors !== undefined)
     {
         if (!(index >= 1 && index < layout.processors))

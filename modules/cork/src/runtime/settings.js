@@ -484,6 +484,9 @@ export const SETTINGS = {
     batchRegions: { kind: 'test', value: 32, doc: 'Regions per wasm module.' },
     maxBatchRegions: { kind: 'test', value: 256,
         doc: 'The most regions a deep queue\'s batch takes.' },
+    gatherMs: { kind: 'test', value: 16,
+        doc: 'Milliseconds from a translator\'s batch of new code to the next, for more to come'
+            + ' into it; a full one goes at once (0, or no `holdMs`: none waits).' },
     // The engine thread's time the translator's work may take at a stretch
     // (and `HOLD_SHARE` of its time over a while, `forming.js`), where a worker
     // is wanted: a batch goes on forming in the calls after, the store's hits
@@ -603,8 +606,8 @@ export const SETTINGS = {
     checkedAfter: { kind: 'test', value: 4,
         doc: 'Failed x87 shape tests before a region is formed again without one.' },
     hashSlots: { kind: 'test', value: undefined, shown: '2^20',
-        doc: 'Slots of the entry hash (12 bytes each); the core gives a bottle under 1 GiB'
-            + ' fewer, 2^18 at the least (`entrySlotsOf`).' },
+        doc: 'Slots of the entry hash (12 bytes each); the core gives a process 2^19 in'
+            + ' a bottle of 1 GiB and more, 2^18 in a smaller one (`entrySlotsOf`).' },
     yieldChunk: { kind: 'test', value: undefined, shown: '2^24',
         doc: '`createMachine` alone (cork\'s machine for its tests): the instructions translated'
             + ' code runs at a time.' },

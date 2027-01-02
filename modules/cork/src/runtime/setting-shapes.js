@@ -50,6 +50,7 @@ const SHAPE = {
     traceStore: 'boolean',
     batchRegions: 'number',
     maxBatchRegions: 'number',
+    gatherMs: 'number',
     maxQueued: 'number',
     missThreshold: 'number',
     leaveOut: 'array',

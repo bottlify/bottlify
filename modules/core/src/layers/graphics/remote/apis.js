@@ -40,8 +40,7 @@ export const PLAYED_APIS = Object.freeze({
     opengl: ()=>import('./plays-opengl.js'),
 });
 
-/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'direct3d10-census' | 'opengl'
- *     | 'glsl'} RustAsked  `graphics.rust` */
+/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'direct3d10-census' | 'opengl'} RustAsked  `graphics.rust` */
 
 /** Direct3D 10 and 11 drawn by their core whole, and not their shaders alone. */
 const WHOLE = 'd3d10-whole';
@@ -82,17 +81,15 @@ export const DIRECT3D = new Set(['d3d7', 'd3d8', 'd3d9']);
 /**
  * Whether a process draws an API in Rust, of either width of pointer. Direct3D 7 to 9 always are,
  * but where a test says `false`. A run that says nothing draws all else there is so but
- * Direct3D 10 and 11, still being brought up, and OpenGL for a program that asked for GLSL before
- * it drew; `'glsl'` is the same, but Rust draws OpenGL unless a
- * program linked by then has what it leaves undrawn (roadmap/opengl-rust-default.md).
+ * Direct3D 10 and 11, still being brought up, and OpenGL where a GLSL program linked before the
+ * first draw has what Rust leaves undrawn (`opengl/left-by-rust.js`).
  *
  * @param {RustAsked | undefined} asked  `graphics.rust`
  * @param {string} api @param {GlslSeen} [glsl]
  */
-export const drawnInRust = (asked, api, { shaders, left } = NO_GLSL)=>
+export const drawnInRust = (asked, api, { left } = NO_GLSL)=>
     (DIRECT3D.has(api) ? !SCRIPTED || asked !== false : Object.hasOwn(RUST_APIS, api)
-    && (asked === undefined || asked === 'glsl' ? api !== 'd3d10' && (api !== 'opengl'
-        || (asked === 'glsl' ? left === null : !shaders))
+    && (asked === undefined ? api !== 'd3d10' && (api !== 'opengl' || left === null)
         : asked === true || (asked !== false && ASKED[asked]?.includes(api) === true)));
 
 /**
@@ -100,7 +97,7 @@ export const drawnInRust = (asked, api, { shaders, left } = NO_GLSL)=>
  *
  * @param {RustAsked | undefined} asked @param {GlslSeen} glsl @returns {string}
  */
-export const whyDrawn = (asked, { shaders, left })=>(!shaders && left === null ? ''
-    : asked === undefined ? ', as it asked for GLSL' : asked !== 'glsl' ? ''
+export const whyDrawn = (asked, { shaders, left })=>(
+    asked !== undefined || (!shaders && left === null) ? ''
         : left === null ? ', as no program it linked before it drew has what Rust leaves'
             : `, as a program it linked has ${left}`);

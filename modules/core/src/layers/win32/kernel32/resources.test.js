@@ -17,7 +17,7 @@ const RT_STRING = 6;
 /** The names at these addresses, in either width; nothing is at the unmapped one. */
 const NAMES = new Map([[0x19000, 'MYNAME'], [0x19100, '#101'], [0x1a000, 'TestDll'],
     [0x1b000, 'TESTDLL'], [0x1c000, '#101'], [0x2a000, 'OTHER'],
-    [2 ** 32 + RT_STRING, 'TESTDLL'], [2 ** 32 + 1, 'OTHER']]);
+    [0x2b000, 'LONG'.repeat(50)], [2 ** 32 + RT_STRING, 'TESTDLL'], [2 ** 32 + 1, 'OTHER']]);
 const UNMAPPED = 0x5dee7f10;
 
 /**
@@ -210,6 +210,12 @@ test('FindResourceW takes the name before the type and reads both as wide string
     assert.equal(fns.SizeofResource.handler([0, found]), 16);
     assert.equal(argBytesOf(fns.FindResourceW), 12);
     assert.notEqual(fns.FindResourceW.handler([0, 101, RT_BITMAP]), 0, 'and integers as integers');
+});
+
+test('a wide name is read by its characters: one of two hundred is whole', ()=>{
+    const { fns, asked } = setup();
+    fns.FindResourceW.handler([0, 0x2b000, RT_BITMAP]);
+    assert.equal(asked.at(-1).name, 'LONG'.repeat(50));
 });
 
 test('FindResourceExW takes the type first and the language after the name', ()=>{

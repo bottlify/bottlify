@@ -400,15 +400,17 @@ impl<'a> Writer<'a> {
     /// The declarations of what the stage writes: storage blocks, images, counters.
     pub fn memory(&self) -> Written<Lines> {
         let mut lines = Vec::new();
-        let group = self.options.group;
+        let group = self.options.apart as usize;
         let Memory::Bound(first) = self.options.storage else { return self.images(lines) };
         let mut storage = self.used.storage.clone();
         storage.sort_unstable();
         for index in storage {
             let atomic = self.atomic_blocks.contains(self.storage_name(index));
             let word = if atomic { "atomic<u32>" } else { "u32" };
+            let read = self.options.apart && !self.used.written.contains(&index);
+            let way = if read { "read" } else { "read_write" };
             lines.push(format!(
-                "@group({group}) @binding({}) var<storage, read_write> gss{index}: array<{word}>;",
+                "@group({group}) @binding({}) var<storage, {way}> gss{index}: array<{word}>;",
                 first + index
             ));
         }
@@ -417,7 +419,7 @@ impl<'a> Writer<'a> {
 
     /// The declarations of the images and the counters after those of the blocks.
     fn images(&self, mut lines: Lines) -> Written<Lines> {
-        let group = self.options.group;
+        let group = self.options.apart as usize;
         let mut images = self.used.images.clone();
         images.sort_unstable_by_key(|one| one.image);
         for used in images {

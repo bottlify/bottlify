@@ -18,8 +18,8 @@ import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { D3D11_RESOURCE_MISC, DXGI_FORMAT, S_OK } from '../d3d10/constants.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    assemble, colouredPixelShader, colouredVertexShader, dclOutput, dclUavTyped, l, mov, o,
-    passThroughVertexShader, ret, storeUavTyped, u,
+    assemble, colouredPixelShader, colouredVertexShader, dclInput, dclOutputSiv, dclUavTyped, l,
+    mov, o, passThroughVertexShader, ret, solidPixelShader, storeUavTyped, u, v,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { rustCensus } from './rust-shaders.fixture.js';
@@ -54,9 +54,9 @@ async function played(live){
         side.view(number, { of: CAST, whole: cast, desc: { Format, ViewDimension: 6 } });
     }
     side.buffer(STREAM, new Uint8Array(96), 1);
-    side.buffer(OTHER, new Uint8Array(96), 1);
+    side.buffer(OTHER, new Uint8Array(96), 4);
     side.copy(OTHER, 0, [0, 0, 0], STREAM, 0,
-        { left: 2, top: 0, front: 0, right: 6, bottom: 1, back: 1 });
+        { left: 0, top: 0, front: 0, right: 16, bottom: 1, back: 1 });
     side.texture(IMAGE, 'image', colour);
     side.target(COLOUR, { of: IMAGE, depth: false, desc: null, whole: colour });
     side.shader(VERTEX, colouredVertexShader(), false);
@@ -75,7 +75,7 @@ test('each thing the core has not is said once with its numbers, and the next is
     assert.deepEqual(told.map(one=>one.replace('the core has not, frame 0: ', '')), [
         'a view as DXGI format 42 of a texture of DXGI format 39 kept in r32float, bound as 0x28, '
             + 'samples 4; 16x16x1, levels 1',
-        'a copy between buffers that begins or ends inside a word; 4 bytes at 2 of 96 to 0 of 96',
+        'constants copied from what only the GPU has; 16 bytes at 0 of 96 to 0 of 96',
     ]);
     assert.deepEqual(counted.said.filter(one=>!told.includes(one)), own.said);
     const asked = (/** @type {typeof own} */ { gpu })=>gpu.calls.map((/** @type {any} */ { op })=>op);
@@ -95,12 +95,14 @@ test('what else a draw asks for is said beside what it is refused for first', as
     const counts = made('CreateBuffer', { ByteWidth: 16, Usage: 0, BindFlags: 1, CPUAccessFlags: 0,
         MiscFlags: 0, MiscFlags11: D3D11_RESOURCE_MISC.DRAWINDIRECT_ARGS },
     [{ pSysMem: new Uint8Array(Uint32Array.of(3, 1, 0, 0).buffer) }]);
-    context.VSSetShader(made('CreateVertexShader', passThroughVertexShader()));
-    context.PSSetShader(made('CreatePixelShader', assemble({ kind: SHADER_KIND.PIXEL, major: 5,
-        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+    const position = { name: 'POSITION', register: 0 };
+    context.VSSetShader(made('CreateVertexShader', assemble({ kind: SHADER_KIND.VERTEX, major: 5,
+        inputs: [position], outputs: [{ ...position, name: 'SV_POSITION',
+            systemValue: SYSTEM_VALUE.POSITION }],
         instructions: [dclUavTyped(1, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
-            dclOutput(o(0)), storeUavTyped(u(1), l(0, 0, 0, 0), l(0, 0, 0, 0)),
-            mov(o(0), l(0, 0, 0, 0)), ret()] })));
+            dclInput(v(0)), dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
+            storeUavTyped(u(1), l(0, 0, 0, 0), l(0, 0, 0, 0)), mov(o(0), v(0)), ret()] })));
+    context.PSSetShader(made('CreatePixelShader', solidPixelShader([1, 0, 0, 1])));
     context.IASetInputLayout(made('CreateInputLayout', ELEMENTS, passThroughVertexShader()));
     // Patches, with no stage that takes them.
     context.IASetPrimitiveTopology(35);
@@ -113,5 +115,5 @@ test('what else a draw asks for is said beside what it is refused for first', as
     const told = said.filter(one=>one.startsWith('the core has not')).map(one=>one.replace(
         'the core has not, frame 0: ', ''));
     assert.deepEqual(told.filter(one=>!one.startsWith('lost')), ['a draw whose counts a buffer has',
-        'a draw through the tessellator', 'a shader that writes through views']);
+        'a draw through the tessellator', 'a vertex shader that writes through views']);
 });

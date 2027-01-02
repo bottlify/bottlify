@@ -844,7 +844,7 @@ test('one executor more is asked for by need, once it has lasted, or at once by 
     /** @returns {number[]} */
     const all = ()=>asked;
     const withNeed = (/** @type {any} */ cpu)=>({ ...cpu, processors: ()=>3,
-        executorsByNeed: ()=>true, wantExecutor: (/** @type {number} */ index)=>{
+        executorsByNeed: ()=>true, canOpen: ()=>true, wantExecutor: (/** @type {number} */ index)=>{
             asked.push(index);
             return true;
         } });
@@ -1210,6 +1210,7 @@ test('a thread a timed wait wakes, pinned to an executor still opening, is waite
     // thread ended without the process exiting".
     const opening = new Set();
     const cpu = { ...fakeCpu(), executors: ()=>[], processors: ()=>2,
+        canOpen: (/** @type {number} */ index)=>index === 1,
         /** @param {number} index */
         wantExecutor: index=>{
             opening.add(index);
@@ -2812,6 +2813,40 @@ test('a turn with nothing to run here leaves at once while a host call is still 
     assert.deepEqual(waits, [4], 'and took no wait of its own');
 });
 
+test('a ready thread bound to an executor that is busy is waited for at the bell, not in rounds'
+    + ' of asking', ()=>{
+    const { cpu, waits } = twoExecutors();
+    const [remote] = /** @type {any[]} */ (cpu.executors());
+    const bell = cpu.executorBell();
+    const wait = bell.wait;
+    let rung = 0;
+    bell.rung = ()=>rung;
+    // The other one ends its slice while this one waits at the bell for the third time.
+    bell.wait = (/** @type {number} */ seen, /** @type {number} */ ms)=>{
+        rung += waits.length === 2 ? 1 : 0;
+        return wait(seen, ms);
+    };
+    let looks = 0;
+    remote.step = ()=>{
+        assert.ok(++looks < 50, 'it asks and asks');
+        return rung === 0 ? null : { instructions: 100, fault: null };
+    };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+    assert.equal(sched.runOnce().ran, main);
+    assert.equal(sched.processorOf(worker), 1);
+    sched.block(main, 'the worker');
+    const bound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'bound' });
+    bound.affinityMask = 2;
+    for (let turns = 0; waits.length < 3; turns++)
+    {
+        assert.ok(turns < 10);
+        sched.runOnce();
+    }
+    assert.equal(waits.length, 3, 'one wait a look');
+});
+
 test('a thread ended by another executor\'s, as its own call begins here, makes no call, and what'
     + ' it was given is its own until its slice ends', ()=>{
     const { cpu } = twoExecutors();
@@ -3373,7 +3408,7 @@ test('an executor is opened for a ready thread that may run on it, and for no ot
         const wanted = new Set();
         let now = 0;
         const sched = scheduled({ cpu: { ...cpu, executors: ()=>(open ? [remote] : []),
-            processors: ()=>4,
+            processors: ()=>4, canOpen: ()=>true,
             wantExecutor: (/** @type {number} */ index)=>{
                 wanted.add(index);
                 return true;

@@ -15,7 +15,7 @@ import { PLAYED_APIS, RUST_APIS, drawnInRust, whyDrawn } from './apis.js';
 import { placedHere } from './at-once.js';
 import { recordedOpengl } from './opengl.js';
 
-/** What plays a context's calls: in Rust, or in JavaScript for a program that asked for GLSL. */
+/** What plays a context's calls: in Rust, or in JavaScript where a program has what Rust leaves. */
 const players = createParts('OpenGL on the program\'s thread',
     { rust: RUST_APIS.opengl, script: PLAYED_APIS.opengl });
 

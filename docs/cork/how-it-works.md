@@ -109,9 +109,12 @@ running region all the time - its blocks, labels and pages - lies in
 [one run of words](../../modules/cork/src/runtime/region-facts.js) from publication until the region
 is taken out.
 
-A process of several executors has one 4 GiB block of code, and the record its executors share
-([`shared-code.js`](../../modules/cork/src/runtime/shared-code.js)) is of that block's pages; the
-second runtime for a block below 4 GiB beside an image above it exists with one executor alone.
+A process's code lies in one 4 GiB block, or in two: a 64-bit image that may not be moved from past
+4 GiB has the block it lies in, and the one below 4 GiB, where the libraries that can be moved and
+what a program makes as it runs lie, has a runtime of its own on every executor. The record the
+executors share ([`shared-code.js`](../../modules/cork/src/runtime/shared-code.js)) is of one block's
+pages, so there is one for each. Code in neither is interpreted for good: the report says how much
+ran, and the journal once it is a million instructions.
 
 Each executor's entry hash maps a block address and x87 top to a function table cell
 and a label in that function. Addresses 0 and 0xffffffff mark empty and removed slots,

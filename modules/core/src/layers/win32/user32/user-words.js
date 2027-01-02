@@ -53,18 +53,11 @@ export const cursorWord = (/** @type {number} */ x, /** @type {number} */ y)=>(
     Math.abs(x) <= 0x7fff && Math.abs(y) <= 0x7fff
         ? (x & 0xffff | y << 16) >>> 0 : CURSOR_UNKNOWN);
 
-/**
- * The calls answered from a word unless a run says otherwise: a thread of another executor waits
- * for the engine at each one that is not. An empty queue's PeekMessage is asked for by name.
- */
-const GIVEN = Object.freeze(['GetCursorPos', 'ShowCursor', 'GetForegroundWindow', 'GetWindowRect',
-    'GetClientRect', 'ClientToScreen', 'ScreenToClient', 'GetFocus', 'GetActiveWindow',
-    ...Object.keys(RECTS)]);
-
 /** @typedef {(bytes: number, faults?: import('../kernel32/code-arena.js').Faults) => number}
  *     CodeBytes */
 /**
- * `userWords`: every word, none, or the names of the calls answered by one; `GIVEN` unless said.
+ * `userWords`: every word, none, or the names of the calls answered by one; every one unless said,
+ * as a thread of another executor waits for the engine at each that is not.
  * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
  *     userWords?: boolean | string[], timeStampMhz?: number, allocate?: Bytes,
  *     allocateCode?: CodeBytes,
@@ -81,7 +74,7 @@ const GIVEN = Object.freeze(['GetCursorPos', 'ShowCursor', 'GetForegroundWindow'
  */
 export function createUserWords(host, mirrorForeground){
     const { guest, allocate, allocateCode, compareExchangeU32 } = host;
-    const { userWords: wanted = GIVEN } = host;
+    const { userWords: wanted = true } = host;
     const usable = wanted !== false && allocate !== undefined
         && allocateCode !== undefined && compareExchangeU32 !== undefined;
     const queueTold = usable && (wanted === true || wanted.includes('PeekMessage'));
@@ -229,10 +222,10 @@ export function createUserWords(host, mirrorForeground){
             {
                 return;
             }
-            // The moment first: the thread reads it only past the other word. Rounded up, or the
-            // last looks before it would all be the host's.
+            // The moment first: the thread reads it only past the other word. Rounded down: a look
+            // just past it, called too early, left the timer to the look after the next sleep.
             until !== Infinity && guest.set32(teb + clientInfo + 4,
-                Math.ceil(until / perUnit) % 2 ** 32);
+                Math.floor(until / perUnit) % 2 ** 32);
             guest.set32(teb + clientInfo, until === Infinity ? QUEUE_WORD.EMPTY
                 : QUEUE_WORD.UNTIL);
             resting.set(id, teb);

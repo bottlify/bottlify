@@ -4,9 +4,9 @@
  * See LICENSE for details
  */
 
-import { after } from '../common/after.js';
 import { struct } from '../../../system/layout.js';
 import { BITMAPINFOHEADER_LAYOUT } from '../gdi32/structs.js';
+import { afterWait, asCaller } from '../after-wait.js';
 
 /**
  * What BeginBufferedPaint hands CreateDIBSection: its header, a mono table's
@@ -103,6 +103,8 @@ const GA_PARENT = 1;
  * @typedef {{ handler: (args: number[]) => any }} Export
  *
  * @typedef {Object} ThemeHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(code: number) => void} [setLastError]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} [allocate]
@@ -135,6 +137,7 @@ const rectAt = (guest, at)=>[guest.i32(at), guest.i32(at + 4), guest.i32(at + 8)
  * @param {ThemeHost} host
  */
 export function createThemeFunctions(host){
+    const after = afterWait(host);
     const { guest } = host;
     /**
      * What a process has said visual styles may touch. The answer is kept
@@ -306,7 +309,8 @@ export function createThemeFunctions(host){
         }
         // A parent the program answers for answers later; the DC is put back
         // either way, a fault in its procedure included.
-        return Promise.resolve(painted).finally(restore).then(()=>S_OK);
+        const as = asCaller(host);
+        return Promise.resolve(painted).finally(()=>as(restore)).then(()=>S_OK);
     };
 
     const xp = {
@@ -679,6 +683,7 @@ export function createThemeFunctions(host){
  * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>}
  */
 function win7Functions(host, gdi32, isWindow){
+    const after = afterWait(host);
     /**
      * @typedef {{ target: number, rect: number[], dc: number, bitmap: number, previous: number,
      *     bits: number, format: number, blend: number }} PaintBuffer

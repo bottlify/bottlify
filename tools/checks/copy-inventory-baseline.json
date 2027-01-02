@@ -167,8 +167,8 @@
   "src/layers/graphics/d3d10/device.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 1,
-   "guest -> host (readMemory)": 5,
-   "guest read use": 5
+   "guest -> host (readMemory)": 4,
+   "guest read use": 4
   },
   "src/layers/graphics/d3d10/effect-expression.js": {
    "block into block (.set)": 1
@@ -588,6 +588,9 @@
    "block into block (.set)": 6,
    "host -> guest (writeMemory)": 7
   },
+  "src/layers/kernel/internal/time.js": {
+   "block copied (.slice)": 1
+  },
   "src/layers/loader/internal/hooks.js": {
    "block into a JS array (Array.from)": 1
   },
@@ -764,11 +767,6 @@
    "block into block (.set)": 1
   },
   "src/layers/win32/cfgmgr32/functions.js": {
-   "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 1
-  },
-  "src/layers/win32/comctl32/comboex.js": {
-   "block into a JS array ([...])": 1,
    "guest -> host, string": 1,
    "host -> guest (writeMemory)": 1
   },
@@ -1928,7 +1926,7 @@
    "guest -> host (readMemory)": 4,
    "guest -> host, string": 1,
    "guest read use": 4,
-   "host -> guest (writeMemory)": 22
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/setupapi/properties.js": {
    "block copied (.slice)": 1

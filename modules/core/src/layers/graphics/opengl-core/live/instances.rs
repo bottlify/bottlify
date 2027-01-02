@@ -97,7 +97,7 @@ unsafe fn draw_instances(
     if primitive > PATCHES || (indexed && index_size(ty) == 0) {
         return fail(s, 0x500);
     }
-    if s[immediate::ACTIVE] != 0 || primitive == PATCHES || !buffer::feedback_accepts(s, primitive) {
+    if s[immediate::ACTIVE] != 0 || !takes(s, primitive) {
         return fail(s, 0x502);
     }
     if !framebuffer::ready(s)
@@ -333,7 +333,7 @@ pub unsafe fn restart(
         let rings = polygon::needed(s, mode);
         let expand = !rings && !native_order(s, mode);
         let extra = if expand {
-            let Some(v) = immediate::expanded(mode, n) else {
+            let Some(v) = glsl::spread(s, mode, n) else {
                 return Some(false);
             };
             v

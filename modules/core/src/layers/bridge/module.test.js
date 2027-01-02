@@ -101,6 +101,7 @@ async function bridge(record = 0){
             holdThread: ()=>{},
             noteHostTime: ()=>{},
             parkThread: ()=>{},
+            onThreadEnd: ()=>{},
             /** @param {any} which @param {any} where */
             scheduleResume: (which, where)=>resumed.push({ thread: which.name, ...where }),
         },

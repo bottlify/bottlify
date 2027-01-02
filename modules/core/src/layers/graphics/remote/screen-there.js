@@ -67,7 +67,7 @@ export async function giveCanvas(worker, link, canvas, clock, on){
         return false;
     }
     link.lost = null;
-    link.handlers.screen = { ...on, taken(){}, lost(){}, unshown: on.failed, gone(){
+    link.handlers.screen = { ...on, taken(){}, lost(){}, given(){}, unshown: on.failed, gone(){
         link.lost ??= 0;
     } };
     if (canvas)
@@ -151,6 +151,13 @@ export async function displayThere(run, worker, there, source, windows, count, h
             waiting.delete(next[0]);
             sendBitmap(next[1]);
         }
+    };
+    /** What the canvas was given there, as it said last: of the frames presented those shown,
+     * those put there by the frame's own commands, those a newer one came before; and the longest
+     * it stood with one to show, how many times over two refreshes, and how long a refresh is. */
+    let given = { shown: 0, within: 0, unseen: 0, stoodMs: 0, stoodLong: 0, refreshMs: 0 };
+    screen.given = (/** @type {typeof given} */ said)=>{
+        given = said;
     };
     /** The frames lost on the graphics thread, as it counts them. */
     let lostThere = 0;
@@ -240,7 +247,7 @@ export async function displayThere(run, worker, there, source, windows, count, h
                 notRecorded: 'the frames are shown on the graphics thread' }),
             shown: ()=>({ count: count(), by: {} }),
             figures: ()=>({ shown: count(), unseen, lost: lostThere + (there.lost ?? 0),
-                composes: true, on: 'graphics worker' }),
+                composes: true, on: 'graphics worker', canvas: given }),
             dispose(){},
         },
     };

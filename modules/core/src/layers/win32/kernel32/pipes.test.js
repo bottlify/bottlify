@@ -164,6 +164,19 @@ function processOn(table, id = 1, extra = {}, bytes = new Uint8Array(0x10000)){
         setLastError: code=>lastError.set(current, code),
         setLastErrorFor: (thread, code)=>lastError.set(thread, code),
         currentThread: ()=>current,
+        callerThread: ()=>current,
+        answering: (thread, work)=>{
+            const running = current;
+            current = thread;
+            try
+            {
+                return work();
+            }
+            finally
+            {
+                current = running;
+            }
+        },
         park: ()=>'parked',
         table,
         processId: id,
@@ -1201,6 +1214,20 @@ test('CallNamedPipe waits for a busy pipe until an instance listens, or its time
         assert.equal(p.write(server, 'a'), 1);
         assert.equal(await listens, 1);
         assert.equal(p.blocked.length, 0, 'never parked');
+    });
+
+test('CallNamedPipe waits and transacts as its caller, whoever runs once its steps have waited',
+    async()=>{
+        const { p } = calling();
+        p.server(PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE);
+        p.client();
+        const late = p.fns.CallNamedPipeA.handler([NAME_AT, BUFFER, 1, BUFFER + 8, 4, COUNT, 50]);
+        p.as('p1:other');
+        await turn();
+        /** @type {any} */ (p.timers.at(-1)).fired();
+        assert.equal(await late, 0);
+        assert.deepEqual([p.errorOf('p1:main'), p.errorOf('p1:other')],
+            [ERROR_SEM_TIMEOUT, undefined], 'its caller is told why, and nobody else');
     });
 
 test('a CallNamedPipe step that fails ends it with that step\'s error, the end closed',

@@ -1070,7 +1070,7 @@ test('a worker that leaves a run lets all of it go and keeps the canvas for the 
         const served = serveGraphics(scope, { hold: roomyHold, run: linking.run, keptCanvas,
             handlers: linking.handlers, gpu: { requestAdapter: async()=>({ features: new Set(),
                 info: {}, requestDevice: async()=>gpu.device }) } });
-        linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
+        linking.bridge.handlers.screen = { shown(){}, given(){}, failed: assert.fail };
         await linking.handlers.graphics.open({});
         if (!keptCanvas)
         {
@@ -1109,7 +1109,7 @@ for (const [driven, rust] of [[false, false], [true, false], [false, true], [tru
         const gpu = createFakeDevice();
         Object.assign(gpu.device, { queue: gpu.queue });
         const linking = linked();
-        linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
+        linking.bridge.handlers.screen = { shown(){}, given(){}, failed: assert.fail };
         const scope = /** @type {any} */ ({ postMessage(){} });
         const served = serveGraphics(scope, { hold: freshSpace('drawn-over').hold,
             run: linking.run, keptCanvas: canvas, handlers: linking.handlers,
@@ -1226,7 +1226,7 @@ const losable = ()=>{
 async function runWithLoss(canvas, pageGoes = false){
     const scope = Object.assign(new EventTarget(), { postMessage(){} });
     const linking = linked();
-    linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
+    linking.bridge.handlers.screen = { shown(){}, given(){}, failed: assert.fail };
     /** @type {ReturnType<typeof losable>['said'][]} */
     const devices = [];
     const gpu = { requestAdapter: async()=>({ features: new Set(), info: {},

@@ -3,7 +3,7 @@
 Status: decided, 2027-01-01. The owner has graphics go to Rust without waiting for more comparisons:
 what is wanted of it is no garbage, and modules of wasm that talk to each other, not a race with
 JavaScript. Since 2027-01-02 Direct3D 7 to 9 have no other renderer: the one in JavaScript is in no
-package, and stays in the tree as what the gates hold the Rust to (decisions.md A385). The
+package, and stays in the tree as what the gates hold the Rust to (decisions.md A387). The
 table stays as it stood, with its empty cells; the pairs are no more asked for. The measure from here
 is the graphics thread's garbage, KB a frame, and its aim is none.
 

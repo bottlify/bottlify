@@ -27,7 +27,6 @@
  * a program's own mistake is still reported as its own.
  */
 
-import { after } from '../common/after.js';
 import { createRefusals } from '../common/refusal.js';
 import { signed } from '../../../system/signature.js';
 import { createFileDialog } from './file-dialog.js';
@@ -39,6 +38,7 @@ import {
 } from './structs.js';
 
 /** @typedef {import('../../../system/layout.js').Table} Table */
+import { afterWait } from '../after-wait.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -51,7 +51,8 @@ const WHOLE_NAME = 32767;
  * `isWindow`: whether a handle is a window's, as an owner's has to be; absent, any is taken.
  * `dialogs`: what a dialog is shown with, `items` the shell's side of the item dialogs.
  *
- * @typedef {{ guest: import('../common/guest.js').Guest, isWindow?: (hwnd: number) => boolean,
+ * @typedef {Parameters<typeof afterWait>[0] & { guest: import('../common/guest.js').Guest,
+ *     isWindow?: (hwnd: number) => boolean,
  *     divergence?: (api: string, detail: string) => void, unattended?: boolean,
  *     dialogs?: import('./file-dialog.js').FileDialogHost, items?: ShellSide }} CommonDialogHost
  */
@@ -103,6 +104,7 @@ const fileTitle = path=>{
  * @param {CommonDialogHost} host
  */
 export function createCommonDialogFunctions(host){
+    const after = afterWait(host);
     const { guest } = host;
     const [COLOR, FONT, FIND, PAGE_SETUP, PRINT_EX] = [CHOOSECOLOR, CHOOSEFONT, FINDREPLACE,
         PAGESETUPDLG, PRINTDLGEX].map(layout=>layout.at(guest.pointerSize));

@@ -1,6 +1,6 @@
 {
  "d3d9-core": 7521,
- "d3d10-core": 1185,
+ "d3d10-core": 1243,
  "gpu-core": 438,
- "opengl-core": 4049
+ "opengl-core": 4015
 }

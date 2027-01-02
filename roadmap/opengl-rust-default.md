@@ -1,6 +1,7 @@
 # OpenGL in Rust as the default, and JavaScript's out of the package
 
-Status: plan; of its steps the default has moved for programs without GLSL (decisions.md A376). 2026-12-31, of the tree at 952473da66. Sizes and counts are measured (source
+Status: plan; of its steps the default has moved for every program but those with what
+`opengl/left-by-rust.js` lists (decisions.md A376). 2027-01-02, of the tree at 952473da66. Sizes and counts are measured (source
 bytes with comments, static imports); an order of work is a judgement, and no time is promised.
 
 ## Where it stands
@@ -20,16 +21,24 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
 - **Nor are vertex, fragment and compute shaders, since step 1.** Every GLSL source of our tests is
   taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
   (`opengl-core/shader-language`, its gate); before, Rust compiled 60 of 134. What it draws is the
-  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 562 programs alike and
-  none not). What is left, each a loss that says so: geometry and tessellation shaders, a storage
-  block read by a vertex shader, an image of one dimension.
+  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 649 programs alike and
+  none not). What is left, each a loss that says so: a
+  geometry or a tessellation shader that is captured, or with no fragment shader, a geometry shader
+  that chooses a layer or a viewport, an image of one dimension. A storage block in a vertex shader links in neither: `GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS`
+  is 0, as GL lets it be.
 - A fragment shader's storage blocks, atomic counters and images are a pipeline's second group, and
   such a draw has a pass of its own (`glsl_kept.rs`). What WebGPU refuses a whole frame for is not
   bound, a loss: one part of a buffer or an image through two bindings, an image the same draw
   samples or draws into. A texture is made one a shader may store into by the first draw that does.
+- A draw through a geometry shader has four compute passes before it (`glsl_geometry.rs`): the vertex
+  shader, the geometry shader, the sums of what it made, the lists of its primitives. The last two are
+  of no language (`shader-core/passes.rs`), for Direct3D 10's core to take too.
+- Patches go through the tessellator's three passes (`shader-core/tessellator.rs`), with the control
+  shader before and the evaluation shader as the draw's vertex stage (`glsl_tessellation.rs`). How much
+  it makes is read back; patches past the room there was are a loss, and the next draw has more.
 - A dispatch is a pipeline among the draws', with their textures, uniforms and second group, in a pass
   of its own (`glsl_compute.rs`).
-- The module grew from 761 to 1418 KB. A program of two short shaders compiles
+- The module grew from 761 to 1525 KB. A program of two short shaders compiles
   and links in 0.17 ms, one of skinning and four lights in 0.41; the JavaScript takes 0.23 and 0.60
   (medians of 299, three runs, Node 24, this cloud's machine).
 
@@ -62,7 +71,8 @@ report's `gpuWork` line counts them: a game run once in Rust says what it wants 
 2. **No worker, the same renderer.** The direct way of `bridge.mjs` as the product's. *Gate:* the
    player gate on `'pixels'` and without a worker.
 3. **The engine's thread asks Rust.** One core twice: with a device where it draws, without where
-   it answers. *Gate:* `gl-ring-contract.itest.js` over it, both widths.
+   it answers. *Gate:* `gl-threads-contract.itest.js` over it. Written out, with what a second core
+   in Rust (`opengl/context-rust`) is for it, in [opengl-one-core.md](opengl-one-core.md).
 4. **The default moves**, after step 2, when on each of the owner's OpenGL games and the stands'
    Doom 3 and Warcraft 3 Rust is no worse in frames, the 99th percentile, passes, the tab's memory
    and garbage a frame, three runs each. JavaScript stays one release behind an option.

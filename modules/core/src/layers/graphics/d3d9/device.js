@@ -662,8 +662,7 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  * @property {import('../../../system/port.js').Port} [guest]
  *     The program's memory. Required alongside a backend: the bytes a draw
  *     reads are the guest's; a fill or a copy between surfaces writes there.
- * @property {(address: number, length: number) => ({ take: (address: number, length: number)
- *     => number[] } | null)} [watchWrites]
+ * @property {(address: number, length: number) => (import('../webgpu/internal/changed.js').Watch | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
  * @property {(address: number, length: number) => number | null} [lastWrite]

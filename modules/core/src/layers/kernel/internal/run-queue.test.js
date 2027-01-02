@@ -32,6 +32,8 @@ import { ThreadState } from './thread-state.js';
 const SEEDS = 40;
 /** And on, while something the programs are to come to has not been met. */
 const MOST_SEEDS = 400;
+/** How threads are placed: as ever in most programs. */
+const PLACEMENTS = [null, null, null, null, 'beside', null, null, 'concentrate', null, null, null];
 
 /** A run with more addresses than 32 bits tell: its memory is of 64-bit ones. */
 const far = await createMemory({ memory: { hot: 16 << 20, reserve: 5 * 2 ** 30 } });
@@ -46,25 +48,34 @@ const KEPT = { 'in JavaScript': { run: testRun, scheduling: referenceScheduling 
 const walkedScheduling = referenceOver(createWalkedQueue);
 
 for (const [[which, parts], executors, timed] of Object.entries(KEPT).flatMap(queue=>
-    [1, 2, 3].flatMap(count=>[false, true].map(one=>
+    [1, 2, 3, 4].flatMap(count=>[false, true].map(one=>
         /** @type {[[string, object], number, boolean]} */ ([queue, count, one])))))
 {
     test(`a queue ${which} answers as one walked, executors: ${executors}, quanta ${
         timed ? 'of host time' : 'of instructions'}`, ()=>{
         /** What the programs came to: a gate is of what they reached. @type {Record<string, number>} */
-        const reached = { elsewhere: 0, stopped: 0, boosts: 0, late: 0, continued: 0,
-            end: 0, mask: 0, resume: 0, host: 0, make: 0,
-            ...timed && { used: 0, waited: 0, replaced: 0 } };
-        const missing = ()=>Object.entries(reached).filter(([what, count])=>count === 0
-                && (what !== 'elsewhere' || executors > 1)).map(([what])=>what);
+        const reached = { ...executors > 1 && { elsewhere: 0, asks: 0, hold: 0,
+            ...timed && { moves: 0 } },
+        // By host time two executors never have one idle long enough.
+        ...executors > (timed ? 2 : 1) && { recalls: 0 },
+        stopped: 0, boosts: 0, late: 0, continued: 0,
+        end: 0, mask: 0, resume: 0, host: 0, make: 0,
+        ...timed && { used: 0, waited: 0, replaced: 0 } };
+        const missing = ()=>Object.entries(reached).filter(([, count])=>count === 0)
+            .map(([what])=>what);
         for (let seed = 1; seed <= SEEDS || missing().length > 0 && seed <= MOST_SEEDS; seed++)
         {
             // By need, which a run does, the choice looks at no list of its own.
-            const how = { executors, timed, ends: seed % 2 === 0, byNeed: seed % 3 !== 0 };
+            const how = { executors, timed, ends: seed % 2 === 0, byNeed: seed % 3 !== 0,
+                calls: executors > 1 && seed % 4 === 3, pins: executors > 2 && seed % 4 === 1,
+                // Past the wait after which an idle executor calls a thread back.
+                holds: seed % 8 === 3 ? 60 : 5 };
+            const placement = PLACEMENTS[seed % PLACEMENTS.length];
             const kept = runProgram(options=>scheduled(
-                { ...options, ...parts }), random(seed), how);
+                { ...options, ...parts, placement }), random(seed), how);
             const walked = runProgram(options=>scheduled(
-                { ...options, run: testRun, scheduling: walkedScheduling }), random(seed), how);
+                { ...options, run: testRun, scheduling: walkedScheduling, placement }),
+            random(seed), how);
             for (let at = 0; at < walked.picks.length; at++)
             {
                 assert.equal(kept.picks[at], walked.picks[at], `seed ${seed}, pick ${at}`);
@@ -74,7 +85,14 @@ for (const [[which, parts], executors, timed] of Object.entries(KEPT).flatMap(qu
             assert.deepEqual(report, before, `seed ${seed}: the report`);
             kept.sched.dispose();
             walked.sched.dispose();
-            reached.elsewhere += kept.picks.filter(pick=>/^e[12]/.test(pick)).length;
+            if (executors > 1)
+            {
+                reached.elsewhere += kept.picks.filter(pick=>/^e[1-3]/.test(pick)).length;
+                reached.asks += kept.picks.filter(pick=>pick.startsWith('asks')).length;
+                reached.hold += kept.picks.filter(pick=>pick === 'hold').length;
+                'recalls' in reached && (reached.recalls += report.recalls === '{}' ? 0 : 1);
+                timed && (reached.moves += report.fills.moves);
+            }
             reached.stopped += kept.picks.filter(pick=>pick === 'stopped').length;
             reached.boosts += report.boosts;
             for (const end of timed ? ['used', 'waited', 'replaced'] : [])

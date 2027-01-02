@@ -8,6 +8,7 @@ import { NEED_RULE } from './internal/executor-need.js';
 import { roomDenied } from '../../system/byte-range.js';
 import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG, createHandleWords }
     from './internal/handle-words.js';
+import { schedModuleOf } from './internal/sched-kernel.js';
 import { createSyncWords, pinWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
@@ -384,7 +385,7 @@ export function createKernelModule(){
             state.switcher = createSwitcher({ cpu, memory });
             const hostClock = createHostClock(()=>cpu.virtualNow());
             // A clock a test moves has no date to be held to but its own.
-            state.clock = createClock({ now: hostClock.now,
+            state.clock = createClock({ run: config?.run, now: hostClock.now,
                 date: config?.clock?.now ? null : hostClock.date, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
@@ -468,6 +469,8 @@ export function createKernelModule(){
             const words = createSyncWords(/** @type {any} */ (memory),
                 state.scheduler.liveThread, config?.run, ()=>cpu.posts());
             state.words = words;
+            // The calls an executor answers by itself are in the scheduler's Rust.
+            config?.run && cpu.posts()?.answeredBy(schedModuleOf(config.run.memory));
             /**
              * Where the tables of handles and of objects' words lie in the run's memory, for the
              * scheduler's Rust; where they lie in no one piece nothing is posted, and every call
@@ -486,14 +489,15 @@ export function createKernelModule(){
                 {
                     return;
                 }
-                const pieces = [[handles.at, handles.count * 4],
+                // And the word past the handles' that says something is posted.
+                const pieces = [[handles.at, handles.count * 4 + 4],
                     [events.at, (events.count + semaphores.count * 2) * 4],
                     [mutexes.at, mutexes.count * 4]];
                 // cold: once a process.
-                const pins = pieces.map(([at, bytes])=>memory.pinnedRun(at, bytes));
+                const pins = pieces.map(([at, bytes])=>memory.pinnedRun(at, bytes, 'words'));
                 // cold: once a process.
                 const unpin = ()=>pieces.forEach(([at, bytes], index)=>
-                    pins[index] >= 0 && memory.unpinRun(at, bytes));
+                    pins[index] >= 0 && memory.unpinRun(at, bytes, 'words'));
                 // cold: once a process.
                 if (pins.some(at=>at < 0))
                 {
@@ -511,7 +515,7 @@ export function createKernelModule(){
                         kinds: [[SyncKind.MUTEX, mutexes.count]] }]);
                 // cold: once a process.
                 posts?.takenBy((/** @type {number} */ ring)=>
-                    state.sync.takePosts(ring, placed.tables));
+                    state.sync.takePosts(ring, placed.tables), placed.tables);
                 state.unpin = ()=>{
                     run.give(placed.at);
                     unpin();
@@ -1837,6 +1841,7 @@ export function createKernelModule(){
                 current.handles?.dispose();
                 current.processes?.dispose();
                 current.scheduler?.dispose();
+                current.clock?.dispose();
             }
             current = null;
         },

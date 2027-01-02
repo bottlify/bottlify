@@ -18,7 +18,7 @@ import {
 } from '../d3d10/constants.js';
 import { STATE_KIND } from '../d3d10/states.js';
 import { utf8 } from '../../../system/text.js';
-import { OBJECT, SAID, createDrawing } from './drawing.mjs';
+import { COMPUTE, OBJECT, SAID, createDrawing } from './drawing.mjs';
 
 /** D3D10_MAP's, as an unmap names them. */
 const WRITE = 2, WRITE_DISCARD = 4, WRITE_NO_OVERWRITE = 5;
@@ -147,13 +147,21 @@ export function createLive(module, options, eleven, cannot = stops){
         const number = drawing.name();
         drawing.make(kind, number, ...parts);
         object.drawnAs = number;
-        // The swap chain's are there while it has them, whoever else does.
+        // A swap chain's are there while it or the program has them (`retain`).
         [object.drawnGone, object.drawnAgain] = object.backBufferIndex === undefined
             ? [gone, again] : [null, null];
     };
     const gone = (/** @type {any} */ object)=>drawing.letGo(object.drawnAs);
     /** It is there yet: what gave it to the program holds it. */
     const again = (/** @type {any} */ object)=>drawing.takeBack(object.drawnAs);
+
+    /** How many hold each buffer of a swap chain: the chain, and the program.
+     * @type {WeakMap<any, number>} */
+    const chained = new WeakMap();
+    /** Whether it is such a buffer, and no view that holds it. @param {any} resource
+     * @param {any} holder */
+    const isChained = (resource, holder)=>resource.backBufferIndex !== undefined
+        && holder.dimensionName === undefined;
 
     // --- what the program maps ---
 
@@ -338,12 +346,23 @@ export function createLive(module, options, eleven, cannot = stops){
         pendingReadback: resource=>drawing.landed(numberOf(resource)),
         stillRead: ()=>false,
         readBack: ()=>cannot('a device context opened over a texture'),
-        retain(){},
-        /** @param {any} resource @param {any} holder  a view, or the swap chain */
-        letGo(resource, holder){
-            if (resource.backBufferIndex !== undefined && holder.dimensionName === undefined)
+        /** @param {any} resource @param {any} holder  a view, the swap chain, or itself for the
+         *     program */
+        retain(resource, holder){
+            if (isChained(resource, holder))
             {
-                gone(resource);
+                const held = chained.get(resource) ?? 0;
+                chained.set(resource, held + 1);
+                held || again(resource);
+            }
+        },
+        /** @param {any} resource @param {any} holder */
+        letGo(resource, holder){
+            if (isChained(resource, holder))
+            {
+                const held = (chained.get(resource) ?? 0) - 1;
+                chained.set(resource, held);
+                held || gone(resource);
             }
         },
         shareBacking: ()=>cannot('a texture shared between devices'),
@@ -370,9 +389,14 @@ export function createLive(module, options, eleven, cannot = stops){
         /** @param {any} view @param {number} flags @param {number} depth @param {number} stencil */
         clearDepthStencilView: (view, flags, depth, stencil)=>record('ClearDepthStencilView',
             numberOf(view), flags, bits(depth), stencil),
-        clearUnorderedAccessView: ()=>cannot('a clear of a view written through'),
-        copyStructureCount: ()=>cannot('the count of a view written through'),
-        dispatch: ()=>cannot('a compute shader'),
+        /** @param {any} view @param {ArrayLike<number>} values @param {boolean} float */
+        clearUnorderedAccessView: (view, values, float)=>drawing.clearWritten(numberOf(view),
+            values, float),
+        /** @param {any} to @param {number} offset @param {any} view */
+        copyStructureCount: (to, offset, view)=>drawing.copyCount(numberOf(to), offset,
+            numberOf(view)),
+        /** @param {any} _ @param {{ x: number, y: number, z: number }} groups */
+        dispatch: (_, { x, y, z })=>drawing.dispatch(x, y, z),
         drawAuto: drawing.drawAuto,
         /** @param {readonly any[]} buffers @param {readonly number[]} offsets */
         streamTargets: (buffers, offsets)=>drawing.streamTo(buffers.map(numberOf),
@@ -418,7 +442,7 @@ export function createLive(module, options, eleven, cannot = stops){
             return drawing.present(numberOf(back)) ?? Promise.resolve();
         },
         idle: async()=>drawing.gone(),
-        diagnostics: ()=>({ ...figures, memory: drawing.memory(),
+        diagnostics: ()=>({ ...figures, held: drawing.held(),
             // cold: for a report.
             ring: Object.fromEntries([...calls.entries()].filter(([, count])=>count > 0)
                 .map(([slot, count])=>[D3D10_COMMANDS.commandName(slot), count])),
@@ -448,8 +472,7 @@ export function createLive(module, options, eleven, cannot = stops){
             }
             else if (object.dimensionName)
             {
-                // One written through is named to nobody: what would use it stops the core.
-                what === D3D11_BIND_UNORDERED_ACCESS || viewMade(object, what, made);
+                viewMade(object, what, made);
             }
             else
             {
@@ -490,9 +513,16 @@ function viewMade(view, bind, made){
     if (!range)
     {
         const raw = ((desc.Flags ?? 0) & 1) !== 0;
-        made(view, OBJECT.BUFFER_VIEW, of, desc.Format, desc.ElementOffset ?? desc.FirstElement,
+        const elements = [desc.Format, desc.ElementOffset ?? desc.FirstElement,
             desc.ElementWidth ?? desc.NumElements, raw ? 4 : desc.Format === 0
-                ? resource.desc.StructureByteStride : FORMAT_INFO[desc.Format].bytesPerPixel);
+                ? resource.desc.StructureByteStride : FORMAT_INFO[desc.Format].bytesPerPixel];
+        bind === D3D11_BIND_UNORDERED_ACCESS ? made(view, OBJECT.WRITTEN, of, 0, ...elements)
+            : made(view, OBJECT.BUFFER_VIEW, of, ...elements);
+        return;
+    }
+    if (bind === D3D11_BIND_UNORDERED_ACCESS)
+    {
+        made(view, OBJECT.WRITTEN, of, 1, desc.Format, range.mip, range.first, range.count);
         return;
     }
     if (bind === D3D10_BIND.SHADER_RESOURCE)
@@ -526,6 +556,13 @@ function stateOf(drawing, record, cannot){
         [`${name}SetShader`]: read ? one(`${name}SetShader`) : nothing,
         ...Object.fromEntries(['ConstantBuffers', 'ShaderResources', 'Samplers'].map(kind=>
             [`${name}Set${kind}`, read ? slots(`${name}Set${kind}`) : nothing])) });
+    /** @param {number} what  of `COMPUTE` */
+    const computing = what=>(/** @type {number} */ start, /** @type {readonly any[]} */ objects)=>
+        drawing.setCompute(what, start, objects.map(numberOf));
+    /** @param {number} at  the stage @param {number} start @param {readonly any[] | null} views
+     * @param {readonly number[] | null} counts */
+    const write = (at, start, views, counts)=>drawing.setWritten(at, start,
+        (views ?? []).map(numberOf), (views ?? []).map((_, slot)=>counts?.[slot] ?? -1));
     /** @param {readonly any[]} targets @param {any} depth */
     const setTargets = (targets, depth)=>record('OMSetRenderTargets', (targets ?? []).length,
         numberOf(depth), ...(targets ?? []).map(numberOf));
@@ -546,8 +583,15 @@ function stateOf(drawing, record, cannot){
         },
         methods: /** @type {any} */ ({
             ...stage('VS', true), ...stage('GS', true), ...stage('PS', true),
-            ...stage('HS'), ...stage('DS'), ...stage('CS'),
-            CSSetUnorderedAccessViews: nothing,
+            ...stage('HS'), ...stage('DS'),
+            /** @param {any} shader */
+            CSSetShader: shader=>drawing.setCompute(COMPUTE.SHADER, 0, [numberOf(shader)]),
+            CSSetConstantBuffers: computing(COMPUTE.CONSTANTS),
+            CSSetShaderResources: computing(COMPUTE.VIEWS),
+            CSSetSamplers: computing(COMPUTE.SAMPLERS),
+            /** @param {number} start @param {readonly any[] | null} views
+             * @param {readonly number[]} counts */
+            CSSetUnorderedAccessViews: (start, views, counts)=>write(3, start, views, counts),
             SOSetTargets: (/** @type {readonly any[] | null} */ buffers)=>drawing.streamTo(
                 (buffers ?? []).map(numberOf), (buffers ?? []).map(()=>-1)),
             SetPredication: (/** @type {any} */ predicate)=>
@@ -573,10 +617,15 @@ function stateOf(drawing, record, cannot){
             RSSetScissorRects: all=>record('RSSetScissorRects', (all ?? []).length,
                 ...(all ?? []).flatMap(of=>[of.left, of.top, of.right, of.bottom])),
             OMSetRenderTargets: setTargets,
-            /** @param {number} count @param {readonly any[]} targets @param {any} depth */
-            OMSetRenderTargetsAndUnorderedAccessViews(count, targets, depth){
-                // D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL.
+            /** @param {number} count @param {readonly any[]} targets @param {any} depth
+             * @param {number} start @param {number} writes @param {readonly any[] | null} views
+             * @param {readonly number[]} counts */
+            OMSetRenderTargetsAndUnorderedAccessViews(count, targets, depth, start, writes, views,
+                counts)
+            {
+                // D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, _KEEP_UNORDERED_ACCESS_VIEWS.
                 count >>> 0 === 0xffffffff || setTargets(targets, depth);
+                writes >>> 0 === 0xffffffff || write(1, start, views, counts);
             },
             /** @param {any} state @param {ArrayLike<number> | null} factor @param {number} mask */
             OMSetBlendState: (state, factor, mask)=>record('OMSetBlendState', numberOf(state), mask,
@@ -609,6 +658,8 @@ function bindAll(from, methods){
     methods.OMSetBlendState(from.blendState, from.blendFactor, from.sampleMask);
     methods.OMSetDepthStencilState(from.depthStencilState, from.stencilRef);
     methods.SOSetTargets(from.streamOutput);
+    methods.CSSetUnorderedAccessViews(0, from.computeViews);
+    methods.OMSetRenderTargetsAndUnorderedAccessViews(-1, [], null, 0, 0, from.pixelViews);
     for (const [stage, bound] of Object.entries(from.stages))
     {
         methods[`${stage.toUpperCase()}SetShaderResources`](0, bound.shaderResources);

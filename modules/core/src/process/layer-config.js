@@ -223,6 +223,7 @@ export async function layerConfig(deps){
             ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
             ...options.cpu?.whileOutside ? { whileOutside: options.cpu.whileOutside } : {},
             executorsAfterMs: options.cpu?.executorsAfterMs,
+            takeCode: options.cpu?.takeCode,
             posts: options.cpu?.posts,
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
@@ -425,6 +426,8 @@ export async function layerConfig(deps){
                 showCursor();
             },
             divergence: reportDivergence,
+            // `deviceRows: false` leaves every read of an input device to the host.
+            deviceRows: options.input?.deviceRows,
             cursorMoved: (/** @type {number} */ x, /** @type {number} */ y)=>
                 events.emit('cursor-moved', { x, y }),
             // The event SetEventNotification names, set when the device takes

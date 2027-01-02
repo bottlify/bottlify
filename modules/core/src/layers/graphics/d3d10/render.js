@@ -93,7 +93,7 @@ import { COMPARE } from './pipeline-names.js';
 import { createDrawState, createPipelineKeys, keptState } from './pipeline-key.js';
 import { LockFlags } from '../webgpu/internal/buffers.js';
 import { textureBreach } from '../webgpu/features.js';
-import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
+import { WRITTEN_SPANS, unsentOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
 import { SYSTEM_VALUE } from './dxbc.js';
@@ -163,8 +163,8 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {(address: number) => void} [keeps]  a recording's: the bytes a call hands over there
  *     are taken here, and the device that draws does not read them
  * @property {() => void} [playedFirst]  has the call being made return only once it is played
- * @property {(address: number, length: number) => ({ take: (address: number,
- *     length: number) => number[] } | null)} [watchWrites]
+ * @property {(address: number, length: number) => (import('../webgpu/internal/changed.js').Watch
+ *     | null)} [watchWrites]
  *     the pages of a range written since the last look, where the engine says
  */
 
@@ -1201,7 +1201,7 @@ export function createRenderer(services){
             return null;
         }
         const watch = guest.watchWrites?.(base, length) ?? null;
-        return { base, tracked: watch ? { watch, dirty: pageMarksOf(base, length) } : null };
+        return { base, tracked: watch ? { watch, dirty: unsentOf(watch, base, length) } : null };
     };
 
     /** Bytes of a resource where the program writes them.
@@ -1224,7 +1224,7 @@ export function createRenderer(services){
             // What was just written is the host's, not the program's.
             if (backing.guest.tracked)
             {
-                writtenSpans(backing.guest.tracked, backing.guest.length, 0, backing.guest.length);
+                writtenSpans(backing.guest.tracked, 0, backing.guest.length);
             }
         }
         return backing.guest.base + at;
@@ -1277,7 +1277,7 @@ export function createRenderer(services){
         }
         const { tracked, length } = backing.guest;
         // These are no writes of the program's.
-        tracked && writtenSpans(tracked, length, 0, length);
+        tracked && writtenSpans(tracked, 0, length);
     };
 
     /**
@@ -1291,7 +1291,7 @@ export function createRenderer(services){
         const { tracked } = backing.guest;
         if (tracked)
         {
-            return writtenSpans(tracked, backing.guest.length, at, at + length);
+            return writtenSpans(tracked, at, at + length);
         }
         WRITTEN_SPANS[0] = at;
         WRITTEN_SPANS[1] = at + length;
@@ -1355,7 +1355,13 @@ export function createRenderer(services){
         const { level } = subresourceOf(resource, subresource);
         const { rowPitch, depthPitch, rows } = layout.levels[level];
         const edge = layout.blockEdge;
-        const spans = WRITTEN_SPANS.slice(0, guestSpans(backing, at, length));
+        const count = guestSpans(backing, at, length);
+        // A list of its own, as what is sent may look at another.
+        const spans = [];
+        for (let index = 0; index < count; index++)
+        {
+            spans.push(WRITTEN_SPANS[index]);
+        }
         const { memory } = /** @type {GuestStorage} */ (services.guest);
         for (let index = 0; index < spans.length; index += 2)
         {
@@ -1399,7 +1405,7 @@ export function createRenderer(services){
             CHANGED.end = at + length;
             return CHANGED;
         }
-        const count = writtenSpans(tracked, backing.guest.length, at, at + length);
+        const count = writtenSpans(tracked, at, at + length);
         if (count === 0)
         {
             return null;
@@ -1431,7 +1437,7 @@ export function createRenderer(services){
         const { memory } = /** @type {GuestStorage} */ (services.guest);
         const { base, length, tracked } = backing.guest;
         // What it writes from here on is told from what is taken now.
-        tracked && writtenSpans(tracked, length, 0, length);
+        tracked && writtenSpans(tracked, 0, length);
         if (services.side === 'recorded')
         {
             noteRead(new GuestSpan(memory, base, length));
@@ -6880,6 +6886,9 @@ export function createRenderer(services){
             }
             return true;
         },
+
+        /** Whether anything is drawn here: on the side that records for a worker nothing is. */
+        draws: backend !== null,
 
         /**
          * @param {any} view a render target view

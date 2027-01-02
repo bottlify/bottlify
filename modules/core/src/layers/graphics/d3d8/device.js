@@ -294,8 +294,7 @@ function isTransformType(type){
  * @property {import('../../../system/port.js').Port} [guest]
  *     The program's memory: what a draw reads and a lock of a render target
  *     brings the drawn pixels into.
- * @property {(address: number, length: number) => ({ take: (address: number, length: number)
- *     => number[] } | null)} [watchWrites]
+ * @property {(address: number, length: number) => (import('../webgpu/internal/changed.js').Watch | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
  *     The same bytes without the copy, for a reader done with them at once.

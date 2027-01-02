@@ -2,7 +2,7 @@
  "about": "Copies of the kinds the copy inventory counted, in core today (check-copies.mjs). Only shrinks: take a copy out (a view in place of a read, a buffer handed rather than duplicated), then --write.",
  "files": {
   "layers/graphics/d3d10/device.js": {
-   "read uses": 5
+   "read uses": 4
   },
   "layers/graphics/d3d10/render.js": {
    "read uses": 1

@@ -36,7 +36,8 @@ flowchart TB
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
-  Direct3D 7 to 9's is in Rust alone, OpenGL's where `graphics.rust` asks for it, and for
+  Direct3D 7 to 9's is in Rust alone, and OpenGL's but where a linked
+  program has what Rust leaves undrawn (`opengl/left-by-rust.js`); for
   Direct3D 10 and 11 the same one with its shaders translated in Rust, or their core in Rust whole,
   `d3d10-core`, where asked) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
@@ -440,7 +441,7 @@ flowchart TB
   for Direct3D 10 and 11 and some 1.1 MB a device or context for the others, let go of with it,
   before its memory goes back to the heap; a process that ends lets go of all. A ring whose frames
   lie apart, or for which a full bottle has no room, is read by address, slower, and looked for again
-  each time it starts over. The memory layer's report counts them (`pinnedRuns`: held, their bytes,
+  each time it starts over. The memory layer's report counts them (`pinnedRuns`: held by whom, their bytes,
   apart, refused).
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they

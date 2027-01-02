@@ -6,8 +6,7 @@
 
 /**
  * A run with no graphics thread has OpenGL and Direct3D 7 to 9 played by that thread's own player
- * on the program's (`remote/at-once.js`): as many draws reach the GPU as with one, in Rust, or for
- * OpenGL in JavaScript where the program asked for GLSL before it drew.
+ * on the program's (`remote/at-once.js`): as many draws reach the GPU as with one, in Rust.
  */
 
 import { test } from 'node:test';
@@ -64,7 +63,7 @@ for (const [name, executable, by] of /** @type {[string, () => Uint8Array, RegEx
         lists: true }), RUST_GL],
     ['a texture patched before each draw', ()=>glFramesProgram({ frames: 20, draws: 15,
         patches: 'each' }), RUST_GL],
-    ['a program of GLSL', glslProgram, /^this thread, opengl in JavaScript/],
+    ['a program of GLSL', glslProgram, RUST_GL],
     ['Direct3D 7', ()=>d3d7FramesProgram({ frames: 20 }), DIRECT3D],
     ['Direct3D 8', ()=>d3d8FramesProgram({ frames: 20, draws: 15 }), DIRECT3D],
     ['Direct3D 9', ()=>framesProgram({ frames: 20, draws: 15, queries: 0 }), DIRECT3D]]))

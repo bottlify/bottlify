@@ -15,12 +15,12 @@ use shader_language::types::{Base, Type, FLOAT, VEC3, VEC4};
 use shader_language::wgsl::lanes;
 use shader_language::feedback::Feedback;
 use shader_language::wgsl::StageText;
-use shader_language::wgsl_passes::{leaves, width};
+use shader_language::wgsl_passes::{leaves, vertex_registers, width};
 
 /// The scratch's name among the page's buffers, past any of the program's.
-const SCRATCH: u32 = 8192;
+pub const SCRATCH: u32 = 8192;
 /// What a device binds at the least.
-const MOST_BYTES: u64 = 1 << 27;
+pub const MOST_BYTES: u64 = 1 << 27;
 /// Vertices a workgroup runs.
 const GROUP: u32 = 64;
 
@@ -59,7 +59,7 @@ fn gaps(feedback: &Feedback, k: usize) -> bool {
     feedback.strides.get(k).is_some_and(|&words| words != taken)
 }
 
-pub fn write(exe: &Executable, text: &StageText) -> Option<Written> {
+pub fn write(exe: &Executable, text: &StageText, through: bool) -> Option<Written> {
     let program = &exe.linked;
     let declared = format!("@group(1) @binding(0) var<storage,read_write> words:array<u32>;\n\
         var<private> vertexRow:u32;var<private> instanceRow:u32;\n\
@@ -101,6 +101,15 @@ pub fn write(exe: &Executable, text: &StageText) -> Option<Written> {
     }
     entry += &text.initial.join("\n");
     entry += "\nvmain();\n";
+    if through {
+        for (k, register) in vertex_registers(program).iter().enumerate() {
+            entry += &format!("{{let r={register};let at=number({TARGETS_AT}u).x\
+                +id.x*number({TARGETS_AT}u).y+{}u;\n\
+                words[at]=r.x;words[at+1u]=r.y;words[at+2u]=r.z;words[at+3u]=r.w;}}\n", 4 * k);
+        }
+        entry += "}\n";
+        return Some(Written { declared, entry });
+    }
     for one in &program.feedback.as_ref()?.captured {
         let Some(ty) = &one.ty else { continue };
         let mut word = one.word;
@@ -162,6 +171,15 @@ unsafe fn copy(to: u32, at: u32, bytes: u32, from: u32, place: u32) {
 /// Keeps what the program gives for a draw's vertices, its primitives already apart: by the
 /// indices from `first` in the draws' own, or in a row from it where `indexed` is not so.
 pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> Option<()> {
+    vertices(s, first, count, indexed, false).map(|_| ())
+}
+
+/// The same, or `through` a geometry shader all that it reads of each vertex: where those lie in the
+/// scratch, and their bytes, none where nothing was run.
+pub unsafe fn vertices(
+    s: &mut State, first: u32, count: u32, indexed: bool, through: bool,
+) -> Option<(u32, u32)> {
+    const NOTHING: Option<(u32, u32)> = Some((0, 0));
     let clients = prepare(s);
     s[DRAWS] -= 1;
     let (mut first, source) = (first, if indexed { 0 } else { NON_INDEXED });
@@ -169,12 +187,16 @@ pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> O
     if s[instances::MASK] != 0 { client::instance_inputs(s)?; }
     if clients { client::stage(s, &mut first, count, source)?; }
     let times = s[instances::COUNT] + 1;
-    let Some((before, n)) = buffer::take_feedback(s, count as u64 * times as u64) else { return Some(()) };
-    if n == 0 { return Some(()); }
-    queries::written(s, buffer::feedback_primitives(s, n));
+    let all = count as u64 * times as u64;
+    let taken = if through {
+        u32::try_from(all).ok().map(|n| (0, n))
+    } else {
+        buffer::take_feedback(s, all)
+    };
+    let Some((before, n)) = taken.filter(|one| one.1 != 0) else { return NOTHING };
+    if !through { queries::written(s, buffer::feedback_primitives(s, n)); }
     let exe = ready(s).map(|exe| &mut *(exe as *mut Executable))?;
-    let feedback = exe.linked.feedback.as_ref()?;
-    let strides = feedback_strides(s)?;
+    let strides = if through { [0; 4] } else { feedback_strides(s)? };
 
     let (mut lo, mut hi) = (first, first + count - 1);
     if indexed {
@@ -206,27 +228,41 @@ pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> O
         numbers[entry..entry + 4].copy_from_slice(&[
             ((room / 4) as u32).wrapping_sub(from.wrapping_mul(stride / 4)), stride / 4,
             if ty == 0x1401 { 5 } else { size }, each as u32]);
-        rows.push((room as u32, bytes.min(held) as u32, name, place as u32));
+        // What glBegin gave, or a program's own memory, is not a buffer's yet.
+        let (from, place) = if name == immediate::NAME {
+            (0, s[immediate::ADDRESS] + place as u32)
+        } else {
+            (name, place as u32)
+        };
+        rows.push((room as u32, bytes.min(held) as u32, from, place));
         room += bytes;
         if room > MOST_BYTES { break; }
     }
     let mut targets = Vec::new();
+    let mut left = (0, 0);
+    if through {
+        // Another pass binds them alone.
+        room = room.next_multiple_of(256);
+        let words = 4 * vertex_registers(&exe.linked).len() as u32;
+        numbers[4 * TARGETS_AT..][..2].copy_from_slice(&[(room / 4) as u32, words]);
+        let bytes = n as u64 * 4 * words as u64;
+        left = (room as u32, bytes as u32);
+        room += bytes;
+    }
     for (k, &stride) in strides.iter().enumerate().filter(|one| *one.1 != 0) {
         let [id, offset, _] = buffer::indexed_range(s, 0x8c8e, k);
         numbers[4 * (TARGETS_AT + k)..][..2].copy_from_slice(&[(room / 4) as u32, stride / 4]);
-        targets.push((room as u32, n * stride, id, offset + before * stride, gaps(feedback, k)));
+        targets.push((room as u32, n * stride, id, offset + before * stride, exe.linked.feedback.as_ref().is_some_and(|one| gaps(one, k))));
         room += n as u64 * stride as u64;
     }
     if room > MOST_BYTES || n > GROUP * 65535 {
-        lose("what transform feedback captures of a draw: it is more than a device has at once");
-        return Some(());
+        lose("the vertices of a draw that are captured, or taken by a geometry shader: they are more than a device has at once");
+        return NOTHING;
     }
     // What was drawn before is sent, and what was staged with it: a copy goes at once.
     drain(s);
     emit(45, core::ptr::null(), 0, 0);
-    if buffer::grow_scratch(s, room as u32) {
-        emit(30, [SCRATCH, (room as u32).next_power_of_two()].as_ptr(), 2, 0);
-    }
+    buffer::hold_scratch(s, 0, room as u32);
     if indexed { copy(SCRATCH, 0, 4 * count, 0, s[INDICES] + 4 * first); }
     for &(to, bytes, name, place) in &rows { copy(SCRATCH, to, bytes, name, place); }
     for &(at, bytes, id, place, gaps) in &targets {
@@ -234,11 +270,11 @@ pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> O
     }
     // A draw's own are left as they were.
     let (pipe, program) = (s[PIPE + 7], s[PROGRAM_F]);
-    s[PIPE + 7] = raster::COMPUTES | raster::CAPTURES;
+    s[PIPE + 7] = raster::COMPUTES | raster::CAPTURES | if through { raster::THROUGH } else { 0 };
     s[PROGRAM_F] = s[PROGRAM_V];
-    let own = Own { numbers: &numbers, scratch: [0, SCRATCH, 0, (room as u32).next_multiple_of(4)] };
+    let own = Own { numbers: &numbers, given: &[[words(s[PIPE + 7])[0], SCRATCH, 0, (room as u32).next_multiple_of(4)]] };
     if computes(s, [n.div_ceil(GROUP), 1, 1], false, Some(own)).is_none() {
-        lose("what transform feedback captures of a draw: no room for its pipeline");
+        lose("the vertices of a draw that are captured: no room for the pipeline");
     }
     s[PIPE + 7] = pipe;
     s[PROGRAM_F] = program;
@@ -246,5 +282,5 @@ pub unsafe fn capture(s: &mut State, first: u32, count: u32, indexed: bool) -> O
         buffer::device_write(s, id as usize);
         copy(id, place, bytes, SCRATCH, at);
     }
-    Some(())
+    Some(left)
 }

@@ -45,8 +45,10 @@ const texelsOf = ({ texture, viewDescriptor: of = {} })=>{
     return !held ? 'not kept' : [...held.entries()].filter(([at])=>{
         const [level, layer] = at.split(':').map(Number);
         const [mip, first] = [of.baseMipLevel ?? 0, of.baseArrayLayer ?? 0];
-        return level >= mip && level < mip + (of.mipLevelCount ?? Infinity) && layer >= first
-            && layer < first + (of.arrayLayerCount ?? Infinity);
+        // A volume's slices are no layers: a view has them all.
+        return level >= mip && level < mip + (of.mipLevelCount ?? Infinity)
+            && (of.dimension === '3d' || layer >= first
+                && layer < first + (of.arrayLayerCount ?? Infinity));
     }).map(([at, bytes])=>`${at}=${hash(bytes)}`).filter(one=>!one.endsWith('=zeros')).sort()
         .join(' ');
 };
@@ -100,6 +102,75 @@ const samplerOf = given=>Object.entries(SAMPLER).map(([name, none])=>{
     return typeof value === 'number' ? Math.fround(value) : value;
 }).join(',');
 
+/** Whether a compute pass is a shader of the program's, or a clear of what one writes. @param {any} call */
+const computes = ({ pipeline })=>/csThreadId|\bvar cleared:/.test(
+    pipeline.descriptor.compute.module.descriptor.code);
+/** Where its buffers are written. @param {any} call @returns {any[]} */
+const writtenRanges = ({ bound: groups })=>groups.flatMap((/** @type {any} */ { group, resolved })=>
+    group.descriptor.layout.descriptor.entries.filter((/** @type {any} */ { buffer })=>
+        buffer?.type === 'storage').map((/** @type {any} */ { binding })=>
+        resolved.find((/** @type {any} */ one)=>one.binding === binding)));
+/** Bytes of no meaning, other for each run. @param {Uint8Array} bytes @param {number} turn */
+const scribble = (bytes, turn)=>{
+    for (let at = 0; at < bytes.length; at++)
+    {
+        bytes[at] = Math.imul(at + 7, turn * 2 + 1) >>> 3;
+    }
+};
+/** Whether a draw writes through views. @param {any} call */
+const writes = ({ bound: groups })=>groups.some((/** @type {any} */ { group })=>
+    group.descriptor.layout.descriptor.entries.some((/** @type {any} */ one)=>one.storageTexture
+        || one.buffer?.type === 'storage'));
+/** What a run leaves in the buffers it writes. @param {any} call
+ * @param {(buffer: any) => Uint8Array} bytesOf */
+const leaves = (call, bytesOf)=>writtenRanges(call).forEach(({ buffer, offset, size })=>
+    scribble(bytesOf(buffer).subarray(offset, offset + size), call.turn));
+/** @param {any} group @param {number} binding */
+const storedInto = (group, binding)=>!!group.descriptor.layout.descriptor.entries.find(
+    (/** @type {any} */ one)=>one.binding === binding).storageTexture;
+/** The textures it stores into, and the rest it reads. @param {any} call @param {boolean} stores */
+const textured = ({ bound: groups }, stores)=>groups.flatMap((/** @type {any} */ { group })=>{
+    const { entries } = group.descriptor.layout.descriptor;
+    return group.entries.filter((/** @type {any} */ { binding, resource })=>resource.texture
+        && stores === !!entries.find((/** @type {any} */ one)=>one.binding === binding)
+            .storageTexture);
+});
+/** @param {any} call */
+const texelsRead = call=>[...textured(call, false), ...textured(call, true)].map(
+    (/** @type {any} */ { binding, resource })=>`${binding} ${texelsOf(resource)}`).sort();
+/** What it leaves in the textures. @param {any} call */
+const texelsWritten = call=>textured(call, true).forEach((/** @type {any} */ { resource })=>{
+    const { texture, viewDescriptor: of = {} } = resource;
+    const level = of.baseMipLevel ?? 0;
+    const [width, height, depth] = [texture.width, texture.height, texture.depthOrArrayLayers ?? 1]
+        .map(side=>Math.max(1, side >> level));
+    const layers = of.dimension === '3d' ? depth : of.arrayLayerCount ?? 1;
+    for (let layer = 0; layer < layers; layer++)
+    {
+        const at = (of.baseArrayLayer ?? 0) + layer;
+        const bytes = new Uint8Array(width * height * texture.bytesPerPixel);
+        scribble(bytes, call.turn + layer * 100);
+        level === 0 && at === 0 ? texture.bytes.set(bytes)
+            : texture.levels?.set(`${level}:${at}`, bytes);
+    }
+});
+
+/** Whether a compute pass is the core's copy of bytes that are no whole words. @param {any} call */
+const copiesBytes = ({ pipeline })=>pipeline.descriptor.compute.module.descriptor.code
+    .includes('fn copyBytes(');
+/** What that does, which a device that runs no shader leaves undone: as many as its groups reach.
+ * @param {any} call @param {(buffer: any) => Uint8Array} bytesOf */
+function copyBytes({ bound: [{ resolved }], grid: [groups] }, bytesOf){
+    const [from, to, told] = [0, 1, 2].map(at=>resolved.find(
+        (/** @type {any} */ { binding })=>binding === at));
+    const words = bytesOf(told.buffer).slice(told.offset, told.offset + 16);
+    const [left, offset, count, run] = new Uint32Array(words.buffer);
+    const first = Math.max(offset, ((offset >>> 2) + run) * 4);
+    const last = Math.min(offset + count, ((offset >>> 2) + run + groups * 64) * 4);
+    bytesOf(to.buffer).set(bytesOf(from.buffer).slice(left + first - offset, left + last - offset),
+        first);
+}
+
 /**
  * Says what is drawn from now on.
  *
@@ -114,6 +185,8 @@ export function watchDraws(gpu, nameOf){
     const sampled = new Map();
     /** The buffers only the GPU wrote last, by what they held before. @type {Map<any, string>} */
     const made = new Map();
+    /** The compute shaders run. */
+    let turns = 0;
     /** Which encoder a pass is of: a submit runs its buffers in its own order. */
     const encoders = new Map();
     const createEncoder = gpu.device.createCommandEncoder;
@@ -125,6 +198,53 @@ export function watchDraws(gpu, nameOf){
             encoders.set(pass, encoder);
             // What its draws sample is there as it begins: no copy is made within a pass.
             encoder.deferred.push(()=>sampled.get(pass)?.forEach(fill=>fill()));
+            /** @type {any[]} */
+            const groups = [];
+            const bind = pass.setBindGroup;
+            pass.setBindGroup = (/** @type {number} */ index, /** @type {any[]} */ ...more)=>{
+                bind(index, ...more);
+                groups[index] = gpu.calls.at(-1);
+            };
+            for (const name of ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect'])
+            {
+                const draw = pass[name];
+                pass[name] = (/** @type {any[]} */ ...args)=>{
+                    draw(...args);
+                    const call = gpu.calls.at(-1);
+                    call.bound = groups.filter(Boolean);
+                    if (writes(call))
+                    {
+                        // What its pixel shader writes, as a compute shader does.
+                        call.turn = ++turns;
+                        encoder.deferred.push(()=>{
+                            leaves(call, buffer=>buffer.bytes);
+                            texelsWritten(call);
+                        });
+                    }
+                };
+            }
+            return pass;
+        };
+        const compute = encoder.beginComputePass;
+        encoder.beginComputePass = (/** @type {any} */ asked)=>{
+            const pass = compute(asked);
+            const dispatch = pass.dispatchWorkgroups;
+            pass.dispatchWorkgroups = (/** @type {number[]} */ ...grid)=>{
+                dispatch(...grid);
+                const call = gpu.calls.at(-1);
+                copiesBytes(call) && encoder.deferred.push(()=>
+                    copyBytes(call, buffer=>buffer.bytes));
+                if (computes(call))
+                {
+                    // What it runs writes, as a device would, by how many ran before it.
+                    call.turn = ++turns;
+                    encoder.deferred.push(()=>{
+                        call.texels = texelsRead(call);
+                        leaves(call, buffer=>buffer.bytes);
+                        texelsWritten(call);
+                    });
+                }
+            };
             return pass;
         };
         return encoder;
@@ -162,12 +282,15 @@ export function watchDraws(gpu, nameOf){
         for (const { encoder } of buffers)
         {
             said.push(...readCalls(pending.filter(call=>encoderOf(call) === encoder), bytesOf,
-                viewed, sampled, made));
+                viewed, sampled, made, late));
         }
         pending = pending.filter(call=>encoderOf(call)
             && !buffers.some(({ encoder })=>encoder === encoderOf(call)));
-        return submit(buffers);
+        submit(buffers);
+        late.splice(0).forEach(fill=>fill());
     };
+    /** @type {(() => void)[]} */
+    const late = [];
     /** What was said since it was last asked. */
     return ()=>said.splice(0);
 }
@@ -176,8 +299,9 @@ export function watchDraws(gpu, nameOf){
  * @param {any[]} calls  an encoder's, in order
  * @param {(buffer: any) => Uint8Array} bytesOf @param {(view: any) => string} viewed
  * @param {Map<any, (() => void)[]>} sampled @param {Map<any, string>} made
+ * @param {(() => void)[]} late  what is to be said once the submit is made
  */
-function readCalls(calls, bytesOf, viewed, sampled, made){
+function readCalls(calls, bytesOf, viewed, sampled, made, late){
     /** @type {any[]} */
     const said = [];
     /** A colour attachment, by what it is a view of. @param {any} one */
@@ -213,7 +337,8 @@ function readCalls(calls, bytesOf, viewed, sampled, made){
         sampled.set(now.pass, all);
         now.groups.forEach((/** @type {any} */ { group }, /** @type {number} */ at)=>
             group.entries.forEach((/** @type {any} */ { binding, resource })=>{
-                resource.texture && all.push(()=>{
+                // Of one it writes, how its passes are cut would tell.
+                resource.texture && !storedInto(group, binding) && all.push(()=>{
                     one.groups[at][binding] += ` ${texelsOf(resource)}`;
                 });
             }));
@@ -313,6 +438,29 @@ function readCalls(calls, bytesOf, viewed, sampled, made){
         });
         return one;
     };
+    /** What a call's shaders leave in buffers. @param {any} call */
+    const left = call=>{
+        leaves(call, bytesOf);
+        writtenRanges(call).forEach((/** @type {any} */ { buffer })=>made.delete(buffer));
+    };
+    /** A compute shader of the program's: all it is given, and then what it leaves. */
+    const runOf = (/** @type {any} */ call)=>{
+        const { grid, pipeline, bound: groups } = call;
+        /** @type {any} */
+        const one = { dispatch: [...grid, 1, 1].slice(0, 3), targets: [],
+            code: textHash(entryOf(pipeline.descriptor.compute.module.descriptor.code)),
+            groups: groups.map(bound) };
+        writtenRanges(call).forEach(({ buffer }, at, all)=>assert.ok(
+            all.findIndex(other=>other.buffer === buffer) === at, 'a buffer is written twice'));
+        // Its texels are there once what comes before it is done.
+        late.push(()=>{
+            // What a clear writes over says nothing.
+            one.texels = /\bcleared\b/.test(
+                pipeline.descriptor.compute.module.descriptor.code) ? [] : call.texels;
+        });
+        left(call);
+        return one;
+    };
     for (const call of calls)
     {
         switch (call.op)
@@ -321,6 +469,17 @@ function readCalls(calls, bytesOf, viewed, sampled, made){
                 made.delete(call.destination);
                 bytesOf(call.destination).set(bytesOf(call.source).slice(call.sourceOffset,
                     call.sourceOffset + call.size), call.destinationOffset);
+                break;
+            case 'copyTextureToBuffer': {
+                // What a texture holds then is known once the submit is made: which it is, is said.
+                const { texture, mipLevel = 0, origin } = call.source;
+                made.set(call.destination.buffer, `${viewed({ texture })} ${mipLevel} ${
+                    origin?.z ?? origin?.[2] ?? 0}`);
+                break;
+            }
+            case 'clearBuffer':
+                made.delete(call.buffer);
+                bytesOf(call.buffer).fill(0, call.offset, call.offset + call.size);
                 break;
             case 'beginRenderPass': {
                 const { colorAttachments: colours, depthStencilAttachment: depth }
@@ -349,7 +508,14 @@ function readCalls(calls, bytesOf, viewed, sampled, made){
                 break;
             }
             case 'dispatchWorkgroups':
-                said.push(passOf(call));
+                if (copiesBytes(call))
+                {
+                    made.delete(call.bound[0].resolved.find(
+                        (/** @type {any} */ { binding })=>binding === 1).buffer);
+                    copyBytes(call, bytesOf);
+                    break;
+                }
+                said.push(computes(call) ? runOf(call) : passOf(call));
                 break;
             case 'setPipeline':
                 now.pipeline = call.pipeline;
@@ -379,12 +545,14 @@ function readCalls(calls, bytesOf, viewed, sampled, made){
                 const [count, instances = 1, first = 0, instance = 0] = call.args;
                 draw([count, instances, first, instance], Array.from({ length: count },
                     (_, at)=>first + at), instances, instance);
+                call.turn && left(call);
                 break;
             }
             case 'drawIndirect':
             case 'drawIndexedIndirect':
                 // Each draw's counts may lie apart: where of them its stream's do is said.
                 draw([call.op.length, call.offset % COUNTS], [], 0, 0);
+                call.turn && left(call);
                 break;
             case 'drawIndexed': {
                 const [count, instances = 1, first = 0, base = 0, instance = 0] = call.args;
@@ -395,6 +563,7 @@ function readCalls(calls, bytesOf, viewed, sampled, made){
                     : new Uint16Array(bytes.buffer)];
                 draw([count, instances, base, instance, ...indices], indices.map(at=>at + base),
                     instances, instance);
+                call.turn && left(call);
                 break;
             }
             default:
@@ -407,8 +576,12 @@ function readCalls(calls, bytesOf, viewed, sampled, made){
  * One side's frames with each clear where it is first seen: before the next draw into its texture
  * or that reads it, or, of a colour, at its frame's end. Until then a renderer may make it when it
  * likes, as a draw left out between them may or may not have begun a pass.
+ *
+ * @param {boolean} [byPasses]  whether what a compute pass reads is seen by it: the JavaScript
+ *     makes no clear for those ahead of a geometry shader, and `drawing-edges.itest.js` holds the
+ *     core to it
  */
-export function clearsAsSeen(){
+export function clearsAsSeen(byPasses = true){
     /** What waits, by the texture and the aspect. @type {Map<string, any>} */
     const waiting = new Map();
     const textureOf = (/** @type {string} */ view)=>view.split(':')[0];
@@ -429,7 +602,7 @@ export function clearsAsSeen(){
         const seen = new Set([...one.targets, one.depth?.[0] ?? '']);
         const read = new Set(one.groups.flatMap((/** @type {any} */ group)=>Object.values(group))
             .map(textureOf));
-        return [...taken(key=>read.has(textureOf(key))
+        return one.dispatch && !byPasses ? [one] : [...taken(key=>read.has(textureOf(key))
             || seen.has(key.slice(0, key.lastIndexOf(':')))), one];
     }), ...taken(key=>key.endsWith('colour'))];
 }

@@ -66,7 +66,7 @@ async function brought(rust, api, { fails = false, shaders = false, left = null 
     }
 }
 
-test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL but with GLSL', async()=>{
+test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL', async()=>{
     for (const rust of /** @type {const} */ ([undefined, 'direct3d']))
     {
         for (const api of ['d3d7', 'd3d8', 'd3d9'])
@@ -76,20 +76,17 @@ test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL but with
         assert.deepEqual(await brought(rust, 'opengl'),
             { loaded: rust ? [] : ['opengl'], said: [] });
         assert.deepEqual(await brought(rust, 'opengl', { shaders: true }),
-            { loaded: [], said: [] });
+            { loaded: rust ? [] : ['opengl'], said: [] });
     }
     assert.deepEqual(await brought(true, 'opengl', { shaders: true }),
         { loaded: ['opengl'], said: [] }, 'asked for, it is there whatever the program asks');
 });
 
 test('by what is linked, OpenGL is in Rust unless Rust leaves some of it undrawn', async()=>{
-    assert.deepEqual(await brought('glsl', 'opengl'), { loaded: ['opengl'], said: [] });
-    assert.deepEqual(await brought('glsl', 'opengl', { shaders: true }),
-        { loaded: ['opengl'], said: [] });
-    assert.deepEqual(await brought('glsl', 'opengl', { shaders: true, left: 'an image' }),
+    assert.deepEqual(await brought(undefined, 'opengl', { shaders: true, left: 'an image' }),
         { loaded: [], said: [] });
-    assert.deepEqual(await brought('glsl', 'd3d9'), { loaded: ['d3d9'], said: [] });
-    assert.deepEqual(await brought('glsl', 'd3d10'), { loaded: [], said: [] });
+    assert.deepEqual(await brought(undefined, 'd3d9', { left: 'an image' }),
+        { loaded: ['d3d9'], said: [] });
     assert.deepEqual(await brought(true, 'opengl', { left: 'an image' }),
         { loaded: ['opengl'], said: [] }, 'asked for, it is there whatever the program links');
 });
@@ -112,8 +109,7 @@ test('Direct3D 10 and 11 are in Rust only where they are asked for', async()=>{
 });
 
 test('Direct3D 7 to 9 are in Rust whatever is asked but false, which only a test does', async()=>{
-    for (const rust of /** @type {const} */ ([undefined, true, 'direct3d9', 'direct3d10', 'opengl',
-        'glsl']))
+    for (const rust of /** @type {const} */ ([undefined, true, 'direct3d9', 'direct3d10', 'opengl']))
     {
         for (const api of ['d3d7', 'd3d8', 'd3d9'])
         {

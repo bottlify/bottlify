@@ -11,10 +11,13 @@ import { utf8 } from '../../../../system/text.js';
 import { putBytes } from '../../../../system/byte-source.js';
 import { DEFAULT_VERSION, shadingLanguageVersion, versionString } from '../../opengl/version.js';
 import { VIDEO_ADAPTER_NAME } from '../../../win32/devices.js';
-import { GL_COMMANDS } from '../../opengl/commands.js';
+import { GL_COMMANDS, markRing } from '../../opengl/commands.js';
+import { GL_BLOCK, GL_BOUND, GL_POINTERS } from '../../seam/block.js';
 import { playedOpengl } from '../../remote/opengl.js';
 import { refusedInRust } from '../../webgpu/internal/gpu-work.js';
 import { FAR, farther, reach } from './far.mjs';
+import { createMemory, ofMemory } from './memory.mjs';
+import { createModel } from './model.mjs';
 
 // Both the direct context and the Rust recorder own CPU buffer stores.
 // Query results reach the recorder through countTold before a waiting
@@ -70,11 +73,18 @@ const noArgs = [];
 const same = (/** @type {any} */ value)=>value;
 /** The error's word in a context (`renderer.rs`). */
 const GL_ERROR = 5800;
+/** In a block from `GL_BLOCK.ARRAY_BUFFER`: what is bound, the pointers, and the end of them. */
+const BOUND_AT = (GL_BOUND.ACTIVE_UNIT - GL_BLOCK.ARRAY_BUFFER) / 4;
+const POINTERS_AT = (GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4;
+const TAKEN_WORDS = POINTERS_AT + GL_POINTERS.COUNT * GL_POINTERS.WORDS;
 const isNumber = (/** @type {any} */ value)=>typeof value === 'number';
 /** @param {number} value */
 const hex = value=>(value > 255 ? `0x${value.toString(16)}` : `${value}`);
 // Attribute frames are private Rust state. Only hand out opaque snapshots.
 const snapshots = new WeakMap();
+
+/** A context's calls, which the program's arguments come to unlooked at.
+ * @typedef {Record<string, (...args: any[]) => any>} Calls */
 
 /** @param {any} value @returns {value is ArrayLike<number> & Iterable<number>} */
 const isList = value=>Array.isArray(value) || ArrayBuffer.isView(value);
@@ -136,6 +146,15 @@ export function createRustRoot(given, module, createDevice, local){
     };
     /** Theirs, walked after each call. @type {any[]} */
     const holders = [];
+    /** Where the tables of what runs leave lie in the run. @type {Map<Uint8Array, number>} */
+    const tables = new Map();
+    /** @param {Uint8Array} table */
+    const keepTable = table=>{
+        const at = run.place(table.length, ROOM);
+        new Uint8Array(run.memory.buffer, at, table.length).set(table);
+        tables.set(table, at);
+        return at;
+    };
     // The read and draw DCs can belong to different contexts.
     const drawables = new Map();
     /** @param {any} key */
@@ -225,7 +244,7 @@ export function createRustRoot(given, module, createDevice, local){
         const extensions = omitCompatibility
             ? names.filter((/** @type {any} */ n)=>n !== 'GL_ARB_compatibility') : [...names];
         const memory = run.memory;
-        const stateBytes = 1040 * KB + 624;
+        const stateBytes = 1041 * KB + 224;
         const size = STATE_AT + stateBytes + 64 * KB;
         const base = run.place(size, ROOM);
         const state = base + STATE_AT;
@@ -274,6 +293,7 @@ export function createRustRoot(given, module, createDevice, local){
         /** @type {any[]} */
         const counts = [];
         const twin = given.model === true;
+        const holds = createMemory(given, words, ROOM);
         /** @type {any} */
         const waits = twin ? new Map() : null;
         const relay = {
@@ -310,22 +330,10 @@ export function createRustRoot(given, module, createDevice, local){
                     }
                     return 0;
                 }
-                // Copying current generic values may allocate their CPU storage
-                // before the destination has a drawable or a GPU device.
-                if (!device && op === 38 && !mode)
+                // Asked before a drawable too: a context copied to, or the last of a group.
+                if (ofMemory(op))
                 {
-                    return run.place(length, ROOM);
-                }
-                // An unattached last member can release a mapped buffer.
-                if (!device && op === 47)
-                {
-                    given.free?.(farther(mode, length));
-                    return 0;
-                }
-                if (!device && op === 39)
-                {
-                    run.give(length);
-                    return 0;
+                    return holds.issue(op, packets, address >>> 2, length, mode);
                 }
                 // Of a program that is not drawn, and why.
                 if (op === 96)
@@ -344,7 +352,7 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     returned = answer;
                 }
-                return op === 13 || op === 17 || op === 35 || op === 38 || op === 46 || op === 99
+                return op === 13 || op === 17 || op === 35 || op === 99
                     ? answer : 0;
             },
         };
@@ -397,7 +405,7 @@ export function createRustRoot(given, module, createDevice, local){
         /** @type {any} */
         const holder = { deep, state, drawables, forget, drawKey: undefined, read: null,
             // The error of the call before this one, not said to be the program's yet.
-            alone: 0, by: '', given: '', words,
+            alone: 0, on: 0, by: '', given: '', words,
             // What was wrong with the last shader or program refused.
             glslLog: '',
             init(){ if (!initialized)
@@ -439,6 +447,13 @@ export function createRustRoot(given, module, createDevice, local){
         let playMs = 0;
         /** The whole address of a map just made, 0 for none. @param {number} offset */
         const mappedAt = offset=>offset && farther(words[FAR], offset);
+        /**
+         * Whether it lies in our memory. Growing that replaces its buffer, and the ring opened by
+         * the worker still names the same.
+         * @param {any} bytes
+         */
+        const ours = bytes=>bytes.buffer === memory.buffer
+            || (bytes.buffer !== undefined && bytes.buffer === given.glRing);
         /** @param {number} length @param {number} mode */
         const execute = (length, mode, address = at, pagedAt = -1)=>{
             if (failure)
@@ -505,7 +520,7 @@ export function createRustRoot(given, module, createDevice, local){
                 const map = op === extras.glMap1f || op === extras.glMap2f;
                 if (map)
                 {
-                    grow(64 + (args.at(-1)?.length ?? 0) * 8);
+                    grow(64 + (args[count - 1]?.length ?? 0) * 8);
                 }
                 let k = 2;
                 view[0] = op;
@@ -606,6 +621,23 @@ export function createRustRoot(given, module, createDevice, local){
          * @param {number} op @param {number} count
          */
         const listed = (op, count)=>(/** @type {any} */ values)=>direct(op, values, count);
+        /** The arguments of a call, for `direct`, which has read them before another is made. */
+        const taken = new Array(10);
+        /** A command as a method, which makes no list of its arguments. @param {number} op */
+        const handed = op=>/** @type {(...args: any[]) => any} */ (
+            function(a, b, c, d, e, f, g, h, i, j){
+                if (arguments.length > taken.length)
+                {
+                    throw new RangeError(`${arguments.length} arguments of a GL command`);
+                }
+                taken[0] = a; taken[1] = b; taken[2] = c; taken[3] = d; taken[4] = e;
+                taken[5] = f; taken[6] = g; taken[7] = h; taken[8] = i; taken[9] = j;
+                return direct(op, taken, arguments.length);
+            });
+        const drawn = words.subarray(5504, 5513);
+        const bound = words.subarray(5513, 5513 + (GL_BOUND.END - GL_BOUND.ACTIVE_UNIT) / 4);
+        const pointed = new Int32Array(memory.buffer, wasm.pointed_at(state),
+            GL_POINTERS.COUNT * GL_POINTERS.WORDS);
         const alphaOp = slot('glAlphaFunc');
         const alphaArgs = [0, 0];
         const replyValues = new Float64Array(words.buffer, words.byteOffset + 6104*4, 16);
@@ -662,8 +694,15 @@ export function createRustRoot(given, module, createDevice, local){
          * A call handed on as it came, its answer through `of`; what is not given is nought.
          * @param {any} call @param {any} [of] @returns {(...args: any[]) => any}
          */
-        const plain = (call, of = same)=>(a, b, c, d, e, f, g, h)=>
-            of(call(state, a, b, c, d, e, f, g, h));
+        const plain = (call, of = same)=>(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)=>
+            of(call(state, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o));
+        /** @param {number} n */
+        const reply = n=>replies[n];
+        /**
+         * One of ours that is told first which it is.
+         * @param {any} call @param {any} kind @returns {(...args: any[]) => any}
+         */
+        const led = (call, kind)=>(a, b, c, d, e, f, g)=>call(kind, a, b, c, d, e, f, g);
         /** @param {any} fn */
         const bindList =
             fn=>(/** @type {any} */ first, /** @type {number} */ count, /** @type {any} */ ids)=>{
@@ -826,14 +865,14 @@ export function createRustRoot(given, module, createDevice, local){
             const read = (serial = 0)=>wasm.query_result(state, id, key, buffered,
                 dst, offset, wide, signed, serial);
             /** @param {any} value */
-            const reply = value=>buffered ? undefined : scalar(value);
+            const answer = value=>buffered ? undefined : scalar(value);
             const value = read();
             if (value >= -1)
             {
-                return reply(value);
+                return answer(value);
             }
             const done = twin ? countWaited(id).done : device.waitQueries();
-            return done.then(()=>context.destroyed ? null : reply(read(-1-value)));
+            return done.then(()=>context.destroyed ? null : answer(read(-1-value)));
         }
         /** @param {any} type */
         const pixelMapType = type=>type === 'us' ? 0x1403 : type === 'ui' ? 0x1405 : 0x1406;
@@ -1095,7 +1134,8 @@ export function createRustRoot(given, module, createDevice, local){
                         initialize(width, height);
                     }
                     wasm.drawable(state, doubleBuffered, depthBits);
-                    device = createDevice(given, words, floats, wasm, holder);
+                    device = twin ? createModel(given, words, wasm)
+                        : createDevice(given, words, floats, wasm, holder);
                 }
                 wasm.read_drawable_size(state, holder.read?.width ?? 0, holder.read?.height ?? 0);
             },
@@ -1108,6 +1148,9 @@ export function createRustRoot(given, module, createDevice, local){
                     words[FAR] = 0;
                     const { records, base: offset, cuts, cutsAt, marks, marksAt,
                         count } = pieces;
+                    // On the engine's thread the run is a span of the program's memory.
+                    const lies = records.within ?? records;
+                    const first = lies.byteOffset + (records.within ? records.place : 0);
                     for (let k = 0; k < count; k++)
                     {
                         const i = cutsAt + k * 2;
@@ -1124,14 +1167,11 @@ export function createRustRoot(given, module, createDevice, local){
                         }
                         // The reader holds this batch until play returns. Hand WASM
                         // the original address when it belongs to our linear memory.
-                        let address = records.byteOffset + start;
-                        // Growing shared memory replaces memory.buffer. The ring
-                        // opened by the worker still names the same linear memory.
-                        if ((address & 3) || (records.buffer !== given.glRing
-                            && records.buffer !== memory.buffer))
+                        let address = first + start;
+                        if ((address & 3) || !ours(lies))
                         {
                             grow(end - start);
-                            input.set(records.subarray(start, end));
+                            putBytes(input, 0, records, start, end - start);
                             address = at;
                         }
                         made += execute((end - start) / 4, marks[marksAt+k], address);
@@ -1145,8 +1185,6 @@ export function createRustRoot(given, module, createDevice, local){
             countsKnown: ()=>counts.splice(0),
             countWaited, countTold,
             glGenQueries: (/** @type {any} */ count)=>queryNames(0, count, false),
-            glCreateQueries: (/** @type {any} */ target, /** @type {any} */ count)=>
-                queryNames(target, count, true),
             /** @param {any} ids */
             glDeleteQueries(ids){
                 objectList(
@@ -1155,24 +1193,12 @@ export function createRustRoot(given, module, createDevice, local){
                 device.submitQueries();
             },
             glIsQuery: (/** @type {any} */ id)=>wasm.is_query(state, id),
-            glBeginQuery: (/** @type {any} */ target, /** @type {any} */ id)=>
-                wasm.begin_query(state, target, 0, id, nanos(), twin),
             glBeginQueryIndexed: (/** @type {any} */ target, /** @type {any} */ i,
                 /** @type {any} */ id)=>wasm.begin_query(state, target, i, id, nanos(), twin),
             glEndQuery: endQuery,
             glEndQueryIndexed: endQuery,
-            glQueryCounter: (/** @type {any} */ id, /** @type {any} */ target)=>
-                wasm.query_counter(state, id, target, nanos(), twin),
-            glGetQueryiv: (/** @type {any} */ target, /** @type {any} */ key)=>
-                scalar(wasm.query_info(state, target, 0, key, false)),
             glGetQueryIndexediv: (/** @type {any} */ target, /** @type {any} */ i,
                 /** @type {any} */ key)=>scalar(wasm.query_info(state, target, i, key, true)),
-            glGetQueryObject: (/** @type {any} */ id, /** @type {any} */ key)=>
-                result(id, key, false),
-            queryIntoBuffer: (/** @type {any} */ id, /** @type {any} */ key,
-                /** @type {any} */ offset, /** @type {any} */ wide, /** @type {any} */ signed,
-                /** @type {any} */ buffer)=>
-                result(id, key, true, offset, wide, signed, buffer),
             /** @param {any} id @param {any} mode */
             glBeginConditionalRender(id, mode){
                 if (wasm.conditional_render(state, id, mode, true))
@@ -1231,8 +1257,6 @@ export function createRustRoot(given, module, createDevice, local){
                 const n = textBytes(text ?? '');
                 wasm.set_debug_label(state, kind, name, at, n);
             },
-            glGetObjectLabel: (/** @type {any} */ kind, /** @type {any} */ name)=>
-                textResult(wasm.get_debug_label(state, kind, name, at)),
             /** @param {any} condition @param {any} flags */
             glFenceSync(condition, flags){
                 const id = wasm.fence_sync(state, condition, flags) >>> 0;
@@ -1244,11 +1268,6 @@ export function createRustRoot(given, module, createDevice, local){
             },
             glIsSync: (/** @type {any} */ id)=>wasm.is_sync(state, id),
             glDeleteSync: (/** @type {any} */ id)=>wasm.delete_sync(state, id),
-            glGetSynciv: (/** @type {any} */ id, /** @type {any} */ key)=>
-                wasm.get_sync(state, id, key, device.replayed()) ? info : null,
-            glWaitSync: (/** @type {any} */ id, /** @type {any} */ flags,
-                /** @type {number} */ timeout)=>
-                wasm.wait_sync(state, id, flags, timeout === Number.MAX_SAFE_INTEGER),
             /** @param {any} id @param {any} flags @param {number} timeout */
             glClientWaitSync(id, flags, timeout){
                 const value = wasm.client_wait_sync(state, id, flags, timeout > 0,
@@ -1257,8 +1276,7 @@ export function createRustRoot(given, module, createDevice, local){
             },
             glFlush(){ direct(1043, noArgs); },
             glFinish(){ direct(1043, noArgs); },
-            /** @param {...any} args */
-            glRectf(...args){ direct(1044, args); },
+            glRectf: handed(1044),
             glGetGraphicsResetStatus(){ return wasm.reset_status(state); },
             glClearColorv: listed(slot('glClearColor'), 4),
             glClearDepthv: listed(slot('glClearDepth'), 1),
@@ -1278,58 +1296,38 @@ export function createRustRoot(given, module, createDevice, local){
             glRotatefv: listed(1014, 4),
             glFrustumv: listed(slot('glFrustum'), 6),
             glOrthov: listed(slot('glOrtho'), 6),
-            /** @param {any} m */
-            glLoadTransposeMatrixf(m){ return direct(1045, [m]); },
-            /** @param {any} m */
-            glMultTransposeMatrixf(m){ return direct(1046, [m]); },
-            /** @param {any} m */
-            glLoadMatrixf(m){ return direct(1010, [m]); },
-            /** @param {any} m */
-            glMultMatrixf(m){ return direct(1011, [m]); },
-            /** @param {...any} args */
-            glTranslatef(...args){ return direct(1012, args); },
-            /** @param {...any} args */
-            glScalef(...args){ return direct(1013, args); },
-            /** @param {...any} args */
-            glRotatef(...args){ return direct(1014, args); },
-            /** @param {any} v */
-            glColor4fv(v){ return direct(1015, [v]); },
-            /** @param {any} id @param {any} key @param {any} v */
-            glLightfv(id, key, v){ return direct(1027, [id, key, v]); },
+            glLoadTransposeMatrixf: handed(1045),
+            glMultTransposeMatrixf: handed(1046),
+            glLoadMatrixf: handed(1010),
+            glMultMatrixf: handed(1011),
+            glTranslatef: handed(1012),
+            glScalef: handed(1013),
+            glRotatef: handed(1014),
+            glColor4fv: handed(1015),
+            glLightfv: handed(1027),
             /** @param {any} id @param {any} key @param {any} v */
             glLightf(id, key, v){ return direct(1027, [id, key, [v]]); },
-            /** @param {any} key @param {any} v */
-            glLightModelfv(key, v){ return direct(1028, [key, v]); },
+            glLightModelfv: handed(1028),
             /** @param {any} key @param {any} v */
             glLightModelf(key, v){ return direct(1028, [key, [v]]); },
-            /** @param {any} face @param {any} key @param {any} v */
-            glMaterialfv(face, key, v){ return direct(1029, [face, key, v]); },
+            glMaterialfv: handed(1029),
             /** @param {any} face @param {any} key @param {any} v */
             glMaterialf(face, key, v){ return direct(1029, [face, key, [v]]); },
-            /** @param {any} face @param {any} mode */
-            glColorMaterial(face, mode){ return direct(1030, [face, mode]); },
+            glColorMaterial: handed(1030),
             /** @param {any} v */
             glPointSizev(v){ return direct(slot('glPointSize'), v, 1); },
-            /** @param {any} key @param {any} v */
-            glPointParameterfv(key, v){ return direct(1038, [key, v]); },
+            glPointParameterfv: handed(1038),
             /** @param {any} key @param {any} index */
             glGetMultisamplefv(key, index){
                 return replies[wasm.sample_position(state, key, index)];
             },
-            /** @param {any} key @param {any} v */
-            glFogfv(key, v){ return direct(1022, [key, v]); },
-            /** @param {any} v */
-            glNormal3fv(v){ return direct(1016, [v]); },
-            /** @param {...any} args */
-            glVertex4f(...args){ return direct(1047, args); },
-            /** @param {...any} args */
-            glTexCoord3f(...args){ return direct(1048, args); },
-            /** @param {...any} args */
-            glTexCoord4f(...args){ return direct(1017, args); },
-            /** @param {any} v */
-            glTexCoord4fv(v){ return direct(1017, [v]); },
-            /** @param {any} unit @param {any} v */
-            glMultiTexCoord4fvARB(unit, v){ return direct(1018, [unit, v]); },
+            glFogfv: handed(1022),
+            glNormal3fv: handed(1016),
+            glVertex4f: handed(1047),
+            glTexCoord3f: handed(1048),
+            glTexCoord4f: handed(1017),
+            glTexCoord4fv: handed(1017),
+            glMultiTexCoord4fvARB: handed(1018),
             /** @param {...any} args */
             glProgramEnvParameter4fARB(...args){
                 return direct(args.length === 3 ? slot('glProgramEnvParameter4fvARB')
@@ -1348,8 +1346,7 @@ export function createRustRoot(given, module, createDevice, local){
             glTexEnvfv(target, key, values){
                 return direct(1026, [target, key, values]);
             },
-            /** @param {any} id @param {any} v */
-            glClipPlane(id, v){ return direct(1034, [id, v]); },
+            glClipPlane: handed(1034),
             /** @param {any} target @param {any} key @param {any} values */
             glTexGenfv(target, key, values){
                 return direct(1033, [target, key, values]);
@@ -1496,34 +1493,18 @@ export function createRustRoot(given, module, createDevice, local){
                 const n = wasm.internal_format(state, target, internal, key);
                 return n === 0 ? noArgs : replies[n] ?? null;
             },
-            glInvalidateBufferData: (/** @type {any} */ id, /** @type {any} */ offset,
-                /** @type {any} */ length)=>
-                wasm.invalidate_buffer(state, id, offset !== null, offset, length),
-            glInvalidateTexImage: (/** @type {any} */ id, /** @type {any} */ level,
-                /** @type {any} */ box)=>wasm.invalidate_texture(state, id, level,
-                box?.x ?? 0, box?.y ?? 0, box?.z ?? 0, box?.width ?? 0, box?.height ?? 0,
-                box?.depth ?? 0),
             // The JS renderer checks begin/end but does not force a queue submission.
             glTextureBarrier: ()=>wasm.memory_barrier(state, 0, false),
             glMemoryBarrier: plain(wasm.memory_barrier),
-            glDispatchCompute: (/** @type {any} */ x, /** @type {any} */ y, /** @type {any} */ z)=>
-                wasm.dispatch_compute(state, false, x, y, z),
-            glDispatchComputeIndirect: (/** @type {any} */ offset)=>
-                wasm.dispatch_compute(state, true, offset, 0, 0),
-            glBufferStorage: (/** @type {any} */ target, /** @type {any} */ bytes,
-                /** @type {any} */ data, /** @type {any} */ flags)=>
-                wasm.buffer_storage(state, target, bytes, reach(words, data), flags),
+            glDispatchCompute: plain(wasm.dispatch),
+            glDispatchComputeIndirect: plain(wasm.dispatch_indirect),
             glMapBufferARB: (/** @type {any} */ target, /** @type {any} */ access)=>
                 mappedAt(wasm.map_buffer(state, target, 0, 0, access, true)),
-            glMapBufferRange: (/** @type {any} */ target, /** @type {any} */ offset,
-                /** @type {any} */ length, /** @type {any} */ access)=>
-                mappedAt(wasm.map_buffer(state, target, offset, length, access, false)),
+            glMapBufferRange: plain(wasm.map_buffer, mappedAt),
             glFlushMappedBufferRange: plain(wasm.flush_mapped),
             glUnmapBufferARB: (/** @type {any} */ target)=>wasm.unmap_buffer(state, target),
             glBindBufferBase: plain(wasm.bind_indexed_buffer),
-            glBindBufferRange: (/** @type {any} */ target, /** @type {any} */ index,
-                /** @type {any} */ name, /** @type {any} */ offset, /** @type {any} */ extent)=>
-                wasm.bind_indexed_buffer(state, target, index, name, offset, extent, true),
+            glBindBufferRange: plain(wasm.bind_buffer_range),
             /**
              * @param {any} target @param {any} first @param {number} count @param {any} strings
              * @param {any} ranges
@@ -1580,9 +1561,6 @@ export function createRustRoot(given, module, createDevice, local){
             },
             glGetBufferParameterivARB: (/** @type {any} */ target, /** @type {any} */ key)=>
                 wasm.buffer_info(state, target, key, false) ? info : null,
-            glGetBufferPointervARB: (/** @type {any} */ target, /** @type {any} */ key)=>
-                wasm.buffer_info(state, target, key, true)
-                    ? [farther(words[FAR], info[0])] : null,
             /** @param {any} target @param {any} offset @param {number} length */
             glGetBufferSubDataARB(target, offset, length){
                 const address = wasm.read_buffer(state, target, offset, length) >>> 0;
@@ -1628,8 +1606,7 @@ export function createRustRoot(given, module, createDevice, local){
                 wasm.sampler_parameter(state, id, key, values.length, values[0], values[1],
                     values[2], values[3]);
             },
-            getSamplerParameter: (/** @type {any} */ name, /** @type {any} */ key)=>
-                replies[wasm.get_sampler_parameter(state, name, key)],
+            getSamplerParameter: plain(wasm.get_sampler_parameter, reply),
             /**
              * @param {any} _name @param {any} id @param {any} level @param {any} box
              * @param {any} format @param {any} type @param {any} data
@@ -1656,105 +1633,24 @@ export function createRustRoot(given, module, createDevice, local){
                     box?.x ?? 0, box?.y ?? 0, box?.z ?? 0, box?.width ?? 0, box?.height ?? 0,
                     box?.depth ?? 0);
             },
-            glCopyImageSubData: (/** @type {any} */ a, /** @type {any} */ ta,
-                /** @type {any} */ la, /** @type {any} */ ax, /** @type {any} */ ay,
-                /** @type {any} */ az, /** @type {any} */ z, /** @type {any} */ tz,
-                /** @type {any} */ lz, /** @type {any} */ zx, /** @type {any} */ zy,
-                /** @type {any} */ zz, /** @type {any} */ w, /** @type {any} */ h,
-                /** @type {any} */ count)=>
-                wasm.copy_image(state, a, ta, la, ax, ay, az, z, tz, lz, zx, zy, zz, w, h, count),
-            copyTextureSubImage: (/** @type {any} */ dimensions, /** @type {any} */ id,
-                /** @type {any} */ level, /** @type {any} */ dx, /** @type {any} */ dy,
-                /** @type {any} */ face, /** @type {any} */ x, /** @type {any} */ y,
-                /** @type {any} */ w, /** @type {any} */ h)=>
-                wasm.copy_named(state, dimensions, id, level, dx, dy, face, x, y, w, h),
+            glCopyImageSubData: plain(wasm.copy_image),
+            copyTextureSubImage: plain(wasm.copy_named),
             textureSubImage: subImage(false),
             compressedTextureSubImage: subImage(true),
-            glGetCompressedTexImageARB: (/** @type {any} */ target, /** @type {any} */ level,
-                /** @type {number} */ offset)=>
-                readBlocks(0, target, level, 0x7fffffff, offset),
-            glGetCompressedTextureImage: (/** @type {any} */ id, /** @type {any} */ level,
-                /** @type {any} */ limit, /** @type {number} */ offset)=>
-                readBlocks(1, id, level, limit, offset),
-            glGetCompressedTextureSubImage: (/** @type {any} */ id, /** @type {any} */ level,
-                /** @type {any} */ box, /** @type {any} */ limit, /** @type {number} */ offset)=>
-                readBlocks(2, id, level, limit, offset, box),
+            glGetCompressedTextureImage: led(readBlocks, 1),
             /** @param {any} target @param {any} level @param {any} format @param {any} type */
             glGetTexImage(target, level, format, type){
                 /** @type {any} */
                 const answer = readTexture(0, target, level, format, type, 0x7fffffff);
                 return answer?.then((/** @type {any} */ packed)=>packed && { packed }) ?? null;
             },
-            getnTexImage: (/** @type {any} */ compressed, /** @type {any} */ target,
-                /** @type {any} */ level, /** @type {any} */ format, /** @type {any} */ type,
-                /** @type {any} */ limit)=>
-                readTexture(compressed ? 4 : 1, target, level, format, type, limit),
-            glGetTextureImage: (/** @type {any} */ id, /** @type {any} */ level,
-                /** @type {any} */ format, /** @type {any} */ type, /** @type {any} */ limit)=>
-                readTexture(2, id, level, format, type, limit),
-            glGetTextureSubImage: (/** @type {any} */ id, /** @type {any} */ level,
-                /** @type {any} */ box, /** @type {any} */ format, /** @type {any} */ type,
-                /** @type {any} */ limit)=>
-                readTexture(3, id, level, format, type, limit, box),
-            glCompressedTexImage3DARB: (/** @type {any} */ target, /** @type {any} */ level,
-                /** @type {any} */ format, /** @type {any} */ w, /** @type {any} */ h,
-                /** @type {any} */ d, /** @type {any} */ border, /** @type {any} */ extent,
-                /** @type {any} */ data)=>
-                wasm.compressed_volume(state, target, level, format, w, h, d, extent,
-                    reach(words, data), false, border, 0, 0, nativeBC),
-            glCompressedTexSubImage3DARB: (/** @type {any} */ target, /** @type {any} */ level,
-                /** @type {any} */ x, /** @type {any} */ y, /** @type {any} */ z,
-                /** @type {any} */ w, /** @type {any} */ h, /** @type {any} */ d,
-                /** @type {any} */ format, /** @type {any} */ extent,
-                /** @type {any} */ data)=>
-                wasm.compressed_volume(state, target, level, format, w, h, d, extent,
-                    reach(words, data), true, x, y, z, nativeBC),
-            glTexImage3D: (/** @type {any} */ target, /** @type {any} */ level,
-                /** @type {any} */ internal, /** @type {any} */ w, /** @type {any} */ h,
-                /** @type {any} */ d, /** @type {any} */ border, /** @type {any} */ format,
-                /** @type {any} */ type, /** @type {any} */ pixels)=>
-                wasm.image_3d(state, target, level, internal, border, w, h, d, format, type,
-                    reach(words, pixels)),
-            glTexSubImage3D: (/** @type {any} */ target, /** @type {any} */ level,
-                /** @type {any} */ x, /** @type {any} */ y, /** @type {any} */ z,
-                /** @type {any} */ w, /** @type {any} */ h, /** @type {any} */ d,
-                /** @type {any} */ format, /** @type {any} */ type,
-                /** @type {any} */ pixels)=>
-                wasm.sub_image_3d(state, target, level, x, y, z, w, h, d, format, type,
-                    reach(words, pixels)),
+            glGetTextureImage: led(readTexture, 2),
             glTexBuffer: plain(wasm.tex_buffer),
-            glTexBufferRange: (/** @type {any} */ target, /** @type {any} */ internal,
-                /** @type {any} */ buffer, /** @type {any} */ offset, /** @type {any} */ extent)=>
-                wasm.tex_buffer(state, target, internal, buffer, false, true, offset, extent),
-            glTextureBuffer: (/** @type {any} */ id, /** @type {any} */ internal,
-                /** @type {any} */ buffer, /** @type {any} */ range)=>
-                wasm.tex_buffer(state, id, internal, buffer, true, !!range,
-                    range?.offset ?? 0, range?.size ?? 0),
             glTextureView: plain(wasm.texture_view),
             glTexImageMultisample: plain(wasm.multisample),
-            glTexStorageMultisample: (/** @type {any} */ target, /** @type {any} */ samples,
-                /** @type {any} */ internal, /** @type {any} */ w, /** @type {any} */ h,
-                /** @type {any} */ d, /** @type {any} */ fixed)=>
-                wasm.multisample(state, target, samples, internal, w, h, d, fixed, true, false),
-            glTextureStorageMultisample: (/** @type {any} */ id, /** @type {any} */ samples,
-                /** @type {any} */ internal, /** @type {any} */ w, /** @type {any} */ h,
-                /** @type {any} */ d, /** @type {any} */ fixed)=>
-                wasm.multisample(state, id, samples, internal, w, h, d, fixed, true, true),
-            glTexStorage3D: (/** @type {any} */ target, /** @type {any} */ levels,
-                /** @type {any} */ internal, /** @type {any} */ w, /** @type {any} */ h,
-                /** @type {any} */ d)=>
-                wasm.storage_3d(state, target, levels, internal, w, h, d, nativeBC, false),
+            glTexStorageMultisample: plain(wasm.multisample_storage),
+            glTextureStorageMultisample: plain(wasm.multisample_storage_named),
             glTexStorage1D: plain(wasm.storage_1d),
-            glTexStorage2D: (/** @type {any} */ target, /** @type {any} */ levels,
-                /** @type {any} */ internal, /** @type {any} */ w, /** @type {any} */ h)=>
-                wasm.storage_2d(state, 0, target, levels, internal, w, h, nativeBC),
-            textureStorage: (/** @type {number} */ dimensions, /** @type {any} */ id,
-                /** @type {any} */ levels, /** @type {any} */ internal, /** @type {any} */ w,
-                /** @type {any} */ h, /** @type {any} */ d)=>dimensions === 3
-                ? wasm.storage_3d(state, id, levels, internal, w, h, d, nativeBC, true)
-                : wasm.storage_2d(state, dimensions, id, levels, internal, w, h, nativeBC),
-            glCreateTextures: (/** @type {any} */ target, /** @type {any} */ count)=>
-                textureNames(count, target),
             glBindTextureUnit: plain(wasm.bind_unit),
             glBindTextures: bindList(wasm.bind_units),
             glBindImageTexture: plain(wasm.bind_image_texture),
@@ -1766,24 +1662,12 @@ export function createRustRoot(given, module, createDevice, local){
             glAreTexturesResident: (/** @type {any} */ ids)=>
                 objectList(wasm.resident_textures, ids),
             glIsTexture: (/** @type {any} */ name)=>wasm.is_texture(state, name),
-            isTextureComplete: (/** @type {any} */ target)=>
-                !!wasm.is_texture_complete(state, target),
             wholeTexture: (/** @type {any} */ target)=>wasm.whole_texture(state, target) >>> 0,
             glGetTexParameterfv: getTexParameter,
             glGetTexParameteriv: getTexParameter,
             getTextureParameter: (/** @type {any} */ name, /** @type {any} */ key)=>
                 replies[wasm.get_texture_parameter(state, name, key, true)],
-            glGetTexLevelParameteriv: (/** @type {any} */ target, /** @type {any} */ level,
-                /** @type {any} */ key)=>
-                replies[wasm.get_texture_level(state, target, level, key, false)],
-            glGetTextureLevelParameter: (/** @type {any} */ name, /** @type {any} */ level,
-                /** @type {any} */ key)=>
-                replies[wasm.get_texture_level(state, name, level, key, true)],
-            namedFramebuffer: (/** @type {any} */ call, /** @type {any} */ name,
-                /** @type {any} */ read, /** @type {any} */ targeted, /** @type {any} */ args)=>
-                namedTarget(read ? 0x8ca8 : 0x8ca9, name, call, targeted, args),
-            namedRenderbuffer: (/** @type {any} */ call, /** @type {any} */ name,
-                /** @type {any} */ args)=>namedTarget(0x8d41, name, call, true, args),
+            glGetTexLevelParameteriv: plain(wasm.get_texture_level, reply),
             /**
              * @param {any} name @param {any} point @param {any} id @param {any} level
              * @param {any} layer
@@ -1841,27 +1725,8 @@ export function createRustRoot(given, module, createDevice, local){
             glDeleteRenderbuffers: (/** @type {any} */ ids)=>objectList(deleteRenders, ids),
             glIsRenderbuffer: (/** @type {any} */ id)=>wasm.is_target(state, true, id),
             glCheckFramebufferStatus: plain(wasm.framebuffer_status),
-            glGetFramebufferAttachmentParameteriv: (/** @type {any} */ target,
-                /** @type {any} */ point, /** @type {any} */ key)=>
-                replies[wasm.attachment_query(state, target, point, key)],
-            glGetRenderbufferParameteriv: (/** @type {any} */ target, /** @type {any} */ key)=>
-                replies[wasm.render_query(state, target, key)],
-            glDrawBuffers: (/** @type {any} */ ids)=>objectList(wasm.draw_buffers, ids),
-            // Preserve the ABI's target/name distinction. Rust resolves the object.
-            framebufferBoundTo: (/** @type {any} */ target)=>target,
-            framebufferNamed: (/** @type {any} */ name)=>name,
-            /** @param {string} call @param {any} id @param {any} key @param {any} value */
-            framebufferParameter(call, id, key, value){
-                const named = call !== 'glFramebufferParameteri';
-                wasm.frame_parameter(state, id, named, key, value, true);
-            },
-            /** @param {string} call @param {any} id @param {any} key */
-            getFramebufferParameter(call, id, key){
-                const named = call !== 'glGetFramebufferParameteriv';
-                return replies[wasm.frame_parameter(state, id, named, key, 0, false)];
-            },
-            glGetFramebufferParameterivEXT: (/** @type {any} */ name, /** @type {any} */ key)=>
-                replies[wasm.frame_parameter(state, name, 2, key, 0, false)],
+            glGetFramebufferAttachmentParameteriv: plain(wasm.attachment_query, reply),
+            glGetRenderbufferParameteriv: plain(wasm.render_query, reply),
             /** @param {any} name @param {any} index */
             glGetStringi(name, index){
                 return wasm.string_query(state, name, index, true) ? extensions[index] : null;
@@ -1892,18 +1757,40 @@ export function createRustRoot(given, module, createDevice, local){
             glGetBooleanv: query(0), glGetIntegerv: query(1), glGetFloatv: query(2),
             glGetInteger64v: query(3),
             glGetPointerv: (/** @type {any} */ key)=>replies[wasm.read_pointer(state, key)],
-            glGetLightfv: (/** @type {any} */ id, /** @type {any} */ key)=>
-                replies[wasm.get_lighting(state, 0, id, key)],
-            glGetMaterialfv: (/** @type {any} */ face, /** @type {any} */ key)=>
-                replies[wasm.get_lighting(state, 1, face, key)],
             glGetClipPlane: (/** @type {any} */ id)=>replies[wasm.get_clip(state, id)],
-            glGetTexGenfv: (/** @type {any} */ coord, /** @type {any} */ key)=>
-                replies[wasm.get_tex_gen(state, coord, key)],
+            glGetTexGenfv: plain(wasm.get_tex_gen, reply),
             glGetTexEnvfv: getTexEnv,
             glGetTexEnviv: getTexEnv,
             glIsEnabled: (/** @type {any} */ key)=>wasm.enabled(state, key),
             glIsEnabledi: plain(wasm.enabled_at),
             glGetError: takeError, takeError,
+            /** The error glGetError would answer, left where it is. */
+            get errorFlag(){ return words[GL_ERROR]; },
+            // What the command ring's block is filled from and checked by (`ring_words.rs`).
+            get drawSources(){ wasm.mirror_sources(state); return drawn; },
+            get boundWords(){ wasm.mirror(state); return bound; },
+            get pointerWords(){ wasm.mirror_pointers(state); return pointed; },
+            get parametersWritten(){ return words[5803]; },
+            get debugHeard(){ return wasm.debug_pointer(state, false) !== 0; },
+            /**
+             * @param {Int32Array} block @param {number} first  its words, from where they begin
+             */
+            takeBound(block, first){
+                let from = block.byteOffset + 4 * first;
+                if (!ours(block))
+                {
+                    grow(4 * TAKEN_WORDS);
+                    for (let k = 0; k < TAKEN_WORDS; k++) view[k] = block[first + k];
+                    from = at;
+                }
+                wasm.take_bound(state, from, BOUND_AT, POINTERS_AT);
+            },
+            ringMarks: (/** @type {any} */ records, /** @type {number} */ since)=>
+                markRing(records, since, given.keep),
+            /** @param {Uint8Array | null} table  the calls a run leaves to the twin, by slot */
+            leaves(table){
+                wasm.leaves(state, table ? tables.get(table) ?? keepTable(table) : 0);
+            },
             /** @param {any} value */
             putError(value){ wasm.error(state, value, 0); },
             errorCause(){},
@@ -1934,8 +1821,7 @@ export function createRustRoot(given, module, createDevice, local){
                     }
                     else if (initialized)
                     {
-                        wasm.release_vaos(state);
-                        wasm.release_textures(state);
+                        wasm.release_context(state);
                     }
                     leave(holder);
                     resources.delete(context);
@@ -1952,7 +1838,88 @@ export function createRustRoot(given, module, createDevice, local){
             stats: ()=>({ names: initialized ? wasm.texture_count(state) : 0, buffers, playMs,
                 draws: words[62], swaps: words[63],
                 ...device?.stats() }),
+            glDrawBuffers: (/** @type {any} */ ids)=>objectList(wasm.draw_buffers, ids),
+            // Preserve the ABI's target/name distinction. Rust resolves the object.
+            framebufferBoundTo: (/** @type {any} */ target)=>target,
+            framebufferNamed: (/** @type {any} */ name)=>name,
+            /** @param {string} call @param {any} id @param {any} key @param {any} value */
+            framebufferParameter(call, id, key, value){
+                const named = call !== 'glFramebufferParameteri';
+                wasm.frame_parameter(state, id, named, key, value, true);
+            },
+            /** @param {string} call @param {any} id @param {any} key */
+            getFramebufferParameter(call, id, key){
+                const named = call !== 'glGetFramebufferParameteriv';
+                return replies[wasm.frame_parameter(state, id, named, key, 0, false)];
+            },
+            glGetFramebufferParameterivEXT: (/** @type {any} */ name, /** @type {any} */ key)=>
+                replies[wasm.frame_parameter(state, name, 2, key, 0, false)],
         };
+        // What only hands its arguments on.
+        Object.assign(context, /** @type {Calls} */ ({
+            glCreateQueries: (target, count)=>queryNames(target, count, true),
+            glBeginQuery: (target, id)=>wasm.begin_query(state, target, 0, id, nanos(), twin),
+            glQueryCounter: (id, target)=>wasm.query_counter(state, id, target, nanos(), twin),
+            glGetQueryiv: (target, key)=>scalar(wasm.query_info(state, target, 0, key, false)),
+            glGetQueryObject: (id, key)=>result(id, key, false),
+            queryIntoBuffer: (id, key, offset, wide, signed, buffer)=>
+                result(id, key, true, offset, wide, signed, buffer),
+            glGetObjectLabel: (kind, name)=>textResult(wasm.get_debug_label(state, kind, name, at)),
+            glGetSynciv: (id, key)=>wasm.get_sync(state, id, key, device.replayed()) ? info : null,
+            glWaitSync: (id, flags, timeout)=>
+                wasm.wait_sync(state, id, flags, timeout === Number.MAX_SAFE_INTEGER),
+            glInvalidateBufferData: (id, offset, length)=>
+                wasm.invalidate_buffer(state, id, offset !== null, offset, length),
+            glInvalidateTexImage: (id, level, box)=>
+                wasm.invalidate_texture(state, id, level, box?.x ?? 0, box?.y ?? 0, box?.z ?? 0,
+                    box?.width ?? 0, box?.height ?? 0, box?.depth ?? 0),
+            glBufferStorage: (target, bytes, data, flags)=>
+                wasm.buffer_storage(state, target, bytes, reach(words, data), flags),
+            glGetBufferPointervARB: (target, key)=>
+                wasm.buffer_info(state, target, key, true) ? [farther(words[FAR], info[0])] : null,
+            glGetCompressedTexImageARB: (target, level, offset)=>
+                readBlocks(0, target, level, 0x7fffffff, offset),
+            glGetCompressedTextureSubImage: (id, level, box, limit, offset)=>
+                readBlocks(2, id, level, limit, offset, box),
+            getnTexImage: (compressed, target, level, format, type, limit)=>
+                readTexture(compressed ? 4 : 1, target, level, format, type, limit),
+            glGetTextureSubImage: (id, level, box, format, type, limit)=>
+                readTexture(3, id, level, format, type, limit, box),
+            glCompressedTexImage3DARB: (target, level, format, w, h, d, border, extent, data)=>
+                wasm.compressed_volume(state, target, level, format, w, h, d, extent, reach(words,
+                    data), false, border, 0, 0, nativeBC),
+            glCompressedTexSubImage3DARB: (target, level, x, y, z, w, h, d, format, extent, data)=>
+                wasm.compressed_volume(state, target, level, format, w, h, d, extent, reach(words,
+                    data), true, x, y, z, nativeBC),
+            glTexImage3D: (target, level, internal, w, h, d, border, format, type, pixels)=>
+                wasm.image_3d(state, target, level, internal, border, w, h, d, format, type,
+                    reach(words, pixels)),
+            glTexSubImage3D: (target, level, x, y, z, w, h, d, format, type, pixels)=>
+                wasm.sub_image_3d(state, target, level, x, y, z, w, h, d, format, type, reach(words,
+                    pixels)),
+            glTexBufferRange: (target, internal, buffer, offset, extent)=>
+                wasm.tex_buffer(state, target, internal, buffer, false, true, offset, extent),
+            glTextureBuffer: (id, internal, buffer, range)=>
+                wasm.tex_buffer(state, id, internal, buffer, true, !!range, range?.offset ?? 0,
+                    range?.size ?? 0),
+            glTexStorage3D: (target, levels, internal, w, h, d)=>
+                wasm.storage_3d(state, target, levels, internal, w, h, d, nativeBC, false),
+            glTexStorage2D: (target, levels, internal, w, h)=>
+                wasm.storage_2d(state, 0, target, levels, internal, w, h, nativeBC),
+            textureStorage: (dimensions, id, levels, internal, w, h, d)=>
+                dimensions === 3 ? wasm.storage_3d(state, id, levels, internal, w, h, d, nativeBC,
+                    true) : wasm.storage_2d(state, dimensions, id, levels, internal, w, h,
+                    nativeBC),
+            glCreateTextures: (target, count)=>textureNames(count, target),
+            isTextureComplete: target=>!!wasm.is_texture_complete(state, target),
+            glGetTextureLevelParameter: (name, level, key)=>
+                replies[wasm.get_texture_level(state, name, level, key, true)],
+            namedFramebuffer: (call, name, read, targeted, args)=>
+                namedTarget(read ? 0x8ca8 : 0x8ca9, name, call, targeted, args),
+            namedRenderbuffer: (call, name, args)=>namedTarget(0x8d41, name, call, true, args),
+            glGetLightfv: (id, key)=>replies[wasm.get_lighting(state, 0, id, key)],
+            glGetMaterialfv: (face, key)=>replies[wasm.get_lighting(state, 1, face, key)],
+        }));
         // GLSL and debug calls are synchronous. Text uses the same one-byte
         // encoding as the Win32 wrapper. Only the API reply leaves scratch.
         function debugCallback(){
@@ -2334,9 +2301,9 @@ export function createRustRoot(given, module, createDevice, local){
             checkedDraw(wasm.indirect_draw(state, indexed, mode, type, reach(words, from), n,
                 stride, count !== undefined, count));
         }
-        Object.assign(context, {
-            glRenderMode: (/** @type {any} */ mode)=>wasm.render_mode(state, mode),
-            glPrimitiveRestartIndex: (/** @type {any} */ index)=>wasm.restart_index(state, index),
+        Object.assign(context, /** @type {Calls} */ ({
+            glRenderMode: mode=>wasm.render_mode(state, mode),
+            glPrimitiveRestartIndex: index=>wasm.restart_index(state, index),
             /** @param {any} index @param {any} draw */
             numberedDraw(index, draw){
                 wasm.draw_number(state, index);
@@ -2346,36 +2313,18 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 finally { wasm.draw_number(state, 0); }
             },
-            drawTransformFeedback: (/** @type {any} */ mode, /** @type {any} */ id,
-                /** @type {any} */ stream, /** @type {any} */ n)=>
-                checkedDraw(wasm.draw_feedback(state, mode, id, stream, n)),
-            glDrawArraysInstanced: (/** @type {any} */ m, /** @type {any} */ f,
-                /** @type {any} */ c, /** @type {any} */ n)=>instances(false, m, c, 0, f, n, 0, 0),
-            glDrawArraysInstancedBaseInstance: (/** @type {any} */ m, /** @type {any} */ f,
-                /** @type {any} */ c, /** @type {any} */ n, /** @type {any} */ i)=>
+            drawTransformFeedback: plain(wasm.draw_feedback, checkedDraw),
+            glDrawArraysInstanced: (m, f, c, n)=>instances(false, m, c, 0, f, n, 0, 0),
+            glDrawArraysInstancedBaseInstance: (m, f, c, n, i)=>
                 instances(false, m, c, 0, f, n, 0, i),
-            glDrawElementsInstanced: (/** @type {any} */ m, /** @type {any} */ c,
-                /** @type {any} */ t, /** @type {any} */ p, /** @type {any} */ n)=>
-                instances(true, m, c, t, p, n, 0, 0),
-            glDrawElementsBaseVertex: (/** @type {any} */ m, /** @type {any} */ c,
-                /** @type {any} */ t, /** @type {any} */ p, /** @type {any} */ b)=>
-                instances(true, m, c, t, p, 1, b, 0),
-            glDrawRangeElementsBaseVertex: (/** @type {any} */ m, /** @type {number} */ lo,
-                /** @type {number} */ hi, /** @type {any} */ c, /** @type {any} */ t,
-                /** @type {any} */ p, /** @type {any} */ b)=>
+            glDrawElementsInstanced: led(instances, true),
+            glDrawElementsBaseVertex: (m, c, t, p, b)=>instances(true, m, c, t, p, 1, b, 0),
+            glDrawRangeElementsBaseVertex: (m, lo, hi, c, t, p, b)=>
                 instances(true, m, c, t, p, 1, b, 0, lo, hi),
-            glDrawElementsInstancedBaseVertex: (/** @type {any} */ m, /** @type {any} */ c,
-                /** @type {any} */ t, /** @type {any} */ p, /** @type {any} */ n,
-                /** @type {any} */ b)=>
-                instances(true, m, c, t, p, n, b, 0),
-            glDrawElementsInstancedBaseInstance: (/** @type {any} */ m, /** @type {any} */ c,
-                /** @type {any} */ t, /** @type {any} */ p, /** @type {any} */ n,
-                /** @type {any} */ i)=>
+            glDrawElementsInstancedBaseVertex: led(instances, true),
+            glDrawElementsInstancedBaseInstance: (m, c, t, p, n, i)=>
                 instances(true, m, c, t, p, n, 0, i),
-            glDrawElementsInstancedBaseVertexBaseInstance: (/** @type {any} */ m,
-                /** @type {any} */ c, /** @type {any} */ t, /** @type {any} */ p,
-                /** @type {any} */ n, /** @type {any} */ b, /** @type {any} */ i)=>
-                instances(true, m, c, t, p, n, b, i),
+            glDrawElementsInstancedBaseVertexBaseInstance: led(instances, true),
             /**
              * @param {any} mode @param {any} tally @param {any} type @param {any} pointers
              * @param {number} n @param {any} bases
@@ -2395,23 +2344,14 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 finally { wasm.draw_number(state, 0); }
             },
-            glDrawArraysIndirect: (/** @type {any} */ m, /** @type {any} */ p)=>
-                indirect(false, m, 0, p, 1, 0),
-            glDrawElementsIndirect: (/** @type {any} */ m, /** @type {any} */ t,
-                /** @type {any} */ p)=>indirect(true, m, t, p, 1, 0),
-            glMultiDrawArraysIndirect: (/** @type {any} */ m, /** @type {any} */ p,
-                /** @type {any} */ n, /** @type {any} */ s)=>indirect(false, m, 0, p, n, s),
-            glMultiDrawElementsIndirect: (/** @type {any} */ m, /** @type {any} */ t,
-                /** @type {any} */ p, /** @type {any} */ n, /** @type {any} */ s)=>
-                indirect(true, m, t, p, n, s),
-            glMultiDrawArraysIndirectCount: (/** @type {any} */ m, /** @type {any} */ p,
-                /** @type {any} */ off, /** @type {any} */ n, /** @type {any} */ s)=>
-                indirect(false, m, 0, p, n, s, off),
-            glMultiDrawElementsIndirectCount: (/** @type {any} */ m, /** @type {any} */ t,
-                /** @type {any} */ p, /** @type {any} */ off, /** @type {any} */ n,
-                /** @type {any} */ s)=>
+            glDrawArraysIndirect: (m, p)=>indirect(false, m, 0, p, 1, 0),
+            glDrawElementsIndirect: (m, t, p)=>indirect(true, m, t, p, 1, 0),
+            glMultiDrawArraysIndirect: (m, p, n, s)=>indirect(false, m, 0, p, n, s),
+            glMultiDrawElementsIndirect: led(indirect, true),
+            glMultiDrawArraysIndirectCount: (m, p, off, n, s)=>indirect(false, m, 0, p, n, s, off),
+            glMultiDrawElementsIndirectCount: (m, t, p, off, n, s)=>
                 indirect(true, m, t, p, n, s, off),
-        });
+        }));
         /** @param {any} generate @param {boolean} [make] */
         const objectNames =
             (generate, make)=>(/** @type {number} */ count, /** @type {any} */ made)=>{
@@ -2421,21 +2361,17 @@ export function createRustRoot(given, module, createDevice, local){
             };
         /** @param {any} key @param {any} i */
         const indexed = (key, i)=>replies[wasm.read_attrib(state, i, key, 4)];
-        Object.assign(context, {
-            packedAttribute: (/** @type {any} */ kind, /** @type {any} */ i,
-                /** @type {any} */ type, /** @type {any} */ norm, /** @type {any} */ count,
-                /** @type {any} */ word)=>
+        Object.assign(context, /** @type {Calls} */ ({
+            packedAttribute: (kind, i, type, norm, count, word)=>
                 wasm.packed_attribute(state, packedKinds[kind], i, type, norm, count, word),
             genProgramPipelines: objectNames(wasm.gen_program_pipelines),
-            glDeleteProgramPipelines: (/** @type {any} */ ids)=>
-                objectList(wasm.delete_program_pipelines, ids),
-            glIsProgramPipeline: (/** @type {any} */ id)=>wasm.is_program_pipeline(state, id),
-            glBindProgramPipeline: (/** @type {any} */ id)=>wasm.bind_program_pipeline(state, id),
+            glDeleteProgramPipelines: ids=>objectList(wasm.delete_program_pipelines, ids),
+            glIsProgramPipeline: id=>wasm.is_program_pipeline(state, id),
+            glBindProgramPipeline: id=>wasm.bind_program_pipeline(state, id),
             glUseProgramStages: plain(wasm.use_program_stages),
             glActiveShaderProgram: plain(wasm.active_shader_program),
-            glValidateProgramPipeline: (/** @type {any} */ id)=>wasm.validate_pipeline(state, id),
-            glGetProgramPipelineInfoLog: (/** @type {any} */ id)=>
-                textResult(wasm.pipeline_log(state, id, at)),
+            glValidateProgramPipeline: id=>wasm.validate_pipeline(state, id),
+            glGetProgramPipelineInfoLog: id=>textResult(wasm.pipeline_log(state, id, at)),
             glGetProgramPipelineiv: plain(wasm.pipeline_info, scalar),
             glBeginTransformFeedback: plain(wasm.begin_feedback),
             glPauseTransformFeedback: ()=>wasm.pause_feedback(state, true),
@@ -2443,23 +2379,20 @@ export function createRustRoot(given, module, createDevice, local){
             glEndTransformFeedback: ()=>wasm.end_feedback(state),
             glGenTransformFeedbacks: objectNames(wasm.gen_feedback, false),
             glCreateTransformFeedbacks: objectNames(wasm.gen_feedback, true),
-            glDeleteTransformFeedbacks: (/** @type {any} */ ids)=>
-                objectList(wasm.delete_feedback, ids),
-            glIsTransformFeedback: (/** @type {any} */ id)=>wasm.is_feedback(state, id),
+            glDeleteTransformFeedbacks: ids=>objectList(wasm.delete_feedback, ids),
+            glIsTransformFeedback: id=>wasm.is_feedback(state, id),
             glBindTransformFeedback: plain(wasm.bind_feedback),
-            transformFeedbackBuffer: (/** @type {any} */ id, /** @type {any} */ index,
-                /** @type {any} */ name, /** @type {any} */ offset, /** @type {any} */ extent)=>
+            transformFeedbackBuffer: (id, index, name, offset, extent)=>
                 wasm.feedback_buffer(state, id, index, name, offset, extent, extent !== null),
             glGetTransformFeedbackiv: plain(wasm.read_feedback, scalar),
-            transformFeedbackIndexed: (/** @type {any} */ id, /** @type {any} */ key,
-                /** @type {any} */ index, /** @type {any} */ wide)=>
+            transformFeedbackIndexed: (id, key, index, wide)=>
                 scalar(wasm.read_feedback(state, id, key, index, wide ? 2 : 1)),
             glGenVertexArrays: objectNames(wasm.gen_vaos, false),
             glCreateVertexArrays: objectNames(wasm.gen_vaos, true),
             /** @param {any} id */
             glBindVertexArray(id){ wasm.bind_vao(state, id, false); },
-            glDeleteVertexArrays: (/** @type {any} */ ids)=>objectList(wasm.delete_vaos, ids),
-            glIsVertexArray: (/** @type {any} */ id)=>wasm.is_vao(state, id),
+            glDeleteVertexArrays: ids=>objectList(wasm.delete_vaos, ids),
+            glIsVertexArray: id=>wasm.is_vao(state, id),
             glVertexArrayElementBuffer: plain(wasm.vao_element),
             /** @param {any} call @param {any} id @param {any} args */
             namedVertexArray(call, id, args){
@@ -2479,8 +2412,7 @@ export function createRustRoot(given, module, createDevice, local){
             getVertexArrayIndexed: (/** @type {any} */ id, /** @type {any} */ i,
                 /** @type {any} */ key, /** @type {any} */ wide)=>
                 replies[wasm.read_vao(state, id, i, key, wide ? 2 : 1)],
-            glVertexAttrib4fARB: (/** @type {any} */ i, /** @type {any} */ x, /** @type {any} */ y,
-                /** @type {any} */ z, /** @type {any} */ w)=>wasm.set_attrib(state, i, x, y, z, w),
+            glVertexAttrib4fARB: plain(wasm.set_attrib),
             /**
              * @param {any} i @param {string} kind @param {number} x @param {number} y
              * @param {number} z @param {any} w
@@ -2519,8 +2451,7 @@ export function createRustRoot(given, module, createDevice, local){
             },
             glVertexAttribBinding: plain(wasm.attrib_binding),
             glVertexAttribDivisor: plain(wasm.attrib_divisor),
-            glVertexBindingDivisor: (/** @type {any} */ i, /** @type {any} */ d)=>
-                wasm.attrib_divisor(state, i, d, true),
+            glVertexBindingDivisor: (i, d)=>wasm.attrib_divisor(state, i, d, true),
             glBindVertexBuffer: plain(wasm.bind_vertex),
             /**
              * @param {any} first @param {number} count @param {any} ids @param {any} offsets
@@ -2538,8 +2469,7 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 wasm.bind_vertices(state, first, count, ids ? input.byteOffset : 0);
             },
-            glGetVertexAttribfvARB: (/** @type {any} */ i, /** @type {any} */ key)=>
-                replies[wasm.read_attrib(state, i, key, 0)],
+            glGetVertexAttribfvARB: plain(wasm.read_attrib, reply),
             getVertexAttribI: (/** @type {any} */ i, /** @type {any} */ key,
                 /** @type {string} */ kind)=>
                 replies[wasm.read_attrib(state, i, key, kind === 'uint' ? 2 : 1)],
@@ -2552,16 +2482,15 @@ export function createRustRoot(given, module, createDevice, local){
                 replies[wasm.read_attrib(state, i, key, 5)],
             glEdgeFlagPointer: (/** @type {any} */ stride, /** @type {any} */ ptr)=>
                 wasm.extra_pointer(state, false, 0, stride, reach(words, ptr)),
-            glIndexPointer: (/** @type {any} */ ty, /** @type {any} */ stride,
-                /** @type {any} */ ptr)=>wasm.extra_pointer(state, true, ty, stride,
-                reach(words, ptr)),
+            glIndexPointer: (ty, stride, ptr)=>
+                wasm.extra_pointer(state, true, ty, stride, reach(words, ptr)),
             glLockArraysEXT: plain(wasm.lock_arrays),
             glUnlockArraysEXT: ()=>wasm.lock_arrays(state, 0, 0, true),
-            glPushAttrib: (/** @type {any} */ mask)=>direct(1065, [mask]),
+            glPushAttrib: mask=>direct(1065, [mask]),
             glPopAttrib: ()=>direct(1066, noArgs),
-            glPushClientAttrib: (/** @type {any} */ mask)=>wasm.client_stack(state, mask, false),
+            glPushClientAttrib: mask=>wasm.client_stack(state, mask, false),
             glPopClientAttrib: ()=>wasm.client_stack(state, 0, true),
-        });
+        }));
         // Each frame's: a list of its arguments apiece was made for it.
         const sides = [0, 0];
         context.resize = (/** @type {number} */ width, /** @type {number} */ height)=>{
@@ -2573,14 +2502,14 @@ export function createRustRoot(given, module, createDevice, local){
         {
             if (!(name in context))
             {
-                context[name] = (/** @type {any[]} */ ...args)=>direct(op, args);
+                context[name] = handed(op);
             }
         }
         for (const name of known.values())
         {
             if (!(name in context))
             {
-                context[name] = (/** @type {any[]} */ ...args)=>direct(slot(name), args);
+                context[name] = handed(slot(name));
             }
         }
         if (local)
@@ -2596,16 +2525,17 @@ export function createRustRoot(given, module, createDevice, local){
     return {
         CreateContext: create,
         /**
-         * After each call played: an error that the next one does not say is the program's own
-         * (`raised`) is of a call that is right and cannot be done here, a loss.
+         * After each call played: an error that the next one on its context does not say is the
+         * program's own (`raised`) is of a call that is right and cannot be done here, a loss.
          *
-         * @param {{ m?: string, a?: any[] }} call
+         * @param {{ t?: number, m?: string, a?: any[] }} call
          */
         settle(call){
             for (let k = 0; k < holders.length; k++)
             {
                 const holder = holders[k];
-                if (holder.alone !== 0)
+                // Another context's ring may be played first, for what they share.
+                if (holder.alone !== 0 && holder.on === call.t)
                 {
                     lose(holder);
                 }
@@ -2614,6 +2544,7 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     holder.words[GL_ERROR] = 0;
                     holder.alone = error;
+                    holder.on = call.t;
                     // cold: a refused call
                     holder.by = call.m === 'commands' ? 'a call of the command ring' : call.m;
                     holder.given = call.m === 'commands' ? ''
@@ -2647,6 +2578,8 @@ export function createRustRoot(given, module, createDevice, local){
             copies.close();
             for (const key of drawables.keys()) forget(key);
             leaveStack();
+            for (const at of tables.values()) run.give(at);
+            tables.clear();
             heapState && run.give(heapState);
             heapState = 0;
         },

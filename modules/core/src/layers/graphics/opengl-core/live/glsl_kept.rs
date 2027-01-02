@@ -4,8 +4,8 @@
  * See LICENSE for details
  */
 
-//! What a fragment shader writes besides its colours: storage blocks and atomic counters in their
-//! buffers, and images. They are a pipeline's second group, and a draw with one has a pass of its
+//! What a shader has besides its uniforms and textures, to write or too large to copy: storage
+//! blocks and atomic counters in their buffers, and images. They are a pipeline's second group, and a draw with one has a pass of its
 //! own, as WebGPU lets nothing else of a pass have what it writes.
 use super::*;
 use super::compute::{stored, COUNTER_TARGET, STORAGE_TARGET};
@@ -18,8 +18,8 @@ pub const MOST: usize = 16;
 
 #[derive(Clone, Copy)]
 pub enum Kept {
-    /// A storage block by its place in the program.
-    Block(usize),
+    /// A storage block by its place in the program, and what the stage does with it.
+    Block { index: usize, access: u32 },
     /// The counters at a binding.
     Counters(u32),
     Image(Image),
@@ -61,7 +61,11 @@ fn named(stored: u32) -> u32 {
 impl Kept {
     /// What a stage's text has of them.
     pub fn all(linked: &Program, text: &StageText) -> Result<Vec<Kept>, String> {
-        let mut all: Vec<Kept> = text.storage.iter().map(|&k| Kept::Block(k))
+        let block = |&index: &usize| Kept::Block {
+            index,
+            access: if text.written.contains(&index) { WRITTEN } else { READ },
+        };
+        let mut all: Vec<Kept> = text.storage.iter().map(block)
             .chain(text.counters.iter().map(|&point| Kept::Counters(point))).collect();
         for used in &text.images {
             let image = &linked.images[used.image];
@@ -85,17 +89,15 @@ impl Kept {
             };
             all.push(Kept::Image(Image { index: used.image, format, access, view }));
         }
-        if all.len() > MOST {
-            return Err(format!("it has {} blocks, counters and images", all.len()));
-        }
         Ok(all)
     }
 
-    /// The binding in the second group, and above it what an image is.
+    /// The binding in the second group, what an image is from bit 8, and how the stage has it
+    /// from 20.
     pub fn word(self) -> u32 {
         match self {
-            Kept::Block(k) => (STORAGE_BINDING + k) as u32,
-            Kept::Counters(point) => COUNTER_BINDING as u32 + point,
+            Kept::Block { index, access } => (STORAGE_BINDING + index) as u32 | access << 20,
+            Kept::Counters(point) => (COUNTER_BINDING as u32 + point) | WRITTEN << 20,
             Kept::Image(one) => (IMAGE_BINDING + one.index) as u32
                 | named(texels::stored(one.format)) << 8 | one.view << 16 | one.access << 20,
         }
@@ -107,9 +109,9 @@ impl Kept {
     unsafe fn bound(self, s: &mut State, exe: &Executable) -> [u32; 4] {
         let word = self.word();
         match self {
-            Kept::Block(k) => {
-                let least = exe.linked.storage_blocks[k].size;
-                stored(s, word, STORAGE_TARGET, exe.storage[k], least)
+            Kept::Block { index, .. } => {
+                let least = exe.linked.storage_blocks[index].size;
+                stored(s, word, STORAGE_TARGET, exe.storage[index], least)
             }
             Kept::Counters(point) => {
                 let least = exe.linked.counters.iter().filter(|one| one.binding == point)
@@ -173,6 +175,29 @@ impl Image {
     }
 }
 
+/// The words of the buffers a pass of ours has in its second group, by the kind of its pipeline; the
+/// vertices of a geometry shader's draw are for the vertex stage (bit 24).
+pub fn words(kind: u32) -> &'static [u32] {
+    const MADE: u32 = WRITTEN << 20;
+    const OF_VERTICES: u32 = 1 << 24;
+    const SEEN: [u32; 5] = [OF_VERTICES, 1 | OF_VERTICES, 2 | OF_VERTICES, 3 | OF_VERTICES,
+        4 | OF_VERTICES];
+    match kind & !(raster::COMPUTES | raster::COMPUTES - 1) {
+        0 => &[],
+        raster::THROUGH => &SEEN[..1],
+        raster::THROUGH_TESSELLATED => &SEEN,
+        raster::GEOMETRY => &[0, 1 | MADE, 2 | MADE, 3 | MADE],
+        raster::GEOMETRY_TESSELLATED => &[0, 1 | MADE, 2 | MADE, 3 | MADE, 5],
+        raster::SUMS => &[0, 1 | MADE, 2 | MADE],
+        raster::LISTS => &[0, 1, 2, 3 | MADE],
+        raster::CONTROL | raster::DIVIDED => &[0, 1 | MADE, 2 | MADE, 3 | MADE],
+        raster::LEVELS => &[MADE, 1 | MADE],
+        raster::DIVIDE => &[0, 1 | MADE, 2, 3 | MADE, 4 | MADE],
+        raster::EVALUATION => &[0, 1, 2, 3, 4, 5 | MADE, 6],
+        _ => &[MADE],
+    }
+}
+
 /// What a draw of the program in use has in its second group, nothing for most.
 pub fn kept(s: &State) -> &[Kept] {
     active(s).and_then(|exe| exe.layout.as_ref()).map_or(&[], |layout| &layout.kept)
@@ -195,16 +220,27 @@ pub unsafe fn ready_kept(s: &mut State) {
     }
 }
 
-/// Whether two of a draw's are the same bytes, or texels.
+fn is_image(word: u32) -> bool {
+    word >> 8 & 127 != 0
+}
+
+/// Whether a shader writes what a word is of.
+pub fn writes(word: u32) -> bool {
+    word >> 20 & 3 != READ
+}
+
+/// Whether two of a draw's are the same bytes, or texels, and one of them is written.
 fn meet(a: &[u32; 4], b: &[u32; 4]) -> bool {
-    if a[1] == 0 || a[1] != b[1] || (a[0] >> 8 == 0) != (b[0] >> 8 == 0) {
+    if a[1] == 0 || a[1] != b[1] || is_image(a[0]) != is_image(b[0])
+        || !(writes(a[0]) || writes(b[0]))
+    {
         return false;
     }
-    if a[0] >> 8 == 0 {
+    if !is_image(a[0]) {
         return a[2] < b[2] + b[3] && b[2] < a[2] + a[3];
     }
     let [from, other] = [a[3], b[3]].map(|one| (one & 0xffff, (one & 0xffff) + (one >> 16)));
-    a[2] == b[2] && from.0 < other.1 && other.0 < from.1 && (a[0] | b[0]) >> 20 != READ
+    a[2] == b[2] && from.0 < other.1 && other.0 < from.1
 }
 
 /// Has the adapter bind them for the one draw that waits, of a pipeline.
@@ -217,9 +253,9 @@ pub unsafe fn bind_kept(s: &mut State, pipe: usize) {
         // WebGPU refuses the whole frame for any of these.
         let why = if packet.iter().any(|other| meet(other, &entry)) {
             Some("a shader writes the same part of a buffer or an image through two bindings")
-        } else if word >> 8 != 0 && key != 0
+        } else if is_image(word) && key != 0
             && ((s[PIPE + 7] & raster::COMPUTES == 0 && framebuffer::drawn_into(s, (key & 0x3fff) as usize))
-                || (word >> 20 != READ && s[SAMPLED..SAMPLED + shader::TEXTURES].contains(&key)))
+                || (writes(word) && s[SAMPLED..SAMPLED + shader::TEXTURES].contains(&key)))
         {
             Some("a shader stores into an image that is drawn into or sampled by the same draw")
         } else {
@@ -230,6 +266,10 @@ pub unsafe fn bind_kept(s: &mut State, pipe: usize) {
             entry = [word, 0, 0, size];
         }
         packet.push(entry);
+    }
+    if s[PIPE + 7] & raster::THROUGH != 0 {
+        packet.extend(words(s[PIPE + 7]).iter().zip(&exe.made)
+            .map(|(&word, &[name, at, bytes])| [word, name, at, bytes]));
     }
     emit(97, packet.as_ptr().cast(), packet.len() as u32, pipe as u32);
 }

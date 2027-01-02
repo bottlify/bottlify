@@ -21,8 +21,10 @@ import {
 } from '../d3d10/constants.js';
 import { D3D11CreateDevice } from '../d3d10/device.js';
 import {
-    add, assemble, cb, colouredVertexShader, dclConstantBuffer, dclInput, dclOutput,
-    dclOutputSiv, dclUavTyped, lu, mov, o, ret, solidPixelShader, storeUavTyped, v,
+    add, assemble, cb, colouredVertexShader, dclConstantBuffer, dclGsInputPrimitive,
+    dclGsOutputTopology, dclInput, dclMaxOutputVertexCount, dclOutput, dclOutputSiv, dclThreadGroup,
+    dclUavTyped, lu, mov, o, ret, solidPixelShader, storeUavTyped,
+    u, v,
 } from '../d3d10/shader-fixtures.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
@@ -35,12 +37,12 @@ const { VERTEX_BUFFER, CONSTANT_BUFFER, SHADER_RESOURCE, RENDER_TARGET,
     DEPTH_STENCIL } = D3D10_BIND;
 const { STAGING } = D3D10_USAGE;
 const UNORDERED = 0x80, INDIRECT = 0x10, READ = 0x20000, SHARED = 2;
-const { R8G8B8A8_UNORM, R32_UINT, R32_FLOAT, R32_TYPELESS, R16_FLOAT, R16_UNORM, D32_FLOAT,
+const { R8G8B8A8_UNORM, B8G8R8A8_UNORM, R32_UINT, R32_FLOAT,
+    R32_TYPELESS, R16_FLOAT, R16_UNORM, D32_FLOAT,
     BC1_UNORM, R32G32B32A32_FLOAT } = DXGI_FORMAT;
 const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, SemanticIndex: 0,
     Format: R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: at * 16, InputSlotClass: 0,
     InstanceDataStepRate: 0 }));
-const BOX = { left: 0, top: 0, front: 0, right: 4, bottom: 4, back: 1 };
 
 /** Reads a constant where a vertex buffer may be bound. */
 const constantVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
@@ -50,13 +52,14 @@ const constantVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
     instructions: [dclConstantBuffer(0, 1), dclInput(v(0)), dclInput(v(1)),
         dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), add(o(0), v(0), cb(0, 0)),
         add(o(1), v(1), cb(0, 0)), ret()] });
-/** Writes a texel through a view. */
-const writingPixelShader = ()=>assemble({ kind: SHADER_KIND.PIXEL,
-    inputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 }],
-    outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+/** A shader of a stage that writes a texel through a view too.
+ * @param {number} kind @param {any[]} instructions */
+const writing = (kind, instructions)=>assemble({ kind, major: 5,
+    inputs: [{ name: 'POSITION', register: 0 }, { name: 'COLOR', register: 1 }],
+    outputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+        { name: 'COLOR', register: 1 }],
     instructions: [dclUavTyped(1, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
-        dclOutput(o(0)), storeUavTyped({ type: 30, indices: [1] }, lu(0, 0, 0, 0),
-            lu(1, 1, 1, 1)), mov(o(0), lu(0, 0, 0, 0)), ret()] });
+        ...instructions, storeUavTyped(u(1), lu(0, 0, 0, 0), lu(1, 1, 1, 1)), ret()] });
 
 /** A device of Direct3D 11 drawn by the core, or by the JavaScript under a census.
  * @param {any} extra @param {string[]} features */
@@ -121,9 +124,16 @@ const landing = ({ device }, staged, from)=>{
     device.CopyResource(staged, from);
     return staged;
 };
-/** @param {World} world @param {any} resource @param {number} Format */
-const writtenView = ({ made }, resource, Format)=>made('CreateUnorderedAccessView', resource,
-    { Format, ViewDimension: 4, MipSlice: 0 });
+/** A compute shader that writes a texture of a format, run. @param {World} world
+ * @param {number} Format @param {number} returned @param {any} writes  the instruction */
+function computed({ device, made, texture }, Format, returned, writes){
+    device.CSSetUnorderedAccessViews(0, [made('CreateUnorderedAccessView',
+        texture(Format, UNORDERED), { Format, ViewDimension: 4, MipSlice: 0 })], [-1]);
+    device.CSSetShader(made('CreateComputeShader', assemble({ kind: SHADER_KIND.COMPUTE, major: 5,
+        instructions: [dclUavTyped(0, RESOURCE_DIMENSION.TEXTURE2D, returned),
+            dclThreadGroup(1, 1, 1), writes, ret()] })));
+    device.Dispatch(1, 1, 1);
+}
 
 /** What the GPU has for a program, which stops for the lack of it or only past it.
  * @type {Record<string, string[]>} */
@@ -137,8 +147,16 @@ const PROGRAMS = {
         world.device.IASetPrimitiveTopology(35);
         world.device.Draw(3, 0);
     },
-    'a shader that writes through views': world=>{
-        bound(world, { pixel: writingPixelShader() });
+    'a vertex shader that writes through views': world=>{
+        bound(world, { vertex: writing(SHADER_KIND.VERTEX, [
+            dclInput(v(0)), dclInput(v(1)), dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
+            dclOutput(o(1)), mov(o(0), v(0)), mov(o(1), v(1))]) });
+        world.device.Draw(3, 0);
+    },
+    'a geometry shader that writes through views': world=>{
+        bound(world);
+        world.device.GSSetShader(world.made('CreateGeometryShader', writing(SHADER_KIND.GEOMETRY, [
+            dclGsInputPrimitive(3), dclGsOutputTopology(5), dclMaxOutputVertexCount(3)])));
         world.device.Draw(3, 0);
     },
     'a buffer bound as constants and made for something else': world=>{
@@ -159,15 +177,6 @@ const PROGRAMS = {
     'a volume of compressed blocks': world=>{
         world.texture(BC1_UNORM, SHADER_RESOURCE, { Depth: 4 });
     },
-    'a write into a buffer that begins inside a word': world=>world.device.UpdateSubresource(
-        world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, left: 2, right: 6, bottom: 1 },
-        new Uint8Array(4), 0, 0),
-    'a write into a buffer that ends inside a word': world=>world.device.UpdateSubresource(
-        world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, right: 3, bottom: 1 }, new Uint8Array(3), 0,
-        0),
-    'a copy between buffers that begins or ends inside a word': world=>
-        world.device.CopySubresourceRegion(world.buffer(64, VERTEX_BUFFER), 0, 2, 0, 0,
-            world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, bottom: 1 }),
     'constants copied from what only the GPU has': world=>world.device.CopyResource(
         world.buffer(64, CONSTANT_BUFFER), world.buffer(64, VERTEX_BUFFER)),
     'constants copied from what is on its way back from the GPU': world=>
@@ -191,15 +200,10 @@ const PROGRAMS = {
         bound(world);
         world.device.DrawInstancedIndirect(world.buffer(16, 0, { MiscFlags11: INDIRECT }), 0);
     },
-    'a clear of a view written through': world=>world.device.ClearUnorderedAccessViewUint(
-        writtenView(world, world.texture(R32_UINT, UNORDERED), R32_UINT), [1, 2, 3, 4]),
-    'the count of a view written through': world=>world.device.CopyStructureCount(
-        world.buffer(16, VERTEX_BUFFER), 0, world.made('CreateUnorderedAccessView', world.buffer(64,
-            UNORDERED, { MiscFlags11: 0x40, StructureByteStride: 16 }), { Format: 0,
-            ViewDimension: 1, FirstElement: 0, NumElements: 4, Flags: 2 })),
     'a device context opened over a texture': world=>world.texture(DXGI_FORMAT.B8G8R8A8_UNORM,
         RENDER_TARGET, { MiscFlags: 0x20 }).OpenDC(false),
-    'a compute shader': world=>world.device.Dispatch(1, 1, 1),
+    'a texture written through a view': world=>computed(world, B8G8R8A8_UNORM, RETURN_TYPE.FLOAT,
+        storeUavTyped(u(0), lu(0, 0, 0, 0), lu(0, 0, 0, 0))),
     'a draw that hangs on a predicate': world=>{
         bound(world);
         world.device.SetPredication(world.made('CreatePredicate', { Query: 5, MiscFlags: 0 }),
@@ -216,7 +220,7 @@ const UNTOLD = {
 const COPY = 'a copy between ';
 /** Stops no program of Direct3D leads to: the core's own mistakes. */
 const OF_ITS_OWN = ['more words than there was room for', 'a call before `begin`',
-    'a landing in no memory', 'a mistake of its own at'];
+    'a landing in no memory', 'a mistake of its own at', 'a binding of no kind it knows'];
 /** Stops the device's rules keep every program from, and by what. */
 const KEPT_FROM = {
     'levels made of a texture that is no target': 'GENERATE_MIPS is refused without RENDER_TARGET',

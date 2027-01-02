@@ -16,7 +16,7 @@ import { MODULES, SOURCES, sourceDigest } from '../../../../scripts/build-d3d10-
 const TABLE = ['compile', 'drop', 'make', 'read', 'run', 'show', 'write'].map(one=>`gpu.${one}`);
 const IMPORTS = { d3d10: [],
     drawing: [...TABLE, 'gpu.write_image',
-        'host.guest_read', 'host.guest_store', 'host.guest_writes', 'host.say'],
+        'host.given_read', 'host.guest_read', 'host.guest_store', 'host.guest_writes', 'host.say'],
     probe: TABLE };
 
 for (const [name, built] of Object.entries(MODULES))

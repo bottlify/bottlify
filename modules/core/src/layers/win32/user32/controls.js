@@ -35,7 +35,6 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { createTabWalk } from './tabwalk.js';
 import { directoryItems } from './dlgdir.js';
 import { createButtonV6 } from './button-v6.js';
-import { after } from '../common/after.js';
 import { sendDrawItem, sendMeasureItem } from './owner-draw.js';
 import { toOurs } from './unicode.js';
 import { readRect, writeRect } from './structs.js';
@@ -44,6 +43,7 @@ import {
 } from '../common/pointers.js';
 import { struct, write } from '../../../system/layout.js';
 import { utf16z } from '../common/utf16.js';
+import { afterWait } from '../after-wait.js';
 
 /** Messages the controls answer. */
 export const WM_CREATE = 0x0001;
@@ -637,6 +637,8 @@ export const imagePlace = (record, rect, shape)=>{
  * What the procedures need from the window manager around them.
  *
  * @typedef {Object} ControlHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {Drawing | null} draw
  * @property {(instance: number, name: number, type: number, text: import('../common/text.js').Text)
@@ -677,6 +679,8 @@ export const imagePlace = (record, rect, shape)=>{
  * @property {(hwnd: number, x: number, y: number, width: number, height: number)
  *     => number | Promise<number>} [move]
  *           MoveWindow, for a control that places itself in its parent.
+ * @property {(hwnd: number, parent: number) => number} [setParent]
+ *           SetParent, for a control that takes a window of the program's as its own.
  * @property {(hwnd: number, after: number, x: number, y: number, width: number,
  *     height: number, flags: number, thread?: unknown) => number | Promise<number>} [place]
  *           SetWindowPos with its flags, on the thread named: a frame
@@ -856,6 +860,7 @@ export function thumbValue(rect, vertical, held, start){
  * @param {ControlHost} host
  */
 export function createControlProcedures(host){
+    const after = afterWait(host);
     const { guest } = host;
     const pointers = pointerWidth(guest.pointerSize);
     const DWLP = dialogLongs.at(guest.pointerSize);
@@ -2743,7 +2748,8 @@ export function createControlProcedures(host){
                 return 0;
             case WM_SETTEXT: {
                 const address = messageAddress(message);
-                record.title = address === 0 ? '' : guest.cstr(address, MAX_TEXT);
+                record.title = address === 0 ? ''
+                    : guest.text(address, message.unicode === true, 2 * MAX_TEXT);
                 state.formats?.filled(record.title);
                 state.selStart = state.selEnd = 0;
                 state.firstLine = 0;
@@ -3320,8 +3326,9 @@ export function createControlProcedures(host){
         const state = listState(record);
         const items = state.items;
         const strings = keepsStrings(record);
+        const wide = message.unicode === true;
         const text = ()=>(messageAddress(message) === 0
-            ? '' : guest.cstr(messageAddress(message), MAX_TEXT));
+            ? '' : guest.text(messageAddress(message), wide, 2 * MAX_TEXT));
         switch (message.message){
             case LB_ADDSTRING:
                 return strings ? addItem(record, sorted, text())
@@ -3424,11 +3431,12 @@ export function createControlProcedures(host){
                         item.data);
                     return guest.pointerSize;
                 }
-                return guest.writeAnsi(messageAddress(message), item.text);
+                return guest.setText(messageAddress(message), item.text, wide);
             }
             case LB_GETTEXTLEN: {
                 const item = items[message.wParam | 0];
-                return item ? (strings ? guest.A.length(item.text) : guest.pointerSize) : LB_ERR;
+                return item ? (strings ? (wide ? guest.W : guest.A).length(item.text)
+                    : guest.pointerSize) : LB_ERR;
             }
             case LB_GETITEMDATA: {
                 const item = items[message.wParam | 0];
@@ -4072,7 +4080,7 @@ export function createControlProcedures(host){
             combo.title = text;
             return 0;
         }
-        const bytes = encodeAnsi(`${text}\0`);
+        const bytes = utf16z(text);
         const at = host.allocate?.(bytes.length) ?? 0;
         if (at === 0)
         {
@@ -4082,7 +4090,7 @@ export function createControlProcedures(host){
         guest.setBytes(at, bytes);
         const state = stateOf(combo);
         state.quiet = true;
-        return after(host.send(edit.hwnd, WM_SETTEXT, 0, at, thread), ()=>{
+        return after(host.send(edit.hwnd, WM_SETTEXT, 0, at, thread, true), ()=>{
             state.quiet = false;
             host.release?.(at);
             return host.focus() === edit.hwnd ? host.send(edit.hwnd, EM_SETSEL, 0, -1, thread) : 0;

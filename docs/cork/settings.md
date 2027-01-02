@@ -127,6 +127,7 @@ default is the product's.
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |
 | `batchRegions` | 32 | Regions per wasm module. |
 | `maxBatchRegions` | 256 | The most regions a deep queue's batch takes. |
+| `gatherMs` | 16 | Milliseconds from a translator's batch of new code to the next, for more to come into it; a full one goes at once (0, or no `holdMs`: none waits). |
 | `holdMs` | 4 | The engine thread's time the translator's work may take at a stretch where a worker is wanted (0: a batch formed and published whole in one call). |
 | `inFlightMs` | 10000 | How long a worker may go without reporting progress before its batch is given up. |
 | `formingMarkMs` | 1000 | How long another executor's mark that it forms a region holds: a miss at it waits for that executor's record, interpreted (0: each forms what it misses). |
@@ -153,7 +154,7 @@ default is the product's.
 | `mergeAfter` | 2^16 | Transfers between two modules before they are merged on the translation worker (0: never). |
 | `absorb` | `true` | A region with every entry of a running one takes them, and that one goes. |
 | `checkedAfter` | 4 | Failed x87 shape tests before a region is formed again without one. |
-| `hashSlots` | 2^20 | Slots of the entry hash (12 bytes each); the core gives a bottle under 1 GiB fewer, 2^18 at the least (`entrySlotsOf`). |
+| `hashSlots` | 2^20 | Slots of the entry hash (12 bytes each); the core gives a process 2^19 in a bottle of 1 GiB and more, 2^18 in a smaller one (`entrySlotsOf`). |
 | `yieldChunk` | 2^24 | `createMachine` alone (cork's machine for its tests): the instructions translated code runs at a time. |
 | `lowBlock` | `true` | The core's host: over a space whose code block is past 4 GiB, the block below it translated by a runtime of its own (`twoBlockRuntime`); false leaves its code to the interpreter tier. |
 | `sliceMs` | 8 | How long an interpreting slice may take. |

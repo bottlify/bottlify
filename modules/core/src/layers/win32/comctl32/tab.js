@@ -22,7 +22,6 @@
  * TCM_SETIMAGELIST names, is drawn at its left, its label beside it.
  */
 
-import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_KEYDOWN,
     WM_GETDLGCODE, WM_SETFOCUS, WM_KILLFOCUS, DLGC_WANTARROWS, DLGC_WANTCHARS,
@@ -41,6 +40,7 @@ import { TCHITTESTINFO, TCITEM, fieldsIn } from './structs.js';
 import { readText, textPointer, writeText } from './strings.js';
 import { messageAddress, wholeAddress } from '../common/pointers.js';
 import { keepBlock } from '../common/kept.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const TAB_CLASS = 'SysTabControl32';
@@ -207,6 +207,7 @@ const PANE_INSET = 4;
  *     => number | Promise<number>}
  */
 export function createTabProcedure(host, tk, images){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put, getPoint, getRect, putRect } = fieldsIn(guest);
     const [ITEM, HIT] = [TCITEM.at(guest.pointerSize), TCHITTESTINFO.at(guest.pointerSize)];

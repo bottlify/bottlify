@@ -37,17 +37,28 @@ import { createXInput } from './xinput.js';
  * @param {{ width: number, height: number } | null} screen
  * @param {{ visible: boolean, child: boolean, client: { left: number, top: number,
  *     right: number, bottom: number } }[]} windows
- * @returns {{ x: number, y: number } | null}
+ * @returns {{ left: number, top: number } | null}  that client, as it lies: asked at every move
  */
 export function viewportOrigin(width, height, screen, windows){
     if (screen && screen.width === width && screen.height === height)
     {
         return null;
     }
-    const fitting = windows.filter(entry=>entry.visible && !entry.child
-        && entry.client.right - entry.client.left === width
-        && entry.client.bottom - entry.client.top === height);
-    return fitting.length === 1 ? { x: fitting[0].client.left, y: fitting[0].client.top } : null;
+    let fitting = null;
+    for (let at = 0; at < windows.length; at++)
+    {
+        const { visible, child, client } = windows[at];
+        if (visible && !child && client.right - client.left === width
+            && client.bottom - client.top === height)
+        {
+            if (fitting !== null)
+            {
+                return null;
+            }
+            fitting = client;
+        }
+    }
+    return fitting;
 }
 
 export function createInputModule(){
@@ -120,6 +131,12 @@ export function createInputModule(){
                 // reads input only in the foreground needs to be acquired. Not
                 // the browser's focus: that never reaches the guest.
                 foreground: config?.foreground ?? (()=>win32.activeWindow()),
+                whenActivationMoves: win32.whenActivationMoves,
+                rows: config?.deviceRows === false ? undefined : {
+                    allocate: bytes=>win32.heap().allocate(bytes),
+                    free: at=>win32.heap().free(at),
+                    allocateCode: bytes=>win32.heap().allocateCode?.(bytes) ?? 0,
+                },
             });
 
             const xinput = createXInput();

@@ -149,9 +149,10 @@ function inRust(gpu, module, said){
             program.set(bytes, 0x1000);
             return 0x1000;
         },
-        store: (/** @type {number} */ target, /** @type {Uint8Array} */ bytes)=>
-            gl.glBufferDataARB(target, bytes.length, 1, GL.STATIC_DRAW,
-                ...new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)),
+        store: (/** @type {number} */ target, /** @type {Uint8Array} */ bytes)=>{
+            program.set(bytes, 0x1000);
+            gl.glBufferDataARB(target, bytes.length, 0x1000, GL.STATIC_DRAW);
+        },
         close(){
             root.close();
             backend.dispose();
@@ -249,7 +250,8 @@ function setUp({ gl, texels: given, store }){
 function link(gl, c){
     const program = gl.glCreateProgram();
     for (const [type, source] of [[GL.VERTEX_SHADER, c.vertex],
-        [GL.FRAGMENT_SHADER, c.fragment], [GL.COMPUTE_SHADER, c.compute]])
+        [GL.FRAGMENT_SHADER, c.fragment], [GL.COMPUTE_SHADER, c.compute],
+        [GL.GEOMETRY_SHADER, c.geometry], [0x8e88, c.control], [0x8e87, c.evaluation]])
     {
         if (!source)
         {
@@ -697,9 +699,12 @@ const STRIP = Uint16Array.of(0, 1, 2, 3, 0xffff, 4, 5, 6, 7, 2);
 /**
  * Draws of arrays and, of a side that is to (`listed`), by a list called when the arrays it was
  * made from hold something else. @param {Side} side @param {number} program
- * @param {{ what: string, divided?: number, restarts?: boolean }} of
+ * @param {{ what: string, divided?: number, restarts?: boolean, mode?: number, count?: number,
+ *     last?: boolean }} of  `last`: a primitive's flat values are its last vertex's
  */
-function arraysDrawn({ gl, texels, listed }, program, { what, divided = 0, restarts }){
+function arraysDrawn({ gl, texels, listed }, program, of){
+    const { what, divided = 0, restarts, mode = 4, count = 9, last } = of;
+    last && gl.glProvokingVertex(GL.LAST_VERTEX_CONVENTION);
     const ELEMENTS = GL.ELEMENT_ARRAY_BUFFER;
     const made = [FLOATS, TINTS, WHOLES, STRIP].map((values, k)=>{
         const target = k === 3 ? ELEMENTS : GL.ARRAY_BUFFER;
@@ -725,6 +730,9 @@ function arraysDrawn({ gl, texels, listed }, program, { what, divided = 0, resta
     const short = GL.UNSIGNED_SHORT;
     /** @type {Record<string, () => void>} */
     const ways = {
+        mode: ()=>gl.glDrawArrays(mode, 2, count),
+        'a mode by indices': ()=>gl.glDrawElements(mode, count, short, 0),
+        'instances of a mode': ()=>gl.glDrawArraysInstanced(mode, 2, count, 3),
         range: ()=>gl.glDrawArrays(GL.TRIANGLES, 3, 9),
         instances: ()=>gl.glDrawArraysInstanced(GL.TRIANGLES, 3, 6, 5),
         'based instances': ()=>gl.glDrawArraysInstancedBaseInstance(GL.TRIANGLES, 0, 6, 4, 2),
@@ -771,7 +779,7 @@ function arraysDrawn({ gl, texels, listed }, program, { what, divided = 0, resta
 function capturedDrawn({ gl, texels }, { captured }){
     const { mode, count, stride, apart, indexed, times = 1, room, last } = captured;
     const TARGET = GL.TRANSFORM_FEEDBACK_BUFFER;
-    const first = [...gl.glGenBuffersARB(3 + !!apart)];
+    const first = [...gl.glGenBuffersARB(apart ? 4 : 3)];
     /** @param {number} target @param {number} buffer @param {any} values */
     const given = (target, buffer, values)=>{
         gl.glBindBufferARB(target, buffer);
@@ -875,13 +883,22 @@ async function drawn(side, c){
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
     const image = c.image ? bindImage(side, c.image) : null;
     const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
+    const { takes, culled, outer = [1, 1, 1, 1], inner = [1, 1] } = c.patches ?? {};
+    if (takes)
+    {
+        gl.glPatchParameteri(0x8e72, takes);
+        gl.glPatchParameterfv(0x8e73, inner);
+        gl.glPatchParameterfv(0x8e74, outer);
+    }
+    on(GL.CULL_FACE, culled);
     const corner = gl.glGetAttribLocation(program, 'corner');
     const listed = c.listed && side.listed;
     listed && gl.glNewList(78, GL.COMPILE);
+    // A draw through a geometry shader is by a list where the case is of one.
+    const how = (c.geometry || c.evaluation) && !c.byList ? { ...side, listed: false } : side;
     c.compute ? gl.glDispatchCompute(4, 4, 1)
-        : c.expected ? gl.glRectf(-1, -1, 1, 1) : c.arrays ? arraysDrawn(side, program, c.arrays)
-            : c.captured ? capturedDrawn(side, c)
-                : triangles(gl, c.points, corner);
+        : c.expected ? gl.glRectf(-1, -1, 1, 1) : c.arrays ? arraysDrawn(how, program, c.arrays)
+            : c.captured ? capturedDrawn(side, c) : triangles(gl, c.points, corner);
     if (listed)
     {
         gl.glEndList();

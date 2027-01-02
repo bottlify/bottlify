@@ -689,8 +689,9 @@ pub extern "C" fn sample_position(s: &mut State, key: u32, index: u32) -> usize 
     2
 }
 
+/// Whether flat values are a primitive's last vertex's, where anything is flat.
 pub fn last(s: &State) -> bool {
-    s[FLAGS] & FLAT != 0 && s[PROVOKE] == 0x8e4e
+    s[PROVOKE] == 0x8e4e && (s[FLAGS] & FLAT != 0 || glsl::flat(s))
 }
 pub fn large(s: &State) -> bool {
     f32::from_bits(s[SIZE]) >= 1.5
@@ -1038,6 +1039,24 @@ pub(super) const COPY_PIXELS: u32 = 1024;
 pub(super) const COMPUTES: u32 = 2048;
 /// Of them, the vertices of a draw transform feedback captures.
 pub(super) const CAPTURES: u32 = 4096;
+/// A geometry shader's: with `CAPTURES` the vertices it takes, else the draw of what it made.
+pub(super) const THROUGH: u32 = 8192;
+/// Its own pass, and the two after it (`shader-core/passes.rs`).
+pub(super) const GEOMETRY: u32 = 1 << 14;
+pub(super) const SUMS: u32 = 1 << 15;
+pub(super) const LISTS: u32 = 1 << 16;
+/// With `THROUGH` alone the draw of what the tessellator made, with `GEOMETRY` a shader that takes it.
+pub(super) const TESSELLATED: u32 = 1 << 17;
+pub(super) const THROUGH_TESSELLATED: u32 = THROUGH | TESSELLATED;
+pub(super) const GEOMETRY_TESSELLATED: u32 = GEOMETRY | TESSELLATED;
+/// The passes round the tessellator (`glsl_tessellation.rs`).
+pub(super) const CONTROL: u32 = 1 << 18;
+pub(super) const EVALUATION: u32 = 1 << 19;
+pub(super) const LEVELS: u32 = 1 << 20;
+pub(super) const DIVIDE: u32 = 1 << 21;
+pub(super) const DIVIDED: u32 = 1 << 22;
+/// Those whose text is ours alone, of no program.
+pub(super) const FIXED: u32 = SUMS | LISTS | LEVELS | DIVIDE | DIVIDED;
 
 pub(super) fn pixel_plan(s: &mut State) {
     prepare_fragment(s);

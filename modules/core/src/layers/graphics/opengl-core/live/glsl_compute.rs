@@ -11,30 +11,41 @@ use super::*;
 pub(super) const STORAGE_TARGET: u32 = 0x90d2;
 pub(super) const COUNTER_TARGET: u32 = 0x92c0;
 
-/// A buffer a stage writes, as the adapter binds it: the binding, the buffer, from where and how
+/// A buffer a stage has, as the adapter binds it: its word (`Kept::word`), the buffer, from where and how
 /// much. One too small for what the shader has there, or none, is a buffer nothing keeps.
 pub(super) unsafe fn stored(
-    s: &mut State, binding: u32, target: u32, index: u32, least: u32,
+    s: &mut State, word: u32, target: u32, index: u32, least: u32,
 ) -> [u32; 4] {
     let [id, offset, range] = buffer::indexed_range(s, target, index as usize);
     let held = buffer::store_length(s, id as usize).unwrap_or(0).saturating_sub(offset);
     let size = if range == 0 { held } else { held.min(range) } & !3;
     let least = least.max(4);
     if id == 0 || size < least {
-        return [binding, 0, 0, least];
+        return [word, 0, 0, least];
     }
     if offset % 256 != 0 {
-        uniforms::lose("a shader writes a buffer bound from an offset WebGPU binds none at");
-        return [binding, 0, 0, least];
+        uniforms::lose("a shader has a buffer bound from an offset WebGPU binds none at");
+        return [word, 0, 0, least];
     }
-    buffer::device_write(s, id as usize);
-    [binding, id, offset, size]
+    if kept::writes(word) {
+        buffer::device_write(s, id as usize);
+    }
+    [word, id, offset, size]
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dispatch(s: &mut State, x: u32, y: u32, z: u32) {
+    dispatch_compute(s, false, x, y, z);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn dispatch_indirect(s: &mut State, offset: u32) {
+    dispatch_compute(s, true, offset, 0, 0);
 }
 
 // 94 names a synchronous packet: the adapter copies what is in it, or submits what refers to it,
 // before the memory can be used again.
-#[no_mangle]
-pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32, y: u32, z: u32) {
+unsafe fn dispatch_compute(s: &mut State, indirect: bool, x: u32, y: u32, z: u32) {
     if !enter(s) {
         return;
     }
@@ -67,7 +78,7 @@ pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32,
         fail(s, OP);
         return;
     }
-    if !exe.prepare(s) {
+    if super::encoder::modelled(s) || !exe.prepare(s) {
         return;
     }
     // A draw's own are left as they were.
@@ -81,10 +92,10 @@ pub unsafe extern "C" fn dispatch_compute(s: &mut State, indirect: bool, x: u32,
     s[PROGRAM_F] = program;
 }
 
-/// What a pass of ours has past a program's uniforms, and the one buffer it writes.
+/// What a pass of ours has past a program's uniforms, and its buffers.
 pub(super) struct Own<'a> {
     pub numbers: &'a [u32],
-    pub scratch: [u32; 4],
+    pub given: &'a [[u32; 4]],
 }
 
 /// A pass of the pipeline that is set: a compute program's, or a draw's vertices captured.
@@ -96,7 +107,8 @@ pub(super) unsafe fn computes(
     if own.is_none() { ready_kept(s); }
     s[KEY] = s[PIPE + 7];
     s[KEY + 1] = s[PROGRAM_F];
-    let end = choice_key(s, KEY + 2);
+    let fixed = s[PIPE + 7] & raster::FIXED != 0;
+    let end = if fixed { KEY + 2 } else { choice_key(s, KEY + 2) };
     let pipe = find_pipeline(s, end)?;
     reserve(s, 0)?;
     let slots = s[PIPELINES + pipe * 256 + 255] as *const u32;
@@ -106,14 +118,14 @@ pub(super) unsafe fn computes(
     let group = bindings(s, pipe, slots.add(shader::TEXTURES_AT))?;
     let written = (s[PARAMS] + block) as *mut u32;
     core::slice::from_raw_parts_mut(written, bytes as usize / 4).fill(0);
-    fill(s, written);
+    if !fixed { fill(s, written); }
     if let Some(own) = &own {
         core::ptr::copy_nonoverlapping(own.numbers.as_ptr(), written.add(4 * lead as usize), own.numbers.len());
     }
     s[BATCH] = end;
     emit(28, core::ptr::null(), block, bytes);
     match &own {
-        Some(own) => { emit(97, own.scratch.as_ptr(), 1, pipe as u32); }
+        Some(own) => { emit(97, own.given.as_ptr().cast(), own.given.len() as u32, pipe as u32); }
         None => bind_kept(s, pipe),
     }
     let packet = [grid[0], grid[1], grid[2], block, indirect as u32];

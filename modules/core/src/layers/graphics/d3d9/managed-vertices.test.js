@@ -30,6 +30,7 @@ import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js
 import { commandSlot } from './commands.js';
 import { createDirect3D9 } from './device.js';
 import { D3DLOCK_NO_DIRTY_UPDATE } from './resources.js';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 const STRIDE = 16;
 /** Of the buffers' vertices: under a diffed unlock's 64 KB, past it, and between pages. */
@@ -155,18 +156,19 @@ function storeWatch(){
         watch: ()=>{
             /** @type {Map<number, number>} */
             const seen = new Map(pages);
-            return { take: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+            return { sets: testSpanSets,
+                take: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
                 /** @type {number[]} */
-                const found = [];
-                eachPage(from, bytes, page=>{
-                    if (pages.get(page) !== seen.get(page))
-                    {
-                        found.push(page);
-                        seen.set(page, /** @type {number} */ (pages.get(page)));
-                    }
-                });
-                return found;
-            } };
+                    const found = [];
+                    eachPage(from, bytes, page=>{
+                        if (pages.get(page) !== seen.get(page))
+                        {
+                            found.push(page);
+                            seen.set(page, /** @type {number} */ (pages.get(page)));
+                        }
+                    });
+                    return found;
+                } };
         },
     };
 }

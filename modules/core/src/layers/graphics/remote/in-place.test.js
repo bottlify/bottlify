@@ -21,6 +21,7 @@ import { GL } from '../opengl/constants.js';
 import { indexBounds } from '../opengl/gpu-layout.js';
 import { createDynamicBuffer } from '../webgpu/internal/buffers.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 /**
  * A RAM of `length` bytes whose first byte is guest address `base` in a run's memory,
@@ -68,7 +69,7 @@ test('the played memory is the RAM itself to the port: every width read where it
     assert.deepEqual([...port.snapshot(base + 0xfffe, 4, past, 2)], [0xee, 0xee, 5, 6, 0, 0, 0xee,
         0xee]);
     port.snapshot(base + 0x20000, 2);
-    assert.equal(lost.length, 1, 'once');
+    assert.equal(lost.length, 2, 'the first and the second');
     assert.match(lost[0], /2 bytes at 0x100020000 .* read as zeros/);
     ram[edge - base] = 9;
     assert.equal(port.u8(edge), 9, 'what the RAM holds now');
@@ -241,7 +242,7 @@ const watchesAskingEachPage = ()=>{
             const seen = new Map();
             const first = Math.floor(address / 4096);
             const end = Math.floor((address + Math.max(length, 1) - 1) / 4096);
-            return {
+            return { sets: testSpanSets,
                 /** @param {number} from @param {number} bytes */
                 take(from, bytes){
                     const taken = [];
@@ -999,17 +1000,19 @@ test('a copy the played device makes in the program\'s memory reads nothing duri
 });
 
 test('a read of a frame out on the disk no call was lent is said apart from one of no memory of the'
-    + ' program, each once', async()=>{
+    + ' program, each counted and said as its count doubles', async()=>{
     const { memory, borrower, lost } = await inPlaceOver(0x10000);
     // All past the memory, so in no place of it.
     borrower.putOut = address=>address < 0x38000;
-    for (const address of [0x30000, 0x31000, 0x38000, 0x39000])
+    for (const address of [0x30000, 0x31000, 0x32000, 0x38000])
     {
         assert.deepEqual([...memory.readBytes(address, 4)], [0, 0, 0, 0]);
     }
     assert.deepEqual(lost, [
         '4 bytes at 0x30000 a call reads are out on the disk, and no call was lent them:'
             + ' read as zeros',
+        '4 bytes at 0x31000 a call reads are out on the disk, and no call was lent them:'
+            + ' read as zeros, 2 such reads by now, 8 bytes',
         '4 bytes at 0x38000 a call reads lie in no memory of the program: read as zeros',
     ]);
 });

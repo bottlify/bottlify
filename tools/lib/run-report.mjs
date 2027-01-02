@@ -39,6 +39,17 @@ export function describeRelinked(cork){
 }
 
 /**
+ * What ran of code that is never translated, lying in no block of code of the translator's; no line
+ * where none did. @param {any} cork @returns {string[]}
+ */
+export function describeUntranslatable(cork){
+    const { ran = 0, at = 0 } = cork?.untranslatable ?? {};
+    return ran > 0 ? [`NEVER TRANSLATED: ${ran} instructions (${(100 * ran
+        / Math.max(1, cork.allRetired ?? 0)).toFixed(1)}% of all), last at 0x${at.toString(16)}:`
+        + ' in no block of code'] : [];
+}
+
+/**
  * How much of what an executor retired its translated code did. A part of more than there was,
  * or of nothing, is no share: it says what was counted instead.
  *
@@ -762,27 +773,44 @@ export function describeWakes(wakes, spent = []){
             + ` a slice given is taken there after ${after}`];
 }
 
-/** How long after an executor opened its cost to the frames is looked for, and before it. */
-const OPENING_MS = 5000;
+/** How long after threads could run on an executor its cost to the frames is looked for, and how
+ * long before: a game's thread met its code again there for some seconds. */
+const OPENING_MS = 10_000;
+const LONG_FRAMES_MS = 60_000;
 
 /**
- * What opening an executor cost the program: the longest frame from when it was asked for to
- * five seconds after it was open, beside the longest of the five seconds before.
+ * What opening an executor cost the program: how long it took the program's code before threads
+ * were let on it (`cpu.takeCode`), and the long frames from then on beside those before.
  *
- * @param {{ index: number, asked: number, open: number }[]} opened  `executorsOpened`
+ * @param {{ index: number, asked: number, open: number, ready?: number, listed?: number,
+ *     taken?: number, made?: number, failed?: string }[]} opened  `executorsOpened`
  * @param {{ startedAt: number, ms: number }[]} frames  The run's frames, on the same clock.
  * @returns {string[]}
  */
 export function describeOpenings(opened, frames){
+    const between = (/** @type {number} */ from, /** @type {number} */ to)=>frames
+        .filter(one=>one.startedAt + one.ms > from && one.startedAt < to).map(one=>one.ms);
     const longest = (/** @type {number} */ from, /** @type {number} */ to)=>{
-        const ms = frames.filter(one=>one.startedAt + one.ms > from && one.startedAt < to)
-            .map(one=>one.ms);
+        const ms = between(from, to);
         return ms.length === 0 ? 'not measured' : `${Math.max(...ms).toFixed(1)} ms`;
     };
-    return opened.map(({ index, asked, open })=>`executor ${index} asked for at ${
-        (asked / 1000).toFixed(1)} s, open ${(open - asked).toFixed(0)} ms later: longest frame ${
-        longest(asked, open + OPENING_MS)} from then to 5 s after, ${
-        longest(asked - OPENING_MS, asked)} in the 5 s before`);
+    const over = (/** @type {number} */ from, /** @type {number} */ to)=>{
+        const ms = between(from, to);
+        return ms.length === 0 ? 'not measured' : [100, 200].map(least=>
+            `${ms.filter(one=>one > least).length} past ${least} ms`).join(', ');
+    };
+    return opened.flatMap(({ index, asked, open, ready = open, listed = 0, taken = 0, made = 0,
+        failed })=>[
+        `executor ${index} asked for at ${(asked / 1000).toFixed(1)} s, open ${
+            (open - asked).toFixed(0)} ms later, to threads ${(ready - open).toFixed(0)
+        } ms after, ${
+            listed === 0 ? 'with no code taken ahead' : `with ${taken} of ${listed} regions, ${
+                (made / 1024).toFixed(0)} KB of them made anew`}${failed ? ` (${failed})` : ''}`,
+        `  longest frame ${longest(asked, ready + OPENING_MS)
+        } from the asking to 10 s after that, ${
+            longest(asked - OPENING_MS, asked)} in the 10 s before`,
+        `  in the minute after: ${over(ready, ready + LONG_FRAMES_MS)}; in the minute before: ${
+            over(asked - LONG_FRAMES_MS, asked)}`]);
 }
 
 /**
@@ -1672,4 +1700,28 @@ export function describeNoRoom(said, { memory, machine }){
         machine > 0 && machine < ram
             ? `--machine MB, all its processes and its cache together (now ${machine})`
             : `--memory MB, the RAM they all lie in (now ${ram})`}`;
+}
+
+/**
+ * How much of the memory each process held it used in each time (`app.debug.memoryUse`), and where
+ * the most of what it did not lies.
+ *
+ * @param {import('../../modules/core/src/process/memory-use.js').MemoryUse | null} use
+ */
+export function describeMemoryUse(use){
+    if (use === null)
+    {
+        return 'memory used: not measured: no answer before the run ended';
+    }
+    const mb = (/** @type {number} */ bytes)=>Math.round(bytes / 2 ** 20);
+    return [...use.spaces.map(one=>('why' in one
+        ? `memory used, space ${one.space}: not measured: ${one.why}`
+        : [`memory used, space ${one.space}, of ${mb(one.held)} MB held:`,
+            ...one.uses.map(({ seconds, used, unused, out, pinned })=>`  in ${seconds} s ${
+                mb(used)} MB used, ${mb(unused)} not, ${mb(out)} gone to the disk, ${
+                mb(pinned)} held by the engine, whose use nothing shows`),
+            `  not used lie, MB at: ${one.unusedAt.slice(0, 12).map(({ address, bytes })=>
+                `${mb(bytes)} at ${address.toString(16)}`).join(', ')}`].join('\n'))),
+    `memory used: of the cache (${mb(use.cache)} MB) and the run's places (${
+        mb(use.placed)}) not measured: no table leads there`].join('\n');
 }

@@ -343,9 +343,14 @@ test('a viewport the screen\'s size is the screen, whatever window has a client 
 
     assert.equal(viewportOrigin(1024, 768, { width: 1024, height: 768 }, [game, dialog]), null,
         'was (3, 22) before');
-    const own = { x: 114, y: 104 };
-    assert.deepEqual(viewportOrigin(800, 600, { width: 1920, height: 1080 },
-        [client(114, 104, 800, 600)]), own, 'a smaller window\'s picture is its own');
+    const smaller = client(114, 104, 800, 600);
+    const wide = { width: 1920, height: 1080 };
+    assert.equal(viewportOrigin(800, 600, wide, [game, smaller, dialog]), smaller.client,
+        'a smaller window\'s picture is its own, and its rectangle is handed over, none made');
+    assert.equal(viewportOrigin(800, 600, wide, [smaller, client(0, 0, 800, 600)]), null,
+        'two of that size: whose it is is not known');
+    assert.equal(viewportOrigin(800, 600, wide, [{ ...smaller, visible: false },
+        { ...smaller, child: true }]), null);
 });
 
 test('input a program put in with SendInput is not shown to the low-level hooks again', async()=>{

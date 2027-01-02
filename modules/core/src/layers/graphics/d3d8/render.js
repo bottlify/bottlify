@@ -93,7 +93,7 @@ import { drewPast } from '../webgpu/internal/gpu-work.js';
 import { DirtyLevels } from './dirty-levels.js';
 import { HANDED } from '../internal/handed.js';
 import { FrameCommands, blankBindings } from './frame-commands.js';
-import { WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans }
+import { WRITTEN_SPANS, changedSpans, unsentOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import {
     CLIP_LOCATION, clipStateOf, fixedFragmentStage, generates, generationOf,
@@ -3502,10 +3502,9 @@ export function createRenderer(options){
      * written at each move, and its unlock uploaded all of it every frame.
      *
      * @type {WeakMap<object, { page: number, offset: number, gpu: any,
-     *     watch: { take: (address: number, length: number) => number[] },
-     *     dirty: import('../webgpu/internal/changed.js').PageMarks,
-     *     stale: import('../webgpu/internal/changed.js').PageMarks | null,
-     *     parts: import('../webgpu/internal/changed.js').SentParts | undefined, storages: any[] }>}
+     *     watch: import('../webgpu/internal/changed.js').Watch,
+     *     dirty: import('../webgpu/internal/changed.js').Unsent,
+     *     stale: import('../webgpu/internal/changed.js').Unsent | null, storages: any[] }>}
      */
     const writtenPages = new WeakMap();
     /** @type {number[]} */
@@ -3591,16 +3590,15 @@ export function createRenderer(options){
         }
         if (before)
         {
-            before.dirty.reset(false);
+            before.dirty.whole(false);
             if (before.stale !== null)
             {
-                before.stale.reset(!watch.brought);
+                before.stale.whole(!watch.brought);
             }
             else if (!watch.brought)
             {
-                before.stale = pageMarksOf(base, buffer.length, true);
+                before.stale = unsentOf(watch, base, buffer.length, true);
             }
-            before.parts?.clear();
             writtenPages.set(buffer, before);
             return before;
         }
@@ -3608,12 +3606,10 @@ export function createRenderer(options){
             // For the calls that take it whole: set after none, the field keeps the number as
             // the object it is, and hands on that one.
             address: /** @type {number | null} */ (null),
-            dirty: pageMarksOf(base, buffer.length, !moved),
+            dirty: unsentOf(watch, base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
             // Made with the first move back onto it, where none is stale yet.
-            stale: moved && !watch.brought ? pageMarksOf(base, buffer.length, true) : null,
-            /** @type {import('../webgpu/internal/changed.js').SentParts | undefined} */
-            parts: undefined,
+            stale: moved && !watch.brought ? unsentOf(watch, base, buffer.length, true) : null,
             /** What was made of each storage of the buffer, the newest last. @type {any} */
             storages: moved ? known.storages : null };
         tracked.address = base;
@@ -5556,11 +5552,11 @@ export function createRenderer(options){
                 if (tracked.dirty.size > 0)
                 {
                     // Sent with this: not again as a page written.
-                    writtenSpans(tracked, source.length, start, end);
+                    writtenSpans(tracked, start, end);
                 }
             }
         }
-        count = writtenSpans(tracked, source.length, from, to);
+        count = writtenSpans(tracked, from, to);
         for (let index = 0; index < count; index++)
         {
             UNSENT_SPANS[found++] = WRITTEN_SPANS[index];
@@ -5601,8 +5597,7 @@ export function createRenderer(options){
     const takeWritten = (source, gpu, tracked, from, to)=>{
         if (tracked.stale !== null && tracked.stale.size > 0)
         {
-            tracked.stale.take(tracked.page + Math.floor((tracked.offset + from) / 4096),
-                tracked.page + Math.floor((tracked.offset + to - 1) / 4096), tracked.dirty);
+            tracked.stale.giveAround(tracked.dirty, from, Math.min(to, source.length));
         }
         const count = unsentSpans(tracked, source, from, to, 0, source.length);
         if (count > 0)

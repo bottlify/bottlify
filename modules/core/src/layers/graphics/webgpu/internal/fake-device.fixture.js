@@ -312,6 +312,35 @@ export function pipelineRefusal(descriptor, features){
 /** A copy's origin as it is at the call, a dictionary or a sequence. @param {any} origin */
 const cornerOf = origin=>(Array.isArray(origin) ? [...origin] : { ...origin });
 
+const STORED = /@group\((\d+)\)\s*@binding\((\d+)\)\s*var<storage(?:,\s*(read_write|read))?>/g;
+
+/**
+ * Why WebGPU refuses a pipeline for a storage buffer its shaders declare: they write through a
+ * binding its layout has for reading alone, or the other way round. A node test sees nothing else
+ * of it, and in a browser the frame is lost whole.
+ *
+ * @param {any} descriptor @returns {string | null}
+ */
+function storedRefusal({ layout, vertex, fragment, compute }){
+    const groups = layout?.descriptor?.bindGroupLayouts;
+    for (const stage of groups ? [vertex, fragment, compute] : [])
+    {
+        for (const [, group, binding, access] of (stage?.module?.descriptor?.code ?? '')
+            .matchAll(STORED))
+        {
+            const type = groups[group]?.descriptor?.entries?.find(
+                (/** @type {any} */ one)=>one.binding === Number(binding))?.buffer?.type;
+            const wanted = access === 'read_write' ? 'storage' : 'read-only-storage';
+            if (type && type !== wanted)
+            {
+                return `a shader has group ${group} binding ${binding} as ${wanted}, and its`
+                    + ` layout as ${type}`;
+            }
+        }
+    }
+    return null;
+}
+
 /**
  * @param {{ compilationMessages?: Record<string, any[]>,
  *           refusePipeline?: (descriptor: any) => string | null | undefined,
@@ -1098,6 +1127,18 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'copyBufferToBuffer', encoder, source, sourceOffset,
                 destination, destinationOffset, size });
         };
+        /** @param {any} buffer @param {number} offset @param {number} size */
+        encoder.clearBuffer = (buffer, offset = 0, size = buffer.size - offset)=>{
+            closed('clearBuffer');
+            hold(mappedRefusal(buffer, 'clearBuffer'));
+            if (offset % 4 !== 0 || size % 4 !== 0 || offset + size > buffer.size)
+            {
+                refuse(`clearBuffer: ${size} bytes at ${offset} of ${buffer.size}`);
+            }
+            encoder.named.push(['clearBuffer', buffer]);
+            deferred.push(()=>void (empty || buffer.bytes.fill(0, offset, offset + size)));
+            calls.push({ op: 'clearBuffer', encoder, buffer, offset, size });
+        };
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyTextureToBuffer = (from, to, extent)=>{
             // Read at the call, as WebGPU does: the caller may write them over for its next.
@@ -1190,10 +1231,17 @@ export function createFakeDevice(options = {}){
         // A part asked for is that part alone, as a device gives it; only one read is ever a part.
         buffer.getMappedRange = (/** @type {number} */ from = 0, /** @type {number} */ bytes = 0)=>
             (bytes === 0 ? buffer.bytes.buffer : buffer.bytes.buffer.slice(from, from + bytes));
+        // A range handed out is detached, as a browser does: its memory goes at once or on to what
+        // the buffer keeps. Only let go of, it would wait for a collection no browser needs.
+        const detach = (/** @type {boolean} */ keeps)=>{
+            const bytes = buffer.bytes?.buffer.transfer(keeps ? undefined : 0);
+            buffer.bytes = keeps && bytes ? new Uint8Array(bytes) : null;
+        };
         let initial = descriptor.mappedAtCreation;
         buffer.mapped = Boolean(initial);
         buffer.unmap = ()=>{
             buffer.mapped = false;
+            detach(!empty || mappable);
             if (initial)
             {
                 initial = false;
@@ -1204,16 +1252,17 @@ export function createFakeDevice(options = {}){
                     // Initial staging bytes stay unchanged until submission.
                     calls.push({ op: 'unmap', buffer, size: descriptor.size, bytes: buffer.bytes });
                 }
-                if (empty && !mappable)
-                {
-                    buffer.bytes = null;
-                }
             }
         };
         // A destroyed buffer's memory goes at once, as a device's does.
         buffer.destroy = ()=>{
             calls.push({ op: 'destroy', buffer });
             buffer.destroyed = true;
+            // Bytes the log was told of stay readable there.
+            if (quiet || initial)
+            {
+                detach(false);
+            }
             buffer.bytes = null;
         };
         calls.push({ op: 'createBuffer', createBuffer: buffer, descriptor });
@@ -1299,7 +1348,7 @@ export function createFakeDevice(options = {}){
         },
         /** @param {any} descriptor */
         createRenderPipeline: descriptor=>{
-            const refused = pipelineRefusal(descriptor, features);
+            const refused = pipelineRefusal(descriptor, features) ?? storedRefusal(descriptor);
             if (refused)
             {
                 refuse(`createRenderPipeline: ${refused}`);
@@ -1308,6 +1357,8 @@ export function createFakeDevice(options = {}){
         },
         /** @param {any} descriptor */
         createComputePipeline: descriptor=>{
+            const refused = storedRefusal(descriptor);
+            refused && refuse(`createComputePipeline: ${refused}`);
             const made = object('createComputePipeline', { descriptor });
             calls.push({ op: 'createComputePipeline', createComputePipeline: made, descriptor });
             return made;
@@ -1322,7 +1373,7 @@ export function createFakeDevice(options = {}){
         /** @param {any} descriptor */
         createRenderPipelineAsync: descriptor=>{
             const refused = options.refusePipeline?.(descriptor)
-                ?? pipelineRefusal(descriptor, features);
+                ?? pipelineRefusal(descriptor, features) ?? storedRefusal(descriptor);
             if (refused)
             {
                 return Promise.reject(new Error(refused));

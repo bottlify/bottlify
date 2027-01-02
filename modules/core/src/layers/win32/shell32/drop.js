@@ -6,6 +6,7 @@
 
 import { wholeAddress } from '../common/pointers.js';
 import { paired } from '../common/text.js';
+import { asCaller } from '../after-wait.js';
 
 /** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
@@ -28,6 +29,8 @@ const MOST_LIST = 0x10000;
 
 /**
  * @typedef {Object} DropHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
@@ -38,10 +41,11 @@ const MOST_LIST = 0x10000;
 /** @param {DropHost} host */
 export function createDropFunctions(host){
     const { guest } = host;
-    /** @param {string} name @param {number[]} args */
-    const kernel32 = async(name, args)=>{
+    /** @param {ReturnType<typeof asCaller>} as @param {string} name @param {number[]} args */
+    const kernel32 = async(as, name, args)=>{
         const target = host.library?.('KERNEL32.dll')?.[name];
-        return target ? wholeAddress(/** @type {number} */ (await target.handler(args))) : 0;
+        return target ? wholeAddress(/** @type {number} */ (await as(
+            ()=>target.handler(args)))) : 0;
     };
 
     /**
@@ -51,7 +55,8 @@ export function createDropFunctions(host){
      * @param {number} drop
      */
     const readDrop = async drop=>{
-        const at = await kernel32('GlobalLock', [drop]);
+        const as = asCaller(host);
+        const at = await kernel32(as, 'GlobalLock', [drop]);
         if (at === 0)
         {
             return null;
@@ -59,7 +64,7 @@ export function createDropFunctions(host){
         try
         {
             const text = guest.u32(at + DROPFILES.fWide) !== 0 ? guest.W : guest.A;
-            const size = await kernel32('GlobalSize', [drop]);
+            const size = await kernel32(as, 'GlobalSize', [drop]);
             const start = guest.u32(at + DROPFILES.pFiles);
             const length = Math.max(0, Math.min(size || MOST_LIST, MOST_LIST) - start);
             const units = Math.floor(length / text.unit);
@@ -84,7 +89,7 @@ export function createDropFunctions(host){
         }
         finally
         {
-            await kernel32('GlobalUnlock', [drop]);
+            await kernel32(as, 'GlobalUnlock', [drop]);
         }
     };
 
@@ -152,7 +157,7 @@ export function createDropFunctions(host){
             sig: 'void DragFinish(HDROP hDrop)',
             /** @param {number[]} args */
             handler: async([drop])=>{
-                await kernel32('GlobalFree', [drop]);
+                await kernel32(asCaller(host), 'GlobalFree', [drop]);
                 return 0;
             },
         },
