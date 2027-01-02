@@ -182,6 +182,9 @@ function machineOn(space, guestCode, { eleven = false, bits = 32, live } = {}){
         };
     };
     const guest = { allocate, free, memory: memory.guest, watchWrites };
+    /** Storages the side that draws is said to have still to read, and how often it was waited for.
+     * @type {Set<number> & { fenced: number }} */
+    const unread = Object.assign(new Set(), { fenced: 0 });
     const drawing = {
         backend: createBackend({ scratches: testScratch,
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
@@ -202,13 +205,24 @@ function machineOn(space, guestCode, { eleven = false, bits = 32, live } = {}){
                     return createDirect3D10({ ...deviceRooms(), ...caps, ...drawing, guest });
                 }
                 const lent = spaceLending(space, host.framesAt(), writeBytes);
-                return recordedDirect3D10(createDirect3D10, { ...deviceRooms(), ...caps, guest,
-                    holdPages: lent.holdPages },
-                playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(),
+                const transport = playedAtOnce(playedDirect3D10(createDirect3D10, {
+                    ...deviceRooms(),
                     ...caps, ...drawing, live, gpuDevice: Object.assign(gpu.device,
                         { queue: gpu.queue, createSampler: drawing.createSampler }),
                     writeBack: writeBytes, borrower: lent.borrower }),
-                lent));
+                lent);
+                const { fence } = transport;
+                transport.fence = ()=>{
+                    unread.fenced++;
+                    return fence();
+                };
+                const reader = /** @type {NonNullable<typeof transport.lender>} */ (
+                    transport.lender).reader;
+                const read = reader.reads;
+                reader.reads = (/** @type {number} */ address, /** @type {number} */ length)=>
+                    (unread.has(address) ? 1 : read(address, length));
+                return recordedDirect3D10(createDirect3D10, { ...deviceRooms(), ...caps, guest,
+                    holdPages: lent.holdPages }, transport);
             },
             available: ()=>false,
             card: ()=>videoCard({ vendor: 'nvidia' }),
@@ -367,7 +381,8 @@ function machineOn(space, guestCode, { eleven = false, bits = 32, live } = {}){
     }
     const strings = new TextEncoder().encode('POSITION\0COLOR\0');
     writeBytes(STRINGS, strings);
-    return { run, gpu, reads, drawn, writeBytes, readBytes, readU32, pointerOf, libraries, heap,
+    return { run, gpu, reads, unread, drawn,
+        writeBytes, readBytes, readU32, pointerOf, libraries, heap,
         /** The heap's bytes out before there was a device. */
         before };
 }
@@ -895,6 +910,64 @@ WIDTHS.forEach(bits=>test(`Direct3D 10 at ${bits} bits: a buffer the guest maps 
     const [ring] = m.libraries.diagnostics().direct3d10.rings;
     assert.equal(ring.maps.added, trapped.reduce((sum, count)=>sum + count, 0));
     assert.ok(ring.syncs >= 12, `the ring was played at each host call: ${ring.syncs}`);
+}));
+
+WIDTHS.forEach(bits=>test(`Direct3D 10 at ${bits} bits: a DISCARD is given no storage whose bytes`
+    + ' the side that draws has not read', async()=>{
+    for (let seed = 1; seed <= 12; seed++)
+    {
+        const pick = random(seed);
+        const m = await machine(true, true, { bits });
+        const host = (/** @type {string} */ method)=>m.run({ on: '#0', kind: 'device', method,
+            args: ['out'] }, false);
+        // Of the last no more than six fit under what a buffer's storages may take.
+        const buffers = [400, 48, 1024, 600 << 10].slice(0, seed % 4 ? 3 : 4).map(length=>({ length, on: /** @type {string} */ (m.run({
+            on: '#0', kind: 'device', method: 'CreateBuffer', args: [{ words: [length,
+                D3D10_USAGE.DYNAMIC, D3D10_BIND.VERTEX_BUFFER, D3D10_CPU_ACCESS.WRITE, 0] }, 0,
+            'out'] }, true).out), at: 0 }));
+        const rings = ()=>m.libraries.diagnostics().direct3d10.rings[0].maps;
+        const { unread } = m;
+        let [waited, waits, fenced] = [0, 0, 0];
+        for (let step = 0; step < 1500; step++)
+        {
+            const one = pick.pick(buffers);
+            const discard = one.at === 0 || pick.below(5) > 0;
+            const type = discard ? D3D10_MAP.WRITE_DISCARD : D3D10_MAP.WRITE_NO_OVERWRITE;
+            m.run({ on: one.on, kind: 'buffer', method: 'Map', args: [type, 0, 'out'] }, false);
+            const at = m.readU32(OUT);
+            // With none to give, the host waits for the one it is on to be read.
+            const stays = discard && at === one.at;
+            waits += stays ? 1 : 0;
+            stays ? assert.ok(unread.fenced > fenced, `seed ${seed} ${step}: not waited for`)
+                : discard ? assert.ok(!unread.has(at), `seed ${seed} ${step}: ${at} is unread`)
+                    : assert.equal(at, one.at, 'and a NO_OVERWRITE stays');
+            one.at = at;
+            fenced = unread.fenced;
+            m.writeBytes(at, new Uint8Array(16).fill(step));
+            // The side that draws is told of it as the ring is played, and reads in that order.
+            unread.delete(at);
+            unread.add(at);
+            m.run({ on: one.on, kind: 'buffer', method: 'Unmap', args: [] }, false);
+            pick.below(12) === 0 && host('IAGetPrimitiveTopology');
+            waited = Math.max(waited, rings().unread);
+            const reads = pick.below(20) === 0 ? pick.below(unread.size + 1) : 0;
+            [...unread].slice(0, reads).forEach(storage=>unread.delete(storage));
+        }
+        seed % 4 || assert.ok(waits > 3, `seed ${seed}: ${waits} found none to have`);
+        assert.ok(waited > 20, `seed ${seed}: ${waited} waited at the most`);
+        unread.clear();
+        host('IAGetPrimitiveTopology');
+        assert.equal(rings().unread, 0);
+        const { storages } = rings();
+        for (let step = 0; step < 200; step++)
+        {
+            m.run({ on: buffers[0].on, kind: 'buffer', method: 'Map',
+                args: [D3D10_MAP.WRITE_DISCARD, 0, 'out'] }, false);
+            m.run({ on: buffers[0].on, kind: 'buffer', method: 'Unmap', args: [] }, false);
+            step % 20 === 0 && host('IAGetPrimitiveTopology');
+        }
+        assert.equal(rings().storages, storages, 'read, they go round again');
+    }
 }));
 
 WIDTHS.forEach(bits=>[undefined, rustLive].forEach(live=>test(`Direct3D 10 at ${bits} bits: the`
