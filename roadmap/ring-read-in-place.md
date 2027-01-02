@@ -28,6 +28,12 @@ pinned for the device's life. All of that holds for a reader on another thread; 
 and asked again while `ROUND_BASE` has its bit. It is passed where `place - READ` is 0 or more than the ring's
 bytes: one load and a compare, in a routine or in Rust. The crate has `after`, `now`, `passed` and `wait`.
 
+**The count goes past its word**, and may: at a megabyte a frame, 60 a second, about once in 70 minutes.
+What is not read yet is never further ahead than the ring is long, so a place reads as passed unless it is
+that near. An old place that the count has come round to reads as not passed while the reader goes over one
+ring's length, and then as passed again: a storage is left alone for a frame or so, or a wait is that long.
+None is ever taken for read that is not.
+
 ## What waits for a place
 
 One list a device, in order, the engine's: a place and what is to be done once the worker passed it.
