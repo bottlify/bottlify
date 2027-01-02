@@ -2366,6 +2366,8 @@ export function createGraphicsModule(){
                         // What held a Direct3D core in Rust, and for how long at the worst.
                         rustSpent: worker?.gpuMemory?.rustSpent ?? null,
                         readyPipelines: worker?.gpuMemory?.readyPipelines ?? null,
+                        // And those its draws waited for, how often and how long.
+                        latePipelines: worker?.gpuMemory?.latePipelines ?? null,
                         // What the graphics worker's device was asked to do, from the start.
                         gpuWork: worker?.gpuMemory?.work ?? null,
                         // And what the device that draws holds, on a line a report keeps.
