@@ -152,9 +152,8 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     c: number, x: number, y: number, z: number, stride: number, format: number,
  *     current: number, ...Span, ...Span, resident: number, ...Span]) => number }} Receipts */
 /** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry, count_at: Entry, play: Entry,
- *     create_configured: Entry, device_args: Entry,
+ *     create_configured: Entry, device_args: Entry, larger: Entry, grow: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
- *     larger: Entry, grow: Entry,
  *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry,
  *     make_resource: Entry, payload: Entry, payload_result: Entry, resource_info: Entry,
  *     update_surface: Entry, target_data: Entry, format_conversion: Entry,
