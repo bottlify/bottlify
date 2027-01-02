@@ -7,9 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    checkAddresses, checkReturns, checkText, cutAddresses, cutsIn, checkTableCuts,
-    reachCuts, routineCuts, wideCalls, wideMethods,
+    addressCuts, checkReturns, cutsIn, handFields, reachCuts, routineCuts, signedHandlers,
+    wideCalls, wideMethods,
 } from './check-wide-arguments.mjs';
+import { sourceOf } from './handler-parameters.mjs';
 import {
     layoutOf, namesOf, outsOf, pointersOf, resultOf, returnsPointer,
 } from '../../modules/core/src/system/signature.js';
@@ -23,22 +24,37 @@ test('a signature is laid out as the 32-bit stack has it', ()=>{
     assert.deepEqual(layoutOf('void').quad, []);
 });
 
-test('a spec is held to its signature: undeclared, misdeclared, declared, by a helper', ()=>{
-    const problem = (/** @type {string} */ text)=>checkText(text).map(one=>one.problem);
-    const signature = '/** HRESULT Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *out) */\n';
-    assert.match(String(problem(`${signature}{ name: 'Seek', argBytes: 20, invoke: ()=>0 },`)[0]),
-        /quadwords .* not declared/);
-    assert.match(String(problem(
-        `${signature}{ name: 'Seek', argBytes: 20, quadwords: [2], invoke: ()=>0 },`)[0]),
-    /where the signature has/);
-    assert.deepEqual(problem(
-        `${signature}{ name: 'Seek', argBytes: 20, quadwords: [1], invoke: ()=>0 },`), [null]);
-    assert.deepEqual(problem('const make = n=>({ argBytes: 12, quadwords: [0], handler: ()=>0 });\n'
-        + '/** BOOL Free(TRACEHANDLE handle) */\nFree: make(1),'), [null],
-    'a helper\'s own literal');
-    assert.deepEqual(problem('/** float Late(int a, int b, int c, int d, float e) */\n'
-        + 'Late: { argBytes: 20, handler: ()=>0 },'), [null],
-    'a float past the fourth slot needs nothing');
+/** What is found in a source's first handler. @param {string} text */
+const judged = text=>{
+    const source = sourceOf('planted.js', `const table = { ${text} };`);
+    const [one] = signedHandlers(source);
+    return { sig: one.sig, cuts: addressCuts(one).map(node=>node.getText(source)),
+        fields: handFields(one, source) };
+};
+
+test('a handler cutting an address its own signature hands it whole is found', ()=>{
+    const sig = "sig: 'BOOL Read(HANDLE file, LPVOID ' + 'out, DWORD size)'";
+    assert.deepEqual(judged(`Read: { ${sig}, handler: ([file, out, size])=>
+        use(file >>> 0, out >>> 0, size >>> 0) }`).cuts, ['out >>> 0'], 'the address alone');
+    assert.deepEqual(judged(`Read: { ${sig}, handler: args=>use(args[1] | 0) }`).cuts,
+        ['args[1] | 0']);
+    assert.deepEqual(judged(`Read: signed('void Read(void *out)', {
+        handler: ([out])=>use(out >>> 0) })`).cuts, ['out >>> 0'], 'a signature given beside');
+    assert.deepEqual(judged(`Read: { sig: 'void Read(void *out)', convention: 'thiscall',
+        handler: ([self, out])=>use(out >>> 0) }`).cuts, ['out >>> 0'], 'after its `this`');
+    assert.deepEqual(judged(`x: { sig: 'HRESULT Read(void *out)', name: 'Read',
+        invoke: (object, [out])=>use(out >>> 0) }`).cuts, ['out >>> 0'], 'a method');
+    assert.deepEqual(judged(`Read: { ${sig}, handler: ([, out])=>((out >>> 0) === 0
+        || !(out >>> 0) ? 0 : use(out)) }`).cuts, [], 'asked only whether it is null');
+    assert.equal(judged('Read: { sig: made(name), handler: ([out])=>use(out >>> 0) }').sig, null,
+        'a signature made as the module runs is not read');
+});
+
+test('a place named by hand is the signature\'s', ()=>{
+    const head = "sig: 'HRESULT Seek(LARGE_INTEGER move, DWORD origin)', name: 'Seek'";
+    assert.deepEqual(judged(`x: { ${head}, quadwords: [1], invoke: ()=>0 }`).fields, []);
+    assert.deepEqual(judged(`x: { ${head}, quadwords: [2], invoke: ()=>0 }`).fields,
+        ['quadwords [2] where the signature has [1]']);
 });
 
 test('a return type is an address by its star, its LP prefix or its name', ()=>{
@@ -211,37 +227,6 @@ test('the gate tries only addresses: a size is wide but no address', ()=>{
     assert.deepEqual(pointersOf('ULONG_PTR key, void *p', { addresses: true }), [1]);
 });
 
-test('an argument a spec takes whole is an address of its signature', ()=>{
-    const problem = (/** @type {string} */ text)=>checkAddresses(text).map(one=>one.problem);
-    const head = '/** HANDLE CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack,'
-        + ' LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags, LPDWORD id) */\n'
-        + 'CreateThread: { argBytes: 24, ';
-    assert.deepEqual(problem(`${head}addresses: [2, 3], handler: ()=>0 },`), [null]);
-    assert.match(String(problem(`${head}addresses: [1, 3], handler: ()=>0 },`)[0]),
-        /names dword 1/, 'a size is no address');
-    assert.match(String(problem(`${head}addresses: [4], handler: ()=>0 },`)[0]),
-        /names dword 4/, 'nor a DWORD');
-    assert.deepEqual(problem(`${head}handler: ()=>0 },`), [], 'a spec that declares none');
-    // A COM method's dwords count its interface pointer first.
-    assert.deepEqual(problem('/** HRESULT Advise(IUnknown *sink, DWORD *cookie) */\n'
-        + '{ name: \'Advise\', argBytes: 12, addresses: [1], invoke: ()=>0 },'), [null]);
-});
-
-test('a handler that cuts an address it takes whole back to a dword is found', ()=>{
-    const spec = `{ argBytes: 16, addresses: [1, 3],
-        handler: ([type, proc, module, context])=>{
-            if ((proc >>> 0) === 0) { return 0; }
-            return keep(wholeAddress(proc), module >>> 0, context >>> 0);
-        } }`;
-    assert.deepEqual(cutAddresses(spec, [1, 3]), ['context >>> 0'],
-        'the null test of proc and the undeclared module are let be');
-    assert.deepEqual(cutAddresses(
-        '{ addresses: [2], handler: args=>start(args[2] | 0, args[1] >>> 0) }', [2]),
-    ['args[2] | 0']);
-    assert.deepEqual(cutAddresses(
-        '{ addresses: [0], handler: ([start])=>run(wholeAddress(start)) }', [0]), []);
-});
-
 test('a handler\'s own source cut back to a dword, in every form it takes its arguments', ()=>{
     // As `toString` gives it: a type comment first, a method, an async body.
     assert.deepEqual(cutsIn('/** @type {number[]} */ ([path, out])=>{\n'
@@ -264,35 +249,6 @@ test('a handler\'s own source cut back to a dword, in every form it takes its ar
     // A null test, a truth test and a ternary keep the answer.
     assert.deepEqual(cutsIn('([p])=>(p >>> 0 === 0 ? 0 : (p >>> 0) ? read(wholeAddress(p)) : 1)',
         [0]), []);
-});
-
-test('a handler cutting an address the table declares is found, its spec read alone', ()=>{
-    const text = `
-        /** BOOL GetDiskFreeSpaceA(LPCSTR root, LPDWORD sectors) */
-        GetDiskFreeSpaceA: {
-            argBytes: 8,
-            /** @param {number[]} args */
-            handler: ([root, sectors])=>write(sectors >>> 0, read(wholeAddress(root))),
-        },
-        /** BOOL Planted(LPVOID at) */
-        Planted: { argBytes: 4, addresses: [0], handler: ([at])=>at >>> 0 },
-        /** IUnknown method, not a table function */
-        Other: { argBytes: 4, handler: ([sectors])=>sectors >>> 0 },
-    `;
-    const found = checkTableCuts(text, { GetDiskFreeSpaceA: [0, 1], Planted: [0] });
-    assert.deepEqual(found.map(one=>[one.name, one.line]), [['GetDiskFreeSpaceA', 2]]);
-    assert.match(found[0].problem, /sectors >>> 0/);
-    assert.deepEqual(checkTableCuts(text.replace('sectors >>> 0', 'wholeAddress(sectors)'),
-        { GetDiskFreeSpaceA: [0, 1] }), []);
-});
-
-test('a dword declared a size is one the signature has a size in', ()=>{
-    const good = `/** void *realloc(void *block, size_t size) */
-        realloc: { returns: 'pointer', argBytes: 8, sizes: [1], handler: ()=>0 },`;
-    assert.deepEqual(checkAddresses(good).filter(one=>one.problem !== null), []);
-    const bad = `/** HGLOBAL GlobalAlloc(UINT uFlags, SIZE_T dwBytes) */
-        GlobalAlloc: { returns: 'pointer', argBytes: 8, sizes: [0], handler: ()=>0 },`;
-    assert.match(checkAddresses(bad)[0].problem ?? '', /sizes names dword 0/);
 });
 
 test('a routine of the program\'s called at its low dword is found, however it is called', ()=>{

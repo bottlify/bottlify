@@ -97,9 +97,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     dword answer is sign-extended there, as a HANDLE of -1 is
  *     INVALID_HANDLE_VALUE whole; the callers of a function that answers a
  *     dword read EAX alone, and its high half is no one's.
- *     `tools/checks/check-wide-arguments.mjs` holds each spec to the return
- *     type its signature comment writes; a function with guest code takes
- *     its `returns` from the type its source declares (`guestExport`).
+ *     A spec with its `sig` has this from the return type it writes
+ *     (`declarationOf`); a function with guest code takes its `returns`
+ *     from the type its source declares (`guestExport`).
  * @property {Record<number, number>} [structs]  The structures wider than eight
  *     bytes passed by value -- a GUID, a VARIANT -- by their first dword's index,
  *     and how many dwords each is: the 32-bit signature has them inline, an

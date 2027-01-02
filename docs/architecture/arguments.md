@@ -154,8 +154,8 @@ EDX). How a 64-bit caller's RAX takes a dword answer is decided by the function'
 Any other kind - a float, a quadword, a misspelling - is refused when the function is registered:
 its handler writes that answer itself (a float into XMM0), and a dword answer would be widened by
 a sign it does not have. An answer that comes after a wait is placed the same way (`lateAnswer`
-in `bridge/module.js`). `check-wide-arguments.mjs` holds each spec's `returns` to its signature's
-result.
+in `bridge/module.js`). A spec with its `sig` has its `returns` from the
+signature's result (`declarationOf`).
 
 ## Trap cost
 
