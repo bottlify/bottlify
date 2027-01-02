@@ -1738,6 +1738,8 @@ export function createShadow(deps){
         buffer.Rename?.(to);
         noteHostHolds(block, entry.hostLocked);
         moved.host++;
+        ringReads.moves++;
+        ringReads.movedBytes += offset + Math.max(0, buffer.length - end);
     };
     /** Those with storages to move to beside the two their blocks name.
      * @type {Set<NonNullable<ReturnType<typeof blocks.get>>>} */
@@ -1759,6 +1761,7 @@ export function createShadow(deps){
                     spares.splice(at, 1);
                     entry.idle--;
                     moved.back++;
+                    ringReads.back++;
                 }
             }
             entry.idle = spares.length;

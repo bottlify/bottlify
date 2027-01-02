@@ -17,6 +17,7 @@
 
 import { mayWait, viewReaching } from '@bottlify/cellar';
 import { readThrough } from '@bottlify/cellar/advanced';
+import { spareStorages } from '../d3d8/spare-storages.js';
 
 /** D3DUSAGE_DYNAMIC. */
 const DYNAMIC = 0x200;
@@ -41,6 +42,11 @@ export const ringReads = {
     waitedMs: 0,
     /** Buffers written over before they were read (`breaches.js`). */
     breaches: 0,
+    /** Moves of a buffer off a storage still read, made by this side, the bytes they took along,
+     * and the storages given back since. */
+    moves: 0,
+    movedBytes: 0,
+    back: 0,
     runs: 0,
     bytes: 0,
     /** Runs this side said read itself: no worker was given them. */
@@ -68,7 +74,11 @@ export const ringReads = {
             + `dynamic buffers locked ${this.locks} times, ${this.lockedBytes} bytes, `
             + `${this.wholeLocks} of them whole; draws were lent ${lent ?? 'none'} bytes of them`
             + (this.draws ? `; ${this.waits} writes waited for the worker, ${
-                this.waitedMs.toFixed(0)} ms, ${this.breaches} buffers written over unread` : '')
+                this.waitedMs.toFixed(0)} ms, ${this.breaches} buffers written over unread; ${
+                this.moves} moves off them with ${this.movedBytes} bytes, ${
+                spareStorages.count} spare storages of ${spareStorages.bytes} bytes, ${
+                spareStorages.more} beyond three a buffer; at the most ${spareStorages.most} and ${
+                spareStorages.mostMore}; ${this.back} given back` : '')
             : null;
     },
 };

@@ -2214,7 +2214,10 @@ test('a draw in the ring lends the graphics worker what one made by the engine a
                     // Where a buffer was put is the heap's, and each process has its own.
                     const answer = /^Create/.test(one.label) ? [one.run(m)].slice(1)
                         : [one.run(m)].flat();
-                    const { lends = 0, bytes = 0 } = lendTally.kinds.other ?? {};
+                    // Named by the call that lent, whatever it is called.
+                    const all = Object.values(lendTally.kinds);
+                    const lends = all.reduce((sum, kind)=>sum + kind.lends, 0);
+                    const bytes = all.reduce((sum, kind)=>sum + kind.bytes, 0);
                     lendPlay(false);
                     return `${one.label}: ${answer.join(', ')}, ${lends} lent of ${bytes} bytes`;
                 });

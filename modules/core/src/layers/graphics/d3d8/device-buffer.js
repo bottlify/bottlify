@@ -10,6 +10,7 @@ import { D3DPOOL, D3DRTYPE } from '../d3d9/constants.js';
 import { createReferenceCount } from '../d3d9/resources.js';
 import { bufferKind } from '../internal/held-by.js';
 import { BufferLocks } from './buffer-locks.js';
+import { spareStorages } from './spare-storages.js';
 import { TURNED, forgetStrips, noStrips } from './drawn.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
@@ -144,7 +145,10 @@ export class DeviceBuffer {
         const home = this.#home;
         home.gone?.(this);
         home.counts(this.pool, -this.length);
-        home.more -= Math.max(0, this.storages.length - STORAGES) * this.length;
+        const spare = this.storages.length - 1;
+        const more = Math.max(0, this.storages.length - STORAGES) * this.length;
+        home.more -= more;
+        spare > 0 && spareStorages.took(-spare, -spare * this.length, -more);
         for (let index = 0; index < this.storages.length; index++)
         {
             home.free(this.storages[index]);
@@ -250,6 +254,7 @@ export class DeviceBuffer {
         {
             this.storages.push(address);
             home.more += more;
+            spareStorages.took(1, this.length, more);
         }
         return address;
     }
@@ -267,7 +272,9 @@ export class DeviceBuffer {
         {
             return false;
         }
-        this.#home.more -= this.storages.length > STORAGES ? this.length : 0;
+        const more = this.storages.length > STORAGES ? this.length : 0;
+        this.#home.more -= more;
+        spareStorages.took(-1, -this.length, -more);
         this.storages.splice(at, 1);
         this.#home.free(address);
         return true;

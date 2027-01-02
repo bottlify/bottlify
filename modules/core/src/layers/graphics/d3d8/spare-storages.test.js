@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { D3DSWAPEFFECT } from '../d3d9/constants.js';
 import { deviceRooms } from '../device-rooms.fixture.js';
+import { spareStorages } from './spare-storages.js';
 
 const MB = 1 << 20;
 const DYNAMIC = 0x200;
@@ -38,7 +39,8 @@ test('storages beyond three are 32 MB of a device together, and one given back m
         while (buffer.AddStorage() !== 0);
         return buffer;
     };
-    assert.equal(made(4 * MB).storages.length, 3, 'three of any length');
+    const held = made(4 * MB);
+    assert.equal(held.storages.length, 3, 'three of any length');
     const small = Array.from({ length: 7 }, ()=>made(MB));
     assert.deepEqual(small.map(one=>one.storages.length), [8, 8, 8, 8, 8, 8, 5]);
     const [first, last] = [small[0], small[6]];
@@ -58,4 +60,10 @@ test('storages beyond three are 32 MB of a device together, and one given back m
     assert.equal(freed.length, 9);
     assert.deepEqual([last.AddStorage(), last.AddStorage(), last.AddStorage()].map(at=>at !== 0),
         [true, true, false]);
+    for (const buffer of [...small, held])
+    {
+        buffer === small[1] || buffer.release();
+    }
+    const { count, bytes, more, mostMore } = spareStorages;
+    assert.deepEqual([count, bytes, more, mostMore], [0, 0, 0, 32 * MB]);
 });

@@ -195,7 +195,8 @@ async function main(argv){
     /** @param {Outcome} outcome */
     const ended = ({ check, failed, said, seconds })=>{
         const what = failed === null ? said.split('\n').at(-1) : `${check}: ${failed}`;
-        console.log(`${failed === null ? 'ok ' : 'RED'} ${seconds.toFixed(1).padStart(5)} s  ${what}`);
+        const mark = failed === null ? 'ok ' : 'RED';
+        console.log(`${mark} ${seconds.toFixed(1).padStart(5)} s  ${what}`);
     };
     const alone = checks.filter(check=>ALONE.has(check));
     const outcomes = [...await runChecks(alone, 1, ended),
