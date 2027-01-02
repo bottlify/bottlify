@@ -27,6 +27,8 @@
   executor, with no JavaScript between: who calls whom, what still goes out, whose files (a plan).
 - **[`calls-in-rust.md`](calls-in-rust.md):** the table of calls an executor answers by itself with no wait for the process: its
   rows, its rules, a thread's sleep where it stands, and which calls come first (agreed, no code).
+- **[`directdraw-rust.md`](directdraw-rust.md):** DirectDraw's blits in Rust: which lines draw, why GDI's operations do
+  not do them, and how they are joined.
 - **[`gdi-rust.md`](gdi-rust.md):** GDI's pixels drawn by the crate that is there: where they lie, what is missing, and how it
   takes the JavaScript's place (a plan).
 - **[`files-in-rust.md`](files-in-rust.md):** how the files written in Rust are joined: who owns what, what the guest reads
