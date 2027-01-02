@@ -474,6 +474,10 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     }
     /** @param {any} t */
     function destroyTexture(t){
+        if (options.sharing?.leave(t))
+        {
+            return;
+        }
         options.onScreen?.overwriting(t);
         t.destroy();
     }
@@ -879,6 +883,24 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             {
                 t.dirty = true;
             }
+        },
+        /**
+         * One just made is drawn with as a share's from now on: with the texture another device
+         * gave the share, or its own, which the share is given.
+         *
+         * @param {number} id @param {any} share
+         */
+        share(id, share){
+            const t = images.get(id) ?? surfaces.get(id) ?? invalid();
+            t.flags |= TextureUsage.RENDER_ATTACHMENT;
+            t.gpu && destroyTexture(t.gpu);
+            t.gpu = share.texture;
+            t.gpu ? view(t) : allocate(t, 0);
+            options.sharing.use(share, t.gpu);
+            // What it holds is whoever's that writes it, and not this device's memory.
+            t.pending.fill(0);
+            t.dirty = false;
+            stats.shares = (stats.shares ?? 0) + 1;
         },
         /**
          * @param {number} id @param {number} w @param {number} h @param {number} levels

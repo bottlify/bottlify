@@ -11,15 +11,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { portOver } from '../../../layers/memory/pointers.fixture.js';
-import { deviceRooms } from '../device-rooms.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
-import { createShares } from '../internal/sharing.js';
-import { createDirect3D9 } from '../d3d9/device.js';
+import { machineHere } from '../remote/drawn-here.fixture.js';
 import { D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK }
     from '../d3d9/constants.js';
-import { D3D11CreateDevice } from '../d3d10/device.js';
 import { D3D10_BIND, D3D10_RESOURCE_MISC, D3D10_USAGE, DXGI_FORMAT, E_INVALIDARG, S_OK }
     from '../d3d10/constants.js';
 
@@ -29,30 +26,25 @@ const SHARED = Object.freeze({ Width: 64, Height: 48, MipLevels: 1, ArraySize: 1
     CPUAccessFlags: 0, MiscFlags: D3D10_RESOURCE_MISC.SHARED });
 
 function machine(){
-    const rooms = deviceRooms();
     const gpu = createFakeDevice();
-    const backend = createBackend({ scratches: rooms.scratches, device: gpu.device,
+    const backend = createBackend({ scratches: testScratch, device: gpu.device,
         queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
-    const shares = createShares();
     /** @type {string[]} */
     const said = [];
-    const divergence = (/** @type {string} */ api, /** @type {string} */ detail)=>
-        said.push(`${api}: ${detail}`);
-    const createSampler = ()=>({});
+    const here = machineHere({ gpu, divergence: (api, detail)=>void said.push(`${api}: ${detail}`) });
     /** @type {any} */
-    const made = { wantDevice: true };
-    const eleven = { ...rooms, backend, createSampler, divergence, sharing: shares.of(1, backend) };
-    assert.equal(D3D11CreateDevice(null, 1, null, 0, [0xb000], made, eleven), S_OK);
-    const d3d9 = createDirect3D9({ ...rooms, guest: portOver(new Uint8Array(1 << 20)), backend,
-        createSampler, divergence, sharing: shares.of(2, backend) });
-    assert.equal(d3d9.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
-        backBufferWidth: 64, backBufferHeight: 48, backBufferFormat: D3DFMT.X8R8G8B8 }, made9, 0,
-    {}, true), D3D_OK);
-    return { gpu, said, eleven: made.device, nine: made9.device,
-        /** The textures of the shared kind the GPU has. */
+    const made = { wantDevice: true, wantContext: true };
+    assert.equal(here.createDirect3D10({ backend, createSampler: ()=>({}) })
+        .CreateDevice11(null, 1, null, 0, [0xb000], made), S_OK);
+    assert.equal(here.createDirect3D9({ backend }).CreateDevice({
+        swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 64,
+        backBufferHeight: 48, backBufferFormat: D3DFMT.X8R8G8B8 }, made9, 0, {}, true), D3D_OK);
+    return { gpu, said, eleven: made.device, context: made.context, nine: made9.device,
+        /** The textures of the shared kind the GPU has, the back buffer not among them. */
         textures: ()=>gpu.calls.filter(call=>call.op === 'createTexture'
-            && call.descriptor.size.width === 64 && call.descriptor.format === 'bgra8unorm'
-            && !call.texture.destroyed && /shared|texture2d/.test(call.descriptor.label ?? '')) };
+            && call.descriptor.size[0] === 64 && call.descriptor.format === 'bgra8unorm'
+            && call.descriptor.label !== 'target'
+            && !call.texture.destroyed) };
 }
 /** What the last Direct3D 9 device is answered in. @type {{ device?: any }} */
 const made9 = {};
@@ -67,7 +59,7 @@ test('a texture Direct3D 11 made shared is one Direct3D 9Ex texture too, and one
         assert.equal(resource.GetSharedHandle(out), S_OK);
         const key = /** @type {number} */ (out.handle);
         assert.equal(nine.OpenSharedResource(key, 64, 48, 1, D3DUSAGE.RENDERTARGET,
-            D3DFMT.A8R8G8B8, out), D3D_OK);
+            D3DFMT.A8R8G8B8, {}), D3D_OK);
         assert.equal(textures().length, 1, 'one texture behind both');
         // Its size, levels and format are the share's.
         for (const [width, levels, format] of [[32, 1, D3DFMT.A8R8G8B8], [64, 2, D3DFMT.A8R8G8B8],
@@ -85,7 +77,7 @@ test('a texture Direct3D 11 made shared is one Direct3D 9Ex texture too, and one
 
 test('a texture Direct3D 9Ex made shared is opened by Direct3D 11 to sample and to draw into',
     async()=>{
-        const { eleven, nine, textures } = machine();
+        const { eleven, context, nine, textures } = machine();
         /** @type {{ resource?: any, texture?: any, desc?: any }} */
         const out = {};
         assert.equal(nine.CreateTexture(64, 48, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT, out),
@@ -102,6 +94,7 @@ test('a texture Direct3D 9Ex made shared is opened by Direct3D 11 to sample and 
         assert.equal(textures().length, 1, 'the maker is gone, and what was opened draws on');
         out.resource.release();
         assert.equal(eleven.OpenSharedResource(key, {}), E_INVALIDARG, 'gone with the last');
+        context.Flush();
         await new Promise(resolve=>setImmediate(resolve));
         assert.equal(textures().length, 0);
     });
@@ -119,4 +112,18 @@ test('a kind or a format only one API has is a handle, and opened by none that h
     assert.equal(eleven.OpenSharedResource(packed, {}), E_INVALIDARG);
     assert.equal(nine.OpenSharedResource(packed, 64, 48, 1, 0, D3DFMT.R5G6B5, {}), D3D_OK);
     assert.ok(said.length > 0 && said.every(line=>line.startsWith('Direct3D')), 'said');
+});
+
+test('what Direct3D 9 draws into a shared texture is sent before the next call of another', ()=>{
+    const { gpu, nine } = machine();
+    /** @type {any} */
+    const out = {};
+    assert.equal(nine.CreateTexture(64, 48, 1, D3DUSAGE.RENDERTARGET, D3DFMT.A8R8G8B8,
+        D3DPOOL.DEFAULT, out), D3D_OK);
+    nine.ShareResource(out.texture, 64, 48, D3DFMT.A8R8G8B8);
+    assert.equal(out.texture.GetSurfaceLevel(0, out), D3D_OK);
+    assert.equal(nine.SetRenderTarget(0, out.surface), D3D_OK);
+    const before = gpu.of('submit').length;
+    assert.equal(nine.Clear(0, null, 1, 0xff112233, 1, 0), D3D_OK);
+    assert.equal(gpu.of('submit').length, before + 1, 'with no Present');
 });

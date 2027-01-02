@@ -79,7 +79,6 @@
   "modules/core/src/layers/graphics/seam/d3d11.test.js",
   "modules/core/src/layers/graphics/seam/left-behind.itest.js",
   "modules/core/src/layers/graphics/seam/rings-contract.itest.js",
-  "modules/core/src/layers/graphics/seam/shared-textures.test.js",
   "modules/core/src/layers/graphics/webgpu/internal/carries.itest.js",
   "modules/core/src/layers/graphics/webgpu/internal/lent-devices.itest.js",
   "modules/core/src/layers/graphics/webgpu/lost-answers.test.js",

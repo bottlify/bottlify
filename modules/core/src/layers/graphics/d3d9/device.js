@@ -2416,6 +2416,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const idle = (/** @type {number} */ bytes)=>storage.took(IDLE, bytes);
     const resumed = (/** @type {number} */ bytes)=>storage.gave(IDLE, bytes);
 
+    /** Who draws: another core (`d3d9-core`), or its own renderer. @returns {any} */
+    const drawer = ()=>/** @type {any} */ (device).drawnBy ?? renderer;
+
     /** @param {LevelsUpdate} update  what it carries, taken up now */
     const giveFrom = update=>{
         for (let k = 0; k < update.count; k++)
@@ -2424,8 +2427,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             services.updatesFrom?.(from, (rows - 1) * fromPitch + rowBytes);
             pictures.drew(update.written[k]);
         }
-        // Who draws: another core (`d3d9-core`), or its own renderer.
-        (/** @type {any} */ (device).drawnBy ?? renderer)?.takeFrom?.(update);
+        drawer()?.takeFrom?.(update);
     };
 
     /**
@@ -3091,7 +3093,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 desc: describedShare(width, height, levels, format) });
             if (format !== 0)
             {
-                renderer?.share(resource, share);
+                drawer()?.share(resource, share);
             }
             heldTo(share, resource);
             return share.key;
@@ -3123,7 +3125,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 const made = target ? out.surface : out.texture;
                 sharing.hold(share);
-                renderer?.share(made, share);
+                drawer()?.share(made, share);
                 heldTo(share, made);
             }
             return hr;

@@ -1756,8 +1756,9 @@ export function createProbeSync(device, compiledModule, width, height,
         passDraws++;
         stats.draws++;
     }
-    /** Whether what is kept is to be sent: of a frame never shown all texels would wait else. */
-    const full = ()=>queries.full() || apart > RECORDING_BYTES;
+    /** Whether what is kept is to be sent: of a frame never shown all texels would wait else, and
+     * another device sees what was drawn into a shared texture. */
+    const full = ()=>queries.full() || apart > RECORDING_BYTES || stats.shares > 0;
     /** Why a pass does not go on over the next run, in a report's words. */
     function whyNotOn(){
         if (active?.copies)
@@ -2362,6 +2363,7 @@ export function createProbeSync(device, compiledModule, width, height,
             return images.api.updateSurface(id, kind, x, y, w, h, guest, address, pitch);
         },
         takeFrom: images.api.takeFrom,
+        share: images.api.share,
         /** @param {number} id @param {number[]} rect @param {number} value */
         colorFill(id, rect, value){
             settleOwed();
