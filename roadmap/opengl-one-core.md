@@ -101,6 +101,15 @@ garbage is no reason for the change either: one code is.
 What a device can do the model is not told: what a texture is kept in hangs on it, and no answer to
 the program does.
 
+## In a program
+
+`glFramesProgram` of 1500 frames and 100 draws on a made-up device with a graphics worker, node 24.24,
+4-core VM, the time from start to end by frame, four runs an arm by turns, JavaScript answering |
+Rust: plain 0.485 0.487 0.487 0.505 | 0.440 0.455 0.463 0.482 ms; `lists` 0.485 0.486 0.490 0.528 |
+0.450 0.458 0.463 0.480; `stream` 0.718 0.719 0.727 0.741 | 0.586 0.590 0.606 0.621. V8's heap after:
+within 1 MB either way. Garbage of the engine's thread a frame, `gl`: 470 bytes and 287 of boxed
+numbers | 485 and 145, none of it at a call of OpenGL's.
+
 ## Order
 
 Each piece is a change of its own with its gate, behind one word of `graphics.rust`, off until the last.
@@ -119,7 +128,9 @@ given as they are: the garbage of the engine's thread is of that way, not of the
    `far-memory` with the core there. Found by it: texels of the program's memory were lent by no one.
    Rust refuses a draw from a mapped buffer and an image from one, as OpenGL says; JavaScript makes
    them, so until piece 6 such a draw of a program is lost and the program is not told.
-4. The word of `graphics.rust` for it in a program. *Gate:* `left-out.itest.js`, `graphics-told`.
+4. Done, 2027-01-02. The word, `graphics.rust: 'opengl-whole'` (`parts/opengl-model.js`). *Gates:*
+   `graphics-told.itest.js`; `player-gate.mjs --rust-as opengl-whole`, 23 programs, seven of them of
+   OpenGL; `check-garbage` of `gl`, `gl-lists` and `gl-patches`. Games: none yet.
 5. context-rust's seeded programs (state, matrices, objects, pixels, programs) through the DLL's calls
    at the core. Each difference is the core's fault or a decision. Then its parts worth having come
    over: addresses of 64 bits, the debug log, WGL's windows - only where a gate shows the core wanting.

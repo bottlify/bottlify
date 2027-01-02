@@ -34,7 +34,8 @@ export const PLAYED_APIS = Object.freeze({
     opengl: ()=>import('./plays-opengl.js'),
 });
 
-/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'direct3d10-census' | 'opengl'} RustAsked  `graphics.rust` */
+/** @typedef {boolean | 'direct3d' | 'direct3d9' | 'direct3d10' | 'direct3d10-census' | 'opengl'
+ *     | 'opengl-whole'} RustAsked  `graphics.rust` */
 
 /** Direct3D 10 and 11 drawn by their core whole, and not their shaders alone. */
 const WHOLE = 'd3d10-whole';
@@ -58,7 +59,11 @@ export const RUST_APIS = Object.freeze({
 });
 /** What each name asks for. @type {Readonly<Record<string, readonly string[]>>} */
 const ASKED = Object.freeze({ direct3d: ['d3d7', 'd3d8', 'd3d9'], direct3d9: ['d3d9'],
-    direct3d10: ['d3d10'], 'direct3d10-census': ['d3d10'], opengl: ['opengl'] });
+    direct3d10: ['d3d10'], 'direct3d10-census': ['d3d10'], opengl: ['opengl'],
+    'opengl-whole': ['opengl'] });
+/** Whether the program's OpenGL is answered by the core that draws it, with no JavaScript to draw
+ * what that leaves. @param {RustAsked | undefined} asked */
+export const answersInRust = asked=>asked === 'opengl-whole';
 
 /** Which of `RUST_APIS` plays an API a run asked for so.
  * @param {RustAsked | undefined} asked @param {string} api */

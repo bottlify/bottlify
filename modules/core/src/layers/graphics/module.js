@@ -19,7 +19,7 @@ import { ringPlay } from './seam/ring-tally.js';
 import { lendPlay } from './remote/lend-tally.js';
 import { cardCaps } from './seam/adapter.js';
 import { videoCard } from '../win32/devices.js';
-import { drawnInRust } from './remote/apis.js';
+import { answersInRust, drawnInRust } from './remote/apis.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { createPresentedWindow } from './seam/present-window.js';
@@ -491,7 +491,7 @@ export function createGraphicsModule(){
              * the run's: a given one is attached, never disposed here.
              *
              * @type {{ backend: any, factories: any, created: string[], seam: any,
-             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean,
+             *     indexReads: import('./d3d8/drawn.js').IndexReads, census: boolean, answered: number,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, glHere: any, ringNames: any,
              *     blockCompression: any,
@@ -507,6 +507,8 @@ export function createGraphicsModule(){
                 remote: null,
                 bring: ()=>null,
                 blockCompression: null,
+                /** The contexts of OpenGL answered in Rust (`parts/opengl-model.js`). */
+                answered: 0,
                 backend: null,
                 factories: null,
                 created: [],
@@ -729,6 +731,8 @@ export function createGraphicsModule(){
             /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
              * is here: where the memory is the run's, which that reads, and the Rust loaded. */
             let playsGl = false;
+            /** Whether by the core that draws it: with a run's memory to lie in alone. */
+            const answersGl = answersInRust(config?.rust) && Boolean(config?.run);
             /**
              * Has a library's part of the drawing APIs here, and what plays its devices
              * loaded in the graphics worker, before the program calls it: one that waits
@@ -748,7 +752,8 @@ export function createGraphicsModule(){
                     || inWorker.has(drawn.played)) ? null : broughtNow(drawn);
             };
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
-                state.glHere = apiCode.get('openglHere').openglHere(factory, rootServices, {
+                const { openglHere } = apiCode.get('openglHere');
+                state.glHere = openglHere(answering(factory), rootServices, {
                     run: config?.run, device: device?.device, rust: config?.rust,
                     ram: /** @type {Uint8Array} */ (memory.shared()),
                     table: { frames: memory.framesAt(), frameCount: memory.frameCount(),
@@ -758,6 +763,11 @@ export function createGraphicsModule(){
                         memory.holdPages(address, length, reader, anyway) ?? null });
                 return state.glHere;
             };
+            /** What makes the contexts a program's calls are answered by. @param {any} factory */
+            const answering = factory=>(answersGl && config?.run
+                ? apiCode.get('openglModel').openglModel(config.run, factory, ()=>{
+                    state.answered++;
+                }) : factory);
             /** What draws OpenGL on this thread, loaded before a program calls it. */
             const drawnHere = async()=>{
                 if (glInRust(undefined) && config?.run && memory.shared() && memory.framesAt() >= 0)
@@ -788,7 +798,8 @@ export function createGraphicsModule(){
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
                     here.has(code) ? null : Promise.all([apiCode.load(code),
-                        code === 'opengl' && drawsGl ? drawnHere() : null])
+                        code === 'opengl' && drawsGl ? drawnHere() : null,
+                        code === 'opengl' && answersGl ? apiCode.load('openglModel') : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
@@ -1210,7 +1221,7 @@ export function createGraphicsModule(){
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
                         ? (/** @type {any} */ factory, /** @type {any} */ rootServices)=>
-                            remote.root('opengl', factory, rootServices, cache)
+                            remote.root('opengl', answering(factory), rootServices, cache)
                         : playsGl ? playedHere : undefined,
                     ...options,
                 }),
@@ -2284,6 +2295,8 @@ export function createGraphicsModule(){
                         d3d9Held: seam?.device?.held ?? null,
                         // And what the backend keeps beside it, which nobody is owed.
                         d3d9Shadows: seam?.device?.shadows ?? null,
+                        // How many of its contexts answer the program in Rust (`graphics.rust`).
+                        openglAnswered: instance.answered,
                         // OpenGL's levels kept beside the device's copy; null where it drew none.
                         openglLevels: levelsLine(seam?.openglLevels),
                         // The texels a device keeps past the call that gave them.
