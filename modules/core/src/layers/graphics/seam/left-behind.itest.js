@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as turn } from 'node:timers/promises';
 import {
     D3D8, D3D9, D3DFMT_A8R8G8B8, D3DFMT_D24S8, D3DPOOL_MANAGED, HWND, OUT,
-    SOFTWARE_VERTEXPROCESSING, machine, workerRun,
+    HARDWARE_VERTEXPROCESSING, machine, workerRun,
 } from './guest-machine.itest.js';
 import { generationOf } from '../webgpu/internal/object-cache.js';
 import { reusingHeap } from './heap.fixture.js';
@@ -89,7 +89,7 @@ function stand(version, worker){
         },
         draw: ()=>ok(DEVICE, 'device', 'DrawPrimitive', [D3DPT_TRIANGLELIST, 0, 1]),
         begin(){
-            ok('#0', 'root', 'CreateDevice', [0, 1, HWND, SOFTWARE_VERTEXPROCESSING,
+            ok('#0', 'root', 'CreateDevice', [0, 1, HWND, HARDWARE_VERTEXPROCESSING,
                 { words: version.presentParameters }, 'out']);
             ok(DEVICE, 'device', 'SetRenderState', [D3DRS_LIGHTING, 0]);
             ok(DEVICE, 'device', nine ? 'SetFVF' : 'SetVertexShader', [FVF]);

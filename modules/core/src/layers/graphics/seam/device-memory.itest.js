@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { machine as machine10 } from './d3d10-ring.itest.js';
 import { D3D10_BIND, D3D10_CPU_ACCESS, D3D10_USAGE } from '../d3d10/constants.js';
-import { D3D8, D3D9, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun }
+import { D3D8, D3D9, HWND, OUT, HARDWARE_VERTEXPROCESSING, machine, random, workerRun }
     from './guest-machine.itest.js';
 import { rustTwin } from '../d3d9-core/live/twin.fixture.mjs';
 
@@ -28,7 +28,7 @@ const COUNTS_PAGE = 4096;
 /** A device of the root, and its calls. @param {Machine} m @param {typeof D3D9} version */
 function deviceOf(m, version){
     const made = m.run({ on: '#0', kind: 'root', method: 'CreateDevice', args: [0, 1, HWND,
-        SOFTWARE_VERTEXPROCESSING, { words: version.presentParameters }, 'out'] });
+        HARDWARE_VERTEXPROCESSING, { words: version.presentParameters }, 'out'] });
     assert.equal(made.eax, 0, String(made.out));
     const device = String(made.out);
     /** @param {string} method @param {any[]} args */

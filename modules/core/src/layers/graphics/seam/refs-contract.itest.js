@@ -48,7 +48,7 @@ import {
     IID_IDirect3DResource9, IID_IDirect3DTexture9, IID_IDirect3DVolumeTexture9,
 } from '../d3d9/interfaces.js';
 import {
-    D3D8, D3D9, D3DSBT_ALL, HWND, SOFTWARE_VERTEXPROCESSING, machine, random,
+    D3D8, D3D9, D3DSBT_ALL, HWND, HARDWARE_VERTEXPROCESSING, machine, random,
 } from './guest-machine.itest.js';
 
 /** @typedef {import('./guest-machine.itest.js').Version} Version */
@@ -185,7 +185,7 @@ function pair(version, label){
 const DEVICE = '#1';
 /** @param {Version} version @returns {Call} */
 const createDevice = version=>({ on: '#0', kind: 'root', method: 'CreateDevice', args: [0, 1,
-    HWND, SOFTWARE_VERTEXPROCESSING, { words: version.presentParameters }, 'out'] });
+    HWND, HARDWARE_VERTEXPROCESSING, { words: version.presentParameters }, 'out'] });
 
 /**
  * Runs `steps` calls drawn from `seed` on both machines, then gives back
