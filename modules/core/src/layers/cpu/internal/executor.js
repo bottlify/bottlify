@@ -72,14 +72,13 @@ const ACCOUNT_ONLY = Object.freeze({ only: { executor: ['room', 'refused', 'evic
 /** How a step answers when nothing is run about it. @param {() => void} reply */
 const DIRECT = reply=>reply();
 
-/**
- * What a slice on another executor ended with.
- *
+/** What a slice on another executor ended with.
  * @typedef {Object} RemoteSlice
  * @property {number} instructions  retired
  * @property {boolean} halted
  * @property {boolean} [stopped]  an answer to one of its calls halted or stopped it
  * @property {any | null} fault  a fault no handler took, as the executor's host recorded it
+ * @property {boolean} [still]  its thread only waits for another's write (`Said.STILL`)
  * @property {string} [lost]  why its worker went in the slice, which has what was held then
  */
 
@@ -422,7 +421,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     /** Each of `WORK_WORDS` as last read, and what they came to, past a word's 2^32. */
     const told = WORK_WORDS.map(()=>({ word: 0, all: 0 }));
     /** The scheduler reads a slice before it starts another. @type {RemoteSlice} */
-    const slice = { instructions: 0, halted: false, stopped: false, fault: null };
+    const slice = { instructions: 0, halted: false, stopped: false, still: false, fault: null };
     /** What `step` runs its answers in, while it pumps the link. @type {(reply: () => void) => void} */
     let around = DIRECT;
     /** What an answer threw, thrown again from `step` once the executor is told. @type {unknown} */
@@ -826,6 +825,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             taken.retired += instructions;
             slice.instructions = instructions;
             slice.halted = (flags & Said.HALTED) !== 0;
+            slice.still = (flags & Said.STILL) !== 0;
             slice.fault = fault;
             return slice;
         },

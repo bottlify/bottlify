@@ -20,7 +20,7 @@ export function directRoot(services, gpuDevice){
     const root = createRustRoot({ ...services, gpuDevice, inThread: true }, renderer,
         createDevice, local);
     function local(/** @type {any} */ context, /** @type {any} */ _options, /** @type {any} */ { words, execute, grow,
-        abort, input, direct })
+        input, direct })
     {
         const { run, guest } = services;
         /** @type {any} */
@@ -182,58 +182,52 @@ export function directRoot(services, gpuDevice){
             atMs: performance.now(), path: 'direct' });
         context.takeRing = (/** @type {any} */ records)=>{
             const length = records.length;
-            try
+            if (!Number.isSafeInteger(length) || length < 0 || length % 4)
             {
-                if (!Number.isSafeInteger(length) || length < 0 || length % 4)
-                {
-                    throw new Error('unaligned GL records');
-                }
-                if (!length)
-                {
-                    return 0;
-                }
-                let count;
-                if (records.within?.buffer === run.memory.buffer)
-                {
-                    pinned = records.within;
-                }
-                if (records instanceof Uint8Array && records.buffer === run.memory.buffer
-                    && !(records.byteOffset & 3))
-                {
-                    directBytes += length;
-                    count = execute(length/4, 0, records.byteOffset);
-                }
-                else if (records.within && records.within === pinned)
-                {
-                    const address = records.within.byteOffset + records.place;
-                    if (!Number.isInteger(records.place) || records.place < 0 || (address & 3)
-                        || records.place+length > records.within.byteLength)
-                    {
-                        throw new Error('invalid range in GL ring');
-                    }
-                    directBytes += length;
-                    count = execute(length/4, 0, address);
-                }
-                else if (!Number.isInteger(records.address))
-                {
-                    // A replay can supply a typed array or a byte window.
-                    // Neither denotes an address in the guest.
-                    grow(length);
-                    putBytes(input(), 0, records, 0, length);
-                    stagedBytes += length;
-                    count = execute(length/4, 0);
-                }
-                else
-                {
-                    count = ring ? fromPages(records, length) : copyRing(records.address, length);
-                }
-                calls += count;
-                batches++;
-                return count;
+                throw new Error('unaligned GL records');
             }
-            catch (e){
-                return abort(e);
+            if (!length)
+            {
+                return 0;
             }
+            let count;
+            if (records.within?.buffer === run.memory.buffer)
+            {
+                pinned = records.within;
+            }
+            if (records instanceof Uint8Array && records.buffer === run.memory.buffer
+                && !(records.byteOffset & 3))
+            {
+                directBytes += length;
+                count = execute(length/4, 0, records.byteOffset);
+            }
+            else if (records.within && records.within === pinned)
+            {
+                const address = records.within.byteOffset + records.place;
+                if (!Number.isInteger(records.place) || records.place < 0 || (address & 3)
+                    || records.place+length > records.within.byteLength)
+                {
+                    throw new Error('invalid range in GL ring');
+                }
+                directBytes += length;
+                count = execute(length/4, 0, address);
+            }
+            else if (!Number.isInteger(records.address))
+            {
+                // A replay can supply a typed array or a byte window.
+                // Neither denotes an address in the guest.
+                grow(length);
+                putBytes(input(), 0, records, 0, length);
+                stagedBytes += length;
+                count = execute(length/4, 0);
+            }
+            else
+            {
+                count = ring ? fromPages(records, length) : copyRing(records.address, length);
+            }
+            calls += count;
+            batches++;
+            return count;
         };
         Object.assign(context, {
             /**
