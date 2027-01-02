@@ -211,14 +211,17 @@ export function createKit(host){
     };
 
     /**
-     * A guest object's method by its vtable slot, its HRESULT.
+     * A guest object's method by its vtable slot, its HRESULT. Into the guest only once the handler
+     * it answers has returned: the bridge has no frame for a call before that.
      *
      * @param {unknown} thread @param {number} pointer @param {number} slot @param {number[]} args
      */
-    const method = (thread, pointer, slot, args)=>host.callGuest({
-        entry: guest.method(pointer, slot),
-        args: [wholeAddress(pointer), ...args.map(wholeAddress)],
-        ...(thread === undefined ? {} : { thread }) }).then(hr=>hr | 0);
+    const method = async(thread, pointer, slot, args)=>{
+        await null;
+        return await host.callGuest({ entry: guest.method(pointer, slot),
+            args: [wholeAddress(pointer), ...args.map(wholeAddress)],
+            ...(thread === undefined ? {} : { thread }) }) | 0;
+    };
 
     /**
      * An object of ours, made with the interfaces named and published
