@@ -3048,7 +3048,7 @@ export function checkShader(ast, options){
     /** @param {any} decl */
     function functionDecl(decl){
         const returns = resolve(decl.returnType);
-        if ((returns.kind === 'array' && !modern) || holdsSampler(returns)
+        if ((returns.kind === 'array' && version < 120) || holdsSampler(returns)
             || holdsOpaque(returns))
         {
             fail(decl.at, `'${decl.name}' : a function cannot return a sampler or an array`);
@@ -3056,14 +3056,6 @@ export function checkShader(ast, options){
         if (decl.name.startsWith('gl_'))
         {
             fail(decl.at, `'${decl.name}' : identifiers starting with "gl_" are reserved`);
-        }
-        const builtin = modern ? modernOverloads(decl.name, language).length > 0
-            : BUILTIN_FUNCTIONS.has(decl.name)
-                || extensionOverloads(decl.name, language).length > 0;
-        if (version >= 120 && version < 400 && builtin)
-        {
-            fail(decl.at, `'${decl.name}' : a built-in function cannot be redefined or`
-                + ' overloaded');
         }
         const params = decl.params.map((/** @type {any} */ p)=>{
             let type = resolve(p.type);
