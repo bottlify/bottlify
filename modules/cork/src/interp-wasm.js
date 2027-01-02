@@ -32,9 +32,10 @@ import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runt
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 import { CallStack } from './runtime/state-places.js';
-import { BUILDS, MANY_RECORDS, MANY_RECORDS_BYTES, OWN_BYTES, placesOf } from './interp-builds.js';
+import { BUILDS, MANY_RECORDS, MANY_RECORDS_BYTES, MOST_RECORDS, MOST_RECORDS_BYTES, OWN_BYTES,
+    placesOf } from './interp-builds.js';
 
-export { MANY_RECORDS_BYTES };
+export { MANY_RECORDS_BYTES, MOST_RECORDS_BYTES };
 import { INSTRUCTION_BYTES, instructionBy } from './instruction-reader.js';
 
 /** How a run of the tier ended. `run_machine.rs` has the same numbers. */
@@ -292,7 +293,7 @@ function wasmModule(key, shared, build){
  *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void,
  *     ports?: Pick<NonNullable<import('./ir.js').EvalState['ports']>, 'read' | 'write'>,
  *     playing?: () => number | undefined, table?: () => WebAssembly.Table | null,
- *     warmCode?: boolean }} options
+ *     warmCode?: boolean, manyRead?: boolean }} options
  *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out;
  *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
@@ -309,7 +310,7 @@ function wasmModule(key, shared, build){
 export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     trapPort, parkBase, atomic = false, lowHash = 0, bring = ()=>false,
     rdtsc = ()=>{}, ports, playing = ()=>undefined, table = ()=>null,
-    warmCode = false })
+    warmCode = false, manyRead = false })
 {
     const long = layout.bits === 64;
     const wide = layout.space !== undefined;
@@ -374,7 +375,9 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
         answerIn(3, answer.ebx);
     };
     const instantiate = ()=>{
-        const { data, stack, records, count } = placesOf(area + TIER_OWN_AT);
+        const { data, stack, ...kept } = placesOf(area + TIER_OWN_AT);
+        const { records, count } = manyRead
+            ? { records: area + WASM_INTERPRETER_AREA + 63 & ~63, count: MOST_RECORDS } : kept;
         const exports = /** @type {any} */ (new WebAssembly.Instance(wasmModule(key, shared, build), {
             env: {
                 memory, ...HOST_MATH,
@@ -438,8 +441,9 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
         run = /** @type {(budget: number) => number} */ (exports.run);
         return run;
     };
-    const buffer = bufferReaching(memory, Math.max(area + WASM_INTERPRETER_AREA,
-        layout.regs + stateBlockSize(layout)));
+    const buffer = bufferReaching(memory, Math.max(area + WASM_INTERPRETER_AREA
+        + (manyRead ? MOST_RECORDS_BYTES : 0),
+    layout.regs + stateBlockSize(layout)));
     const slices = new Int32Array(buffer, area + SLICES_AT, Slices.WORDS).fill(0);
     const sliceEnds = createSliceEnds(buffer, area + ENDS_AT, slices);
     const clock = new Float64Array(buffer, area + CLOCK_AT, 2);
