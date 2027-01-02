@@ -46,6 +46,7 @@ import { NO_ROOM, withFile } from '../kernel32/vfs.js';
 import { nameToString, NAME_STR } from './names.js';
 import { bufferPort } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
+import { DATA_BLOB } from '../common/data-blob.js';
 import { fromBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
 import { afterWait, asCaller } from '../after-wait.js';
@@ -217,8 +218,6 @@ export function certificateLayout(pointer = 4){
     };
 }
 
-/** CRYPT_*_BLOB and DATA_BLOB alike. */
-const BLOB = struct([['cbData', 'u32'], ['pbData', 'ptr']]);
 const CRYPT_KEY_PROV_INFO = struct([['pwszContainerName', 'ptr'], ['pwszProvName', 'ptr'],
     ['dwProvType', 'u32'], ['dwFlags', 'u32'], ['cProvParam', 'u32'], ['rgProvParam', 'ptr'],
     ['dwKeySpec', 'u32']]);
@@ -242,7 +241,7 @@ export const CERT_CHAIN_PARA = struct([['cbSize', 'u32'],
  * @param {import('../common/guest.js').Guest} guest @param {number} at
  */
 function blobRange(guest, at){
-    const blob = BLOB.at(guest.pointerSize);
+    const blob = DATA_BLOB.at(guest.pointerSize);
     const length = guest.u32(at + blob.cbData);
     const data = length ? guest.ptr(at + blob.pbData) : 0;
     if (length)
@@ -266,7 +265,7 @@ export const fileNameAt = (guest, at)=>guest.wstr(at, 32767 * 2);
  * @param {import('../common/guest.js').Guest} guest @param {number} at
  */
 export function blobBytes(guest, at){
-    const blob = BLOB.at(guest.pointerSize);
+    const blob = DATA_BLOB.at(guest.pointerSize);
     const size = guest.u32(at + blob.cbData);
     return size === 0 ? new Uint8Array(0) : guest.snapshot(guest.ptr(at + blob.pbData), size);
 }
