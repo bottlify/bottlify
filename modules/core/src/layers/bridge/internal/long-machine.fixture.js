@@ -76,6 +76,13 @@ export function longMachine({ registers = {}, xmm = new Map(), words = new Map()
             }
             return words.get(address) ?? 0;
         },
+        /** @param {number} address @param {number} count @param {number[]} into @param {number} at */
+        readU32sInto: (address, count, into, at)=>{
+            for (let word = count - 1; word >= 0; word--)
+            {
+                into[at + word] = memory.readU32(address + word * 4) | 0;
+            }
+        },
         /** @param {number} address */
         find: address=>(address >= 0 && address < top ? { base: 0, size: top } : null),
         writeU32: ()=>{},

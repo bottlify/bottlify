@@ -7,7 +7,8 @@
 import { HOST_MS, hostNow, readHost } from '../../../system/host-clock.js';
 import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
-    answerHigh, argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
+    answerHigh, argumentPlan, longAnswer, longStackWords, readLongArguments, typedArguments,
+    zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { LateAnswer } from '../../../system/late-answer.js';
@@ -1243,9 +1244,15 @@ class Dispatcher {
         }
         const args = entry.args;
         const high = args.high ??= argumentArray(entry.plan.count);
+        // The return address and the stack's arguments in one read of the span, as `readCall`'s,
+        // not two walks down through the memory layer for each.
+        const count = longStackWords(entry.plan.kinds.length);
+        const words = this.frameWords(count);
         try
         {
-            readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
+            (this.reader ?? this.memory).readU32sInto(rsp, count, words, 0);
+            readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high, words);
+            return (words[0] >>> 0) + (words[1] >>> 0) * 2 ** 32;
         }
         catch (e){
             const within = this.withinStack(rsp, entry.plan.kinds.length, e);
