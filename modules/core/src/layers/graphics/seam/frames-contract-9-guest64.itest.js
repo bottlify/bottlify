@@ -21,7 +21,7 @@ import assert from 'node:assert/strict';
 import { D3D9, HWND, SOFTWARE_VERTEXPROCESSING, machine } from './guest-machine.itest.js';
 import { frameGate } from './frames-contract.itest.js';
 
-frameGate(D3D9, 'guest', { bits: 64, wide: ['GetRenderState'] });
+frameGate(D3D9, 'worker', { bits: 64, wide: ['GetRenderState'] });
 
 const D3DRS_TEXTUREFACTOR = 60;
 

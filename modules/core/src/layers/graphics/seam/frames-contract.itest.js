@@ -10,8 +10,8 @@
  *
  * The program runs on two machines side by side -- the real processor, the
  * bridge's tables and the seam's own handlers, one with the guest code off
- * and one with it on, each device drawing through a backend over a recording
- * GPU -- and is drawn from a seed out of what a frame of a real program is
+ * and one with it on, each device recording for the core in Rust, which draws
+ * over a recording GPU as it does in every run -- and is drawn from a seed out of what a frame of a real program is
  * made of, so that every part of the guest code is in it at once: buffer
  * locks of every kind (locks), texture uploads through the texture and
  * through its level (levels), references taken and given back (counts),
@@ -22,17 +22,12 @@
  * texture and samples it, copies into it and out of it, and polls an event
  * query.
  *
- * Each program also runs with its device recording for a twin that draws, as
- * in a graphics worker, against the device drawing itself: what the recording
- * device answers on its own -- an event query, a copy between two surfaces
- * whose pixels are on the GPU -- must be what the drawing one answers, and
- * leave the program's memory as that one leaves it.
- *
  * What is compared: every call's answer, what a getter wrote and what the
  * program read back of a surface; and every draw the GPU is given, as it
- * would read it -- the indices, the vertices they name in every buffer bound,
- * the bytes of the uniform ranges bound and the texels of the textures bound
- * -- taken at each submit in queue order. The guest code must have taken each
+ * would read it -- the indices, the vertices they name in every buffer bound
+ * and the texels of the textures its shader reads -- taken at each submit in
+ * queue order. Not the constants: the core sends of them what a draw's shader
+ * reads, and behind them in the range bound lies what other draws were sent. The guest code must have taken each
  * part of the program in the guest, and each copy, target and query must have
  * been made, or the gate would compare nothing.
  */
@@ -40,6 +35,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { rustTwin, rustTwin8 } from '../d3d9-core/live/twin.fixture.mjs';
 import {
     D3D9, HWND, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun,
 } from './guest-machine.itest.js';
@@ -340,7 +336,10 @@ export function gpuReads(gpu){
                 line: `pipeline ${keyOf(pipeline)} viewport ${viewport} scissor ${scissor} ${line}`
                     + ` uniforms ${bound.map(([, group])=>group.uniforms).join('/')}`
                     + ` samplers ${bound.map(([, group])=>group.samplers).join('/')}`,
-                textures: bound.flatMap(([, group])=>group.textures), pass, texels: '',
+                // The core's shader of a draw with no texture: one bound is an earlier draw's.
+                textures: pipelines.get(pipeline)?.fragment?.entryPoint === 'shade' ? []
+                    : bound.flatMap(([, group])=>group.textures),
+                pass, texels: '',
             });
         };
         /** @param {any} call */
@@ -1677,61 +1676,32 @@ const DONE_8 = ['CopyRects'];
 const DONE_9 = ['StretchRect', 'Issue', 'GetData'];
 
 /**
- * The arms each gate plays a program down, and the pairs it compares. The
- * guest code and the device recording for a graphics worker are two
- * mechanisms with a slow path each, so two gates: one compares the guest code
- * with every call a trap, the other the device recording with the device
- * drawing itself -- with every call a trap and with the guest code, so that
- * the recording is seen under both.
+ * The arms each gate plays a program down, and the pair it compares: the guest code against every
+ * call a trap, and the same with the devices' rings played between calls now and then, as the
+ * engine plays them between turns (`drainRings`). A gate of such an arm is a file of its own, and
+ * plays the seeded programs alone.
  *
- * `covered9` is what Direct3D 9's guest code takes in that gate alone: a
- * StretchRect only for a device that records for one drawing elsewhere.
- *
- * An arm whose fourth word is set plays the devices' rings between calls now and
- * then, as the engine plays them between turns (`drainRings`). A gate of such
- * arms (`drained`) compares what the program and the GPU are given and asks
- * nothing of the paths taken: the rings played early leave fewer draws for a
- * lock to wait on. Each runs in a file of its own, as the run's cache of a file
- * holds what every machine of it made.
- *
- * @type {Record<'guest' | 'worker' | 'guestDrained' | 'workerDrained', {
- *     arms: [string, boolean, boolean, boolean?][], pairs: [string, string][],
- *     subject: string, covered9: string[], drained?: boolean }>}
+ * @type {Record<'worker' | 'workerDrained', { arms: [string, boolean, boolean?][],
+ *     pairs: [string, string][], subject: string, drained?: boolean }>}
  */
 const GATES = {
-    guest: {
-        arms: [['every call a trap', false, false], ['the guest code', true, false]],
+    worker: {
+        arms: [['every call a trap', false], ['the guest code', true]],
         pairs: [['every call a trap', 'the guest code']],
         subject: 'with every call a trap',
-        covered9: [],
-    },
-    worker: {
-        arms: [['the device drawing itself', false, false],
-            ['the device recording', false, true],
-            ['the guest code recorded', true, true]],
-        pairs: [['the device drawing itself', 'the device recording'],
-            ['the device recording', 'the guest code recorded']],
-        subject: 'with the device drawing on the program\'s thread',
-        covered9: ['StretchRect'],
-    },
-    guestDrained: {
-        arms: [['every call a trap', false, false],
-            ['the guest code, its rings played between turns', true, false, true]],
-        pairs: [['every call a trap', 'the guest code, its rings played between turns']],
-        subject: 'with every call a trap, the rings played between turns',
-        covered9: [],
-        drained: true,
     },
     workerDrained: {
-        arms: [['the device recording', false, true],
-            ['the guest code recorded, its rings played between turns', true, true, true]],
-        pairs: [['the device recording',
-            'the guest code recorded, its rings played between turns']],
-        subject: 'with the device recording, the rings played between turns',
-        covered9: [],
+        arms: [['every call a trap', false],
+            ['the guest code, its rings played between turns', true, true]],
+        pairs: [['every call a trap', 'the guest code, its rings played between turns']],
+        subject: 'with every call a trap, the rings played between turns',
         drained: true,
     },
 };
+/** Who draws in a gate, as in a run. @param {Version} version */
+const coreOf = version=>(version === D3D9 ? rustTwin : rustTwin8);
+/** A draw without its constants. @param {string} line */
+const unconstant = line=>line.replace(/ uniforms \S*/, '');
 
 /**
  * Where the GPU draws of one program part, down each pair of a gate's arms.
@@ -1742,9 +1712,10 @@ const GATES = {
  * @returns {Promise<string[]>}
  */
 async function partings(version, gate, steps, played = new Map(), bits = 32){
-    for (const [name, guestCode, worker, drained = false] of gate.arms)
+    for (const [name, guestCode, drained = false] of gate.arms)
     {
-        played.set(name, await play(version, guestCode, steps, worker, bits, drained));
+        played.set(name, await play(version, guestCode, steps, true, bits, drained,
+            coreOf(version)));
     }
     /** @type {string[]} */
     const wrong = [];
@@ -1752,7 +1723,8 @@ async function partings(version, gate, steps, played = new Map(), bits = 32){
     {
         const a = /** @type {Played} */ (played.get(one));
         const b = /** @type {Played} */ (played.get(other));
-        const found = parting([one, a.gpu], [other, b.gpu], 'GPU draw');
+        const found = parting([one, a.gpu.map(unconstant)],
+                            [other, b.gpu.map(unconstant)], 'GPU draw');
         if (found)
         {
             wrong.push(found);
@@ -1809,9 +1781,10 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
                 const steps = generate(seed, 200, callsOf(version).upUnbinds, nine);
                 /** @type {Map<string, Played>} */
                 const played = new Map();
-                for (const [name, guestCode, worker, drained = false] of gate.arms)
+                for (const [name, guestCode, drained = false] of gate.arms)
                 {
-                    const run = await play(version, guestCode, steps, worker, bits, drained);
+                    const run = await play(version, guestCode, steps, true, bits, drained,
+            coreOf(version));
                     if (guestCode)
                     {
                         run.guestSlots.forEach(method=>asCode.add(method));
@@ -1827,7 +1800,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
                     {
                         taken.set(method, (taken.get(method) ?? 0) + times);
                     }
-                    if (!guestCode && !worker)
+                    if (!guestCode)
                     {
                         for (const [method, times] of run.done)
                         {
@@ -1841,7 +1814,8 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
                     const b = /** @type {Played} */ (played.get(other));
                     for (const found of [
                         parting([one, a.answers], [other, b.answers], 'answer'),
-                        parting([one, a.gpu], [other, b.gpu], 'GPU draw')])
+                        parting([one, a.gpu.map(unconstant)],
+                            [other, b.gpu.map(unconstant)], 'GPU draw')])
                     {
                         if (found)
                         {
@@ -1859,7 +1833,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
             assert.ok(drains > 100, `the rings were played between calls (${drains})`);
             return;
         }
-        const every = [...COVERED, ...nine ? [...COVERED_9, ...gate.covered9] : []];
+        const every = [...COVERED, ...nine ? COVERED_9 : []];
         assert.deepEqual(wide.filter(method=>!asCode.has(method)), [],
             `the device's table holds these as guest code: ${JSON.stringify([...asCode])}`);
         const covered = bits === 32 ? every : every.filter(method=>asCode.has(method));
@@ -1897,7 +1871,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         /** @type {Map<string, Played>} */
         const played = new Map();
         assert.deepEqual(await partings(version, gate, steps, played, bits), []);
-        const guestArms = gate.arms.filter(([, guestCode, , drained])=>guestCode && !drained);
+        const guestArms = gate.arms.filter(([, guestCode, drained])=>guestCode && !drained);
         assert.ok(guestArms.every(([name])=>(played.get(name)?.moves ?? 0) === 2),
             `the guest moved the buffer twice: ${guestArms.map(([name])=>
                 played.get(name)?.moves).join(', ')}`);
@@ -2008,7 +1982,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         /** @type {Map<string, Played>} */
         const played = new Map();
         assert.deepEqual(await partings(version, gate, steps, played, bits), []);
-        for (const [name] of gate.arms.filter(([, guestCode, , drained])=>guestCode && !drained))
+        for (const [name] of gate.arms.filter(([, guestCode, drained])=>guestCode && !drained))
         {
             assert.ok((played.get(name)?.intoKept ?? 0) >= 2,
                 `${name}: a storage so written was handed out again, ${
@@ -2035,9 +2009,10 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
                 const steps = streaming(seed, 300, nine);
                 /** @type {Map<string, Played>} */
                 const played = new Map();
-                for (const [name, guestCode, worker, drained = false] of gate.arms)
+                for (const [name, guestCode, drained = false] of gate.arms)
                 {
-                    const run = await play(version, guestCode, steps, worker, bits, drained);
+                    const run = await play(version, guestCode, steps, true, bits, drained,
+            coreOf(version));
                     played.set(name, run);
                     streamDrains += run.drains;
                     if (guestCode && !drained)
@@ -2056,7 +2031,8 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
                     const b = /** @type {Played} */ (played.get(other));
                     for (const found of [
                         parting([one, a.answers], [other, b.answers], 'answer'),
-                        parting([one, a.gpu], [other, b.gpu], 'GPU draw')])
+                        parting([one, a.gpu.map(unconstant)],
+                            [other, b.gpu.map(unconstant)], 'GPU draw')])
                     {
                         if (found)
                         {
