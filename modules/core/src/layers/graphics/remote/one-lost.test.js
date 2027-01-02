@@ -12,6 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
+// reference: the rule is the player's, over whichever device; the product's core is the second way.
 import { deviceOn, emptied, openedWorker, rootOn, settle } from './played-root.fixture.js';
 
 for (const rust of [false, true])
