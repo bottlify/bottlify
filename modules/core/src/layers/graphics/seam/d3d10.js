@@ -1175,10 +1175,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 guestOf(routine)]))
         : {};
     /** A query's begin and end, the same. */
-    const queryGuests = ringAllocate
-        ? Object.fromEntries(['Begin', 'End'].filter(name=>!traps.has(`Query.${name}`))
-            .map(name=>[name, guestOf(`Query${name}`)]))
-        : {};
+    /** @type {Record<string, (options: { trap: number }) => number>} */
+    const queryGuests = {};
+    if (ringAllocate)
+    {
+        traps.has('Query.Begin') || (queryGuests.Begin = guestOf('QueryBegin'));
+        traps.has('Query.End') || (queryGuests.End = guestOf('QueryEnd'));
+    }
     /** The device's methods that run in the guest, where a device has a ring. */
     const ringGuests = ringAllocate
         ? Object.fromEntries(RING_METHODS.filter(name=>!traps.has(name))
