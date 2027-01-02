@@ -300,6 +300,13 @@ pub unsafe extern "C" fn bind_indexed_buffer(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn bind_buffer_range(
+    s: &mut State, target: u32, index: usize, name: u32, offset: i32, size: i32,
+) {
+    bind_indexed_buffer(s, target, index, name, offset, size, true);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn bind_indexed_buffers(
     s: &mut State, target: u32, first: usize, count: usize, input: *const u32, range: bool,
 ) {
@@ -946,7 +953,7 @@ unsafe fn resolve(s: &mut State, which: u32, named: bool) -> Option<usize> {
 
 // Submit earlier uses of the destination before a queue write. BufferData
 // can orphan a GPU buffer, but a sub-range update must keep its neighbours.
-unsafe fn before_update(s: &mut State, id: usize) {
+pub(super) unsafe fn before_update(s: &mut State, id: usize) {
     if s[BUFFER_READS + id / 32] & (1 << (id % 32)) != 0 {
         drain(s);
     }
@@ -1105,7 +1112,9 @@ pub(super) struct Feedback {
     current: usize,
     phase: Phase,
     /// The bytes of each buffer its passes have, and a geometry shader's.
-    scratch: [u32; 7],
+    scratch: [u32; 16],
+    /// The tessellator's room in points and indices, none before the first patch.
+    tessellated: [u32; 2],
 }
 
 /// What a draw does while vertices are captured: both, or one of the two, where the order of its
@@ -1242,6 +1251,12 @@ pub(crate) fn feedback_phase(s: &State) -> Phase {
 
 pub(crate) unsafe fn set_phase(s: &State, phase: Phase) {
     (*(s[PLAN] as *mut Encoder)).feedback.phase = phase;
+}
+
+pub(crate) unsafe fn tessellated<'a>(s: &State) -> &'a mut [u32; 2] {
+    let room = &mut (*(s[PLAN] as *mut Encoder)).feedback.tessellated;
+    if room[0] == 0 { *room = glsl::first_room(); }
+    room
 }
 
 /// Has a buffer of the passes hold so much at the least, by its place among them.

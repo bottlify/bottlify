@@ -149,9 +149,10 @@ function inRust(gpu, module, said){
             program.set(bytes, 0x1000);
             return 0x1000;
         },
-        store: (/** @type {number} */ target, /** @type {Uint8Array} */ bytes)=>
-            gl.glBufferDataARB(target, bytes.length, 1, GL.STATIC_DRAW,
-                ...new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)),
+        store: (/** @type {number} */ target, /** @type {Uint8Array} */ bytes)=>{
+            program.set(bytes, 0x1000);
+            gl.glBufferDataARB(target, bytes.length, 0x1000, GL.STATIC_DRAW);
+        },
         close(){
             root.close();
             backend.dispose();
@@ -250,7 +251,7 @@ function link(gl, c){
     const program = gl.glCreateProgram();
     for (const [type, source] of [[GL.VERTEX_SHADER, c.vertex],
         [GL.FRAGMENT_SHADER, c.fragment], [GL.COMPUTE_SHADER, c.compute],
-        [GL.GEOMETRY_SHADER, c.geometry]])
+        [GL.GEOMETRY_SHADER, c.geometry], [0x8e88, c.control], [0x8e87, c.evaluation]])
     {
         if (!source)
         {
@@ -882,11 +883,19 @@ async function drawn(side, c){
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
     const image = c.image ? bindImage(side, c.image) : null;
     const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
+    const { takes, culled, outer = [1, 1, 1, 1], inner = [1, 1] } = c.patches ?? {};
+    if (takes)
+    {
+        gl.glPatchParameteri(0x8e72, takes);
+        gl.glPatchParameterfv(0x8e73, inner);
+        gl.glPatchParameterfv(0x8e74, outer);
+    }
+    on(GL.CULL_FACE, culled);
     const corner = gl.glGetAttribLocation(program, 'corner');
     const listed = c.listed && side.listed;
     listed && gl.glNewList(78, GL.COMPILE);
     // A draw through a geometry shader is by a list where the case is of one.
-    const how = c.geometry && !c.byList ? { ...side, listed: false } : side;
+    const how = (c.geometry || c.evaluation) && !c.byList ? { ...side, listed: false } : side;
     c.compute ? gl.glDispatchCompute(4, 4, 1)
         : c.expected ? gl.glRectf(-1, -1, 1, 1) : c.arrays ? arraysDrawn(how, program, c.arrays)
             : c.captured ? capturedDrawn(side, c) : triangles(gl, c.points, corner);

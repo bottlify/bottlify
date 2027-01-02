@@ -237,7 +237,9 @@ export function createBridgeModule(){
                 cpu.registerTrap(name, popBytes, options);
 
             state.callbacks = createCallbacks({ cpu, kernel, memory, reserveTrap,
-                regionAt: memory.find, release: call=>state.dispatcher.release(call) });
+                regionAt: memory.find, release: call=>state.dispatcher.release(call),
+                divergence: config?.divergence });
+            kernel.onThreadEnd((/** @type {any} */ thread)=>state.callbacks.ended(thread));
 
             /**
              * An answer that comes after its call returned to the dispatcher, as
@@ -275,7 +277,7 @@ export function createBridgeModule(){
                 // the stack, so reading it now would find an argument.
                 kernel.holdThread();
                 state.callbacks.suspended(thread, frame);
-                settleLater(answer, thread, entry, zeroExtends);
+                settleLater(answer, thread, entry, zeroExtends, frame);
             };
 
             /**
@@ -294,16 +296,18 @@ export function createBridgeModule(){
              */
             const createMeeting = ()=>{
                 const meeting = { thread: /** @type {any} */ (null),
-                    entry: /** @type {any} */ (null), zeroExtends: false, answered, refused };
+                    entry: /** @type {any} */ (null), zeroExtends: false,
+                    call: /** @type {any} */ (undefined), answered, refused };
                 /** Done with, for the next call to take. */
                 const leave = ()=>{
                     meeting.thread = null;
                     meeting.entry = null;
+                    meeting.call = undefined;
                     meetings.push(meeting);
                 };
                 /** @param {any} value */
                 function answered(value){
-                    const { thread, entry, zeroExtends } = meeting;
+                    const { thread, entry, zeroExtends, call } = meeting;
                     leave();
                     // The process ended meanwhile, its threads' records given back.
                     if (state.disposed)
@@ -316,23 +320,23 @@ export function createBridgeModule(){
                         // Raised once the handler had waited: the thread is off the
                         // processor, so the steps run as the rest of the wait.
                         settleLater(throughPromises(value.steps, thread, name), thread, entry,
-                            zeroExtends);
+                            zeroExtends, call);
                         return;
                     }
                     record?.({ t: 'finish', name, thread: thread?.name });
                     if (isContinuation(value))
                     {
-                        state.callbacks.transfer(thread, value.registers, value.below);
+                        state.callbacks.transfer(thread, value.registers, value.below, call);
                         return;
                     }
                     if (isReturning(value))
                     {
-                        state.callbacks.finish(thread, value.value | 0, value.registers);
+                        state.callbacks.finish(thread, value.value | 0, value.registers, call);
                         return;
                     }
                     // A quadword answered whole (an LRESULT handed on) goes
                     // back whole; a dword as the function's type has it.
-                    state.callbacks.finish(thread, lateAnswer(value, zeroExtends));
+                    state.callbacks.finish(thread, lateAnswer(value, zeroExtends), undefined, call);
                 }
                 /**
                  * Nothing above is waiting on this promise, so a handler that
@@ -342,14 +346,15 @@ export function createBridgeModule(){
                  * @param {Error} error
                  */
                 function refused(error){
-                    const { thread, entry, zeroExtends } = meeting;
+                    const { thread, entry, zeroExtends, call } = meeting;
                     leave();
                     if (roomDenied(error))
                     {
                         if (!state.disposed)
                         {
                             state.callbacks.finish(thread, lateAnswer(
-                                state.dispatcher.refuse(entry, thread, error), zeroExtends));
+                                state.dispatcher.refuse(entry, thread, error), zeroExtends),
+                            undefined, call);
                         }
                         return;
                     }
@@ -366,12 +371,15 @@ export function createBridgeModule(){
              *
              * @param {Promise<any>} answer @param {any} thread
              * @param {any} entry  the function called @param {boolean} zeroExtends
+             * @param {any} call  the suspended call (`suspended`)
              */
-            const settleLater = (answer, thread, entry, zeroExtends)=>{
+            const settleLater = (answer, thread, entry, zeroExtends, call)=>{
                 const meeting = meetings.pop() ?? createMeeting();
                 meeting.thread = thread;
                 meeting.entry = entry;
                 meeting.zeroExtends = zeroExtends;
+                meeting.call = call;
+                state.callbacks.letGo(thread);
                 if (answer instanceof LateAnswer)
                 {
                     answer.meet(meeting.answered, meeting.refused);
@@ -411,7 +419,7 @@ export function createBridgeModule(){
                         // left of the steps runs through promises.
                         kernel.holdThread();
                         settleLater(throughPromises(token.steps, thread, name, call), thread, entry,
-                            zeroExtends);
+                            zeroExtends, frame);
                         return;
                     }
                     state.callbacks.callNow({
@@ -452,7 +460,7 @@ export function createBridgeModule(){
                         // machine is told, the thread waiting on no answer.
                         kernel.holdThread();
                         settleLater(Promise.resolve(token.raises?.(e) ?? Promise.reject(e)),
-                            thread, entry, zeroExtends);
+                            thread, entry, zeroExtends, frame);
                         return;
                     }
                     if (!next.done)
@@ -475,7 +483,7 @@ export function createBridgeModule(){
                     if (isPromise(value))
                     {
                         kernel.holdThread();
-                        settleLater(value, thread, entry, zeroExtends);
+                        settleLater(value, thread, entry, zeroExtends, frame);
                         return;
                     }
                     if (isContinuation(value) || isReturning(value))
@@ -506,7 +514,7 @@ export function createBridgeModule(){
                 }
                 catch (e){
                     kernel.holdThread();
-                    settleLater(Promise.reject(e), thread, entry, zeroExtends);
+                    settleLater(Promise.reject(e), thread, entry, zeroExtends, frame);
                     return;
                 }
                 if (answered !== undefined)
@@ -1048,6 +1056,7 @@ export function createBridgeModule(){
                         // is the record of where it came to rest.
                         stackAtRest: stackAtRest ?? state.parking.freeStackFor(runOn),
                         registers,
+                        inHand: runOn === frame?.thread || runOn === answeringFor,
                     });
                 },
 

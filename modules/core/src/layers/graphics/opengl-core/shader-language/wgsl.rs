@@ -56,6 +56,8 @@ pub struct Options<'a> {
     pub swizzle: &'a dyn Fn(usize) -> Option<[u8; 4]>,
     /// Of a geometry stage, its pass; else the entry point is the caller's.
     pub geometry: Option<GeometryPass<'a>>,
+    /// Of a tessellation stage, whether it is written as its pass runs it.
+    pub tessellates: bool,
     /// The key of the function a subroutine uniform names, where the program chose.
     pub subroutine: &'a dyn Fn(&str) -> Option<Rc<str>>,
 }
@@ -104,6 +106,7 @@ pub struct StageText {
     /// The uniform structure's members, in `code` already where it has any.
     pub plan: Option<Plan>,
     /// The entry point of a stage that is a pass.
+    /// A pass's own, or of an evaluation stage what its entry point does.
     pub entry: Option<String>,
     /// The globals' initializers, which the entry point runs before `main`.
     pub initial: Lines,
@@ -768,7 +771,13 @@ impl<'a> Writer<'a> {
     ) -> Written<StageText> {
         let p = self.p;
         let asked = self.options.geometry.as_ref();
-        let entry = asked.map(|asked| self.geometry_pass(asked, &initial));
+        let entry = match stage {
+            Stage::TessControl if self.options.tessellates => Some(self.control_pass(&initial)),
+            Stage::TessEvaluation if self.options.tessellates => {
+                Some(self.evaluation_run(&initial))
+            }
+            _ => asked.map(|asked| self.geometry_pass(asked, &initial)),
+        };
         let mut parts = self.memory()?;
         parts.append(&mut self.declarations);
         let plan = (!self.members.is_empty()).then(|| {

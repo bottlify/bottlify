@@ -34,9 +34,6 @@ export const leftTooLate = what=>void late.set(what, (late.get(what) ?? 0) + 1);
 // cold: for a report.
 export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
 
-/** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
-const WHOLE = /** @type {const} */ ([['tessEvaluation', 'a tessellation shader']]);
-
 /**
  * The first thing of a program Rust leaves undrawn, in words, or null for one it draws whole.
  *
@@ -49,18 +46,14 @@ export function leftByRust(linked, spirv = false){
     {
         return 'a SPIR-V shader';
     }
-    for (const [part, words] of WHOLE)
+    const { geometry, tessEvaluation, feedback, fragment } = linked;
+    if ((geometry || tessEvaluation) && (feedback || !fragment))
     {
-        const one = linked[part];
-        if (Array.isArray(one) ? one.length > 0 : one)
-        {
-            return words;
-        }
+        return 'a geometry or a tessellation shader that is captured or has no fragment shader';
     }
-    if (linked.geometry && (linked.feedback || !linked.fragment
-        || linked.geometry.uses.has('gl_Layer') || linked.geometry.uses.has('gl_ViewportIndex')))
+    if (geometry && (geometry.uses.has('gl_Layer') || geometry.uses.has('gl_ViewportIndex')))
     {
-        return 'a geometry shader that is captured, or chooses a layer or a viewport';
+        return 'a geometry shader that chooses a layer or a viewport';
     }
     for (const { type } of linked.images ?? [])
     {

@@ -21,3 +21,24 @@ test('the table of classes names every control, as the control does', ()=>{
     assert.deepEqual(made.map(each=>Object.fromEntries(
         Object.entries(each).filter(([field])=>field !== 'procedure'))), COMMON_CONTROL_CLASSES);
 });
+
+test('a control is made at the first message of a window of its class, and no other with it', ()=>{
+    /** @type {any} */
+    const anything = new Proxy(()=>{}, { get: ()=>anything, apply: ()=>anything });
+    let asked = 0;
+    /** What each control takes its host apart for, as it is made. @type {any} */
+    const host = new Proxy({}, { get: ()=>{
+        asked++;
+        return anything;
+    } });
+    const [first] = createCommonControls(host, anything, anything, anything);
+    assert.equal(asked, 0);
+    try
+    {
+        first.procedure(anything, anything);
+    }
+    catch {
+        // What it makes of such a message is no matter here.
+    }
+    assert.ok(asked > 0);
+});

@@ -29,3 +29,8 @@ wgsl::body(&ir, "icb", "    return;", &mut text);
 Not here yet, and asked for by GLSL: functions with `in`, `out` and `inout`, structures and arrays as
 values, matrices, a loop with a step that `continue` runs, a `switch` that falls through, and a choice
 that makes one side only. `&&` and `||` are (`Both`, `Either`), and the slopes, samples and `discard`.
+
+`passes.rs` and `tessellator.rs` are the compute passes of the stages a GPU has none of, the same for
+either language: the sums and lists after a geometry shader, and the fixed-function tessellator with its
+sums (`tessellator.wgsl`, `tessellatorSums.wgsl`). A core gives each its bind group and how its numbers
+are declared, and runs them itself.

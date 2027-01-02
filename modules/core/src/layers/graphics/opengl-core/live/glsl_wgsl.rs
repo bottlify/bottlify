@@ -13,7 +13,7 @@ use crate::shader_language::link::fixed_location;
 use crate::shader_language::types::{Base, Dim, Type};
 use crate::shader_language::versions::Stage;
 use crate::shader_language::wgsl::{passed, Passed, StageText};
-use crate::shader_language::wgsl_passes::from_register;
+use crate::shader_language::wgsl_passes::{evaluation_registers, from_register};
 
 /// An input of a compute stage and WGSL's built-in value of it.
 const COMPUTED: [(&str, &str, &str); 5] = [
@@ -30,6 +30,8 @@ struct Language<'a> {
     fragment: Option<StageText>,
     compute: Option<StageText>,
     geometry: Option<StageText>,
+    control: Option<StageText>,
+    evaluation: Option<StageText>,
     /// The draw of what a geometry stage made: its vertices are read where its pass put them.
     through: bool,
     /// What passes between two stages of the program.
@@ -78,22 +80,23 @@ impl<'a> Shader<'a> {
         let layout = exe.layout.as_ref()?;
         let kind = state[PIPE + 7];
         let through = kind & (raster::THROUGH | raster::CAPTURES) == raster::THROUGH;
-        // A pass is of one stage, and the draw after a geometry stage's of the last.
-        let only = if kind & raster::CAPTURES != 0 {
-            Some(Stage::Vertex)
-        } else if kind & raster::GEOMETRY != 0 {
-            Some(Stage::Geometry)
-        } else if through {
-            Some(Stage::Fragment)
-        } else {
-            None
+        // A pass is of one stage, and the draw after one of those left for it.
+        let has = |stage| match kind & (raster::CAPTURES | raster::GEOMETRY | raster::CONTROL
+            | raster::EVALUATION | raster::THROUGH) {
+            0 => true,
+            raster::GEOMETRY => stage == Stage::Geometry,
+            raster::CONTROL => stage == Stage::TessControl,
+            raster::EVALUATION => stage == Stage::TessEvaluation,
+            raster::THROUGH => stage == Stage::Fragment
+                || (stage == Stage::TessEvaluation && kind & raster::TESSELLATED != 0),
+            _ => stage == Stage::Vertex,
         };
         let two_side = glsl::two_sided(state);
         let fields = passed(&exe.linked, state[FLAGS] & FLAT != 0, two_side);
         self.uniforms = "u.a[";
-        let mut texts = [None, None, None, None];
+        let mut texts = [const { None }; 6];
         for (k, (stage, ..)) in WRITTEN.into_iter().enumerate() {
-            if !exe.has(stage) || only.is_some_and(|one| one != stage) {
+            if !exe.has(stage) || !has(stage) {
                 continue;
             }
             let plain = layout.texts[k].as_ref()?;
@@ -102,9 +105,10 @@ impl<'a> Shader<'a> {
                 |sampler: usize| swizzles.iter().find(|one| one.0 == sampler).map(|one| one.1);
             texts[k] = Some(exe.text_passing(stage, &swizzle, layout.bound(stage), &fields).ok()?);
         }
-        let [vertex, fragment, compute, geometry] = texts;
+        let [vertex, fragment, compute, geometry, control, evaluation] = texts;
         let mut head = String::from("struct Draw{");
-        for (k, text) in [&vertex, &fragment, &compute, &geometry].into_iter().enumerate() {
+        let all = [&vertex, &fragment, &compute, &geometry, &control, &evaluation];
+        for (k, text) in all.into_iter().enumerate() {
             let (_, member, block) = WRITTEN[k];
             let Some(text) = text else {
                 // Its room is there all the same.
@@ -128,7 +132,8 @@ impl<'a> Shader<'a> {
             add!(self, "struct Scene{misc:vec4f,modelViewProjection:mat4x4f}\n",
                 "var<private> uniforms:Scene;\n");
         }
-        Some(Some(Language { exe, vertex, fragment, compute, geometry, through, fields, two_side }))
+        Some(Some(Language { exe, vertex, fragment, compute, geometry, control, evaluation, through, fields,
+            two_side }))
     }
 
     /// Gives each sampler a stage reads a slot of its own, and answers the swizzles of their
@@ -245,8 +250,54 @@ impl<'a> Shader<'a> {
         Some(())
     }
 
+    /// The control stage's pass, its numbers the first here.
+    fn language_control(&mut self, language: &Language) -> Option<()> {
+        let entry = language.control.as_ref()?.entry.as_ref()?;
+        self.code.push_str("fn tcGiven()->TcParams{let n=bitcast<vec4u>(u.a[0]);\
+            return TcParams(n.x,n.y,n.z,0u);}\n");
+        self.code.push_str(&entry.replacen("fn controlMain", "fn computeMain", 1));
+        self.code.push('\n');
+        self.count = 1;
+        Some(())
+    }
+
+    /// The evaluation stage as a pass before a geometry stage: an invocation an index, none past
+    /// those the tessellator wrote.
+    fn language_evaluation(&mut self, language: &Language) -> Option<()> {
+        let run = language.evaluation.as_ref()?.entry.as_ref()?;
+        let registers = evaluation_registers(&language.exe.linked);
+        add!(self, "@group(1) @binding(5) var<storage,read_write> teOut:array<vec4u>;\n\
+            @group(1) @binding(6) var<storage,read> teLimit:array<u32>;\n\
+            @compute @workgroup_size(64)\nfn computeMain(@builtin(global_invocation_id) id:vec3u){\n\
+            let teVertex=id.x+id.y*4194240u;if(teVertex>=teLimit[0]){return;}\n\
+            let teParams=array<vec4u,2>(bitcast<vec4u>(u.a[0]),bitcast<vec4u>(u.a[1]));\n",
+            &**run, "\nlet teTo=teVertex*", registers.len(), "u;\n");
+        for (k, one) in registers.iter().enumerate() {
+            add!(self, "teOut[teTo+", k, "u]=", &**one, ";\n");
+        }
+        add!(self, "}\n");
+        self.count = 2;
+        Some(())
+    }
+
+    /// The same as the draw's vertex stage.
+    fn language_tessellated(&mut self, language: &Language) -> Option<()> {
+        let run = language.evaluation.as_ref()?.entry.as_ref()?;
+        add!(self, "let teVertex=corner;let teParams=array<vec4u,2>(bitcast<vec4u>(");
+        self.uniform(TESSELLATION, 0)?;
+        add!(self, "),bitcast<vec4u>(");
+        self.uniform(TESSELLATION + 4, 0)?;
+        add!(self, "));\n", &**run, "\no.position=egl_Position;");
+        for (k, one) in language.fields.iter().enumerate() {
+            add!(self, "o.i", k, "=", &*one.from, ";");
+        }
+        add!(self, "\n");
+        Some(())
+    }
+
     /// The vertex stage of the draw after it: a vertex out of the registers it was left in.
     fn language_through(&mut self, language: &Language) -> Option<()> {
+        if language.evaluation.is_some() { return self.language_tessellated(language); }
         add!(self, "let base=corner*", 1 + language.fields.len(),
             "u;o.position=bitcast<vec4f>(gsVertices[base]);");
         for (k, one) in language.fields.iter().enumerate() {

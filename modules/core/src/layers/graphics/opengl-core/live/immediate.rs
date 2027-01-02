@@ -100,6 +100,11 @@ unsafe fn snapshot(s: &mut State, write: impl FnOnce(&mut [u32])) -> bool {
     if s[ACTIVE] == 0 {
         return true;
     }
+    if encoder::modelled(s) {
+        // Only whether there was one is asked, by `end`.
+        s[END] = s[START] + stride(s);
+        return true;
+    }
     let Some((_, address)) = space(s, stride(s)) else {
         // One primitive of more than there is room for is drawn without the rest.
         fail(s, 0x505);
@@ -164,6 +169,10 @@ pub(super) unsafe fn assembled(s: &mut State, mode: u32, packet: &[u32]) -> bool
     if mask & 1 == 0 || mask >> 16 != 0 || data.len() % row != 0 { return false; }
     if s[ACTIVE] != 0 || !takes(s, mode) { return fail(s, 0x502); }
     open(s, mode);
+    if encoder::modelled(s) {
+        s[END] += stride(s);
+        return end(s);
+    }
     let step = stride(s);
     let count = (data.len() / row) as u32;
     let Some((_, address)) = count.checked_mul(step).and_then(|bytes| space(s, bytes)) else {
@@ -205,7 +214,7 @@ pub(super) unsafe fn end(s: &mut State) -> bool {
     let ok = if count == 0 {
         true
     } else {
-        publish(s, s[END]);
+        if !encoder::modelled(s) { publish(s, s[END]); }
         arrays(s, mode, 0, count)
     };
     s[ACTIVE] = 0;
