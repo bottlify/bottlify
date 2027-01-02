@@ -2901,6 +2901,7 @@ export function createWin32Module(){
                     isMapped,
                     unwinder,
                     ...hearsDebugger,
+                    divergence: config?.divergence,
                     longState: ()=>cpuRegisters.long(),
                     drive: steps=>bridge.drive(steps),
                     vectored: seh.vectored,

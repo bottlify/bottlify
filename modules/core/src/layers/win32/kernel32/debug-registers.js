@@ -14,9 +14,10 @@
  *
  * Every path a context travels goes through here, as the floating-point groups
  * go through `fpu-context.js`. The values are kept, not acted on: the
- * processor here raises neither a breakpoint at a Dr0-Dr3 address nor a single
- * step, so a thread given an enabled breakpoint is said once (a debugger, a
- * protection testing for one, a runtime's own watchpoints all set them).
+ * processor here raises no breakpoint at a Dr0-Dr3 address, so a thread given
+ * an enabled one is said once (a debugger, a protection testing for one, a
+ * runtime's own watchpoints all set them). A single step it does raise, and
+ * Dr6 says so (`noteStep`).
  */
 
 /** Dr0-Dr3, Dr6 and Dr7, in the record's order. */
@@ -28,10 +29,16 @@ const LAYOUTS = Object.freeze({
 });
 /** ContextFlags' debug-register group, the 32-bit record's. */
 export const CONTEXT_DEBUG_REGISTERS = LAYOUTS[4].group;
+/** And the 64-bit record's. */
+export const CONTEXT_DEBUG_REGISTERS64 = LAYOUTS[8].group;
+/** The vector of the trap flag's exception. */
+export const SINGLE_STEP = 1;
 /** The bits of ContextFlags that name a part of the context, the machine's bit aside. */
 const CONTEXT_PARTS = 0x3f;
 /** Dr7's local and global enables of the four breakpoints. */
 const DR7_ENABLES = 0xff;
+/** Dr6's word of a single step, and of the four breakpoints, one of which would have raised it. */
+const [DR6_STEP, DR6_BREAKPOINTS] = [0x4000n, 0xfn];
 
 /** @typedef {Record<typeof NAMES[number], number | bigint>} DebugRegisters  quadwords' at 64 */
 
@@ -77,6 +84,16 @@ export function debugGroupOf(guest, at){
             : guest.u32(at + first + index * 4);
     });
     return values;
+}
+
+/** A thread stopped by the trap flag: Dr6 tells its handlers so. @param {any} thread */
+export function noteStep(thread){
+    if (thread)
+    {
+        const was = thread.debugRegisters ?? clear();
+        thread.debugRegisters = { ...was,
+            dr6: Number(BigInt(was.dr6) & ~DR6_BREAKPOINTS | DR6_STEP) };
+    }
 }
 
 /**
