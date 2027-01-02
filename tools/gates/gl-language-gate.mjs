@@ -612,8 +612,9 @@ function corpusCases(){
             && /\b(attribute|varying|gl_Frag(Color|Data)|texture[123]D|textureCube)\b/.test(source);
         return stage === 'vertex'
             ? [{ name, seed: k, vertex: source, fragment: PLAIN_FRAGMENT, alone }]
-            : stage === 'fragment' ? [{ name, seed: k, vertex: PLAIN_VERTEX, fragment: source, alone },
-                { name: `${name} alone`, seed: k, vertex: null, fragment: source, alone }] : [];
+            : stage === 'fragment' ? [{ name, seed: k, vertex: PLAIN_VERTEX,
+                fragment: source, alone },
+            { name: `${name} alone`, seed: k, vertex: null, fragment: source, alone }] : [];
     });
 }
 
@@ -1000,6 +1001,11 @@ function difference(js, rust){
         + `${at >> 6}: ${pixel(js)} in JavaScript, ${pixel(rust)} in Rust`;
 }
 
+/** @returns {Case[]} */
+const takenCases = ()=>TAKEN.map(([name, fragment,
+    vertex = 'void main(){ gl_Position = gl_Vertex; }'])=>(
+    { name, fragment, vertex, seed: 5, alone: true }));
+
 async function main(){
     const flag = (/** @type {string} */ name, /** @type {number} */ fallback)=>{
         const at = process.argv.indexOf(name);
@@ -1013,8 +1019,7 @@ async function main(){
             ...writtenCases(), ...computeCases()],
         lists: listCases(), captured: capturedCases(), geometry: geometryCases(),
         patches: patchCases(),
-        taken: TAKEN.map(([name, fragment, vertex = 'void main(){ gl_Position = gl_Vertex; }'])=>(
-            { name, fragment, vertex, seed: 5, alone: true })),
+        taken: takenCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');

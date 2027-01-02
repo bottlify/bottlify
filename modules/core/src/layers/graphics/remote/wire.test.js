@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import { createMemory } from '@bottlify/cellar';
 import { watchBuffers } from '../../../system/buffers.js';
-import { BytePieces, GuestSpan } from '../internal/guest-span.js';
+import { GuestSpan, RunMarks } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import assert from 'node:assert/strict';
 import { OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend }
@@ -663,30 +663,35 @@ test('a batch read where it lies in shared memory, at an offset, gives its text 
     }
 });
 
-test('a ring run is read at the end of a memory of 4 GiB, whose length 32 bits do not hold', ()=>{
-    const writer = writerOverRing();
-    writer.u8(OP.CALL);
-    writer.u32(0);
-    writer.string('commands');
-    writer.u8(2);
-    writer.value(new BytePieces(Uint8Array.of(5, 6, 7, 8), Uint32Array.of(1, 4),
-        Uint8Array.of(9), 1), ()=>undefined);
-    writer.value('after', ()=>undefined);
-    writer.u8(0);
-    writer.u8(WAIT.NONE);
-    const { buffer: given, length } = writer.give();
-    const { buffer } = new WebAssembly.Memory({ initial: 0x10000, maximum: 0x10000, shared: true });
-    const at = 2 ** 32 - 4096;
-    new Uint8Array(buffer, at, length).set(new Uint8Array(given, 0, length));
-    /** @type {any[]} */
-    const read = [];
-    createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
-        const [pieces, after] = /** @type {any[]} */ (call.a);
-        const { records, cuts, base, cutsAt } = pieces;
-        read.push([...records.subarray(base + cuts[cutsAt], base + cuts[cutsAt + 1])], after);
-    }, length, at);
-    assert.deepEqual(read, [[6, 7, 8], 'after']);
-});
+test('a run\'s marks are read at the end of a memory of 4 GiB, whose length 32 bits do not hold',
+    ()=>{
+        const writer = writerOverRing();
+        writer.u8(OP.CALL);
+        writer.u32(0);
+        writer.string('commands');
+        writer.u8(2);
+        writer.value(Uint8Array.of(5, 6, 7, 8), ()=>undefined);
+        writer.value(null, ()=>undefined);
+        writer.u8(SECTION.MARKS);
+        const marks = new RunMarks();
+        marks.take(Uint32Array.of(2, 6, 1, 900, 2));
+        writer.marks(marks);
+        writer.u8(WAIT.NONE);
+        const { buffer: given, length } = writer.give();
+        const { buffer } = new WebAssembly.Memory({ initial: 0x10000, maximum: 0x10000,
+            shared: true });
+        const at = 2 ** 32 - 4096;
+        new Uint8Array(buffer, at, length).set(new Uint8Array(given, 0, length));
+        /** @type {any[]} */
+        const read = [];
+        createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
+            const [records, told] = /** @type {any[]} */ (call.a);
+            const into = new Uint32Array(7);
+            told.putInto(into);
+            read.push([...records], [...into]);
+        }, length, at);
+        assert.deepEqual(read, [[5, 6, 7, 8], [2, 6, 1, 900, 2, 0, 0]]);
+    });
 
 test('a batch is read into one call of the reader\'s, its fields set again for every record, '
     + 'and its lends read where the batch lies', ()=>{
@@ -803,29 +808,23 @@ test('a call\'s arguments and its services\' answers are read into one list a co
         [5, 6, -5, '5']]);
 });
 
-test('a ring run\'s pieces read back as they went, read where they lie through one pieces a'
-    + ' reading and its batch\'s one view of words', ()=>{
+test('each run\'s marks read back as they went, through one object a reading and its batch\'s one'
+    + ' view of words, and a run without any has none', ()=>{
     const writer = writerOverRing();
-    /** @type {number[][][]} */
-    const sent = [];
-    for (let run = 0; run < 3; run++)
+    const sent = [[8, 1, 700, 2], [], [3, 2]];
+    for (const [run, pairs] of sent.entries())
     {
-        // Records of a run, cut out of the middle of a larger source with gaps between.
-        const source = Uint8Array.from({ length: 64 }, (_, k)=>k + run * 64);
-        const cuts = Uint32Array.of(0, 0, 4, 12, 20, 21, 40, 64);
-        const marks = Uint8Array.of(9, 1, 2, 3);
-        const pieces = new BytePieces(source, cuts, marks, 3);
-        pieces.cutsAt = 2;
-        pieces.marksAt = 1;
-        sent.push([[...source.subarray(4, 12)], [...source.subarray(20, 21)],
-            [...source.subarray(40, 64)], [1, 2, 3]]);
+        const marks = new RunMarks();
+        marks.take(Uint32Array.of(pairs.length / 2, ...pairs));
         writer.u8(OP.CALL);
         writer.u32(0);
         writer.string('commands');
         writer.u8(2);
-        writer.value(pieces, ()=>undefined);
+        // Of an odd length, so that the marks are laid at their own multiple.
+        writer.value(new Uint8Array(run * 2 + 1).fill(run), ()=>undefined);
         writer.value(null, ()=>undefined);
-        writer.u8(0);
+        writer.u8(pairs.length > 0 ? SECTION.MARKS : 0);
+        pairs.length > 0 && writer.marks(marks);
         writer.u8(WAIT.NONE);
     }
     const { buffer, length } = writer.give();
@@ -833,28 +832,16 @@ test('a ring run\'s pieces read back as they went, read where they lie through o
     const objects = new Set();
     /** @type {Set<unknown>} */
     const words = new Set();
-    /** @type {number[][][]} */
+    /** @type {number[][]} */
     const read = [];
     createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
-        const pieces = /** @type {BytePieces} */ (/** @type {any[]} */ (call.a)[0]);
-        objects.add(pieces);
-        words.add(pieces.cuts);
-        const { records, cuts, marks, base, cutsAt, marksAt, count } = pieces;
-        const bytes = /** @type {Uint8Array} */ (records);
-        /** @type {number[][]} */
-        const got = [];
-        for (let k = 0; k < count; k++)
-        {
-            got.push([...bytes.subarray(base + cuts[cutsAt + k * 2],
-                base + cuts[cutsAt + k * 2 + 1])]);
-        }
-        got.push([...marks.subarray(marksAt, marksAt + count)]);
-        read.push(got);
+        const marks = /** @type {RunMarks | null} */ (/** @type {any[]} */ (call.a)[1]);
+        marks !== null && objects.add(marks) && words.add(marks.words);
+        read.push(marks === null ? [] : [...marks.words.subarray(marks.at,
+            marks.at + marks.count * 2)]);
     }, length);
     assert.deepEqual(read, sent);
-    // Three views and the pieces a run were the played side's garbage at every ring run.
-    assert.equal(objects.size, 1);
-    assert.equal(words.size, 1);
+    assert.deepEqual([objects.size, words.size], [1, 1]);
 });
 
 test('a run\'s list of objects is read into the reading\'s one list, an answer\'s into its own',

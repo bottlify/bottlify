@@ -38,6 +38,7 @@ import { rustPlayer } from './layers/graphics/opengl-core/live/bridge.mjs';
 import { MODELS, coreOf, modelRoot, roomOf }
     from './layers/graphics/opengl-core/live/model.fixture.js';
 import { createDevice } from './layers/graphics/opengl-core/live/device.mjs';
+import { markRun } from './layers/graphics/opengl/mark-run.fixture.js';
 import { glRun } from './layers/graphics/opengl/run.fixture.js';
 
 const ENTRY = 0x7000;
@@ -604,7 +605,7 @@ export const pair = (processor, mode)=>{
                     const played = RUST_DRAWS ? rustPlayer({ ...reading, run: roomOf(),
                         backend: ()=>backend, gpuDevice: gpu?.device }, coreOf(), createDevice)
                         : playedOpengl(factory, reading);
-                    return recordedOpengl(own, services, playedAtOnce(/** @type {any} */ (played),
+                    return recordedOpengl(own, { ...services, markRun }, playedAtOnce(/** @type {any} */ (played),
                         lent), lent.holdPages);
                 },
             } : {}),

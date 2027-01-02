@@ -46,37 +46,30 @@ test('a map sends none of the store it writes into the mapping: the played map w
         }
     });
 
-test('a ring draw whose copied indices still lie in the program\'s memory sends a long copy once,'
-    + ' then names it by address; a short one goes with its record each time', async()=>{
-    /** @param {number} indices @param {number} frames */
-    const sent = async(indices, frames)=>(await glTraffic({ textures: 0, frames,
-        ringIndices: indices })).methods
-        .filter(method=>/^(glDrawElements|commands)$/.test(method.name))
-        .reduce((sum, method)=>sum + method.bytes, 0);
-    /** What each later frame's draw sent. @param {number} indices */
-    const later = async indices=>{
-        const [few, many] = [await sent(indices, 2), await sent(indices, 2 + FRAMES)];
-        assert.ok(few >= indices * 4, `the copy was sent: ${few} bytes`);
-        return (many - few) / FRAMES;
-    };
-    const long = await later(1024);
-    assert.ok(long < 256, `each later draw of 4096 bytes of indices sent ${long} bytes`);
-    const short = await later(300);
-    assert.ok(short >= 1200 && short < 1456, `and one of 1200 bytes ${short}`);
+test('a ring draw whose copied indices still lie in the program\'s memory hands a long copy once,'
+    + ' then is named by address; a short one goes by its record each time', async()=>{
+    /** How the draws of `frames` frames were marked.
+     * @param {number} indices @param {number} frames */
+    const marked = async(indices, frames)=>(await glTraffic({ textures: 0, frames,
+        ringIndices: indices })).named;
+    const few = await marked(1024, 2);
+    assert.ok(few.handed > 0, 'the copy was handed on');
+    assert.deepEqual(await marked(1024, 2 + FRAMES), { ...few, kept: few.kept + FRAMES });
+    assert.deepEqual(await marked(300, 2 + FRAMES), { kept: 0, handed: 0, written: 0 });
 });
 
-test('a client range no draw read for long goes on both sides at once: its next draw sends it',
+test('a client range no draw read for long goes on both sides at once: its next goes by its record',
     async()=>{
         /** What the last frame sent, after so many swaps without a draw. @param {number} swaps */
         const last = async swaps=>{
-            const { frameBytes, diagnostics } = await glTraffic({ textures: 0, frames: 4,
+            const { named, diagnostics } = await glTraffic({ textures: 0, frames: 4,
                 ringIndices: 1024, restSwaps: swaps });
-            return { sent: /** @type {number} */ (frameBytes.at(-1)),
+            return { named: named.kept,
                 kept: diagnostics.keptRanges };
         };
         const soon = await last(KEPT_FRAMES - 2);
         const late = await last(KEPT_FRAMES + 2);
-        assert.ok(late.sent - soon.sent > 4000, `${soon.sent} bytes, then ${late.sent}`);
+        assert.equal(late.named, soon.named - 1, 'it is no more named by its address alone');
         assert.equal(soon.kept.aged, 0);
         assert.equal(late.kept.aged, soon.kept.ranges);
         // A ring's indices are watched at one draw and kept from the next.
