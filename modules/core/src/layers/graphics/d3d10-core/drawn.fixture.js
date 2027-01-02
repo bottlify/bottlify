@@ -11,7 +11,19 @@
  * and how passes and groups are cut are the renderer's own and are not said.
  */
 
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+
+/** The bindings of the pass that streams vertices out, and the first of its buffers. */
+const STREAM_OUT = 9, FIRST_OUT = 5;
+/** The bindings of those over the counters alone. */
+const COUNTING = 3;
+/** The bytes a draw's counts lie in. */
+const COUNTS = 256;
+/** A module as far as one of its entries needs it, its lines as they may be broken.
+ * @param {string} code @param {string} [name]  none of a module of one entry */
+const entryOf = (code, name)=>code.split(/(?=@compute)/).filter((part, at)=>at === 0 || !name
+    || part.includes(`fn ${name}(`)).join('').replace(/\s+/g, ' ').trim();
 
 /** @param {string} text */
 const textHash = text=>createHash('sha256').update(text).digest('hex').slice(0, 12);
@@ -100,6 +112,8 @@ export function watchDraws(gpu, nameOf){
     /** What is to be said of each pass's textures once what comes before it is done.
      * @type {Map<any, (() => void)[]>} */
     const sampled = new Map();
+    /** The buffers only the GPU wrote last, by what they held before. @type {Map<any, string>} */
+    const made = new Map();
     /** Which encoder a pass is of: a submit runs its buffers in its own order. */
     const encoders = new Map();
     const createEncoder = gpu.device.createCommandEncoder;
@@ -137,6 +151,7 @@ export function watchDraws(gpu, nameOf){
             pending.push(gpu.calls[from]);
         }
         const encoderOf = (/** @type {any} */ call)=>call.encoder ?? encoders.get(call.pass);
+        pending.forEach(call=>call.op === 'writeBuffer' && made.delete(call.buffer));
         /** The buffers as the submit's copies leave them on the way. */
         const held = new Map();
         const bytesOf = (/** @type {any} */ buffer)=>{
@@ -147,7 +162,7 @@ export function watchDraws(gpu, nameOf){
         for (const { encoder } of buffers)
         {
             said.push(...readCalls(pending.filter(call=>encoderOf(call) === encoder), bytesOf,
-                viewed, sampled));
+                viewed, sampled, made));
         }
         pending = pending.filter(call=>encoderOf(call)
             && !buffers.some(({ encoder })=>encoder === encoderOf(call)));
@@ -160,9 +175,9 @@ export function watchDraws(gpu, nameOf){
 /**
  * @param {any[]} calls  an encoder's, in order
  * @param {(buffer: any) => Uint8Array} bytesOf @param {(view: any) => string} viewed
- * @param {Map<any, (() => void)[]>} sampled
+ * @param {Map<any, (() => void)[]>} sampled @param {Map<any, string>} made
  */
-function readCalls(calls, bytesOf, viewed, sampled){
+function readCalls(calls, bytesOf, viewed, sampled, made){
     /** @type {any[]} */
     const said = [];
     /** A colour attachment, by what it is a view of. @param {any} one */
@@ -188,8 +203,8 @@ function readCalls(calls, bytesOf, viewed, sampled){
     const bound = ({ group, resolved })=>Object.fromEntries(group.entries.map(
         (/** @type {any} */ { binding, resource })=>{
             const range = resolved.find((/** @type {any} */ one)=>one.binding === binding);
-            return [binding, range ? hash(bytesOf(range.buffer).subarray(range.offset,
-                range.offset + range.size)) : resource.kind === 'sampler'
+            return [binding, range ? made.get(range.buffer) ?? hash(bytesOf(range.buffer)
+                .subarray(range.offset, range.offset + range.size)) : resource.kind === 'sampler'
                 ? samplerOf(resource.descriptor) : viewed(resource)];
         }));
     /** The texels of what is bound, beside the names of it, as the pass begins. @param {any} one */
@@ -212,11 +227,98 @@ function readCalls(calls, bytesOf, viewed, sampled){
         streams: streams(vertices, instances, first), groups: now.pipeline.descriptor.layout
             .descriptor.bindGroupLayouts.map((/** @type {any} */ _, /** @type {number} */ at)=>
                 bound(now.groups[at])) }));
+    /** What the vertex shader's pass takes of each stream and of the indices, which it is given
+     * whole.
+     * @param {any} group @param {any[]} resolved @param {string} code */
+    const asTaken = (group, resolved, code)=>{
+        const given = (/** @type {number} */ at)=>{
+            const { buffer, offset } = resolved.find(({ binding })=>binding === at);
+            return { bytes: bytesOf(buffer), offset, made: made.has(buffer) };
+        };
+        const told = given(2);
+        const words = new DataView(told.bytes.buffer, told.bytes.byteOffset + told.offset);
+        const [count, points, wide, from, first, base, instance] = [0, 4, 8, 12, 16, 20, 24].map(
+            at=>words.getInt32(at, true));
+        const { bytes: indices } = given(0);
+        const vertices = Array.from({ length: points }, (_, at)=>{
+            const place = from + (first + at) * wide;
+            return wide === 0 ? first + at : base + (indices[place] ?? 0)
+                + (indices[place + 1] ?? 0) * 256;
+        });
+        group[0] = wide === 0 ? 'none' : hash(vertices.map(at=>at & 255));
+        const instances = Array.from({ length: count / points }, (_, at)=>instance + at);
+        for (const { binding } of resolved.filter(one=>one.binding > 2))
+        {
+            const stream = given(binding);
+            const at = 32 + (binding - 3) * 16;
+            const [start, stride] = [words.getUint32(at, true), words.getUint32(at + 4, true)];
+            const steps = new RegExp(`vsAt${binding - 3} = [^;]*startInstance`).test(code);
+            const rows = (steps ? instances : vertices).flatMap(row=>[...stream.bytes.subarray(
+                start + row * stride, start + row * stride + stride)]);
+            group[binding] = stream.made ? group[binding] : hash(rows);
+        }
+    };
+    /** Of the indices a strip may be cut by, those of the draw. @param {any} group
+     * @param {any[]} resolved */
+    const asCut = (group, resolved)=>{
+        const [indices, told] = [1, 5].map(at=>resolved.find(({ binding })=>binding === at));
+        const held = bytesOf(told.buffer);
+        const words = new DataView(held.buffer, held.byteOffset + told.offset);
+        const [points, wide, from, first] = [12, 16, 20, 24].map(at=>words.getInt32(at, true));
+        const start = from + first * wide;
+        group[1] = made.get(indices.buffer) ?? hash(bytesOf(indices.buffer).subarray(start,
+            start + points * wide));
+    };
+    /** Whether the pass that streams vertices out was told of a buffer in a slot.
+     * @param {any[]} resolved @param {number} slot */
+    const isBound = (resolved, slot)=>{
+        const { buffer, offset } = resolved.find(({ binding })=>binding === 4);
+        return bytesOf(buffer)[offset + slot * 16 + 12] === 1;
+    };
+    /** What a compute pass runs, over how much, and all it reads and writes. @param {any} call */
+    const passOf = ({ grid, pipeline, bound: groups })=>{
+        const { module, entryPoint } = pipeline.descriptor.compute;
+        const one = { dispatch: [...grid, 1, 1].slice(0, 3), targets: [],
+            code: textHash(entryOf(module.descriptor.code, entryPoint)),
+            groups: groups.map(bound) };
+        const { code } = module.descriptor;
+        code.includes('fn vertexPatches') && asTaken(one.groups[1], groups[1].resolved,
+            code);
+        code.includes('fn geometryMain') && asCut(one.groups[1], groups[1].resolved);
+        /** What is written is bound once, or a device refuses the pass. */
+        const written = new Set();
+        groups.forEach((/** @type {any} */ { group, resolved }, /** @type {number} */ at)=>{
+            const { entries } = group.descriptor.layout.descriptor;
+            for (const { buffer, binding } of entries)
+            {
+                const range = resolved.find((/** @type {any} */ of)=>of.binding === binding);
+                if (buffer?.type === 'storage')
+                {
+                    assert.ok(!written.has(range.buffer), `binding ${binding} is written twice`);
+                    written.add(range.buffer);
+                    // Of one vertices are streamed into, what it held; of the others nothing.
+                    const out = entries.length === STREAM_OUT && binding >= FIRST_OUT
+                        && isBound(resolved, binding - FIRST_OUT);
+                    const into = out ? one.groups[at][binding] : 'made';
+                    one.groups[at][binding] = into;
+                    // The pass that sets the counters is given a third buffer and leaves it be.
+                    (entries.length === COUNTING && binding === 2 && entryPoint !== 'drawAuto')
+                        || made.set(range.buffer, into);
+                }
+            }
+            group.entries.forEach((/** @type {any} */ { binding, resource })=>{
+                resource.texture && (one.groups[at][binding] += `:${resource.viewDescriptor?.aspect
+                    ?? 'all'}`);
+            });
+        });
+        return one;
+    };
     for (const call of calls)
     {
         switch (call.op)
         {
             case 'copyBufferToBuffer':
+                made.delete(call.destination);
                 bytesOf(call.destination).set(bytesOf(call.source).slice(call.sourceOffset,
                     call.sourceOffset + call.size), call.destinationOffset);
                 break;
@@ -246,14 +348,8 @@ function readCalls(calls, bytesOf, viewed, sampled){
                     stencil: depth.stencilClearValue });
                 break;
             }
-            // A depth texture's read back: the program it is read by, and how much of what.
             case 'dispatchWorkgroups':
-                said.push({ dispatch: [...call.grid, 1, 1].slice(0, 3), targets: [],
-                    code: textHash(call.pipeline.descriptor.compute.module.descriptor.code),
-                    groups: [Object.fromEntries(call.groups[0].entries.filter(
-                        (/** @type {any} */ { resource })=>resource.texture).map(
-                        (/** @type {any} */ { binding, resource })=>[binding,
-                            `${viewed(resource)}:${resource.viewDescriptor?.aspect}`]))] });
+                said.push(passOf(call));
                 break;
             case 'setPipeline':
                 now.pipeline = call.pipeline;
@@ -285,6 +381,11 @@ function readCalls(calls, bytesOf, viewed, sampled){
                     (_, at)=>first + at), instances, instance);
                 break;
             }
+            case 'drawIndirect':
+            case 'drawIndexedIndirect':
+                // Each draw's counts may lie apart: where of them its stream's do is said.
+                draw([call.op.length, call.offset % COUNTS], [], 0, 0);
+                break;
             case 'drawIndexed': {
                 const [count, instances = 1, first = 0, base = 0, instance = 0] = call.args;
                 const wide = now.indices.format === 'uint32';

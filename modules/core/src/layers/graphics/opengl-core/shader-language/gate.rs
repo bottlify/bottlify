@@ -244,7 +244,7 @@ fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core
             uniforms: &format!("{}u", wgsl::prefix(stage)),
             blocks: "glb",
             storage: Memory::Bound(STORAGE_BINDING),
-            group: 0,
+            apart: false,
             swizzle: &|_| None,
             geometry: (stage == Stage::Geometry)
                 .then_some(GeometryPass { fields: &fields, limited: has(Stage::TessEvaluation) }),

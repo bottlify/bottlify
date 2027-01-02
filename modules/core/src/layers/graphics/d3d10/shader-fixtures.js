@@ -16,6 +16,8 @@
  * produced, which is what keeps this from being a closed loop.
  *
  * Nothing in this file is reached by the product; it is a fixture.
+ *
+ * cold: tests alone.
  */
 
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE, parseDxbc } from './dxbc.js';
@@ -595,20 +597,20 @@ export const dclTessOutputPrimitive = output=>
 // with adjacency, 7 triangle with adjacency), output topology (1 point list, 3
 // line strip, 5 triangle strip), vertices it may emit, and its vertices.
 /** @param {number} primitive */
-const dclGsInputPrimitive = primitive=>
+export const dclGsInputPrimitive = primitive=>
     op(OPCODE.DCL_GS_INPUT_PRIMITIVE, [], { control: primitive });
 /** @param {number} topology */
-const dclGsOutputTopology = topology=>
+export const dclGsOutputTopology = topology=>
     op(OPCODE.DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY, [], { control: topology });
 /** @param {number} count */
-const dclMaxOutputVertexCount = count=>
+export const dclMaxOutputVertexCount = count=>
     op(OPCODE.DCL_MAX_OUTPUT_VERTEX_COUNT, [], { extra: [count] });
 /** A geometry shader's input: a register of one vertex of its primitive.
  *  @param {number} vertex @param {number} index @param {string} [components] */
-const vgs = (vertex, index, components)=>
+export const vgs = (vertex, index, components)=>
     register(OPERAND.INPUT, [vertex, index], components);
-const emit = ()=>op(OPCODE.EMIT, []);
-const cut = ()=>op(OPCODE.CUT, []);
+export const emit = ()=>op(OPCODE.EMIT, []);
+export const cut = ()=>op(OPCODE.CUT, []);
 /** @param {number} count */
 const dclHsForkPhaseInstanceCount = count=>
     op(OPCODE.DCL_HS_FORK_PHASE_INSTANCE_COUNT, [], { extra: [count] });
@@ -849,6 +851,18 @@ export function triangleGeometryShader(){
             ret(),
         ],
     });
+}
+
+/** The same of a position and a colour, as `colouredVertexShader` writes them. */
+export function colouredGeometryShader(){
+    const handed = [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+        { name: 'COLOR', register: 1 }];
+    return assemble({ kind: SHADER_KIND.GEOMETRY, inputs: handed, outputs: handed, instructions: [
+        dclGsInputPrimitive(3), dclGsOutputTopology(5), dclMaxOutputVertexCount(3),
+        dclInputSiv(vgs(3, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(3, 1)),
+        dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)),
+        ...[0, 1, 2].flatMap(at=>[mov(o(0), vgs(at, 0)), mov(o(1), vgs(at, 1)), emit()]),
+        cut(), ret()] });
 }
 
 /** @param {number[]} rgba */

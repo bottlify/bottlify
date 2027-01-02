@@ -885,14 +885,15 @@ unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, tak
     let mut source=s[ELEMENT];
     // Preserve native aligned lists. Legacy order, unaligned/byte indices and
     // CPU vertex inputs all need the actual index values during this call.
-    if source!=0 && s[instances::RESTART]==0 && !rings && expanded==0 && width!=1 && p[3]%width==0
+    let capturing = buffer::feedback_running(s);
+    if source!=0 && !capturing && s[instances::RESTART]==0 && !rings && expanded==0 && width!=1 && p[3]%width==0
         && (s[instances::IDS+1] as i32)>=0 && !(primitive==0 && raster::large(s)) && !client::enabled(s){
         s[instances::NATIVE]=s[instances::IDS+1];
         if source>=8192||reserve(s,0).is_none(){return false;}
         if width==2 {source|=SHORT_INDEX;}
         return draw(s,primitive,p[3]/width,count,source).is_some();
     }
-    if reserve(s,count+expanded).is_none(){return false;}
+    if reserve(s,count+expanded*(1+capturing as u32)).is_none(){return false;}
     let first=if source==0{
         let Some(at)=client_indices(s,p,mode,width) else{return false;};
         *taken=true;
@@ -963,6 +964,11 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
         return None;
     }
     if queries::skip(s) { return Some(()); }
+    let phase = buffer::feedback_phase(s);
+    if buffer::feedback_running(s) && glsl::running(s) && phase != buffer::Phase::Drawn {
+        glsl::capture(s, first, count, source != NON_INDEXED)?;
+    }
+    if phase == buffer::Phase::Captured { return Some(()); }
     queries::generated(s, primitive, count);
     if raster::discard(s) { return Some(()); }
     let clients=prepare(s);

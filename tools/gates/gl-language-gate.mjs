@@ -574,6 +574,39 @@ function listCases(){
             fragment: 'varying vec4 seen; void main() { gl_FragColor = seen; }' }];
 }
 
+/** What transform feedback keeps of a program's vertices, drawn from where it was kept.
+ * @returns {Case[]} */
+function capturedCases(){
+    const own = (/** @type {string} */ name, more = {})=>({ name: `captured of ${name}`, seed: 5,
+        captured: { names: ['gl_Position', 'tint'], stride: 28, mode: 4, count: 9, ...more },
+        vertex: `#version 330 compatibility
+            layout(location = 0) in vec2 place; layout(location = 3) in float age;
+            uniform vec4 moved; out vec3 tint;
+            flat out ivec2 whole;
+            void main() { gl_Position = vec4(place * (1.0 - float(gl_InstanceID) * 0.3), 0.0, 1.0)
+                + moved * 0.01;
+                whole = ivec2(gl_VertexID, 7);
+                tint = vec3(float(gl_VertexID & 7) / 7.0, float(gl_InstanceID) / 3.0,
+                    abs(place.x) + age * 0.5); }`,
+        fragment: '#version 330\nout vec4 c; void main() { c = vec4(1.0); }' });
+    return [own('triangles'), own('points', { mode: 0 }), own('lines', { mode: 1, count: 8 }),
+        own('a line loop', { mode: 2, count: 5 }), own('a line strip', { mode: 3, count: 5 }),
+        own('a strip', { mode: 5, count: 7 }), own('a fan', { mode: 6, count: 7 }),
+        own('a strip flat by its last', { mode: 5, count: 7, last: true }),
+        own('triangles flat by their last', { last: true }),
+        own('a strip by indices', { mode: 5, count: 4, indexed: true }),
+        own('instances', { times: 3, count: 6 }),
+        own('words skipped', { names: ['gl_Position', 'gl_SkipComponents2', 'tint'], stride: 36 }),
+        own('whole numbers beside them', { names: ['gl_Position', 'whole', 'tint'], stride: 36 }),
+        own('buffers apart', { apart: true, stride: 16 }),
+        own('more than there is room for', { room: 28 * 7 }),
+        own('what was captured', { again: true }),
+        { ...own('a texture and the scene'), vertex: `#version 130
+            in vec2 place; uniform sampler2D seen; out vec3 tint;
+            void main() { gl_Position = gl_ModelViewProjectionMatrix * vec4(place, 0.0, 1.0);
+                tint = texture(seen, place + 0.5).rgb; }` }];
+}
+
 /* c8 ignore start -- the page's. */
 function pageRunner(){
     /** @type {any} */ (globalThis).languageRun = async(/** @type {any[]} */ cases)=>{
@@ -626,7 +659,7 @@ async function main(){
             ...storeCases(), ...depthCases(), ...rowCases(), ...imageCases(),
             // Last: a case may read what the window holds, and the JavaScript draws none of these.
             ...writtenCases(), ...computeCases()],
-        lists: listCases(),
+        lists: listCases(), captured: capturedCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
