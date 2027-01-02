@@ -565,6 +565,11 @@ function callsOf(dice, world, update, store, both){
             return [];
         }
         const edge = family[0] === 'blocks' ? 4 : 1;
+        // Kept as texels, a block of a level smaller than one has no others to give (below).
+        if (edge > 1 && !world.blocks && from.sides[0] < Math.min(edge, to.sides[0]))
+        {
+            return [];
+        }
         const at = to.sides.map(side=>roll(Math.ceil(side / edge)) * edge);
         const [left, top] = from.sides.map(side=>roll(Math.ceil(side / edge)) * edge);
         const box = once(2) ? null : { left, top, front: 0, back: 1,
@@ -609,7 +614,9 @@ function callsOf(dice, world, update, store, both){
         const [count, first] = [roll(3), roll(3)];
         const buffers = [0, 1].slice(0, count).map(at=>world.outs[(first + at) % 3]);
         const offsets = buffers.map(()=>pick([0, 0, 16, 0xffffffff]));
-        return both(side=>side.streamTo(buffers, offsets));
+        // As the ring has it, and as the host tells it.
+        return once(2) ? record('SOSetTargets', count, ...buffers, ...offsets)
+            : both(side=>side.streamTo(buffers, offsets));
     };
     /** A texture written, drawn with and written again, while the frames before may yet stand. */
     const rewritten = async()=>{
@@ -799,6 +806,17 @@ test('a program draws alike on both, whatever it sets, writes and clears', async
             || !OF_BINDING.test(line)), `seed ${seed}: what is said`);
         own.forEach(line=>came.said.add(line.replace(/\d+|:.*/g, '')));
     }
+});
+
+test('blocks kept as texels: a copy out of a level smaller than a block says what it lacks', ()=>{
+    const side = inRust({ features: [], unclips: false });
+    side.texture(0, 'blocks', described(DXGI_FORMAT.BC1_UNORM, SAMPLED, { MipLevels: 5 }));
+    const lost = ()=>side.said.filter(line=>line.includes('smaller than one')).length;
+    side.copy(0, 3, [0, 0, 0], 0, 1, { left: 4, top: 4, front: 0, back: 1, right: 8, bottom: 8 });
+    side.copy(0, 4, [0, 0, 0], 0, 3, null);
+    assert.equal(lost(), 0, 'into a smaller level, all it has room for');
+    side.copy(0, 0, [4, 12, 0], 0, 3, null);
+    assert.equal(lost(), 1);
 });
 
 /**

@@ -315,6 +315,7 @@ const GS_SAMPLERS: u32 = 23;
 const RENDER_TARGETS: u32 = 24;
 const BLEND_STATE: u32 = 25;
 const DEPTH_STENCIL_STATE: u32 = 26;
+const STREAM_TARGETS: u32 = 27;
 const RASTERIZER_STATE: u32 = 29;
 const SET_VIEWPORTS: u32 = 30;
 const SET_SCISSORS: u32 = 31;
@@ -578,6 +579,15 @@ pub unsafe extern "C" fn walk(head: u32, context: u32, at: u32, end: u32) -> u32
         } else if call == DEPTH_STENCIL_STATE {
             one(DEPTH_STATE);
             set(context + STENCIL_REF, get(args + 1));
+        } else if call == STREAM_TARGETS {
+            let count = get(args);
+            let list = taken(head, count);
+            if past(0, count, STREAMED_SLOTS) {
+                say_past(head, call);
+            } else {
+                replace(head, context + STREAMED, STREAMED_SLOTS, count,
+                    |index| get(list + index));
+            }
         } else if call == RASTERIZER_STATE {
             bind_rasterizer(head, context, next(head));
         } else if call == SET_VIEWPORTS || call == FLOAT_VIEWPORTS {

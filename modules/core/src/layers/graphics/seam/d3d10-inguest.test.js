@@ -22,7 +22,7 @@ import { COMPILED as compiled } from './d3d10-inguest.calls.js';
 const COMPILED = compiled;
 import * as sources from './d3d10-inguest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
-import { FLAG_SLOW_PATH, HELD_GUEST, HELD_HOST, HELD_TRIES, SHADOW } from './block.js';
+import { AREAS10, FLAG_SLOW_PATH, HELD_GUEST, HELD_HOST, HELD_TRIES, SHADOW } from './block.js';
 import { ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS } from './d3d10.js';
 import { ID3D11DEVICECONTEXT_SLOTS } from './d3d11.js';
 import { parametersOf, partsOf } from '../../../system/signature.js';
@@ -45,6 +45,9 @@ const BLOCK = DATA + 0x100;
 const RING = BLOCK + 0x1800;
 const RING_BYTES = 0x400;
 const ARRAYS = RING + RING_BYTES;
+/** How many viewports a getter has room for, and where it puts them. */
+const ROOM = ARRAYS + 0x200;
+const TAKEN = ROOM + 0x10;
 /** What the host is left with: the call as it was made, and why it got there counted. */
 const HANDED = { host: ()=>0x0badf00d, counters: [ARRAYS + 0x200 + BUFFER10.WANTED,
     BLOCK + SHADOW.LEFT_HELD, BLOCK + SHADOW.LEFT_HOST, BLOCK + SHADOW.HELD_WAITED] };
@@ -72,8 +75,8 @@ test('a routine takes each address of its method\'s signature whole, past 4 GiB 
         assert.deepEqual(wrong, [], name);
         assert.equal(params[0], 'ptr', `${name}: the interface`);
     }
-    assert.deepEqual(shared.sort(), ['counted', 'letGo', 'mapStorage', 'one', 'publish',
-        'reserve', 'slots', 'take', 'tally', 'touch', 'unmapStorage', 'updateBuffer']);
+    assert.deepEqual(shared.sort(), ['getAreas', 'letGo', 'mapStorage', 'one', 'publish',
+        'reserve', 'setAreas', 'slots', 'take', 'tally', 'touch', 'unmapStorage', 'updateBuffer']);
 });
 
 test('the offsets and slots the guest code reads are the block\'s and the device\'s', async()=>{
@@ -106,7 +109,13 @@ test('the offsets and slots the guest code reads are the block\'s and the device
                 name);
         }
     }
-    assert.equal(checked, 31, 'every routine has its slot');
+    assert.equal(checked, 32, 'every routine has its slot');
+    for (const [name, value] of Object.entries({ AREAS_SETS: AREAS10.SETS,
+        AREAS_KEPT: AREAS10.KEPT, AREAS_COUNT: AREAS10.COUNT, AREAS: AREAS10.AREAS,
+        AREAS_WHOLE: AREAS10.WHOLE, AREAS_FLOATS: AREAS10.FLOATS, MOST: AREAS10.MOST }))
+    {
+        assert.equal(literal(name), value, name);
+    }
     assert.equal(literal('BUFFER_UNMAP'), D3D10_COMMANDS.commandSlot('Buffer.Unmap'));
     for (const [name, offset] of Object.entries({ B_FLAGS: BUFFER10.FLAGS,
         B_DEVICE: BUFFER10.DEVICE, B_CURRENT: BUFFER10.CURRENT, B_LENGTH: BUFFER10.LENGTH,
@@ -142,7 +151,11 @@ const SHAPES = /** @type {Record<string, (next: () => number) => number[]>} */ (
     OMSetRenderTargets: next=>[next() % 10, array(next), next()],
     OMSetBlendState: next=>[next(), array(next), next()],
     OMSetDepthStencilState: next=>[next(), next() % 256],
+    SOSetTargets: next=>[next() % 6, array(next), next() % 10 === 0 ? 0 : ARRAYS + 0x80],
     RSSetViewports: next=>[count(next), array(next)],
+    ContextRSSetViewports: next=>[count(next), array(next)],
+    RSGetViewports: next=>[ROOM, next() % 4 === 0 ? 0 : TAKEN],
+    ContextRSGetViewports: next=>[ROOM, next() % 4 === 0 ? 0 : TAKEN],
     RSSetScissorRects: next=>[count(next), array(next)],
     Draw: next=>[next() % 4096, next() % 4096],
     DrawIndexed: next=>[next() % 4096, next() % 4096, next()],
@@ -182,7 +195,7 @@ for (const [pointer, judged] of WIDTHS)
                 `${name} is compiled`);
             for (let round = 0; round < 150; round++)
             {
-                const bytes = new Uint8Array(ARRAYS + 0x200 - DATA);
+                const bytes = new Uint8Array(TAKEN + AREAS10.MOST * 24 - DATA);
                 const view = new DataView(bytes.buffer);
                 view.setUint32(SELF - DATA + pointer, next() % 12 === 0 ? 0 : BLOCK, true);
                 const at = BLOCK - DATA;
@@ -195,6 +208,15 @@ for (const [pointer, judged] of WIDTHS)
                 for (let word = 0; word < 0x200 / 4; word++)
                 {
                     view.setUint32(ARRAYS - DATA + word * 4, next(), true);
+                }
+                view.setUint32(ROOM - DATA, [0, 1, 2, 3, 15, 16, 17, 0xffffffff][next() % 8], true);
+                // Kept of this version's, of the other's, and nothing kept.
+                view.setUint32(at + AREAS10.SETS, next(), true);
+                view.setUint32(at + AREAS10.KEPT, [0, 5, 6, 9, 0xfffffffe][next() % 5], true);
+                view.setUint32(at + AREAS10.COUNT, [0, 1, 2, 16][next() % 4], true);
+                for (let word = 0; word < AREAS10.MOST * 6; word++)
+                {
+                    view.setUint32(at + AREAS10.AREAS + word * 4, next(), true);
                 }
                 judged(name, { stack: [SELF, ...argsOf(next)], memory: [[DATA, bytes]] }, HANDED);
             }

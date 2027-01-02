@@ -380,6 +380,10 @@ impl Device {
         let (kept, one, other) = (source.kept, source.own_size(&copied.from),
             image.own_size(&copied.to));
         let size = [one[0].min(other[0]), one[1].min(other[1]), one[2]];
+        if one[0] < other[0] || one[1] < other[1] {
+            self.said.lose("a block copied out of a level smaller than one: kept as texels, it has \
+                those of the level alone");
+        }
         for serial in [source.serial, image.serial] {
             self.frame.settle(serial, &mut self.said);
         }

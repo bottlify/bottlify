@@ -448,9 +448,10 @@ flowchart TB
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
-  the viewports, scissors and targets, the four draws and the two clears go into the device's
-  ring, and the host makes them on its way into any method of its own (`d3d10-ring.js`,
-  `d3d10/commands.js`). What a resource maps lives in the program's memory: a map is the
+  the viewports, scissors and targets, the buffers streamed into, the four draws and the two clears
+  go into the device's ring, and the host makes them on its way into any method of its own
+  (`d3d10-ring.js`, `d3d10/commands.js`). The viewports are read back there too: their setter keeps
+  them in the device's block (`AREAS10`), and the host answers where it may have set others. What a resource maps lives in the program's memory: a map is the
   address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
   is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the

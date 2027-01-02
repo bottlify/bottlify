@@ -21,7 +21,7 @@
 import { commandWord, walkWords, wordBase } from '../d3d8/commands.js';
 import { SpanWords } from '../internal/span-words.js';
 import { createCommandReader, deviceLock, placeCommandRing } from './shadow.js';
-import { COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
+import { AREAS10, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
 const PAGE = 4096;
@@ -99,6 +99,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.ringBytes]
  * @returns {{ address: () => number, slow: (raised: boolean) => void, sync: () => number,
+ *     forgetAreas: () => void,
  *     taken: () => number, counters: () => RingCounters,
  *     attachBuffer: (buffer: any, mapped: boolean) => number,
  *     hostMap: (buffer: any, type: number) => void,
@@ -315,6 +316,14 @@ export function createDeviceRing(deps){
          */
         slow(raised){
             write(block + SHADOW.FLAGS, raised ? FLAG_SLOW_PATH : 0);
+        },
+        /** The host is about to make a call that may set other viewports than the block keeps.
+         * Before it and after `sync`: what a routine sets from here on is set after the call. */
+        forgetAreas(){
+            if (!closed)
+            {
+                write(block + AREAS10.KEPT, 0);
+            }
         },
         /**
          * A buffer's block, made before the buffer is published: for one

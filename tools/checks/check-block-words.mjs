@@ -25,7 +25,7 @@ import * as BLOCK from '../../modules/core/src/layers/graphics/seam/block.js';
 import { PROOF_BYTES } from '../../modules/core/src/layers/graphics/opengl/proofs.js';
 
 const GRAPHICS = fileURLToPath(new URL('../../modules/core/src/layers/graphics/', import.meta.url));
-const { BOUND, GL_BOUND, GL_POINTERS, GL_UNITS, GL_UNIT_WORDS, SHADOW } = BLOCK;
+const { AREAS10, BOUND, GL_BOUND, GL_POINTERS, GL_UNITS, GL_UNIT_WORDS, SHADOW } = BLOCK;
 const WORD = 4;
 
 /** @typedef {{ name: string, at: number, bytes: number }} Place */
@@ -34,6 +34,9 @@ const WORD = 4;
 
 /** What every block has, whatever draws with it. */
 export const COMMON = ['FLAGS', 'COMMANDS', 'COMMAND_BYTES', 'COMMAND_HEAD', 'DRAWS_PENDING'];
+
+/** What Direct3D 10's block has of Direct3D's: its ring, the lock, and whose turn it was. */
+const OF_TEN = [...COMMON, 'HELD', 'HELD_WAITED', 'LEFT_HELD', 'LEFT_HOST', 'READER'];
 
 /** @type {Lengths} */
 const DIRECT3D = {
@@ -94,6 +97,13 @@ const words = (names, but = {})=>({ ...Object.fromEntries(Object.keys(names)
 /** Every block's places by what it belongs to. @type {Record<string, () => Place[]>} */
 export const LAYOUTS = {
     Direct3D: ()=>placesOf('SHADOW', SHADOW, DIRECT3D),
+    // Direct3D 10 and 11 keep no states there: what they have of it, and their viewports.
+    'Direct3D 10': ()=>[
+        ...placesOf('SHADOW', Object.fromEntries(OF_TEN.map(name=>[name, /** @type {any} */ (
+            SHADOW)[name]])), Object.fromEntries(OF_TEN.map(name=>[name, DIRECT3D[name]]))),
+        ...placesOf('AREAS10', AREAS10, words(AREAS10, { AREAS: AREAS10.MOST * 6 * WORD,
+            WHOLE: null, FLOATS: null, MOST: null })),
+    ],
     OpenGL: ()=>[
         ...placesOf('SHADOW', Object.fromEntries(COMMON.map(name=>[name, /** @type {any} */ (
             SHADOW)[name]])), words(Object.fromEntries(COMMON.map(name=>[name, 0])))),

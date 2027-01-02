@@ -90,7 +90,7 @@ const scissorsOf = structures(()=>({ left: 0, top: 0, right: 0, bottom: 0 }), (o
     one.bottom = c.ints[k * 4 + 3];
 });
 
-/** The strides and the offsets of `IASetVertexBuffers`, by how many. */
+/** The strides of `IASetVertexBuffers` and its offsets or `SOSetTargets`'s, by how many. */
 const STRIDES = /** @type {Uint32Array[]} */ ([]);
 const OFFSETS = /** @type {Uint32Array[]} */ ([]);
 /** @param {Uint32Array[]} lists @param {Uint32Array} words @param {number} from @param {number} count */
@@ -155,6 +155,11 @@ const TABLE = {
     } },
     OMSetDepthStencilState: { args: 2, objects: [0], make: (d, c)=>{
         d.OMSetDepthStencilState(c.object(), c.arg(1));
+    } },
+    // How many, the buffers, then where each is written on from.
+    SOSetTargets: { args: 1, copiedObjects: arg=>arg(0), make: (d, c)=>{
+        const count = c.arg(0);
+        d.SOSetTargets(objectsOf(c, count), wordsFrom(OFFSETS, c.words, count, count));
     } },
     RSSetViewports: { args: 1, make: (d, c)=>{
         d.RSSetViewports(viewportsOf(c));
