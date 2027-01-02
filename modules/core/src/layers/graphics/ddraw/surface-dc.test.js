@@ -18,7 +18,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDirectDraw } from './objects.js';
+import { createDirectDraw } from './table.fixture.js';
 import { painted } from '../../win32/gdi32/fixtures.test.js';
 
 const DD_OK = 0;

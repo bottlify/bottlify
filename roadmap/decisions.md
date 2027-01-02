@@ -3949,3 +3949,10 @@ stays in the tree, where the gates compare the two and `graphics.rust: false` st
 with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL and Direct3D 10 and 11 alone),
 `driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
 *2027-01-02.*
+
+**A390. DirectDraw's objects and blits are the crate's alone.** Surfaces, palettes, clippers and every
+pixel of Blt and BltFast are in Rust (`d3d-device-rust`, `dd_*`), with no JavaScript kept in any package to
+fall back on: it is the gates' reference. 16,384 objects of a process and 16 locks of a surface at once are
+the most, and a program past them is refused as for want of memory, said as a loss: no program has met
+either. Where the two part, in the JavaScript's mistakes, is in `directdraw-rust.md`.
+*2027-01-02.*

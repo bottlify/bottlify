@@ -31,7 +31,7 @@ import { D3D7_COMMANDS } from '../d3d7/commands.js';
 import { createDirect3D7 } from '../d3d7/device.js';
 import { createLegacyDirect3D, createTextureHandles } from '../d3d7/legacy.js';
 import { DEVICE_IDS } from '../d3d7/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import {
     DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_TEXTURE, DDSCL_NORMAL, DDSD_CAPS,
     DDSD_HEIGHT, DDSD_WIDTH,

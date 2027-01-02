@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadTexture } from './load.js';
 import { D3D_OK, DDERR_INVALIDPARAMS } from './constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import {
     DDCKEY_SRCBLT, DDERR_NOCOLORKEY, DDERR_NOPALETTEATTACHED, DDPCAPS_8BIT, DDPCAPS_ALLOW256,
     DDPF_PALETTEINDEXED8, DDPF_RGB, DDSCAPS_COMPLEX, DDSCAPS_MIPMAP, DDSCAPS_SYSTEMMEMORY,

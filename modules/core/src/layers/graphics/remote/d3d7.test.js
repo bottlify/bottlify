@@ -15,7 +15,7 @@ import { createHere } from '../d3d9-core/live/twin.fixture.mjs';
 import { D3D7_COMMANDS } from '../d3d7/commands.js';
 import { D3DRENDERSTATE, D3D_OK, DEVICE_IDS } from '../d3d7/constants.js';
 import { D3DCLEAR, D3DPT, D3DTA, D3DTOP, D3DTSS } from '../d3d8/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw, tradePixels } from '../ddraw/table.fixture.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_COMPLEX, DDSCAPS_MIPMAP,
     DDSCAPS_OFFSCREENPLAIN, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, DDSCAPS_ZBUFFER, DDSCL_NORMAL,
@@ -427,9 +427,7 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         if (frame === 1)
         {
             // As a flip does: the two surfaces trade the addresses of their pixels.
-            const front = spare.buffer;
-            spare.setBuffer(target.buffer);
-            target.setBuffer(front);
+            tradePixels(spare, target);
         }
     }
     ok(device.SetTexture(0, null));

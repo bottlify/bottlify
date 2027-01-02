@@ -74,7 +74,7 @@ import {
     DD_OK,
     E_NOINTERFACE,
 } from './constants.js';
-import { createDirectDraw } from './objects.js';
+import { createDirectDraw } from './table.fixture.js';
 
 const HWND = 0x00010044;
 
@@ -536,7 +536,7 @@ test('a held device context blocks a lock, but a held lock does not block GetDC'
  * taken on its surfaces was made from.
  */
 function indexedWithDcs(){
-    /** @type {import('./objects.js').DcAttributes[]} */
+    /** @type {import('./surface.js').DcAttributes[]} */
     const made = [];
     const ddraw = createDirectDraw({
         version: 7,

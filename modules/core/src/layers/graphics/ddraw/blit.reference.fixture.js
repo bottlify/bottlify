@@ -584,7 +584,7 @@ function depthFill(memory, dest, rect, value, clipList, rooms){
 }
 
 /** Where a decoded DXTn destination lives: past every guest address. */
-const DECODED_AT = 2 ** 32;
+const DECODED_AT = 2 ** 50;
 
 /**
  * A blit into DXTn blocks: the destination decoded, the blit made into the

@@ -12,7 +12,7 @@ import { gpuLimitsOf } from '../../modules/core/src/layers/graphics/webgpu/featu
 import { D3D7_COMMANDS } from '../../modules/core/src/layers/graphics/d3d7/commands.js';
 import { createDirect3D7 } from '../../modules/core/src/layers/graphics/d3d7/device.js';
 import { DEVICE_IDS } from '../../modules/core/src/layers/graphics/d3d7/constants.js';
-import { createDirectDraw } from '../../modules/core/src/layers/graphics/ddraw/objects.js';
+import { createDirectDraw } from '../../modules/core/src/layers/graphics/ddraw/objects.reference.fixture.js';
 import { DDSD_CAPS, DDSD_WIDTH, DDSD_HEIGHT, DDSCAPS_3DDEVICE, DDSCL_NORMAL,
     DDSCAPS_TEXTURE, DDSD_PIXELFORMAT, DDCKEY_SRCBLT, DDPF_RGB, DDPF_ALPHAPIXELS,
     DDSCAPS_OFFSCREENPLAIN } from '../../modules/core/src/layers/graphics/ddraw/constants.js';

@@ -23,7 +23,7 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DFMT, D3DPOOL } from '../d3d9/constants.js';
 import { DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_TEXTURE, DDSCL_NORMAL,
     DDSD_CAPS, DDSD_HEIGHT, DDSD_PIXELFORMAT, DDSD_WIDTH } from '../ddraw/constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/objects.reference.fixture.js';
 import { world } from './memory.fixture.js';
 import { TABLE_WORDS, bitsOf, floatsOf, namesIn, picksOf } from './play.fixture.js';
 

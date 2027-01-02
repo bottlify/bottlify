@@ -10325,7 +10325,7 @@ mod direct_draw {
         NEED_BYTES, OK, OUT_OF_MEMORY as FULL, PALETTED7, UNSUPPORTED, WRONG_LAYOUT};
     use core::ptr::{copy, copy_nonoverlapping, read_unaligned, write_unaligned};
 
-    const MAGIC: u32 = 0x4444_0003;
+    const MAGIC: u32 = 0x4444_0004;
     const PINS: u32 = 8; // Surface count groups start at one.
     const MAX_ID: u32 = super::OBJECT_BIT - 1;
     const COUNT: u32 = 1;
@@ -10339,18 +10339,29 @@ mod direct_draw {
     /// Where each piece of the table lies, by word, and the device joined to it (`join7`).
     const PIECES: u32 = 12;
     const FOOT: u32 = PIECES + LIMIT / PIECE;
-    const HEADER: u32 = FOOT + 1;
-    const ROW: u32 = 532;
-    const LIMIT: u32 = 4096;
-    /// Rows come by so many, and after them two words of each for the device joined: a row never
-    /// moves, as others name it by its place.
+    /// Whether surfaces lie by the program's own addresses, which the crate does not follow: who
+    /// calls says where the pixels are (`dd_place`), and gives each its memory and takes it back.
+    const APART: u32 = FOOT + 1;
+    /// Objects gone that the caller has not heard of (`dd_left`), by word, in the order they went.
+    const LEFT_FIRST: u32 = APART + 1;
+    const LEFT_LAST: u32 = APART + 2;
+    const HEADER: u32 = APART + 3;
+    const ROW: u32 = 537;
+    const LIMIT: u32 = 16384;
+    /// A table joined to a device has no more: the device marks its rows by bits (`dd_queued`).
+    const JOINED: u32 = super::OBJECTS;
+    /// Rows come by so many, and after them three words of each that outlive what it holds: two for
+    /// the device joined, and how often it was taken. A row never moves, as others name it by its
+    /// place.
     const PIECE: u32 = 64;
-    const PIECE_WORDS: u32 = PIECE * (ROW + 2);
+    const PIECE_WORDS: u32 = PIECE * (ROW + 3);
     const KIND: u32 = 1;
     const ROOT: u32 = 1;
     const SURFACE: u32 = 2;
     const PALETTE: u32 = 3;
     const CLIP: u32 = 4;
+    const LEFT: u32 = 5; // gone, and kept until the caller has heard
+    const MORE: u32 = 6; // rectangles of a clip list past the clipper's own row
     const REFS: u32 = 2;
     const OWNER: u32 = 3;
     const VERSION: u32 = 4;
@@ -10375,6 +10386,7 @@ mod direct_draw {
     const WINDOW: u32 = 9;
     const WINDOW_SET: u32 = 10;
     const WINDOW_AREA: u32 = 11;
+    const IN_ROW: u32 = 128; // rectangles a row holds, the next row in its word ABOVE
 
     const CAPS2: u32 = 16;
     const PF: u32 = 17;
@@ -10421,7 +10433,13 @@ mod direct_draw {
     const GAMMA_SET: u32 = 145;
     const GAMMA: u32 = 146;
     const PAST: u32 = GAMMA + 384;
-    const _: () = assert!(PAST + 2 == ROW);
+    const PLACE: u32 = PAST + 2; // where the pixels lie, by the memory's own address
+    const ABOVE: u32 = PLACE + 2; // the level it is the next smaller of
+    const AFTER: u32 = ABOVE + 1; // the next of those gone
+    const ORDER: u32 = AFTER + 1; // which creation made it, as they are counted
+    const _: () = assert!(ORDER + 1 == ROW);
+    /// No rows for what is asked: one more piece is wanted (`dd_grow`).
+    const NEED_ROWS: u32 = NEED_BYTES;
 
     const BACK: u32 = 4;
     const COMPLEX: u32 = 8;
@@ -10464,7 +10482,7 @@ mod direct_draw {
             return BAD;
         }
         let have = get(h + COUNT);
-        if have == LIMIT { return FULL; }
+        if have == if get(h + FOOT) == 0 { LIMIT } else { JOINED } { return FULL; }
         clear(at, PIECE_WORDS);
         put(h + PIECES + have / PIECE, at);
         put(h + COUNT, have + PIECE);
@@ -10476,7 +10494,9 @@ mod direct_draw {
         h: u32, bytes: u32, count: u32, width: u32, hl: u32, hh: u32, gl: u32, gh: u32,
         sl: u32, sh: u32,
     ) -> u32 {
-        if bytes == 0 || bytes != dd_bytes(count) || !fits(h, bytes / 4)
+        let (apart, width) = (width >> 8, width & 255);
+        if bytes == 0 || bytes != dd_bytes(count) || !fits(h, bytes / 4) || apart > 1
+            || (apart != 0 && sl | sh != 0)
             || !valid_guest(h, bytes, width, address(hl, hh), address(gl, gh), address(sl, sh)) {
             return WRONG_LAYOUT;
         }
@@ -10492,6 +10512,7 @@ mod direct_draw {
         put(h + RANGE, sl);
         put(h + RANGE + 1, sh);
         put(h + SIZE, bytes);
+        put(h + APART, apart);
         OK
     }
 
@@ -10527,20 +10548,26 @@ mod direct_draw {
         let i = id % LIMIT;
         if id == 0 || i >= get(h + USED) { return 0; }
         let p = row(h, i);
-        if get(p) == id && (kind == 0 || get(p + KIND) == kind) { p } else { 0 }
+        if get(p) == id && (get(p + KIND) == kind || (kind == 0 && get(p + KIND) != LEFT)) { p }
+        else { 0 }
     }
 
     unsafe fn number(p: u32) -> u32 { if p == 0 { 0 } else { get(p) } }
 
     unsafe fn room(h: u32, n: u32) -> bool {
-        let max = if get(footer(h)) == 0 { u32::MAX } else { MAX_ID };
-        if n > get(h + COUNT) || get(h + SERIAL) > max / LIMIT - n { return false; }
+        if n > get(h + COUNT) { return false; }
         let mut free = get(h + COUNT) - get(h + USED);
         for i in 0..get(h + USED) {
             free += (get(row(h, i)) == 0
                 && !super::dd_queued(get(footer(h)), i)) as u32;
         }
         free >= n
+    }
+
+    /// What is said where `room` is not: whether more of the table would be.
+    unsafe fn short(h: u32, n: u32) -> u32 {
+        let most = if get(h + FOOT) == 0 { LIMIT } else { JOINED };
+        if get(h + COUNT) < most && n <= most { NEED_ROWS } else { FULL }
     }
 
     unsafe fn make(h: u32, kind: u32, owner: u32, v: u32) -> u32 {
@@ -10550,9 +10577,13 @@ mod direct_draw {
         let p = row(h, i);
         clear(p, ROW);
         clear(extra_at(h, i), 2);
-        put(h + SERIAL, get(h + SERIAL) + 1);
+        put(h + SERIAL, get(h + SERIAL).wrapping_add(1));
+        put(p + ORDER, get(h + SERIAL));
         put(h + USED, get(h + USED).max(i + 1));
-        put(p, get(h + SERIAL) * LIMIT + i);
+        // The row's own count of its uses, before its place: a number comes again after 131,071.
+        let uses = get(h + PIECES + i / PIECE) + PIECE * (ROW + 2) + i % PIECE;
+        put(uses, get(uses) % (MAX_ID / LIMIT) + 1);
+        put(p, get(uses) * LIMIT + i);
         put(p + KIND, kind);
         put(p + OWNER, owner);
         put(p + VERSION, v);
@@ -10572,6 +10603,10 @@ mod direct_draw {
     // Only two program-owned pixel allocations may overlap. Control structures, scratch
     // and granted runtime buffers must stay outside every live surface.
     unsafe fn span(h: u32, at: u64, ready: u32, size: u32, user: bool) -> u32 {
+        if get(h + APART) != 0 {
+            return if at == 0 || at + size as u64 > memory_bytes() { BAD }
+                else if ready < size { NEED_BYTES | size } else { OK };
+        }
         if !outside(h, at, size) { return BAD; }
         for i in 0..get(h + USED) {
             let p = row(h, i);
@@ -10583,6 +10618,7 @@ mod direct_draw {
 
     unsafe fn guest(h: u32, at: u64, size: u32) -> u64 {
         let len = pair(h + RANGE);
+        if get(h + APART) != 0 { return at; }
         let value = if len == 0 { at } else {
             let Some(off) = at.checked_sub(pair(h + HOST)) else { return 0 };
             if off >= len || len - off < size as u64 { return 0; }
@@ -10625,9 +10661,10 @@ mod direct_draw {
         let rows = if b == 0 { height } else { height.div_ceil(4) };
         dimensions(w, height) && bits <= 32 && b != 1 && get(p + USER) <= 1
             && pitch_allowed(get(p + OWNER), stride)
-            && pitch >= line(w, bits, b) && size <= MAX_SPAN
-            && (b == 0 || get(p + PITCH) == line(w, bits, b))
-            && pitch as u64 * rows as u64 <= size as u64 && outside(h, pair(p + BASE), size)
+            && size <= MAX_SPAN && (get(h + APART) != 0 || (pitch >= line(w, bits, b)
+                && (b == 0 || get(p + PITCH) == line(w, bits, b))))
+            && pitch as u64 * rows as u64 <= size as u64
+            && (get(h + APART) != 0 || outside(h, pair(p + BASE), size))
             && pair(p + BASE) + size as u64 == pair(p + PAST)
     }
 
@@ -11197,7 +11234,7 @@ mod direct_draw {
         if !super::local_device(d) || !valid(h) { return WRONG_LAYOUT; }
         let root = super::objects(d);
         if get(root + super::DRAW_LINK) != 0 || get(footer(h)) != 0
-            || get(h + SERIAL) > MAX_ID / LIMIT || !same_mapping(d, h)
+            || get(h + COUNT) > JOINED || !same_mapping(d, h)
             || !device_free(d, h as u64 * 4, get(h + SIZE)) { return BAD; }
         for i in 0..get(h + USED) {
             let p = row(h, i);
@@ -11223,12 +11260,11 @@ mod direct_draw {
         if count == 0 || count % PIECE != 0 || count > LIMIT || !fits(h, size / 4)
             || (0..count / PIECE).any(|i| !fits(row(h, i * PIECE), PIECE_WORDS))
             || get(h + USED) > count
-            || get(h + SERIAL) > u32::MAX / LIMIT
             || !valid_guest(h, size, get(h + WIDTH), pair(h + HOST), pair(h + GUEST),
                 pair(h + RANGE)) { return false; }
         let d = get(footer(h));
         if d != 0 && (!super::local_device(d) || get(super::objects(d) + super::DRAW_LINK) != h
-            || get(h + SERIAL) > MAX_ID / LIMIT || !same_mapping(d, h)
+            || get(h + COUNT) > JOINED || !same_mapping(d, h)
             || !device_free(d, h as u64 * 4, size)) {
             return false;
         }
@@ -11241,7 +11277,8 @@ mod direct_draw {
                 if get(p) != 0 { return false; }
                 continue;
             }
-            if get(p) < LIMIT || get(p) % LIMIT != i || get(p) / LIMIT > get(h + SERIAL)
+            if kind == LEFT || kind == MORE { continue; }
+            if get(p) < LIMIT || get(p) % LIMIT != i || get(p) / LIMIT > MAX_ID / LIMIT
                 || (kind != ROOT && get(p + REFS) == 0) || get(p + REFS) > 0x7fff_ffff
                 || !version(get(p + VERSION)) { return false; }
             if kind == SURFACE || kind == ROOT {
@@ -11266,7 +11303,7 @@ mod direct_draw {
                 continue;
             }
             if kind == CLIP {
-                if get(p + RECT_COUNT) > 128 || get(p + LISTED) > 1 || get(p + CHANGED) > 1
+                if get(p + LISTED) > 1 || get(p + CHANGED) > 1
                     || get(p + WINDOW_SET) > 1
                     || (get(p + LISTED) == 0 && get(p + RECT_COUNT) != 0) { return false; }
                 continue;
@@ -11290,7 +11327,7 @@ mod direct_draw {
                 if !link(h, q, SURFACE) || q == p || get(q + OWNER) != get(p + OWNER)
                     || (field == NEXT && get(q + PREV) != p)
                     || (field == PREV && get(q + NEXT) != p)
-                    || (field <= SIBLING && (get(q) <= get(p) || get(q + IMPLICIT) != 1)) {
+                    || (field <= SIBLING && (get(q + ORDER) <= get(p + ORDER) || get(q + IMPLICIT) != 1)) {
                     return false;
                 }
             }
@@ -11360,7 +11397,7 @@ mod direct_draw {
             if id != 0 || !version(a) || !dimensions(b, c) || d > 3 { return BAD; }
             let hr = span(h, out, ready, 4, false);
             if hr != OK { return hr; }
-            if !room(h, 1) { return FULL; }
+            if !room(h, 1) { return short(h, 1); }
             let root = make(h, ROOT, 0, a);
             put(root + W, b);
             put(root + H, c);
@@ -11398,7 +11435,7 @@ mod direct_draw {
             4 => {
                 if a > 1 { return BAD; }
                 put(r + INACTIVE, a);
-                lose = inactive(r);
+                lose = b == 0 && inactive(r);
             }
             5 => {
                 if inactive(r) { return WRONG_MODE; }
@@ -11407,6 +11444,8 @@ mod direct_draw {
             6 | 7 => {
                 let hr = span(h, out, ready, if op == 6 { 32 } else { 4 }, false);
                 if hr != OK { return hr; }
+                let after = if op == 7 { find(h, a, SURFACE) } else { 0 };
+                let order = if after == 0 { 0 } else { get(after + ORDER) };
                 let mut count = 0;
                 let mut primary = 0;
                 let mut bytes = 0u64;
@@ -11415,20 +11454,22 @@ mod direct_draw {
                     let p = row(h, i);
                     if get(p + KIND) != SURFACE || get(p + OWNER) != r { continue; }
                     count += 1;
-                    if get(p + CAPS) & PRIMARY != 0 && (primary == 0 || get(p) < primary) {
-                        primary = get(p);
+                    if get(p + CAPS) & PRIMARY != 0 && (primary == 0 || get(p + ORDER) < get(primary + ORDER)) {
+                        primary = p;
                     }
                     if get(p + CAPS) & VIDEO != 0 {
                         bytes += (get(p + PITCH) as i32).unsigned_abs() as u64 * get(p + H) as u64;
                     }
-                    if get(p) > a && (found == 0 || get(p) < found) { found = get(p); }
+                    if get(p + ORDER) > order && (found == 0 || get(p + ORDER) < get(found + ORDER)) {
+                        found = p;
+                    }
                 }
                 if op == 7 {
                     if found == 0 { return DD + 255; }
-                    output(out, 0, found);
+                    output(out, 0, get(found));
                 } else {
                     output(out, 0, count);
-                    output(out, 1, primary);
+                    output(out, 1, number(primary));
                     pointer(out + 8, bytes, 8);
                     output(out, 4, get(r + W));
                     output(out, 5, get(r + H));
@@ -11518,12 +11559,20 @@ mod direct_draw {
         put(p + PAST + 1, (past >> 32) as u32);
         put(p + LENGTH, length);
         put(p + USER, user);
+        place(p, base);
     }
 
-    unsafe fn origin(p: u32) -> u64 {
+    unsafe fn place(p: u32, at: u64) {
+        put(p + PLACE, at as u32);
+        put(p + PLACE + 1, (at >> 32) as u32);
+    }
+
+    unsafe fn origin(p: u32) -> u64 { pair(p + BASE) + first_row(p) }
+
+    /// Where the first row is from the lowest byte: at the other end where the pitch is negative.
+    unsafe fn first_row(p: u32) -> u64 {
         let pitch = get(p + PITCH) as i32;
-        pair(p + BASE) + if pitch < 0 { (get(p + H) - 1) as u64 * pitch.unsigned_abs() as u64 }
-            else { 0 }
+        if pitch < 0 { (get(p + H) - 1) as u64 * pitch.unsigned_abs() as u64 } else { 0 }
     }
 
     unsafe fn key(p: u32, which: u32, remove: bool, low: u32, high: u32) -> u32 {
@@ -11635,8 +11684,10 @@ mod direct_draw {
         let faces = (c2 & FACES).count_ones().max(1);
         let chain = levels.max(1);
         let tops = faces * chain;
-        if backs > LIMIT || !room(h, tops + backs) || owner_full(root, v) { return FULL; }
+        if backs > LIMIT || owner_full(root, v) { return FULL; }
+        if !room(h, tops + backs) { return short(h, tops + backs); }
         let align = if width == 8 && c & SYSTEM != 0 { 3 } else { 7 };
+        let apart = get(h + APART) != 0;
         let mut front = 0;
         let mut previous = 0;
         let mut face_tail = 0;
@@ -11657,7 +11708,9 @@ mod direct_draw {
                 let len = (stride as i32).unsigned_abs() as u64 * rows as u64;
                 if pass != 0 {
                     let p = make(h, SURFACE, root, v);
-                    assign(p, base + total, len as u32, provided as u32);
+                    let from = if !apart { base + total }
+                        else if provided { user_pointer(at, width) } else { 0 };
+                    assign(p, from, len as u32, provided as u32);
                     put(p + W, x);
                     put(p + H, y);
                     put(p + PITCH, stride);
@@ -11686,7 +11739,10 @@ mod direct_draw {
                         } else if level == 0 {
                             put(face_tail, p);
                             face_tail = p + SIBLING;
-                        } else { put(previous + MIP, p); }
+                        } else {
+                            put(previous + MIP, p);
+                            put(p + ABOVE, previous);
+                        }
                         if level + 1 == chain { mask &= mask.wrapping_sub(1); }
                     }
                     previous = p;
@@ -11697,6 +11753,8 @@ mod direct_draw {
             if pass == 0 {
                 let length = total as u32;
                 if b != OK { return b; }
+                // The program's memory is where its descriptor says, and the rest is not given yet.
+                if apart { continue; }
                 if base == 0 { return NEED_BYTES | length; }
                 let hr = span(h, base, resident, length, user && tops == 1);
                 if hr == BAD || overlaps(at, size, base, length) || overlaps(out, 4, base, length) {
@@ -11827,7 +11885,7 @@ mod direct_draw {
             for i in 0..get(h + USED) {
                 let p = row(h, i);
                 let kind = get(p + KIND);
-                if kind == 0 || get(p + REFS) != 0 || (kind == ROOT && get(p + CHILDREN) != 0) {
+                if kind == 0 || kind == LEFT || kind == MORE || get(p + REFS) != 0 || (kind == ROOT && get(p + CHILDREN) != 0) {
                     continue;
                 }
                 if kind == SURFACE {
@@ -11854,6 +11912,7 @@ mod direct_draw {
                         q = get(q + SIBLING);
                     }
                 }
+                if kind == CLIP { shorten(p); }
                 if kind == SURFACE || kind == PALETTE {
                     let root = get(p + OWNER);
                     let v = get(p + VERSION);
@@ -11874,11 +11933,50 @@ mod direct_draw {
                     } else if kind == PALETTE && get(q + PAL) == p { put(q + PAL, 0); }
                     else if kind == CLIP && get(q + CLIPPER) == p { put(q + CLIPPER, 0); }
                 }
-                clear(p, ROW);
+                if get(h + APART) != 0 {
+                    let last = get(h + LEFT_LAST);
+                    put(if last == 0 { h + LEFT_FIRST } else { last + AFTER }, p);
+                    put(h + LEFT_LAST, p);
+                    put(p + KIND, LEFT);
+                } else { clear(p, ROW); }
                 changed = true;
             }
             if !changed { break; }
         }
+    }
+
+    /// The number of what has gone and is not spoken of yet, its row as it was; with `heard`, the
+    /// first of them is forgotten before. 0 where there is none.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_left(h: u32, heard: u32) -> u32 {
+        let p = get(h + LEFT_FIRST);
+        if heard == 0 || p == 0 { return number(p); }
+        let next = get(p + AFTER);
+        put(h + LEFT_FIRST, next);
+        if next == 0 { put(h + LEFT_LAST, 0); }
+        clear(p, ROW);
+        number(next)
+    }
+
+    /// The number of the object a surface's row names by its field: a chain's next, a palette.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_named(h: u32, id: u32, field: u32) -> u32 {
+        let p = find(h, id, SURFACE);
+        if p == 0 || !(matches!(field, PAL | CLIPPER | ABOVE) || (MIP..=NEXT).contains(&field)) {
+            return 0;
+        }
+        number(get(p + field))
+    }
+
+    /// Gives a surface its memory, `what` 0, by the program's address; or says where its pixels
+    /// lie while a blit is made, `what` 1. For a table whose surfaces lie apart.
+    #[no_mangle]
+    pub unsafe extern "C" fn dd_place(h: u32, id: u32, what: u32, lo: u32, hi: u32) -> u32 {
+        let p = find(h, id, SURFACE);
+        if p == 0 || get(h + APART) == 0 { return BAD; }
+        if what == 0 { assign(p, address(lo, hi), get(p + LENGTH), get(p + USER)); }
+        else { place(p, address(lo, hi)); }
+        OK
     }
 
     #[no_mangle]
@@ -11943,7 +12041,8 @@ mod direct_draw {
             if dst == BAD || (bytes != 0 && overlaps(at, bytes, out, 4)) { return BAD; }
             if src != OK { return src; }
             if dst != OK { return dst; }
-            if !room(h, 1) || owner_full(root, v) { return FULL; }
+            if owner_full(root, v) { return FULL; }
+            if !room(h, 1) { return short(h, 1); }
             let p = make(h, PALETTE, root, v);
             put(p + CAPS, a);
             for i in 0..n { entry(p, i, if i < count { input(at, i) } else { 0 }); }
@@ -11972,6 +12071,24 @@ mod direct_draw {
         OK
     }
 
+    /// Where a clip list's rectangle is, by word.
+    unsafe fn clip_rect(clip: u32, i: u32) -> u32 {
+        let mut p = clip;
+        for _ in 0..i / IN_ROW { p = get(p + ABOVE); }
+        p + ENTRIES + i % IN_ROW * 4
+    }
+
+    /// Gives back the rows a list had past its clipper's own.
+    unsafe fn shorten(clip: u32) {
+        let mut p = get(clip + ABOVE);
+        put(clip + ABOVE, 0);
+        while p != 0 {
+            let next = get(p + ABOVE);
+            clear(p, ROW);
+            p = next;
+        }
+    }
+
     #[no_mangle]
     pub unsafe extern "C" fn dd_clip(
         h: u32, id: u32, op: u32, a: u32, lo: u32, hi: u32, ready: u32,
@@ -11982,7 +12099,7 @@ mod direct_draw {
             if a != 0 { return AGGREGATE; }
             let hr = span(h, at, ready, 4, false);
             if hr != OK { return hr; }
-            if !room(h, 1) { return FULL; }
+            if !room(h, 1) { return short(h, 1); }
             output(at, 0, get(make(h, CLIP, 0, 7)));
             return OK;
         }
@@ -11991,27 +12108,41 @@ mod direct_draw {
         if op == 1 || op == 5 {
             if op == 1 && get(p + WINDOW) != 0 { return DD + 567; }
             if op == 5 && (get(p + WINDOW) == 0 || a > 1) { return BAD; }
-            if a > 128 { return FULL; }
+            if a > LIMIT * IN_ROW { return FULL; }
             if a != 0 {
                 let hr = span(h, at, ready, a * 16, false);
                 if hr != OK { return hr; }
-                let dest = if op == 5 { WINDOW_AREA } else { ENTRIES };
-                copy_nonoverlapping(at as *const u8, word(p + dest).cast(), (a * 16) as usize);
             }
             if op == 5 {
+                if a != 0 {
+                    copy_nonoverlapping(at as *const u8, word(p + WINDOW_AREA).cast(), 16);
+                }
                 put(p + WINDOW_SET, a);
             } else {
+                let more = a.div_ceil(IN_ROW).saturating_sub(1);
+                if !room(h, more) { return short(h, more); }
+                shorten(p);
+                let mut last = p;
+                for _ in 0..more {
+                    let next = make(h, MORE, 0, 7);
+                    put(last + ABOVE, next);
+                    last = next;
+                }
+                for i in (0..a).step_by(IN_ROW as usize) {
+                    copy_nonoverlapping((at + i as u64 * 16) as *const u8,
+                        word(clip_rect(p, i)).cast(), ((a - i).min(IN_ROW) * 16) as usize);
+                }
                 put(p + LISTED, (at != 0) as u32);
                 put(p + RECT_COUNT, a);
+                put(p + CHANGED, 1);
             }
-            put(p + CHANGED, 1);
         } else if op == 2 {
             let n = get(p + RECT_COUNT);
             let hr = span(h, at, ready, 8 + n * 16, false);
             if hr != OK { return hr; }
             output(at, 0, get(p + LISTED));
             output(at, 1, n);
-            answer(at + 8, p + ENTRIES, n * 4);
+            for i in 0..n { answer(at + 8 + i as u64 * 16, clip_rect(p, i), 4); }
         } else if op == 3 {
             let value = get(p + CHANGED);
             put(p + CHANGED, 0);
@@ -12249,6 +12380,7 @@ mod direct_draw {
         let f = format_offset(width);
         let flags = input(at, 1);
         let ptr = user_pointer(at, width);
+        let apart = get(h + APART) != 0;
         if flags & !0x180f != 0 || flags & 0x800 == 0 || ptr == 0 { return BAD; }
         if flags & 1 != 0 && input(at, f + 8) != 0 { return INVALID_CAPS; }
         let w = if flags & 4 != 0 { input(at, 3) } else { get(p + W) };
@@ -12258,18 +12390,23 @@ mod direct_draw {
         let bits = if named { input(at, f + 3) } else { get(p + BITS) };
         let b = if named { block(input(at, f + 1), input(at, f + 2)) } else { blocks(p) };
         if !dimensions(w, height) || bits > 32 || b == 1 || (flags & 4 == 0) != (flags & 8 == 0)
-            || pitch & 3 != 0 || !pitch_allowed(get(p + OWNER), pitch)
-            || pitch.unsigned_abs() < line(w, bits, b)
-            || (b != 0 && pitch as u32 != line(w, bits, b)) { return BAD; }
+            || pitch & 3 != 0 || (flags & 8 != 0 && pitch == 0)
+            || !pitch_allowed(get(p + OWNER), pitch)
+            || (!apart && (pitch.unsigned_abs() < line(w, bits, b)
+                || (b != 0 && pitch as u32 != line(w, bits, b)))) { return BAD; }
         let rows = if b == 0 { height } else { height.div_ceil(4) };
-        let length = pitch.unsigned_abs() as u64 * rows as u64;
+        // The pitch is the program's word, and the last row is whole all the same.
+        let length = pitch.unsigned_abs() as u64 * (rows - 1) as u64
+            + pitch.unsigned_abs().max(line(w, bits, b)) as u64;
         if length > MAX_SPAN as u64 { return FULL; }
         let size_needed = length as u32;
+        let base = if apart { ptr } else { base };
         if base == 0 { return NEED_BYTES | size_needed; }
-        let hr = span(h, base, resident, size_needed, true);
+        let hr = if apart { OK } else { span(h, base, resident, size_needed, true) };
         let first = guest(h, base, size_needed);
         let off = if pitch < 0 { (height - 1) as u64 * pitch.unsigned_abs() as u64 } else { 0 };
-        if first == 0 || first + off != ptr || overlaps(base, size_needed, at, size) { return BAD; }
+        if first == 0 || first + off != ptr
+            || (!apart && overlaps(base, size_needed, at, size)) { return BAD; }
         if hr != OK { return hr; }
         storage_changed(h, p);
         assign(p, base, size_needed, 1);
@@ -12368,7 +12505,7 @@ mod direct_draw {
         let first = guest(h, pair(p + BASE), len);
         let offset = (origin(p) - pair(p + BASE)) as i64
             + y as i64 * get(p + PITCH) as i32 as i64 + x as i64 * get(p + BITS).div_ceil(8) as i64;
-        if first == 0 || offset < 0 || offset >= len as i64 { return BAD; }
+        if get(h + APART) == 0 && (first == 0 || offset < 0 || offset >= len as i64) { return BAD; }
         if resident < len { return NEED_BYTES | len; }
         let slot = p + AREAS + n * 5;
         for i in 0..4 { put(slot + i, coord(rect, p, i) as u32); }
@@ -12389,9 +12526,9 @@ mod direct_draw {
                     let q = row(h, i);
                     if get(q + KIND) == SURFACE && get(q + OWNER) == get(p + OWNER)
                         && get(q + CAPS) & PRIMARY != 0 && get(q + PAL) != 0
-                        && (first == 0 || get(q) < first) {
+                        && (first == 0 || get(q + ORDER) < first) {
                         palette = get(q + PAL);
-                        first = get(q);
+                        first = get(q + ORDER);
                     }
                 }
             }
@@ -12513,7 +12650,8 @@ mod direct_draw {
             15 => {
                 if get(p + DC) != 0 { return DD + 620; }
                 if get(p + LOST) != 0 { return GONE; }
-                if get(p + FLAGS) & 0x60 == 0 || a == 0 { return DD + 587; }
+                // With a place for the palette and no handle: what a DC would be made of.
+                if get(p + FLAGS) & 0x60 == 0 || (a == 0 && at == 0) { return DD + 587; }
                 if at != 0 {
                     let hr = span(h, at, ready, 1028, false);
                     if hr != OK { return hr; }
@@ -12862,9 +13000,8 @@ mod direct_draw {
     unsafe fn visible(clip: u32, x: u32, y: u32) -> bool {
         let count = clip_count(clip);
         if count == 0 { return true; }
-        let start = if get(clip + WINDOW) != 0 { WINDOW_AREA } else { ENTRIES };
         for i in 0..count {
-            let at = clip + start + i * 4;
+            let at = if get(clip + WINDOW) != 0 { clip + WINDOW_AREA } else { clip_rect(clip, i) };
             if x as i32 >= get(at) as i32 && y as i32 >= get(at + 1) as i32
                 && (x as i32) < get(at + 2) as i32 && (y as i32) < get(at + 3) as i32 {
                 return true;
@@ -12900,13 +13037,14 @@ mod direct_draw {
     }
 
     unsafe fn pixel_address(p: u32, x: u32, y: u32, bpp: u32) -> u64 {
-        origin(p).wrapping_add_signed(y as i64 * get(p + PITCH) as i32 as i64) + (x * bpp) as u64
+        (pair(p + PLACE) + first_row(p)).wrapping_add_signed(y as i64 * get(p + PITCH) as i32 as i64)
+            + (x * bpp) as u64
     }
 
     unsafe fn texel(p: u32, x: u32, y: u32, bpp: u32) -> u32 {
         let block = blocks(p);
         if block == 0 { return read_pixel(pixel_address(p, x, y, bpp), bpp); }
-        let at = pair(p + BASE) + ((y / 4) * get(p + PITCH) + (x / 4) * block) as u64;
+        let at = pair(p + PLACE) + ((y / 4) * get(p + PITCH) + (x / 4) * block) as u64;
         decode(at, (get(p + CODE) >> 24) - 48, (y % 4) * 4 + x % 4)
     }
 
@@ -12954,9 +13092,8 @@ mod direct_draw {
         if count == 0 {
             return area::<P>(job, 0, 0, job.dw, job.dh);
         }
-        let start = if get(clip + WINDOW) != 0 { WINDOW_AREA } else { ENTRIES };
         for i in 0..count {
-            let at = clip + start + i * 4;
+            let at = if get(clip + WINDOW) != 0 { clip + WINDOW_AREA } else { clip_rect(clip, i) };
             let edge = |k: u32, from: u32, most: u32| {
                 (get(at + k) as i32 as i64 - from as i64).clamp(0, most as i64) as u32
             };
@@ -13065,7 +13202,7 @@ mod direct_draw {
             while left < dx + dw {
                 let at = if block == 0 { pixel_address(dst, left, top, bpp) }
                     else {
-                        pair(dst + BASE) + (top / 4 * get(dst + PITCH) + left / 4 * block) as u64
+                        pair(dst + PLACE) + (top / 4 * get(dst + PITCH) + left / 4 * block) as u64
                     };
                 for k in 0..step * step {
                     let x = (left + k % step).min(get(dst + W) - 1);

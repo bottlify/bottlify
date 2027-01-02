@@ -7,9 +7,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bufferPort } from '../../../system/port.js';
-import { blitRooms, blt, bltFast } from '../ddraw/blit.js';
+import { blitRooms, blt, bltFast } from '../ddraw/blit.reference.fixture.js';
 import * as dd from '../ddraw/constants.js';
-import { createDirectDraw, depthFormatForDepth, pixelFormatForDepth } from '../ddraw/objects.js';
+import { createDirectDraw, depthFormatForDepth, pixelFormatForDepth } from '../ddraw/objects.reference.fixture.js';
 import {
     SURFACE_DESC, SURFACE_DESC2, readSurfaceDesc, writePixelFormat, writeSurfaceDesc,
 } from '../ddraw/structs.js';
@@ -20,9 +20,9 @@ import { world } from './memory.fixture.js';
 /** @typedef {1 | 2 | 4 | 7} Version */
 /** @typedef {Version | 3} SurfaceVersion */
 /** @typedef {[number, number, number]} Span */
-/** @typedef {import('../ddraw/objects.js').Surface} Surface */
-/** @typedef {import('../ddraw/objects.js').SurfaceRequest} Request */
-/** @typedef {import('../ddraw/blit.js').Rect} Rect */
+/** @typedef {import('../ddraw/objects.reference.fixture.js').Surface} Surface */
+/** @typedef {import('../ddraw/objects.reference.fixture.js').SurfaceRequest} Request */
+/** @typedef {import('../ddraw/blit.reference.fixture.js').Rect} Rect */
 /** @typedef {import('../ddraw/structs.js').PixelFormatFields} Format */
 /** @typedef {{ id: number, js: Surface }} Image */
 /** @typedef {{ flags: number, fast?: boolean, x?: number, y?: number, version?: SurfaceVersion,
@@ -43,7 +43,7 @@ const DATA = 1027;
 const WORK = 49155;
 const FIRST = 4099;
 /** Where the table's rows begin, and how many there are in a piece of it. */
-const FIRST_ROW = 77;
+const FIRST_ROW = 272;
 const PIECE = 64;
 const SYS = dd.DDSCAPS_OFFSCREENPLAIN | dd.DDSCAPS_SYSTEMMEMORY;
 const SIZED = dd.DDSD_CAPS | dd.DDSD_WIDTH | dd.DDSD_HEIGHT;
@@ -380,7 +380,7 @@ function creations(p){
     p.refuse(ALL, ()=>p.ref(good.id));
     p.arena[0] ^= 1;
     // Both halves of the base must agree with the end of the original grant.
-    const base = (FIRST_ROW + good.id % 4096 * 532 + 26) * 4;
+    const base = (FIRST_ROW + good.id % 16384 * 537 + 26) * 4;
     for (const byte of [base, base + 4])
     {
         p.arena[byte] ^= 1;
@@ -789,7 +789,7 @@ function gamma(p){
     p.drop(image);
 }
 
-/** @param {Pair} p @param {Surface} js @returns {import('../ddraw/blit.js').BlitSurface} */
+/** @param {Pair} p @param {Surface} js @returns {import('../ddraw/blit.reference.fixture.js').BlitSurface} */
 function view(p, js){
     const f = js.pixelFormat;
     const colour = f.flags & dd.DDPF_RGB ? (f.redMask | f.greenMask | f.blueMask) >>> 0 : 0;
@@ -803,7 +803,7 @@ function view(p, js){
             : undefined };
 }
 
-/** @param {Uint8Array} bytes @returns {import('../ddraw/blit.js').BlitMemory} */
+/** @param {Uint8Array} bytes @returns {import('../ddraw/blit.reference.fixture.js').BlitMemory} */
 function memoryOver(bytes){
     return {
         windowMemory: (at, n)=>bytes.subarray(at, at + n),
@@ -1147,7 +1147,7 @@ function capacity(p){
     const chain = { flags: dd.DDSD_CAPS | dd.DDSD_BACKBUFFERCOUNT, backBufferCount: 1,
         caps: dd.DDSCAPS_PRIMARYSURFACE | dd.DDSCAPS_FLIP | dd.DDSCAPS_COMPLEX };
     p.descriptor(chain, 7);
-    p.refuse(dd.DDERR_OUTOFMEMORY, ()=>p.w.dd_create(p.h, p.root, 7, 0, 0,
+    p.refuse(NEED, ()=>p.w.dd_create(p.h, p.root, 7, 0, 0,
         ...p.span(ARG), ...p.span(p.offset), ...p.span(OUT)));
     p.engine.grow();
     // One in either piece.
@@ -1157,7 +1157,7 @@ function capacity(p){
     {
         live.push(p.make(one));
     }
-    p.refuse(dd.DDERR_OUTOFMEMORY, ()=>{
+    p.refuse(NEED, ()=>{
         p.descriptor(one, 7);
         return p.w.dd_create(p.h, p.root, 7, 0, 0, ...p.span(ARG), ...p.span(p.offset),
             ...p.span(OUT));
@@ -1211,7 +1211,7 @@ function overlapping(p){
     p.check(a);
     // A corrupted sign can keep exactly the same byte count.
     const arena = bufferPort(p.arena);
-    const stride = (FIRST_ROW + a.id % 4096 * 532 + 25) * 4;
+    const stride = (FIRST_ROW + a.id % 16384 * 537 + 25) * 4;
     assert.equal(arena.u32(stride), 36);
     arena.set32(stride, -36);
     assert.equal(p.w.dd_whole(p.h), 0);

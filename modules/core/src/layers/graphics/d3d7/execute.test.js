@@ -21,7 +21,7 @@ import { createExecuteBuffer, executeBuffer } from './execute.js';
 import { createLegacyDirect3D, createTextureHandles } from './legacy.js';
 import { createDirect3D7 } from './device.js';
 import { D3DLIGHTSTATE, D3DLIGHT_ACTIVE, D3D_OK, DEVICE_IDS } from './constants.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import {
     DDPF_RGB, DDSCAPS_3DDEVICE, DDSCAPS_OFFSCREENPLAIN, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT,
     DDSD_PIXELFORMAT, DDSD_WIDTH,
