@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { at, held, run, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
@@ -86,4 +87,24 @@ for (const [name, build, pointers] of /** @type {const} */ ([
                     signature(pointer).toString(16));
             });
     }
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`zeroes do not land in memory nobody has given, ${bits}-bit`, async()=>{
+        // GetWindowText empties the buffer first, and answers 0 where it cannot: zeroes sent to
+        // memory not given yet were dropped, and the text after them faulted.
+        const executable = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['ExitProcess'],
+                'USER32.dll': ['CreateWindowExA', 'GetWindowTextA'] },
+            data: { window: 8 }, text: { name: 'static', text: 'hello' },
+        }, w=>{
+            w.call('CreateWindowExA', [0, at('name'), at('text'), 0, 0, 0, 10, 10, 0, 0, 0, 0]);
+            w.keep('window');
+            w.call('GetWindowTextA', [held('window'), 0x70000000, 0x1000]);
+            w.fold();
+            w.exit();
+        });
+        assert.equal((await run(executable, /^$/)).code, 0);
+    });
 }
