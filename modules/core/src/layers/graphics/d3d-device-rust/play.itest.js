@@ -12,7 +12,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { random as sequence } from '../../../../../cork/src/testing/sequences.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import { D3DFMT_INDEX } from '../d3d8/constants.js';
 import { D3D9_COMMANDS } from '../d3d9/commands.js';
@@ -21,11 +20,10 @@ import { D3DDECLTYPE, D3DDECLUSAGE, declarationEnd } from '../d3d9/declaration.j
 import { createDirect3D9 } from '../d3d9/device.js';
 import { IDIRECT3DDEVICE9_SLOTS } from '../d3d9/interfaces.js';
 import { world } from './memory.fixture.js';
+import { TABLE_WORDS, bitsOf, floatsOf, namesIn, random } from './play.fixture.js';
 
 const D = Object.fromEntries(IDIRECT3DDEVICE9_SLOTS.map(([name], k)=>[name, k + 3]));
 const SLOT = D3D9_COMMANDS.commandSlot;
-const POINTER_BITS = 13;
-const TABLE = 2 << POINTER_BITS;
 const RUN = 1 << 14;
 const STAGE_TYPES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 22, 23, 24, 26, 27, 28, 32];
 /** Places in the frame, in bytes. */
@@ -33,30 +31,8 @@ const OUT = 8;
 const TOLD = 512;
 const TEXT = 1024;
 const TABLE_AT = 4096;
-const RUN_AT = TABLE_AT + 4 * TABLE;
+const RUN_AT = TABLE_AT + 4 * TABLE_WORDS;
 const FRAME = RUN_AT + 4 * RUN;
-
-/** @param {number} seed */
-const random = seed=>{
-    const next = sequence(seed);
-    return { int: (/** @type {number} */ most)=>Math.floor(next() * most),
-        chance: (/** @type {number} */ part)=>next() < part,
-        u32: ()=>Math.floor(next() * 2 ** 32) >>> 0,
-        /** @template T @param {readonly T[]} list @returns {T} */
-        pick: list=>list[Math.floor(next() * list.length)] };
-};
-/** @typedef {ReturnType<typeof random>} Rng */
-const AS_FLOAT = new Float32Array(1);
-const AS_WORD = new Uint32Array(AS_FLOAT.buffer);
-/** @param {number} value */
-const bitsOf = value=>{
-    AS_FLOAT[0] = value;
-    return AS_WORD[0];
-};
-/** Every number of a structure, in its fields' order, as a float's bits. @param {any} value
- * @returns {number[]} */
-const floatsOf = value=>(typeof value === 'number' ? [bitsOf(value)]
-    : Object.values(value).flatMap(floatsOf));
 
 /** @param {boolean} wide @param {number} seed */
 async function stand(wide, seed){
@@ -75,30 +51,11 @@ async function stand(wide, seed){
     assert.equal(engine.create(9, 0, 64, lo, hi, 32, 24), 0);
     const out = (/** @type {number} */ k = 0)=>view.getUint32(OUT + 4 * k, true);
     const id = out();
-    /** The objects by the pointer the records name them by. @type {Map<number, { ref: any,
-     *  number: number, kind: string }>} */
-    const byPointer = new Map();
-    let pointer = 0x10000;
+    const { byPointer, named: name, one } = namesIn(words, TABLE_AT / 4);
     /** @param {any} ref @param {string} kind */
-    const named = (ref, kind)=>{
-        const number = out();
-        pointer += 176;
-        byPointer.set(pointer, { ref, number, kind });
-        const from = Math.imul(pointer, 0x9e3779b1) >>> 32 - POINTER_BITS;
-        for (let probe = 0; ; probe++)
-        {
-            assert.ok(probe < 8, 'a place for it');
-            const place = TABLE_AT / 4 + (from + probe & (1 << POINTER_BITS) - 1);
-            if (words[place] === 0)
-            {
-                words[place] = pointer;
-                words[place + (1 << POINTER_BITS)] = number;
-                return pointer;
-            }
-        }
-    };
+    const named = (ref, kind)=>name(ref, kind, out());
     const rng = random(seed);
-    return { ...env, device, id, view, words, lo, hi, out, byPointer, named, rng, root };
+    return { ...env, device, id, view, words, lo, hi, out, byPointer, named, one, rng, root };
 }
 /** @typedef {Awaited<ReturnType<typeof stand>>} Stand */
 
@@ -174,10 +131,8 @@ const drawable = ()=>[{ name: 'SetVertexShader', words: [SLOT('SetVertexShader')
     { name: 'SetFVF', words: [SLOT('SetFVF'), 12, 0x42] }];
 
 /** A record of some method of the ring's, as the routines write it. @param {Stand} on */
-function recordOf({ rng, byPointer }){
-    /** @param {string} kind */
-    const one = kind=>(rng.chance(0.15) ? 0
-        : rng.pick([...byPointer].filter(([, { kind: of }])=>of === kind).map(([at])=>at)) ?? 0);
+function recordOf({ rng, one: pointerTo }){
+    const one = (/** @type {string} */ kind)=>pointerTo(kind, rng);
     const float = ()=>bitsOf(rng.pick([0, 1, -1, 0.5, 32, -2.25, 1e9, rng.int(1000) / 8]));
     const floats = (/** @type {number} */ count)=>Array.from({ length: count }, float);
     const states = [7, 8, 9, 14, 15, 19, 20, 22, 23, 24, 27, 28, 60, 137, 139, 152, 161, 168, 174];
