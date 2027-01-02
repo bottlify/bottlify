@@ -360,6 +360,14 @@ function renew(seen, bound){
 }
 
 /**
+ * What a draw is counted by (`queries.js`): its topology, whether it has a vertex and a pixel
+ * shader, its first viewport, and the first target alive, or the depth's where there is none.
+ *
+ * @typedef {{ topology: number, shades: boolean, colours: boolean, viewport: any,
+ *     target: any }} DrawFacts
+ */
+
+/**
  * A context's bindings and the methods over them.
  *
  * @param {{ diverge: (detail: string) => void, uavSlots?: number, keepsBound?: boolean,
@@ -377,6 +385,8 @@ export function createPipelineState(services){
     let pipeline = emptyPipeline();
     /** What `snapshot` hands out where a binding may be gone. */
     const seen = emptyPipeline();
+    /** @type {DrawFacts} What `counted` hands out. */
+    const facts = { topology: 0, shades: false, colours: false, viewport: null, target: null };
 
     /** @param {any} object */
     const hold = object=>{
@@ -929,6 +939,26 @@ export function createPipelineState(services){
                 return seen;
             }
             return pipeline;
+        },
+        /**
+         * What a draw is counted by, and no more: a count is read for each binding looked at.
+         * The draw's while it runs, as a snapshot is.
+         *
+         * @returns {DrawFacts}
+         */
+        counted(){
+            facts.topology = pipeline.topology;
+            facts.shades = stillAlive(pipeline.stages.vs.shader) !== null;
+            facts.colours = stillAlive(pipeline.stages.ps.shader) !== null;
+            facts.viewport = pipeline.viewports[0];
+            facts.target = null;
+            const { renderTargets } = pipeline;
+            for (let slot = 0; slot < renderTargets.used && facts.target === null; slot++)
+            {
+                facts.target = stillAlive(renderTargets[slot]);
+            }
+            facts.target ??= stillAlive(pipeline.depthStencilView);
+            return facts;
         },
         /**
          * Everything a program set goes back to the value a fresh device holds:
