@@ -15,14 +15,16 @@ const ASKED: i32 = 0;
 const ANSWERED: i32 = 1;
 /// Its thread is in the queue of what it waits for, and its executor is to sleep (`sleeps.rs`).
 const ASLEEP: i32 = 2;
+/// The same of a Sleep, in no queue. Asked of a wait instead, the answer says why.
+const RESTS: i32 = 3;
 
 /// A row: its trap and one, 0 where there is none; what it does; how often it was answered here.
 /// How many arguments it has is the caller's to read.
 const KEY: u32 = 0;
 const WHAT: u32 = 1;
 const DONE: u32 = 3;
-const ROW: u32 = 4;
-const ROWS: u32 = 8;
+pub const ROW: u32 = 4;
+pub const ROWS: u32 = 12;
 
 /// A call: the place of the thread that makes it, its trap, the answer, and the arguments, the
 /// last two in two words each whatever the program's width.
@@ -138,19 +140,26 @@ unsafe fn mutex_released(ring: u32, tables: u32, call: u32) -> bool {
     taken
 }
 
-/// WaitForSingleObject, and WaitForMultipleObjects of a few, of what cannot be had now. With
-/// something posted it is the process's, which does that first.
-unsafe fn falls_asleep(ring: u32, tables: u32, call: u32, set: bool) -> bool {
+/// WaitForSingleObject, and WaitForMultipleObjects of a few, of what cannot be had now, and Sleep:
+/// 0 where its thread is to sleep here, or why it is not (`sleeps.rs`).
+unsafe fn falls_asleep(ring: u32, tables: u32, call: u32, what: u32) -> u32 {
     let sleeper = get(call + SLEEPER);
-    let (handles, count, all, ms) = if set {
-        (call + SET, argument(call, 0), argument(call, 2) != 0, argument(call, 3))
-    } else {
-        (call + ARGUMENTS, 1, false, argument(call, 1))
+    let (handles, count, all, ms) = match what {
+        posts::WAIT_SET => {
+            (call + SET, argument(call, 0), argument(call, 2) != 0, argument(call, 3))
+        }
+        posts::WAIT => (call + ARGUMENTS, 1, false, argument(call, 1)),
+        _ => (call, 0, false, argument(call, 0)),
     };
-    sleeper != 0
-        && ms != 0
-        && !posts::waiting(ring)
-        && sleeps::falls(tables, sleeper, handles, count, all)
+    if sleeper == 0 {
+        sleeps::NOT_HERE
+    } else if ms == 0 {
+        sleeps::NO_TIME
+    } else if what != posts::SLEEP && count == 0 {
+        sleeps::TOO_MANY
+    } else {
+        sleeps::falls(ring, tables, sleeper, handles, count, all)
+    }
 }
 
 /// The call at `call`, by the table beside `ring`.
@@ -163,9 +172,14 @@ pub unsafe extern "C" fn answers(ring: u32, call: u32) -> i32 {
             continue;
         }
         let what = get(row + WHAT);
-        if what == posts::WAIT || what == posts::WAIT_SET {
-            let asleep = falls_asleep(ring, tables, call, what == posts::WAIT_SET);
-            return if asleep { ASLEEP } else { ASKED };
+        if what >= posts::WAIT {
+            let why = falls_asleep(ring, tables, call, what);
+            set(call + ANSWER, why);
+            return match (why, what) {
+                (0, posts::SLEEP) => RESTS,
+                (0, _) => ASLEEP,
+                _ => ASKED,
+            };
         }
         let answered = match what {
             posts::EVENT => event_set(ring, tables, call),

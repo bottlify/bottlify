@@ -2897,6 +2897,8 @@ export function createCpuModule(){
                     /** How often and how long their threads slept there by themselves: those of
                      * `wait` and `waitSet` above and the ones the process was asked to end. */
                     sleepsByExecutors: instance.posts?.sleeps().count ?? 0,
+                    /** Why waits went to the process after all, how often each. */
+                    waitsAsked: instance.posts?.refusals() ?? null,
                     sleptByExecutorsMs: instance.posts?.sleeps().ms ?? 0,
                     executorsLost: instance.executorsLost,
                     executorsUnopened: instance.executorsUnopened,

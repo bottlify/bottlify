@@ -81,9 +81,10 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  *     no signed integer, by the kind it is taken as: a DWORD or a handle unsigned, a WORD its
  *     sixteen bits, whatever the caller left above them.
  * @property {boolean} [undeclared]  Its arguments are known by their bytes alone.
- * @property {{ kind: 'semaphore' | 'event' | 'mutex' | 'wait' | 'waitSet'
- *     | 'waitEx' | 'waitSetEx', handles: number, queued?: number }} [posted]  Made on another
- *     executor it is left for the process to do and answered at once, where its answer is known
+ * @property {{ kind: 'semaphore' | 'event' | 'mutex' | 'wait' | 'waitSet' | 'waitEx'
+ *     | 'waitSetEx' | 'sleep' | 'sleepEx', handles: number, queued?: number }} [posted]  Made on
+ *     another executor it is left for the process to do and answered at once, where its answer is
+ *     known, or slept through there
  *     (`cpu/internal/posts.js`); `handles` and `queued`: the addresses of the handles' words and
  *     of the one that counts the calls queued to threads.
  * @property {boolean} [answeredElsewhere]  A promise it answers with is another thread's or the

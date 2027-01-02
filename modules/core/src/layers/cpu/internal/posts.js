@@ -20,16 +20,22 @@
 
 import { openWords } from '@bottlify/cellar';
 
-/** What is posted, and what a row of the table of calls does (`posts.rs`): the last two are
+/** What is posted, and what a row of the table of calls does (`posts.rs`): the last are
  * waits, which their executor sleeps through (`sleeps.rs`). */
 export const Posted = Object.freeze({ NOTHING: 0, SEMAPHORE: 1, EVENT: 2, MUTEX: 3, WAIT: 4,
-    WAIT_SET: 5 });
+    WAIT_SET: 5, SLEEP: 6 });
 /** Of each, its name as an export is declared and how many arguments it has. */
 const WHAT = Object.freeze({ semaphore: [Posted.SEMAPHORE, 3], event: [Posted.EVENT, 1],
     mutex: [Posted.MUTEX, 1], wait: [Posted.WAIT, 2],
-    waitSet: [Posted.WAIT_SET, 4], waitEx: [Posted.WAIT, 3], waitSetEx: [Posted.WAIT_SET, 5] });
+    waitSet: [Posted.WAIT_SET, 4], waitEx: [Posted.WAIT, 3], waitSetEx: [Posted.WAIT_SET, 5],
+    sleep: [Posted.SLEEP, 1], sleepEx: [Posted.SLEEP, 2] });
 /** What a report calls each, by its number here. */
-const NAMES = Object.freeze(['', 'semaphore', 'event', 'mutex', 'wait', 'waitSet']);
+const NAMES = Object.freeze(['', 'semaphore', 'event', 'mutex', 'wait', 'waitSet', 'sleep']);
+/** Why a wait was the process's to answer after all, by its number (`sleeps.rs`); the last three
+ * are of one that slept: wanted back, for as long as it may at once, or for a call queued to it. */
+const WHY = Object.freeze(['', 'not here', 'asks only', 'mutex', 'no word',
+    'no place yet', 'too many', 'there already', 'posted', 'wanted back', 'long', 'call queued']);
+export const [WANTED_BACK, LONG, CALL_QUEUED] = [9, 10, 11];
 
 const ENTRIES = 256;
 /** The next place to take and to read, its lowest bit of the first the ring being shut; where
@@ -39,7 +45,7 @@ const [TAIL, HEAD, TABLES, CALLS] = [0, 1, 3, 4];
 /** A row of it: its trap and one, 0 for none; what it does, how many arguments it has and how
  * often an executor answered it. */
 const [KEY, KIND_OF, ARGUMENTS, DONE, ROW] = [0, 1, 2, 3, 4];
-const ROWS = 8;
+const ROWS = 12;
 const ENTRY = CALLS + ROWS * ROW;
 /** An entry: its turn plus one once it is written, and the call. */
 const [TURN, KIND, WIDTH] = [0, 1, 4];
@@ -57,7 +63,9 @@ const GONE_MS = 1000;
 const QUEUED = ENTRY + ENTRIES * WIDTH;
 const SLEEPS = QUEUED + 1;
 const SLEPT = SLEEPS + 1;
-export const POST_WORDS = SLEPT + 1;
+/** And how often each of `WHY`. */
+const REASONS = SLEPT + 1;
+export const POST_WORDS = REASONS + WHY.length;
 /** Where the word is, past the handles', that says something is posted. */
 export const FLAG = 0x4000 * 4;
 
@@ -77,6 +85,8 @@ export function openPosts(placed){
     /** @type {(at: number, value: number) => void} */
     let store = ()=>{};
     const unflag = ()=>store(flagAt, 0);
+    /** What was bound before there was a taker: each trap and what it does. @type {any[]} */
+    const before = [];
 
     // cold: once an executor.
     return {
@@ -87,6 +97,11 @@ export function openPosts(placed){
         takenBy(work, tables){
             taker = work;
             view[TABLES] = tables;
+            while (before.length > 0)
+            {
+                const posted = before.pop();
+                this.serves(before.pop(), posted, 0, store);
+            }
         },
         /** @param {WebAssembly.Module} module  `calls.rs`, of the memory's width */
         answeredBy(module){
@@ -101,7 +116,15 @@ export function openPosts(placed){
         serves(id, posted, handles, write, queued = 0){
             queued !== 0 && Atomics.store(view, QUEUED, queued);
             store = write;
-            flagAt = (handles >>> 0) + FLAG;
+            if (WHAT[posted][0] === Posted.SLEEP)
+            {
+                // It goes by no handle, and may be bound before any is.
+                taker === null && before.push(id, posted);
+            }
+            else
+            {
+                flagAt = (handles >>> 0) + FLAG;
+            }
             if (taker === null)
             {
                 return;
@@ -115,6 +138,7 @@ export function openPosts(placed){
                     return;
                 }
             }
+            throw new Error(`cpu: the table of calls has no row left for ${posted}`);
         },
         /** How many arguments the trap `id` has where an executor may answer it by itself, below
          * zero for nearly all. @param {number} id */
@@ -149,6 +173,12 @@ export function openPosts(placed){
                 }
             }
         },
+        /** A wait goes to the process. @param {number} why */
+        refused: why=>void Atomics.add(view, REASONS + why, 1),
+        /** How often each. */
+        // cold: for a report.
+        refusals: ()=>Object.fromEntries(WHY.map((name, why)=>[name, view[REASONS + why]])
+            .filter(([, count])=>count !== 0)),
         /** How often and for how many ms threads slept so. */
         // cold: for a report.
         sleeps: ()=>({ count: view[SLEEPS], ms: (view[SLEPT] >>> 0) / 10 }),
@@ -156,7 +186,7 @@ export function openPosts(placed){
         // cold: for a report.
         answered(){
             /** @type {Record<string, number>} */
-            const counts = { semaphore: 0, event: 0, mutex: 0, wait: 0, waitSet: 0 };
+            const counts = { semaphore: 0, event: 0, mutex: 0, wait: 0, waitSet: 0, sleep: 0 };
             for (let at = CALLS; at < ENTRY; at += ROW)
             {
                 if (view[at + KEY] !== 0)

@@ -32,7 +32,7 @@ import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_OF_SET, Said,
     signalStopped, sinceUs } from './executor-channel.js';
 import { bufferReaching, joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
-import { openPosts } from './posts.js';
+import { CALL_QUEUED, LONG, WANTED_BACK, openPosts } from './posts.js';
 import { linkedTo } from '../../../system/rust-module.js';
 import { MACHINE_MS, UPTIME_MS, dueAfter } from '../../../system/guest-time.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -134,12 +134,14 @@ const INFINITE = 0xffffffff;
 const WAIT_TIMEOUT = 0x102;
 /** As many as a wait for a set has, or one more. */
 const SET_ARGUMENTS = 4;
+/** No address of a word. */
+const NOWHERE = 1;
 /** What is read of the guest's clock (`clock.rs`). */
 const CLOCK_BYTES = (MACHINE_MS + 1) * 8;
 
 /** What `answers` says where the call's answer is in its record, and where its thread is to sleep
  * (`calls.rs`). */
-const [ANSWERED, SLEEPS] = [1, 2];
+const [ANSWERED, SLEEPS, RESTS] = [1, 2, 3];
 /** Where a 64-bit call's first arguments are at its trap, whose stub spends RDX. */
 const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8', 'r9']);
 
@@ -524,10 +526,12 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     /** The sleep under way: until when, and since. */
     const sleep = new Float64Array(2);
     const isWanted = ()=>bellWords.load(Bell.GO_ON) !== 1;
-    /** Where the word of queued calls lies, for a wait they end; 0 for one they do not. */
+    /** Where the word of queued calls lies, for a wait they end; 0 for one they do not, and
+     * `NOWHERE` for one they do while it is not known. */
     let endedBy = 0;
+    const isCalled = ()=>endedBy === NOWHERE || endedBy !== 0 && host.readU32(endedBy) !== 0;
     const isOver = ()=>isWanted() || sleepsOn(words.load(Word.SLEEPER)) === 0
-        || endedBy !== 0 && host.readU32(endedBy) !== 0;
+        || isCalled();
     /** Asleep till its row says otherwise, its thread is wanted back or its time is over, serving
      * the process's asks as any wait does. */
     const sleepHere = ()=>{
@@ -555,8 +559,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
      * A wait, in whose objects' queues its thread is, slept through here: its answer is its
      * caller's. False where the process is to be asked, for as long as is left of it.
      * @param {number} last  which argument says how long
+     * @param {number} timeout  what it answers where its time is over
      */
-    const sleeps = last=>{
+    const sleeps = (last, timeout)=>{
         const sleeper = words.load(Word.SLEEPER);
         const ms = words.view[Word.ARGUMENTS + last * 2] >>> 0;
         sleep[1] = performance.now();
@@ -569,6 +574,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         bellWords.add(Bell.RUNNING, 1);
         words.add(Word.EPOCH, 1);
         words.store(Word.ASLEEP, 0);
+        host.timePassed();
         const handed = sleepEnds(ring, sleeper);
         const slept = performance.now() - sleep[1];
         words.add(Word.SLEPT, Math.round(slept * 1000));
@@ -578,12 +584,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         posts?.slept(words.view[Word.TRAP], slept, through);
         if (through)
         {
-            const answer = handed !== 0 ? handed - 1 : WAIT_TIMEOUT;
+            const answer = handed !== 0 ? handed - 1 : timeout;
             spent.sleptThrough++;
             host.bits() === 64 ? host.writeRegHalves('rax', answer, 0)
                 : host.writeReg32('eax', answer);
             return true;
         }
+        posts?.refused(isCalled() ? CALL_QUEUED : isWanted() ? WANTED_BACK : LONG);
         if (ms !== INFINITE)
         {
             // What the process is asked for is the rest: the argument is the callee's to change.
@@ -603,6 +610,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         const { view } = words;
         view[Word.TRAP] = value;
+        view[Word.ANSWER] = 0;
         for (let at = 0; at < count; at++)
         {
             putArgument(at, Word.ARGUMENTS + at * 2);
@@ -612,15 +620,17 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const said = answers(ring, call);
         if (said !== ANSWERED)
         {
-            if (said !== SLEEPS)
+            if (said !== SLEEPS && said !== RESTS)
             {
+                const why = view[Word.ANSWER];
+                why !== 0 && posts?.refused(why);
                 return false;
             }
             // The Ex calls have one more, whether a queued call ends the wait.
-            const last = isSet ? SET_ARGUMENTS - 1 : 1;
+            const last = said === RESTS ? 0 : isSet ? SET_ARGUMENTS - 1 : 1;
             endedBy = count > last + 1 && view[Word.ARGUMENTS + (last + 1) * 2] !== 0
-                ? /** @type {NonNullable<typeof posts>} */ (posts).queuedAt() : 0;
-            return sleeps(last);
+                ? /** @type {NonNullable<typeof posts>} */ (posts).queuedAt() || NOWHERE : 0;
+            return sleeps(last, said === RESTS ? 0 : WAIT_TIMEOUT);
         }
         host.bits() === 64
             ? host.writeRegHalves('rax', view[Word.ANSWER], view[Word.ANSWER + 1])

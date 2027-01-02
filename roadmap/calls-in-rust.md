@@ -81,6 +81,13 @@ word first and then wakes the sleeper.
 4. **When it is given up.** Somebody waits for an executor, the thread is stopped or ended, or 20 ms went by:
    it leaves the queue, and the process is asked for what is left of the time.
 
+`Sleep` and `SleepEx` are rows too, for nothing but their time. Time passed with nothing run: the thread's next
+look at a clock is a new one (`timePassed`), or its program would find its sleep shorter than it asked.
+
+A wait is asked of the process where something posted and not done yet changes what it waits for: done with the
+thread in the queue already, a signal made before would go to it, or past one that waits for two together. Why each
+wait was asked is counted (`waitsAsked` of the cpu's report).
+
 An executor never changes what an object is: a word the host keeps and that can be taken is the process's to
 answer. A call that does change one, as a mutex let go is, may do so between the process's look at it and its
 thread's joining the queue, so the rule is one for every object: who waits joins the queue and then looks again
