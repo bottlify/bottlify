@@ -6,8 +6,8 @@
 
 /**
  * What the rule of hot code (`hot_starts.rs`, `decayHot`) makes of code that runs once a frame, and
- * of a load's. A frame is held against the counts' halving, which is made 32 times shorter here
- * and the frame with it: a frame of 1 M instructions is written 1 M and is 31 250 long.
+ * of a load's. The counts are halved by what is interpreted: a row says how much its frame
+ * interprets, and the halving is made shorter as its places are fewer than that.
  *
  * `left` is the share of the places' instructions still interpreted for good, in hundredths, from
  * and to. Code of every frame is worth a translation however long the frame and however many its
@@ -20,36 +20,48 @@ import assert from 'node:assert/strict';
 import { createIsland } from '../island.fixture.js';
 
 const engineUrl = new URL('../../../../../cork/src/index.js', import.meta.url).href;
+/** The translated rest of a frame is made so many times shorter. */
 const SHORTER = 32;
-const HALVED_EVERY = 2 ** 27;
+const HALVED_EVERY = 2 ** 26;
 /** Frames before it is looked at, past two times the 64 a start is to be hot, and looked at. */
 const WARM = 260, LOOKED = 10;
 /** What a place's own instructions are, on the average. */
 const PLACE_RUNS = 8.5;
 const ALL = [97, 103];
 
-/** @type {{ why: string, places: number, frame: number, executors?: 1 | 2, changing?: boolean,
+/** @type {{ why: string, places: number, frame: number, interprets?: number, executors?: 1 | 2,
+ *     changing?: boolean,
  *     left: number[] }[]} */
 const ROWS = [
     { why: 'a short frame', places: 200, frame: 1e6, left: [0, 1] },
     { why: 'a short frame on each of two executors', places: 400, frame: 1e6, executors: 2,
         left: [0, 1] },
-    { why: 'a frame that the halving outruns', places: 200, frame: 3e6, left: ALL },
-    { why: 'a frame of a large game', places: 200, frame: 2e7, left: ALL },
+    { why: 'a frame of a large game', places: 200, frame: 2e7, left: [0, 1] },
+    { why: 'a frame with 250,000 instructions of such', places: 400, frame: 2e7,
+        interprets: 250_000, left: [0, 1] },
+    // At 5 frames of 67 M a second, as Mono's code in a game of the kind: 15 times a second.
+    { why: 'a third of a slow game\'s frame', places: 3000, frame: 2.2e7, interprets: 100_000,
+        left: [0, 1] },
+    { why: 'a frame so long that the counts are halved by what all ran', places: 400,
+        frame: 2e8, interprets: 250_000, left: ALL },
+    { why: 'a frame that the halving outruns', places: 400, frame: 2e7, interprets: 1_200_000,
+        left: ALL },
     { why: 'a short frame whose places two executors take in turns', places: 400, frame: 1e6,
-        executors: 2, changing: true, left: ALL },
-    { why: 'more places than wait to be hot again', places: 12_000, frame: 0, left: ALL },
+        executors: 2, changing: true, left: [0, 1] },
+    { why: 'a frame of little else', places: 12_000, frame: 0, left: [0, 1] },
 ];
 
-for (const { why, left: [from, to], frame, places, ...of } of ROWS)
+for (const { why, left: [from, to], frame, places, interprets, ...of } of ROWS)
 {
     for (const bits of /** @type {const} */ ([32, 64]))
     {
         test(`${places} places run once in ${why}, ${bits}-bit: ${to < 2 ? 'translated'
             : 'interpreted for good'}`, async()=>{
+            // A frame of fewer such places than the row's is as much shorter, and the halving.
+            const part = interprets === undefined ? 1 : places * PLACE_RUNS / interprets;
             const island = await createIsland({ engineUrl, places, bits, ...of,
-                frame: Math.round(frame / SHORTER), cork: { hotDecay: HALVED_EVERY
-                    / (frame === 0 ? 1 : SHORTER) } });
+                frame: Math.round(interprets === undefined ? frame / SHORTER : frame * part),
+                cork: { warmCode: true, hotDecay: HALVED_EVERY * part } });
             try
             {
                 await island.run(WARM);
@@ -82,7 +94,8 @@ const LOADS = [
 for (const [what, load] of LOADS)
 {
     test(`code a load ${what} and never again is not translated`, async()=>{
-        const island = await createIsland({ engineUrl, places: LOADED, frame: 0 });
+        const island = await createIsland({ engineUrl, places: LOADED, frame: 0,
+            cork: { warmCode: true } });
         try
         {
             await load(island);
@@ -96,3 +109,18 @@ for (const [what, load] of LOADS)
         }
     });
 }
+
+test('without `warmCode` a large game\'s frame outruns the halving', async()=>{
+    const island = await createIsland({ engineUrl, places: 200, frame: 2e7 / SHORTER,
+        cork: { hotDecay: 2 ** 27 / SHORTER } });
+    try
+    {
+        await island.run(WARM);
+        const { by: [{ interpreted }] } = await island.run(LOOKED);
+        assert.ok(interpreted > 0.97 * 200 * PLACE_RUNS, `${interpreted}`);
+    }
+    finally
+    {
+        await island.close();
+    }
+});

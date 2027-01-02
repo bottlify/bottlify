@@ -16,25 +16,26 @@ const START = 0x1000, OTHER = 0x2000, SLOTS = 1 << 20;
 
 await loadInterpreter({ bits: 32 });
 
-/** The interpreter's own, and the counts they go by. @param {number} threshold */
-function inRust(threshold){
+/** The interpreter's own, and the counts they go by. @param {boolean} warmCode */
+const inRust = warmCode=>(/** @type {number} */ threshold)=>{
     const layout = ownLayout({ ramSize: 0x10000, hashSlots: 1 << 16 });
     const area = layout.tables + tablesSize(layout);
     const initial = pagesFor(layout, tablesSize(layout) + WASM_INTERPRETER_AREA);
     const memory = new WebAssembly.Memory({ initial, maximum: initial });
     const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: threshold,
-        trapPort: 0x1234, parkBase: 0xffff0000 });
+        trapPort: 0x1234, parkBase: 0xffff0000, warmCode });
     assert.ok(tier);
     return { counts: tier.hotCounts, hot: tier.hotStarts };
-}
-/** @param {number} threshold */
-function inJavaScript(threshold){
+};
+/** @param {boolean} warm */
+const inJavaScript = warm=>(/** @type {number} */ threshold)=>{
     const counts = new Uint8Array(SLOTS);
-    return { counts, hot: createHotStarts(counts, threshold) };
-}
+    return { counts, hot: createHotStarts(counts, threshold, warm) };
+};
 
 for (const [where, of] of /** @type {const} */ (
-    [['Rust', inRust], ['JavaScript', inJavaScript]]))
+    [['Rust', inRust(false)], ['JavaScript', inJavaScript(false)],
+        ['Rust, warm code', inRust(true)], ['JavaScript, warm code', inJavaScript(true)]]))
 {
     /** @param {number} threshold */
     const machine = threshold=>{
@@ -147,17 +148,20 @@ for (const [where, of] of /** @type {const} */ (
 }
 
 test('the two answer alike, whatever is counted, cooled, halved and used of the room', ()=>{
-    for (const threshold of [32, 64, 128, 200])
+    for (const [threshold, warm, many] of /** @type {[number, boolean, number][]} */ ([
+        ...[32, 64, 128, 200].flatMap(one=>[[one, false, 300], [one, true, 300]]),
+        // More than there are places.
+        [64, true, 40_000]]))
     {
         const seeded = random(threshold);
         const next = (/** @type {number} */ most)=>Math.floor(seeded() * most);
-        const [rust, script] = [inRust(threshold), inJavaScript(threshold)];
-        const starts = Array.from({ length: 300 }, ()=>next(2 ** 24) * 256 + next(64) * 4);
+        const [rust, script] = [inRust(warm)(threshold), inJavaScript(warm)(threshold)];
+        const starts = Array.from({ length: many }, ()=>next(2 ** 24) * 256 + next(64) * 4);
         let told = 0;
         for (let step = 0; step < 60_000; step++)
         {
             const what = next(1000);
-            const address = starts[Math.min(next(300), next(300))];
+            const address = starts[Math.min(next(many), next(many))];
             const used = next(200), room = 100 * next(2);
             const both = (/** @type {(hot: any, counts: Uint8Array) => any} */ ask)=>{
                 const answers = [rust, script].map(({ hot, counts })=>ask(hot, counts));
@@ -170,9 +174,10 @@ test('the two answer alike, whatever is counted, cooled, halved and used of the 
                     : what < 985 ? both(hot=>void hot.forget())
                         : what < 990 ? both(hot=>void hot.entered(address))
                             : both(hot=>[hot.room(used, room), hot.heldBack()]);
-            what >= 960 && assert.deepEqual(starts.map(at=>rust.counts[(at >>> 2) & (SLOTS - 1)]),
+            what >= 960 && many === 300 && assert.deepEqual(
+                starts.map(at=>rust.counts[(at >>> 2) & (SLOTS - 1)]),
                 starts.map(at=>script.counts[(at >>> 2) & (SLOTS - 1)]));
         }
-        assert.ok(told > 100 && told < 57_000 || threshold < 64, `${told} told`);
+        assert.ok(told > 100 && told < 57_000 || threshold < 64 || many > 300, `${told} told`);
     }
 });

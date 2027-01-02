@@ -14,9 +14,12 @@ const PASSED: u8 = 255;
 const LEAST: u32 = 64;
 /// Begun again, a count still says that its start ran: a region is formed of code that did.
 const MET: u8 = 1;
-/// Starts that wait, each in the place its address has: one that takes another's sends it back to
-/// be hot for the first time.
-const PLACES: usize = 4096;
+/// Starts that wait, each in one of the places its address has. All a frame comes to once are hot
+/// in one frame and wait for the next time together, tens of thousands in a large game: those that
+/// find no place are hot for the first time again, and have one once the others passed.
+const PLACES: usize = 1 << 14;
+/// The places a start looks at, one after another.
+const LOOKS: usize = 4;
 /// The first of a slice's hot starts so many begin the next one ahead, each by so many jumps of the
 /// one after it: of a loop's starts the first hot is where a region holds all of it, and a slice
 /// begins in the middle of a turn.
@@ -48,14 +51,35 @@ struct Hot {
     since: u32,
     /// How often a start is to be hot before it is a candidate.
     wanted: u32,
+    /// A start loses its place to none (`warmCode`). Else each has the one place of the first 4,096,
+    /// and one that takes another's sends it back to be hot for the first time.
+    warm: bool,
 }
 
 static mut HOT: Hot =
-    Hot { waiting: core::ptr::null_mut(), taken: 0, slice: 1, since: 0, wanted: 1 };
+    Hot { waiting: core::ptr::null_mut(), taken: 0, slice: 1, since: 0, wanted: 1,
+        warm: false };
 
-#[inline(always)]
-fn place_of(at: u32) -> usize {
-    (at.wrapping_mul(0x9e37_79b1) >> 20) as usize
+/// Where a start waits, or is to: its own of the places it looks at, else the first where none
+/// waits any more; none where each has one that does, which passes first. Two of a frame took a
+/// place from each other at every turn, and neither was ever translated.
+unsafe fn place_of(at: u32, of: &Waiting, hot: &Hot) -> Option<usize> {
+    let hash = at.wrapping_mul(0x9e37_79b1);
+    if !hot.warm {
+        return Some((hash >> 20) as usize);
+    }
+    let first = (hash >> 18) as usize;
+    let mut free = None;
+    for near in 0..LOOKS {
+        let k = (first + near) & (PLACES - 1);
+        if of.times[k] > 0 && of.starts[k] == at {
+            return Some(k);
+        }
+        if free.is_none() && (of.times[k] == 0 || of.times[k] == PASSED || of.slices[k] < hot.since) {
+            free = Some(k);
+        }
+    }
+    free
 }
 
 unsafe fn count_of(at: u32) -> *mut u8 {
@@ -71,7 +95,10 @@ pub unsafe fn still(at: u32) -> bool {
     }
     let hot = &mut *core::ptr::addr_of_mut!(HOT);
     let of = &mut *hot.waiting;
-    let k = place_of(at);
+    let Some(k) = place_of(at, of, hot) else {
+        *count_of(at) = MET;
+        return false;
+    };
     let waits = of.times[k] > 0 && of.starts[k] == at && of.slices[k] >= hot.since;
     if waits && of.times[k] as u32 >= hot.wanted
         && (of.slices[k] < hot.slice || of.times[k] >= AT_WORK - 1) {
@@ -105,7 +132,9 @@ pub unsafe fn class_of(at: u32) -> u32 {
     }
     let hot = &*core::ptr::addr_of!(HOT);
     let of = &*hot.waiting;
-    let k = place_of(at);
+    let Some(k) = place_of(at, of, hot) else {
+        return 0;
+    };
     if of.times[k] == 0 || of.starts[k] != at {
         0
     } else if of.times[k] == PASSED {
@@ -120,8 +149,9 @@ pub unsafe fn class_of(at: u32) -> u32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn configureHot(at: Place) {
-    HOT = Hot { waiting: at as *mut Waiting, taken: 0, slice: 1, since: 0, wanted: 1 };
+pub unsafe extern "C" fn configureHot(at: Place, warm: u32) {
+    HOT = Hot { waiting: at as *mut Waiting, taken: 0, slice: 1, since: 0, wanted: 1,
+        warm: warm != 0 };
 }
 
 /// `still`, for a start the host counted.
