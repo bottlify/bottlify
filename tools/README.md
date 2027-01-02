@@ -2221,7 +2221,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/all.mjs`](gates/all.mjs) - Do all gates in a real browser pass, one after another, each within its time? The one list of them (`npm run cdp:all [-- NAME...]`)
 - [`gates/probe.mjs`](gates/probe.mjs) - Does a browser, a page and a worker answer? (CI) (`npm run cdp:probe`)
 - [`gates/triangle.mjs`](gates/triangle.mjs) - Does a guest program's draw reach the screen, four pixels exact? (`node tools/gates/triangle.mjs [--glsl] [--graphics-worker] [--rust]`)
-- [`gates/shader-gate.mjs`](gates/shader-gate.mjs) - Do Direct3D 9 shaders translate as the reference machine computes them? (CI) (`npm run cdp:shaders`)
+- [`gates/shader-gate.mjs`](gates/shader-gate.mjs) - Does the Direct3D 9 core in Rust draw what the reference machine computes of random shaders? (CI) (`npm run cdp:shaders`)
 - [`gates/shader-clip.mjs`](gates/shader-clip.mjs) - Do the two paths of user clip planes agree? (`npm run cdp:clip`)
 - [`gates/block-encoder-gate.mjs`](gates/block-encoder-gate.mjs) - Does the GPU's S3TC encoder make the blocks the reference one makes? (`npm run cdp:blocks`)
 - [`gates/gpu-table-gate.mjs`](gates/gpu-table-gate.mjs) - Does the table under the drawing cores in Rust draw a triangle on a real device? (`npm run cdp:table`)
