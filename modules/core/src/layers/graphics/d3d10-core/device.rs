@@ -11,7 +11,7 @@ use crate::blits::Blits;
 use crate::counts::Counts;
 use crate::depths::Depths;
 use crate::frame::{any_usage, Frame};
-use crate::geometry::{Made, Passes, STREAMED};
+use crate::geometry::{Made, Rooms, STREAMED};
 use crate::link::Pass;
 use crate::making::{Can, Pipelines, State, DEFAULT_DEPTH};
 use crate::objects::{self, Object, Program, Range, Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
@@ -19,6 +19,7 @@ use crate::said::{lacks, Said};
 use crate::returns::{Returned, Returns, What};
 use crate::setting::{Setting, Stream, Viewport, SLOTS, TARGETS};
 use crate::shown::Shown;
+use crate::staged::Bytes;
 use crate::standins::StandIns;
 use crate::table::*;
 use crate::textures;
@@ -88,7 +89,9 @@ pub struct Device {
     pub frame: Frame,
     pub blits: Blits,
     pub depths: Depths,
-    pub geometry: Passes,
+    /// The compute passes, and what lies between those of a geometry shader.
+    pub passes: crate::passes::Made,
+    pub geometry: Rooms,
     /// What the streams had counted, by the host's number; none of what was lost.
     pub streamed: BTreeMap<u32, Option<[u32; STREAMED as usize]>>,
     pub counts: Counts,
@@ -115,7 +118,8 @@ impl Device {
             frame: Frame::new(),
             blits: Blits::default(),
             depths: Depths::default(),
-            geometry: Passes::default(),
+            passes: Default::default(),
+            geometry: Rooms::default(),
             streamed: BTreeMap::new(),
             counts: Counts::default(),
             returns: Returns::default(),
@@ -417,7 +421,7 @@ impl Device {
                         is ignored");
                     return true;
                 }
-                self.update(w[0], 0, &bytes[..bytes.len().min(w[3] as usize)]);
+                self.update(w[0], 0, Bytes::Here(bytes), (bytes.len() as u32).min(w[3]));
             }
             call::UNMAP => self.unmap(w[0], w[1] as u64, w[2]),
             _ => return false,

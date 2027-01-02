@@ -225,25 +225,35 @@ export function keepScreenAwake(scope = /** @type {any} */ (globalThis)){
  * busy with a start misses some, and the gap is then two refreshes. Chosen. */
 const GAPS = 40;
 const TAKEN = 10;
+/** And how long after it is measured again, in milliseconds: the page may be on another display,
+ * and a phone that saves its battery slows its own. Chosen. */
+const AGAIN_MS = 20_000;
 
 /**
- * How long a refresh of the display the page is on lasts, by the times of its animation frames.
- * Told once, when enough of them came: a page that is hidden has none.
+ * How long a refresh of the display the page is on lasts, by the times of its animation frames:
+ * told when enough of them came, and now and then again. A page that is hidden has none.
  *
  * @param {{ requestAnimationFrame?: (take: (at: number) => void) => number,
  *     cancelAnimationFrame?: (id: number) => void } | null | undefined} view
  * @param {(ms: number) => void} told
+ * @param {(then: () => void, ms: number) => () => void} [after]  its answer calls it off
  * @returns {() => void} stops looking
  */
-export function measureRefresh(view, told){
-    return view?.requestAnimationFrame ? gapsOf(/** @type {any} */ (view), told) : nothing;
+export function measureRefresh(view, told, after = later){
+    return view?.requestAnimationFrame ? gapsOf(/** @type {any} */ (view), told, after) : nothing;
 }
 const nothing = ()=>{};
+/** @param {() => void} then @param {number} ms */
+const later = (then, ms)=>{
+    const id = setTimeout(then, ms);
+    return ()=>clearTimeout(id);
+};
 
 /** @param {{ requestAnimationFrame: (take: (at: number) => void) => number,
  *     cancelAnimationFrame?: (id: number) => void }} view
- * @param {(ms: number) => void} told */
-function gapsOf(view, told){
+ * @param {(ms: number) => void} told
+ * @param {(then: () => void, ms: number) => () => void} after */
+function gapsOf(view, told, after){
     /** @type {number[]} */
     const gaps = [];
     let last = -1;
@@ -257,7 +267,18 @@ function gapsOf(view, told){
         }
         gaps.sort((a, b)=>a - b); // cold: once each time the page is seen
         told(gaps[TAKEN]);
+        gaps.length = 0;
+        last = -1;
+        callOff = after(start, AGAIN_MS);
     };
-    let id = view.requestAnimationFrame(look);
-    return ()=>view.cancelAnimationFrame?.(id);
+    let id = 0;
+    let callOff = nothing;
+    const start = ()=>{
+        id = view.requestAnimationFrame(look);
+    };
+    start();
+    return ()=>{
+        callOff();
+        view.cancelAnimationFrame?.(id);
+    };
 }

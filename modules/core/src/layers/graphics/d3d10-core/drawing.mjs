@@ -32,9 +32,8 @@ const UNCLIPS = 8, FLOORS = 9, KEEPS = 10, COUNTED = 11;
  *     back: number }} Box */
 /** Whether there is a box, and its words. @param {Box | null} box */
 const boxWords = box=>(box ? [1, box.left, box.top, box.front, box.right, box.bottom, box.back]
-    : [0]);
-/** The words ahead of a texture's bytes. */
-const WHERE = 9;
+    : [0, 0, 0, 0, 0, 0, 0]);
+const NO_BYTES = new Uint8Array(0);
 /** What the streams are counted by: two words a stream, what was written and what there was. */
 const STREAMED = 8;
 
@@ -82,6 +81,9 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         }
         return guest.memory;
     };
+    /** What the core is given by a call, which it takes a piece at a time.
+     * @type {import('../internal/guest-span.js').ByteSource} */
+    let lent = NO_BYTES;
     /** What is to be put into the program's memory once the call being made is over: what a device
      * played elsewhere writes within one goes nowhere.
      * @type {{ place: number, bytes: Uint8Array }[]} */
@@ -105,20 +107,20 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             }
             say(detail, what);
         },
-        /** @param {number} place @param {number} bytes @param {number} into @param {number} spans
+        /** @param {number} from @param {number} into @param {number} bytes */
+        given_read: (from, into, bytes)=>putBytes(
+            new Uint8Array(core.memory.buffer, into >>> 0, bytes), 0, lent, from, bytes),
+        /** @param {number} place @param {number} bytes @param {number} spans
          * @param {number} most @param {number} grain */
-        guest_writes(place, bytes, into, spans, most, grain){
-            const memory = memoryOf();
+        guest_writes(place, bytes, spans, most, grain){
             const count = spansOf(place, bytes);
             const words = new Uint32Array(core.memory.buffer, spans >>> 0, most * 2);
-            const held = new Uint8Array(core.memory.buffer, into >>> 0, bytes);
             const told = Math.min(count / 2, most);
             for (let span = 0; span < told; span++)
             {
                 const last = span === told - 1 ? count - 1 : span * 2 + 1;
                 const from = Math.floor(WRITTEN_SPANS[span * 2] / grain) * grain;
                 const to = Math.min(Math.ceil(WRITTEN_SPANS[last] / grain) * grain, bytes);
-                memory.snapshot(place + from, to - from, held, from);
                 words[span * 2] = from;
                 words[span * 2 + 1] = to;
             }
@@ -244,8 +246,9 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         /** @param {number} number @param {number} offset
          * @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} [length] */
         update(number, offset, bytes, length = bytes.length){
-            put(bytes, 0, length);
+            lent = bytes;
             core.update(number, offset, length);
+            lent = NO_BYTES;
         },
         /**
          * Bytes into a subresource of a texture, or a box of it, `row` of them from a row to the
@@ -257,13 +260,11 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * @param {number} slice @param {number} [length]
          */
         updateTexture(number, subresource, box, bytes, row, slice, length = bytes.length){
-            const at = core.room(WHERE + Math.ceil(length / 4)) >>> 2;
-            const room = new Uint32Array(core.memory.buffer);
-            room.set(boxWords(box), at);
-            room[at + WHERE - 2] = row;
-            room[at + WHERE - 1] = slice;
-            putBytes(new Uint8Array(room.buffer, (at + WHERE) * 4, length), 0, bytes, 0, length);
+            const at = core.room(9) >>> 2;
+            new Uint32Array(core.memory.buffer).set([...boxWords(box), row, slice], at);
+            lent = bytes;
             core.update_texture(number, subresource, length);
+            lent = NO_BYTES;
         },
         /** A subresource of a texture the program maps, as its unmap leaves it at a place.
          * @param {number} number @param {number} subresource @param {number} place */
