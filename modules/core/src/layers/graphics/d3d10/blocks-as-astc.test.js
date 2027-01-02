@@ -16,7 +16,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { decodeS3tc } from '../../media/internal/s3tc.js';
 import { D3D10_BIND, D3D10_CPU_ACCESS, D3D10_MAP, D3D10_RESOURCE_MISC, D3D10_USAGE,
     D3D_FEATURE_LEVEL, DXGI_FORMAT, S_OK } from './constants.js';

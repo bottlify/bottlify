@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import {
     D3D10_1_SDK_VERSION, D3D10_BIND, D3D10_BLEND, D3D10_BLEND_OP, D3D10_COLOR_WRITE_ENABLE,
     D3D10_DRIVER_TYPE, D3D10_SDK_VERSION, D3D10_USAGE, D3D_FEATURE_LEVEL, DXGI_ERROR_INVALID_CALL,

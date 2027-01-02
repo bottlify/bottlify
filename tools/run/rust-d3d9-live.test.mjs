@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -13,7 +14,6 @@ import { bindings } from '../../modules/core/src/layers/graphics/d3d9-core/live/
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { storageReads } from '../../modules/core/src/layers/graphics/d3d9-core/live/memory.mjs';
 import { declaration } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
-import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
 
 /** @param {string} file */
 function source(file){
@@ -83,8 +83,7 @@ function fixture(){
     /** @type {any[]} */
     let incoming = [];
     const storage = storageReads({
-        watchWrites: ()=>({
-            sets: testSpanSets,
+        watchWrites: ()=>({ sets: testSpanSets,
             take: ()=>[],
             /** @param {any} address @param {any} size @param {any} out */
             brought(address, size, out){
@@ -157,8 +156,7 @@ test('a managed buffer sharing a page with another resource uses only its own le
     let incoming = [0, 40];
     let dirty = false;
     const memory = storageReads({
-        watchWrites: ()=>({
-            sets: testSpanSets,
+        watchWrites: ()=>({ sets: testSpanSets,
             take: ()=>dirty ? [1] : [],
             /** @param {any} _base @param {any} _length @param {number[]} out */
             brought(_base, _length, out){

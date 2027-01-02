@@ -24,6 +24,7 @@ import { defaultSwapChainDesc } from './layers/graphics/d3d10/dxgi.js';
 import { createDirect3D10 } from './layers/graphics/d3d10/root.js';
 import { colouredPixelShader, colouredVertexShader } from './layers/graphics/d3d10/shader-fixtures.js';
 import { D3DFMT, D3DPT } from './layers/graphics/d3d8/constants.js';
+import { createRenderer } from './layers/graphics/d3d8/render.js';
 import { createDirect3D9 } from './layers/graphics/d3d9/device.js';
 import { GuestSpan } from './layers/graphics/internal/guest-span.js';
 import { GL } from './layers/graphics/opengl/constants.js';
@@ -181,7 +182,7 @@ function direct3d9(memory, worker){
     const { backend, createSampler, divergence, ...gpu } = gpuHere(memory);
     const { allocate, free, watchWrites } = storageOf(memory);
     const services = { ...memory.rooms, allocate, free, guest: memory.guest, watchWrites };
-    const drawing = { backend, createSampler, divergence };
+    const drawing = { backend, direct3dRenderer: createRenderer, createSampler, divergence };
     const root = worker ? recordedDirect3D(createDirect3D9, { ...services,
         holdPages: memory.lent.holdPages }, playedAtOnce(playedDirect3D(createDirect3D9, {
         ...memory.rooms, ...drawing, writeBack: memory.lent.raw.setBytes,

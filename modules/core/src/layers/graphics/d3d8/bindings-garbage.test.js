@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { D3DFMT_INDEX, D3DPT } from './constants.js';
 import { createDirect3D8 } from './device.js';

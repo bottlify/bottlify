@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bufferPort } from '../../../system/port.js';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { DEVICE_IDS } from '../d3d7/constants.js';
 import { createDirect3D7 } from '../d3d7/device.js';

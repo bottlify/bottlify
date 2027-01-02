@@ -34,6 +34,7 @@
  * Nothing here is reached by a program directly; `seam/d3d7.js` translates.
  */
 
+import { rendererOf } from '../internal/renderer-of.js';
 import {
     D3DERR_INBEGINSTATEBLOCK, D3DERR_INVALIDPRIMITIVETYPE, D3DERR_INVALIDSTATEBLOCK,
     D3DERR_INVALIDVERTEXFORMAT, D3DERR_NOTINBEGINSTATEBLOCK, D3DERR_SCENE_IN_SCENE,
@@ -50,13 +51,12 @@ import { openProcessor } from './process.js';
 import { D3D7_COMMANDS } from './commands.js';
 import { commandRefusals } from '../d3d8/commands.js';
 import { DRAW } from '../seam/block.js';
-import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS, STAGE_COUNT } from '../d3d8/constants.js';
 import { createDefaultRenderStates } from '../d3d8/renderstates.js';
 import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
-import { STAGE_COUNT, createRenderer } from '../d3d8/render.js';
 import { fullTarget } from '../webgpu/internal/viewport.js';
 import { copyLight, copyMaterial, createViewports, writeLight, writeMaterial }
     from '../d3d8/state-values.js';
@@ -111,6 +111,9 @@ const FILTER_NUMBERING = Object.freeze({
  * @typedef {Object} RenderServices
  *     What a device that draws needs; absent, the device is the pure model.
  * @property {any} [backend]
+ * @property {typeof import('../d3d8/render.js').createRenderer} [direct3dRenderer]
+ *     What draws through the backend, required with one: a device whose drawing is another's
+ *     has neither.
  * @property {boolean} [rust]
  * @property {any} [attachRust]
  * @property {any} [bufferWriter]
@@ -396,7 +399,7 @@ export function createDirect3D7(ddraw, services = {}){
     }
     const filled = createFilled();
     const renderer = services.backend
-        ? createRenderer({
+        ? rendererOf(services)({
             backend: services.backend,
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
