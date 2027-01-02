@@ -10,6 +10,8 @@ import { testHold } from '../../cache/testing.fixture.js';
 import { NoRoom } from '../../cache/scratch.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { GuestSpan } from '../internal/guest-span.js';
+import { attachCom } from '../d3d10/com.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { D3D11CreateDevice } from '../d3d10/device.js';
 import { E_OUTOFMEMORY, E_UNEXPECTED, S_OK } from '../d3d10/constants.js';
 
@@ -36,21 +38,17 @@ function fixture(){
     };
     /** @type {import('../d3d10/device.js').DeviceRequest11} */
     const out = { wantDevice: true, wantContext: true };
-    assert.equal(D3D11CreateDevice(null, 1, null, 0, null, out, { holds }), S_OK);
+    assert.equal(D3D11CreateDevice(null, 1, null, 0, null, out, { ...deviceRooms(), holds }), S_OK);
     const { device, context } = out;
     /** @type {{ context?: any }} */
     const made = {};
     assert.equal(device.CreateDeferredContext(0, made), S_OK);
-    const resource = {
-        refs: 1, bound: 0,
-        addRef(){ return ++this.refs; },
-        release(){ return --this.refs; },
-    };
+    const resource = attachCom({}, { interfaces: [] });
     return {
         device, context, deferred: made.context, resource, live,
         reject: (/** @type {boolean} */ value)=>{ refuse = value; },
         done(){
-            assert.equal(resource.refs, 1);
+            assert.equal(resource.refCount, 1);
             assert.equal(resource.bound, 0);
             assert.equal(live.size, 0);
             assert.equal(context.release(), 0);
@@ -131,12 +129,12 @@ test('refused list storage drops every partial record and the next list can succ
     const f = fixture();
     const { deferred, resource, live } = f;
     deferred.WriteMapped(resource, Uint8Array.of(1));
-    assert.equal(resource.refs, 2);
+    assert.equal(resource.refCount, 2);
     f.reject(true);
     deferred.WriteMapped(resource, new Uint8Array(1024));
     deferred.WriteMapped(resource, Uint8Array.of(2));
     assert.equal(live.size, 0);
-    assert.equal(resource.refs, 1);
+    assert.equal(resource.refCount, 1);
     /** @type {{ list?: any }} */
     const out = {};
     assert.equal(deferred.FinishCommandList(false, out), E_OUTOFMEMORY);
@@ -162,10 +160,10 @@ test('an interrupted copy, missing output and final context release return their
     assert.throws(()=>deferred.WriteMapped(resource, new GuestSpan(guest, 1, 1024)),
         /interrupted copy/);
     assert.equal(live.size, 1);
-    assert.equal(resource.refs, 2);
+    assert.equal(resource.refCount, 2);
     assert.equal(deferred.FinishCommandList(false, null), E_UNEXPECTED);
     assert.equal(live.size, 0);
-    assert.equal(resource.refs, 1);
+    assert.equal(resource.refCount, 1);
     deferred.WriteMapped(resource, new Uint8Array(0));
     assert.equal(live.size, 0);
     deferred.WriteMapped(resource, Uint8Array.of(7));

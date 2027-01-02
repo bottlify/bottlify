@@ -17,6 +17,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { createMemory } from '@bottlify/cellar';
 import { RENEW_MS, createReserve, createScratches } from '../../cache/scratch.js';
+import { devicesRun } from '../../cache/testing.fixture.js';
 import { createUniformArena } from '../d3d8/render.js';
 import { D3D11CreateDevice } from '../d3d10/device.js';
 import { S_OK } from '../d3d10/constants.js';
@@ -127,7 +128,8 @@ test('what owners made of their rooms is on the memory\'s buffer too: a frame\'s
     buffer.unlock(lock);
     /** @type {import('../d3d10/device.js').DeviceRequest11} */
     const out = { wantDevice: true, wantContext: true };
-    assert.equal(D3D11CreateDevice(null, 1, null, 0, null, out, { holds: scratches.hold }), S_OK);
+    assert.equal(D3D11CreateDevice(null, 1, null, 0, null, out, { run: devicesRun,
+        holds: scratches.hold }), S_OK);
     /** @type {{ context?: any, list?: any }} */
     const made = {};
     assert.equal(out.device.CreateDeferredContext(0, made), S_OK);
