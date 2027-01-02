@@ -855,10 +855,10 @@ const commonPrintData = wide=>{
     return { format: [...text('%d-%s'), ...zero], word: [...text('ab'), ...zero],
         b1: new Array(12 * unit).fill(0x55), b2: new Array(12 * unit).fill(0x55),
         b3: new Array(12 * unit).fill(0x55), b4: new Array(12 * unit).fill(0x55),
-        // C99's snprintf into 5: what fits and a terminator; _vsnprintf's: 5 characters and
-        // the next untouched; under LEGACY_VSPRINTF_NULL_TERMINATION the fifth the terminator.
-        w1: [...text('1234'), ...zero], w2: [...text('12345'), ...untouched],
-        w3: [...text('1234'), ...zero], w4: [...text('12345-ab'), ...zero] };
+        // Into 5: C99's snprintf and swprintf write what fits and a terminator, _snprintf
+        // (LEGACY_VSPRINTF_NULL_TERMINATION) five characters; none writes past them.
+        w1: [...text('1234'), ...zero], w2: [...text('1234'), ...zero, ...untouched],
+        w3: [...text('12345'), ...untouched], w4: [...text('12345-ab'), ...zero] };
 };
 
 /** The calls of that program: options, buffer (null for none), count, and whether `_s`. */
@@ -866,20 +866,20 @@ const COMMON_PRINT_CALLS = /** @type {const} */ ([[2, 'b1', 5, 0], [0, 'b2', 5, 
     [1, 'b3', 5, 0], [2, null, 0, 0], [0, 'b4', 9, 1]]);
 
 /**
- * Where each call's answer goes in the exit code: 8 the first, -1 + 1 the two
- * legacy ones shifted, 8 << 8 the length asked for, 8 << 16 the `_s` one's;
+ * Where each call's answer goes in the exit code: 8 the first, swprintf's -2 + 2
+ * and _snprintf's -1 + 1 shifted, 8 << 8 the length asked for, 8 << 16 the `_s` one's;
  * each memcmp of a buffer and what it should hold added << 24.
  */
 const COMMON_PRINT_CODE = 8 + (8 << 8) + (8 << 16);
 
 /** The buffers compared, what each should hold and how many characters. */
 const COMMON_PRINT_COMPARED = /** @type {const} */ ([['b1', 'w1', 5], ['b2', 'w2', 6],
-    ['b3', 'w3', 5], ['b4', 'w4', 9]]);
+    ['b3', 'w3', 6], ['b4', 'w4', 9]]);
 
 /** @type {Record<number, number[]>} after the answer of call i is in EAX */
 const COMMON_PRINT_FOLD = {
     0: [0x89, 0xc3],                                                  // mov ebx, eax
-    1: [0x83, 0xc0, 0x01, 0xc1, 0xe0, 0x04, 0x01, 0xc3],             // ebx += (eax + 1) << 4
+    1: [0x83, 0xc0, 0x02, 0xc1, 0xe0, 0x04, 0x01, 0xc3],             // ebx += (eax + 2) << 4
     2: [0x83, 0xc0, 0x01, 0xc1, 0xe0, 0x05, 0x01, 0xc3],             // ebx += (eax + 1) << 5
     3: [0xc1, 0xe0, 0x08, 0x01, 0xc3],                                // ebx += eax << 8
     4: [0xc1, 0xe0, 0x10, 0x01, 0xc3],                                // ebx += eax << 16

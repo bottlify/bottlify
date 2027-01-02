@@ -12,8 +12,8 @@ import { join } from 'node:path';
 import { buildExe } from '../fixtures/make-pe.mjs';
 import {
     WINETEST, baselineWidth, checkNode, checkPackage, classify, createTranscript, extractTest,
-    holdEngine, markdown, notTranslated, onEngine, parseArgs, parseOutput, regressions, runInChild,
-    summarise,
+    gameArguments, holdEngine, markdown, notTranslated, onEngine, parseArgs, parseOutput,
+    regressions, runInChild, summarise,
     notAlone, translatedOn, translatorOf, widthOf, windowsOf,
 } from './wine-tests.mjs';
 
@@ -264,6 +264,21 @@ test('--x64 takes the x86-64 winetest, and keeps its programs apart from the i38
         'one name in both widths is two programs');
     assert.deepEqual(x64.specs, ['version']);
     assert.equal(parseArgs(['--x64', '--winetest', 'mine.exe']).winetest, 'mine.exe');
+});
+
+test('a browser runs the engine and the graphics in workers of their own, as a page of the product'
+    + ' does, unless it is told to keep to the page', ()=>{
+    const launched = (/** @type {string[]} */ ...more)=>{
+        const { browser, onPage, timeout, adapter } = parseArgs(['d3d9:visual', '--browser',
+            ...more]);
+        assert.ok(browser);
+        return gameArguments('wine-d3d9', 'd3d9', 'visual', { timeout, adapter, onPage },
+            'out.txt');
+    };
+    const workers = ['--worker', '--graphics-worker'];
+    assert.deepEqual(launched().filter(word=>workers.includes(word)), workers);
+    assert.deepEqual(launched('--on-page').filter(word=>workers.includes(word)), []);
+    assert.throws(()=>parseArgs(['d3d9:visual', '--on-page']), /--browser/);
 });
 
 test('--raw names where each test\'s output is kept, and is no library', ()=>{

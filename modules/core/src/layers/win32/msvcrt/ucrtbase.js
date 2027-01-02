@@ -54,14 +54,15 @@ const ERANGE = 34;
 /** `_TRUNCATE`: a count that asks for as much as fits. */
 const TRUNCATE = 0xffffffff;
 /**
- * The options bit of `__stdio_common_vsprintf` and its wide twin that asks for
- * C99's snprintf: the text cut to fit and always terminated, the answer the
- * length it would have had. Without it the legacy `_vsnprintf`: -1 when the
- * text does not fit, and no terminator then.
+ * The options bits that say which printer `__stdio_common_vsprintf` and its wide twin are:
+ * C99's snprintf (cut to fit and terminated, the answer the length it would have had) or
+ * _snprintf (-1 when the text does not fit, a terminator only where there is room for it).
+ * Neither is swprintf: cut to fit and terminated, and -2 when it was cut.
  */
 const STANDARD_SNPRINTF_BEHAVIOR = 0x2;
-/** The legacy behaviour's other bit: a cut text is terminated after all. */
 const LEGACY_VSPRINTF_NULL_TERMINATION = 0x1;
+/** What swprintf answers for a text it cut. */
+const CUT = -2;
 /**
  * The options bits that keep the printers writing as msvcrt did: its
  * infinities and NaNs ("1.#INF00") and %e's exponent at three digits. Without
@@ -175,68 +176,46 @@ export function createUcrtbaseFunctions(crt, host){
     };
 
     /**
-     * A narrow `_vsnprintf`-family answer under either behaviour the options
-     * word picks.
+     * A counted printer's answer under the behaviour the options word picks, over what the two
+     * widths part in: the length of a text, the printer and where an end is written.
      *
-     * @param {number} options @param {number} buffer @param {number} count
-     * @param {number} format @param {number} list
+     * @param {{ length: (format: number, list: number) => number,
+     *     print: (args: number[]) => number, end: (buffer: number, at: number) => void }} text
      */
-    const narrowCounted = (options, buffer, count, format, list)=>{
-        const length = crt._vscprintf.handler([format, list]) | 0;
-        if (length < 0 || wholeAddress(buffer) === 0)
-        {
-            // No buffer is how a caller asks how much room the text needs.
-            return refused(length, buffer, count);
-        }
-        if (options & STANDARD_SNPRINTF_BEHAVIOR)
-        {
-            if ((count >>> 0) === 0)
+    const countedOf = ({ length: lengthOf, print, end })=>
+        /** @param {number} options @param {number} buffer @param {number} count
+         *  @param {number} format @param {number} list */
+        (options, buffer, count, format, list)=>{
+            const length = lengthOf(format, list) | 0;
+            const size = count >>> 0;
+            if (length < 0 || wholeAddress(buffer) === 0)
             {
-                return length;
+                // No buffer is how a caller asks how much room the text needs.
+                return refused(length, buffer, count);
             }
-            const room = (count >>> 0) - 1;
-            crt._vsnprintf.handler([buffer, room, format, list]);
-            guest.set8(wholeAddress(buffer) + Math.min(length, room), 0);
-            return length;
-        }
-        const written = crt._vsnprintf.handler([buffer, count, format, list]) | 0;
-        if (written < 0 && (options & LEGACY_VSPRINTF_NULL_TERMINATION) && (count >>> 0) > 0)
-        {
-            guest.set8(wholeAddress(buffer) + (count >>> 0) - 1, 0);
-        }
-        return written;
-    };
-
-    /**
-     * The same in wide characters.
-     *
-     * @param {number} options @param {number} buffer @param {number} count
-     * @param {number} format @param {number} list
-     */
-    const wideCounted = (options, buffer, count, format, list)=>{
-        const length = crt._vsnwprintf.handler([0, 0, format, list]) | 0;
-        if (length < 0 || wholeAddress(buffer) === 0)
-        {
-            return refused(length, buffer, count);
-        }
-        if (options & STANDARD_SNPRINTF_BEHAVIOR)
-        {
-            if ((count >>> 0) === 0)
+            const standard = (options & STANDARD_SNPRINTF_BEHAVIOR) !== 0;
+            if (!standard && (options & LEGACY_VSPRINTF_NULL_TERMINATION) !== 0)
             {
-                return length;
+                return print([buffer, count, format, list]) | 0;
             }
-            const room = (count >>> 0) - 1;
-            crt._vsnwprintf.handler([buffer, room, format, list]);
-            guest.set16(wholeAddress(buffer) + Math.min(length, room) * 2, 0);
-            return length;
-        }
-        const written = crt._vsnwprintf.handler([buffer, count, format, list]) | 0;
-        if (written < 0 && (options & LEGACY_VSPRINTF_NULL_TERMINATION) && (count >>> 0) > 0)
-        {
-            guest.set16(wholeAddress(buffer) + ((count >>> 0) - 1) * 2, 0);
-        }
-        return written;
-    };
+            if (size === 0)
+            {
+                return standard ? length : -1;
+            }
+            print([buffer, size - 1, format, list]);
+            end(wholeAddress(buffer), Math.min(length, size - 1));
+            return standard || length < size ? length : CUT;
+        };
+    const narrowCounted = countedOf({
+        length: (format, list)=>crt._vscprintf.handler([format, list]),
+        print: args=>crt._vsnprintf.handler(args),
+        end: (buffer, at)=>guest.set8(buffer + at, 0),
+    });
+    const wideCounted = countedOf({
+        length: (format, list)=>crt._vsnwprintf.handler([0, 0, format, list]),
+        print: args=>crt._vsnwprintf.handler(args),
+        end: (buffer, at)=>guest.set16(buffer + at * 2, 0),
+    });
 
     /**
      * The pointers a scanf's `va_list` holds, as many as the variadic entry

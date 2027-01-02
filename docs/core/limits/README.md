@@ -45,6 +45,10 @@ event, an error. Neither stops the program.
   without .NET. A 64-bit managed program has no shim of the engine's yet.
 - With less RAM than 2 GiB the system's shared page (`0x7FFE0000`) is there all the same, kept in
   RAM's last 128 KiB, and the heap ends below it.
+- The C runtime's `_popen` and `system` start nothing and answer a failure: there is no command
+  interpreter to run. `_open_osfhandle` makes a descriptor of a file's, the console's or the null
+  device's handle; for a pipe of `CreatePipe`'s or a socket it answers -1 with EBADF, where Windows
+  makes one. A read of the console finds the end at once: it has no input.
 - shlwapi looks up no file association: AssocQueryString, AssocQueryKey and AssocQueryStringByKey
   answer that nothing is associated, AssocCreate makes no IQueryAssociations object, and
   AssocIsDangerous answers from a fixed list of types (`roadmap/decisions.md` A260). UrlFixupW
@@ -166,6 +170,8 @@ event, an error. Neither stops the program.
   through WM_INPUT. An earlier DirectInput registers nothing, as on Windows.
 - DirectInput's BuildActionMap answers no dwCRC, and a key pressed with no scan code is not kept
   as byte 0 of the keyboard's state.
+- A game controller made by a driver of the program's own is not there: a driver runs in the kernel,
+  which there is none of. Wine's tests of DirectInput make theirs so, and check nothing here.
 
 ## Accessibility
 

@@ -834,7 +834,7 @@ function execution(p){
         assert.equal(old(12, 1), 0);
         assert.deepEqual(ram.subarray(ARG, ARG + 64), new Uint8Array(device.getMatrix(1).buffer));
         assert.equal(p.state(21, 22, 0, 0, ARG, ALL, id), 0);
-        assert.equal(p.word(ARG), device.processingState().renderState(22));
+        assert.equal(p.word(ARG), device.processingState().renderStates.get(22));
         p.put([24]);
         assert.equal(old(3), 0);
         const stats = device.getStats();
