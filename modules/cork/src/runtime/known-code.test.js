@@ -1,0 +1,106 @@
+/*
+ * Copyright © 2027 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What was translated from the last run's list is there when the program comes to it: a film plays
+ * before a battle, whose code nothing enters meanwhile, while a relink begins and modules go that
+ * nothing ran in.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { machine, piece, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
+
+const COUNT = 200, FILM = 60;
+const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1));
+/** @param {number} i */
+const at = i=>0x2000 + i * 0x40;
+
+/** @param {Uint8Array[]} list @param {Record<string, unknown>} [config] */
+async function program(list, config = {}){
+    const m = machine({ worker: true, translators: 1, absorb: false, batchRegions: 8,
+        maxBatchRegions: 8, relinkQuiet: 0, relinkAfter: 40, coldMs: 1, mergeAfter: 0, ...config });
+    for (let i = 0; i < COUNT; i++)
+    {
+        m.write(at(i), piece(i, 20, 3).code);
+    }
+    await untilTranslatorsLoaded(m, 1);
+    const known = /** @type {any} */ (m.runtime).knownCode;
+    for (let n = 0; n < list.length && known.begin(list[n]); n++);
+    const figures = ()=>/** @type {any} */ (m.runtime.diagnostics());
+    const there = (/** @type {number} */ i)=>m.runtime.entryOf(at(i)) >= 0;
+    const step = async(/** @type {number} */ turns)=>{
+        for (; turns > 0; turns--)
+        {
+            await m.runtime.translatePending();
+            await turn();
+        }
+    };
+    /** Runs a start, translated first where it has no entry. @param {number} i */
+    const comeTo = async i=>{
+        while (!there(i))
+        {
+            m.runtime.noteHot(at(i), 0, 64);
+            await step(1);
+        }
+        m.setReg(4, 0x80000);
+        assert.equal(m.runtime.run(m.runtime.entryOf(at(i)), 1e5).kind, 'halt');
+    };
+    return { m, known, figures, there, step, comeTo };
+}
+
+/** The list a run leaves. */
+async function lastRun(){
+    const { m, known, comeTo } = await program([], { relinkAfter: 0, coldMs: 0 });
+    /** @type {Uint8Array[]} */
+    const kept = [];
+    try
+    {
+        for (let i = 0; i < COUNT; i++)
+        {
+            await comeTo(i);
+        }
+        known.kept((/** @type {Uint8Array} */ body)=>kept.push(body.slice()) > 0);
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+    return kept;
+}
+
+for (const [knownHeld, held] of /** @type {const} */ ([[1 << 20, 'all'], [0, 'none']]))
+{
+    test(`of what the last run's list had translated ${held} is held through a film, ${
+        knownHeld} bytes the most`, { timeout: 120_000 }, async()=>{
+        const { m, figures, there, step, comeTo } = await program(await lastRun(), { knownHeld });
+        try
+        {
+            const battle = Array.from({ length: COUNT - FILM }, (_, k)=>FILM + k);
+            const left = ()=>battle.filter(there).length;
+            while (figures().knownCode.came < COUNT)
+            {
+                await step(1);
+            }
+            // The film runs on, until it is relinked and what is not held has gone.
+            const most = held === 'all' ? battle.length : battle.length / 4;
+            for (let turns = 0; turns < 400 || figures().relinks === 0 || left() > most; turns++)
+            {
+                await comeTo(turns % FILM);
+                await step(1);
+            }
+            held === 'all' && assert.equal(left(), battle.length);
+            for (const i of battle)
+            {
+                await comeTo(i);
+            }
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+}

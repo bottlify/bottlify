@@ -17,6 +17,14 @@ came to them and up to 500 past the last the program reached; one whose bytes do
 once a second, twenty times, and then passed over. What is formed is formed of the bytes there are, so a list of other
 code costs a look and changes nothing.
 
+What was asked for so is held until the program comes to it, the last 1 MB of its code on the list (`knownHeld`, some 20
+bytes of wasm each, which the engine compiles at a first call): code nothing entered is let go of as a relink begins, and
+a module not run in for `coldMs`. In the second run of Call of Duty 4 (the stand, 317938f46f) a film of 40 s had the
+process's executor let go of 631 regions of the battle after it; 426 were made again, and in the 5 s of the battle's
+beginning it interpreted 14.5 M instructions, half of all it did in the run. With this (a9c693b94f, one run): 32 let go
+of, 0.9 M instructions, the battle's longest frame 696 ms for 919, its long frames 1,452 ms together for 2,583; 25 MB more
+of the renderer's memory in the film.
+
 - **Before it**: two runs of a program had 89.6 % of their regions alike in Doom 3 and 79.4 % in Call of Duty 4, and a
   list read 500 ahead covered 92 % and 83 to 96 % of what they interpreted while loading (`recipe.mjs`).
 - **Limits**: 1 MB of list, this run's first, in pieces of 64 KB, each a list of its own: where a full bottle has no room
