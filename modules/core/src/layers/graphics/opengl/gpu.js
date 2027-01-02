@@ -6236,6 +6236,8 @@ export function createGpuRenderer(services){
         const layers = routes?.has('gl_Layer') ? layersOf(scene.target ?? null) : 0;
         if (!viewportAt && layers === 0)
         {
+            // Sent nowhere apart: every primitive is drawn, whatever the shader chose.
+            routes && uniforms.floats().fill(-1, UNIFORM.route, UNIFORM.route + 2);
             recording.commands.push(command);
         }
         else

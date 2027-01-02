@@ -6328,6 +6328,7 @@ export function createFileFunctions(host){
                     idleTarget = to;
                     answer = transferred(handle, file, at, reading, moved, pointer,
                         reading === 0 && count !== 0);
+                    pointer === 0 && host.fileRows?.give(handle, file);
                 }
                 host.fileReads?.read(file, at, count, into,
                     performance.now() - since, pointer !== 0, got);

@@ -305,8 +305,10 @@ pub unsafe extern "C" fn encode(
                 e.vertices[k] = v;
             }
         }
-        let group = d[1] & !instances::EXTENDED;
-        let args = if group == d[1] {
+        let group = d[1] & !(instances::EXTENDED | instances::RECALLED);
+        let args = if d[1] & instances::RECALLED != 0 {
+            1
+        } else if group == d[1] {
             0
         } else {
             e.extra[i].as_ptr() as u32

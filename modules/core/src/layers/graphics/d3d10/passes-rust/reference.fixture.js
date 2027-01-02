@@ -236,5 +236,5 @@ export async function dispatches(){
     await device.idle();
     assert.deepEqual(gpu.errors, []);
     return gpu.of('dispatchWorkgroups').map((/** @type {any} */ call)=>
-        call.grid ?? [call.indirect.offset]);
+        call.indirect ? [call.indirect.offset] : call.grid);
 }

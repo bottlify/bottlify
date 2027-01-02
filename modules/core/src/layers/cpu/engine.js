@@ -1170,7 +1170,7 @@ export function engineContractProblem(engineModule, url){
  *     running it: true once it is here, false where it is not to be had, null till then.
  * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
  *     walk of what it holds, so it may be asked while the program plays.
- * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
+ * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations' | 'heldBytes'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
  *     & { timed: boolean, translateUs: number }} counters
  *     The slice-cheap subset, read by the frame counters every slice: one record the

@@ -150,7 +150,12 @@ impl Writer<'_> {
             self.declarations.push(
                 "@group(1) @binding(5) var<storage, read> gsLimit: array<u32>;".into(),
             );
-            body.push(format!("    if ((primitive + 1u) * {vertices}u > gsLimit[0]) {{"));
+            // Where the numbers are the caller's, of each instance as many.
+            let number = match asked.params {
+                Some(_) => format!("primitive % max(1u, {params}.prims)"),
+                None => "primitive".into(),
+            };
+            body.push(format!("    if (({number} + 1u) * {vertices}u > gsLimit[0]) {{"));
             body.push("        gsCounts[id.x * 2u] = vec4u(0u);".into());
             body.push("        gsCounts[id.x * 2u + 1u] = vec4u(0u);".into());
             body.push("        return;".into());
@@ -242,9 +247,46 @@ pub fn evaluation_registers(program: &Program) -> Lines {
     let sized = program.stage(Stage::TessEvaluation).is_some_and(|one| one.uses("gl_PointSize"));
     let size = if sized { format!("{p}gl_PointSize") } else { "1.0f".into() };
     let mut all = vec![format!("bitcast<vec4u>({p}gl_Position)"), to_register(&size, "f32")];
-    for one in &program.geometry_inputs {
-        all.extend(leaves(&format!("{p}{}", one.from), &one.ty).iter()
+    let taken: Vec<(&str, &Type)> = if program.stage(Stage::Geometry).is_some() {
+        program.geometry_inputs.iter().map(|one| (&*one.from, &one.ty)).collect()
+    } else {
+        captured(&program.feedback, true)
+    };
+    for (path, ty) in taken {
+        all.extend(leaves(&format!("{p}{path}"), ty).iter()
             .map(|one| to_register(&one.0, &one.1)));
+    }
+    all
+}
+
+/// The registers of what is captured of a geometry stage's vertex, after its fields.
+pub fn captured_registers(program: &Program) -> usize {
+    captured(&program.feedback, false).iter().map(|one| leaves("", one.1).len()).sum()
+}
+
+/// The words transform feedback writes of a vertex into one of its buffers, each with the register
+/// of the last stage's vertex it is in and the lane; `fields` is how many a geometry stage's has
+/// between its position and what is captured alone.
+pub fn captured_words(program: &Program, buffer: u32, fields: usize) -> Vec<(u32, u32, u32)> {
+    let geometry = program.stage(Stage::Geometry).is_some();
+    let mut next = 1 + if geometry { fields as u32 } else { 1 };
+    let mut all = Vec::new();
+    for one in program.feedback.iter().flat_map(|one| &one.captured) {
+        let Some(ty) = &one.ty else { continue };
+        let fixed = match &*one.path {
+            "gl_Position" => Some(0),
+            "gl_PointSize" if !geometry => Some(1),
+            _ => None,
+        };
+        let mut word = one.word;
+        for (k, (_, ty)) in leaves("", ty).iter().enumerate() {
+            let register = fixed.unwrap_or(next + k as u32);
+            for lane in 0..width(ty) as u32 {
+                if one.buffer == buffer { all.push((word, register, lane)); }
+                word += 1;
+            }
+        }
+        if fixed.is_none() { next += leaves("", ty).len() as u32; }
     }
     all
 }

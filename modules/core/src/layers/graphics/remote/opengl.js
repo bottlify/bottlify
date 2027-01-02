@@ -18,7 +18,6 @@
 import { createRecording, playedInPlace } from './replay.js';
 import { playedKeep, recordedKeep } from '../opengl/kept-ranges.js';
 import { GL_COUNTS } from './counted.js';
-import { leftByRust, leftTooLate } from '../opengl/left-by-rust.js';
 import { spentOnceSent } from '../internal/recorded.js';
 import { createPort, observed } from '../../../system/port.js';
 
@@ -27,9 +26,6 @@ const BLOCK_READS = new Map([
     ['glGetCompressedTexImageARB', 2], ['glGetCompressedTextureImage', 3],
     ['glGetCompressedTextureSubImage', 4],
 ]);
-
-/** What a program makes a shader of GLSL by. */
-const OF_GLSL = /^gl(CreateShader|ShaderSource|ShaderBinary)/;
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
 const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 'readDrawable',
@@ -74,7 +70,7 @@ export const glReadsAs = name=>(
 export function recordedOpengl(factory, services, transport, holdPages){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
-    const { guest, allocate, leftUndrawn } = services;
+    const { guest, allocate } = services;
     // The client ranges a draw reads, lent once until written.
     const keep = guest && recordedKeep(guest, services.watchWrites,
         (address, length)=>recording?.read(address, length));
@@ -93,13 +89,6 @@ export function recordedOpengl(factory, services, transport, holdPages){
         divergence: undefined,
         // But a call refused here, which that side never hears of.
         refused: services.divergence,
-        linked: leftUndrawn && ((program, spirv)=>{
-            const left = leftByRust(program, spirv);
-            if (left !== null && !leftUndrawn(left))
-            {
-                leftTooLate(left);
-            }
-        }),
         // What the contexts read and write there the played side is told of.
         guest: guest && createPort(observed(guest, {
             read: (address, length)=>recording?.read(address, length),
@@ -132,8 +121,6 @@ export function recordedOpengl(factory, services, transport, holdPages){
     // even when the played side has the exact bytes. Keep earlier errors
     // and use the played result for this call alone.
     const recorded = recording.root;
-    recorded.procAsked = (/** @type {string} */ name)=>
-        (OF_GLSL.test(name) ? services.shadersAsked?.() ?? null : null);
     const create = recorded.CreateContext;
     recorded.CreateContext = (/** @type {any} */ options)=>{
         const context = create.call(recorded, options);

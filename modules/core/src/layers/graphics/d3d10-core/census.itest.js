@@ -19,7 +19,7 @@ import { D3D11_RESOURCE_MISC, DXGI_FORMAT, S_OK } from '../d3d10/constants.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
     assemble, colouredPixelShader, colouredVertexShader, dclInput, dclOutputSiv, dclUavTyped, l,
-    mov, o, passThroughVertexShader, ret, solidPixelShader, storeUavTyped, u, v,
+    mov, o, passThroughVertexShader, ret, storeUavTyped, u, v,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { rustCensus } from './rust-shaders.fixture.js';
@@ -102,18 +102,22 @@ test('what else a draw asks for is said beside what it is refused for first', as
         instructions: [dclUavTyped(1, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
             dclInput(v(0)), dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
             storeUavTyped(u(1), l(0, 0, 0, 0), l(0, 0, 0, 0)), mov(o(0), v(0)), ret()] })));
-    context.PSSetShader(made('CreatePixelShader', solidPixelShader([1, 0, 0, 1])));
+    context.PSSetShader(made('CreatePixelShader', assemble({ kind: SHADER_KIND.PIXEL, major: 5,
+        inputs: [], outputs: [], instructions: [dclUavTyped(1, RESOURCE_DIMENSION.TEXTURE2D,
+            RETURN_TYPE.FLOAT), storeUavTyped(u(1), l(0, 0, 0, 0), l(0, 0, 0, 0)), ret()] })));
     context.IASetInputLayout(made('CreateInputLayout', ELEMENTS, passThroughVertexShader()));
-    // Patches, with no stage that takes them.
-    context.IASetPrimitiveTopology(35);
+    context.IASetPrimitiveTopology(4);
     context.RSSetViewports([{ TopLeftX: 0, TopLeftY: 0, Width: 16, Height: 16, MinDepth: 0,
         MaxDepth: 1 }]);
-    context.OMSetRenderTargets([made('CreateRenderTargetView', image, null)], null);
+    const written = made('CreateTexture2D', described(DXGI_FORMAT.B8G8R8A8_UNORM, 0x80), null);
+    context.OMSetRenderTargetsAndUnorderedAccessViews(1, [made('CreateRenderTargetView', image,
+        null)], null, 1, 1, [made('CreateUnorderedAccessView', written, null)], [-1]);
     context.DrawInstancedIndirect(counts, 0);
     context.Flush();
     await device.idle();
     const told = said.filter(one=>one.startsWith('the core has not')).map(one=>one.replace(
         'the core has not, frame 0: ', ''));
-    assert.deepEqual(told.filter(one=>!one.startsWith('lost')), ['a draw through the tessellator',
+    assert.deepEqual(told.filter(one=>!one.startsWith('lost')), [
+        'a texture written through a view, kept in bgra8unorm',
         'a vertex shader that writes through views']);
 });
