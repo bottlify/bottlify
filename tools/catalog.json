@@ -510,7 +510,7 @@
    "kind": "instrument",
    "browser": false,
    "question": "What garbage does our JavaScript make in WebKit, by thread and by the place in our code that makes it, over a stretch of a run?",
-   "command": "node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240] [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--top 30] [--rows FILE] [--run FILE]",
+   "command": "node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240] [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--names DIR] [--top 30] [--rows FILE] [--run FILE]",
    "tests": [
     "tools/run/webkit-made.test.js"
    ],
@@ -519,7 +519,7 @@
    ],
    "sample": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15\nat 244 s, frame 2162; MB made in all, from 60 to 95 s, from 180 to 235 s, rows\nthread 6051: 786.0 MB; 15328 times a buffer that was there told its length again, last here\n  255.9   38.5   20.4    3284  butterfly      formAll < formBatch < (no name)\n   25.2    3.7    2.0    3403  array          (not compiled yet: no entry known)\n   14.3    0.7    0.1    1102  butterfly      _RegionEmitter < emitRegion < (no name)\n   12.7    0.5    0.3     116  typed array    take < encode < toBytes\n   10.5    0.6    0.1     969  butterfly      emit < emitRegion < (no name)\n    9.0    0.0    0.0     112  typed array    roomFor < (no name) < readHot\n    8.8    0.6    0.0     800  object         _RegionEmitter < emitRegion < (no name)\n    8.1    1.5    0.5     694  scope          emitForm < emitX87 < emitInstructions\nthread 6012: 1727.6 MB; 24660 times a buffer that was there told its length again, last here\n  496.3  334.8    0.0    3993  array          ask < read < read\n  461.4    1.3    0.0    3827  typed array    write < write < write\n   17.7    0.0    0.0      41  butterfly      missAt < run < runSliceInside\n   15.3    0.9    0.2     520  butterfly      cover < onWorkerResults < (no name)\n   11.4    0.6    0.1    1124  butterfly      applyBuilt < place < publishOn\n    9.9    0.0    0.0    6626  function       (not compiled yet: operationDefaultCall)\n    9.3    3.0    0.0     401  butterfly      askOf < finishBatch < formOn\n    8.3    0.0    0.8     408  butterfly      finishBatch < formOn < translateNow\nno losses",
    "source": "BOTTLIFY_READABLE=1 build of 898f24f18 with Cellar ea3a202, Doom 3's demo in its first level, --seconds 240 --windows 60-95,180-235, a bottle of 512 MB, WebKitGTK 2.52.6 on a 4-core Linux VM, 2026-12-25; the first eight rows of the first two threads kept",
-   "read": "The columns are MB made in the whole run and in each window asked, and how many times the heap was told. What is made is not what is held: a collection may have taken it since (webkit-heaps.mjs says what is there). `array`, `typed array` and `butterfly` are the bytes of arrays and properties, `object`, `scope` and `function` the cells. A heap is told as a free list runs out, some KB at a time, so sums hold and a line of a few rows may not. `a count alone` is a buffer told its length again as another view is made on it: no memory, but it brings the next collection nearer, so it stands apart and out of the sum. `(not compiled yet)` is made by code the engine still interprets, which has no name here. A build with names makes `arguments` where a minified one does not. The run goes slower for the ledger: compare tables with tables. It needs this very build of the engine, 2.52.6 for x86-64, and says so of another."
+   "read": "The columns are MB made in the whole run and in each window asked, and how many times the heap was told. What is made is not what is held: a collection may have taken it since (webkit-heaps.mjs says what is there). `array`, `typed array` and `butterfly` are the bytes of arrays and properties, `object`, `scope` and `function` the cells. A heap is told as a free list runs out, some KB at a time, so sums hold and a line of a few rows may not. `a count alone` is a buffer told its length again as another view is made on it: no memory, but it brings the next collection nearer, so it stands apart and out of the sum. `(not compiled yet)` is made by code the engine still interprets, which has no name here. A build with names makes `arguments` where a minified one does not, so judge by the shipped build with `--names`: the dist of the same tree built with BOTTLIFY_SOURCE_MAPS=1, whose functions are then told by file and line; two functions of one text are told by both. The run goes slower for the ledger: compare tables with tables. It needs this very build of the engine, 2.52.6 for x86-64, and says so of another."
   },
   {
    "path": "tools/run/webkit-heaps.mjs",
@@ -654,11 +654,33 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/run/data-once/round-doom3/README.md",
+   "category": "run",
+   "kind": "docs",
+   "browser": false,
+   "question": "Where are 22 places of Doom 3's first level reached on foot, and what page code takes the player round them?",
+   "tests": [],
+   "parts": [
+    "tools/run/data-once/round-doom3/"
+   ]
+  },
+  {
+   "path": "tools/run/data-once/walk-doom3/README.md",
+   "category": "run",
+   "kind": "docs",
+   "browser": false,
+   "question": "By which way, and which page code, does the player walk Doom 3's first level by keys?",
+   "tests": [],
+   "parts": [
+    "tools/run/data-once/walk-doom3/"
+   ]
+  },
+  {
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call and has its interpreter the widening multiply, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, which order of a staging buffer's life does it refuse, does a long pass keep its stencil reference, what does it keep of a page whose tab is closed, what does it hold beyond the bytes we count, by kind of texture and buffer, is a deflated block unpacked faster by the engine's own code or by the platform's, which of the Atomics' operations does its last compiler leave out, and which way of replacing a file leaves its copy on the disk for good?",
-   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html, write-drafts.html, gpu-set.html or byte-atomics.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html, gpu-set.html and byte-atomics.html open as files too, and byte-atomics.js runs in a shell (jsc, bun, node)",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call and has its interpreter the widening multiply, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, which order of a staging buffer's life does it refuse, does a long pass keep its stencil reference, what does it keep of a page whose tab is closed, what does it keep of a run of the engine's and which part of the run holds it, what does it hold beyond the bytes we count, by kind of texture and buffer, is a deflated block unpacked faster by the engine's own code or by the platform's, which of the Atomics' operations does its last compiler leave out, and which way of replacing a file leaves its copy on the disk for good?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, gpu-held.html, staging-rules.html, stencil-reference.html, tab-closed.html, engine-held.html, inflate.html, write-drafts.html, gpu-set.html or byte-atomics.html from the launcher on the phone; memory-length.html, simd-locals.html, simd-extmul.html, bind-groups.html, staging-rules.html, stencil-reference.html, tab-closed.html, inflate.html, gpu-set.html and byte-atomics.html open as files too, and byte-atomics.js runs in a shell (jsc, bun, node)",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"
@@ -1583,15 +1605,16 @@
    "category": "bench",
    "browser": true,
    "question": "Are a frame's pipelines there sooner asked for together (createRenderPipelineAsync) than one by one, and on how many threads of the browser's GPU process is each step made?",
-   "command": "node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3] [--card]; on a real card of another machine open tools/bench/pipelines-together.html, which needs nothing beside it",
+   "command": "node tools/bench/pipelines-together.mjs [--pipelines 100] [--lines 60] [--rounds 3] [--card]; on a real card of another machine open tools/bench/pipelines-together.html, which needs nothing beside it; tools/bench/known-shaders.html?n=40, on the same terms, asks whether a shader met before makes a new set of it cheaper",
    "tests": [],
    "parts": [
-    "tools/bench/pipelines-together.html"
+    "tools/bench/pipelines-together.html",
+    "tools/bench/known-shaders.html"
    ],
    "kind": "instrument",
    "sample": "100 pipelines of 15 lines, 3 rounds by turns; 4 cores, Intel(R) Xeon(R) Processor @ 2.10GHz; load 0.9\nblocking: ready in 2674 ms (3199, 2313, 2674), drawn with in 5024; the GPU process 5440 ms of processor, its main thread 2820\noneByOne: ready in 2844 ms (2750, 2844, 2931), drawn with in 5078; the GPU process 5820 ms of processor, its main thread 490\ntogether: ready in 2508 ms (2373, 2508, 2540), drawn with in 4765; the GPU process 8380 ms of processor, its main thread 420\nmodules: ready in 131 ms (126, 141, 131); the GPU process 140 ms of processor, its main thread 140\nblockingMade: ready in 2211 ms (2211, 2139, 2241), drawn with in 5424; the GPU process 5980 ms of processor, its main thread 2540\ntogetherMade: ready in 2344 ms (2262, 2349, 2344), drawn with in 4487; the GPU process 8250 ms of processor, its main thread 420\nblocking, traced: module: 100 times, 138 ms in all, 1 threads; pipeline, asked for with no promise: 100 times, 1834 ms in all, 1 threads; of it the shader written for the driver: 200 times, 413 ms in all, 1 threads\noneByOne, traced: module: 100 times, 161 ms in all, 1 threads; pipeline, made aside: 100 times, 2495 ms in all, 2 threads; of it the shader written for the driver: 200 times, 528 ms in all, 2 threads\ntogether, traced: module: 100 times, 132 ms in all, 1 threads; pipeline, made aside: 100 times, 5946 ms in all, 3 threads; of it the shader written for the driver: 200 times, 1094 ms in all, 3 threads\nmodules, traced: module: 100 times, 124 ms in all, 1 threads\nblockingMade, traced: module: 100 times, 123 ms in all, 1 threads; pipeline, asked for with no promise: 100 times, 1880 ms in all, 1 threads; of it the shader written for the driver: 200 times, 438 ms in all, 1 threads\ntogetherMade, traced: module: 100 times, 135 ms in all, 1 threads; pipeline, made aside: 100 times, 6053 ms in all, 3 threads; of it the shader written for the driver: 200 times, 1009 ms in all, 3 threads",
    "source": "node tools/bench/pipelines-together.mjs --pipelines 100 --lines 15 --rounds 3, headless Chrome 159 on SwiftShader, a 4-core VM with nothing else running, 2027-01-02",
-   "read": "Milliseconds, the median of the rounds. `ready`: every pipeline can be drawn with; `drawn with`: the GPU drew with each once, where SwiftShader compiles again on one thread, which is its own. Together is worth it where its `ready` is well under `blocking`'s. Each step's time in all under the trace says why not: here one is on three threads and takes two to three times as long on each. The main thread's time is what stands in the way of everything else the browser draws. No two shaders are alike and none was met before, so no cache helps. SwiftShader is no driver: what a card's takes, and whether it compiles on several threads, only a card says."
+   "read": "Milliseconds, the median of the rounds. `ready`: every pipeline can be drawn with; `drawn with`: the GPU drew with each once, where SwiftShader compiles again on one thread, which is its own. Together is worth it where its `ready` is well under `blocking`'s. Each step's time in all under the trace says why not: here one is on three threads and takes two to three times as long on each. The main thread's time is what stands in the way of everything else the browser draws. No two shaders are alike and none was met before, so no cache helps. SwiftShader is no driver: what a card's takes, and whether it compiles on several threads, only a card says. The other page's rows are sets of two shaders, both new or either met before, in milliseconds until all are drawn with, a round a column: a row well under the first says that the browser or the driver keeps what it made of a shader."
   },
   {
    "path": "tools/bench/writes-behind-pipelines.mjs",
@@ -2923,6 +2946,20 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-reference-tests.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Which tests run what moved to Rust in the JavaScript no package has, and does each new one say why?",
+   "command": "node tools/checks/check-reference-tests.mjs [--list]",
+   "tests": [
+    "tools/checks/check-reference-tests.test.js"
+   ],
+   "parts": [
+    "tools/checks/reference-tests-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-routine-leaves.mjs",
    "category": "checks",
    "kind": "check",
@@ -3276,6 +3313,20 @@
    "sample": "load, engine, objects: 2803.0 of 5841.7 bytes a step\n       560.9  open modules/core/src/layers/filesystem/internal/handles.js:325\n       457.5  stat modules/core/src/layers/filesystem/internal/tree.js:903\n       315.1  formatPath modules/core/src/layers/filesystem/internal/paths.js:248",
    "source": "garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25",
    "read": "A step is a round of the scene's program: a frame, a host call, a file round. Beside the part's sum stands all the thread makes. A line is a function's first, with what is made in it and not in what it calls. `not in every window`: chance or rare; run it again before hunting it. A site moves by a third from run to run."
+  },
+  {
+   "path": "tools/checks/section-waits.preload.mjs",
+   "category": "checks",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Does a thread wait for another while it keeps a space's frames from going?",
+   "command": "node --import ../cork/src/testing/workspace.preload.js --import ../../tools/checks/section-waits.preload.mjs --test <files>",
+   "tests": [
+    "tools/checks/section-waits.preload.test.js"
+   ],
+   "sample": "Error: a wait for another thread inside a section of a space's frames: outside it, or its pages pinned first (tools/checks/section-waits.preload.mjs)\n    at Atomics.wait (tools/checks/section-waits.preload.mjs)\n    at heldPageHandler (modules/core/src/layers/cpu/internal/held-for-room.itest.js)\n    at waitedOut (modules/core/src/layers/cpu/internal/cork-host.js)\n    at reopened (modules/core/src/layers/cpu/internal/cork-host.js)",
+   "source": "held-for-room.itest.js with the cure of 147c385a2 taken out, Node 24.24.0, 2026-12-25; paths shortened",
+   "read": "The stack is the wait. A frame goes only once every thread has left its section, so the thread waited for may be waiting for this one. Pin what it reads, then wait by `outsideFrames`. The runner loads it for every test of core; a wait that is safe there is listed in the tool by the function that makes it, with why."
   },
   {
    "path": "tools/checks/check-garbage.mjs",
@@ -3656,6 +3707,16 @@
    "question": "Which function's machine code lay at an address at a moment, by the JITDump JavaScriptCore writes?",
    "tests": [
     "tools/lib/jit-names.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/source-names.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Which function of our sources a minified build's function is, by the hash JavaScriptCore names it with?",
+   "tests": [
+    "tools/lib/source-names.test.js"
    ]
   },
   {

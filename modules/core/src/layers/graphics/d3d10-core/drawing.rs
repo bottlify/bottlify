@@ -84,8 +84,13 @@ fn panic(of: &core::panic::PanicInfo) -> ! {
 struct Core {
     device: Option<Device>,
     room: Vec<u32>,
+    /// Calls of the program's ring, by slot.
+    calls: [u32; 128],
+    /// What the host unmapped, by how it was mapped.
+    unmaps: [u32; 8],
 }
-static mut CORE: Core = Core { device: None, room: Vec::new() };
+static mut CORE: Core = Core { device: None, room: Vec::new(), calls: [0; 128],
+    unmaps: [0; 8] };
 
 fn core() -> &'static mut Core {
     // The module has one thread, and the host calls it from no call of its own.
@@ -177,6 +182,7 @@ pub extern "C" fn unmap_texture(number: u32, subresource: u32, place: f64) {
 /// A buffer the program wrote into at `place`, or of zero where it was last: as the ring's own.
 #[no_mangle]
 pub extern "C" fn unmap(number: u32, place: f64, how: u32) {
+    core().unmaps[how as usize & 7] += 1;
     device().unmap(number, place as u64, how);
 }
 /// Whether a map of a resource waits for bytes on their way. What the frame being made is to bring
@@ -299,6 +305,23 @@ pub extern "C" fn forget_streams(number: u32) {
 #[no_mangle]
 pub extern "C" fn stream_out(number: u32, words: usize) -> bool {
     device().set_stream_out(number, given(words))
+}
+/// The room's records, `words` of them, given the numbers after them of the objects they name. How
+/// many calls they are.
+#[no_mangle]
+pub extern "C" fn name_objects(words: usize, objects: usize) -> u32 {
+    given(words + objects);
+    let Core { room, calls, .. } = core();
+    // Given by the host, which wrote all of it.
+    let all = unsafe { core::slice::from_raw_parts_mut(room.as_mut_ptr(), words + objects) };
+    let (records, objects) = all.split_at_mut(words);
+    device::name_objects(records, objects, calls)
+}
+/// The calls of a slot so far; from past the last of those, a buffer's unmaps by how it was mapped.
+#[no_mangle]
+pub extern "C" fn calls_of(slot: usize) -> u32 {
+    let Core { calls, unmaps, .. } = core();
+    calls.iter().chain(unmaps.iter()).nth(slot).copied().unwrap_or(0)
 }
 /// The room's records, made in order. Whether each was one.
 #[no_mangle]

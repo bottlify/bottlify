@@ -112,7 +112,7 @@ const target = value=>(typeof value === 'string' ? value
  * @param {Map<string, { dir: string, json: any }>} packages  by package name
  * @returns {(from: string, spec: string) => string | null}
  */
-function resolver(packages){
+export function resolver(packages){
     return (from, spec)=>{
         spec = spec.replace(/[?#].*$/, '');
         let path;
@@ -229,7 +229,7 @@ const isRead = (node, parent)=>!(parent?.type === 'MemberExpression' && parent.p
  * @param {string} file @param {(from: string, spec: string) => string | null} find
  * @returns {Scan}
  */
-function scan(file, find){
+export function scan(file, find){
     const source = readFileSync(file, 'utf8');
     /** @type {Map<string, { local: string, line: number }>} */
     const exports = new Map();
