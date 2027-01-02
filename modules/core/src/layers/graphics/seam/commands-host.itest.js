@@ -115,7 +115,7 @@ function gate(version, list){
     // Six hundred rounds for every setter, each its own; eight times as many
     // for one that copies rectangles, which it takes only when both are good.
     const order = list.flatMap((entry, i)=>new Array(entry.shape.rects ? 8 : 1).fill(i));
-    for (let round = 0; round < 900 * order.length; round++)
+    for (let round = 0; round < 1200 * order.length; round++)
     {
         const which = order[round % order.length];
         const entry = list[which];

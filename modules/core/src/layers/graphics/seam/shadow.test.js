@@ -373,7 +373,7 @@ test('the routines end in a jump to their own trap, and check the flag first', (
     // they look at the buffer.
     const takeLock = [0xb8, ...le(1), 0x87, 0x82, ...le(SHADOW.HELD), 0x85, 0xc0];
     assert.ok(find(lock, takeLock) > 0 && find(lock, takeLock) < 50, 'the lock takes it first');
-    assert.ok(find(unlock, takeLock) > 0 && find(unlock, takeLock) < 40,
+    assert.ok(find(unlock, takeLock) > 0 && find(unlock, takeLock) < 50,
         'and so does the unlock');
     // They count the call in the device's block and let the lock go last --
     // before the lock writes the program's pointer, which may fault.

@@ -96,6 +96,8 @@ export const twoThreadsProgram = ({ rounds })=>buildExe({
             ...push(0xffffffff), ...push(1), ...push(at('threads')), ...push(2),
             ...api('WaitForMultipleObjects'),
             0x31, 0xdb, ...kept(0), ...kept(1), 0x01, 0xdb, //  ebx = 2 where one was lost
+            // The host's, so that it has read what the last calls left for it.
+            ...device('Present', [push(0), push(0), push(0), push(0)]), ...told,
             0xa1, ...u32(at('refused')), 0x85, 0xc0, 0x74, 0x05, 0xbb, ...u32(1),
             0x53, ...api('ExitProcess')];
     },
