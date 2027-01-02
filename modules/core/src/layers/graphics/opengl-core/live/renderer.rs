@@ -138,7 +138,14 @@ const FLAT: u32 = 2048;
 const COLOR_SUM: u32 = 4096;
 const SECONDARY: usize = PATCH_VERTICES - 12; // vec4 shader colour followed by the f64 guest value
 
+// Whether a program and the capture of its vertices take a mode's primitives.
+fn takes(s: &State, mode: u32) -> bool {
+    buffer::feedback_accepts(s, mode) && glsl::accepts(s, mode)
+}
+
 fn native_order(s: &State, primitive: u32) -> bool {
+    // A geometry shader has each primitive's vertices in the order they were given.
+    if glsl::through(s) { return matches!(primitive, 0 | 1 | 4); }
     primitive == 0 || (!raster::last(s) && matches!(primitive, 1 | 4))
 }
 
@@ -871,21 +878,22 @@ unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, tak
         0x1401 => 1, 0x1403 => 2, 0x1405 => 4, _ => return fail(s,0x500),
     };
     if primitive>PATCHES {return fail(s,0x500);}
-    if primitive==PATCHES || !buffer::feedback_accepts(s,primitive) {return fail(s,0x502);}
+    if primitive==PATCHES || !takes(s,primitive) {return fail(s,0x502);}
     if count==0 {return true;}
     // With no vertex array nothing is drawn, and a list of the program's memory is not lent.
     if s[ELEMENT]==0 && mode==LENT && s[VERTEX_MASK]&1==0 {return true;}
     if !buffer::mapped::draw_ready(s,true){return true;}
+    if encoder::modelled(s) {framebuffer::ready(s);return true;}
     let rings=polygon::needed(s,primitive);
     let expanded=if rings || native_order(s,primitive){0}else{
-        let Some(n)=immediate::expanded(primitive,count) else{return false;};
+        let Some(n)=glsl::spread(s,primitive,count) else{return false;};
         if n==0{return true;}
         n
     };
     let mut source=s[ELEMENT];
     // Preserve native aligned lists. Legacy order, unaligned/byte indices and
     // CPU vertex inputs all need the actual index values during this call.
-    let capturing = buffer::feedback_running(s);
+    let capturing = buffer::feedback_running(s) || glsl::through(s);
     if source!=0 && !capturing && s[instances::RESTART]==0 && !rings && expanded==0 && width!=1 && p[3]%width==0
         && (s[instances::IDS+1] as i32)>=0 && !(primitive==0 && raster::large(s)) && !client::enabled(s){
         s[instances::NATIVE]=s[instances::IDS+1];
@@ -936,15 +944,19 @@ unsafe fn draw_elements(s: &mut State, primitive: u32, p: &[u32], mode: u32, tak
 unsafe fn arrays(s: &mut State, primitive: u32, first: u32, count: u32) -> bool {
     if (count as i32)<0 || (first as i32)<0 { return fail(s,0x501); }
     if primitive>PATCHES {return fail(s,0x500);}
-    if primitive==PATCHES || !buffer::feedback_accepts(s,primitive) {return fail(s,0x502);}
+    if primitive==PATCHES || !takes(s,primitive) {return fail(s,0x502);}
     if count!=0 && !buffer::mapped::draw_ready(s,false){return true;}
+    if encoder::modelled(s) {
+        if count!=0 {framebuffer::ready(s);}
+        return true;
+    }
     if !native_order(s,primitive) && !polygon::needed(s,primitive) { return immediate::sequence(s,primitive,first,count,false); }
     if count == 0 { return true; }
     if reserve(s,0).is_none() { return false; }
     draw(s,primitive,first,count,NON_INDEXED).is_some()
 }
 
-unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source: u32) -> Option<()> {
+unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, source: u32) -> Option<()> {
     if !framebuffer::ready(s) || !framebuffer::has(s,7) {return Some(());}
     if framebuffer::takes_whole(s) && !glsl::gives_colours(s) {
         raster::report(s, 1 << 18, 0x1005, 0);
@@ -971,7 +983,19 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
     if phase == buffer::Phase::Captured { return Some(()); }
     queries::generated(s, primitive, count);
     if raster::discard(s) { return Some(()); }
+    let through = glsl::through(s);
+    let (primitive, source) = if through {
+        let Some(kind) = glsl::made(s, first, count, source != NON_INDEXED) else { return Some(()) };
+        (first, count) = (0, 1);
+        (kind, NON_INDEXED)
+    } else { (primitive, source) };
     let clients=prepare(s);
+    if through {
+        // Its vertices are none of the program's arrays, and the instances are made already.
+        for k in 0..16 { s[ATTR + k * 8 + 3] = 0; }
+        s[instances::MASK] = 0;
+    }
+    let clients = clients && !through;
     // Pipeline key and adapter both use 0 for triangle lists.
     if s[PIPE+4]==LEFT {
         glsl::lose("a draw blending by the fragment shader's second output (GL_SRC1_*): it has more than one draw buffer, no program of GLSL or a device without dual-source-blending");
@@ -979,7 +1003,7 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
     }
     if s[PIPE+4]==u32::MAX || s[PIPE+15]==u32::MAX { return None; }
     s[PIPE+7] = (if (s[WINDING]==0x900)!=framebuffer::offscreen(s) { 4 } else { 0 })
-        | match primitive { 0 => 1, 1 => 2, _ => 0 };
+        | match primitive { 0 => 1, 1 => 2, _ => 0 } | if through { raster::THROUGH } else { 0 };
     if s[RECT+2] == 0 || s[RECT+3] == 0 || s[RECT+6] == 0 || s[RECT+7] == 0 {
         s[5805] += 1;
         return Some(());
@@ -1010,7 +1034,11 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, count: u32, source
         }
         return Some(());
     }
-    submit(s,primitive,first,count,source)
+    if !through { return submit(s,primitive,first,count,source); }
+    let times = core::mem::take(&mut s[instances::COUNT]);
+    let drawn = submit(s,primitive,first,count,source);
+    s[instances::COUNT] = times;
+    drawn
 }
 
 unsafe fn submit(s:&mut State,primitive:u32,mut first:u32,count:u32,mut source:u32)->Option<()> {
@@ -1025,7 +1053,7 @@ unsafe fn submit(s:&mut State,primitive:u32,mut first:u32,count:u32,mut source:u
     let split=raster::plan(s,primitive==4);
     let pipe = pipeline(s)?;
     queue_draw(s,pipe,split,first,count,source)?;
-    if !glsl::kept(s).is_empty() {
+    if s[PIPE+7] & raster::THROUGH != 0 || !glsl::kept(s).is_empty() {
         glsl::bind_kept(s, pipe);
         alone(s);
     }
@@ -1586,13 +1614,20 @@ mod lists {
             }
         } else { 0 };
         if primitive > PATCHES { return Err(0x500); }
-        if primitive == PATCHES || !buffer::feedback_accepts(s, primitive) { return Err(0x502); }
+        if primitive == PATCHES || !takes(s, primitive) { return Err(0x502); }
         if !framebuffer::ready(s) { return Err(0x506); }
         let mask = s[VERTEX_MASK];
         if count == 0 || how.is_some_and(|how| how.count == 0) { return Ok(()); }
         if count > INDEX_CAPACITY { return Err(0x505); }
         buffer::mapped::refresh_all(s);
         if !buffer::mapped::draw_ready(s, indexed) { return Err(0x502); }
+        if encoder::modelled(s) {
+            // Made again, it is only checked: a packet of no vertices of a position.
+            let packet = packet(s, glDrawArrays, primitive, 65).ok_or(0x505u32)?;
+            packet.fill(0);
+            packet[0] = 1;
+            return Ok(());
+        }
         // At compile time keep only the assembled values. On ordinary client
         // calls the recorder lent the index bytes explicitly, not by address key.
         let mut step = width;
@@ -2139,7 +2174,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             if !buffer::validate(s,id,p,op==glBufferSubDataARB){return true;}
             s[UNIT_TEX]=id as u32;
             if s[BUFFER_READS+(id/32) as usize] & (1<<(id%32)) != 0 { drain(s); }
-            emit(if op == glBufferDataARB { 3 } else { 4 },p.as_ptr(),p.len() as u32,mode);
+            return encoder::given(s, if op == glBufferDataARB { 3 } else { 4 }, p.as_ptr(), p.len());
         }
         glBindProgramARB => return assembly::bind(s,a,b),
         glProgramEnvParameter4fvARB | glProgramLocalParameter4fvARB
@@ -2213,20 +2248,22 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             if update && !encoder::validate_update(s, id, &args, false) { return true; }
             drain(s);
             s[UNIT_TEX] = id as u32;
-            emit(if update { 19 } else { 8 }, args.as_ptr(), 9, mode);
+            return encoder::given(s, if update { 19 } else { 8 }, args.as_ptr(), 9);
         }
         1000 | 1008 if matches!(a, 0x8c18) || (op == 1000 && a == 0x8c19) =>
             return texture::rows_image(s, p, op == 1008),
         1000 | 1001 => {
             if matches!(a, 0xde0 | 0x8063) { return fail(s, 0x500); }
             s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
-            send!(if op == 1000 { 8 } else { 9 });
+            drain(s);
+            return encoder::given(s, if op == 1000 { 8 } else { 9 }, p.as_ptr(), p.len());
         }
         1008 | 1021 => {
             if a == 0xde0 { return fail(s, 0x500); }
             s[UNIT_TEX] = texture::flat(s, a).map_or(s[t + 1], |id| id as u32);
             if !encoder::validate_update(s, s[UNIT_TEX] as usize, p, op == 1021) { return true; }
-            send!(if op==1021 {49} else {19});
+            drain(s);
+            return encoder::given(s, if op == 1021 { 49 } else { 19 }, p.as_ptr(), p.len());
         }
         1002 => return assembly::upload(s,p),
         1005 => {
@@ -2525,6 +2562,25 @@ fn scalar(s: &mut State, key: u32) -> i32 {
 mod shader;
 mod encoder;
 use encoder::buffer;
+
+/// Gives back what a context holds in the run but its buffers, which a group may keep: lists name
+/// attributes, and what a program is current for goes before the programs.
+#[no_mangle]
+pub unsafe extern "C" fn release_context(s: &mut State) {
+    instances::release_runs(s);
+    immediate::eval::release_curves(s);
+    lists::release_lists(s);
+    server::release_attributes(s);
+    vao::release_vaos(s);
+    glsl::release_glsl(s);
+    assembly::release_programs(s);
+    queries::release_queries(s);
+    debug::release_debug(s);
+    sync::release_syncs(s);
+    texture::release_textures(s);
+    framebuffer::release_framebuffers(s);
+    polygon::release_polygons(s);
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn direct_encoder(state:*mut State, encoder:u32) {

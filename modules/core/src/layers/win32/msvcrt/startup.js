@@ -139,7 +139,7 @@ function splitCommandLineWords(line){
  * @property {(code: number) => any} exitProcess
  *           Ends the process. Returns whatever the caller must return to stop
  *           the calling thread, since `exit` does not come back.
- * @property {(code: number) => Promise<number> | null | void} [exit]
+ * @property {(code: number, caller?: any) => Promise<number> | null | void} [exit]
  *           Ends the process without parking, for a call that has already
  *           left the bridge: `exit` after the handlers it ran in the guest.
  *           What ExitProcess tells the libraries is told here too, and the
@@ -742,8 +742,10 @@ export function createStartupFunctions(host){
                 {
                     return host.exitProcess(code >>> 0);
                 }
+                // Taken now: past the handlers it may stand on no processor of this thread's.
+                const caller = host.currentThread?.();
                 return runOnExit().then(async()=>{
-                    await host.exit?.(code >>> 0);
+                    await host.exit?.(code >>> 0, caller);
                     return 0;
                 });
             },

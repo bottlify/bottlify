@@ -122,7 +122,7 @@
  },
  "64": {
   "regions": 196,
-  "made": 13133,
+  "made": 13117,
   "by": {
    "decode/decoder.js decodeAt": 351,
    "decode/decoder.js imm": 7,
@@ -137,13 +137,13 @@
    "emit/integer.js pushBit": 2,
    "emit/integer.js switchCases": 60,
    "emit/memory.js beginStream": 155,
-   "emit/memory.js cut": 13,
+   "emit/memory.js cut": 5,
    "emit/memory.js describeAccesses": 196,
    "emit/memory.js emitStreamWindow": 166,
    "emit/memory.js fixedFrameMiss": 17,
    "emit/memory.js leadOf": 20,
    "emit/memory.js planLoop": 387,
-   "emit/memory.js rangesOf": 11,
+   "emit/memory.js rangesOf": 3,
    "emit/module-options.js moduleUnder": 108,
    "emit/module.js prepareModule": 180,
    "emit/region.js alignsAny": 47,
@@ -226,10 +226,10 @@
    "wasm/encoder.js toBytes": 144,
    "wasm/encoder.js useImports": 72
   },
-  "room": 25965,
+  "room": 25829,
   "rooms": {
    "emit/memory.js planLoop": 2193,
-   "emit/memory.js rangesOf": 187,
+   "emit/memory.js rangesOf": 51,
    "emit/simd.js unpackPattern": 408,
    "emit/x87.js instructionFacts": 357,
    "region-switch64.js switchTable64": 1450,

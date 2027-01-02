@@ -231,10 +231,10 @@ const innerStretch = async(root, { stretch, cork })=>{
     mark();
     listCode();
     const { left: gone, ...rest } = toldBy(host.corkDiagnostics());
-    const { pageFlagsAt } = await import(`${root}/modules/cork/src/runtime/layout.js`);
+    const { mmuAt, pageFlagsAt } = await import(`${root}/modules/cork/src/runtime/layout.js`);
     const layout = host.stateLayout();
     console.log(JSON.stringify({ at: [...at, instructions], left: [...left, gone], ...rest,
-        exit: 0, state: stateOf(layout, pageFlagsAt(layout)) }));
+        exit: 0, state: stateOf(layout, pageFlagsAt(layout), mmuAt(layout)) }));
     process.exit(0);
 };
 

@@ -385,7 +385,7 @@ export function createKernelModule(){
             state.switcher = createSwitcher({ cpu, memory });
             const hostClock = createHostClock(()=>cpu.virtualNow());
             // A clock a test moves has no date to be held to but its own.
-            state.clock = createClock({ now: hostClock.now,
+            state.clock = createClock({ run: config?.run, now: hostClock.now,
                 date: config?.clock?.now ? null : hostClock.date, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
@@ -494,10 +494,10 @@ export function createKernelModule(){
                     [events.at, (events.count + semaphores.count * 2) * 4],
                     [mutexes.at, mutexes.count * 4]];
                 // cold: once a process.
-                const pins = pieces.map(([at, bytes])=>memory.pinnedRun(at, bytes));
+                const pins = pieces.map(([at, bytes])=>memory.pinnedRun(at, bytes, 'words'));
                 // cold: once a process.
                 const unpin = ()=>pieces.forEach(([at, bytes], index)=>
-                    pins[index] >= 0 && memory.unpinRun(at, bytes));
+                    pins[index] >= 0 && memory.unpinRun(at, bytes, 'words'));
                 // cold: once a process.
                 if (pins.some(at=>at < 0))
                 {
@@ -1841,6 +1841,7 @@ export function createKernelModule(){
                 current.handles?.dispose();
                 current.processes?.dispose();
                 current.scheduler?.dispose();
+                current.clock?.dispose();
             }
             current = null;
         },

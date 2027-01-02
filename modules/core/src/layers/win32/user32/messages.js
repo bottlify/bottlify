@@ -147,6 +147,8 @@ const MOD_HELD = MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN;
 
 /** The virtual keys the held-modifier state is read from. */
 const VK_SHIFT = 0x10;
+/** The key of a character no key made (SendInput's KEYEVENTF_UNICODE). */
+const VK_PACKET = 0xe7;
 const VK_CONTROL = 0x11;
 const VK_MENU = 0x12;
 const VK_LWIN = 0x5b;
@@ -345,8 +347,10 @@ export function createMessageQueue(options = {}){
      *
      * `known` is the keyboard as far as the thread has it: down as of its messages, the
      * toggle as last read. A key that is otherwise by now moved elsewhere (`catchUp`).
+     * `packet` is the lParam of the last VK_PACKET press it took.
      *
-     * @type {Map<any, { table: Uint8Array, known: Uint8Array }>}
+     * @type {Map<any, { table: Uint8Array, known: Uint8Array,
+     *     packet: number | undefined }>}
      */
     const synced = new Map();
     /** A key as it is now, in the table's bits. @param {number} vk */
@@ -388,7 +392,8 @@ export function createMessageQueue(options = {}){
         let state = synced.get(thread);
         if (!state)
         {
-            state = { table: keysBefore(thread), known: keysBefore(thread) };
+            state = { table: keysBefore(thread), known: keysBefore(thread),
+                packet: undefined };
             synced.set(thread, state);
         }
         return state;
@@ -442,6 +447,11 @@ export function createMessageQueue(options = {}){
      * @param {{ message: number, wParam: number, lParam?: number, side?: number }} entry
      */
     const takeInput = (thread, entry)=>{
+        if ((entry.wParam & 0xffff) === VK_PACKET
+            && (entry.message === WM_KEYDOWN || entry.message === WM_SYSKEYDOWN))
+        {
+            syncedOf(thread).packet = (entry.lParam ?? 0) >>> 0;
+        }
         const change = inputChange(entry.message, entry.wParam);
         if (change === 0)
         {
@@ -1315,13 +1325,16 @@ export function createMessageQueue(options = {}){
         },
 
         /**
-         * The character composed for this key press, if the host made one.
+         * The character composed for this key press, if the host made one. A VK_PACKET's is the
+         * one of the last such press the thread took, whatever lParam it is translated with:
+         * PuTTY translates a MSG of its own making.
          *
-         * @param {number} lParam
+         * @param {number} lParam @param {number} [vk]
          * @returns {number | null}
          */
-        takeComposed(lParam){
-            const at = composed.findIndex(entry=>entry.lParam === (lParam >>> 0));
+        takeComposed(lParam, vk = 0){
+            const press = vk === VK_PACKET ? synced.get(running())?.packet ?? lParam : lParam;
+            const at = composed.findIndex(entry=>entry.lParam === (press >>> 0));
             if (at === -1)
             {
                 return null;

@@ -3840,25 +3840,16 @@ call, by a word in memory, sees what the memory held before. So does a pointer k
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
-**A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
-renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
-program that has an image of one dimension, or makes geometry or tessellation
-(roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
-them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
-with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
-present, an answer, 64 KB of calls. Until then the worker is not told of the root
-(`graphics/remote/channel.js` `opens`), so nothing waits on the choice.
+**A376. OpenGL is drawn in Rust unless a GLSL program linked before the first draw has what it leaves
+undrawn. Temporary.** What that is, `opengl/left-by-rust.js` says: a tessellation shader, some geometry
+shaders, an image of one dimension and a few more (roadmap/opengl-rust-default.md). Where a run does
+not say (`graphics.rust`), who draws hangs on the programs linked by the time something has to reach
+the graphics worker: a draw, a present, an answer, 64 KB of calls. Until then the worker is not told of
+the root (`graphics/remote/channel.js` `opens`), so nothing waits on the choice.
 
-What is left: a program that looks up every name there is, as GLEW does, is drawn in JavaScript
-whether it has a shader or not; one that looks for GLSL only after it drew is drawn in Rust, and a
-shader the Rust refuses is a loss in the journal. Stands in for those kinds of textures and stages
-in Rust, and goes when it draws all JavaScript does. *2027-01-01.*
-
-`graphics.rust: 'glsl'` is what the default becomes once a game of GLSL was played by it: who draws hangs
-on the programs linked by that same moment, not on the names looked for, so GLEW costs nothing. One that
-has what Rust leaves undrawn (`opengl/left-by-rust.js`) sends all the process's OpenGL to JavaScript, for
-good: contexts share their objects, and a renderer cannot take over another's. One linked later is a loss,
-counted in the report's `glslLate`.
+A program with such a shader sends all the process's OpenGL to JavaScript, for good: contexts share
+their objects, and a renderer cannot take over another's. One linked later is a loss, counted in the
+report's `glslLate`. It goes, with that renderer, once the list is empty. *2027-01-02.*
 
 **A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
 the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a

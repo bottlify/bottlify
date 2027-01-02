@@ -41,7 +41,7 @@ async function machine(t){
         h.writePhysical(0x11000, Uint8Array.of(0x0f, 0x31, 0xf4)); // rdtsc; hlt
         return h;
     });
-    const clock = createClock({ now: ()=>hostMs });
+    const clock = createClock({ run, now: ()=>hostMs });
     first.useGuestClock(()=>clock.virtualTime());
     clock.whenMoved(times=>first.publishGuestClock(times));
     const credit = clock.creditFrom(()=>hostMs, CLOCK_CREDIT_CAP_MS);
@@ -69,8 +69,8 @@ const near = (told, is, what)=>assert.ok(Math.abs(told - is) < NEAR_MS,
     `${what}: ${told}, not ${is}`);
 
 test('the counter runs from the moment of the credit even if a mirror takes time', async t=>{
-    const { first, second, pass, read } = await machine(t);
-    const clock = createClock();
+    const { first, second, pass, read, run } = await machine(t);
+    const clock = createClock({ run });
     const credit = clock.creditFrom(createHostClock(()=>null).now, CLOCK_CREDIT_CAP_MS);
     first.useGuestClock(clock.virtualTime);
     clock.whenMoved(()=>pass(2));

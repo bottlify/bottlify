@@ -45,20 +45,20 @@ async function playedHere(executable){
             descriptor.label === 'gl-rust') };
 }
 
-for (const [name, executable, inRust] of /** @type {[string, () => Uint8Array, boolean][]} */ ([
-    ['client arrays and immediate mode', ()=>glFramesProgram({ frames: 20, draws: 40 }), true],
+for (const [name, executable] of /** @type {[string, () => Uint8Array][]} */ ([
+    ['client arrays and immediate mode', ()=>glFramesProgram({ frames: 20, draws: 40 })],
     ['buffers and lists of indices', ()=>glFramesProgram({ frames: 20, draws: 40, buffered: true,
-        lists: true }), true],
+        lists: true })],
     ['a texture patched before each draw', ()=>glFramesProgram({ frames: 20, draws: 15,
-        patches: 'each' }), true],
-    ['a program of GLSL', glslProgram, false]]))
+        patches: 'each' })],
+    ['a program of GLSL', glslProgram]]))
 {
-    test(`${name}: as many draws with no graphics thread as with one, in ${inRust ? 'Rust'
-        : 'JavaScript'}`, { timeout: 120000 }, async()=>{
-        const here = await playedHere(executable());
-        assert.equal(here.inRust, inRust);
-        assert.ok(here.draws > 0);
-        const there = await runInGraphicsThread(executable(), [], here.draws);
-        assert.equal(here.draws, there.draws);
-    });
+    test(`${name}: as many draws with no graphics thread as with one, in Rust`,
+        { timeout: 120000 }, async()=>{
+            const here = await playedHere(executable());
+            assert.ok(here.inRust);
+            assert.ok(here.draws > 0);
+            const there = await runInGraphicsThread(executable(), [], here.draws);
+            assert.equal(here.draws, there.draws);
+        });
 }

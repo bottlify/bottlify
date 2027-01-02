@@ -118,8 +118,10 @@ const texels = readFileSync(join(root, 'texels.rs'));
 const LANGUAGE = 'shader-language';
 const beside = join(root, '..', LANGUAGE);
 const glsl = [...['heap.rs', 'glsl.rs', 'glsl_reflection.rs', 'glsl_uniforms.rs',
-    'glsl_wgsl.rs', 'glsl_spirv.rs', 'glsl_compute.rs', 'glsl_kept.rs', 'glsl_capture.rs']
+    'glsl_wgsl.rs', 'glsl_spirv.rs', 'glsl_compute.rs', 'glsl_kept.rs', 'glsl_capture.rs',
+    'glsl_geometry.rs']
     .map(name=>[name, readFileSync(join(root, name))]),
+['shader-core/passes.rs', readFileSync(join(root, '../../shader-core/passes.rs'))],
 ...(existsSync(beside) ? readdirSync(beside, { recursive: true }) : []).map(String)
     .filter(name=>name.endsWith('.rs') && name !== 'gate.rs').sort()
     .map(name=>[join(LANGUAGE, name), readFileSync(join(beside, name))])];

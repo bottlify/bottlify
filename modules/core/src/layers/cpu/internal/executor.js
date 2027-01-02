@@ -201,8 +201,8 @@ const SILENT_MS = 60_000;
  *         warm?: (space: string, key: string) => boolean | string | Promise<void>,
  *         thread?: (id: number) => void,
  *         lost: (detail: string) => void, departs?: (detail: string) => void,
- *         keepKnown?: (body: Uint8Array) => void,
- *         known?: { space: string, key: string } | null },
+ *         keepKnown?: (body: Uint8Array, n: number) => void,
+ *         known?: { space: string, name: string } | null },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
  *     the process's thread opened it, which attaches the executor's worker; open: how its
@@ -563,8 +563,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             lost: (/** @type {string} */ detail)=>{
                 account.lost(detail);
             },
-            known: (/** @type {Uint8Array} */ body)=>{
-                account.keepKnown?.(body);
+            known: (/** @type {Uint8Array} */ body, /** @type {number} */ n)=>{
+                account.keepKnown?.(body, n);
             },
             brief: (/** @type {string} */ text)=>{
                 // cold: a run under observation has it, every few seconds

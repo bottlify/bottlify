@@ -1,6 +1,7 @@
 # OpenGL in Rust as the default, and JavaScript's out of the package
 
-Status: plan; of its steps the default has moved for programs without GLSL (decisions.md A376). 2026-12-31, of the tree at 952473da66. Sizes and counts are measured (source
+Status: plan; of its steps the default has moved for every program but those with what
+`opengl/left-by-rust.js` lists (decisions.md A376). 2027-01-02, of the tree at 952473da66. Sizes and counts are measured (source
 bytes with comments, static imports); an order of work is a judgement, and no time is promised.
 
 ## Where it stands
@@ -20,17 +21,20 @@ bytes with comments, static imports); an order of work is a judgement, and no ti
 - **Nor are vertex, fragment and compute shaders, since step 1.** Every GLSL source of our tests is
   taken or refused as JavaScript does, with the same log, attributes and uniforms and the same WGSL
   (`opengl-core/shader-language`, its gate); before, Rust compiled 60 of 134. What it draws is the
-  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 566 programs alike and
-  none not). What is left, each a loss that says so: geometry and tessellation shaders, an
-  image of one dimension. A storage block in a vertex shader links in neither: `GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS`
+  JavaScript's pixels (`npm run cdp:language`, software adapter, 2027-01-01: 618 programs alike and
+  none not). What is left, each a loss that says so: tessellation shaders, a geometry
+  shader that is captured or chooses a layer or a viewport, an image of one dimension. A storage block in a vertex shader links in neither: `GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS`
   is 0, as GL lets it be.
 - A fragment shader's storage blocks, atomic counters and images are a pipeline's second group, and
   such a draw has a pass of its own (`glsl_kept.rs`). What WebGPU refuses a whole frame for is not
   bound, a loss: one part of a buffer or an image through two bindings, an image the same draw
   samples or draws into. A texture is made one a shader may store into by the first draw that does.
+- A draw through a geometry shader has four compute passes before it (`glsl_geometry.rs`): the vertex
+  shader, the geometry shader, the sums of what it made, the lists of its primitives. The last two are
+  of no language (`shader-core/passes.rs`), for Direct3D 10's core to take too.
 - A dispatch is a pipeline among the draws', with their textures, uniforms and second group, in a pass
   of its own (`glsl_compute.rs`).
-- The module grew from 761 to 1423 KB. A program of two short shaders compiles
+- The module grew from 761 to 1464 KB. A program of two short shaders compiles
   and links in 0.17 ms, one of skinning and four lights in 0.41; the JavaScript takes 0.23 and 0.60
   (medians of 299, three runs, Node 24, this cloud's machine).
 
