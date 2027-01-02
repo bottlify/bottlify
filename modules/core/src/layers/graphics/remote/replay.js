@@ -654,8 +654,10 @@ const ORIGIN = performance.timeOrigin;
  * @param {import('./counted.js').Counting} [options.counting]  how the API's queries are
  *     counted, Direct3D 9's by default
  * @param {(name: string) => string} [options.readsAs]  what a call reads the program's memory
- *     for (`texels`, `buffers`, ...), which the bytes it read are counted under; a read
- *     outside any call is `outside`
+ *     for (`texels`, `buffers`, ...), which the bytes it read are counted under, the call's
+ *     own name by default; a read outside any call is `outside`
+ * @param {boolean} [options.readsAlone]  the played side reads nothing beside what it is lent
+ *     (`fence.js`, `alone`)
  * @param {boolean | (() => number)} [options.checkDraws]  a diagnostic: each draw from a buffer
  *     compares what it reads in guest memory with what the played side was sent of it
  *     (`draw-check.js`); a function is a switch, read at every send and draw: how many
@@ -701,7 +703,7 @@ export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
         applyMoves = null, watchWrites = null, readsAs = null,
         holdPages = null, counting = D3D_COUNTS, readInto,
-        touches = null, isTarget = ()=>false } = options;
+        touches = null, isTarget = ()=>false, readsAlone = false } = options;
     const givenLocks = touches && readInto
         ? new GivenLocks(touches, { given: transport.lockGiven, touched: transport.lockTouched })
         : null;
@@ -710,7 +712,8 @@ export function createRecording(options){
         throw new Error('remote: a recording lends what its calls hand over where it lies:'
             + ' it needs a transport that lends and the hold of pages of the memory layer');
     }
-    const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages } });
+    const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages },
+        alone: readsAlone });
     /**
      * Lend by address. Only the optional draw checker needs to materialize
      * the bytes of a range that may span discontiguous pages.
@@ -2588,7 +2591,7 @@ export function createRecording(options){
         const resetting = name === 'Reset' || name === 'ResetEx';
         const running = name === RUN;
         /** What it reads the program's memory for, asked by its name once. */
-        const reading = readsAs?.(name) ?? 'other';
+        const reading = readsAs?.(name) ?? String(name);
         /** The method's number in the writer's table, once it has one. */
         let nameId = -1;
         /**
