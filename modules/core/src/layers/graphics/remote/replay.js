@@ -640,6 +640,8 @@ const ORIGIN = performance.timeOrigin;
  *     a watch over a range, the program's writes and the host's, whose `take`
  *     answers the pages that may differ since its last look; null, or absent,
  *     where the engine cannot say, and every byte is looked at
+ * @param {(address: number, length: number) => number | null} [options.lastWrite]  the number of
+ *     the last write to a range's pages
  * @param {Transport} options.transport
  * @param {(target: any, name: string, args: any[]) => boolean} [options.answered]
  *     whether a call's answer is the other side's: what only its renderer
@@ -699,7 +701,7 @@ const ORIGIN = performance.timeOrigin;
  */
 export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
-        applyMoves = null, watchWrites = null, readsAs = null,
+        applyMoves = null, watchWrites = null, lastWrite = null, readsAs = null,
         holdPages = null, counting = D3D_COUNTS, readInto,
         touches = null, isTarget = ()=>false } = options;
     const givenLocks = touches && readInto
@@ -2879,10 +2881,11 @@ export function createRecording(options){
                 ? /** @type {any} */ (target).locks : null;
             if (unlocking && bufferLocks)
             {
-                if (bufferLocks.writtenTo > 0)
+                const buffer = /** @type {any} */ (target);
+                buffer.reach(lastWrite);
+                if (buffer.to > 0)
                 {
-                    const base = /** @type {any} */ (target).base;
-                    handOver(target, base, bufferLocks.writtenFrom, bufferLocks.writtenTo);
+                    handOver(target, buffer.base, buffer.from, buffer.to);
                 }
             }
             else if (unlocking)

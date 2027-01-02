@@ -166,6 +166,7 @@ export function recordedDirect3D(factory, services, transport){
         guest: memory,
         holdPages: services.holdPages,
         watchWrites: services.watchWrites,
+        lastWrite: services.lastWrite,
         checkDraws: services.checkDraws,
         transport,
         answered: answeredByRenderer,

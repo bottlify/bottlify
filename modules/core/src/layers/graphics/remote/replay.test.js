@@ -1569,6 +1569,49 @@ test('a buffer locked a few bytes at a time lends those bytes at each unlock, no
         assert.equal(lentBytes() - before, 50 * 256, 'each unlock its own 256 bytes');
     });
 
+test('what a program writes past what it locked is sent too, where the pool has Windows take it, and'
+    + ' no more than the pages written', async()=>{
+    const DYNAMIC = 0x200, PAGE = 4096, LENGTH = 64 * PAGE;
+    for (const [name, usage, pool, past] of /** @type {[string, number, number, boolean][]} */ ([
+        ['the card\'s', 0, D3DPOOL.DEFAULT, true], ['the system\'s', 0, D3DPOOL.SYSTEMMEM, true],
+        ['managed', 0, D3DPOOL.MANAGED, false],
+        // A draw reads what it reaches of one where it lies.
+        ['dynamic', DYNAMIC, D3DPOOL.DEFAULT, false]]))
+    {
+        /** @type {any} */
+        let shared = null;
+        const made = await carried(createDirect3D9, { services: {
+            lastWrite: (/** @type {number} */ at, /** @type {number} */ length)=>
+                shared.lastWrite(at, length) } });
+        ({ shared } = made);
+        /** @type {any} */
+        const out = {};
+        assert.equal(made.d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        assert.equal(out.device.CreateVertexBuffer(LENGTH, usage, 0, pool, out), D3D_OK);
+        const { buffer } = out;
+        /** What an unlock sends. @param {number} at @param {number} size
+         * @param {number[]} written */
+        const sent = (at, size, written)=>{
+            const before = made.sender.lentBy().unlocked ?? 0;
+            assert.equal(buffer.Lock(at, size, out, 0), D3D_OK);
+            written.forEach(one=>shared.writing(buffer.base + one, 4));
+            assert.equal(buffer.Unlock(), D3D_OK);
+            return (made.sender.lentBy().unlocked ?? 0) - before;
+        };
+        assert.equal(sent(0, 0, [0]), LENGTH, `${name}: the whole buffer`);
+        const at = 8 * PAGE + 16;
+        // The rest of its page may be written, which the page's stamp cannot tell.
+        const near = sent(at, 4, [at]);
+        assert.ok(past ? near <= 2 * PAGE : near === 4, `${name}: ${near} bytes for a small lock`);
+        const far = sent(at, 4, [at, 40 * PAGE]);
+        assert.ok(past ? far >= 32 * PAGE && far <= 34 * PAGE : far === 4,
+            `${name}: ${far} bytes for a write far past it`);
+        assert.ok(sent(at, 4, [at]) <= 2 * PAGE, `${name}: and no more the next time`);
+    }
+});
+
 test('an event query answers on the program\'s side; an occlusion query asks the renderer',
     async()=>{
     // An event is signalled once its end is issued, as the device without a

@@ -45,6 +45,35 @@ const STORAGES = 3;
  *     gone?: (buffer: DeviceBuffer) => void }} BufferCounts
  */
 
+const PAGE = 4096;
+const pageOf = (/** @type {number} */ address)=>Math.floor(address / PAGE) * PAGE;
+/**
+ * Where the first page written in a part of a buffer begins, or the last ends; the part's other end
+ * where none was. Found by halves.
+ *
+ * @param {(address: number, length: number) => number | null} lastWrite @param {number} seen  the
+ *     last write already known @param {number} base @param {number} low @param {number} high
+ * @param {boolean} first
+ */
+function writtenIn(lastWrite, seen, base, low, high, first){
+    if ((lastWrite(base + low, high - low) ?? 0) <= seen)
+    {
+        return first ? high : low;
+    }
+    for (;;)
+    {
+        const middle = pageOf(base + (low + high) / 2) - base;
+        if (middle <= low || middle >= high)
+        {
+            return first ? low : high;
+        }
+        const inFirst = first ? (lastWrite(base + low, middle - low) ?? 0) > seen
+            : (lastWrite(base + middle, high - middle) ?? 0) <= seen;
+        low = inFirst ? low : middle;
+        high = inFirst ? middle : high;
+    }
+}
+
 /**
  * A vertex or index buffer of Direct3D 8 or 9. Its storage is guest memory at `base`, which is
  * what a lock hands back; the renderer reads the locked range from there on unlock, under the
@@ -216,6 +245,38 @@ export class DeviceBuffer {
             out.pBits = this.base + offset;
         }
         return D3D_OK;
+    }
+
+    /** What the unlock to come lets go of: where it begins and ends (`reach`). */
+    from = 0;
+    to = 0;
+    /** The last write to its pages an unlock has seen. */
+    #seen = 0;
+
+    /**
+     * Takes what the program wrote since its last unlock into `from` and `to`: what it locked, and
+     * past that what Windows takes as well, which hands out the buffer's own memory (Wine's
+     * test_map_partial_range, and a game it names). Of a managed one only what was locked goes up,
+     * and a dynamic one is read by each draw. Written is told by the page, so the rest of those the
+     * lock touches goes along.
+     *
+     * @param {((address: number, length: number) => number | null) | null | undefined} lastWrite
+     */
+    reach(lastWrite){
+        this.from = this.locks.writtenFrom;
+        this.to = this.locks.writtenTo;
+        const { base, length } = this;
+        if (!lastWrite || this.to === 0 || this.pool === D3DPOOL.MANAGED
+            || (this.usage & DYNAMIC) !== 0)
+        {
+            return;
+        }
+        const near = pageOf(base + this.from) - base;
+        const end = pageOf(base + this.to + PAGE - 1) - base;
+        this.from = near <= 0 ? 0 : writtenIn(lastWrite, this.#seen, base, 0, near, true);
+        this.to = end >= length ? length
+            : writtenIn(lastWrite, this.#seen, base, end, length, false);
+        this.#seen = lastWrite(base, length) ?? 0;
     }
 
     Unlock(){
