@@ -248,7 +248,8 @@ export function processesBeside(deps){
      *     exit code does not become the run's. Borrowed image buffers stay here.
      * @param {any} request @param {WorkerImage} image
      * @param {{ link: import('@bottlify/cellar').Link | null, code: number | null,
-     *     opened?: () => void }} [reach]
+     *     opened?: () => void, left?: (code: number) => void,
+     *     lastEnded?: (code: number) => void }} [reach]
      *     how its parent's TerminateProcess reaches it: given its link once
      *     there is one, and the code it was ended with before then
      * @returns {Promise<{ code: number, diagnostics?: any, accounts?: any,
@@ -327,6 +328,20 @@ export function processesBeside(deps){
                     image.built();
                     built.settle();
                 },
+                /** Its program ended and left others running in its worker, which stays for
+                 * them: over for whoever waits on it. @param {number} code */
+                left: code=>{
+                    ended = code;
+                    reach?.left?.(code);
+                    if (listed)
+                    {
+                        listed.exitCode = code >>> 0;
+                        listed.completed = true;
+                        processEvents.setEvent(listed.exited);
+                    }
+                },
+                /** The last of those it left has. @param {number} code */
+                lastEnded: code=>reach?.lastEnded?.(code),
                 /** Where its figures lie, null once they do not. @param {unknown} places */
                 tables: places=>{
                     held.tables = places;
@@ -511,7 +526,7 @@ export function processesBeside(deps){
                         dropHolder(held.holder);
                         held.holder = undefined;
                     }
-                    ended = data.code;
+                    ended ??= data.code;
                     if (data.journal)
                     {
                         events.emit('process-journal', { image: request.imagePath,
@@ -790,9 +805,23 @@ export function processesBeside(deps){
     const startAcross = (from, request, exited, over)=>{
         across.value++;
         /** @type {{ link: import('@bottlify/cellar').Link | null, code: number | null,
-         *     opened?: () => void }} */
+         *     opened?: () => void, left?: (code: number) => void,
+         *     lastEnded?: (code: number) => void }} */
         const reach = { link: null, code: null };
         const opened = settled();
+        /** Its own code, where its program ended before its worker did. @type {number | null} */
+        let left = null;
+        /** And the code of the last of those it left there. @type {number | null} */
+        let last = null;
+        reach.lastEnded = code=>{
+            last = code;
+        };
+        reach.left = code=>{
+            left = code;
+            reachable.delete(request.id);
+            exited?.(code, {});
+            exited && events.emit('process-resumed', { image: request.imagePath, code });
+        };
         reachable.set(request.id, {
             terminate: code=>{
                 reach.code = code;
@@ -857,17 +886,18 @@ export function processesBeside(deps){
                 opened.settle();
             }
             const { code, diagnostics } = ended;
-            accounts.endedAcross(request.id, request.imagePath, code, ended.accounts,
+            accounts.endedAcross(request.id, request.imagePath, left ?? code, ended.accounts,
                 ended.failure ? String(ended.failure.message ?? ended.failure) : undefined);
             // A server COM started - a service among them, ended with the run -
             // is nobody's game: an installer gone while the ngen service it
             // woke winds down ended with the installer's code, not the service's.
-            if (!from.server)
+            // One whose program ended before its worker ended then: the last there is who it left.
+            if (!from.server && (left === null || last !== null))
             {
-                lastBesideCode = code;
+                lastBesideCode = last ?? code;
             }
             over?.(ended);
-            if (exited)
+            if (exited && left === null)
             {
                 exited(code, ended);
                 events.emit('process-resumed', { image: request.imagePath, code,
@@ -1328,10 +1358,11 @@ export function processesBeside(deps){
          * write before they stop is its to keep. A launcher that started its game and went
          * is not the end of the run: the game is.
          *
+         * @param {number} code  the program's own
          * @returns {Promise<number | null>}  the code of the last process that ended after it,
          *     a server's not among them; null for none
          */
-        const over = async()=>{
+        const over = async code=>{
             // Run out: nothing it holds wakes another process now.
             standing.delete(line.current);
             if (!line.main || nested)
@@ -1340,6 +1371,11 @@ export function processesBeside(deps){
             }
             // One that ended before it, or a server it leaves, is not what the run ends with.
             lastBesideCode = null;
+            const leaves = besides.size > 0;
+            if (leaves)
+            {
+                options.system?.processes?.left?.(code);
+            }
             // A step that fails keeps neither the next from its turn nor the program's own
             // fault from whoever ran it.
             await teardown([
@@ -1358,6 +1394,10 @@ export function processesBeside(deps){
                     }
                 },
             ], e=>events.emit('error', { reason: 'teardown', error: e }));
+            if (leaves && lastBesideCode !== null)
+            {
+                options.system?.processes?.lastEnded?.(lastBesideCode);
+            }
             return lastBesideCode;
         };
         /** @type {number} */
@@ -1371,12 +1411,12 @@ export function processesBeside(deps){
             // run stopped, or that ran out its time, goes with the run.
             if (/** @type {any} */ (e)?.reason === 'guest-fault')
             {
-                await over();
+                await over(-1);
             }
             throw e;
         }
         // What it left running is the run's program after it.
-        code = await over() ?? code;
+        code = await over(code) ?? code;
         if (line.main && !nested)
         {
             noticeExit(code);
