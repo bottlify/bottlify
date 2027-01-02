@@ -477,6 +477,37 @@ float4 main(float4 p : TEXCOORD0) : SV_Target
     }
     return acc + gone;
 }`],
+    ['textures of an array, read by a loop of no known end told how often to unroll', 'ps_4_0', `
+Texture2D maps[2]; SamplerState s; int4 count; int first;
+float4 main(float4 p : TEXCOORD0) : SV_Target
+{
+    float4 acc = 0;
+    [unroll(2)] for (int i = 0; i < (count[first & 3] & 1) + 1; i++)
+    {
+        float4 texel = maps[i].SampleLevel(s, p.xy, 0);
+        if (texel.x > p.z) continue;
+        acc += texel + i;
+    }
+    return acc;
+}`],
+    ['textures of an array, read by a short loop in one too large to unroll', 'ps_4_0', `
+Texture2D maps[2]; SamplerState s; float4 step4;
+float4 main(float4 p : TEXCOORD0) : SV_Target
+{
+    float4 acc = 0;
+    float gone = 0;
+    for (;;)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            acc += maps[i].SampleLevel(s, p.xy + gone, 0) * step4;
+            ${Array.from({ length: 21 }, (_, i)=>`acc = acc.yzwx * 0.5 + p * ${i};`).join(' ')}
+        }
+        gone += 1 + abs(step4.x);
+        if (gone > 9) break;
+    }
+    return acc + gone;
+}`],
 ]);
 
 for (const [name, profile, source] of WRITTEN)

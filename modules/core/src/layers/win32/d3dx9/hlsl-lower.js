@@ -199,6 +199,8 @@ export function lower(module, entry, profile, options = {}){
     /** @type {ReturnType<typeof createBuilder>} */
     const b = hooks ? hooks.builder : createBuilder(profile);
     const runAsLoops = options.loops ?? new Set();
+    /** The most turns each loop was unrolled for. @type {Map<any, number>} */
+    const turns = new Map();
 
     /**
      * @param {string} code @param {string} message @param {any} pos
@@ -1606,8 +1608,9 @@ export function lower(module, entry, profile, options = {}){
                 case 'iterate': {
                     const loop = s.stmt;
                     // [unroll(n)] lets a loop run n times however many that is.
-                    const told = loop.attributes?.find((/** @type {any} */ x)=>
-                        x.name.toLowerCase() === 'unroll')?.args[0];
+                    const unrolled = loop.attributes?.find((/** @type {any} */ x)=>
+                        x.name.toLowerCase() === 'unroll');
+                    const told = unrolled?.args[0];
                     const most = told?.kind === 'num' ? told.value : MAX_UNROLL;
                     let go = true;
                     /** @type {any} */
@@ -1616,7 +1619,12 @@ export function lower(module, entry, profile, options = {}){
                     {
                         const c = truth(ev(loop.test, st));
                         const value = known(c);
-                        if (!value && profile.major >= 3)
+                        if (!value && told && s.count >= most)
+                        {
+                            // As many turns as were asked for, whatever the test would say.
+                            break;
+                        }
+                        if (!value && !told && profile.major >= 3)
                         {
                             failLoop(loop, 'unable to unroll loop, loop does not appear to '
                                 + 'terminate in a timely manner');
@@ -1634,10 +1642,17 @@ export function lower(module, entry, profile, options = {}){
                     }
                     if (go && profile.major >= 3 && b.instrs.length > MAX_UNROLLED)
                     {
-                        failLoop(loop, 'unable to unroll loop, the shader grows too large');
+                        // The one of most turns grew it, which need not be the one it is seen in.
+                        const [longest] = [...turns].sort((one, other)=>other[1] - one[1])[0]
+                            ?? [loop];
+                        failLoop(longest, 'unable to unroll loop, the shader grows too large');
                     }
                     if (go)
                     {
+                        if (!unrolled)
+                        {
+                            turns.set(loop, Math.max(turns.get(loop) ?? 0, s.count + 1));
+                        }
                         // The body, then the step, then the next iteration.
                         stack.push({ ...s, count: s.count + 1, first: false });
                         if (loop.kind === 'for' && loop.step)
