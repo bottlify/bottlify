@@ -453,7 +453,8 @@ flowchart TB
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
   the viewports, scissors and targets, the four draws and the two clears go into the device's
   ring, and the host makes them on its way into any method of its own (`d3d10-ring.js`,
-  `d3d10/commands.js`). What a resource maps lives in the program's memory: a map is the
+  `d3d10/commands.js`) and, as of Direct3D 8 and 9, between the engine's turns once it holds
+  16 KiB. It is 256 KB long. What a resource maps lives in the program's memory: a map is the
   address, and an unmap reads the pages written since (`d3d10/kept.js`, `GuestStorage`). What was
   written under WRITE_DISCARD or WRITE_NO_OVERWRITE is lent to the graphics worker with no page
   held and no copy made (`remote/promised.js`): a DISCARD is given no storage of the buffer before

@@ -46,7 +46,7 @@ function setup(t){
         createRenderPipeline(desc){
             pipelines.push(desc);
             return gpu.device.createRenderPipeline(desc);
-        } }, wasm, edge, edge, { modules: 64 });
+        } }, wasm, edge, edge, { moduleBytes: 64 * 400_000 });
     t.after(()=>rust.destroy());
     /** @param {any} bytes @param {any} ids @param {any} calls */
     const replay = (bytes, ids, calls)=>{
