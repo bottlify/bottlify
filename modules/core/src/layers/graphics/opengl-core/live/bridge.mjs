@@ -2287,15 +2287,7 @@ export function createRustRoot(given, module, createDevice, local){
         Object.assign(context, /** @type {Calls} */ ({
             glRenderMode: mode=>wasm.render_mode(state, mode),
             glPrimitiveRestartIndex: index=>wasm.restart_index(state, index),
-            /** @param {any} index @param {any} draw */
-            numberedDraw(index, draw){
-                wasm.draw_number(state, index);
-                try
-                {
-                    draw();
-                }
-                finally { wasm.draw_number(state, 0); }
-            },
+            drawNumber: index=>wasm.draw_number(state, index),
             drawTransformFeedback: plain(wasm.draw_feedback, checkedDraw),
             glDrawArraysInstanced: (m, f, c, n)=>instances(false, m, c, 0, f, n, 0, 0),
             glDrawArraysInstancedBaseInstance: (m, f, c, n, i)=>
