@@ -71,8 +71,8 @@ const heldIn = held=>{
  *     before anything is asked of it; the bitmap a memory DC has selected (`wgl-bitmap.js`
  *     BitmapSurface)
  */
-export async function side(remote, { tebs = false, told: logged = false, room, onDevice,
-    bitmap } = {}){
+export async function side(remote, how = {}){
+    const { tebs = false, told: logged = false, room, onDevice, bitmap } = how;
     // The rings of contexts need more than the rest.
     const ramBytes = tebs ? 0x400000 : 0x80000;
     const shared = await sharedGuest({ ramBytes });
