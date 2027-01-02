@@ -63,6 +63,9 @@ const SHAPE = {
         now: 'function',
         shaders: 'boolean',
     }],
+    input: ['object', {
+        deviceRows: 'boolean',
+    }],
     audio: ['object', {
         drained: 'boolean',
         sampleRate: 'number',
