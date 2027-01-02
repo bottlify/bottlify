@@ -104,6 +104,7 @@ import { countWork } from '../webgpu/internal/gpu-work.js';
 import { divideDraws } from './divide-draws.js';
 import { latePipelines } from '../webgpu/late-pipelines.js';
 import { readyPipelines } from '../webgpu/ready-pipelines.js';
+import { D3D9_FILE } from './d3d9-file.js';
 import { recode } from '../../../system/recode.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
@@ -958,13 +959,15 @@ export function serveGraphics(scope, deps){
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
         workDone = countWork(device);
-        ready = readyPipelines(device, { keep: async(bytes, part)=>{
+        ready = readyPipelines(device, { busy: ()=>(late?.waiting() ?? 0) > 0,
+            translators: [D3D9_FILE],
+            keep: async(bytes, part)=>{
             // cold: once the asking for pipelines is over.
-            const put = await backendCache?.putLater(pipelinesIn, partOf(part), bytes, KEPT);
-            // A page is closed with no end of its run: the index naming them is written now.
-            put && tellDisplay('kept', [], 'cache');
-            return put === true;
-        } });
+                const put = await backendCache?.putLater(pipelinesIn, partOf(part), bytes, KEPT);
+                // A page is closed with no end of its run: the index naming them is written now.
+                put && tellDisplay('kept', [], 'cache');
+                return put === true;
+            } });
         // cold: once a device.
         featuresOf = `of ${[...device.features ?? []].sort().join()}`;
         late = latePipelines(device, { soon: ready.soon, failed: why=>

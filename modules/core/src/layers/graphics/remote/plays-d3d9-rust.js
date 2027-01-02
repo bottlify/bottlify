@@ -21,11 +21,9 @@ import { D3D7_COMMANDS } from '../d3d7/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { SECTION, ofTable, stampOf } from '../internal/command-table.js';
 import { compiledAt } from './rust-module.js';
+import { D3D9_FILE } from './d3d9-file.js';
 
-/** A build names it with its digest. */
-const FILE = /** @type {{ BOTTLIFY_D3D9_RUST?: string }} */ (import.meta).BOTTLIFY_D3D9_RUST
-    ?? '../d3d9-core/d3d9.wasm';
-const core = ofTable(await compiledAt(new URL(FILE, import.meta.url)),
+const core = ofTable(await compiledAt(new URL(D3D9_FILE, import.meta.url)),
     stampOf({ COMMANDS, commandSlot }));
 
 // Fail while the worker can still decline a root. Instantiating a second
@@ -39,7 +37,7 @@ if (utf8.decode(new Uint8Array(stamps[1])) !== stampOf(D3D7_COMMANDS)
 
 /** @param {any} gpu @param {number} width @param {number} height @param {any} settings */
 const create = (gpu, width, height, settings)=>
-    createProbeSync(gpu, core, width, height, { ...settings, translator: FILE });
+    createProbeSync(gpu, core, width, height, { ...settings, translator: D3D9_FILE });
 
 export { spentLine };
 

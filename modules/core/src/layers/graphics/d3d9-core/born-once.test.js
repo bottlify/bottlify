@@ -313,8 +313,8 @@ test('another build and another machine have the pipelines made before the first
     assert.ok(asked > 40, `${asked} pipelines`);
     const next = await after(first.ready.kept());
     assert.deepEqual([next.asked, next.ready, next.refused], [asked, asked, 0]);
-    // Recipes alone have those of the program's own shaders, the most of them.
+    // Recipes alone have all of them: the program's shaders and the fixed stages alike.
     const given = await after(first.ready.recipes());
-    assert.equal(given.refused, 0);
-    assert.ok(given.ready >= asked / 2 && given.ready < asked, `${given.ready} of ${asked}`);
+    // But for two that find out what the GPU does with a depth bias: ours, asked once a device.
+    assert.deepEqual([given.asked, given.ready, given.refused], [asked, asked - 2, 0]);
 });

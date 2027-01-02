@@ -610,3 +610,64 @@ test('the report says why a pipeline was not ready', async()=>{
         + 'its shader just came 1, a new state of a known pair 1, a new shader 1, '
         + 'named by no source 1; lately '));
 });
+
+test('so many are made ahead and not asked for, and each asked for makes room', async()=>{
+    const first = run();
+    const colours = [1, 2, 3, 4, 5, 6];
+    colours.forEach(colour=>first.device.createRenderPipeline(first.asked(colour)));
+    const second = run({ most: { pipelines: 99, text: 1 << 20, idle: 2 } });
+    void second.ready.begin(first.ready.kept());
+    await settled();
+    assert.deepEqual([second.made(), second.ready.figures().making], [2, 4]);
+    for (const colour of [1, 2, 3])
+    {
+        second.device.createRenderPipeline(second.asked(colour));
+        await settled();
+    }
+    // Each was ready as it was asked for, and two are again.
+    assert.deepEqual([second.made(), second.ready.figures().ready], [5, 3]);
+    second.device.createRenderPipeline(second.asked(6));
+    assert.match(second.ready.figures().missed, /^no room for it 1;/);
+    for (const colour of [4, 5])
+    {
+        second.device.createRenderPipeline(second.asked(colour));
+        await settled();
+    }
+    assert.deepEqual([second.made(), second.ready.figures().making], [6, 0]);
+});
+
+test('none is made ahead while a frame waits for its own', async()=>{
+    const first = run();
+    [1, 2, 3].forEach(colour=>first.device.createRenderPipeline(first.asked(colour)));
+    let busy = true;
+    const second = run({ busy: ()=>busy, turn: settled });
+    void second.ready.begin(first.ready.kept());
+    await settled();
+    await settled();
+    assert.equal(second.made(), 0);
+    second.device.createRenderPipeline(second.asked(2));
+    assert.equal(second.made(), 1, 'the frame\'s own is made');
+    busy = false;
+    for (let turn = 0; turn < 4; turn++)
+    {
+        await settled();
+    }
+    assert.equal(second.made(), 3);
+});
+
+test('the texts of a build that is known are made from before its renderer comes', async()=>{
+    const first = run();
+    const own = translating(first, 'build 1');
+    ['[1]', '[2]'].forEach(source=>{
+        own.create(source);
+        own.draw(source);
+    });
+    const kept = first.ready.kept();
+    for (const [build, made] of /** @type {const} */ ([['build 1', 2], ['build 2', 0]]))
+    {
+        const next = run({ translators: [build] });
+        void next.ready.begin(kept);
+        await settled();
+        assert.equal(next.made(), made, build);
+    }
+});

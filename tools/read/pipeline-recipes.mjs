@@ -105,6 +105,8 @@ export function recipeNumbers(bodies){
         guessed: [1, 2, 3, 5, 8, 12].map(most=>({ most, recipes: guessed(most) })) };
 }
 
+/** A text of the fixed stages: an entry of ours, and the states it is written by in numbers. */
+const FIXED = /^\[0,"[a-z]\w{0,39}",\[[\d,]{1,520}\]\](\+(flat|clip|tested))*$/i;
 /** A shader by its source: two hashes, and numbers of how it was translated. */
 const SOURCE = /^\[("[\da-f]{16}-[\da-z]{1,7}"|0),("[\da-f]{16}-[\da-z]{1,7}"|0),\[\[[\d,]{1,48}\](,(null|\[[\d,]{1,180}\]))?\]\](\+(flat|clip|tested))*$/;
 /** A name of ours: an entry point, a constant of one, a field. */
@@ -162,7 +164,7 @@ export function foreignIn(body){
     const look = (value, at, name)=>{
         if (typeof value === 'string')
         {
-            const allowed = name === 'module' ? SOURCE.test(value)
+            const allowed = name === 'module' ? SOURCE.test(value) || FIXED.test(value)
                 : name === 'entryPoint' ? NAME.test(value) : WORDS.has(value);
             name === 'layout' && value.startsWith('[') ? look(JSON.parse(value), at, '')
                 : allowed || found.push(at);

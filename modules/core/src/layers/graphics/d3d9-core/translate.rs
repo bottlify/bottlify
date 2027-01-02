@@ -1898,6 +1898,21 @@ pub unsafe extern "C" fn compile_vertex(
     };
     compile(count, 0, Some(d), points, requested)
 }
+// A text in the one way a draw asks for: with no words a transformed vertex, with no points
+// (`u32::MAX`) one for every draw, and otherwise by a declaration or a format's word.
+#[no_mangle]
+pub unsafe extern "C" fn compile_source(count: usize, decl: u32, flags: u32, points: u32,
+    requested: u32, fvf: u32) -> i32 {
+    if count == 0 {
+        compile_transformed(decl, requested)
+    } else if points == u32::MAX {
+        compile_shader(count, flags)
+    } else if decl != 0 {
+        compile_vertex(count, decl, points, requested)
+    } else {
+        compile_fvf(count, fvf, points, requested)
+    }
+}
 // A pre-transformed declaration need not have any vertex shader bound.
 // Use the same linker, with no shader registers before the viewport.
 #[no_mangle]
@@ -1997,11 +2012,53 @@ fn typed_chain(t: &mut Text, count: u32, kinds: u32, raw: u32) -> fmt::Result {
 // the draw's `second_stage` does where they are not all of two dimensions. In `wgsl`: how long.
 #[no_mangle]
 pub unsafe extern "C" fn compile_fixed(level: u32, reads: u32, shape: u32, bytes: usize) -> i32 {
-    let (count, kinds, raw) = (reads & 15, reads >> 5 & 0xffff, reads >> 21);
-    let name = core::slice::from_raw_parts(addr_of!(INPUT).cast::<u8>(), bytes.min(64));
-    let (Ok(entry), Some(shape)) = (core::str::from_utf8(name), crate::combiner::shape(shape)) else {
+    match (input_text(bytes), crate::combiner::shape(shape)) {
+        (Some(entry), Some(shape)) => fixed_text(entry, level, reads, &shape),
+        _ => crate::INVALID,
+    }
+}
+unsafe fn input_text(bytes: usize) -> Option<&'static str> {
+    let text = core::slice::from_raw_parts(addr_of!(INPUT).cast::<u8>(), bytes.min(1024));
+    core::str::from_utf8(text).ok()
+}
+// What such a text is made from, asked for in the same way: an array as JSON writes it, of no
+// program, the entry, and the level, the reads and the shape's words but for the zeros they end in.
+#[no_mangle]
+pub unsafe extern "C" fn fixed_source(level: u32, reads: u32, shape: u32, bytes: usize) -> i32 {
+    let (Some(entry), Some(shape)) = (input_text(bytes), crate::combiner::shape(shape)) else {
         return crate::INVALID;
     };
+    let mut t = Text { data: &mut *addr_of_mut!(OUTPUT), len: 0 };
+    let words = shape.words();
+    let used = words.iter().rposition(|&w| w != 0).map_or(0, |at| at + 1);
+    let made = write!(t, "[0,\"{entry}\",[{level},{reads}")
+        .and_then(|()| words[..used].iter().try_for_each(|w| write!(t, ",{w}")))
+        .and_then(|()| t.write_str("]]"));
+    if made.is_ok() { t.len as i32 } else { crate::FULL }
+}
+// The text of such a source, `bytes` long in `token_input`.
+#[no_mangle]
+pub unsafe extern "C" fn compile_fixed_source(bytes: usize) -> i32 {
+    let parts = input_text(bytes).and_then(|all| all.strip_prefix("[0,\"")?.strip_suffix("]]"))
+        .and_then(|all| all.split_once("\",["));
+    let Some((entry, numbers)) = parts else {
+        return crate::INVALID;
+    };
+    let mut words = [0; crate::combiner::SHAPE_WORDS + 2];
+    for (at, number) in numbers.split(',').enumerate() {
+        match (words.get_mut(at), number.parse()) {
+            (Some(word), Ok(number)) => *word = number,
+            _ => return crate::INVALID,
+        }
+    }
+    let [level, reads, shape @ ..] = &words;
+    match crate::combiner::Shape::of(shape) {
+        Some(shape) if *level <= 2 => fixed_text(entry, *level, *reads, &shape),
+        _ => crate::INVALID,
+    }
+}
+unsafe fn fixed_text(entry: &str, level: u32, reads: u32, shape: &crate::combiner::Shape) -> i32 {
+    let (count, kinds, raw) = (reads & 15, reads >> 5 & 0xffff, reads >> 21);
     if kinds | raw != 0 && (!(1..=8).contains(&count) || kinds >> (2 * count) != 0 || raw >> count != 0
         || (0..count).any(|i| raw & (1 << i) != 0 && (kinds >> (2 * i)) & 3 != 3))
     {
@@ -2013,7 +2070,7 @@ pub unsafe extern "C" fn compile_fixed(level: u32, reads: u32, shape: u32, bytes
     let mut out = Text { data, len: 0 };
     let made = crate::reached::sections(&mut all, crate::SHADER, level)
         .and_then(|()| if kinds == 0 { Ok(()) } else { typed_chain(&mut all, count, kinds, raw) })
-        .and_then(|()| crate::combiner::text(&mut all, &shape))
+        .and_then(|()| crate::combiner::text(&mut all, shape))
         .and_then(|()| {
             let whole = core::str::from_utf8(&all.data[..all.len]).map_err(|_| fmt::Error)?;
             crate::reached::write(&mut out, whole, entry)

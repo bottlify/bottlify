@@ -145,17 +145,16 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {any[]} how  `[flags]` of a text for every draw, or `[flags, points, requested, fvf]`;
      *     and the kinds of its reads
      */
-    function translate(tokens, decl, [[flags, points, requested, fvf], styles]){
-        const began = performance.now(), count = tokens?.length;
+    function translate(tokens, decl, [[flags, points = -1, requested = 0, fvf = 0], styles]){
+        const began = performance.now(), count = tokens?.length ?? 0;
         tokens && new Uint32Array(core.memory.buffer, core.token_input(), count).set(tokens);
         styles && new Uint32Array(core.memory.buffer, core.style_input(), 16).set(styles);
-        const length = !tokens ? core.compile_transformed(decl, requested)
-            : points === undefined ? core.compile_shader(count, flags)
-                : decl ? core.compile_vertex(count, decl, points, requested)
-                    : core.compile_fvf(count, fvf, points, requested);
+        const length = core.compile_source(count, decl, flags, points, requested, fvf);
         spend(TRANSLATED, began);
         return length;
     }
+    const putText = (/** @type {string} */ text)=>utf8.encodeInto(text,
+        new Uint8Array(core.memory.buffer, core.token_input(), 1024)).written;
     const textMade = (/** @type {number} */ length)=>
         utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), checked(length)));
     /** What a text is made from, as the next run or another build of ours finds it again. */
@@ -167,12 +166,16 @@ export function createProbeSync(device, compiledModule, width, height,
         const [from, ...uses] = source.split('+');
         // cold: once a recipe of another run is tried.
         const [program, layout, how] = JSON.parse(from);
-        const decl = layout && [...declarations].find(([, { name }])=>name === layout)?.[0];
+        // The fixed stages' begins with a number, and names an entry of theirs.
+        const fixed = typeof how[0] === 'number';
+        const decl = !fixed && layout && [...declarations]
+            .find(([, { name }])=>name === layout)?.[0];
         if (program && !programs.has(program) || decl === undefined)
         {
             return null;
         }
-        const length = translate(programs.get(program), decl, how);
+        const length = fixed ? core.compile_fixed_source(putText(from))
+            : translate(programs.get(program), decl, how);
         return length > 0 ? uses.reduce(marked, { code: textMade(length), name: from }).code : null;
     }
     const sources = device.sources?.(options.translator ?? '', textOf);
@@ -1976,11 +1979,9 @@ export function createProbeSync(device, compiledModule, width, height,
         const key = [entry, level, reads, shape].join();
         if (!fixedTexts.has(key))
         {
-            new Uint8Array(core.memory.buffer, core.token_input(), 64)
-                .set(Uint8Array.from(entry, one=>one.charCodeAt(0)));
-            const size = checked(core.compile_fixed(level, reads, shape, entry.length));
-            fixedTexts.set(key, { code: utf8.decode(
-                new Uint8Array(core.memory.buffer, core.wgsl(), size)) });
+            const asked = /** @type {const} */ ([level, reads, shape, putText(entry)]);
+            fixedTexts.set(key, { code: textMade(core.compile_fixed(...asked)),
+                name: textMade(core.fixed_source(...asked)) });
         }
         return fixedTexts.get(key);
     }

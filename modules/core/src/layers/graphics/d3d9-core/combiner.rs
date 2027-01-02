@@ -204,6 +204,37 @@ pub unsafe fn shape(number: u32) -> Option<Shape> {
     (*addr_of!(SHAPES)).held.iter().find(|one| one.0 == number).map(|one| one.1)
 }
 
+// A shape's own words, by which its text is made again where its number is another's: in the next
+// run, or in another build. Each field in its order.
+pub const SHAPE_WORDS: usize = 6 + 8 * 4 + 8 * 4;
+impl Shape {
+    pub fn words(&self) -> [u32; SHAPE_WORDS] {
+        let mut words = [0; SHAPE_WORDS];
+        words[..6].copy_from_slice(&[self.output, self.flags, self.fog, self.alpha_func,
+            self.count as u32, self.chain as u32]);
+        let (reads, stages) = words[6..].split_at_mut(8 * 4);
+        for (to, r) in reads.chunks_exact_mut(4).zip(&self.reads) {
+            to.copy_from_slice(&[r.bits, r.mirror, r.bump, r.coordinate]);
+        }
+        for (to, t) in stages.chunks_exact_mut(4).zip(&self.stages) {
+            to.copy_from_slice(&[t.color, t.alpha, t.read, t.temp as u32]);
+        }
+        words
+    }
+    // None where no draw could have asked for it: a list of another machine may say anything.
+    pub fn of(w: &[u32; SHAPE_WORDS]) -> Option<Self> {
+        let mut s = Self { output: w[0], flags: w[1], fog: w[2], alpha_func: w[3],
+            count: w[4] as usize, chain: w[5] != 0, ..Self::NONE };
+        for (r, from) in s.reads.iter_mut().zip(w[6..38].chunks_exact(4)) {
+            *r = Read { bits: from[0], mirror: from[1], bump: from[2], coordinate: from[3] };
+        }
+        for (t, from) in s.stages.iter_mut().zip(w[38..].chunks_exact(4)) {
+            *t = Stage { color: from[0], alpha: from[1], read: from[2], temp: from[3] != 0 };
+        }
+        (s.count <= 8 && s.stages.iter().all(|t| t.read <= 8)).then_some(s)
+    }
+}
+
 // A stage's operation with the arguments it reads alone, or equal shaders differ in the rest.
 pub fn used(word: u32) -> u32 {
     word & match word & 255 {

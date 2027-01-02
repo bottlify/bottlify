@@ -27,8 +27,9 @@ import { utf8 } from '../../../system/text.js';
  *     shaders: string, missed: string }} ReadyFigures
  */
 
-/** Recipes and characters of WGSL kept: this run's first, as it came to them. */
-export const MOST = Object.freeze({ pipelines: 1024, text: 4 << 20 });
+/** Recipes and characters of WGSL kept: this run's first, as it came to them. `idle`: made and not
+ * asked for at a time, some 0.1 MB each in the GPU's process. */
+export const MOST = Object.freeze({ pipelines: 1024, text: 4 << 20, idle: 350 });
 const FORMAT = 3;
 const NOTHING_ASKED = Object.freeze({});
 const NO_TEXT = Object.freeze({ text: null, by: '' });
@@ -57,7 +58,7 @@ const textsOf = key=>{
 };
 
 /** A source as a list may hold it: a short array of hashes and numbers, and no words of a text. */
-const NAMED = /^\[[\w\-",+[\]]{1,300}$/;
+const NAMED = /^\[[\w\-",+[\]]{1,600}$/;
 
 /** The shader a source is of, '' for a text by its own name. @param {string | undefined} name */
 const shaderOf = name=>(name?.startsWith('["') ? name.slice(2, name.indexOf('"', 2)) : '');
@@ -71,16 +72,20 @@ const aFrame = ()=>new Promise(go=>{
 });
 
 /**
- * @param {any} device  its pipelines are made through this from now on
- * @param {{ keep?: (bytes: Uint8Array, part: number) => Promise<boolean> | undefined,
- *     most?: { pipelines: number, text: number }, now?: () => number,
- *     turn?: () => Promise<void> }} [options]  `turn`: settled when the next may be made, a frame
- *     later: loading has the GPU's process to itself between them; `keep`: takes what the next
- *     run is to begin with, a while after the last was asked for and as the program's last device
- *     goes: all of it as part 0, or what came since under the next number
+ * `keep` takes what the next run begins with: all as part 0, or what came since as the next part.
+ * `translators`: this build's, whose kept texts are good before a renderer comes. `busy`: a frame
+ * waits for its own, which go first. `turn`: settled when the next may be made.
+ *
+ * @typedef {{ keep?: (bytes: Uint8Array, part: number) => Promise<boolean> | undefined,
+ *     most?: { pipelines: number, text: number, idle?: number }, now?: () => number,
+ *     translators?: string[], busy?: () => boolean, turn?: () => Promise<void> }} ReadyOptions
  */
+
+/** @param {any} device  its pipelines are made through this from now on
+ * @param {ReadyOptions} [options] */
 export function readyPipelines(device, options = NOTHING_ASKED){
-    const { most = MOST, now = ()=>performance.now(), turn = aFrame } = options;
+    const { most = MOST, now = ()=>performance.now(), turn = aFrame, busy = ()=>false } = options;
+    const { idle: mostIdle = MOST.idle } = /** @type {{ idle?: number }} */ (most);
     /** Let go of at the end: the canvas keeps the device, and this with it, past the run. */
     let keep = options.keep ?? null;
     /** What each object of the device's was made of: a module's text, a layout's JSON.
@@ -113,7 +118,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     const expected = new Set();
     /** The renderers that make texts from their sources, by the translator each has.
      * @type {Map<string, Set<(source: string) => string | null>>} */
-    const translators = new Map();
+    const translators = new Map(options.translators?.map(by=>[by, new Set()]));
     /** By recipe: made, being made or neither, the runs since one asked for it.
      * @type {Map<string, { pipeline: any, making: Promise<any> | null, idle: number,
      *     names: string[] }>} */
@@ -269,9 +274,13 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             return false;
         }
         // Its source is translated otherwise now: what was made of the old text is no answer.
-        for (const one of held?.text ? recipes.values() : [])
+        for (const [key, one] of held?.text ? recipes : [])
         {
-            one.names.includes(name) && (one.pipeline = one.making = null);
+            if (one.names.includes(name))
+            {
+                spare -= (one.pipeline || one.making) && !used.has(key) ? 1 : 0;
+                one.pipeline = one.making = null;
+            }
         }
         texts.set(name, { text, by, module: null });
         nameOfText.has(text) || nameOfText.set(text, name);
@@ -310,6 +319,16 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         }
         return false;
     });
+    /** One of those made was asked for: there is room for another. */
+    const taken = ()=>{
+        spare--;
+        const next = parked.shift();
+        if (next !== undefined)
+        {
+            waiting.push(next);
+            void go();
+        }
+    };
     /** What is new of a pipeline nobody foresaw. By the names read already: this is in the frame
      * that waits. @param {string[]} names */
     const newOf = names=>{
@@ -328,7 +347,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     const miss = (key, names, one)=>{
         const why = !expected.has(key) ? names.every(listed) ? newOf(names) : 'named by no source'
             : one?.making ? 'being made' : unborn.includes(key) ? 'its shader just came'
-                : 'not its turn yet';
+                : parked.includes(key) ? 'no room for it' : 'not its turn yet';
         missed.set(why, (missed.get(why) ?? 0) + 1);
         const which = names.map(name=>shaderOf(name).slice(0, 8) || 'ours').join(' with ');
         missedLately.push(`${which}: ${why}`) > 10 && missedLately.shift();
@@ -373,6 +392,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             }
         }
         expected.size > 0 && !one?.pipeline && miss(recipe.key, names, one);
+        (one?.pipeline || one?.making) && taken();
         recipes.set(recipe.key, one ??= { pipeline: null, making: null, idle: 0, names });
         used.add(recipe.key);
         fresh.push(recipe.key);
@@ -488,6 +508,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             return;
         }
         device.pushErrorScope?.('validation');
+        spare++;
         const making = one.making = (async()=>madeAgain(key))();
         const scope = device.popErrorScope?.();
         try
@@ -502,6 +523,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         }
         catch {
             // Of another browser's version, or another GPU's: the next one is asked for anew.
+            spare -= used.has(key) ? 0 : 1;
             recipes.delete(key);
             used.delete(key);
             figures.refused++;
@@ -511,6 +533,10 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     };
     /** Those whose shaders the program has not created yet. @type {string[]} */
     let unborn = [];
+    /** Those there is no room for. @type {string[]} */
+    let parked = [];
+    /** How many are made, or being made, that nobody asked for. */
+    let spare = 0;
     /** @type {Promise<void> | null} */
     let underWay = null;
     /** The last run's, a few at a time: the GPU's process has the program's own work as well. As
@@ -520,7 +546,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         {
             const all = waiting;
             waiting = [];
-            figures.making = all.length + unborn.length;
+            figures.making = all.length + unborn.length + parked.length;
             await turn();
             /** @type {Set<Promise<void>>} */
             const flying = new Set();
@@ -536,6 +562,20 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                     unborn.push(all[i]);
                     continue;
                 }
+                if (spare >= mostIdle && !used.has(all[i]))
+                {
+                    parked.push(all[i]);
+                    continue;
+                }
+                // What a frame waits for has the GPU's process to itself.
+                while (busy())
+                {
+                    await turn();
+                    if (closed)
+                    {
+                        return;
+                    }
+                }
                 const one = makeOne(all[i]).then(()=>{
                     over(names);
                     flying.delete(one);
@@ -546,7 +586,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             }
             await Promise.all(flying);
         }
-        figures.making = unborn.length;
+        figures.making = unborn.length + parked.length;
         underWay = null;
     };
     /** What waits is made, by the making under way where there is one. With nothing to make there
@@ -743,6 +783,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             recipes.clear();
             used.clear();
             waiting = [];
+            parked = [];
             texts.clear();
             nameOfText.clear();
             translators.clear();

@@ -24,7 +24,8 @@ knows.
   a hash of its text, or by its **source** where the renderer says one (`createShaderModule({ code,
   source, by })`): for Direct3D 7 to 9 the hash of the program's bytecode, of its vertex declaration,
   and how the two were translated - fog, clip planes, kinds of its reads. A build that writes the text
-  otherwise finds the same recipe.
+  otherwise finds the same recipe. A text of the fixed stages is named by the entry of ours and the
+  states it is written by (`fixed_source`), which are all it is made from: it waits for no shader.
 - **Texts from sources**: a renderer registers what makes them (`device.sources(by, textOf)`) and says
   when a shader or a declaration came. A kept text is taken where its translator (`by`) is the one that
   runs; otherwise the recipe waits for its shader and has the text of this build.
@@ -35,6 +36,9 @@ knows.
   compiles are, under the bottle's name and the device's features. All of it is written in the first
   pause and as the program's last device goes, and in the pauses between a part with what came
   since. WGSL texts are in it once each, and a text is compared whole before a pipeline of it is handed over, its hash being a name.
+- **Room**: 350 are made ahead that nobody asked for yet, and each asked for makes room for the next;
+  200 more of them took 17 to 28 MB of Chrome's processes together (159, SwiftShader, three rounds, texts
+  of 3 to 6 KB). None is made while a frame waits for its own (`late-pipelines.js`).
 - **Limit**: 1,024 pipelines and 4 MB of text, this run's before others; one that two runs in a row
   did not ask for goes, as what is made of it is memory of the GPU's process.
 - **When**: from the device's opening by `createRenderPipelineAsync`, in the order the last run came to
@@ -54,8 +58,8 @@ knows.
 ## What it does not do
 
 A first run nobody gave recipes to. Guessing them from the shaders created while loading was counted
-and is not taken ([negative-results.md](negative-results.md), 2027-01-02). The fixed stages and OpenGL
-name no sources yet: theirs are found by text, so by the same build alone.
+and is not taken ([negative-results.md](negative-results.md), 2027-01-02). OpenGL names no
+sources yet: its texts are found by themselves, so by the same build alone.
 
 ## Measured by
 
