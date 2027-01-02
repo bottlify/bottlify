@@ -78,10 +78,18 @@ for (const name of ['archive', 'archive64', HIGH])
         {
             test(`${name}: lookups are not cut in half by the ${lock} on the file (cores ${cores})`,
                 { timeout: 90_000 }, async()=>{
-                    const said = await measured(name, `opens 1500 20000 ${variant}`, cores);
-                    assert.equal(said.opened, 3000);
-                    assert.ok(said.wrong <= 150,
-                        `${said.wrong} of 3000 read another entry's header`);
+                    // The middle of three: two that meet may stay in step a while, which came to
+                    // more than this in 3 runs of 160, and in 2 before the guest sought by itself.
+                    // With the lookups side by side it was so in 52 of 60.
+                    const wrong = [];
+                    for (let run = 0; run < 3; run++)
+                    {
+                        const said = await measured(name, `opens 1500 20000 ${variant}`, cores);
+                        assert.equal(said.opened, 3000);
+                        wrong.push(said.wrong);
+                    }
+                    assert.ok(wrong.toSorted((a, b)=>a - b)[1] <= 150,
+                        `${wrong} of 3000 read another entry's header`);
                 });
             // On several processors some are lost to the program's own race, as natively.
             test(`${name}: a seek and its read, each under the ${lock}, stay together (cores ${
