@@ -41,6 +41,7 @@ helpers! {
     "bufferElement": [],
     "storeElement": [],
     "imulhi": ["umulhi"],
+    "msad": [],
 }
 
 /// Asked only of the names the translator has.

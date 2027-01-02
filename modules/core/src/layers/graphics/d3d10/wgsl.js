@@ -489,6 +489,22 @@ export const HELPERS = Object.freeze({
             '}',
         ],
     },
+    // A byte of the wanted that is nought counts for nothing; the sum stays at the most there is.
+    msad: {
+        needs: [],
+        text: [
+            'fn msad(wanted: vec4<u32>, given: vec4<u32>, before: vec4<u32>) -> vec4<u32> {',
+            '    var sum = before;',
+            '    for (var shift = 0u; shift < 32u; shift += 8u) {',
+            '        let a = (wanted >> vec4<u32>(shift)) & vec4<u32>(255u);',
+            '        let b = (given >> vec4<u32>(shift)) & vec4<u32>(255u);',
+            '        let apart = select(max(a, b) - min(a, b), vec4<u32>(0u), a == vec4<u32>(0u));',
+            '        sum = sum + min(apart, vec4<u32>(0xffffffffu) - sum);',
+            '    }',
+            '    return sum;',
+            '}',
+        ],
+    },
     bufferElement: { needs: [], text: BUFFER_ELEMENT.text },
     storeElement: { needs: [], text: STORE_ELEMENT },
 
@@ -1950,9 +1966,11 @@ export function translateShader(container, options = {}){
             case OPCODE.MOV:
                 store(dest, sat || modifiedRead(a) ? fromFloat(f(a), sat) : u(a));
                 break;
-            case OPCODE.MOVC:
-                store(dest, `select(${moved(c)}, ${moved(b)}, ${u(a)} != ${REG}(0u))`);
+            case OPCODE.MOVC: {
+                const chosen = `select(${moved(c)}, ${moved(b)}, ${u(a)} != ${REG}(0u))`;
+                store(dest, sat ? fromFloat(`bitcast<vec4<f32>>(${chosen})`, true) : chosen);
                 break;
+            }
 
             // --- float arithmetic ---
             case OPCODE.ADD:
@@ -2031,7 +2049,8 @@ export function translateShader(container, options = {}){
                 store(dest, fromBool(`(${f(a)} == ${f(b)})`));
                 break;
             case OPCODE.NE:
-                store(dest, fromBool(`(${f(a)} != ${f(b)})`));
+                // What is no number is unequal to all: Vulkan's `!=` has it equal.
+                store(dest, fromBool(`!(${f(a)} == ${f(b)})`));
                 break;
 
             // --- integer arithmetic ---
@@ -2058,6 +2077,10 @@ export function translateShader(container, options = {}){
                     need('umulhi');
                 }
                 storePair(instruction, `umulhi(${u(b)}, ${u(c)})`, `(${u(b)} * ${u(c)})`);
+                break;
+            case OPCODE.MSAD:
+                need('msad');
+                store(dest, `msad(${u(a)}, ${u(b)}, ${u(c)})`);
                 break;
             case OPCODE.UDIV: {
                 // Division by zero answers all ones in both halves; WGSL's
@@ -2136,15 +2159,16 @@ export function translateShader(container, options = {}){
             case OPCODE.FTOI: {
                 const value = held();
                 emit(`let ${value} = ${f(a)};`);
-                store(dest, fromInt(`select(vec4<i32>(${value}), vec4<i32>(2147483647),`
-                    + ` ${value} >= vec4<f32>(2147483648.0))`));
+                store(dest, fromInt(`select(select(vec4<i32>(0), vec4<i32>(${value}),`
+                    + ` ${value} == ${value}),`
+                    + ` vec4<i32>(2147483647), ${value} >= vec4<f32>(2147483648.0))`));
                 break;
             }
             case OPCODE.FTOU: {
                 const value = held();
                 emit(`let ${value} = ${f(a)};`);
-                store(dest, `select(${REG}(${value}), ${REG}(0xffffffffu),`
-                    + ` ${value} >= vec4<f32>(4294967296.0))`);
+                store(dest, `select(select(${REG}(0u), ${REG}(${value}), ${value} == ${value}),`
+                    + ` ${REG}(0xffffffffu), ${value} >= vec4<f32>(4294967296.0))`);
                 break;
             }
 
@@ -2935,13 +2959,18 @@ export function translateShader(container, options = {}){
                 break;
             }
             case OPCODE.F32TOF16:
-                store(dest, perComponent(value=>
-                    `(pack2x16float(vec2<f32>(bitcast<f32>(${value}), 0.0)) & 0xffffu)`, [u(a)]));
+                store(dest, perComponent(value=>`(pack2x16float(vec2<f32>(bitcast<f32>(${value}),`
+                    + ' 0.0)) & 0xffffu)', [moved(a)]));
                 break;
-            case OPCODE.F16TOF32:
-                store(dest, perComponent(value=>
-                    `bitcast<u32>(unpack2x16float(${value} & 0xffffu).x)`, [u(a)]));
+            case OPCODE.F16TOF32: {
+                // A modifier is of the half's own sign.
+                const modifier = a.modifier ?? MODIFIER.NONE;
+                const size = modifier & MODIFIER.ABS ? '0x7fffu' : '0xffffu';
+                store(dest, perComponent(value=>`bitcast<u32>(unpack2x16float(${
+                    modifier & MODIFIER.NEG ? `((${value} & ${size}) ^ 0x8000u)`
+                        : `${value} & ${size}`}).x)`, [u({ ...a, modifier: MODIFIER.NONE })]));
                 break;
+            }
             case OPCODE.RCP:
                 store(dest, fromFloat(`(vec4<f32>(1.0) / ${f(a)})`, sat));
                 break;
