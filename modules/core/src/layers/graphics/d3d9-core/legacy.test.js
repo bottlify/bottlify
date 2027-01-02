@@ -56,6 +56,24 @@ test('bad tails never issue a partial vector or replay the prefix', ()=>{
     eight.release();
 });
 
+test('a shader of version 8 that is refused is a loss that says why', ()=>{
+    const { gpu, services } = machine({});
+    /** @type {any[]} */
+    const said = [];
+    /** @type {any} */
+    let asked;
+    eightRoot({ ...services, divergence: (/** @type {any[]} */ ...args)=>said.push(args),
+        gpuDevice: Object.assign(gpu.device, { queue: gpu.queue }),
+        watchWrites: ()=>({ sets: testSpanSets, brought: ()=>0 }) },
+    (/** @type {any[]} */ ...args)=>{
+        asked = args.find(one=>one?.shaderRefused);
+        return /** @type {any} */ (createHere)(...args);
+    }).CreateDevice(PARAMETERS, {});
+    asked.shaderRefused({ id: 9, pixel: true, code: -5, word: 12, opcode: 66 });
+    assert.deepEqual(said, [['Direct3D 8',
+        'pixel shader 9 was not drawn (compiler error -5 at word 12, opcode 66)', 'loss']]);
+});
+
 test('idle Rust devices create no buffers, textures or JS garbage', async()=>{
     const { seven, eight, gpu } = devices();
     const empty = new Uint8Array(0);
