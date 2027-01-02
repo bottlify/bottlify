@@ -344,6 +344,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             throw new Error('D3D9 device has no implicit backbuffer');
         }
         const rt = resource(color.surface, 'Default').id;
+        const format = /** @type {any} */ (describedAs(color.surface)).desc.Format;
         // Direct3D 8 says it by a flag, as its presentation parameters have it.
         if (settings?.lockableBackBuffer
             || (eight && ((settings?.flags ?? 0) & D3DPRESENTFLAG.LOCKABLE_BACKBUFFER) !== 0))
@@ -357,7 +358,7 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             ds = resource(depth.surface, 'Default').id;
             depth.surface.release();
         }
-        probe.setDefaultSurfaces(rt, ds);
+        probe.setDefaultSurfaces(rt, ds, format);
         chain = null;
         if (settings?.backBufferCount > 1)
         {

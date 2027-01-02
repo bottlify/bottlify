@@ -6,36 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { testScratch } from '../../cache/testing.fixture.js';
-import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
-import { machineHere } from '../remote/drawn-here.fixture.js';
 import { D3D8_COMMANDS } from './commands.js';
-import { D3DCLEAR, D3DFMT, D3DLOCK, D3DPOOL, D3DPT, D3DSWAPEFFECT, D3DUSAGE,
+import { D3DCLEAR, D3DFMT, D3DLOCK, D3DPOOL, D3DPT, D3DUSAGE,
     D3D_OK } from './constants.js';
+import { SIDE, device } from './drawn-by-core.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-
-const BASE = 0x40000000;
-const SIDE = 8;
-
-/** @param {number} format */
-function device(format){
-    const gpu = createFakeDevice();
-    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
-        presentTo: ()=>{}, now: ()=>0 });
-    let next = BASE;
-    /** @type {any} */
-    const made = {};
-    const here = machineHere({ gpu, base: BASE });
-    assert.equal(here.createDirect3D8({ backend,
-        allocate: (/** @type {number} */ bytes)=>{
-            const at = next;
-            next += bytes + 0x100;
-            return at;
-        } }).CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
-        backBufferWidth: SIDE, backBufferHeight: SIDE, backBufferFormat: format }, made), D3D_OK);
-    return { gpu, here, device: made.device };
-}
 
 /** @param {any} d3d @param {number} format @param {number} usage @param {number} pool */
 const levelOf = (d3d, format, usage, pool)=>{
@@ -90,7 +65,7 @@ for (const [name, format] of Object.entries({ X8R8G8B8: D3DFMT.X8R8G8B8, R5G6B5:
 }
 
 // What is drawn by the command ring says nothing to the device's own calls.
-test('a target read, drawn over by the command ring and read again gives the second picture', async()=>{
+test('a target read, drawn over by the command ring and read again is the second', async()=>{
     const { here, device: d3d } = device(D3DFMT.X8R8G8B8);
     const { surface } = levelOf(d3d, D3DFMT.X8R8G8B8, 0, D3DPOOL.SYSTEMMEM);
     /** @type {any} */

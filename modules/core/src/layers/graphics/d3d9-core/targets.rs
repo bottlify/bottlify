@@ -198,8 +198,11 @@ impl Bindings {
     }
     pub fn primary_format(&self) -> Checked<u32> {
         let id = self.colors[0];
-        if id == 0 || id == unsafe { DEFAULTS[0] } {
+        if id == 0 {
             return Ok(0);
+        }
+        if id == unsafe { DEFAULTS[0] } {
+            return Ok(unsafe { COLOR_FORMAT });
         }
         Ok(crate::textures::lookup(id)?.format)
     }
@@ -262,6 +265,8 @@ pub fn sampler_slot(stage: u32) -> Checked<usize> {
     }
 }
 static mut DEFAULTS: [u32; 2] = [0; 2];
+// The first back buffer's: whether it has alpha is no matter of its storage.
+static mut COLOR_FORMAT: u32 = 0;
 static mut DEPTH_FORMAT: u32 = 75;
 pub const DEPTH: u32 = 1 << 31;
 #[no_mangle]
@@ -277,16 +282,18 @@ static mut SIZE: [u32; 2] = [0; 2];
 pub unsafe fn reset(w: u32, h: u32) {
     *addr_of_mut!(SIZE) = [w, h];
     *addr_of_mut!(DEFAULTS) = [0; 2];
+    COLOR_FORMAT = 0;
     DEPTH_FORMAT = 75;
 }
 #[no_mangle]
-pub unsafe extern "C" fn default_surfaces(color: u32, depth: u32) -> i32 {
+pub unsafe extern "C" fn default_surfaces(color: u32, depth: u32, format: u32) -> i32 {
     if color == 0 || color == depth {
         return INVALID;
     }
     *addr_of_mut!(DEFAULTS) = [color, depth];
     let device = &mut *addr_of_mut!(crate::DEVICE);
-    device.target_format = 0;
+    COLOR_FORMAT = format;
+    device.target_format = format;
     let b = &mut device.bindings;
     b.colors[0] = color;
     b.depth = depth;
