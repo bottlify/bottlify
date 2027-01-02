@@ -24,11 +24,11 @@ import { ownedByAll } from './thread-own.js';
  * @property {import('../common/guest.js').Guest} guest
  * @property {import('./thread-own.js').ThreadOwned} [ofThread]  each thread's own
  * @property {(bytes: number) => number} allocate
+ * @property {(name: string) => number} [addressOf]  where the runtime's variable was placed
  * @property {() => number} errno  The calling thread's errno.
  * @property {(code: number) => void} setErrno
- * @property {() => number} doserrno
- * @property {(code: number) => void} setDoserrno
  */
+/** @typedef {ErrorHost & { doserrno: () => number, setDoserrno: (code: number) => void }} DosHost */
 
 /** The runtime's messages, by errno: `_sys_errlist`. */
 const MESSAGES = [
@@ -55,8 +55,97 @@ export const messageOf = code=>MESSAGES[code] ?? 'Unknown error';
 const MESSAGE_ROOM = 256;
 const LONGEST_WORDS = 94;
 
+/** Where each message starts in `_sys_errlist`: after the pointers, in order. */
+const messagePlaces = (/** @type {number} */ width)=>{
+    const places = []; // cold: as a runtime's table is made
+    let at = MESSAGES.length * width;
+    for (let code = 0; code < MESSAGES.length; code++)
+    {
+        places.push({ at: code * width, to: '_sys_errlist', offset: at }); // cold: a table
+        at += MESSAGES[code].length + 1;
+    }
+    return places;
+};
+
+/** The variable's bytes: up to the last message and its null. */
+const errorListSize = (/** @type {ReturnType<typeof messagePlaces>} */ places)=>
+    places[places.length - 1].offset + MESSAGES[places.length - 1].length + 1;
+
 /**
- * @param {ErrorHost} host
+ * `_sys_errlist` as the image holds it: the pointers, which the loader writes, and the words.
+ *
+ * @param {ReturnType<typeof messagePlaces>} places
+ */
+const errorListBytes = places=>{
+    const bytes = new Uint8Array(errorListSize(places));
+    for (let code = 0; code < places.length; code++)
+    {
+        const text = MESSAGES[code];
+        for (let unit = 0; unit < text.length; unit++)
+        {
+            bytes[places[code].offset + unit] = text.charCodeAt(unit);
+        }
+    }
+    return bytes;
+};
+
+/**
+ * `_sys_errlist`, `_sys_nerr` and the calls that answer their addresses. Each runtime image has
+ * its own pair, so `addressOf` is that image's; a runtime without them gets copies on its heap.
+ *
+ * @param {Pick<ErrorHost, 'guest' | 'allocate' | 'addressOf'>} host
+ */
+export function systemErrorExports(host){
+    const { guest } = host;
+    const places = messagePlaces(guest.pointerSize);
+    let list = 0;
+    let count = 0;
+    const listAt = ()=>{
+        list ||= host.addressOf?.('_sys_errlist') ?? 0;
+        if (list === 0)
+        {
+            list = wholeAddress(host.allocate(errorListSize(places)));
+            const written = list === 0 ? 0 : places.length;
+            for (let code = 0; code < written; code++)
+            {
+                guest.setPtr(list + places[code].at, list + places[code].offset);
+                guest.writeAnsi(list + places[code].offset, MESSAGES[code]);
+            }
+        }
+        return list;
+    }; // cold: as a runtime's table is made
+    const countAt = ()=>{
+        count ||= host.addressOf?.('_sys_nerr') ?? 0;
+        if (count === 0)
+        {
+            count = wholeAddress(host.allocate(4));
+            if (count !== 0)
+            {
+                guest.set32(count, SYSTEM_ERRORS);
+            }
+        }
+        return count;
+    }; // cold: as a runtime's table is made
+    return {
+        _sys_errlist: { data: ()=>errorListBytes(places), pointers: places }, // cold: a table
+        _sys_nerr: { data: ()=>Uint8Array.of(SYSTEM_ERRORS, 0, 0, 0) }, // cold: a table
+        __sys_errlist: {
+            sig: 'char **__sys_errlist(void)',
+            convention: /** @type {const} */ ('cdecl'),
+            noRoom: 0,
+            handler: listAt,
+        },
+        __sys_nerr: {
+            sig: 'int *__sys_nerr(void)',
+            convention: /** @type {const} */ ('cdecl'),
+            noRoom: 0,
+            handler: countAt,
+        },
+    }; // cold: as a runtime's table is made
+}
+
+/**
+ * @param {DosHost} host
  */
 export function createErrorFunctions(host){
     const { guest } = host;
@@ -136,6 +225,7 @@ export function createErrorFunctions(host){
     });
 
     return {
+        ...systemErrorExports(host),
         _get_errno: getter('errno_t _get_errno(int *value)', host.errno),
         _set_errno: setter('errno_t _set_errno(int value)', host.setErrno),
         _get_doserrno: getter('errno_t _get_doserrno(unsigned long *pValue)', host.doserrno),

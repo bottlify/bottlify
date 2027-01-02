@@ -25,11 +25,11 @@
  *   `_execute_onexit_table`).
  */
 
+import { localeNameList } from './locale.js';
 import { INVALID_PARAMETERS, createInvalidParameterRuntime, watchedExports }
     from './invalid-parameter.js';
 import { addSecondNames, UCRTBASE_SECOND_NAMES } from './second-names.js';
 import { longLongReadings, STANDARD_NUMBERS } from './convert.js';
-import { SYSTEM_ERRORS } from './errors.js';
 import { cdecl, VARIADIC_SLOTS } from './cdecl.js';
 import { STANDARD_SCAN } from './scan.js';
 import { PRINT_STYLE } from './format.js';
@@ -228,9 +228,6 @@ export function createUcrtbaseFunctions(crt, host){
 
     /** What `_register_thread_local_exe_atexit_callback` was given, until exit calls it. */
     let threadLocalExit = 0;
-    /** `___lc_locale_name_func`'s array and `__sys_nerr`'s variable, made when first asked for. */
-    let localeNames = 0;
-    let errorCount = 0;
 
     /**
      * The command line WinMain is handed: past the program's name -- quoted or
@@ -730,38 +727,15 @@ export function createUcrtbaseFunctions(crt, host){
         _lock_locales: { sig: 'void _lock_locales(void)', convention: 'cdecl', handler: ()=>0 },
         _unlock_locales: { sig: 'void _unlock_locales(void)', convention: 'cdecl', handler: ()=>0 },
 
-        /**
-         * The names of the locale's categories, LC_ALL to LC_TIME: none, for
-         * the C locale, which a caller reads as "C".
-         */
-        ___lc_locale_name_func: {
-            sig: 'wchar_t **___lc_locale_name_func(void)',
-            convention: 'cdecl',
-            handler: ()=>{
-                localeNames ||= wholeAddress(crt.calloc.handler([6, pointer]));
-                return localeNames;
-            },
-        },
-
-        /** How many messages `_sys_errlist` holds. */
-        __sys_nerr: {
-            sig: 'int *__sys_nerr(void)',
-            convention: 'cdecl',
-            handler: ()=>{
-                if (errorCount === 0)
-                {
-                    errorCount = wholeAddress(crt.malloc.handler([4]));
-                    if (errorCount !== 0)
-                    {
-                        guest.set32(errorCount, SYSTEM_ERRORS);
-                    }
-                }
-                return errorCount;
-            },
-        },
+        ___lc_locale_name_func: localeNameList(
+            (count, size)=>crt.calloc.handler([count, size]), // cold: as a runtime's table is made
+            pointer),
 
         /** `_tzname`, the zone's two names. */
         __tzname: crt.__p__tzname,
+
+        __sys_errlist: crt.__sys_errlist,
+        __sys_nerr: crt.__sys_nerr,
 
         /** msvcrt's under its C name. */
         _set_new_handler: crt['?_set_new_handler@@YAP6AHI@ZP6AHI@Z@Z'],

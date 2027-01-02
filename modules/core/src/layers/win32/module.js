@@ -7387,6 +7387,7 @@ export function createWin32Module(){
             }));
             lazyLibraries.define('MSVCR80.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
                 { guest, setRegisters,
+                    addressOf: name=>modules.find('MSVCR80.dll')?.addressOf?.(name) ?? 0,
                     // What calls the program's invalid-parameter handler.
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: callerThread }));
@@ -7444,6 +7445,7 @@ export function createWin32Module(){
             // redistributable was installed on.
             lazyLibraries.define('MSVCR90.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
                 { guest, setRegisters, library: 'MSVCR90.dll',
+                    addressOf: name=>modules.find('MSVCR90.dll')?.addressOf?.(name) ?? 0,
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: callerThread }));
             lazyLibraries.define('MSVCP90.dll', ()=>createMsvcp80Functions(libraries['MSVCR90.dll'],
@@ -7453,6 +7455,7 @@ export function createWin32Module(){
             // C runtime, and of its C++ library what the headers do not hold.
             lazyLibraries.define('MSVCR120.dll', ()=>createMsvcr120Functions(
                 libraries['msvcrt.dll'], { guest, setRegisters, ...maths,
+                    addressOf: name=>modules.find('MSVCR120.dll')?.addressOf?.(name) ?? 0,
                     ...callers,
                     kernel32: ()=>libraries['KERNEL32.dll'],
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),

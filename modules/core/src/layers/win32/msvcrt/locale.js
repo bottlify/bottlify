@@ -57,6 +57,25 @@ const CATEGORIES = 6;
  */
 
 /**
+ * `___lc_locale_name_func` of the runtimes of 2013 on: the names of the locale's categories,
+ * LC_ALL to LC_TIME, all null pointers in the C locale, which is the only one here.
+ *
+ * @param {(count: number, size: number) => number} calloc @param {number} pointer
+ */
+export function localeNameList(calloc, pointer){
+    let names = 0;
+    return { // cold: as a runtime's table is made
+        sig: 'wchar_t **___lc_locale_name_func(void)',
+        convention: /** @type {const} */ ('cdecl'),
+        noRoom: 0,
+        handler: ()=>{
+            names ||= wholeAddress(calloc(CATEGORIES, pointer));
+            return names;
+        }, // cold: as a runtime's table is made
+    }; // cold: as a runtime's table is made
+}
+
+/**
  * @param {LocaleHost} host
  */
 export function createLocaleFunctions(host){

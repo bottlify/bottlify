@@ -14,6 +14,7 @@
 import { MSVCR120_SECOND_NAMES } from './second-names.js';
 import { PLAIN_ENVIRONMENT } from './fenv.js';
 import { longLongReadings } from './convert.js';
+import { localeNameList } from './locale.js';
 import { createMsvcr80Functions } from './msvcr80.js';
 import { createUcrtMathFunctions } from './ucrt-math.js';
 import { cdecl } from './cdecl.js';
@@ -73,6 +74,9 @@ export function createMsvcr120Functions(msvcrt, host){
                     fail(code);
                 } }) : {},
             ...longLongReadings(crt),
+            ___lc_locale_name_func: localeNameList(
+                (count, size)=>crt.calloc.handler([count, size]), // cold: once a table
+                guest.pointerSize),
             .../** @type {any} */ (crt)[PRINTERS_2013] ?? {},
             __crtSetUnhandledExceptionFilter: cdecl(
                 'LPTOP_LEVEL_EXCEPTION_FILTER '

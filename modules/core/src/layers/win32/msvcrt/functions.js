@@ -882,6 +882,7 @@ export function createMsvcrtFunctions(host){
             doserrno: words.doserrno,
             setDoserrno: words.setDoserrno,
             ofThread,
+            addressOf: host.addressOf,
         }),
 
         /**

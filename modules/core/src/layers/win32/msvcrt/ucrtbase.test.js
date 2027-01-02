@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { INVALID_PARAMETERS, createInvalidParameterWatch } from './invalid-parameter.js';
+import { createErrorFunctions } from './errors.js';
 import { createUcrtbaseFunctions } from './ucrtbase.js';
 import { createMsvcr80Functions } from './msvcr80.js';
 import { guestWindow } from './guest-window.fixture.js';
@@ -445,6 +446,7 @@ test('at 64 bits past 4 GiB: a handler kept, a block made, a slot handed out are
             free: { handler: ()=>0 },
             _Getdays: { handler: ()=>days },
             _Getmonths: { handler: ()=>days },
+            ...createErrorFunctions(/** @type {any} */ ({ guest, allocate })),
         });
         const ucrt = declaredTable(/** @type {any} */ (createUcrtbaseFunctions(crt,
             /** @type {any} */ ({ guest }))));

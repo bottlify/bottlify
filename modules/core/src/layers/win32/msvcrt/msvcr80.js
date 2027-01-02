@@ -17,6 +17,7 @@
  */
 
 import { addSecondNames, MSVCR80_SECOND_NAMES } from './second-names.js';
+import { systemErrorExports } from './errors.js';
 import { createByteSwaps } from './bits.js';
 import { guestEntry } from './guest-code.js';
 import { LATER_PRINTERS } from './functions.js';
@@ -37,6 +38,7 @@ const EINVAL = 22;
  * @property {import('../common/guest.js').Guest} guest  At the process's pointer
  *           width: what the handlers and the functions whose code runs in the
  *           guest (`guestEntry`) read and write.
+ * @property {(name: string) => number} [addressOf]  where this image's export was placed
  * @property {(entry: number, args: number[], thread?: unknown) => any} [callGuest]
  *           What calls the program's invalid-parameter handler.
  * @property {() => unknown} [currentThread]
@@ -320,6 +322,13 @@ export function createMsvcr80Functions(crt, host){
             handler: ()=>0,
         },
 
+        // name() with the list the name would be kept on, which this runtime does without:
+        // the destructor frees each type's name itself.
+        '?_name_internal_method@type_info@@QBEPBDPAU__type_info_node@@@Z': {
+            ...crt['?name@type_info@@QBEPBDXZ'], argBytes: 8, noRoom: 0 },
+        '?_name_internal_method@type_info@@QEBAPEBDPEAU__type_info_node@@@Z': {
+            ...crt['?name@type_info@@QBEPBDXZ'], argBytes: 16, noRoom: 0 },
+
         /**
          * A module's undecorated type names, freed at its unload. This
          * runtime frees each with its type_info, so there is nothing left.
@@ -366,7 +375,9 @@ export function createMsvcr80Functions(crt, host){
         '??4exception@std@@QEAAAEAV01@AEBV01@@Z': crt['??4exception@@QAEAAV0@ABV0@@Z'],
         '?what@exception@std@@UEBAPEBDXZ': crt['?what@exception@@UBEPBDXZ'],
     };
-    Object.assign(table, createByteSwaps(host), host.later?.(table, fail));
+    Object.assign(table, createByteSwaps(host), systemErrorExports({ guest,
+        allocate: bytes=>wholeAddress(crt.malloc.handler([bytes])), addressOf: host.addressOf }),
+    host.later?.(table, fail));
     addSecondNames(table, host.secondNames ?? MSVCR80_SECOND_NAMES);
     // Every export a call of this runtime: what its functions refuse reaches
     // its handler, where msvcrt.dll's same function answers EINVAL alone.
