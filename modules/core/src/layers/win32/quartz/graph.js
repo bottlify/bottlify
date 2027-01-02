@@ -227,6 +227,7 @@ const TICKS_PER_SECOND = 10_000_000;
  * @property {(() => void) | null} [ended]
  *           Told once the film reached its end or was stopped by `stopWhen`:
  *           a film played without COM (`film`) has no event queue to read.
+ * @property {number} [until]  The frame it is played to, its end where absent.
  * @property {(() => boolean) | null} [stopWhen]
  *           Asked at every tick of a film played without COM; true stops it
  *           there, as a break key stops a film MCI plays.
@@ -249,7 +250,8 @@ const TICKS_PER_SECOND = 10_000_000;
  *           screen.
  * @property {() => { owner: number, left: number, top: number, width: number,
  *     height: number, visible: boolean }} placement
- * @property {() => void} play   Runs from where it is; shows the picture.
+ * @property {(until?: number) => void} play   Runs from where it is, to a frame or its end;
+ *           shows the picture.
  * @property {() => void} stop
  * @property {() => void} close  Stops it and lets the clip go.
  * @property {() => boolean | Promise<boolean>} rewind  Back to its start, going on from there
@@ -953,7 +955,8 @@ function createQuartz(host, base){
             }
             if (graph.startedAt === null)
             {
-                graph.startedAt = nowMs - (source && clip.fps ? source.shown * 1000 / clip.fps : 0);
+                graph.startedAt = nowMs - (clip.fps > 0
+                    ? (source ?? graph).shown * 1000 / clip.fps : 0);
             }
             // Where the sound has reached in the room: everything handed over,
             // less what is still waiting to be played.
@@ -995,9 +998,10 @@ function createQuartz(host, base){
             // ahead of the sound a person is actually hearing -- far enough
             // ahead to keep a device fed through a turn that took a while, and
             // no further. The host clock is only the fallback.
-            const want = moving
+            const last = graph.until ?? Infinity;
+            const want = Math.min(last, moving
                 ? Math.floor((graph.heardMs + SOUND_LEAD_MS) * clip.fps / 1000)
-                : Math.floor((nowMs - graph.startedAt) * clip.fps / 1000);
+                : Math.floor((nowMs - graph.startedAt) * clip.fps / 1000));
             /** @type {Int16Array[]} */
             const audio = [];
             /** @type {Uint8Array | null} */
@@ -1074,6 +1078,11 @@ function createQuartz(host, base){
             if (!source && graph.pictureDone && (graph.soundDone || !clip.hasAudio))
             {
                 complete(graph);
+            }
+            else if (!source && graph.shown >= last)
+            {
+                stopGraph(graph);
+                graph.ended?.();
             }
             // Whatever the budget could not reach is time the film does not get
             // to have: the clock is moved up to what was actually shown, so a
@@ -2403,8 +2412,9 @@ function createQuartz(host, base){
             // A film already at its end has nothing to play, and says so at
             // once: its end was told the first time, and a wait for it would
             // otherwise never return.
-            play: ()=>{
-                if (graph.finished)
+            play: until=>{
+                graph.until = until;
+                if (graph.finished || graph.shown >= (until ?? Infinity))
                 {
                     graph.ended?.();
                     return;

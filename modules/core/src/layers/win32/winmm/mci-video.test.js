@@ -307,6 +307,40 @@ test('a file that does not open again fails the command and ends what waited', a
     assert.deepEqual(await send('status intro mode'), { error: 0, text: 'stopped' });
 });
 
+test('play to a frame ends there, goes on from there, and repeats as far', async()=>{
+    const { send, pictures, posted } = reopened();
+    await send(OPEN);
+    await send('play intro to 2 notify');
+    assert.deepEqual(await pictures(6), [1, 2]);
+    assert.deepEqual(posted.splice(0), [[0x55, 0x3b9, NOTIFY.ok, 1]]);
+    assert.deepEqual(await send('status intro mode'), { error: 0, text: 'stopped' });
+    assert.deepEqual(await send('status intro position'), { error: 0, text: '2' });
+    assert.deepEqual(await send('play intro to 2 wait'), { error: 0 }, 'there already');
+    await send('play intro');
+    assert.deepEqual(await pictures(4), [3, 4]);
+    await send('play intro from 0 to 2 repeat');
+    assert.deepEqual((await pictures(12)).slice(0, 5), [1, 2, 1, 2, 1]);
+    for (const [words, error] of /** @type {[string, number][]} */ ([
+        ['to 5', MCIERR.OUTOFRANGE], ['to there', MCIERR.BAD_INTEGER],
+        ['from 0 to -1', MCIERR.OUTOFRANGE]]))
+    {
+        assert.deepEqual(await send(`play intro ${words}`), { error }, words);
+    }
+});
+
+test('a play to another end aborts the one before, and one paused goes on to its own', async()=>{
+    const { send, pictures, posted } = reopened();
+    await send(OPEN);
+    await send('play intro notify');
+    await pictures(2);
+    await send('play intro to 3 notify');
+    assert.deepEqual(posted.splice(0), [[0x55, 0x3b9, NOTIFY.aborted, 1]]);
+    await send('pause intro');
+    await send('resume intro');
+    assert.deepEqual(await pictures(6), [2, 3]);
+    assert.deepEqual(posted, [[0x55, 0x3b9, NOTIFY.ok, 1]]);
+});
+
 test('a place a film cannot go to is refused, and what plays goes on', async()=>{
     const { send, pictures, divergences } = reopened();
     await send(OPEN);
