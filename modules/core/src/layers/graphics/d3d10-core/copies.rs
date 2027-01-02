@@ -134,6 +134,19 @@ impl Device {
         }
     }
 
+    /// The same few bytes again and again over a part of a buffer, in their turn.
+    pub fn fill(&mut self, number: u32, offset: u32, few: &[u8], count: u32) {
+        let Object::Buffer(buffer) = &mut self.objects[number as usize].object else { return };
+        let count = count.min(buffer.size.saturating_sub(offset));
+        if few.iter().any(|&one| one != 0) || (offset | count) % 4 != 0 || buffer.gpu == NONE {
+            self.put(number, offset, Bytes::Again(few), count, false);
+            return;
+        }
+        let gpu = buffer.gpu;
+        self.write(number);
+        self.frame.clear_buffer(gpu, offset, count);
+    }
+
     /// A program's texels into a subresource of a texture, or a box of it, in their turn among its
     /// draws. `pitches`: the bytes from a row to the next, and from a slice.
     pub fn update_texture(&mut self, number: u32, subresource: u32, area: Option<[u32; 6]>,
@@ -144,7 +157,7 @@ impl Device {
             self.put_texels(number, &part, pitches, bytes, count);
         }
     }
-    fn put_texels(&mut self, number: u32, part: &Part, [pitch, slice]: [u32; 2], bytes: Bytes,
+    pub fn put_texels(&mut self, number: u32, part: &Part, [pitch, slice]: [u32; 2], bytes: Bytes,
         count: u32)
     {
         self.reach_part(number, part, true);
@@ -400,6 +413,35 @@ impl Device {
             self.frame.copy_part(source, into, bytes.next_multiple_of(4));
         } else {
             self.merge(source, into, bytes);
+        }
+    }
+    /// A word the GPU has into a buffer or a staged one, as far as that has room.
+    pub fn copy_word(&mut self, from: Number, to: u32, offset: u32) {
+        let Some(room) = size_of(&self.objects[to as usize].object) else { return };
+        let bytes = room.saturating_sub(offset).min(4);
+        if bytes == 0 {
+            return;
+        }
+        if let Object::Staged(_) = &self.objects[to as usize].object {
+            let part = Part { level: 0, corner: [offset, 0, 0], size: [bytes, 1, 1] };
+            let buffer = self.landing(to, &part, 4, From::Bytes { skip: 0, pitch: bytes,
+                made: Made::AsTheyAre });
+            self.frame.copy_part((from, 0), (buffer, 0), 4);
+            return;
+        }
+        self.rename_indices(to);
+        let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
+        if buffer.constant {
+            lacks(&format!("constants copied from what only the GPU has; {bytes} bytes at 0 of 4 to \
+                {offset} of {}", buffer.size));
+            return;
+        }
+        let into = (buffer.gpu, offset);
+        self.write(to);
+        if offset % 4 == 0 {
+            self.frame.copy_part((from, 0), into, 4);
+        } else {
+            self.merge((from, 0), into, bytes);
         }
     }
     /// Any bytes of one buffer into another, after what was drawn, and none beside them: a GPU

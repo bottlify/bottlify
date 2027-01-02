@@ -137,6 +137,7 @@ export async function replaySession(session, log){
             threads: ()=>[...threads.values()],
             holdThread: ()=>{},
             parkThread: ()=>{},
+            onThreadEnd: ()=>{},
             scheduleResume: ()=>{},
         },
         memory: {

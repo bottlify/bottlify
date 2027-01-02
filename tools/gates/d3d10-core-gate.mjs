@@ -9,7 +9,7 @@
  * real device: its shaders from bytecode, its vertices, indices, constants, texture and depth
  * test, and the pixels of the image it shows; the same through a geometry shader, and streamed out
  * and drawn again; and its depth texture read back, a word a texel. And bytes that are no whole
- * words, written and copied between buffers.
+ * words, written and copied between buffers; and what compute shaders and clears write.
  *
  *   node tools/gates/d3d10-core-gate.mjs [--headed] [--chrome-flag FLAG]...
  *
@@ -48,8 +48,9 @@ function pageRunner(){
         device.destroy();
         return refused ? { error: refused.message } : { texels, depths: [...depths] };
     };
-    /** @param {number} rounds */
-    page.copyBytes = async rounds=>{
+    /** What of a fixture comes out otherwise. @param {string} file @param {string} name
+     * @param {...any} args */
+    page.wrongOf = async(file, name, ...args)=>{
         const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter();
         if (!adapter)
         {
@@ -58,9 +59,9 @@ function pageRunner(){
         const device = await adapter.requestDevice();
         device.pushErrorScope('validation');
         const at = '/src/layers/graphics/d3d10-core/';
-        const { copyBytes } = await import(`${at}bytes.fixture.js`);
-        const wrong = await copyBytes(await WebAssembly.compile(
-            await (await fetch(`${at}drawing.wasm`)).arrayBuffer()), device, rounds);
+        const { [name]: made } = await import(`${at}${file}`);
+        const wrong = await made(await WebAssembly.compile(
+            await (await fetch(`${at}drawing.wasm`)).arrayBuffer()), device, ...args);
         const refused = await device.popErrorScope();
         device.destroy();
         return refused ? { error: refused.message } : { wrong };
@@ -91,21 +92,27 @@ if (isMain(import.meta.url))
 {
     const ways = /** @type {const} */ (['plain', 'geometry', 'streamed']);
     const ROUNDS = 40;
-    /** @type {string[]} */
-    let bytes = [];
+    /** @type {Record<string, string[]>} */
+    const otherwise = {};
     const drawn = await onGatePage([pageRunner], async call=>{
         /** @type {any[]} */
         const all = [];
-        bytes = sound(await call('copyBytes', ROUNDS)).wrong;
+        otherwise[`${ROUNDS} rounds of copies`] = sound(await call('wrongOf', 'bytes.fixture.js',
+            'copyBytes', ROUNDS)).wrong;
+        otherwise['compute shaders and clears'] = sound(await call('wrongOf',
+            'computing.fixture.js', 'compute')).wrong;
         for (const way of ways)
         {
             all.push(sound(await call('drawTriangle', SIDE, way)));
         }
         return all;
     });
-    console.log(bytes.length === 0 ? `d3d10 core, bytes: ${ROUNDS} rounds of copies as asked`
-        : `d3d10 core, bytes: ${bytes.length} buffers differ: ${bytes.slice(0, 3).join('\n')}`);
-    process.exitCode = bytes.length === 0 ? 0 : 1;
+    for (const [what, wrong] of Object.entries(otherwise))
+    {
+        console.log(`d3d10 core, ${what}: ${wrong.length === 0 ? 'as asked'
+            : `${wrong.length} differ: ${wrong.slice(0, 3).join('\n')}`}`);
+        process.exitCode ||= wrong.length === 0 ? 0 : 1;
+    }
     drawn.forEach(({ texels, depths }, at)=>{
         const wrong = [...wrongPixels(texels), ...wrongDepths(depths)];
         console.log(wrong.length === 0 ? `d3d10 core, ${ways[at]}: a triangle of ${SIDE} by ${SIDE}`

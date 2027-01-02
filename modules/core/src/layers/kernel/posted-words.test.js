@@ -16,10 +16,8 @@ import assert from 'node:assert/strict';
 import { random } from '../../../../cork/src/testing/sequences.js';
 import { placeWords, wordsAt } from '../../system/placed-words.js';
 import { testRun } from '../../system/byte-run.fixture.js';
-import { Word } from '../cpu/internal/executor-channel.js';
-import { POST_WORDS, openPosts } from '../cpu/internal/posts.js';
+import { POST_WORDS, Posted, openPosts } from '../cpu/internal/posts.js';
 import * as guestCode from '../win32/kernel32/sync-guest.js';
-import { PLACE, schedKernelOf } from './internal/sched-kernel.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { createSyncWords, pinWords } from './internal/sync-words.js';
 
@@ -124,26 +122,9 @@ function play(seed, late){
         table.settle();
         assert.ok(!posts.waiting() || kept() >= before, `seed ${seed}: one went back too soon`);
         return did;
-    }, tables);
+    });
     posts.serves(1, 'semaphore', HANDLES, memory.writeU32);
     posts.serves(2, 'event', HANDLES, memory.writeU32);
-    posts.serves(3, 'mutex', HANDLES, memory.writeU32);
-    const seat = placeWords(testRun, PLACE.WORDS, 'seat');
-    const record = placeWords(testRun, Word.ARGUMENTS + 6, 'record');
-    const call = wordsAt(record).fill(0);
-    call[Word.THREAD] = seat.at / 4;
-    const { answers: answersOf } = schedKernelOf(testRun.memory);
-    /** Whether a call the guest's own code left to the host is answered by the table, as on another
-     * executor. @param {any} thread @param {any} what */
-    const byTable = (thread, { op, which, n })=>{
-        const trap = { release: 1, set: 2, unlock: 3 }[/** @type {string} */ (op)];
-        wordsAt(seat)[PLACE.ID] = thread.id;
-        call[Word.TRAP] = trap ?? 0;
-        call[Word.ARGUMENTS] = which * 4 + 4;
-        call[Word.ARGUMENTS + 2] = n;
-        return trap !== undefined
-            && answersOf(placed.at / 4, record.at / 4 + Word.THREAD) === 1;
-    };
     guestCode.HANDLE_WORDS[0] = HANDLES;
 
     /** What the guest's own code answers, or `HOST`. @param {any} thread @param {any} call */
@@ -176,8 +157,7 @@ function play(seed, late){
     };
     /** @type {{ thread: number, call: any, answer: any }[]} */
     const history = [];
-    /** @type {Record<string, number>} */
-    const posted = {};
+    let posted = 0;
     let setsInGuest = 0;
     for (let step = 0; step < 300; step++)
     {
@@ -198,9 +178,9 @@ function play(seed, late){
             // One that was woken by what was posted is no longer waiting.
             if (thread.state === 'blocked')
             {
-                const ends = { op: 'runsOut' };
-                history.push({ thread: threads.indexOf(thread), call: ends,
-                    answer: answers.runsOut(thread, ends) });
+                const call = { op: 'runsOut' };
+                history.push({ thread: threads.indexOf(thread), call,
+                    answer: answers.runsOut(thread, call) });
             }
             continue;
         }
@@ -216,27 +196,29 @@ function play(seed, late){
             : kind === SyncKind.SEMAPHORE ? ['release', 'release', 'poll', 'wait', 'wait']
                 : ['unlock', 'unlock', 'poll', 'wait']);
         // A wait for good now and then: the last that can wake has to be left.
-        const asked = { op, which, n: 1 + Math.floor(next() * 2), timed: next() < 0.9,
+        const call = { op, which, n: 1 + Math.floor(next() * 2), timed: next() < 0.9,
             all: next() < 0.5, set: [...new Set([which, Math.floor(next() * objects.length)])] };
-        let answer = inGuest(thread, asked);
+        let answer = inGuest(thread, call);
         setsInGuest += op === 'waitSet' && answer !== HOST ? 1 : 0;
-        if (answer === HOST && byTable(thread, asked))
+        if (answer === HOST && (op === 'set' || op === 'release')
+            && posts.post(op === 'set' ? Posted.EVENT : Posted.SEMAPHORE, which * 4 + 4,
+                op === 'set' ? 0 : call.n, u32, memory.writeU32))
         {
             answer = 1;
-            posted[op] = (posted[op] ?? 0) + 1;
+            posted++;
         }
         if (answer === HOST)
         {
             posts.take();
             thread.waitResult = null;
-            answer = answers[op](thread, asked);
+            answer = answers[op](thread, call);
         }
-        history.push({ thread: threads.indexOf(thread), call: asked, answer });
+        history.push({ thread: threads.indexOf(thread), call, answer });
         table.settle();
     }
     posts.take();
     made.sync.settleAll(()=>true, threads);
-    for (const { at } of [ram, { at: pinnedAt }, placed, seat, record])
+    for (const { at } of [ram, { at: pinnedAt }, placed])
     {
         testRun.give(at);
     }
@@ -246,16 +228,12 @@ function play(seed, late){
 for (const [name, late] of /** @type {[string, number][]} */ ([['seldom', 0.05], ['soon', 0.5]]))
 {
     test(`what is posted, done ${name}, is seen by nobody but as done at once`, ()=>{
-        /** @type {Record<string, number>} */
-        const all = { set: 0, release: 0, unlock: 0 };
+        let all = 0;
         let sets = 0;
         for (let seed = 1; seed <= 1500; seed++)
         {
             const { history, wakes, posted, setsInGuest } = play(seed, late);
-            for (const [op, count] of Object.entries(posted))
-            {
-                all[op] += count;
-            }
+            all += posted;
             sets += setsInGuest;
             const plain = kernel();
             history.forEach(({ thread, call, answer }, step)=>{
@@ -268,10 +246,7 @@ for (const [name, late] of /** @type {[string, number][]} */ ([['seldom', 0.05],
             });
             assert.deepEqual(wakes, plain.wakes, `seed ${seed}: the wakes`);
         }
-        for (const [op, count] of Object.entries(all))
-        {
-            assert.ok(count > 1000, `${op}: ${count} posted`);
-        }
+        assert.ok(all > 5000, `${all} posted`);
         assert.ok(sets > 5000, `${sets} waits for a set answered in the guest`);
     });
 }

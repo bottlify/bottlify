@@ -11,11 +11,11 @@
 
 import { wordsAt } from '../../../system/placed-words.js';
 
-const [TAIL, HEAD, OUT, ENTRY, ENTRIES, WIDTH] = [0, 1, 2, 36, 256, 4];
+const [TAIL, HEAD, OUT, ENTRY, ENTRIES, WIDTH] = [0, 1, 2, 21, 256, 4];
 
 /**
  * @param {import('../../../system/placed-words.js').PlacedWords} placed
- * @param {Record<number, (handle: number, amount: number) => void>} handlers  by kind (`posts.rs`)
+ * @param {Record<number, (handle: number, amount: number) => void>} handlers  by `Posted`
  */
 export function referenceTaker(placed, handlers){
     const view = wordsAt(placed);
@@ -33,8 +33,7 @@ export function referenceTaker(placed, handlers){
             if (kind !== 0)
             {
                 handlers[kind](handle, amount);
-                // Semaphores' counts alone are said to be posted.
-                kind === 1 && Atomics.sub(view, OUT, amount);
+                Atomics.sub(view, OUT, amount);
                 did++;
             }
         }
