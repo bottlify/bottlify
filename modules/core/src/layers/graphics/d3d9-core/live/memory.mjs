@@ -4,14 +4,13 @@
  * See LICENSE for details
  */
 
-import { drawReads } from '../../remote/draw-reads.js';
 import { WRITTEN_SPANS, unsentOf, writtenSpans } from '../../webgpu/internal/changed.js';
 
 /**
  * Memory handed to the worker belongs to a call only until it returns.
  * Keep the actual bytes in Rust storage. A repeated draw may have no lend.
  */
-export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn, whereLies }){
+export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
     const storages = new Map();
     /** @type {any[]} */
     const ranges = [];
@@ -23,15 +22,14 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn, wh
     function wholeOf(memory){
         return bytes?.buffer === memory ? bytes : bytes = new Uint8Array(memory);
     }
-    /** @param {number} id @param {number} address @param {number} length @param {boolean} first
-     * @param {boolean} [dynamic]  the program may write it while it is drawn from */
-    function add(id, address, length, first, dynamic = false){
+    /** @param {number} id @param {number} address @param {number} length @param {boolean} first */
+    function add(id, address, length, first){
         const watch = watchWrites(address, length);
         if (!watch?.brought || !Number.isSafeInteger(length) || length <= 0)
         {
             throw new Error('D3D9 needs the graphics worker memory watch');
         }
-        storages.set(address, { id, watch, length, dynamic, complete: false,
+        storages.set(address, { id, watch, length, complete: false,
             dirty: unsentOf(watch, address, length, first) });
     }
     /** @param {any} owner @param {number} id */
@@ -166,19 +164,13 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn, wh
      */
     function readBuffer(id, address, offset, size, memory, base, length, status){
         const count = gather(id, address, length, offset, size, 0, length, status);
-        if (count)
+        if (!count)
         {
-            copy(address, wholeOf(memory), base, count, status);
-            tookIn?.(address, length);
+            return null;
         }
-        if (drawReads.on && whereLies && storages.get(address).dynamic)
-        {
-            drawReads.compare(whereLies(address + offset, size), wholeOf(memory), base + offset,
-                size, offset, length);
-            // Each draw asks for its own bytes then.
-            status.complete = false;
-        }
-        return count === 0 || updated.end === 0 ? null : updated;
+        copy(address, wholeOf(memory), base, count, status);
+        tookIn?.(address, length);
+        return updated.end === 0 ? null : updated;
     }
     /** What was gathered, into a buffer's mirror.
      * @param {any} probe @param {number} id @param {number} address @param {number} count */

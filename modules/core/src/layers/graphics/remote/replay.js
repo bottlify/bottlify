@@ -4607,8 +4607,6 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     => import('../webgpu/internal/changed.js').Watch} watch
  * @property {(address: number, length: number, into?: Uint8Array, at?: number) => Uint8Array}
  *     readHanded  what of a range is, zeros between
- * @property {(address: number, length: number) => { view: Uint8Array, at: number } | null}
- *     whereLies  a range as the program has it now, null where it lies in no one place
  * @property {(base: number, length: number) => number} handed  how much of a range is there to
  *     be read (`in-place.js`, `HANDED`)
  * @property {(base: number, length: number) => void} tookIn  the device has a copy of
@@ -4668,7 +4666,6 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
         tookIn: memory.tookIn,
         handed: memory.handed,
         readHanded: memory.readHanded,
-        whereLies: memory.whereLies,
         lent: memory.lentWhole,
         allocate: bytes=>{
             const address = /** @type {ReturnType<typeof createPlayer>} */ (player).allocate();

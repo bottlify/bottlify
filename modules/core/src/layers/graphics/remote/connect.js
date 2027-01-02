@@ -239,7 +239,7 @@ const callsBytes = api=>(ringReads.place && /^d3d[789]$/.test(api) ? CALLS_BYTES
 
 /** What the worker compared with the rings where they lie, every root's as it said it last.
  * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string,
- *     placed: number, draws: string } | null }[]} senders */
+ *     placed: number } | null }[]} senders */
 const ringChecks = senders=>{
     let said = '';
     for (const sender of senders)
@@ -252,8 +252,7 @@ const ringChecks = senders=>{
         if (one !== null && one.runs > 0)
         {
             said += `${said && '; '}${one.runs} runs of ${one.bytes} bytes compared,`
-                + ` ${one.others} others${one.first && `: ${one.first}`}`
-                + `${one.draws && `; ${one.draws}`}`;
+                + ` ${one.others} others${one.first && `: ${one.first}`}`;
         }
     }
     return said || null;

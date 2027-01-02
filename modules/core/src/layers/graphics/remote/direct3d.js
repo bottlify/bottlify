@@ -228,7 +228,6 @@ export function playedDirect3D(factory, services){
         tookIn: memory.tookIn,
         handed: memory.handed,
         readHanded: memory.readHanded,
-        whereLies: memory.whereLies,
         takers,
         allocate: memory.allocate,
         free: memory.free,
