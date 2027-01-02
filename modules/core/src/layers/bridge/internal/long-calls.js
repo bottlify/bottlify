@@ -53,7 +53,7 @@ export function createLongCalls(kept = KEPT){
             ms >= LONG_CALL_MS && keep(name, from, ms, ms);
         },
         /** A call's answer came later, its thread with nothing to run. @param {string} name
-         * @param {number} from @param {number} ms @param {number} engineMs  of them at work on it */
+         * @param {number} from @param {number} ms @param {number} engineMs  at work on it */
         waited(name, from, ms, engineMs){
             ms >= LONG_CALL_MS && (engineMs >= LONG_CALL_MS || !WAITS.test(name))
                 && keep(name, from, ms, engineMs);

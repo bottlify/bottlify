@@ -780,7 +780,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * @param {{ name: string, restingStack: number, hostReturn: number, callerStack?: number,
          *     at?: number, parkedAt?: number, engineMs?: number, beganAt?: number, entry?: any,
          *     soon?: boolean, ebx?: number, esi?: number, edi?: number, ebp?: number }} call
-         *     `callerStack`: where the return address is; `soon`: whether its answer may come in microtasks
+         *     `callerStack`: where the return address is; `soon`: whether its answer may
+         *     come in microtasks
          */
         suspended(thread, call){
             abandonBelow(thread, wholeAddress(call.restingStack));
