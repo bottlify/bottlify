@@ -26,6 +26,7 @@ import { sharedGuest } from './lending.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
 import { GL_COMMANDS, playRing } from '../opengl/commands.js';
+import { markRun } from '../opengl/mark-run.fixture.js';
 import { keptLooks } from '../opengl/kept-ranges.js';
 import { createGpuRenderer } from '../opengl/gpu.js';
 import { COMMAND } from '../seam/block.js';
@@ -46,6 +47,8 @@ const floatBits = value=>{
  * @property {number} frameDataBytes   the data a frame hands the device (dynamic, mapped, arrays)
  * @property {{ name: string, count: number, bytes: number }[]} methods  the sender's
  *     `methodBytes`
+ * @property {{ kept: number, handed: number, written: number }} named  the ring's draws by how
+ *     their indices were marked
  * @property {Record<string, number>} lentBy  its `lentBy`: what was lent where it lies, by
  *     what the calls read it for
  */
@@ -162,11 +165,12 @@ export async function glTraffic(options = {}){
                 receiver.close();
                 borrower.close();
             });
-            return recordedOpengl(factory, services, made, shared.holdPages);
+            return recordedOpengl(factory, { ...services, markRun }, made, shared.holdPages);
         } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
+    const named = { kept: 0, handed: 0, written: 0 };
     /** @param {string} name @param {number[]} args */
     const gl = (name, ...args)=>table[name].handler(args);
     try
@@ -262,7 +266,7 @@ export async function glTraffic(options = {}){
             words.set(new Uint32Array(bytes.buffer, bytes.byteOffset + address, copied),
                 COMMAND.ARGS / 4 + 4);
             opengl.withContext(context=>playRing(context, new Uint8Array(words.buffer), since,
-                { kept: 0, handed: 0, written: 0 }, passed));
+                named, passed));
         };
         await scene?.({ gl, view, writing: shared.writing, ringDraw, swap, gpu, backend });
 
@@ -336,7 +340,8 @@ export async function glTraffic(options = {}){
         const diagnostics = playedSide?.diagnostics();
         return { drawn: draws, diagnostics, loadBytes, uploadedBytes: uploaded, frameBytes,
             frameDataBytes: 2 * dynamicBytes + clientBytes,
-            methods: channel?.methodBytes() ?? [], lentBy: channel?.lentBy() ?? {} };
+            methods: channel?.methodBytes() ?? [], lentBy: channel?.lentBy() ?? {},
+            named };
     }
     finally
     {

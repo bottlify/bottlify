@@ -31,8 +31,9 @@ import { utf8 } from '../../../system/text.js';
 export const CAPTURE = Object.freeze({ OPEN: 1, ROOT: 2, CALLS: 3, CLOSE: 4, MARK: 5, RANGE: 6,
     MEMORY: 7 });
 
-/** The format an `OPEN` record names: 2 says the device and what is kept, 1 said neither. */
-const FORMAT = 2;
+/** The format an `OPEN` record names: 2 had OpenGL's runs in pieces, 1 said neither the device nor
+ * what is kept. */
+const FORMAT = 3;
 
 /** The record header's size: kind, root and length. */
 const HEAD = 9;

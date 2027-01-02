@@ -56,6 +56,11 @@ const INDEX_KINDS = new Map([GL.UNSIGNED_BYTE, GL.UNSIGNED_SHORT, GL.UNSIGNED_IN
 /** @param {number} type  an index type @returns {string} the kind its ranges are kept under */
 export const indexKind = type=>INDEX_KINDS.get(type) ?? `i${type}`;
 
+/** How a draw of a ring's run names its indices by the program's address (`RunMarks`): both sides
+ * keep them, or the record's copy is to be taken. */
+export const RING_KEPT = 1;
+export const RING_HANDED = 2;
+
 /** The looks at ranges a write watch made, counted: the order `stillAt` compares. */
 let looks = 0;
 
@@ -89,15 +94,16 @@ export const keptLooks = ()=>looks;
  *     drawnLast: RangeSum, older: RangeSum }} KeptFigures
  */
 
+/** @typedef {{ kept: number, handed: number, written: number }} NamedDraws */
 /**
- * @typedef {{ (kind: string, address: number, length: number, ring?: RingIndices | null):
- *     KeptRange,
+ * @typedef {{ (kind: string, address: number, length: number,
+ *     ring?: RingIndices | null): KeptRange,
  *     stillAt: (kind: string, address: number, length: number, since: number)
- *         => 'kept' | 'handed' | 'written' | null, frame: () => void, doubt: () => void,
- *     figures: () => KeptFigures }} Keep
- *     a range a draw reads as `kind`, its `bytes` where the drawing side is to take them
- *     (always, on the recording), null where it binds its copy; a ring's draw gives `ring`, and
- *     is answered its copy. `frame`: a swap; `doubt`: the other side lacks a range, so all go anew
+ *         => keyof NamedDraws | null,
+ *     asks: (since: number, named: NamedDraws) => void,
+ *     still: (kind: string, address: number, length: number) => number,
+ *     frame: () => void, doubt: () => void, figures: () => KeptFigures }} Keep  a range's `bytes`
+ *     are null where its copy is bound; `doubt`: the other side lacks one, so all go anew
  */
 
 /**
@@ -354,7 +360,25 @@ export function createKeptRanges(guest, take, watchWrites = null){
         }
         return { ranges: kept.count(), bytes, aged, agedBytes, drawnLast, older };
     };
-    return Object.assign(keep, { stillAt, frame, doubt, figures });
+    /** How the lists of the run being played are looked at, and counted. */
+    let since = 0;
+    let named = { kept: 0, handed: 0, written: 0 };
+    /** @type {Keep['asks']} */
+    const asks = (from, counted)=>{
+        since = from;
+        named = counted;
+    };
+    /** @type {Keep['still']} */
+    const still = (kind, address, length)=>{
+        const how = stillAt(kind, address, length, since);
+        if (how === null)
+        {
+            return 0;
+        }
+        named[how]++;
+        return how === 'kept' ? RING_KEPT : how === 'handed' ? RING_HANDED : 0;
+    };
+    return Object.assign(keep, { stillAt, asks, still, frame, doubt, figures });
 }
 
 /** Records in the order they were appended, chained through themselves. */

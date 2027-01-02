@@ -70,35 +70,35 @@ export const viewOf = data=>(data instanceof ByteWindow
     ? data.source.subarray(data.from, data.from + data.length) : data);
 
 /**
- * One source cut into pieces, each marked: piece `k` is `records`' bytes from
- * `base + cuts[cutsAt + 2k]` to `base + cuts[cutsAt + 2k + 1]`, its mark `marks[marksAt + k]`.
- * A run of hundreds of pieces is one source and two lists rather than a view a piece; the
- * played side reads all three where they lie in the batch's own views, made once a batch.
+ * The long lists of a ring's run that are named by the program's address, which whoever plays the
+ * run first finds, and who plays it after is told: `words` from `at` on, a pair a draw, the word of
+ * the run it begins at and how its list is had.
  */
-export class BytePieces {
-    /**
-     * @param {ByteSource} records @param {Uint32Array} cuts @param {Uint8Array} marks
-     * @param {number} count
-     */
-    constructor(records, cuts, marks, count){
-        this.records = records;
-        this.cuts = cuts;
-        this.marks = marks;
-        this.count = count;
-        this.base = 0;
-        this.cutsAt = 0;
-        this.marksAt = 0;
+export class RunMarks {
+    constructor(){
+        /** @type {Uint32Array} */
+        this.words = NO_MARKS;
+        this.at = 0;
+        this.count = 0;
     }
 
-    /** As the source's, for a run of a ring that another thread reads too. */
-    get hand(){
-        return this.records instanceof GuestSpan ? this.records.hand : null;
+    /** Those in `words`, after how many they are, as the core writes them. @param {Uint32Array} words */
+    take(words){
+        this.words = words;
+        this.at = 1;
+        this.count = words[0];
     }
 
-    get length(){
-        return this.records.byteLength;
+    /** These laid out so. @param {Uint32Array} into */
+    putInto(into){
+        into[0] = Math.min(this.count, into.length - 1 >>> 1);
+        for (let k = 0; k < into[0] * 2; k++)
+        {
+            into[1 + k] = this.words[this.at + k];
+        }
     }
 }
+const NO_MARKS = new Uint32Array(0);
 
 /**
  * Validate the entire input but keep only its address across an allocation.

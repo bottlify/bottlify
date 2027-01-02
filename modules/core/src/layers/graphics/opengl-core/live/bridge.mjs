@@ -13,7 +13,7 @@ import { putBytes } from '../../../../system/byte-source.js';
 import { storeReads } from '../../opengl/context-arrays.js';
 import { DEFAULT_VERSION, shadingLanguageVersion, versionString } from '../../opengl/version.js';
 import { VIDEO_ADAPTER_NAME } from '../../../win32/devices.js';
-import { GL_COMMANDS, markRing } from '../../opengl/commands.js';
+import { GL_COMMANDS, KEPT_RECORD_WORDS, RING_WALK, ringTable } from '../../opengl/commands.js';
 import { GL_BLOCK, GL_BOUND, GL_POINTERS } from '../../seam/block.js';
 import { playedOpengl } from '../../remote/opengl.js';
 import { refusedInRust } from '../../webgpu/internal/gpu-work.js';
@@ -134,6 +134,8 @@ const DEPARTS = {
 const relayed = relay=>(/** @type {number} */ op, /** @type {number} */ address,
     /** @type {number} */ length, /** @type {number} */ mode)=>relay.emit(op, address, length, mode);
 const gone = ()=>0;
+/** A run's marks: how many, and the most pairs there can be (`MARKS`, ring_words.rs). */
+const MARKS_BYTES = 4 * (1 + 2 * 1024) + 4;
 
 /**
  * @param {any} given @param {WebAssembly.Module} module @param {any} createDevice
@@ -152,13 +154,13 @@ export function createRustRoot(given, module, createDevice, local){
     };
     /** Theirs, walked after each call. @type {any[]} */
     const holders = [];
-    /** Where the tables of what runs leave lie in the run. @type {Map<Uint8Array, number>} */
+    /** Where the tables of what runs leave lie in the run. @type {Map<any, number>} */
     const tables = new Map();
-    /** @param {Uint8Array} table */
-    const keepTable = table=>{
-        const at = run.place(table.length, ROOM);
+    /** @param {any} passed  one of `PASSED`, or none left */
+    const keepTable = passed=>{
+        const table = ringTable(passed), at = run.place(table.length, ROOM);
         new Uint8Array(run.memory.buffer, at, table.length).set(table);
-        tables.set(table, at);
+        tables.set(passed, at);
         return at;
     };
     // The read and draw DCs can belong to different contexts.
@@ -359,7 +361,7 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     returned = answer;
                 }
-                return op === 13 || op === 17 || op === 35 || op === 99
+                return op === 13 || op === 17 || op === 35 || op === 99 || op === 101
                     ? answer : 0;
             },
         };
@@ -455,6 +457,24 @@ export function createRustRoot(given, module, createDevice, local){
         /** The whole address of a map just made, 0 for none. @param {number} offset */
         const mappedAt = offset=>offset && farther(words[FAR], offset);
         const ours = partOf(memory);
+        /** The marks of a run, as `play_ring` has them. */
+        const marked = new Uint32Array(memory.buffer, run.place(MARKS_BYTES, ROOM),
+            MARKS_BYTES / 4);
+        /**
+         * Where the core reads a run: where it lies, which its reader holds until play returns, or
+         * copied out where that is not our memory.
+         *
+         * @param {any} records  on the engine's thread a span of the program's memory
+         * @param {number} start @param {number} bytes
+         */
+        const placeOf = (records, start, bytes)=>{
+            const lies = records.within ?? records;
+            const address = lies.byteOffset + (records.within ? records.place : 0) + start;
+            const inPlace = (address & 3) === 0 && ours(lies);
+            inPlace || grow(bytes);
+            inPlace || putBytes(input, 0, records, start, bytes);
+            return inPlace ? address : at;
+        };
         /** @param {number} length @param {number} mode */
         const execute = (length, mode, address = at, pagedAt = -1)=>{
             if (failure)
@@ -467,8 +487,9 @@ export function createRustRoot(given, module, createDevice, local){
                 packets = new Uint32Array(memory.buffer);
             }
             const started = local ? performance.now() : 0;
-            const calls = pagedAt < 0 ? wasm.play(state, address, length, mode)
-                : wasm.play_pages(state, address, length*4, pagedAt);
+            const calls = mode < 0 ? wasm.play_ring(state, address, length, marked.byteOffset)
+                : pagedAt < 0 ? wasm.play(state, address, length, mode)
+                    : wasm.play_pages(state, address, length*4, pagedAt);
             if (local)
             {
                 playMs += performance.now() - started;
@@ -1131,43 +1152,19 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 wasm.read_drawable_size(state, holder.read?.width ?? 0, holder.read?.height ?? 0);
             },
-            /** @param {any} pieces */
-            commands(pieces){
+            /** @param {any} records @param {any} marks  of its lists, to be filled by the model
+             * @param {number} [from] @param {number} [to] */
+            commands(records, marks, from = 0, to = records.byteLength){
                 try
                 {
-                    let made = 0;
                     // A routine writes no pointer past 4 GiB into the ring.
                     words[FAR] = 0;
-                    const { records, base: offset, cuts, cutsAt, marks, marksAt,
-                        count } = pieces;
-                    // On the engine's thread the run is a span of the program's memory.
-                    const lies = records.within ?? records;
-                    const first = lies.byteOffset + (records.within ? records.place : 0);
-                    for (let k = 0; k < count; k++)
-                    {
-                        const i = cutsAt + k * 2;
-                        const start = offset + cuts[i];
-                        const end = offset + cuts[i+1];
-                        if (start === end)
-                        {
-                            continue;
-                        }
-                        if (start < 0 || end < start || end > records.byteLength
-                            || (end - start) % 4)
-                        {
-                            throw new Error('invalid GL piece');
-                        }
-                        // The reader holds this batch until play returns. Hand WASM
-                        // the original address when it belongs to our linear memory.
-                        let address = first + start;
-                        if ((address & 3) || !ours(lies))
-                        {
-                            grow(end - start);
-                            putBytes(input, 0, records, start, end - start);
-                            address = at;
-                        }
-                        made += execute((end - start) / 4, marks[marksAt+k], address);
-                    }
+                    marked[0] = 0;
+                    twin || marks?.putInto(marked);
+                    // Rounded up, a run that ends within a word is not whole.
+                    const made = execute(Math.ceil((to - from) / 4), -1,
+                        placeOf(records, from, to - from));
+                    twin && marks?.take(marked);
                     return made;
                 }
                 catch (e){
@@ -1753,10 +1750,13 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 wasm.take_bound(state, from, BOUND_AT, POINTERS_AT);
             },
-            ringMarks: (/** @type {any} */ records, /** @type {number} */ since)=>
-                markRing(records, since, given.keep),
-            /** @param {Uint8Array | null} table  the calls a run leaves to the twin, by slot */
-            leaves(table){ wasm.leaves(state, table ? tables.get(table) ?? keepTable(table) : 0); },
+            /** @param {any} table  the calls a run leaves to the twin, by slot
+             * @param {number} since @param {any} named */
+            leaves(table, since, named){
+                given.keep?.asks(since, named);
+                wasm.leaves(state, tables.get(table) ?? keepTable(table), RING_WALK.length,
+                    Array.isArray(table) ? RING_WALK.length : 0, KEPT_RECORD_WORDS);
+            },
             /** @param {any} value */
             putError(value){ wasm.error(state, value, 0); },
             errorCause(){},
@@ -1792,6 +1792,7 @@ export function createRustRoot(given, module, createDevice, local){
                     leave(holder);
                     resources.delete(context);
                     scratch && run.give(scratch);
+                    run.give(marked.byteOffset);
                     run.give(base);
                     context.destroyed = true;
                     relay.emit = gone;

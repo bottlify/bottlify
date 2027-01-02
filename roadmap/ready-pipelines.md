@@ -54,8 +54,11 @@ knows.
 ## What it does not do
 
 A first run nobody gave recipes to. Guessing them from the shaders created while loading was counted
-and is not taken ([negative-results.md](negative-results.md), 2027-01-02). The fixed stages and OpenGL
-name no sources yet: theirs are found by text, so by the same build alone.
+and is not taken ([negative-results.md](negative-results.md), 2027-01-02). Direct3D's
+fixed stages name no sources yet, nor do OpenGL's passes of geometry, tessellation, capture and
+compute, its pixel draws and its program pipelines: theirs are found by text, so by the same build
+alone. OpenGL names the rest by the hashes of its programs' texts and the words of its state the text
+is made of (`opengl-core/live/named_text.rs`), and makes those of no program as the run begins.
 
 ## Measured by
 

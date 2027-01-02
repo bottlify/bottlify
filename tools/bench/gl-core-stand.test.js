@@ -15,18 +15,17 @@ import { REPO_ROOT } from '../lib/common.mjs';
 import { graphicsProfile } from './gl-core-chrome.mjs';
 import { report, series } from './gl-core-stand.mjs';
 import { countRing } from './gl-core-play.mjs';
-import { GL_COMMANDS, RING_KEPT } from '../../modules/core/src/layers/graphics/opengl/commands.js';
+import { GL_COMMANDS } from '../../modules/core/src/layers/graphics/opengl/commands.js';
 
-test('a kept draw ends at its cut even if its indices are absent', ()=>{
+test('the calls of a run are counted from where it lies, and a broken record is said', ()=>{
     const words = new Uint32Array([0, GL_COMMANDS.commandSlot('glDrawElements'), 36,
-        4, 3, 5125, 0, GL_COMMANDS.commandSlot('glEnable'), 12, 0]);
-    const pieces = { records: new Uint8Array(words.buffer), base: 4, cuts: [0, 24, 24, 36],
-        cutsAt: 0, marks: [RING_KEPT, 0], marksAt: 0, count: 2 };
+        4, 3, 5125, 0, 0, 0, 0, GL_COMMANDS.commandSlot('glEnable'), 12, 0]);
+    const records = new Uint8Array(words.buffer);
     const calls = /** @type {string[]} */ ([]);
-    countRing(pieces, name=>calls.push(name));
+    countRing(records, name=>calls.push(name), undefined, 4);
     assert.deepEqual(calls, ['glDrawElements', 'glEnable']);
-    words[8] = 0;
-    assert.throws(()=>countRing(pieces, ()=>{}), /unrecognised/);
+    words[11] = 0;
+    assert.throws(()=>countRing(records, ()=>{}, undefined, 4), /unrecognised/);
 });
 
 test('the denominator is a GL draw, and the digest and quiet counters are independent gates', ()=>{

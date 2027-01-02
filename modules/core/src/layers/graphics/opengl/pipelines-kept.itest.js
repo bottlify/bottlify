@@ -170,3 +170,28 @@ test('a program of GLSL made again of the same texts makes no pipeline again', a
     assert.equal(await on.gl('glGetError'), 0);
     assert.deepEqual(on.said, []);
 });
+
+test('a window of another size, and a target of one, have the pipelines there are', async t=>{
+    const { on, frame } = await drawing(t);
+    const own = await linked(on, 'gl_FragCoord.y');
+    await on.gl('glVertexAttribPointer', 0, 3, GL.FLOAT, 0, 0, VERTICES);
+    await on.gl('glEnableVertexAttribArray', 0);
+    assert.deepEqual(await frame(), { drawn: true, made: 1 });
+    await on.gl('glGenFramebuffers', 1, NAMES);
+    await on.gl('glBindFramebuffer', 0x8d40, 1);
+    /** @type {number[]} */
+    const made = [];
+    for (const size of [8, 32, 64])
+    {
+        await on.gl('glBindTexture', GL.TEXTURE_2D, size);
+        await on.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, size, size, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, 0);
+        await on.gl('glFramebufferTexture2D', 0x8d40, 0x8ce0, GL.TEXTURE_2D, size, 0);
+        made.push((await frame()).made);
+    }
+    assert.deepEqual(made, [1, 0, 0], 'the first has no depth, the others are as it');
+    await on.gl('glBindFramebuffer', 0x8d40, 0);
+    on.shape.height = 24;
+    assert.deepEqual(await frame(), { drawn: true, made: 0 }, 'the window taller');
+    assert.ok(own);
+});

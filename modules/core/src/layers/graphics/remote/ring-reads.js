@@ -17,7 +17,6 @@
 
 import { mayWait, viewReaching } from '@bottlify/cellar';
 import { readThrough } from '@bottlify/cellar/advanced';
-import { BytePieces } from '../../../system/byte-source.js';
 import { spareStorages } from '../d3d8/spare-storages.js';
 
 /** D3DUSAGE_DYNAMIC. */
@@ -225,7 +224,7 @@ export function createRingHand(memory, tape, at, marks){
  * @param {object | null} run  this thread's part of the run's memory
  */
 export function createRingCheck(run){
-    const figures = { runs: 0, bytes: 0, others: 0, first: '', placed: 0, cut: 0 };
+    const figures = { runs: 0, bytes: 0, others: 0, first: '', placed: 0 };
     /** @type {any[]} */
     const args = [null, null, 0, 0];
     const { memory } = /** @type {{ memory: WebAssembly.Memory }} */ (run ?? {});
@@ -278,39 +277,7 @@ export function createRingCheck(run){
                 call.a = check.played(call.a[1]);
                 return null;
             }
-            return given instanceof BytePieces ? check.pieces(given)
-                : check.run(given, call.a[2] ?? 0, call.a[3] ?? given.byteLength);
-        },
-        /**
-         * The next run in pieces: read where it lies where they came without their bytes
-         * (`placed`), else compared with the copy, and counted apart where a marked piece went
-         * without a part of its own. What differs, null for none.
-         *
-         * @param {import('../internal/guest-span.js').BytePieces} pieces @returns {string | null}
-         */
-        pieces(pieces){
-            if (pieces.base < 0)
-            {
-                pieces.records = view;
-                pieces.base = check.next;
-                check.next = -1;
-                figures.placed += length;
-                return null;
-            }
-            const { base, cuts, cutsAt, count, marks, marksAt } = pieces;
-            const copied = count > 0 ? cuts[cutsAt + count * 2 - 1] : 0;
-            let marked = 0;
-            for (let k = 0; k < count; k++)
-            {
-                marked |= marks[marksAt + k];
-            }
-            if (copied < length && marked !== 0)
-            {
-                check.next = -1;
-                figures.cut++;
-                return null;
-            }
-            return check.run(/** @type {Uint8Array} */ (pieces.records), base, base + copied);
+            return check.run(given, call.a[2] ?? 0, call.a[3] ?? given.byteLength);
         },
         /** Where the next run lies. @param {number} place @param {number} bytes */
         lies(place, bytes){

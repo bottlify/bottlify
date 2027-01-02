@@ -23,8 +23,6 @@ struct Shader<'a> {
     /// The sampler of a program of GLSL each texture slot is, where it is one's.
     names: [Option<usize>; TEXTURES],
     line: u32,
-    /// Whether the height of what is drawn into is in the text.
-    tall: bool,
 }
 trait Token {
     fn put(self, w: &mut Shader) -> Option<()>;
@@ -93,10 +91,12 @@ pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
 }
 
 impl Shader<'_> {
-    /// A height the text is made for: HEIGHT or `framebuffer::H`.
-    fn height(&mut self, at: usize) -> usize {
-        self.tall = true;
-        self.state[at] as usize
+    /// The window's height, which each draw gives: a text with it in would be another at each size.
+    fn height(&mut self) -> Option<()> {
+        add!(self, "f32(bitcast<u32>(");
+        self.uniform(HEIGHT, 0)?;
+        add!(self, ".x))");
+        Some(())
     }
     fn slot(&mut self, data: [u32; 5]) -> Option<usize> {
         for k in 0..self.count {
@@ -894,11 +894,11 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             for k in 0..16 {
                 self.slot([(polygon::PATTERN + 4 * k) as u32, 1, 0, 0, 0])?;
             }
-            // The target key includes its height and orientation.
             add!(self, "let sx=u32(v.position.x)&31u;let sy=(");
             if !framebuffer::offscreen(self.state) {
-                let height = self.height(framebuffer::H);
-                add!(self, height, "u-1u-");
+                add!(self, "u32(");
+                self.height()?;
+                add!(self, ")-1u-");
             }
             add!(
                 self,
@@ -1214,7 +1214,6 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
         head: String::new(),
         names: [None; TEXTURES],
         line: 2,
-        tall: false,
     };
     let [vs, vs_len, fs, fs_len] = [0, 1, 2, 3].map(|k| w.state[assembly::SOURCES + k]);
     let (Some(v), Some(f)) = (clean(vs, vs_len), clean(fs, fs_len)) else {
@@ -1228,9 +1227,9 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
     if w.build(vp.as_ref(), fp.as_ref()).is_none() {
         return -(w.line as i32);
     }
-    let Shader { slots, mut code, tall, .. } = w;
+    let Shader { slots, mut code, .. } = w;
     let size = code.len() as i32;
-    let name = named_text::name(&*state, slots, tall);
+    let name = named_text::name(&*state, slots);
     slots[NAME_AT] = name.len() as u32;
     code.push_str(&name);
     // Pixels are drawn by a text of ours, whatever program is in use.
