@@ -29,7 +29,6 @@ const SHAPE = {
     hotDecay: 'number',
     warmCode: 'boolean',
     knownHeld: 'number',
-    warmWhile: 'number',
     maxRegionBlocks: 'number',
     hashSlots: 'number',
     precise: 'boolean',

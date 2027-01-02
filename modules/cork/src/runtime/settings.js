@@ -476,10 +476,6 @@ export const SETTINGS = {
         doc: 'The hot counts are halved by what is interpreted, 2^26 of it unless `hotDecay` says,'
             + ' and by 64 times as many retired: code a program comes to a few times a frame is'
             + ' translated, for the memory it takes. Without it by what is retired.' },
-    warmWhile: { kind: 'test', value: 0,
-        doc: 'With `warmCode`: of so many instructions retired one is to be read again, its record'
-            + ' pushed out of what the interpreter keeps, or the counts are halved as without it'
-            + ' (0: none has to).' },
     hotDecay: { kind: 'test', value: 2 ** 26, shown: '2^26',
         doc: 'Instructions a host interprets, or without `warmCode` retires, between two halvings'
             + ' of every hot count, which makes a count a rate (0: counts only grow).' },
