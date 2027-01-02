@@ -65,6 +65,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { ROOM, ringWalks } from './ring-walk.js';
+import { readsOf } from '../webgpu/internal/draws-read.fixture.js';
 import { ringInPlace } from './ring-reads.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { testSpanSets } from '../../../system/byte-spans.fixture.js';
@@ -300,11 +301,10 @@ async function rig(version, way, caps = {}){
         return made;
     };
     const submit = gpu.queue.submit;
+    const reads = readsOf(gpu);
     gpu.queue.submit = (/** @type {any[]} */ buffers)=>{
         submit(buffers);
-        gpu.calls.push({ op: 'holds',
-            held: drawn.filter(buffer=>!buffer.destroyed)
-                .map(buffer=>({ buffer, bytes: buffer.bytes.slice() })) });
+        gpu.calls.push({ op: 'holds', held: reads(drawn.filter(buffer=>!buffer.destroyed)) });
     };
     // As the product has it: a texture nobody can lock is taken up from what updates it.
     caps = { takesSources: true, ...caps };

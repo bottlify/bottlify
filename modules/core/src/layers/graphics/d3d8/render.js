@@ -5564,6 +5564,13 @@ export function createRenderer(options){
         return found;
     };
 
+    /** The same for an unlock. A dynamic buffer's brings what it was lent and no more where this
+     * device is played after another: each draw is lent the rest. @param {any} tracked
+     * @param {any} source @param {number} from @param {number} to */
+    const unlockedSpans = (tracked, source, from, to)=>unsentSpans(tracked, source, from,
+        tracked.watch.brought && ((source.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0 ? from : to,
+        from, to);
+
     // A draw borrows each segment only until rewrite updates the GPU shadow.
     let drawBase = 0;
     let drawChanged = false;
@@ -5760,9 +5767,10 @@ export function createRenderer(options){
         {
             return;
         }
-        if (entry.system && !entry.held)
+        if (entry.system && !entry.held && ((source.usage ?? 0) & D3DUSAGE_DYNAMIC) === 0)
         {
-            // Sent at its unlock: brought again for the processor alone.
+            // Sent at its unlock: brought again for the processor alone. A dynamic one's unlock
+            // sends nothing, and this is all there is of it.
             brought(tracked.address, source.length, UNSENT_SPANS);
             return;
         }
@@ -12020,7 +12028,7 @@ export function createRenderer(options){
                 // Each part written alone: what lies between may be the program's next
                 // lock's, on its way ahead of a device played after it.
                 const { offset, length } = held;
-                const count = tracked ? unsentSpans(tracked, buffer, offset, offset + length) : 0;
+                const count = tracked ? unlockedSpans(tracked, buffer, offset, offset + length) : 0;
                 for (let index = 0; index < count; index += 2)
                 {
                     sendSystem(buffer, entry.gpu, UNSENT_SPANS[index], UNSENT_SPANS[index + 1]);
@@ -12038,7 +12046,8 @@ export function createRenderer(options){
                 // What was written of the lock's range, as it is: nothing else
                 // of it can differ from what the buffer holds, and read by a device
                 // played later it may already be what the program wrote after.
-                const count = unsentSpans(tracked, buffer, held.offset, held.offset + held.length);
+                const count = unlockedSpans(tracked, buffer, held.offset,
+                    held.offset + held.length);
                 let first = held.length;
                 let last = 0;
                 for (let index = 0; index < count; index += 2)

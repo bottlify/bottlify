@@ -81,6 +81,7 @@ const { D3DCLEAR, D3DCMP, D3DFILL, D3DFMT_INDEX, D3DFOG, D3DLOCK, D3DPT, D3DTADD
     await import(inGraphics('d3d8/constants.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
 const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
+const { readsOf } = await import(inGraphics('webgpu/internal/draws-read.fixture.js'));
 const { FVF } = await import(inGraphics('webgpu/internal/vertexformat.js'));
 const { createCapture } = await import(inGraphics('remote/capture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
@@ -193,10 +194,48 @@ const floatBits = value=>{
 /** Where each side's work begins and ends in a profile. */
 const marks = createMarks();
 
+/** GPUBufferUsage.INDEX and VERTEX. */
+const DRAWN_FROM = 0x10 | 0x20;
+/** Whether a call is none that fills what draws read: that is told by what they read of it, as what
+ * none reads may be sent later, or never. @param {any} call */
+const notWritten = call=>(((call.op === 'writeBuffer' ? call.buffer
+    : call.op === 'copyBufferToBuffer' ? call.destination : null)?.descriptor?.usage ?? 0)
+    & DRAWN_FROM) === 0;
+/** The calls a frame is told by: what fills the buffers draws read left out, and the encoder of
+ * copies to them alone. @param {any[]} calls */
+const toldBy = calls=>{
+    const copies = new Set(calls.filter(call=>call.op === 'createCommandEncoder'
+        && call.descriptor?.label === 'carries').map(call=>call.encoder));
+    const finished = new Set(calls.filter(call=>call.op === 'finish' && copies.has(call.encoder))
+        .map(call=>call.buffer));
+    return calls.filter(call=>notWritten(call) && !copies.has(call.encoder)).map(call=>(
+        call.op === 'submit' ? { ...call, buffers: call.buffers.filter((/** @type {any} */ one)=>
+            !finished.has(one)) } : call));
+};
+/** Writes beside each submit what its draws read. @param {any} gpu */
+function noteReads(gpu){
+    /** @type {any[]} */
+    const drawn = [];
+    const { createBuffer } = gpu.device;
+    gpu.device.createBuffer = (/** @type {any} */ descriptor)=>{
+        const made = createBuffer(descriptor);
+        (descriptor.usage & DRAWN_FROM) !== 0 && drawn.push(made);
+        return made;
+    };
+    const reads = readsOf(gpu);
+    const { submit } = gpu.queue;
+    gpu.queue.submit = (/** @type {any[]} */ buffers)=>{
+        submit(buffers);
+        gpu.calls.push({ op: 'reads', bytes: reads(drawn.filter(one=>!one.destroyed))
+            .map((/** @type {any} */ { bytes })=>bytes)
+            .filter((/** @type {Uint8Array} */ bytes)=>bytes.some(byte=>byte !== 0)) });
+    };
+}
+
 /**
  * What a GPU call log says, as text a hash is taken of: objects by their id, views by
  * their bytes.
- * @param {any} value @param {{ last: number, start: number }} ids
+ * @param {any} value @param {{ last: number, start: number, met: Map<string, string> }} ids
  * @param {number} [depth]
  * @returns {any}
  */
@@ -215,7 +254,10 @@ function plain(value, ids, depth = 0){
         const number = Number(value.id.slice(value.kind.length + 1));
         if (number >= ids.start)
         {
-            return `${value.kind}+${number - ids.start}`;
+            // By the order they are met in: a copy left out (`told`) has numbers of its own.
+            const known = ids.met.get(value.id) ?? `${value.kind}+${ids.met.size}`;
+            ids.met.set(value.id, known);
+            return known;
         }
         if (number > ids.last)
         {
@@ -267,6 +309,7 @@ async function run(profiler = null, capture = null, kept = null){
     /** @type {Map<number, number[]>} */
     const freed = new Map();
     const gpu = createFakeDevice({ quiet: !digest && !kept && !asks });
+    digest && noteReads(gpu);
     /** Bytes of the buffers not destroyed, and of the textures by their texels. */
     const held = { buffers: 0, buffersMost: 0, textures: 0 };
     if (asks)
@@ -837,7 +880,7 @@ async function run(profiler = null, capture = null, kept = null){
     const digests = [];
     /** @type {Map<string, number>[]} */
     const asked = [];
-    const ids = { last: -1, start: Infinity };
+    const ids = { last: -1, start: Infinity, met: new Map() };
     let sent = { submits: 0, passes: 0 };
     for (let f = 0; f < frames; f++)
     {
@@ -916,7 +959,8 @@ async function run(profiler = null, capture = null, kept = null){
         }
         if (digest)
         {
-            const text = JSON.stringify(plain(gpu.calls, ids), null, 1);
+            ids.met = new Map();
+            const text = JSON.stringify(plain(toldBy(gpu.calls), ids), null, 1);
             // On the first upload a partial buffer may need a copy encoder on
             // just one side. Keep the ids made then. Count all later objects
             // from that boundary so every frame sees the same id for each one.
