@@ -689,8 +689,9 @@ pub extern "C" fn sample_position(s: &mut State, key: u32, index: u32) -> usize 
     2
 }
 
+/// Whether flat values are a primitive's last vertex's, where anything is flat.
 pub fn last(s: &State) -> bool {
-    s[FLAGS] & FLAT != 0 && s[PROVOKE] == 0x8e4e
+    s[PROVOKE] == 0x8e4e && (s[FLAGS] & FLAT != 0 || glsl::flat(s))
 }
 pub fn large(s: &State) -> bool {
     f32::from_bits(s[SIZE]) >= 1.5
@@ -1038,6 +1039,14 @@ pub(super) const COPY_PIXELS: u32 = 1024;
 pub(super) const COMPUTES: u32 = 2048;
 /// Of them, the vertices of a draw transform feedback captures.
 pub(super) const CAPTURES: u32 = 4096;
+/// A geometry shader's: with `CAPTURES` the vertices it takes, else the draw of what it made.
+pub(super) const THROUGH: u32 = 8192;
+/// Its own pass, and the two after it (`shader-core/passes.rs`).
+pub(super) const GEOMETRY: u32 = 1 << 14;
+pub(super) const SUMS: u32 = 1 << 15;
+pub(super) const LISTS: u32 = 1 << 16;
+/// Those whose text is ours alone, of no program.
+pub(super) const FIXED: u32 = SUMS | LISTS;
 
 pub(super) fn pixel_plan(s: &mut State) {
     prepare_fragment(s);

@@ -16,7 +16,8 @@ import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { DXGI_FORMAT } from '../d3d10/constants.js';
 import { textureStorage } from '../d3d10/gpuformats.js';
 import { OBJECT } from './drawing.mjs';
-import { clearsAsSeen, shownOf } from './drawn.fixture.js';
+import { clearsAsSeen, hash, shownOf } from './drawn.fixture.js';
+import { diceOf } from './random-shaders.fixture.js';
 import {
     add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer,
     dclGsInputPrimitive, dclGsOutputTopology, dclInput, dclInputSiv, dclMaxOutputVertexCount,
@@ -1121,10 +1122,6 @@ test('what the core cannot draw stops it, by name', ()=>{
                 side.view(VIEW + at, { of: OTHER, whole: null, desc: { Format, ViewDimension: 6,
                     MostDetailedMip: 0, MipLevels: 1 } }));
         }],
-        [/begins inside a word; 4 bytes at 2 of \d+/, side=>
-            side.update(STREAM, 2, new Uint8Array(4))],
-        [/ends inside a word; 3 bytes at 0 of \d+/, side=>
-            side.update(STREAM, 0, new Uint8Array(3))],
         [new RegExp('a depth texture and another, or a part of one: from DXGI format 41 kept in '
             + 'r32float, bound as 0x8, samples 1 to DXGI format 40 kept in depth32float, bound as '
             + '0x40, samples 1; of 8x8x1, levels 1 subresource 0 None to 16x16x1, levels 1 '
@@ -1318,3 +1315,149 @@ test('bytes the program gives do not stay in the core, however many a frame has'
         assert.deepEqual(side.gpu.errors, []);
     }
 });
+
+test('the bytes held are told by kind, and what was let go of is free', async()=>{
+    const side = ready();
+    const { drawing } = side;
+    const before = drawing.held();
+    const [ROOM, MANY] = [4096, 50];
+    const numbers = Array.from({ length: MANY }, ()=>drawing.name());
+    numbers.forEach(number=>side.buffer(number, new Uint8Array(ROOM), 4));
+    const code = constantVertexShader();
+    side.shader(OTHER, code, false);
+    const after = drawing.held();
+    assert.equal(after.constants - before.constants, MANY * ROOM);
+    assert.equal(after.programs - before.programs, code.length);
+    play(side, record('VSSetShader', OTHER), record('VSSetConstantBuffers', 0, 1, numbers[0]),
+        TRIANGLE);
+    await side.frame();
+    assert.ok(drawing.held().commands > 0 && drawing.held().uniforms > 0);
+    const { 'resting on the GPU': resting, memory, ...own } = drawing.held();
+    const all = Object.values(own).reduce((sum, one)=>sum + one, 0);
+    assert.ok(all <= memory, `${all} of ${memory}`);
+    numbers.forEach(number=>drawing.letGo(number));
+    assert.equal(drawing.held().constants, before.constants);
+    assert.ok(drawing.held().free - own.free >= MANY * ROOM);
+    // Bytes that follow a draw go through a buffer, which then rests.
+    play(side, TRIANGLE);
+    side.update(STREAM, 4, new Uint8Array(8));
+    await side.frame();
+    assert.ok(drawing.held()['resting on the GPU'] - resting >= 1 << 18);
+});
+
+test('vertices added to a buffer begun anew in the frame are there, whoever wrote their page first',
+    async()=>{
+        const [LENGTH, VERTICES, EACH] = [8192, 3, 32];
+        /** @type {any[]} */
+        const seen = [];
+        /** @type {readonly number[]} */
+        let places = [];
+        for (const side of [inJavaScript(PLAIN), inRust(PLAIN)])
+        {
+            scene(side);
+            places = side.mapped(MAPPED, LENGTH, 1, places);
+            const [first, second] = places;
+            /** @param {number} place @param {number} at @param {number} how @param {number} what */
+            const mapped = (place, at, how, what)=>{
+                side.store(place + at, new Uint8Array(VERTICES * EACH).fill(what));
+                play(side, record('Buffer.Unmap', MAPPED, place, how));
+            };
+            const draw = (/** @type {number} */ at)=>play(side, record('IASetVertexBuffers', 0, 1,
+                MAPPED, EACH, at), TRIANGLE);
+            const [DISCARD, NO_OVERWRITE] = [4, 5];
+            // Both places are known, and the buffer is drawn with: then it is begun anew.
+            mapped(first, 0, DISCARD, 1);
+            draw(0);
+            mapped(second, 0, DISCARD, 2);
+            draw(0);
+            mapped(first, 0, DISCARD, 3);
+            draw(0);
+            for (let more = 1; more < 4; more++)
+            {
+                mapped(first, more * VERTICES * EACH, NO_OVERWRITE, 3 + more);
+                draw(more * VERTICES * EACH);
+            }
+            seen.push((await side.frame()).map((/** @type {any} */ one)=>one.streams));
+            assert.deepEqual(side.gpu.errors, []);
+        }
+        assert.equal(new Set(seen[0].map(String)).size, 6, 'each has vertices of its own');
+        assert.deepEqual(seen[1], seen[0]);
+    });
+
+test('a draw has the vertices the program stored, begun anew or added, whatever frame', async()=>{
+    const [LENGTH, EACH, ALL] = [6000, 32, 96];
+    let drew = 0;
+    for (let seed = 1; seed <= 120; seed++)
+    {
+        const { roll } = diceOf(seed);
+        // Frames that stand behind one another, every other time.
+        const side = ready(seed % 2 === 0 ? { delay: 1 } : {});
+        const places = [0x10000, 0x20000];
+        side.mapped(MAPPED, LENGTH, 1, places);
+        const memory = places.map(()=>new Uint8Array(LENGTH));
+        let [now, end, first] = [0, 0, 0];
+        for (let frame = 0; frame < 3; frame++)
+        {
+            /** @type {string[]} */
+            const stored = [];
+            for (let call = 0; call < 14; call++)
+            {
+                const what = roll(8);
+                if (what < 4)
+                {
+                    const anew = what === 0 || frame + call === 0;
+                    if (anew)
+                    {
+                        now ^= roll(2);
+                        end = first = EACH * roll(3);
+                    }
+                    const bytes = Uint8Array.from({ length: EACH * (1 + roll(6)) }, ()=>roll(256));
+                    memory[now].set(bytes, end);
+                    side.store(places[now] + end, bytes);
+                    end += bytes.length;
+                    play(side, record('Buffer.Unmap', MAPPED, places[now], anew ? 4 : 5));
+                }
+                else if (what === 7)
+                {
+                    side.flush();
+                }
+                else if (end - first >= ALL)
+                {
+                    const at = first + EACH * roll((end - first - ALL) / EACH + 1);
+                    play(side, record('IASetVertexBuffers', 0, 1, MAPPED, EACH, at), TRIANGLE);
+                    stored.push(hash([0, 1, 2].flatMap(row=>[...memory[now].subarray(
+                        at + row * EACH, at + (row + 1) * EACH), 1])));
+                }
+            }
+            const drawn = (await side.frame()).flatMap((/** @type {any} */ one)=>one.streams ?? []);
+            assert.deepEqual(drawn, stored, `seed ${seed}, frame ${frame}`);
+            drew += drawn.length;
+        }
+        assert.deepEqual(side.gpu.errors, []);
+    }
+    assert.ok(drew > 500, `${drew} draws`);
+});
+
+test('a texture written twice in a frame has the second, though what read it went between',
+    async()=>{
+        const side = ready({ delay: 5 });
+        const whole = described(DXGI_FORMAT.R8G8B8A8_UNORM, 8, 4);
+        const image = (/** @type {number} */ of)=>({ bytes: new Uint8Array(64).fill(of),
+            pitch: 16 });
+        side.texture(OTHER, 'plain', whole, [image(1)]);
+        side.view(VIEW, { of: OTHER, desc: null, whole });
+        side.shader(SLICES, texelPixelShader(), true);
+        play(side, record('PSSetShader', SLICES), record('PSSetShaderResources', 0, 1, VIEW),
+            TRIANGLE);
+        // It waits for its pipeline, and the next frame's first write has its turn after it.
+        side.flush();
+        assert.ok(side.drawing.frameGone() < side.drawing.frame() - 1);
+        side.updateTexture(OTHER, 0, null, image(2));
+        await side.drawing.gone();
+        side.updateTexture(OTHER, 0, null, image(3));
+        play(side, TRIANGLE);
+        const texels = (await side.frame()).map((/** @type {any} */ one)=>one.groups[1][16]);
+        assert.deepEqual(texels.map((/** @type {string} */ one)=>one.split('=')[1]),
+            [1, 3].map(of=>hash(image(of).bytes)));
+        assert.deepEqual(side.gpu.errors, []);
+    });

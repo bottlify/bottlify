@@ -5,11 +5,12 @@
  */
 
 /**
- * The product's scheduling (`scheduling.js`) of its three parts in JavaScript, which it was made
+ * The product's scheduling (`scheduling.js`) of its parts in JavaScript, which it was made
  * from and is held to. The columns are a row's, in the order Rust reads them by.
  */
 
 import { ROW } from './sched-kernel.js';
+import { createReferenceAmong } from './among.reference.fixture.js';
 import { createDeadlines } from '../../../system/deadlines.js';
 import { createRunQueue } from './run-queue.reference.fixture.js';
 import { createSliceAccount } from './slice-account.reference.fixture.js';
@@ -26,6 +27,14 @@ export const referenceOver = makeQueue=>how=>{
         sinceWait: ROW.sinceWait, betweenWaits: ROW.betweenWaits, rate: ROW.perMs, cpu: ROW.cpuMs,
         crossed: ROW.crossRate, retired: ROW.instructions, elsewhere: ROW.elsewhere, had: ROW.had,
         lastRan: ROW.lastRanAt } });
-    return { queue, choice, slices, waits: createDeadlines(), timers: createDeadlines() };
+    /** @type {any[]} */
+    const joined = [];
+    const { join } = queue;
+    queue.join = (/** @type {any} */ thread)=>{
+        joined.push(thread);
+        join.call(queue, thread);
+    };
+    const among = createReferenceAmong({ ...how, queue, choice, joined });
+    return { queue, choice, slices, among, waits: createDeadlines(), timers: createDeadlines() };
 };
 export const referenceScheduling = referenceOver(createRunQueue);

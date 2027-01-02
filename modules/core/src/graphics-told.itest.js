@@ -25,22 +25,22 @@ const FIXED = ()=>glFramesProgram({ frames: 30, draws: 4 });
 const eleven = (bits, geometry = true)=>()=>
     d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry });
 /** Its draws are of patches, which the core has no part for. */
-const patches = ()=>d3d11FramesProgram({ frames: 10, draws: 4, patches: true });
+const patches = (another = false)=>d3d11FramesProgram({ frames: 10, draws: 4, patches: true,
+    another });
 /** A shader Rust leaves undrawn. */
 const READS_IMAGE = `#version 430 compatibility
 layout(rgba8) uniform readonly image1D kept;
 void main() { gl_FragColor = imageLoad(kept, 0); }`;
 const SHADERS = 'JavaScript, its shaders by Rust';
-// Unsaid, what draws OpenGL is by what the program asked for before it drew.
+// Unsaid, what draws OpenGL is by what the program linked before it drew.
 /** @type {[() => Uint8Array, any, string, string?][]} */
 const RUNS = [
     [FIXED, false, 'JavaScript'], [FIXED, true, 'Rust'], [FIXED, undefined, 'Rust'],
-    [glslProgram, undefined, 'JavaScript, as it asked for GLSL'],
-    [glslProgram, 'glsl',
+    [glslProgram, undefined,
         'Rust, as no program it linked before it drew has what Rust leaves'],
-    [()=>glslProgram(READS_IMAGE), 'glsl',
+    [()=>glslProgram(READS_IMAGE), undefined,
         'JavaScript, as a program it linked has an image of one dimension'],
-    [FIXED, 'glsl', 'Rust'],
+    [()=>glslProgram(READS_IMAGE), true, 'Rust'],
     [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), true, SHADERS, 'd3d10'],
     [eleven(32, false), 'direct3d10', 'Rust', 'd3d10'],
     [eleven(64, false), 'direct3d10', 'Rust', 'd3d10'],
@@ -98,6 +98,8 @@ for (const [executable, rust, by, api = 'opengl'] of RUNS)
             assert.match(told.gpuWork,
                 /^\d+ frames shown, \d+ passes, .*frame's end: .*in Rust: none/);
             assert.match(told.gpuHeld, /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
+            // The core says what its own memory holds, and the JavaScript its resources.
+            assert.equal(told.d3d10Held?.memory > 0, api === 'd3d10' && by === 'Rust');
         }));
 }
 
@@ -113,7 +115,7 @@ for (const worker of [true, false])
 {
     test(`a program Rust leaves, linked after the first picture, is counted, ${
         worker ? 'with' : 'without'} a graphics worker`, { timeout: 120000 },
-    ()=>reported(glslProgram(READS_IMAGE, true), 'glsl', worker, told=>{
+    ()=>reported(glslProgram(READS_IMAGE, true), undefined, worker, told=>{
         assert.match(told.drawnBy, /opengl in Rust, as no program/);
         assert.match(told.glslLate, /^an image of one dimension \d+$/);
     }));
@@ -155,7 +157,7 @@ test('what the core has not is counted in one run, drawn in JavaScript to its en
         const said = [];
         try
         {
-            const app = await createApp({ executable: patches(),
+            const app = await createApp({ executable: patches(true),
                 graphics: { rust: 'direct3d10-census' },
                 device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                     canvas: gpu.canvas, openWorker,

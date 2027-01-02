@@ -21,7 +21,7 @@ import { placeRings } from './ring.js';
 /** Of copies of what the program writes before it is read: here it is read at once. */
 const STASH_BYTES = 64 << 10;
 
-/** What plays a context's calls: in Rust, or in JavaScript for a program that asked for GLSL. */
+/** What plays a context's calls: in Rust, or in JavaScript where a program has what Rust leaves. */
 const players = createParts('OpenGL on the program\'s thread',
     { rust: RUST_APIS.opengl, script: PLAYED_APIS.opengl });
 

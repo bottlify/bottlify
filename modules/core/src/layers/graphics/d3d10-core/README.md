@@ -56,6 +56,7 @@ one owner of the state. `drawing.mjs` puts bytes where it reads them and keeps n
 | `setting.rs` | what is bound and set, as one value a command list sets aside and takes back |
 | `geometry.rs` | the compute passes of a draw through a geometry shader, and what is streamed out |
 | `passes.rs` | compute passes, each made once, and how one is run |
+| `held.rs` | the bytes the core holds, by kind, for a report |
 | `kin.rs` | a typeless texture seen in several formats: a texture each, and which has what was last written |
 | `depths.rs` | a program's bytes into a depth texture, drawn into it, and out of one by a compute stage |
 | `objects.rs` | each object read from its description |
@@ -83,7 +84,6 @@ or wholly the other way:
 - the tessellator, compute, and what writes through views; through a geometry shader a strip of
   triangles with their neighbours, `DrawAuto`, and a strip too long for the buffers between its
   passes, each said as lost;
-- a write into a buffer that begins or ends inside a word;
 - an indirect draw, a predicate;
 - a texture shared between devices, a device context over one;
 - blocks a GPU samples none of; B5G6R5 and its like, which the JavaScript has not either; a copy
@@ -91,7 +91,7 @@ or wholly the other way:
 - a typeless texture of many samples, or kept as wider texels, seen in a second format; a volume of
   blocks;
 - a copy between textures of other samples, or between a depth texture and another; of a buffer's
-  constants out of what only the GPU has, and one that begins or ends inside a word;
+  constants out of what only the GPU has;
 - levels generated in a format a GPU filters none of, or of a texture that is no target.
 
 **A swap chain's back buffers** are textures of the core's like any other. `present` ends the frame and

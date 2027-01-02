@@ -110,7 +110,7 @@ impl Values {
                 return;
             }
         }
-        cuts.push(Range { base, index, scale, low: at, high: at, stride: 0 });
+        cuts.push(Range { base, index, scale, low: at, high: at, stride: 0, ends: false });
     }
 
     /// A doubleword written in long mode, or an address taken, as a loop's turn may follow it: whether
@@ -1567,6 +1567,8 @@ pub struct Range {
     pub low: i64,
     pub high: i64,
     pub stride: i64,
+    /// The loop ends as it comes to nothing: no turn has it lower than the first.
+    pub ends: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1648,6 +1650,9 @@ fn short_run(values: &Values, distance: ShortRun) -> Option<ShortRun> {
         Some(ShortRun { from: less, less: from, limit: reach + by })
     }
 }
+
+/// `jne`.
+const NOT_EQUAL: u8 = 5;
 
 const NOWHERE: i32 = -1;
 const APART: i32 = -2;
@@ -1765,12 +1770,21 @@ pub fn plan_loop(arena: &mut Arena, code: &[Ins], descriptors: T<u8>, regs: usiz
     }
     let turns = if widest == 0 { 1 << 16 } else { 1 + 4096 / widest };
     let strings = code.iter().any(|one| STRINGS.contains(&one.op));
-    // One of a value no register held at the start says nothing of the streams.
+    // One of a value no register held at the start says nothing of the streams, nor does one off
+    // registers none goes by: a count beside them.
+    let used = |r: i32| r >= 0 && streams.items().iter().any(|one| one.base == r || one.index == r);
+    let counted = distance.filter(|one| end.is_some_and(|at| one.less < 0 && values.fixed(one.from)
+        && values.moved(one.from) == -1 && code[at].ops[0].size == 4)
+        && code.last().is_some_and(|last| last.cc == NOT_EQUAL));
     let mut ranges = 0;
     for i in 0..cuts.n {
         let range = cuts[i];
-        if values.fixed(range.base) && values.fixed(range.index) {
-            cuts[ranges] = Range { stride: values.moved(range.base)
+        if values.fixed(range.base) && values.fixed(range.index)
+            && (used(range.base) || used(range.index)) {
+            let end = counted.filter(|one| range.index < 0 && range.base == one.from
+                && range.low >= one.limit);
+            cuts[ranges] = Range { ends: end.is_some(), low: end.map_or(range.low, |one| one.limit),
+                stride: values.moved(range.base)
                 + values.moved(range.index) * range.scale, ..range };
             ranges += 1;
         }

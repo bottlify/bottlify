@@ -50,7 +50,7 @@ function programOf(seed){
     return { code: Uint8Array.from(code), functions };
 }
 
-/** @param {32 | 64} bits @param {number} seed @param {Uint8Array | null} list */
+/** @param {32 | 64} bits @param {number} seed @param {Uint8Array[]} list  its pieces */
 async function run(bits, seed, list){
     const memory = await createMemory({ memory: { hot: 2 ** 25, window: 2 ** 27 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, bits,
@@ -71,7 +71,7 @@ async function run(bits, seed, list){
         h.writeReg32(/** @type {'eax'} */ (name), value);
     }
     const known = /** @type {any} */ (h.cork()).knownCode;
-    list && known.begin(list);
+    for (let n = 0; n < list.length && known.begin(list[n]); n++);
     const turn = ()=>new Promise(go=>{
         setTimeout(go, 5);
     });
@@ -92,7 +92,16 @@ async function run(bits, seed, list){
     assert.ok(h.halted() && h.fault() === null, 'ended');
     const { interpreted, rounds } = h.corkDiagnostics();
     const left = { eax: h.readReg32('eax') >>> 0, data: [...h.readPhysical(DATA, 4 * MANY)] };
-    const kept = known.kept(), figures = known.figures();
+    /** @type {Uint8Array[]} */
+    const kept = [];
+    // A full bottle takes none at first: what was not taken is sent again once more came.
+    known.kept(()=>false);
+    known.kept((/** @type {Uint8Array} */ body, /** @type {number} */ n)=>{
+        assert.ok(n === kept.length && body.length <= 65536, `piece ${n}, ${body.length} bytes`);
+        return kept.push(body.slice()) > 0;
+    });
+    known.kept(()=>assert.fail('all of it was taken'));
+    const figures = known.figures();
     await h.cork().flush();
     h.release();
     memory.close();
@@ -103,8 +112,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`what the last run translated is translated before it is asked for, ${bits} bits`,
         async()=>{
-            const first = await run(bits, 1, null);
-            assert.ok(first.kept !== null && first.figures.met > 20, JSON.stringify(first.figures));
+            const first = await run(bits, 1, []);
+            assert.ok(first.kept.length > 0 && first.figures.met > 20,
+                JSON.stringify(first.figures));
             const second = await run(bits, 1, first.kept);
             assert.deepEqual(second.left, first.left);
             assert.equal(second.figures.listed, first.figures.met);
@@ -115,7 +125,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.ok(second.interpreted * 2 < first.interpreted,
                 `${second.interpreted} interpreted for ${first.interpreted}`);
             // The same program's again, and another's at the same addresses.
-            const other = await run(bits, 2, null), misled = await run(bits, 2, first.kept);
+            const other = await run(bits, 2, []), misled = await run(bits, 2, first.kept);
             assert.deepEqual(misled.left, other.left);
             assert.ok(misled.figures.asked < second.figures.asked / 4,
                 JSON.stringify(misled.figures));
@@ -123,15 +133,37 @@ for (const bits of /** @type {const} */ ([32, 64]))
 }
 
 test('what is no list is none', async()=>{
-    const first = await run(32, 1, null);
-    const body = /** @type {Uint8Array} */ (first.kept);
+    const first = await run(32, 1, []);
+    const [body] = first.kept;
     const next = random(7);
     const noise = Uint8Array.from({ length: 4000 }, ()=>Math.floor(next() * 256));
     const half = body.subarray(0, body.length / 2 | 0);
     for (const list of [new Uint8Array(0), body.subarray(0, 3), half, noise,
         Uint8Array.from([...body.subarray(0, 8), ...noise])])
     {
-        const { left } = await run(32, 1, list);
+        const { left } = await run(32, 1, [list]);
         assert.deepEqual(left, first.left);
     }
+});
+
+test('a list longer than a piece is kept in several, each good without the others', async()=>{
+    const first = await run(32, 1, []);
+    const [format] = new Uint32Array(first.kept[0].buffer);
+    // Regions this program never comes to, of one block and one span.
+    const piece = (/** @type {number} */ from, /** @type {number} */ rows,
+        /** @type {number} */ followed)=>new Uint8Array(Uint32Array.from([format, rows, followed,
+        ...Array.from({ length: rows }, (_, k)=>[from + 16 * k, 1 << 8 | 1 << 20, 0,
+            from + 16 * k, from + 16 * k, from + 16 * k + 4]).flat()]).buffer);
+    const long = [piece(0x100000, 2000, 1), piece(0x200000, 2000, 1), piece(0x300000, 2000, 0)];
+    const second = await run(32, 1, [...long.slice(0, 2), ...long.slice(1)]);
+    assert.deepEqual(second.left, first.left);
+    assert.equal(second.figures.listed, 6000, 'a row met twice is one');
+    assert.ok(second.kept.length >= 3, `${second.kept.length} pieces`);
+    const rows = second.kept.map(body=>new Uint32Array(body.buffer));
+    assert.equal(rows.reduce((all, words)=>all + words[1], 0), 6000 + second.figures.met);
+    assert.deepEqual(rows.map(words=>words[2]), rows.map((_, n)=>(n < rows.length - 1 ? 1 : 0)));
+    // The third alone is a list as well.
+    const third = await run(32, 1, second.kept.slice(-1));
+    assert.equal(third.figures.listed, rows.at(-1)?.[1]);
+    assert.deepEqual(third.left, first.left);
 });

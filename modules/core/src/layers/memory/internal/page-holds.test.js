@@ -537,3 +537,23 @@ test('a lend held and opened once read makes no record of its own', async()=>{
     assert.notEqual(first, second);
     assert.deepEqual([first.address, second.address, second.lend], [0x100000, 0x200000, -1]);
 });
+
+test('a hold read and opened before the next is asked for has its record used again', async()=>{
+    // As a program that lends one range at a time: each is the last made when it opens.
+    let read = 0, lend = 0, page = 0;
+    const holds = createPageHolds({ close: ()=>true, open: ()=>{}, lost: assert.fail });
+    /** @type {import('./page-holds.js').PageReader} */
+    const reader = { reads: ()=>-1, kindOf: ()=>'x', claim: ()=>true, closed: ()=>false,
+        readsInPlace: one=>one >= read };
+    const bytes = await bytesPerCall(()=>{
+        page = (page + 1) % 512;
+        const hold = /** @type {import('./page-holds.js').Hold} */ (
+            holds.hold(0x400000 + page * 4096, 4096, reader));
+        hold.lend = lend++ & 0xffff;
+        read = 0x10000;
+        reader.look?.();
+        read = 0;
+    });
+    assert.equal(holds.figures().holds, 0);
+    assert.ok(bytes < 24, `${bytes} bytes a hold`);
+});

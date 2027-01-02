@@ -897,10 +897,10 @@ export function createGraphicsModule(){
                  *
                  * @param {number} address @param {number} length
                  */
-                placedRun: (address, length)=>memory.pinnedRun(address, length),
+                placedRun: (address, length)=>memory.pinnedRun(address, length, 'rings'),
                 /** The ring's end, before its memory goes back.
                  * @param {number} address @param {number} length */
-                unpinRun: (address, length)=>memory.unpinRun(address, length),
+                unpinRun: (address, length)=>memory.unpinRun(address, length, 'rings'),
                 /** Pages held to count who touches them (`lock-touches.js`), as `holdPages`. */
                 watchPages: (/** @type {number} */ address, /** @type {number} */ length,
                     /** @type {any} */ reader)=>memory.holdPages(address, length, reader, true),

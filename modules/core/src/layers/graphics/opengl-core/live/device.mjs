@@ -973,8 +973,6 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     }
     /** @type {any} */
     let pixelLayout;
-    /** @type {any} */
-    let pixelCopy;
     /** @param {any} w @param {number} i @param {any} source */
     function snapshotPixels(w, i, source){
         end('pixels read');
@@ -989,11 +987,11 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const size = w[i+5]*4;
         const table = gpu.createBuffer({ size, usage: 136 });
         queue.writeBuffer(table, 0, w.buffer, w[i+4], size);
-        const group = gpu.createBindGroup({ layout: pixelLayout, entries: [
+        writtenHere = gpu.createBindGroup({ layout: pixelLayout, entries: [
             { binding: 0, resource: image.createView() },
             { binding: 1, resource: { buffer: table } },
         ] });
-        pixelCopy = { image, table, group };
+        retired.push(image, table);
     }
     /** The layout of what a pipeline reads: its uniforms and its textures.
      * @param {any} linked @param {number} visibility */
@@ -1060,20 +1058,14 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 alpha: component(s[P+15] >>> 8*k & lone, ops >>> 3) } : undefined;
             return into;
         });
-        const bindGroupLayouts = [group];
-        const written = linked.written.length ? storeLayout(linked.written, 2) : null;
-        written && bindGroupLayouts.push(written);
-        const copyPixels = !!(s[P+7] & 1024);
-        if (copyPixels)
-        {
-            pixelLayout ??= gpu.createBindGroupLayout({ entries: [
+        // What a copy of pixels reads is a second group too (`snapshotPixels`).
+        const written = linked.written.length ? storeLayout(linked.written, 2)
+            : s[P+7] & 1024 ? pixelLayout ??= gpu.createBindGroupLayout({ entries: [
                 { binding: 0, visibility: 2, texture: {} },
-                { binding: 1, visibility: 2, buffer: { type: 'read-only-storage' } },
-            ] });
-            bindGroupLayouts.push(pixelLayout);
-        }
+                { binding: 1, visibility: 2, buffer: { type: 'read-only-storage' } }] }) : null;
         const handle = gpu.createRenderPipeline({
-            layout: gpu.createPipelineLayout({ bindGroupLayouts }),
+            layout: gpu.createPipelineLayout({
+                bindGroupLayouts: written ? [group, written] : [group] }),
             vertex: { module, buffers, entryPoint: 'vertexMain' },
             fragment: { module, targets, entryPoint: 'fragmentMain' },
             primitive: {
@@ -1087,8 +1079,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 stencilReadMask: s[P+10], stencilWriteMask: s[P+11] } : undefined,
         });
         wasm.layout(plan, id, buffers.length, linked.bytes);
-        pipelines.set(id, { group, handle, slot, points, copyPixels, streams: buffers.length,
-            constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes, written });
+        pipelines.set(id, { group, handle, slot, points, streams: buffers.length,
+            constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes, written,
+            through: s[P+7] & 8192 });
         return slot;
     }
 
@@ -1454,10 +1447,11 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** The layout of a group of what a stage writes. @param {number[]} words
      * @param {number} visibility */
     const storeLayout = (words, visibility)=>gpu.createBindGroupLayout({
-        entries: words.map(word=>({ binding: word & 255, visibility, ...word >> 8 & 127
-            ? { storageTexture: { ...shownAs(word),
-                access: ['read-only', 'write-only', 'read-write'][word >> 20 & 3] } }
-            : { buffer: { type: word >> 20 & 3 ? 'storage' : 'read-only-storage' } } })) });
+        entries: words.map(word=>({ binding: word & 255, visibility: word >>> 24 || visibility,
+            ...word >> 8 & 127
+                ? { storageTexture: { ...shownAs(word),
+                    access: ['read-only', 'write-only', 'read-write'][word >> 20 & 3] } }
+                : { buffer: { type: word >> 20 & 3 ? 'storage' : 'read-only-storage' } } })) });
     /** An image a shader may write, for no key a texel nothing keeps. @param {number} word
      * @param {number} key @param {number} mip @param {number} layers */
     function writableImage(word, key, mip, layers){
@@ -1548,6 +1542,10 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     function transferBytes(id, to, length, sourceId, from){
         const dst = storeOf(id);
         const src = sourceId ? storeOf(sourceId) : null;
+        if (!src && !((from | to | length) & 3))
+        {
+            return queue.writeBuffer(dst, to, new Uint8Array(run.memory.buffer), from, length);
+        }
         if (src && src !== dst && !((from | to | length) & 3))
         {
             const copyHere = gpu.createCommandEncoder();
@@ -1902,11 +1900,13 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 33:
                     offsets[0] = w[i+2];
                     pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
-                    if (last.copyPixels)
+                    last.written && pass.setBindGroup(1, writtenHere);
+                    // What a geometry shader made (`glsl_geometry.rs` Between).
+                    if (last.through)
                     {
-                        pass.setBindGroup(1, pixelCopy.group);
-                        retired.push(pixelCopy.image, pixelCopy.table);
-                        pixelCopy = null;
+                        pass.setIndexBuffer(storeOf(8198), 'uint32');
+                        pass.drawIndexedIndirect(storeOf(8197), 0);
+                        break;
                     }
                     if (last.points)
                     {

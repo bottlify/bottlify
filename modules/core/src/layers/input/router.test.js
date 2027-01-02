@@ -32,7 +32,7 @@ const WM_XBUTTONDOWN = 0x020b;
  *           window?: () => number,
  *           exclusive?: (device: 'keyboard' | 'mouse') => boolean,
  *           origin?: (width: number, height: number)
- *               => { x: number, y: number } | null }} [options]
+ *               => { left: number, top: number } | null }} [options]
  */
 function harness({ bounds = null, window = ()=>HWND, exclusive, origin } = {}){
     /** @type {any[]} */
@@ -885,7 +885,7 @@ test('a viewport showing one window\'s picture points into that window, wherever
     // the screen's own pixels, a pointer reached only the client's upper left
     // and the buttons along its bottom could not be clicked.
     const h = harness({ origin: (width, height)=>(width === 800 && height === 600
-        ? { x: 114, y: 104 } : null) });
+        ? { left: 114, top: 104 } : null) });
     h.router.confineTo(()=>({ width: 800, height: 600 }));
     h.send({ kind: 'pointerMove', x: 692, y: 508 });
     assert.deepEqual(h.router.cursor(), { x: 806, y: 612 });
