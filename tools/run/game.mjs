@@ -2128,10 +2128,11 @@ function describe(result, context, calls, symbols){
                 + ` ${under.submits} submits of their own, ${under.waits} waits for the GPU;`
                 + ` staging buffers at most ${mb(gpuHeld.holders?.staging?.peakBytes ?? NaN)} MB`
                 : '      texture uploads under way: not measured');
-            // Copies through a view mean the run's memory was not opted into one buffer.
+            // Each through a view leaves it for the collector.
             const copies = gpuHeld.copies;
-            say(copies ? `      copies past 64 bytes: ${copies.within} within one buffer,`
-                + ` ${copies.viewed} through a view` : '      copies: not measured');
+            say(copies ? `      copies past 64 bytes: ${copies.within} within the run's memory,`
+                + ` ${copies.worded} by words, ${copies.viewed} through a view, ${copies.long}`
+                + ` of them longer than 32 KB, ${copies.longKb} KB` : '      copies: not measured');
         }
         // How often a present waited for the device, and how far behind the
         // device ever was: a run on a slow adapter goes at the device's pace.
