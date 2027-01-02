@@ -40,6 +40,8 @@ test('a 64-bit integer by value: two dwords to a 32-bit callee, one slot to a 64
     assert.deepEqual(pointerWidth(8).quadword(-2), [0xffff_ffff_ffff_fffen]);
     assert.deepEqual([answered(0x80004005), answered(0x1_4000_0000)],
         [0x80004005 | 0, 0x1_4000_0000]);
+    assert.deepEqual([answered(0x1_4000_0000n), answered(0xffff_ffff_ffff_fffen), answered(0n)],
+        [0x1_4000_0000, -2, 0], 'a LONG_PTR');
     assert.deepEqual(pointerWidth(4).pair(-1, 7), [-1, 7], 'a POINTL is two stack dwords');
     assert.deepEqual(pointerWidth(8).pair(-1, -7), [0xffff_fff9_ffff_ffffn], 'and one slot');
 });

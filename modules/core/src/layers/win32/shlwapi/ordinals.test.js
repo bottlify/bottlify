@@ -648,7 +648,7 @@ testAtWidths('SHCreateWorkerWindow registers WorkerA with a pointer of extra byt
         const longs = [];
         const setLong = (/** @type {string} */ name)=>(/** @type {number[]} */ [, index, value])=>{
             longs.push([name, index, value]);
-            return 0;
+            return pointerSize === 8 ? 0n : 0;
         };
         const m = machine({
             'KERNEL32.dll': { GetModuleHandleA: ([name])=>(m.read(name) === 'user32.dll'
