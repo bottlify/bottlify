@@ -833,8 +833,10 @@ export function laterEntryPoints(h){
             const count = readTyped('i', counts, n);
             for (let k = 0; k < n; k++)
             {
-                context.numberedDraw(k, ()=>context.glDrawArrays(mode >>> 0, first[k], count[k]));
+                context.drawNumber(k);
+                context.glDrawArrays(mode >>> 0, first[k], count[k]);
             }
+            context.drawNumber(0);
         }),
         glMultiDrawElements: ([mode, counts, type, indices, primcount])=>call(context=>{
             const n = Math.max(0, primcount | 0);
@@ -842,9 +844,10 @@ export function laterEntryPoints(h){
             const pointers = addressList(indices, n);
             for (let k = 0; k < n; k++)
             {
-                context.numberedDraw(k, ()=>context.glDrawElements(mode >>> 0, count[k],
-                    type >>> 0, pointers[k]));
+                context.drawNumber(k);
+                context.glDrawElements(mode >>> 0, count[k], type >>> 0, pointers[k]);
             }
+            context.drawNumber(0);
         }),
 
         // --- instances and base vertices ---
