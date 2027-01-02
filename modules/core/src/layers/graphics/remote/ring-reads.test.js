@@ -172,7 +172,8 @@ test('a run in pieces is compared with the ring, told apart where a draw went wi
         assert.equal(check.next, -1);
         // Sent without its bytes: what is played is the ring's own.
         check.lies(place, 24);
-        const placed = new BytePieces(new Uint8Array(0), Uint32Array.of(0, 24), new Uint8Array(1), 1);
+        const placed = new BytePieces(new Uint8Array(0), Uint32Array.of(0, 24),
+            new Uint8Array(1), 1);
         placed.base = -1;
         assert.equal(check.meets({ m: 'commands', a: [placed, null] }), null);
         assert.equal(placed.base, place);

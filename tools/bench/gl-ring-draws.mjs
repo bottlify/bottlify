@@ -61,8 +61,8 @@
  * buffer objects, a draw reading its model's, as a level's models each have their own.
  * --doubted plays every call of the ring on the engine's side too, as a run is whose routines
  * could not rule an error out; without it the calls of `PASSED` are the worker's alone.
- * --ring copy|place has the ring as a game's that is pinned, two megabytes written round and read by
- * the tape: its runs sent as copies, or played by the worker where they lie.
+ * --ring copy|place has the ring as a game's that is pinned, two megabytes written round and read
+ * by the tape: its runs sent as copies, or played by the worker where they lie.
  * --fresh makes that many of the draws' textures anew each frame (deleted, named and
  * specified again), as a level streamed in or a texture of a video is. Each run prints its
  * bind groups: made, held and let go of, and the pipelines its draws had made.
@@ -193,14 +193,14 @@ function pinnedRing({ ram, run: { memory } }, ringAt){
     const head = at + RING_BYTES;
     const words = new Int32Array(memory.buffer, head, 8);
     words[1] = RING_BYTES;
-    const marks = head + 16;
-    const tape = openTape({ memory, at, bytes: RING_BYTES, slack: RING_SLACK, head, marks,
-        limit: head + 4 });
+    const readAt = head + 16;
+    const tape = openTape({ memory, at, bytes: RING_BYTES, slack: RING_SLACK, head,
+        marks: readAt, limit: head + 4 });
     if (tape === null)
     {
         throw new Error('no crate over the run\'s memory');
     }
-    const hand = ringWay === 'place' ? createRingHand(memory, tape, at, marks) : null;
+    const hand = ringWay === 'place' ? createRingHand(memory, tape, at, readAt) : null;
     let from = 0;
     let end = 0;
     const goOn = (/** @type {number} */ to)=>{
@@ -214,12 +214,15 @@ function pinnedRing({ ram, run: { memory } }, ringAt){
             {
                 throw new Error(`a run of ${most} bytes: more than the slack`);
             }
-            while (from + most > words[1] || from > RING_BYTES - RING_SLACK)
+            for (;;)
             {
+                if (from + most <= words[1] && from <= RING_BYTES - RING_SLACK)
+                {
+                    return from;
+                }
                 played();
                 goOn(from);
             }
-            return from;
         },
         /** @param {number} to */
         wrote(to){
@@ -361,7 +364,7 @@ async function run(profiler = null, capture = null){
             const given = { ...services, texelCache: null,
                 writeBack: services.guest.setBytes, borrower: shared.borrower };
             const played = PLAY ? PLAY.opengl({ ...given, run: shared.run, gpuDevice: gpu.device,
-                glRing: null, holds: cache.api.hold,
+                holds: cache.api.hold,
                 divergence: (/** @type {string} */ detail)=>{
                     throw new Error(detail);
                 } }) : playedOpengl(factory, given);

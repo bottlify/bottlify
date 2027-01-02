@@ -7,6 +7,7 @@
 /** GL wire adapter. The remote worker consumes a transport stream. The direct
  * worker installs local query and memory hooks on the same Rust context. */
 import { createIndexCopies } from '../../opengl/index-copies.js';
+import { liesIn } from '../../../../system/buffer-now.js';
 import { utf8 } from '../../../../system/text.js';
 import { putBytes } from '../../../../system/byte-source.js';
 import { storeReads } from '../../opengl/context-arrays.js';
@@ -450,13 +451,38 @@ export function createRustRoot(given, module, createDevice, local){
         let playMs = 0;
         /** The whole address of a map just made, 0 for none. @param {number} offset */
         const mappedAt = offset=>offset && farther(words[FAR], offset);
+        /** Two buffers asked of last that were not the memory's own: one of it, and one not.
+         * @type {ArrayBufferLike | undefined} */
+        let older;
+        /** @type {ArrayBufferLike | undefined} */
+        let another;
         /**
-         * Whether it lies in our memory. Growing that replaces its buffer, and the ring opened by
-         * the worker still names the same.
+         * Whether it lies in our memory, whose buffer is another object each time that grew: a
+         * ring's view made before names the same bytes still.
          * @param {any} bytes
          */
-        const ours = bytes=>bytes.buffer === memory.buffer
-            || (bytes.buffer !== undefined && bytes.buffer === given.glRing);
+        const ours = bytes=>{
+            const { buffer } = bytes;
+            if (buffer === memory.buffer || (buffer !== undefined && buffer === older))
+            {
+                return true;
+            }
+            if (buffer === another)
+            {
+                return false;
+            }
+            // cold: as a buffer is met
+            const its = liesIn(bytes, memory);
+            if (its)
+            {
+                older = buffer;
+            }
+            else
+            {
+                another = buffer;
+            }
+            return its;
+        };
         /** @param {number} length @param {number} mode */
         const execute = (length, mode, address = at, pagedAt = -1)=>{
             if (failure)

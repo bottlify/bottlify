@@ -1414,7 +1414,8 @@ async function play(engine, steps, shared, mode, turn, how){
 
 /** `play`'s own, the rings read as it said.
  * @param {any} engine @param {Step[]} steps @param {boolean} shared @param {Mode} mode
- * @param {((at: number) => number) | null} [turn] @param {{ held?: boolean, stands?: boolean }} [how]
+ * @param {((at: number) => number) | null} [turn]
+ * @param {{ held?: boolean, stands?: boolean }} [how]
  */
 async function playBoth(engine, steps, shared, mode, turn = null,
     { held = false, stands = true } = {})

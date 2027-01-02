@@ -218,14 +218,14 @@ export function createRingCheck(run){
          * @param {any} call  a `commands` of the reader's @returns {string | null}
          */
         meets(call){
-            const run = call.a[0];
-            if (run === null)
+            const given = call.a[0];
+            if (given === null)
             {
                 call.a = check.played(call.a[1]);
                 return null;
             }
-            return run instanceof BytePieces ? check.pieces(run)
-                : check.run(run, call.a[2] ?? 0, call.a[3] ?? run.byteLength);
+            return given instanceof BytePieces ? check.pieces(given)
+                : check.run(given, call.a[2] ?? 0, call.a[3] ?? given.byteLength);
         },
         /**
          * The next run in pieces: read where it lies where they came without their bytes
@@ -237,8 +237,6 @@ export function createRingCheck(run){
         pieces(pieces){
             if (pieces.base < 0)
             {
-                // The memory as it is now: the core tells its own by the buffer.
-                view = view.buffer === memory.buffer ? view : new Uint8Array(memory.buffer);
                 pieces.records = view;
                 pieces.base = check.next;
                 check.next = -1;
