@@ -40,6 +40,7 @@ function made(below){
     const reads = createReader({ ref: named, service: ()=>null, run: 'commands' });
     const none = new NumberList();
     let played = 0;
+    const fails = { here: false, there: false };
     /** @type {string[]} */
     const others = [];
     /** @type {string[]} */
@@ -66,19 +67,28 @@ function made(below){
             const batch = writer.give();
             hand.sent(carrier, null);
             sent.push(()=>reads.read(batch.buffer, call=>{
-                const { batch: bytes, runAt } = call;
                 assert.equal(call.op, OP.RUN);
-                runs.begins(call);
-                const [within, list, from, to] = /** @type {any[]} */ (call.a);
-                played++;
-                assert.deepEqual([call.t, call.m, call.op, list ?? []], [7, 'commands', OP.CALL, names]);
-                Buffer.compare(within.slice(from, to), copy) === 0 || others.push(`run ${played}`);
-                runs.ends(/** @type {DataView} */ (bytes), runAt);
+                runs.play(call, ()=>{
+                    const [within, list, from, to] = /** @type {any[]} */ (call.a);
+                    played++;
+                    assert.deepEqual([call.t, call.m, call.op, list ?? []],
+                        [7, 'commands', OP.CALL, names]);
+                    Buffer.compare(within.slice(from, to), copy) === 0
+                        || others.push(`run ${played}`);
+                    if (fails.there)
+                    {
+                        throw new Error('the worker\'s');
+                    }
+                });
             }, batch.length));
+            if (fails.here)
+            {
+                throw new Error('this side\'s');
+            }
             return 1;
         } });
     let number = 0;
-    return { words, at, sent, runs, played: ()=>played, others, refused, carrier, reader,
+    return { words, at, sent, runs, played: ()=>played, fails, others, refused, carrier, reader,
         /** A record as a routine writes it, where the limit leaves room: else the host's call. */
         write(length = 8 + 4 * below(100)){
             const head = words[at(BLOCK + SHADOW.COMMAND_HEAD)];
@@ -162,4 +172,29 @@ test('the ring\'s memory is given back once the worker is done with it, or has e
         assert.equal(one.sent.length > 0, ends);
         assert.deepEqual(one.others, []);
     }
+});
+
+test('a run that fails on either side is read through once, and the ring goes on', ()=>{
+    const below = numbers(11);
+    const one = made(below);
+    for (let step = 0; step < 4000; step++)
+    {
+        one.write();
+        one.fails.here = below(5) === 0;
+        try
+        {
+            one.reader.take();
+        }
+        catch (e){
+            assert.match(String(e), /this side's/);
+        }
+        one.fails.there = below(5) === 0;
+        while (one.sent.length > 2)
+        {
+            const play = /** @type {() => void} */ (one.sent.shift());
+            one.fails.there ? assert.throws(play, /the worker's/) : play();
+        }
+    }
+    assert.deepEqual([one.others, one.refused], [[], []]);
+    assert.ok(one.played() > 2500 && one.runs.figures.placed > 20 * BYTES, `${one.played()} runs`);
 });

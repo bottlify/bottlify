@@ -280,10 +280,7 @@ export function playedAtOnce(played, { lent, calls, run }){
         played.read(buffer, call=>{
             if (call.op === OP.RUN)
             {
-                const { batch, runAt } = call;
-                ring.begins(call);
-                played.play(call);
-                ring.ends(/** @type {DataView} */ (batch), runAt);
+                ring.play(call, played.play);
                 return;
             }
             answer = played.play(call);

@@ -1849,11 +1849,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, gre
         }
         if (call.op === OP.RUN)
         {
-            const { batch: bytes, runAt } = call;
-            ring.begins(call);
             doing.name = call.m;
-            played.play(call);
-            ring.ends(bytes, runAt);
+            ring.play(call, played.play);
             did(doing.name);
             return !failed;
         }

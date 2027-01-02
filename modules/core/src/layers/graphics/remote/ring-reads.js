@@ -230,8 +230,26 @@ export function createRingRuns(memoryOf){
     const figures = { placed: 0 };
     const { memory } = /** @type {{ memory: WebAssembly.Memory }} */ (memoryOf ?? {});
     let view = new Uint8Array(0);
-    return {
+    const runs = {
         figures,
+        /**
+         * Plays one, and reads it through whatever became of it: the ring goes on after a run that
+         * failed.
+         *
+         * @param {any} call  a run's record @param {(call: any) => any} play
+         */
+        play(call, play){
+            const { batch, runAt } = call;
+            runs.begins(call);
+            try
+            {
+                play(call);
+            }
+            finally
+            {
+                runs.ends(batch, runAt);
+            }
+        },
         /** The call a run's record was read as is given what it plays. @param {any} call */
         begins(call){
             const { a: args, batch, runAt } = call;
@@ -262,4 +280,5 @@ export function createRingRuns(memoryOf){
                 batch.getUint32(at + RUN_WORD.TO * 4, true));
         },
     };
+    return runs;
 }
