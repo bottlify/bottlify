@@ -16,6 +16,7 @@
 
 import { HANDLE_CHANGE } from './handles.js';
 import { createContention } from './contention.js';
+/** @import { Sleeper } from './wait-rows.js' */
 import { NOBODY, Waiters, createWaitRows } from './wait-rows.js';
 
 export { NOBODY };
@@ -452,7 +453,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
     /** @param {any} object @param {number} delta */
     const change = (object, delta)=>{
         object.handleRefs = (object.handleRefs ?? 0) + delta;
-        if (object.handleRefs === 0 && object.waiters.place === 0)
+        if (object.handleRefs === 0 && !object.waiters.any && !(object.watchers?.length > 0))
         {
             words?.forget?.(object);
             settle(object);
@@ -945,6 +946,14 @@ export function createSyncObjects({ scheduler, remote = null, words = null, run,
             return rows.again(thread, hand);
         },
 
+        /** What the queues' lock goes by, for the words' rows (`pinWords`) and who sleeps by
+         * himself. */
+        queues: ()=>rows.woken(),
+        /** A row by which an executor puts `thread` to sleep itself (`sleeps.rs`).
+         * @param {any} thread @param {() => void} ring  wakes it there, handed what it waits for */
+        sleeper: (thread, ring)=>rows.sleeper(thread, ring),
+        /** @param {Sleeper} sleeper */
+        unsleeper: sleeper=>rows.unsleeper(sleeper),
         /** What other executors posted done: as `posts.js` has its taker answer.
          * @param {number} ring @param {number} tables  by word */
         takePosts: (ring, tables)=>rows.posted(ring, tables, hand, watched),

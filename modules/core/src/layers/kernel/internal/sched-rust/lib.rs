@@ -19,8 +19,10 @@
 use core::ptr::{read, write};
 
 mod among;
+mod lock;
 mod owned;
 mod posts;
+mod sleeps;
 mod waits;
 
 #[panic_handler]

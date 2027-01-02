@@ -102,11 +102,12 @@ function play(seed, late){
     const table = createSyncWords(memory, id=>made.threads.find((/** @type {any} */ one)=>
         one.id === id) ?? null, undefined, ()=>posts);
     // As the kernel's `placeWords` has them.
-    const { tables, at: pinnedAt } = pinWords(testRun, table, (ram.at + HANDLES) / 4, [
+    const handles = { at: (ram.at + HANDLES) / 4, count: 0 };
+    const { tables, at: pinnedAt } = pinWords(testRun, table, handles, [
         { from: EVENTS, at: (ram.at + EVENTS) / 4, count: (SEMAPHORES - EVENTS) / 4 + SLOTS * 2,
             kinds: [[SyncKind.EVENT, SLOTS], [SyncKind.SEMAPHORE, SLOTS]] },
         { from: MUTEXES, at: (ram.at + MUTEXES) / 4, count: SLOTS,
-            kinds: [[SyncKind.MUTEX, SLOTS]] }]);
+            kinds: [[SyncKind.MUTEX, SLOTS]] }], placeWords(testRun, 16, 'lock').at / 4);
     table.attach(SyncKind.EVENT, EVENTS, SLOTS);
     table.attach(SyncKind.MUTEX, MUTEXES, SLOTS);
     table.attach(SyncKind.SEMAPHORE, SEMAPHORES, SLOTS);

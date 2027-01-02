@@ -502,13 +502,13 @@ export function createKernelModule(){
                 }
                 // A place is counted from the RAM's start, and the Rust from the run's.
                 const wordAt = (/** @type {number} */ at)=>(memory.ramStart() + at) / 4;
-                const placed = pinWords(run, words, wordAt(pins[0]), [
+                const placed = pinWords(run, words, { at: wordAt(pins[0]), count: handles.count }, [
                     { from: events.at, at: wordAt(pins[1]),
                         count: events.count + semaphores.count * 2,
                         kinds: [[SyncKind.EVENT, events.count],
                             [SyncKind.SEMAPHORE, semaphores.count]] },
                     { from: mutexes.at, at: wordAt(pins[2]), count: mutexes.count,
-                        kinds: [[SyncKind.MUTEX, mutexes.count]] }]);
+                        kinds: [[SyncKind.MUTEX, mutexes.count]] }], state.sync.queues());
                 // cold: once a process.
                 posts?.takenBy((/** @type {number} */ ring)=>
                     state.sync.takePosts(ring, placed.tables));

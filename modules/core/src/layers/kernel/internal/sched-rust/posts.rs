@@ -5,8 +5,8 @@
 //! An object is found by its handle's word and, where somebody waits for it, by the place the
 //! table beside the objects' words names.
 
-use super::get;
-use super::waits::released;
+use super::waits::release_all;
+use super::{get, lock};
 use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
 /// The ring, by word, as `posts.js` has it.
@@ -88,8 +88,10 @@ pub unsafe extern "C" fn posts_take(ring: u32, tables: u32, woken: u32) -> u32 {
             }
             let place = get(get(tables + PLACES) + index);
             if place != 0 {
+                lock::take(woken);
                 super::count(place + MOVED);
-                released(woken, place);
+                release_all(woken, place);
+                lock::give(woken);
             }
         }
         // Into the count before it is off what is posted: who reads one and then the other misses

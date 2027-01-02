@@ -79,12 +79,18 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     due_back: (of: number, at: number, count: number) => void }} OfDeadlines
  */
 /**
- * @typedef {{ wait_begin: (thread: number, count: number, all: number) => void,
- *     wait_over: (thread: number) => void,
+ * @typedef {{ wait_begin: (woken: number, thread: number, count: number,
+ *         all: number) => void,
+ *     wait_over: (woken: number, thread: number) => void,
+ *     place_free: (woken: number, object: number, named: number) => number,
  *     wait_again: (woken: number, thread: number) => number,
  *     released: (woken: number, object: number) => number,
  *     woken_next: (woken: number) => number,
  *     posts_take: (ring: number, tables: number, woken: number) => number }} OfWaits
+ */
+/**
+ * @typedef {{ sleep_on: (woken: number, tables: number, sleeper: number, handle: number) => number,
+ *     sleep_over: (woken: number, sleeper: number) => number }} OfSleeps
  */
 /**
  * @typedef {{ word_take: (row: number, index: number) => number,
@@ -101,7 +107,7 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     took_turns: (place: number, turns: number, wall: number) => void }} OfExecutors
  */
 /**
- * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfWords & OfExecutors & { join: OfPlace,
+ * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfSleeps & OfWords & OfExecutors & { join: OfPlace,
  *     to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
  *     pick: (head: number, at: number) => number,
