@@ -91,6 +91,18 @@
 - A cube of whole numbers, and a cube of depths compared at a level the shader names
   (`textureLod`, `textureGrad`, a bias), are read at their largest level, which the journal says
   where there are smaller ones.
+- Direct3D 3 to 9 keep these render states and no draw reads them, which is said once when a program
+  sets one to what would be seen: `D3DRS_WRAP0` to `WRAP15` (coordinates go the straight way between
+  two vertices), `LASTPIXEL`, `MULTISAMPLEMASK`, `ANTIALIASEDLINEENABLE`, and of the older versions
+  the line and stipple patterns, `ROP2` and `PLANEMASK`. The list, with the states that are no
+  matter, is `scripts/d3d9-unread-states.mjs`. `D3DTOP_PREMODULATE` and patches (`DrawRectPatch`) are
+  not promised by a device's capabilities. An element of a vertex declaration of `UDEC3` or `DEC3N`
+  is not drawn by the fixed stages.
+- Two Direct3D devices of one DirectDraw surface each draw into a picture of their own: the program
+  reads what the first of them drew.
+- A program that locks a part of a vertex buffer and writes outside it has what it wrote there drawn
+  only once that part is locked too. Windows shows it at once where the buffer is in the default or
+  the system pool.
 - OpenGL texturing departs from 2.1 where WebGPU or the fixed pipeline here has no way to follow,
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the

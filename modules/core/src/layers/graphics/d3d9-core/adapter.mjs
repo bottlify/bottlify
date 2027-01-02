@@ -251,7 +251,7 @@ export function createProbeSync(device, compiledModule, width, height,
     // four packed boolean registers. Only the active prefixes are uploaded.
     const vertexFloats = core.configure_vertex_processing(options.vertexProcessing ?? 0);
     const vsBytes = (256 + 2 + 20 + 6 + 2 * 4) * 16, highBytes = (vertexFloats - 256) * 16;
-    const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 32*28)*4;
+    const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 4 + 256*16 + 32*28)*4;
     const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0,
         visibility: ShaderStage.VERTEX | ShaderStage.FRAGMENT,
         buffer: { hasDynamicOffset: true, minBindingSize: fixedBytes } }] });
@@ -788,6 +788,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 || item.writeMask !== stencilWriteMask || item.slope !== slope
                 || item.bias !== bias || item.clamp !== clamp || item.separate !== separate
                 || item.tested !== tested || item.shape !== state[at + 112]
+                || item.blend !== state[at + 113]
                 || item.ccw !== ccw || item.masks !== masks
                 || item.operation !== operation || item.layout !== sampled?.layout)
             {
@@ -830,27 +831,21 @@ export function createProbeSync(device, compiledModule, width, height,
         bias, clamp, separate, ccw, masks, tested)
     {
         const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
-        const screen = (key & 16) !== 0;
-        const plain = (key & 0x1000000) !== 0;
         const factors = blendPart(key >> 16, operation);
         const alpha = separate ? blendPart(separate, separate >> 8 & 15) : factors;
         /** @type {any} */
         const signature = !vs && (state[at + 109] & 0xffff4fbe);
-        const normal = signature & 16;
-        const specular = signature & 128;
         const which = sampled?.fixed;
         const mixed = !vs && !!ps;
-        const fixedStage = !vs && !!which;
-        const point = !vs && Boolean((key >>> 26 & 3));
-        const attributes = variantInfo?.attrs[0] ?? attributesOf(new Uint32Array(
-            core.memory.buffer, core.fvf_attributes(key, state[at + 109], Number(!!vs),
-                Number(fixedStage || mixed || point)), 26)).attrs[0];
-        const baseEntry = vs ? 'vs_main' : normal ? plain ? 'plainNormal' : 'modelNormal'
-            : plain ? screen ? 'screenPlain' : 'plain' : screen ? 'screen' : 'model';
+        // Blended vertices are the whole stage's: it has the FVF, the normal and the weights.
+        const blend = vs ? 0 : state[at + 113];
         const many = !!which && state[at + 110] > 2;
-        const entryPoint = mixed ? 'fixedForPixel' : many && !vs ? 'texturedMany'
-            : fixedStage || point ? 'textured'
-                : specular ? baseEntry + 'Spec' : baseEntry;
+        const through = vs ? 0 : mixed ? 3 : many ? 2 : +!!(which || blend || key >>> 26 & 3);
+        const attributes = variantInfo?.attrs[0] ?? attributesOf(new Uint32Array(
+            core.memory.buffer, core.fvf_attributes(key, state[at + 109], Number(!!vs), through,
+                blend), 30)).attrs[0];
+        const entryPoint = vs ? 'vs_main' : textMade(
+            core.vertex_entry(key, state[at + 109], through));
         const buffers = [{ arrayStride: stride, stepMode: (key >>> 26 & 3) ? 'instance' : 'vertex',
             attributes }];
         if (variantInfo)
@@ -874,7 +869,7 @@ export function createProbeSync(device, compiledModule, width, height,
                 attributes: attrs.filter((/** @type {any} */ a)=>a.offset >= stride)
                     .map((/** @type {any} */ a)=>({ ...a, offset: a.offset - stride })) });
         }
-        if (fixedStage || mixed || point)
+        if (through)
         {
             // Alias unused inputs to the first position word. Their values
             // are masked out by the FVF in the fixed-function shader.
@@ -901,11 +896,11 @@ export function createProbeSync(device, compiledModule, width, height,
             : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
         const began = performance.now(), before = MODULES.calls;
         const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
-            state[at + 112]), flat, clip, tested);
+            state[at + 112], blend), flat, clip, tested);
+        const module = nativeShader(vs ?? fixedText(entryPoint, level, 0, 0, blend), flat, clip);
         const built = device.createRenderPipeline({
             layout: sampled?.layout ?? (vs ? programLayout : mixed ? mixedLayout : layout),
-            vertex: { module: nativeShader(vs ?? fixedText(entryPoint, level), flat, clip),
-                entryPoint, buffers, constants: variantInfo?.order },
+            vertex: { module, entryPoint, buffers, constants: variantInfo?.order },
             primitive: { topology: (key >> 2 & 3) === 3 ? 'point-list' : topology[key & 3],
                 stripIndexFormat: format[key >> 2 & 3],
                 cullMode: face[key >> 5 & 3] },
@@ -935,6 +930,7 @@ export function createProbeSync(device, compiledModule, width, height,
         cache.set(key, { stride, signature: variantInfo?.signature ?? signature,
             targets: targets.signature,
             stencil, bias, clamp, separate, ccw, masks, tested, shape: state[at + 112],
+            blend: state[at + 113],
             readMask: stencilReadMask, writeMask: stencilWriteMask, slope, operation,
             streams: variantInfo?.streams.map(
                 (/** @type {any} */ stream)=>state[at + 60 + (stream - 1) * 3]),
@@ -1372,12 +1368,6 @@ export function createProbeSync(device, compiledModule, width, height,
             }
         }
         slots.length = count;
-        // A Rust draw may bypass COM's draw methods. A later lock must
-        // ask for these pixels again, even if an earlier read was cached.
-        for (let i = 0; i < count; i++)
-        {
-            slots[i]?.lockedTarget?.pixelsLost();
-        }
         bound.z = images.surface(zId, true);
         bound.signature = targetSignature(slots, bound.z);
         bound.id = id;
@@ -1480,6 +1470,9 @@ export function createProbeSync(device, compiledModule, width, height,
         for (let i = 0; i < slots.length; i++)
         {
             writing(slots[i], !!(flags & 1) && !targets.copies);
+            // A command of the ring is no call of the device's, whose account of what the
+            // program's memory holds of a target is told here.
+            slots[i]?.lockedTarget?.pixelsLost();
         }
         if (targets.copies && !(flags & 1))
         {
@@ -1680,7 +1673,7 @@ export function createProbeSync(device, compiledModule, width, height,
         const specialized = passthrough || vertexModule?.tokens
             ? variant(program, decl, (key >>> 26 & 3) | (post ? 4 : 0), requested,
                 state[at + 109], sampled, fog)
-            : !vs && decl ? fixedVariant(decl) : undefined;
+            : !vs && decl ? fixedVariant(decl, state[at + 113]) : undefined;
         if (vertexModule && !specialized && !vertexModule.shared)
         {
             throw new Error('D3D9 programmable draw needs an active declaration or typed FVF');
@@ -1789,6 +1782,9 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     function submit(){
         unfed = false;
+        // One of them in a submit: there is always the next.
+        const said = core.unread_said();
+        said && options.unlike?.(textMade(said));
         // A pass goes on over the runs of calls, as every pass begun costs a tiled GPU the load
         // and the store of its targets. Arena offsets stay disjoint until submission; what
         // changes, reads, copies or lets go of a target ends the pass itself.
@@ -2022,16 +2018,16 @@ export function createProbeSync(device, compiledModule, width, height,
      *
      * @param {string} entry @param {number} level  0, a chain of them 1, more than two reads 2
      * @param {number} [reads]  their kinds @param {number} [shape]  what the stages do
+     * @param {number} [blend]  what a vertex is made of (`Blend::key`)
      */
-    function fixedText(entry, level, reads = 0, shape = 0){
-        const key = [entry, level, reads, shape].join();
+    function fixedText(entry, level, reads = 0, shape = 0, blend = 0){
+        const key = [entry, level, reads, shape, blend].join();
         if (!fixedTexts.has(key))
         {
             new Uint8Array(core.memory.buffer, core.token_input(), 64)
                 .set(Uint8Array.from(entry, one=>one.charCodeAt(0)));
-            const size = checked(core.compile_fixed(level, reads, shape, entry.length));
-            fixedTexts.set(key, { code: utf8.decode(
-                new Uint8Array(core.memory.buffer, core.wgsl(), size)) });
+            fixedTexts.set(key, { code: textMade(
+                core.compile_fixed(level, reads, shape, entry.length, blend)) });
         }
         return fixedTexts.get(key);
     }
@@ -2102,20 +2098,21 @@ export function createProbeSync(device, compiledModule, width, height,
     const declarations = new Map();
     const shapes = new Map();
     let nextDeclaration = 0;
-    /** @param {number} decl */
-    function fixedVariant(decl){
-        const shape = declarations.get(decl);
-        if (!shape.fixed)
+    /** @param {number} decl @param {number} [blend]  as `fixedText` has it */
+    function fixedVariant(decl, blend = 0){
+        const shape = declarations.get(decl), all = shape.fixed ??= [];
+        if (!all[blend & 255])
         {
-            const fixed = new Uint32Array(core.memory.buffer, core.fixed_attributes(decl), 26);
+            const at = core.fixed_attributes(decl, blend);
+            const fixed = new Uint32Array(core.memory.buffer, at, 30);
             const { attrs, streams } = attributesOf(fixed);
             // WebKit can reject overrides unused by the selected vertex entry.
             // Set the absolute channel order only for declared colour inputs.
             const order = { ...fixed[3] !== 255 && { rgbaDiffuse: fixed[3] !== 4 },
                 ...fixed[7] !== 255 && { rgbaSpecular: fixed[7] !== 4 } };
-            shape.fixed = { attrs, streams, order, signature: shape.bytes };
+            all[blend & 255] = { attrs, streams, order, signature: shape.bytes };
         }
-        return shape.fixed;
+        return all[blend & 255];
     }
     /**
      * @param {any} entry @param {number} decl @param {any} points @param {any} requested

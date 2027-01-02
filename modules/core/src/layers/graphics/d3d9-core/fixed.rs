@@ -14,6 +14,9 @@ pub const MATRICES: usize = 128 + 8 * 4;
 pub const COMBINERS: usize = MATRICES + 8 * 16;
 pub const LIGHTS: usize = COMBINERS + 8 * 4;
 pub const CLIP_WORDS: usize = 6 * 4;
+// What a blended vertex is made by, before the world matrices it is made of.
+pub const BLEND_WORDS: usize = 4;
+pub const MOST_WORLDS: usize = 256;
 const ONE: u32 = 1f32.to_bits();
 const MATERIAL: [u32; 17] = [
     ONE, ONE, ONE, ONE, ONE, ONE, ONE, ONE, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -161,6 +164,24 @@ impl Edit {
                 }
             } else {
                 row.copy_from_slice(plane);
+            }
+        }
+    }
+    // Where the last world matrix a program set is among them.
+    pub fn last_world(&self) -> usize {
+        let file = &self.current().matrices;
+        file.ids[..file.count].iter().filter_map(|id| id.checked_sub(256))
+            .filter(|&i| i < MOST_WORLDS as u32).max().unwrap_or(0) as usize
+    }
+    pub fn worlds(&self, dst: &mut [u32]) {
+        for row in dst.chunks_exact_mut(16) {
+            row.copy_from_slice(&IDENTITY.map(f32::to_bits));
+        }
+        let file = &self.current().matrices;
+        for (id, matrix) in file.ids[..file.count].iter().zip(&file.data) {
+            let row = id.checked_sub(256).and_then(|i| dst.chunks_exact_mut(16).nth(i as usize));
+            if let Some(row) = row {
+                row.copy_from_slice(matrix);
             }
         }
     }

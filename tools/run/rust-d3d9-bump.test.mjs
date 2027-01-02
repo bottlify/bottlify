@@ -94,7 +94,7 @@ function readBy(t, words, n, made){
         createShaderModule(descriptor){
             codes.push(descriptor.code);
             return gpuDevice.createShaderModule(descriptor);
-        } }, wasm, 16, 16, { unlikeTexture: (/** @type {string} */ why)=>said.push(why) });
+        } }, wasm, 16, 16, { unlike: (/** @type {string} */ why)=>said.push(why) });
     t.after(()=>p.destroy());
     made(p);
     p.createPixelShader(31, Uint32Array.from(words));
