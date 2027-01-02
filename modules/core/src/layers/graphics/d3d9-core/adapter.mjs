@@ -98,7 +98,7 @@ const DRAWN_AND_COPIED = TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
     | TextureUsage.COPY_DST;
 /** Where the words of a draw are that are no small integers (`DrawWords` in lib.rs): its key, the
  * viewport with its two depths, and the scissor. */
-export const DRAW_WORDS = Object.freeze({ key: 0, view: 1, scissor: 7 });
+export const DRAW_WORDS = Object.freeze({ key: 0, view: 1, scissor: 7, kept: 11 });
 /** An area's, in the order of `merge_dirty`'s. */
 const SIDES = ['left', 'top', 'right', 'bottom', 'front', 'back'];
 const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
@@ -695,62 +695,35 @@ export function createProbeSync(device, compiledModule, width, height,
             srcFactor: operation >= 4 ? 'one' : factor[bits & 15],
             dstFactor: operation >= 4 ? 'one' : factor[bits >> 4 & 15] };
     }
-    /** What of a draw's state its pipeline is kept by, a word each: a number held in a variable
-     * was an object of V8's at every draw, where it was past 2^30 or a fraction. */
-    const KEPT = Object.freeze({ KEY: 0, STRIDE: 1, STENCIL: 2, STENCIL_READ: 3, STENCIL_WRITE: 4,
-        SLOPE: 5, BIAS: 6, SEPARATE: 7, CCW: 8, MASKS: 9, OPERATION: 10, TESTED: 11, SHAPE: 12,
-        WORDS: 13 });
-    const wanted = new Int32Array(KEPT.WORDS);
-    const wantedFloats = new Float32Array(wanted.buffer);
-    /** A float's word, -0 as 0. @param {number} word */
-    const signless = word=>(word << 1 === 0 ? 0 : word);
-    /** @param {Int32Array} kept  another draw's */
-    const wantedAre = kept=>{
-        for (let k = 0; k < KEPT.WORDS; k++)
+    /** What of a draw's state its pipeline is kept by, by Rust (`Bindings::pipeline`): a number
+     * held in a variable was an object of V8's at every draw, past 2^30 or a fraction. */
+    const KEPT = Object.freeze({ STENCIL: 2, CCW: 5, SLOPE: 6, BIAS: 7, WORDS: 13 });
+    /** @param {Int32Array} kept  another draw's @param {number} from  where this one's are */
+    const keptAre = (kept, from)=>{
+        let k = 0;
+        while (k < KEPT.WORDS && kept[k] === words[from + k])
         {
-            if (kept[k] !== wanted[k])
-            {
-                return false;
-            }
+            k++;
         }
-        return true;
+        return k === KEPT.WORDS;
     };
     /**
-     * @param {number} keyAt  the word its key is @param {any} stride @param {any} vs
-     * @param {any} ps
+     * @param {number} from  the first of those words @param {any} vs @param {any} ps
      * @param {any} variantInfo @param {any} sampled @param {any} targets @param {number} at
      */
-    function pipeline(keyAt, stride, vs, ps, variantInfo, sampled, targets, at){
+    function pipeline(from, vs, ps, variantInfo, sampled, targets, at){
         const cache = vs || ps ? cacheFor(vs ?? ownStages, ps ?? ownStages) : pipelines;
-        const blends = (words[keyAt] & 0xff0000) !== 0;
-        const stencil = state[at + 56] !== 0 && hasStencil(targets.z);
-        // A WebGPU depthBias step varies by backend and backing format.
-        // Keep D3D9's normalized value in both the cache and the shader.
-        const biased = (words[keyAt] & 2) !== 0;
-        wanted[KEPT.KEY] = words[keyAt];
-        wanted[KEPT.STRIDE] = stride;
-        wanted[KEPT.STENCIL] = stencil ? words[at + 50] : 0;
-        wanted[KEPT.STENCIL_READ] = stencil ? words[at + 51] : 0;
-        wanted[KEPT.STENCIL_WRITE] = stencil ? words[at + 52] : 0;
-        wanted[KEPT.SLOPE] = biased ? signless(words[at + 54]) : 0;
-        wanted[KEPT.BIAS] = biased && targets.z ? signless(words[at + 104]) : 0;
-        wanted[KEPT.SEPARATE] = blends && (words[at + 105] & 65536) !== 0 ? words[at + 105] : 0;
-        wanted[KEPT.CCW] = wanted[KEPT.STENCIL] !== 0 && (words[at + 108] & 65536) !== 0
-            ? words[at + 108] : wanted[KEPT.STENCIL];
-        wanted[KEPT.MASKS] = targets.colors.length > 1 ? words[at + 106] : 0;
-        wanted[KEPT.OPERATION] = blends ? words[at + 55] : 1;
-        // The alpha test is on and can fail, or a device of Direct3D 7 has colour keys.
-        wanted[KEPT.TESTED] = Number(Boolean(options.readDepth)
-            || state[at + 47] !== 0 && state[at + 45] !== 8);
-        wanted[KEPT.SHAPE] = words[at + 112];
+        // What the depth surface has no use for makes no pipeline.
+        hasStencil(targets.z) || words.fill(0, from + KEPT.STENCIL, from + KEPT.CCW + 1);
+        targets.z || words.fill(0, from + KEPT.BIAS, from + KEPT.BIAS + 1);
         const signature = variantInfo?.signature ?? (!vs && (state[at + 109] & 0xffff4fbe));
         const extra = variantInfo?.streams;
         // A small number at any key: the two bits left out are compared with the rest.
-        const prior = cache.get(words[keyAt] & 0x3fffffff);
+        const prior = cache.get(words[from] & 0x3fffffff);
         for (let item = prior; item; item = item.next)
         {
             if (item.signature !== signature || item.targets !== targets.signature
-                || item.layout !== sampled?.layout || !wantedAre(item.words))
+                || item.layout !== sampled?.layout || !keptAre(item.kept, from))
             {
                 continue;
             }
@@ -772,21 +745,22 @@ export function createProbeSync(device, compiledModule, width, height,
                 return item.pipeline;
             }
         }
-        return buildPipeline(vs, ps, variantInfo, sampled, targets, at, cache, prior);
+        return buildPipeline(words.slice(from, from + KEPT.WORDS), vs, ps, variantInfo, sampled,
+            targets, at, cache, prior);
     }
     /**
      * Keep descriptor callbacks and their captured locals off the hit path.
      *
-     * @param {any} vs @param {any} ps @param {any} variantInfo @param {any} sampled
-     * @param {any} targets @param {number} at @param {any} cache @param {any} prior
+     * @param {Int32Array} kept @param {any} vs @param {any} ps @param {any} variantInfo
+     * @param {any} sampled @param {any} targets @param {number} at @param {any} cache
+     * @param {any} prior
      */
-    function buildPipeline(vs, ps, variantInfo, sampled, targets, at, cache, prior){
-        const kept = wanted.slice();
-        const key = kept[KEPT.KEY], stride = kept[KEPT.STRIDE], stencil = kept[KEPT.STENCIL];
-        const separate = kept[KEPT.SEPARATE], operation = kept[KEPT.OPERATION];
-        const masks = kept[KEPT.MASKS], tested = kept[KEPT.TESTED] !== 0;
-        const slope = wantedFloats[KEPT.SLOPE], bias = wantedFloats[KEPT.BIAS];
-        const clamp = bias !== 0 && slope === 0
+    function buildPipeline(kept, vs, ps, variantInfo, sampled, targets, at, cache, prior){
+        const [key, stride, stencil, stencilReadMask, stencilWriteMask, ccw, , , separate, masks,
+            operation, alphaTest] = kept;
+        const [slope, bias] = new Float32Array(kept.buffer, KEPT.SLOPE * 4);
+        // Or a device of Direct3D 7 has colour keys.
+        const tested = Boolean(options.readDepth || alphaTest), clamp = bias !== 0 && slope === 0
             && supportsDepthClamp(device, targets.z.gpu.format, bias);
         const screen = (key & 16) !== 0;
         const plain = (key & 0x1000000) !== 0;
@@ -885,15 +859,14 @@ export function createProbeSync(device, compiledModule, width, height,
                 depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: slope,
                 depthBias: counted,
                 depthBiasClamp: clamp ? Math.max(-1, Math.min(1, bias)) : 0,
-                stencilFront: stencilFace(kept[KEPT.CCW]),
-                stencilBack: stencilFace(stencil),
-                stencilReadMask: kept[KEPT.STENCIL_READ],
-                stencilWriteMask: kept[KEPT.STENCIL_WRITE] } : undefined,
+                stencilFront: stencilFace(ccw),
+                stencilBack: stencilFace(stencil), stencilReadMask,
+                stencilWriteMask } : undefined,
         });
         spend(PIPELINES, began);
         const shade = [entry, key & 0x40000000 && 'chain', pixels.late].filter(Boolean).join(' ');
         built.shade = shades[shade] ??= [0];
-        cache.set(key & 0x3fffffff, { words: kept,
+        cache.set(key & 0x3fffffff, { kept,
             signature: variantInfo?.signature ?? signature, targets: targets.signature,
             streams: variantInfo?.streams.map(
                 (/** @type {any} */ stream)=>state[at + 60 + (stream - 1) * 3]),
@@ -1644,9 +1617,8 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         const fragment = pixelModule && (fog || sampled?.style)
             ? pixelVariant(pixelModule, sampled, fog) : pixelModule?.shared;
-        const drawn = pipeline(from + DRAW_WORDS.key, stride,
-            specialized?.shared ?? vertexModule?.shared, fragment, specialized, sampled,
-            targets, at);
+        const drawn = pipeline(from + DRAW_WORDS.kept, specialized?.shared ?? vertexModule?.shared,
+            fragment, specialized, sampled, targets, at);
         drawState.setPipeline(drawn);
         drawn.shade[0]++;
         const alphaBlend = state[at + 105];
