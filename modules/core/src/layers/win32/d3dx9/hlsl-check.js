@@ -60,6 +60,12 @@ const RGBA = 'rgba';
 
 const COMPOUND = new Set(['+=', '-=', '*=', '/=', '%=', '<<=', '>>=', '&=', '|=', '^=']);
 
+/** @typedef {'half' | 'float' | 'double'} Precision */
+
+/** @param {{ scalar?: string } | undefined} type  As written. @returns {Precision} */
+const precisionIn = type=>(type?.scalar === 'half' || type?.scalar === 'double' ? type.scalar
+    : 'float');
+
 /**
  * @param {Program} program
  * @param {{ entry?: string, rowMajor?: boolean, bodies?: boolean, sm4?: boolean }} [options]
@@ -518,7 +524,10 @@ export function check(program, options = {}){
         const at = seq++;
         const params = d.params.map(p=>paramSymbol(p, entry));
         const returnType = typeOf(d.returnType);
-        const overloadKey = `${d.name}(${params.map(p=>typeToString(p.type)).join(',')})`;
+        const overloadKey = `${d.name}(${params.map(p=>{
+            const written = precisionIn(p.decl.type);
+            return typeToString(p.type) + (written === 'float' ? '' : ` ${written}`);
+        }).join(',')})`;
         const list = functions.get(d.name) ?? [];
         functions.set(d.name, list);
         const same = list.find(f=>f.overloadKey === overloadKey);
@@ -1111,6 +1120,31 @@ export function check(program, options = {}){
         return conversionRank(arg, p.type);
     }
 
+    /**
+     * The precision an expression is written in: one type here, but what tells an overload for
+     * half or double from float's.
+     *
+     * @param {any} e @returns {Precision}
+     */
+    function precisionOf(e){
+        switch (e.kind)
+        {
+            case 'num': return precisionIn({ scalar: e.ntype });
+            case 'ident': return precisionIn(e.sym?.decl?.type);
+            case 'call': return precisionIn(e.target?.fn?.decl.returnType);
+            case 'member':
+            case 'index': return precisionOf(e.object);
+            case 'cast': return precisionIn(e.typeRef);
+            case 'unary': return precisionOf(e.operand);
+            case 'binary': {
+                const both = [precisionOf(e.left), precisionOf(e.right)];
+                return both.includes('double') ? 'double'
+                    : both.every(one=>one === 'half') ? 'half' : 'float';
+            }
+            default: return 'float';
+        }
+    }
+
     /** @param {any} e @returns {any} */
     function call(e){
         if (e.callee.kind === 'member')
@@ -1144,6 +1178,12 @@ export function check(program, options = {}){
                         n + Math.max(0, scalarCount(args[i].type) - scalarCount(p.type)), 0);
                 const least = Math.min(...best.map(lost));
                 best = best.filter(v=>lost(v) === least);
+            }
+            if (best.length > 1)
+            {
+                // Then the one written with the precisions the arguments are.
+                best = best.filter(v=>v.f.params.slice(0, args.length).every((p, i)=>
+                    precisionIn(p.decl.type) === precisionOf(args[i])));
             }
             if (best.length !== 1)
             {

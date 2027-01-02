@@ -4143,6 +4143,8 @@ export function createWin32Module(){
                     /** @type {(glyph: any, arg: any) => any} */ read,
                     /** @type {any} */ arg)=>
                     config?.graphics?.glyph?.(code, font, read, arg) ?? null,
+                gdi: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0,
+                ...floatResults ? { fpu: floatResults } : {},
                 callGuest: call=>bridge.callGuest(call),
                 drive: steps=>bridge.drive(steps),
                 currentThread: callerThread,
@@ -4187,14 +4189,20 @@ export function createWin32Module(){
                     heap.free(routine);
                 }
             })());
-            /** D3DX 9's functions, one table under every version. @type {any} */
-            let d3dx9 = null;
-            /** @param {any} code */
-            const d3dx9Of = code=>(d3dx9 ??= code.createD3dxFunctions(d3dxHost));
+            /** D3DX 9's functions by the version whose objects they make. @type {Map<number, any>} */
+            const d3dx9Tables = new Map();
+            /** @param {any} code @param {number} [version] */
+            const d3dx9Of = (code, version = 43)=>{
+                const since = code.d3dxObjectsSince(version);
+                const made = d3dx9Tables.get(since)
+                    ?? code.createD3dxFunctions(d3dxHost, { version: since });
+                d3dx9Tables.set(since, made);
+                return made;
+            };
             /** @type {Record<string, (code: any) => Record<string, any>>} */
             const d3dxMakers = Object.fromEntries([
                 ...D3DX9_VERSIONS.map(version=>[`d3dx9_${version}.dll`, (/** @type {any} */ code)=>
-                    ({ ...d3dx9Of(code), ...code.d3dxVersionFunctions(version) })]),
+                    ({ ...d3dx9Of(code, version), ...code.d3dxVersionFunctions(version) })]),
                 ...D3DX10_VERSIONS.map(version=>[`d3dx10_${version}.dll`, (/** @type {any} */ code)=>
                     ({ ...Object.fromEntries(Object.entries(d3dx9Of(code))
                         .filter(([name])=>D3DX10_SHARED.test(name))),

@@ -143,6 +143,7 @@ test('a compiled effect is read into the model the source path builds', ()=>{
         ? [cull.type, cull.count, cull.program.run(()=>null)] : [], [PT.INT, 1, [3]]);
     assert.deepEqual(pass.states[0].source, { kind: 'shader', shader: 0 });
     assert.deepEqual(pass.states[1].source, { kind: 'const', words: [1] });
+    assert.equal(model.shaders.length, 1, 'a state\'s shader is made once');
     assert.equal(model.shaders[0].profile, 'vs_1_1');
     assert.deepEqual([...model.shaders[0].tokens ?? []], VS);
     assert.deepEqual([...model.shaders[0].constantTable ?? []], [0x1c, 0, 0, 0]);

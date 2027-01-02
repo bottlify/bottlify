@@ -17,7 +17,7 @@
  */
 
 import { createDeviceCalls } from '../d3dx9/device.js';
-import { ImageError } from '../d3dx9/images.js';
+import { ImageError } from '../d3dx9/image-error.js';
 import { NotRead, readDds, readImage10 } from './image10.js';
 import { D3DX10_DEFAULT, guestDdsPlan, planTexture } from './load.js';
 import { DIMENSION, halveInto } from './dds10.js';

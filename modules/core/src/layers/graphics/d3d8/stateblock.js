@@ -29,7 +29,7 @@ import { MAX_STREAMS } from '../d3d9/declaration.js';
 import { copyLight } from './state-values.js';
 import { D3DRS, D3DSBT } from './constants.js';
 import { BindingMap, HeldBindings, rebound } from '../d3d9/resources.js';
-import { IDENTITY } from './matrix.js';
+import { IDENTITY, NAMED_TRANSFORMS } from './matrix.js';
 
 /** The render states a pixel block holds, by name. */
 const PIXEL_RENDER_STATES = Object.freeze([
@@ -268,6 +268,10 @@ export function fillBlock(type, view, uncaptured = new Set()){
         for (let stage = 0; stage < view.stageCount; stage++)
         {
             block.textures.set(stage, null);
+        }
+        for (let i = 0; i < NAMED_TRANSFORMS.length; i++)
+        {
+            block.transforms.set(NAMED_TRANSFORMS[i], new Float32Array(16));
         }
         for (const transform of view.transforms.keys())
         {

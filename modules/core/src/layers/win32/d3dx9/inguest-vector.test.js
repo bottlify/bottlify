@@ -283,3 +283,47 @@ test('floats to halves and back: every edge, and random bits', ()=>{
         same('D3DXFloat16To32Array', { stack: [from + 4, from, 64], memory, control });
     }
 });
+
+test('sums of spherical harmonics of every order, 0 and past 6 too', ()=>{
+    const next = random(31);
+    for (const control of CONTROLS)
+    {
+        for (let order = 0; order <= 8; order++)
+        {
+            const memory = [A, B].map(at=>/** @type {[number, Uint8Array]} */ ([at,
+                bytesOf(floats(next, 64))]));
+            const [scale] = floats(next, 1).map(floatArg);
+            for (const out of [OUT, A, B])
+            {
+                same('D3DXSHAdd', { stack: [out, order, A, B], memory, control });
+                same('D3DXSHScale', { stack: [out, order, A, scale], memory, control });
+            }
+            same('D3DXSHDot', { stack: [order, A, B], memory, control });
+        }
+    }
+});
+
+test('rays against a box, a sphere and a triangle, along their sides and behind them too', ()=>{
+    const next = random(32);
+    /** A whole number from -4 to 4, so that edges and zero directions are met often. */
+    const small = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>next() % 9 - 4);
+    for (const control of CONTROLS)
+    {
+        for (let i = 0; i < 160; i++)
+        {
+            const points = i % 4 === 0 ? [A, B, C, D, E].map(()=>floats(next, 3))
+                : [A, B, C, D, E].map(()=>small(3));
+            if (i % 2 === 0)
+            {
+                points[1] = points[0].map((x, k)=>x + Math.abs(points[1][k]));
+            }
+            const memory = [A, B, C, D, E].map((at, k)=>
+                /** @type {[number, Uint8Array]} */ ([at, bytesOf(points[k])]));
+            same('D3DXBoxBoundProbe', { stack: [A, B, D, E], memory, control });
+            same('D3DXSphereBoundProbe', { stack: [A, floatArg(next() % 9 / 2), D, E], memory,
+                control });
+            const outs = i % 3 === 0 ? [0, 0, 0] : [OUT, OUT + 4, OUT + 8];
+            same('D3DXIntersectTri', { stack: [A, B, C, D, E, ...outs], memory, control });
+        }
+    }
+});

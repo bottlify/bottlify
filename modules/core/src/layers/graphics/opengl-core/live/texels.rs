@@ -73,6 +73,12 @@ pub fn opaque(internal: u32) -> bool {
         .is_ok_and(|at| SIZED_LEVELS[at][1] != 0 && SIZED_LEVELS[at][4] == 0)
 }
 
+/// Whether a format's colours are floats, which nothing holds from nought to one.
+pub fn floats(internal: u32) -> bool {
+    SIZED_LEVELS.binary_search_by_key(&internal, |row| row[0] as u32)
+        .is_ok_and(|at| SIZED_LEVELS[at][8] as u32 == 0x1406)
+}
+
 /// Whether an image kept so holds colours or numbers, not a depth or blocks.
 pub fn plain(format: u32) -> bool {
     TEXELS[format as usize][0] != 0

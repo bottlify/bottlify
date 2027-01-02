@@ -28,7 +28,7 @@
 import { copyLight } from '../d3d8/state-values.js';
 import { D3DRS } from './constants.js';
 import { MAX_STREAMS } from './declaration.js';
-import { IDENTITY } from '../d3d8/matrix.js';
+import { IDENTITY, NAMED_TRANSFORMS } from '../d3d8/matrix.js';
 import { BlockResources, captureInto } from '../d3d8/stateblock.js';
 import { rebound } from './resources.js';
 import { D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY } from './samplerstates.js';
@@ -290,6 +290,11 @@ export function fillRecord(record, type, view){
         for (let stage = 0; stage < STAGES; stage++)
         {
             record.textures.set(stage, null);
+        }
+        // Set or not: one nobody set is the identity it was once the block is applied.
+        for (let i = 0; i < NAMED_TRANSFORMS.length; i++)
+        {
+            record.transforms.set(NAMED_TRANSFORMS[i], new Float32Array(16));
         }
         for (const key of view.transforms.keys())
         {

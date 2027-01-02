@@ -62,7 +62,8 @@ const OWN = /[a-z][A-Z]|[a-z]_[a-z]/;
 export const PLAIN = Object.freeze({
     CERT_CHAIN_POLICY_PARA: 8, CERT_CHAIN_POLICY_STATUS: 12, CHANGEFILTERSTRUCT: Infinity,
     CREATEFILE2_EXTENDED_PARAMETERS: 12, D3DXCONSTANTTABLE_DESC: Infinity, // pointerWords' own
-    D3DXRTS_DESC: Infinity, DATABLOCK_HEADER: Infinity, DXDIAG_INIT_PARAMS: 4,
+    D3DXRTE_DESC: Infinity, D3DXRTS_DESC: Infinity, DATABLOCK_HEADER: Infinity,
+    DXDIAG_INIT_PARAMS: 4,
     FILEMUIINFO: Infinity, FILETIME: Infinity, GLYPHSET: Infinity, GUID: Infinity, HEAP_SUMMARY: 4,
     IO_STATUS_BLOCK: 12, // both halves of each, under the width
     LARGE_INTEGER: Infinity, LDT_ENTRY: Infinity, LUID: Infinity, METAFILEPICT: 8, MMTIME: Infinity,

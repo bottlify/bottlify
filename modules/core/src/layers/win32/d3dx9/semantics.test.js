@@ -184,3 +184,100 @@ test('D3DXGetShaderVersion is the first token, and 0 for no shader', ()=>{
     assert.equal(api.D3DXGetShaderVersion.handler([0]), 0);
     assert.equal(machine([0xffff0300]).api.D3DXGetShaderVersion.handler([CODE]), 0xffff0300);
 });
+
+/** 'TEXT' and 'CTAB'. */
+const [TEXT, CTAB] = [0x54584554, 0x42415443];
+
+/** @param {number[]} words @param {4 | 8} [pointerSize] */
+function placed(words, pointerSize = 4){
+    const memory = new Uint8Array(0x1000);
+    new Uint32Array(memory.buffer, 0x100, words.length).set(words);
+    memory.fill(0xcc, 0x800, 0x840);
+    const guest = guestOver(memory, pointerSize);
+    return { api: /** @type {any} */ (createShaderSemantics({ guest })), guest, memory };
+}
+
+test('a shader\'s size is its bytes through the end token, whatever kind it is', ()=>{
+    for (const words of [VS_1_1, VS_2_0, VS_3_0, PS_1_1, PS_2_0, PS_3_0,
+        [0x54580100, 0x0002fffe, TEXT, 7, 0x0000ffff]])
+    {
+        assert.equal(placed([...words, 1, 2]).api.D3DXGetShaderSize.handler([0x100]),
+            words.length * 4);
+    }
+    assert.equal(placed([]).api.D3DXGetShaderSize.handler([0]), 0);
+    assert.equal(placed([0xeeee0100, 0xffff]).api.D3DXGetShaderSize.handler([0x100]), 0);
+});
+
+test('a comment is found by its tag, and answered where it lies', ()=>{
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        for (const version of [0xfffe0200, 0xffff0300, 0x46580000, 0x54580000, 0x7ffe0000,
+            0x7fff0000])
+        {
+            const { api, guest } = placed([version, 0x0001fffe, 0x12345678, 0x0003fffe, TEXT,
+                5, 6, 0x0000ffff], pointerSize);
+            const find = (/** @type {number[]} */ ...args)=>
+                api.D3DXFindShaderComment.handler(args);
+            assert.equal(find(0x100, TEXT, 0x800, 0x810), 0);
+            assert.deepEqual([guest.ptr(0x800), guest.u32(0x810)], [0x100 + 5 * 4, 8]);
+            assert.equal(find(0x100, TEXT, 0, 0), 0);
+            assert.equal(find(0x100, CTAB, 0x800, 0x810), 1, 'S_FALSE');
+            assert.deepEqual([guest.ptr(0x800), guest.u32(0x810)], [0, 0]);
+        }
+    }
+    const { api, guest } = placed([0xeeee0100]);
+    assert.equal(argBytesOf(api.D3DXFindShaderComment), 16);
+    for (const [code, answer] of [[0x100, 0x88760b59], [0, 0x8876086c]])
+    {
+        guest.set32s(0x800, [1, 1]);
+        assert.equal(api.D3DXFindShaderComment.handler([code, TEXT, 0x800, 0x804]), answer);
+        assert.deepEqual([guest.ptr(0x800), guest.u32(0x804)], [0, 0]);
+    }
+});
+
+test('a comment after the first instruction is found too', ()=>{
+    const { api, guest } = placed([0xffff0200, 0x0200001f, 0x80000000, 0x900f0000,
+        0x0002fffe, TEXT, 9, 0x0000ffff]);
+    assert.equal(api.D3DXFindShaderComment.handler([0x100, TEXT, 0x800, 0]), 0);
+    assert.equal(guest.ptr(0x800), 0x100 + 6 * 4);
+});
+
+/**
+ * A table of three constants, the first a float, the others samplers.
+ *
+ * @param {number} [header]  What its first word says its header's size is.
+ */
+function sampled(header = 28){
+    const text = [...'target\0\0f\0\0\0base\0\0\0\0bump\0\0\0\0'].map(c=>c.charCodeAt(0));
+    const names = Array.from({ length: text.length / 4 }, (_, i)=>
+        text[i * 4] | text[i * 4 + 1] << 8 | text[i * 4 + 2] << 16 | text[i * 4 + 3] << 24);
+    const at = 28 + 60;
+    const type = at + text.length;
+    const info = (/** @type {number} */ name, /** @type {number} */ set)=>
+        [at + name, set, 1, type, 0];
+    return [0xffff0200, 0xfffe | 1 + 22 + names.length + 4 << 16, CTAB,
+        header, at, 0xffff0200, 3, 28, 0, at, ...info(8, 2), ...info(12, 3), ...info(20, 3),
+        ...names, 0, 0x10001, 1, 0, 0x0000ffff];
+}
+
+test('a shader\'s samplers are named by pointers into it, in its table\'s order', ()=>{
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const { api, guest, memory } = placed(sampled(), pointerSize);
+        const ask = (/** @type {number[]} */ ...args)=>api.D3DXGetShaderSamplers.handler(args);
+        assert.equal(argBytesOf(api.D3DXGetShaderSamplers), 12);
+        assert.equal(ask(0x100, 0x800, 0x820), 0);
+        assert.equal(guest.u32(0x820), 2);
+        assert.deepEqual([0, 1].map(i=>guest.cstr(guest.ptr(0x800 + i * pointerSize))),
+            ['base', 'bump']);
+        assert.ok(guest.ptr(0x800) > 0x100 && guest.ptr(0x800) < 0x200);
+        assert.equal(memory[0x800 + 2 * pointerSize], 0xcc, 'no more are written');
+        assert.equal(ask(0x100, 0, 0), 0);
+    }
+    for (const words of [VS_2_0, sampled(20)])
+    {
+        const { api, guest } = placed(words);
+        assert.equal(api.D3DXGetShaderSamplers.handler([0x100, 0x800, 0x820]), 0);
+        assert.equal(guest.u32(0x820), 0, 'no table, or none that is one');
+    }
+});

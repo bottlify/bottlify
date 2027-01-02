@@ -104,6 +104,9 @@
 - A program that locks a part of a vertex buffer and writes outside it has what it wrote there drawn
   only once that part is locked too. Windows shows it at once where the buffer is in the default or
   the system pool.
+- A cube of whole numbers, and a cube of depths compared at a level the shader names
+  (`textureLod`, `textureGrad`, a bias), are read at their largest level, which the journal says
+  where there are smaller ones.
 - OpenGL texturing departs from 2.1 where WebGPU or the fixed pipeline here has no way to follow,
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the
@@ -207,9 +210,21 @@
   blends them (`float32-filterable` and `float32-blendable`), and are half floats elsewhere; A16B16G16R16,
   G16R16 and L16 are half floats of their value everywhere, and A2R10G10B10 keeps eight bits of a
   channel's ten. Each is said once a format, whichever renderer draws.
-- The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images; `D3DXCreateTeapot`,
+- The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images and writes DDS, BMP and TGA:
+  another file, a BMP or TGA of a format of more than eight bits a channel or signed, and a
+  palette's format with no palette are refused. A DDS of a side past 2^31 is refused too, where
+  Windows counts its size in 32 bits and may take it. `D3DXCreateTeapot`,
   `D3DXCreateTextA`, `D3DXSimplifyMesh`, `D3DXUVAtlasPartition` and `D3DXComputeNormalMap` answer
   `E_NOTIMPL`.
+- `D3DXLoadSurfaceFrom*`, `D3DXLoadVolumeFrom*` and the texture loaders convert between every
+  Direct3D 9 colour format, with D3DX's filters, ordered dither and colour key. Texels are not
+  written as palette indices or as pairs (`UYVY`, `YUY2`, `R8G8_B8G8`, `G8R8_G8B8`), blocks are not
+  dithered, and `D3DX_FILTER_DITHER_DIFFUSION` dithers nothing. `D3DXFilterTexture` leaves a texture
+  that does not lock as it is, and says so.
+- `ID3DXFragmentLinker` is made and holds no fragments: `AddFragments` and the `Link` methods answer
+  `E_NOTIMPL`. `ID3DXTextureShader` runs a compiled `tx_1_0` function; HLSL is not compiled to one.
+- `ID3DXRenderToEnvMap` draws into cube maps; `BeginSphere`, `BeginHemisphere` and
+  `BeginParabolic` answer `E_NOTIMPL`. A glyph index of `ID3DXFont` is the character's code.
 - No DirectX redistributables ship with the engine: a program brings `d3dx9_*`, XAudio2 and the
   rest itself (through its installer's DirectX setup, or as DLLs beside its exe); without them the
   engine's own `d3dx9` table answers.

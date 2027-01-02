@@ -5278,7 +5278,7 @@ test('every format a surface is drawn into is one core WebGPU filters and blends
     for (const [key, info] of Object.entries(FORMAT_INFO))
     {
         const format = Number(key);
-        if (info.depth || info.signed || info.video || isCompressed(format))
+        if (info.depth || info.signed || info.held || isCompressed(format))
         {
             continue;
         }
