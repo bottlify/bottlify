@@ -579,8 +579,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         bellWords.add(Bell.RUNNING, 1);
         words.add(Word.EPOCH, 1);
         words.store(Word.ASLEEP, 0);
-        host.timePassed();
         const handed = sleepEnds(ring, sleeper);
+        host.timePassed();
         const slept = performance.now() - sleep[1];
         words.add(Word.SLEPT, Math.round(slept * 1000));
         const through = handed !== 0 || slept >= lasts;

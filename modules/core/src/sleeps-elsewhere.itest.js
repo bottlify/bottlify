@@ -19,6 +19,8 @@ const ROUNDS = 400;
 const WAIT_IO_COMPLETION = 0xc0;
 const RESTS = 100;
 const FOREVER = 0xffffffff;
+/** The waits whose length the program measures by its own clock. */
+const TIMED = 30;
 
 /** Enough between two calls for its thread to live on an executor of its own.
  * @param {import('../../../tools/fixtures/width-program.mjs').Writer} w */
@@ -258,6 +260,68 @@ const rests = bits=>widthProgram(bits, {
 });
 
 /**
+ * Waits whose time runs out, each timed by the program's own clocks: of 3 ms, none is told of less
+ * than 2, as one begins amid a millisecond. The exit code is how many were.
+ * @param {32 | 64} bits
+ */
+const timed = bits=>widthProgram(bits, {
+    imports: { 'KERNEL32.dll': ['CreateEventA', 'CreateSemaphoreA', 'WaitForSingleObject',
+        'WaitForMultipleObjects', 'GetTickCount', 'QueryPerformanceCounter', 'CreateThread',
+        'SetThreadAffinityMask', 'ExitProcess'], 'WINMM.dll': ['timeGetTime'] },
+    // Two handles one after the other.
+    data: { event: bits / 8, other: bits / 8, semaphore: 8, count: 8, t: 8, n: 8, wrong: 8 },
+    routines: { other: { args: 1, body: w=>{
+        const clocks = { GetTickCount: 2, timeGetTime: 2, QueryPerformanceCounter: 2_000_000 };
+        /** @param {string} clock  its low dword into EAX */
+        const read = clock=>{
+            w.call(clock, clock === 'QueryPerformanceCounter' ? [at('count')] : []);
+            clock === 'QueryPerformanceCounter' && w.load('count');
+        };
+        const waits = {
+            event: ()=>w.call('WaitForSingleObject', [held('event'), 3]),
+            semaphore: ()=>w.call('WaitForSingleObject', [held('semaphore'), 3]),
+            set: ()=>w.call('WaitForMultipleObjects', [2, at('event'), 0, 3]),
+        };
+        w.store('n', 0, TIMED);
+        w.label('again');
+        works(w);
+        for (const [clock, least] of Object.entries(clocks))
+        {
+            for (const [name, wait] of Object.entries(waits))
+            {
+                read(clock);
+                // mov esi, eax: kept over a call by both conventions
+                w.put(0x89, 0xc6);
+                wait();
+                read(clock);
+                // sub eax, esi; sub eax, least; shr eax, 31: 1 where it is less
+                w.put(0x29, 0xf0, 0x2d, ...[0, 8, 16, 24].map(by=>least >>> by & 0xff),
+                    0xc1, 0xe8, 31);
+                w.test();
+                w.jump('jz', `${clock} ${name}`);
+                w.add('wrong', 1);
+                w.label(`${clock} ${name}`);
+            }
+        }
+        w.add('n', -1);
+        w.jump('jnz', 'again');
+    } } },
+}, w=>{
+    for (const name of ['event', 'other'])
+    {
+        w.call('CreateEventA', [0, 0, 0, 0]);
+        w.keep(name);
+    }
+    w.call('CreateSemaphoreA', [0, 0, 1, 0]);
+    w.keep('semaphore');
+    w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+    w.keep('t');
+    w.call('SetThreadAffinityMask', [held('t'), 2]);
+    w.call('WaitForSingleObject', [held('t'), FOREVER]);
+    w.call('ExitProcess', [held('wrong')]);
+});
+
+/**
  * What becomes of one asleep there, told in the exit code, a digit each: one suspended and then
  * set goes on only once it is resumed; a wait of 120 ms, longer than it sleeps by itself, lasts
  * so long and no less; one ended while asleep ends, and what is set after is another's to take.
@@ -457,7 +521,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         for (const [name, executable] of /** @type {const} */ ([
             ['a wait for either of two and for both', setsOf],
             ['waits that a queued call ends, or does not', alertable],
-            ['sleeps, as long as was asked', rests]]))
+            ['sleeps, as long as was asked', rests],
+            ["waits whose time ran out, as long by the program's clocks", timed]]))
         {
             test(`${name}, on an executor of its own: ${how}`, { timeout: 60_000 }, async()=>{
                 const app = await createApp({ executable: executable(bits), exitNotice: false,

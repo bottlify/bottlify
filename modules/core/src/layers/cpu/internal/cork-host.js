@@ -7892,6 +7892,10 @@ export function createCorkHost(config){
 
     /** The host's clock on `clock: 'virtual'`: the milliseconds the instructions retired are. */
     host.virtualNow = virtualClock ? now : null;
+    /** Time went by with no instruction run, as in a thread's sleep: the next read looks anew. */
+    host.timePassed = ()=>{
+        tscLooks = 0;
+    };
 
     /**
      * Runs the time-stamp counter on the guest's clock from here on.
@@ -7913,11 +7917,6 @@ export function createCorkHost(config){
      */
     host.answerTsc = answer=>{
         tscAnswered = answer;
-    };
-    /** Time passed with nothing run, as its thread slept: the next count looks at the clock, near
-     * to the last by its instructions though it is. */
-    host.timePassed = ()=>{
-        tscLooks = 0;
     };
     /**
      * The time-stamp counter in milliseconds of the guest's clock, read by the engine as an
