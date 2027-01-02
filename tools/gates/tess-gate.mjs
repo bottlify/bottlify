@@ -7,9 +7,9 @@
 /**
  * The tessellator's gate on a real device: every patch of the reference's
  * corpus (`tess-corpus.json.gz`, which `tessellator.test.js` holds the
- * JavaScript tessellator to) run through the WGSL tessellator
- * (`tessellator-wgsl.js`), its count pass and its write pass, every point's
- * bits and every index compared with the reference's.
+ * JavaScript tessellator to) run through the WGSL tessellator of the core in
+ * Rust (`shader-core/tessellator.wgsl`), its count pass and its write pass,
+ * every point's bits and every index compared with the reference's.
  *
  *   node tools/gates/tess-gate.mjs [--headed] [--chrome-flag FLAG]...
  *
@@ -20,8 +20,9 @@
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { onGatePage, sound } from './gate-page.mjs';
-import { PATCH_BYTES, TESSELLATOR_BINDINGS, TESSELLATOR_WGSL }
-    from '../../modules/core/src/layers/graphics/d3d10/tessellator-wgsl.js';
+import { HULL_BINDING, PATCH_BYTES, TESSELLATOR_BINDINGS, TESSELLATOR_WGSL }
+    from './d3d10-passes.mjs';
+// reference: what a patch of the draws is cut into is reckoned by it, and compared.
 import { parseDxbc } from '../../modules/core/src/layers/graphics/d3d10/dxbc.js';
 import {
     colouredPixelShader, forkPhaseHullShader, lerpQuadDomainShader, passQuadHullShader,
@@ -30,7 +31,8 @@ import {
 import {
     cullCases, drawCase, drawPageRunner, fetchCases, scanCases,
 } from './tess-draw.mjs';
-import { HULL_BINDING, linkHull } from '../../modules/core/src/layers/graphics/d3d10/wgsl.js';
+import { rustShaders } from
+    '../../modules/core/src/layers/graphics/d3d10-core/rust-shaders.fixture.js';
 import { tessellate } from '../../modules/core/src/layers/graphics/d3d10/tessellator.js';
 import { isMain } from '../lib/common.mjs';
 
@@ -285,7 +287,7 @@ function patchWords(one){
  * @returns {Promise<number>} how many checks failed
  */
 async function hullCase(call){
-    const linked = linkHull(/** @type {any} */ (parseDxbc(forkPhaseHullShader())));
+    const linked = rustShaders.linkHull(/** @type {any} */ (parseDxbc(forkPhaseHullShader())));
     const bits = (/** @type {number} */ value)=>new Uint32Array(new Float32Array([value]).buffer)[0];
     const corners = [[0, 0, 0, 1], [0, 2, 0, 1], [2, 0, 0, 1], [2, 2, 0, 1]];
     const inputs = [[1, 2, 3, 0], [-1, -1, 0, 0]];

@@ -536,6 +536,8 @@ export function machine(version, guestCode, options = {}){
          * @param {number} least
          */
         drain: least=>libraries.drainRings(least),
+        /** The first device lost, as its window's hook has it: a Reset gives it back. */
+        lose: ()=>objectOf.get('#1').injectDeviceLoss(true),
         /** A pointer's bytes: where a structure's pointer field or the next out-parameter is. */
         word,
         /**

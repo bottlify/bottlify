@@ -3971,6 +3971,12 @@ GIF and TIFF are parsed and unpacked by `media/internal`, which the crate has no
 the very middle of two may fall to the other of them than before: it goes through the sRGB curve and
 back, whose last bit is the machine's. *2027-01-02.*
 
+**A394. Direct3D 9's UpdateTexture reads its source as the ring is played.** The guest answers it and writes a
+record, so the texels are read some time after the call, before any lock of either texture is answered. A
+program that writes the source through a pointer kept from a lock it has let go of may have those bytes
+carried too, where Windows copies within the call. The interface forbids such a write, and nothing but a
+watch of the source's pages would see it. *2027-01-02.*
+
 **A390. DirectDraw's objects and blits are the crate's alone.** Surfaces, palettes, clippers and every
 pixel of Blt and BltFast are in Rust (`d3d-device-rust`, `dd_*`), with no JavaScript kept in any package to
 fall back on: it is the gates' reference. 16,384 objects of a process and 16 locks of a surface at once are
@@ -3984,3 +3990,9 @@ its own sixteen-bit formats unfiltered alone, and 32-bit floats as well, so what
 as an empty texture. Halves it filters, and they hold eleven bits of the sixteen: a texture read back
 there is the nearest half's, not the program's own code. Where 32-bit floats are filtered, as on a
 desktop, each code is whole. *2027-01-02.*
+
+**A395. D3DX's spherical harmonics turned or multiplied in place are as out of place.** Windows'
+D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficients they have already
+written when the output is an input (the values Wine's d3dx9 math test holds), and the SDK says nothing
+of it. Here the inputs are read first, so the answer is the rotation or the product: a program that
+turns its light in place gets the light turned. *2027-01-02.*

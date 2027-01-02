@@ -18,10 +18,8 @@
  */
 
 import { test } from 'node:test';
-import assert from 'node:assert/strict';
 import { runGate, generator } from './hlsl-gate.fixture.js';
-import { parseShader } from '../../graphics/d3d9/shader.js';
-import { translateShader } from '../../graphics/d3d9/wgsl.js';
+import { translated } from '../../graphics/d3d9-core/shaders.fixture.js';
 
 /**
  * @param {number} seed
@@ -227,8 +225,7 @@ function family(count, approximate, kind, profiles){
                             ...(approximate ? { absolute: 2e-3, relative: 2e-5 } : {}),
                             range: { lo: -2, hi: 2 },
                         });
-                        const parsed = parseShader(result.tokens);
-                        assert.equal(translateShader(parsed).error, null);
+                        translated(result.tokens);
                     }
                     catch (e){
                         // A target that cannot hold the program says so; no wrong answer.

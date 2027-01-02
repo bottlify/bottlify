@@ -242,7 +242,7 @@ export function createProbeSync(device, compiledModule, width, height,
     // Max float registers + viewport/point or alpha + 16 integer and
     // four packed boolean registers. Only the active prefixes are uploaded.
     const vertexFloats = core.configure_vertex_processing(options.vertexProcessing ?? 0);
-    const vsBytes = (256 + 2 + 20 + 6) * 16, highBytes = (vertexFloats - 256) * 16;
+    const vsBytes = (256 + 2 + 20 + 6 + 2 * 4) * 16, highBytes = (vertexFloats - 256) * 16;
     const fixedBytes = (128 + 8*4 + 8*16 + 8*4 + 8*12 + 6*4 + 32*28)*4;
     const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0,
         visibility: ShaderStage.VERTEX | ShaderStage.FRAGMENT,
@@ -256,7 +256,7 @@ export function createProbeSync(device, compiledModule, width, height,
     };
     // Registers past the hardware's are a block of their own, which draws share.
     const vertex = registers(ShaderStage.VERTEX, vsBytes, ...highBytes ? [highBytes] : []);
-    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2 + 4) * 16);
+    const pixel = registers(ShaderStage.FRAGMENT, (225 + 20 + 2 + 2 * 16) * 16);
     /** @type {any} */
     let mixedLayout;
     const programLayout = device.createPipelineLayout({

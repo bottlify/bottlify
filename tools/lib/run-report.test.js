@@ -311,13 +311,15 @@ test('frame lines separate the current runs from backing over time', ()=>{
         kinds: { own: [2, 1], lent: [1, 1], null: [4, 2] } };
     const line = describeFrames(runs, { mapped: 6, zeroFaults: 2, filled: 3, pagesIn: 4, lent: 1,
         realFaults: 8, later: 9, touched: 10, cancelled: 1, waitTimedOut: 0, restoreFailed: 0,
-        fillFailed: 2, fallbackPages: 7, alternatePages: 5, pages: { spaces: 2 },
+        fillFailed: 2, cameStraightBack: 30, cameBackMost: 20,
+        fallbackPages: 7, alternatePages: 5, pages: { spaces: 2 },
         callers: { heap: [3, 2] } });
     assert.match(line, /3 mapped .*2 runs .*2 at 0x10000/);
     assert.match(line, /own 2\/1, lent 1\/1, null 4\/2/);
     assert.match(line, /map 4, ZERO 2, fill 3, disk 4, lend 1/);
     assert.match(line, /alternate 5, single takes 7, spaces 2/);
     assert.match(line, /faults: real 8, later 9, brought back 15, timed out 0, failed 2/);
+    assert.match(line, /failed 2; straight back 30, 20 in a second at the most;/);
     assert.ok(line.includes('host map/unmap by caller: heap 3/2'));
     assert.match(describeFrames(runs), /backing not measured/);
     assert.match(line, /^frames: none has a home, code reads the frame table; 3 mapped/);

@@ -34,18 +34,14 @@
  *   effect compiler reads only source, and its CompileEffect hands back this
  *   layer's own container -- the source, its macros and the files it included --
  *   which D3DXCreateEffect takes back.
- * - The effect holds no reference on its device, on the textures set into its
- *   parameters or on the shaders and state blocks it made: a COM release from the
- *   last Release would be a call into the guest from inside one. GetDevice,
- *   GetTexture, GetValue of a texture and the shader getters do add the reference
- *   the caller releases.
+ * - The effect holds no reference on the textures set into its parameters.
+ *   GetTexture and GetValue of a texture do add the one the caller releases.
  */
 
-import { stepsThroughPromises } from '../../../system/steps.js';
 import { struct, write } from '../../../system/layout.js';
 import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
-import { DEVICE, UNKNOWN_RELEASE, createDeviceCalls } from './device.js';
+import { DEVICE, UNKNOWN_ADDREF, UNKNOWN_RELEASE, createDeviceCalls } from './device.js';
 import { parseConstantTable, registerValues } from './constants.js';
 import { TABLE } from './preshader.js';
 import { PARAMETER, PC, PT, buildEffect, isSampler, isShader, isTexture } from './effect-model.js';
@@ -295,6 +291,9 @@ const SCRATCH_BYTES = 4096;
 /** INT_FLOAT_MULTI: how D3DX packs a colour into an int and back. */
 const COLOR_SCALE = 255;
 
+/** The NaN the processor makes of an operation with no answer: its sign is set. */
+const INDEFINITE = 0xffc00000;
+
 /**
  * @typedef {Object} EffectHost
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
@@ -320,12 +319,7 @@ const COLOR_SCALE = 255;
  *     => void} [shaderCompiled]
  */
 
-/**
- * Steps of a host call that calls the guest: each guest call yielded, what it
- * returned handed back (EAX, signed), the answer returned.
- *
- * @typedef {Generator<{ entry: number, args: number[], thread?: any }, any, number>} Steps
- */
+/** @typedef {import('./device.js').Steps} Steps */
 
 /**
  * What `functions.js` lends: the buffer, the program's include and macros as
@@ -456,8 +450,12 @@ const COLOR_SCALE = 255;
  * @property {number} [commitScratch]   The block its commits in the guest gather constants in.
  * @property {Map<StateModel, number>} [cells]  Each state expression's cell (`CELL`) a table
  *     sets the state from.
+ * @property {Map<ElementSource, { index: number, moved: number, date: number }>} picks
+ *     The element each expression that picks one picked last, and when.
  * @property {number} version   Which ID3DXEffect layout it was handed out as.
  */
+
+/** @typedef {Extract<import('./effect-model.js').ValueSource, { kind: 'element' }>} ElementSource */
 
 /**
  * @param {EffectHost} host
@@ -479,7 +477,7 @@ export function createEffects(host, helpers, options = {}){
     const codeOf = built=>/** @type {CompiledGuestCode} */ (built.at(long ? 64 : 32));
     /** Every handle any effect of this process handed out, to what it names. @type {Map<number, any>} */
     const handles = new Map();
-    const { method } = createDeviceCalls(host);
+    const { method, methodStep, answerWith } = createDeviceCalls(host);
     const heap = ()=>/** @type {NonNullable<EffectHost['heap']>} */ (host.heap);
     /**
      * The clock that dates parameter writes and pass applications: a word of
@@ -1646,10 +1644,23 @@ export function createEffects(host, helpers, options = {}){
                         return D3DERR_INVALIDCALL;
                     }
                     const shaders = [0, 0];
+                    let answer = D3D_OK;
                     if (!(effect.flags & FX.NOT_CLONEABLE))
                     {
                         for (const state of pass.model.states)
                         {
+                            const { source } = state;
+                            if (source.kind === 'element'
+                                && (state.kind === 'vs' || state.kind === 'ps'))
+                            {
+                                // As the parameters are now, whatever a pass last picked.
+                                const p = effect.byName.get(source.path)
+                                    ?.members[indexOf(effect, source)];
+                                answer = p ? answer : E_FAIL;
+                                shaders[state.kind === 'vs' ? 0 : 1] = p ? effect.shaderByPointer
+                                    .get(pointersOf(p)[0])?.tokensAt ?? 0 : 0;
+                                continue;
+                            }
                             if (state.kind === 'vs' || state.kind === 'ps')
                             {
                                 shaders[state.kind === 'vs' ? 0 : 1] = shaderFor(effect, state)
@@ -1660,7 +1671,7 @@ export function createEffects(host, helpers, options = {}){
                     describe(out, 'PASS', { Name: pass.nameAt,
                         Annotations: pass.annotations.length, pVertexShaderFunction: shaders[0],
                         pPixelShaderFunction: shaders[1] });
-                    return D3D_OK;
+                    return answer;
                 } },
             { sig: 'HRESULT GetFunctionDesc(D3DXHANDLE, D3DXFUNCTION_DESC *)',
                 name: 'GetFunctionDesc', invoke: (object, [h, out])=>{
@@ -1804,29 +1815,6 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /**
-     * A method of a COM object in guest memory as a step: its answer as an
-     * unsigned HRESULT.
-     *
-     * @param {any} thread @param {number} object @param {number} slot @param {number[]} rest
-     * @returns {Steps}
-     */
-    const methodStep = function*(thread, object, slot, rest){
-        const answer = yield { entry: guest.method(object, slot), args: [object, ...rest],
-            ...(thread === undefined ? {} : { thread }) };
-        return answer >>> 0;
-    };
-
-    /**
-     * What a handler answers with for steps: the bridge's to run in the slice,
-     * or a promise where the host has no bridge to.
-     *
-     * @param {Steps} steps
-     */
-    const answerWith = steps=>(host.drive ? host.drive(steps)
-        : stepsThroughPromises(steps,
-            /** @type {NonNullable<EffectHost['callGuest']>} */ (host.callGuest)));
-
-    /**
      * Bytes in the heap for the length of the steps given them, freed after.
      *
      * @param {Uint8Array} bytes @param {(at: number) => Steps} use
@@ -1895,6 +1883,19 @@ export function createEffects(host, helpers, options = {}){
     const u32Bytes = values=>new Uint8Array(Uint32Array.from(values, v=>v >>> 0).buffer);
 
     /**
+     * The parameter an expression's input is read from: the one of its name, or the member
+     * of it its path leads to.
+     *
+     * @param {EffectState} effect @param {Constant & { path?: import('./preshader.js').Step[] }}
+     *     constant
+     * @returns {Param | undefined}
+     */
+    const inputOf = (effect, constant)=>(constant.path ?? []).reduce((
+        /** @type {Param | undefined} */ p, { element, member })=>(p?.model.elements
+        ? p.members[element] : p)?.members.find(m=>m.model.name === member),
+    effect.byName.get(constant.name));
+
+    /**
      * The shader a VertexShader or PixelShader state sets: one the pass compiled,
      * or the one a shader parameter holds.
      *
@@ -1907,12 +1908,59 @@ export function createEffects(host, helpers, options = {}){
         {
             return source.shader === null ? null : effect.shaders[source.shader];
         }
-        if (source.kind === 'param')
+        if (source.kind === 'param' || source.kind === 'element')
         {
-            const p = effect.byName.get(source.path);
+            const p = source.kind === 'param' ? effect.byName.get(source.path)
+                : pick(effect, source).param;
             return p ? effect.shaderByPointer.get(pointersOf(p)[0]) ?? null : null;
         }
         return null;
+    };
+
+    /** What the expression that picks an element comes to now. @param {EffectState} effect @param {ElementSource} source */
+    const indexOf = (effect, source)=>{
+        const [value = 0] = source.program.run(constant=>{
+            const p = inputOf(effect, constant);
+            return p ? numbersOf(p) : null;
+        });
+        const index = Math.trunc(value);
+        return index === -1 ? 0 : index;
+    };
+
+    /**
+     * The element of an array an expression picks, worked out again when a parameter it
+     * reads was written: -1 is the first, and any other index the array does not have
+     * fails once (`refused`) and leaves the element picked before it, as Windows' D3DX
+     * answers it. `moved` is when another element was last picked.
+     *
+     * @param {EffectState} effect @param {ElementSource} source
+     * @returns {{ param: Param | null, moved: number, refused: boolean }}
+     */
+    const pick = (effect, source)=>{
+        const array = effect.byName.get(source.path);
+        let held = effect.picks.get(source);
+        if (held === undefined)
+        {
+            held = { index: 0, moved: 0, date: -1 };
+            effect.picks.set(source, held);
+        }
+        let refused = false;
+        const { date } = held;
+        if (date < 0 || source.program.inputs.some(constant=>{
+            const p = inputOf(effect, constant);
+            return !!p && versionOf(p.store) > date;
+        }))
+        {
+            held.date = clockAt === 0 ? 0 : guest.u32(clockAt) - 1;
+            const index = indexOf(effect, source);
+            refused = !array?.members[index];
+            if (!refused && index !== held.index)
+            {
+                held.index = index;
+                held.moved = held.date;
+            }
+        }
+        return { param: array?.members[held.index] ?? null, moved: held.moved, refused };
     };
 
     /**
@@ -1941,23 +1989,27 @@ export function createEffects(host, helpers, options = {}){
             // D3DX evaluates in floats and stores the result as the state's own
             // type: an int truncated, a bool any number but zero.
             const dirty = !pass || source.program.inputs.some(constant=>{
-                const p = effect.byName.get(constant.name);
+                const p = inputOf(effect, constant);
                 return !!p && versionOf(p.store) > appliedOf(pass);
             });
             if (!dirty && !always)
             {
                 return UNCHANGED;
             }
+            let given = false;
             const out = source.program.run(constant=>{
-                const p = effect.byName.get(constant.name);
-                return p ? numbersOf(p) : null;
+                const p = inputOf(effect, constant);
+                const held = p ? numbersOf(p) : null;
+                given ||= held?.some(Number.isNaN) ?? false;
+                return held;
             });
             const numbers = Array.from({ length: source.count }, (_, i)=>{
                 const x = out[i] ?? 0;
                 return source.type === PT.FLOAT ? Math.fround(x) : source.type === PT.BOOL
                     ? (x !== 0 ? 1 : 0) : Math.trunc(x) | 0;
             });
-            const held = numbers.map(x=>(source.type === PT.FLOAT ? floatBits(x) : x >>> 0));
+            const held = numbers.map(x=>(source.type !== PT.FLOAT ? x >>> 0
+                : Number.isNaN(x) && !given ? INDEFINITE : floatBits(x)));
             const value = shaped(state, source.type, held, numbers, null, dirty);
             const cell = effect.cells?.get(state);
             if (cell !== undefined)
@@ -1967,12 +2019,18 @@ export function createEffects(host, helpers, options = {}){
             }
             return value;
         }
-        const p = effect.byName.get(source.path);
+        const picked = source.kind === 'element' ? pick(effect, source) : null;
+        if (picked?.refused)
+        {
+            return REFUSED;
+        }
+        const p = picked ? picked.param : effect.byName.get(source.path);
         if (!p)
         {
             return null;
         }
-        const dirty = pass ? versionOf(p.store) > appliedOf(pass) : true;
+        const dirty = pass ? Math.max(versionOf(p.store), picked?.moved ?? 0) > appliedOf(pass)
+            : true;
         if (!dirty && !always)
         {
             return UNCHANGED;
@@ -2046,7 +2104,8 @@ export function createEffects(host, helpers, options = {}){
         };
         for (const ins of instructions)
         {
-            if (EVALUATED.get(ins.opcode) !== ins.arity || !ins.inputs.every(reaches)
+            if (EVALUATED.get(ins.opcode) !== ins.arity
+                || !ins.inputs.every(o=>o.table !== TABLE.OCONST && reaches(o))
                 || !reaches(ins.output) || (ins.output.table !== TABLE.TEMP
                     && ins.output.table !== TABLE.OCONST))
             {
@@ -2073,7 +2132,7 @@ export function createEffects(host, helpers, options = {}){
             }
             reach.set(TABLE.CONST, Math.max(/** @type {number} */ (reach.get(TABLE.CONST)),
                 (constant.index + constant.count) * 4));
-            const p = effect.byName.get(constant.name);
+            const p = inputOf(effect, constant);
             if (!p)
             {
                 continue;
@@ -2129,6 +2188,9 @@ export function createEffects(host, helpers, options = {}){
         return program;
     };
 
+    /** The value of an element out of its array: the state fails. */
+    const REFUSED = Object.freeze({ words: /** @type {number[]} */ ([]), param: null,
+        dirty: false });
     /** A state's value nothing changed, which applyState does not set. */
     const UNCHANGED = Object.freeze({ words: /** @type {number[]} */ ([]), param: null,
         dirty: false });
@@ -2156,10 +2218,12 @@ export function createEffects(host, helpers, options = {}){
         switch (state.value)
         {
             case 'float':
-                return { words: [floatBits(numbers[0] ?? 0)], param: p, dirty };
+                return { words: [type === PT.FLOAT ? held[0] ?? 0 : floatBits(numbers[0] ?? 0)],
+                    param: p, dirty };
             case 'vector':
             case 'matrix':
-                return { words: numbers.map(floatBits), param: p, dirty };
+                return { words: type === PT.FLOAT ? held : numbers.map(floatBits), param: p,
+                    dirty };
             case 'ints':
                 return { words: numbers.map(x=>Math.trunc(x) >>> 0), param: p, dirty };
             case 'color':
@@ -2190,9 +2254,10 @@ export function createEffects(host, helpers, options = {}){
      */
     const applyState = function*(effect, pass, state, unit, all, thread, keep){
         const value = valueOf(effect, pass, state, all);
-        if (!value)
+        if (!value || value === REFUSED)
         {
-            return D3D_OK;
+            // A commit passes over an element out of its array; only a pass begun fails.
+            return value && all ? E_FAIL : D3D_OK;
         }
         const kind = state.kind;
         if (!(all || value.dirty || kind === 'vs' || kind === 'ps' || kind === 'setsampler'))
@@ -2365,14 +2430,14 @@ export function createEffects(host, helpers, options = {}){
     const applyPreshader = function*(effect, pass, shader, all, thread){
         const program = shader.preshader;
         if (!program || !(all || !pass || program.inputs.some(constant=>{
-            const p = effect.byName.get(constant.name);
+            const p = inputOf(effect, constant);
             return !!p && versionOf(p.store) > appliedOf(pass);
         })))
         {
             return D3D_OK;
         }
         const out = program.outputs(constant=>{
-            const p = effect.byName.get(constant.name);
+            const p = inputOf(effect, constant);
             return p ? numbersOf(p) : null;
         });
         let answer = D3D_OK;
@@ -3046,7 +3111,7 @@ export function createEffects(host, helpers, options = {}){
             }
             const copies = source.program.copies;
             const input = source.program.inputs.length === 1 ? source.program.inputs[0] : null;
-            const p = input ? effect.byName.get(input.name) : undefined;
+            const p = input ? inputOf(effect, input) : undefined;
             if (!word || !copies || !input || !p || input.set !== 2
                 || copies.offset !== input.index * 4 || source.count !== 1
                 || (source.type !== PT.INT && source.type !== PT.BOOL
@@ -3079,7 +3144,7 @@ export function createEffects(host, helpers, options = {}){
                 }
                 for (const constant of source.program.inputs)
                 {
-                    const named = effect.byName.get(constant.name);
+                    const named = inputOf(effect, constant);
                     if (named)
                     {
                         stale.push(named.store.at, cell + CELL.DATE);
@@ -3212,9 +3277,25 @@ export function createEffects(host, helpers, options = {}){
         {
             return state.source.shader === null || effect.shaders[state.source.shader].ok;
         }
-        const shader = shaderFor(effect, state);
-        return !shader || shader.ok;
+        return shadersOf(effect, state).every(shader=>shader.ok);
     }));
+
+    /**
+     * The shaders a state may set: the one it names, or every one of the array an
+     * expression picks from.
+     *
+     * @param {EffectState} effect @param {StateModel} state
+     * @returns {Shader[]}
+     */
+    const shadersOf = (effect, state)=>{
+        if (state.source.kind !== 'element')
+        {
+            const shader = shaderFor(effect, state);
+            return shader ? [shader] : [];
+        }
+        return (effect.byName.get(state.source.path)?.members ?? []).flatMap(p=>
+            effect.shaderByPointer.get(pointersOf(p)[0]) ?? []);
+    };
 
     /**
      * Whether a parameter is read by a technique: named by a state, under a
@@ -3223,20 +3304,20 @@ export function createEffects(host, helpers, options = {}){
      * @param {EffectState} effect @param {Param} param @param {Technique} t
      */
     const used = (effect, param, t)=>{
-        const root = param.top ?? param;
+        /** @param {import('./preshader.js').Preshader} program */
+        const reads = program=>program.inputs.some(c=>inputOf(effect, c)?.top === param);
         /** @param {StateModel[]} states @returns {boolean} */
         const inStates = states=>states.some(state=>{
-            if (state.source.kind === 'expression' && state.source.program.inputs.some(c=>{
-                const named = effect.byName.get(c.name);
-                return named && (named.top ?? named) === root;
-            }))
+            const { source } = state;
+            if ((source.kind === 'expression' || source.kind === 'element')
+                && reads(source.program))
             {
                 return true;
             }
-            if (state.source.kind === 'param')
+            if (source.kind === 'param' || source.kind === 'element')
             {
-                const named = effect.byName.get(state.source.path);
-                if (named && (named.top ?? named) === root)
+                const named = effect.byName.get(source.path);
+                if (named && named.top === param)
                 {
                     return true;
                 }
@@ -3246,12 +3327,11 @@ export function createEffects(host, helpers, options = {}){
                     return true;
                 }
             }
-            const shader = state.kind === 'vs' || state.kind === 'ps' ? shaderFor(effect, state)
-                : null;
-            return !!shader && (shader.bindings.some(b=>b.param === root || (isSampler(
-                b.param.model.type) && b.param.model.samplers.some(list=>list && inStates(list))))
-                || (shader.preshader?.inputs.some(c=>effect.byName.get(c.name) === root)
-                    ?? false));
+            return (state.kind === 'vs' || state.kind === 'ps')
+                && shadersOf(effect, state).some(shader=>shader.bindings.some(b=>
+                    b.param === param || (isSampler(b.param.model.type)
+                        && b.param.model.samplers.some(list=>list && inStates(list))))
+                    || (shader.preshader && reads(shader.preshader)));
         });
         return t.passes.some(pass=>inStates(pass.model.states));
     };
@@ -3322,7 +3402,10 @@ export function createEffects(host, helpers, options = {}){
         { sig: 'BOOL IsParameterUsed(D3DXHANDLE hParameter, D3DXHANDLE hTechnique)',
             name: 'IsParameterUsed', invoke: (object, [h, ht])=>{
                 const effect = stateOf(object);
-                const p = paramOf(effect, h);
+                const named = paramOf(effect, h);
+                // Another effect's handle is its parameter's name here, and an element
+                // or a member is not what a technique is said to use.
+                const p = named && named.top === named ? effect.byName.get(named.model.name) : null;
                 const t = techniqueOf(effect, ht);
                 return p && t && used(effect, p, t) ? 1 : 0;
             } },
@@ -3662,6 +3745,16 @@ export function createEffects(host, helpers, options = {}){
                 setTextures(p, [0]);
             }
         }
+        await dropBlocks(effect, thread);
+        return D3D_OK;
+    };
+
+    /**
+     * The state blocks an effect saved the device's state in released.
+     *
+     * @param {EffectState} effect @param {any} thread
+     */
+    const dropBlocks = async(effect, thread)=>{
         for (const t of effect.techniques)
         {
             for (const block of t.saved.values())
@@ -3688,7 +3781,25 @@ export function createEffects(host, helpers, options = {}){
                 putSlots(t.record + TECHNIQUE.SAVED, [0, 0, 0, 0]);
             }
         }
-        return D3D_OK;
+    };
+
+    /**
+     * What an effect holds of the program's device let go as its last reference goes:
+     * its state blocks, the shaders it made, its state manager and the device.
+     *
+     * @param {EffectState} effect @param {any} thread
+     */
+    const letGo = async(effect, thread)=>{
+        await null;
+        await dropBlocks(effect, thread);
+        for (const held of [...effect.shaders.map(shader=>shader.pointer), effect.manager,
+            effect.device])
+        {
+            if (held !== 0)
+            {
+                await method(thread, held, UNKNOWN_RELEASE, []);
+            }
+        }
     };
 
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
@@ -3949,7 +4060,8 @@ export function createEffects(host, helpers, options = {}){
         /** @type {EffectState} */
         const effect = { kind: how.kind, model, origin, device: how.device, pool: how.pool,
             poolPointer: how.poolPointer, flags: how.flags, params: [], byName: new Map(),
-            techniques: [], current: null, shaders: [], shaderByPointer: new Map(), functions: [],
+            techniques: [], current: null, shaders: [], shaderByPointer: new Map(),
+            picks: new Map(), functions: [],
             started: false, beginFlags: 0, active: null, passById: [], manager: 0, lights: [],
             material: null,
             recording: null, blocks: new Map(), owned: [], skip: how.skip, version, block: 0 };
@@ -4133,10 +4245,10 @@ export function createEffects(host, helpers, options = {}){
         effect.owned.push(at);
         guest.setBytes(at, bytes);
         shader.tokensAt = at;
-        const pointer = await withBytes(new Uint8Array(4), async out=>{
+        const pointer = await withBytes(new Uint8Array(guest.pointerSize), async out=>{
             const answer = await method(thread, effect.device, model.pixel
                 ? DEVICE_MORE.CreatePixelShader : DEVICE_MORE.CreateVertexShader, [at, out]);
-            return answer === D3D_OK ? guest.u32(out) : 0;
+            return answer === D3D_OK ? guest.ptr(out) : 0;
         });
         shader.pointer = Number(pointer);
         shader.ok = shader.pointer !== 0;
@@ -4169,7 +4281,7 @@ export function createEffects(host, helpers, options = {}){
             block.byteLength), 0);
         for (const constant of constants)
         {
-            const param = effect.byName.get(constant.name);
+            const param = inputOf(effect, constant);
             if (param && param.top === param)
             {
                 shader.bindings.push({ constant, param });
@@ -4256,12 +4368,13 @@ export function createEffects(host, helpers, options = {}){
     /**
      * An effect's COM object, published, its pointer written to `out`.
      *
-     * @param {EffectState} effect @param {number} out
+     * @param {EffectState} effect @param {number} out @param {any} thread
      */
-    const publishEffect = (effect, out)=>{
+    const publishEffect = async(effect, out, thread)=>{
         const vtables = /** @type {NonNullable<EffectHost['vtables']>} */ (host.vtables);
         const object = createComObject(effectInterface.id, { interfaces: [effectInterface],
-            state: effect, destroy: ()=>destroy(effect) });
+            state: effect, lastRelease: ()=>letGo(effect, host.currentThread?.()),
+            destroy: ()=>destroy(effect) });
         // The interface's state word, where the setters in the guest find the effect.
         /** @type {any} */ (object).guestState = ()=>effect.block;
         const pointer = vtables.publish(object, effectInterface.id);
@@ -4271,6 +4384,7 @@ export function createEffects(host, helpers, options = {}){
             return E_OUTOFMEMORY;
         }
         guest.setPtr(out, pointer);
+        await method(thread, effect.device, UNKNOWN_ADDREF, []);
         return D3D_OK;
     };
 
@@ -4294,7 +4408,7 @@ export function createEffects(host, helpers, options = {}){
         });
         setCurrent(copy, copy.techniques[effect.techniques.indexOf(
             /** @type {Technique} */ (currentOf(effect)))] ?? copy.techniques[0] ?? null);
-        return publishEffect(copy, out);
+        return publishEffect(copy, out, thread);
     };
 
     /**
@@ -4552,7 +4666,7 @@ export function createEffects(host, helpers, options = {}){
                     + 'a shader of it did not compile or was refused');
             }
         }
-        return publishEffect(effect, a.out);
+        return publishEffect(effect, a.out, thread);
     };
 
     /**

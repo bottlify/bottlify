@@ -44,6 +44,7 @@ export const GATES = [
     { name: 'probe', limitS: 600 }, // 1 to 3 s
     { name: 'shaders', limitS: 600 }, // 16 to 24
     { name: 'clip', limitS: 600 }, // 2
+    { name: 'kinds', limitS: 600 }, // 20
     { name: 'lighting', limitS: 600 }, // 4
     { name: 'spirv', limitS: 600 }, // 2
     { name: 'tess', limitS: 600 }, // 133 to 174

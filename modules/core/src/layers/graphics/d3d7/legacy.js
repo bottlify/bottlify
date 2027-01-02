@@ -1807,13 +1807,7 @@ function createLegacyDevice(inner, version, legacy, storage){
          */
         processingState(){
             const material = applyMaterial();
-            const state = inner.processingState();
-            return {
-                ...state,
-                renderState: (/** @type {number} */ which)=>(which === RS.LIGHTING
-                    ? (material ? 1 : 0)
-                    : state.renderState(which)),
-            };
+            return { ...inner.processingState(), lit: Boolean(material) };
         },
 
         // --- the first generation's matrices ---

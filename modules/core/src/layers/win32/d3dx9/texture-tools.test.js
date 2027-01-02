@@ -228,6 +228,42 @@ test('D3DXFilterTexture makes each level below the source from the one above, a 
     assert.deepEqual(bytesOf(r, top).slice(0, 4), [0, 0, 0, 0], 'the source untouched');
 });
 
+test('D3DXFilterTexture has the device stretch the levels of a render target, which do not lock',
+    async()=>{
+        for (const [filter, sampled] of [[3, 2], [D3DX_DEFAULT, 2], [2, 1]])
+        {
+            const r = deviceRig();
+            const tools = /** @type {any} */ (createTextureTools(r.host));
+            const cube = r.cubeTexture(4, 3, 1, FMT.A8R8G8B8, 0);
+            assert.equal(await r.call(tools.D3DXFilterTexture, [cube, 0, 0, filter]), 0);
+            const { faces } = r.objects.get(cube);
+            assert.deepEqual(r.calls.filter(c=>c[0] === 'StretchRect').map(c=>c.slice(1)),
+                faces.flatMap((/** @type {number[]} */ [a, b, c])=>[[a, 0, b, 0, sampled],
+                    [b, 0, c, 0, sampled]]));
+            assert.ok(!r.calls.some(c=>c[0] === 'LockRect'));
+            assert.ok(faces.flat().every((/** @type {number} */ at)=>r.objects.get(at).refs === 1));
+            assert.equal(r.objects.get(r.device).refs, 1);
+        }
+    });
+
+test('D3DXFilterTexture copies a render target\'s levels through memory where no stretch is made',
+    async()=>{
+        const r = deviceRig();
+        const callGuest = r.host.callGuest;
+        r.host.callGuest = async call=>(call.entry === 0xe0000 + 34 ? 0x8876086c
+            : callGuest(call));
+        /** @type {number[][]} */
+        const loads = [];
+        const tools = /** @type {any} */ (createTextureTools(r.host, { loadSurface: args=>{
+            loads.push(args);
+            return 0;
+        } }));
+        const texture = r.texture(4, 4, 2, 1, FMT.A8R8G8B8, 0);
+        const [above, below] = r.objects.get(texture).surfaces;
+        assert.equal(await r.call(tools.D3DXFilterTexture, [texture, 0, 0, 2]), 0);
+        assert.deepEqual(loads, [[below, 0, 0, above, 0, 0, 2, 0]]);
+    });
+
 test('D3DXFilterTexture filters every face of a cube texture and refuses what it cannot',
     async()=>{
         const r = deviceRig();

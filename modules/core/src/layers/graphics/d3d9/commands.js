@@ -120,4 +120,12 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
 });
 
 export const { COMMANDS, commandSlot, commandObjects, runCommands } = set;
+/**
+ * The calls the ring carries that no run hands on: the host makes each by itself between the runs
+ * before and after it, and the renderer's table has none of them. UpdateTexture, between two flat
+ * textures of one shape (`UPDATE_GUARD`), reads its source then, so a lock of either waits for it.
+ *
+ * @type {Record<'UpdateTexture', import('../d3d8/commands.js').CommandEntry>}
+ */
+export const APART_COMMANDS = { UpdateTexture: { args: 2, objects: [0, 1], pends: true } };
 export const D3D9_COMMANDS = set;

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runGate as run } from './hlsl-gate.fixture.js';
 import { parseShader } from '../../graphics/d3d9/shader.js';
-import { translateShader } from '../../graphics/d3d9/wgsl.js';
+import { translated } from '../../graphics/d3d9-core/shaders.fixture.js';
 
 /**
  * The gate, and then the check that the translator of bytecode to WGSL takes
@@ -21,7 +21,7 @@ async function runGate(source, profile, options){
     const result = await run(source, profile, options);
     const parsed = parseShader(result.tokens);
     assert.equal(parsed.error, null, `${profile}: the bytecode parses`);
-    assert.equal(translateShader(parsed).error, null, `${profile}: it translates to WGSL`);
+    translated(result.tokens, profile);
     return result;
 }
 

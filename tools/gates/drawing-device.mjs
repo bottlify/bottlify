@@ -5,14 +5,33 @@
  */
 
 /**
- * The engine's own Direct3D 11 device on the page's GPU, as the gates that draw through it make
- * it. A page loads this file: what the engine takes is imported from where the page is served
- * it (`tools/jsconfig.json` maps `/src/`, so the types hold here too).
+ * The engine's own Direct3D 11 device on the page's GPU, drawn by the core in Rust, as the gates
+ * that draw through it make it. A page loads this file: what the engine takes is imported from
+ * where the page is served it (`tools/jsconfig.json` maps `/src/`, so the types hold here too).
  */
 
+import { createLive } from '/src/layers/graphics/d3d10-core/live.mjs';
 import { D3D11CreateDevice } from '/src/layers/graphics/d3d10/device.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
 import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
+import { sharedGuest } from '/src/layers/graphics/remote/lending.fixture.js';
+
+const CORE = await WebAssembly.compile(await (await fetch(
+    '/src/layers/graphics/d3d10-core/drawing.wasm')).arrayBuffer());
+/** The program's memory, where what it maps lies: given out from its first byte on, and over again
+ * once it is all given, as no gate maps as much at once. */
+const BASE = 0x10000000;
+const RAM_BYTES = 64 << 20;
+const shared = await sharedGuest({ ramBytes: RAM_BYTES, base: BASE });
+let next = 0;
+const guest = { memory: shared.guest, watchWrites: shared.watchWrites, free: ()=>{},
+    allocate: (/** @type {number} */ bytes)=>{
+        const at = next + bytes > RAM_BYTES ? 0 : next;
+        next = at + bytes + 0xfff & ~0xfff;
+        return BASE + at;
+    } };
+/** What is mapped. @param {{ pData: number, bytes: number }} mapped @returns {Uint8Array} */
+export const mappedBytes = ({ pData, bytes })=>shared.guest.snapshot(pData, bytes).slice();
 
 /**
  * A device and its immediate context, its rooms and holds in a real cache as a run's are.
@@ -37,7 +56,9 @@ export function openDrawingDevice(gpu){
         }
     };
     check('D3D11CreateDevice', D3D11CreateDevice(null, 1, null, 0, [0xb000], out, {
-        backend, holds, direct3d10Renderer, direct3d10Bindings,
+        backend, gpuDevice: gpu, guest,
+        live: (/** @type {any} */ options, /** @type {boolean} */ eleven)=>
+            createLive(CORE, options, eleven), holds, direct3d10Renderer, direct3d10Bindings,
         createSampler: (/** @type {any} */ descriptor)=>gpu.createSampler(descriptor),
         divergence: (/** @type {string} */ _api, /** @type {string} */ detail)=>said.push(detail),
     }));
@@ -62,7 +83,7 @@ export function openDrawingDevice(gpu){
         /** @type {any} */
         const mapped = {};
         check('Map', await made.resource.Map(0, 1, 0, mapped));
-        const all = new Uint32Array(mapped.data.slice().buffer);
+        const all = new Uint32Array(mappedBytes(mapped).buffer);
         return Array.from({ length: height }, (_, y)=>[...all.subarray(
             y * mapped.rowPitch / 4, y * mapped.rowPitch / 4 + width * words)]).flat();
     };
