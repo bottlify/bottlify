@@ -43,7 +43,7 @@ test('a storage given back is its buffer\'s no more, and its address another\'s'
         const buffers = [7, 8].map(id=>{
             const base = take();
             probe.createVertexBuffer(id, LENGTH, DYNAMIC, POSITION_COLOUR, 0);
-            probe.addStorage(id, base, true);
+            probe.storage(id, base, 3);
             return { id, at: [base], on: base, held: new Map(), drawn: base };
         });
         let [draws, again] = [0, 0];
@@ -57,7 +57,7 @@ test('a storage given back is its buffer\'s no more, and its address another\'s'
             {
                 const address = take();
                 again += gone.has(address) ? 1 : 0;
-                probe.addStorage(one.id, address);
+                probe.storage(one.id, address);
                 one.at.push(address);
             }
             else if (what === 1 && one.at.length > 1)
@@ -65,7 +65,7 @@ test('a storage given back is its buffer\'s no more, and its address another\'s'
                 const address = one.at[1 + below(one.at.length - 1)];
                 if (address !== one.drawn)
                 {
-                    probe.dropStorage(one.id, address);
+                    probe.storage(one.id, address, 2);
                     one.at.splice(one.at.indexOf(address), 1);
                     one.held.delete(address);
                     gone.add(address);
@@ -89,7 +89,7 @@ test('a storage given back is its buffer\'s no more, and its address another\'s'
                 // Half of the moves are a run's own, half a call's between two.
                 one.drawn = one.at[below(one.at.length)];
                 const inside = below(2) === 0;
-                inside || probe.renameBuffer(one.id, one.drawn);
+                inside || probe.storage(one.id, one.drawn, 1);
                 const calls = [...inside ? [['Buffer.Rename', 0, one.drawn]] : [],
                     ['SetFVF', POSITION_COLOUR], ['SetStreamSource', 0, Number(inside), 0, 16],
                     ['DrawPrimitive', TRIANGLES, 0, 1]];

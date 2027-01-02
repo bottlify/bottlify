@@ -2517,15 +2517,14 @@ export function createProbeSync(device, compiledModule, width, height,
         /** @param {number} id */
         unlock: (id, address = 0)=>checked(core.unlock(unsigned(id), address)),
         /** @param {number} id */
-        releaseBuffer: id=>checked(core.release_buffer(unsigned(id))),
-        /** @param {number} id @param {number} address */
-        addStorage: (id, address, initial = false)=>checked(core.add_storage(unsigned(id), address,
-            Number(initial))),
-        /** The buffer on another of its storages, by a call outside every run.
+        releaseBuffer(id){
+            checked(core.release_buffer(unsigned(id)));
+        },
+        /** A buffer's that comes, is moved onto by a call, goes, or is its first: `what` 0 to 3.
          * @param {number} id @param {number} address */
-        renameBuffer: (id, address)=>checked(core.rename_buffer(unsigned(id), address)),
-        /** @param {number} id @param {number} address */
-        dropStorage: (id, address)=>checked(core.drop_storage(unsigned(id), address)),
+        storage(id, address, what = 0){
+            checked(core.storage(unsigned(id), address, what));
+        },
         /** @param {number} id @param {any} data */
         createVertexDeclaration(id, data){
             if (!(data instanceof Uint8Array) || data.length > core.decl_capacity())
