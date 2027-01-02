@@ -100,6 +100,25 @@ pub struct Translator<'s, 'a> {
     pub(crate) pointers: RefCell<Vec<Pointer>>,
     pub(crate) slots: Cell<u32>,
     pub(crate) atomic_views: Vec<u32>,
+    /// The numbers written in the instruction that have a name, by what they are.
+    pub(crate) written: RefCell<Vec<(Written, Id)>>,
+}
+/// A constant of the program's: the words themselves, or a row of its own constants.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Written {
+    Word(u32),
+    Words([u32; 4]),
+    Row(u32),
+}
+
+fn written(operand: &Operand) -> Option<Written> {
+    match (operand.file, operand.immediate(), operand.places()) {
+        (file::IMMEDIATE32, &[word], _) => Some(Written::Word(word)),
+        (file::IMMEDIATE32, &[x, y, z, w], _) => Some(Written::Words([x, y, z, w])),
+        (file::IMMEDIATE_CONSTANT_BUFFER, _, [Place { value, relative: None }]) =>
+            Some(Written::Row(*value)),
+        _ => None,
+    }
 }
 
 /// Translates a container's program, or the tokens of one phase of it.
@@ -150,6 +169,7 @@ pub fn translate<'a>(container: &Container<'a>, tokens: &[u32], options: &Option
         pointers: RefCell::default(),
         slots: Cell::new(0),
         atomic_views,
+        written: RefCell::default(),
     };
     translator.block((0, first), Frame::Main);
     let Translator { shader, ir, depth, .. } = translator;
@@ -550,8 +570,39 @@ impl<'a> Translator<'_, 'a> {
 
     /// The bits an operand names in the order it reads them, before any type is put on them.
     pub fn bits(&self, operand: &Operand) -> Id {
-        let (register, ordered) = self.register(operand);
+        let named = written(operand).and_then(|of| {
+            self.written.borrow().iter().find(|one| one.0 == of).map(|one| one.1)
+        });
+        let (register, ordered) = match named {
+            Some(name) => (name, operand.file == file::IMMEDIATE_CONSTANT_BUFFER),
+            None => self.register(operand),
+        };
         if ordered { self.ir.swizzle(register, operand.order) } else { register }
+    }
+
+    /// Names the numbers written in an instruction that reckons, where two of its sources or more
+    /// are such, or all, or a divisor of nought: WGSL works those out as it reads the module, and
+    /// refuses the whole of it for an overflow. What has a name is no constant to it.
+    pub fn name_written(&self, instruction: &Instruction) {
+        self.written.borrow_mut().clear();
+        let results = if matches!(instruction.opcode, op::SINCOS | op::IMUL | op::UMUL | op::UDIV
+            | op::UADDC | op::USUBB) { 2 } else { 1 };
+        let sources = self.program.operands_of(instruction).get(results..).unwrap_or(&[]);
+        let constants = sources.iter().filter(|one| written(one).is_some()).count();
+        let by_nought = matches!(instruction.opcode, op::DIV | op::UDIV)
+            && sources.get(1).is_some_and(|one| one.file == file::IMMEDIATE32
+                && one.immediate().iter().any(|word| word << 1 == 0));
+        if constants == 0 || !(constants > 1 || constants == sources.len() || by_nought) {
+            return;
+        }
+        for one in sources {
+            let Some(of) = written(one) else { continue };
+            if self.written.borrow().iter().any(|other| other.0 == of) {
+                continue;
+            }
+            let name = self.hold(self.register(one).0);
+            self.written.borrow_mut().push((of, name));
+        }
     }
 
     /// Whether a constant has a lane that is infinity or no number, read as floats.
@@ -570,7 +621,9 @@ impl<'a> Translator<'_, 'a> {
         let mut value = self.bits(operand);
         if ty.base != Base::Uint {
             // A constant that is infinity or no number is an error to WGSL as a float of its own.
-            if ty.base == Base::Float && self.past_numbers(operand) {
+            if ty.base == Base::Float && self.written.borrow().is_empty()
+                && self.past_numbers(operand)
+            {
                 value = self.hold(value);
             }
             value = ir.cast(ty, value);

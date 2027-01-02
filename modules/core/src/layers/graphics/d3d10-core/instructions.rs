@@ -20,6 +20,14 @@ const EARLY_DEPTH: u32 = 4;
 /// A custom block that holds the immediate constants.
 const IMMEDIATE_CONSTANTS: u32 = 3;
 
+/// What works a number out of its sources, where a move or a choice only carries them.
+fn reckons(opcode: u32) -> bool {
+    matches!(opcode, ADD | MUL | DIV | MAD | MIN | MAX | DP2 | DP3 | DP4 | EXP | LOG | RSQ | SQRT | FRC
+        | ROUND_NE | ROUND_NI | ROUND_PI | ROUND_Z | RCP | SINCOS | LT | GE | EQ | NE | IADD | INEG
+        | IMAD | UMAD | IMAX | IMIN | UMAX | UMIN | ISHL | ISHR | USHR | IMUL | UMUL | UDIV | UADDC
+        | USUBB | UBFE | IBFE | BFI | FTOI | FTOU | F32TOF16)
+}
+
 impl<'a> Translator<'_, 'a> {
     /// A float function of one value, or of the two a minimum and a maximum are of.
     fn float(&self, instruction: &Instruction, func: Func) {
@@ -643,10 +651,14 @@ impl<'a> Translator<'_, 'a> {
         if !matches!(instruction.opcode, CASE | DEFAULT | ENDSWITCH) {
             self.open_case();
         }
+        if reckons(instruction.opcode) {
+            self.name_written(instruction);
+        }
         if !(self.declare(instruction) || self.flow(instruction, frame)
             || self.arithmetic(instruction) || self.access(instruction))
         {
             self.unsupported(name_of(instruction.opcode));
         }
+        self.written.borrow_mut().clear();
     }
 }
