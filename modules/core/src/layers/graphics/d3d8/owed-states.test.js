@@ -12,7 +12,7 @@ import { reportDynamicReads, tellKnown } from './drawn.js';
 import { createOwedStates } from './owed-states.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { commandSlot as commandSlot9 } from '../d3d9/commands.js';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 
 const D3D_OK = 0;
 const [X8R8G8B8, A8R8G8B8] = [22, 21];

@@ -14,7 +14,8 @@
 import { ringStateOf } from '../seam/ring-state.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, testHold } from '../../cache/testing.fixture.js';
+import { testHold } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { NoRoom } from '../../cache/scratch.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { createDirect3D8 } from '../d3d8/device.js';

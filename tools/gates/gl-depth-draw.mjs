@@ -13,7 +13,7 @@ import { createOpengl } from '/src/layers/graphics/opengl/exports.js';
 import { directRoot } from '/src/layers/graphics/opengl-core/live/direct.mjs';
 import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
-import { deviceRooms } from '/src/layers/cache/testing.fixture.js';
+import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 import { portOver } from '/src/layers/memory/pointers.fixture.js';
 
 const HDC = 0x900d;

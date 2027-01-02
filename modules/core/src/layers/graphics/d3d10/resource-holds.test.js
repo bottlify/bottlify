@@ -28,7 +28,8 @@ import { defaultSwapChainDesc } from './dxgi.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createScratches } from '../../cache/scratch.js';
-import { deviceRooms, testCache, testScratch } from '../../cache/testing.fixture.js';
+import { testCache, testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 

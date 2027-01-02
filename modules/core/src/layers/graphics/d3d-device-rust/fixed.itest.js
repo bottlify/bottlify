@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { D3DERR_INVALIDCALL as INVALID, D3DFMT, D3DSWAPEFFECT } from '../d3d9/constants.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSTATEBLOCK9_SLOTS } from '../d3d9/interfaces.js';

@@ -37,7 +37,9 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
 {
     const full = device.features?.has('float32-filterable')
         && device.features.has('float32-blendable');
-    const features = (device.features?.has('texture-compression-bc') ? 1 : 0) | (full ? 2 : 0);
+    const blocks = options.compressedTextures !== false
+        && device.features?.has('texture-compression-bc');
+    const features = (blocks ? 1 : 0) | (full ? 2 : 0);
     const images = new Map(), surfaces = new Map(), samplers = new Map(), layouts = new Map();
     const groups = new Map();
     stats.liveTextureGroups = stats.peakTextureGroups = stats.textureGroupEvictions = 0;

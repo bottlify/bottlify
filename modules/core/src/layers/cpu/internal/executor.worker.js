@@ -249,7 +249,9 @@ const warm = async(list, mostMs)=>{
             told[here ? 'taken' : 'refused']++;
         }
     };
-    for (let next = 0;;)
+    /** Let go of between two looks, its memory is another's (`left`). */
+    const isLeft = ()=>running !== host;
+    for (let next = 0; !isLeft();)
     {
         const asked = out;
         out = [];
@@ -270,6 +272,7 @@ const warm = async(list, mostMs)=>{
         // cold: once an opening.
         await new Promise(resolve=>setTimeout(resolve, WARM_LOOK_MS));
     }
+    return told;
 };
 /** That side, once the process attached this worker. @type {import('@bottlify/cellar').Link | null} */
 let opened = null;
@@ -416,12 +419,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     calls.interrupt = ()=>host.interruptProcess();
     waits = link;
     /**
-     * Slices until `until` or something else is to be done, counted by the host (`counted`).
-     * @param {number} budget @param {number} until
+     * A slice, or many until `slicesUntil` or something else is to be done, counted by the host
+     * (`counted`).
+     * @param {number} budget @param {boolean} many
      */
-    const runSlices = (budget, until)=>{
+    const runSlices = (budget, many)=>{
         inGuest = true;
-        const retired = host.runSlices(budget, until);
+        const retired = host.runSlices(budget, many);
         inGuest = false;
         if (reportsAsked.length > 0)
         {
@@ -461,7 +465,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         for (let step = 0; step < UNBROKEN_STEPS && !host.halted() && !host.stopRequested()
             && host.fault() === null && routines.inside(host.eip()); step++)
         {
-            retired += runSlices(UNBROKEN_STEP, 0);
+            retired += runSlices(UNBROKEN_STEP, false);
         }
         return retired;
     };
@@ -806,8 +810,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const chain = ()=>{
         for (;;)
         {
-            retired += runSlices(budget, Math.min(time.lookedAt + YIELD_MS,
-                time.fedAt + FEED_MS, time.chained + CHAIN_MS));
+            host.slicesUntil[0] = Math.min(time.lookedAt + YIELD_MS, time.fedAt + FEED_MS,
+                time.chained + CHAIN_MS);
+            retired += runSlices(budget, true);
             time.sliceEnd = performance.now();
             const go = bellWords.load(Bell.GO_ON);
             const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'

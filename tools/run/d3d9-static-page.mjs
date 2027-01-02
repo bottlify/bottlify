@@ -4,7 +4,9 @@
  * See LICENSE for details
  */
 
-import { deviceRooms, testScratch } from '../../modules/core/src/layers/cache/testing.fixture.js';
+import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
+import { testScratch } from '../../modules/core/src/layers/cache/testing.fixture.js';
+import { deviceRooms } from '../../modules/core/src/layers/graphics/device-rooms.fixture.js';
 import { portOver } from '../../modules/core/src/layers/memory/pointers.fixture.js';
 import { createBackend } from '../../modules/core/src/layers/graphics/webgpu/backend.js';
 import { gpuLimitsOf } from '../../modules/core/src/layers/graphics/webgpu/features.js';
@@ -39,7 +41,7 @@ export async function run(reference, check){
         presentTo: ()=>{}, now: ()=>performance.now() });
     const options = { ...deviceRooms(), backend, gpuDevice: gpu,
         vertexShaderVersion: { major: 3, minor: 0 }, pixelShaderVersion: { major: 3, minor: 0 },
-        watchWrites: ()=>({ brought: ()=>0, take: ()=>[] }),
+        watchWrites: ()=>({ sets: testSpanSets, brought: ()=>0, take: ()=>[] }),
         guest: portOver(ram, {}, 4, cursor),
         createSampler: (/** @type {any} */ descriptor)=>gpu.createSampler(descriptor),
         allocate: (/** @type {any} */ size)=>{ const at = cursor;cursor += size+256;return at; } };
