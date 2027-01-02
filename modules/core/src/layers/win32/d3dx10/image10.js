@@ -23,7 +23,7 @@
 
 import { pixelBytes } from '../../media/internal/encoded-image.js';
 import { IFF, ImageError, readImage } from '../d3dx9/images.js';
-import { FMT } from '../d3dx9/pixels.js';
+import { FMT } from '../d3dx9/formats.js';
 import { GifError, decodeGif, isGif } from '../../media/internal/gif.js';
 import { TiffError, decodeTiff, isTiff } from '../../media/internal/tiff.js';
 import { DIMENSION, dxgiLayout } from './dds10.js';

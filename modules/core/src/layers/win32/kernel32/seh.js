@@ -47,7 +47,8 @@ import {
     CONTEXT_EXTENDED_REGISTERS, CONTEXT_FLOATING_POINT, floatGroupsOf, writeFloatGroups,
 } from './fpu-context.js';
 import {
-    CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup,
+    CONTEXT_DEBUG_REGISTERS, SINGLE_STEP, debugGroupOf, noteStep, setDebugRegisters,
+    writeDebugGroup,
 } from './debug-registers.js';
 import { accessRefused } from '../common/raise.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -1175,6 +1176,7 @@ export function createSeh(host){
          * @returns {Promise<{ handled: boolean, registers?: Record<string, number> }>}
          */
         async onFault(fault, registers){
+            fault.vector === SINGLE_STEP && noteStep(host.currentThread?.());
             // An instruction ring 3 may not run is a privileged one to the
             // program, whichever fault the processor model raised for it.
             const privileged = (fault.vector === 6 || fault.vector === 13)

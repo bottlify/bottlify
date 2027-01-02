@@ -271,3 +271,6 @@ export const D3DTADDRESS = Object.freeze({
 
 /** The stage cascade's operations and argument selectors, shared with the shader generator. */
 export { COORD_SET_MASK, D3DTA, D3DTOP, argumentsRead } from '../webgpu/internal/stage-words.js';
+
+/** Stages a device has. Every one past the cascade's end is ignored, not an error. */
+export const STAGE_COUNT = 8;

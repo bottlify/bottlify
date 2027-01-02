@@ -55,8 +55,8 @@ function fixture(t){
     /** @type {any} */
     const out = {};
     assert.equal(factory.make({ ...services, gpuDevice,
-        watchWrites: ()=>({ brought: ()=>0, take: ()=>[],
-            sets: testSpanSets }) }).CreateDevice({ ...PARAMETERS },
+        watchWrites: ()=>({ sets: testSpanSets,
+            brought: ()=>0, take: ()=>[] }) }).CreateDevice({ ...PARAMETERS },
         out), 0);
     /** @type {any} */
     const js = {};

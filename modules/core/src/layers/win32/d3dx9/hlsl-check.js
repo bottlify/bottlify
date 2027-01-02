@@ -728,7 +728,9 @@ export function check(program, options = {}){
                 return e;
             case 'ident': return identifier(e);
             case 'combine': return e;
-            case 'texop': return e;
+            case 'texop':
+            case 'append':
+            case 'restart': return e;
             case 'unary': return unary(e);
             case 'incdec': {
                 e.operand = expr(e.operand);
@@ -1241,6 +1243,10 @@ export function check(program, options = {}){
         const method = e.callee.name;
         const object = expr(e.callee.object);
         const t = object.type;
+        if (t.kind === 'stream')
+        {
+            return streamMethod(e, object, t);
+        }
         if (t.kind !== 'texture')
         {
             return fail('X3087', 'methods are not supported', e.pos);
@@ -1323,6 +1329,29 @@ export function check(program, options = {}){
         });
         return { kind: 'texop', method, texture: object, sampler, args: checked, outs: [],
             dim, type: form.result, pos: e.pos };
+    }
+
+    /**
+     * `stream.Append(vertex)` and `stream.RestartStrip()`.
+     *
+     * @param {any} e @param {any} stream @param {Extract<Type, { kind: 'stream' }>} type
+     * @returns {any}
+     */
+    function streamMethod(e, stream, type){
+        const method = e.callee.name;
+        const takes = method === 'Append' ? 1 : method === 'RestartStrip' ? 0 : -1;
+        if (takes < 0)
+        {
+            return fail('X3018', `invalid subscript '${method}'`, e.callee.pos);
+        }
+        if (e.args.length !== takes)
+        {
+            return fail('X3013', `'${method}': no matching ${e.args.length} parameter intrinsic `
+                + 'method', e.pos);
+        }
+        return takes === 0 ? { kind: 'restart', stream, type: VOID, pos: e.pos }
+            : { kind: 'append', stream, value: coerce(expr(e.args[0]), type.elem), type: VOID,
+                pos: e.pos };
     }
 
     /**

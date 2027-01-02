@@ -570,6 +570,9 @@ export function engineContractProblem(engineModule, url){
  *     instruction at an address is, by the translator's own reading (`ReadInstruction` in cork's
  *     instruction-reader.js); the module is instantiated if it was not
  * @property {SliceEnds} sliceEnds  how the last slices ended, whoever ran them
+ * @property {Float64Array} clock  as a slice read it last, and till when slices are made one after
+ *     another, in milliseconds
+ * @property {Int32Array} slices  what the host and wasm tell each other of slices (`Slices`)
  * @property {() => any} module  its exports, which the runtime's tables are kept by (`mapIn`)
  * @property {(range?: number, interrupt?: number, runsFrom?: number) => RegionTurns | null}
  *     [turnsOf]  turns of translated regions (`wasmRuntime`), null where the module has none;
@@ -1170,7 +1173,7 @@ export function engineContractProblem(engineModule, url){
  *     running it: true once it is here, false where it is not to be had, null till then.
  * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
  *     walk of what it holds, so it may be asked while the program plays.
- * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
+ * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations' | 'heldBytes'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
  *     & { timed: boolean, translateUs: number }} counters
  *     The slice-cheap subset, read by the frame counters every slice: one record the

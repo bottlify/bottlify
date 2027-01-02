@@ -78,7 +78,7 @@ export class ImageBytes extends ByteOwner {
     }
 }
 
-/** @typedef {Pick<ImageBytes, 'allocate'> & {probe?: boolean}} ImageSink */
+/** @typedef {Pick<ImageBytes, 'allocate'> & {probe?: boolean, run?: ImageBytes['run']}} ImageSink */
 
 /**
  * The caller may overwrite the source as soon as Initialize returns.

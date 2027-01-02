@@ -18,14 +18,14 @@ import { D3D10_SRV_DIMENSION, D3D11_RESOURCE_MISC, DXGI_FORMAT } from '../d3d10/
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
     add, assemble, atomicIadd, cb, colouredVertexShader, dclConstantBuffer, dclGlobalFlags,
-    dclGsInputPrimitive, dclGsOutputTopology, dclInput, dclInputPs, dclInputSiv,
-    dclMaxOutputVertexCount, dclOutput, dclOutputSiv, dclResource, dclResourceRaw,
-    dclResourceStructured, dclTemps, dclThreadGroup, dclUavRaw, dclUavStructured,
-    dclUavTyped, emit, immAtomicAlloc, ld, ldRaw, ldStructured, ldUavTyped, lu, mov, o, r, ret,
-    storeRaw, storeStructured, storeUavTyped, t, u, utof, v, vThreadID, vgs,
+    dclInput, dclInputPs, dclInputSiv, dclOutput, dclOutputSiv, dclResource, dclResourceRaw,
+    dclResourceStructured, dclTemps, dclThreadGroup, dclUavRaw, dclUavStructured, dclUavTyped,
+    immAtomicAlloc, ld, ldRaw, ldStructured, ldUavTyped, lu, mov, o, r, ret, storeRaw,
+    storeStructured, storeUavTyped, t, u, utof, v, vThreadID,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { clearsAsSeen } from './drawn.fixture.js';
+import { handsOn } from './handing.fixture.js';
 import { diceOf } from './random-shaders.fixture.js';
 import { rustLive } from './rust-shaders.fixture.js';
 import { bits, inJavaScript, inRust, record } from './two-sides.fixture.js';
@@ -139,7 +139,6 @@ const SLOTS = [{ reads: [[], []], writes: [[WRITTEN_BUFFERS + 2], [], []] },
     { reads: [[], []], writes: [[0], [7], [8]], always: [0, 1, 2] }];
 
 const POSITION = { name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 };
-const COLOR = { name: 'COLOR', register: 1 };
 /** What draws write, past the one target: bytes, one appended, a texel, an atomic and a packed one;
  * and the views of each, by the slots from 1 on. */
 const DRAWN = [
@@ -186,17 +185,8 @@ const STEPPED = ELEMENTS.map((one, at)=>({ ...one, InputSlot: at, AlignedByteOff
     InputSlotClass: at, InstanceDataStepRate: at }));
 
 /** Geometry shaders that hand on points, lines and triangles, and the topologies of each. */
-const THROUGH = [{ taken: 1, primitive: 1, made: 1, topologies: [1] },
-    { taken: 2, primitive: 2, made: 3, topologies: [2, 3] },
-    { taken: 3, primitive: 3, made: 5, topologies: [4, 5] }].map(
-    ({ taken, primitive, made, topologies })=>({ topologies,
-        code: assemble({ kind: SHADER_KIND.GEOMETRY, inputs: [POSITION, COLOR],
-            outputs: [POSITION, COLOR], instructions: [dclGsInputPrimitive(primitive),
-                dclGsOutputTopology(made), dclMaxOutputVertexCount(taken),
-                dclInputSiv(vgs(taken, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(taken, 1)),
-                dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)),
-                ...Array.from({ length: taken }, (_, at)=>[
-                    mov(o(0), vgs(at, 0)), mov(o(1), vgs(at, 1)), emit()]).flat(), ret()] }) }));
+const THROUGH = [[1], [2, 3], [4, 5]].map((topologies, at)=>({ topologies,
+    code: handsOn(at + 1) }));
 
 const came = { through: 0, indirect: 0, drawn: 0, early: 0, blind: 0, words: 0, runs: 0, clears: 0,
     draws: 0, texels: 0, counts: 0, found: 0 };
@@ -307,10 +297,10 @@ function callsOf({ roll, once, pick }, world, both){
         const read = reads.map(places=>one(places, world.read).number);
         const counts = views.map(view=>('counts' in view && once(2) ? roll(5) : 0xffffffff));
         both(side=>{
-            side.setCompute('Shader', 0, [world.compute[at]]);
-            side.setCompute('ShaderResources', 0, [0, 0]);
+            side.setStage('CS', 'Shader', 0, [world.compute[at]]);
+            side.setStage('CS', 'ShaderResources', 0, [0, 0]);
             side.setWritten(0, views.map(view=>view.number), counts);
-            side.setCompute('ShaderResources', 0, read);
+            side.setStage('CS', 'ShaderResources', 0, read);
         });
     };
     const run = ()=>{
@@ -320,7 +310,7 @@ function callsOf({ roll, once, pick }, world, both){
     return [bind, bind, bind, bind, run, run, run, run, run, run,
         ()=>{
             const number = once(4) ? 0 : world.constants;
-            both(side=>side.setCompute('ConstantBuffers', 0, [number]));
+            both(side=>side.setStage('CS', 'ConstantBuffers', 0, [number]));
         },
         ()=>{
             // One in another format than the texture's own the JavaScript clears as that: not the

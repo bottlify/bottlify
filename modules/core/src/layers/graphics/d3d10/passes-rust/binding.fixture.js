@@ -5,7 +5,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { deviceRooms, testScratch } from '../../../cache/testing.fixture.js';
+import { testScratch } from '../../../cache/testing.fixture.js';
+import { deviceRooms } from '../../device-rooms.fixture.js';
 import { createBackend } from '../../webgpu/backend.js';
 import { createFakeDevice } from '../../webgpu/internal/checked-device.fixture.js';
 import { E_INVALIDARG } from '../constants.js';

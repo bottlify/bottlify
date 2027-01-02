@@ -94,7 +94,7 @@
 import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals, buffersHeldLine } from '../buffer-totals.js';
 import {
-    NO_GLSL, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf, whyDrawn,
+    DIRECT3D, PLAYED_APIS, RUST_APIS, drawnInRust, rustPartOf,
 } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -305,14 +305,13 @@ export function serveGraphics(scope, deps){
     };
     /**
      * Loads what plays an API's roots: the Rust where it is asked for, and the JavaScript where it
-     * is not or where the Rust did not load.
+     * is not or, of an API that still has one, where the Rust did not load.
      *
      * @param {any} api  one of `PLAYED_APIS`, else refused
-     * @param {import('./apis.js').GlslSeen} [glsl]
      * @returns {Promise<import('./apis.js').PlayedPart>}
      */
-    const bringPart = async(api, glsl = NO_GLSL)=>{
-        if (!unloadable[api] && drawnInRust(rust, api, glsl))
+    const bringPart = async api=>{
+        if (!unloadable[api] && drawnInRust(rust, api))
         {
             try
             {
@@ -321,6 +320,12 @@ export function serveGraphics(scope, deps){
                 return inRust.get(rustPartOf(rust, api));
             }
             catch (e){
+                if (DIRECT3D.has(api))
+                {
+                    // There is no other renderer of theirs to go on with.
+                    throw new Error(`${api} is not drawn: its renderer in Rust did not load: ${
+                        e instanceof Error ? e.message : String(e)}`, { cause: e });
+                }
                 unloadable[api] = true;
                 tellDisplay('unloaded', [`${api} is drawn in JavaScript: its renderer in Rust`
                     + ` did not load: ${e instanceof Error ? e.message : String(e)}`]);
@@ -331,9 +336,9 @@ export function serveGraphics(scope, deps){
         setSwitches();
         return apis.get(api);
     };
-    /** @param {any} api @param {import('./apis.js').GlslSeen} [glsl] */
-    const bring = async(api, glsl)=>{
-        await bringPart(api, glsl);
+    /** @param {any} api */
+    const bring = async api=>{
+        await bringPart(api);
     };
     /** What one process opened here, to end with it. @returns {Family} */
     const family = ()=>({ ends: new Set(), pending: new Set(), shares: createShares(),
@@ -1033,39 +1038,11 @@ export function serveGraphics(scope, deps){
         let memory = given;
         /** The RAM's end, held: a length past 2^31 is a number made at each ask. */
         let ramEnd = given?.byteLength ?? 0;
-        const glsl = api === 'opengl' ? { shaders: !!options.shaders, left: options.left ?? null }
-            : NO_GLSL;
         const [{ device, backend: shared }, part] = await Promise.all([
             /** @type {Promise<any>} */ (opened),
-            bringPart(api, glsl)]);
-        const useRust = !unloadable[api] && drawnInRust(rust, api, glsl);
-        let play = part.PLAY[api];
-        /** @type {any} */
-        let declined;
-        if (useRust && (api === 'd3d7' || api === 'd3d8' || api === 'd3d9'))
-        {
-            /** @param {string} detail */
-            const fallback = detail=>tellDisplay('late',
-                [`${api} is drawn in JavaScript: ${detail}`]);
-            play = (/** @type {any} */ services)=>{
-                services.gpuDevice = device;
-                services.onScreen = screenOn;
-                try
-                {
-                    const player = part.PLAY[api](services);
-                    if (player)
-                    {
-                        return player;
-                    }
-                    fallback('Rust declined the device');
-                }
-                catch (e){
-                    fallback(e instanceof Error ? e.message : String(e));
-                }
-                declined = services;
-                return null;
-            };
-        }
+            bringPart(api)]);
+        const useRust = !unloadable[api] && drawnInRust(rust, api);
+        const play = part.PLAY[api];
         // A root brings what was asked of DXT blocks; this device grants it, for every API.
         const blocks = blockTexturesOn(options.compressedTextures === true,
             device.features ?? new Set());
@@ -1206,6 +1183,8 @@ export function serveGraphics(scope, deps){
                 cacheLink: undefined,
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
                 ...roomServices,
+                gpuDevice: device,
+                onScreen: screenOn,
                 liveDump,
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
@@ -1271,7 +1250,9 @@ export function serveGraphics(scope, deps){
                 ...granted,
                 cacheLink: undefined,
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
-                ...api === 'd3d9' ? { sharing, gpuDevice: device } : {},
+                ...api === 'd3d9' ? { sharing } : {},
+                gpuDevice: device,
+                onScreen: screenOn,
                 ...roomServices,
                 liveDump,
                 backend,
@@ -1288,15 +1269,7 @@ export function serveGraphics(scope, deps){
                 gamma: options.gamma ? { applies: ()=>true, set: ()=>{} } : undefined,
             });
         }
-        if (declined)
-        {
-            // cold: before the first batch only. Never restart a live stream on failure.
-            await apis.load(api);
-            setSwitches();
-            played = apis.get(api).PLAY[api](declined);
-        }
-        const by = `${api} in ${!useRust || declined ? 'JavaScript' : part.DRAWS ?? 'Rust'}${
-            whyDrawn(rust, glsl)}`;
+        const by = `${api} in ${!useRust ? 'JavaScript' : part.DRAWS ?? 'Rust'}`;
         drawnBy.set(by, (drawnBy.get(by) ?? 0) + 1);
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.

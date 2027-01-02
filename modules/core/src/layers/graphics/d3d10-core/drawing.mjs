@@ -21,8 +21,9 @@ export const OBJECT = Object.freeze({ SHADER: 1, LAYOUT: 2, BLEND: 3, DEPTH: 4, 
     TEXTURE: 11, TEXTURE_VIEW: 12, TEXTURE_TARGET: 13, STAGED: 14, WRITTEN: 15 });
 /** Of a buffer's flags, beside D3D10_BIND_FLAG's: draws may have their counts in it. */
 export const HOLDS_COUNTS = 1 << 31;
-/** What a compute shader is bound, as `setCompute` names it. */
-export const COMPUTE = Object.freeze({ SHADER: 0, CONSTANTS: 1, VIEWS: 2, SAMPLERS: 3 });
+/** The stages no record names, and what one is bound, as `setStage` names them. */
+export const STAGE = Object.freeze({ COMPUTE: 3, HULL: 4, DOMAIN: 5 });
+export const BINDS = Object.freeze({ SHADER: 0, CONSTANTS: 1, VIEWS: 2, SAMPLERS: 3 });
 
 /** What the core says of a draw: otherwise than asked, lost, or that it cannot and stops. */
 export const SAID = Object.freeze({ DIVERGED: 0, LOST: 1, CANNOT: 2, LACKS: 3 });
@@ -327,12 +328,13 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
                 core.room(buffers.length * 2) >>> 2);
             core.stream_to(buffers.length);
         },
-        /** What a compute shader is bound from a slot on, by the kind. @param {number} what
+        /** What a stage that no record names is bound from a slot on, by the kind.
+         * @param {number} stage  of `STAGE` @param {number} what  of `BINDS`
          * @param {number} start @param {readonly number[]} objects */
-        setCompute(what, start, objects){
+        setStage(stage, what, start, objects){
             new Uint32Array(core.memory.buffer).set([start, objects.length, ...objects],
                 core.room(objects.length + 2) >>> 2);
-            core.set_compute(what, objects.length);
+            core.set_stage(stage, what, objects.length);
         },
         /** What a stage, 1 the pixels' and 3 the compute one, writes through from a slot on, and
          * the count each append view goes on from, ~0 its own. @param {number} stage

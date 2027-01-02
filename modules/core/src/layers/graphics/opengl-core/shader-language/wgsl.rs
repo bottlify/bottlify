@@ -48,9 +48,12 @@ pub struct Options<'a> {
     pub uniforms: &'a str,
     /// What a uniform block is named by, before its place in the program: an array of vec4u.
     pub blocks: &'a str,
+    /// Whether a uniform block is in a buffer of its own, `far` and its place, and not with those.
+    pub far: &'a dyn Fn(usize) -> bool,
     pub storage: Memory<'a>,
     /// Whether the storage blocks in their buffers, the images and the counters are a second bind
-    /// group, each block said to be only read where it is; else they are as JavaScript's.
+    /// group, each block said to be only read where it is, and an image of one dimension is held a
+    /// texel high; else they are as JavaScript's.
     pub apart: bool,
     /// The swizzle of the texture a sampler reads, of `rgba01`, where it has one.
     pub swizzle: &'a dyn Fn(usize) -> Option<[u8; 4]>,
@@ -65,9 +68,10 @@ pub struct Options<'a> {
 impl<'a> Options<'a> {
     /// What reads a word of a uniform block or of a storage one's copy, and what either is named
     /// with.
-    pub(super) fn copied(&self, storage: bool) -> (&'static str, &'a str) {
+    pub(super) fn copied(&self, storage: bool, index: usize) -> (&'static str, &'a str) {
         match self.storage {
             Memory::Copied(name) if storage => ("sbw", name),
+            _ if (self.far)(index) => ("ubw", "far"),
             _ => ("ubw", self.blocks),
         }
     }
@@ -265,7 +269,7 @@ fn lies_whole(ty: &Type) -> bool {
 }
 
 /// A number as the shortest text that reads back as it, in the form WGSL and JavaScript share.
-fn number(value: f64) -> String {
+pub(super) fn number(value: f64) -> String {
     let text = format!("{value:e}");
     let (mantissa, power) = text.split_once('e').unwrap_or((&text, "0"));
     let power: i32 = power.parse().unwrap_or(0);
@@ -273,7 +277,16 @@ fn number(value: f64) -> String {
         Some(rest) => ("-", rest),
         None => ("", mantissa),
     };
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let mut digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    // Halfway between two as short, JavaScript takes the even one.
+    let exact: String = format!("{:.40e}", value.abs()).chars().filter(char::is_ascii_digit).collect();
+    if let Some((kept, rest)) = exact.split_at_checked(digits.len()) {
+        let half = rest.starts_with('5') && rest[1..41 - digits.len()].bytes().all(|c| c == b'0');
+        let even = kept.ends_with(['0', '2', '4', '6', '8']);
+        if half && even && format!("{}.{}e{power}", &kept[..1], &kept[1..]).parse() == Ok(value.abs()) {
+            digits = kept.into();
+        }
+    }
     let count = digits.len() as i32;
     let zeros = |n: i32| "0".repeat(n.max(0) as usize);
     if !(-7..21).contains(&power) {
@@ -801,7 +814,7 @@ impl<'a> Writer<'a> {
         self.used.dynamic.sort_unstable();
         let options = self.options;
         parts.extend(self.used.dynamic.iter().map(|&(storage, b)| {
-            let (name, kept) = options.copied(storage);
+            let (name, kept) = options.copied(storage, b);
             format!(
                 "fn {p}{name}{b}(o: u32) -> u32 {{\n    \
                  return {kept}{b}[o >> 4u][(o >> 2u) & 3u];\n}}"

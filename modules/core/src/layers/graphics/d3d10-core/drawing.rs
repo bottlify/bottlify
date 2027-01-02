@@ -52,6 +52,9 @@ mod stages;
 mod standins;
 #[path = "../gpu-core/table.rs"]
 mod table;
+mod tessellation;
+#[path = "../shader-core/tessellator.rs"]
+mod tessellator;
 mod texels;
 mod textures;
 mod translate;
@@ -233,11 +236,11 @@ pub extern "C" fn stream_to(count: usize) {
 pub extern "C" fn draw_auto() {
     device().draw_auto();
 }
-/// What a compute shader is bound: of 0 itself, 1 constants, 2 views, 3 samplers. The room has the
-/// first slot, how many, and the objects.
+/// What a stage no record names is bound, 3 the compute, 4 the hull and 5 the domain one: of 0 its
+/// shader, 1 constants, 2 views, 3 samplers. The room has the first slot, how many, and the objects.
 #[no_mangle]
-pub extern "C" fn set_compute(what: u32, count: usize) {
-    device().set_compute(what, given(count + 2));
+pub extern "C" fn set_stage(stage: usize, what: u32, count: usize) {
+    device().set_stage(stage, what, given(count + 2));
 }
 /// What a stage writes through from a slot on: the room has the views, and the count each goes on
 /// from.

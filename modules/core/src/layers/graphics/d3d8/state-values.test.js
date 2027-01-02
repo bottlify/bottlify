@@ -17,7 +17,7 @@ import { D3DFMT, D3DSBT, D3DSWAPEFFECT, D3D_OK } from './constants.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { blankLight, blankMaterial, createViewports, writeLight, writeMaterial }
     from './state-values.js';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { settledBytes } from '../opengl/allocation.fixture.js';
 
 const PARAMETERS = { swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 640,

@@ -21,8 +21,18 @@ test('the references in JavaScript are found in a package by what was written of
         [at('region-hash.js'), 9], ['/a/tree/modules/core/src/emit/region.js', 9]]), {}).problems, []);
 });
 
+test('and the renderer of Direct3D 7 to 9 in JavaScript is, by whatever brings it', ()=>{
+    const graphics = '/a/tree/modules/core/src/layers/graphics/';
+    for (const name of ['d3d8/render.js', 'remote/plays-d3d.js'])
+    {
+        assert.match(carried(new Map([[graphics + name, 7]]), {}).problems.join(), /7 bytes of it/);
+    }
+    assert.deepEqual(carried(new Map([[`${graphics}d3d10/render.js`, 7],
+        [`${graphics}remote/plays-d3d10.js`, 7]]), {}).problems, []);
+});
+
 test('what is owed is said, stands for itself alone, and leaves the list as it is paid', ()=>{
-    const owed = { 'decode/table.js': 'somebody asks' };
+    const owed = { 'cork/src/decode/table.js': 'somebody asks' };
     const held = new Map([[at('decode/table.js'), 5]]);
     assert.deepEqual(carried(held, owed),
         { problems: [], owes: ['cork/src/decode/table.js: 5 bytes, as somebody asks'] });

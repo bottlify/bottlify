@@ -17,4 +17,6 @@ interface ImportMeta {
      * keeps it on.
      */
     readonly BOTTLIFY_DIAGNOSTICS?: boolean;
+    /** `false` in every bundle: the JavaScript renderer of Direct3D 7 to 9 is the gates' alone. */
+    readonly BOTTLIFY_D3D_SCRIPT?: boolean;
 }

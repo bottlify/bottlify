@@ -36,8 +36,7 @@ flowchart TB
 - **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
   at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
   what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL;
-  for Direct3D 7 to 9 one in Rust in its place, and for OpenGL but where a linked
-  program has what Rust leaves undrawn (`opengl/left-by-rust.js`); for
+  Direct3D 7 to 9's and OpenGL's are in Rust; for
   Direct3D 10 and 11 the same one with its shaders translated in Rust, or their core in Rust whole,
   `d3d10-core`, where asked) and
   waits for it, so it is there before the program can wait on the worker for an answer. A device
@@ -413,6 +412,9 @@ flowchart TB
   state block, a reset (`d3d8/owed-states.js`). The states a draw reads there, the fill and shade
   modes and the scissor's switch, are set at once; textures, which no draw reads there, are bound
   once at the end of a run of the ring, as no Release of the program's comes within one.
+  A routine that finds the device's lock held by another routine looks at it again for up to some
+  two microseconds and then goes to the host; held by the host, which may be playing the ring, it
+  goes there at once. The report counts the three apart (`left.held`, `left.host`, `left.waited`).
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last

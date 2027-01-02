@@ -53,7 +53,7 @@ function fixture(t, backBufferCount = 1){
     /** @type {any} */
     const out = {};
     assert.equal(factory.make({ ...services, gpuDevice,
-        watchWrites: ()=>({ brought: ()=>0, take: ()=>[], sets: testSpanSets }) }).CreateDevice(
+        watchWrites: ()=>({ sets: testSpanSets, brought: ()=>0, take: ()=>[] }) }).CreateDevice(
         { ...PARAMETERS, backBufferCount }, out), 0);
     return { d: out.device, services, gpu, stats: out.device.countedBy.stats };
 }

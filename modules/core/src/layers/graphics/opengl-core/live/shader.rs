@@ -127,6 +127,7 @@ impl Shader<'_> {
         self.count += 1;
         Some(k)
     }
+    /// Four words of the state from `src` on, `stride` apart: with 0 one word in every lane.
     fn uniform(&mut self, src: usize, stride: u32) -> Option<()> {
         let k = self.slot([src as u32, stride, 0, 0, 0])?;
         add!(self, self.uniforms, k, "]");

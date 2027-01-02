@@ -14,6 +14,7 @@ use crate::flags;
 use crate::flags::SIGN_BITS;
 use crate::integer::{count_mask, held, load_of, ops_of};
 use crate::memory::{PLAIN, THROUGH};
+use crate::plan::leaves_alone;
 use crate::region::{exit, local, name, Emitter, Refused, RARE};
 use crate::tables::*;
 use crate::width::LONG_WIDE;
@@ -412,7 +413,7 @@ impl Emitter<'_> {
             self.divide_narrow(size, signed, over, rest);
             return;
         }
-        if self.widened_just_before(signed) {
+        if self.widened_before(signed, 4) {
             // The dividend is eax widened: a dword's division.
             if signed {
                 self.b.get(local::T1).i32(-1).op(op::EQ);
@@ -492,18 +493,19 @@ impl Emitter<'_> {
         self.wide_result(size);
     }
 
-    /// Whether the data register holds only the accumulator's sign, or nothing.
-    fn widened_just_before(&self, signed: bool) -> bool {
-        if self.at == 0 {
-            return false;
+    /// Whether the data register was made the accumulator's widening in this block, its sign or a
+    /// zero, and neither it nor the accumulator whose sign it is has been written since.
+    pub fn widened_before(&self, signed: bool, size: u8) -> bool {
+        let code = self.region.code(&self.region.blocks[self.block_index]);
+        for before in code[..self.at].iter().rev() {
+            if if signed { before.op == CDQ && before.size == size } else { clears_data(before) } {
+                return true;
+            }
+            if !leaves_alone(before, 2) || signed && !leaves_alone(before, 0) {
+                return false;
+            }
         }
-        let block = &self.region.blocks[self.block_index];
-        let before = &self.region.code(block)[self.at - 1];
-        if signed {
-            return before.op == CDQ && before.size == 4;
-        }
-        matches!(before.op, XOR | SUB) && before.ops[..2].iter()
-            .all(|operand| operand.is_reg(4) && operand.reg == 2)
+        false
     }
 
     /// Puts a rotate's count in COUNT; false for a constant that turns nothing.
@@ -716,4 +718,12 @@ impl Emitter<'_> {
         };
         self.finish_write(dst, offset, false);
     }
+}
+
+/// Whether an instruction makes the data register zero, whole.
+fn clears_data(one: &Ins) -> bool {
+    let (dst, src) = (&one.ops[0], &one.ops[1]);
+    one.n > 1 && dst.kind == REG && dst.reg == 2 && dst.size >= 4
+        && (matches!(one.op, XOR | SUB) && src.kind == REG && src.reg == 2
+            || one.op == MOV && dst.size == 4 && src.kind == IMM && src.value == 0)
 }

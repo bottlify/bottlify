@@ -21,7 +21,9 @@
  * cold: once a shader, as it is compiled.
  */
 
+import { PRIMITIVES } from '../../win32/d3dx9/hlsl-lower.js';
 import { baseOf, scalarCount, vectorOf } from '../../win32/d3dx9/hlsl-types.js';
+import { OPERAND } from '../d3d10/sm4.js';
 import { floatBits } from '../../../system/floats.js';
 
 /** @typedef {import('./sm4-ir.js').ConstantBuffer} ConstantBuffer */
@@ -48,6 +50,36 @@ const SVT = Object.freeze({ VOID: 0, BOOL: 1, INT: 2, FLOAT: 3, UINT: 19 });
 const SV = Object.freeze({ UNDEFINED: 0, POSITION: 1, CLIP_DISTANCE: 2,
     CULL_DISTANCE: 3, RENDER_TARGET_ARRAY_INDEX: 4, VIEWPORT_ARRAY_INDEX: 5, VERTEX_ID: 6,
     PRIMITIVE_ID: 7, INSTANCE_ID: 8, IS_FRONT_FACE: 9, SAMPLE_INDEX: 10 });
+
+/** D3DCOMPILE_* (D3D10_SHADER_*), the flags the compiler reads. */
+export const D3DCOMPILE = Object.freeze({
+    PACK_MATRIX_ROW_MAJOR: 1 << 3,
+    PACK_MATRIX_COLUMN_MAJOR: 1 << 4,
+    ENABLE_BACKWARDS_COMPATIBILITY: 1 << 12,
+});
+
+/** D3D10_SB_PRIMITIVE, by a parameter's modifier. */
+const PRIMITIVE = /** @type {Record<string, number>} */ ({ point: 1, line: 2, triangle: 3,
+    lineadj: 6, triangleadj: 7 });
+/** D3D10_SB_PRIMITIVE_TOPOLOGY, by what a stream's strips are of. */
+const TOPOLOGY = { point: 1, line: 3, triangle: 5 };
+/** The components a geometry shader's vertices may hold, all it appends together. */
+const MOST_COMPONENTS = 1024;
+
+/** What a geometry shader says of a primitive it makes. */
+const LAYERS = /** @type {Record<string, number>} */ ({
+    SV_RENDERTARGETARRAYINDEX: SV.RENDER_TARGET_ARRAY_INDEX,
+    SV_VIEWPORTARRAYINDEX: SV.VIEWPORT_ARRAY_INDEX, SV_PRIMITIVEID: SV.PRIMITIVE_ID });
+/** Its inputs that are the primitive's, in operands of their own. */
+const PRIMITIVE_INPUTS = /** @type {Record<string, number>} */ ({
+    SV_PRIMITIVEID: OPERAND.INPUT_PRIMITIVE_ID, SV_GSINSTANCEID: OPERAND.INPUT_GS_INSTANCE_ID });
+
+/** What Direct3D 9 named what now is a system value, by stage. */
+const LEGACY_OUTPUTS = /** @type {Record<string, Record<string, string>>} */ ({
+    vs: { POSITION: 'SV_Position' }, gs: { POSITION: 'SV_Position' },
+    ps: { COLOR: 'SV_Target', DEPTH: 'SV_Depth' } });
+const LEGACY_INPUTS = /** @type {Record<string, Record<string, string>>} */ ({
+    gs: { POSITION: 'SV_Position' }, ps: { POSITION: 'SV_Position' } });
 
 /** A register, in bytes. */
 const REGISTER = 16;
@@ -414,16 +446,72 @@ export function layoutProgram(program, module, entry, fail){
 }
 
 /**
+ * What a geometry shader is given and makes, as its parameters and attributes say.
+ *
+ * @param {import('../../win32/d3dx9/hlsl-types.js').FunctionSymbol} entry
+ * @param {Profile4} profile
+ * @param {(code: string, message: string, pos: any) => never} fail
+ * @returns {import('./sm4-ir.js').Geometry}
+ */
+export function geometryOf(entry, profile, fail){
+    const { pos } = entry.decl;
+    /** @param {string} name @param {number | null} absent  null where it must be said */
+    const told = (name, absent)=>{
+        const one = entry.decl.attributes.find(a=>a.name.toLowerCase() === name);
+        const [value] = one?.args ?? [];
+        if (value?.kind !== 'num' || !(value.value >= 1))
+        {
+            return one || absent === null ? fail('X3514', `'${entry.name}': ${name} of a geometry `
+                + 'shader must be given as a number of 1 or more', pos) : absent;
+        }
+        return value.value;
+    };
+    const given = entry.params.flatMap(p=>p.mods.filter(mod=>PRIMITIVES.has(mod))
+        .map(mod=>({ p, mod })));
+    const streams = entry.params.filter(p=>p.type.kind === 'stream');
+    if (given.length === 0 || given.some(({ mod })=>mod !== given[0].mod))
+    {
+        fail('X3000', `'${entry.name}': a geometry shader takes one primitive: point, line, `
+            + 'triangle, lineadj or triangleadj before its array of vertices', pos);
+    }
+    const vertices = Number(PRIMITIVES.get(given[0].mod));
+    for (const { p, mod } of given)
+    {
+        if (p.type.kind !== 'array' || p.type.length !== vertices)
+        {
+            fail('X3000', `'${p.name}': '${mod}' is an array of ${vertices}`, p.decl.pos);
+        }
+    }
+    if (streams.length !== 1)
+    {
+        fail('X3000', `'${entry.name}': a geometry shader of ${streams.length} streams is not `
+            + 'compiled here, only of one', pos);
+    }
+    const { type } = streams[0];
+    const most = told('maxvertexcount', null);
+    const components = type.kind === 'stream' ? scalarCount(type.elem) : 0;
+    if (most * components > MOST_COMPONENTS)
+    {
+        fail('X3000', `'${entry.name}': ${most} vertices of ${components} components are more than `
+            + `a geometry shader's ${MOST_COMPONENTS}`, pos);
+    }
+    return { vertices, primitive: PRIMITIVE[given[0].mod],
+        topology: TOPOLOGY[type.kind === 'stream' ? type.of : 'point'], most,
+        instances: profile.major >= 5 ? told('instance', 1) : 1 };
+}
+
+/**
  * The hooks of the lowering for one entry point.
  *
  * @param {ReturnType<typeof import('./sm4-build.js').createSm4Builder>} b
  * @param {Profile4} profile @param {ReturnType<typeof layoutProgram>} layout
  * @param {Module} module
  * @param {(code: string, message: string, pos: any) => never} fail
- * @param {boolean} legacy  whether the functions of Direct3D 9 that read a texture are taken
+ * @param {number} flags   D3DCOMPILE_*: whether Direct3D 9's names and functions are taken
  * @returns {import('../../win32/d3dx9/hlsl-lower.js').LowerTarget}
  */
-export function createTarget(b, profile, layout, module, fail, legacy){
+export function createTarget(b, profile, layout, module, fail, flags){
+    const legacy = (flags & D3DCOMPILE.ENABLE_BACKWARDS_COMPATIBILITY) !== 0;
     /** @param {string | undefined | null} base @returns {'f' | 'i' | 'u' | 'b'} */
     const kindOf = base=>(base === 'int' ? 'i' : base === 'uint' ? 'u' : base === 'bool' ? 'b'
         : 'f');
@@ -543,13 +631,20 @@ export function createTarget(b, profile, layout, module, fail, legacy){
             at.src);
     };
 
-    /** @param {string} semantic */
-    const split = semantic=>{
+    /** @param {string} semantic @param {Record<string, string>} [renamed]  by a program asked
+     *     to be compatible */
+    const split = (semantic, renamed)=>{
         const match = /^(.*?)(\d*)$/.exec(semantic);
-        const stem = match ? match[1] : semantic;
+        const written = match ? match[1] : semantic;
+        const stem = legacy && renamed?.[written.toUpperCase()] || written;
         return { stem, upper: stem.toUpperCase(),
             index: match && match[2] !== '' ? Number(match[2]) : 0 };
     };
+    /** An output's name that the stage has not, with what would have given it one. */
+    const noOutput = (/** @type {string} */ semantic, /** @type {any} */ pos)=>fail('X4503',
+        `invalid ${profile.name} output semantic '${semantic}'${LEGACY_OUTPUTS[profile.kind]?.[
+            split(semantic).upper] ? ` (flags 0x${(flags >>> 0).toString(16)}, without `
+                + 'D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY)' : ''}`, pos);
 
     /** @param {Type} type */
     const widthOf = type=>(type.kind === 'vector' ? type.n : 1);
@@ -564,11 +659,23 @@ export function createTarget(b, profile, layout, module, fail, legacy){
             SV_CLIPDISTANCE: [SV.CLIP_DISTANCE, 'f'], SV_CULLDISTANCE: [SV.CULL_DISTANCE, 'f'],
             SV_RENDERTARGETARRAYINDEX: [SV.RENDER_TARGET_ARRAY_INDEX, 'u', 'constant'],
             SV_VIEWPORTARRAYINDEX: [SV.VIEWPORT_ARRAY_INDEX, 'u', 'constant'] },
+        gs: { SV_POSITION: [SV.POSITION, 'f'], SV_CLIPDISTANCE: [SV.CLIP_DISTANCE, 'f'],
+            SV_CULLDISTANCE: [SV.CULL_DISTANCE, 'f'],
+            SV_PRIMITIVEID: [SV.PRIMITIVE_ID, 'u'], SV_GSINSTANCEID: [SV.UNDEFINED, 'u'] },
     });
+    /** Which vertex of a geometry shader's primitive is being read. @type {number | undefined} */
+    let vertex;
+    /** @param {number} at @param {() => any} read */
+    const ofVertex = (at, read)=>{
+        vertex = at;
+        const value = read();
+        vertex = undefined;
+        return value;
+    };
 
     /** @param {Type} type @param {string} semantic @param {string} name @param {any} pos */
     const input = (type, semantic, name, pos)=>{
-        const { stem, upper, index } = split(semantic);
+        const { stem, upper, index } = split(semantic, LEGACY_INPUTS[profile.kind]);
         const base = baseOf(type) ?? 'float';
         const system = INPUTS[profile.kind]?.[upper];
         if (upper.startsWith('SV_') && !system && !(profile.kind === 'vs'))
@@ -582,11 +689,22 @@ export function createTarget(b, profile, layout, module, fail, legacy){
             found = { name: stem, index, width: 0, kind, sv: system ? system[0] : SV.UNDEFINED,
                 interpolation: /** @type {any} */ (system?.[2] ?? (kind === 'f' ? 'linear'
                     : 'constant')) };
+            if (profile.kind === 'gs' && upper in PRIMITIVE_INPUTS)
+            {
+                found.operand = PRIMITIVE_INPUTS[upper];
+            }
             b.inputs.push(found);
         }
         const width = widthOf(type);
         found.width = Math.max(found.width, width);
-        const v = b.vec({ kind: 'input', input: found, swz: Array.from({ length: width },
+        if (profile.kind === 'gs' && (vertex === undefined) !== (found.operand !== undefined))
+        {
+            return fail('X4502', `'${name}': a geometry shader's input is its primitive's vertices,`
+                + ' an array with point, line, triangle, lineadj or triangleadj before it, or a'
+                + ' number of its own', pos);
+        }
+        const v = b.vec({ kind: 'input', input: found, ...(vertex === undefined ? {}
+            : { vertex }), swz: Array.from({ length: width },
             (_, i)=>i) }, kind);
         if (base === 'bool')
         {
@@ -600,7 +718,7 @@ export function createTarget(b, profile, layout, module, fail, legacy){
      * @param {any} pos
      */
     const output = (value, type, semantic, name, pos)=>{
-        const { stem, upper, index } = split(semantic);
+        const { stem, upper, index } = split(semantic, LEGACY_OUTPUTS[profile.kind]);
         const base = baseOf(type) ?? 'float';
         const kind = base === 'int' ? 'i' : base === 'float' ? 'f' : 'u';
         /** @type {Partial<Output>} */
@@ -611,8 +729,7 @@ export function createTarget(b, profile, layout, module, fail, legacy){
             {
                 if (index > 7)
                 {
-                    return fail('X4503', `invalid ${profile.name} output semantic '${semantic}'`,
-                        pos);
+                    return noOutput(semantic, pos);
                 }
                 shape = { sv: SV.UNDEFINED, target: index };
             }
@@ -622,8 +739,7 @@ export function createTarget(b, profile, layout, module, fail, legacy){
             }
             else
             {
-                return fail('X4503', `invalid ${profile.name} output semantic '${semantic}'`,
-                    pos);
+                return noOutput(semantic, pos);
             }
         }
         else if (upper === 'SV_POSITION')
@@ -634,9 +750,13 @@ export function createTarget(b, profile, layout, module, fail, legacy){
         {
             shape = { sv: upper === 'SV_CLIPDISTANCE' ? SV.CLIP_DISTANCE : SV.CULL_DISTANCE };
         }
+        else if (profile.kind === 'gs' && upper in LAYERS)
+        {
+            shape = { sv: LAYERS[upper] };
+        }
         else if (upper.startsWith('SV_'))
         {
-            return fail('X4503', `invalid ${profile.name} output semantic '${semantic}'`, pos);
+            return noOutput(semantic, pos);
         }
         let found = b.outputs.find(o=>o.name.toUpperCase() === upper && o.index === index);
         if (!found)
@@ -887,5 +1007,15 @@ export function createTarget(b, profile, layout, module, fail, legacy){
         }
     };
 
-    return { builder: b, uniform, texop, input, output, relative, intrinsic };
+    /** The one stream. @param {Type} type @param {any} pos @returns {any} */
+    const stream = (type, pos)=>(type.kind === 'stream' && type.elem.kind === 'struct'
+        ? { k: 'stream' } : fail('X3000', 'the vertex of a stream is a structure', pos));
+    /** @param {boolean} append */
+    const emit = append=>{
+        const streamed = profile.major >= 5 ? '_stream' : '';
+        b.instrs.push({ op: `${append ? 'emit' : 'cut'}${streamed}`, dests: [], srcs: [] });
+    };
+
+    return { builder: b, uniform, texop, input, ofVertex, output, stream, emit, relative,
+        intrinsic };
 }

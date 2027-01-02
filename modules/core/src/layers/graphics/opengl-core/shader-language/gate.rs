@@ -107,6 +107,30 @@ pub unsafe extern "C" fn ask(kind: u32, at: *const u8, bytes: usize, a: u32, b: 
     }
 }
 
+/// Writes an entry point of a SPIR-V module as GLSL: `count` constants' numbers and as many values,
+/// the module's words, the name; the answer is the text, or why there is none.
+#[no_mangle]
+pub unsafe extern "C" fn lift(
+    at: *const u32, count: usize, words: usize, bytes: usize, stage: usize,
+) -> bool {
+    let all = core::slice::from_raw_parts(at, 2 * count + words);
+    let (numbers, rest) = all.split_at(count);
+    let given: Vec<_> = numbers.iter().copied().zip(rest.iter().copied()).collect();
+    let name = text(at.add(2 * count + words) as *const u8, bytes);
+    let gate = gate();
+    let made = shader_language::spirv::read(&rest[count..]).ok_or("no module".into())
+        .and_then(|module| {
+            let stage = Stage::ALL[stage];
+            let model = shader_language::spirv_lift::model_of(stage);
+            let entry = module.entries.iter().find(|one| one.name == name && one.model == model)
+                .ok_or("no entry point")?;
+            shader_language::spirv_lift::lift(&module, entry, stage, &given)
+        });
+    let lifted = made.is_ok();
+    gate.answer = made.unwrap_or_else(|why| why);
+    lifted
+}
+
 /// Links what was compiled; the answer is the program, or the log.
 #[no_mangle]
 pub extern "C" fn linked(flat: bool, two_side: bool) -> bool {
@@ -243,6 +267,7 @@ fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core
         let options = Options {
             uniforms: &format!("{}u", wgsl::prefix(stage)),
             blocks: "glb",
+            far: &|_| false,
             storage: Memory::Bound(STORAGE_BINDING),
             apart: false,
             tessellates: false,

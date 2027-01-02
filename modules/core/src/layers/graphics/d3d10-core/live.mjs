@@ -18,7 +18,7 @@ import {
 } from '../d3d10/constants.js';
 import { STATE_KIND } from '../d3d10/states.js';
 import { utf8 } from '../../../system/text.js';
-import { COMPUTE, HOLDS_COUNTS, OBJECT, SAID, createDrawing } from './drawing.mjs';
+import { BINDS, HOLDS_COUNTS, OBJECT, SAID, STAGE, createDrawing } from './drawing.mjs';
 
 /** D3D10_MAP's, as an unmap names them. */
 const WRITE = 2, WRITE_DISCARD = 4, WRITE_NO_OVERWRITE = 5;
@@ -556,15 +556,19 @@ function stateOf(drawing, record, diverge){
     const slots = name=>(/** @type {number} */ start, /** @type {readonly any[]} */ objects)=>
         record(name, start, objects.length, ...objects.map(numberOf));
     const nothing = ()=>{};
-    /** What a stage that is not drawn with yet reads matters to none: one that is stops the core.
-     * @param {string} name @param {boolean} [read] */
-    const stage = (name, read = false)=>({
-        [`${name}SetShader`]: read ? one(`${name}SetShader`) : nothing,
-        ...Object.fromEntries(['ConstantBuffers', 'ShaderResources', 'Samplers'].map(kind=>
-            [`${name}Set${kind}`, read ? slots(`${name}Set${kind}`) : nothing])) });
-    /** @param {number} what  of `COMPUTE` */
-    const computing = what=>(/** @type {number} */ start, /** @type {readonly any[]} */ objects)=>
-        drawing.setCompute(what, start, objects.map(numberOf));
+    /** A stage by its records, or by its number where it has none.
+     * @param {string} name @param {number} [number] */
+    const stage = (name, number)=>{
+        /** @param {number} what */
+        const binds = what=>(/** @type {number} */ start, /** @type {readonly any[]} */ objects)=>
+            drawing.setStage(/** @type {number} */ (number), what, start, objects.map(numberOf));
+        return {
+            [`${name}SetShader`]: number ? (/** @type {any} */ shader)=>binds(BINDS.SHADER)(0,
+                [shader]) : one(`${name}SetShader`),
+            ...Object.fromEntries(Object.entries({ ConstantBuffers: BINDS.CONSTANTS,
+                ShaderResources: BINDS.VIEWS, Samplers: BINDS.SAMPLERS }).map(([kind, what])=>
+                [`${name}Set${kind}`, number ? binds(what) : slots(`${name}Set${kind}`)])) };
+    };
     /** @param {number} at  the stage @param {number} start @param {readonly any[] | null} views
      * @param {readonly number[] | null} counts */
     const write = (at, start, views, counts)=>drawing.setWritten(at, start,
@@ -588,13 +592,8 @@ function stateOf(drawing, record, diverge){
             bindAll(from, this.methods);
         },
         methods: /** @type {any} */ ({
-            ...stage('VS', true), ...stage('GS', true), ...stage('PS', true),
-            ...stage('HS'), ...stage('DS'),
-            /** @param {any} shader */
-            CSSetShader: shader=>drawing.setCompute(COMPUTE.SHADER, 0, [numberOf(shader)]),
-            CSSetConstantBuffers: computing(COMPUTE.CONSTANTS),
-            CSSetShaderResources: computing(COMPUTE.VIEWS),
-            CSSetSamplers: computing(COMPUTE.SAMPLERS),
+            ...stage('VS'), ...stage('GS'), ...stage('PS'),
+            ...stage('HS', STAGE.HULL), ...stage('DS', STAGE.DOMAIN), ...stage('CS', STAGE.COMPUTE),
             /** @param {number} start @param {readonly any[] | null} views
              * @param {readonly number[]} counts */
             CSSetUnorderedAccessViews: (start, views, counts)=>write(3, start, views, counts),

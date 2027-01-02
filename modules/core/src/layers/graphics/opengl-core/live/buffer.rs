@@ -1101,6 +1101,10 @@ struct Session {
     vertices: u32,
     // Preserve the last completed count while a new capture is in progress.
     completed: Option<u32>,
+    // Whether the device alone knows how many, of this capture and of the completed one: what is
+    // here is then the most there may be.
+    counted: bool,
+    completed_counted: bool,
 }
 
 impl Session {
@@ -1121,6 +1125,8 @@ pub(crate) fn feedback_running(s: &State) -> bool {
 
 pub(crate) fn feedback_accepts(s: &State, mode: u32) -> bool {
     let session = current_session(s);
+    // What is captured after a geometry or a tessellation shader is what that makes.
+    let mode = glsl::makes(s).unwrap_or(mode);
     !session.running() || matches!((session.primitive, mode), (0, 0) | (1, 1..=3) | (4, 4..=6))
 }
 
@@ -1134,12 +1140,14 @@ struct FeedbackObject {
 #[derive(Default)]
 pub(super) struct Feedback {
     session: Session,
+    /// A draw of what was captured, in its mode, and the object the device counted that of.
     replay: bool,
+    recalled: Option<(u32, u32)>,
     table: u32,
     current: usize,
     phase: Phase,
     /// The bytes of each buffer its passes have, and a geometry shader's.
-    scratch: [u32; 16],
+    scratch: [u32; 20],
     /// The tessellator's room in points and indices, none before the first patch.
     tessellated: [u32; 2],
 }
@@ -1224,7 +1232,8 @@ pub unsafe extern "C" fn begin_feedback(s: &mut State, primitive: u32) {
     }
     e.feedback.session = Session {
         active: true, primitive: primitive as u8, capacity,
-        completed: e.feedback.session.completed, ..Session::default()
+        completed: e.feedback.session.completed,
+        completed_counted: e.feedback.session.completed_counted, ..Session::default()
     };
     for k in 0..row.count {
         if strides[k] != 0 { e.leave(e.indexed_points[row.first + k][0] as usize); }
@@ -1249,8 +1258,10 @@ pub unsafe extern "C" fn end_feedback(s: &mut State) {
         fail(s, 0x502);
         return;
     }
+    let Session { counted, capacity, vertices, .. } = e.feedback.session;
     e.feedback.session = Session {
-        completed: Some(e.feedback.session.vertices), ..Session::default()
+        completed: Some(if counted { capacity } else { vertices }),
+        completed_counted: counted, ..Session::default()
     };
 }
 
@@ -1268,6 +1279,22 @@ pub(crate) unsafe fn take_feedback(s: &State, vertices: u64) -> Option<(u32, u32
     let room = (session.capacity - before) as u64;
     session.vertices += (vertices.min(room) as u32) / width * width;
     Some((before, session.vertices - before))
+}
+
+/// Captures there may be, each counted in a word of its own.
+pub(crate) const CAPTURES: usize = FEEDBACK_LIMIT;
+
+/// The capture under way is one the device counts: its object, whether nothing was counted of it
+/// before, and the vertices it has room for.
+pub(crate) unsafe fn count_on_device(s: &State) -> (u32, bool, u32) {
+    let feedback = &mut (*(s[PLAN] as *mut Encoder)).feedback;
+    let first = !core::mem::replace(&mut feedback.session.counted, true);
+    (feedback.current as u32, first, feedback.session.capacity)
+}
+
+/// Of a draw of what the device counted: the object and the mode.
+pub(crate) unsafe fn recalled(s: &State) -> Option<(u32, u32)> {
+    (s[PLAN] as *const Encoder).as_ref()?.feedback.recalled
 }
 
 /// The primitives so many captured vertices make.
@@ -1314,15 +1341,19 @@ pub unsafe extern "C" fn draw_feedback(
     if mode > PATCHES { return fail(s, 0x500); }
     let Some(e) = access(s) else { return true };
     if stream >= 4 || !e.feedback.live(id) { return fail(s, 0x501); }
-    let Some(vertices) = e.feedback.session_of(id).completed else {
+    let session = e.feedback.session_of(id);
+    let Some(vertices) = session.completed else {
         return fail(s, 0x502);
     };
+    let counted = session.completed_counted && stream == 0;
     // Only the count comes from the capture. Use the current VAO from
     // vertex zero, including ordinary draw validation for empty streams.
     let count = if stream == 0 { vertices as i32 } else { 0 };
     e.feedback.replay = true;
+    e.feedback.recalled = counted.then_some((id as u32, mode));
     let ok = instances::now(s, false, &[mode, count as u32, 0, 0], instances, 0, 0, 0, 0);
-    (*(s[PLAN] as *mut Encoder)).feedback.replay = false;
+    let feedback = &mut (*(s[PLAN] as *mut Encoder)).feedback;
+    (feedback.replay, feedback.recalled) = (false, None);
     ok
 }
 

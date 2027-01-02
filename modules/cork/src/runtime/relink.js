@@ -496,7 +496,7 @@ export function createRelink(state){
         && (rt.regionsGathered >= settings.relinkAfter || adoptionLeft);
     /** Whether none has come for a while, here or as another executor found. */
     const relinkQuiet = ()=>quietElsewhere
-        || rt.corkRetired - rt.modulePublishedAt >= settings.relinkQuiet;
+        || rt.retiredThen - rt.modulePublishedAt >= settings.relinkQuiet;
     /** What was retired as enough had gathered for the relink to come, -1 before. */
     let gatheredAt = -1;
     /** Whether a relink that has enough begins: at a quiet moment, or without one once it
@@ -507,7 +507,7 @@ export function createRelink(state){
         {
             gatheredAt = rt.corkRetired;
         }
-        return relinkQuiet() || rt.corkRetired - gatheredAt >= settings.relinkWait;
+        return relinkQuiet() || rt.retiredThen - gatheredAt >= settings.relinkWait;
     };
     /** When a relink's last module was let in (`relinkApplied`). */
     let portionAt = -Infinity;
@@ -518,7 +518,7 @@ export function createRelink(state){
     /** Whether a region waits to be formed again with its calls' callees, and need not wait
      * longer. */
     const reformDue = ()=>callSamples.due > 0
-        || reformsWanted.size > 0 && rt.corkRetired >= reformsRipe && rt.mayRemake();
+        || reformsWanted.size > 0 && rt.retiredThen >= reformsRipe && rt.mayRemake();
 
     /**
      * Where another executor's relink is in the store, what it covers here moves to it now,
@@ -889,7 +889,7 @@ export function createRelink(state){
      * crossed to.
      */
     const readModules = ()=>{
-        if (placedLive.size === 0 || rt.corkRetired - sampledAt < MERGE_SAMPLE)
+        if (placedLive.size === 0 || rt.retiredThen - sampledAt < MERGE_SAMPLE)
         {
             return;
         }
@@ -1332,7 +1332,7 @@ export function createRelink(state){
     const noteCall = (words, at)=>{
         const site = words.getUint32(at, true);
         const one = site === 0 ? undefined : resting.get(site >>> 12)?.get(site & 0xfff);
-        if (site === 0 || one !== undefined && rt.corkRetired < one.until)
+        if (site === 0 || one !== undefined && rt.retiredThen < one.until)
         {
             return;
         }
@@ -1371,7 +1371,7 @@ export function createRelink(state){
         : gainsBy(record) && record.reformed !== true ? record.madeAt + settings.reformWait
             : Infinity);
     /** @param {RegionRecord} record */
-    const ripe = record=>rt.corkRetired >= ripeAt(record);
+    const ripe = record=>rt.retiredThen >= ripeAt(record);
     /** Those to form again now, as `findRipe` left them. @type {RegionRecord[]} */
     const ripeNow = [];
     /** @param {Wanted} _wanted @param {RegionRecord} record */

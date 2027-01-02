@@ -1886,15 +1886,10 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     offsets[0] = w[i+2];
                     pass.setBindGroup(0, groupFor(length), offsets, 0, 1);
                     last.written && pass.setBindGroup(1, writtenHere);
-                    if (mode)
-                    {
-                        const args = mode >>> 2;
-                        pass.drawIndexed(w[i+4], w[args], w[i+3], w[args+1] | 0);
-                    }
-                    else
-                    {
-                        pass.drawIndexed(w[i+4], 1, w[i+3]);
-                    }
+                    // A count only the device knows is in the arguments (`glsl_keep.rs`).
+                    mode === 1 ? pass.drawIndexedIndirect(storeOf(8210), 16)
+                        : mode ? pass.drawIndexed(w[i+4], w[mode >>> 2], w[i+3],
+                            w[(mode >>> 2)+1] | 0) : pass.drawIndexed(w[i+4], 1, w[i+3]);
                     issued++;
                     break;
                 case 33:
@@ -1909,7 +1904,11 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                             pass.drawIndexedIndirect(storeOf(8197), 0));
                         break;
                     }
-                    if (last.points)
+                    if (mode === 1)
+                    {
+                        pass.drawIndirect(storeOf(8210), last.points ? 36 : 0);
+                    }
+                    else if (last.points)
                     {
                         pass.draw(6, w[i+4], 0, w[i+3]);
                     }

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { guidBytes } from '../../../system/guid.js';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { driverVersionWords, videoCard } from '../../win32/devices.js';
 import { displayModes } from '../../win32/user32/display.js';
 import {

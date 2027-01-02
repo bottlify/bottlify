@@ -844,6 +844,14 @@ test('cloning and locking a narrow crop reads only its pixels, even on a wide bi
             return real(address);
         };
     }
+    const { snapshot } = guest;
+    guest.snapshot = (address, length, ...rest)=>{
+        for (let at = address; at < address + length; at++)
+        {
+            at >= start && at < start + stride * 3 && read.add(at - start);
+        }
+        return snapshot(address, length, ...rest);
+    };
     const fns = createGdiplusFunctions({ guest, allocate: ()=>0xb000, free: ()=>{} });
     for (let y = 0; y < 3; y++)
     {

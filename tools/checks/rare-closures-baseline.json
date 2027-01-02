@@ -91,7 +91,6 @@
   "(anonymous)"
  ],
  "modules/core/src/layers/bridge/internal/callback.js": [
-  "an empty default of call",
   "an empty default of callNow"
  ],
  "modules/core/src/layers/bridge/internal/vtable.js": [
@@ -111,7 +110,6 @@
  "modules/core/src/layers/cpu/internal/cork-host.js": [
   "a list to set variables from",
   "an empty default of sourceRange",
-  "checkFrames",
   "codeBlockRuntime",
   "sectionOf",
   "shareFrames",

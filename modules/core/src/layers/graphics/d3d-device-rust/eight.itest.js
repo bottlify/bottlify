@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deviceRooms } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { displayModes } from '../../win32/user32/display.js';
 import { parseDeclaration } from '../d3d8/declaration.js';
 import { createDirect3D8 } from '../d3d8/device.js';

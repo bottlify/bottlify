@@ -27,7 +27,8 @@ import { readPieces, sentIfRoom } from './store-writes.js';
 import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
+import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_ARGUMENTS, MOST_OF_SET, Said,
+    Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
 import { bufferReaching, joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
@@ -138,7 +139,7 @@ const CLOCK_BYTES = (MACHINE_MS + 1) * 8;
  * (`calls.rs`). */
 const [ANSWERED, SLEEPS] = [1, 2];
 /** Where a 64-bit call's first arguments are at its trap, whose stub spends RDX. */
-const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8']);
+const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8', 'r9']);
 
 /** The bucket of `ANSWER_BOUNDS_US` a wait is counted in. @param {number} us */
 const underUs = us=>{
@@ -244,7 +245,9 @@ const warm = async(list, mostMs)=>{
             told[here ? 'taken' : 'refused']++;
         }
     };
-    for (let next = 0;;)
+    /** Let go of between two looks, its memory is another's (`left`). */
+    const isLeft = ()=>running !== host;
+    for (let next = 0; !isLeft();)
     {
         const asked = out;
         out = [];
@@ -265,6 +268,7 @@ const warm = async(list, mostMs)=>{
         // cold: once an opening.
         await new Promise(resolve=>setTimeout(resolve, WARM_LOOK_MS));
     }
+    return told;
 };
 /** That side, once the process attached this worker. @type {import('@bottlify/cellar').Link | null} */
 let opened = null;
@@ -411,12 +415,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     calls.interrupt = ()=>host.interruptProcess();
     waits = link;
     /**
-     * Slices until `until` or something else is to be done, counted by the host (`counted`).
-     * @param {number} budget @param {number} until
+     * A slice, or many until `slicesUntil` or something else is to be done, counted by the host
+     * (`counted`).
+     * @param {number} budget @param {boolean} many
      */
-    const runSlices = (budget, until)=>{
+    const runSlices = (budget, many)=>{
         inGuest = true;
-        const retired = host.runSlices(budget, until);
+        const retired = host.runSlices(budget, many);
         inGuest = false;
         if (reportsAsked.length > 0)
         {
@@ -456,7 +461,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         for (let step = 0; step < UNBROKEN_STEPS && !host.halted() && !host.stopRequested()
             && host.fault() === null && routines.inside(host.eip()); step++)
         {
-            retired += runSlices(UNBROKEN_STEP, 0);
+            retired += runSlices(UNBROKEN_STEP, false);
         }
         return retired;
     };
@@ -497,6 +502,19 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         view[to] = host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4);
         view[to + 1] = 0;
     };
+    /** The handles of the set the call waits for, where they are few: the one call of so many
+     * arguments. What cannot be read is no handle, and the process's to answer. */
+    const putSet = ()=>{
+        const { view } = words;
+        const long = host.bits() === 64;
+        const from = (view[Word.ARGUMENTS + 2] >>> 0)
+            + (long ? (view[Word.ARGUMENTS + 3] >>> 0) * 2 ** 32 : 0);
+        const count = Math.min(view[Word.ARGUMENTS] >>> 0, MOST_OF_SET);
+        for (let at = 0; at < count; at++)
+        {
+            view[Word.SET + at] = host.readU32(from + at * (long ? 8 : 4));
+        }
+    };
     /** The sleep under way: until when, and since. */
     const sleep = new Float64Array(2);
     const isWanted = ()=>bellWords.load(Bell.GO_ON) !== 1;
@@ -525,12 +543,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     /** @type {Float64Array | null} */
     let clockAt = null;
     /**
-     * A wait on one object, in whose queue its thread is, slept through here: its answer is its
+     * A wait, in whose objects' queues its thread is, slept through here: its answer is its
      * caller's. False where the process is to be asked, for as long as is left of it.
+     * @param {number} last  which argument says how long
      */
-    const sleeps = ()=>{
+    const sleeps = last=>{
         const sleeper = words.load(Word.SLEEPER);
-        const ms = words.view[Word.ARGUMENTS + 2] >>> 0;
+        const ms = words.view[Word.ARGUMENTS + last * 2] >>> 0;
         sleep[1] = performance.now();
         const lasts = ms === INFINITE ? Infinity : lastsFor(ms);
         sleep[0] = sleep[1] + Math.min(lasts, SLEEP_MS);
@@ -541,24 +560,25 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         bellWords.add(Bell.RUNNING, 1);
         words.add(Word.EPOCH, 1);
         words.store(Word.ASLEEP, 0);
-        const handed = sleepEnds(ring, sleeper) === 1;
+        const handed = sleepEnds(ring, sleeper);
         const slept = performance.now() - sleep[1];
         words.add(Word.SLEPT, Math.round(slept * 1000));
         spent.sleeps++;
         spent.sleptMs += slept;
-        if (handed || slept >= lasts)
+        if (handed !== 0 || slept >= lasts)
         {
+            const answer = handed !== 0 ? handed - 1 : WAIT_TIMEOUT;
             spent.sleptThrough++;
-            host.bits() === 64 ? host.writeRegHalves('rax', handed ? 0 : WAIT_TIMEOUT, 0)
-                : host.writeReg32('eax', handed ? 0 : WAIT_TIMEOUT);
+            host.bits() === 64 ? host.writeRegHalves('rax', answer, 0)
+                : host.writeReg32('eax', answer);
             return true;
         }
         if (ms !== INFINITE)
         {
             // What the process is asked for is the rest: the argument is the callee's to change.
             const left = Math.ceil(lasts - slept);
-            host.bits() === 64 ? host.writeRegHalves(LONG_ARGUMENTS[1], left, 0)
-                : host.writeU32Data((host.readReg32('esp') >>> 0) + 8, left);
+            host.bits() === 64 ? host.writeRegHalves(LONG_ARGUMENTS[last], left, 0)
+                : host.writeU32Data((host.readReg32('esp') >>> 0) + 4 + last * 4, left);
         }
         return false;
     };
@@ -576,10 +596,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         {
             putArgument(at, Word.ARGUMENTS + at * 2);
         }
+        count === MOST_ARGUMENTS && putSet();
         const said = answers(ring, call);
         if (said !== ANSWERED)
         {
-            return said === SLEEPS && sleeps();
+            return said === SLEEPS && sleeps(count - 1);
         }
         host.bits() === 64
             ? host.writeRegHalves('rax', view[Word.ANSWER], view[Word.ANSWER + 1])
@@ -755,8 +776,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const chain = ()=>{
         for (;;)
         {
-            retired += runSlices(budget, Math.min(time.lookedAt + YIELD_MS,
-                time.fedAt + FEED_MS, time.chained + CHAIN_MS));
+            host.slicesUntil[0] = Math.min(time.lookedAt + YIELD_MS, time.fedAt + FEED_MS,
+                time.chained + CHAIN_MS);
+            retired += runSlices(budget, true);
             time.sliceEnd = performance.now();
             const go = bellWords.load(Bell.GO_ON);
             const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'

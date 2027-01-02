@@ -6,11 +6,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, testHold } from '../../cache/testing.fixture.js';
+import { testHold } from '../../cache/testing.fixture.js';
 import { NoRoom } from '../../cache/scratch.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { attachCom } from '../d3d10/com.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { D3D11CreateDevice } from '../d3d10/device.js';
 import { E_OUTOFMEMORY, E_UNEXPECTED, S_OK } from '../d3d10/constants.js';
 

@@ -9,7 +9,8 @@ use super::posts::{
     SEMAPHORE_TAG, TABLES,
 };
 use super::waits::{
-    can_take, leave, ASLEEP, ENDED, HANDED, LINKS, OBJECT, PLACED, RUNG, SLEEPS, WOKEN,
+    join, leave, ready_at, ALL, ASLEEP, ENDED, HANDED, LINK, LINKS, LINKS_INSIDE, OBJECT, PLACED, RUNG,
+    SLEEPS, TAKEN, WOKEN,
 };
 use super::{get, lock, set, unlink};
 use core::sync::atomic::Ordering::SeqCst;
@@ -37,27 +38,52 @@ unsafe fn named(tables: u32, handle: u32) -> Option<(u32, u32, u32)> {
     Some((object, get(tables + row), index))
 }
 
-/// Its thread, by its row `sleeper`, into the queue of `handle`'s object, and it is to sleep
-/// till `sleep_ends`. Not where the process is to answer: it can be taken, or is none of these.
-pub unsafe fn falls(tables: u32, sleeper: u32, handle: u32) -> bool {
+/// Its thread, by its row `sleeper`, into the queues of the `count` objects whose handles lie at
+/// `handles`, for one of them or for `all`, and it is to sleep till `sleep_ends`. Not where the
+/// process is to answer: there is something to take, or one of them is none of these.
+pub unsafe fn falls(tables: u32, sleeper: u32, handles: u32, count: u32, all: bool) -> bool {
+    if count == 0 || count > LINKS_INSIDE {
+        return false;
+    }
     let woken = get(tables + LOCKED_BY);
     lock::take(woken);
-    let mut sleeps = false;
-    let known = if get(sleeper + SLEEPS) == ENDED { None } else { named(tables, handle) };
-    if let Some((object, row, index)) = known {
-        // Its word the host's from here on, so that whoever sets it comes to the queue.
-        if !can_take(object, sleeper) {
-            take_held(row, index);
-            if !can_take(object, sleeper) {
-                set(get(sleeper + LINKS) + OBJECT, object);
-                super::waits::join(sleeper, 1, 0);
-                set(sleeper + SLEEPS, ASLEEP);
-                sleeps = true;
-            }
+    let sleeps = get(sleeper + SLEEPS) != ENDED
+        && are_named(tables, sleeper, handles, count, all)
+        && {
+            set(sleeper + ALL, all as u32);
+            ready_at(sleeper, count) == count
         }
+        && {
+            // Their words the host's from here on, so that whoever sets one comes to the queue.
+            for index in 0..count {
+                if let Some((_, row, at)) = named(tables, get(handles + index)) {
+                    take_held(row, at);
+                }
+            }
+            ready_at(sleeper, count) == count
+        };
+    if sleeps {
+        join(sleeper, count, all as u32);
+        set(sleeper + SLEEPS, ASLEEP);
     }
     lock::give(woken);
     sleeps
+}
+
+/// The place of each in the row's links. One named twice is no set to wait for all of: what
+/// Windows answers is the process's to say.
+unsafe fn are_named(tables: u32, sleeper: u32, handles: u32, count: u32, all: bool) -> bool {
+    let links = get(sleeper + LINKS);
+    for index in 0..count {
+        let Some((object, _, _)) = named(tables, get(handles + index)) else { return false };
+        for before in 0..index {
+            if all && get(links + before * LINK + OBJECT) == object {
+                return false;
+            }
+        }
+        set(links + index * LINK + OBJECT, object);
+    }
+    true
 }
 
 /// Whether nobody has handed it anything yet.
@@ -66,9 +92,9 @@ pub unsafe extern "C" fn sleeps_on(sleeper: u32) -> u32 {
     (shared(sleeper + SLEEPS).load(SeqCst) == ASLEEP) as u32
 }
 
-/// It sleeps no more, and is `then`: whether it was handed what it waited for, or left the queue
-/// first.
-unsafe fn over(woken: u32, sleeper: u32, then: u32) -> bool {
+/// It sleeps no more, and is `then`: one more than which of the set it was handed, the first for all
+/// of them, or 0 where it left the queues first.
+unsafe fn over(woken: u32, sleeper: u32, then: u32) -> u32 {
     lock::take(woken);
     let state = get(sleeper + SLEEPS);
     match state {
@@ -80,12 +106,13 @@ unsafe fn over(woken: u32, sleeper: u32, then: u32) -> bool {
     if state != ENDED {
         set(sleeper + SLEEPS, then);
     }
+    let which = if get(sleeper + ALL) == 0 { get(sleeper + TAKEN) } else { 0 };
     lock::give(woken);
-    state == HANDED || state == RUNG
+    if state == HANDED || state == RUNG { which + 1 } else { 0 }
 }
 #[no_mangle]
 pub unsafe extern "C" fn sleep_over(woken: u32, sleeper: u32) -> u32 {
-    over(woken, sleeper, PLACED) as u32
+    over(woken, sleeper, PLACED)
 }
 
 /// Its thread is ended by another: out of the queue now, as the next signal is for somebody alive,

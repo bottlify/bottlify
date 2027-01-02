@@ -42,7 +42,7 @@ import {
     looseStackStore, noteStore, plannedDelta, stackAccess, stackLow, windowAddress, placedPointer,
     takeFrame, inFrame, placedIn, leadOf, fixedOpen, isMm, wrapsRead, ram, ramAt,
 } from './memory.js';
-import { isXmm, registersChanged } from './register-values.js';
+import { isXmm, leavesAlone, registersChanged } from './register-values.js';
 import { RARE, TRAP_END_TURN } from './exit-vectors.js';
 import { Mechanism, NULL_RANGE } from '../runtime/layout.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
@@ -3871,7 +3871,7 @@ function divide(e, instruction){
     {
         return divideNarrow(e, instruction);
     }
-    if (widenedJustBefore(e, instruction))
+    if (widenedBefore(e, instruction))
     {
         return divideWord(e, instruction);
     }
@@ -3913,31 +3913,40 @@ function divide(e, instruction){
 }
 
 /**
- * Whether the instruction just before a dword `div` or `idiv` made edx eax's
- * widening: `cdq` before `idiv`, `xor edx, edx` (or `sub edx, edx`) before `div`,
- * the pairs compilers make of a 32-bit division. Its dividend is then eax's
- * value alone.
+ * Whether the dividend of a dword or quadword `div` or `idiv` is the accumulator's value alone:
+ * the data register was made its widening in this block - `cdq` or `cqo` for `idiv`, a zero for
+ * `div` - and nothing since wrote it, nor the accumulator where it is its sign.
  *
  * @param {E} e @param {Instruction} instruction
  */
-function widenedJustBefore(e, instruction){
+function widenedBefore(e, instruction){
     const { instructions } = e.region.blocks[e.blockIndex];
-    const before = instructions[instructions.indexOf(instruction) - 1];
-    if (before === undefined)
+    const signed = instruction.op === 'idiv';
+    for (let at = instructions.indexOf(instruction) - 1; at >= 0; at--)
     {
-        return false;
+        const before = instructions[at];
+        if (signed ? before.op === 'cdq' && before.size === instruction.size : clearsData(before))
+        {
+            return true;
+        }
+        if (!leavesAlone(before, 2) || signed && !leavesAlone(before, 0))
+        {
+            return false;
+        }
     }
-    if (instruction.op === 'idiv')
-    {
-        return before.op === 'cdq' && before.size === 4;
-    }
-    const a = before.operands[0], c = before.operands[1];
-    return (before.op === 'xor' || before.op === 'sub') && a?.kind === 'reg' && c?.kind === 'reg'
-        && a.reg === 2 && c.reg === 2 && a.size === 4 && c.size === 4;
+    return false;
+}
+
+/** Whether an instruction makes the data register zero, whole. @param {Instruction} instruction */
+function clearsData({ op, operands }){
+    const dst = operands[0], src = operands[1];
+    return dst?.kind === 'reg' && dst.reg === 2 && dst.size >= 4
+        && ((op === 'xor' || op === 'sub') && src?.kind === 'reg' && src.reg === 2
+            || op === 'mov' && dst.size === 4 && src?.kind === 'imm' && src.value === 0);
 }
 
 /**
- * A dword `div` or `idiv` whose dividend is eax widened (`widenedJustBefore`):
+ * A dword `div` or `idiv` whose dividend is eax widened (`widenedBefore`):
  * divided in 32 bits, which gives the quotient and remainder the 64-bit
  * division gives, the divisor already known not to be zero (in t1). Only
  * INT_MIN / -1 does not fit, a fault on the processor.
@@ -3983,19 +3992,22 @@ function divideQuad(e, instruction){
     e.openGuard('zero', EMPTY);
     e.exitBefore(instruction.eip, Exit.FAULT, 0);
     e.close();
-    b.localGet(registerLocal(e, 2));
-    if (signed)
+    if (!widenedBefore(e, instruction))
     {
-        b.localGet(rax).i64const(63n).op(I64.shrS);
+        b.localGet(registerLocal(e, 2));
+        if (signed)
+        {
+            b.localGet(rax).i64const(63n).op(I64.shrS);
+        }
+        else
+        {
+            b.i64const(0n);
+        }
+        b.op(I64.ne);
+        e.openGuard('wide', EMPTY);
+        e.exitBefore(instruction.eip, Exit.UNTRANSLATED);
+        e.close();
     }
-    else
-    {
-        b.i64const(0n);
-    }
-    b.op(I64.ne);
-    e.openGuard('wide', EMPTY);
-    e.exitBefore(instruction.eip, Exit.UNTRANSLATED);
-    e.close();
     if (signed)
     {
         // INT64_MIN / -1 would trap in wasm; on the processor it is a fault as well.

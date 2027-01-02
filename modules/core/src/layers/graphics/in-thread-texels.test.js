@@ -21,17 +21,16 @@ import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { openRunCache } from '../../process/run-cache.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
-import { withPointers } from '../memory/pointers.fixture.js';
 import { bringDrawingApis } from './api-code.fixture.js';
+import { bringDirect3D, guestInRun } from './guest-in-run.fixture.js';
 
 await bringDrawingApis();
 
-/** @param {any} cache @returns {Promise<any>} a host that hands over what the module requires */
-async function hostWith(cache){
+/** @param {any} cache @param {any} memory @returns {Promise<any>} a host that hands over what the module requires */
+async function hostWith(cache, memory){
     /** @type {Record<string, any>} */
     const apis = {
-        memory: withPointers({ readBytes: (/** @type {number} */ _at,
-            /** @type {number} */ length)=>new Uint8Array(length), writeBytes: ()=>{} }),
+        memory,
         win32: graphicsWin32({ gdi: ()=>({ createSurfaceDc: ()=>0, deleteSurfaceDc: ()=>false,
             describeDrawable: ()=>({ key: 'window', width: 4, height: 4 }) }) }),
         kernel: { pumpMemory: ()=>0, onThreadEnd: ()=>{} },
@@ -55,9 +54,12 @@ test('a root drawn on the process\'s thread holds names of its own in the run\'s
         gpuDevice.features = new Set();
         gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
         const graphics = createGraphicsModule();
+        const guest = await guestInRun();
         const api = await graphics.create({
             device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} },
-        }, /** @type {any} */ (await hostWith(cache)));
+            run: guest.lent.run, allocate: guest.allocate,
+        }, /** @type {any} */ (await hostWith(cache, guest.memory)));
+        await bringDirect3D(api);
         // The process's scratches are an owner already.
         assert.deepEqual(Object.keys(run.figures().ownersOut), ['scratch/1/']);
         const texelOwners = ()=>Object.keys(run.figures().ownersOut)

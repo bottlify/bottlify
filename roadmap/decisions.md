@@ -3755,7 +3755,7 @@ draws all its text in its one font, from the left. What an RTF stream says of fo
 Each is said as a divergence. Drawing them takes lines of more than one height in the edit both
 controls share. *2026-12-25.*
 
-**A370. A file read in small pieces is read by the guest itself, from 16 KB of it in its memory.**
+**A370. A file read in small pieces is read by the guest itself, from 16 to 64 KB of it in its memory.**
 ReadFile, SetFilePointer, GetFileSize and their Ex forms were a call of the host each: The Sims 2
 made 473 695 reads on its way to a house, 362 713 of 1 KB or less. An open handle, one that may
 write too, has a window from its second read near another on (`kernel32/file-rows.js`); a read
@@ -3780,6 +3780,13 @@ Sims 2 has a second process and changes files some 200 000 times to her 470 573 
 drive would have stood still for none, and until these words she had one window in all. An open two
 processes share the pointer of has no window, nor a file a view of the program's writes, nor any
 where the memory is not the run's and another process is there. *2026-12-31.*
+
+A window of 16 KB answered 7 in a hundred of Call of Duty 4's 10,677 reads: an archive's entry is a head of
+30 bytes, a seek, and pieces of 9 to 12 KB, each of which filled a window for itself. One is 64 KB where a
+read is of more than 4 KB or a second window follows the first, and there are 32 of them, made as they are
+asked for and handed on, 2 MB at the most. Of a read by itself the guest has the file pointer alone, so a
+seek is its own wherever it goes. The same pattern in node, 2,961 reads and 800 seeks: 2,959 reads
+came to the host, 1,019 now, and no seek. *2027-01-02.*
 
 **A371. The workers of a canvas end as the page says that it is over, or a second after it is off the
 page.** A canvas gives its control to a worker once, so the worker outlives its program for the next
@@ -3839,17 +3846,6 @@ What is left: a thread that kept the address from an earlier lock and is told of
 call, by a word in memory, sees what the memory held before. So does a pointer kept past the
 unlock, of which Windows promises nothing. Direct3D 8 and 9 in a graphics worker, a thread on the
 process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
-
-**A376. OpenGL is drawn in Rust unless a GLSL program linked before the first draw has what it leaves
-undrawn. Temporary.** What that is, `opengl/left-by-rust.js` says: a SPIR-V shader, a geometry shader that
-chooses a layer, an image of one dimension and a few more (roadmap/opengl-rust-default.md). Where a run does
-not say (`graphics.rust`), who draws hangs on the programs linked by the time something has to reach
-the graphics worker: a draw, a present, an answer, 64 KB of calls. Until then the worker is not told of
-the root (`graphics/remote/channel.js` `opens`), so nothing waits on the choice.
-
-A program with such a shader sends all the process's OpenGL to JavaScript, for good: contexts share
-their objects, and a renderer cannot take over another's. One linked later is a loss, counted in the
-report's `glslLate`. It goes, with that renderer, once the list is empty. *2027-01-02.*
 
 **A377. Temporary: a vertex texture read in Direct3D 9 in Rust takes the level it names, without
 the sampler's MIPMAPLODBIAS.** Windows adds the bias to a `texldl` of a vertex shader as to one of a
@@ -3944,3 +3940,19 @@ package. What the crate refuses - a coordinate past 2^52, a flood over more than
 is not drawn by another way: it is said as a loss. Where the two differed and Windows is known, the
 crate answers as Windows does: `PatBlt` of an extent below zero draws, a pixel off the screen has no
 colour, and an icon widens a context's bounds. *2027-01-02.*
+
+**A388. Direct3D 7 to 9 are drawn in Rust or not at all.** With the graphics worker, and without one on
+the program's own thread by the same player (`remote/direct3d-here.js`). Where the Rust does not load,
+or does not take a device, the run says so and the program's library or device fails: going on in
+JavaScript kept a second renderer of 645 KB in every package, for a case no run has met. That renderer
+stays in the tree, where the gates compare the two and `graphics.rust: false` still chooses it. Lost
+with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL and Direct3D 10 and 11 alone),
+`driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
+*2027-01-02.*
+
+**A389. The pixels of pictures are counted in Rust alone; their files are still read in JavaScript.**
+D3DX's texels, WIC's conversions, scaling, turning and palettes, and GDI+'s, go to one crate
+(`win32/images-rust`), and the JavaScript before it is the tests' reference, in no package. PNG, JPEG,
+GIF and TIFF are parsed and unpacked by `media/internal`, which the crate has not. A grey averaged to
+the very middle of two may fall to the other of them than before: it goes through the sRGB curve and
+back, whose last bit is the machine's. *2027-01-02.*

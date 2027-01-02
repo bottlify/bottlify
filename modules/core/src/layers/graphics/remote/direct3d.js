@@ -12,7 +12,7 @@
 
 import { keepsFloat32 } from '../d3d8/kept-format.js';
 import { createRecording, playedInPlace } from './replay.js';
-import { HELD_BYTES, WAIT } from './wire.js';
+import { WAIT } from './wire.js';
 import { KIND, openRingIn, openRingOut } from './ring.js';
 import { spentOnceSent } from '../internal/recorded.js';
 import { createRoom } from '../internal/room.js';
@@ -249,15 +249,15 @@ export function playedDirect3D(factory, services){
 
 /**
  * A carrier that plays each call where it is made, both roots in one thread, each batch read back
- * at once as the graphics thread reads it. `held`: what no call waits for stays, as it is not
- * known yet who plays. `shared`: what lends to the played side, and the batches' ring.
+ * at once as the graphics thread reads it. `shared`: what lends to the played side, the batches'
+ * ring, and the run a batch longer than the ring's records is gathered whole in.
  *
  * @param {Pick<ReturnType<typeof playedDirect3D>, 'read' | 'play' | 'spent'>} played
  * @param {{ lent: Omit<Parameters<typeof createLender>[0], 'lost'>,
- *     calls: import('@bottlify/cellar').RingMemory }} shared @param {() => boolean} [held]
+ *     calls: import('@bottlify/cellar').RingMemory, run: any }} shared
  * @returns {import('./replay.js').Transport}
  */
-export function playedAtOnce(played, { lent, calls }, held = ()=>false){
+export function playedAtOnce(played, { lent, calls, run }){
     /** The calls whose records are begun and not ended, one inside another. */
     let open = 0;
     const playHeld = ()=>{
@@ -287,7 +287,7 @@ export function playedAtOnce(played, { lent, calls }, held = ()=>false){
         });
         taking = false;
         return given;
-    }, null, lent.identity);
+    }, run, lent.identity);
     const out = openRingOut(calls, { identity: lent.identity, whileFull: ()=>{
         into.drain();
     } });
@@ -316,11 +316,6 @@ export function playedAtOnce(played, { lent, calls }, held = ()=>false){
         },
         called(wait, _name, result, arrived){
             open = Math.max(0, open - 1);
-            if (wait === WAIT.NONE && writer.size() < HELD_BYTES && held())
-            {
-                writer.u8(wait);
-                return undefined;
-            }
             const back = playAll(wait);
             if (arrived)
             {
@@ -336,10 +331,8 @@ export function playedAtOnce(played, { lent, calls }, held = ()=>false){
             return wait === WAIT.PACED && back instanceof Promise
                 ? back.then(()=>result) : back;
         },
-        recorded: ()=>{
-            held() || playAll();
-        },
-        // Every call is played as it is made, but what is held.
+        recorded: ()=>void playAll(),
+        // Every call is played as it is made.
         fence: playHeld,
     };
 }

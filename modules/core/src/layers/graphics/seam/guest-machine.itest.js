@@ -15,7 +15,8 @@
 
 import '../../../../scripts/guest-code/loaded.mjs';
 import assert from 'node:assert/strict';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { createHash } from 'node:crypto';
 import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import { IID_IUNKNOWN } from '../../win32/ole32/objects.js';

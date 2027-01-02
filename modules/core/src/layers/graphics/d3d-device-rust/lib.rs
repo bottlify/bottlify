@@ -2230,11 +2230,87 @@ unsafe fn numbered(pointers: u32, pointer: u32) -> Option<u32> {
     None
 }
 
-/// Plays a run of a Direct3D 9 device's command ring, `words` of it from `run`: states, bindings,
-/// scenes and blocks. A draw changes nothing here but what one by pointer unbinds, and is the
-/// graphics thread's to make. Answers the place of the first record that is the host's - no whole
-/// one, one that names an object `pointers` has no number for, or one of another method - or the
-/// run's end. `told` is four words that take what was met on the way (`PASSED`).
+// What a record of the ring is made of, in one word, as a structure would ask for a stack: its
+// form; the words it has at the least; where among them a copy of what it pointed at begins; and
+// which of them names an object, `NO_OBJECT` for none.
+const WORDS_SHIFT: u32 = 4;
+const DATA_SHIFT: u32 = 12;
+const OBJECT_SHIFT: u32 = 16;
+const NO_OBJECT: u32 = 15;
+/// The record is the host's.
+const HOSTS: u32 = 0;
+/// Its words as they are, one an object's number.
+const CALL: u32 = 1;
+/// A structure of one size.
+const COPIED: u32 = 2;
+/// As many registers as it says, of four words or of one.
+const REGISTERS: u32 = 3;
+const BOOLEANS: u32 = 4;
+/// A draw or a clear: the graphics thread's to make.
+const DRAWN: u32 = 5;
+/// One by pointer, which leaves no first stream, or no indices either.
+const DRAWN_UP: u32 = 6;
+const DRAWN_INDEXED_UP: u32 = 7;
+/// A state block captured or applied by its pointer.
+const BY_BLOCK: u32 = 8;
+
+const fn shape(form: u32, words: u32, data: u32, object: u32) -> u32 {
+    form | words << WORDS_SHIFT | data << DATA_SHIFT | object << OBJECT_SHIFT
+}
+const fn call(words: u32) -> u32 {
+    shape(CALL, words, 0, NO_OBJECT)
+}
+const fn naming(words: u32, object: u32) -> u32 {
+    shape(CALL, words, 0, object)
+}
+const fn copied(data: u32, more: u32) -> u32 {
+    shape(COPIED, data + more, data, NO_OBJECT)
+}
+const fn drawn(words: u32) -> u32 {
+    shape(DRAWN, words, 0, NO_OBJECT)
+}
+
+/// The records a run may hold, by the version's own numbers of methods.
+#[inline(always)]
+fn record(version: u32, slot: u32) -> u32 {
+    match (version, slot) {
+        (9, 41 | 42) | (8, 34 | 35) | (7, 5 | 6) => call(0),
+        (9, 44) | (8, 37) | (7, 11) => copied(2, 16),
+        (9, 47) | (8, 40) | (7, 13) => copied(1, 6),
+        (9, 49) | (8, 42) | (7, 16) => copied(1, 17),
+        (9, 51) | (8, 44) | (7, 18) => copied(2, 26),
+        (9, 53) | (8, 46) | (7, 44) => call(2),
+        (9, 55) | (8, 48) | (7, 46) => copied(2, 4),
+        (9, 57) | (8, 50) | (7, 20) => call(2),
+        (9, 67) | (8, 63) | (7, 37) => call(3),
+        (9, 65) | (8, 61) | (7, 35) => naming(2, 1),
+        (9, 43) | (8, 36) | (7, 10) => drawn(6),
+        (9, 81) | (8, 70) => drawn(3),
+        (9, 82) => drawn(6),
+        (8, 71) | (7, 25 | 31) => drawn(5),
+        (7, 32) => drawn(7),
+        (9, 83) | (8, 72) => shape(DRAWN_UP, 4, 0, NO_OBJECT),
+        (9, 84) | (8, 73) => shape(DRAWN_INDEXED_UP, 8, 0, NO_OBJECT),
+        (9, 94 | 96 | 109 | 111) | (8, 79 | 91) => shape(REGISTERS, 3, 3, NO_OBJECT),
+        (9, 98 | 113) => shape(BOOLEANS, 3, 3, NO_OBJECT),
+        (9, 69) => call(3),
+        (9, 75) => copied(1, 4),
+        (9, 77 | 89) | (8, 54 | 55 | 76 | 88) | (7, 39 | 40) => call(1),
+        (9, 102) => call(2),
+        (9, 87 | 92 | 104 | 107) => naming(1, 0),
+        (9, 100) => naming(4, 1),
+        (8, 83) => naming(3, 1),
+        (8, 85) => naming(2, 0),
+        (9, 119 | 120) => shape(BY_BLOCK, 1, 0, 0),
+        _ => HOSTS,
+    }
+}
+
+/// Plays a run of the command ring of a Direct3D 7, 8 or 9 device, `words` of it from `run`:
+/// states, bindings, scenes and blocks. A draw changes nothing here but what one by pointer
+/// unbinds, and is the graphics thread's to make. Answers the place of the first record that is the
+/// host's - no whole one, one that names an object `pointers` has no number for, or one of another
+/// method - or the run's end. `told` is four words that take what was met on the way (`PASSED`).
 ///
 /// # Safety
 /// The run, the 2 x 8192 words of pointers and numbers, and `told` are whole, held in memory, and
@@ -2246,10 +2322,16 @@ pub unsafe extern "C" fn play(
     if !valid(head) {
         return WRONG_LAYOUT;
     }
-    let Some(row) = find(head, id, false, false) else { return run };
+    let row = match device7(head, id) {
+        0 => find(head, id, false, false).unwrap_or(0),
+        seven => seven,
+    };
     let (Some(end), Some(names)) = (run.checked_add(words), pointers.checked_add(2 << POINTER_BITS))
         else { return run };
-    if get(row + VERSION) != 9 || !fits(names, 0) || !fits(end, 0) || !fits(told, PLAYED) {
+    let version = if row == 0 { 0 } else { get(row + VERSION) };
+    // An interface before Direct3D 7's has a ring of other methods.
+    if row == 0 || (version == 7 && get(row + BEHAVIOUR) != 7) || !fits(names, 0)
+        || !fits(end, 0) || !fits(told, PLAYED) {
         return run;
     }
     clear(told, PLAYED);
@@ -2262,84 +2344,65 @@ pub unsafe extern "C" fn play(
         }
         let args = at + 2;
         // What a record names first, all of it in the record.
-        let need = match slot {
-            41 | 42 => 0,
-            77 | 87 | 89 | 92 | 104 | 107 | 119 | 120 => 1,
-            53 | 57 | 65 | 102 => 2,
-            67 | 69 | 81 | 94 | 96 | 98 | 109 | 111 | 113 => 3,
-            83 | 100 => 4,
-            47 => 7,
-            49 => 18,
-            75 => 5,
-            55 => 6,
-            43 | 82 => 6,
-            84 => 8,
-            44 => 18,
-            51 => 28,
-            _ => break,
-        };
-        if length - 2 < need {
+        let of = record(version, slot);
+        let form = of & 15;
+        let need = of >> WORDS_SHIFT & 255;
+        let data = of >> DATA_SHIFT & 15;
+        let object = of >> OBJECT_SHIFT;
+        if form == HOSTS || length - 2 < need {
             break;
         }
-        let inline = |from: u32| u64::from(args + from) * 4;
-        let call = |a: u32, b: u32, c: u32, data: u64, lo: u32| {
-            device_slots(head, row, slot, a, b, c, data, lo, u32::MAX, 4)
+        let number = if object == NO_OBJECT { 0 } else {
+            let Some(number) = numbered(pointers, get(args + object)) else { break };
+            number
         };
-        let status = match slot {
-            41 | 42 => {
-                let enter = u32::from(slot == 41);
-                if get(row + SCENE) == enter {
-                    INVALID
-                } else {
-                    put(row + SCENE, enter);
-                    OK
+        let word = |k: u32| {
+            if k >= need { 0 } else if k == object { number } else { get(args + k) }
+        };
+        let status = match form {
+            CALL | COPIED | REGISTERS | BOOLEANS => {
+                // One call of each version's methods, which are made in place here.
+                let counted = matches!(form, REGISTERS | BOOLEANS);
+                let each = if form == BOOLEANS { 1 } else { 4 };
+                if counted && word(2) > (length - 2 - need) / each {
+                    break;
+                }
+                let scalars = form == CALL;
+                let a = if data == 1 { 0 } else { word(0) };
+                let b = if scalars { word(1) } else if counted { word(2) } else { 0 };
+                let c = if scalars { word(2) } else { 0 };
+                let d = if scalars { word(3) } else { 0 };
+                let from = if data == 0 { 0 } else { u64::from(args + data) * 4 };
+                match version {
+                    9 if slot == 41 || slot == 42 => state_slots(
+                        head, id, row, slot, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                    9 => device_slots(head, row, slot, a, b, c, from, d, u32::MAX, 4),
+                    8 => slots8(head, id, row, slot, a, b, c, d, 0, 0, from as u32,
+                        (from >> 32) as u32, u32::MAX, 0, 0, 0),
+                    _ => slots7(head, row, slot, a, b, c, from, u32::MAX),
                 }
             }
-            43 => OK,
-            81 | 82 => {
+            DRAWN => {
                 put(told + PASSED, get(told + PASSED) + 1);
                 OK
             }
-            83 | 84 => {
+            DRAWN_UP | DRAWN_INDEXED_UP => {
                 put(told + PASSED, get(told + PASSED) + 1);
                 let live = row + LIVE;
                 rebind(head, get(live + SOURCES), 0);
                 put(live + SOURCES, 0);
                 put(live + OFFSETS, 0);
                 put(live + STRIDES, 0);
-                if slot == 84 {
+                if form == DRAWN_INDEXED_UP {
                     rebind(head, get(live + INDICES), 0);
                     put(live + INDICES, 0);
+                    if version == 8 {
+                        put(live + BASE8, 0);
+                    }
                 }
                 OK
             }
-            44 | 51 | 55 => call(get(args), 0, 0, inline(2), 0),
-            47 | 49 | 75 => call(0, 0, 0, inline(1), 0),
-            53 | 57 | 102 => call(get(args), get(args + 1), 0, 0, 0),
-            67 | 69 => call(get(args), get(args + 1), get(args + 2), 0, 0),
-            77 | 89 => call(get(args), 0, 0, 0, 0),
-            94 | 96 | 109 | 111 | 98 | 113 => {
-                let count = get(args + 2);
-                let each = if matches!(slot, 98 | 113) { 1 } else { 4 };
-                if count > (length - 2 - need) / each {
-                    break;
-                }
-                call(get(args), count, 0, inline(3), 0)
-            }
-            65 => {
-                let Some(number) = numbered(pointers, get(args + 1)) else { break };
-                call(get(args), number, 0, 0, 0)
-            }
-            87 | 92 | 104 | 107 => {
-                let Some(number) = numbered(pointers, get(args)) else { break };
-                call(number, 0, 0, 0, 0)
-            }
-            100 => {
-                let Some(number) = numbered(pointers, get(args + 1)) else { break };
-                call(get(args), number, get(args + 2), 0, get(args + 3))
-            }
             _ => {
-                let Some(number) = numbered(pointers, get(args)) else { break };
                 let Some(block) = find(head, number, true, false) else { break };
                 if get(block + OWNER) != id || !valid_record(block + SAVED) {
                     INVALID
@@ -6208,6 +6271,15 @@ pub unsafe extern "C" fn state8(
     if !valid(head) { return WRONG_LAYOUT; }
     let Some(row) = find(head, id, false, slot == 2) else { return INVALID };
     if get(row + VERSION) != 8 { return INVALID; }
+    slots8(head, id, row, slot, a, b, c, d, e, f, lo, hi, ready, other_lo, other_hi, available)
+}
+
+/// A method of a Direct3D 8 device that was found.
+#[inline(always)]
+unsafe fn slots8(
+    head: u32, id: u32, row: u32, slot: u32, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32,
+    lo: u32, hi: u32, ready: u32, other_lo: u32, other_hi: u32, available: u32,
+) -> u32 {
     let at = address(lo, hi);
     let other = address(other_lo, other_hi);
     match slot {
@@ -8187,9 +8259,16 @@ pub unsafe extern "C" fn state7(
     if !valid(head) { return WRONG_LAYOUT; }
     let row = device7(head, id);
     if row == 0 { return BAD7; }
+    slots7(head, row, slot, a, b, c, address(lo, hi), ready)
+}
+
+/// A method of a Direct3D 7 device, or an older one's, that was found.
+#[inline(always)]
+unsafe fn slots7(
+    head: u32, row: u32, slot: u32, a: u32, b: u32, c: u32, at: u64, ready: u32,
+) -> u32 {
     let live = row + LIVE;
     let legacy = get(row + BEHAVIOUR) != 7;
-    let at = address(lo, hi);
     let target = image7(head, get(row + TARGETS));
     match slot {
         1 => return add_ref(row),

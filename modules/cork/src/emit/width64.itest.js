@@ -147,7 +147,14 @@ test('width edges of multiplies and divides run in the shared emitter\'s regions
             '48f7f1', '48f7f9', 'f7f1', 'f7f9', '66f7f1', '66f7f9', 'f6f1', 'f6f9', // rcx..cl
             '49f7f0', '49f7f9', // r8, r9
         ], counts, ['', '31d2', '4899', 'b86400000031d2', '48c7c09cffffff4899', '99']);
-        for (const cases of [multiplies, divides])
+        // The widening some instructions before its division: what stands between keeps it, or not.
+        const apart = edges(['4889ce', '48ffc6', '4839c2', '0fb6f2', '4156415e', // rsi; r14 pushed
+            '48c1e003', 'c1e803', '4831f0', '89c0', // rax
+            'b201', 'b601', '66ba0100', '48ffc2', '0f94c2', '480f44d1', '4887f2', // rdx
+            '4899', '99', '48f7e1', '480fc1d6', 'ffc2'].flatMap(between=>['48f7f1', '48f7f9',
+            'f7f1', 'f7f9'].map(divide=>between + divide)), [1, 3, -1, 0x80000000, 0x100000000],
+        ['31d2', '4831d2', '29d2', 'ba00000000', '4899', '99', 'b8000000804899', 'b80000008099']);
+        for (const cases of [multiplies, divides, apart])
         {
             const { failures, stats } = compareBoth(cases, { budget: 7, makeRunner: shared });
             assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);

@@ -14,7 +14,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms } from '../device-rooms.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     D3D10_BIND, D3D10_USAGE, D3D_FEATURE_LEVEL, DXGI_FORMAT, S_OK,
@@ -141,11 +142,6 @@ const GPU_HAS = { 'a volume of compressed blocks': ['texture-compression-bc'] };
 /** What stops the core, by its word, and a program that meets it.
  * @type {Record<string, (world: World) => void>} */
 const PROGRAMS = {
-    'a draw through the tessellator': world=>{
-        bound(world);
-        world.device.IASetPrimitiveTopology(35);
-        world.device.Draw(3, 0);
-    },
     'a vertex shader that writes through views': world=>{
         bound(world, { vertex: writing(SHADER_KIND.VERTEX, [
             dclInput(v(0)), dclInput(v(1)), dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),

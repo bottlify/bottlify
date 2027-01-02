@@ -7,9 +7,9 @@
 import { LOCKED_RECT_BYTES, SURFACE, TEXTURE, createDeviceCalls } from './device.js';
 import { IFF } from './images.js';
 import { readRows, textureWork } from './texture-work.js';
-import { FMT, isCompressed, isSupported, layoutOf, levelDecoder } from './pixels.js';
+import { FMT, isCompressed, isSupported, layoutOf } from './formats.js';
+import { texelsOf } from '../images-rust/texels.js';
 import { wholeAddress } from '../common/pointers.js';
-import { visitRecords } from '../../../system/byte-source.js';
 import { guestFields, writeRange } from '../../../system/port.js';
 import { partsOf } from '../../../system/signature.js';
 
@@ -24,7 +24,7 @@ import { partsOf } from '../../../system/signature.js';
  * character code, as Direct3D 9's DDS files carry formats that have no masks.
  * BMP and DIB keep the first level, as 24-bit colour, or 32-bit with the
  * alpha beside it for a format that has alpha, in the formats the loaders
- * decode (pixels.js). The other image formats, a cube or volume texture, and
+ * decode (`images-rust/texels.js`). The other image formats, a cube or volume texture, and
  * a BMP of a format that does not decode are told as divergences and answer
  * E_NOTIMPL.
  */
@@ -67,7 +67,7 @@ const MASKS = new Map([
     [FMT.A8L8, [DDPF.LUMINANCE | DDPF.ALPHAPIXELS, 16, 0xff, 0, 0, 0xff00]],
 ]);
 
-/** Bytes a texel of the formats outside pixels.js that a DDS file may carry. */
+/** Bytes a texel of the formats without texels here that a DDS file may carry. */
 const OTHER_BYTES = new Map([[34, 4], [36, 8], [111, 2], [112, 4], [113, 8], [114, 4],
     [115, 8], [116, 16]]);
 
@@ -331,17 +331,18 @@ export function createTextureSaver(host, buffers){
         const step = isCompressed(format) ? 4 : 1;
         const size = width * (indexed ? 1 : 4);
         const block = work.allocate(size * Math.min(height, step));
-        const decoder = indexed ? null
-            : levelDecoder(format, width, Math.min(height, step), block);
+        const spare = indexed ? null : work.allocate(level.rowBytes);
         const row = typeof target === 'number' ? work.allocate(stride) : target;
         for (let y = 0; y < height; y += step)
         {
             const lines = Math.min(height - y, step);
             const at = bits + y / step * pitch;
-            if (decoder)
+            if (spare)
             {
-                visitRecords(guest.foldBytes, at, level.rowBytes / decoder.size,
-                    decoder.size, decoder.take);
+                const packed = guest.contiguous(at, level.rowBytes)
+                    ?? guest.snapshot(at, level.rowBytes, spare);
+                texelsOf(guest.run).decode(format, packed, width, lines,
+                    block.subarray(0, width * lines * 4));
             }
             else
             {

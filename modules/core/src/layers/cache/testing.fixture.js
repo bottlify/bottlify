@@ -123,18 +123,6 @@ export const testScratch = name=>{
 /** The memory what test devices have bound is kept in. */
 export const devicesRun = await createMemory({ memory: { hot: 128 << 20 } });
 
-/**
- * What a device is handed from `roomy`: names of its own for the
- * texels it keeps, and the cache's scratches and holds.
- */
-export const deviceRooms = ()=>({
-    run: devicesRun,
-    texelCache: /** @type {NonNullable<ReturnType<typeof roomy.api.owner>>} */ (
-        roomy.api.owner('texels')),
-    scratches: testScratch,
-    holds: (/** @type {string} */ name, /** @type {number} */ length)=>roomy.api.hold(name, length),
-});
-
 /** Memory an object keeps for its life, held in `roomy` (the cache's `hold`). */
 export const testHold = (/** @type {string} */ name, /** @type {number} */ length)=>
     roomy.api.hold(name, length);
