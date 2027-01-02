@@ -220,19 +220,6 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         }
         return cachedEnd < stop ? -1 : start;
     };
-    /**
-     * The guest's bytes `[address, end)` where they lie in the memory, or null
-     * where a byte is past RAM and only `read` answers it: what compares a
-     * store's range with a copy byte by byte, which through `read` was a call
-     * a byte -- tens of microseconds for half a page.
-     *
-     * @param {number} address @param {number} end
-     */
-    const guestBytes = (address, end)=>{
-        const start = placeOfBytes(address, end);
-        return start < 0 ? null
-            : /** @type {Uint8Array} */ (cachedBytes).subarray(start, start + end - address);
-    };
     /** Where the guest's page `readHere` answers from begins, and where in `cachedBytes`. A byte's
      * place is told by a subtraction: a quotient or a table of floats was a number made a byte
      * until the engine optimised it. */
@@ -290,7 +277,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
         read, settings, cacheVersion, clock, formOptions, formedAs, formHere, leaveOut, found,
         emitLayout, emitWidth, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
-        table, resumable, entries, facts, view, guestBytes, readsHere, bytesAt, copiesCode,
+        table, resumable, entries, facts, view, readsHere, bytesAt, copiesCode,
         counterWord, profiling,
         transfersCounted, sharesStore };
 }
@@ -510,7 +497,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./table-room.js').createTableRoom>
  *     & { translateSoon: () => void }
  *     & ReturnType<typeof import('./relink.js').createRelink>
- *     & { foldExits: () => void, takeEnds: () => void }
+ *     & { foldExits: () => void, takeEnds: () => void,
+ *         callsRead: () => import('../../../core/src/layers/cpu/engine.js')
+ *             .RegionTurns['calls'] | null }
  *     & { knownCode: ReturnType<typeof import('./known-code.js').createKnownCode> }
  *     & { metCode: ReturnType<typeof import('./met-code.js').countMetCode> | null }
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>

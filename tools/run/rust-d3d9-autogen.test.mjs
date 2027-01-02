@@ -14,6 +14,7 @@ import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-cor
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
 import { painter, cases } from './d3d9-autogen-live-scenes.mjs';
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
+import { testSpanSets } from '../../modules/core/src/system/byte-spans.fixture.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -35,7 +36,8 @@ function fixture(t){
     /** @type {any} */
     const out = {};
     assert.equal(factory.make({ ...services, gpuDevice,
-        watchWrites: ()=>({ brought: ()=>0, take: ()=>[] }) }).CreateDevice({ ...PARAMETERS },
+        watchWrites: ()=>({ brought: ()=>0, take: ()=>[],
+            sets: testSpanSets }) }).CreateDevice({ ...PARAMETERS },
         out), 0);
     /** @type {any} */
     const js = {};
