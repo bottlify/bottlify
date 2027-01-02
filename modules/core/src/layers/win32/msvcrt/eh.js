@@ -881,7 +881,7 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = terminateHandler;
-                    terminateHandler = handler >>> 0;
+                    terminateHandler = handler;
                     return previous;
                 },
             },
@@ -892,7 +892,7 @@ export function createCxxExceptions(host){
                 /** @param {number[]} args */
                 handler: ([handler])=>{
                     const previous = unexpectedHandler;
-                    unexpectedHandler = handler >>> 0;
+                    unexpectedHandler = handler;
                     return previous;
                 },
             },
