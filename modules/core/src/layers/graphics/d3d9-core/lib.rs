@@ -802,11 +802,25 @@ static mut VERTEX_SENT: [f64; 4] = [0.; 4];
 pub extern "C" fn vertex_sent() -> *const f64 {
     addr_of!(VERTEX_SENT).cast()
 }
+// What a program's reads take of each sampler beside WebGPU's (`Sampling` in translate.rs).
+fn samplings(samplers: &[[u32; 14]], out: &mut [u32]) {
+    for (row, sampler) in out.chunks_exact_mut(targets::SAMPLING).zip(samplers) {
+        for (to, shift) in row.iter_mut().zip([16, 8, 0, 24]) {
+            *to = ((sampler[4] >> shift & 255) as f32 / 255.0).to_bits();
+        }
+        for axis in 0..3 {
+            row[4 + axis] = (sampler[1 + axis] == 5) as u32;
+        }
+        // As far as hardware moves a level.
+        let bias = f32::from_bits(sampler[8]);
+        row[7] = if bias.is_finite() { bias.clamp(-16., 16.).to_bits() } else { 0 };
+    }
+}
 impl Batch<'_> {
     // At most two aligned blocks per draw (globals, VS, PS). The largest
     // pair is a fully lit fixed fragment and a VS with all aux registers.
-    const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80 + 16)
-        + 2 * fixed::CLIP_WORDS + 2 * 63;
+    const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80)
+        + 20 * targets::SAMPLING + 2 * fixed::CLIP_WORDS + 2 * 63;
 
     unsafe fn emit_part(&self) {
         for (all, sent) in (*addr_of_mut!(VERTEX_SENT)).iter_mut().zip(self.sent) {
@@ -1121,7 +1135,7 @@ impl Batch<'_> {
                     let bump = if j > 0 && chain.sources[j - 1] + 1 == i { prev[1] } else { 0 };
                     let at = at + fixed::LIGHTS + planes + j * 12;
                     self.tail[at..at + 12].copy_from_slice(&[
-                        b.samplers[i] & !(3 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
+                        b.samplers[i] & !(7 << 29), sampler[4], textures::lookup(b.textures[i])?.lod,
                         if bias.is_finite() { bias.to_bits() } else { 0 },
                         mirror | key(i)?, bump, prev[22], prev[23],
                         prev[7], prev[8], prev[9], prev[10],
@@ -1143,7 +1157,7 @@ impl Batch<'_> {
                 self.numeric.render[60],
                 t[32],
                 sampler[4],
-                b.samplers[first] & !(3 << 29),
+                b.samplers[first] & !(7 << 29),
                 t[11],
                 if b.textures[first] == 0 { 0 } else { textures::lookup(b.textures[first])?.lod },
                 if bias.is_finite() { bias.to_bits() } else { 0 },
@@ -1171,7 +1185,7 @@ impl Batch<'_> {
                     v[32],
                     v[11],
                     sampler[4],
-                    b.samplers[next] & !(3 << 29),
+                    b.samplers[next] & !(7 << 29),
                     v[28],
                     0,
                     if b.textures[next] == 0 { 0 } else { textures::lookup(b.textures[next])?.lod },
@@ -1271,7 +1285,8 @@ impl Batch<'_> {
             let aux = self.stages.vs.aux;
             let clip = self.clip_mask();
             let registers = words + 8 + stages::aux_words(aux);
-            let size = registers + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
+            let clipped = registers + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
+            let size = clipped + targets::SAMPLING * self.state.bindings.sampled(true);
             self.sent[2] += size * 4;
             let before = self.cursor;
             let at = self.reserve(size, 64)?;
@@ -1296,8 +1311,9 @@ impl Batch<'_> {
                 );
             }
             if clip != 0 {
-                self.fixed.clip_planes(&mut self.tail[pos + registers..pos + size], clip, None);
+                self.fixed.clip_planes(&mut self.tail[pos + registers..pos + clipped], clip, None);
             }
+            samplings(&self.numeric.samplers[16..], &mut self.tail[pos + clipped..pos + size]);
             let at = self.settled(1, before, at);
             self.stages.vs.offset = Some(at * 4);
             at * 4
@@ -1325,9 +1341,8 @@ impl Batch<'_> {
             let aux = self.stages.ps.aux;
             let bumps = stages::bump_count(aux);
             let registers = words + 4 + stages::aux_words(aux) + 8 * bumps;
-            let biased = self.state.bindings.biased();
             let fogged = registers + 8 * self.state.bindings.fog as usize;
-            let size = fogged + 16 * biased as usize;
+            let size = fogged + targets::SAMPLING * self.state.bindings.sampled(false);
             let before = self.cursor;
             let at = self.reserve(size, 64)?;
             let pos = at - self.base;
@@ -1389,11 +1404,7 @@ impl Batch<'_> {
                     &[16, 8, 0, 24].map(|i| (((rgb >> i) & 255u32) as f32 / 255.0).to_bits()),
                 );
             }
-            if biased {
-                for (to, sampler) in self.tail[pos + fogged..pos + size].iter_mut().zip(&self.numeric.samplers) {
-                    *to = if f32::from_bits(sampler[8]).is_finite() { sampler[8] } else { 0 };
-                }
-            }
+            samplings(&self.numeric.samplers, &mut self.tail[pos + fogged..pos + size]);
             let at = self.settled(2, before, at);
             self.stages.ps.offset = Some(at * 4);
             at * 4
@@ -2119,11 +2130,12 @@ impl Batch<'_> {
                 if i <= 1 || (i < 8 && self.stages.ps.id == 0) {
                     self.uniform = None;
                 }
-                if *kind == 8 {
-                    self.stages.ps.offset = None;
+                let row = &mut self.numeric.samplers[i];
+                row[*kind as usize] = *value;
+                if s.bindings.sampler(*stage, *kind, *value, row)? {
+                    *(if i < 16 { &mut self.stages.ps.offset } else { &mut self.stages.vs.offset }) =
+                        None;
                 }
-                self.numeric.samplers[i][*kind as usize] = *value;
-                s.bindings.sampler(*stage, *kind, *value)?
             }
             (SETTEXTURESTAGESTATE, [stage, kind, value]) => {
                 let row = self
