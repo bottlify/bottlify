@@ -596,6 +596,25 @@ test('stage projection divides TEX and TEXBEM by w only before ps_1_4', ()=>{
     assert.doesNotMatch(text, /stageUV/);
 });
 
+test("ps_1_4's _dz and _dw divide x and y, by 1.0's answer over zero, and nowhere else", ()=>{
+    const { core } = probe();
+    // texld r0, t0_dw.xyw; texcrd r1.rg, t1_dw.xyw; phase; texld r2, r0_dz; mov r0, r2
+    const words = [0xffff0104, 66, 0x800f0000, 0xbaf40000, 64, 0x80030001, 0xbaf40001, 0xfffd,
+        66, 0x800f0002, 0x89e40000, 1, 0x800f0000, 0x80e40002, 65535];
+    const { length, text } = translate(core, words);
+    assert.ok(length > 0, String(length));
+    for (const [from, over] of [['arg.t0.xyww', 'w'], ['arg.t1.xyww', 'w'], ['r0', 'z']])
+    {
+        assert.ok(text.includes(`let s0=vec4f(select(${from}.xy/${from}.${over},vec2f(1.0),${
+            from}.${over}==0.0),0.0,1.0);`), text);
+    }
+    assert.equal(translate(core, [0xffff0104, 1, 0x800f0000, 0x89e40000, 65535]).length, -4,
+        'mov takes none');
+    assert.equal(translate(core, [0xffff0200, 0x0200001f, 0x90000000, 0xa00f0800,
+        0x0200001f, 0x80000000, 0xb00f0000, 0x03000042, 0x800f0000, 0xbae40000, 0xa0e40800,
+        0x02000001, 0x800f0800, 0x80e40000, 65535]).length, -4, 'nor ps_2_0');
+});
+
 test('texture matrices and projection bits are snapshotted across mixed draws', ()=>{
     const { core, log } = probe();
     assert.equal(core.register_shader(8, 1, 0), 0);

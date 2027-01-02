@@ -1361,6 +1361,10 @@ export function createKernelModule(){
                     onExecutorBell(cpu, look);
                 }),
 
+                /** @param {any} thread @param {number} relative  as SetThreadPriority takes it */
+                setThreadPriority: (thread, relative)=>
+                    state.scheduler.setPriority(thread, relative),
+
                 /**
                  * @param {any} thread
                  * @returns {number} the count before
