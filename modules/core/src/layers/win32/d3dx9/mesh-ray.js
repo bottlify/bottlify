@@ -18,13 +18,11 @@ const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
 const D3DLOCK_READONLY = 0x10;
 /** D3DXINTERSECTINFO: FaceIndex, U, V, Dist. */
-const INFO_BYTES = 16;
-
-/** @typedef {{ face: number, place: Float32Array }} Hit  The place: u, v and the distance. */
+const INFO_WORDS = 4;
 
 /**
- * D3DXIntersectTri's arithmetic over numbers: the corners, the ray's start and its direction,
- * three floats each, and after them the three it writes.
+ * D3DXIntersectTri's arithmetic over floats given as their bits: the corners, the ray's start
+ * and its direction, three each, and after them the three it writes, u, v and the distance.
  */
 function triangleTest(){
     const room = new Float32Array(18);
@@ -33,7 +31,8 @@ function triangleTest(){
         setF32: (/** @type {number} */ at, /** @type {number} */ value)=>{
             room[at / 4] = value;
         } };
-    return { room, meets: ()=>D3DXIntersectTri(floats, 0, 12, 24, 36, 48, 60, 64, 68) !== 0 };
+    return { words: new Uint32Array(room.buffer), distance: ()=>room[17],
+        meets: ()=>D3DXIntersectTri(floats, 0, 12, 24, 36, 48, 60, 64, 68) !== 0 };
 }
 
 /**
@@ -46,11 +45,12 @@ export function createMeshRays(host, { giveBuffer }){
         = createMeshAccess(host);
 
     /**
-     * The faces of a run the ray meets, in their order.
+     * The faces of a run the ray meets, in their order: D3DXINTERSECTINFO's words, one after
+     * another, and where the nearest's begin.
      *
-     * @param {number} mesh @param {Float32Array} ray @param {any} thread
+     * @param {number} mesh @param {readonly number[]} ray @param {any} thread
      * @param {{ faceStart: number, faceCount: number }} [run]  The whole mesh without one.
-     * @returns {Promise<Hit[] | number>}
+     * @returns {Promise<{ hits: number[], near: number } | number>}
      */
     const hitsOf = async(mesh, ray, thread, run)=>{
         const elements = await elementsOf(mesh, thread);
@@ -69,14 +69,18 @@ export function createMeshRays(host, { giveBuffer }){
         const stride = await method(thread, mesh, MESH.GetNumBytesPerVertex, []);
         const first = run?.faceStart ?? 0;
         const end = Math.min(faces, first + (run?.faceCount ?? faces));
-        const { room, meets } = triangleTest();
-        room.set(ray, 9);
+        const { words, distance, meets } = triangleTest();
+        ray.forEach((word, i)=>{
+            words[9 + i] = word;
+        });
         return withScratch(16, at=>withVertexBuffer(mesh, thread, at, D3DLOCK_READONLY, data=>
             withIndexBuffer(mesh, thread, at + 8, (base, wide)=>{
                 const points = guestFields(guest, data, vertices * stride);
                 const indices = guestFields(guest, base, faces * 3 * (wide ? 4 : 2));
-                /** @type {Hit[]} */
+                /** @type {number[]} */
                 const hits = [];
+                let near = 0;
+                let nearest = Infinity;
                 for (let face = first; face < end; face++)
                 {
                     for (let corner = 0; corner < 3; corner++)
@@ -91,33 +95,32 @@ export function createMeshRays(host, { giveBuffer }){
                         const from = vertex * stride + where.offset;
                         for (let axis = 0; axis < 3; axis++)
                         {
-                            room[corner * 3 + axis] = points.getFloat32(from + axis * 4, true);
+                            words[corner * 3 + axis] = points.getUint32(from + axis * 4, true);
                         }
                     }
                     if (meets())
                     {
-                        hits.push({ face, place: room.slice(15) });
+                        if (distance() < nearest)
+                        {
+                            nearest = distance();
+                            near = hits.length;
+                        }
+                        hits.push(face, words[15], words[16], words[17]);
                     }
                 }
-                return hits;
+                return { hits, near };
             })));
     };
 
     /**
      * What was found, in the places the program gave.
      *
-     * @param {Hit[]} hits @param {number[]} outs
+     * @param {{ hits: number[], near: number }} found @param {number[]} outs
      */
-    const answer = (hits, [hitOut, faceOut, uOut, vOut, distanceOut, allOut, countOut])=>{
+    const answer = ({ hits, near }, [hitOut, faceOut, uOut, vOut, distanceOut, allOut, countOut])=>{
         if (allOut !== 0 && hits.length > 0)
         {
-            const bytes = new Uint8Array(hits.length * INFO_BYTES);
-            const view = new DataView(bytes.buffer);
-            hits.forEach(({ face, place }, i)=>{
-                view.setUint32(i * INFO_BYTES, face, true);
-                place.forEach((value, k)=>view.setFloat32(i * INFO_BYTES + 4 + k * 4, value, true));
-            });
-            const given = giveBuffer(allOut, bytes);
+            const given = giveBuffer(allOut, new Uint8Array(Uint32Array.from(hits).buffer));
             if (given !== D3D_OK)
             {
                 return given;
@@ -125,21 +128,15 @@ export function createMeshRays(host, { giveBuffer }){
         }
         if (countOut !== 0)
         {
-            guest.set32(countOut, hits.length);
+            guest.set32(countOut, hits.length / INFO_WORDS);
         }
         if (hits.length > 0)
         {
-            const { face, place } = hits.reduce((near, hit)=>(hit.place[2] < near.place[2]
-                ? hit : near));
             guest.set32(hitOut, 1);
-            if (faceOut !== 0)
-            {
-                guest.set32(faceOut, face);
-            }
-            [uOut, vOut, distanceOut].forEach((out, k)=>{
+            [faceOut, uOut, vOut, distanceOut].forEach((out, k)=>{
                 if (out !== 0)
                 {
-                    guest.setF32(out, place[k]);
+                    guest.set32(out, hits[near + k]);
                 }
             });
         }
@@ -157,8 +154,7 @@ export function createMeshRays(host, { giveBuffer }){
         {
             return D3DERR_INVALIDCALL;
         }
-        const ray = Float32Array.from({ length: 6 }, (_, i)=>
-            guest.f32(i < 3 ? from + i * 4 : direction + (i - 3) * 4));
+        const ray = [from, direction].flatMap(at=>[0, 4, 8].map(axis=>guest.u32(at + axis)));
         const thread = host.currentThread?.();
         guest.set32(hitOut, 0);
         if (allOut !== 0)

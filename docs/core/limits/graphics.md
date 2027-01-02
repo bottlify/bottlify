@@ -180,7 +180,10 @@
   blends them (`float32-filterable` and `float32-blendable`), and are half floats elsewhere; A16B16G16R16,
   G16R16 and L16 are half floats of their value everywhere, and A2R10G10B10 keeps eight bits of a
   channel's ten. Each is said once a format, whichever renderer draws.
-- The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images; `D3DXCreateTeapot`,
+- The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images and writes DDS, BMP and TGA:
+  another file, a BMP or TGA of a format of more than eight bits a channel or signed, and a
+  palette's format with no palette are refused. A DDS of a side past 2^31 is refused too, where
+  Windows counts its size in 32 bits and may take it. `D3DXCreateTeapot`,
   `D3DXCreateTextA`, `D3DXSimplifyMesh`, `D3DXUVAtlasPartition` and `D3DXComputeNormalMap` answer
   `E_NOTIMPL`.
 - `ID3DXRenderToEnvMap` draws into cube maps; `BeginSphere`, `BeginHemisphere` and

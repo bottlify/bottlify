@@ -4,8 +4,9 @@
  * See LICENSE for details
  */
 
-import { D3D9_CHECK_DEVICE_FORMAT, DEVICE, LOCKED_RECT_BYTES, POINTER_BYTES, TEXTURE,
-    UNKNOWN_RELEASE, VOLUME_TEXTURE, createDeviceCalls } from './device.js';
+import { D3D9_CHECK_DEVICE_FORMAT, DEVICE, LOCKED_RECT_BYTES, POINTER_BYTES,
+    SURFACE_DESC_BYTES, TEXTURE, UNKNOWN_RELEASE, VOLUME_TEXTURE,
+    createDeviceCalls } from './device.js';
 import { D3DX_DEFAULT, createTextureLoader } from './texture.js';
 import { readLevel, textureWork, writeRows } from './texture-work.js';
 import { FMT, isCompressed, isSupported, layoutOf } from './formats.js';
@@ -62,7 +63,6 @@ const D3DUSAGE_AUTOGENMIPMAP = 0x400;
 /** D3DTEXTUREFILTERTYPE. */
 const D3DTEXF_POINT = 1;
 const D3DTEXF_LINEAR = 2;
-const D3DSURFACE_DESC_BYTES = 32;
 const E_NOTIMPL = 0x80004001;
 const D3DLOCK_READONLY = 0x10;
 const D3DRTYPE_TEXTURE = 3;
@@ -647,12 +647,12 @@ export function createTextureTools(host, textures = createTextureLoader(
             host.callGuest);
         // The level's description, its lock, then the out vector, the texel's
         // centre and the texel's size the function is handed.
-        const scratch = heap.allocate(D3DSURFACE_DESC_BYTES + LOCKED_RECT_BYTES + 32);
+        const scratch = heap.allocate(SURFACE_DESC_BYTES + LOCKED_RECT_BYTES + 32);
         if (scratch === 0)
         {
             return E_OUTOFMEMORY;
         }
-        const locked = scratch + D3DSURFACE_DESC_BYTES;
+        const locked = scratch + SURFACE_DESC_BYTES;
         const out = locked + LOCKED_RECT_BYTES;
         const coord = out + 16;
         const size = coord + 8;
@@ -817,12 +817,12 @@ export function createTextureTools(host, textures = createTextureLoader(
             return D3DERR_INVALIDCALL;
         }
         const heap = /** @type {NonNullable<TextureToolsHost['heap']>} */ (host.heap);
-        const scratch = heap.allocate(D3DSURFACE_DESC_BYTES + LOCKED_RECT_BYTES);
+        const scratch = heap.allocate(SURFACE_DESC_BYTES + LOCKED_RECT_BYTES);
         if (scratch === 0)
         {
             return E_OUTOFMEMORY;
         }
-        const locked = scratch + D3DSURFACE_DESC_BYTES;
+        const locked = scratch + SURFACE_DESC_BYTES;
         const picked = filter !== D3DX_DEFAULT && (filter & 0xff) <= D3DX_FILTER_POINT;
         try
         {

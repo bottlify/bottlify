@@ -800,8 +800,8 @@ test('a volume DDS becomes a volume texture slice by slice; asked another size, 
     const volume = r.objects.get(r.view.getUint32(out, true));
     assert.equal(volume.kind, 'volume');
     assert.equal(volume.format, FMT.A8R8G8B8);
-    assert.deepEqual([volume.levels.length, volume.levels[0].depth], [1, 3]);
-    const level = volume.levels[0];
+    assert.deepEqual([volume.levels.length, r.objects.get(volume.levels[0]).depth], [1, 3]);
+    const level = r.objects.get(volume.levels[0]);
     assert.deepEqual([...r.memory.subarray(level.data, level.data + 48)], slices);
     assert.equal(level.locked, false);
 
@@ -1095,7 +1095,7 @@ test('x64 volume upload and fill preserve the object, lock and callback pointers
         [r.device, data, file.length, out]), 0);
     assert.equal(guest.ptr(out), high + volume);
     assert.equal(writes, 1, 'one packed upload through the full pBits');
-    const level = r.objects.get(volume).levels[0];
+    const level = r.objects.get(r.objects.get(volume).levels[0]);
     assert.deepEqual([...r.memory.subarray(level.data, level.data + 32)], new Array(32).fill(7));
     const tools = /** @type {any} */ (createTextureTools(r.host));
     assert.equal(await r.call(tools.D3DXFillVolumeTexture,
@@ -1188,7 +1188,7 @@ test('a 64x64x8 BGRA volume converts directly into one RGB565 level in the run',
     const request = [r.device, at, file.length, width, width, depth, 1, 0, FMT.R5G6B5, 1,
         0, 0, 0, 0, 0, out];
     assert.equal(await call('D3DXCreateVolumeTextureFromFileInMemoryEx', request), 0);
-    const level = r.objects.get(guest.ptr(out)).levels[0];
+    const level = r.objects.get(r.objects.get(guest.ptr(out)).levels[0]);
     assert.deepEqual(sizes, [65536 + 8], 'one final level and its allocation link');
     assert.equal(r.view.getUint16(level.data, true), 0xf800);
     assert.equal(r.view.getUint16(level.data + 65534, true), 0xf800);

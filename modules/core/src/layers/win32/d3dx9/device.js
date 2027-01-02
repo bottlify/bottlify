@@ -58,6 +58,9 @@ export const TEXTURE = Object.freeze({ GetDevice: 3, GetType: 10, GetLevelCount:
 export const VOLUME_TEXTURE = Object.freeze({ GetLevelCount: 13, GetLevelDesc: 17, LockBox: 19,
     UnlockBox: 20 });
 
+/** IDirect3DVolume9's slots. */
+export const VOLUME = Object.freeze({ GetDevice: 3, GetDesc: 8, LockBox: 9, UnlockBox: 10 });
+
 /** IDirect3DIndexBuffer9's slots, which IDirect3DVertexBuffer9's are too. */
 export const INDEX_BUFFER = Object.freeze({ Lock: 11, Unlock: 12 });
 export const VERTEX_BUFFER = INDEX_BUFFER;
@@ -89,6 +92,10 @@ const IDENTITY = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
  */
 export const LOCKED_RECT_BYTES = 16;
 export const POINTER_BYTES = 8;
+/** D3DSURFACE_DESC, and D3DVOLUME_DESC, which is a word shorter. */
+export const SURFACE_DESC_BYTES = 32;
+/** D3DRESOURCETYPE of the textures. */
+export const RTYPE = Object.freeze({ TEXTURE: 3, VOLUMETEXTURE: 4, CUBETEXTURE: 5 });
 
 /**
  * @param {DeviceHost} host
@@ -114,6 +121,9 @@ export function createDeviceCalls(host){
      * @param {number} at
      */
     const lockedRect = at=>({ pitch: guest.u32(at), bits: guest.ptr(at + pointer) });
+    /** A D3DLOCKED_BOX read: the row's pitch, the slice's, then the pointer. @param {number} at */
+    const lockedBox = at=>({ pitch: guest.u32(at), slicePitch: guest.u32(at + 4),
+        bits: guest.ptr(at + 8) });
     /**
      * The same call as a step of work that makes many: `answerWith` runs them.
      *
@@ -170,5 +180,5 @@ export function createDeviceCalls(host){
         }
     };
 
-    return { answerWith, lockedRect, method, methodStep, pointer, stepped, toPixels };
+    return { answerWith, lockedBox, lockedRect, method, methodStep, pointer, stepped, toPixels };
 }

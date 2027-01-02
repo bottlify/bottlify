@@ -212,7 +212,9 @@ async function run(seed, cached, { mutate = false } = {}){
         const answer = await r.call(/** @type {any} */ (loader.exports[name]), args);
         const made = r.objects.get(r.view.getUint32(out, true));
         const levels = !made ? [] : made.kind === 'cube' ? made.faces.flat()
-            : made.kind === 'volume' ? made.levels : made.surfaces;
+            : made.kind === 'volume'
+                ? made.levels.map((/** @type {number} */ level)=>r.objects.get(level))
+                : made.surfaces;
         observed.push(JSON.stringify({ name, answer, format: made?.format, pool: made?.pool,
             info: [...r.memory.subarray(info, info + 28)],
             levels: levels.map((/** @type {any} */ level)=>levelBytes(r.memory, level)) }));

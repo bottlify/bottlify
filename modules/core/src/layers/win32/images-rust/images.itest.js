@@ -14,8 +14,11 @@ import { decodeJpeg } from '../../media/internal/jpeg.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, piecesVolume } from '../common/guest.fixture.js';
 import { deviceRig } from '../d3dx9/device.fixture.js';
-import { ImageError, readImage } from '../d3dx9/images.js';
-import { FMT, layoutOf } from '../d3dx9/formats.js';
+import { readImage } from '../d3dx9/images.js';
+import { ImageError } from '../d3dx9/image-error.js';
+import { ddsHeader } from '../d3dx9/dds.js';
+import { FMT, isCopyable, isIndexed, isSupported, keptAsIs, layoutOf }
+    from '../d3dx9/formats.js';
 import { decodeTexels, encodeTexels } from '../d3dx9/reference/pixels.js';
 import { createTextureLoader, D3DX_DEFAULT } from '../d3dx9/texture.js';
 import { createTextureTools, formatCandidates, shaderProfile, textureRequirements }
@@ -659,7 +662,7 @@ async function copyPixels(side, width){
     }
 }
 
-const DX = Object.values(FMT).filter(n=>n !== 0 && n !== FMT.P8);
+const DX = Object.values(FMT).filter(isSupported);
 const COPY_ONLY = [31, 35, 111, 112, 113, 114, 115, 116];
 
 /** @param {Side} side */
@@ -953,7 +956,7 @@ async function cubesAndVolumes(side, rig){
     const filled = await rig.call(tools.D3DXFillVolumeTexture, [volume, fill, 0]);
     assert.equal(filled, 0);
     assert.equal(pos, 320);
-    const level = objects.get(volume).levels[0];
+    const level = objects.get(objects.get(volume).levels[0]);
     assert.equal(level.locked, false);
     for (const slice of [0, 1])
     {
@@ -1002,7 +1005,7 @@ async function surfaces(side, rig){
             compare(side, rows(side, bytes, stride), {}, answer);
         }
     }
-    const file = dds(side, 21, 7, 5, 1, 3);
+    const file = dds(side, 21, 7, 5, 1, 1);
     const at = rig.heap.allocate(file.length);
     const out = rig.heap.allocate(8);
     const key = 0xff203040;
@@ -1025,7 +1028,7 @@ async function surfaces(side, rig){
                 result: levels.length, to: texture.format, adjusted: Number(to === 35) }, hr);
         }
     }
-    const volume = dds(side, 23, 4, 2, 2, 3, 1, 3);
+    const volume = dds(side, 23, 4, 2, 2, 2, 1, 3);
     rig.memory.set(volume, at);
     for (const to of [23, 21, FMT.DXT5, 35])
     {
@@ -1042,7 +1045,8 @@ async function surfaces(side, rig){
         assert.equal(hr, 0);
         const texture = rig.objects.get(rig.host.guest.ptr(out));
         /** @type {Array<{data: number, depth: number, slicePitch: number, locked: boolean}>} */
-        const levels = texture.levels;
+        const levels = texture.levels.map((/** @type {number} */ own)=>
+            rig.objects.get(own));
         const bytes = Uint8Array.from(levels.flatMap(level=>{
             assert.equal(level.locked, false);
             return [...rig.memory.slice(level.data, level.data + level.depth * level.slicePitch)];
@@ -1070,7 +1074,8 @@ function dds(side, format, width, height, held, levels, faces = 1, depth = 1){
     }
     const file = side.bytes(size);
     file.fill(0, 0, 128);
-    file.set(dwords([0x20534444, 124, 0x20000, height, width, 0, depth, levels]));
+    file.set(dwords([0x20534444, 124, depth > 1 ? 0x820000 : 0x20000, height, width, 0, depth,
+        levels]));
     file.set(dwords([32, indexed ? 32 : 4, indexed ? 0 : format, indexed ? 8 : 0]), 76);
     file.set(dwords([faces === 6 ? 0xfe00 : depth > 1 ? 0x200000 : 0]), 112);
     return file;
@@ -1083,7 +1088,8 @@ function dds(side, format, width, height, held, levels, faces = 1, depth = 1){
 function readLevel(side, file, face = 0, level = 0, slice = 0, offset = 128){
     const { f, data } = side;
     const image = readImage(file, IN_RUN);
-    const { width, height, format, fileFormat, mipLevels, volume, faces, depth } = image;
+    const { width, height, format, fileFormat, mipLevels, volume, faces,
+        depth } = image;
     const stored = volume?.length ?? image.levels.length;
     const item = volume ? volume[level][slice] : (faces?.[face] ?? image.levels)[level];
     const value = item.data.slice();
@@ -1118,7 +1124,7 @@ function files(side){
     const { f } = side;
     for (const format of [...DX, 41])
     {
-        readLevel(side, dds(side, format, 5, 3, 1, 3), 0, 0, 0, format === 41 ? 1152 : 128);
+        readLevel(side, dds(side, format, 5, 3, 1, 1), 0, 0, 0, format === 41 ? 1152 : 128);
     }
     readLevel(side, dds(side, 21, 4, 2, 2, 2, 6), 5, 1, 0, 128 + 5 * 40 + 32);
     readLevel(side, dds(side, 23, 4, 2, 2, 2, 1, 3), 0, 0, 2, 128 + 32);
@@ -1172,6 +1178,45 @@ function files(side){
             file.set([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2, 0, depth, descriptor]);
             readLevel(side, file);
         }
+    }
+    const tga = (/** @type {number[]} */ header, /** @type {number[]} */ ...rest)=>
+        Uint8Array.of(...header, ...rest);
+    // An index before the map and one after it; a map of each size of entry; 16 bits with the
+    // alpha's clear and set.
+    for (const bits of [15, 16, 24, 32])
+    {
+        const entry = Math.ceil(bits / 8);
+        readLevel(side, tga([0, 1, 1, 1, 0, 2, 0, bits, 0, 0, 0, 0, 2, 0, 2, 0, 8, 0],
+            ...Array.from({ length: entry * 2 }, (_, i)=>0x7f + i * 9), 0, 1, 2, 3));
+    }
+    // A map of no size or of a size that is none, a map counted though the file says it has
+    // none, pixels cut short, a packet past its row, and packets cut short.
+    for (const file of [tga([0, 1, 1, 0, 0, 0, 0, 24, 0, 0, 0, 0, 1, 0, 1, 0, 8, 0], 0),
+        tga([0, 1, 1, 0, 0, 1, 0, 8, 0, 0, 0, 0, 1, 0, 1, 0, 8, 0], 5, 0),
+        tga([0, 0, 3, 0, 0, 1, 0, 24, 0, 0, 0, 0, 1, 0, 1, 0, 8, 0], 7),
+        tga([0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 8, 0], 7),
+        tga([0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 8, 0], 0x83, 7),
+        tga([0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 8, 0], 0x81, 7)])
+    {
+        assert.throws(()=>readImage(file, IN_RUN), ImageError);
+        begin(side, 'IMAGE_LEVEL');
+        buffers(side, file, 16);
+        refuse(side, INVALID_DATA);
+    }
+    // Every format a DDS header names, by its masks and by its number.
+    for (const format of [...Object.values(FMT).filter(isCopyable), 110, 111, 113, 116, 117])
+    {
+        const { rowBytes: row, rows: count } = layoutOf(format, 3, 3);
+        const length = 128 + (isIndexed(format) ? 1024 : 0) + row * count;
+        const head = side.bytes(length);
+        ddsHeader(head, { format, width: 3, height: 3, depth: 1, mipLevels: 1, cube: false });
+        begin(side, 'IMAGE_INFO');
+        buffers(side, head, 0);
+        compare(side, side.data.slice(), { columns: 3, rows: 3, width: 3, height: 3, file: 4,
+            from: format, to: keptAsIs(format) ? format : 21, depth: 1, stored: 1, kind: 3,
+            levels: 1, result: 0 });
+        buffers(side, head.slice(0, -1), 0);
+        refuse(side, INVALID_DATA);
     }
     readLevel(side, Uint8Array.of(0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         3, 0, 2, 0, 8, 0x10, 0x82, 77, 2, 1, 2, 3));
@@ -1234,9 +1279,18 @@ function bitmaps(side){
                             : [255, 0xff00, 0xff0000, 0xf0000000];
                     file.set(dwords(masks), 54);
                 }
+                const padded = new Uint8Array(start + pitch * 2);
+                padded.set(file);
                 if (bits !== 2)
                 {
-                    readLevel(side, file);
+                    readLevel(side, padded);
+                    if (padded.length !== file.length)
+                    {
+                        assert.throws(()=>readImage(file, IN_RUN), ImageError);
+                        begin(side, 'IMAGE_LEVEL');
+                        buffers(side, file, 40);
+                        refuse(side, INVALID_DATA);
+                    }
                 }
                 const frame = frameOf(file);
                 const to = FORMATS.indexOf(frame.format) + 1;
@@ -1249,7 +1303,7 @@ function bitmaps(side){
                 const expected = data.slice();
                 expected.set(bytes, OUT);
                 expected.set(colors, TABLE);
-                const from = bits === 2 ? 41 : readImage(file, IN_RUN).format;
+                const from = bits === 2 ? 41 : readImage(padded, IN_RUN).format;
                 compare(side, expected, { width: 5, columns: 5, rows: 2, height: 2,
                     depth: 1, levels: 1, stored: 1, kind: 3, file: 0, entries: colors.length / 4,
                     to, from, result: bytes.length });

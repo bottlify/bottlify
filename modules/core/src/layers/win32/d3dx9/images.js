@@ -4,51 +4,25 @@
  * See LICENSE for details
  */
 
-import { FMT, isSupported, keptAsIs, layoutOf } from './formats.js';
-import { texelsOf } from '../images-rust/texels.js';
+import { readDds } from './dds.js';
+import { FMT, IFF } from './formats.js';
+import { ImageError } from './image-error.js';
 import { PngError, isPng, readPng } from '../../media/internal/png.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
 import { roomDenied } from '../../../system/byte-range.js';
-import { PixelPlane, pixelBytes } from '../../media/internal/encoded-image.js';
+import { PixelPlane } from '../../media/internal/encoded-image.js';
 
 /** @typedef {import('../../media/internal/encoded-image.js').PixelTarget} PixelTarget */
 
 /**
  * The image files D3DX's texture loaders read, from the files' own
- * specifications: DDS (the DDS_HEADER and DDS_PIXELFORMAT of the DirectX
- * documentation), Truevision TGA 2.0, and the Windows bitmap
+ * specifications: DDS (`dds.js`), Truevision TGA 2.0, and the Windows bitmap
  * (BITMAPFILEHEADER and BITMAPINFOHEADER, BITMAPCOREHEADER, with BI_BITFIELDS),
  * PNG (`png.js`) and JPEG (the media layer's decoder).
  */
 
-/** D3DXIMAGE_FILEFORMAT. */
-export const IFF = Object.freeze({ BMP: 0, JPG: 1, TGA: 2, PNG: 3, DDS: 4 });
-
-/**
- * @typedef {Object} Level
- * @property {number} width
- * @property {number} height
- * @property {number} format   The D3DFORMAT `data` is in.
- * @property {Uint8Array} data  Rows packed, as layoutOf gives them.
- */
-
-/**
- * @typedef {Object} Image
- * @property {number} fileFormat   IFF.
- * @property {number} width
- * @property {number} height
- * @property {number} format       The D3DFORMAT the file holds its texels in (D3DXIMAGE_INFO's).
- * @property {number} mipLevels    Levels the file holds.
- * @property {Level[]} levels      Largest first; uncompressed ones already in the working form.
- * @property {Level[][]} [faces]   A cube map's six faces, +X, -X, +Y, -Y, +Z, -Z, each its
- *                                 levels as `levels` holds them; `levels` is the first face's.
- * @property {number} [depth]      A volume's slices; `levels` is then empty.
- * @property {Level[][]} [volume]  A volume's levels, each its slices in the file's own
- *                                 format, front first; absent for a format not read.
- */
-
-/** An image this module cannot read: D3DXERR_INVALIDDATA, with the reason. */
-export class ImageError extends Error {}
+/** @typedef {import('./formats.js').Level} Level */
+/** @typedef {import('./formats.js').Image} Image */
 
 /**
  * DDS levels can borrow their file. Decoded pictures own their BGRA plane.
@@ -179,266 +153,6 @@ const TGA_FORMATS = new Map([[15, FMT.X1R5G5B5], [16, FMT.A1R5G5B5], [24, FMT.R8
 /** @param {Uint8Array} bytes */
 const viewOf = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-/** DDS_HEADER's dwCaps2: a cube map, and the bits of its six faces. */
-const DDSCAPS2_CUBEMAP = 0x200;
-const DDSCAPS2_ALL_FACES = 0xfc00;
-
-/** DDS_PIXELFORMAT flags. */
-const DDPF = { ALPHAPIXELS: 0x1, ALPHA: 0x2, FOURCC: 0x4, PALETTEINDEXED8: 0x20, RGB: 0x40,
-    LUMINANCE: 0x20000, BUMPDUDV: 0x80000 };
-/** A palette-indexed DDS: 256 PALETTEENTRY (r, g, b, alpha in peFlags) after the header. */
-const DDS_PALETTE_BYTES = 256 * 4;
-
-/**
- * @param {import('../../../system/port.js').GuestFields} view  The DDS file header.
- * @returns {number} the D3DFORMAT, or 0
- */
-function ddsFormat(view){
-    const flags = view.getUint32(80, true);
-    const fourCC = view.getUint32(84, true);
-    const bits = view.getUint32(88, true);
-    const [r, g, b, a] = [92, 96, 100, 104].map(at=>view.getUint32(at, true));
-    if (flags & DDPF.FOURCC)
-    {
-        // A FourCC field also carries a D3DFORMAT number for the formats FourCC has no name for.
-        return fourCC;
-    }
-    const masks = (/** @type {number[]} */ m)=>r === m[0] && g === m[1] && b === m[2]
-        && (a === (m[3] ?? 0));
-    if (flags & DDPF.RGB)
-    {
-        if (bits === 32)
-        {
-            if (masks([0xff0000, 0xff00, 0xff, 0xff000000]))
-            {
-                return (flags & DDPF.ALPHAPIXELS) ? FMT.A8R8G8B8 : FMT.X8R8G8B8;
-            }
-            if (masks([0xff0000, 0xff00, 0xff]))
-            {
-                return FMT.X8R8G8B8;
-            }
-            if (masks([0xff, 0xff00, 0xff0000, 0xff000000]))
-            {
-                return (flags & DDPF.ALPHAPIXELS) ? FMT.A8B8G8R8 : FMT.X8B8G8R8;
-            }
-            if (masks([0xff, 0xff00, 0xff0000]))
-            {
-                return FMT.X8B8G8R8;
-            }
-            if (masks([0xffff, 0xffff0000, 0]))
-            {
-                return FMT.G16R16;
-            }
-        }
-        if (bits === 24 && masks([0xff0000, 0xff00, 0xff]))
-        {
-            return FMT.R8G8B8;
-        }
-        if (bits === 16)
-        {
-            if (masks([0xf800, 0x7e0, 0x1f]))
-            {
-                return FMT.R5G6B5;
-            }
-            if (masks([0x7c00, 0x3e0, 0x1f, 0x8000]))
-            {
-                return (flags & DDPF.ALPHAPIXELS) ? FMT.A1R5G5B5 : FMT.X1R5G5B5;
-            }
-            if (masks([0x7c00, 0x3e0, 0x1f]))
-            {
-                return FMT.X1R5G5B5;
-            }
-            if (masks([0xf00, 0xf0, 0xf, 0xf000]))
-            {
-                return (flags & DDPF.ALPHAPIXELS) ? FMT.A4R4G4B4 : FMT.X4R4G4B4;
-            }
-            if (masks([0xf00, 0xf0, 0xf]))
-            {
-                return FMT.X4R4G4B4;
-            }
-        }
-    }
-    // Signed bump maps, U in the low byte or word.
-    if (flags & DDPF.BUMPDUDV)
-    {
-        if (bits === 16 && masks([0xff, 0xff00, 0]))
-        {
-            return FMT.V8U8;
-        }
-        if (bits === 32 && masks([0xff, 0xff00, 0xff0000, 0xff000000]))
-        {
-            return FMT.Q8W8V8U8;
-        }
-        if (bits === 32 && masks([0xffff, 0xffff0000, 0]))
-        {
-            return FMT.V16U16;
-        }
-    }
-    if ((flags & DDPF.LUMINANCE) && bits === 8)
-    {
-        return FMT.L8;
-    }
-    if ((flags & DDPF.LUMINANCE) && bits === 16 && (flags & DDPF.ALPHAPIXELS))
-    {
-        return FMT.A8L8;
-    }
-    if ((flags & DDPF.LUMINANCE) && bits === 16 && masks([0xffff, 0, 0]))
-    {
-        return FMT.L16;
-    }
-    if ((flags & DDPF.ALPHA) && bits === 8)
-    {
-        return FMT.A8;
-    }
-    if ((flags & DDPF.PALETTEINDEXED8) && bits === 8)
-    {
-        return FMT.P8;
-    }
-    return 0;
-}
-
-/**
- * A DDS can need several independent planes. Only an allocator can supply them.
- * @param {import('../../../system/port.js').GuestFields} view
- * @param {number} available  Length of the complete file, including its header.
- * @param {Uint8Array} [bytes]  Omitted for an information query.
- * @param {import('../../media/internal/encoded-image.js').ImageSink} [work]
- * @returns {Image}
- */
-export function readDds(view, available, bytes, work){
-    if (view.byteLength < 128 || available < 128)
-    {
-        throw new ImageError('a DDS file shorter than its header');
-    }
-    const height = view.getUint32(12, true);
-    const width = view.getUint32(16, true);
-    const flags = view.getUint32(8, true);
-    const mipCount = (flags & 0x20000) ? Math.max(1, view.getUint32(28, true)) : 1;
-    const caps2 = view.getUint32(112, true);
-    const cube = (caps2 & DDSCAPS2_CUBEMAP) !== 0;
-    if (cube && (caps2 & DDSCAPS2_ALL_FACES) !== DDSCAPS2_ALL_FACES)
-    {
-        // A face left out would be a face of nothing; D3DX's cube textures have six.
-        throw new ImageError('a cube map without all six faces');
-    }
-    const depth = (caps2 & 0x200000) ? view.getUint32(24, true) : 0;
-    const format = ddsFormat(view);
-    if (format === 0 || format === 0x30315844 /* DX10 */)
-    {
-        const hex = (/** @type {number} */ at)=>`0x${view.getUint32(76 + at, true).toString(16)}`;
-        throw new ImageError('a DDS pixel format this loader does not know (flags '
-            + `${hex(4)}, FourCC ${hex(8)}, ${view.getUint32(88, true)} bits, masks ${hex(16)} `
-            + `${hex(20)} ${hex(24)} ${hex(28)})`);
-    }
-    if (depth > 1)
-    {
-        // Each level is its slices one after another, each slice packed as a
-        // 2D level is; kept in the file's format for the volume loader.
-        /** @type {Level[][] | undefined} */
-        let volume;
-        if (isSupported(format))
-        {
-            volume = [];
-            let at = 128;
-            for (let level = 0; level < mipCount; level++)
-            {
-                const w = Math.max(1, width >> level);
-                const h = Math.max(1, height >> level);
-                const { rowBytes, rows } = layoutOf(format, w, h);
-                const size = rowBytes * rows;
-                const count = Math.max(1, depth >> level);
-                if (at + size * count > available)
-                {
-                    if (level === 0)
-                    {
-                        throw new ImageError('a DDS file cut short');
-                    }
-                    break;
-                }
-                if (bytes)
-                {
-                    volume.push(Array.from({ length: count }, (_, z)=>({
-                        width: w, height: h, format,
-                        data: bytes.subarray(at + z * size, at + (z + 1) * size),
-                    })));
-                }
-                at += size * count;
-            }
-        }
-        return { fileFormat: IFF.DDS, width, height, depth, format, mipLevels: mipCount,
-            levels: [], ...(volume ? { volume } : {}) };
-    }
-    const indexed = format === FMT.P8;
-    if (!indexed && !isSupported(format))
-    {
-        throw new ImageError(`a DDS of format ${format}: not read yet`);
-    }
-    if (indexed && available < 128 + DDS_PALETTE_BYTES)
-    {
-        throw new ImageError('a palette-indexed DDS file cut short of its palette');
-    }
-    const palette = indexed && bytes
-        ? bytes.subarray(128, 128 + DDS_PALETTE_BYTES) : null;
-    /**
-     * A level of indices through the palette, whose fourth byte Direct3D reads as the
-     * entry's alpha (IDirect3DDevice9::SetPaletteEntries).
-     *
-     * @param {Uint8Array} data @returns {Uint8Array}
-     */
-    const throughPalette = data=>{
-        const out = pixelBytes(data.length * 4, work);
-        const entries = /** @type {Uint8Array} */ (palette);
-        data.forEach((index, i)=>{
-            out[i * 4] = entries[index * 4 + 2];
-            out[i * 4 + 1] = entries[index * 4 + 1];
-            out[i * 4 + 2] = entries[index * 4];
-            out[i * 4 + 3] = entries[index * 4 + 3];
-        });
-        return out;
-    };
-    /** @type {Level[][]} */
-    const faces = [];
-    let at = indexed ? 128 + DDS_PALETTE_BYTES : 128;
-    for (let face = 0; face < (cube ? 6 : 1); face++)
-    {
-        /** @type {Level[]} */
-        const levels = [];
-        for (let level = 0; level < mipCount; level++)
-        {
-            const w = Math.max(1, width >> level);
-            const h = Math.max(1, height >> level);
-            const layout = indexed ? { rowBytes: w, rows: h } : layoutOf(format, w, h);
-            const size = layout.rowBytes * layout.rows;
-            if (at + size > available)
-            {
-                // A face's levels follow the one before's whole chain, so a cube
-                // map cut anywhere has its later faces at unknown places.
-                if (level === 0 || cube)
-                {
-                    throw new ImageError('a DDS file cut short');
-                }
-                break;
-            }
-            if (!bytes)
-            {
-                at += size;
-                continue;
-            }
-            const data = bytes.subarray(at, at + size);
-            // A level already in the working form is the file's bytes, not a copy.
-            levels.push(keptAsIs(format) || format === FMT.A8R8G8B8 && !indexed
-                ? { width: w, height: h, format, data }
-                : { width: w, height: h, format: FMT.A8R8G8B8,
-                    data: indexed ? throughPalette(data)
-                        : texelsOf(work?.run).decode(format, data, w, h, work) });
-            at += size;
-        }
-        faces.push(levels);
-    }
-    return { fileFormat: IFF.DDS, width, height, format, mipLevels: mipCount,
-        levels: faces[0], ...(cube ? { faces } : {}) };
-}
-
 /**
  * Where each texel of a TGA's pixels begins in the file, in the file's order: one after
  * another, or unpacked from run-length packets, none of which crosses the end of a row. A
@@ -489,7 +203,11 @@ function readTga(bytes, target, described = false){
     const depth = bytes[16];
     const descriptor = bytes[17];
     const base = type & ~8;
+    // The map's size counts into the header's whether the file says it has a map or not.
+    const mapSize = mapLength * Math.ceil(mapBits / 8);
     if (![1, 2, 3].includes(base) || mapType > 1 || width === 0 || height === 0
+        || 18 + bytes[0] + mapSize > bytes.length
+        || (mapType === 1 && (mapSize === 0 || ![15, 16, 24, 32].includes(mapBits)))
         || (base === 1 && (mapType !== 1 || depth !== 8))
         || (base === 2 && !TGA_FORMATS.has(depth))
         || (base === 3 && depth !== 8))
@@ -506,7 +224,7 @@ function readTga(bytes, target, described = false){
     }
     const mapAt = 18 + bytes[0];
     const mapEntry = Math.ceil(mapBits / 8);
-    const map = bytes.subarray(mapAt, mapAt + mapLength * mapEntry);
+    const map = bytes.subarray(mapAt, mapAt + mapSize);
     const bgra = new PixelPlane(target).input(width * height * 4);
     const bits = base === 1 ? mapBits : depth;
     /** A colour into the picture. @param {Uint8Array} from @param {number} at @param {number} to */
@@ -526,7 +244,7 @@ function readTga(bytes, target, described = false){
         bgra[to + 3] = bits === 32 ? from[at + 3] : 255;
     };
     const layout = { width, height, size: Math.ceil(depth / 8), packed: (type & 8) !== 0 };
-    tgaTexels(bytes, mapAt + (mapType ? mapLength * mapEntry : 0), layout, (i, at)=>{
+    tgaTexels(bytes, mapAt + (mapType ? mapSize : 0), layout, (i, at)=>{
         const fx = i % width;
         const fy = Math.floor(i / width);
         const x = (descriptor & 0x10) !== 0 ? width - 1 - fx : fx;

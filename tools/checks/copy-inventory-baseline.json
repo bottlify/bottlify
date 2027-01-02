@@ -1002,7 +1002,6 @@
   },
   "src/layers/win32/d3dx9/save-texture.js": {
    "block into block (.set)": 1,
-   "guest -> host, string": 1,
    "guest -> unverified destination": 2,
    "host -> guest (writeMemory)": 2
   },

@@ -7,7 +7,7 @@
 import { bitsFloat } from '../../../system/floats.js';
 import { guestFields } from '../../../system/port.js';
 import { texelReader } from './texel-floats.js';
-import { LOCKED_RECT_BYTES, TEXTURE, createDeviceCalls } from './device.js';
+import { LOCKED_RECT_BYTES, SURFACE_DESC_BYTES, TEXTURE, createDeviceCalls } from './device.js';
 
 /**
  * D3DX's spherical harmonics: lights, products and rotations of functions over the sphere
@@ -27,8 +27,6 @@ const MIN_ORDER = 2;
 const MAX_ORDER = 6;
 const D3DRTYPE_CUBETEXTURE = 5;
 const D3DLOCK_READONLY = 0x10;
-/** D3DSURFACE_DESC. */
-const SURFACE_DESC_BYTES = 32;
 
 /** Y(l, m)'s factor by l * (l + 1) + m, for m of 0 and up. */
 const FACTORS = Array.from({ length: MAX_ORDER }, (_, l)=>Array.from({ length: l + 1 }, (__, m)=>{

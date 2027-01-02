@@ -333,7 +333,7 @@ test('D3DXFillVolumeTexture asks the function for each texel of each slice', asy
     assert.equal(await r.call(tools.D3DXFillVolumeTexture, [volume, fill, 0]), 0);
     assert.equal(asked.length, 8);
     assert.deepEqual(asked[7], [0.75, 0.75, 0.75, 0.5, 0.5, 0.5]);
-    const level = r.objects.get(volume).levels[0];
+    const level = r.objects.get(r.objects.get(volume).levels[0]);
     // A later fill of the working plane must not alias an earlier slice.
     for (const z of [0, 1])
     {

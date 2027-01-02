@@ -280,9 +280,9 @@ Pitch, stride and row reversal refer to block rows for compressed buffers.
 
 **IMAGE_INFO** and **IMAGE_LEVEL** take a complete BMP or TGA, a raw DIB with mode 1,
 or a DDS with a declared total length in src.bytes. A resident prefix of 128 bytes is
-sufficient for DDS information. The declared length must cover the top, the P8 table if
-needed and every mip of every cube face. Missing optional lower 2D or volume levels
-reduce `stored`. A level read needs the prefix through that `face, level, slice` only.
+sufficient for DDS information. The declared length must cover the palette
+of an indexed format and every level of every face, as the header counts them whatever its
+flags say. The depth flag alone makes a volume. A level read needs the prefix through that `face, level, slice` only.
 It copies into caller-owned dest, independent of the file after success. DDS retains
 compressed, signed, deep and volume formats. Other levels become BGRA. P8 DDS consumes
 the flags byte as alpha. TGA handles indexed, grey, truecolour, origin flags and RLE.

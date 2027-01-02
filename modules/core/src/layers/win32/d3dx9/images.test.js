@@ -6,8 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IFF, ImageError, readImage } from './images.js';
-import { FMT } from './formats.js';
+import { readImage } from './images.js';
+import { ImageError } from './image-error.js';
+import { FMT, IFF } from './formats.js';
 import { ImageBytes } from '../../media/internal/encoded-image.js';
 import { testRun } from '../../log/testing.fixture.js';
 import { FLAT, block, encode } from '../../media/internal/jpeg.fixture.js';
@@ -268,7 +269,7 @@ test('a palette-indexed DDS reads its texels through the palette, alpha from peF
     assert.equal(image.levels[0].format, FMT.A8R8G8B8);
     assert.deepEqual([...image.levels[0].data], [100, 150, 200, 255, 30, 20, 10, 40]);
     assert.throws(()=>readImage(Uint8Array.from([...header, ...palette.slice(0, 100)])),
-        /palette/);
+        /cut short/);
 });
 
 test('a JPEG is read through the media decoder, its YCbCr made RGB', ()=>{
