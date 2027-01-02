@@ -99,6 +99,25 @@ The first two are work of this plan; a timed slice keeps the host's loop, as a t
 There is no second way in JavaScript. What is not written yet stops the program and says its name, and
 `cpu.loop: 'rust'` stays off until the list of those is empty; then the old way goes in one change.
 
+## What a slice asks of JavaScript today
+
+Doom 3's demo in play, two executors, fake GPU, a 4-core VM, 10 s from the 72nd, calls counted by V8 (`Profiler`'s
+precise coverage), one run, 2027-01-02. The other executor: 2,166 slices a second and 462 thousand calls of JavaScript
+functions, 213 a slice. The process's own: 324 slices of its own a second. A call's time is **not measured** here.
+
+| Road | Calls a second | Functions | What it holds | How it goes |
+| --- | --- | --- | --- | --- |
+| a slice begun and ended, its rounds readied (`runSlice`, `runSliceInside`, `readyRounds`, `followRun`, `notePace`) | 178 thousand, 82 a slice | 174, some 900 lines | a dozen flags in variables, the section of the frames, the ring of the last slices | 1. whole, one call of wasm a slice; the flags are words |
+| Cellar's from there: the section entered and left, the frames' queue looked at, words read | 95 thousand, 44 a slice | 274, all its callers' | words alone | 1. the section with the slice; the rest with who calls it |
+| a store through a stack or past the run looked at (`countHeld`, `holdsIn`) | 47 thousand | 11 | regions' spans, in the run already | 4. with the exits |
+| code another executor wrote over (`takeCodeWrites`, `pageWritten`) | 36 thousand | 15 | marks in words already | 2. the look and a page with no code of this one; a region let go stays |
+| the translator asked every 4 ms (`formPending` and the 20 it asks) | 39 thousand | 195 | its queues | 5. one word says there is nothing |
+| why a region left, and the entry of the next (`regionLeft`, `missAt`, `entryOf`) | 15 thousand | 44 | rows of targets, in the run already | 3. the exits `rounds` does not answer yet |
+| `rdtsc`'s clock | 6 thousand | 6 | a scale and its last answer | 6. an import of the clock alone |
+| the registers changed with another executor's (`swap`) | 203 on the process's | 1 | two blocks | 1. a loop in wasm |
+
+What the last run translated was being written out in the same ten seconds, 28 thousand calls, and is no slice's.
+
 ## Parts, each with its gate
 
 1. **The choice among executors** (`choose`, `homeOf`, `waitsHere`, the recall, who is let go on),
