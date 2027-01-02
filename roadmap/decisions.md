@@ -3940,3 +3940,10 @@ package. What the crate refuses - a coordinate past 2^52, a flood over more than
 is not drawn by another way: it is said as a loss. Where the two differed and Windows is known, the
 crate answers as Windows does: `PatBlt` of an extent below zero draws, a pixel off the screen has no
 colour, and an icon widens a context's bounds. *2027-01-02.*
+
+**A386. The pixels of pictures are counted in Rust alone; their files are still read in JavaScript.**
+D3DX's texels, WIC's conversions, scaling, turning and palettes, and GDI+'s, go to one crate
+(`win32/images-rust`), and the JavaScript before it is the tests' reference, in no package. PNG, JPEG,
+GIF and TIFF are parsed and unpacked by `media/internal`, which the crate has not. A grey averaged to
+the very middle of two may fall to the other of them than before: it goes through the sRGB curve and
+back, whose last bit is the machine's. *2027-01-02.*

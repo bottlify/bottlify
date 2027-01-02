@@ -993,7 +993,7 @@
   "src/layers/win32/d3dx9/save-texture.js": {
    "block into block (.set)": 1,
    "guest -> host, string": 1,
-   "guest -> unverified destination": 1,
+   "guest -> unverified destination": 2,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/d3dx9/semantics.js": {
@@ -1140,6 +1140,16 @@
   },
   "src/layers/win32/ieframe/browser.js": {
    "guest -> host, string": 4
+  },
+  "src/layers/win32/images-rust/commands.js": {
+   "block into block (.set)": 3
+  },
+  "src/layers/win32/images-rust/rows.js": {
+   "block into a JS array ([...])": 1,
+   "block into block (.set)": 2
+  },
+  "src/layers/win32/images-rust/texels.js": {
+   "block into block (.set)": 2
   },
   "src/layers/win32/iphlpapi/functions.js": {
    "block into block (.set)": 10,
@@ -2113,9 +2123,6 @@
    "guest -> host, string": 3,
    "host -> guest (writeMemory)": 2
   },
-  "src/layers/win32/windowscodecs/formats.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/win32/windowscodecs/frames.js": {
    "block into block (.set)": 2
   },
@@ -2126,7 +2133,11 @@
    "guest -> host, string": 3,
    "host -> guest (writeMemory)": 3
   },
+  "src/layers/win32/windowscodecs/reference/codecs.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/win32/windowscodecs/sources.js": {
+   "block into block (.set)": 2,
    "guest -> unverified destination": 1
   },
   "src/layers/win32/winhttp/functions.js": {
