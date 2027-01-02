@@ -107,7 +107,7 @@ flowchart TD
 - **Small reads are the guest's own:** an open handle read twice near the same place has 16 KB of its
   file, 64 KB where the reads follow one another or are of thousands of bytes, in the program's memory ([`file-rows.js`](../../modules/core/src/layers/win32/kernel32/file-rows.js)),
   and `ReadFile`, `SetFilePointer` and `GetFileSize` answer from there with no call of the host - a seek
-  anywhere in a file below 4 GB, once one thread has read the handle 16 times and no other has - till
+  anywhere in a file below 4 GB, unless two threads read the handle - till
   the file changes: each process lends words of its memory that a change of a file by any process
   raises ([`change-words.js`](../../modules/core/src/layers/filesystem/internal/change-words.js)), and
   every such call looks at its file's (`roadmap/decisions.md` A370). A stream of the C runtime has

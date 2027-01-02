@@ -30,7 +30,7 @@ import {
 
 /** @typedef {import('../d3d8/state-values.js').Light} Light */
 /** @typedef {import('../d3d8/state-values.js').Material} Material */
-/** @typedef {import('./states.js').Rect} Rect */
+/** @typedef {{ left: number, top: number, right: number, bottom: number }} Rect */
 /** @typedef {import('./stateblock.js').ValueRecord} ValueRecord */
 
 /** A clip plane never set. */

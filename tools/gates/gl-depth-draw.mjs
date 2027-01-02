@@ -82,9 +82,14 @@ export async function openGl(device, size, whole = false){
         } };
     /** @type {any} */
     const gl = createOpengl(given);
-    /** @param {string} name @param {any[]} args  numbers, `{ f }` a float, `{ bytes }` its bytes,
+    /** @param {string} name @param {any[]} args  numbers, `{ f }` a float, `{ d }` a double,
+     *     `{ bytes }` its bytes,
      *     `{ answer }` room for so many */
-    const call = (name, args)=>gl.table[name].handler(args.map(arg=>{
+    const call = (name, args)=>gl.table[name].handler(args.flatMap(arg=>{
+        if (arg?.d !== undefined)
+        {
+            return [...new Int32Array(new Float64Array([arg.d]).buffer)];
+        }
         if (arg?.bytes)
         {
             bytes.set(arg.bytes, BYTES);

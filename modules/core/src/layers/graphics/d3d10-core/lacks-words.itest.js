@@ -187,8 +187,6 @@ const PROGRAMS = {
             RENDER_TARGET, { SampleDesc: { Count: 4, Quality: 0 } })),
     'a copy between a depth texture and another': world=>world.device.CopyResource(
         world.texture(R32_TYPELESS, SHADER_RESOURCE), world.texture(R32_TYPELESS, DEPTH_STENCIL)),
-    'a device context opened over a texture': world=>world.texture(DXGI_FORMAT.B8G8R8A8_UNORM,
-        RENDER_TARGET, { MiscFlags: 0x20 }).OpenDC(false),
     'a texture written through a view': world=>computed(world, B8G8R8A8_UNORM, RETURN_TYPE.FLOAT,
         storeUavTyped(u(0), lu(0, 0, 0, 0), lu(0, 0, 0, 0))),
 };

@@ -353,6 +353,18 @@ const levelsLine = held=>{
 const counts = of=>Object.entries(of).map(([why, count])=>`${why}:${count}`).join(',');
 
 /**
+ * What a program asked for that the core of Direct3D 10 and 11 has not, for a report, which keeps
+ * no null: that nothing was is said too. Null where the program has no such device.
+ *
+ * @param {any} direct3d10  the seam's diagnostics of it
+ */
+const lacksLine = direct3d10=>{
+    const lacks = direct3d10?.renderer?.lacks;
+    return !direct3d10 ? null : lacks ? lacks.join(' | ') || 'nothing'
+        : 'not said: the worker has not answered';
+};
+
+/**
  * Direct3D 10's rings as one line a report prints: how often and how long
  * each was played on the host's way in, and why buffer maps reached the host.
  *
@@ -680,8 +692,9 @@ export function createGraphicsModule(){
                     // Pages an OpenGL root lends where they lie, held from the
                     // program's writes until the worker has read them.
                     holdPages: (/** @type {number} */ address, /** @type {number} */ length,
-                        /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
-                        memory.holdPages(address, length, reader, anyway) ?? null,
+                        /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway,
+                        /** @type {boolean | undefined} */ short)=>
+                        memory.holdPages(address, length, reader, anyway, short) ?? null,
                     touches: config?.givenLocks === false ? undefined
                         : { followed: what=>(kernel.onSliceHere(bridge.callerThread())
                             ? memory.followed(what) : null),
@@ -752,8 +765,9 @@ export function createGraphicsModule(){
                     base: memory.ramStart(), entryBytes: config?.run.entryBytes },
                 pointerSize: /** @type {4 | 8} */ (config?.pointerSize === 8 ? 8 : 4),
                 holdPages: (/** @type {number} */ address, /** @type {number} */ length,
-                    /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
-                    memory.holdPages(address, length, reader, anyway) ?? null });
+                    /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway,
+                    /** @type {boolean | undefined} */ short)=>
+                    memory.holdPages(address, length, reader, anyway, short) ?? null });
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
                 const { openglHere } = apiCode.get('openglHere');
                 state.glHere = openglHere(answering(factory), rootServices, processHere());
@@ -2356,7 +2370,7 @@ export function createGraphicsModule(){
                         // structure above.
                         d3d10Rings: ringLine(seam?.direct3d10),
                         // What a program asked for that its core in Rust has not, each a loss.
-                        d3d10Lacks: seam?.direct3d10?.renderer?.lacks?.join(' | ') || null,
+                        d3d10Lacks: lacksLine(seam?.direct3d10),
                         // The bytes its resources hold in the bottle where they are drawn; the
                         // recording side's are the cache's `heldByName`.
                         d3d10Held: seam?.direct3d10?.renderer?.held ?? null,

@@ -1739,6 +1739,26 @@ From `undefined`. One line per arm and size: usUpload is the renderer time per u
 
 From `node tools/bench/gl-core-stand.mjs --chrome --capture FILE --json (triangle fields only), Apple M1, Chrome 159.0.8154.113, Bottlify 7cb5c8bb28 with this probe, Cellar 66bd55d, 2026-12-27`. Build first (npm run build). --chrome starts a fresh headless Chrome with the project V8 defaults and engine diagnostics switched off as for release. --chrome --diagnostics enables them for comparison with the source runs. --safari PORT uses a running safaridriver -p PORT. --capture adds the marked game.mjs recording to the three generated scenes. Each stream has two checked replays with identical GPU commands and complete memory, then three fresh timed replays and three separate splits. Times are worker microseconds per GL draw call (including rejected calls), with a fake GPU and no engine thread. Renderer time covers synchronous drawing, clear, blit and present. The rest includes state, dispatch and waiting. Node and Chrome sample graphics allocations including garbage on separate runs (256-byte interval, fake device and capture files excluded). Chrome maps the worker profile to the source files, checks a deliberate allocation and excludes it. allocationProfiles contains bytes per window by site. workerHeapAtMark and workerHeapAfterGC cover the whole worker after forced GC at each boundary. workerHeapBeforeGC is taken after the profiler stops and before the final forced collection. Node reports the whole process JS heap after GC. These heap readings include the open replay. Missing measurements are null. Chunk sizes include shader translation. The hashes of commands and of queue write payloads are separate. Compare counts and bytes across runtimes before reading the times.
 
+### What does an OpenGL program on another executor wait for the process's thread, by the call, when that thread has a computing thread of its own?
+
+[`bench/gl-executor-waits.mjs`](bench/gl-executor-waits.mjs): `node --import ./modules/cork/src/testing/workspace.preload.js tools/bench/gl-executor-waits.mjs [FRAMES] [DRAWS] [lists]`
+
+```
+2000 frames of 60 draws in 2232 ms, exit code 0
+calls executors waited on: 5081, 1.34 s waited, 5 for 5 ms or more (call, times, ms in all, the longest, of 5 ms or more):
+  OPENGL32.dll!glDrawElements 2640 720.5 6.54 1
+  GDI32.dll!SwapBuffers 2000 477.8 5.11 1
+  (a held page) 406 52.1 3.61 0
+  GDI32.dll!SetPixelFormat 1 30.1 30.14 1
+  GDI32.dll!ChoosePixelFormat 1 25.7 25.72 1
+  OPENGL32.dll!wglCreateContext 1 6.4 6.43 1
+  OPENGL32.dll!wglMakeCurrent 1 5.0 4.99 0
+  OPENGL32.dll!wglGetProcAddress 9 4.6 2.18 0
+  and 11 calls more
+```
+
+From `node tools/bench/gl-executor-waits.mjs 2000 60 lists on dc63b10ee4, node 24.24.0, a shared Xeon at 2.30 GHz with 4 cores, a fake GPU, one run, 2027-01-02`. The same list a game's report has (calls executors waited on). SwapBuffers waits once a frame; any other call of a frame is one that found the command ring full, whichever it was, so simple calls are there as often as they are made, each as long as a draw. In both the ring is played before the call is answered. With lists a frame writes about 1.5 MB into the ring of one; without, a frame fits.
+
 ### What does a draw cost the engine's thread, and the graphics worker, when an OpenGL context's command ring is played for the worker, in time and in bytes allocated, and how many holds of the run's cache does a frame ask for?
 
 [`bench/gl-ring-draws.mjs`](bench/gl-ring-draws.mjs): `node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1] [--fresh 0] [--capture FILE [--scene triangle|random --seed N]]`
@@ -2199,6 +2219,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/gl-stages-gate.mjs`](gates/gl-stages-gate.mjs) - Do the fixed stages act beside an OpenGL program as the specification has them? (`npm run cdp:stages`)
 - [`gates/gl-language-gate.mjs`](gates/gl-language-gate.mjs) - Does the OpenGL in Rust draw GLSL as the JavaScript does, pixel by pixel? (`npm run cdp:language`)
 - [`gates/gl-depth-gate.mjs`](gates/gl-depth-gate.mjs) - Does the OpenGL renderer in Rust hold a depth texture as the specification has it: given by the program, copied or blitted from a depth buffer, compared as it is read? (`npm run cdp:depths`)
+- [`gates/gl-assembly-gate.mjs`](gates/gl-assembly-gate.mjs) - Does the OpenGL renderer in Rust draw ARB vertex and fragment programs as their extensions have them: every instruction, state, parameter, target and result? (`npm run cdp:assembly`)
 - [`gates/gl-format-gate.mjs`](gates/gl-format-gate.mjs) - Does the OpenGL renderer in Rust keep a texel as its format has it, read back as floats: past one, below nought, in finer steps than eight bits - given, cleared, copied, blitted, averaged and sampled, on a device of every feature and one of none? (`npm run cdp:formats`)
 - [`gates/gl-texel-gate.mjs`](gates/gl-texel-gate.mjs) - Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded? (`npm run cdp:texels`)
 - [`gates/d3dx-copy-gate.mjs`](gates/d3dx-copy-gate.mjs) - Does D3DXLoadSurfaceFromSurface between render targets leave the same texels copied by the device as by the program's memory, whatever the formats, rectangles, levels and overlap? (`npm run cdp:copies`)

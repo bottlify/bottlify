@@ -13,11 +13,12 @@ import { SCHED_32, SCHED_64 } from './sched-kernel.bytes.js';
 
 /** A place's words that whoever makes one fills, and how many it has (`lib.rs`). */
 export const PLACE = Object.freeze({ STATE: 4, FLAGS: 5, LEVEL: 7, MASK: 8, ROW: 9, BOOSTS: 16,
-    ID: 17, BUSY: 18, ON: 40, WORDS: 42 });
+    ID: 17, BUSY: 18, ON: 40, WORDS: 44 });
 /** The queue's head: where its lists begin, its counts, its processors, and its words. */
 export const HEAD = Object.freeze({ TAKING: 2, HELD: 4, PASSED: 6, READY: 8, STANDING: 9,
     NAMED: 80, PINNED: 112, RAISED: 144, AT: 2294, DUE: 2296,
-    WORDS: 2298 });
+    STAND: 2299, STOOD_FOR: 2300, STOOD_BESIDE: 2302, NEEDS: 2303,
+    TELLS: 2304, SOLO: 2308, WORDS: 2310 });
 /** `next`'s answer where the choice is not the queue's alone. */
 export const ASK = 1;
 /** What the choice counts, and the numbers of 64 bits, by word of the head: those of `SLICE` are
@@ -53,8 +54,12 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
     SHORT_WAIT: 1 << 17, STOOD_WOKEN: 1 << 18 });
 /** Of `wakes`, past the count's number: it outranks who woke it. */
 export const OUTRANKS = 16;
-/** What `closes` is told of a slice, and from where up how many stood beside it. */
-export const ENDS = Object.freeze({ ELSEWHERE: 1, DWELLS: 2, CALLS: 4, COULD: 8 });
+/** What `closes` is told of a slice, and what it answers (`turn.rs`). */
+export const ENDS = Object.freeze({ ELSEWHERE: 1, DWELLS: 2, CALLS: 4, LOOKS: 8 });
+export const SAYS = Object.freeze({ LONG: 1, TOLD: 2, NEEDED: 4, TOLD_WITH_IT: 8,
+    NEEDED_WITH_IT: 16 });
+/** What `opens` is told. */
+export const BEGINS = Object.freeze({ OTHERS: 1, SHARED: 2 });
 
 /** @typedef {(head: number, place: number) => void} OfPlace */
 /** @typedef {(head: number, place: number, ms: number) => number} OfPlaceAndTime */
@@ -67,8 +72,6 @@ export const ENDS = Object.freeze({ ELSEWHERE: 1, DWELLS: 2, CALLS: 4, COULD: 8 
  *     answered_before: (one: number, other: number) => number,
  *     continues_late: (head: number) => number }} OfQueue
  */
-/** @typedef {{ asked: (head: number, place: number, solo: number, others: number) => number }}
- *     OfSlice */
 /**
  * @typedef {{ due_open: (of: number, room: number) => void,
  *     due_grown: (from: number, to: number) => void, due_claim: (of: number) => number,
@@ -89,10 +92,13 @@ export const ENDS = Object.freeze({ ELSEWHERE: 1, DWELLS: 2, CALLS: 4, COULD: 8 
  *     posts_take: (ring: number, tables: number, woken: number) => number,
  *     answers: (ring: number, call: number) => number }} OfWaits
  */
-/** A slice is over (`turn.rs`): of a place, and who waits for its visit to end; the instructions,
- * with the work past them, and those it was given; its calls, the guest's time, and how it ran.
- * @typedef {{ closes: (head: number, place: number, staying: number, instructions: number,
- *     did: number, asked: number, crossed: number, now: number, how: number) => number }} OfTurns
+/** A slice begins, and is over (`turn.rs`): of a place, who had the processor and the deadlines;
+ * the turn's block, the instructions, with the work past them, and those it was given, its calls,
+ * the guest's time, and how it ran.
+ * @typedef {{ opens: (head: number, place: number, before: number, waits: number, timers: number,
+ *         now: number, how: number) => number,
+ *     closes: (head: number, block: number, place: number, instructions: number, did: number,
+ *         asked: number, crossed: number, now: number, how: number) => number }} OfTurns
  */
 /** A thread stops to wait, and is woken (`stops.rs`).
  * @typedef {{ blocks: (head: number, place: number, dues: number, wait: number, now: number,
@@ -125,7 +131,7 @@ export const ENDS = Object.freeze({ ELSEWHERE: 1, DWELLS: 2, CALLS: 4, COULD: 8 
  *     took_turns: (place: number, turns: number, wall: number) => void }} OfExecutors
  */
 /**
- * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfLooks & OfSleeps & OfWords
+ * @typedef {OfQueue & OfDeadlines & OfWaits & OfLooks & OfSleeps & OfWords
  *     & OfStops & OfTurns & OfExecutors & { join: OfPlace,
  *     to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,

@@ -26,7 +26,8 @@ const saidBy = (bench, args, node = [])=>execFileSync(process.execPath, ['--impo
 { encoding: 'utf8' });
 
 /**
- * The KB a frame each side made, and the draws of it the device had, where the bench says.
+ * The KB a frame each side made, and the draws, submits and passes of it the device had, where the
+ * bench says.
  *
  * @param {string} bench @param {readonly string[]} args
  */
@@ -34,8 +35,10 @@ export function garbageOf(bench, args){
     const out = saidBy(bench, [...args, '--sites', '0']);
     const total = /allocated a frame, sampled: engine (\d+) KB, worker (\d+) KB/.exec(out);
     assert.ok(total, `the bench said what each side allocated:\n${out.slice(-2000)}`);
+    const sent = /the device had ([\d.]+) submits and ([\d.]+) passes a frame/.exec(out);
     return { engine: Number(total[1]), worker: Number(total[2]),
-        drawn: Number(/the device drew (\d+) a frame/.exec(out)?.[1] ?? 0) };
+        drawn: Number(/the device drew (\d+) a frame/.exec(out)?.[1] ?? 0),
+        ...sent ? { submits: Number(sent[1]), passes: Number(sent[2]) } : {} };
 }
 
 /**

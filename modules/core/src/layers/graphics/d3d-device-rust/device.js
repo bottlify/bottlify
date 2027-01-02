@@ -155,8 +155,8 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     reset_values: Entry, whole_view: Entry }} Later */
 /** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry, count_at: Entry, play: Entry,
  *     create_configured: Entry, device_args: Entry, block_span: Entry, recording: Entry,
- *     count_result: Entry, need_bytes: Entry, resource: Entry, object: Entry, counts: Entry, get_stream: Entry,
- *     loss: Entry, make_resource: Entry, payload: Entry, payload_result: Entry,
+ *     count_result: Entry, need_bytes: Entry, resource: Entry, object: Entry, counts: Entry,
+ *     get_stream: Entry, loss: Entry, make_resource: Entry, payload: Entry, payload_result: Entry,
  *     resource_info: Entry, update_surface: Entry, target_data: Entry, format_conversion: Entry,
  *     update_texture: Entry, color_fill: Entry, write_pixels: Entry,
  *     front_pixels: Entry } & Later & State9 & State8 & Draw8 & State7

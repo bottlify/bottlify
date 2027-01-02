@@ -835,6 +835,7 @@ async function run(profiler = null, capture = null, kept = null){
     /** @type {Map<string, number>[]} */
     const asked = [];
     const ids = { last: -1, start: Infinity };
+    let sent = { submits: 0, passes: 0 };
     for (let f = 0; f < frames; f++)
     {
         // The last warm frame alone: the count costs time of its own.
@@ -845,6 +846,7 @@ async function run(profiler = null, capture = null, kept = null){
         }
         if (f === warm)
         {
+            sent = { ...gpu.stats };
             capture?.mark(frames - warm);
         }
         if (f === warm && profiler)
@@ -933,13 +935,19 @@ async function run(profiler = null, capture = null, kept = null){
         kept.calls = [...gpu.calls];
     }
     marks.marking(false);
+    if (gpu.errors.length > 0)
+    {
+        throw new Error(`the device refused: ${gpu.errors[0]}`);
+    }
     const profile = profiler ? (await profiler.post('HeapProfiler.stopSampling')).profile : null;
     for (const end of ends)
     {
         end();
     }
     return { engineMs, workerFrameMs, replayMs, lent, digests, asked, held, profile,
-        errors: digest || asks ? gpu.errors : [], drawn: Math.floor(gpu.stats.draws / frames) };
+        errors: digest || asks ? gpu.errors : [], drawn: Math.floor(gpu.stats.draws / frames),
+        sent: { submits: (gpu.stats.submits - sent.submits) / (frames - warm),
+            passes: (gpu.stats.passes - sent.passes) / (frames - warm) } };
 }
 
 /**
@@ -1089,7 +1097,7 @@ if (floor)
 const profiler = new Session();
 profiler.connect();
 await profiler.post('HeapProfiler.enable');
-const { profile, drawn } = await run(profiler);
+const { profile, drawn, sent } = await run(profiler);
 if (args.includes('--profile'))
 {
     writeFileSync(flag('--profile', ''), JSON.stringify(profile));
@@ -1102,6 +1110,8 @@ console.log(`allocated a frame, sampled: engine ${kb(engine)}`
     + `; a draw: engine ${Math.round(engine / measured / (draws + cases))} bytes`
     + (remote ? `, worker ${Math.round(worker / measured / (draws + cases))} bytes` : ''));
 console.log(`the device drew ${drawn} a frame`);
+console.log(`the device had ${sent.submits.toFixed(2)} submits and ${sent.passes.toFixed(2)}`
+    + ' passes a frame');
 console.log(told);
 for (const side of /** @type {const} */ (['engine', 'worker']))
 {

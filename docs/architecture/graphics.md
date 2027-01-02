@@ -135,7 +135,10 @@ flowchart TB
   outstanding. A thread's stack is not held while its stores through `esp` go untested (cork's
   `looseStacks`), as no closed page would stop them: a range there - a stack array handed to
   `glBufferData` - is lent and stashed at once, its copy's room taken at the lend (`untested`,
-  `lending.js` `stashed`), the copy a store's claim would have made. So is a range the
+  `lending.js` `stashed`), the copy a store's claim would have made. So is a range of 16 KB or less (`SHORT`, `fence.js`),
+  which costs less to copy than to hold, held only where the stash has no room - of OpenGL's and
+  Direct3D 10 and 11's, whose played sides read nothing beside what they are lent; Direct3D 7 to 9's
+  reads a page written again whole. So is a longer one the
   program wrote while a lend of it was still to be read (`raced`), for some 640 KB of its copies
   (`rewritten`), about what such a store's fault costs; it is then held again, and copied for
   twice as long if raced for at once. A store that finds the read ended is no race, and mostly
