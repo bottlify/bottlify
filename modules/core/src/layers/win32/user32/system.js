@@ -1579,9 +1579,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             return 1;
         };
         const answer = sendMessage(hwnd, message, wParam, lParam, unicode, timeout >>> 0, wide);
-        return typeof (/** @type {any} */ (answer))?.then === 'function'
-            ? /** @type {Promise<number | null>} */ (answer).then(report)
-            : report(/** @type {number} */ (answer));
+        return andThen(answer, report);
     };
 
     const screen = host.screen ?? { width: 640, height: 480, bitsPerPixel: 32 };
@@ -2285,7 +2283,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {T | Promise<T>} value @param {(value: T) => U | Promise<U>} then
      * @returns {U | Promise<U>}
      */
-    const whenRead = (value, then)=>(value instanceof Promise ? value.then(then) : then(value));
+    const whenRead = (value, then)=>(andThen(value, then));
 
     /**
      * An icon out of an .ico file, as LoadImage loads one with LR_LOADFROMFILE:
@@ -6016,7 +6014,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                guest.set32s(wholeAddress(list), [HKL_EN_US]);
+                guest.setIptr(wholeAddress(list), HKL_EN_US);
                 return 1;
             },
         },

@@ -471,7 +471,7 @@ From `node tools/run/webkit-holds.mjs doom3 --symbols DIR --seconds 180 --dist <
 
 ### What garbage does our JavaScript make in WebKit, by thread and by the place in our code that makes it, over a stretch of a run?
 
-[`run/webkit-made.mjs`](run/webkit-made.mjs): `node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240] [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--top 30] [--rows FILE]`
+[`run/webkit-made.mjs`](run/webkit-made.mjs): `node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240] [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--top 30] [--rows FILE] [--run FILE]`
 
 ```
 Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15
@@ -2204,6 +2204,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-crossings.mjs`](checks/check-crossings.mjs) - Does the modules' code cross the JS runtime where the baseline has no one-off reason for it: a JSON.stringify or JSON.parse, a postMessage, a structuredClone, a new TextEncoder or TextDecoder? (`node tools/checks/check-crossings.mjs [--write] [--list]`)
 - [`checks/check-no-room.mjs`](checks/check-no-room.mjs) - Does every exported function tell what it answers when there is no memory for the call, by its result's type or `noRoom`? (`node tools/checks/check-no-room.mjs [--write] [--list [LIBRARY]]`)
 - [`checks/check-pointer-outs.mjs`](checks/check-pointer-outs.mjs) - Does a handler or COM method write a pointer out (void **, IUnknown **, LPOLESTR *) as a dword, cutting it in a 64-bit process? (`node tools/checks/check-pointer-outs.mjs [--write] [--list]`)
+- [`checks/check-out-widths.mjs`](checks/check-out-widths.mjs) - Does any export of any library, called in a 64-bit process with every place filled with 0xCC, write a pointer, a handle or a size as a dword? (`node tools/checks/check-out-widths.mjs [--list] [--only RE] [--write]`)
 - [`checks/check-wide-addresses.mjs`](checks/check-wide-addresses.mjs) - A 64-bit process's handler answers the same call the same wherever its memory lies: RAX whole, what it writes, what it faults on; and none cuts an address it is handed whole back to a dword (`node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]`)
 - [`checks/check-option-shapes.mjs`](checks/check-option-shapes.mjs) - Are the names and kinds createApp and the translator hold their options to those the types declare? (`node tools/checks/check-option-shapes.mjs [--write]`)
 - [`checks/check-out-before-park.mjs`](checks/check-out-before-park.mjs) - A handler writes guest memory or its last error only as its wait ends, never before it parks (`npm run check:boundaries`)

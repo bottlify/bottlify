@@ -3922,3 +3922,9 @@ runs of one seed; and a protection or a loader that counts on low addresses find
 settled: the lowest fit for what `VirtualAlloc` places, the heap's own blocks staying by size, held
 against Wine's kernel32:virtual and against what a take costs once there are thousands of holes.
 *2027-01-01.*
+
+**A385. A run does not outlive the leaving of its page.** The page's `pagehide` destroys the run's
+GPU device whether or not the browser keeps the page to come back to (`persisted`): it tells of no
+end after that one, and a browser's graphics process may hold hundreds of megabytes for a game
+nobody sees. A page brought back is told `page-left` and its program is started again, where it went
+on before; what it had not saved is lost, as with a page closed. *2026-12-31.*

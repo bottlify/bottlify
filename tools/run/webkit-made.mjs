@@ -13,10 +13,15 @@
  *     what webkit-holds.mjs needs, and a build with names: BOTTLIFY_READABLE=1 npm run build
  *     node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240]
  *         [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON]
- *         [--top 30] [--rows FILE]
+ *         [--top 30] [--rows FILE] [--run FILE]
+ *
+ * `compiled code` is the engine's own: a function of ours linked or compiled once more, told at the
+ * code's length. It is garbage once the code is thrown away, and nothing in the function makes it.
  *
  * A heap is told as a free list runs out, some KB at a time, so a row is laid to who ran it out:
- * sums hold, a line of a few rows may not. `--rows` writes all of them as JSON.
+ * sums hold, a line of a few rows may not. `--rows` writes all of them as JSON,
+ * `--run` the run: its frames and memory each second, each heap's collections, and `ended`, the
+ * rows' clock at the last second.
  *
  * With names, `x => ({ x })` in a function makes JavaScriptCore create `arguments` at each call,
  * which minified code does not: what stands under such a function is the build's and not ours.
@@ -89,12 +94,14 @@ export function readMade(ledger){
 
 /** The kinds of cell, by the engine's function that asked, the first that fits.
  * @type {[string, RegExp][]} */
-const KINDS = [['scope', /LexicalEnvironment|createActivation/], ['function', /JSFunction|NewFunc/],
-    ['typed array', /TypedArray|ArrayBufferView|DataView|Uint8Adaptor/],
-    ['string', /JSString|Rope|StringImpl/], ['iterator', /Iterator/], ['promise', /Promise/],
-    ['BigInt', /BigInt/], ['array', /JSArray|NewArray/],
-    ['object', /JSFinalObject|NewObject|createWithButterfly|createThis|EmptyObject/],
-    ['butterfly', /Butterfly|PropertyStorage/]];
+const KINDS = [['compiled code',
+    /\bsetJITCode|CodeBlock::(finishCreation|create|setupWith)|UnlinkedCodeBlockGenerator|CodeBlockFor/],
+['scope', /LexicalEnvironment|createActivation/], ['function', /JSFunction|NewFunc/],
+['typed array', /TypedArray|ArrayBufferView|DataView|Uint8Adaptor/],
+['string', /JSString|Rope|StringImpl/], ['iterator', /Iterator/], ['promise', /Promise/],
+['BigInt', /BigInt/], ['array', /JSArray|NewArray/],
+['object', /JSFinalObject|NewObject|createWithButterfly|createThis|EmptyObject/],
+['butterfly', /Butterfly|PropertyStorage/]];
 
 /** A name without what stands in `<>`, however deep. @param {string} name */
 const bare = name=>{
@@ -131,6 +138,29 @@ export function placeOf(frames){
 }
 
 /**
+ * A library most of whose addresses got no name: its symbols are not there, and a row's kind told
+ * without them would be a guess - a buffer counted again, 512 MB of it, was an array made.
+ *
+ * @param {Map<number, string[]>} names  `namesOf`'s @returns {string | null}
+ */
+export function namelessLibrary(names){
+    /** @type {Map<string, number>} */
+    const without = new Map();
+    let known = 0;
+    for (const [name] of names.values())
+    {
+        const file = /^\? in (lib(?:webkitgtk|javascriptcoregtk)\S*)$/.exec(name)?.[1];
+        known += file || name === '[machine code]' ? 0 : 1;
+        if (file)
+        {
+            without.set(file, (without.get(file) ?? 0) + 1);
+        }
+    }
+    const [file, count] = [...without].sort(([, a], [, b])=>b - a)[0] ?? ['', 0];
+    return count > known / 10 ? file : null;
+}
+
+/**
  * The rows of a process that stands still, by name.
  *
  * @param {number} pid @param {string} directory  where the ledger and the JITDump lie
@@ -144,6 +174,11 @@ export function readRows(pid, directory, symbols){
     const jit = jitNames(readFileSync(dumps[0]));
     const names = namesOf(rows.flatMap(({ at })=>at), readFileSync(`/proc/${pid}/smaps`, 'utf8'),
         symbols);
+    const nameless = namelessLibrary(names);
+    if (nameless)
+    {
+        throw new Error(`no symbols of ${nameless} in ${symbols}: a kind cannot be told`);
+    }
     return rows.map(({ at, ...row })=>({ ...row, ...placeOf(at.flatMap(address=>{
         const known = /** @type {string[]} */ (names.get(address));
         return known[0] === '[machine code]' ? [`js> ${jit(address - 1, row.ns) ?? known[0]}`]
@@ -170,6 +205,9 @@ if (isMain(import.meta.url))
     const directory = mkdtempSync(join(tmpdir(), 'webkit-made-'));
     try
     {
+        const whole = option(argv, '--run');
+        /** When the process was stopped, on the rows' clock. */
+        let ended = 0;
         Object.assign(process.env, { LD_PRELOAD: buildMadeLedger(directory), MADE_LEDGER: directory,
             MADE_LEDGER_ONLY: 'WebKitWebProcess', JSC_useJITDump: '1',
             JSC_jitDumpDirectory: directory });
@@ -181,9 +219,17 @@ if (isMain(import.meta.url))
                 readFileSync(join(bundleDir(named), 'manifest.json'), 'utf8'))) },
         args: option(argv, '--args', '') ?? '', memory: number(argv, '--memory', 512),
         executors: 1, cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
-        seconds, every: 5, gc: false, atEnd: pid=>readRows(pid, directory, symbols) });
+        seconds, every: whole ? 1 : 5, gc: Boolean(whole), atEnd: pid=>{
+            ended = Number(process.hrtime.bigint());
+            return readRows(pid, directory, symbols);
+        } });
         /** @type {ReturnType<typeof readRows>} */
         const rows = run.atEnd;
+        if (whole)
+        {
+            writeFileSync(whole, JSON.stringify({ rows: run.rows, seconds: run.seconds,
+                log: run.log, ended }));
+        }
         const file = option(argv, '--rows');
         if (file)
         {

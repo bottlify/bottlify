@@ -37,6 +37,7 @@ import { listResources } from '../../loader/internal/resources.js';
 import { wholeAddress } from '../common/pointers.js';
 import { ERROR_DISK_FULL, NO_ROOM, fileRange, withFile } from './vfs.js';
 import { saveFile } from '../common/save-file.js';
+import { afterWait } from '../after-wait.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
@@ -117,6 +118,8 @@ const payloadSize = item=>('data' in item ? item.data.length : item.size);
 
 /**
  * @typedef {Object} ResourceUpdateHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {UpdateVolume} files
  * @property {(name: string) => string} fullPath  What the guest wrote, as the volume's path.
  * @property {import('../common/guest.js').Guest} guest
@@ -504,6 +507,7 @@ function finish(out, optional){
  * @param {ResourceUpdateHost} host
  */
 export function createResourceUpdates(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     /** @param {number} code @param {number} [answer] */
     const fail = (code, answer = 0)=>{
@@ -529,7 +533,7 @@ export function createResourceUpdates(host){
         {
             return fail(host.files.stat(path) ? ERROR_ACCESS_DENIED : ERROR_FILE_NOT_FOUND);
         }
-        return used instanceof Promise ? used.then(done) : done(used);
+        return andThen(used, done);
     };
 
     /**
@@ -732,7 +736,7 @@ export function createResourceUpdates(host){
             const built = withImage(state.path, rebuilt);
             if (built instanceof Promise)
             {
-                return built.then(save).finally(done);
+                return andThen(built, save).finally(done);
             }
             try
             {
