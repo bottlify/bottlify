@@ -24,23 +24,6 @@ const linked = ()=>{
  * @param {(given: any) => any} factory  `createOpenglRoot`, for a context on a bitmap, which the
  *     processor draws
  */
-export const openglModel = (run, factory)=>(/** @type {any} */ given)=>{
+export const openglModel = (run, factory)=>Object.assign((/** @type {any} */ given)=>
     // cold: once a process.
-    const root = createRustRoot({ ...given, run, linked }, openglRust, noDevice);
-    const { CreateContext, close } = root;
-    /** @type {any} */
-    let bitmaps = null;
-    root.CreateContext = (/** @type {any} */ options)=>{
-        if (!options?.processor)
-        {
-            return CreateContext(options);
-        }
-        bitmaps ??= factory(given);
-        return bitmaps.CreateContext(options);
-    };
-    root.close = ()=>{
-        close();
-        bitmaps?.close?.();
-    };
-    return root;
-};
+    createRustRoot({ ...given, run, linked }, openglRust, noDevice), { onBitmaps: factory });

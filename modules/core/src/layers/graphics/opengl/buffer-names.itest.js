@@ -20,7 +20,7 @@ const { HDC, begin, side } = await import('./two-sides.fixture.js');
 const [NAMES, DATA, INDICES, OUT] = [0x3000, 0x8000, 0xc000, 0xe000];
 const SLOTS = 6;
 /** Apart by 8192 none is from another: such two are taken for one where only a doubt is kept. */
-const FAR = [8193, 70_003, 0x8000_0004, 0xffff_fe05, 1_000_006, 16_391];
+const FAR = [8193, 70_003, 0x8000_0004, 0xffff_ffff, 1_000_006, 16_391];
 
 /** @param {number} seed @returns {(n: number) => number} */
 const randomOf = seed=>n=>{
@@ -193,4 +193,22 @@ test('12 000 buffers at once are made, named apart and kept', async()=>{
     assert.equal(new Uint32Array(Uint8Array.from(on.read(NAMES, 4)).buffer)[0], 9000);
     assert.deepEqual(on.said, []);
     on.end();
+});
+
+test('a store for good, and what is mapped of it, are of any name', async()=>{
+    for (const name of [7, ...FAR])
+    {
+        const on = await side(true);
+        await begin(on);
+        on.write(DATA, Uint8Array.from({ length: 16 }, (_, k)=>k + 1));
+        await on.gl('glBindBuffer', GL.COPY_READ_BUFFER, name);
+        await on.gl('glBufferStorage', GL.COPY_READ_BUFFER, 16, DATA, 0xc3);
+        // Read and written, flushed by the program, for as long as it likes.
+        const at = await on.gl('glMapBufferRange', GL.COPY_READ_BUFFER, 2, 14, 0x53);
+        assert.equal(await on.gl('glGetError'), 0, String(name));
+        assert.equal(at % 16, 2, String(name));
+        assert.deepEqual(on.read(at, 3), [3, 4, 5], String(name));
+        assert.deepEqual(on.said, []);
+        on.end();
+    }
 });

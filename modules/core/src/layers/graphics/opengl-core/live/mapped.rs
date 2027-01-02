@@ -100,7 +100,7 @@ pub unsafe extern "C" fn buffer_storage(
         fail(s, 0x502);
         return;
     }
-    if s[BUFFER_READS + id / 32] & (1 << (id % 32)) != 0 {
+    if s[BUFFER_READS + id % named::NEAR / 32] & (1 << (id % 32)) != 0 {
         drain(s);
     }
     invalidate_peers(s, id);
