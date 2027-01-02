@@ -482,6 +482,10 @@ impl Frame {
         if target.mask & 8 == 0 && target.mask != 0 {
             colour[3] = 1.0;
         }
+        // One of alpha alone is read as black.
+        if target.mask == 8 {
+            colour[..3].fill(0.0);
+        }
         self.close();
         let clear = Clear { target, colour: Some(colour), flags: 0, depth: 1.0, stencil: 0 };
         match self.waiting(target.key()) {

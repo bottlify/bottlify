@@ -95,8 +95,7 @@ makes is kept by the next: one drawn again makes nothing and takes no more memor
   (`../d3d10/blocks-rust/decode.rs`), which are never made blocks again; B5G6R5 and its like, which
   the JavaScript has not either; a copy between two textures whose texels are kept in other ways;
 - a typeless texture of many samples, or kept as wider texels, seen in a second format;
-- a copy between textures of other samples, or into a depth texture out of one that is none; of a
-  buffer's constants out of what only the GPU has;
+- a copy between textures of other samples, or into a depth texture out of one that is none;
 - levels of a volume in a format a GPU does not filter;
 - a comparison with a copy of a D16 or a D32 depth buffer, which is kept as the floats it is read as:
   it reads an empty texture. A copy of a D24S8 or D32S8 one is a depth's, and is compared with;

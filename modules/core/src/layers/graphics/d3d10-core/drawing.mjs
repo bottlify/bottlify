@@ -38,11 +38,11 @@ const HELD = ['programs', 'constants', 'objects', 'commands', 'uniforms', 'read 
     'resting on the GPU', 'free'];
 
 const BLOCKS = 'texture-compression-bc';
-/** What the GPU can do, a bit each, as `begin` takes them. @type {readonly string[]} */
-const FEATURES = ['dual-source-blending', 'clip-distances', 'float32-blendable',
-    BLOCKS, 'depth32float-stencil8', 'texture-formats-tier1',
-    'rg11b10ufloat-renderable', 'float32-filterable', 'primitive-index'];
-const UNCLIPS = 9, FLOORS = 10, KEEPS = 11;
+/** What the GPU can do, a bit each, as `begin` takes them, before what the device is asked to do.
+ * @type {readonly string[]} */
+const FEATURES = ['dual-source-blending', 'clip-distances', 'float32-blendable', BLOCKS,
+    'depth32float-stencil8', 'texture-formats-tier1', 'rg11b10ufloat-renderable',
+    'float32-filterable', 'primitive-index', 'texture-compression-bc-sliced-3d'];
 /** @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
  *     back: number }} Box */
 /** Whether there is a box, and its words. @param {Box | null} box */
@@ -189,10 +189,10 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         hears?.();
         wake();
     } });
-    core.begin(FEATURES.reduce((bits, name, at)=>bits
-        | Number(device.features.has(name) && (blocks || name !== BLOCKS)) << at,
-    Number(unclips) << UNCLIPS | Number(floors) << FLOORS | Number(keeps) << KEEPS),
-    device.limits.maxSampledTexturesPerShaderStage ?? 16);
+    core.begin([...FEATURES.map(name=>device.features.has(name) && (blocks || name !== BLOCKS)),
+        unclips, floors, keeps].reduce((bits, can, at)=>bits | Number(can) << at, 0),
+    device.limits.maxSampledTexturesPerShaderStage ?? 16, device.limits.maxTextureDimension2D,
+    device.limits.maxTextureDimension3D, device.limits.maxTextureArrayLayers);
 
     /** Bytes where the core is to read them, and those words of it.
      * @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} [from]
