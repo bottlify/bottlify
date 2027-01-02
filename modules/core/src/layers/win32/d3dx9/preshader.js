@@ -101,6 +101,9 @@ function dot(a, n){
  *     The float, int and bool output tables, a component the program did not
  *     write a hole: a shader's preshader writes each into the shader's
  *     constant registers of the same numbers, those it wrote and no others.
+ * @property {(constants: number[], input: number[]) => number[]} over
+ *     The output registers' components, given the constants' and the inputs' registers: how a
+ *     texture shader is run.
  * @property {readonly Instruction[]} instructions  The program, for whoever runs it elsewhere.
  * @property {readonly number[]} immediates  Its literals, the IMMED table.
  */
@@ -266,6 +269,15 @@ export function readPreshader(words){
                 }
             }
         }
+        return execute(tables);
+    };
+    /**
+     * The same over tables filled already.
+     *
+     * @param {number[][]} tables
+     * @returns {number[][]}
+     */
+    const execute = tables=>{
         /** @param {Operand} o @param {number} component */
         const read = (o, component)=>{
             const held = tables[o.table];
@@ -315,6 +327,8 @@ export function readPreshader(words){
         instructions: program,
         immediates,
         run: values=>dense(evaluate(values)[TABLE.OCONST]),
+        over: (constants, input)=>execute([[], immediates.slice(), constants, input, [], [], [],
+            []])[TABLE.OCONST],
         outputs: values=>{
             const tables = evaluate(values);
             return { float: tables[TABLE.OCONST], int: tables[TABLE.OICONST],

@@ -414,6 +414,17 @@ test('the D3DX helpers and the VC runtimes are redistributables, Windows\' own a
     await win32Module.dispose();
 });
 
+test('the d3dx9 versions share a table as far as their objects are laid out alike', async()=>{
+    const api = await createBrought({}, stubHost());
+    const libraries = api.libraries();
+    const effectOf = (/** @type {number} */ version)=>
+        libraries[`d3dx9_${version}.dll`].D3DXCreateEffect.handler;
+    assert.equal(effectOf(24), effectOf(25));
+    assert.equal(effectOf(27), effectOf(43));
+    assert.equal(new Set([25, 26, 27].map(effectOf)).size, 3, 'ID3DXEffect of its own each');
+    await win32Module.dispose();
+});
+
 test('shfolder is the shell folder call under the name a program linked against', async()=>{
     // The library Windows ships with exactly two exports, both forwarders.
     // A program that imported SHGetFolderPathA from it has to get shell32's

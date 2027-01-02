@@ -14,7 +14,7 @@ import { freshSpace } from '../../cache/testing.fixture.js';
 import { D3DX_DEFAULT, D3DX_FROM_FILE, createTextureLoader } from './texture.js';
 import { FMT } from './formats.js';
 import { texelsOf } from '../images-rust/texels.js';
-import { createTextureTools } from './texture-tools.js';
+import { createTextureFills } from './fill-texture.js';
 import { deviceRig } from './device.fixture.js';
 import { writeDds } from './save-texture.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
@@ -1097,8 +1097,8 @@ test('x64 volume upload and fill preserve the object, lock and callback pointers
     assert.equal(writes, 1, 'one packed upload through the full pBits');
     const level = r.objects.get(r.objects.get(volume).levels[0]);
     assert.deepEqual([...r.memory.subarray(level.data, level.data + 32)], new Array(32).fill(7));
-    const tools = /** @type {any} */ (createTextureTools(r.host));
-    assert.equal(await r.call(tools.D3DXFillVolumeTexture,
+    const fills = /** @type {any} */ (createTextureFills(r.host, ()=>null));
+    assert.equal(await r.call(fills.D3DXFillVolumeTexture,
         [high + volume, high + fill, high]), 0);
     assert.equal(writes, 3, 'one additional write per slice');
     assert.deepEqual([...r.memory.subarray(level.data + 28, level.data + 32)], [0, 0, 255, 255]);

@@ -5,13 +5,12 @@
  */
 
 import { D3D9_CHECK_DEVICE_FORMAT, DEVICE, LOCKED_RECT_BYTES, POINTER_BYTES,
-    SURFACE_DESC_BYTES, TEXTURE, UNKNOWN_RELEASE, VOLUME_TEXTURE,
+    SURFACE_DESC_BYTES, TEXTURE, UNKNOWN_RELEASE,
     createDeviceCalls } from './device.js';
 import { D3DX_DEFAULT, createTextureLoader } from './texture.js';
 import { readLevel, textureWork, writeRows } from './texture-work.js';
 import { FMT, isCompressed, isSupported, layoutOf } from './formats.js';
 import { texelsOf } from '../images-rust/texels.js';
-import { D3DXFloat32To16Array } from './inguest-vector.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -34,11 +33,6 @@ import { wholeAddress } from '../common/pointers.js';
  * near one the device takes (D3DERR_NOTAVAILABLE). The cube and volume
  * checks are the same, against the cube and volume caps.
  *
- * D3DXFillTexture asks the program's own function for every texel of every
- * level, at the texel's centre, and writes what it answers in the level's
- * format: the formats the loaders write (formats.js), through eight bits a
- * channel, and the floating-point ones, from the floats as they are.
- *
  * D3DXFilterTexture makes each level below the one it is given from the level
  * above it -- each face's, for a cube texture -- through the levels' locks, in
  * the formats `images-rust/texels.js` reads and writes: a box filter (its `halve`)
@@ -56,8 +50,6 @@ const D3DPTEXTURECAPS_SQUAREONLY = 0x20;
 const D3DPTEXTURECAPS_NONPOW2CONDITIONAL = 0x100;
 const D3DPTEXTURECAPS_CUBEMAP_POW2 = 0x20000;
 const D3DPTEXTURECAPS_VOLUMEMAP_POW2 = 0x40000;
-/** D3DVOLUME_DESC's size, and its Width, Height and Depth. */
-const D3DVOLUME_DESC_BYTES = 28;
 const D3DUSAGE_RENDERTARGET = 0x1;
 const D3DUSAGE_AUTOGENMIPMAP = 0x400;
 /** D3DTEXTUREFILTERTYPE. */
@@ -148,67 +140,6 @@ export function formatCandidates(format){
         return at < 0 ? 0 : a.key[at] - b.key[at];
     });
     return [format, ...ranked.map(({ other })=>other)];
-}
-
-/** The floating-point formats a fill writes: bytes a channel, and how many channels. */
-const FLOATS = new Map([[111, [2, 1]], [112, [2, 2]], [113, [2, 4]], [114, [4, 1]],
-    [115, [4, 2]], [116, [4, 4]]]);
-
-/**
- * Pack each callback's result before the next call can overwrite it. Only
- * the packed plane survives until LockRect or the slice write.
- *
- * @param {import('../common/guest.js').Guest} guest @param {number} color
- * @param {number} format @param {number} width @param {number} height
- * @param {import('./texture-work.js').Work} work
- */
-function fillPlane(guest, color, format, width, height, work){
-    const rgba = new Float32Array(4);
-    /** The same, as the callback's words: a float is given to a texel as it is. */
-    const words = new Int32Array(rgba.buffer);
-    const floats = FLOATS.get(format);
-    if (floats)
-    {
-        const [bytes, channels] = floats;
-        const out = work.allocate(width * height * bytes * channels);
-        const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-        const pixels = {
-            u32: (/** @type {number} */ at)=>words[at / 4] >>> 0,
-            setU16: (/** @type {number} */ at, /** @type {number} */ value)=>
-                view.setUint16(at, value, true),
-        };
-        /** @param {number} index */
-        const put = index=>{
-            guest.i32s(color, 4, words);
-            const at = index * channels * bytes;
-            if (bytes === 2)
-            {
-                D3DXFloat32To16Array(/** @type {any} */ (pixels), at, 0, channels);
-                return;
-            }
-            for (let c = 0; c < channels; c++)
-            {
-                view.setInt32(at + c * bytes, words[c], true);
-            }
-        };
-        return { put, packed: ()=>out };
-    }
-    const bgra = work.allocate(width * height * 4);
-    const { rowBytes, rows } = layoutOf(format, width, height);
-    const encoded = format === FMT.A8R8G8B8 ? null : work.allocate(rowBytes * rows);
-    /** @param {number} v */
-    const unorm = v=>Math.round(Math.min(1, Math.max(0, v)) * 255);
-    /** @param {number} index */
-    const put = index=>{
-        guest.i32s(color, 4, words);
-        const at = index * 4;
-        bgra[at] = unorm(rgba[2]);
-        bgra[at + 1] = unorm(rgba[1]);
-        bgra[at + 2] = unorm(rgba[0]);
-        bgra[at + 3] = unorm(rgba[3]);
-    };
-    return { put, packed: ()=>encoded
-        ? texelsOf(guest.run).encode(format, bgra, width, height, encoded) : bgra };
 }
 
 /** D3DCAPS9's size, and where TextureCaps and MaxTextureWidth and Height are in it. */
@@ -319,7 +250,7 @@ export function textureRequirements(asked, caps){
 export function createTextureTools(host, textures = createTextureLoader(
     /** @type {any} */ (host)))
 {
-    const { lockedRect, method, pointer } = createDeviceCalls(host);
+    const { lockedRect, method } = createDeviceCalls(host);
     const { guest } = host;
     const texels = ()=>texelsOf(guest.run);
 
@@ -512,102 +443,6 @@ export function createTextureTools(host, textures = createTextureLoader(
         return { ...flat, depth, levels };
     };
 
-    /**
-     * D3DXFillVolumeTexture's work, once its handler has returned: as
-     * `fillTexture`, a slice at a time.
-     *
-     * @param {number} texture @param {number} fill @param {number} data @param {any} thread
-     * @param {import('./texture-work.js').Work} work
-     * @returns {Promise<number>}
-     */
-    const fillVolume = async(texture, fill, data, thread, work)=>{
-        await null;
-        const heap = /** @type {NonNullable<TextureToolsHost['heap']>} */ (host.heap);
-        const callGuest = /** @type {NonNullable<TextureToolsHost['callGuest']>} */ (
-            host.callGuest);
-        // The level's description, its locked box, then the out vector, the
-        // texel's centre and the texel's size the function is handed.
-        const desc = Math.ceil(D3DVOLUME_DESC_BYTES / pointer) * pointer;
-        const scratch = heap.allocate(desc + 8 + pointer + 16 + 24);
-        if (scratch === 0)
-        {
-            return E_OUTOFMEMORY;
-        }
-        const locked = scratch + desc;
-        const out = locked + 8 + pointer;
-        const coord = out + 16;
-        const size = coord + 12;
-        try
-        {
-            const levels = await method(thread, texture, VOLUME_TEXTURE.GetLevelCount, []);
-            for (let level = 0; level < levels; level++)
-            {
-                const described = await method(thread, texture, VOLUME_TEXTURE.GetLevelDesc,
-                    [level, scratch]);
-                if (described !== D3D_OK)
-                {
-                    return described;
-                }
-                const format = guest.u32(scratch);
-                const width = guest.u32(scratch + 16);
-                const height = guest.u32(scratch + 20);
-                const depth = guest.u32(scratch + 24);
-                if (!FLOATS.has(format) && !isSupported(format))
-                {
-                    host.divergence?.('D3DXFillVolumeTexture', `format ${format} is not one a `
-                        + 'fill writes: answered D3DERR_INVALIDCALL');
-                    return D3DERR_INVALIDCALL;
-                }
-                guest.setF32(size, 1 / width);
-                guest.setF32(size + 4, 1 / height);
-                guest.setF32(size + 8, 1 / depth);
-                const answer = await method(thread, texture, VOLUME_TEXTURE.LockBox,
-                    [level, locked, 0, 0]);
-                if (answer !== D3D_OK)
-                {
-                    return answer;
-                }
-                try
-                {
-                    const rowPitch = guest.u32(locked);
-                    const slicePitch = guest.u32(locked + 4);
-                    const bits = guest.ptr(locked + 8);
-                    const plane = fillPlane(guest, out, format, width, height, work);
-                    for (let z = 0; z < depth; z++)
-                    {
-                        for (let y = 0; y < height; y++)
-                        {
-                            for (let x = 0; x < width; x++)
-                            {
-                                guest.fill(out, 0, 16);
-                                guest.setF32(coord, (x + 0.5) / width);
-                                guest.setF32(coord + 4, (y + 0.5) / height);
-                                guest.setF32(coord + 8, (z + 0.5) / depth);
-                                await callGuest({ entry: fill, args: [out, coord, size, data],
-                                    ...(thread === undefined ? {} : { thread }) });
-                                plane.put(y * width + x);
-                            }
-                        }
-                        const packed = plane.packed();
-                        const rows = FLOATS.has(format) ? height
-                            : layoutOf(format, width, height).rows;
-                        writeRows(guest, bits + z * slicePitch, rowPitch, rows, packed);
-                    }
-                }
-                finally
-                {
-                    await method(thread, texture, VOLUME_TEXTURE.UnlockBox, [level]);
-                    work.rewind(-1);
-                }
-            }
-            return D3D_OK;
-        }
-        finally
-        {
-            heap.free(scratch);
-        }
-    };
-
     /** @param {number} at  A UINT in-out pointer: D3DX_DEFAULT when null. */
     const given = at=>(wholeAddress(at) === 0 ? D3DX_DEFAULT : guest.u32(at));
 
@@ -631,92 +466,6 @@ export function createTextureTools(host, textures = createTextureLoader(
             }
         }
         return D3D_OK;
-    };
-
-    /**
-     * D3DXFillTexture's work, once its handler has returned.
-     *
-     * @param {number} texture @param {number} fill @param {number} data @param {any} thread
-     * @param {import('./texture-work.js').Work} work
-     * @returns {Promise<number>}
-     */
-    const fillTexture = async(texture, fill, data, thread, work)=>{
-        await null;
-        const heap = /** @type {NonNullable<TextureToolsHost['heap']>} */ (host.heap);
-        const callGuest = /** @type {NonNullable<TextureToolsHost['callGuest']>} */ (
-            host.callGuest);
-        // The level's description, its lock, then the out vector, the texel's
-        // centre and the texel's size the function is handed.
-        const scratch = heap.allocate(SURFACE_DESC_BYTES + LOCKED_RECT_BYTES + 32);
-        if (scratch === 0)
-        {
-            return E_OUTOFMEMORY;
-        }
-        const locked = scratch + SURFACE_DESC_BYTES;
-        const out = locked + LOCKED_RECT_BYTES;
-        const coord = out + 16;
-        const size = coord + 8;
-        try
-        {
-            const levels = await method(thread, texture, TEXTURE.GetLevelCount, []);
-            for (let level = 0; level < levels; level++)
-            {
-                const described = await method(thread, texture, TEXTURE.GetLevelDesc,
-                    [level, scratch]);
-                if (described !== D3D_OK)
-                {
-                    return described;
-                }
-                const format = guest.u32(scratch);
-                const width = guest.u32(scratch + 24);
-                const height = guest.u32(scratch + 28);
-                if (!FLOATS.has(format) && !isSupported(format))
-                {
-                    host.divergence?.('D3DXFillTexture', `format ${format} is not one a fill `
-                        + 'writes: answered D3DERR_INVALIDCALL');
-                    return D3DERR_INVALIDCALL;
-                }
-                const plane = fillPlane(guest, out, format, width, height, work);
-                guest.setF32(size, 1 / width);
-                guest.setF32(size + 4, 1 / height);
-                for (let y = 0; y < height; y++)
-                {
-                    for (let x = 0; x < width; x++)
-                    {
-                        guest.fill(out, 0, 16);
-                        guest.setF32(coord, (x + 0.5) / width);
-                        guest.setF32(coord + 4, (y + 0.5) / height);
-                        await callGuest({ entry: fill, args: [out, coord, size, data],
-                            ...(thread === undefined ? {} : { thread }) });
-                        plane.put(y * width + x);
-                    }
-                }
-                const packed = plane.packed();
-                const answer = await method(thread, texture, TEXTURE.LockRect,
-                    [level, locked, 0, 0]);
-                if (answer !== D3D_OK)
-                {
-                    return answer;
-                }
-                try
-                {
-                    const { pitch, bits } = lockedRect(locked);
-                    const rows = FLOATS.has(format) ? height
-                        : layoutOf(format, width, height).rows;
-                    writeRows(guest, bits, pitch, rows, packed);
-                }
-                finally
-                {
-                    await method(thread, texture, TEXTURE.UnlockRect, [level]);
-                    work.rewind(-1);
-                }
-            }
-            return D3D_OK;
-        }
-        finally
-        {
-            heap.free(scratch);
-        }
     };
 
     /**
@@ -1100,46 +849,6 @@ export function createTextureTools(host, textures = createTextureLoader(
                         : method(thread, device, DEVICE.CreateVolumeTexture, [found.width,
                             found.height, found.depth, found.levels, found.usage, found.format,
                             pool >>> 0, wholeAddress(out), 0])));
-            },
-        },
-
-        /**
-         * The function is VOID WINAPI (D3DXVECTOR4 *pOut, const D3DXVECTOR3 *pTexCoord,
-         * const D3DXVECTOR3 *pTexelSize, LPVOID pData), called once a texel,
-         * the levels in order, each slice by slice and row by row.
-         */
-        D3DXFillVolumeTexture: {
-            sig: 'HRESULT D3DXFillVolumeTexture(LPDIRECT3DVOLUMETEXTURE9 pTexture, '
-                + 'LPD3DXFILL3D pFunction, LPVOID pData)',
-            /** @param {number[]} args */
-            handler: ([texture, fill, data])=>{
-                if (wholeAddress(texture) === 0 || wholeAddress(fill) === 0 || !host.callGuest
-                    || !host.heap)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                return textureWork(guest, work=>fillVolume(wholeAddress(texture),
-                    wholeAddress(fill), wholeAddress(data), host.currentThread?.(), work));
-            },
-        },
-
-        /**
-         * The function is VOID WINAPI (D3DXVECTOR4 *pOut, const D3DXVECTOR2 *pTexCoord,
-         * const D3DXVECTOR2 *pTexelSize, LPVOID pData), called once a texel, the
-         * levels in order and each level row by row.
-         */
-        D3DXFillTexture: {
-            sig: 'HRESULT D3DXFillTexture(LPDIRECT3DTEXTURE9 pTexture, LPD3DXFILL2D pFunction, '
-                + 'LPVOID pData)',
-            /** @param {number[]} args */
-            handler: ([texture, fill, data])=>{
-                if (wholeAddress(texture) === 0 || wholeAddress(fill) === 0 || !host.callGuest
-                    || !host.heap)
-                {
-                    return D3DERR_INVALIDCALL;
-                }
-                return textureWork(guest, work=>fillTexture(wholeAddress(texture),
-                    wholeAddress(fill), wholeAddress(data), host.currentThread?.(), work));
             },
         },
 

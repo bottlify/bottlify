@@ -582,24 +582,65 @@ export function createConstantTableObjects(host){
     const tableOf = object=>object.state;
 
     /**
-     * The setters of one shape: a value, an array of them, or an array of
-     * pointers to them -- every one taking the device and the handle first.
+     * Every setter, by what it is given: a value, an array of them, or an array of pointers to
+     * them. A constant table's take the device first; a texture shader's have none.
      *
-     * @param {string} name @param {number} argBytes
-     * @param {(args: number[]) => Given} read
-     * @param {{ floats?: Record<number, 'f32'> }} [marshal]  A FLOAT by value, by dword
-     *     counting `this`: the bridge's `floats`.
-     * @returns {import('../ole32/objects.js').ComMethod}
+     * @param {(table: TableState, device: number, constant: Constant, given: Given) => any} sink
+     * @param {boolean} onDevice
+     * @returns {import('../ole32/objects.js').ComMethod[]}
      */
-    const setter = (name, argBytes, read, marshal = {})=>({
-        name, argBytes, ...marshal,
-        invoke: (object, [device, handle, ...rest])=>{
-            const table = tableOf(object);
-            const constant = resolve(table, handle);
-            return constant ? store(table, device, constant, read(rest))
-                : D3DERR_INVALIDCALL;
-        },
-    });
+    const settersInto = (sink, onDevice)=>{
+        /**
+         * @param {string} name @param {string} params  What it is given, after the handle.
+         * @param {(args: number[]) => Given} read
+         * @returns {import('../ole32/objects.js').ComMethod}
+         */
+        const setter = (name, params, read)=>({ name,
+            sig: `HRESULT ${name}(${onDevice ? 'LPDIRECT3DDEVICE9 pDevice, ' : ''}D3DXHANDLE `
+                + `hConstant, ${params})`,
+            invoke: (object, args)=>{
+                const [device, handle, ...rest] = onDevice ? args : [0, ...args];
+                const table = tableOf(object);
+                const constant = resolve(table, handle);
+                return constant ? sink(table, device, constant, read(rest)) : D3DERR_INVALIDCALL;
+            },
+        });
+        /** Numbers by value and an array of them. @param {string} type @param {number} kind */
+        const numbers = (type, kind)=>{
+            const name = `Set${type[0]}${type.slice(1).toLowerCase()}`;
+            return [
+                setter(name, `${type} Value`, ([value])=>single(kind, value >>> 0)),
+                setter(`${name}Array`, `const ${type} *pValues, UINT Count`, ([at, count])=>
+                    listed('numbers', kind, at, count)),
+            ];
+        };
+        /** Matrices one, in an array and pointed to. @param {boolean} transposed */
+        const ofMatrices = transposed=>{
+            const name = transposed ? 'SetMatrixTranspose' : 'SetMatrix';
+            return [
+                setter(name, 'const D3DXMATRIX *pMatrix', ([at])=>
+                    matrices(()=>at, 1, transposed, transposed)),
+                setter(`${name}Array`, 'const D3DXMATRIX *pMatrix, UINT Count', ([at, count])=>
+                    matrices(i=>at + i * 64, count, transposed, transposed)),
+                setter(`${name}PointerArray`, 'const D3DXMATRIX **ppMatrix, UINT Count',
+                    ([at, count])=>matrices(i=>guest.ptr(at + i * POINTER), count, transposed,
+                        true)),
+            ];
+        };
+        return [
+            setter('SetValue', 'LPCVOID pData, UINT Bytes', ([at, bytes])=>
+                listed('numbers', null, at, bytes >>> 2)),
+            ...numbers('BOOL', TYPE.BOOL),
+            ...numbers('INT', TYPE.INT),
+            ...numbers('FLOAT', TYPE.FLOAT),
+            setter('SetVector', 'const D3DXVECTOR4 *pVector', ([at])=>
+                listed('vectors', TYPE.FLOAT, at, 1)),
+            setter('SetVectorArray', 'const D3DXVECTOR4 *pVector, UINT Count', ([at, count])=>
+                listed('vectors', TYPE.FLOAT, at, count)),
+            ...ofMatrices(false),
+            ...ofMatrices(true),
+        ];
+    };
 
     /** @type {Map<string, Map<number, number>>} Where each method's code is, by its trap. */
     const placed = new Map();
@@ -640,6 +681,74 @@ export function createConstantTableObjects(host){
         });
     }
 
+    /** What describes a table: its own description, its constants' and their handles. */
+    const describing = /** @type {import('../ole32/objects.js').ComMethod[]} */ ([
+        { sig: 'HRESULT GetDesc(D3DXCONSTANTTABLE_DESC *pDesc)',
+            name: 'GetDesc', invoke: (object, [out])=>{
+                if ((out >>> 0) === 0)
+                {
+                    return D3DERR_INVALIDCALL;
+                }
+                const table = tableOf(object);
+                guest.set32s(out, [...pointerWords(table.creatorAt),
+                    table.version, table.constants.length]);
+                return D3D_OK;
+            } },
+        { sig: 'HRESULT GetConstantDesc(D3DXHANDLE, D3DXCONSTANT_DESC *pDesc, UINT *pCount)',
+            name: 'GetConstantDesc', invoke: (object, [handle, out, countAt])=>{
+                const constant = resolve(tableOf(object), handle);
+                if (!constant)
+                {
+                    return D3DERR_INVALIDCALL;
+                }
+                if (out !== 0)
+                {
+                    guest.set32s(out, descOut(constant));
+                }
+                if (countAt !== 0)
+                {
+                    guest.set32(countAt, 1);
+                }
+                return D3D_OK;
+            } },
+        /** The sampler, or -1 for none. */
+        { sig: 'UINT GetSamplerIndex(D3DXHANDLE)',
+            name: 'GetSamplerIndex', invoke: (object, [handle])=>{
+                const constant = resolve(tableOf(object), handle);
+                return constant?.set === SET.SAMPLER ? constant.index : 0xffffffff;
+            } },
+        { sig: 'D3DXHANDLE GetConstant(D3DXHANDLE hConstant, UINT Index)',
+            name: 'GetConstant', invoke: (object, [parent, index])=>{
+                const table = tableOf(object);
+                const at = index >>> 0;
+                if (parent === 0)
+                {
+                    const constant = table.constants[at];
+                    return constant ? handleFor(table, constant) : 0;
+                }
+                const outer = resolve(table, parent);
+                const member = outer?.members[at];
+                return outer && member ? handleIn(table, outer, HANDLE_MEMBERS, at, member) : 0;
+            } },
+        { sig: 'D3DXHANDLE GetConstantByName(D3DXHANDLE hConstant, LPCSTR pName)',
+            name: 'GetConstantByName', invoke: (object, [parent, name])=>{
+                const table = tableOf(object);
+                if (name === 0)
+                {
+                    return 0;
+                }
+                const constant = named(parent === 0 ? table.constants
+                    : resolve(table, parent)?.members ?? [], name);
+                return constant ? handleFor(table, constant) : 0;
+            } },
+        { sig: 'D3DXHANDLE GetConstantElement(D3DXHANDLE hConstant, UINT Index)',
+            name: 'GetConstantElement', invoke: (object, [parent, index])=>{
+                const table = tableOf(object);
+                const constant = resolve(table, parent);
+                return constant ? elementHandle(table, constant, index >>> 0) : 0;
+            } },
+    ]);
+
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const constantTable = {
         id: IID_ID3DXCONSTANTTABLE,
@@ -648,70 +757,7 @@ export function createConstantTableObjects(host){
                 name: 'GetBufferPointer', invoke: object=>tableOf(object).base },
             { sig: 'DWORD GetBufferSize()', name: 'GetBufferSize',
                 invoke: object=>tableOf(object).size },
-            { sig: 'HRESULT GetDesc(D3DXCONSTANTTABLE_DESC *pDesc)',
-                name: 'GetDesc', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
-                    {
-                        return D3DERR_INVALIDCALL;
-                    }
-                    const table = tableOf(object);
-                    guest.set32s(out, [...pointerWords(table.creatorAt),
-                        table.version, table.constants.length]);
-                    return D3D_OK;
-                } },
-            { sig: 'HRESULT GetConstantDesc(D3DXHANDLE, D3DXCONSTANT_DESC *pDesc, UINT *pCount)',
-                name: 'GetConstantDesc', invoke: (object, [handle, out, countAt])=>{
-                    const constant = resolve(tableOf(object), handle);
-                    if (!constant)
-                    {
-                        return D3DERR_INVALIDCALL;
-                    }
-                    if (out !== 0)
-                    {
-                        guest.set32s(out, descOut(constant));
-                    }
-                    if (countAt !== 0)
-                    {
-                        guest.set32(countAt, 1);
-                    }
-                    return D3D_OK;
-                } },
-            /** The sampler, or -1 for none. */
-            { sig: 'UINT GetSamplerIndex(D3DXHANDLE)',
-                name: 'GetSamplerIndex', invoke: (object, [handle])=>{
-                    const constant = resolve(tableOf(object), handle);
-                    return constant?.set === SET.SAMPLER ? constant.index : 0xffffffff;
-                } },
-            { sig: 'D3DXHANDLE GetConstant(D3DXHANDLE hConstant, UINT Index)',
-                name: 'GetConstant', invoke: (object, [parent, index])=>{
-                    const table = tableOf(object);
-                    const at = index >>> 0;
-                    if (parent === 0)
-                    {
-                        const constant = table.constants[at];
-                        return constant ? handleFor(table, constant) : 0;
-                    }
-                    const outer = resolve(table, parent);
-                    const member = outer?.members[at];
-                    return outer && member ? handleIn(table, outer, HANDLE_MEMBERS, at, member) : 0;
-                } },
-            { sig: 'D3DXHANDLE GetConstantByName(D3DXHANDLE hConstant, LPCSTR pName)',
-                name: 'GetConstantByName', invoke: (object, [parent, name])=>{
-                    const table = tableOf(object);
-                    if (name === 0)
-                    {
-                        return 0;
-                    }
-                    const constant = named(parent === 0 ? table.constants
-                        : resolve(table, parent)?.members ?? [], name);
-                    return constant ? handleFor(table, constant) : 0;
-                } },
-            { sig: 'D3DXHANDLE GetConstantElement(D3DXHANDLE hConstant, UINT Index)',
-                name: 'GetConstantElement', invoke: (object, [parent, index])=>{
-                    const table = tableOf(object);
-                    const constant = resolve(table, parent);
-                    return constant ? elementHandle(table, constant, index >>> 0) : 0;
-                } },
+            ...describing,
             { sig: 'HRESULT SetDefaults(LPDIRECT3DDEVICE9)',
                 name: 'SetDefaults', invoke: (object, [device])=>{
                     if (device === 0)
@@ -731,57 +777,20 @@ export function createConstantTableObjects(host){
                         return answer;
                     })());
                 } },
-            /** HRESULT SetValue(LPDIRECT3DDEVICE9, D3DXHANDLE, LPCVOID pData, UINT Bytes) */
-            setter('SetValue', 20, ([at, bytes])=>listed('numbers', null, at, bytes >>> 2)),
-            /** HRESULT SetBool(device, handle, BOOL b) */
-            setter('SetBool', 16, ([value])=>single(TYPE.BOOL, value >>> 0)),
-            /** HRESULT SetBoolArray(device, handle, const BOOL *pb, UINT Count) */
-            setter('SetBoolArray', 20, ([at, count])=>listed('numbers', TYPE.BOOL, at, count)),
-            /** HRESULT SetInt(device, handle, INT n) */
-            setter('SetInt', 16, ([value])=>single(TYPE.INT, value >>> 0)),
-            /** HRESULT SetIntArray(device, handle, const INT *pn, UINT Count) */
-            setter('SetIntArray', 20, ([at, count])=>listed('numbers', TYPE.INT, at, count)),
-            /** HRESULT SetFloat(device, handle, FLOAT f) */
-            // SetFloat(device, handle, FLOAT): the value in the fourth slot, XMM3 at 64 bits.
-            setter('SetFloat', 16, ([bits])=>single(TYPE.FLOAT, bits >>> 0),
-                { floats: { 3: 'f32' } }),
-            /** HRESULT SetFloatArray(device, handle, const FLOAT *pf, UINT Count) */
-            setter('SetFloatArray', 20, ([at, count])=>listed('numbers', TYPE.FLOAT, at, count)),
-            /** HRESULT SetVector(device, handle, const D3DXVECTOR4 *pVector) */
-            setter('SetVector', 16, ([at])=>listed('vectors', TYPE.FLOAT, at, 1)),
-            /** HRESULT SetVectorArray(device, handle, const D3DXVECTOR4 *pVector, UINT Count) */
-            setter('SetVectorArray', 20, ([at, count])=>listed('vectors', TYPE.FLOAT, at, count)),
-            ...[false, true].flatMap(transposed=>{
-                const name = transposed ? 'SetMatrixTranspose' : 'SetMatrix';
-                return [
-                    /** HRESULT SetMatrix(device, handle, const D3DXMATRIX *pMatrix) */
-                    setter(name, 16, ([at])=>matrices(()=>at, 1, transposed, transposed)),
-                    /** HRESULT SetMatrixArray(device, handle, const D3DXMATRIX *, UINT Count) */
-                    setter(`${name}Array`, 20, ([at, count])=>matrices(i=>at + i * 64, count,
-                        transposed, transposed)),
-                    /** HRESULT SetMatrixPointerArray(device, handle, const D3DXMATRIX **, UINT) */
-                    setter(`${name}PointerArray`, 20, ([at, count])=>matrices(i=>
-                        guest.ptr(at + i * POINTER), count, transposed, true)),
-                ];
-            }),
+            ...settersInto(store, true),
         ]),
     };
 
     /**
-     * An ID3DXConstantTable over a CTAB block, its pointer written to `out`.
+     * What a table answers from, over its own copy of a CTAB block, or why there is none.
      *
      * @param {Uint8Array | { at: number, size: number }} block  A block compiled here, or
      *     where `findConstantTable` located one in a program's shader.
      * @param {number} version     The version token of the shader the block came from.
-     * @param {number} out
-     * @returns {number}  An HRESULT.
+     * @returns {TableState | number}
      */
-    const publish = (block, version, out)=>{
-        const { heap, vtables } = host;
-        if (!heap || !vtables)
-        {
-            return D3DERR_INVALIDCALL;
-        }
+    const tableFrom = (block, version)=>{
+        const heap = /** @type {NonNullable<ConstantTableHost['heap']>} */ (host.heap);
         const size = block instanceof Uint8Array ? block.length : block.size;
         const base = heap.allocate(Math.max(size, 4));
         if (base === 0)
@@ -822,6 +831,26 @@ export function createConstantTableObjects(host){
         {
             table.owned.forEach(address=>heap.free(address));
             return E_OUTOFMEMORY;
+        }
+        return table;
+    };
+
+    /**
+     * An ID3DXConstantTable over a CTAB block, its pointer written to `out`.
+     *
+     * @param {Parameters<typeof tableFrom>[0]} block @param {number} version @param {number} out
+     * @returns {number}  An HRESULT.
+     */
+    const publish = (block, version, out)=>{
+        const { heap, vtables } = host;
+        if (!heap || !vtables)
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        const table = tableFrom(block, version);
+        if (typeof table === 'number')
+        {
+            return table;
         }
         // Its count in a word of the guest's: a program takes and gives back a
         // reference to the table around every constant it sets, and the
@@ -888,7 +917,7 @@ export function createConstantTableObjects(host){
         },
     };
 
-    return { exports, publish };
+    return { exports, publish, tableFrom, describing, settersInto, defaultsOf };
 }
 
 /**

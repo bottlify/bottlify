@@ -20,6 +20,7 @@ import { ddsHeader } from '../d3dx9/dds.js';
 import { FMT, isCopyable, isIndexed, isSupported, keptAsIs, layoutOf }
     from '../d3dx9/formats.js';
 import { decodeTexels, encodeTexels } from '../d3dx9/reference/pixels.js';
+import { createTextureFills } from '../d3dx9/fill-texture.js';
 import { createTextureLoader, D3DX_DEFAULT } from '../d3dx9/texture.js';
 import { createTextureTools, formatCandidates, shaderProfile, textureRequirements }
     from '../d3dx9/texture-tools.js';
@@ -845,9 +846,11 @@ async function filters(side, rig){
     }
 }
 
+/** D3DX's fills by the program's own function. @param {Device['host']} host */
+const fillsOf = host=>createTextureFills(host, ()=>null);
+
 /** @param {Side} side @param {Device} rig */
 async function fills(side, rig){
-    const tools = createTextureTools(rig.host);
     const { f, data } = side;
     const width = 5;
     const height = 3;
@@ -868,7 +871,7 @@ async function fills(side, rig){
             answers.set(rig.memory.subarray(out, out + 16), at);
             return 0;
         });
-        const hr = await rig.call(tools.D3DXFillTexture, [texture, fill, 0]);
+        const hr = await rig.call(fillsOf(rig.host).D3DXFillTexture, [texture, fill, 0]);
         assert.equal(hr, 0);
         assert.equal(count, width * height);
         begin(side, 'FILL_PLAN', { kind: 3, to, width, height });
@@ -891,7 +894,7 @@ async function fills(side, rig){
     }
     const texture = rig.texture(1, 1, 1, 0, 35, 1);
     const fill = rig.guestFunction(()=>assert.fail('unsupported fill'));
-    const hr = await rig.call(tools.D3DXFillTexture, [texture, fill, 0]);
+    const hr = await rig.call(fillsOf(rig.host).D3DXFillTexture, [texture, fill, 0]);
     assert.equal(hr | 0, INVALID_CALL);
     begin(side, 'FILL_PLAN', { kind: 3, to: 35, width: 1, height: 1 });
     refuse(side, hr | 0);
@@ -953,7 +956,7 @@ async function cubesAndVolumes(side, rig){
         pos += 40;
         return 0;
     });
-    const filled = await rig.call(tools.D3DXFillVolumeTexture, [volume, fill, 0]);
+    const filled = await rig.call(fillsOf(host).D3DXFillVolumeTexture, [volume, fill, 0]);
     assert.equal(filled, 0);
     assert.equal(pos, 320);
     const level = objects.get(objects.get(volume).levels[0]);

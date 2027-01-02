@@ -49,6 +49,9 @@ import { createTextureSaver } from './save-texture.js';
 import { guestEntry } from '../msvcrt/guest-code.js';
 import { createComObject } from '../ole32/objects.js';
 import { createConstantTableObjects } from './constants.js';
+import { createFragmentLinkers } from './fragment-linker.js';
+import { createTextureFills } from './fill-texture.js';
+import { createTextureShaders } from './texture-shader.js';
 import { createShaderSemantics } from './semantics.js';
 import { createSphericalHarmonics } from './sh.js';
 import { createMatrixStacks } from './matrix-stack.js';
@@ -109,6 +112,14 @@ const NOT_BUILT = [
 
 /** D3D_SDK_VERSION of the DirectX 9 headers every d3dx9 version was built against. */
 const D3D_SDK_VERSION = 32;
+
+/**
+ * The first version whose objects are laid out as this one's: ID3DXEffect gained a method at 26
+ * and another at 27. Versions of one layout share a table, and with it their objects.
+ *
+ * @param {number} version  24 to 43.
+ */
+export const d3dxObjectsSince = version=>(version < 26 ? 24 : Math.min(version, 27));
 
 /**
  * What differs between the d3dx9 versions' tables: the version a library
@@ -425,6 +436,7 @@ export function createD3dxFunctions(host, options = {}){
 
     const meshes = createMeshObjects(host, { giveBuffer });
     const constantTables = createConstantTableObjects(host);
+    const textureShaders = createTextureShaders(host, constantTables, publishBuffer);
     const compile = createCompile(host.compiles);
     const effects = createEffects(host, { giveBuffer, macrosAt, compile,
         includer: include=>includer(include),
@@ -779,6 +791,13 @@ export function createD3dxFunctions(host, options = {}){
 
         /** See texture-tools.js. */
         ...textureTools,
+
+        /** See fill-texture.js and texture-shader.js. */
+        ...createTextureFills(host, textureShaders.painterOf),
+        ...textureShaders.exports,
+
+        /** See fragment-linker.js. */
+        ...createFragmentLinkers(host),
 
         /** See save-texture.js. */
         ...createTextureSaver(host, { giveBuffer, publishBuffer }),

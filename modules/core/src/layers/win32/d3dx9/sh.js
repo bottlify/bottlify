@@ -6,6 +6,7 @@
 
 import { bitsFloat } from '../../../system/floats.js';
 import { guestFields } from '../../../system/port.js';
+import { CUBE_FACES } from './cube-faces.js';
 import { texelReader } from './texel-floats.js';
 import { LOCKED_RECT_BYTES, SURFACE_DESC_BYTES, TEXTURE, createDeviceCalls } from './device.js';
 
@@ -258,14 +259,6 @@ export function rotatedZ(order, angle, from){
     return out;
 }
 
-/** Where a cube map's texel looks, from -1 to 1 across and down its face. */
-const FACES = [(/** @type {number} */ u, /** @type {number} */ v)=>[1, -v, -u],
-    (/** @type {number} */ u, /** @type {number} */ v)=>[-1, -v, u],
-    (/** @type {number} */ u, /** @type {number} */ v)=>[u, 1, v],
-    (/** @type {number} */ u, /** @type {number} */ v)=>[u, -1, -v],
-    (/** @type {number} */ u, /** @type {number} */ v)=>[u, -v, 1],
-    (/** @type {number} */ u, /** @type {number} */ v)=>[-u, -v, -1]];
-
 /**
  * @param {import('./device.js').DeviceHost & { currentThread?: () => any,
  *     divergence?: (api: string, detail: string) => void }} host
@@ -340,7 +333,7 @@ export function createSphericalHarmonics(host){
             }
             const sums = outs.map(()=>new Array(order * order).fill(0));
             let covered = 0;
-            for (let face = 0; face < FACES.length; face++)
+            for (let face = 0; face < CUBE_FACES.length; face++)
             {
                 const locked = scratch + SURFACE_DESC_BYTES;
                 const answer = await method(thread, cube, TEXTURE.LockRect, [face, 0, locked, 0,
@@ -361,7 +354,7 @@ export function createSphericalHarmonics(host){
                             const far = 1 / Math.sqrt(1 + u * u + v * v);
                             const weight = far * far * far;
                             covered += weight;
-                            const basis = basisAt(order, FACES[face](u, v).map(d=>d * far));
+                            const basis = basisAt(order, CUBE_FACES[face](u, v).map(d=>d * far));
                             const colour = reader.read(view, x * reader.bytes);
                             sums.forEach((sum, c)=>basis.forEach((value, i)=>{
                                 sum[i] += value * weight * colour[c];
