@@ -8,6 +8,7 @@
 
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { utf8 } from '../../../system/text.js';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL('./d3d9.wasm', import.meta.url)));
 /** What the core asks of a GPU: each a function that does nothing.
@@ -29,5 +30,5 @@ export function translated(tokens, name = 'a shader'){
     const size = core.compile_shader(tokens.length, 0);
     const [at, opcode] = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 2);
     assert.ok(size > 0, `${name}: the core refuses it, ${size} at word ${at}, opcode ${opcode}`);
-    return new TextDecoder().decode(new Uint8Array(core.memory.buffer, core.wgsl(), size).slice());
+    return utf8.decode(new Uint8Array(core.memory.buffer, core.wgsl(), size));
 }

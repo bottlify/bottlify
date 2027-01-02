@@ -1214,7 +1214,9 @@ export function createProbeSync(device, compiledModule, width, height,
         finishPass('StretchRect');
         releaseBindings();
         let from = images.copySource(src >>> 0);
-        const to = images.surface(dst >>> 0);
+        // A texture that is no target may have bytes of the program's not sent yet: they go first,
+        // or would lie over the copy.
+        const to = images.copySource(dst >>> 0);
         // A ring StretchRect bypasses COM's copy and its picture invalidation.
         to.lockedTarget?.pixelsLost();
         if (to.parent?.autoGen)

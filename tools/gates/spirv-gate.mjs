@@ -200,7 +200,7 @@ async function main(){
                 return;
             }
             const written = source.words.filter((/** @type {number} */ w)=>w !== 0).length;
-            others.forEach((result, at)=>{
+            others.forEach((/** @type {any} */ result, /** @type {number} */ at)=>{
                 const arm = arms[at + 1];
                 if (result.error)
                 {
