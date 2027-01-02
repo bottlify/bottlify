@@ -526,6 +526,11 @@ const SETUP_CLASSES = Object.freeze([
         progIds: ['Shell.Application.1', 'Shell.Application'], since: 4 },
 ]);
 
+/** The moniker of an object to be made, `new:` before its class (`ole32/monikers.js`). */
+const NEW_MONIKER = Object.freeze([
+    { clsid: '{ECABAFC6-7F19-11D2-978E-0000F8757E2A}', progIds: ['new'] },
+]);
+
 /**
  * devenum's device moniker, by the name MkParseDisplayName reads off
  * "@device:..." to find the class that parses the rest.
@@ -585,7 +590,8 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
         // picture and font, which CLSIDFromProgID reads for a host that asks
         // for "JScript", "Msxml2.DOMDocument" or "StdPicture" by name; the
         // classes themselves are served by the engine.
-        ...[...SCRIPT_ENGINES, ...DOCUMENT_CLASSES, ...DEVICE_MONIKER, ...AUTOMATION_OBJECTS,
+        ...[...SCRIPT_ENGINES, ...DOCUMENT_CLASSES, ...DEVICE_MONIKER, ...NEW_MONIKER,
+            ...AUTOMATION_OBJECTS,
             ...SETUP_CLASSES.filter(({ since })=>since <= windowsNumber(windows))]
             .flatMap(({ clsid, progIds })=>[
                 { root: HKEY_LOCAL_MACHINE, path: `${MACHINE_CLASSES}\\CLSID\\${clsid}\\ProgID`,

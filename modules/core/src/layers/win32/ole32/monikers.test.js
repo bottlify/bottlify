@@ -1925,6 +1925,48 @@ test('MkParseDisplayName makes class, ProgID and file monikers', async()=>{
     assert.equal(t.u32(object), factory.pointer);
 });
 
+test('"new:" names an object yet to be made, by its class or its ProgID', async()=>{
+    const t = setup();
+    const context = await t.bindContext();
+    const MADE = 0x12345600;
+    /** @type {number[][]} */
+    const asked = [];
+    const factory = t.guestObject([IID_IUNKNOWN, IID_ICLASSFACTORY], {
+        3: ([outer, iid, out])=>{
+            asked.push([outer, iid]);
+            t.put(out, MADE);
+            return S_OK;
+        },
+    }, 1);
+    t.classObjects.set(CLSID_STD_FONT, factory.pointer);
+    t.classes.set('STDFONT\\CLSID', CLSID_STD_FONT);
+    const [eaten, out, made] = [t.out(), t.out(), t.out()];
+    const bare = CLSID_STD_FONT.slice(1, -1);
+    for (const [name, progId] of [[bare, ''], [CLSID_STD_FONT, ''], ['StdFont', 'StdFont']])
+    {
+        const text = `new:${name}`;
+        assert.equal(await t.fn('MkParseDisplayName', context, t.wide(text), eaten, out), S_OK);
+        assert.equal(t.u32(eaten), text.length);
+        const moniker = t.u32(out);
+        const iid = t.guid(IID_IUNKNOWN);
+        assert.equal(await t.m(moniker, 'BindToObject', context, 0, iid, made), S_OK);
+        assert.deepEqual([t.u32(made), asked.pop()], [MADE, [0, iid]]);
+        assert.equal(factory.refs, 1, 'the factory was let go');
+
+        assert.equal(await t.m(moniker, 'IsSystemMoniker', out), 1, 'S_FALSE');
+        assert.equal(t.u32(out), MKSYS.NONE);
+        assert.equal(await t.m(moniker, 'Hash', out), S_OK);
+        assert.equal(t.u32(out), parseInt(bare.slice(0, 8), 16));
+        assert.equal(await t.m(moniker, 'GetSizeMax', out), S_OK);
+        assert.equal(t.u32(out), 16 + 8 + progId.length * 2);
+        assert.equal(await t.m(moniker, 'BindToStorage', context, 0, iid, out),
+            0x800401ed | 0, 'MK_E_NOSTORAGE');
+        assert.equal(await t.m(moniker, 'IsRunning', context, 0, 0), 1, 'S_FALSE');
+    }
+    assert.equal(await t.fn('MkParseDisplayName', context, t.wide('new:NoSuchThing'), eaten, out),
+        0x800401e4 | 0, 'MK_E_SYNTAX');
+});
+
 test('MkParseDisplayName parses what follows a file through its class', async()=>{
     const t = setup();
     const context = await t.bindContext();
