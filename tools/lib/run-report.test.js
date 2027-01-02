@@ -11,7 +11,7 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeUntranslatable, describeShare, describeWakes,
-    describeAccounts, describeLinks, describeAwaitedAnswers, describeLongCalls,
+    describeAccounts, describeLinks, describeAwaitedAnswers, describeHanded, describeLongCalls,
     describePageWaits,
     describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
@@ -795,6 +795,15 @@ test('the calls an executor waited for are told by name, and their absence by wh
     assert.deepEqual(describeAwaitedAnswers([]), ['calls executors waited on: none']);
     assert.match(describeAwaitedAnswers(null)[0], /not measured \(one executor, or/);
     assert.match(describeAwaitedAnswers(undefined)[0], /not measured \(the report has none\)/);
+});
+
+test('the calls handed to the host are told by what they were, and what is not measured is', ()=>{
+    assert.deepEqual(describeHanded({ heapHanded: { alloc: 'over 1 MB 2 in 5 ms, 4.0 at most' },
+        crtHanded: {}, fileRows: { given: 3, large: 1 } }), [
+        'calls the guest handed to the host, by what:',
+        '  heap:', '    alloc: over 1 MB 2 in 5 ms, 4.0 at most', '  C runtime: none',
+        '  files read: not measured', '  file rows: given 3, large 1']);
+    assert.equal(describeHanded(undefined).filter(line=>/not measured/.test(line)).length, 4);
 });
 
 test('the calls that held a frame are told from the level on, the longest first, by what', ()=>{

@@ -323,6 +323,31 @@ export function describeAwaitedAnswers(rows, most = 20){
 }
 
 /**
+ * Why calls the guest answers mostly came to the host: the heap's and the C runtime's by size and
+ * reason, and the reads of files with the rows and the pieces the guest reads from.
+ *
+ * @param {Record<string, any> | null | undefined} win32  the layer's metrics
+ * @returns {string[]}
+ */
+export function describeHanded(win32){
+    const parts = /** @type {const} */ ([['heap', win32?.heapHanded], ['C runtime', win32?.crtHanded],
+        ['files read', win32?.fileReads], ['file rows', win32?.fileRows]]);
+    return ['calls the guest handed to the host, by what:', ...parts.flatMap(([name, told])=>{
+        const lines = Object.entries(told ?? {});
+        if (!told)
+        {
+            return [`  ${name}: not measured`];
+        }
+        // Counts are one line; what is said in words is a line each.
+        const counts = lines.filter(([, value])=>typeof value === 'number');
+        const words = lines.filter(([, value])=>typeof value === 'string');
+        return [`  ${name}: ${counts.map(([what, count])=>`${what} ${count}`).join(', ')
+            || (words.length > 0 ? '' : 'none')}`.trimEnd(),
+        ...words.map(([what, line])=>`    ${what}: ${line}`)];
+    })];
+}
+
+/**
  * The calls that held the program for 8 ms or more, the longest first, each with what held it: a
  * frame that stands has one of them in it, which the sums by call do not show.
  *
