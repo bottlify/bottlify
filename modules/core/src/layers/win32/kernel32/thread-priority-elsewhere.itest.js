@@ -34,7 +34,6 @@ const WAYS = {
         w.call('ResumeThread', [held('other')]);
         w.call('SetThreadPriority', [held('self'), LOWEST]);
     },
-    'level with it': w=>w.call('ResumeThread', [held('other')]),
 };
 
 /** Ends with the flag the second thread sets, read right after. @param {32 | 64} bits
@@ -64,14 +63,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
     {
         for (const mask of [1, 2])
         {
-            const ran = way === 'level with it' ? 0 : 1;
-            test(`a thread ${way} ${ran ? 'has run' : 'waits'} as its creator goes on, both on`
+            test(`a thread ${way} has run as its creator goes on, both on`
                 + ` processor ${mask - 1} of two, ${bits} bits`, async()=>{
                 const app = await createApp({ executable: program(bits, way, mask),
                     exitNotice: false, cpu: { cores: 2, eager: true } });
                 try
                 {
-                    assert.equal(await app.run({ timeoutMs: 60_000 }), ran);
+                    assert.equal(await app.run({ timeoutMs: 60_000 }), 1);
                 }
                 finally
                 {

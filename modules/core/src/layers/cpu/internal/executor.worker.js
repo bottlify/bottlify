@@ -844,7 +844,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             const ran = runSlices(budget, true);
             retired += ran;
             const go = bellWords.load(Bell.GO_ON);
-            still = go !== 1 && ran >= budget && lookStill();
+            // Only while others wait for an executor: one wanted back is given up whatever it does.
+            still = go === 2 && ran >= budget && lookStill();
             time.sliceEnd = performance.now();
             const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'
                 : host.fault() !== null ? 'faulted'
