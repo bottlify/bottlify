@@ -5,9 +5,9 @@
  */
 
 /**
- * A Direct3D 11 program that writes a staging texture it may also read, copies it, lets go of it and
- * makes the next one: what was copied is what it wrote, though the next lies in the same place and
- * is empty before the graphics worker makes the copy.
+ * A Direct3D 11 program that writes a staging texture it may also read, copies it, lets go of it
+ * and makes the next one: what was copied is what it wrote, though the next lies in the same place
+ * and is empty before the graphics worker makes the copy.
  */
 
 import { test } from 'node:test';
