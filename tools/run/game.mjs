@@ -70,6 +70,7 @@ import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { describeDraws, drawsOf } from '../lib/draw-repeats.mjs';
+import { readList, writeList } from '../lib/pipeline-list.mjs';
 import { MARK as FAULT_REPORT } from '../lib/fault-report.mjs';
 import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
@@ -2821,9 +2822,7 @@ export async function game(options){
         }
         : undefined;
 
-    const pipelinesPath = join(directory, 'pipelines');
-    const pipelines = options.pipelines && existsSync(pipelinesPath)
-        ? (await readFile(pipelinesPath)).toString('base64') : undefined;
+    const pipelines = options.pipelines ? readList(directory) : undefined;
 
     // The same sidecar convention as `hooks.json`: per-title content beside
     // the manifest, absent for most bundles. Maps an image name to its
@@ -4032,10 +4031,10 @@ the run as it stands: ${path}`;
         // Everything the program wrote, kept as files rather than as excerpts.
         // A game's own crash report is its account of what went wrong and beats
         // any trace taken from outside it -- but only if all of it survives.
-        if (result.pipelines)
+        if (options.keepPipelines)
         {
-            await writeFile(pipelinesPath, Buffer.from(result.pipelines, 'base64'));
-            say(`the bottle's list of pipelines: ${pipelinesPath}`);
+            console.log(writeList(directory, result.pipelines));
+            delete result.pipelines;
         }
         for (const file of result.files ?? [])
         {

@@ -58,6 +58,8 @@ export function recipeNumbers(bodies){
                 layout: JSON.stringify([vertex.buffers, vertex.entryPoint, vertex.constants]),
                 state: JSON.stringify([state, fragment?.targets, fragment?.entryPoint,
                     fragment?.constants]),
+                blend: JSON.stringify(fragment?.targets?.map((/** @type {any} */ one)=>
+                    one && [one.blend, one.writeMask, one.format])),
                 targets: JSON.stringify([state.depthStencil?.format,
                     fragment?.targets?.map((/** @type {any} */ one)=>one?.format)]) };
         });
@@ -83,7 +85,17 @@ export function recipeNumbers(bodies){
         seen.pixel.add(one.pixel);
         seen.pair.add(pairOf(one));
     }
-    return { recipes: recipes.length, ofRunBefore: recipes.filter(one=>one.idle > 0).length,
+    /** By shader of the program's, the texts it was translated to, where sources name them.
+     * @param {string[]} names */
+    const translations = names=>spread(names.filter(name=>name.startsWith('["'))
+        .map(name=>[JSON.parse(name.split('+')[0])[0], name]));
+    const costly = spread(recipes.map(one=>[one.pixel, one.blend]));
+    const blends = [...counted(new Set(recipes.map(one=>`${one.pixel}|${one.blend}`))).keys()]
+        .map(one=>one.slice(one.indexOf('|') + 1));
+    return { blendsAPixel: costly, pixelBlends: blends.length, blends: new Set(blends).size,
+        vertexTexts: translations(recipes.map(one=>one.vertex)),
+        pixelTexts: translations(recipes.map(one=>one.pixel)),
+        recipes: recipes.length, ofRunBefore: recipes.filter(one=>one.idle > 0).length,
         vertices: vertices.size, pixels: pixels.size, pairs: pairs.size,
         everyPair: vertices.size * pixels.size,
         targets: new Set(recipes.map(one=>one.targets)).size, layouts,
@@ -95,8 +107,47 @@ export function recipeNumbers(bodies){
 
 /** A shader by its source: two hashes, and numbers of how it was translated. */
 const SOURCE = /^\[("[\da-f]{16}-[\da-z]{1,7}"|0),("[\da-f]{16}-[\da-z]{1,7}"|0),\[\[[\d,]{1,48}\](,(null|\[[\d,]{1,180}\]))?\]\](\+(flat|clip|tested))*$/;
-/** A word of WebGPU's, or an entry point's name of ours. */
-const WORD = /^[a-z][\w-]{0,39}$/i;
+/** A name of ours: an entry point, a constant of one, a field. */
+const NAME = /^[a-z]\w{0,39}$/i;
+/**
+ * What a pipeline's descriptor and its layouts may say in words, by the enumerations of the WebGPU
+ * specification (W3C, sections 6, 8 to 10), each written out.
+ */
+const WORDS = new Set([
+    'auto',
+    // GPUTextureFormat.
+    ...[8, 16, 32].flatMap(bits=>['r', 'rg', 'rgba'].flatMap(of=>
+        ['unorm', 'snorm', 'uint', 'sint', 'float'].map(kind=>`${of}${bits}${kind}`))),
+    'rgba8unorm-srgb', 'bgra8unorm', 'bgra8unorm-srgb', 'rgb9e5ufloat', 'rgb10a2uint',
+    'rgb10a2unorm', 'rg11b10ufloat', 'stencil8', 'depth16unorm', 'depth24plus',
+    'depth24plus-stencil8', 'depth32float', 'depth32float-stencil8',
+    ...['bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm', 'bc7-rgba-unorm', 'etc2-rgb8unorm',
+        'etc2-rgb8a1unorm', 'etc2-rgba8unorm', ...['4x4', '5x4', '5x5', '6x5', '6x6', '8x5', '8x6',
+            '8x8', '10x5', '10x6', '10x8', '10x10', '12x10', '12x12'].map(one=>`astc-${one}-unorm`)]
+        .flatMap(one=>[one, `${one}-srgb`]),
+    'bc4-r-unorm', 'bc4-r-snorm', 'bc5-rg-unorm', 'bc5-rg-snorm', 'bc6h-rgb-ufloat',
+    'bc6h-rgb-float', 'eac-r11unorm', 'eac-r11snorm', 'eac-rg11unorm', 'eac-rg11snorm',
+    // GPUVertexFormat, GPUVertexStepMode, GPUIndexFormat.
+    ...['uint8', 'sint8', 'unorm8', 'snorm8', 'uint16', 'sint16', 'unorm16', 'snorm16', 'float16',
+        'float32', 'uint32', 'sint32'].flatMap(one=>['', 'x2', 'x3', 'x4'].map(of=>one + of)),
+    'unorm10-10-10-2', 'unorm8x4-bgra', 'vertex', 'instance',
+    // GPUTextureViewDimension, GPUTextureSampleType, GPUSamplerBindingType, GPUBufferBindingType,
+    // GPUStorageTextureAccess.
+    '1d', '2d', '2d-array', 'cube', 'cube-array', '3d', 'float', 'unfilterable-float', 'depth',
+    'sint', 'uint', 'filtering', 'non-filtering', 'comparison', 'uniform', 'storage',
+    'read-only-storage', 'write-only', 'read-only', 'read-write',
+    // GPUPrimitiveTopology, GPUFrontFace, GPUCullMode.
+    'point-list', 'line-list', 'line-strip', 'triangle-list', 'triangle-strip', 'ccw', 'cw',
+    'none', 'front', 'back',
+    // GPUCompareFunction, GPUStencilOperation.
+    'never', 'less', 'equal', 'less-equal', 'greater', 'not-equal', 'greater-equal', 'always',
+    'keep', 'zero', 'replace', 'invert', 'increment-clamp', 'decrement-clamp', 'increment-wrap',
+    'decrement-wrap',
+    // GPUBlendFactor, GPUBlendOperation.
+    'one', ...['src', 'src-alpha', 'dst', 'dst-alpha', 'constant', 'src1', 'src1-alpha']
+        .flatMap(one=>[one, `one-minus-${one}`]), 'src-alpha-saturated',
+    'add', 'subtract', 'reverse-subtract', 'min', 'max',
+]);
 
 /**
  * What a list holds that it may not: anything but hashes, states, formats and numbers. It goes
@@ -111,9 +162,10 @@ export function foreignIn(body){
     const look = (value, at, name)=>{
         if (typeof value === 'string')
         {
-            const words = name === 'module' ? SOURCE : WORD;
+            const allowed = name === 'module' ? SOURCE.test(value)
+                : name === 'entryPoint' ? NAME.test(value) : WORDS.has(value);
             name === 'layout' && value.startsWith('[') ? look(JSON.parse(value), at, '')
-                : words.test(value) || found.push(at);
+                : allowed || found.push(at);
         }
         else if (Array.isArray(value))
         {
@@ -122,7 +174,7 @@ export function foreignIn(body){
         }
         else if (value && typeof value === 'object')
         {
-            Object.entries(value).forEach(([key, one], k)=>(WORD.test(key)
+            Object.entries(value).forEach(([key, one], k)=>(NAME.test(key)
                 ? look(one, `${at}.${key}`, key) : found.push(`${at}, the name of ${k}`)));
         }
     };
@@ -137,6 +189,12 @@ export function foreignIn(body){
 /** @param {number} part @param {number} all */
 const share = (part, all)=>`${part} (${(100 * part / Math.max(1, all)).toFixed(0)} %)`;
 
+/** @param {string} stage @param {ReturnType<typeof spread>} of */
+const translated = (stage, { all, one, two, more, most })=>(all === 0
+    ? `${stage} shaders by source: not recorded`
+    : `${stage} shaders by source ${all}, translated one way ${share(one, all)}, two ${two}, more ${
+        more} (the most ${most})`);
+
 /** @param {ReturnType<typeof recipeNumbers>} of @returns {string[]} */
 export function recipeLines(of){
     const { layouts, statesAPair: a, pixelsAVertex: b } = of;
@@ -150,6 +208,10 @@ export function recipeLines(of){
             b.more} (the most ${b.most})`,
         `states ${of.states}; a pair has one ${share(a.one, a.all)}, two ${a.two}, more ${
             a.more} (the most ${a.most})`,
+        `pixel shaders with their blend, format and mask ${of.pixelBlends}, of ${
+            of.blends} such; a pixel shader has one ${of.blendsAPixel.one}, two ${
+            of.blendsAPixel.two}, more ${of.blendsAPixel.more}`,
+        translated('vertex', of.vertexTexts), translated('pixel', of.pixelTexts),
         `as it was asked for, both its modules were there ${
             share(of.known.modules, all)}, its pair ${share(of.known.pair, all)}`,
         // The pair and the layout known, which of these rules names the state as well.

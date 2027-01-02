@@ -20,11 +20,12 @@ import { utf8 } from '../../../system/text.js';
 /**
  * Pipelines asked for, those handed over made, those of the last run not made yet, the ms in which
  * the rest were asked for, recipes kept, those the device refused, how often they could not be
- * kept, whether there is where to keep them, and the shader modules built and those given again.
+ * kept, whether there is where to keep them, the shader modules built and those given again,
+ * and how long after the program created its shaders the first pipeline of each was asked for.
  *
  * @typedef {{ asked: number, ready: number, making: number, took: number, kept: number,
  *     refused: number, unkept: number, store: string, modules: number,
- *     shared: number }} ReadyFigures
+ *     shared: number, shaders: string }} ReadyFigures
  */
 
 /** Recipes and characters of WGSL kept: this run's first, as it came to them. */
@@ -37,6 +38,8 @@ const MOST_PARTS = 64;
 /** Made at a time: as soon done as all at once on four cores, and no frame meanwhile waits for the
  * GPU longer than one of them takes (`roadmap/ready-pipelines.md`). */
 const TOGETHER = 4;
+/** Between a shader's creation and its first draw, in ms: what there is to make a pipeline in. */
+const LEADS = Object.freeze([20, 200, 2000, 20_000, Infinity]);
 /** Runs in a row that may not ask for a recipe: what is made of it is the GPU process's memory. */
 const IDLE_RUNS = 1;
 
@@ -56,6 +59,9 @@ const textsOf = key=>{
 
 /** A source as a list may hold it: a short array of hashes and numbers, and no words of a text. */
 const NAMED = /^\[[\w\-",+[\]]{1,300}$/;
+
+/** The shader a source is of, '' for a text by its own name. @param {string | undefined} name */
+const shaderOf = name=>(name?.startsWith('["') ? name.slice(2, name.indexOf('"', 2)) : '');
 
 /** @param {string} name */
 const listed = name=>NAMED.test(name);
@@ -91,6 +97,13 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     /** A text's name: two sources may come to one text, and the first of them names it.
      * @type {Map<string, string>} */
     const nameOfText = new Map();
+    /** When the program created each shader, until a pipeline of it is asked for.
+     * @type {Map<string, number>} */
+    const bornAt = new Map();
+    /** Every shader created so far. @type {Set<string>} */
+    const met = new Set();
+    /** Shaders whose first pipeline was asked for within each of `LEADS`, and later. */
+    const leads = LEADS.map(()=>0);
     /** The renderers that make texts from their sources, by the translator each has.
      * @type {Map<string, Set<(source: string) => string | null>>} */
     const translators = new Map();
@@ -118,7 +131,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     let closed = false;
     /** @type {ReadyFigures} */
     const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0, unkept: 0,
-        store: 'open', modules: 0, shared: 0 };
+        store: 'open', modules: 0, shared: 0, shaders: '' };
     const makeBuilt = device.createRenderPipeline.bind(device);
     const makeBuiltLater = device.createRenderPipelineAsync.bind(device);
     const module = device.createShaderModule.bind(device);
@@ -201,26 +214,37 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             (one ? madeOf.get(one) : 'null')).join()}]`);
 
     /**
+     * A stage's text, the name it is kept by and its translator. Null for one of a module not made
+     * here, and nothing named for no stage.
+     *
+     * @param {any} stage
+     */
+    const textOfStage = stage=>{
+        const text = stage ? madeOf.get(stage.module) : '';
+        if (text === undefined)
+        {
+            return null;
+        }
+        const from = stage && sourceOf.get(stage.module);
+        return { text, by: from?.by ?? '',
+            name: text ? nameOfText.get(text) ?? from?.source ?? nameOf(text) : undefined };
+    };
+    /**
      * A pipeline as it is kept: its modules by name, its layout as what it is of. Null for one of
      * an object not made here.
      *
      * @param {any} asked
      */
     const recipeOf = asked=>{
-        const stages = [asked.vertex, asked.fragment].map(stage=>
-            (stage ? madeOf.get(stage.module) : ''));
+        const vertex = textOfStage(asked.vertex), fragment = textOfStage(asked.fragment);
         const places = asked.layout === 'auto' ? '"auto"' : madeOf.get(asked.layout);
-        if (places === undefined || stages.includes(undefined))
+        if (places === undefined || vertex === null || fragment === null)
         {
             return null;
         }
-        const from = [asked.vertex, asked.fragment].map(stage=>stage && sourceOf.get(stage.module));
-        const [vertex, fragment] = stages.map((text, i)=>(text
-            ? nameOfText.get(text) ?? from[i]?.source ?? nameOf(text) : undefined));
-        return { texts: stages, names: [vertex, fragment],
-            by: from.map(one=>one?.by ?? ''), key: JSON.stringify({ ...asked,
-                layout: places, vertex: { ...asked.vertex, module: vertex },
-                fragment: asked.fragment && { ...asked.fragment, module: fragment } }, plain) };
+        return { stages: [vertex, fragment], key: JSON.stringify({ ...asked,
+            layout: places, vertex: { ...asked.vertex, module: vertex.name },
+            fragment: asked.fragment && { ...asked.fragment, module: fragment.name } }, plain) };
     };
     /**
      * A text by its name. False for another by the same hashes: its pipeline is made as ever.
@@ -246,6 +270,18 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         nameOfText.has(text) || nameOfText.set(text, name);
         return true;
     };
+    /** A text by its source, null for one that is no source of the renderer's: a list of another
+     * machine may say anything. @param {(source: string) => string | null} textOf
+     * @param {string} name */
+    const madeFrom = (textOf, name)=>{
+        try
+        {
+            return textOf(name);
+        }
+        catch {
+            return null;
+        }
+    };
     /** Whether a recipe's texts are there, or can be made by now. @param {string[]} names */
     const resolved = names=>names.every(name=>{
         const held = texts.get(name);
@@ -257,7 +293,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         {
             for (const textOf of renderers)
             {
-                const text = textOf(name);
+                const text = madeFrom(textOf, name);
                 if (text !== null)
                 {
                     keptTexts.add(text);
@@ -283,10 +319,9 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         {
             return null;
         }
-        for (const [i, name] of recipe.names.entries())
+        for (const { name, text, by } of recipe.stages)
         {
-            const text = /** @type {string} */ (recipe.texts[i]);
-            if (name && !known(name, text, recipe.by[i]))
+            if (name && !known(name, text, by))
             {
                 return null;
             }
@@ -296,8 +331,18 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         {
             return one;
         }
-        recipes.set(recipe.key, one ??= { pipeline: null, making: null, idle: 0,
-            names: /** @type {string[]} */ (recipe.names.filter(Boolean)) });
+        const names = /** @type {string[]} */ (recipe.stages.map(({ name })=>name)
+            .filter(Boolean));
+        for (const shader of bornAt.size > 0 ? names.map(shaderOf) : [])
+        {
+            const born = bornAt.get(shader);
+            if (born !== undefined)
+            {
+                bornAt.delete(shader);
+                leads[LEADS.findIndex(ms=>now() - born < ms)]++;
+            }
+        }
+        recipes.set(recipe.key, one ??= { pipeline: null, making: null, idle: 0, names });
         used.add(recipe.key);
         fresh.push(recipe.key);
         keep && later.came();
@@ -328,7 +373,8 @@ export function readyPipelines(device, options = NOTHING_ASKED){
 
     /**
      * A renderer that makes texts from sources: `textOf` answers one it can make by now, `came`
-     * says that it can make more, as the program created a shader, and `end` that it goes.
+     * says that it can make more, as the program created a shader (`shader`, the first of the
+     * sources made from it), and `end` that it goes.
      *
      * @param {string} by  what tells its translator from another build's
      * @param {(source: string) => string | null} textOf
@@ -336,10 +382,12 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     device.sources = (by, textOf)=>{
         const all = translators.get(by) ?? new Set();
         translators.set(by, all.add(textOf));
-        const came = ()=>{
+        const came = (/** @type {string} */ shader = '')=>{
+            shader === '' || met.has(shader) || bornAt.set(shader, now());
+            shader === '' || met.add(shader);
             waiting.push(...unborn);
             unborn = [];
-            waiting.length > 0 && !closed && void go();
+            closed || void go();
         };
         came();
         return { came, end: ()=>void all.delete(textOf) };
@@ -447,7 +495,15 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         figures.making = unborn.length;
         underWay = null;
     };
-    const go = ()=>underWay ??= makeWaiting();
+    /** What waits is made, by the making under way where there is one. With nothing to make there
+     * is none: one that ended within the call would be taken for one under way for ever. */
+    const go = ()=>{
+        if (underWay === null && waiting.length > 0)
+        {
+            underWay = makeWaiting();
+        }
+        return underWay ?? Promise.resolve();
+    };
 
     /** @param {readonly (readonly [string, number])[]} all  recipes and their runs idle
      * @param {number} part  0 for the body of all */
@@ -604,7 +660,10 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             return utf8.encode(JSON.stringify({ format: FORMAT, run: 0, part: 0,
                 pipelines: named.map(key=>[key, 0]), texts: {} }));
         },
-        figures: ()=>({ ...figures }),
+        figures: ()=>({ ...figures, shaders: met.size === 0 ? 'none said'
+            : `${met.size} created, ${bornAt.size} not drawn with; the rest first after ${
+                LEADS.map((ms, k)=>`${ms === Infinity ? 'longer' : `${ms} ms`} ${leads[k]}`)
+                    .join(', ')}` }),
         /** There is nothing to keep them in, and what was given is made all the same.
          * @param {string} why  for the report */
         unstored(why){

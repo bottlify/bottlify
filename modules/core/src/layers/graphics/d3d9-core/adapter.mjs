@@ -133,7 +133,7 @@ export function createProbeSync(device, compiledModule, width, height,
     function knowShader(tokens){
         const name = contentName(tokens);
         programs.has(name) || programs.set(name, tokens);
-        sources?.came();
+        sources?.came(name);
         return name;
     }
     /**
