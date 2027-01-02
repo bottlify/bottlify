@@ -41,6 +41,7 @@ const D = Object.freeze({ GET: 3, GET_HERE: 4, QUERY: 5, CANONICAL: 6, SET: 7, E
  */
 function source(p, text, options = {}){
     const counts = { get: 0 };
+    const P = p.env.guest.pointerSize;
     const formats = [[CF_TEXT, TYMED_HGLOBAL], [0xc100, TYMED_ISTREAM]];
     const object = p.guestObject([], {
         3: ([format, medium])=>{
@@ -52,8 +53,8 @@ function source(p, text, options = {}){
             const block = p.heap.allocate(text.length + 1);
             p.bytes.set([...text, '\0'].map(c=>c.charCodeAt(0)), block);
             p.put(medium, TYMED_HGLOBAL);
-            p.put(medium + 4, block);
-            p.put(medium + 8, options.released ?? 0);
+            p.env.guest.setPtr(medium + P, block);
+            p.env.guest.setPtr(medium + 2 * P, options.released ?? 0);
             return S_OK;
         },
         8: ([, out])=>{
@@ -64,15 +65,18 @@ function source(p, text, options = {}){
                     for (let index = 0; index < count; index++)
                     {
                         const [format, tymed] = formats[at + index];
-                        [format, 0, 1, -1, tymed].forEach((word, field)=>
-                            p.put(rgelt + index * 20 + field * 4, word));
+                        const one = rgelt + index * (P === 8 ? 32 : 20);
+                        p.env.guest.setPtr(one, format);
+                        p.env.guest.setPtr(one + P, 0);
+                        [1, -1, tymed].forEach((word, field)=>
+                            p.put(one + 2 * P + field * 4, word));
                     }
                     at += count;
                     p.put(fetched, count);
                     return count === celt ? S_OK : S_FALSE;
                 },
             });
-            p.put(out, enumerator.pointer);
+            p.env.guest.setPtr(out, enumerator.pointer);
             return S_OK;
         },
     });
@@ -137,21 +141,31 @@ test('OleSetClipboard needs OleInitialize, then puts the source and its text the
     assert.equal(await run('OleSetClipboard', [first.object.pointer]), CLIPBRD_E_CANT_OPEN);
 });
 
-test('OleSetClipboard adds the owner\'s window and the formats, as test_cf_dataobject reads them',
-    async()=>{
-        const { p, run, get } = setup();
+testAtWidths('OleSetClipboard adds the owner\'s window and the formats, laid out at the width',
+    async pointerSize=>{
+        const { p, run, get } = setup({ pointerSize });
         const src = source(p, 'x');
         await run('OleSetClipboard', [src.object.pointer]);
         /** @param {string} name */
         const registered = name=>/** @type {number} */ (p.env.system?.('USER32.dll',
             'RegisterClipboardFormatW', [p.wide(name)]));
         const owner = p.user32.clipboard.get(registered('DataObject')) ?? 0;
-        assert.equal(p.u32(owner), 0, 'opened with no window, the clipboard has no owner');
+        assert.equal(p.env.guest.ptr(owner), 0, 'opened with no window, it has no owner');
+        assert.equal(p.heap.block(owner)?.size, pointerSize, 'a window\'s handle whole');
         const listed = p.user32.clipboard.get(registered('Ole Private Data')) ?? 0;
-        const words = [...Array(6 + 2 * 8)].map((_, index)=>p.u32(listed + index * 4));
-        assert.deepEqual(words.slice(0, 6), [0, 24 + 2 * 32, 1, 2, 0, 0]);
-        assert.deepEqual(words.slice(6, 14), [CF_TEXT, 0, 1, 0xffffffff, TYMED_HGLOBAL, 1, 0, 0]);
-        assert.deepEqual(words.slice(14), [0xc100, 0, 1, 0xffffffff, TYMED_ISTREAM, 1, 0, 0]);
+        // An entry restated: a FORMATETC and three dwords, on its pointer's boundary.
+        const entry = pointerSize === 8 ? 48 : 32;
+        const words = (/** @type {number} */ at, /** @type {number} */ count)=>
+            [...Array(count)].map((_, index)=>p.u32(listed + at + index * 4));
+        assert.deepEqual(words(0, 6), [0, 24 + 2 * entry, 1, 2, 0, pointerSize === 8 ? 1 : 0]);
+        [[CF_TEXT, TYMED_HGLOBAL], [0xc100, TYMED_ISTREAM]].forEach(([format, tymed], index)=>{
+            const at = 24 + index * entry;
+            assert.equal(p.u32(listed + at), format);
+            assert.equal(p.env.guest.ptr(listed + at + pointerSize), 0, 'no target device');
+            assert.deepEqual(words(at + 2 * pointerSize, 3), [1, 0xffffffff, tymed]);
+            const after = at + (pointerSize === 8 ? 32 : 20);
+            assert.deepEqual(words(after, 3), [1, 0, 0], 'the first of its clipboard format');
+        });
 
         await run('OleFlushClipboard', []);
         const data = await get();

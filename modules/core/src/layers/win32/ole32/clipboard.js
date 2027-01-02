@@ -25,7 +25,8 @@ import {
     DATADIR_GET, DVASPECT_CONTENT, FORMATETC, SLOT, STGMEDIUM, TYMED, createOleUtil,
 } from './oleutil.js';
 import { wholeAddress } from '../common/pointers.js';
-import { write } from '../../../system/layout.js';
+import { struct, write } from '../../../system/layout.js';
+import { bufferPort } from '../../../system/port.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -55,14 +56,15 @@ const MAX_FORMATS = 256;
 /**
  * The two formats OLE adds to user32's clipboard beside the rendered ones:
  * the window of the clipboard's owner, and the source's format list, which
- * clipboard.c test_cf_dataobject lays out -- a header of six DWORDs (0, the
- * block's size, 1, the count, 0, 0), then per format its FORMATETC, whether
- * it is the first with its clipboard format, and two zeros.
+ * clipboard.c test_cf_dataobject lays out: a header, then an entry a format.
  */
 const CF_NAME_DATA_OBJECT = 'DataObject';
 const CF_NAME_PRIVATE_DATA = 'Ole Private Data';
-const PRIVATE_HEADER = 24;
-const PRIVATE_ENTRY = 32;
+/** The list's header: 1 in `one`, and in `wide` where its entries are laid out at 64 bits. */
+const PRIVATE_HEADER = struct([[null, 'u32'], ['size', 'u32'], ['one', 'u32'], ['count', 'u32'],
+    [null, 'u32'], ['wide', 'u32']]);
+/** An entry of it: a format, and whether it is the first with its clipboard format. */
+const PRIVATE_ENTRY = struct([['format', FORMATETC], ['first', 'u32'], [null, 'u32', 2]]);
 
 /** @typedef {import('./oleutil.js').FormatEtc} FormatEtc */
 
@@ -73,6 +75,8 @@ export function createClipboardFunctions(env){
     const { guest } = env;
     const F = FORMATETC.at(guest.pointerSize);
     const M = STGMEDIUM.at(guest.pointerSize);
+    const HEADER = PRIVATE_HEADER.at(guest.pointerSize);
+    const ENTRY = PRIVATE_ENTRY.at(guest.pointerSize);
 
     /** @param {string} name @param {number[]} args @param {unknown} thread */
     const user32 = (name, args, thread)=>util.system('USER32.dll', name, args, thread);
@@ -183,20 +187,22 @@ export function createClipboardFunctions(env){
     const publishOwn = async(formats, thread)=>{
         const owner = await util.registerFormat(CF_NAME_DATA_OBJECT, thread);
         const listed = await util.registerFormat(CF_NAME_PRIVATE_DATA, thread);
-        const size = PRIVATE_HEADER + formats.length * PRIVATE_ENTRY;
+        const size = HEADER.SIZE + formats.length * ENTRY.SIZE;
         /** @type {[number, Uint8Array][]} */
-        const blocks = [[owner, new Uint8Array(4)], [listed, new Uint8Array(size)]];
-        const words = new DataView(blocks[1][1].buffer);
-        [0, size, 1, formats.length, 0, 0].forEach((value, index)=>
-            words.setUint32(index * 4, value, true));
+        const blocks = [[owner, new Uint8Array(guest.pointerSize)], [listed, new Uint8Array(size)]];
+        const list = bufferPort(blocks[1][1], guest.pointerSize);
+        write(list, 0, HEADER, 'size', size);
+        write(list, 0, HEADER, 'one', 1);
+        write(list, 0, HEADER, 'count', formats.length);
+        write(list, 0, HEADER, 'wide', guest.pointerSize === 8 ? 1 : 0);
         formats.forEach((format, index)=>{
-            const at = PRIVATE_HEADER + index * PRIVATE_ENTRY;
-            words.setUint32(at, format.format & 0xffff, true);
-            words.setUint32(at + 8, format.aspect, true);
-            words.setInt32(at + 12, format.lindex, true);
-            words.setUint32(at + 16, format.tymed, true);
+            const at = HEADER.SIZE + index * ENTRY.SIZE;
+            write(list, at, F, 'cfFormat', format.format & 0xffff);
+            write(list, at, F, 'dwAspect', format.aspect);
+            write(list, at, F, 'lindex', format.lindex);
+            write(list, at, F, 'tymed', format.tymed);
             const first = formats.findIndex(other=>other.format === format.format) === index;
-            words.setUint32(at + 20, first ? 1 : 0, true);
+            write(list, at, ENTRY, 'first', first ? 1 : 0);
         });
         for (const [format, bytes] of blocks)
         {
