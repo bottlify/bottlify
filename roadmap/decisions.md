@@ -3937,3 +3937,10 @@ GPU device whether or not the browser keeps the page to come back to (`persisted
 end after that one, and a browser's graphics process may hold hundreds of megabytes for a game
 nobody sees. A page brought back is told `page-left` and its program is started again, where it went
 on before; what it had not saved is lost, as with a page closed. *2026-12-31.*
+
+**A386. An empty queue's PeekMessage is answered in the guest by default.** A word of the thread's says
+its queue is empty till something is posted, or till its timer is due, and PeekMessage reads it with
+no call into the host (`win32.userWords`, its last name to be given by default). Call of Duty 4, two
+pairs of runs: its second executor asks the host 1,500 times for 17,200 and waits 13.7 and 13.6 s for 17.7
+and 16.3, at the same frames a second (22.7 and 22.1, 21.3 and 22.6). Keys, mouse moves and clicks came
+in full and in order, by hand. *2027-01-02.*

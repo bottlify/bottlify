@@ -1399,7 +1399,7 @@ export function createCpuModule(){
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
                             awaitedAnswers: state.awaitedAnswers?.placed,
-                            posts: state.posts?.placed,
+                            posts: state.posts?.placed, calls: state.posts?.rust() ?? null,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
@@ -2803,6 +2803,8 @@ export function createCpuModule(){
                     executorsRefused: instance.executorsRefused,
                     /** Calls left by other executors and done here (`internal/posts.js`). */
                     posted: instance.posts?.done() ?? 0,
+                    /** Those an executor answered by itself (`calls.rs`), by what they are. */
+                    answeredByExecutors: instance.posts?.answered() ?? null,
                     executorsLost: instance.executorsLost,
                     executorsUnopened: instance.executorsUnopened,
                     // The pages of those open, and how often there were none for one.

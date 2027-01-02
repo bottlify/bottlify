@@ -1800,7 +1800,7 @@ export function createScheduler(options){
         {
             noteWoken(next, wakes.elsewhere, began);
         }
-        remote.start(quantum);
+        remote.start(quantum, next.seat?.place ?? 0);
         executorSlices++;
         mostAtOnce = Math.max(mostAtOnce, placed.length + (inSlice ? 1 : 0));
     };
