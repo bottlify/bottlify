@@ -1399,7 +1399,7 @@ async function mountOneBundle(deps){
             return null;
         }
         let made = await unpacker?.unpack({ codec, crc, from: into, into: room,
-            wanted: waitedOn.has(block.index) }) ?? null;
+            isWanted: ()=>waitedOn.has(block.index) }) ?? null; // cold: a block
         if (made === null && crc !== null)
         {
             made = crc32(into) === crc ? null : DAMAGED;
