@@ -34,9 +34,10 @@ const SETTLE_MS = 3500;
 
 /** Each program, the cores it wants, whether it draws and whether its sound is played.
  * `settle`: the milliseconds until it is, where that is longer than the others'. `step`: what a
- * step of it is counted by, a frame where it says none.
+ * step of it is counted by, a frame where it says none. `high`: its memory and its device's block
+ * lie past 1 GiB, or it is not measured.
  * @type {Record<string, { program: () => Uint8Array, cores?: number, graphics?: boolean,
- *     heard?: boolean, windows?: string, settle?: number,
+ *     high?: boolean, heard?: boolean, windows?: string, settle?: number,
  *     step?: import('./garbage-scene.mjs').Step }>} */
 export const ENDLESS = {
     // Two threads on executors, each calling into the host, answered on the engine's.
@@ -115,22 +116,25 @@ export const ENDLESS = {
         graphics: true },
     // No list has these two yet: the translator leaves their ring routines "held" for seconds,
     // for as long as the machine is busy (`forcedSteps`), so a run is in one of two states.
-    'd3d8-high': { program: ()=>d3d8FramesProgram({ frames, draws, high: true }), graphics: true },
+    'd3d8-high': { program: ()=>d3d8FramesProgram({ frames, draws, high: true }), graphics: true,
+        high: true },
     // A game's level: draws by many shaders, each with textures and samplers of its own.
     'd3d9-scene': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
         materials: 4 }), graphics: true, settle: 9000 },
     // The same where a big game's memory lies: past 1 GiB each address is a number V8 boxes.
     'd3d9-scene-high': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
-        materials: 4, high: true }), graphics: true, settle: 9000 },
-    // The same in a level loaded whole, most of it not looked at yet.
+        materials: 4, high: true }), graphics: true, settle: 9000, high: true },
+    // The same in a level loaded whole, most of it not looked at yet: its memory and the device's
+    // block past 1 GiB alike, which `high` has the scene held to.
     'd3d9-level': {
         program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96, materials: 4,
             high: true, dynamics: 16, unseen: 300, streamed: 12 }),
         graphics: true,
         settle: 9000,
+        high: true,
     },
     'd3d9-high': { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true,
-        high: true }), graphics: true },
+        high: true }), graphics: true, high: true },
 };
 
 /**
@@ -140,8 +144,8 @@ export const ENDLESS = {
  */
 export function sceneOf(name, rate){
     const { program, step = { of: 'frames' }, settle = SETTLE_MS, cores, heard, windows,
-        graphics } = ENDLESS[name];
-    return { executable: program(), step, settle, graphics: graphics === true,
+        graphics, high } = ENDLESS[name];
+    return { executable: program(), step, settle, graphics: graphics === true, high: high === true,
         heard: heard === true, options: {
             ...windows ? { windows } : {},
             ...heard ? { audio: { drained: true, sampleRate: rate } } : {},

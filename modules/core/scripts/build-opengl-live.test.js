@@ -2506,6 +2506,179 @@ test('a store is made on the GPU at its first use, and one written in part shows
     target.close();
 });
 
+/**
+ * What each draw of a run reads of its buffer as its submit comes, beside what was there at its
+ * call: `expect` is told of a draw as it is made, `check` compares those sent since.
+ */
+function readingDraws(fake){
+    const due = [];
+    let seen = 0;
+    const counts = { submits: 0, draws: 0 };
+    const check = ()=>{
+        let vertices = null;
+        let elements = null;
+        let format = '';
+        for (; seen < fake.calls.length; seen++)
+        {
+            const call = fake.calls[seen];
+            if (call.op === 'beginRenderPass')
+            {
+                vertices = elements = null;
+            }
+            else if (call.op === 'setVertexBuffer' && call.slot === 0)
+            {
+                vertices = call;
+            }
+            else if (call.op === 'setIndexBuffer')
+            {
+                ({ buffer: elements, format } = call);
+            }
+            else if (call.op === 'draw' || call.op === 'drawIndexed')
+            {
+                const { stride, points, what } = due.shift();
+                const [count, , first] = call.args;
+                const { bytes } = vertices.buffer;
+                const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+                const list = call.op === 'draw' ? null : new (format === 'uint16' ? Uint16Array
+                    : Uint32Array)(elements.bytes.buffer, elements.bytes.byteOffset);
+                assert.equal(count, points.length, what);
+                points.forEach((point, k)=>{
+                    const at = vertices.offset + stride * (list ? list[first + k] : first + k);
+                    point.forEach((value, c)=>value === null
+                        || assert.equal(words.getUint8(at + c), value, `${what}, vertex ${k}`));
+                });
+                counts.draws++;
+            }
+        }
+    };
+    const { submit } = fake.queue;
+    fake.queue.submit = lists=>{
+        counts.submits++;
+        check();
+        return submit(lists);
+    };
+    return { expect: draw=>due.push(draw), counts, left: ()=>due.length };
+}
+
+test('a draw reads a buffer as it was at its call, whatever is written between the draws', ()=>{
+    let kept = 0;
+    for (let seed = 1; seed <= 60; seed++)
+    {
+        let state = seed * 2654435761 >>> 0;
+        const random = n=>{
+            state = Math.imul(state ^ state >>> 15, 2246822519) + 0x9e3779b9 >>> 0;
+            return (state >>> 8) % n;
+        };
+        const { play, target, fake } = sink(undefined, true);
+        const draws = readingDraws(fake);
+        const SIZE = 2048;
+        /** The program's buffers: a byte, or null for one it never gave. */
+        const held = new Map([[1, Array(SIZE).fill(null)], [2, Array(SIZE).fill(null)],
+            [3, Array(256).fill(0)]]);
+        const targetOf = id=>(id === 3 ? GL.ELEMENT_ARRAY_BUFFER : GL.ARRAY_BUFFER);
+        const give = (id, at, size, value)=>{
+            const bytes = Uint8Array.from({ length: size + 3 & ~3 }, (_, k)=>value(k));
+            held.get(id).splice(at, size, ...bytes.subarray(0, size));
+            return record('glBufferSubData', targetOf(id), at, size, 0x1000,
+                ...new Uint32Array(bytes.buffer));
+        };
+        const sized = id=>{
+            held.get(id).fill(null);
+            return record('glBufferData', targetOf(id), SIZE, 0, GL.STREAM_DRAW);
+        };
+        play(0, record('glBindBuffer', GL.ELEMENT_ARRAY_BUFFER, 3),
+            record('glBufferData', GL.ELEMENT_ARRAY_BUFFER, 256, 0, GL.STREAM_DRAW),
+            give(3, 0, 256, k=>(k & 1 ? 0 : (k >> 1) % 23)),
+            ...[1, 2].flatMap(id=>[record('glBindBuffer', GL.ARRAY_BUFFER, id), sized(id)]),
+            record('glEnableClientState', GL.VERTEX_ARRAY));
+        let cursor = 0;
+        let writes = 0;
+        for (let step = 0; step < 90; step++)
+        {
+            const id = 1 + random(2);
+            const calls = [record('glBindBuffer', GL.ARRAY_BUFFER, id)];
+            const kind = random(20);
+            if (kind < 1)
+            {
+                calls.push(sized(id));
+            }
+            else if (kind < 3)
+            {
+                calls.push(give(3, 2 * random(100), 2 * (1 + random(20)),
+                    k=>(k & 1 ? 0 : random(23))));
+                writes++;
+            }
+            else if (kind < 10)
+            {
+                // Most at rising places, as a vertex cache of a frame has them; some anywhere.
+                const size = 1 + random(160);
+                const at = random(4) ? cursor : random(SIZE - size);
+                cursor = at + size > SIZE - 200 ? 0 : at + size + random(9);
+                calls.push(give(id, at, size, ()=>random(256)));
+                writes++;
+            }
+            else if (kind < 11)
+            {
+                calls.push(record(1005));
+            }
+            else
+            {
+                const stride = [12, 16, 20][random(3)];
+                const offset = 4 * random(60);
+                const how = random(3);
+                const count = 3 * (1 + random(4));
+                const first = random(how ? 40 : 20);
+                const ring = Array.from({ length: count }, ()=>random(40));
+                const list = how === 0 ? null : how === 1 ? ring
+                    : Array.from({ length: count }, (_, k)=>held.get(3)[2 * (first + k)]);
+                calls.push(record('glVertexPointer', 3, GL.FLOAT, stride, offset),
+                    record('glBindBuffer', GL.ELEMENT_ARRAY_BUFFER, how === 1 ? 0 : 3),
+                    how === 0 ? record('glDrawArrays', GL.TRIANGLES, first, count)
+                        : how === 1 ? record('glDrawElements', GL.TRIANGLES, count,
+                            GL.UNSIGNED_INT, 0, ...ring)
+                            : record('glDrawElements', GL.TRIANGLES, count, GL.UNSIGNED_SHORT,
+                                2 * first),
+                    record('glBindBuffer', GL.ELEMENT_ARRAY_BUFFER, 3));
+                draws.expect({ stride, what: `seed ${seed}, step ${step}, way ${how}`,
+                    points: Array.from({ length: count }, (_, k)=>{
+                        const at = offset + stride * (list ? list[k] : first + k);
+                        return held.get(id).slice(at, at + 12);
+                    }) });
+            }
+            assert.ok(play(0, ...calls) > 0);
+        }
+        play(0, record(1005));
+        assert.equal(draws.left(), 0);
+        assert.deepEqual(fake.errors, []);
+        kept += writes - draws.counts.submits;
+        target.close();
+    }
+    assert.ok(kept > 1000, `${kept} writes sent nothing`);
+});
+
+test('a buffer filled at rising places between its draws sends the frame once', ()=>{
+    const { play, target, fake } = sink(undefined, true);
+    const to = GL.ARRAY_BUFFER;
+    play(0, record('glBindBuffer', to, 1), record('glBufferData', to, 65536, 0, GL.STREAM_DRAW),
+        record('glEnableClientState', GL.VERTEX_ARRAY));
+    /** The submits and the passes of a frame of so many writes, each drawn from. */
+    const frame = ()=>{
+        const before = ['submit', 'beginRenderPass'].map(op=>fake.count(op));
+        for (let k = 0; k < 100; k++)
+        {
+            play(0, record('glBufferSubData', to, k * 36, 36, 0x1000, ...Array(9).fill(k)),
+                record('glVertexPointer', 3, GL.FLOAT, 0, k * 36), triangle);
+        }
+        play(0, record(1005));
+        return ['submit', 'beginRenderPass'].map((op, k)=>fake.count(op) - before[k]);
+    };
+    // The first write under a draw has the buffer looked at by its bytes from then on.
+    assert.deepEqual(frame(), [2, 2]);
+    assert.deepEqual([frame(), frame()], [[1, 1], [1, 1]]);
+    assert.deepEqual(fake.errors, []);
+    target.close();
+});
+
 test('native element updates cannot overtake draws and padded bytes stay out of bounds', ()=>{
     const { play, target, fake } = sink(undefined, true);
     const to = GL.ELEMENT_ARRAY_BUFFER;

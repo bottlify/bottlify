@@ -51,6 +51,7 @@ pub struct Encoder {
     images: [Image; texture::LINE + 1],
     element: u32,
     buffer_reads: [u32; VERTICES / 32],
+    pub(super) reads: reads::Watched,
     layouts: [[u32; 2]; 512],
     vertices: [Buffer; 16],
     rect: [u32; 11],
@@ -532,7 +533,10 @@ pub unsafe extern "C" fn given(s: &mut State, what: u32, words: *const u32, n: u
     if s[buffer::PLAN] == 0 { return false; }
     let kind = match what {
         3 | 4 => {
-            if what == 4 { buffer::before_update(s, id); }
+            if what == 4 && n > 2 {
+                let [start, size] = [*words.add(1), *words.add(2)];
+                reads::before_write(s, id, start, start.saturating_add(size));
+            }
             let e = &mut *(s[buffer::PLAN] as *mut Encoder);
             return buffer::store(e, id, words, n, what == 4, s[FAR]);
         }
