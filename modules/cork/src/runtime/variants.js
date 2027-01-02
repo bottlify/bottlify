@@ -532,14 +532,16 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
     };
     // Set.forEach needs no iterator. Finish the scan before removing any records.
-    let heldAddress = 0;
     /** @type {RegionRecord[]} */
     let leaving = [];
     let heldSpan = 0;
+    /** By an address an access missed at, the regions that hold it, till one comes or goes.
+     * @type {Map<number, RegionRecord[]>} */
+    const heldBy = new Map();
+    const regionsMoved = ()=>heldBy.clear();
     /** @param {RegionRecord} record */
     const countHeld = record=>{
-        if (record.ownWindows && !takesOpen(record)
-            || !rt.facts.holds(record.facts, heldAddress))
+        if (record.ownWindows && !takesOpen(record))
         {
             return;
         }
@@ -652,9 +654,20 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             return runMissed(eip, mark);
         }
-        heldAddress = eip;
         heldSpan = Math.floor(rt.corkRetired / HELD_SPAN);
-        byPage.get(eip >>> 12)?.forEach(countHeld);
+        // A small routine is formed into a hundred regions, and the same few accesses miss.
+        let holders = heldBy.get(eip);
+        if (holders === undefined)
+        {
+            // cold: an address met for the first time since a region came or went
+            holders = [...byPage.get(eip >>> 12) ?? []].filter(record=>
+                rt.facts.holds(record.facts, eip));
+            heldBy.set(eip, holders);
+        }
+        for (let i = 0; i < holders.length; i++)
+        {
+            countHeld(holders[i]);
+        }
         if (leaving.length === 0)
         {
             return leaving;
@@ -803,7 +816,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         readsFaulted,
         precisionMissed,
         floatMissed,
-        askFlat, flatAgain, flatWanted, heldMissed, runMissed, heldWindow, seamStops, spansSeam,
+        askFlat, flatAgain, flatWanted, heldMissed, regionsMoved, runMissed,
+        heldWindow, seamStops, spansSeam,
         ownKeys, frameFallbacks, frameMissed,
         shapeMissed,
         shapeTargets,

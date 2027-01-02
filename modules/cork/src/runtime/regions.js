@@ -168,6 +168,7 @@ export function createRegions(state){
             regions.delete(record);
             rt.facts.drop(record);
         }
+        rt.regionsMoved?.();
         for (const p of touched)
         {
             const left = byPage.get(p);
