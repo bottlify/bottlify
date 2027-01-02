@@ -41,8 +41,8 @@ const BLOCKS = 'texture-compression-bc';
 /** What the GPU can do, a bit each, as `begin` takes them. @type {readonly string[]} */
 const FEATURES = ['dual-source-blending', 'clip-distances', 'float32-blendable',
     BLOCKS, 'depth32float-stencil8', 'texture-formats-tier1',
-    'rg11b10ufloat-renderable', 'float32-filterable'];
-const UNCLIPS = 8, FLOORS = 9, KEEPS = 10;
+    'rg11b10ufloat-renderable', 'float32-filterable', 'primitive-index'];
+const UNCLIPS = 9, FLOORS = 10, KEEPS = 11;
 /** @typedef {{ left: number, top: number, front: number, right: number, bottom: number,
  *     back: number }} Box */
 /** Whether there is a box, and its words. @param {Box | null} box */

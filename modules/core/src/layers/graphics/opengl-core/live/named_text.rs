@@ -46,6 +46,7 @@ fn place(number: u32) -> Option<usize> {
         21 => framebuffer::FORMATS,
         22 => framebuffer::DRAW,
         25 => raster::BITS,
+        26 => framebuffer::BITS,
         SIZES..46 => ATTR + (number - SIZES) as usize * 8 + 3,
         FIXED_UNITS..PLACES => UNITS + (number - FIXED_UNITS) as usize,
         _ => return None,
@@ -54,6 +55,7 @@ fn place(number: u32) -> Option<usize> {
 
 /// What a word is with no program's doing: a name says it otherwise alone.
 fn usual(number: u32) -> u32 {
+    if number == 26 { return 2; }
     if !(FIXED_UNITS..PLACES).contains(&number) { return 0; }
     NEW_UNIT.get((number - FIXED_UNITS) as usize % 32).copied().unwrap_or(0)
 }
@@ -75,6 +77,8 @@ fn read(s: &State, number: u32) -> u32 {
         15..=17 => return word & s[GENERATED],
         22 => return (word != 0) as u32,
         25 => return word & raster::TWO_SIDE,
+        // Whether there is a depth to write.
+        26 => return word & 2,
         FIXED_UNITS..PLACES => {
             let (unit, at) = ((number - FIXED_UNITS) as usize / 32, (number - FIXED_UNITS) % 32);
             match at {

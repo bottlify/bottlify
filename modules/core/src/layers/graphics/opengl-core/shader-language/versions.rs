@@ -326,6 +326,19 @@ impl Language {
     }
 }
 
+/// Extensions a shader may enable that the context does not name: one is of OpenGL ES, or is not
+/// whole here.
+const UNNAMED: [&str; 3] = ["GL_EXT_gpu_shader4", "GL_EXT_texture_array", "GL_ATI_draw_buffers"];
+const OF_ES: [&str; 3] =
+    ["GL_OES_standard_derivatives", "GL_EXT_shader_texture_lod", "GL_EXT_draw_buffers"];
+
+/// Whether an extension is a macro of its name from the start (section 3.3).
+pub fn named(extension: &str, es: bool) -> bool {
+    if es { OF_ES.contains(&extension) } else {
+        !UNNAMED.contains(&extension) && !OF_ES.contains(&extension)
+    }
+}
+
 /// The extensions a shader may enable.
 pub fn extensions() -> [&'static str; EXTENSIONS.len()] {
     core::array::from_fn(|k| EXTENSIONS[k].name)

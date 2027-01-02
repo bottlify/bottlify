@@ -1902,6 +1902,20 @@
    "tests": []
   },
   {
+   "path": "tools/gates/sm5-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does every command of Shader Model 4 to 5 that computes answer the specification's number, by each modifier and saturated, and is every form of texture, memory and system value taken?",
+   "command": "npm run cdp:sm5",
+   "tests": [],
+   "parts": [
+    "tools/gates/sm5-forms.mjs",
+    "tools/gates/sm5-memory.mjs",
+    "tools/gates/sm5-texels.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/vertex-pull-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -2057,6 +2071,19 @@
    "command": "npm run cdp:formats",
    "tests": [],
    "parts": [
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
+   "path": "tools/gates/gl-values-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does GLSL compute the numbers of its specification in the renderer in Rust, where both renderers once had them wrong alike?",
+   "command": "npm run cdp:values",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-values-draw.mjs",
     "tools/gates/gl-depth-draw.mjs"
    ]
   },

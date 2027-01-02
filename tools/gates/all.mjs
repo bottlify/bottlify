@@ -50,6 +50,7 @@ export const GATES = [
     { name: 'tess', limitS: 600 }, // 133 to 174
     { name: 'gs', limitS: 600 }, // 2
     { name: 'pull', limitS: 600 }, // 5
+    { name: 'sm5', limitS: 300 }, // 75
     { name: 'triangle', args: ['--graphics-worker'], limitS: 600 }, // 3
     { name: 'glsl', limitS: 600 }, // 3
     { name: 'arb', limitS: 600 }, // 3 to 6
@@ -63,6 +64,7 @@ export const GATES = [
     { name: 'depths', limitS: 300 }, // 6
     { name: 'assembly', limitS: 300 }, // 20
     { name: 'formats', limitS: 300 }, // 12
+    { name: 'values', limitS: 120 }, // 6
     { name: 'texels', limitS: 900 }, // 84 to 86
     { name: 'words', limitS: 900 }, // 4
     { name: 'high', limitS: 900 }, // 194 to 199

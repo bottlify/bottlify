@@ -181,7 +181,7 @@ pub enum Func {
     CutStrip,
     // Written out by the module that needs them (Direct3D's: `d3d10-core/library.rs`).
     MultiplyHigh,
-    MultiplyHighSigned,
+    MultiplyHighSigned, MaskedDifference,
     CubeFaceSlope,
     SamplePosition,
     DoubleAdd,

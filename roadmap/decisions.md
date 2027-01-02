@@ -3984,6 +3984,13 @@ the most, and a program past them is refused as for want of memory, said as a lo
 either. Where the two part, in the JavaScript's mistakes, is in `directdraw-rust.md`.
 *2027-01-02.*
 
+**A392. On a GPU that filters no 32-bit floats, normalised textures of sixteen bits are kept in half
+floats.** Direct3D 10 has every card sample R16_UNORM and its like through a filter. Such a GPU samples
+its own sixteen-bit formats unfiltered alone, and 32-bit floats as well, so what was kept in either read
+as an empty texture. Halves it filters, and they hold eleven bits of the sixteen: a texture read back
+there is the nearest half's, not the program's own code. Where 32-bit floats are filtered, as on a
+desktop, each code is whole. *2027-01-02.*
+
 **A395. D3DX's spherical harmonics turned or multiplied in place are as out of place.** Windows'
 D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficients they have already
 written when the output is an input (the values Wine's d3dx9 math test holds), and the SDK says nothing

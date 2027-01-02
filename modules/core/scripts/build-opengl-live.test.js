@@ -7,7 +7,7 @@
 import { attributeForm, inventory } from './opengl-live-inventory.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createMemory as createRun } from '@bottlify/cellar';
 import { sharedGuest } from '../src/layers/graphics/remote/lending.fixture.js';
 import { playedAtOnce } from '../src/layers/graphics/remote/direct3d.js';
@@ -140,6 +140,21 @@ function context(heap = false, objects = false){
         indices: new Uint32Array(memory.buffer, indices, 16),
         state: new Uint32Array(memory.buffer, state, 8192) };
 }
+
+test('a message of the core that has a name has a number of its own', ()=>{
+    const live = new URL('../src/layers/graphics/opengl-core/live/', import.meta.url);
+    const texts = readdirSync(live).filter(name=>name.endsWith('.rs'))
+        .map(name=>readFileSync(new URL(name, live), 'utf8'));
+    const told = texts.flatMap(text=>[...text.matchAll(/\bemit\(\s*(\w+),/g)].map(one=>one[1]));
+    const numbers = new Set(told.filter(one=>/^\d+$/.test(one)));
+    assert.ok(numbers.size > 40, 'the messages are found');
+    const named = [...new Set(told.filter(one=>/^[A-Z]/.test(one)))].map(name=>
+        [name, texts.join('').match(new RegExp(`const ${name}: u32 = (\\d+);`))?.[1]]);
+    assert.ok(named.length > 0);
+    // One number of two meanings went to whichever side listens: a program's name was asked about
+    // as a list of indices.
+    assert.deepEqual(named.filter(([, number])=>number === undefined || numbers.has(number)), []);
+});
 
 test('two draws share one list, shader layout, bindings and equal uniforms', ()=>{
     const c = context();
