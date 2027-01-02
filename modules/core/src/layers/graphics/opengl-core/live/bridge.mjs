@@ -316,6 +316,9 @@ export function createRustRoot(given, module, createDevice, local){
              * @param {number} mode
              */
             emit(op, address, length, mode){
+                // The core's own lists lie in memory it grew within the call too.
+                packets.byteLength < memory.buffer.byteLength
+                    && (packets = new Uint32Array(memory.buffer));
                 if (op === 92)
                 {
                     // Snapshot the packed result before Rust releases its scratch space.
@@ -337,8 +340,6 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     if (twin ? given.occlusionCounted : !local)
                     {
-                        (address >>> 0) < packets.byteLength
-                            || (packets = new Uint32Array(memory.buffer));
                         counts.push([packets[address >>> 2], (length >>> 0) + (mode >>> 0)*2**32]);
                         given.occlusionCounted?.();
                     }
