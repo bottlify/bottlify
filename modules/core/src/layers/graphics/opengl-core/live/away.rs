@@ -49,7 +49,7 @@ impl Encoder {
     }
     /// The thread that draws, or its device, writes it from here on.
     pub(super) unsafe fn leave(&mut self, id: usize) {
-        if self.models && id != 0 && id < VERTICES && self.stores[id].usage > RESERVED {
+        if self.models && id != 0 && id < OWN && self.stores[id].usage > RESERVED {
             if self.stores[id].map == 0 { release_store(self, id); }
             self.stores[id].flags |= AWAY;
             self.stores[id].ready = 1;
@@ -66,7 +66,7 @@ pub unsafe extern "C" fn stores_asked(s: &mut State, what: u32, first: u32, bits
     let mut names = [0; 32];
     let mut count = 0;
     let mut ask = |name: u32| {
-        let Some(o) = e.stores.get(name as usize).filter(|o| name != 0 && o.usage > RESERVED)
+        let Some(o) = Some(&e.stores[name as usize]).filter(|o| name != 0 && o.usage > RESERVED)
             else { return; };
         if (o.away() || o.flags & DEVICE_NEWER != 0) && !names[..count].contains(&name) {
             names[count] = name;
@@ -87,8 +87,8 @@ pub unsafe extern "C" fn stores_asked(s: &mut State, what: u32, first: u32, bits
         what if what < ELEMENT_OF_ARRAYS => {
             let name = if what & NAMED != 0 { first } else { binding(first).map_or(0, |at| s[at]) };
             let fresh = what & MAPS != 0 && (what & RANGE != 0 && bits & mapped::DISCARD != 0
-                || e.stores.get(name as usize)
-                    .is_some_and(|o| o.blank() && o.flags & DEVICE_NEWER == 0));
+                || [&e.stores[name as usize]]
+                    .iter().any(|o| o.blank() && o.flags & DEVICE_NEWER == 0));
             if !fresh { ask(name); }
         }
         // A draw: which rows of the program's memory its indices reach is found here.
@@ -107,7 +107,7 @@ pub unsafe extern "C" fn stores_asked(s: &mut State, what: u32, first: u32, bits
 #[no_mangle]
 pub unsafe extern "C" fn store_version(s: &mut State, id: usize) -> u32 {
     match (s[PLAN] as *mut Encoder).as_mut() {
-        Some(e) if id < VERTICES => e.version(id),
+        Some(e) if id < OWN => e.version(id),
         _ => 0,
     }
 }
@@ -117,7 +117,7 @@ pub unsafe extern "C" fn store_version(s: &mut State, id: usize) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn take_store(s: &mut State, id: usize, bytes: u32, version: u32) -> u32 {
     let Some(e) = (s[PLAN] as *mut Encoder).as_mut() else { return 0; };
-    if id == 0 || id >= VERTICES || e.stores[id].usage <= RESERVED || e.logical[id] != bytes
+    if id == 0 || id >= OWN || e.stores[id].usage <= RESERVED || e.logical[id] != bytes
         || bytes == 0 || e.version(id) != version
     {
         return 0;

@@ -275,16 +275,16 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         packed.set(new Uint8Array(core.memory.buffer, ptr, bytes), dest);
     }
-    const staged = new Uint32Array(4097), renamed = new Uint32Array(4097);
-    /** The submit whose kept draws read each buffer last. */
-    const consumed = new Uint32Array(4097);
+    const wordEach = ()=>new Uint32Array(core.buffer_slots() + 1);
+    // By buffer, the last is the submit whose kept draws read it last.
+    const staged = wordEach(), renamed = wordEach(), consumed = wordEach();
     let used = 0, baseOffset = 0, serial = 1;
     /** Where Rust reads which submit is being gathered. */
     const submitWord = core.submit_number() / 4;
     state[submitWord] = serial;
     /** @type {any} */
     const stats = { passes: 0, programmable: 0, draws: 0, uploads: 0, bytes: 0, submits: 0,
-        shaderRequests: 0, shaderCreates: 0, shaderHits: 0, liveShaders: 0,
+        shaderCreates: 0, shaderHits: 0, liveShaders: 0,
         pipelineCreates: 0, pipelineHits: 0, liveImages: 0, textureWrites: 0,
         mipsGenerated: 0, mipPasses: 0,
         stretchCopies: 0, stretchDraws: 0, textureGroups: 0, textureGroupHits: 0,
@@ -352,7 +352,7 @@ export function createProbeSync(device, compiledModule, width, height,
         refreshViews();
     }
     /** Each storage's, for the buffer it has once something is written or drawn from. */
-    const sizes = new Uint32Array(4097), usages = new Uint32Array(4097);
+    const sizes = wordEach(), usages = wordEach();
     /** Whether a storage had one before: written whole again, it takes what another left. */
     const idled = new Uint8Array(4097);
     /** @param {number} slot */
@@ -697,7 +697,7 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     /** What of a draw's state its pipeline is kept by, by Rust (`Bindings::pipeline`): a number
      * held in a variable was an object of V8's at every draw, past 2^30 or a fraction. */
-    const KEPT = Object.freeze({ STENCIL: 2, CCW: 5, SLOPE: 6, BIAS: 7, WORDS: 13 });
+    const KEPT = Object.freeze({ STENCIL: 2, CCW: 5, SLOPE: 6, BIAS: 7, CLAMP: 13, WORDS: 14 });
     /** @param {Int32Array} kept  another draw's @param {number} from  where this one's are */
     const keptAre = (kept, from)=>{
         let k = 0;
@@ -716,6 +716,10 @@ export function createProbeSync(device, compiledModule, width, height,
         // What the depth surface has no use for makes no pipeline.
         hasStencil(targets.z) || words.fill(0, from + KEPT.STENCIL, from + KEPT.CCW + 1);
         targets.z || words.fill(0, from + KEPT.BIAS, from + KEPT.BIAS + 1);
+        // Asked at each draw: whether the device can is known a while after it is first asked.
+        words[from + KEPT.CLAMP] = Number(words[from + KEPT.BIAS] !== 0
+            && words[from + KEPT.SLOPE] === 0
+            && supportsDepthClamp(device, targets.z.gpu.format, words[from + KEPT.BIAS]));
         const signature = variantInfo?.signature ?? (!vs && (state[at + 109] & 0xffff4fbe));
         const extra = variantInfo?.streams;
         // A small number at any key: the two bits left out are compared with the rest.
@@ -756,12 +760,12 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {any} prior
      */
     function buildPipeline(kept, vs, ps, variantInfo, sampled, targets, at, cache, prior){
-        const [key, stride, stencil, stencilReadMask, stencilWriteMask, ccw, , , separate, masks,
-            operation, alphaTest] = kept;
-        const [slope, bias] = new Float32Array(kept.buffer, KEPT.SLOPE * 4);
+        const [key, stride, stencil, stencilReadMask, stencilWriteMask, ccw, , bias, separate,
+            masks, operation, alphaTest, , clamp] = kept;
+        const [slope] = new Float32Array(kept.buffer, KEPT.SLOPE * 4);
         // Or a device of Direct3D 7 has colour keys.
-        const tested = Boolean(options.readDepth || alphaTest), clamp = bias !== 0 && slope === 0
-            && supportsDepthClamp(device, targets.z.gpu.format, bias);
+        const tested = Boolean(options.readDepth || alphaTest);
+        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
         const screen = (key & 16) !== 0;
         const plain = (key & 0x1000000) !== 0;
         const factors = blendPart(key >> 16, operation);
@@ -831,11 +835,6 @@ export function createProbeSync(device, compiledModule, width, height,
         const level = many ? 2 : Number((key & 0x40000000) !== 0);
         const entry = which || (ps ? 'ps_main' : !vs ? 'shade'
             : variantInfo?.fog ? 'diffuseFog' : 'diffuse');
-        // In the pipeline, never by the shader: one that writes depth has the GPU test it late. A
-        // bias of less than a step of the format is one step, not none.
-        const all = targets.z?.gpu.format === 'depth16unorm' ? 65536 : 16777216;
-        const steps = clamp ? clampSteps : Math.max(1, Math.round(Math.abs(bias) * all));
-        const counted = bias && Math.sign(bias) * steps;
         const began = performance.now();
         const pixels = nativeShader(ps ?? fixedText(entry, level, many ? state[at + 110] : 0,
             state[at + 112]), flat, clip, tested);
@@ -857,8 +856,8 @@ export function createProbeSync(device, compiledModule, width, height,
             depthStencil: targets.z ? { format: targets.z.gpu.format,
                 depthWriteEnabled: Boolean(key & 2048),
                 depthCompare: compare[key >> 7 & 15], depthBiasSlopeScale: slope,
-                depthBias: counted,
-                depthBiasClamp: clamp ? Math.max(-1, Math.min(1, bias)) : 0,
+                depthBias: clamp ? Math.sign(bias) * clampSteps : bias,
+                depthBiasClamp: clamp ? Math.max(-1, Math.min(1, bias / all)) : 0,
                 stencilFront: stencilFace(ccw),
                 stencilBack: stencilFace(stencil), stencilReadMask,
                 stencilWriteMask } : undefined,
@@ -1816,8 +1815,6 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     // What waited for the submit: counts to read, objects its draws read.
     function settled(){
-        // Half a megabyte each in the GPU's process, and of no use once its pipelines are made.
-        performance.now() - modulesAsked > (options.modulesMs ?? 10_000) && letModulesGo();
         queries.submitted();
         images.submitted();
         renames.submitted();
@@ -1894,16 +1891,22 @@ export function createProbeSync(device, compiledModule, width, height,
     // needs a module, so unused variants never reach the browser compiler.
     const modules = new Map();
     const native = new Map();
+    // Those no shader is of now, the first to go first: a program that makes its shaders again, as
+    // it goes from level to level, finds the pipelines of each.
+    const retired = new Set();
     const capacityLimit = 64;
-    /** When a pipeline last asked for one. */
-    let modulesAsked = 0;
-    const letModulesGo = ()=>{
-        stats.moduleEvictions += native.size;
-        native.clear();
-        stats.liveShaders = 0;
+    // Every pipeline to come asks for one, in the midst of a frame: as many are kept as the
+    // owner gives room for, and past it the one asked for longest ago goes alone.
+    const moduleRoom = options.moduleBytes ?? 50 << 20;
+    let moduleBytes = 0;
+    /** What one takes in the GPU's process (Chrome 159, by modules of 1 to 10 KB of text). */
+    const costOf = (/** @type {any} */ shared)=>400_000 + 100 * shared.code.length;
+    const letModuleGo = (/** @type {any} */ shared, evicted = 0)=>{
+        moduleBytes -= native.delete(shared) ? costOf(shared) : 0;
+        stats.moduleEvictions += evicted;
+        stats.liveShaders = native.size;
     };
-    stats.moduleEvictions = 0;
-    stats.sourceCount = 0;
+    stats.moduleEvictions = stats.sourceCount = 0;
     /**
      * Rust marks just the inter-stage color fields in each source. Resolve
      * them lazily on pipeline misses, also for shaders registered before
@@ -1911,7 +1914,6 @@ export function createProbeSync(device, compiledModule, width, height,
      *
      * @param {any} code
      */
-    const flatCode = code=>code.replaceAll('/*flat*/', '@interpolate(flat) ');
     // Resolve the portable user-plane path only on clipped pipeline misses.
     // A disabled draw keeps the compact constant ABI and no extra varyings.
     let clipLibrary;
@@ -1955,47 +1957,52 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         if (flat && shared.code.includes('/*flat*/'))
         {
-            shared = shared.flat ??= { code: flatCode(shared.code) };
+            shared = shared.flat ??= { code:
+                shared.code.replaceAll('/*flat*/', '@interpolate(flat) ') };
         }
-        modulesAsked = performance.now();
         let shader = native.get(shared);
+        // Put back last: the order is the order of the asking.
+        native.delete(shared);
         if (!shader)
         {
-            native.size === (options.modules ?? 1024) && letModulesGo();
+            moduleBytes += costOf(shared);
+            for (const one of native.keys())
+            {
+                moduleBytes > moduleRoom && letModuleGo(one, 1);
+            }
             shader = device.createShaderModule({ code: shared.code });
             // Either has the GPU test depth after it.
             const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
             shader.late = ['discard', 'frag_depth'].filter(word=>said.includes(word)).join(' ');
             stats.shaderCreates++;
-            native.set(shared, shader);
-            stats.liveShaders = native.size;
         }
+        native.set(shared, shader);
+        stats.liveShaders = native.size;
         return shader;
     }
     /** @param {string} code */
     function acquire(code, outputs = 1){
         let shared = modules.get(code);
-        stats.shaderRequests++;
         stats[shared ? 'shaderHits' : 'sourceCount']++;
         shared ?? modules.set(code, shared = { refs: 0, code, outputs });
         shared.refs++;
+        retired.delete(shared);
         return shared;
     }
     /** @param {any} shared */
     function dropNative(shared){
-        native.delete(shared);
-        for (const use of ['flat', 'tested', 'clip'])
-        {
-            shared[use] && dropNative(shared[use]);
-        }
+        letModuleGo(shared);
+        ['flat', 'tested', 'clip'].forEach(use=>shared[use] && dropNative(shared[use]));
     }
     /** @param {any} shared */
     function drop(shared){
-        if (!--shared.refs)
+        --shared.refs || retired.add(shared);
+        if (retired.size > 1024)
         {
-            modules.delete(shared.code);
-            dropNative(shared);
-            stats.liveShaders = native.size;
+            const [first] = retired;
+            retired.delete(first);
+            modules.delete(first.code);
+            dropNative(first);
         }
     }
     const dropOf = (/** @type {any} */ info)=>drop(info.shared);
@@ -2555,17 +2562,10 @@ export function createProbeSync(device, compiledModule, width, height,
                 shape.pre?.variants.forEach(dropOf);
                 for (const program of vertex.modules.values())
                 {
-                    if (program.variants)
-                    {
-                        for (const [key, item] of program.variants)
-                        {
-                            if (item.shape === shape.number)
-                            {
-                                drop(item.shared);
-                                program.variants.delete(key);
-                            }
-                        }
-                    }
+                    program.variants?.forEach((/** @type {any} */ item, /** @type {any} */ key)=>{
+                        item.shape === shape.number && program.variants.delete(key)
+                            && drop(item.shared);
+                    });
                 }
             }
         },

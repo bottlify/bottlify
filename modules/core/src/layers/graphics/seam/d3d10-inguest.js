@@ -135,7 +135,7 @@ const MOST_RESOURCES = 128;
 /**
  * The most bytes a buffer's update copies into the ring: constant buffers,
  * which programs update whole every draw, are a few hundred bytes; a larger
- * update is rarer and would crowd the ring's 64 KiB.
+ * update is rarer and would crowd the ring.
  */
 const MOST_UPDATE = 4096;
 

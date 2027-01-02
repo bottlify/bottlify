@@ -5,57 +5,54 @@
  */
 
 /**
- * The open files the guest reads by itself (`file-guest.js`): a few rows in its memory, each a
- * window of a file and an open's file pointer. An open has one from a read of the host's until
- * the host does anything else with it, which takes the row, and the pointer, first (`taken`); of
- * a read by itself it has the pointer alone, so that the guest seeks by itself.
+ * The files the guest reads by itself (`file-guest.js`): a few rows in its memory, each an open's
+ * file pointer and what is known of its file, and a table of pieces of 64 KB, which every open of a
+ * file shares and which stay once it is closed. An open has a row from its first moment until the
+ * host does anything else with it, which takes the row, and the pointer, first (`taken`).
  */
 /*
- * A file being written, by whatever handle, has its windows emptied (`watchWriters`); one that a
- * view of the program's writes with no call has none. What another process changes, or this one
- * by another name, the file's change word tells, the host and the guest alike.
+ * A file being written, by whatever handle, loses its pieces (`watchWriters`); one that a view of
+ * the program's writes with no call has none. What another process changes, or this one by another
+ * name, the file's change word tells, the host and the guest alike. A file is known by its name,
+ * and once names have changed by what the volume says of it: another by that name is another.
  */
 
 import {
-    BASE_HIGH, BASE_LOW, CHANGE_AT, CHANGE_WAS, GENERATION, HOST, LENGTH, PLACE, READERS,
-    SIZE_HIGH, SIZE_LOW, WINDOW,
+    BASE, CHANGE_AT, CHANGE_WAS, FILE, GENERATION, HOST, LENGTH, LIES, NUMBER, OWNER, PIECES,
+    PIECE_BYTES, PIECE_LENGTH, PLACE, READ_AT, SETS, SIZE_HIGH, SIZE_LOW, placesOf,
 } from './file-guest.js';
 import { CHANGE_KINDS } from '../../../system/change-kinds.js';
 import { guestTarget } from './vfs.js';
 
 export const ROWS = 32;
 const ROW_BYTES = 48;
-/** What a large window has, for reads that follow one another: of every row one, 2 MiB. A window's
- * memory is another open's once its own reads elsewhere. */
-export const LARGE_BYTES = 65536;
-/** A read of more than this has a large window at once, as a small one would hold three of it. */
-const LARGE_FROM = 4096;
-/** And one of more than this none: its bytes would be copied twice for it alone. */
-const LONGEST = LARGE_BYTES / 2;
-/** How many windows a row leaves to readers that have not ended: a thread that ends in its call
- * never does. One is kept by its address, its lowest bit said for a large one. */
-const LEFT_TO_READERS = 4;
-export const WINDOW_BYTES = 16384;
-/** How many pieces of files are remembered for the count of reads that come back (`again`). */
-const PIECES_KEPT = 32;
+/** How many pieces there are, two to a place: 4 MiB of the program's memory at the most, each asked
+ * for when first filled. */
+const TABLE = SETS * 2;
+/** A read of more than this is the volume's whole: its bytes would be copied twice for it alone. */
+const LONGEST = PIECE_LENGTH / 2;
+/** How many of the last reads by themselves are remembered: a piece they come back to is filled. */
+const PLACES_KEPT = 32;
+/** How many files' numbers are kept. */
+const FILES_KEPT = 1024;
 /** FILE_NO_INTERMEDIATE_BUFFERING, of a handle's mode. */
 const UNBUFFERED = 0x8;
 
 /** @typedef {{ key?: string, path?: string }} Node  the volume's record of an open file */
-/** @typedef {{ node: Node, position: number, write?: boolean, overlapped?: boolean,
+/** @typedef {{ node: Node, position: number, read?: boolean, write?: boolean,
+ *     overlapped?: boolean,
  *     mode?: number, terms?: { shareWrite?: boolean }, sharesPointer?: boolean,
- *     window?: { leave: (file: any) => void } | null, reader?: number, isShared?: boolean }} File
- *     `reader`: the thread that first read it; `isShared`: another has too */
-/** @typedef {{ at: number, window: number, room: number, left: number[], file: File | null,
- *     key: string, base: number,
- *     length: number, given: boolean, allowed: boolean, follows: boolean, used: number,
- *     near: number, size: number, kind: number,
- *     named: number, was: number, words: number[] }} Row  `room`: what its window has, 0 for none.
- *     `allowed`: the last read found that the guest may have it. `follows`: a window was filled
- *     near the last. `near`: where it was last read. `size`:
- *     the file's, as it was given. `kind`: its change word, as the names stood at `named`; `was`:
- *     what that said. `words`: where the words of handles are that were had to name it. `left`: the
- *     windows a call in the guest may be copying out of yet */
+ *     window?: { leave: (file: any) => void } | null }} File */
+/** @typedef {{ number: number, kind: number, names: number, version: string, size: number,
+ *     was: number }} Known  a file: the number its pieces go by; its change word, and what it is
+ *     (`versionOf`), as the names stood at `names`; its size as it was last given, and what its
+ *     word said then */
+/** @typedef {{ at: number, file: File | null, key: string, base: number,
+ *     given: boolean, allowed: boolean, used: number, near: number, words: number[] }} Row
+ *     `allowed`: the last read found that the guest may have it. `near`: where it was last read.
+ *     `words`: where the words of handles are that were had to name it */
+/** @typedef {{ at: number, lies: number, filled: number }} Piece  `lies`: its memory, 0 for none
+ *     yet; `filled`: which filling was the last */
 
 const nothing = ()=>{};
 /** Where bytes go that nobody wants. */
@@ -71,81 +68,77 @@ const keyOf = node=>node.key ?? node.path ?? '';
  *         number | Promise<number>,
  *     sizeOf?: (node: any) => number | undefined,
  *     hasWritableView?: (node: any) => boolean,
- *     changeKind?: (node: any) => number }} Files
+ *     changeKind?: (node: any) => number,
+ *     versionOf?: (node: any) => string }} Files
  */
 /** The volume's change words in this process's memory, and where its guest finds them.
  * @typedef {{ words: Int32Array, at: number }} Changes */
 /**
  * `allocate`: 0 where there is no room. `giveWord`: has a handle's word name a row, and says where
- * that word is, null for a handle past the table. `changes`:
- * asked once, null where the process has no such words: a window is then a process's that is
- * `alone`, no other of the run there to write a file.
+ * that word is, null for a handle past the table. `isRead`: whether a thread that has not ended
+ * says it copies out of a piece, by the piece's address in the table. `changes`: asked once, null
+ * where the process has no such words: a file's pieces are then a process's that is `alone`, no
+ * other of the run there to write it, and go with the file's last open.
  */
 /** @typedef {{ guest: import('../common/guest.js').Guest, files: () => Files, alone: () => boolean,
  *     changes?: () => Changes | null,
  *     compareExchange: (address: number, expected: number, value: number) => number,
- *     allocate: (bytes: number) => number, reader?: () => number,
+ *     allocate: (bytes: number) => number,
+ *     isRead: (piece: number) => boolean,
  *     giveWord: (handle: number, address: number) => number | null,
  *     copy: (to: number, from: number, length: number) => void }} RowsHost
  */
 /** @param {RowsHost} host */
 export function createFileRows({ guest, compareExchange, allocate, files, copy, giveWord, alone,
-    changes: lend = ()=>null, reader = ()=>0 })
+    isRead, changes: lend = ()=>null })
 {
     /** @type {Row[] | null} */
     let rows = null;
+    /** @type {Piece[]} */
+    let pieces = [];
+    /** Where their table is. */
+    let table = 0;
     let uses = 0;
+    let fillings = 0;
     /** @type {Changes | null | undefined} */
     let changes;
-    /** Reads that had no window, by why. `large`: of more than one holds; `far`: one by itself;
-     * `waits`: its bytes were not here; `beside`: another process of the run is there; `viewed`: a
-     * view of the program's writes the file. Of the far: `first`, an open's first; `short`, of 4 KB
-     * and less; `again`, in a piece of the file that one of the last ones was in, by any open. */
+    /** @type {Map<string, Known>} */
+    const known = new Map();
+    let numbers = 0;
+    /** Reads that no piece answered, by why. `large`: of more than is worth one; `far`: by itself,
+     * in a piece none of the last was in; `waits`: its bytes were not here, or threads were copying
+     * out of both its places; `beside`: another process of the run is there; `viewed`: a view of
+     * the program's writes the file. Of the far `first` were an open's first. `held`: what the
+     * host answered from pieces. */
     const counts = { given: 0, filled: 0, taken: 0, emptied: 0, large: 0, far: 0, waits: 0,
-        beside: 0, viewed: 0, first: 0, short: 0, again: 0 };
-    /** The pieces of 64 KB the last reads by themselves were in, whatever open read them. */
-    const pieces = { keys: /** @type {string[]} */ (new Array(PIECES_KEPT).fill('')),
-        at: new Float64Array(PIECES_KEPT), next: 0 };
-    /** What a read by itself was. @param {Row} row @param {number} at @param {number} count
-     * @param {boolean} isFirst  of its open */
-    const countFar = (row, at, count, isFirst)=>{
-        counts.far++;
-        counts.first += isFirst ? 1 : 0;
-        counts.short += count <= LARGE_FROM ? 1 : 0;
-        const piece = Math.floor(at / LARGE_BYTES);
-        for (let k = 0; k < PIECES_KEPT; k++)
-        {
-            if (pieces.at[k] === piece && pieces.keys[k] === row.key)
-            {
-                counts.again++;
-                return;
-            }
-        }
-        pieces.keys[pieces.next] = row.key;
-        pieces.at[pieces.next] = piece;
-        pieces.next = (pieces.next + 1) % PIECES_KEPT;
-    };
+        beside: 0, viewed: 0, first: 0, held: 0 };
+    /** The pieces the last reads by themselves were in, by their files' numbers. */
+    const places = { files: new Float64Array(PLACES_KEPT), at: new Float64Array(PLACES_KEPT),
+        next: 0 };
     let target = guestTarget(guest);
     /** Whether the rows are given at all: for a diagnosis, and the gate's other arm. */
     let on = true;
 
     /** cold: once. @returns {Row[]} */
     const place = ()=>{
-        const at = allocate(ROWS * ROW_BYTES + 8);
+        const at = allocate(ROWS * ROW_BYTES + TABLE * PIECE_BYTES + 8);
         if (at === 0)
         {
             return []; // cold: once
         }
         // The pair is exchanged at an address of whole eights.
         const first = Math.ceil(at / 8) * 8;
+        guest.fill(first, 0, ROWS * ROW_BYTES + TABLE * PIECE_BYTES);
+        table = first + ROWS * ROW_BYTES;
+        pieces = Array.from({ length: TABLE }, (_, k)=>( // cold: once
+            { at: table + k * PIECE_BYTES, lies: 0, filled: 0 })); // cold: once a piece
         return Array.from({ length: ROWS }, (_, k)=>{ // cold: once
             const row = first + k * ROW_BYTES;
-            guest.fill(row, 0, ROW_BYTES);
             guest.set32(row + GENERATION, HOST);
+            guest.set32(row + PIECES, table);
             // cold: once a row
-            return { at: row, window: 0, room: 0, left: [], file: null, key: '', base: 0,
-                length: 0, given: false, allowed: false, follows: false, used: 0, near: 0,
-                size: 0, kind: -1, named: 0, was: 0, words: [] };
+            return { at: row, file: null, key: '', base: 0, given: false,
+                allowed: false, used: 0, near: 0, words: [] };
         });
     };
     /** The host's from now on, its open's pointer as the guest left it. @param {Row} row */
@@ -161,9 +154,7 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         compareExchange(row.at + GENERATION, generation, (generation | HOST) >>> 0);
         if (row.file !== null)
         {
-            // A seek before the window wraps, as the guest seeks in a file below 4 GiB alone.
-            const at = row.base + guest.u32(row.at + PLACE);
-            row.file.position = row.base < 2 ** 32 && row.size < 2 ** 32 ? at % 2 ** 32 : at;
+            row.file.position = row.base * PIECE_LENGTH + guest.u32(row.at + PLACE);
         }
     };
     /** @param {Row} row */
@@ -180,15 +171,8 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         }
         row.words.length = 0;
         row.file = null;
-        row.length = 0;
         row.key = '';
         row.allowed = false;
-        row.follows = false;
-        if (!readBy(row) && row.room > 0)
-        {
-            spareOf(row.room).push(row.window);
-            row.room = 0;
-        }
     };
     /** @param {File} file */
     const rowOf = file=>{
@@ -213,6 +197,28 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         }
         return found;
     };
+    /** An open's row, the longest unused given to one that had none; null where there are none.
+     * @param {File} file */
+    const rowFor = file=>{
+        rows ??= place();
+        if (rows.length === 0)
+        {
+            return null;
+        }
+        let row = rowOf(file);
+        if (row === null)
+        {
+            row = oldest();
+            leave(row);
+            row.file = file;
+            row.key = keyOf(file.node);
+            row.near = -Infinity;
+            file.window = api;
+        }
+        row.used = ++uses;
+        row.allowed = true;
+        return row;
+    };
     /** Whether an open may have a row, the reads that may not for another's sake counted.
      * @param {File} file */
     const mayRead = file=>{
@@ -220,6 +226,10 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             || file.terms === undefined)
         {
             return false;
+        }
+        if (changes === undefined)
+        {
+            changes = lend();
         }
         // Its pointer moves with no word to this process.
         const isAlone = file.sharesPointer !== true && (changes !== null || alone());
@@ -229,106 +239,151 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         return isAlone && !isViewed;
     };
 
-    /** Whether what a row has of its file is so yet. @param {Row} row */
-    const stands = row=>!changes || Atomics.load(changes.words, row.kind) === row.was;
-    /** What a row's change word says now, for bytes about to be read. @param {Row} row
-     * @param {Node} node */
-    const lookAt = (row, node)=>{
-        if (!changes)
+    /** What a file's change word says now. @param {Known} file */
+    const saidOf = file=>(changes ? Atomics.load(changes.words, file.kind) : 0);
+    /** The file a row's open is of, as the names stand now. @param {Row} row @param {Node} node */
+    const look = (row, node)=>{
+        const names = changes ? Atomics.load(changes.words, CHANGE_KINDS) : 0;
+        let file = known.get(row.key);
+        if (file === undefined || file.names !== names)
         {
-            guest.set32(row.at + CHANGE_AT, row.at + CHANGE_WAS);
-            return;
+            const volume = files();
+            // Before what is asked of it: a name changed meanwhile is looked at again.
+            const kind = volume.changeKind?.(node) ?? 0;
+            const version = changes ? volume.versionOf?.(node) ?? '' : '';
+            if (file === undefined || file.version !== version || file.kind !== kind)
+            {
+                if (known.size >= FILES_KEPT)
+                {
+                    known.clear(); // cold: once in so many files
+                }
+                // cold: once a file
+                file = { number: ++numbers, kind, names, version, size: -1, was: 0 };
+                known.set(row.key, file);
+            }
+            file.names = names;
         }
-        const { words, at } = changes;
-        const names = Atomics.load(words, CHANGE_KINDS);
-        if (row.kind < 0 || row.named !== names)
-        {
-            // By another name it may be kept elsewhere.
-            row.named = names;
-            row.kind = files().changeKind?.(node) ?? 0;
-        }
-        row.was = Atomics.load(words, row.kind);
-        guest.set32(row.at + CHANGE_AT, at + row.kind * 4);
-        guest.set32(row.at + CHANGE_WAS, row.was);
+        return file;
     };
-
-    /** Windows no row has, small and large. */
-    const spare = /** @type {number[]} */ ([]);
-    const spareLarge = /** @type {number[]} */ ([]);
-    /** @param {number} room */
-    const spareOf = room=>(room === LARGE_BYTES ? spareLarge : spare);
-    /** The windows left to readers are any row's again: there is no reader. @param {Row} row */
-    const readBy = row=>{
-        if (guest.u32(row.at + READERS) !== 0)
+    /** @param {Known} file @param {number} number @returns {Piece | null} as it stands */
+    const pieceOf = (file, number)=>{
+        const first = placesOf(file.number, number) / PIECE_BYTES;
+        for (let k = first; k < first + 2; k++)
         {
-            return true;
+            const { at } = pieces[k];
+            if (guest.u32(at + OWNER) === file.number && guest.u32(at + NUMBER) === number
+                && guest.u32(at + READ_AT) === saidOf(file) >>> 0)
+            {
+                return pieces[k];
+            }
         }
-        while (row.left.length > 0)
-        {
-            const kept = /** @type {number} */ (row.left.pop());
-            spareOf(kept % 2 === 1 ? LARGE_BYTES : WINDOW_BYTES).push(kept - kept % 2);
-        }
-        return false;
+        return null;
     };
-    /** A window of the row's that no call in the guest is reading, large where that is wanted and
-     * there is room for one. @param {Row} row @param {number} room @returns {boolean} */
-    const windowFor = (row, room)=>{
-        const isRead = readBy(row);
-        if (!isRead && row.room >= room)
-        {
-            return true;
-        }
-        if (isRead && row.left.length === LEFT_TO_READERS)
-        {
-            return false;
-        }
-        const next = spareOf(room).pop() ?? allocate(room);
-        if (next === 0)
-        {
-            return room > WINDOW_BYTES && windowFor(row, WINDOW_BYTES);
-        }
-        if (isRead)
-        {
-            row.left.push(row.window + (row.room === LARGE_BYTES ? 1 : 0));
-        }
-        else if (row.room > 0)
-        {
-            spareOf(row.room).push(row.window);
-        }
-        row.window = next;
-        row.room = room;
-        guest.set32(row.at + WINDOW, next);
-        return true;
+    /** A piece is nobody's: no call begun in the guest from now on reads it. @param {number} at */
+    const disown = at=>{
+        const owner = guest.u32(at + OWNER);
+        owner !== 0 && compareExchange(at + OWNER, owner, 0);
     };
-
+    /** @param {number} number  a file's */
+    const disownAll = number=>{
+        for (let k = 0; k < pieces.length; k++)
+        {
+            guest.u32(pieces[k].at + OWNER) === number && disown(pieces[k].at);
+        }
+    };
+    /** No open has a row, and no file a piece. */
+    const leaveAll = ()=>{
+        for (const row of rows ?? NO_ROWS)
+        {
+            leave(row);
+        }
+        for (const { at } of pieces)
+        {
+            disown(at);
+        }
+    };
+    /** The place a piece is filled in: its own where it was, or of its two one never filled, or the
+     * one filled first; the other where a thread is copying out of that. Null where one is out of
+     * both, or there is no room.
+     * @param {Known} file @param {number} number */
+    const placeFor = (file, number)=>{
+        const first = placesOf(file.number, number) / PIECE_BYTES;
+        const [one, two] = [pieces[first], pieces[first + 1]];
+        const isIts = (/** @type {Piece} */ { at })=>guest.u32(at + OWNER) === file.number
+            && guest.u32(at + NUMBER) === number;
+        let piece = isIts(one) || (!isIts(two) && one.filled < two.filled) ? one : two;
+        disown(piece.at);
+        // Looked at after that: a thread that says so later finds it nobody's.
+        if (isRead(piece.at))
+        {
+            piece = piece === one ? two : one;
+            disown(piece.at);
+            if (isRead(piece.at))
+            {
+                return null;
+            }
+        }
+        piece.lies ||= allocate(PIECE_LENGTH);
+        return piece.lies === 0 ? null : piece;
+    };
     /**
-     * The window from `at` on, as much of it as is here: a read that would wait is not waited for.
+     * A piece filled, where all of it is here: a read that would wait is not waited for.
      *
-     * @param {Row} row @param {File} file @param {number} at @param {number} room
+     * @param {Known} file @param {Node} node @param {number} number
      */
-    const fill = (row, file, at, room)=>{
-        row.length = 0;
-        if (!windowFor(row, room))
+    const fill = (file, node, number)=>{
+        const piece = placeFor(file, number);
+        if (piece === null)
         {
-            return false;
+            return null;
         }
         // Before the bytes: a change made since is told by it.
-        lookAt(row, file.node);
-        target.aim(row.window);
-        const read = files().readInto(file.node, at, row.room, target.put);
+        const said = saidOf(file);
+        target.aim(piece.lies);
+        const read = files().readInto(node, number * PIECE_LENGTH, PIECE_LENGTH, target.put);
         if (typeof read !== 'number')
         {
-            // What comes later is the cache's, and nobody's here: a window by then is another
-            // place's of a file, or another file's.
+            // What comes later is the cache's, and nobody's here: the piece by then is another's.
             target.aim(NOWHERE);
             target = guestTarget(guest);
             read.catch(nothing);
-            return false;
+            return null;
         }
         counts.filled++;
-        row.base = at;
-        row.length = read;
-        return read > 0;
+        piece.filled = ++fillings;
+        guest.set32(piece.at + NUMBER, number);
+        guest.set32(piece.at + LENGTH, read);
+        guest.set32(piece.at + LIES, piece.lies);
+        guest.set32(piece.at + READ_AT, said >>> 0);
+        // Last, by a locked exchange: whoever finds it the file's finds the rest as it is now.
+        compareExchange(piece.at + OWNER, 0, file.number);
+        return piece;
+    };
+    /** Whether one of the last reads by themselves was there; it is from now on.
+     * @param {number} file @param {number} number */
+    const cameBack = (file, number)=>{
+        for (let k = 0; k < PLACES_KEPT; k++)
+        {
+            if (places.files[k] === file && places.at[k] === number)
+            {
+                return true;
+            }
+        }
+        places.files[places.next] = file;
+        places.at[places.next] = number;
+        places.next = (places.next + 1) % PLACES_KEPT;
+        return false;
+    };
+    /**
+     * Bytes of a piece to the program.
+     *
+     * @param {Piece} piece @param {number} from @param {number} to @param {number} count
+     * @returns {number} how many it had of them
+     */
+    const given = (piece, from, to, count)=>{
+        const read = Math.max(0, Math.min(count, guest.u32(piece.at + LENGTH) - from));
+        read > 0 && copy(to, piece.lies + from, read);
+        return read;
     };
 
     const api = {
@@ -337,119 +392,110 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             const row = rowOf(file);
             row !== null && take(row);
         },
+        /** A file has been opened to be read: its pointer is the guest's from there.
+         * @param {number} handle @param {File} file */
+        opened(handle, file){
+            if (file.read && !file.write && mayRead(file) && rowFor(file) !== null)
+            {
+                this.give(handle, file);
+            }
+        },
         /**
-         * A ReadFile of the host's by way of a window, which the guest's next ones may be from.
+         * A ReadFile of the host's by way of a piece or two, which the guest's next may be from.
          *
          * @param {File} file @param {number} at @param {number} count @param {number} to
          * @returns {number} how many bytes went to the buffer, or -1: read as if there were none
          */
         read(file, at, count, to){
-            let row = rowOf(file);
-            if (row !== null)
+            const had = rowOf(file);
+            if (had !== null)
             {
-                row.allowed = false;
+                had.allowed = false;
             }
-            const by = reader();
-            file.reader ??= by;
-            file.isShared ||= file.reader !== by;
-            if (count === 0)
+            if (count === 0 || !mayRead(file))
             {
                 return -1;
             }
-            if (changes === undefined)
-            {
-                changes = lend();
-            }
-            if (!mayRead(file))
-            {
-                return -1;
-            }
-            rows ??= place();
-            if (rows.length === 0)
-            {
-                return -1;
-            }
+            const row = rowFor(file);
             if (row === null)
             {
-                row = oldest();
-                leave(row);
-                row.file = file;
-                row.key = keyOf(file.node);
-                row.near = -Infinity;
-                row.kind = -1;
-                file.window = api;
-            }
-            row.used = ++uses;
-            row.allowed = true;
-            const held = row.length > 0 && stands(row) && at >= row.base
-                && at + count <= row.base + row.length;
-            const isFirst = row.near === -Infinity;
-            const isNear = Math.abs(at - row.near) <= LARGE_BYTES;
-            row.near = at;
-            if (!held && (count > LONGEST || !isNear))
-            {
-                // A read by itself: a window for it alone would cost more than it.
-                count > LONGEST ? counts.large++ : countFar(row, at, count, isFirst);
-                row.length = 0;
-                row.follows = false;
                 return -1;
             }
-            if (!held)
+            const its = look(row, file.node);
+            const isFirst = row.near === -Infinity;
+            const isNear = Math.abs(at - row.near) <= PIECE_LENGTH;
+            row.near = at;
+            if (count > LONGEST)
             {
-                const room = row.follows || count > LARGE_FROM ? LARGE_BYTES : WINDOW_BYTES;
-                row.follows = true;
-                if (!fill(row, file, at, room))
+                counts.large++;
+                return -1;
+            }
+            const number = Math.floor(at / PIECE_LENGTH);
+            const from = at - number * PIECE_LENGTH;
+            const here = Math.min(count, PIECE_LENGTH - from);
+            let one = pieceOf(its, number);
+            let two = here === count ? null : pieceOf(its, number + 1);
+            if (one === null || (two === null && here !== count))
+            {
+                if (!cameBack(its.number, number) && !isNear)
+                {
+                    // A read by itself: a piece for it alone would cost more than it.
+                    counts.far++;
+                    counts.first += isFirst ? 1 : 0;
+                    return -1;
+                }
+                one ??= fill(its, file.node, number);
+                two = one === null || here === count ? null
+                    : two ?? fill(its, file.node, number + 1);
+                if (one === null || (two === null && here !== count))
                 {
                     counts.waits++;
                     return -1;
                 }
             }
-            const read = Math.min(count, row.base + row.length - at);
-            copy(to, row.window + at - row.base, read);
-            return read;
+            const read = given(one, from, to, here);
+            const all = two === null || read < here ? read
+                : read + given(two, 0, to + here, count - here);
+            counts.held += all > 0 ? 1 : 0;
+            return all > 0 ? all : -1;
         },
         /**
-         * The open's next reads are the guest's, from its file pointer on, where a window has it;
-         * where none has, its seeks alone, unless threads share it.
+         * The open's next calls are the guest's, from its file pointer on: reads where a piece has
+         * them, and seeks.
          *
          * @param {number} handle @param {File} file
          */
         give(handle, file){
             const row = rowOf(file);
-            const { position } = file;
             if (row === null || !row.allowed)
             {
                 return;
             }
-            if (row.length === 0 || position < row.base || position > row.base + row.length)
-            {
-                // Between a seek that waits for nothing and a read that does, another thread's
-                // seek fits nearly always, and on Windows hardly ever.
-                if (file.isShared)
-                {
-                    return;
-                }
-                row.length = 0;
-                row.base = position;
-                lookAt(row, file.node);
-            }
+            const { position } = file;
+            const its = look(row, file.node);
+            const number = Math.floor(position / PIECE_LENGTH);
+            const said = saidOf(its);
             const size = files().sizeOf?.(file.node);
             if (size === undefined)
             {
                 return;
             }
+            its.size = size;
+            its.was = said;
+            row.base = size < 2 ** 32 && position < 2 ** 32 ? 0 : number;
             const { at } = row;
-            guest.set32(at + PLACE, position - row.base);
-            guest.set32(at + BASE_LOW, row.base >>> 0);
-            guest.set32(at + BASE_HIGH, Math.floor(row.base / 2 ** 32));
-            guest.set32(at + LENGTH, row.length);
+            guest.set32(at + PLACE, position - row.base * PIECE_LENGTH);
+            guest.set32(at + BASE, row.base);
+            guest.set32(at + FILE, its.number);
             guest.set32(at + SIZE_LOW, size >>> 0);
             guest.set32(at + SIZE_HIGH, Math.floor(size / 2 ** 32));
+            // With no words of the volume's, the row's own says that nothing changed.
+            guest.set32(at + CHANGE_AT, changes ? changes.at + its.kind * 4 : at + CHANGE_WAS);
+            guest.set32(at + CHANGE_WAS, said >>> 0);
             const generation = guest.u32(at + GENERATION);
             // Last, by a locked exchange: whoever reads it even reads the rest as it is now.
             compareExchange(at + GENERATION, generation, (generation + 1) >>> 0);
             row.given = true;
-            row.size = size;
             counts.given++;
             const word = giveWord(handle, at);
             if (word !== null && !row.words.includes(word))
@@ -460,30 +506,58 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
         /** The open's last handle closed. @param {File} file */
         closed(file){
             const row = rowOf(file);
-            row !== null && leave(row);
+            if (row === null)
+            {
+                return;
+            }
+            leave(row);
+            // With nobody to tell of a change, what is kept is kept beside an open alone.
+            changes || this.leftAlone(keyOf(file.node));
+        },
+        /** A file's pieces go, where no open of it has a row. @param {string} key */
+        leftAlone(key){
+            for (const one of rows ?? NO_ROWS)
+            {
+                if (one.key === key)
+                {
+                    return;
+                }
+            }
+            this.forgotten(key);
         },
         /** The open has a row no more, its pointer its own again. @param {File} file */
         leave(file){
             const row = rowOf(file);
             row !== null && leave(row);
         },
-        /** A file is about to be written, or cut: no window of it holds from here on.
+        /** No piece of a file is its own any more. @param {string} key
+         * @returns {boolean} whether an open of it was given since the last time */
+        forgotten(key){
+            const file = known.get(key);
+            if (file === undefined)
+            {
+                return false;
+            }
+            const wasGiven = file.size >= 0;
+            disownAll(file.number);
+            file.size = -1;
+            return wasGiven;
+        },
+        /** A file is about to be written, or cut: no piece of it holds from here on.
          * @param {Node} node */
         written(node){
-            if (rows === null)
-            {
-                return;
-            }
             const key = keyOf(node);
-            for (let k = 0; k < rows.length; k++)
+            const all = rows ?? NO_ROWS;
+            let did = this.forgotten(key);
+            for (let k = 0; k < all.length; k++)
             {
-                if (rows[k].file !== null && rows[k].key === key)
+                if (all[k].file !== null && all[k].key === key)
                 {
-                    take(rows[k]);
-                    rows[k].length = 0;
-                    counts.emptied++;
+                    take(all[k]);
+                    did = true;
                 }
             }
+            counts.emptied += did ? 1 : 0;
         },
         /** A view of the program's writes a file with no call from here on. @param {Node} node */
         viewed(node){
@@ -491,30 +565,23 @@ export function createFileRows({ guest, compareExchange, allocate, files, copy, 
             // And whoever else keeps bytes of it (`msvcrt/stream-rows.js`) is told.
             changes && Atomics.add(changes.words, files().changeKind?.(node) ?? 0, 1);
         },
-        /** A file's length is about to be set: to what it is, no window of it is less so.
+        /** A file's length is about to be set: to what it is, no piece of it is less so.
          * @param {Node} node @param {number} size */
         cut(node, size){
-            const key = keyOf(node);
-            const all = rows ?? NO_ROWS;
-            for (let k = 0; k < all.length; k++)
+            const file = known.get(keyOf(node));
+            if (file !== undefined && !(file.size === size && file.was === saidOf(file)))
             {
-                const row = all[k];
-                if (row.file !== null && row.key === key
-                    && !(row.size === size && stands(row)))
-                {
-                    this.written(node);
-                    return;
-                }
+                this.written(node);
             }
         },
-        /** Every row is the host's: another process may write from here on. */
+        /** Every row is the host's: another process may write from here on, or a name is another's. */
         takeAll(){
-            rows?.forEach(leave); // cold: as a process starts
+            leaveAll();
         },
         /** @param {boolean} wanted */
         turn(wanted){
             on = wanted;
-            rows?.forEach(leave); // cold: a diagnosis
+            leaveAll();
         },
         diagnostics: ()=>counts,
     };
@@ -536,7 +603,7 @@ const watched = (volume, change, rows)=>(/** @type {any[]} */ ...args)=>{
 
 /**
  * Has a volume tell the rows of every write of a file and every cut, whoever's: as it begins, and
- * again as one that waited is done, since a read beside it may have had a window filled.
+ * again as one that waited is done, since a read beside it may have had a piece filled.
  *
  * @template {{ open: Function, write: Function, truncate: Function, writeOrFetch?: Function,
  *     rename?: Function, copyWithin?: Function }} V

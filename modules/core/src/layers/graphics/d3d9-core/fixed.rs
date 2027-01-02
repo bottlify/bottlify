@@ -23,15 +23,18 @@ const LIGHT: [u32; 27] = [
     3, ONE, ONE, ONE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ONE, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
+/// Lights, and matrices, a program may name at once.
+const MOST: usize = 2048;
+
 struct File<const N: usize> {
-    ids: [u32; 512],
-    data: [[u32; N]; 512],
+    ids: [u32; MOST],
+    data: [[u32; N]; MOST],
     count: usize,
 }
 impl<const N: usize> File<N> {
     const EMPTY: Self = Self {
-        ids: [0; 512],
-        data: [[0; N]; 512],
+        ids: [0; MOST],
+        data: [[0; N]; MOST],
         count: 0,
     };
     fn index(&self, id: u32) -> Option<usize> {
@@ -66,7 +69,8 @@ impl Fixed {
         matrices: File::EMPTY,
         lights: File::EMPTY,
         planes: [[0; 4]; 6],
-        material: MATERIAL,
+        // A number here would have all of it written out in the module's file: `reset` sets it.
+        material: [0; 17],
     };
     pub fn matrix(&mut self, kind: u32, words: &[u32], compose: bool) -> Checked<&[u32; 16]> {
         let current = self.matrices.place(kind, IDENTITY.map(f32::to_bits))?;

@@ -1209,6 +1209,8 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
 
         /** Which change word of the volume's an open file has. @param {any} node */
         changeKind: node=>fs.changeKind(node),
+        /** What tells an open's file from another of its name. @param {any} node */
+        versionOf: node=>fs.versionOf(node),
 
         /** Whether the program may write a file through a view of it, with no call. */
         hasWritableView: (/** @type {any} */ node)=>viewsOf(node)?.writable(node) ?? false,

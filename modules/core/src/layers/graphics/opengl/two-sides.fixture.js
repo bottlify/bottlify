@@ -63,13 +63,14 @@ const heldIn = held=>{
  * One side: OPENGL32 over a memory of its own, `remote` with its calls played across rings.
  *
  * @param {boolean} remote
- * @param {{ tebs?: boolean }} [how]  whether threads have TEBs, and contexts so command rings
+ * @param {{ tebs?: boolean, told?: boolean }} [how]  whether threads have TEBs, and contexts so
+ *     command rings; whether the device keeps what it is told (`gpu.calls`)
  */
-export async function side(remote, { tebs = false } = {}){
+export async function side(remote, { tebs = false, told: logged = false } = {}){
     // The rings of contexts need more than the rest.
     const ramBytes = tebs ? 0x400000 : 0x80000;
     const shared = await sharedGuest({ ramBytes });
-    const gpu = createFakeDevice({ quiet: true, occlusionSamples: ()=>7 });
+    const gpu = createFakeDevice({ quiet: !logged, occlusionSamples: ()=>7 });
     Object.assign(gpu.device, { queue: gpu.queue,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const backend = createBackend({ scratches: testScratch, device: gpu.device,

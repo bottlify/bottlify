@@ -12,7 +12,8 @@ use super::*;
 pub(crate) mod buffer;
 const ARENA: u32 = 8 * 1024 * 1024;
 const INVALID: u32 = u32::MAX;
-const VERTICES: usize = 8192;
+const VERTICES: usize = named::NEAR;
+const OWN: usize = named::OWN;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Buffer {
@@ -32,9 +33,10 @@ pub struct BufferObjects {
     // Shared by WGL peers. An unrelated change may force another read,
     // but no pending readback can mark a more recent write as downloaded.
     device_revision: u32,
-    buffers: [u32; VERTICES],
-    logical: [u32; VERTICES],
-    stores: [buffer::Store; VERTICES],
+    buffers: named::Named<u32>,
+    logical: named::Named<u32>,
+    stores: named::Named<buffer::Store>,
+    free: u32, // no name below it is free
     allocated: u32,
     slack: u32,
     mapped: u32,
@@ -50,7 +52,9 @@ pub struct Encoder {
     shared: *mut BufferObjects,
     images: [Image; texture::LINE + 1],
     element: u32,
-    buffer_reads: [u32; VERTICES / 32],
+    buffer_reads: [u32; VERTICES / 32], // as the state's (`BUFFER_READS`)
+    elements: [u32; 512], // the buffers of indices whose names a draw's word has no room for
+    far_elements: usize,
     pub(super) reads: reads::Watched,
     layouts: [[u32; 2]; 512],
     vertices: [Buffer; 16],
@@ -164,7 +168,31 @@ pub unsafe extern "C" fn resident(
     first
 }
 
+/// What a draw's word says of its buffer of indices: its name, or where that is in the list.
+pub(super) unsafe fn element(s: &mut State, name: u32) -> u32 {
+    if name < VERTICES as u32 { return name; }
+    let e = s[buffer::PLAN] as *mut Encoder;
+    let elements = &(*e).elements;
+    let listed = elements[..(*e).far_elements].iter().rposition(|&one| one == name);
+    let at = listed.unwrap_or_else(|| {
+        if (*e).far_elements == (*e).elements.len() {
+            // Those on the list are in draws not sent yet, and in what the pass was last given.
+            drain(s);
+            (*e).element = INVALID;
+            (*e).far_elements = 0;
+        }
+        (*e).far_elements += 1;
+        (*e).elements[(*e).far_elements - 1] = name;
+        (*e).far_elements - 1
+    });
+    FAR_ELEMENT | at as u32
+}
+
 impl Encoder {
+    pub(super) fn element_name(&self, source: u32) -> u32 {
+        let at = source & 8191;
+        if source != INVALID && source & FAR_ELEMENT != 0 { self.elements[at as usize] } else { at }
+    }
     fn reset(&mut self) {
         self.draws = 0;
         self.forget();
@@ -224,7 +252,7 @@ pub unsafe extern "C" fn stage_indices(e: &mut Encoder, count: u32) -> bool {
 
 #[no_mangle]
 pub extern "C" fn buffer_in_use(e: &Encoder, name: usize) -> bool {
-    name < VERTICES && e.buffer_reads[name / 32] & (1 << (name % 32)) != 0
+    name < OWN && e.buffer_reads[name % VERTICES / 32] & (1 << (name % 32)) != 0
 }
 
 #[no_mangle]
@@ -262,14 +290,14 @@ pub unsafe extern "C" fn encode(
             return false;
         }
         if source != 0 && source != NON_INDEXED {
-            let name = (source & 8191) as usize;
+            let name = e.element_name(source) as usize;
             let width = if source & SHORT_INDEX != 0 { 2 } else { 4 };
             if e.pending == name as u32 {
                 e.commit();
             }
-            e.buffer_reads[name / 32] |= 1 << (name % 32);
+            e.buffer_reads[name % VERTICES / 32] |= 1 << (name % 32);
             if name == 0
-                || source >= 16384
+                || source >= 2 * FAR_ELEMENT
                 || d[3]
                     .checked_add(d[4])
                     .is_none_or(|end| end > e.logical[name] / width)
@@ -303,11 +331,11 @@ pub unsafe extern "C" fn encode(
                 name: d[at],
                 offset: d[at + 1],
             };
-            if v.name < VERTICES as u32 {
+            if (v.name as usize) < OWN {
                 if e.pending == v.name && e.bytes != 0 {
                     e.commit();
                 }
-                e.buffer_reads[v.name as usize / 32] |= 1 << (v.name % 32);
+                e.buffer_reads[v.name as usize % VERTICES / 32] |= 1 << (v.name % 32);
             }
             if e.vertices[k] != v {
                 emit(25, p.add(at), k as u32, 0);
@@ -326,7 +354,7 @@ pub unsafe extern "C" fn encode(
             emit(33, p, group, args);
         } else {
             if source != e.element {
-                emit(34, p, source & 8191, source & SHORT_INDEX);
+                emit(34, p, e.element_name(source), source & SHORT_INDEX);
                 e.element = source;
             }
             emit(26, p, group, args);
