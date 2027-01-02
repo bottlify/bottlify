@@ -540,7 +540,8 @@ export function createScheduler(options){
         soloQuantum, turnMs, quantumMs, leadMs: options.leadMs ?? quantumMs,
         boostMs: options.boostMs ?? 0,
         executors: { open: ()=>cpu.executors(), processors: ()=>cpu.processors(),
-            canOpen: index=>cpu.canOpen(index), wall, byNeed, placement: options.placement } });
+            canOpen: index=>cpu.canOpen(index), wall: ()=>wallMs[0], byNeed,
+            placement: options.placement } });
     const { isReady } = queue;
     /** Whether `thread` may run on an executor, by its mask, and on this one alone (`among.js`). */
     const { allowed: allowedOn, kept: keptHere, playedBy } = among;
@@ -2147,7 +2148,8 @@ export function createScheduler(options){
         finally
         {
             answering = false;
-            sharedTime.answerMs += wall() - from;
+            readWall();
+            sharedTime.answerMs += wallMs[0] - from;
             sharedTime.answers++;
         }
         // Inside this executor's turn (a crossing of its thread, or the others'
@@ -2239,9 +2241,13 @@ export function createScheduler(options){
         watchStack(next);
         return switched;
     };
-    /** When the slice begins, and who stands ready beside it. @param {any} next */
-    const beginsHere = next=>{
-        readWall();
+    /** When the slice begins, and who stands ready beside it. @param {any} next
+     * @param {boolean} isRead  the clock was just now */
+    const beginsHere = (next, isRead)=>{
+        if (!isRead)
+        {
+            readWall();
+        }
         times[SLICE_BEGAN] = wallMs[0];
         noteGap(next);
         if (next.stoodWoken)
@@ -2322,7 +2328,7 @@ export function createScheduler(options){
         runsOnce(next);
         const switched = switchTo(next);
         times[SLICE_FROM] = cpu.eip();
-        beginsHere(next);
+        beginsHere(next, shared);
         inSlice = true;
         mostAtOnce = Math.max(mostAtOnce, placed.length + 1);
         const asked = lengthOf(next, shared);
@@ -2456,7 +2462,8 @@ export function createScheduler(options){
         }
         finally
         {
-            times[SHARED_END] = wall();
+            // As read when its slice was taken or its wait was over.
+            times[SHARED_END] = wallMs[0];
         }
     };
 
@@ -2487,6 +2494,10 @@ export function createScheduler(options){
      * @param {Turn} turn
      */
     const takeEnding = turn=>{
+        if (!anyEnding())
+        {
+            return turn;
+        }
         const bell = cpu.executorBell();
         readWall();
         const from = wallMs[0];
@@ -2524,7 +2535,7 @@ export function createScheduler(options){
                 const hereFrom = wallMs[0];
                 handovers.begins(here, 0, placed.length, queue.ready());
                 const turn = runHere(here, true);
-                readWall();
+                // The clock is as the slice's end read it.
                 handovers.ends();
                 const elapsed = wallMs[0] - hereFrom;
                 sharedTime.hereMs += elapsed;

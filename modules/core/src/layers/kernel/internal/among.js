@@ -23,7 +23,7 @@ const GONE = 0xffffffff;
  * @property {() => any[]} open  those open beside this one, by number
  * @property {() => number} processors  how many there can be, this one counted
  * @property {(index: number) => boolean} canOpen  whether one opens, or is opening, once asked for
- * @property {() => number} wall  the host's time
+ * @property {() => number} wall  the host's time as last read: a choice follows a reading
  * @property {boolean} byNeed  whether one is asked for by need (`executor-need.js`)
  * @property {string | null} [placement]  how threads are placed (`createScheduler`)
  */

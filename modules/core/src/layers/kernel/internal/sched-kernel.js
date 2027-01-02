@@ -83,11 +83,13 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *         all: number) => void,
  *     wait_over: (woken: number, thread: number) => void,
  *     place_free: (woken: number, object: number, named: number) => number,
- *     wait_missed: (woken: number, thread: number) => number,
- *     wait_again: (woken: number, thread: number) => number,
  *     released: (woken: number, object: number) => number,
  *     woken_next: (woken: number) => number,
  *     posts_take: (ring: number, tables: number, woken: number) => number }} OfWaits
+ */
+/** Whether what it waits for is there now: handed to it, or only said.
+ * @typedef {Record<'wait_again' | 'wait_missed',
+ *     (woken: number, thread: number) => number>} OfLooks
  */
 /**
  * @typedef {{ sleep_on: (woken: number, tables: number, sleeper: number,
@@ -110,7 +112,8 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     took_turns: (place: number, turns: number, wall: number) => void }} OfExecutors
  */
 /**
- * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfSleeps & OfWords & OfExecutors & {
+ * @typedef {OfQueue & OfSlice & OfDeadlines & OfWaits & OfLooks & OfSleeps & OfWords
+ *     & OfExecutors & {
  *     join: OfPlace,
  *     to_back: OfPlace, to_front: OfPlace, had_more: OfPlace,
  *     give_way: OfPlace, begins: OfPlace, rejoin: OfPlace, settle: (head: number) => void,
