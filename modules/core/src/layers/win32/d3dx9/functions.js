@@ -54,6 +54,7 @@ import { createSphericalHarmonics } from './sh.js';
 import { createMatrixStacks } from './matrix-stack.js';
 import { createMeshFunctions } from './mesh.js';
 import { createMeshObjects } from './mesh-object.js';
+import { createMeshRays } from './mesh-ray.js';
 import { createShapes } from './shapes.js';
 import { createDeclarationFunctions } from './fvf.js';
 import { preprocess, preprocessTracked } from './preprocess.js';
@@ -763,6 +764,9 @@ export function createD3dxFunctions(host, options = {}){
 
         /** See mesh.js. */
         ...createMeshFunctions(host, { giveBuffer }),
+
+        /** See mesh-ray.js. */
+        ...createMeshRays(host, { giveBuffer }),
 
         /** See mesh-object.js. */
         ...meshes.exports,
