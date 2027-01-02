@@ -104,7 +104,7 @@ export const entryOf = (guest, base)=>{
  * @returns {LoadedModule[]}
  */
 export const loadedModules = (modules, guest)=>modules.map(module=>({
-    base: module.base, ...guest ? { entry: entryOf(guest, module.base) } : {},
+    base: module.base, entry: guest ? entryOf(guest, module.base) : undefined,
     size: (module.size ?? 0) >>> 0,
     path: module.path ?? `C:\\WINDOWS\\system32\\${module.name}` }));
 
