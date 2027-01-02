@@ -828,6 +828,20 @@ pub(super) fn copy_base(s: &mut State, base: usize) {
     }
 }
 
+/// Another viewport, its depth range and its scissor in the place of the first's, and back by the
+/// same call.
+pub fn swap_viewport(s: &mut State, i: usize) {
+    if i == 0 { return; }
+    for base in [VIEW, RANGE, BOX] {
+        for j in 0..4 { s.swap(base + j, slot(base, i) + j); }
+    }
+    let (first, own) = (s[FLAGS] & SCISSOR != 0, s[SCISSORS] & 1 << i != 0);
+    toggle(s, FLAGS, SCISSOR, own);
+    toggle(s, SCISSORS, 1 << i, first);
+    let (near, far) = (matrix::double(&s[RANGE..], 0), matrix::double(&s[RANGE..], 1));
+    set_range(s, RANGE, near, far);
+}
+
 pub fn broadcast(s: &mut State, base: usize) {
     s[apart(base)] = 0;
     if base == VIEW {

@@ -570,6 +570,83 @@ function aimAt(gl, { internal, type, signed }){
 }
 
 /**
+ * A target of four layers or of a cube's faces, all drawn into, with a depth of as many.
+ *
+ * @param {any} gl @param {'array' | 'cube'} kind
+ * @returns {() => void} what shows four of them in the window's quarters
+ */
+function aimAtLayers(gl, kind){
+    const cube = kind === 'cube';
+    const target = cube ? GL.TEXTURE_CUBE_MAP : TEX.TEXTURE_2D_ARRAY;
+    const own = gl.glGenTextures(1)[0];
+    gl.glBindTexture(target, own);
+    gl.glTexParameteri(target, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    gl.glTexParameteri(target, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    for (let face = 0; face < (cube ? 6 : 1); face++)
+    {
+        cube ? gl.glTexImage2D(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL.RGBA8, SIDE, SIDE, 0,
+            GL.RGBA, GL.UNSIGNED_BYTE, null)
+            : gl.glTexImage3D(target, 0, GL.RGBA8, SIDE, SIDE, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+                null);
+    }
+    const [buffer] = gl.glGenFramebuffers(1);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, buffer, false);
+    gl.glFramebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, own, 0);
+    gl.glDisable(GL.DEPTH_TEST);
+    gl.glClearColor(0.1, 0.2, 0.3, 1);
+    gl.glClear(GL.COLOR_BUFFER_BIT);
+    return ()=>{
+        gl.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+        gl.glViewport(0, 0, SIDE, SIDE);
+        gl.glDisable(GL.SCISSOR_TEST);
+        const shows = link(gl, { vertex: 'void main() { gl_Position = gl_Vertex; }',
+            fragment: `#version 130
+                uniform sampler${cube ? 'Cube' : '2DArray'} of; void main() {
+                ivec2 at = ivec2(gl_FragCoord.xy); int n = at.x / 8 + at.y / 8 * 2;
+                ivec2 to = (at & 7) * 2; ${cube
+        ? `vec2 p = (vec2(to) + 0.5) / 8.0 - 1.0;
+                gl_FragColor = texture(of, n == 0 ? vec3(1.0, -p.y, -p.x) : n == 1
+                    ? vec3(-1.0, -p.y, p.x) : n == 2 ? vec3(p.x, 1.0, p.y)
+                    : vec3(p.x, -1.0, -p.y));`
+        : 'gl_FragColor = texelFetch(of, ivec3(to, n), 0);'} }` });
+        gl.glUseProgram(shows);
+        gl.glRectf(-1, -1, 1, 1);
+        gl.glUseProgram(0);
+        gl.glDeleteProgram(shows);
+        gl.glDeleteFramebuffers([buffer]);
+        gl.glBindTexture(target, 0);
+        gl.glDeleteTextures([own]);
+    };
+}
+
+/** Sixteen viewports, a sixteenth of the window each, and what else each has of its own.
+ * @param {any} gl @param {{ boxes?: boolean, ranges?: boolean }} of @returns {() => void} */
+function manyViewports(gl, { boxes, ranges }){
+    const each = (/** @type {(k: number) => number[]} */ made)=>
+        Array.from({ length: 16 }, (_, k)=>made(k)).flat();
+    gl.glViewportArrayv(0, 16, each(k=>[k % 4 * 4, (k >> 2) * 4, 4, 4]));
+    if (boxes)
+    {
+        gl.glScissorArrayv(0, 16, each(k=>[k % 4 * 4 + 1, (k >> 2) * 4, 2, 3]));
+        for (let k = 0; k < 16; k += 2)
+        {
+            gl.glEnablei(GL.SCISSOR_TEST, k);
+        }
+    }
+    if (ranges)
+    {
+        gl.glDepthRangeArrayv(0, 16, each(k=>(k & 1 ? [0.9, 0.1] : [0, 0.5])));
+        gl.glEnable(GL.DEPTH_TEST);
+    }
+    return ()=>{
+        gl.glViewport(0, 0, SIDE, SIDE);
+        gl.glScissor(0, 0, SIDE, SIDE);
+        gl.glDisable(GL.SCISSOR_TEST);
+        gl.glDepthRange(0, 1);
+    };
+}
+
+/**
  * A buffer a case's fragments write, as storage and as counters. @param {Side} side
  * @returns {() => void} what shows its words in the window
  */
@@ -885,7 +962,7 @@ async function drawn(side, c){
     gl.glDepthFunc(GL.LEQUAL);
     gl.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
     const image = c.image ? bindImage(side, c.image) : null;
-    const show = c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
+    const show = c.layers ? aimAtLayers(gl, c.layers) : c.target ? aimAt(gl, c.target) : c.written ? bindWritten(side) : image;
     const { takes, culled, outer = [1, 1, 1, 1], inner = [1, 1] } = c.patches ?? {};
     if (takes)
     {
@@ -894,6 +971,7 @@ async function drawn(side, c){
         gl.glPatchParameterfv(0x8e74, outer);
     }
     on(GL.CULL_FACE, culled);
+    const unsplit = c.viewports && manyViewports(gl, c.viewports);
     const corner = gl.glGetAttribLocation(program, 'corner');
     const listed = c.listed && side.listed;
     listed && gl.glNewList(78, GL.COMPILE);
@@ -909,6 +987,7 @@ async function drawn(side, c){
         gl.glCallList(78);
         gl.glDeleteLists(78, 1);
     }
+    unsplit?.();
     show?.();
     const pixels = [...await gl.glReadPixels(0, 0, SIDE, SIDE, GL.RGBA, GL.UNSIGNED_BYTE)];
     unbind?.();

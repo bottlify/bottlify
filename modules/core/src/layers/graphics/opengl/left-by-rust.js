@@ -51,10 +51,6 @@ export function leftByRust(linked, spirv = false){
     {
         return 'a geometry or a tessellation shader that is captured or has no fragment shader';
     }
-    if (geometry && (geometry.uses.has('gl_Layer') || geometry.uses.has('gl_ViewportIndex')))
-    {
-        return 'a geometry shader that chooses a layer or a viewport';
-    }
     let bytes = 16 * linked.storeWords;
     for (const { size } of linked.blocks)
     {

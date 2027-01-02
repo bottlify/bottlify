@@ -437,6 +437,7 @@ function computeCases(){
  *     control?: string, evaluation?: string,
  *     patches?: { takes: number, culled?: boolean,
  *         outer?: number[], inner?: number[] },
+ *     viewports?: { boxes?: boolean, ranges?: boolean }, layers?: 'array' | 'cube',
  *     compute?: string, geometry?: string, byList?: boolean,
  *     written?: boolean, expected?: number[], listed?: boolean,
  *     arrays?: { what: string, divided?: number, restarts?: boolean, mode?: number,
@@ -637,7 +638,34 @@ function geometryCases(){
             seen = tinted; }`,
         fragment: `${head}flat in vec4 seen; void main() { gl_FragColor = seen; }` });
     const lines = { input: 'lines' }, points = { input: 'points' };
+    const newer = (/** @type {any} */ one)=>({ ...one, ...Object.fromEntries(['vertex',
+        'geometry', 'fragment'].map(stage=>[stage, one[stage].replace('400', '430')])) });
+    // Three of each triangle, each where `goes` says: there is a viewport for every sixteen.
+    const sent = (/** @type {string} */ name, /** @type {string} */ goes, /** @type {any} */ more,
+        fragment = 'gl_FragColor = seen;', arrays = {})=>newer({
+        ...own(name, arrays, { output: 'triangle_strip, max_vertices = 9', fragment,
+            body: `for (int n = 0; n < 3; n++) { for (int k = 0; k < 3; k++) {
+                seen = tint[k].gbra; gl_Position = gl_in[k].gl_Position * vec4(1.4, 1.4, 1.0, 1.0)
+                    + vec4(0.1 * float(n), 0.0, 0.3 * float(n), 0.0);
+                ${goes} EmitVertex(); } EndPrimitive(); }` }), ...more });
+    const view = 'gl_ViewportIndex = (n * 5 + gl_PrimitiveIDIn) & 15;';
+    const layer = 'gl_Layer = (n + gl_PrimitiveIDIn) & 3;';
     return [
+        sent('by viewports', view, { viewports: {} }),
+        sent('by viewports, each with its scissor', view, { viewports: { boxes: true } }),
+        sent('by viewports, each with its depth range', view, { viewports: { ranges: true } }),
+        sent('by viewports, as they are at first', view, {}),
+        sent('by viewports, told the fragments', view, { viewports: {} },
+            'gl_FragColor = vec4(float(gl_ViewportIndex) / 15.0, seen.gb, 1.0);'),
+        sent('by layers', layer, { layers: 'array' }), sent('by faces', layer, { layers: 'cube' }),
+        sent('by layers of instances', layer, { layers: 'array' }, undefined,
+            { what: 'instances of a mode', count: 6 }),
+        sent('by layers and viewports', `${view} ${layer}`,
+            { layers: 'array', viewports: { boxes: true } }),
+        sent('by layers, told the fragments', layer, { layers: 'array' },
+            'gl_FragColor = vec4(float(gl_Layer) / 3.0, seen.gb, 1.0);'),
+        sent('by layers of a target of none', layer, {}),
+        sent('into layers, none chosen', '', { layers: 'array' }),
         plain(4, 9), plain(5, 6), plain(6, 6), plain(1, 8), plain(3, 6),
         own('triangles', {}),
         ...['mode', 'a mode by indices', 'instances of a mode'].map(what=>({
@@ -754,6 +782,9 @@ function patchCases(){
         own('several', { mode: 'triangles', takes: 3, count: 12, seen: 'kept[1]' }),
         own('with a tail', { mode: 'triangles', takes: 3, count: 11, seen: 'kept[2]' }),
         own('instances', { arrays: { what: 'instances of a mode' } }),
+        own('numbers of a patch of instances', { mode: 'triangles', takes: 3, count: 6,
+            arrays: { what: 'instances of a mode' },
+            seen: 'vec4(float(gl_PrimitiveID) / 4.0, 0.5, float(gl_PatchVerticesIn) / 8.0, 1.0)' }),
         own('by indices', { arrays: { what: 'a mode by indices' } }),
         { ...own('by a list', { mode: 'triangles', takes: 3, count: 6 }), byList: true },
         own('fewer points made than taken', { mode: 'triangles', takes: 5, makes: 3 }),

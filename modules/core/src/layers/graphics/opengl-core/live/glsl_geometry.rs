@@ -70,6 +70,13 @@ pub fn made_by_tessellator(s: &State) -> bool {
     tessellates(s) && geometry(s).is_none()
 }
 
+/// Whether the geometry shader chooses each primitive's viewport, and its layer.
+pub fn routes(s: &State) -> (bool, bool) {
+    let stage = active(s).and_then(|exe| exe.linked.stage(Stage::Geometry));
+    let has = |name| stage.is_some_and(|one| one.uses(name));
+    (has("gl_ViewportIndex"), has("gl_Layer"))
+}
+
 /// Whether they go through that or a geometry shader.
 pub fn through(s: &State) -> bool {
     s[RUNNING] | s[TABLE] != 0 && (geometry(s).is_some() || tessellates(s))
@@ -219,12 +226,6 @@ struct Sizes {
 
 /// For so many primitives; None for none, or for more than a device has room for, which is said.
 unsafe fn sized(s: &State, exe: &Executable, of: &Geometry, primitives: u64) -> Option<Sizes> {
-    let goes = exe.linked.stage(Stage::Geometry)
-        .is_some_and(|one| one.uses("gl_Layer") || one.uses("gl_ViewportIndex"));
-    if goes {
-        lose("a draw through a geometry shader that chooses a layer or a viewport");
-        return None;
-    }
     let fields = passed(&exe.linked, s[FLAGS] & FLAT != 0, two_sided(s)).len() as u64;
     let (makes, most) = (of.output_vertices as u64, of.max_vertices.max(1) as u64);
     let invocations = primitives * of.invocations.max(1) as u64;

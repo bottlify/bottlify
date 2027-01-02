@@ -284,9 +284,9 @@ impl<'a> Shader<'a> {
     fn language_tessellated(&mut self, language: &Language) -> Option<()> {
         let run = language.evaluation.as_ref()?.entry.as_ref()?;
         add!(self, "let teVertex=corner;let teParams=array<vec4u,2>(bitcast<vec4u>(");
-        self.uniform(TESSELLATION, 0)?;
+        self.uniform(TESSELLATION, 1)?;
         add!(self, "),bitcast<vec4u>(");
-        self.uniform(TESSELLATION + 4, 0)?;
+        self.uniform(TESSELLATION + 4, 1)?;
         add!(self, "));\n", &**run, "\no.position=egl_Position;");
         for (k, one) in language.fields.iter().enumerate() {
             add!(self, "o.i", k, "=", &*one.from, ";");
@@ -303,6 +303,13 @@ impl<'a> Shader<'a> {
         for (k, one) in language.fields.iter().enumerate() {
             let value = from_register(&format!("gsVertices[base+{}u]", k + 1), &one.ty);
             add!(self, "o.i", k, "=", &*value, ";");
+            // A vertex of another viewport or layer than the draw is for is out of the clip volume.
+            if let Some(lane) = one.to.strip_prefix("route ") {
+                add!(self, "{let r=bitcast<vec4i>(");
+                self.uniform(ROUTE, 1)?;
+                add!(self, ").", lane, ";if(r>=0&&r!=", &*value,
+                    "){o.position=vec4f(2.0,2.0,2.0,1.0);}}");
+            }
         }
         add!(self, "\n");
         Some(())
@@ -400,14 +407,21 @@ impl<'a> Shader<'a> {
 
     /// The fragment stage in its entry point: what it is given, `fmain`, its first colour.
     fn language_fragment(&mut self, language: &Language) -> Option<()> {
+        let program = &language.exe.linked;
         let text = language.fragment.as_ref()?;
         self.scene(text)?;
         let facing = if self.state[PIPE + 7] & polygon::BACK != 0 { "false" } else { "front" };
         if language.whole() {
             let mut fields = language.fields.iter().enumerate().peekable();
             while let Some((k, one)) = fields.next() {
-                // Where a vertex goes is the draw's, and not read.
-                if one.to.starts_with("route ") { continue; }
+                if let Some(lane) = one.to.strip_prefix("route ") {
+                    let name = if lane == "x" { "gl_ViewportIndex" } else { "gl_Layer" };
+                    let stage = program.stage(Stage::Fragment);
+                    if stage.is_some_and(|one| one.uses(name)) {
+                        add!(self, "f", name, "=v.i", k, ";");
+                    }
+                    continue;
+                }
                 add!(self, &*one.to, "=");
                 match fields.next_if(|(_, next)| next.to.starts_with("back ")) {
                     Some((back, _)) => {

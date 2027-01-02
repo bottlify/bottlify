@@ -113,7 +113,9 @@ const PIXEL_REPORTS: usize = SLOT_FACTORS + 12;
 const CLEAR_DEPTH: usize = PIXEL_REPORTS + 1;
 /// What the evaluation shader of a draw of patches is told (`glsl_tessellation.rs`).
 const TESSELLATION: usize = CLEAR_DEPTH + 2;
-const WORDS: usize = TESSELLATION + 8; // keep the following scratch space aligned
+/// The viewport and the layer a repeated draw is for, as whole numbers; negative for any.
+const ROUTE: usize = TESSELLATION + 8;
+const WORDS: usize = ROUTE + 4; // keep the following scratch space aligned
 const _: () = assert!(HIGH_MATRICES + 512 < assembly::FOG_INPUT);
 fn unit_at(unit: usize) -> usize {
     if unit < 8 { UNITS + unit * 32 } else { HIGH_UNITS + (unit - 8) * 32 }
@@ -1005,11 +1007,14 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
     if s[PIPE+4]==u32::MAX || s[PIPE+15]==u32::MAX { return None; }
     s[PIPE+7] = (if (s[WINDING]==0x900)!=framebuffer::offscreen(s) { 4 } else { 0 })
         | match primitive { 0 => 1, 1 => 2, _ => 0 } | if !through { 0 } else if glsl::made_by_tessellator(s) { raster::THROUGH_TESSELLATED } else { raster::THROUGH };
-    if s[RECT+2] == 0 || s[RECT+3] == 0 || s[RECT+6] == 0 || s[RECT+7] == 0 {
-        s[5805] += 1;
-        return Some(());
-    }
     if primitive>=4 && s[PIPE+3]==0x408 { return Some(()); }
+    if through {
+        let times = core::mem::take(&mut s[instances::COUNT]);
+        let drawn = routed(s, primitive);
+        s[instances::COUNT] = times;
+        return drawn;
+    }
+    if nowhere(s) { return Some(()); }
     let rings=polygon::needed(s,primitive);
     let count=if rings {
         // Ignore an incomplete tail before inspecting client or buffer indices.
@@ -1035,10 +1040,39 @@ unsafe fn draw(s: &mut State, primitive: u32, mut first: u32, mut count: u32, so
         }
         return Some(());
     }
-    if !through { return submit(s,primitive,first,count,source); }
-    let times = core::mem::take(&mut s[instances::COUNT]);
-    let drawn = submit(s,primitive,first,count,source);
-    s[instances::COUNT] = times;
+    submit(s,primitive,first,count,source)
+}
+
+/// Whether a draw has no part of its target, which is counted.
+fn nowhere(s: &mut State) -> bool {
+    let none = s[RECT+2] == 0 || s[RECT+3] == 0 || s[RECT+6] == 0 || s[RECT+7] == 0;
+    s[5805] += none as u32;
+    none
+}
+
+/// The draw of what a geometry shader or a tessellator made: once, or where the geometry shader
+/// chooses, once for each viewport and each layer, each keeping the primitives sent to it.
+unsafe fn routed(s: &mut State, primitive: u32) -> Option<()> {
+    let (viewports, layers) = glsl::routes(s);
+    let layers = if layers { framebuffer::layers(s) } else { 0 };
+    let mut drawn = Some(());
+    for viewport in 0..if viewports { raster::VIEWPORTS } else { 1 } {
+        raster::swap_viewport(s, viewport);
+        clipped(s, VIEW, RECT);
+        scissors(s);
+        if !nowhere(s) {
+            for layer in 0..layers.max(1) {
+                if layer != 0 { framebuffer::select_layer(s, layer); }
+                s[ROUTE] = if viewports { viewport as u32 } else { u32::MAX };
+                s[ROUTE+1] = if layers != 0 { layer } else { u32::MAX };
+                drawn = drawn.and_then(|_| submit(s, primitive, 0, 1, NON_INDEXED));
+            }
+            if layers > 1 { framebuffer::select_layer(s, 0); }
+        }
+        raster::swap_viewport(s, viewport);
+    }
+    clipped(s, VIEW, RECT);
+    scissors(s);
     drawn
 }
 
