@@ -37,9 +37,8 @@ in order, by one thread: they fit a readback or a query, not a frame.
 
 ## What it has not, and has to have before it is wired
 
-1. **An entry for a run.** Each call is one crossing from JavaScript. It needs `play(run, from, to)`: our
-   records, our slots, draws passed over but for what a draw by pointer unbinds, stopping at one it refuses.
-   Without it nothing is won.
+1. **An entry for a run.** There since 2027-01-02 for Direct3D 9 (`play`): 26 ns a record, 10.7 us for a run
+   of the bench, some 0.4 ms of a frame. It leaves targets, copies and dirty rectangles to the host yet.
 2. **Room for a game.** 4,096 objects for all devices, and 512 KB of shaders and declarations, both fixed.
    Call of Duty 4 made 841 textures and 675 pixel shaders in 125 s of play, on one thread of two; how many
    live at once is not measured. A program past either is refused. The rooms have to grow.

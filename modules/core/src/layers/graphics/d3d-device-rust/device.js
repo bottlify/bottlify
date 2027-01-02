@@ -151,7 +151,7 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
  *     submit: (...args: [...Sequence, kind: number, slot: number, a: number, b: number,
  *     c: number, x: number, y: number, z: number, stride: number, format: number,
  *     current: number, ...Span, ...Span, resident: number, ...Span]) => number }} Receipts */
-/** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry, count_at: Entry,
+/** @typedef {{ bytes: Entry, open: Entry, open_guest: Entry, count_at: Entry, play: Entry,
  *     create_configured: Entry, device_args: Entry,
  *     block_span: Entry, recording: Entry, count_result: Entry, need_bytes: Entry,
  *     resource: Entry, object: Entry, counts: Entry, get_stream: Entry, loss: Entry,
@@ -377,6 +377,14 @@ export function createD3DDevices(run, settings){
             checked(kernel.object(head, unsigned(id), unsigned(number), unsigned(slot),
                 unsigned(lo), unsigned(hi), unsigned(ready), unsigned(dataLo), unsigned(dataHi),
                 unsigned(dataReady)), number, slot, true),
+        /** Plays `words` of a Direct3D 9 device's ring from `from`, every place the number of a
+         * word: `pointers`, the table of them and their numbers (`seam/ring-names.js`); `told`,
+         * four words that take the draws passed over and the calls refused. Answers where it
+         * stopped, at a record that is the host's or the end.
+         * @param {number} id @param {number} pointers @param {number} from @param {number} words
+         * @param {number} told */
+        play: (id, pointers, from, words, told)=>checked(kernel.play(head, unsigned(id),
+            unsigned(pointers), unsigned(from), unsigned(words), unsigned(told)), id, 0),
         /** Where a count is kept from now on, an object's or the device's for 0: a word of the
          * program's, or the row again for no address.
          * @param {number} id @param {number} number @param {number} lo @param {number} [hi] */

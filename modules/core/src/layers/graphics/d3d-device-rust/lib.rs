@@ -2199,6 +2199,165 @@ pub unsafe extern "C" fn device(
     device_span(head, id, slot, a, b, c, lo, hi, u32::MAX)
 }
 
+/// A run's answer, by word: how many draws were passed over, how many calls were refused, and the
+/// last of those, its slot and its result.
+const PASSED: u32 = 0;
+const REFUSED: u32 = 1;
+const REFUSED_SLOT: u32 = 2;
+const REFUSED_BY: u32 = 3;
+const PLAYED: u32 = 4;
+/// The places of the program's pointers (`remote/walk-rust/lib.rs`, `names`), a power of two, and
+/// how many of them a pointer may be at.
+const POINTER_BITS: u32 = 13;
+const POINTER_PROBES: u32 = 8;
+
+/// The number of what a pointer names, from the table of pointers and the numbers beside it.
+#[inline(always)]
+unsafe fn numbered(pointers: u32, pointer: u32) -> Option<u32> {
+    if pointer == 0 {
+        return Some(0);
+    }
+    let from = pointer.wrapping_mul(0x9E37_79B1) >> (32 - POINTER_BITS);
+    for probe in 0..POINTER_PROBES {
+        let place = from + probe & ((1 << POINTER_BITS) - 1);
+        if get(pointers + place) == pointer {
+            return match get(pointers + (1 << POINTER_BITS) + place) {
+                0 => None,
+                number => Some(number),
+            };
+        }
+    }
+    None
+}
+
+/// Plays a run of a Direct3D 9 device's command ring, `words` of it from `run`: states, bindings,
+/// scenes and blocks. A draw changes nothing here but what one by pointer unbinds, and is the
+/// graphics thread's to make. Answers the place of the first record that is the host's - no whole
+/// one, one that names an object `pointers` has no number for, or one of another method - or the
+/// run's end. `told` is four words that take what was met on the way (`PASSED`).
+///
+/// # Safety
+/// The run, the 2 x 8192 words of pointers and numbers, and `told` are whole, held in memory, and
+/// outside the placement.
+#[no_mangle]
+pub unsafe extern "C" fn play(
+    head: u32, id: u32, pointers: u32, run: u32, words: u32, told: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, false) else { return run };
+    let (Some(end), Some(names)) = (run.checked_add(words), pointers.checked_add(2 << POINTER_BITS))
+        else { return run };
+    if get(row + VERSION) != 9 || !fits(names, 0) || !fits(end, 0) || !fits(told, PLAYED) {
+        return run;
+    }
+    clear(told, PLAYED);
+    let mut at = run;
+    while at < end {
+        let slot = get(at);
+        let length = get(at + 1) >> 2;
+        if length < 2 || length > end - at {
+            break;
+        }
+        let args = at + 2;
+        // What a record names first, all of it in the record.
+        let need = match slot {
+            41 | 42 => 0,
+            77 | 87 | 89 | 92 | 104 | 107 | 119 | 120 => 1,
+            53 | 57 | 65 | 102 => 2,
+            67 | 69 | 81 | 94 | 96 | 98 | 109 | 111 | 113 => 3,
+            83 | 100 => 4,
+            47 => 7,
+            49 => 18,
+            75 => 5,
+            55 => 6,
+            43 | 82 => 6,
+            84 => 8,
+            44 => 18,
+            51 => 28,
+            _ => break,
+        };
+        if length - 2 < need {
+            break;
+        }
+        let inline = |from: u32| u64::from(args + from) * 4;
+        let call = |a: u32, b: u32, c: u32, data: u64, lo: u32| {
+            device_slots(head, row, slot, a, b, c, data, lo, u32::MAX, 4)
+        };
+        let status = match slot {
+            41 | 42 => {
+                let enter = u32::from(slot == 41);
+                if get(row + SCENE) == enter {
+                    INVALID
+                } else {
+                    put(row + SCENE, enter);
+                    OK
+                }
+            }
+            43 => OK,
+            81 | 82 => {
+                put(told + PASSED, get(told + PASSED) + 1);
+                OK
+            }
+            83 | 84 => {
+                put(told + PASSED, get(told + PASSED) + 1);
+                let live = row + LIVE;
+                rebind(head, get(live + SOURCES), 0);
+                put(live + SOURCES, 0);
+                put(live + OFFSETS, 0);
+                put(live + STRIDES, 0);
+                if slot == 84 {
+                    rebind(head, get(live + INDICES), 0);
+                    put(live + INDICES, 0);
+                }
+                OK
+            }
+            44 | 51 | 55 => call(get(args), 0, 0, inline(2), 0),
+            47 | 49 | 75 => call(0, 0, 0, inline(1), 0),
+            53 | 57 | 102 => call(get(args), get(args + 1), 0, 0, 0),
+            67 | 69 => call(get(args), get(args + 1), get(args + 2), 0, 0),
+            77 | 89 => call(get(args), 0, 0, 0, 0),
+            94 | 96 | 109 | 111 | 98 | 113 => {
+                let count = get(args + 2);
+                let each = if matches!(slot, 98 | 113) { 1 } else { 4 };
+                if count > (length - 2 - need) / each {
+                    break;
+                }
+                call(get(args), count, 0, inline(3), 0)
+            }
+            65 => {
+                let Some(number) = numbered(pointers, get(args + 1)) else { break };
+                call(get(args), number, 0, 0, 0)
+            }
+            87 | 92 | 104 | 107 => {
+                let Some(number) = numbered(pointers, get(args)) else { break };
+                call(number, 0, 0, 0, 0)
+            }
+            100 => {
+                let Some(number) = numbered(pointers, get(args + 1)) else { break };
+                call(get(args), number, get(args + 2), 0, get(args + 3))
+            }
+            _ => {
+                let Some(number) = numbered(pointers, get(args)) else { break };
+                let Some(block) = find(head, number, true, false) else { break };
+                if get(block + OWNER) != id || !valid_record(block + SAVED) {
+                    INVALID
+                } else {
+                    replay_block(head, row, block + SAVED, slot == 119)
+                }
+            }
+        };
+        if status != OK {
+            put(told + REFUSED, get(told + REFUSED) + 1);
+            put(told + REFUSED_SLOT, slot);
+            put(told + REFUSED_BY, status);
+        }
+        at += length;
+    }
+    at
+}
+
 /// # Safety
 /// As for device. The caller guarantees a resident prefix of ready bytes at the argument.
 #[no_mangle]
@@ -2225,7 +2384,15 @@ pub unsafe extern "C" fn device_args(
         2 => return if can_release(head, row, 0) { device_release(head, row) } else { INVALID },
         _ => {}
     }
-    let at = address(lo, hi);
+    device_slots(head, row, slot, a, b, c, address(lo, hi), lo, ready, out_ready)
+}
+
+/// A method of a Direct3D 9 device that was found.
+#[inline(always)]
+unsafe fn device_slots(
+    head: u32, row: u32, slot: u32, a: u32, b: u32, c: u32, at: u64, lo: u32,
+    ready: u32, out_ready: u32,
+) -> u32 {
     match slot {
         3 => if get(row + EX) != 0 { OK } else { get(row + STATUS) },
         4 => available_texture_mem(head, row),
