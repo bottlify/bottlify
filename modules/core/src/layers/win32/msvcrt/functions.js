@@ -47,8 +47,6 @@ import * as inGuestPrint from './inguest-print.js';
 import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
 import * as inGuestScan from './inguest-scan.js';
 import { COMPILED as SCAN_CODE } from './inguest-scan.calls.js';
-import * as inGuestRtti from './inguest-rtti.js';
-import { COMPILED as RTTI_CODE } from './inguest-rtti.calls.js';
 import { createMathFunctions } from './math.js';
 import { createStartupFunctions } from './startup.js';
 import { createStreamRows } from './stream-rows.js';
@@ -1025,11 +1023,6 @@ export function createMsvcrtFunctions(host){
             ...host.currentThread ? { currentThread: host.currentThread } : {},
         }),
         ...createCxxFunctions(host),
-        // An engine's inner loops cast: in the guest, not a crossing a cast.
-        __RTDynamicCast: signed(
-            'void *__RTDynamicCast(void *object, LONG delta, void *from, void *to, '
-                + 'BOOL isReference)',
-            guestEntry(inGuestRtti.__RTDynamicCast, RTTI_CODE.__RTDynamicCast, host)),
         ...createProcessFunctions({
             exceptionCell: host.exceptionCell,
             errno,

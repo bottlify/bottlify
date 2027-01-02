@@ -59,17 +59,17 @@ const NAME_LIMIT = 512;
  * carry the same decorated name: a type used in two images has a descriptor in
  * each, and a cast across that boundary is what a pointer comparison alone gets
  * wrong. A virtual base is found through the object's own virtual base table.
- * A type that is no base of the object casts to null, a reference too (no
- * exception is thrown); `from` is not needed to find it.
- *
+ * A type that is no base of the object casts to null, and a reference is handed
+ * to the host, which throws `bad_cast`; so is a cast by a locator of signature 0
+ * at 64 bits, which does not say where its image begins. `from` is not needed.
  *
  * @guestCode cdecl
  * @param {Guest} guest @param {ptr} object @param {i32} delta @param {ptr} from @param {ptr} to
  * @param {i32} isReference
  * @returns {ptr}
  */
-export function __RTDynamicCast({ u8, u32, i32, ptr, pointerBytes }, object, delta, from, to,
-    isReference) // eslint-disable-line no-unused-vars
+export function __RTDynamicCast({ u8, u32, i32, ptr, pointerBytes, host }, object, delta,
+    from, to, isReference)
 {
     if (object === 0)
     {
@@ -82,6 +82,10 @@ export function __RTDynamicCast({ u8, u32, i32, ptr, pointerBytes }, object, del
         const subobject = object - delta;
         const vtable = ptr(subobject);
         const locator = ptr(vtable - 8);
+        if (u32(locator) === 0)
+        {
+            return host();
+        }
         const complete = subobject - i32(locator + LOCATOR_OFFSET);
         const image = locator - u32(locator + LOCATOR_SELF);
         const hierarchy = image + u32(locator + LOCATOR_HIERARCHY);
@@ -122,6 +126,10 @@ export function __RTDynamicCast({ u8, u32, i32, ptr, pointerBytes }, object, del
                 const vdisp = i32(descriptor + BASE_VDISP);
                 return complete + mdisp + pdisp + i32(table + vdisp);
             }
+        }
+        if (isReference !== 0)
+        {
+            return host();
         }
         return 0;
     }
@@ -166,6 +174,10 @@ export function __RTDynamicCast({ u8, u32, i32, ptr, pointerBytes }, object, del
             return (complete + mdisp + pdisp + i32((table + i32(descriptor + BASE_VDISP))
                 >>> 0)) >>> 0;
         }
+    }
+    if (isReference !== 0)
+    {
+        return host();
     }
     return 0;
 }

@@ -7,10 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { UNIVERSAL_CXX, createClassFunctions, longName } from './classes.js';
-import { createCxxFunctions } from './cxx.js';
-import { guestEntry } from './guest-code.js';
-import { __RTDynamicCast } from './inguest-rtti.js';
-import { COMPILED as RTTI_CODE } from './inguest-rtti.calls.js';
+import { createTypeFunctions } from './type-errors.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { testAtWidths } from '../common/guest.fixture.js';
@@ -63,7 +60,7 @@ function build(pointerSize){
                 - (image ? IMAGE : 0));
         }
     }
-    const cxx = createCxxFunctions({ guest });
+    const cxx = createTypeFunctions(()=>({}), { guest });
     /** @param {string} name @param {number[]} args */
     const call = (name, args)=>(table[name] ?? /** @type {any} */ (table)[UNIVERSAL_CXX][name])
         .handler(args);
@@ -204,7 +201,7 @@ testAtWidths('the classes carry the type information typeid and dynamic_cast rea
     const bti = cxx.__RTtypeid.handler([b]);
     assert.equal(memory.text(bti + text), '.?AVbad_typeid@@');
     assert.equal(cxx.__RTCastToVoid.handler([e]), e);
-    const cast = guestEntry(__RTDynamicCast, RTTI_CODE.__RTDynamicCast, { guest }).handler;
+    const cast = cxx.__RTDynamicCast.handler;
     assert.equal(cast([b, 0, 0, ti, 0]), b, 'up');
     assert.equal(cast([e, 0, 0, bti, 0]), 0, 'not down');
     assert.equal(cast([n, 0, 0, bti, 0]), n, 'through two levels');

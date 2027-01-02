@@ -96,6 +96,7 @@ import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { NullDevice, nullFile } from './msvcrt/own-nodes.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
+import { createTypeFunctions, typeErrorMembers } from './msvcrt/type-errors.js';
 import { createCallsHanded } from './msvcrt/calls-handed.js';
 import { sequenceOf } from './msvcrt/thread-words.js';
 import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
@@ -1163,6 +1164,19 @@ export function createWin32Module(){
                     ? null
                     : { address, enter, leave };
             };
+            /** Where a library's own export was placed, by its name. @param {string} library */
+            const placedIn = library=>(/** @type {string} */ name)=>
+                modules.find(library)?.addressOf?.(name) ?? 0;
+            /**
+             * `typeid` and `dynamic_cast` of one runtime library, which throws from its image.
+             *
+             * @param {'' | '@std'} namespace @param {(name: string) => number} addressOf
+             */
+            const typesIn = (namespace, addressOf)=>createTypeFunctions(
+                ()=>libraries['msvcrt.dll'], { guest, namespace, addressOf, isMapped,
+                    imageBaseOf: address=>modules.containing?.(address)?.base ?? 0,
+                    divergence: config?.divergence });
+
             /** The C runtime image the program loaded (`CRT_IMAGES`), or null before it has one. */
             const crtImage = ()=>{
                 for (let at = 0; at < CRT_IMAGES.length; at++)
@@ -4959,6 +4973,8 @@ export function createWin32Module(){
                     // A 64-bit process's marks are its own: the registers whole,
                     // the frame an unwind reaches (`kernel32/seh64.js`).
                     ...seh64 ? seh64.crt : {},
+                    // Before the classes, whose type descriptors are whole.
+                    ...typesIn('', name=>crtImage()?.addressOf?.(name) ?? 0),
                     ...createMsvcrtFunctions({
                         tables,
                         exceptionCell: config?.exceptionCell,
@@ -7409,11 +7425,13 @@ export function createWin32Module(){
                     },
                     files: volume }),
             }));
-            lazyLibraries.define('MSVCR80.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
+            lazyLibraries.define('MSVCR80.dll', ()=>Object.assign(createMsvcr80Functions(
+                libraries['msvcrt.dll'],
                 { guest, setRegisters,
                     // What calls the program's invalid-parameter handler.
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: callerThread }));
+                    currentThread: callerThread }),
+            typesIn('@std', placedIn('MSVCR80.dll'))));
             // And its C++ library, over that runtime's operator new and delete.
             lazyLibraries.define('MSVCP80.dll', ()=>createMsvcp80Functions(libraries['MSVCR80.dll'],
                 { guest,
@@ -7448,6 +7466,8 @@ export function createWin32Module(){
             // routines in vcruntime140, and a 64-bit build's compressed C++
             // tables' handler in vcruntime140_1.
             lazyLibraries.define('VCRUNTIME140.dll', ()=>({
+                ...typesIn('@std', placedIn('VCRUNTIME140.dll')),
+                ...typeErrorMembers(libraries['msvcrt.dll'], pointerSize),
                 ...Object.fromEntries(VCRUNTIME_EXPORTS
                     .filter(name=>Object.hasOwn(libraries['msvcrt.dll'], name))
                     .map(name=>[name, libraries['msvcrt.dll'][name]])),
@@ -7466,21 +7486,24 @@ export function createWin32Module(){
             // it, whose string is laid out as 2005's. A program whose setup put
             // no copy in the bottle finds them here, as on a Windows the
             // redistributable was installed on.
-            lazyLibraries.define('MSVCR90.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
+            lazyLibraries.define('MSVCR90.dll', ()=>Object.assign(createMsvcr80Functions(
+                libraries['msvcrt.dll'],
                 { guest, setRegisters, library: 'MSVCR90.dll',
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: callerThread }));
+                    currentThread: callerThread }),
+            typesIn('@std', placedIn('MSVCR90.dll'))));
             lazyLibraries.define('MSVCP90.dll', ()=>createMsvcp80Functions(libraries['MSVCR90.dll'],
                 { guest,
                     ...floatResults ? { fpu: floatResults } : {} }));
             // Visual C++ 2013's, which many programs of 2013 to 2016 ask for: the
             // C runtime, and of its C++ library what the headers do not hold.
-            lazyLibraries.define('MSVCR120.dll', ()=>createMsvcr120Functions(
+            lazyLibraries.define('MSVCR120.dll', ()=>Object.assign(createMsvcr120Functions(
                 libraries['msvcrt.dll'], { guest, setRegisters, ...maths,
                     ...callers,
                     kernel32: ()=>libraries['KERNEL32.dll'],
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: callerThread }));
+                    currentThread: callerThread }),
+            typesIn('@std', placedIn('MSVCR120.dll'))));
             const cxxHost = (/** @type {string} */ library)=>({ guest,
                 ...callers,
                 addressOf: (/** @type {string} */ name)=>

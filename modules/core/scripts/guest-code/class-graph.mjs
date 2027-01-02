@@ -98,15 +98,16 @@ export function classGraph(at, { bits = 32, long = false, bytes = 0x2000 } = {})
      * A vtable pointer at `offset` into the object, whose locator says so.
      *
      * @param {number} offset
+     * @param {boolean} [told]  Whether the locator says where its image begins (signature 1)
      * @returns {number}  the subobject's address
      */
-    const subobject = offset=>{
+    const subobject = (offset, told = wide)=>{
         const locator = allocate(24);
-        set(locator, wide ? 1 : 0);
+        set(locator, told ? 1 : 0);
         set(locator + 4, offset);
         set(locator + 12, word(named.derived));
         set(locator + 16, word(chain));
-        if (wide)
+        if (told)
         {
             set(locator + 20, locator);
         }

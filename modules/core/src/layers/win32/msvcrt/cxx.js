@@ -20,16 +20,18 @@ import { longName } from './classes.js';
 /**
  * Offsets in the complete object locator, 32-bit fields at either width: its
  * signature, the subobject's offset in the complete object, the type
- * descriptor, and - x64's alone - its own offset in the image (`pSelf`).
+ * descriptor, the class's hierarchy, and - x64's alone - its own offset in the
+ * image (`pSelf`), there where the signature is 1.
  */
-const LOCATOR = { SIGNATURE: 0, OFFSET: 4, TYPE: 12, SELF: 20 };
-
-/**
- * The signature of a locator whose fields name the type and the hierarchy by
- * their offset in the image, as an x64 compiler lays it; 0 is the i386's,
- * whose fields are addresses.
- */
-const IMAGE_RELATIVE = 1;
+const LOCATOR = { SIGNATURE: 0, OFFSET: 4, TYPE: 12, HIERARCHY: 16, SELF: 20 };
+const SELF_TOLD = 1;
+/** The hierarchy's: how many bases, and the array of them. */
+const HIERARCHY = { COUNT: 8, BASES: 12 };
+/** A base's: its type, and where it sits. */
+const BASE = { TYPE: 0, MDISP: 8, PDISP: 12, VDISP: 16 };
+/** How far two types' names are compared, as `inguest-rtti.js` has it. */
+const NAME_LIMIT = 512;
+const NO_RTTI = 'Access violation - no RTTI data!';
 
 /**
  * @typedef {Object} CxxHost
@@ -63,29 +65,136 @@ export const EH_PROLOG_CODE = Uint8Array.of(
 export const CHKESP_CODE = Uint8Array.of(0xc3);
 
 /**
+ * @typedef {Object} TypeReaderHost
+ * @property {import('../common/guest.js').Guest} guest
+ * @property {(name: string, message: string) => number} raise
+ *           Throws one of the runtime's exceptions into the program.
+ * @property {(address: number) => number} [imageBaseOf]  The base of the image it lies in, or 0.
+ * @property {(address: number) => boolean} [isMapped]
+ */
+
+/**
+ * What an object's type information says, read here: `typeid`, a cast to `void *`, and the casts
+ * the guest hands over (`inguest-rtti.js`) - one of a reference that fails, and one in an image
+ * whose locators do not say where it begins.
+ *
+ * @param {TypeReaderHost} host
+ */
+export function createTypeReader(host){
+    const { guest } = host;
+    const { u32, i32 } = guest;
+    const pointer = guest.pointerSize;
+    const isMapped = host.isMapped ?? (()=>true);
+
+    /** An object's locator, 0 where it has none: the pointer below its vtable.
+     * @param {number} object */
+    const locatorOf = object=>{
+        const vtable = isMapped(object) ? guest.ptr(object) : 0;
+        const locator = vtable !== 0 && isMapped(vtable - pointer)
+            ? guest.ptr(vtable - pointer) : 0;
+        return locator !== 0 && isMapped(locator) ? locator : 0;
+    };
+
+    /**
+     * What a locator's words are counted from: nothing for the i386's, which are addresses; for
+     * x64's the image's base, which lies as far below the locator as its own offset says, or is
+     * the loader's to tell.
+     *
+     * @param {number} locator
+     */
+    const imageOf = locator=>(pointer === 4 ? 0
+        : u32(locator + LOCATOR.SIGNATURE) === SELF_TOLD ? locator - u32(locator + LOCATOR.SELF)
+            : host.imageBaseOf?.(locator) ?? 0);
+
+    /** One type: one address, or one decorated name in two images. @param {number} a
+     * @param {number} b */
+    const sameType = (a, b)=>{
+        const name = 2 * pointer;
+        if (a === b)
+        {
+            return true;
+        }
+        for (let at = 0; at < NAME_LIMIT; at++)
+        {
+            const unit = guest.u8(a + name + at);
+            if (unit !== guest.u8(b + name + at))
+            {
+                return false;
+            }
+            if (unit === 0)
+            {
+                break;
+            }
+        }
+        return true;
+    };
+
+    /** `__RTDynamicCast`, which the guest runs itself but for what it hands over. */
+    const cast = (/** @type {number[]} */ [object, delta, , to, isReference])=>{
+        if (wholeAddress(object) === 0)
+        {
+            return 0;
+        }
+        const subobject = wholeAddress(object) - (delta | 0);
+        const locator = locatorOf(subobject);
+        if (locator === 0)
+        {
+            return host.raise('__non_rtti_object', NO_RTTI);
+        }
+        const image = imageOf(locator);
+        const hierarchy = image + u32(locator + LOCATOR.HIERARCHY);
+        const bases = image + u32(hierarchy + HIERARCHY.BASES);
+        const count = u32(hierarchy + HIERARCHY.COUNT);
+        const whole = subobject - i32(locator + LOCATOR.OFFSET);
+        for (let index = 0; index < count; index++)
+        {
+            const base = image + u32(bases + index * 4);
+            if (sameType(image + u32(base + BASE.TYPE), wholeAddress(to)))
+            {
+                const at = whole + i32(base + BASE.MDISP);
+                const pdisp = i32(base + BASE.PDISP);
+                // A virtual base is found through the object's own table of them.
+                return pdisp < 0 ? at : at + pdisp
+                    + i32(guest.ptr(whole + pdisp) + i32(base + BASE.VDISP));
+            }
+        }
+        return isReference !== 0 ? host.raise('bad_cast', 'Bad dynamic_cast!') : 0;
+    };
+
+    return {
+        cast: { handler: cast },
+        /** The complete object, the only way two pointers into one are compared for identity.
+         * @param {number} object */
+        complete: object=>{
+            if (wholeAddress(object) === 0)
+            {
+                return 0;
+            }
+            const locator = locatorOf(object);
+            return locator === 0 ? host.raise('__non_rtti_object', NO_RTTI)
+                : object - i32(locator + LOCATOR.OFFSET);
+        },
+        /** @param {number} object */
+        typeOf: object=>{
+            if (wholeAddress(object) === 0)
+            {
+                return host.raise('bad_typeid', 'Attempted a typeid of NULL pointer!');
+            }
+            const locator = locatorOf(object);
+            return locator === 0 ? host.raise('__non_rtti_object', NO_RTTI)
+                : imageOf(locator) + u32(locator + LOCATOR.TYPE);
+        },
+    };
+}
+
+/**
  * @param {CxxHost} host
  */
 export function createCxxFunctions(host){
     const { guest } = host;
-    const { u32, i32 } = guest;
     // A type descriptor's decorated name begins after its vtable pointer and
     // a spare one.
     const typeName = 2 * guest.pointerSize;
-
-    /** The locator sits at vtable[-1], one pointer below what the object points at. */
-    const locatorOf = (/** @type {number} */ object)=>guest.ptr(guest.ptr(object)
-        - guest.pointerSize);
-
-    /**
-     * The type descriptor a locator names: an address in the i386's layout;
-     * in x64's an offset from the image's base, which lies as far below the
-     * locator as its own offset says.
-     *
-     * @param {number} locator
-     */
-    const typeOf = locator=>(u32(locator + LOCATOR.SIGNATURE) === IMAGE_RELATIVE
-        ? locator - u32(locator + LOCATOR.SELF) + u32(locator + LOCATOR.TYPE)
-        : u32(locator + LOCATOR.TYPE));
 
     /** @type {Record<string, any>} */
     const table = {
@@ -105,29 +214,6 @@ export function createCxxFunctions(host){
          * in EAX over the checked call's.
          */
         _chkesp: { sig: 'void _chkesp(void)', code: ()=>CHKESP_CODE },
-
-        /**
-         * `dynamic_cast<void*>` yields the complete object, which is the only
-         * way a program can compare two pointers into the same object for
-         * identity.
-         */
-        __RTCastToVoid: {
-            sig: 'void *__RTCastToVoid(void *object)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([object])=>(wholeAddress(object) === 0
-                ? 0
-                : object - i32(locatorOf(object) + LOCATOR.OFFSET)),
-        },
-
-        __RTtypeid: {
-            sig: 'void *__RTtypeid(void *object)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([object])=>(wholeAddress(object) === 0
-                ? 0
-                : typeOf(locatorOf(object))),
-        },
 
         /**
          * A call through a vtable slot that was never overridden, which happens

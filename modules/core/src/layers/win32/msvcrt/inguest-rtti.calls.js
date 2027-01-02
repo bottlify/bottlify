@@ -17,7 +17,7 @@ const FUNCTIONS = /** @type {const} */ ({
             + 'BOOL isReference)',
         params: ['ptr', 'i32', 'ptr', 'ptr', 'i32'],
         returns: 'ptr',
-        uses: ['u8', 'u32', 'i32', 'ptr', 'pointerBytes'],
+        uses: ['u8', 'u32', 'i32', 'ptr', 'pointerBytes', 'host'],
         wide: true,
     },
 });

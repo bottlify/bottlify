@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CHKESP_CODE, createCxxFunctions, EH_PROLOG_CODE } from './cxx.js';
+import { createTypeFunctions } from './type-errors.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -89,10 +90,10 @@ const build = ()=>{
         memory,
         aborted,
         graph: buildHierarchy(memory),
-        table: /** @type {Record<string, any>} */ (createCxxFunctions({
+        table: /** @type {Record<string, any>} */ ({ ...createCxxFunctions({
             guest: memory.guest,
             abort: message=>aborted.push(message),
-        })),
+        }), ...createTypeFunctions(()=>({}), { guest: memory.guest }) }),
     };
 };
 
@@ -166,8 +167,9 @@ test('at 64 bits past 4 GiB: the locator a whole pointer below the vtable, its t
     quad(VTABLE - 8, image + LOCATOR);
     const OBJECT = 0x3000;
     quad(OBJECT + 16, image + VTABLE);
-    const table = /** @type {Record<string, any>} */ (createCxxFunctions({
-        guest: guestWindow(bytes, { base: image, pointerSize: 8 }) }));
+    const guest = guestWindow(bytes, { base: image, pointerSize: 8 });
+    const table = /** @type {Record<string, any>} */ ({ ...createCxxFunctions({ guest }),
+        ...createTypeFunctions(()=>({}), { guest }) });
     const subobject = image + OBJECT + 16;
     assert.equal(table.__RTtypeid.handler([subobject]), image + TYPE);
     assert.equal(table.__RTCastToVoid.handler([subobject]), image + OBJECT);

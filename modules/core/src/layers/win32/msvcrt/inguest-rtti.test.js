@@ -31,13 +31,16 @@ const { sameAt64 } = equivalence(COMPILED, sources);
 /** The hierarchy at DATA, with the long names. */
 const hierarchy = ()=>classGraph(DATA, { long: true });
 
-/** @param {ReturnType<typeof hierarchy>} graph @param {number[]} stack */
-const cast = (graph, stack)=>same('__RTDynamicCast',
-    { stack: [...stack, 0], memory: [[DATA, graph.image]] }).eax >>> 0;
+/** What a cast handed to the host answers. */
+const HOST = { host: ()=>0x7777 };
 
-/** @param {ReturnType<typeof hierarchy>} graph @param {number[]} stack */
-const cast64 = (graph, stack)=>sameAt64('__RTDynamicCast',
-    { stack: [...stack, 0], memory: [[DATA, graph.image]] }).eax >>> 0;
+/** @param {ReturnType<typeof hierarchy>} graph @param {number[]} stack @param {number} [reference] */
+const cast = (graph, stack, reference = 0)=>same('__RTDynamicCast',
+    { stack: [...stack, reference], memory: [[DATA, graph.image]] }, HOST).eax >>> 0;
+
+/** @param {ReturnType<typeof hierarchy>} graph @param {number[]} stack @param {number} [reference] */
+const cast64 = (graph, stack, reference = 0)=>sameAt64('__RTDynamicCast',
+    { stack: [...stack, reference], memory: [[DATA, graph.image]] }, HOST).eax >>> 0;
 
 test('a cast finds the base and adds its offset, through x86 and JavaScript alike', ()=>{
     const graph = hierarchy();
@@ -95,6 +98,20 @@ test('at 64 bits a cast reads the image-relative layout to the same answers', ()
         'the same decorated name at another address');
     assert.equal(cast64(graph, [object, 0, types.derived, types.longOther]), object + 4,
         'names alike in the 512 bytes compared, unlike past them');
+});
+
+test('the host is handed a reference that is no such object, and a locator with no image', ()=>{
+    const graph = hierarchy();
+    const { types } = graph;
+    const object = graph.subobject(0);
+    assert.equal(cast(graph, [object, 0, types.derived, types.second], 1), object + 8);
+    assert.equal(cast(graph, [object, 0, types.derived, types.stranger], 1), 0x7777);
+    const wide = classGraph(DATA, { bits: 64, long: true });
+    const whole = wide.subobject(0);
+    assert.equal(cast64(wide, [whole, 0, wide.types.derived, wide.types.second], 1), whole + 8);
+    assert.equal(cast64(wide, [whole, 0, wide.types.derived, wide.types.stranger], 1), 0x7777);
+    assert.equal(cast64(wide, [wide.subobject(8, false), 0, wide.types.derived,
+        wide.types.second]), 0x7777, 'signature 0');
 });
 
 test('past 4 GiB a cast follows the object\'s pointers whole: the vtable, the locator, the '
