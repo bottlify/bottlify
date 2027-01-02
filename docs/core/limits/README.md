@@ -164,6 +164,8 @@ event, an error. Neither stops the program.
   through WM_INPUT. An earlier DirectInput registers nothing, as on Windows.
 - DirectInput's BuildActionMap answers no dwCRC, and a key pressed with no scan code is not kept
   as byte 0 of the keyboard's state.
+- A game controller made by a driver of the program's own is not there: a driver runs in the kernel,
+  which there is none of. Wine's tests of DirectInput make theirs so, and check nothing here.
 
 ## Accessibility
 

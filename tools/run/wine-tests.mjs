@@ -70,7 +70,9 @@
  *                         visual tests (d3d9:visual, ddraw:ddraw7, d3d11) answer
  *                         only here. The program is packed alone as the local
  *                         bundle wine-<dll>. One test at a time unless --jobs says
- *                         otherwise: each run is a browser of its own
+ *                         otherwise: each run is a browser of its own. The engine and the
+ *                         graphics have a worker each, as in the product
+ *     --on-page           with --browser: both on the page's own thread instead
  *     --engine <e>        jsc: each test on JavaScriptCore, Safari's engine, in a child of
  *                         Bun's (BUN, or on the PATH) named as Safari is; without it nothing
  *                         is measured, and that is a failure. v8: the arm beside, node under
@@ -955,11 +957,36 @@ function packTest(module, exePath, x64){
 }
 
 /**
+ * @typedef {{ timeout: number, adapter: string, onPage: boolean, graphicsConfig?: object }}
+ *     BrowserSettings
+ */
+/**
+ * What game.mjs is given to run one test.
+ *
+ * @param {string} bundle @param {string} module @param {string} test
+ * @param {BrowserSettings} settings @param {string} output  Where its text is written.
+ */
+export function gameArguments(bundle, module, test, settings, output){
+    return [
+        bundle,
+        '--entry', `${module}_test.exe`,
+        '--command-line', `"C:\\App\\${module}_test.exe" ${test}`.trimEnd(),
+        // The engine starts on shared memory alone, which an isolated page has.
+        ...settings.onPage ? [] : ['--worker', '--graphics-worker'],
+        '--coi', '--wait', String(settings.timeout), '--output', output,
+        ...settings.adapter === 'hardware' ? []
+            : ['--chrome-flag', '--use-webgpu-adapter=swiftshader'],
+        ...settings.graphicsConfig
+            ? ['--graphics-config', settingsText(settings.graphicsConfig)] : [],
+    ];
+}
+
+/**
  * One test in a headless browser, through game.mjs: the program's output as it
  * printed it, and the run's end read off the report's `stopped:` line.
  *
  * @param {string} bundle @param {string} module @param {string} test
- * @param {{ timeout: number, adapter: string, graphicsConfig?: object }} settings
+ * @param {BrowserSettings} settings
  * @returns {Promise<ChildResult>}
  */
 function runInBrowser(bundle, module, test, settings){
@@ -968,15 +995,8 @@ function runInBrowser(bundle, module, test, settings){
         const output = join(tmpdir(), `${bundle}-${test || 'all'}-${process.pid}-`
             + `${Math.round(began)}.txt`);
         const child = spawn(process.execPath, [
-            fileURLToPath(new URL('tools/run/game.mjs', ROOT)), bundle,
-            '--entry', `${module}_test.exe`,
-            '--command-line', `"C:\\App\\${module}_test.exe" ${test}`.trimEnd(),
-            // The engine starts on shared memory alone, which an isolated page has.
-            '--coi', '--wait', String(settings.timeout), '--output', output,
-            ...settings.adapter === 'hardware' ? []
-                : ['--chrome-flag', '--use-webgpu-adapter=swiftshader'],
-            ...settings.graphicsConfig
-                ? ['--graphics-config', settingsText(settings.graphicsConfig)] : [],
+            fileURLToPath(new URL('tools/run/game.mjs', ROOT)),
+            ...gameArguments(bundle, module, test, settings, output),
         ], { cwd: fileURLToPath(ROOT), stdio: ['ignore', 'pipe', 'pipe'] });
         let printed = '';
         // The report's path is caught as it goes by: the program's own output
@@ -1061,6 +1081,10 @@ export function parseArgs(argv){
     {
         throw new Error('--engine is jsc or v8, and not with --browser, which has its own');
     }
+    if (argv.includes('--on-page') && !argv.includes('--browser'))
+    {
+        throw new Error('--on-page is where --browser runs the engine');
+    }
     const reads = value('--translate-first');
     if (argv.includes('--translate-first') && (!['tested', 'played'].includes(reads ?? '')
         || argv.includes('--browser')))
@@ -1076,6 +1100,7 @@ export function parseArgs(argv){
         engine: /** @type {'jsc' | 'v8' | undefined} */ (engine),
         timeout: Number(value('--timeout', engine ? '400' : '120')),
         browser: argv.includes('--browser'),
+        onPage: argv.includes('--on-page'),
         adapter: value('--gpu-adapter', 'swiftshader') ?? 'swiftshader',
         jobs: Number(value('--jobs', argv.includes('--browser') ? '1'
             : String(Math.max(1, Math.floor(availableParallelism() / 2))))),
@@ -1464,12 +1489,14 @@ async function main(){
     await mkdir(extracted, { recursive: true });
     const settings = { timeout: options.timeout, corkConfig: options.corkConfig,
         volume: options.volume, windows: options.windows, engine: options.engine,
-        adapter: options.adapter, graphicsConfig: options.graphicsConfig };
+        adapter: options.adapter, onPage: options.onPage,
+        graphicsConfig: options.graphicsConfig };
     /** @type {Map<string, string>} module -> its bundle, for --browser */
     const bundles = new Map();
     console.log(`winetest build ${build ?? 'unknown'}, ${width}, ${options.jobs} at a time,`
         + ` ${options.timeout} s each`
-        + (options.browser ? `, in a browser on ${options.adapter}` : ''));
+        + (options.browser ? `, in a browser on ${options.adapter}`
+            + (options.onPage ? ', on the page\'s thread' : ', in workers') : ''));
 
     /** @type {{ module: string, test: string, exePath: string, machine: typeof settings }[]} */
     const plan = [];
