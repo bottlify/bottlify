@@ -348,6 +348,9 @@ const levelsLine = held=>{
         + `${mib(held.undrawnBlockBytes)}; ${held.cachedLevels} levels in the cache`;
 };
 
+/** Counts by what was counted, on a line. @param {Record<string, number>} of */
+const counts = of=>Object.entries(of).map(([why, count])=>`${why}:${count}`).join(',');
+
 /**
  * Direct3D 10's rings as one line a report prints: how often and how long
  * each was played on the host's way in, and why buffer maps reached the host.
@@ -360,8 +363,7 @@ const ringLine = direct3d10=>{
         return null;
     }
     const rings = (direct3d10.rings ?? []).map((/** @type {any} */ ring)=>`syncs ${ring.syncs}`
-        + ` ${ring.syncMs}ms maps ${Object.entries(ring.maps)
-            .map(([why, count])=>`${why}:${count}`).join(',')}`);
+        + ` ${ring.syncMs}ms maps ${counts(ring.maps)} its lock ${counts(ring.left)}`);
     const unattached = Object.entries(direct3d10.unattachedMaps ?? {})
         .map(([usage, count])=>`usage${usage}:${count}`).join(',');
     return `${rings.join('; ') || 'no ring'}${unattached ? `; unattached ${unattached}` : ''}`;

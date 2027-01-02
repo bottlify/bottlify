@@ -165,7 +165,8 @@ export function createLive(module, options, eleven, cannot = stops){
 
     // --- what the program maps ---
 
-    /** Where each resource lies, its first storage first. @type {WeakMap<any, number[]>} */
+    /** Where each resource lies, its first storage first, then the blocks of as many as there were.
+     * @type {WeakMap<any, number[]>} */
     const storages = new WeakMap();
     /** @param {any} resource @param {number} length */
     const storageOf = (resource, length)=>{
@@ -285,29 +286,31 @@ export function createLive(module, options, eleven, cannot = stops){
         resourceReleased(resource){
             const places = storages.get(resource) ?? [];
             storages.delete(resource);
-            places.forEach(place=>{
+            places.forEach((place, number)=>{
                 for (let at = 0; at < subresourcesOf(resource); at++)
                 {
                     drawing.unwatch(place + placeOf(resource, at).at);
                 }
-                guest?.free?.(place);
+                // The first of a block.
+                (number & number - 1) === 0 && guest?.free?.(place);
             });
         },
-        /** Another place for a buffer, as the guest's map moves it. @param {any} resource */
-        addStorage(resource){
+        /** More places for a buffer, as the guest's map moves it. @param {any} resource
+         * @param {number} count @param {number} stride */
+        addStorages(resource, count, stride){
             const places = storages.get(resource);
             if (!places || !drawing.watches(places[0]))
             {
                 return 0;
             }
             const length = lengthOf(resource);
-            const place = /** @type {NonNullable<typeof guest>} */ (guest).allocate(length);
-            if (place)
+            const block = guest?.allocate(count * stride) ?? 0;
+            for (let at = 0; at < (block ? count : 0); at++)
             {
-                places.push(place);
-                drawing.watch(place, length);
+                places.push(block + at * stride);
+                drawing.watch(block + at * stride, length);
             }
-            return place;
+            return block;
         },
         /** @param {any} resource */
         guestOf: resource=>(storages.has(resource)

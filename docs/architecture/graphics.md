@@ -415,6 +415,7 @@ flowchart TB
   A routine that finds the device's lock held by another routine looks at it again for up to some
   two microseconds and then goes to the host; held by the host, which may be playing the ring, it
   goes there at once. The report counts the three apart (`left.held`, `left.host`, `left.waited`).
+  Direct3D 10's and 11's routines do the same.
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last

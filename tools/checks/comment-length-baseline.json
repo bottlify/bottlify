@@ -297,7 +297,7 @@
  "modules/core/src/layers/graphics/seam/d3d-common.js": 1,
  "modules/core/src/layers/graphics/seam/d3d10-effect.js": 2,
  "modules/core/src/layers/graphics/seam/d3d10-inguest.js": 9,
- "modules/core/src/layers/graphics/seam/d3d10-ring.js": 4,
+ "modules/core/src/layers/graphics/seam/d3d10-ring.js": 3,
  "modules/core/src/layers/graphics/seam/d3d10.js": 4,
  "modules/core/src/layers/graphics/seam/d3d11.js": 2,
  "modules/core/src/layers/graphics/seam/d3d7.js": 7,
