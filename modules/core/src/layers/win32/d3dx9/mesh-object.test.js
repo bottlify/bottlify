@@ -238,7 +238,7 @@ test('mesh attribute tables preserve complete records across scratch boundaries'
 });
 
 test('mesh index writes respect typed subranges and convert across a scratch boundary', async()=>{
-    const { meshes, make, indicesOf } = setup();
+    const { r, meshes, make, indicesOf } = setup();
     const count = 32769;
     for (const wide of [0, 1])
     {
@@ -248,13 +248,14 @@ test('mesh index writes respect typed subranges and convert across a scratch bou
         const indices = new Index(count + 2).fill(7);
         indices[1] = 1;
         indices[count] = wide ? 65537 : 2;
-        assert.equal(await meshes.writeIndices(state, indices.subarray(1, count + 1), null), 0);
+        assert.equal(await meshes.writeIndices(state, indices.subarray(1, count + 1),
+            r.caller), 0);
         const stored = indicesOf(mesh, count);
         assert.equal(stored[0], 1);
         assert.equal(stored[count - 1], indices[count]);
         const other = wide ? new Uint16Array(count) : new Uint32Array(count);
         other[count - 1] = 2;
-        assert.equal(await meshes.writeIndices(state, other, null), 0);
+        assert.equal(await meshes.writeIndices(state, other, r.caller), 0);
         assert.equal(indicesOf(mesh, count)[count - 1], 2);
     }
 });

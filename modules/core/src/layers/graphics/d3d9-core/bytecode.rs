@@ -76,6 +76,7 @@ fn shape(op: u32) -> Option<(bool, usize)> {
     })
 }
 
+#[derive(Clone, Copy)]
 pub struct Decoder<'a> {
     words: &'a [u32],
     pos: usize,
@@ -102,6 +103,14 @@ impl<'a> Decoder<'a> {
             },
             ended: false,
         })
+    }
+    /// Where the next instruction is: a subroutine's first, after its label.
+    pub fn place(&self) -> usize {
+        self.pos
+    }
+    /// Goes on from such a place.
+    pub fn goes_to(&mut self, place: usize) {
+        self.pos = place;
     }
     fn error(&self, why: Fault) -> Error {
         Error { why, at: self.pos }
