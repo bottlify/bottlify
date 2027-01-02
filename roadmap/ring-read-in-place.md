@@ -123,6 +123,43 @@ worker plays it there. `'compare'` and `'copy'` are the other ways. The seeded p
 run that was another. The worker was a round behind at 4.4 % of the takes, so the ring is 2 MB now and the
 ring of calls 1 MB, where they were 1 and 2. Only where the graphics thread is a thread of its own.
 
+## What draws read of dynamic buffers
+
+Measured 2027-01-02 with everything still lent and each draw's bytes compared where they lie
+(`remote/draw-reads.js`, one run a game, the comparing itself slowing Call of Duty 4 to a third, so that the
+worker was behind 125 times as often):
+
+| | reads | bytes read | bytes lent | reads that found others |
+| --- | --- | --- | --- | --- |
+| Call of Duty 4 | 1,138,591 | 16.8 GB | 1.33 GB | 36,519 (3.2 %) |
+| Warcraft 3 | 3,992,198 | 3.41 GB | 3.01 GB | 0 |
+
+So two things are needed before nothing is lent: **the program kept off what is not read yet**, and **no
+byte read twice** that was not written since. A lock's range says neither: Call of Duty 4 locks eight times
+what it draws.
+
+**Who says what was written**: the engine's write watch, as today. A program writes outside its locks too,
+and the tests hold us to drawing that. What changes is what becomes of the answer: the spans written since
+they were last sent go as `READ_IN_PLACE`, which a record has already, and not as lends: no page held, no
+slot, no claim, no copy. Today such a range has the program wait for the worker (`fence`). With the places
+below it need not.
+
+**What keeps the program off**, by a run's place (`hand.told` as the run ends) for each storage its draws
+read:
+
+1. A storage a DISCARD left is free once the worker passed that run, not once the engine played the move:
+   `leftBehind` (`seam/shadow.js`) waits in a list looked at after each take. The routine and its flag stay.
+2. A lock with neither flag, or a DISCARD with no spare: the block's `LENT` word is up while the storage is
+   read, so the routine leaves for the host; the host's lock waits for the place. More spares before a wait.
+3. A write of the host's (`claim`, `claimAtEnd` in `remote/replay.js`) waits alike, and a storage given back
+   (`freed`) is given once passed. `leftStorage` claims nothing then: 1 covers it.
+4. A store outside every lock over bytes not read yet, and one under NOOVERWRITE, are the program's breach.
+   The page is found written by the next look, so the draws after it are right; the one before it may not
+   be. A test says which, and a count is kept.
+
+**Draws outside a run** keep their lends. **After that**, in Rust: the look once a run for each storage, not
+at each draw, and the worker's own list of what it has taken.
+
 ## Reading, sleeping, and what is out on the disk
 
 - The worker reads the ring where it is pinned, and a buffer's bytes by `Space::hold` of the crate, a frame at

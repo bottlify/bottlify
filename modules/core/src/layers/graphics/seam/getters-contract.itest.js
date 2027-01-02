@@ -2198,6 +2198,9 @@ test('bufferRules says under which lock a buffer was written after a draw read i
     }
 });
 
+/** What is lent for no read a call makes (`remote/replay.js`). */
+const LENT_BESIDES = ['arguments', 'unlocked', 'dynamic', 'writes', 'outside', 'reads'];
+
 test('a draw in the ring lends the graphics worker what one made by the engine at once does',
     async()=>{
         // The engine reads the states a draw's reads hang on from its own device. What it did
@@ -2214,7 +2217,11 @@ test('a draw in the ring lends the graphics worker what one made by the engine a
                     // Where a buffer was put is the heap's, and each process has its own.
                     const answer = /^Create/.test(one.label) ? [one.run(m)].slice(1)
                         : [one.run(m)].flat();
-                    const { lends = 0, bytes = 0 } = lendTally.kinds.other ?? {};
+                    // By the call that read: the ring's run, or the draw itself.
+                    const reads = Object.entries(lendTally.kinds).filter(([kind])=>
+                        !LENT_BESIDES.includes(kind)).map(([, tally])=>tally);
+                    const lends = reads.reduce((sum, kind)=>sum + kind.lends, 0);
+                    const bytes = reads.reduce((sum, kind)=>sum + kind.bytes, 0);
                     lendPlay(false);
                     return `${one.label}: ${answer.join(', ')}, ${lends} lent of ${bytes} bytes`;
                 });
