@@ -17,7 +17,7 @@ import { createMemory, ofMemory } from '../src/layers/graphics/opengl-core/live/
 import { createDevice } from '../src/layers/graphics/opengl-core/live/device.mjs';
 import { linkStages } from '../src/layers/graphics/opengl-core/live/shaders.mjs';
 import { createFakeDevice } from '../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
-import { KEPT_FRAMES, playedKeep } from '../src/layers/graphics/opengl/kept-ranges.js';
+import { SIDE, keepOf, keptLooks } from '../src/layers/graphics/opengl/kept-ranges.js';
 import { GL_COMMANDS, PASSED } from '../src/layers/graphics/opengl/commands.js';
 import { markRun } from '../src/layers/graphics/opengl/mark-run.fixture.js';
 import { RunMarks } from '../src/system/byte-source.js';
@@ -312,7 +312,6 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
     }, give(){} };
     const backend = recordingBackend(fake);
     let indices;
-    const keep = playedKeep({}, ()=>false);
     const packets = new Uint32Array(memory.buffer);
     /** What was lost, as the journal says it. */
     const said = [];
@@ -339,13 +338,12 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
     {
         wasm.init(state.byteOffset, width, height);
     }
-    const asked = createMemory({ guest, run, ...scratch }, state, {});
+    const asked = createMemory({ guest, run, ...scratch, lists: { lent: ()=>false } }, state, {});
+    const shared = run.place(wasm.heap_bytes());
+    wasm.heap_share(shared);
+    wasm.kept_share(wasm.kept_open(inThread ? SIDE.OWN : SIDE.LENT));
     const target = createDevice({ gpuDevice: device, guest, run, inThread, ...scratch,
-        backend: ()=>backend, keep,
-        retainIndices(range){
-            range.buffer = { address: run.place(range.length) };
-            return range.buffer;
-        } },
+        backend: ()=>backend },
     state, new Float32Array(memory.buffer, state.byteOffset, state.length), wasm);
     indices = new Uint32Array(memory.buffer, state[5053], 20);
     const data = new Uint32Array(memory.buffer, 1280 << 10, 32);
@@ -488,12 +486,12 @@ test('GPU arenas retain the first bind groups until submit and grow across 512 d
 });
 
 test('GPU arenas replay retained index bytes after growth and reuse storage on wrap', ()=>{
-    const { play, target, fake, issue, state } = sink(undefined, true);
+    const { play, target, fake, state } = sink(undefined, true);
     const many = Array.from({ length: 4098 }, (_, k)=>k%3);
     const packed = record('glDrawElements', GL.TRIANGLES, many.length, GL.UNSIGNED_INT, 0, ...many);
     assert.equal(play(0, triangle), 1);
-    const retained = [GL.TRIANGLES, 3, GL.UNSIGNED_INT, 4000];
-    assert.equal(issue(17, retained, 2, 0), 0);
+    const named = record('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_INT, 4000);
+    assert.equal(play(2, [...named, 0, 1, 2].with(1, 4 * (named.length + 3))), 1);
     assert.equal(play(0, packed, record(1005)), 2);
     const buffers = uploadedArenas(fake, 24);
     assert.deepEqual(buffers.map(b=>b.size), [16 << 10, 32 << 10]);
@@ -502,12 +500,14 @@ test('GPU arenas replay retained index bytes after growth and reuse storage on w
     assert.ok(fake.calls.indexOf(first) < fake.calls.indexOf(destroyed));
     const writes = fake.of('writeBuffer').filter(c=>buffers.includes(c.buffer));
     assert.equal(writes[0].buffer, buffers[0]);
-    assert.equal(writes[1].buffer, buffers[1]);
-    assert.equal(writes[1].bufferOffset, 0);
-    const words = new Uint32Array(writes[1].bytes.buffer, writes[1].bytes.byteOffset,
-        writes[1].bytes.length/4);
-    assert.deepEqual([...words], [0, 1, 2, ...many]);
-    assert.equal(issue(17, retained, 1, 4101), 0);
+    const grown = writes.find(c=>c.buffer === buffers[1]);
+    assert.equal(grown.bufferOffset, 0);
+    const words = new Uint32Array(grown.bytes.buffer, grown.bytes.byteOffset,
+        grown.bytes.length/4);
+    assert.deepEqual([...words], [0, 1, 2, 0, 1, 2, ...many], 'the triangle\'s, the list\'s');
+    const end = state[5051];
+    assert.equal(play(1, named), 1);
+    assert.equal(state[5051], end, 'drawn from where it lies');
     state[5051] = 2097151;
     assert.equal(play(0, triangle, record(1005)), 2);
     assert.equal(uploadedArenas(fake, 24).length, 2);
@@ -595,19 +595,17 @@ test('GPU arenas reload evicted worker indices and keep hot references resident'
     target.close();
 });
 
-test('retained indices stay resident until arena rollover and updates replace the range', ()=>{
-    const { issue, target, indices } = sink();
-    const range = [4, 3, 0x1405, 4000];
-    indices.set([0, 1, 2]);
-    assert.equal(issue(17, range, 2, 0), 0);
-    assert.equal(issue(17, range, 1, 3), 0);
-    indices.set([1, 2, 0], 3);
-    assert.equal(issue(17, range, 2, 3), 3);
-    assert.equal(issue(17, range, 1, 6), 3);
-    issue(16, []);
-    indices.fill(0);
-    assert.equal(issue(17, range, 1, 0), 0);
-    assert.deepEqual([...indices.slice(0, 3)], [1, 2, 0]);
+test('retained indices stay resident and updates replace the range', ()=>{
+    const { play, target, state, indices } = sink(undefined, true);
+    const drawn = (...list)=>record('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_INT, 4000,
+        ...list);
+    const taken = ()=>[state[5051], ...indices.subarray(0, state[5051])];
+    play(2, drawn(0, 1, 2));
+    play(1, drawn());
+    assert.deepEqual(taken(), [3, 0, 1, 2]);
+    play(2, drawn(1, 2, 0));
+    play(1, drawn());
+    assert.deepEqual(taken(), [6, 0, 1, 2, 1, 2, 0]);
     target.close();
 });
 
@@ -754,44 +752,6 @@ test('frame and edge copies read the surface in one pass without row copies', ()
     target.close();
 });
 
-test('a copy of an index list let go of is the next one\'s, and given back once on close', ()=>{
-    const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
-    const released = [];
-    let cursor = 131072;
-    const run = { memory, place(size){
-        const address = cursor;
-        cursor += (size+15)&~15;
-        return address;
-    }, give(address){ released.push(address); } };
-    let services;
-    const { root } = rustPlayer({ run, borrower: {}, writeBack(){} }, module, given=>{
-        services = given;
-        return { issue(){}, close(){} };
-    });
-    const drawable = root.CreateContext();
-    drawable.attach({ width: 640, height: 480 });
-    const retain = address=>{
-        const range = services.keep('i5125', address, 12, { copy: new Uint32Array(3), from: 0 });
-        return services.retainIndices(range).address;
-    };
-    const first = retain(128);
-    for (let i = 1; i < KEPT_FRAMES; i++)
-    {
-        root.Swap(drawable);
-    }
-    assert.deepEqual(released, []);
-    const second = retain(512);
-    assert.notEqual(second, first);
-    root.Swap(drawable);
-    assert.ok(!released.includes(first), 'aged, and kept for the next');
-    assert.equal(retain(1024), first);
-    drawable.destroy();
-    assert.ok(!released.includes(first) && !released.includes(second));
-    root.close();
-    assert.deepEqual(released.filter(x=>x === first || x === second).sort((a, b)=>a - b),
-        [first, second]);
-});
-
 test('a report after a context is deleted asks the one left, and with none left nothing', ()=>{
     const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
     let cursor = 131072;
@@ -815,19 +775,24 @@ test('a run played for a twin marks the lists the walk in JavaScript does, in on
     const run = await createRun({ memory: { hot: 64 << 20 } });
     let seed = 7;
     const below = n=>((seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 8) % n;
-    /** What is asked of each list, and answered by its place alone. @type {number[][]} */
+    /** What each side asked the clock of writes, by runs: some places are written often, some have
+     * none. @type {number[][]} */
     const [walked, played] = [[], []];
-    const how = address=>['kept', 'handed', 'written', null][address / 4 % 4];
-    const keep = Object.assign(()=>null, { asks(){}, frame(){},
-        still(kind, address, length){
-            played.push([kind, address, length]);
-            return { kept: 1, handed: 2 }[how(address)] ?? 0;
-        },
-        stillAt(kind, address, length){
-            walked.push([kind, address, length]);
-            return how(address);
-        } });
-    const root = createRustRoot({ run, model: true, keep, guest: {} }, module, ()=>assert.fail());
+    let runs = 0;
+    const lists = asked=>({ side: SIDE.LENDS, guest: {}, lend(){}, wrote(address){
+        asked.push(address);
+        return address % 28 === 0 ? null : Math.floor(runs / (1 + address % 17 * 90));
+    } });
+    // A list named is its draw's at once: the walk plays nothing itself.
+    const real = keepOf(lists(walked));
+    const keep = { stillAt(kind, address, length, since){
+        const how = real.stillAt(kind, address, length, since);
+        (how === 'kept' || how === 'handed') && real(kind, address, length,
+            { at: address, from: 0, ...how === 'handed' && { copy: new Uint8Array(0) } });
+        return how;
+    } };
+    const root = createRustRoot({ run, model: true, lists: lists(played), guest: {} }, module,
+        ()=>assert.fail());
     const gl = root.CreateContext();
     gl.attach({ width: 64, height: 64 });
     const [vertices, other] = [3, 4];
@@ -838,11 +803,13 @@ test('a run played for a twin marks the lists the walk in JavaScript does, in on
             [4, 0x1401, 1]][below(5)];
         const bytes = [2032, 2040, 2044, 4096, 40][below(5)];
         // A list whose record does not hold it all is one no routine copied.
-        return [mode, type, bytes / width, 4 * below(5000) + below(2) * width % 4,
+        return [mode, type, bytes / width, 4 * below(20) + below(2) * width % 4,
             new Array(Math.ceil(bytes / 4) - below(2)).fill(0)];
     };
+    let since = [0, 0];
     for (let k = 0; k < 4000; k++)
     {
+        runs = k;
         const records = [];
         for (let n = 1 + below(12); n > 0; n--)
         {
@@ -860,8 +827,9 @@ test('a run played for a twin marks the lists the walk in JavaScript does, in on
         const bytes = new Uint8Array(Uint32Array.from(records).buffer);
         const [expected, marks] = [new RunMarks(), new RunMarks()];
         const passed = [PASSED.bound, PASSED.unread, null][below(3)];
-        seen.writes.add(markRun(bytes, 0, keep, expected, named));
-        gl.leaves(passed, 0, named);
+        below(3) && (since = [keptLooks(), gl.looks()]);
+        seen.writes.add(markRun(bytes, since[0], keep, expected, named));
+        gl.leaves(passed, since[1]);
         gl.commands(bytes, marks);
         const pairs = of=>[...of.words.subarray(of.at, of.at + of.count * 2)];
         assert.deepEqual(pairs(marks), pairs(expected), `run ${k}`);
@@ -869,8 +837,9 @@ test('a run played for a twin marks the lists the walk in JavaScript does, in on
         seen.marks += marks.count;
         played.length = walked.length = 0;
     }
-    assert.ok(seen.marks > 300 && seen.writes.size === 4,
-        `${seen.marks} marks, ${seen.writes.size} mixes of what is written`);
+    assert.deepEqual(root.namedLists(), named);
+    assert.ok(Object.values(named).every(count=>count > 100) && seen.writes.size === 4,
+        `${JSON.stringify(named)}, ${seen.writes.size} mixes of what is written`);
     root.close();
 });
 
@@ -19461,8 +19430,7 @@ test('guest GL command rings drain through a real TEB before host reads', async 
     assert.deepEqual(read(), [2, 3, 5, 6, 17]);
     assert.equal(ctx.stats().calls, 2);
     const raw = Uint32Array.from(record('glViewport', 7, 8, 9, 10));
-    assert.equal(playRing(ctx, new Uint8Array(raw.buffer), 0,
-        { kept: 0, handed: 0, written: 0 }), 1);
+    assert.equal(playRing(ctx, new Uint8Array(raw.buffer), 0), 1);
     assert.deepEqual(read(), [7, 8, 9, 10, 17]);
     assert.equal(ctx.stats().stagedBytes, 4*commands.length+raw.byteLength);
 });

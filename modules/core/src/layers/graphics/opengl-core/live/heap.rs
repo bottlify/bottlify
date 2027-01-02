@@ -7,7 +7,8 @@
 //! `Vec`, `String`, `Box` and `Rc` in the run's memory (`../shader-language/heap.rs`): the shaders
 //! and programs of GLSL and the texts of pipelines. The contexts of a run are instances apart
 //! that share their objects, so they have one heap: the adapter keeps its state.
-use super::emit;
+use super::{emit, kept_ranges};
+use core::sync::atomic::{AtomicPtr, Ordering};
 use shader_language::heap::{Blocks, Heap, STATE_BYTES};
 
 struct Run;
@@ -25,15 +26,24 @@ impl Blocks for Run {
 #[global_allocator]
 static HEAP: Heap<Run> = Heap::new();
 
+/// Of a run's state past the heap's own: where the lists of indices it keeps are
+/// (`kept_ranges.rs`), which its instances share too.
+static LISTS: AtomicPtr<*mut kept_ranges::Root> = AtomicPtr::new(core::ptr::null_mut());
+
+pub fn lists() -> *mut *mut kept_ranges::Root {
+    LISTS.load(Ordering::Relaxed)
+}
+
 #[no_mangle]
 pub extern "C" fn heap_bytes() -> usize {
-    STATE_BYTES
+    STATE_BYTES + 16
 }
 
 /// Before anything else of an instance, with zeros for the first of a run.
 #[no_mangle]
 pub unsafe extern "C" fn heap_share(state: *mut u8) {
     HEAP.share(state);
+    LISTS.store(state.add(STATE_BYTES).cast(), Ordering::Relaxed);
 }
 
 /// Lists and texts made, grown, kept and dropped by chance, each told from the rest by what is in

@@ -27,7 +27,6 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
 import { GL_COMMANDS, playRing } from '../opengl/commands.js';
 import { markRun } from '../opengl/mark-run.fixture.js';
-import { keptLooks } from '../opengl/kept-ranges.js';
 import { createGpuRenderer } from '../opengl/gpu.js';
 import { COMMAND } from '../seam/block.js';
 
@@ -127,7 +126,7 @@ export async function glTraffic(options = {}){
     const opengl = createOpengl({
         run: glRun,
         guest: shared.guest,
-        watchWrites: shared.watchWrites,
+        watchWrites: shared.lastWrite,
         holds: roomy.api.hold,
         scratch: { allocate: (/** @type {number} */ length)=>{
             const at = next;
@@ -170,7 +169,6 @@ export async function glTraffic(options = {}){
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
-    const named = { kept: 0, handed: 0, written: 0 };
     /** @param {string} name @param {number[]} args */
     const gl = (name, ...args)=>table[name].handler(args);
     try
@@ -257,7 +255,7 @@ export async function glTraffic(options = {}){
          * @param {number} address @param {number} count @param {number} [mode]
          */
         const ringDraw = (address, count, mode = GL.TRIANGLES)=>{
-            const since = keptLooks();
+            const since = opengl.withContext(context=>context.looks());
             // A routine that is asked for less than none copies none.
             const copied = Math.max(0, count);
             const words = new Uint32Array(COMMAND.ARGS / 4 + 4 + copied);
@@ -266,7 +264,7 @@ export async function glTraffic(options = {}){
             words.set(new Uint32Array(bytes.buffer, bytes.byteOffset + address, copied),
                 COMMAND.ARGS / 4 + 4);
             opengl.withContext(context=>playRing(context, new Uint8Array(words.buffer), since,
-                named, passed));
+                passed));
         };
         await scene?.({ gl, view, writing: shared.writing, ringDraw, swap, gpu, backend });
 
@@ -341,7 +339,7 @@ export async function glTraffic(options = {}){
         return { drawn: draws, diagnostics, loadBytes, uploadedBytes: uploaded, frameBytes,
             frameDataBytes: 2 * dynamicBytes + clientBytes,
             methods: channel?.methodBytes() ?? [], lentBy: channel?.lentBy() ?? {},
-            named };
+            named: opengl.diagnostics().ringIndices };
     }
     finally
     {

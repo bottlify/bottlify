@@ -81,7 +81,6 @@ const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
 const { createOpengl } = await import(inGraphics('opengl/exports.js'));
 const { GL } = await import(inGraphics('opengl/constants.js'));
 const { GL_COMMANDS, PASSED, playRing } = await import(inGraphics('opengl/commands.js'));
-const { keptLooks } = await import(inGraphics('opengl/kept-ranges.js'));
 const { createGpuRenderer } = await import(inGraphics('opengl/gpu.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
 const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
@@ -334,7 +333,7 @@ async function run(profiler = null, capture = null){
     let take = /** @type {(() => void) | null} */ (null);
     const opengl = createOpengl({
         run: glRun, guest: shared.guest,
-        watchWrites: clockWatch ? clock.watch : shared.watchWrites,
+        watchWrites: clockWatch ? clock.lastWrite : shared.lastWrite,
         holds: (/** @type {string} */ name, /** @type {number} */ length)=>{
             holdsAsked++;
             return cache.api.hold(name, length);
@@ -479,8 +478,7 @@ async function run(profiler = null, capture = null){
             writing(ringAt, 64 << 10);
             play();
             const records = new GuestSpan(shared.guest, ringAt, write - ringAt);
-            opengl.withContext((/** @type {any} */ context)=>playRing(context, records, 0,
-                { kept: 0, handed: 0, written: 0 }));
+            opengl.withContext((/** @type {any} */ context)=>playRing(context, records, 0));
             const error = gl('glGetError');
             if (scene === 'triangle' ? error !== GL.NO_ERROR
                 : error !== GL.INVALID_ENUM && error !== GL.INVALID_VALUE)
@@ -955,7 +953,7 @@ async function run(profiler = null, capture = null){
         ringNow.records = new GuestSpan(shared.guest, runAt, write - runAt, pinned?.within,
             runAt);
         pinned?.wrote(write - ringAt);
-        const now = keptLooks();
+        const now = opengl.withContext((/** @type {any} */ context)=>context.looks());
         ringNow.since = since;
         const ms = timed(()=>engineSide(playNow));
         since = now;
@@ -964,12 +962,11 @@ async function run(profiler = null, capture = null){
     let since = 0;
     // The ring a read plays, and its play: made once, so the engine's side counts the
     // engine's garbage and not the bench's.
-    const ringNow = { records: /** @type {any} */ (null), since: 0,
-        named: { kept: 0, handed: 0, written: 0 } };
+    const ringNow = { records: /** @type {any} */ (null), since: 0 };
     /** @param {any} context */
     const playOn = context=>{
         // As a run its routines had no doubt of (`opengl/exports.js`), or one they had.
-        return playRing(context, ringNow.records, ringNow.since, ringNow.named,
+        return playRing(context, ringNow.records, ringNow.since,
             doubted ? null : PASSED.bound);
     };
     const playNow = ()=>{

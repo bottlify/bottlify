@@ -29,7 +29,8 @@ for (const rust of [false, true])
         /** Plays what was sent, and how many presents are still owed. */
         const played = async()=>{
             sender.flush();
-            for (let turn = 0; turn < 100 && sender.behind() > 0; turn++)
+            for (const until = performance.now() + 20_000; sender.behind() > 0
+                && performance.now() < until;)
             {
                 await settle();
             }

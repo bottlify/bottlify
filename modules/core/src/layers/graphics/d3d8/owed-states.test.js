@@ -82,16 +82,16 @@ for (const version of /** @type {const} */ ([8, 9]))
 }
 
 /** Draws made one after another, each of which drew unless `drew` says not: by its number, what
- * the next is known by and whether it was asked what was sent.
+ * the next is known by.
  * @param {number} count @param {(draw: number) => boolean} drew */
 const answers = (count, drew)=>{
-    /** @type {{ draw: number, asks: boolean, fit: boolean }[]} */
+    /** @type {{ draw: number, fit: boolean }[]} */
     const told = [];
     let draw = 0;
-    const owed = createOwedStates(D3D8_COMMANDS, {}, {}, ()=>{}, [], { known: (of, asks)=>{
+    const owed = createOwedStates(D3D8_COMMANDS, {}, {}, ()=>{}, [], { known: of=>{
         of.afresh();
         const fit = tellKnown(undefined, [], null, new Map(), of);
-        told.push({ draw, asks, fit });
+        told.push({ draw, fit });
         return fit;
     } });
     for (draw = 1; draw <= count; draw++)
@@ -101,14 +101,6 @@ const answers = (count, drew)=>{
     }
     return told;
 };
-
-test('what was sent is asked for after one draw in sixteen where none of a written buffer is passed'
-    + ' over, and every draw tells what it read', ()=>{
-    const told = answers(48, ()=>true);
-    assert.deepEqual(told.filter(({ asks })=>asks).map(({ draw })=>draw),
-        [1, 2, 3, 4, 5, 6, 7, 8, 16, 32, 48]);
-    assert.equal(told.length, 48);
-});
 
 test('a draw that drew nothing leaves none after it to be passed over', ()=>{
     assert.deepEqual(answers(20, draw=>draw !== 16 && draw !== 11).filter(({ fit })=>!fit)

@@ -110,6 +110,7 @@ const away = readFileSync(join(root, 'away.rs'));
 const buffer = readFileSync(join(root, 'buffer.rs'));
 const instances = readFileSync(join(root, 'instances.rs'));
 const ringWords = readFileSync(join(root, 'ring_words.rs'));
+const keptRanges = readFileSync(join(root, 'kept_ranges.rs'));
 const listed = readFileSync(join(root, 'listed.rs'));
 const vao = readFileSync(join(root, 'vao.rs'));
 const client = readFileSync(join(root, 'client.rs'));
@@ -142,7 +143,7 @@ const glsl = [...['heap.rs', 'named.rs', 'named_text.rs', 'pipelines.rs', 'assem
     .filter(name=>name.endsWith('.rs') && name !== 'gate.rs').sort()
     .map(name=>[join(LANGUAGE, name), readFileSync(join(beside, name))])];
 const digest =
-    createHash('sha256').update(buffer).update(instances).update(ringWords)
+    createHash('sha256').update(buffer).update(instances).update(ringWords).update(keptRanges)
         .update(listed).update(vao)
         .update(client).update(matrices)
         .update(generation).update(lighting).update(paged).update(env).update(fog)
@@ -191,6 +192,7 @@ try
         writeFileSync(join(dir, 'buffer.rs'), buffer);
         writeFileSync(join(dir, 'instances.rs'), instances);
         writeFileSync(join(dir, 'ring_words.rs'), ringWords);
+        writeFileSync(join(dir, 'kept_ranges.rs'), keptRanges);
         writeFileSync(join(dir, 'listed.rs'), listed);
         writeFileSync(join(dir, 'vao.rs'), vao);
         writeFileSync(join(dir, 'client.rs'), client);

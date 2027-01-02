@@ -7,9 +7,11 @@
 import { materialOf, lightFromDwords } from '../../seam/structs.js';
 import { D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DUSAGE,
     SIMULTANEOUS_TARGETS } from '../../d3d9/constants.js';
+import { commandName } from '../../d3d9/commands.js';
 import { createDirect3D9 } from '../../d3d9/device.js';
 import { playedDirect3D } from '../../remote/direct3d.js';
 import { after, endsWithRoot, refusedShader, resources } from './resources.mjs';
+import { refusedCall } from '../../internal/core-refusals.js';
 import { storageReads } from './memory.mjs';
 import { processOnCpu } from './process-vertices.mjs';
 import { stateBlocks } from './state-blocks.mjs';
@@ -45,6 +47,8 @@ export function rustFactory(services, create, notify, replayed = false){
                     vertexProcessing: flags & 0xa0,
                     deferShaderErrors: true,
                     recordedPackets: replayed,
+                    refused: (/** @type {any} */ call, /** @type {string} */ why)=>
+                        rest.divergence?.('Direct3D', refusedCall(commandName, call, why), 'loss'),
                     undrawn: ()=>
                         rest.divergence?.('Direct3D', 'a draw was not made: no vertex or index'
                     + ' buffer bound, a range past the end of one, or a stride short of its'
@@ -303,14 +307,6 @@ export function rustFactory(services, create, notify, replayed = false){
                         {
                             return D3DERR_INVALIDCALL;
                         }
-                        if ((name === 'SetRenderState' && probe.numericState(0, 0, args[0]) === -1)
-                        || (name === 'SetSamplerState'
-                            && probe.numericState(1, args[0], args[1]) === -1)
-                        || (name === 'SetTextureStageState'
-                            && probe.numericState(2, args[0], args[1]) === -1))
-                        {
-                            return D3DERR_INVALIDCALL;
-                        }
                         if ((name === 'SetViewport' && (!args[0] || !(args[0].Width > 0)
                         || !(args[0].Height > 0) || args[0].X < 0 || args[0].Y < 0))
                         || (name === 'SetScissorRect' && !args[0])
@@ -327,10 +323,6 @@ export function rustFactory(services, create, notify, replayed = false){
                         if (count === -1)
                         {
                             return D3DERR_INVALIDCALL;
-                        }
-                        if (count !== 1 && count !== -5)
-                        {
-                            throw new Error('Expected one D3D9 command for ' + name);
                         }
                         const updates = probe.syncBindings(apply, pipe.objects);
                         counts.comUpdates += updates;

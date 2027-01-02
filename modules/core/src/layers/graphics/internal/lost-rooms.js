@@ -6,10 +6,10 @@
 
 /**
  * Calls lost where a device plays what another recorded: the run's cache had no room for what one
- * needed, or the device failed in it. The program has gone on by then, so nobody can be refused:
- * the one call, or the one record of a ring's run, is not made, those after it are, and the player
- * tells it once as a loss. A device that draws on the program's own thread is refused, or fails,
- * as before.
+ * needed, its renderer refused it (`CallRefused`), or the device failed in it. The program has gone
+ * on by then, so nobody can be refused: the one call, or the one record of a ring's run, is not
+ * made, those after it are, and the player tells it once as a loss. A device that draws on the
+ * program's own thread is refused, or fails, as before.
  */
 
 import { roomDenied } from '../../../system/byte-range.js';
@@ -23,6 +23,25 @@ export const refusedRoom = e=>e?.name === 'NoRoom' || roomDenied(e);
 export const playedCall = ()=>{
     LOST.playing++;
 };
+
+/** One call its renderer cannot carry out, whose state is as before it. */
+export class CallRefused extends Error {
+    /** @param {string} why @param {number} answer  what the program is told, where it waits */
+    constructor(why, answer){
+        super(why);
+        this.name = 'CallRefused';
+        this.answer = answer;
+    }
+}
+
+/** What a loss by `e` is told by: of a failure nobody foresaw, where it was, which this side alone
+ * has. @param {any} e */
+export const lossOf = e=>String(e instanceof CallRefused || refusedRoom(e) ? e.message
+    : e?.stack ?? e);
+
+/** What a program that waits for the call is told: Windows' answer to that call where the error
+ * has it, else `other`. @param {any} e @param {number} other */
+export const answerTo = (e, other)=>(e instanceof CallRefused ? e.answer : other);
 
 /** What is no one call's: the two sides number objects apart from here on, and every call after
  * it would be made on another's. */
@@ -40,8 +59,7 @@ export const loseCall = e=>{
         throw e;
     }
     LOST.calls++;
-    // Only this side has the stack of one that failed.
-    LOST.first ||= String(refusedRoom(e) ? e.message : e?.stack ?? e);
+    LOST.first ||= lossOf(e);
 };
 
 /** A played call is over: what was lost in it, once the outermost is, and null for nothing. */

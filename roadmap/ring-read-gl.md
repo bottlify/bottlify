@@ -52,9 +52,13 @@ the 24 draws of client arrays. In a browser and in a game: not measured.
    lists and what the run writes into as it plays the run here (`play_ring`), and the worker is told of the
    lists after it. Four pairs of runs of the frame above by turns, medians: the engine 0.82, 0.90, 0.84 and
    0.80 us a draw before, 0.76, 0.69, 0.79 and 0.74 after. Rust by itself before the play was no faster
-   ([`negative-results.md`](negative-results.md)). Next, the ranges whose bytes are still the program's
-   (`kept-ranges.js`), on both sides: until then each long list asks JavaScript. *Gate:* the walk in
-   JavaScript, kept for the tests (`mark-run.fixture.js`), and binds left and made late, over seeded runs.
+   ([`negative-results.md`](negative-results.md)). The lists of indices still the program's are kept by
+   the core too (`kept_ranges.rs`), on both sides: JavaScript is asked for the number of a range's last write
+   and nothing else. Five pairs of two runs by turns of `gl-ring-draws.mjs --rust --indices 3000` (node 24, the
+   GPU faked, a container of a cloud), medians of a draw: the engine 4.30 us before and 3.87 after, the worker
+   4.88 and 4.61; at 300 indices, where no list is kept, 1.20 and 1.16, inside the noise. *Gate:* the walk in
+   JavaScript, kept for the tests (`mark-run.fixture.js`), the lists beside JavaScript's over seeded draws
+   (`kept-ranges.itest.js`), and binds left and made late, over seeded runs.
 3. **The core here goes over the run only when something is asked of it.** What the worker read is cleared,
    so what is skipped has to be had otherwise: the block for what the routines keep, and for the rest either
    more words of it (each a store in the guest at every call) or the worker's answer (a wait at every

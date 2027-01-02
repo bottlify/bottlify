@@ -178,9 +178,6 @@ const WRITES: u8 = 3;
 const COUNT: u8 = 3;
 /// The most lists a run marks: those of the longest ring.
 const MARKS: usize = 1024;
-/// Whether a list's bytes are the program's still, and both sides have it (1), or the record's are
-/// to be handed on (2); 0 for a draw by its record.
-const STILL: u32 = 102;
 
 /// Plays a run of the ring. `marks`: how many lists are named by the program's address, and a pair
 /// each, its record's first word and how: told of, or found and written where this context answers
@@ -224,7 +221,7 @@ pub unsafe extern "C" fn play_ring(state: *mut State, data: *const u32, words: u
                 mark += 1;
             }
         } else if kind >> 4 & COUNT != 0 && next - at >= least && mark < MARKS {
-            mode = still(p, (kind >> 4 & COUNT) as usize);
+            mode = still(&*state, p, (kind >> 4 & COUNT) as usize);
             if mode != 0 {
                 *pairs.add(2 * mark) = at as u32;
                 *pairs.add(2 * mark + 1) = mode;
@@ -271,9 +268,11 @@ unsafe fn catch_up(s: &mut State, input: &[u32], was: impl Fn(u32) -> u8, now: i
     last
 }
 
-/// `STILL` asked of a draw by 16- or 32-bit indices that go to the device as they lie, all of them
-/// in its record: `count` is where their count is among its arguments, their type and address after.
-unsafe fn still(p: &[u32], count: usize) -> u32 {
+/// Whether the list of a draw's record is the program's still, and both sides have it (1), or the
+/// record's is to be handed on (2); 0 for a draw by its record. Asked of a draw by 16- or 32-bit
+/// indices that go to the device as they lie, all of them in its record: `count` is where their
+/// count is among its arguments, their type and address after.
+fn still(s: &State, p: &[u32], count: usize) -> u32 {
     let args = count + 3;
     if p.len() < args { return 0; }
     let width = match p[count + 1] { 0x1403 => 2, 0x1405 => 4, _ => return 0 };
@@ -281,7 +280,7 @@ unsafe fn still(p: &[u32], count: usize) -> u32 {
     let bytes = many as i64 * width as i64;
     if many <= 0 || p[count + 2] % width != 0 || !matches!(p[0], 0 | 1 | 4)
         || bytes > ((p.len() - args) * 4) as i64 { return 0; }
-    emit(STILL, p.as_ptr().add(count), bytes as u32, 0)
+    kept_ranges::still(s, width, p[count + 2], bytes as u32)
 }
 
 /// A draw is checked here all the same: its error is the program's.
