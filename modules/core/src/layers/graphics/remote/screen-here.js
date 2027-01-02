@@ -483,7 +483,9 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
                         throw new Error('the canvas gave the graphics worker no WebGPU context');
                     }
                     device = on;
-                    screen = createRunScreen({ device, queue: device.queue, screen: context,
+                    screen = createRunScreen({ device,
+                        // What is shown is what is drawn by now (`late-pipelines.js`).
+                        queue: device.directQueue ?? device.queue, screen: context,
                         canvas: given, frameClock,
                         windows: ()=>windows?.windows() ?? [],
                         foreground: ()=>windows?.foreground() ?? null,

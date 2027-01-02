@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import { createD3dxFunctions } from './functions.js';
 import { parseShader } from '../../graphics/d3d9/shader.js';
-import { translateShader } from '../../graphics/d3d9/wgsl.js';
+import { translated } from '../../graphics/d3d9-core/shaders.fixture.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { compileKey, compileName } from './compile-cache.js';
 import { guestOver, heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
@@ -163,7 +163,7 @@ test('a pixel shader compiles to bytecode the translator takes, with its constan
     assert.equal(tokens[0], 0xffff0200);
     const parsed = parseShader(tokens);
     assert.equal(parsed.error, null);
-    assert.equal(translateShader(parsed).error, null);
+    translated(tokens);
     assert.equal(g.view.getUint32(result.errors, true), 0, 'no warnings, no error buffer');
     assert.notEqual(g.view.getUint32(result.table, true), 0, 'a constant table');
 });
@@ -248,7 +248,7 @@ test('every profile of the family compiles the same vertex shader', async()=>{
         const result = await g.compile(source, 'main', profile);
         assert.equal(result.answer, 0, profile);
         const tokens = words(g.buffer(result.shader), g.memory);
-        assert.equal(translateShader(parseShader(tokens)).error, null, profile);
+        translated(tokens, profile);
     }
 });
 
@@ -274,7 +274,7 @@ test('D3DXAssembleShader assembles to bytecode the translator takes', async()=>{
     assert.equal(tokens[tokens.length - 1], 0xffff);
     const parsed = parseShader(tokens);
     assert.equal(parsed.error, null);
-    assert.equal(translateShader(parsed).error, null);
+    translated(tokens);
     assert.equal(g.view.getUint32(out + 4, true), 0, 'no error buffer');
 });
 

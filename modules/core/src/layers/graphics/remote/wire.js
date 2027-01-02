@@ -25,7 +25,7 @@
 
 import { sizedList } from '../internal/sized-list.js';
 import { textOf } from '@bottlify/cellar/advanced';
-import { BytePieces, GuestSpan, putBytes } from '../internal/guest-span.js';
+import { GuestSpan, RunMarks, putBytes } from '../internal/guest-span.js';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
@@ -44,7 +44,7 @@ const INLINE_STRING = 0xfffffffe;
 const TAG = {
     UNDEFINED: 0, NULL: 1, FALSE: 2, TRUE: 3, INT: 4, DOUBLE: 5, STRING: 6, ARRAY: 7,
     OBJECT: 8, BYTES: 9, REF: 10, SERVICE: 11, NEW_SHAPE: 12, SHAPE: 13, FLAT: 14,
-    MAP: 15, SET: 16, PIECES: 17, LIST: 18, REFS: 19, PLACE: 20,
+    MAP: 15, SET: 16, LIST: 18, REFS: 19, PLACE: 20,
 };
 
 /**
@@ -80,7 +80,7 @@ const BYTE_KIND = ARRAYS.indexOf(Uint8Array);
  * (`fence.js`) -- rather than its bytes. REFUSED holds nothing: the program was
  * refused what the call makes.
  */
-export const SECTION = { ALLOCS: 1, REPLIES: 2, REFUSED: 4, LENT: 16 };
+export const SECTION = { ALLOCS: 1, REPLIES: 2, REFUSED: 4, MARKS: 8, LENT: 16 };
 
 /** How the caller waits for a call: not at all, for its answer, or when the played side holds it. */
 export const WAIT = { NONE: 0, ANSWER: 1, PACED: 2 };
@@ -292,38 +292,6 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     };
 
     /**
-     * A source's pieces as one run of bytes, each piece's bytes after the one before, with the
-     * cuts between them and each piece's mark: the reader views the three where they lie.
-     *
-     * @param {BytePieces} item
-     */
-    const piecesOf = item=>{
-        const { records, cuts, marks, count, base, cutsAt, marksAt } = item;
-        room(16);
-        bytes[at++] = TAG.PIECES;
-        view.setUint32(at, count, true);
-        at += 4;
-        at += -length() & 7;
-        let total = 0;
-        for (let k = cutsAt; k < cutsAt + count * 2; k += 2)
-        {
-            emit32(total);
-            total += cuts[k + 1] - cuts[k];
-            emit32(total);
-        }
-        for (let k = marksAt; k < marksAt + count; k++)
-        {
-            emit8(marks[k]);
-        }
-        room(8);
-        at += -length() & 7;
-        for (let k = cutsAt; k < cutsAt + count * 2; k += 2)
-        {
-            carry(records, base + cuts[k], cuts[k + 1] - cuts[k]);
-        }
-    };
-
-    /**
      * Whether a list is of objects the other side has by number and of nulls alone, as a run's
      * is, its numbers then in `numbers`: one more than each, and none for a null.
      *
@@ -418,11 +386,6 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         if (ArrayBuffer.isView(item) || item instanceof GuestSpan)
         {
             typed(item);
-            return false;
-        }
-        if (item instanceof BytePieces)
-        {
-            piecesOf(item);
             return false;
         }
         const ref = refOf(item);
@@ -721,6 +684,19 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             placedFrom = least;
             placed = told;
         },
+        /** The marks of the run just played (`SECTION.MARKS`), read where they lie.
+         * @param {RunMarks} marks */
+        marks({ words, at: first, count }){
+            room(12 + count * 8);
+            at += -length() & 7;
+            view.setUint32(at, count, true);
+            view.setUint32(at + 4, 0, true);
+            at += 8;
+            for (let k = first; k < first + count * 2; k++)
+            {
+                emit32(words[k]);
+            }
+        },
         /** A word about a ring read where it lies (`ring-reads.js`). @param {number} kind
          * @param {number} place @param {number} marks @param {number} first @param {number} last */
         ring(kind, place, marks, first, last){
@@ -860,8 +836,7 @@ export function eachLend(call, take){
 
 /** What a reader looks at between batches. */
 const NO_BATCH = new ArrayBuffer(0);
-const NO_BYTES = new Uint8Array(0);
-const NO_CUTS = new Uint32Array(0);
+const NO_WORDS = new Uint32Array(0);
 
 /**
  * The reading end: its string table outlives every batch.
@@ -1013,37 +988,6 @@ export function createReader({ ref, service, owned = false, run, guest }){
         return owned ? array.slice() : array;
     };
     /**
-     * What the writer's `piecesOf` wrote, read where it lies through the batch's own views:
-     * the reading's one `BytePieces`, good until the call is played. Three views and the
-     * pieces made at every ring run were the played side's garbage.
-     */
-    const pieces = ()=>{
-        // Only calls go as pieces, viewed in their batch; an answer, which its reader owns, is
-        // never one.
-        if (owned)
-        {
-            throw new TypeError('remote: an answer carried a ring run');
-        }
-        const count = emit32();
-        at = aligned(at);
-        need(count * 9);
-        const out = depths[depth - 1].pieces;
-        // The batch begins at a multiple of eight, so its words are read where they lie.
-        out.cuts = words;
-        out.cutsAt = at >>> 2;
-        at += count * 8;
-        out.marks = bytes;
-        out.marksAt = at;
-        at = aligned(at + count);
-        out.records = bytes;
-        out.base = at;
-        out.count = count;
-        const length = count > 0 ? out.cuts[out.cutsAt + count * 2 - 1] : 0;
-        need(length);
-        at += length;
-        return out;
-    };
-    /**
      * @param {{ keys: string[], kinds: number[] | null }} shape
      * @returns {Record<string, any>}
      */
@@ -1114,7 +1058,6 @@ export function createReader({ ref, service, owned = false, run, guest }){
                 return out;
             }
             case TAG.BYTES: return typed();
-            case TAG.PIECES: return pieces();
             case TAG.PLACE:
             {
                 need(12);
@@ -1225,7 +1168,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
      * `answers`: the lists of what a call's services answered, likewise.
      * `runs`: the lists of what a ring run's records name (`sizedList`).
      * @type {{ call: ReadCall, lists: any[][], answers: any[][], runs: any[][],
-     *     pieces: BytePieces }[]}
+     *     marks: RunMarks }[]}
      */
     const depths = [];
     let depth = 0;
@@ -1361,6 +1304,19 @@ export function createReader({ ref, service, owned = false, run, guest }){
         {
             readLends(call);
         }
+        if (sections & SECTION.MARKS)
+        {
+            at = aligned(at);
+            need(8);
+            const marks = args[1] = depths[depth - 1].marks;
+            marks.count = view.getUint32(at, true);
+            at += 8;
+            need(marks.count * 8);
+            // The batch begins at a multiple of eight, so its words are read where they lie.
+            marks.words = words;
+            marks.at = at >>> 2;
+            at += marks.count * 8;
+        }
         need(1);
         const wait = call.wait = bytes[at++];
         if (range && wait !== WAIT.NONE)
@@ -1395,7 +1351,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
             const outerBase = base;
             const outerEnd = end;
             const reading = depths[depth] ??= { call: freshCall(), lists: [], answers: [], runs: [],
-                pieces: new BytePieces(NO_BYTES, NO_CUTS, NO_BYTES, 0) };
+                marks: new RunMarks() };
             const call = reading.call;
             depth++;
             try
@@ -1415,8 +1371,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
                 call.batch = undefined;
                 call.replies = undefined;
                 call.a = undefined;
-                reading.pieces.records = reading.pieces.marks = NO_BYTES;
-                reading.pieces.cuts = NO_CUTS;
+                reading.marks.words = NO_WORDS;
             }
         },
         /**

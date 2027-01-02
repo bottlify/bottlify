@@ -7,7 +7,7 @@
 import { GuestSpan, putBytes } from '../../../system/byte-source.js';
 import { verifyGuestRange } from '../../../system/port.js';
 
-export { BytePieces, ByteWindow, GuestSpan, sourceAt, sourceFields, putBytes, viewOf }
+export { ByteWindow, GuestSpan, RunMarks, sourceAt, sourceFields, putBytes, viewOf }
     from '../../../system/byte-source.js';
 
 /** @typedef {import('../../../system/byte-source.js').ByteSource} ByteSource */

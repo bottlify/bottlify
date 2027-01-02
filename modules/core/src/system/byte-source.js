@@ -70,26 +70,35 @@ export const viewOf = data=>(data instanceof ByteWindow
     ? data.source.subarray(data.from, data.from + data.length) : data);
 
 /**
- * One source cut into pieces, each marked: piece `k` is `records`' bytes from
- * `base + cuts[cutsAt + 2k]` to `base + cuts[cutsAt + 2k + 1]`, its mark `marks[marksAt + k]`.
- * A run of hundreds of pieces is one source and two lists rather than a view a piece; the
- * played side reads all three where they lie in the batch's own views, made once a batch.
+ * The long lists of a ring's run that are named by the program's address, which whoever plays the
+ * run first finds, and who plays it after is told: `words` from `at` on, a pair a draw, the word of
+ * the run it begins at and how its list is had.
  */
-export class BytePieces {
-    /**
-     * @param {ByteSource} records @param {Uint32Array} cuts @param {Uint8Array} marks
-     * @param {number} count
-     */
-    constructor(records, cuts, marks, count){
-        this.records = records;
-        this.cuts = cuts;
-        this.marks = marks;
-        this.count = count;
-        this.base = 0;
-        this.cutsAt = 0;
-        this.marksAt = 0;
+export class RunMarks {
+    constructor(){
+        /** @type {Uint32Array} */
+        this.words = NO_MARKS;
+        this.at = 0;
+        this.count = 0;
+    }
+
+    /** Those in `words`, after how many they are, as the core writes them. @param {Uint32Array} words */
+    take(words){
+        this.words = words;
+        this.at = 1;
+        this.count = words[0];
+    }
+
+    /** These laid out so. @param {Uint32Array} into */
+    putInto(into){
+        into[0] = Math.min(this.count, into.length - 1 >>> 1);
+        for (let k = 0; k < into[0] * 2; k++)
+        {
+            into[1 + k] = this.words[this.at + k];
+        }
     }
 }
+const NO_MARKS = new Uint32Array(0);
 
 /**
  * Validate the entire input but keep only its address across an allocation.
@@ -169,6 +178,8 @@ export function putBytes(into, at, source, from = 0, length = source.byteLength 
         {
             writeRange(into, at, source.subarray(from, from + size));
             copies.viewed++;
+            copies.long += size > WORD_COPY ? 1 : 0;
+            copies.longKb += size > WORD_COPY ? size >>> 10 : 0;
         }
     }
 }
@@ -232,9 +243,10 @@ function copyByWords(into, at, source, from, size){
 
 /**
  * The parts `putBytes` copied past `SHORT_COPY`: within the run's memory both lie in, by words into
- * another memory, or through a view of the part made for the copy (own bytes, another memory).
+ * another memory, or through a view of the part made for the copy (own bytes, another memory): how
+ * many of those were too long for words, and the KB of them.
  */
-const copies = { within: 0, worded: 0, viewed: 0 };
+const copies = { within: 0, worded: 0, viewed: 0, long: 0, longKb: 0 };
 
 /** What `putBytes` copied each way on this thread, so far. */
 export const copyFigures = ()=>({ ...copies });

@@ -41,7 +41,6 @@
  *   the caller releases.
  */
 
-import { stepsThroughPromises } from '../../../system/steps.js';
 import { struct, write } from '../../../system/layout.js';
 import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
@@ -320,12 +319,7 @@ const COLOR_SCALE = 255;
  *     => void} [shaderCompiled]
  */
 
-/**
- * Steps of a host call that calls the guest: each guest call yielded, what it
- * returned handed back (EAX, signed), the answer returned.
- *
- * @typedef {Generator<{ entry: number, args: number[], thread?: any }, any, number>} Steps
- */
+/** @typedef {import('./device.js').Steps} Steps */
 
 /**
  * What `functions.js` lends: the buffer, the program's include and macros as
@@ -479,7 +473,7 @@ export function createEffects(host, helpers, options = {}){
     const codeOf = built=>/** @type {CompiledGuestCode} */ (built.at(long ? 64 : 32));
     /** Every handle any effect of this process handed out, to what it names. @type {Map<number, any>} */
     const handles = new Map();
-    const { method } = createDeviceCalls(host);
+    const { method, methodStep, answerWith } = createDeviceCalls(host);
     const heap = ()=>/** @type {NonNullable<EffectHost['heap']>} */ (host.heap);
     /**
      * The clock that dates parameter writes and pass applications: a word of
@@ -1802,29 +1796,6 @@ export function createEffects(host, helpers, options = {}){
         return yield* methodStep(thread, effect.manager && !direct ? effect.manager
             : effect.device, effect.manager && !direct ? managerSlot : deviceSlot, args);
     };
-
-    /**
-     * A method of a COM object in guest memory as a step: its answer as an
-     * unsigned HRESULT.
-     *
-     * @param {any} thread @param {number} object @param {number} slot @param {number[]} rest
-     * @returns {Steps}
-     */
-    const methodStep = function*(thread, object, slot, rest){
-        const answer = yield { entry: guest.method(object, slot), args: [object, ...rest],
-            ...(thread === undefined ? {} : { thread }) };
-        return answer >>> 0;
-    };
-
-    /**
-     * What a handler answers with for steps: the bridge's to run in the slice,
-     * or a promise where the host has no bridge to.
-     *
-     * @param {Steps} steps
-     */
-    const answerWith = steps=>(host.drive ? host.drive(steps)
-        : stepsThroughPromises(steps,
-            /** @type {NonNullable<EffectHost['callGuest']>} */ (host.callGuest)));
 
     /**
      * Bytes in the heap for the length of the steps given them, freed after.

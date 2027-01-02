@@ -42,12 +42,61 @@ pub struct Bindings {
     // What the fixed stages make a vertex of (`Blend::key`), 0 where it is its own.
     pub blend: u32,
 }
-// Of a sampler's word: a level bias (`sampler`).
+// D3DFMT_D16.
+const D16: u32 = 80;
+// A number the adapter holds without an object.
+const MOST_STEPS: i32 = (1 << 30) - 1;
+pub const KEPT_WORDS: usize = 15;
+// Of a sampler's word: a level bias, and an axis mirrored once or ending in a colour, which no
+// sampler of WebGPU does. The numbers go with the constants of the stage that reads (`samplings`).
 pub const BIASED: u32 = 1 << 30;
+pub const AIMED: u32 = 1 << 31;
+// Words of one sampler there: its border's colour, which axes mirror once, its bias.
+pub const SAMPLING: usize = 8;
 impl Bindings {
-    // Whether the pixel shader may read a texture with a bias to its level.
-    pub fn biased(&self) -> bool {
-        self.samplers[..16].iter().any(|s| s & BIASED != 0)
+    // What of a draw's state its pipeline is kept by, in the order of `KEPT` (adapter.mjs): zero
+    // where the rest leaves a word without effect, so that it makes no pipeline of its own.
+    pub fn pipeline(&self, key: u32, stride: u32) -> [u32; KEPT_WORDS] {
+        let when = |on: bool, word: u32| if on { word } else { 0 };
+        // -0 is 0.
+        let float = |word: u32| when(key & 2 != 0 && word << 1 != 0, word);
+        let (blends, on) = (key & 0xff0000 != 0, self.stencil_on != 0);
+        let tested = self.alpha_test != 0 && self.alpha_func != 8;
+        [
+            key,
+            stride,
+            when(on, self.stencil),
+            when(on, self.stencil_read),
+            when(on, self.stencil_write),
+            when(on, if self.ccw & 65536 != 0 { self.ccw } else { self.stencil }),
+            float(self.slope),
+            self.bias_steps(key) as u32,
+            when(blends && self.alpha_blend & 65536 != 0, self.alpha_blend),
+            when(self.colors[1..] != [0; 3], self.masks),
+            if blends { self.blend_op } else { 1 },
+            tested as u32,
+            self.shape,
+            self.blend,
+            // Whether the device clamps a bias: the adapter says.
+            0,
+        ]
+    }
+    // A depth bias in whole steps of the format, less than one being one, or each number is a
+    // pipeline. In the pipeline, never by the shader: one that writes depth is tested late.
+    fn bias_steps(&self, key: u32) -> i32 {
+        let bias = f32::from_bits(self.bias) as f64;
+        if key & 2 == 0 || bias == 0. || bias.is_nan() {
+            return 0;
+        }
+        let short = color(self.depth, false).is_ok_and(|(_, format)| format == DEPTH | D16);
+        let all = if short { 65536. } else { 16777216. };
+        let steps = ((bias.abs() * all + 0.5) as i32).clamp(1, MOST_STEPS);
+        if bias < 0. { -steps } else { steps }
+    }
+    // How many of a stage's samplers go with its constants: up to the last that has to.
+    pub fn sampled(&self, vertex: bool) -> usize {
+        let slots = if vertex { 16..20 } else { 0..16 };
+        self.samplers[slots].iter().rposition(|s| s & (BIASED | AIMED) != 0).map_or(0, |i| i + 1)
     }
     pub const NEW: Self = Self {
         colors: [0; 4],
@@ -106,11 +155,20 @@ impl Bindings {
         self.textures[slot] = texture;
         Ok(())
     }
-    pub fn sampler(&mut self, stage: u32, kind: u32, value: u32) -> Checked<()> {
+    // `row`: the sampler's states, this one among them. Whether its stage's constants change.
+    pub fn sampler(&mut self, stage: u32, kind: u32, value: u32, row: &[u32]) -> Checked<bool> {
         let slot = sampler_slot(stage)?;
         if slot == 20 {
-            return Ok(());
+            return Ok(false);
         }
+        let before = self.samplers[slot];
+        self.sampler_word(slot, kind, value)?;
+        let aimed = row[1..=3].contains(&5) || row[4] != 0 && row[1..=3].contains(&4);
+        let word = &mut self.samplers[slot];
+        *word = *word & !AIMED | aimed as u32 * AIMED;
+        Ok((before | *word) & (BIASED | AIMED) != 0 && matches!(kind, 1..=4 | 8))
+    }
+    fn sampler_word(&mut self, slot: usize, kind: u32, value: u32) -> Checked<()> {
         let target = &mut self.samplers[slot];
         let value = match kind {
             1..=3 if value == 5 => 3,
@@ -118,7 +176,7 @@ impl Bindings {
             5 | 6 if !(1..=3).contains(&value) => 1,
             7 if value > 2 => 1,
             10 => (value as i32).clamp(1, 16) as u32,
-            // Whether there is a level bias: how much goes with the pixel's constants.
+            // Whether there is a level bias: how much goes with the stage's constants.
             8 => (f32::from_bits(value).is_finite() && f32::from_bits(value) != 0.) as u32,
             4 | 12 | 13 => return Ok(()),
             11 => (value != 0) as u32,

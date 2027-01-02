@@ -838,9 +838,10 @@ for (const rust of [false, true])
  * program's side still waits to hear played, and the GPU to finish them.
  *
  * @param {number} [frameLatency]
+ * @param {(device: any, gpu: any) => void} [draw]  what else is in each frame
  */
-async function presentedPastTheGpu(frameLatency){
-    const gpu = createFakeDevice({ workDone: true });
+async function presentedPastTheGpu(frameLatency, draw){
+    const gpu = createFakeDevice({ workDone: true, pipelineDelayMs: draw ? 150 : 0 });
     Object.assign(gpu.device, { queue: gpu.queue });
     /** @type {any} */
     const scope = { postMessage: ()=>{}, onmessage: null };
@@ -866,13 +867,23 @@ async function presentedPastTheGpu(frameLatency){
         {
             out.device.BeginScene();
             out.device.Clear(0, null, D3DCLEAR.TARGET, 0xff000000 + frame, 1, 0);
+            draw?.(out.device, gpu);
             out.device.EndScene();
             await out.device.Present();
         }
         await settle();
+        const submits = gpu.count('submit');
+        // All the GPU was given is done: what waits now waits for what it was not.
+        draw && gpu.finish();
+        await settle();
         out.device.diagnostics();
         await sender.answered();
-        const said = { before, latency: sender.latency(), behind: sender.behind() };
+        const said = { before, latency: sender.latency(), behind: sender.behind(), submits };
+        for (let turn = draw ? 0 : 2000; turn < 2000 && gpu.count('submit') === 0; turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        await settle();
         gpu.finish();
         await settle();
         return { ...said, behindOnceFinished: sender.behind() };
@@ -913,6 +924,20 @@ test('a root\'s presents are held to the frame bound it was made with', async()=
     assert.equal(none.latency?.held, 0, 'no bound, nothing held');
     assert.equal(none.latency?.peak, 4);
     assert.equal(none.behind, 0);
+});
+
+test('a program draws no further ahead of a pipeline than of its GPU', async()=>{
+    const { submits, latency, behind, behindOnceFinished } = await presentedPastTheGpu(undefined,
+        device=>{
+            assert.equal(device.SetFVF(0x004 | 0x040), D3D_OK);
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1,
+                new Uint8Array(20 * 3).fill(7), 20), D3D_OK);
+        });
+    assert.equal(submits, 0, 'no frame is on the queue');
+    assert.equal(latency?.frames, 4);
+    assert.equal(latency?.waiting, 1, 'the one past the bound waits');
+    assert.equal(behind, 1);
+    assert.equal(behindOnceFinished, 0, 'and goes once the pipeline has come');
 });
 
 test('a client link takes roots as the worker does, and is told when the GPU goes away',
@@ -1372,7 +1397,6 @@ test('the screen\'s next device is of the adapter the run asked for', async()=>{
     }
 });
 
-// The core in Rust waits for no pipeline: its frame goes at once, and says the same.
 for (const rust of [false, true])
 {
     test(`a frame that waited for its pipelines says when it was presented, not what came`
@@ -1398,12 +1422,12 @@ for (const rust of [false, true])
             sender.flush();
             await settle();
             // The renderer in Rust may be loading yet.
-            for (let turn = rust ? 0 : 500; turn < 500 && gpu.count('submit') === 0; turn++)
+            for (let turn = 0; turn < 500 && gpu.count('createRenderPipeline') === 0; turn++)
             {
                 await settle();
             }
             const presented = sharedNow();
-            assert.equal(gpu.count('submit') > 0, rust, 'the frame waits');
+            assert.equal(gpu.count('submit'), 0, 'the frame waits');
             // What the program does next, as letting its device go.
             await new Promise(resolve=>setTimeout(resolve, 10));
             device.BeginScene();
@@ -2105,7 +2129,7 @@ test('a root that ends while a frame of it waits for its pipelines keeps what th
 + ' until it is submitted, and then lets all of it go', async()=>{
 /**
  * What a frame's submit wrote to the GPU, its root ended or not while it waited. The core in
- * Rust has it submitted at once, and holds no room for it.
+ * Rust has read all of it by then, and holds no room for it.
  *
  * @param {boolean} ends @param {boolean} rust
  */
@@ -2135,13 +2159,12 @@ test('a root that ends while a frame of it waits for its pipelines keeps what th
             sender.flush();
             await settle();
             const rooms = ()=>[...held].filter(key=>key.startsWith('d3d/')).length;
-            assert.deepEqual([gpu.count('submit') > 0, rooms()], [rust, rust ? 0 : 1],
-                'the frame waits');
+            assert.deepEqual([gpu.count('submit'), rooms()], [0, rust ? 0 : 1], 'the frame waits');
             if (ends)
             {
                 sender.close();
                 await settle();
-                assert.deepEqual([served.roots(), gpu.count('submit') > 0], [0, rust]);
+                assert.deepEqual([served.roots(), gpu.count('submit')], [0, 0]);
             }
             await new Promise(resolve=>setTimeout(resolve, 200));
             assert.ok(gpu.count('submit') > 0, 'submitted once its pipelines came');

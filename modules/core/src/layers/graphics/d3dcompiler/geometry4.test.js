@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDxbc } from '../d3d10/dxbc.js';
 import { OPCODE, decodeSm4 } from '../d3d10/sm4.js';
+// reference: the Rust translator's caller names a pipeline's parts by a list kept beside it.
 import { rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { compileShader4 } from './compile.js';
 import { generator, runGate4 } from './gate4.fixture.js';

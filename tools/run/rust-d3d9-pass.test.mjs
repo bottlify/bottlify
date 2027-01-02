@@ -277,3 +277,39 @@ test('adjacent appends share a pass, and wrapping into earlier vertices takes an
     const expected = new Uint8Array(320).fill(1, 80).fill(255, 160, 240).fill(3, 240);
     assert.deepEqual(append, expected);
 });
+
+test('a pass with a stencil reference is no longer than Safari keeps it, cleared among its draws'
+    + ' or not', t=>{
+    for (const light of [Infinity, 20, 1])
+    {
+        const { gpu } = machine({});
+        const wasm = new WebAssembly.Module(readFileSync(new URL(
+            '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
+        const rust = createProbeSync({ ...gpu.device, queue: gpu.queue }, wasm, edge, edge, {});
+        t.after(()=>rust.destroy());
+        const run = (/** @type {number[][]} */ ...commands)=>{
+            const data = new Uint8Array(Uint32Array.from(commands.flat()).buffer);
+            rust.input.set(data);
+            assert.equal(rust.replay(data.length), commands.length);
+        };
+        rust.createVertexBuffer(18, 80, 520, 0, 0);
+        rust.createIndexBuffer(19, 12, 0, 101, 0);
+        const before = gpu.count('beginRenderPass');
+        run(record('BeginScene'), record('SetStreamSource', 0, 18, 0, 20), record('SetFVF', 0x42),
+            record('SetIndices', 19), record('SetRenderState', 52, 1),
+            record('SetRenderState', 57, 128), record('Clear', 0, 0, 7, 0, 0x3f800000, 0));
+        for (let at = 0; at < 600; at++)
+        {
+            // Direct3D 9 clears where the viewport is: a light's part of the stencil.
+            at % light === 0 && run(record('SetViewport', 1, 1, 1, edge - 2, edge - 2, 0,
+                0x3f800000),
+            record('Clear', 0, 0, 4, 0, 0, 0));
+            run(record('DrawIndexedPrimitive', 4, 0, 0, 3, 0, 1));
+        }
+        run(record('EndScene'));
+        rust.flush();
+        assert.equal(gpu.count('drawIndexed'), 600);
+        assert.deepEqual(gpu.errors, [], `a clear each ${light} draws`);
+        assert.ok(gpu.count('beginRenderPass') - before <= 4);
+    }
+});

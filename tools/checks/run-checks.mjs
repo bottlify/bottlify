@@ -31,6 +31,7 @@ export const CHECKS = [
     'tools/checks/check-wide-addresses.mjs --high 0x140000000'
         + ' --known tools/checks/wide-addresses-high.json',
     'tools/checks/check-tools-types.mjs',
+    'tools/checks/check-reference-tests.mjs',
     'tools/checks/check-doorbell-places.mjs',
     'tools/checks/check-wasm-places.mjs',
     'tools/checks/check-unsigned-places.mjs',
@@ -63,6 +64,7 @@ export const CHECKS = [
     'tools/checks/check-compare-pages.mjs',
     'tools/checks/check-control-structs.mjs',
     'tools/checks/check-core-glue.mjs',
+    'tools/checks/check-core-tables.mjs',
     'tools/checks/check-state-words.mjs',
     'tools/checks/check-block-words.mjs',
     'tools/checks/check-wasm-callers.mjs',
@@ -116,6 +118,10 @@ export const CHECKS = [
     'tools/checks/check-wide-limits.mjs',
     'tools/docs/check.mjs',
 ];
+
+/** Run by themselves, before the rest: they hold so much (4 GB for the copies, over every type of
+ * core's) that beside three others the system ends one for the memory. */
+const ALONE = new Set(['tools/checks/copy-inventory.mjs']);
 
 /** The checks run elsewhere, and where. @type {Record<string, string>} */
 export const ELSEWHERE = {
@@ -188,10 +194,16 @@ async function main(argv){
         return 1;
     }
     const began = performance.now();
-    const outcomes = await runChecks(checks, number(argv, '--jobs', availableParallelism()),
-        ({ check, failed, said, seconds })=>console.log(`${failed === null ? 'ok ' : 'RED'} ${
-            seconds.toFixed(1).padStart(5)} s  ${failed === null ? said.split('\n').at(-1)
-            : `${check}: ${failed}`}`));
+    /** @param {Outcome} outcome */
+    const ended = ({ check, failed, said, seconds })=>{
+        const what = failed === null ? said.split('\n').at(-1) : `${check}: ${failed}`;
+        const mark = failed === null ? 'ok ' : 'RED';
+        console.log(`${mark} ${seconds.toFixed(1).padStart(5)} s  ${what}`);
+    };
+    const alone = checks.filter(check=>ALONE.has(check));
+    const outcomes = [...await runChecks(alone, 1, ended),
+        ...await runChecks(checks.filter(check=>!ALONE.has(check)),
+            number(argv, '--jobs', availableParallelism()), ended)];
     const red = outcomes.filter(({ failed })=>failed !== null);
     for (const { check, failed, said } of red)
     {

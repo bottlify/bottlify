@@ -8,6 +8,7 @@ import { attributeForm, inventory } from './opengl-live-inventory.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createMemory as createRun } from '@bottlify/cellar';
 import { sharedGuest } from '../src/layers/graphics/remote/lending.fixture.js';
 import { playedAtOnce } from '../src/layers/graphics/remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../src/layers/graphics/remote/opengl.js';
@@ -17,7 +18,9 @@ import { createDevice } from '../src/layers/graphics/opengl-core/live/device.mjs
 import { linkStages } from '../src/layers/graphics/opengl-core/live/shaders.mjs';
 import { createFakeDevice } from '../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { KEPT_FRAMES, playedKeep } from '../src/layers/graphics/opengl/kept-ranges.js';
-import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
+import { GL_COMMANDS, PASSED } from '../src/layers/graphics/opengl/commands.js';
+import { markRun } from '../src/layers/graphics/opengl/mark-run.fixture.js';
+import { RunMarks } from '../src/system/byte-source.js';
 import { copiedDraws, copiedImages } from '../src/layers/graphics/opengl/copied-elements.fixture.js';
 
 import { INDEXED_BUFFER_TARGETS } from '../src/layers/graphics/opengl/context-uniform-buffers.js';
@@ -42,7 +45,7 @@ import { glRun } from '../src/layers/graphics/opengl/run.fixture.js';
 import { roomy } from '../src/layers/cache/testing.fixture.js';
 
 /** Of a pipeline's table: where its textures, and the count of its vec4s, lie (shader.rs). */
-const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [2560, 2576, 2597];
+const [TEXTURES_AT, COUNT_AT, SLOT_WORDS] = [2560, 2576, 2598];
 const url = new URL('../src/layers/graphics/opengl-core/live/renderer.wasm', import.meta.url);
 const module = new WebAssembly.Module(readFileSync(url));
 /** How many commands were played, negative where one of them was left out. */
@@ -397,6 +400,27 @@ test('stencil draw lists restore state across a long pass split', ()=>{
     assert.equal(fake.count('drawIndexed'), 481);
     assert.equal(fake.count('submit'), 1);
     assert.deepEqual(fake.errors, []);
+    target.close();
+});
+
+test('a clear of a part among the draws leaves a long pass as long as it was', ()=>{
+    const { play, target, fake } = sink(undefined, true);
+    play(0, record('glBindBuffer', GL.ARRAY_BUFFER, 1),
+        record('glBufferData', GL.ARRAY_BUFFER, 36, 0, GL.STATIC_DRAW),
+        record('glVertexPointer', 3, GL.FLOAT, 0, 0),
+        record('glEnableClientState', GL.VERTEX_ARRAY), record('glEnable', GL.STENCIL_TEST),
+        record('glStencilFunc', GL.GEQUAL, 128, 255), record('glEnable', GL.SCISSOR_TEST));
+    // As Doom 3's lights: each clears the stencil where it reaches, and draws.
+    for (let light = 0; light < 30; light++)
+    {
+        play(0, record('glScissor', light, light, 400, 300),
+            record('glClear', GL.STENCIL_BUFFER_BIT), ...Array(20).fill(triangle));
+    }
+    play(0, record(1005));
+    assert.equal(fake.count('drawIndexed'), 600);
+    // Safari loses the reference from a pass's 511th draw on, which the fake device refuses.
+    assert.deepEqual(fake.errors, []);
+    assert.deepEqual([fake.count('beginRenderPass'), fake.count('submit')], [2, 1]);
     target.close();
 });
 
@@ -772,28 +796,140 @@ test('a report after a context is deleted asks the one left, and with none left 
     assert.equal(root.diagnostics().rust, undefined);
 });
 
-test('shared ring stays readable in place after growth and unrelated batches use scratch', ()=>{
-    const memory = new WebAssembly.Memory({ initial: 64, maximum: 32768, shared: true });
-    const ring = memory.buffer;
-    const at = 2 << 20;
+test('a run played for a twin marks the lists the walk in JavaScript does, in one pass', async()=>{
+    const run = await createRun({ memory: { hot: 64 << 20 } });
+    let seed = 7;
+    const below = n=>((seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 8) % n;
+    /** What is asked of each list, and answered by its place alone. @type {number[][]} */
+    const [walked, played] = [[], []];
+    const how = address=>['kept', 'handed', 'written', null][address / 4 % 4];
+    const keep = Object.assign(()=>null, { asks(){}, frame(){},
+        still(kind, address, length){
+            played.push([kind, address, length]);
+            return { kept: 1, handed: 2 }[how(address)] ?? 0;
+        },
+        stillAt(kind, address, length){
+            walked.push([kind, address, length]);
+            return how(address);
+        } });
+    const root = createRustRoot({ run, model: true, keep, guest: {} }, module, ()=>assert.fail());
+    const gl = root.CreateContext();
+    gl.attach({ width: 64, height: 64 });
+    const [vertices, other] = [3, 4];
+    const named = { kept: 0, handed: 0, written: 0 };
+    const seen = { writes: new Set(), marks: 0, passed: 0 };
+    const list = ()=>{
+        const [mode, type, width] = [[4, 0x1405, 4], [4, 0x1403, 2], [1, 0x1405, 4], [5, 0x1405, 4],
+            [4, 0x1401, 1]][below(5)];
+        const bytes = [2032, 2040, 2044, 4096, 40][below(5)];
+        // A list whose record does not hold it all is one no routine copied.
+        return [mode, type, bytes / width, 4 * below(5000) + below(2) * width % 4,
+            new Array(Math.ceil(bytes / 4) - below(2)).fill(0)];
+    };
+    for (let k = 0; k < 4000; k++)
+    {
+        const records = [];
+        for (let n = 1 + below(12); n > 0; n--)
+        {
+            const [mode, type, count, at, copy] = list();
+            records.push(...[
+                ()=>record('glBindBufferARB', 0x8892, [vertices, other][below(2)]),
+                ()=>record('glBufferDataARB', 0x8892, 4, 0, 0x88e4, 0),
+                ()=>record('glActiveTextureARB', 0x84c0 + below(3)),
+                ()=>record('glBindTexture', 0xde1, 1 + below(3)),
+                ()=>record('glTexParameteri', 0xde1, 0x2801, [0x2600, 0x2601][below(2)]),
+                ()=>record('glDrawElements', mode, count, type, at, ...copy),
+                ()=>record('glDrawRangeElementsEXT', mode, 0, 9, count, type, at, ...copy),
+                ()=>record('glEnable', 0xbe2)][below(8)]());
+        }
+        const bytes = new Uint8Array(Uint32Array.from(records).buffer);
+        const [expected, marks] = [new RunMarks(), new RunMarks()];
+        const passed = [PASSED.bound, PASSED.unread, null][below(3)];
+        seen.writes.add(markRun(bytes, 0, keep, expected, named));
+        gl.leaves(passed, 0, named);
+        gl.commands(bytes, marks);
+        const pairs = of=>[...of.words.subarray(of.at, of.at + of.count * 2)];
+        assert.deepEqual(pairs(marks), pairs(expected), `run ${k}`);
+        assert.deepEqual(played, walked, `run ${k}`);
+        seen.marks += marks.count;
+        played.length = walked.length = 0;
+    }
+    assert.ok(seen.marks > 300 && seen.writes.size === 4,
+        `${seen.marks} marks, ${seen.writes.size} mixes of what is written`);
+    root.close();
+});
+
+test('a bind a run leaves to its twin is made once the run writes into what is bound', async()=>{
+    const run = await createRun({ memory: { hot: 64 << 20 } });
+    const made = ()=>{
+        const root = createRustRoot({ run, model: true, guest: {} }, module, ()=>assert.fail());
+        const gl = root.CreateContext();
+        gl.attach({ width: 64, height: 64 });
+        return gl;
+    };
+    let seed = 3;
+    const below = n=>((seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 8) % n;
+    const state = gl=>({
+        sizes: [1, 2, 3].map(id=>{
+            gl.glBindBufferARB(0x8892, id);
+            return gl.glGetBufferParameterivARB(0x8892, 0x8764);
+        }),
+        filters: [1, 2, 3].map(id=>{
+            gl.glBindTexture(0xde1, id);
+            return gl.glGetTexParameteriv(0xde1, 0x2801)[0];
+        }),
+        error: gl.glGetError() });
+    let late = 0;
+    for (let k = 0; k < 400; k++)
+    {
+        const calls = [record('glBindBufferARB', 0x8892, 1 + below(3)),
+            record('glBindTexture', 0xde1, 1 + below(3))];
+        for (let n = 2 + below(14); n > 0; n--)
+        {
+            calls.push([
+                ()=>record('glBindBufferARB', 0x8892, 1 + below(3)),
+                ()=>record('glBufferDataARB', 0x8892, 4 * (1 + below(9)), 0, 0x88e4, 0),
+                ()=>record('glActiveTextureARB', 0x84c0 + below(3)),
+                ()=>record('glBindTexture', 0xde1, 1 + below(3)),
+                ()=>record('glTexParameteri', 0xde1, 0x2801, [0x2600, 0x2601, 0x2700][below(3)]),
+                ()=>record('glEnable', 0xbe2)][below(6)]());
+        }
+        const bytes = new Uint8Array(Uint32Array.from(calls.flat()).buffer);
+        // The units begin with a texture bound: one never bound would be another's to write.
+        const before = gl=>[0, 1, 2].forEach(unit=>{
+            gl.glActiveTextureARB(0x84c2 - unit);
+            gl.glBindTexture(0xde1, 1 + unit);
+        });
+        const [all, some] = [made(), made()];
+        [[all, null], [some, PASSED.bound]].forEach(([gl, passed])=>{
+            before(gl);
+            gl.leaves(passed, 0, null);
+            gl.commands(bytes, null);
+        });
+        assert.deepEqual(state(some), state(all), `run ${k}`);
+        late += calls.findIndex(one=>one[0] === GL_COMMANDS.commandSlot('glTexParameteri')) > 3;
+        [all, some].forEach(gl=>gl.destroy());
+    }
+    assert.ok(late > 50, `${late} runs wrote after binds they had left`);
+});
+
+test('a shared ring is read in place after growth, and unrelated batches from scratch', async()=>{
+    const run = await createRun({ memory: { hot: 32 << 20, reserve: 64 << 20 } });
+    const { memory } = run;
     const clear = record('glClear', 0x4000);
+    const at = run.place(clear.length * 4);
+    const ring = memory.buffer;
     new Uint32Array(ring, at, clear.length).set(clear);
-    memory.grow(1);
-    let cursor = 131072;
-    const run = { memory, place(size){
-        const address = cursor;
-        cursor += (size+15)&~15;
-        return address;
-    }, give(){} };
+    run.place(64 << 20, { reaching: true });
+    assert.notEqual(memory.buffer, ring, 'it grew');
     const seen = [];
-    const { root } = rustPlayer({ run, glRing: ring, borrower: {}, writeBack(){} }, module, ()=>({
+    const { root } = rustPlayer({ run, borrower: {}, writeBack(){} }, module, ()=>({
         issue(op, data, i){ seen.push([op, i*4, data[i]]); },
         close(){},
     }));
     const drawable = root.CreateContext();
     drawable.attach({ width: 640, height: 480 });
-    const play = records=>drawable.commands({ records, cuts: [0, records.length],
-        base: 0, cutsAt: 0, marks: [0], marksAt: 0, count: 1 });
+    const play = records=>drawable.commands(records, null);
     const bytes = new Uint8Array(ring, at, clear.length*4);
     assert.equal(play(bytes), 1);
     assert.deepEqual(seen[0], [1, at+8, 0x4000]);
@@ -6078,11 +6214,11 @@ test('framebuffer ring validates an EXT name, keeps read separate and releases s
         return new Float64Array(memory.buffer, state+6104*4, 1)[0];
     };
     assert.equal(get(0xc02), GL.BACK);
-    // The context's, and the state of the heap the contexts share.
-    assert.equal(blocks.size, 2);
+    // The context's, its runs' marks, and the state of the heap the contexts share.
+    assert.equal(blocks.size, 3);
     const id = 0x80000000;
     gl.glBindFramebufferEXT(0x8ca8, id);
-    assert.equal(blocks.size, 3);
+    assert.equal(blocks.size, 4);
     assert.equal(gl.glIsFramebuffer(id), 1);
     assert.equal(get(0x8ca6), 0);
     assert.equal(get(0x8caa), id);
@@ -6099,12 +6235,13 @@ test('framebuffer ring validates an EXT name, keeps read separate and releases s
     assert.equal(get(0x8ca6), 0);
     gl.glBindFramebuffer(0x8d40, id);
     assert.equal(api.error(state, 0, 1), 0x502);
-    const all = gl.glGenFramebuffers(1024);
-    assert.equal(all.length, 1024);
-    assert.equal(gl.glGenFramebuffers(1).length, 0);
-    assert.equal(api.error(state, 0, 1), 0x505);
+    const all = gl.glGenFramebuffers(3000);
+    assert.equal(new Set(all).size, 3000);
+    assert.equal(gl.glGenFramebuffers(1)[0], 3001);
+    const held = blocks.size;
     gl.glDeleteFramebuffers(all);
     assert.equal(gl.glCreateFramebuffers(1)[0], 1);
+    assert.ok(blocks.size <= held);
     root.close();
     assert.equal(blocks.size, 0);
 });
@@ -8450,13 +8587,15 @@ test('all 38 packed guest attribute calls use the same signed and unsigned conve
 test('VAO storage is lazy, grows by one image per visited object and detaches recycled names',
     async t=>{
         const { gl, allocated } = await glslPair(t);
-        const start = allocated();
         const [a, b] = gl.glGenVertexArrays(2);
-        assert.equal(allocated()-start, 16384);
+        // Their names are the heap's; what is kept of each has a block of its own.
+        const start = allocated();
+        gl.glGenVertexArrays(100);
+        assert.equal(allocated()-start, 0);
         gl.glBindVertexArray(a);
-        assert.equal(allocated()-start, 16384+2*1088);
+        assert.equal(allocated()-start, 2*1088);
         gl.glBindVertexArray(b);
-        assert.equal(allocated()-start, 16384+3*1088);
+        assert.equal(allocated()-start, 3*1088);
         gl.glBindVertexArray(0);
         const [buffer] = gl.glGenBuffersARB(1);
         gl.glBindVertexArray(a);
@@ -9548,15 +9687,13 @@ test('active pipeline programs route uniform writes in JS, direct and worker GL'
     assert.equal(played.glGetError(), GL.NO_ERROR);
 });
 
-test('exhausted pipeline names leave the remaining reservations available', async t=>{
+test('pipeline names are given again, and go on past those in use', async t=>{
     const { gl } = await glslPair(t);
     const names = gl.genProgramPipelines(4095, false);
     assert.equal(names.at(-1), 4095);
     gl.glBindProgramPipeline(4095);
     gl.glDeleteProgramPipelines([1, 4094]);
-    assert.equal(gl.genProgramPipelines(3, true).length, 0);
-    assert.equal(gl.glGetError(), GL.OUT_OF_MEMORY);
-    assert.deepEqual([...gl.genProgramPipelines(2, true)], [1, 4094]);
+    assert.deepEqual([...gl.genProgramPipelines(3, true)], [1, 4094, 4096]);
     assert.equal(gl.glGetIntegerv(GL.PROGRAM_PIPELINE_BINDING)[0], 4095);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
 });
@@ -10830,7 +10967,7 @@ test('sampler storage grows, keeps bindings and reuses Cellar space for new obje
         assert.equal(gl.getSamplerParameter(1, GL.TEXTURE_WRAP_S)[0], GL.REPEAT);
         gl.glBindSampler(15, 1);
     }
-    assert.equal(gl.glGenSamplers(16384).length, 0);
+    assert.equal(gl.glGenSamplers((1 << 20) + 1).length, 0);
     assert.equal(gl.glGetError(), GL.OUT_OF_MEMORY);
     assert.equal(allocated(), before);
     assert.equal(owned.size, count+1);
@@ -13105,8 +13242,7 @@ test('debug marks that ride the ring leave the Rust context what they leave the 
         {
             const bytes = new Uint8Array(new Uint32Array(record(...one)).buffer);
             assert.equal(gl === js ? GL_COMMANDS.runCommands(gl, bytes, [], ()=>{})
-                : gl.commands({ records: bytes, base: 0, cuts: [0, bytes.length], cutsAt: 0,
-                    marks: [], marksAt: 0, count: 1 }), 1, one[0]);
+                : gl.commands(bytes, null), 1, one[0]);
             at.push([one[0], gl.glGetError(), gl.glGetIntegerv(D.DEBUG_GROUP_STACK_DEPTH)[0]]);
         }
         return { at, label: gl.glGetObjectLabel(D.BUFFER, 1),

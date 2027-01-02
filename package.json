@@ -55,6 +55,7 @@
     "cdp:spirv": "node tools/gates/spirv-gate.mjs",
     "cdp:blocks": "node tools/gates/block-encoder-gate.mjs",
     "cdp:table": "node tools/gates/gpu-table-gate.mjs",
+    "cdp:kinds": "node tools/gates/d3d9-shader-kinds.mjs",
     "cdp:d3d10": "node tools/gates/d3d10-core-gate.mjs",
     "cdp:past": "node tools/gates/past-run-gate.mjs",
     "cdp:fixed": "node tools/gates/fixed-image-gate.mjs",
@@ -66,6 +67,7 @@
     "ui": "npm --prefix ../bottlify-ui start"
   },
   "devDependencies": {
+    "acorn": "^8.18.0",
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.10.0",
     "esbuild": "^0.25.0",

@@ -201,9 +201,9 @@ impl<'a> Shader<'a> {
     /// The scene's values a stage reads.
     fn scene(&mut self, text: &StageText) -> Option<()> {
         if text.code.contains("uniforms.misc") {
+            // Which way up it is drawn, all the language's library asks.
             add!(self, "uniforms.misc=vec4f(0.,0.,",
-                if framebuffer::offscreen(self.state) { "-1." } else { "1." }, ",",
-                self.state[HEIGHT] as usize, ".);");
+                if framebuffer::offscreen(self.state) { "-1." } else { "1." }, ",0.);");
         }
         if text.code.contains("uniforms.modelViewProjection") {
             add!(self, "uniforms.modelViewProjection=");
@@ -484,8 +484,9 @@ impl<'a> Shader<'a> {
             if framebuffer::offscreen(self.state) {
                 add!(self, "v.position;");
             } else {
-                add!(self, "vec4f(v.position.x,", self.state[HEIGHT] as usize,
-                    ".-v.position.y,v.position.zw);");
+                add!(self, "vec4f(v.position.x,");
+                self.height()?;
+                add!(self, "-v.position.y,v.position.zw);");
             }
         }
         if language.fragment_reads("gl_FrontFacing") {

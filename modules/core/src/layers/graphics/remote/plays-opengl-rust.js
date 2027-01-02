@@ -8,10 +8,12 @@
 
 import { rustPlayer } from '../opengl-core/live/bridge.mjs';
 import { createDevice } from '../opengl-core/live/device.mjs';
-import { openglRust } from './opengl-rust.js';
+import { FILE, openglRust } from './opengl-rust.js';
 
 export { compressedDigest, compressedDigests, imageDigests, pixelDigests }
     from '../opengl/texel-digests.js';
 
 /** The played device of a root, by its API. @type {Record<string, (services: any) => any>} */
-export const PLAY = { opengl: services=>rustPlayer(services, openglRust, createDevice) };
+// cold: once a device.
+export const PLAY = { opengl: services=>rustPlayer({ ...services, translator: FILE }, openglRust,
+    createDevice) };

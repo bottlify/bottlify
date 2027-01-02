@@ -1347,8 +1347,22 @@ export function createWin32Module(){
                 copy: (to, from, length)=>memory.copyBytes(to, from, length),
                 giveWord: (handle, row)=>kernel.giveHandleWord(handle, row),
                 // Nor any where the guest has no words to find one by.
-                alone: ()=>!kernel.othersRunning() && handleTable() !== null,
-                changes: changesHere, reader: ()=>callerThread()?.id ?? 0 });
+                alone: ()=>handleTable() !== null && !kernel.othersRunning(),
+                isRead: piece=>{
+                    const { FILE_READS } = blocks.teb;
+                    for (const thread of kernel.threads('walk'))
+                    {
+                        // One ended may be at it still, on another executor, until it is gone.
+                        const at = thread.tebAddress ? thread.tebAddress + FILE_READS : 0;
+                        if (at !== 0 && !kernel.threadGone(thread)
+                            && (guest.load32(at) === piece || guest.load32(at + 4) === piece))
+                        {
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+                changes: changesHere });
             const filesOnly = watchWriters(createVolume(filesystem, config?.fetchBlocks ?? null,
                 memory.outsideFrames, memory.makeRuns), fileRows);
             const handleTable = createHandleTablePlace({ guest, kernel,
@@ -4122,6 +4136,8 @@ export function createWin32Module(){
                     /** @type {(glyph: any, arg: any) => any} */ read,
                     /** @type {any} */ arg)=>
                     config?.graphics?.glyph?.(code, font, read, arg) ?? null,
+                gdi: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0,
+                ...floatResults ? { fpu: floatResults } : {},
                 callGuest: call=>bridge.callGuest(call),
                 drive: steps=>bridge.drive(steps),
                 currentThread: callerThread,
@@ -4667,6 +4683,8 @@ export function createWin32Module(){
                     ...activation.functions,
                     ...createSystemFunctions({
                         guest,
+                        allocateCode: bytes=>heap.allocateCode(bytes),
+                        handleTable,
                         setThreadPriority: kernel.setThreadPriority,
                         processors,
                         pointerSize,

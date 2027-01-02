@@ -478,9 +478,11 @@ pub(crate) fn texel_layout(fmt: u32, ty: u32) -> Result<(u32, u32), u32> {
     Ok((pixel, unit))
 }
 
-/// Whether a packed type has other parts than its format, which is an error of its own.
-pub(crate) fn texel_error(fmt: u32, ty: u32) -> bool {
-    texel_layout(colour_of(fmt).0, ty) == Err(0x502)
+/// The error of a format and a type: of either that is none, and of a packed type with other parts.
+pub(crate) fn texel_error(fmt: u32, ty: u32) -> Result<(), u32> {
+    // A depth's words are of no colour.
+    if matches!(ty, 0x84fa | 0x8dad) { return Err(0x502); }
+    texel_layout(colour_of(fmt).0, ty).map(|_| ())
 }
 
 // `texel_layout` of a depth's, which no colour is read from.
@@ -759,6 +761,7 @@ struct ReadLayout {
     integer: bool,
     legacy: bool,
     flat: bool, // layers that are one image's rows
+    grey: u32, // the base format, where that is one whose grey is read as red alone
 }
 
 impl ReadLayout {
@@ -802,7 +805,35 @@ impl ReadLayout {
         if integer && matches!(ty, 0x1406 | 0x140b | 0x8c3b | 0x8c3e) {
             return Err(0x502);
         }
-        Ok((colour, Self { packed, integer, legacy, flat: false }))
+        let grey = match internal {
+            1 | 2 | 0x1909 | 0x190a | 0x803f..=0x8048 | 0x8c44..=0x8c47 => 0x1909,
+            0x8049..=0x804d => 0x8049,
+            _ => 0,
+        };
+        Ok((colour, Self { packed, integer, legacy, flat: false, grey }))
+    }
+
+    // What a channel of a texture's is read as whatever it holds (4.6 compatibility, table 8.23).
+    fn fixed(self, channel: usize) -> Option<bool> {
+        match (self.grey, channel) {
+            (0, _) | (_, 0) | (0x1909, 3) => None,
+            (_, channel) => Some(channel == 3),
+        }
+    }
+
+    unsafe fn texel(self, from: *const u8, x: usize, kept: u32, opaque: bool) -> [f64; 4] {
+        let c = texels::fetch(from, x, kept);
+        core::array::from_fn(|k| match self.fixed(k) {
+            Some(one) => one as u32 as f64,
+            None => if opaque && k == 3 { 1. } else { c[k] },
+        })
+    }
+
+    unsafe fn byte(self, from: *const u8, x: usize, channel: usize, opaque: bool) -> u8 {
+        match self.fixed(channel) {
+            Some(one) => if one { 255 } else { 0 },
+            None => if opaque && channel == 3 { 255 } else { *from.add(4 * x + channel) },
+        }
     }
 }
 
@@ -940,18 +971,22 @@ unsafe fn prepare(
     {
         return fail(s, 0x502);
     }
-    if matches!(format, 0x1900 | 0x1901) {
+    if format == 0x1900 {
         return fail(s, 0x502);
     }
-    if format == 0x1902 {
-        if framebuffer::query(s, 0xd56) == 0 {
-            return fail(s, 0x502);
-        }
-        if !readable {
-            return fail(s, 0x500);
-        }
-        return false; // A depth copy needs its own GPU path.
+    let bits = |s: &State, key| image.is_some() || unsafe { framebuffer::query(s, key) } != 0;
+    if matches!(format, 0x1901 | 0x84f9) {
+        if !bits(s, 0xd57) { return fail(s, 0x502); }
+        // Right, and not done: no error of the program's.
+        glsl::lose("a stencil is not read back");
+        return true;
     }
+    // A depth is read as the one number it is.
+    let deep = format == 0x1902;
+    if deep && !bits(s, 0xd56) {
+        return fail(s, 0x502);
+    }
+    let format = if deep { 0x1903 } else { format };
     let Some(slots) = components(format) else {
         return fail(s, 0x500);
     };
@@ -1014,7 +1049,8 @@ unsafe fn prepare(
         }
         return fail(s, 0x502);
     }
-    let Some((width, height, src)) = image.or_else(|| framebuffer::source(s)) else {
+    let window = |s: &mut State| if deep { framebuffer::depth_source(s) } else { framebuffer::source(s) };
+    let Some((width, height, mut src)) = image.or_else(|| window(s)) else {
         return true;
     };
     let x0 = x.clamp(0, width as i64);
@@ -1026,7 +1062,7 @@ unsafe fn prepare(
         (x0 - x).clamp(0, w as i64) as u32,
         (y0 - y).clamp(0, h as i64) as u32,
     );
-    let kept = framebuffer::kept_in(s, src);
+    let kept = if deep { encoder::NUMBERS } else { framebuffer::kept_in(s, src) };
     let kept = if texels::four_bytes(kept) { 0 } else { kept };
     let Some(pitch) = cols
         .checked_mul(texels::bytes(kept))
@@ -1043,6 +1079,12 @@ unsafe fn prepare(
         return fail(s, 0x505);
     }
     drain(s);
+    let (mut across, mut down) = (x0 as u32, y0 as u32);
+    if deep && cols * lines != 0 {
+        // WebGPU gives no bytes of a depth: it is drawn into an image of numbers, which are read.
+        encoder::numbers_of_depth(s, src, [width, height], [across, down, cols, lines]);
+        (src, across, down) = (encoder::GIVEN, 0, 0);
+    }
     (*(s[PLAN] as *mut Encoder)).pixels.pending = Read {
         id,
         offset,
@@ -1071,12 +1113,8 @@ unsafe fn prepare(
     emit(
         12,
         [
-            x0 as u32,
-            if src == 0 {
-                height - y1 as u32
-            } else {
-                y0 as u32
-            },
+            across,
+            if src == 0 { height - y1 as u32 } else { down },
             cols,
             lines,
             pitch,
@@ -1088,6 +1126,7 @@ unsafe fn prepare(
         8,
         src,
     );
+    if src == encoder::GIVEN { emit(50, core::ptr::null(), src, 0); }
     s[BATCH] = 0;
     true
 }
@@ -1155,15 +1194,14 @@ pub unsafe extern "C" fn finish_pixels(s: &mut State, src: *const u8, available:
                 let from = src.add(((layer * r.height + row) * r.pitch) as usize);
                 for x in 0..r.width as usize {
                     if r.kept != 0 {
-                        let mut rgba = texels::fetch(from, x, r.kept);
-                        if r.opaque { rgba[3] = 1.; }
+                        let rgba = r.layout.texel(from, x, r.kept, r.opaque);
                         let word = pack.word_fine(r.ty, rgba, slots, r.layout.integer, r.rows.swap);
                         core::ptr::copy_nonoverlapping(
                             word.to_le_bytes().as_ptr(), to.add(x * step as usize), step as usize);
                         continue;
                     }
                     let rgba = core::array::from_fn(|channel| {
-                        let byte = if r.opaque && channel == 3 { 255 } else { *from.add(x * 4 + channel) };
+                        let byte = r.layout.byte(from, x, channel, r.opaque);
                         tables.map_or(byte, |t| t[channel][byte as usize])
                     });
                     let mut word = pack.word(r.ty, rgba, slots, r.layout.integer);
@@ -1191,16 +1229,17 @@ pub unsafe extern "C" fn finish_pixels(s: &mut State, src: *const u8, available:
                 // Clipped pixels start at zero and still take the bias.
                 let (first, count) = if tables.is_some() { (0, r.width) } else { (r.left, r.cols) };
                 let mut out = to.add((first * step * slots.len() as u32) as usize);
-                if tables.is_none() && r.format == 0x1908 && r.ty == 0x1401 && r.kept == 0 && !r.opaque {
+                if tables.is_none() && r.format == 0x1908 && r.ty == 0x1401 && r.kept == 0 && !r.opaque
+                    && r.layout.grey == 0
+                {
                     core::ptr::copy_nonoverlapping(from, out, r.cols as usize * 4);
                 } else {
                     for col in first..first + count {
                         let x = col.wrapping_sub(r.left);
                         if r.kept != 0 {
                             let inside = active && x < r.cols;
-                            let mut rgba = if inside { texels::fetch(from, x as usize, r.kept) }
+                            let rgba = if inside { r.layout.texel(from, x as usize, r.kept, r.opaque) }
                                 else { [0.; 4] };
-                            if r.opaque && inside { rgba[3] = 1.; }
                             for &channel in slots {
                                 let v = texels::as_type(rgba[channel], r.ty, r.layout.integer);
                                 let v = if r.rows.swap { v.swap_bytes() >> (32 - 8 * step) } else { v };
@@ -1211,8 +1250,7 @@ pub unsafe extern "C" fn finish_pixels(s: &mut State, src: *const u8, available:
                         }
                         for &channel in slots {
                             let byte = if active && x < r.cols {
-                                if r.opaque && channel == 3 { 255 }
-                                else { *from.add(4 * x as usize + channel) }
+                                r.layout.byte(from, x as usize, channel, r.opaque)
                             } else {
                                 0
                             };
@@ -1516,11 +1554,12 @@ pub unsafe extern "C" fn read_texture(
     width: u32,
     height: u32,
     depth: u32,
+    offset: u32,
 ) {
     if !texture::checked(s) {
         return;
     }
-    if kind > 3 || s[PACK] != 0 {
+    if kind > 3 {
         fail(s, 0x502);
         return;
     }
@@ -1566,10 +1605,18 @@ pub unsafe extern "C" fn read_texture(
     // Named and robust reads share getTextureSubImage's storage path.
     // Validate the client format before the box, even for an empty box.
     let legacy_read = kind == 0 && !volume;
+    if texture::depth_format(internal) && (format == 0x84f9 || (format == 0x1902 && layers != 1)) {
+        // Right, and not done: no error of the program's.
+        glsl::lose("a depth image's stencil, or its layers together, are not read back");
+        return;
+    }
     let flat = texture::rows(s, id);
     let (y, z, height, depth) = if flat { (z, y, depth, height) } else { (y, z, height, depth) };
+    let deep = texture::depth_format(internal);
     let (format, mut transfer) = match ReadLayout::texture(internal, legacy_read, format, ty) {
         Ok(layout) => layout,
+        Err(_) if deep && format == 0x1902 && texture_width(ty).is_some() && layers == 1 =>
+            (format, ReadLayout::default()),
         Err(code) => {
             fail(s, code);
             return;
@@ -1588,8 +1635,8 @@ pub unsafe extern "C" fn read_texture(
     if d == 0 || w == 0 || h == 0 {
         return;
     }
-    if (!volume && !encoder::colour_storage(s, id))
-        || (volume && texture::block_bytes(internal) != 0) || format == 0x1902 {
+    if !deep && ((!volume && !encoder::colour_storage(s, id))
+        || (volume && texture::block_bytes(internal) != 0)) {
         fail(s, 0x502);
         return;
     }
@@ -1603,7 +1650,7 @@ pub unsafe extern "C" fn read_texture(
     };
     prepare(
         s,
-        &[x, y, w, h, format, ty, 0, size],
+        &[x, y, w, h, format, ty, offset, size],
         Some((cols, rows, key)),
         d,
         transfer,
@@ -1650,11 +1697,7 @@ pub unsafe extern "C" fn clear_texture(
         fail(s, 0x502);
         return;
     }
-    if matches!(format, 0x8d94..=0x8d9b | 0x8228 | 0x1902 | 0x84f9) {
-        fail(s, 0x502);
-        return;
-    }
-    if let Err(code) = texel_layout(format, ty) {
+    if let Err(code) = encoder::given_for(internal, format, ty) {
         fail(s, code);
         return;
     }
@@ -1681,53 +1724,36 @@ pub unsafe extern "C" fn clear_texture(
         fail(s, 0x502);
         return;
     }
-    let mut color = 0;
-    if data.is_null() {
-        unpack_colour(
-            [0u8; 4].as_ptr(),
-            &mut color,
-            1,
-            1,
-            0x1908,
-            internal,
-            0x1401,
-            4,
-            false,
-            core::ptr::null(),
-        );
+    // One texel as the image keeps them, for the device to repeat; with none given, of zeros.
+    let mut texel = [0u32; 4];
+    let to = texel.as_mut_ptr() as *mut u8;
+    let kept = texels::stored(internal);
+    let zeros = [0u8; 16];
+    let (data, format, ty) = if !data.is_null() { (data, format, ty) }
+        else if texels::whole_numbers(kept) { (zeros.as_ptr(), 0x8d99, 0x1401) }
+        else { (zeros.as_ptr(), 0x1908, 0x1401) };
+    if kept == 0 {
+        let format = rgba_bytes(internal, format, ty);
+        unpack_colour(data, texel.as_mut_ptr(), 1, 1, format, internal, ty, 0, false, core::ptr::null());
     } else {
-        unpack_colour(data, &mut color, 1, 1, format, internal, ty, 0, false, core::ptr::null());
+        texels::unpack_texels(data, to, 1, 1, format, internal, ty, 0, false, kept);
     }
+    let step = texels::bytes(kept);
     let (gpu, level) = texture::physical(s, id, level);
     drain(s);
     for face in z..z + d {
-        emit(
-            41,
-            [
-                gpu,
-                level,
-                face,
-                w,
-                h,
-                w * 4,
-                color,
-                w * h * 4,
-                3,
-                internal,
-                format,
-                x,
-                y,
-            ]
-            .as_ptr(),
-            0,
-            0,
-        );
+        let words = [gpu, level, face, w, h, w * step, 0, w * h * step, 3, internal, format, x, y, 0,
+            step, texel[0], texel[1], texel[2], texel[3]];
+        emit(41, words.as_ptr(), 0, 0);
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn fill_texels(dst: *mut u32, count: usize, color: u32) {
-    core::slice::from_raw_parts_mut(dst, count).fill(color);
+pub unsafe extern "C" fn fill_texels(dst: *mut u8, count: usize, step: usize, a: u32, b: u32, c: u32, d: u32) {
+    let texel = [a, b, c, d];
+    for to in core::slice::from_raw_parts_mut(dst, count * step).chunks_exact_mut(step) {
+        core::ptr::copy_nonoverlapping(texel.as_ptr() as *const u8, to.as_mut_ptr(), step);
+    }
 }
 
 // Each instance carries the two opposite clip-space corners and a byte colour.

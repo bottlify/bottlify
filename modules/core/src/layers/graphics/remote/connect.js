@@ -234,7 +234,8 @@ const phasesOf = senders=>{
 };
 
 /** A root's ring of calls: half as long where the runs of its program's ring, the most of what
- * went there, are played in place. @param {string} api */
+ * went there, are played in place; OpenGL's has the program's own arrays too, and stays.
+ * @param {string} api */
 const callsBytes = api=>(ringReads.place && /^d3d[789]$/.test(api) ? CALLS_BYTES / 2 : undefined);
 
 /** What the worker compared with the rings where they lie, every root's as it said it last.
@@ -652,6 +653,7 @@ function join(worker, connection, run, link){
  *     range's first touch, for a lock of a target given before its pixels are there
  * @param {import('./read-back.js').Outside} [options.outsideFrames]  the memory layer's: every
  *     wait of this thread for the worker is made through it
+ * @param {import('./lending.js').KeepRead} [options.keepRead]  the memory layer's
  * @param {import('./read-back.js').KeepFrames} [options.keepFrames]  and its frames kept for the
  *     worker to read through such a wait
  * @param {number} [options.ringBytes]  a root's ring of calls (`CALLS_BYTES`), for a gate that
@@ -668,7 +670,7 @@ function join(worker, connection, run, link){
 export function connectGraphicsWorker(options){
     const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt, frameCount,
         ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, outsideFrames,
-        touches, keepFrames, ringBytes, divergence, lost, arrivals,
+        touches, keepFrames, keepRead, ringBytes, divergence, lost, arrivals,
         failed, source, maxFrameLatency, pointerSize = 4, countsInGuest = true } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
@@ -941,7 +943,7 @@ export function connectGraphicsWorker(options){
                 outside: outsideFrames,
                 keepFrames,
                 lending: lending
-                    ? { lending, identity: run.identity, ...tableShape,
+                    ? { lending, identity: run.identity, ...tableShape, keepRead,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
             });

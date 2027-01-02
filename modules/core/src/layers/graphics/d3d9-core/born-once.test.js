@@ -219,6 +219,42 @@ test('a depth bias is a pipeline by the steps it comes to, whichever number says
     probe.destroy();
 });
 
+test('a bias is held to its number as soon as the GPU is known to, in a draw made before too',
+    async()=>{
+        const { gpu, probe, play } = device();
+        const { createBuffer } = gpu.device;
+        gpu.device.createBuffer = (/** @type {any} */ descriptor)=>{
+            const made = createBuffer.call(gpu.device, descriptor);
+            if (descriptor.size === 512)
+            {
+                // Both pairs of pixels the trial draws, as of a GPU that clamps either sign.
+                const words = new Uint32Array(128);
+                words[64] = words[1] = 0xffffffff;
+                made.mapAsync = async()=>undefined;
+                made.getMappedRange = ()=>words.buffer;
+            }
+            return made;
+        };
+        const drawn = ()=>{
+            const before = gpu.count('createRenderPipeline');
+            play([record('BeginScene'), record('SetRenderTarget', 0, 1),
+                record('SetStreamSource', 0, BUFFER, 0, 20), record('SetFVF', 0x102),
+                state(D3DRS.DEPTHBIAS, float(0.25)), record('DrawPrimitive', 5, 0, 2),
+                record('EndScene')]);
+            probe.flush();
+            // Without the trial's own two.
+            return gpu.of('createRenderPipeline').slice(before)
+                .map((/** @type {any} */ { descriptor })=>descriptor)
+                .filter((/** @type {any} */ { vertex })=>vertex.entryPoint !== 'vertex')
+                .map((/** @type {any} */ { depthStencil })=>depthStencil.depthBiasClamp);
+        };
+        assert.deepEqual(drawn(), [0]);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual(drawn(), [0.25]);
+        assert.deepEqual(drawn(), []);
+        probe.destroy();
+    });
+
 test('the report says which pipelines were asked for last, of what and at which frame', ()=>{
     const { probe, play } = device();
     const lately = ()=>/pipelines lately: ([^;]*)/.exec(spentLine())?.[1].split(', ') ?? [];

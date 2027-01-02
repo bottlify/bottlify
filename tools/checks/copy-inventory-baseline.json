@@ -91,6 +91,7 @@
    "guest -> host, string": 1
   },
   "src/layers/cpu/internal/context.js": {
+   "block copied (new TypedArray)": 1,
    "block into block (.set)": 4
   },
   "src/layers/cpu/internal/cork-host.js": {
@@ -592,6 +593,9 @@
   "src/layers/graphics/webgpu/internal/word-table.js": {
    "block copied (.slice)": 1
   },
+  "src/layers/graphics/webgpu/late-pipelines.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/input/dinput/devices.js": {
    "block into block (.set)": 2
   },
@@ -988,7 +992,7 @@
    "block into block (.set)": 1
   },
   "src/layers/win32/d3dx9/line.js": {
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/d3dx9/mesh-object.js": {
    "guest -> unverified destination": 1,

@@ -23,7 +23,7 @@
  * its frames are done -- is asked of the second device (`answered`).
  */
 
-import { GuestSpan } from '../internal/guest-span.js';
+import { GuestSpan, RunMarks } from '../internal/guest-span.js';
 import {
     OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend, isCounted,
 } from './wire.js';
@@ -32,6 +32,8 @@ import {
 } from '../webgpu/internal/changed.js';
 import { bufferRules } from '../seam/buffer-rules.js';
 import { RING, ringReads } from './ring-reads.js';
+import { createDrawPlaces } from './draw-places.js';
+import { createBreaches } from './breaches.js';
 import { createDrawCheck } from './draw-check.js';
 import { D3D_COUNTS, failed as refusing } from './counted.js';
 import { loseToRoom, lostCalls, playedCall, refusedRoom } from '../internal/lost-rooms.js';
@@ -41,6 +43,7 @@ import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { GivenLocks } from './given-locks.js';
+import { createPromised } from './promised.js';
 import { LOCKED_TO } from '../seam/structs.js';
 import { createPort } from '../../../system/port.js';
 import { liesIn } from '../../../system/buffer-now.js';
@@ -60,6 +63,7 @@ const PACED = new Set(['Present']);
  * stays recorded, for the reference it takes on the played side too.
  */
 const PURE_GETTERS = new Set([
+    'GetStorageUnread',
     'GetRenderState', 'GetTransform', 'GetTextureStageState', 'GetSamplerState',
     'GetViewport', 'GetMaterial', 'GetLight', 'GetLightEnable', 'GetClipPlane',
     'GetClipStatus', 'GetScissorRect', 'GetNPatchMode', 'GetFVF',
@@ -80,9 +84,6 @@ const PURE_GETTERS = new Set([
     'leaves', 'takeBound',
     // The error a program asks for is this side's, kept by its ring's doubts (`doubts.js`).
     'takeError', 'putError', 'errorCause',
-    // OpenGL's: which of a ring run's draws' copied indices still lie at their address, by
-    // this side's write watch (`playRing`); the run made then is what is sent.
-    'ringMarks',
 ]);
 
 /**
@@ -562,6 +563,7 @@ function visit(value, bind){
  * @property {() => any} [reported]  what the played side's diagnostics said last
  * @property {() => string | null} [stopped]  why it stopped before its end, or null
  * @property {() => void} recorded  a record that is not a call was written
+ * @property {import('./read-back.js').KeepFrames} [keepFrames]
  * @property {boolean} [readsRings]  whether the played side reads a command ring where it lies
  *     (`ring-reads.js`): a thread of its own, over the run's memory
  * @property {(heard: () => void) => void} [onUnkept]  whom to tell that the played side lacks
@@ -654,8 +656,10 @@ const ORIGIN = performance.timeOrigin;
  * @param {import('./counted.js').Counting} [options.counting]  how the API's queries are
  *     counted, Direct3D 9's by default
  * @param {(name: string) => string} [options.readsAs]  what a call reads the program's memory
- *     for (`texels`, `buffers`, ...), which the bytes it read are counted under; a read
- *     outside any call is `outside`
+ *     for (`texels`, `buffers`, ...), which the bytes it read are counted under, the call's
+ *     own name by default; a read outside any call is `outside`
+ * @param {boolean} [options.readsAlone]  the played side reads nothing beside what it is lent
+ *     (`fence.js`, `alone`)
  * @param {boolean | (() => number)} [options.checkDraws]  a diagnostic: each draw from a buffer
  *     compares what it reads in guest memory with what the played side was sent of it
  *     (`draw-check.js`); a function is a switch, read at every send and draw: how many
@@ -675,6 +679,8 @@ const ORIGIN = performance.timeOrigin;
  *     redirtied: (texture: any, base: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => boolean,
  *     sentFrom: (buffer: any, at: number) => { low: number, high: number } | null,
+ *     readPromised: (of: object, address: number, length: number,
+ *         noOverwrite: boolean) => void,
  *     playedFirst: () => void, unplaced: (address: number) => void,
  *     moved: (buffer: any) => void,
  *     claimAtEnd: (address: number, length: number) => void,
@@ -701,7 +707,7 @@ export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
         applyMoves = null, watchWrites = null, readsAs = null,
         holdPages = null, counting = D3D_COUNTS, readInto,
-        touches = null, isTarget = ()=>false } = options;
+        touches = null, isTarget = ()=>false, readsAlone = false } = options;
     const givenLocks = touches && readInto
         ? new GivenLocks(touches, { given: transport.lockGiven, touched: transport.lockTouched })
         : null;
@@ -710,7 +716,8 @@ export function createRecording(options){
         throw new Error('remote: a recording lends what its calls hand over where it lies:'
             + ' it needs a transport that lends and the hold of pages of the memory layer');
     }
-    const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages } });
+    const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages },
+        alone: readsAlone });
     /**
      * Lend by address. Only the optional draw checker needs to materialize
      * the bytes of a range that may span discontiguous pages.
@@ -744,6 +751,25 @@ export function createRecording(options){
         {
             transport.lent?.(kind, bytes);
         }
+    };
+
+    /**
+     * What a run's draws read of dynamic buffers, told as where it lies: nothing is held or copied,
+     * as `draw-places.js` keeps what would write over it off.
+     *
+     * @param {NumberList} ranges @param {NumberList} into
+     */
+    const drawnInPlace = (ranges, into)=>{
+        let bytes = 0;
+        for (let at = 0; at < ranges.length; at += 2)
+        {
+            into.push(ranges.at(at));
+            into.push(ranges.at(at + 1));
+            into.push(READ_IN_PLACE);
+            bytes += ranges.at(at + 1);
+            drawPlaces?.told(ranges.at(at), ranges.at(at + 1));
+        }
+        transport.lent?.('dynamic, in place', bytes);
     };
 
     /** @param {number} address @param {number} length @param {NumberList} into @param {string} kind */
@@ -783,6 +809,7 @@ export function createRecording(options){
             fenceDue = false;
             transport.fence();
         }
+        writesDue.length > 0 && waitToWrite();
         return answer;
     };
     /**
@@ -881,6 +908,10 @@ export function createRecording(options){
     };
     const { writer } = transport;
     const lender = transport.lender;
+    const promised = createPromised({ lender, guest, checked: ()=>checking() !== null,
+        broken: detail=>transport.lost?.(detail) });
+    /** @param {number} address @param {number} length */
+    const lendUnpromised = (address, length)=>void lendRange(address, length, callLent, 'promised');
     /**
      * The answers asked for and not yet come: the played side writes what it
      * read back into guest memory ahead of each, at addresses the recorded
@@ -1841,8 +1872,45 @@ export function createRecording(options){
         quiet.length = left;
     };
 
+    /** What the draws of a ring's runs read where it lies, null where all is lent. */
+    const drawPlaces = transport.readsRings && transport.keepFrames
+        ? createDrawPlaces(transport.keepFrames, ms=>{
+            ringReads.waits++;
+            ringReads.waitedMs += ms;
+        }, createBreaches(guest, detail=>{
+            ringReads.breaches++;
+            transport.lost?.(detail);
+        })) : null;
+    /** Ranges the call being recorded lets the program write, waited for once its record ended:
+     * the worker may have to be sent what it is to read. */
+    const writesDue = new NumberList();
+    const waitToWrite = ()=>{
+        for (let at = 0; at < writesDue.length; at += 2)
+        {
+            drawPlaces?.beforeWrite(writesDue.at(at), writesDue.at(at + 1));
+        }
+        writesDue.clear();
+    };
+    /** Whether the run being made has its draws read where they lie, and a storage of it cannot be. */
+    let inPlaceNow = false;
+    let lentNow = false;
+    /** Once no draw reads it where it lies. @param {number} address @param {number} length
+     * @param {() => void} give */
+    const givenOnceDrawn = (address, length, give)=>{
+        // cold: as an object is let go of.
+        drawPlaces?.whenRead(address, ()=>givenBack(address, length, give));
+    };
     /** @param {number} address @param {number} length @param {() => void} give */
     const giveWhenRead = (address, length, give)=>{
+        if (drawPlaces === null || drawPlaces.size() === 0)
+        {
+            givenBack(address, length, give);
+            return;
+        }
+        givenOnceDrawn(address, length, give);
+    };
+    /** @param {number} address @param {number} length @param {() => void} give */
+    const givenBack = (address, length, give)=>{
         if (lender)
         {
             lender.whenRead(address, length, give);
@@ -1938,6 +2006,12 @@ export function createRecording(options){
             & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) !== D3DLOCK_NOOVERWRITE)
         {
             claimAtEnd(bits - (args[0] ?? 0), null);
+            if (drawPlaces !== null && drawPlaces.size() > 0)
+            {
+                const at = bits - (args[0] ?? 0);
+                writesDue.push(at);
+                writesDue.push(extentOf(at, null));
+            }
         }
         else
         {
@@ -2587,8 +2661,9 @@ export function createRecording(options){
         const hears = counting.hears?.has(name) ?? false;
         const resetting = name === 'Reset' || name === 'ResetEx';
         const running = name === RUN;
+        const processes = name === 'ProcessVertices';
         /** What it reads the program's memory for, asked by its name once. */
-        const reading = readsAs?.(name) ?? 'other';
+        const reading = readsAs?.(name) ?? String(name);
         /** The method's number in the writer's table, once it has one. */
         let nameId = -1;
         /**
@@ -2675,6 +2750,8 @@ export function createRecording(options){
             {
                 sendCrossings();
             }
+            // What the device writes into a buffer itself.
+            processes && depth === 0 && drawPlaces?.beforeAny();
             if (givenLocks !== null && depth === 0 && !pure)
             {
                 const answer = lockGiven(target, args);
@@ -2821,6 +2898,8 @@ export function createRecording(options){
             }
             /** @type {CountedList<any> | null} */
             let replies = null;
+            /** @type {RunMarks | null} */
+            let marks = null;
             transport.writing?.();
             placed.clear();
             begins(name);
@@ -2845,6 +2924,13 @@ export function createRecording(options){
                 const arg = args[index];
                 if (ring !== null && index === 0 && ringReads.place)
                 {
+                    writer.value(null, refOf);
+                    continue;
+                }
+                if (running && arg instanceof RunMarks)
+                {
+                    // Filled by the play here, and told of after it.
+                    marks = arg;
                     writer.value(null, refOf);
                     continue;
                 }
@@ -2929,6 +3015,8 @@ export function createRecording(options){
                 if (running)
                 {
                     runNow = ++runs;
+                    inPlaceNow = ring !== null && ringReads.draws && drawPlaces !== null;
+                    lentNow = false;
                 }
                 result = method.apply(target, applied);
                 failed = false;
@@ -2937,11 +3025,17 @@ export function createRecording(options){
             {
                 depth--;
                 runNow = 0;
+                const placedRun = inPlaceNow;
                 const lent = callLent;
                 lent.clear();
                 if (reads.length)
                 {
                     lendHeld(reads, lent, reading);
+                }
+                if (promised.any())
+                {
+                    const bytes = promised.lend(lent, lendUnpromised);
+                    transport.lent?.('promised', bytes);
                 }
                 if (placed.length)
                 {
@@ -2955,7 +3049,8 @@ export function createRecording(options){
                     }
                     if (drawn.length)
                     {
-                        lendHeld(drawn, lent, 'dynamic');
+                        inPlaceNow && !lentNow ? drawnInPlace(drawn, lent)
+                            : lendHeld(drawn, lent, 'dynamic');
                     }
                     if (writes.length)
                     {
@@ -2971,7 +3066,8 @@ export function createRecording(options){
                 // one starts where it should.
                 writer.u8((allocs.length ? SECTION.ALLOCS : 0) | (replies ? SECTION.REPLIES : 0)
                     | (creating && isRefusal(result) ? SECTION.REFUSED : 0)
-                    | (lent.length > 0 ? SECTION.LENT : 0));
+                    | (lent.length > 0 ? SECTION.LENT : 0)
+                    | (marks !== null && marks.count > 0 ? SECTION.MARKS : 0));
                 if (allocs.length)
                 {
                     writer.u32(allocs.length);
@@ -2998,9 +3094,11 @@ export function createRecording(options){
                         writer.whole(lender.sentAs(lent.at(at + 2)));
                     }
                 }
+                marks !== null && marks.count > 0 && writer.marks(marks);
                 open = '';
+                inPlaceNow = false;
                 freeInside();
-                ring?.recorded(throughRing, transport);
+                ring?.recorded(throughRing, transport, placedRun ? drawPlaces : null);
                 // Which calls the batches are made of, for a report; a batch
                 // sent while the record was written leaves it uncounted.
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && writer.size() >= start)
@@ -3773,6 +3871,7 @@ export function createRecording(options){
                 return true;
             }
             bufferRules.on && bufferRules.drew(buffer, from, to, guest, watchWrites);
+            lentNow ||= inPlaceNow && /** @type {any} */ (drawPlaces).reads(buffer) === false;
             const sent = sentTo(buffer);
             if (!sent)
             {
@@ -3860,6 +3959,25 @@ export function createRecording(options){
             {
                 pendBlock(namedKey(keyOf(texture)), base);
             }
+        },
+        /**
+         * The same of bytes the program promised not to write again (`promised.js`).
+         *
+         * @param {object} of @param {number} address @param {number} length
+         * @param {boolean} noOverwrite  into a storage that may have more unread
+         */
+        readPromised(of, address, length, noOverwrite){
+            if (noOverwrite && lender.reader.reads(address, length) >= 0)
+            {
+                // The watch may tell more than was written: a count, and no proof.
+                transport.lent?.('promised, where some is unread', length);
+            }
+            if (depth === 0 || !promised.read(of, address, length))
+            {
+                this.read(address, length);
+                return;
+            }
+            checking()?.sent(address, length);
         },
         read(address, length){
             // Written into the record when the call is finished, before the

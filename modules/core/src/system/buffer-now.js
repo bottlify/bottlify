@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { copyWithinRun, reaches } from '@bottlify/cellar';
+import { copyWithinRun, reaches, viewReaching } from '@bottlify/cellar';
 
 /**
  * A shared memory's buffer as long as it truly is, for whoever cannot say how far it needs it
@@ -58,6 +58,54 @@ export function growthOf(memory){
             length = buffer.byteLength; // cold: at a growth
         }
         return true;
+    };
+}
+
+/**
+ * A memory whole as one view, for a caller that reads it at each call: made again where that grew,
+ * and a view a call was garbage of each.
+ *
+ * @template {Uint8Array | Int32Array} V
+ * @param {new (length: number) => V} Kind
+ * @param {() => WebAssembly.Memory} memory  asked at each, as a core's is there once it is
+ * @returns {(end?: number) => V}  `end`: the byte it is to reach, all there is unless given
+ */
+export function wholeView(Kind, memory){
+    let view = new Kind(0);
+    return end=>{
+        const its = memory();
+        view = /** @type {V} */ (viewReaching(view, its, end ?? its.buffer.byteLength));
+        return view;
+    };
+}
+
+/**
+ * `liesIn` of one memory for a caller that asks at each call: the last buffer of it that is not its
+ * own object, and the last that is a stranger's, are not asked of again.
+ *
+ * @param {{ buffer: ArrayBufferLike }} memory
+ * @returns {(view: { buffer: ArrayBufferLike | undefined }) => boolean}  false of what has none
+ */
+export function partOf(memory){
+    /** @type {ArrayBufferLike | undefined} */
+    let older;
+    /** @type {ArrayBufferLike | undefined} */
+    let another;
+    return view=>{
+        const { buffer } = view;
+        if (buffer === memory.buffer)
+        {
+            return true;
+        }
+        if (buffer === undefined || buffer === older || buffer === another)
+        {
+            return buffer !== undefined && buffer === older;
+        }
+        // cold: as a buffer is met
+        const its = liesIn(/** @type {{ buffer: ArrayBufferLike }} */ (view), memory);
+        older = its ? buffer : older;
+        another = its ? another : buffer;
+        return its;
     };
 }
 

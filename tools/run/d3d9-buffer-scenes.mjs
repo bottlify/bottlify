@@ -97,8 +97,8 @@ export function bufferScenes(device, ram, base, rust){
     {
         throw new Error('Missing second dynamic buffer storage');
     }
-    rust.addStorage(VB, first, true);
-    rust.addStorage(VB, second);
+    rust.storage(VB, first, 3);
+    rust.storage(VB, second);
     const initial = new Uint8Array(1968);
     initial.set(geometry(8, red), 8 + 24);
     initial.set(geometry(71, green), 8 + 24 * 4);

@@ -1,0 +1,134 @@
+<!doctype html>
+<!--
+  Copyright © 2027 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+-->
+<meta charset="utf-8">
+<title>Pipelines together</title>
+<style>
+    body { font: 14px/1.5 system-ui, sans-serif; margin: 2rem; max-width: 70rem; }
+    pre { overflow-x: auto; }
+</style>
+<h1>Are a frame's pipelines there sooner asked for together than one by one?</h1>
+<p>A hundred pipelines, no two shaders alike and none met before, each drawn with once. In the
+    address: <code>?pipelines=100&amp;lines=60&amp;rounds=3</code>. Leave the page in front till it says it is
+    done.</p>
+<pre id="out">starting</pre>
+<script>
+/** Ways to ask. `ready`: every pipeline can be drawn with; `drawn`: the GPU drew with each. */
+const ARMS = {
+    blocking: 'each module and createRenderPipeline as its draw comes, then the submit',
+    oneByOne: 'createRenderPipelineAsync, each waited for before the next',
+    together: 'every module, every createRenderPipelineAsync, then all waited for',
+    together4: 'the same, four on their way at most',
+    together8: 'the same, eight at most',
+    together16: 'the same, sixteen at most',
+    modules: 'the modules alone, all at once, till each says what it compiled to',
+    blockingMade: 'createRenderPipeline, the modules compiled before the clock',
+    togetherMade: 'createRenderPipelineAsync together, the modules compiled before the clock',
+};
+const asked = new URLSearchParams(location.search);
+const number = (name, or)=>Number(asked.get(name) ?? or);
+let made = 0;
+/** A shader of two stages no driver and no cache met before. @param {number} lines */
+const shaderOf = lines=>{
+    const seed = (Math.random() * 1e6).toFixed(3);
+    const own = ++made;
+    const body = Array.from({ length: lines }, (_, k)=>`    c = fract(sin(c * ${seed} + vec4f(${own}.0, ${k}.5, at.xy)) * 43.75) + c.wxyz * ${
+        (k / 7).toFixed(3)};\n    if (c.x > ${(k / lines).toFixed(3)}) { c = c.yzwx; }`);
+    return `@vertex fn v(@builtin(vertex_index) k: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(k & 1u) * 4.0 - 1.0, f32(k >> 1u) * 4.0 - ${own}.0 / ${own}.0, 0.0, 1.0); }
+@fragment fn f(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    var c = at;
+${body.join('\n')}
+    return c; }`;
+};
+let device = null;
+/** One arm once, in milliseconds. @param {string} arm */
+window.run = async(arm, { pipelines = number('pipelines', 100), lines = number('lines', 60) } = {})=>{
+    device ??= await (await navigator.gpu.requestAdapter()).requestDevice();
+    const codes = Array.from({ length: pipelines }, ()=>shaderOf(lines));
+    const target = device.createTexture({ size: [8, 8], format: 'rgba8unorm', usage: 0x10 });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [] });
+    const moduleOf = code=>device.createShaderModule({ code });
+    const described = module=>({ layout, vertex: { module, entryPoint: 'v' },
+        fragment: { module, entryPoint: 'f', targets: [{ format: 'rgba8unorm' }] } });
+    const compiled = modules=>Promise.all(modules.map(one=>one.getCompilationInfo()));
+    let modules = null;
+    if (arm.endsWith('Made'))
+    {
+        modules = codes.map(moduleOf);
+        await compiled(modules);
+    }
+    await device.queue.onSubmittedWorkDone();
+    const from = performance.now();
+    let all = [];
+    if (arm === 'modules')
+    {
+        await compiled(codes.map(moduleOf));
+        return { ready: performance.now() - from, drawn: null, asked: null };
+    }
+    if (arm.startsWith('together'))
+    {
+        modules ??= codes.map(moduleOf);
+        let next = 0;
+        const lane = async()=>{
+            while (next < pipelines)
+            {
+                const own = next++;
+                all[own] = await device.createRenderPipelineAsync(described(modules[own]));
+            }
+        };
+        const most = Number(/\d+$/.exec(arm)?.[0] ?? pipelines);
+        await Promise.all(Array.from({ length: most }, lane));
+    }
+    else
+    {
+        for (let k = 0; k < pipelines; k++)
+        {
+            const module = modules ? modules[k] : moduleOf(codes[k]);
+            all.push(arm === 'oneByOne' ? await device.createRenderPipelineAsync(described(module))
+                : device.createRenderPipeline(described(module)));
+        }
+    }
+    // Those asked for without a promise are there once what comes after them on the device is.
+    device.queue.submit([device.createCommandEncoder().finish()]);
+    await device.queue.onSubmittedWorkDone();
+    const ready = performance.now() - from;
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(),
+        loadOp: 'clear', storeOp: 'store' }] });
+    for (const pipeline of all)
+    {
+        pass.setPipeline(pipeline);
+        pass.draw(3);
+    }
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    target.destroy();
+    return { ready, drawn: performance.now() - from };
+};
+window.arms = ARMS;
+if (!asked.has('driven'))
+{
+    (async()=>{
+        const out = document.getElementById('out');
+        const lines = [`${navigator.userAgent}`];
+        const times = {};
+        for (let round = 0; round < number('rounds', 3); round++)
+        {
+            for (const arm of Object.keys(ARMS))
+            {
+                const { ready, drawn } = await window.run(arm);
+                (times[arm] ??= []).push(`${ready.toFixed(0)} (${drawn?.toFixed(0) ?? 'not'} drawn)`);
+                out.textContent = [...lines, ...Object.entries(times).map(([name, all])=>
+                    `${name.padEnd(13)} ${all.join(', ')} ms  ${ARMS[name]}`)]
+                    .join('\n');
+            }
+        }
+        out.textContent += '\ndone';
+    })().catch(e=>void (document.getElementById('out').textContent = String(e?.stack ?? e)));
+}
+</script>

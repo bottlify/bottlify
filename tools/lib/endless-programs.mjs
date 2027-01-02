@@ -113,7 +113,7 @@ export const ENDLESS = {
         geometry: true }), graphics: true },
     // The same with their memory where a game's lies, each address a number V8 boxes.
     'gl-high': { program: ()=>glFramesProgram({ frames, draws, stream: true, high: true }),
-        graphics: true },
+        graphics: true, high: true },
     // No list has these two yet: the translator leaves their ring routines "held" for seconds,
     // for as long as the machine is busy (`forcedSteps`), so a run is in one of two states.
     'd3d8-high': { program: ()=>d3d8FramesProgram({ frames, draws, high: true }), graphics: true,
@@ -128,7 +128,7 @@ export const ENDLESS = {
     // block past 1 GiB alike, which `high` has the scene held to.
     'd3d9-level': {
         program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96, materials: 4,
-            high: true, dynamics: 16, unseen: 300, streamed: 12 }),
+            high: true, dynamics: 16, unseen: 300, streamed: 12, decals: true }),
         graphics: true,
         settle: 9000,
         high: true,

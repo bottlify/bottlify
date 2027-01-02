@@ -10,6 +10,7 @@
  * table are played. Nothing of the program's state is kept here.
  */
 
+import { wholeView } from '../../../system/buffer-now.js';
 import { utf8 } from '../../../system/text.js';
 import { putBytes } from '../internal/guest-span.js';
 import { KIND, createPlayer } from '../gpu-core/player.mjs';
@@ -99,6 +100,8 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
     let found = 0;
     /** @type {any} */
     let core = null;
+    const bytesIn = wholeView(Uint8Array, ()=>core.memory);
+    const wordsIn = wholeView(Int32Array, ()=>core.memory);
     /** Who waits for what the GPU answers next. @type {((value?: any) => void)[]} */
     let waiting = [];
     const answered = ()=>new Promise(tell=>waiting.push(tell));
@@ -136,34 +139,33 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             say(detail, what);
         },
         /** @param {number} from @param {number} into @param {number} bytes */
-        given_read: (from, into, bytes)=>putBytes(
-            new Uint8Array(core.memory.buffer, into >>> 0, bytes), 0, lent, from, bytes),
+        given_read: (from, into, bytes)=>putBytes(bytesIn(), into >>> 0, lent, from, bytes),
         /** @param {number} place @param {number} bytes @param {number} first
          * @param {number} spans @param {number} most @param {number} grain */
         guest_writes(place, bytes, first, spans, most, grain){
             found = first ? found : spansOf(place, bytes) / 2;
-            const words = new Uint32Array(core.memory.buffer, spans >>> 0, most * 2);
+            const room = spans >>> 2, words = wordsIn((room + most * 2) * 4);
             const told = Math.min(found - first, most);
             for (let span = 0; span < told; span++)
             {
                 const at = (first + span) * 2;
                 const from = Math.floor(WRITTEN_SPANS[at] / grain) * grain;
                 const to = Math.min(Math.ceil(WRITTEN_SPANS[at + 1] / grain) * grain, bytes);
-                words[span * 2] = from;
-                words[span * 2 + 1] = to;
+                words[room + span * 2] = from;
+                words[room + span * 2 + 1] = to;
             }
             return told;
         },
         /** @param {number} place @param {number} into @param {number} bytes */
         guest_read(place, into, bytes){
-            const held = new Uint8Array(core.memory.buffer, into >>> 0, bytes);
-            memoryOf().snapshot(place, bytes, held);
-            for (const one of stores)
+            const at = into >>> 0, held = bytesIn(at + bytes);
+            memoryOf().snapshot(place, bytes, held, at);
+            for (let k = 0, one; (one = stores[k]) !== undefined; k++)
             {
                 const from = Math.max(one.place, place);
                 const to = Math.min(one.place + one.bytes.length, place + bytes);
                 from < to && held.set(one.bytes.subarray(from - one.place, to - one.place),
-                    from - place);
+                    at + from - place);
             }
         },
         /** @param {number} place @param {number} from @param {number} bytes */
@@ -194,19 +196,22 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
 
     /** Bytes where the core is to read them, and those words of it.
      * @param {import('../internal/guest-span.js').ByteSource} bytes @param {number} [from]
-     * @param {number} [length] */
-    const put = (bytes, from = 0, length = bytes.length)=>{
-        const at = core.room(Math.ceil(length / 4)) >>> 0;
-        putBytes(new Uint8Array(core.memory.buffer, at, length), 0, bytes, from, length);
-        return new Uint32Array(core.memory.buffer, at, length >>> 2);
+     * @param {number} [length] @param {number} [more]  words there is to be room for after them */
+    const put = (bytes, from = 0, length = bytes.length, more = 0)=>{
+        const at = core.room(Math.ceil(length / 4) + more) >>> 0;
+        putBytes(bytesIn(at + length + more * 4), at, bytes, from, length);
+        return new Uint32Array(core.memory.buffer, at, (length >>> 2) + more);
     };
+    /** Words where the core is to read them: room first, which may grow the memory.
+     * @param {number[]} words */
+    const listed = (words, at = core.room(words.length) >>> 2)=>wordsIn().set(words, at);
     /** A description where the core is to read it, and how many words it is.
      * @param {(number | Uint8Array)[]} parts */
     const described = parts=>{
         const words = parts.reduce((/** @type {number} */ size, part)=>size
             + (typeof part === 'number' ? 1 : 1 + Math.ceil(part.length / 4)), 0);
         let place = core.room(words) >>> 2;
-        const room = new Uint32Array(core.memory.buffer);
+        const room = wordsIn();
         for (const part of parts)
         {
             if (typeof part === 'number')
@@ -296,7 +301,7 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          */
         updateTexture(number, subresource, box, bytes, row, slice, length = bytes.length){
             const at = core.room(9) >>> 2;
-            new Uint32Array(core.memory.buffer).set([...boxWords(box), row, slice], at);
+            wordsIn().set([...boxWords(box), row, slice], at);
             lent = bytes;
             core.update_texture(number, subresource, length);
             lent = NO_BYTES;
@@ -313,7 +318,7 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * @param {Box | null} box */
         copy(to, into, at, from, of, box){
             const room = core.room(10) >>> 2;
-            new Uint32Array(core.memory.buffer).set([...at, ...boxWords(box)], room);
+            wordsIn().set([...at, ...boxWords(box)], room);
             core.copy(to, into, from, of);
         },
         /** @param {number} to @param {number} from */
@@ -345,16 +350,14 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         /** The buffers vertices are streamed into, and where in each: -1 after what it has.
          * @param {readonly number[]} buffers @param {readonly number[]} offsets */
         streamTo(buffers, offsets){
-            new Uint32Array(core.memory.buffer).set([...buffers, ...offsets],
-                core.room(buffers.length * 2) >>> 2);
+            listed([...buffers, ...offsets]);
             core.stream_to(buffers.length);
         },
         /** What a stage that no record names is bound from a slot on, by the kind.
          * @param {number} stage  of `STAGE` @param {number} what  of `BINDS`
          * @param {number} start @param {readonly number[]} objects */
         setStage(stage, what, start, objects){
-            new Uint32Array(core.memory.buffer).set([start, objects.length, ...objects],
-                core.room(objects.length + 2) >>> 2);
+            listed([start, objects.length, ...objects]);
             core.set_stage(stage, what, objects.length);
         },
         /** What a stage, 1 the pixels' and 3 the compute one, writes through from a slot on, and
@@ -362,8 +365,7 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
          * @param {number} start @param {readonly number[]} views
          * @param {readonly number[]} counts */
         setWritten(stage, start, views, counts){
-            new Uint32Array(core.memory.buffer).set([...views, ...counts],
-                core.room(views.length * 2) >>> 2);
+            listed([...views, ...counts]);
             core.set_written(stage, start, views.length);
         },
         /** @param {number} x @param {number} y @param {number} z */
@@ -375,8 +377,8 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
         /** All a view written through reaches, to four values. @param {number} view
          * @param {ArrayLike<number>} values @param {boolean} float */
         clearWritten(view, values, float){
-            new (float ? Float32Array : Uint32Array)(core.memory.buffer).set(values,
-                core.room(4) >>> 2);
+            const at = core.room(4) >>> 2;
+            new (float ? Float32Array : Uint32Array)(core.memory.buffer).set(values, at);
             core.clear_written(view, float);
         },
         /** An append view's count into a buffer. @param {number} to @param {number} offset
@@ -401,16 +403,23 @@ export function createDrawing(module, device, { say, show, guest, unclips = fals
             put(new Uint8Array(records.buffer, records.byteOffset, records.byteLength));
             play(records.length);
         },
-        /** Records of a program's own ring, which `number` is to give the numbers of their objects.
+        /** Records of a program's own ring.
          * @param {import('../internal/guest-span.js').ByteSource} records @param {number} from
-         * @param {number} to @param {(words: Uint32Array) => number} number
-         * @returns {number}  what that answers */
-        ring(records, from, to, number){
-            const words = put(records, from, to - from);
-            const count = number(words);
-            play(words.length);
-            return count;
+         * @param {number} to @param {readonly any[]} objects  those they name, in order
+         * @param {(object: any) => number} numberOf
+         * @returns {number}  how many calls they are */
+        ring(records, from, to, objects, numberOf){
+            const words = to - from >>> 2, room = put(records, from, words * 4, objects.length);
+            for (let k = 0; k < objects.length; k++)
+            {
+                room[words + k] = numberOf(objects[k]);
+            }
+            const calls = core.name_objects(words, objects.length);
+            play(words);
+            return calls;
         },
+        /** The calls of a slot of the ring so far. @type {(slot: number) => number} */
+        callsOf: core.calls_of,
         /** A buffer as its unmap leaves it at a place, or of zero where it was last.
          * @param {number} number @param {number} place @param {number} how */
         unmap: (number, place, how)=>core.unmap(number, place, how),

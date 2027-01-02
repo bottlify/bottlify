@@ -153,7 +153,8 @@ const IUNKNOWN_IN_HOST = Object.freeze(IUNKNOWN_METHODS.map(method=>(
  *           runtime checks `this` -- it answers through a released pointer or
  *           one that never was its object -- where the guest routine reads
  *           whatever the pointer points at.
- * @property {(target: any, pointers: Iterable<number>) => void} [released]
+ * @property {((target: any, pointers: Iterable<number>) => void)
+ *     | ((target: any, pointers: Iterable<number>) => void)[]} [released]
  *           Not read here: a counting that ends objects calls it
  *           (`graphics/seam/com.js`).
  * @property {(target: any, pointers: any) => void} [settles]

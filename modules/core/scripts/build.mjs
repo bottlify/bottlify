@@ -15,6 +15,7 @@ import { buildCompilerVersion } from './build-compiler-version.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
 import { buildFamily } from './families.mjs';
 import { carried } from './package-code.mjs';
+import { CORE_FAMILIES, CORK_FAMILIES, NO_SCRIPT } from './package-files.mjs';
 import { listsOfBundle } from './lists-by-number.mjs';
 import { importsAhead } from './import-ahead.mjs';
 import { roomInRust } from './room-in-rust.mjs';
@@ -175,13 +176,14 @@ if (await buildLibrarySizes())
 const keepDiagnostics = process.argv.includes('--diagnostics')
     || process.env.BOTTLIFY_DIAGNOSTICS === '1';
 const DIAGNOSTICS_OFF = keepDiagnostics ? {} : { 'import.meta.BOTTLIFY_DIAGNOSTICS': 'false' };
-// The renderer of Direct3D 7 to 9 in JavaScript is the gates' reference, in no package
-// (`layers/graphics/remote/apis.js`).
-const NO_SCRIPT = { 'import.meta.BOTTLIFY_D3D_SCRIPT': 'false' };
 // `--readable` (or BOTTLIFY_READABLE=1) leaves the names as written: a CPU
 // profile of a run then names the engine's own functions rather than the
 // minifier's letters. Only for measuring; what ships is minified.
 const readable = process.argv.includes('--readable') || process.env.BOTTLIFY_READABLE === '1';
+// BOTTLIFY_SOURCE_MAPS=1 puts each file's map into it, for a tool that names the functions of
+// the same tree's shipped build (`tools/lib/source-names.mjs`); never to be served or packed.
+const maps = process.env.BOTTLIFY_SOURCE_MAPS === '1'
+    ? { sourcemap: /** @type {const} */ ('inline'), sourcesContent: false } : { sourcemap: false };
 if (keepDiagnostics)
 {
     console.log('diagnostics: kept in the bundle');
@@ -208,7 +210,7 @@ const ENGINE_BUILD = {
     // hand the source back: the source is in the repository for whoever has
     // it, and the package is the built thing.
     minify: !readable,
-    sourcemap: false,
+    ...maps,
     // The built module's own directory holds the translator (below), so the
     // engine finds it without being told.
     inject: [HOST_GLOBALS],
@@ -273,17 +275,7 @@ await writeFamilies(DIST, SRC, { ...ENGINE_BUILD, define: { ...ENGINE_BUILD.defi
     'import.meta.BOTTLIFY_OPENGL_RUST': openglRust,
     'import.meta.BOTTLIFY_D3D7_CPU': d3d7Cpu,
     'import.meta.BOTTLIFY_D3D9_RUST': d3d9Rust,
-    'import.meta.BOTTLIFY_D3D10_DRAWING': d3d10Drawing } }, {
-    core: {
-        page: ['index.js'],
-        // A process's thread, the run's first or a child's: a machine's layers and libraries.
-        engine: ['host/engine.worker.js', 'host/process.worker.js'],
-    },
-    'core-graphics': { worker: ['host/graphics.worker.js'] },
-    'core-executor': { worker: ['layers/cpu/internal/executor.worker.js'] },
-    'core-log': { worker: ['host/log.worker.js'] },
-    'core-unpacker': { worker: ['process/unpacker.worker.js'] },
-});
+    'import.meta.BOTTLIFY_D3D10_DRAWING': d3d10Drawing } }, CORE_FAMILIES);
 // The package's entry by the name its exports map gives it.
 await rename(join(DIST, 'index.js'), join(DIST, 'core.js'));
 // The translator, which the cpu layer loads by URL rather than imports: its
@@ -302,13 +294,11 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     external: ['node:worker_threads', 'node:zlib', 'node:fs', 'node:fs/promises'],
     plugins: [listsOfBundle(), roomInRust()],
     minify: !readable,
-    sourcemap: false,
+    ...maps,
     inject: [HOST_GLOBALS],
     define: { ...DIAGNOSTICS_OFF, ...NO_SCRIPT,
         'import.meta.BOTTLIFY_EMIT_RUST': rust, 'import.meta.BOTTLIFY_EMIT_RUST64': rust64 },
-}, { 'cork-engine-rust': { page: ['index-rust.js'] },
-    'cork-translator-rust': { worker: ['runtime/translator-rust.worker.js'] },
-    'cork-ahead': { worker: ['runtime/ahead.worker.js'] },
+}, { ...CORK_FAMILIES,
     ...withJavaScript ? { 'cork-engine': { page: ['index.js'] },
         'cork-translator': { worker: ['runtime/translator.worker.js'] },
         'cork-translator-checked': { worker: ['runtime/translator-checked.worker.js'] } } : {} });

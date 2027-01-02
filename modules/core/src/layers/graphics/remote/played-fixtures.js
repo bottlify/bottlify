@@ -43,12 +43,15 @@ export const WIDTHS = /** @type {const} */ ([32, 64]);
  * read (`sharedGuest`), and the engine's write watch at page grain. A 64-bit process's lies
  * past 4 GiB, where an address cut to its low dword is another's.
  *
- * @param {32 | 64} [bits]
+ * @param {32 | 64} [bits] @param {number} [ramBytes]
+ * @param {boolean} [lentAlone]  what the played side was not lent is out on the disk: a read of it
+ *     fails the test (`fence.js`, `alone`)
  */
-export async function guestMemory(bits = 32, ramBytes = 1 << 20){
+export async function guestMemory(bits = 32, ramBytes = 1 << 20, lentAlone = false){
     const long = bits === 64;
     const base = long ? 2 ** 32 : 0;
-    const shared = await sharedGuest({ ramBytes, base, pointerSize: long ? 8 : 4 });
+    const shared = await sharedGuest({ ramBytes, base, pointerSize: long ? 8 : 4,
+        putOut: lentAlone, unread: detail=>assert.fail(detail) });
     let next = base + 0x10000;
     /** A store of the program's, after the holds over it. @param {number} address @param {Uint8Array} bytes */
     const store = (address, bytes)=>{

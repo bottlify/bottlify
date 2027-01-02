@@ -17,6 +17,7 @@ import { GL } from '/src/layers/graphics/opengl/constants.js';
 import { TEX } from '/src/layers/graphics/opengl/formats.js';
 import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
+import { namesHeld } from '/src/layers/graphics/opengl-core/live/named-text.fixture.js';
 import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 import { portOver } from '/src/layers/memory/pointers.fixture.js';
 import { createRustRoot } from '/src/layers/graphics/opengl-core/live/bridge.mjs';
@@ -1056,12 +1057,14 @@ async function drawn(side, asked){
 /**
  * @param {any} gpu  a GPUDevice
  * @param {any[]} cases
+ * @returns {Promise<{ results: any[], named: Record<string, number> }>}
  */
 export async function drawBoth(gpu, cases){
     const module = await WebAssembly.compileStreaming(
         fetch('/src/layers/graphics/opengl-core/live/renderer.wasm'));
     /** @type {string[][]} */
     const said = [[], []];
+    const names = namesHeld(gpu);
     const sides = [inJavaScript(gpu, said[0]), inRust(gpu, module, said[1])];
     sides.forEach(side=>{
         setUp(side);
@@ -1095,5 +1098,6 @@ export async function drawBoth(gpu, cases){
         results.push(answers);
     }
     sides.forEach(({ close })=>close());
-    return results;
+    names.held();
+    return { results, named: names.counts };
 }

@@ -19,10 +19,12 @@
  */
 
 import { commandWord, walkWords, wordBase } from '../d3d8/commands.js';
+import { NumberList } from '../internal/number-list.js';
 import { SpanWords } from '../internal/span-words.js';
 import { createCommandReader, deviceLock, placeCommandRing } from './shadow.js';
-import { COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
+import { COMMAND, D3D10_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
+import { BOUND10, createBound10 } from './d3d10-bound.js';
 
 const PAGE = 4096;
 
@@ -83,7 +85,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * `left`: how a routine's finding the device's lock taken ended: it had it by waiting, or went to
  * the host, past a routine's hold or the host's.
  *
- * @typedef {{ syncs: number, syncMs: number, left: { held: number, host: number,
+ * @typedef {{ syncs: number, drained: number, syncMs: number, left: { held: number, host: number,
  *     waited: number }, maps: { type: number, mapped: number,
  *     added: number, capped: number, largest: number, otherwise: number,
  *     storages: number, storageBytes: number } }} RingCounters
@@ -99,17 +101,20 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.ringBytes]
  * @returns {{ address: () => number, slow: (raised: boolean) => void, sync: () => number,
+ *     drain: (least: number) => boolean,
  *     taken: () => number, counters: () => RingCounters,
  *     attachBuffer: (buffer: any, mapped: boolean) => number,
- *     hostMap: (buffer: any, type: number) => void,
+ *     hostMap: (buffer: any, type: number) => number,
  *     hostUnmap: (buffer: any) => boolean, released: (buffer: any) => void,
+ *     bound: () => void, forget: (pointers: Iterable<number>) => void,
+ *     note: (name: string, args: readonly number[]) => void,
  *     close: () => void } | null}
  *     null where there is no memory for one
  */
 export function createDeviceRing(deps){
     const { memory, device, objectAt, refuse } = deps;
     const { guest } = memory;
-    const ringBytes = deps.ringBytes ?? COMMAND_RING_BYTES;
+    const ringBytes = deps.ringBytes ?? D3D10_RING_BYTES;
     // Pages of their own: a write near translated code drops what the
     // translator made of it, and the routines write the block every call.
     /** The heap's blocks, as the heap gave them (`close`). @type {number[]} */
@@ -129,14 +134,15 @@ export function createDeviceRing(deps){
         // signed result is another number for the same page.
         return span === 0 ? 0 : ((span + PAGE - 1) & ~(PAGE - 1)) >>> 0;
     };
-    const block = pages(SHADOW.SIZE);
+    const block = pages(BOUND10.END);
     const ring = block === 0 ? 0 : pages(ringBytes);
     if (block === 0 || ring === 0)
     {
         spans.forEach(span=>deps.free?.(span));
         return null;
     }
-    guest.fill(block, 0, SHADOW.SIZE);
+    guest.fill(block, 0, BOUND10.END);
+    const bound = createBound10(guest, block, objectAt);
     placeCommandRing(block, ring, guest, ringBytes);
     // The records where they lie: every call they hold is made before the
     // guest runs again and before the reader zeroes the ring, and what a call
@@ -163,10 +169,10 @@ export function createDeviceRing(deps){
                 }
                 if (end > 0)
                 {
-                    // cold: a copy's, some tens in a frame of thousands of records.
+                    // cold: a copy's or a query's, some tens in a frame of thousands of records.
                     made += device.commands(rest.subarray(0, end), objects);
                 }
-                const copied = copy(rest, end);
+                const copied = apart(rest, end);
                 if (copied === 0)
                 {
                     refuse('a record of no call the ring carries');
@@ -185,7 +191,11 @@ export function createDeviceRing(deps){
      * Each dynamic buffer's block, the storage the host last took an unmap of - the guest may
      * move the buffer off those before it - and how many of its asks for another were answered.
      *
-     * @type {WeakMap<object, { block: number, last: number, wanted: number }>}
+     * `owed` and `kept`: since it was last given storages, how many of those before them are still
+     * to be read, and how many were and are kept from it (`addStorages`).
+     *
+     * @type {WeakMap<object, { block: number, last: number, wanted: number, owed: number,
+     *     kept: number }>}
      */
     const buffers = new WeakMap();
     /**
@@ -204,19 +214,57 @@ export function createDeviceRing(deps){
     const read = guest.u32;
     const write = guest.set32;
     /**
-     * An unmap onto `storage` lets go of the storage the buffer was on before
-     * (the guest moved off it, and nothing after the unmap reads it), which
-     * a DISCARD in the guest may then take as its turn comes.
-     *
-     * @param {{ block: number, last: number }} held @param {number} storage
+     * The storages buffers moved off, in the order they did, until the side that draws has read
+     * what was written there: a buffer and a storage each, from `read` on. It reads in that order
+     * too, so the first it has not read ends a look. `count`: how many of the buffers there are,
+     * the list written over, as one cut to nothing gives its room back.
      */
-    const moveOnto = (held, storage)=>{
+    const left = { buffers: /** @type {any[]} */ ([]), storages: new NumberList(), first: 0,
+        count: 0 };
+    /**
+     * An unmap onto `storage` lets go of the storage the buffer was on before: the guest moved
+     * off it, and nothing after the unmap writes it.
+     *
+     * @param {any} buffer @param {{ block: number, last: number }} held @param {number} storage
+     */
+    const moveOnto = (buffer, held, storage)=>{
         if (storage === held.last)
         {
             return;
         }
-        write(held.block + BUFFER10.PLAYED, read(held.block + BUFFER10.PLAYED) + 1);
+        left.buffers[left.count++] = buffer;
+        left.storages.push(held.last);
         held.last = storage;
+    };
+    /** One more of a buffer's storages free, as its turn comes. @param {any} held */
+    const turnFree = held=>{
+        held.kept++;
+        if (held.owed === 0 || --held.owed === 0)
+        {
+            write(held.block + BUFFER10.PLAYED,
+                read(held.block + BUFFER10.PLAYED) + held.kept >>> 0);
+            held.kept = 0;
+        }
+    };
+    /** Those read by now, which a DISCARD may take as their turn comes. */
+    const freeRead = ()=>{
+        const { buffers: of, storages } = left;
+        while (left.first < left.count)
+        {
+            const buffer = of[left.first];
+            const held = buffers.get(buffer);
+            if (held && buffer.GetStorageUnread(storages.at(left.first)))
+            {
+                break;
+            }
+            held && turnFree(held);
+            of[left.first++] = null;
+        }
+        if (left.first === left.count)
+        {
+            left.count = left.first = 0;
+            storages.clear();
+        }
     };
     /** @param {any} buffer */
     const giveBack = buffer=>{
@@ -231,24 +279,27 @@ export function createDeviceRing(deps){
     const unmapSlot = D3D10_COMMANDS.commandSlot('Buffer.Unmap');
     /** @param {number} slot @param {(index: number) => number} arg  a record of a run */
     const noteUnmap = (slot, arg)=>{
-        const held = slot === unmapSlot ? buffers.get(objectAt(arg(0))) : undefined;
+        const buffer = slot === unmapSlot ? objectAt(arg(0)) : null;
+        const held = buffer ? buffers.get(buffer) : undefined;
         if (held)
         {
-            moveOnto(held, arg(1));
+            moveOnto(buffer, held, arg(1));
         }
     };
     const copySlot = D3D10_COMMANDS.commandSlot('CopySubresourceRegion');
     const wholeSlot = D3D10_COMMANDS.commandSlot('CopyResource');
+    const beginSlot = D3D10_COMMANDS.commandSlot('Query.Begin');
+    const endSlot = D3D10_COMMANDS.commandSlot('Query.End');
     const near = new SpanWords();
     /**
-     * A copy, which is the device's own call, between two runs of the rest: what it may not do is
-     * for the device to say, and the twin has it as any call made on the host.
+     * A copy or a query's begin or end, each a call of its own between two runs of the rest: what
+     * it may not do is for its object to say, and the twin has it as any call made on the host.
      *
      * @param {import('../internal/guest-span.js').ByteSource} records
      * @param {number} from  the record's first byte in them
      * @returns {number} its bytes, 0 where it is none
      */
-    const copy = (records, from)=>{
+    const apart = (records, from)=>{
         const all = walkWords(records, near);
         const at = wordBase(records) + from / 4;
         const slot = commandWord(all, at);
@@ -257,6 +308,16 @@ export function createDeviceRing(deps){
         if (slot === wholeSlot)
         {
             device.CopyResource(objectAt(given(0)), objectAt(given(1)));
+            return bytes;
+        }
+        if (slot === beginSlot)
+        {
+            objectAt(given(0))?.Begin();
+            return bytes;
+        }
+        if (slot === endSlot)
+        {
+            objectAt(given(0))?.End();
             return bytes;
         }
         if (slot !== copySlot)
@@ -271,11 +332,18 @@ export function createDeviceRing(deps){
         return bytes;
     };
     /** @type {RingCounters} */
-    const counted = { syncs: 0, syncMs: 0, left: { held: 0, host: 0, waited: 0 },
+    const counted = { syncs: 0, drained: 0, syncMs: 0, left: { held: 0, host: 0, waited: 0 },
         maps: { type: 0, mapped: 0, added: 0, capped: 0, largest: 0, otherwise: 0, storages: 0,
             storageBytes: 0 } };
-    /** @param {any} buffer @param {number} at  its block */
-    const addStorages = (buffer, at)=>{
+    /**
+     * As many more storages as a buffer has, and the next of them its next. Those it had come after
+     * all the new in their turn, and not in the order they were left: none is free before every
+     * one of them is read.
+     *
+     * @param {any} buffer @param {any} held
+     */
+    const addStorages = (buffer, held)=>{
+        const at = held.block;
         const count = read(at + BUFFER10.COUNT);
         const stride = read(at + BUFFER10.STRIDE);
         const more = Math.min(count, mostStorages(stride) - count);
@@ -292,6 +360,11 @@ export function createDeviceRing(deps){
         hold();
         try
         {
+            const free = count - usedOf(at);
+            write(at + BUFFER10.PLAYED, read(at + BUFFER10.PLAYED) - free >>> 0);
+            held.kept += free;
+            held.owed = count - held.kept;
+            write(at + BUFFER10.AT, count - 1);
             write(at + BUFFER10.CHUNKS + (32 - Math.clz32(count)) * 4, base);
             write(at + BUFFER10.COUNT, count + more);
         }
@@ -300,12 +373,95 @@ export function createDeviceRing(deps){
             letGo();
         }
     };
+    /** Whether a storage of a buffer's is free for its next DISCARD. @param {number} at  its block */
+    const roomFor = at=>usedOf(at) < read(at + BUFFER10.COUNT);
+    /** How many of them are not: the one it is on, and those not read or kept. @param {number} at */
+    const usedOf = at=>read(at + BUFFER10.MOVES) - read(at + BUFFER10.PLAYED) + 1 >>> 0;
+    /** The buffer put on the next of its storages, as `mapStorage` puts it. @param {number} at */
+    const moveOn = at=>{
+        const next = (read(at + BUFFER10.AT) + 1) % read(at + BUFFER10.COUNT);
+        // The first of a chunk has its address there.
+        write(at + BUFFER10.CURRENT, (next & (next - 1)) === 0
+            ? read(at + BUFFER10.CHUNKS + (32 - Math.clz32(next)) * 4)
+            : read(at + BUFFER10.CURRENT) + read(at + BUFFER10.STRIDE));
+        write(at + BUFFER10.AT, next);
+        write(at + BUFFER10.MOVES, read(at + BUFFER10.MOVES) + 1 >>> 0);
+    };
     // The device's lock, taken for the host while it reads the ring: a
     // routine on another executor may be writing a record.
-    const { hold, letGo } = deviceLock(guest, ()=>(closed ? 0 : block + SHADOW.HELD), refuse,
-        memory.pumpMemory, memory.outsideFrames);
+    const { hold, letGo, whenFree } = deviceLock(guest,
+        ()=>(closed ? 0 : block + SHADOW.HELD), refuse, memory.pumpMemory, memory.outsideFrames);
+    /** The head after the last look at the ring: one further on, a routine bound since. */
+    let headSeen = 0;
+    const syncNow = ()=>{
+        if (closed)
+        {
+            return 0;
+        }
+        const from = performance.now();
+        const outer = !taking;
+        hold();
+        try
+        {
+            taking = true;
+            reader.take();
+        }
+        finally
+        {
+            taking = !outer;
+            if (outer)
+            {
+                leaving.forEach(giveBack);
+                leaving.length = 0;
+                freeRead();
+            }
+            // A device let go of inside a take is over once that is.
+            closed = over && outer;
+            headSeen = read(block + SHADOW.COMMAND_HEAD);
+            letGo();
+            counted.syncs++;
+        }
+        outer && bound.payOwed();
+        const spent = performance.now() - from;
+        counted.syncMs += spent;
+        if (closed)
+        {
+            reader.close();
+            spans.splice(0).forEach(span=>deps.free?.(span));
+        }
+        return spent;
+    };
     return {
         address: ()=>block,
+        /** A call the host makes binds something, or may (`mayBind`). */
+        bound(){
+            closed || bound.outOfDate();
+        },
+        /** An object went with its interfaces. @param {Iterable<number>} pointers */
+        forget(pointers){
+            closed || bound.forget(pointers);
+        },
+        /**
+         * What a getter the host made handed out, for the guest's; nothing where a routine has
+         * written a record since the ring was played for it.
+         *
+         * @param {string} name @param {readonly number[]} args  as the program gave them
+         */
+        note(name, args){
+            if (closed)
+            {
+                return;
+            }
+            hold();
+            try
+            {
+                read(block + SHADOW.COMMAND_HEAD) === headSeen && bound.note(name, args);
+            }
+            finally
+            {
+                letGo();
+            }
+        },
         /**
          * The host's flag raised or lowered: raised, every routine leaves its
          * call to the host -- while a Direct3D 11 context draws as Direct3D
@@ -315,6 +471,7 @@ export function createDeviceRing(deps){
          */
         slow(raised){
             write(block + SHADOW.FLAGS, raised ? FLAG_SLOW_PATH : 0);
+            this.bound();
         },
         /**
          * A buffer's block, made before the buffer is published: for one
@@ -362,7 +519,7 @@ export function createDeviceRing(deps){
             blocks.set(buffer, at);
             if (own)
             {
-                buffers.set(buffer, { block: at, last: base, wanted: 0 });
+                buffers.set(buffer, { block: at, last: base, wanted: 0, owed: 0, kept: 0 });
             }
             return at;
         },
@@ -380,43 +537,61 @@ export function createDeviceRing(deps){
             leaving.push(buffer);
             if (!taking)
             {
-                this.sync();
+                syncNow();
             }
         },
         /**
-         * A map the host makes: a DISCARD the guest could not make, for want
-         * of a storage let go of, gives the buffer as many more as it has, so the next can.
-         * The ring was played first, so those its unmaps held are free again by now, which
-         * says nothing: the guest ran out of them before, as it counted (`WANTED`). Nothing is
-         * on its way then, so the turn may go on through the new ones.
+         * A DISCARD or a NO_OVERWRITE the host is asked for, made as the routine makes it: with the
+         * ring played, the lock its own, and for a DISCARD with no storage free as many more as
+         * the buffer has: some may be free again by now, which says nothing, as the routine ran out
+         * of them before the host played the ring (`WANTED`).
          *
          * @param {any} buffer @param {number} type
+         * @returns {number} the storage it is on, 0 for a map that is the device's to make
          */
         hostMap(buffer, type){
             const held = buffers.get(buffer);
             if (!held)
             {
-                return;
+                return 0;
             }
+            const { block: at } = held;
             const discard = type === MAP_WRITE_DISCARD;
-            const wanted = read(held.block + BUFFER10.WANTED);
+            const wanted = read(at + BUFFER10.WANTED);
             const ran = wanted !== held.wanted;
             held.wanted = wanted;
             if (!discard && type !== MAP_WRITE_NO_OVERWRITE)
             {
                 counted.maps.type++;
+                return 0;
             }
-            else if (read(held.block + BUFFER10.MAPPED) !== 0)
+            if (read(at + BUFFER10.MAPPED) !== 0)
             {
                 counted.maps.mapped++;
+                return 0;
             }
-            else if (!discard || !ran)
+            if (!discard || !ran)
             {
                 counted.maps.otherwise++;
             }
             else
             {
-                addStorages(buffer, held.block);
+                addStorages(buffer, held);
+            }
+            if (read(block + SHADOW.FLAGS) !== 0 || (discard && !roomFor(at)))
+            {
+                return 0;
+            }
+            hold();
+            try
+            {
+                discard && moveOn(at);
+                write(at + BUFFER10.MAPPED, type);
+                return read(at + BUFFER10.CURRENT);
+            }
+            finally
+            {
+                letGo();
             }
         },
         /**
@@ -438,7 +613,7 @@ export function createDeviceRing(deps){
             {
                 const storage = read(held.block + BUFFER10.CURRENT);
                 write(held.block + BUFFER10.MAPPED, 0);
-                moveOnto(held, storage);
+                moveOnto(buffer, held, storage);
                 buffer.UnmapStorage(storage, type);
             }
             finally
@@ -447,42 +622,25 @@ export function createDeviceRing(deps){
             }
             return true;
         },
-        /** The guest's records made; how many milliseconds it took. @returns {number} */
-        sync(){
-            if (closed)
+        /**
+         * The ring played once `least` bytes of records wait in it, at no call of the program's:
+         * between the engine's turns, as of Direct3D 8 and 9 (`shadow.js`), so that the graphics
+         * worker has a frame in parts as the program builds it. Not while a routine holds the
+         * device: the next turn looks again.
+         *
+         * @param {number} least @returns {boolean} whether it was played
+         */
+        drain(least){
+            if (closed || taking || reader.waiting() < least)
             {
-                return 0;
+                return false;
             }
-            const from = performance.now();
-            const outer = !taking;
-            hold();
-            try
-            {
-                taking = true;
-                reader.take();
-            }
-            finally
-            {
-                taking = !outer;
-                if (outer)
-                {
-                    leaving.forEach(giveBack);
-                    leaving.length = 0;
-                }
-                // A device let go of inside a take is over once that is.
-                closed = over && outer;
-                letGo();
-                counted.syncs++;
-            }
-            const spent = performance.now() - from;
-            counted.syncMs += spent;
-            if (closed)
-            {
-                reader.close();
-                spans.splice(0).forEach(span=>deps.free?.(span));
-            }
-            return spent;
+            const played = whenFree(syncNow);
+            counted.drained += played ? 1 : 0;
+            return played;
         },
+        /** The guest's records made; how many milliseconds it took. @returns {number} */
+        sync: syncNow,
         /**
          * The device's last reference went: the ring is played to its end and its memory goes
          * back, a routine of another thread out of it by the lock.
@@ -491,13 +649,13 @@ export function createDeviceRing(deps){
             over = true;
             if (!taking)
             {
-                this.sync();
+                syncNow();
             }
         },
         counters: ()=>({ ...counted, syncMs: Math.round(counted.syncMs),
             left: closed ? counted.left : { held: read(block + SHADOW.LEFT_HELD),
                 host: read(block + SHADOW.LEFT_HOST), waited: read(block + SHADOW.HELD_WAITED) },
-            maps: { ...counted.maps } }),
+            maps: { ...counted.maps, unread: left.count - left.first } }),
         taken: ()=>reader.taken(),
     };
 }

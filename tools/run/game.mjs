@@ -1851,8 +1851,13 @@ function describe(result, context, calls, symbols){
         + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
         + ` ${holds.refused} holds refused (${holds.refusedFor === undefined ? 'why: not measured'
             : holds.refusedFor || 'none'}), ${holds.untested === undefined ? 'not measured'
-            : holds.untested} over pages whose stores test none,`
-        + ` ${(holds.held / 1048576).toFixed(1)} MB held so far,`
+            : holds.untested} over pages whose stores test none, ${holds.copied
+            ?? 'not measured'} short ones copied at once, ${holds.roomless
+            ?? 'not measured'} held for no room to, ${holds.rewritten
+            ?? 'not measured'} copied after a race (pages of ${holds.rewrittenBytes === undefined
+            ? 'not measured' : (holds.rewrittenBytes / 1048576).toFixed(1)} MB),`
+        + ` ${(holds.held / 1048576).toFixed(1)} MB held so far in ${holds.ranges
+            ?? 'not measured'} ranges,`
         + ` ${holds.holds} ranges closed not looked at since; waits by what was lent: ${
             holds.waitedBy === undefined ? 'not measured' : holds.waitedBy || 'none'}`
         : '  page holds: not measured');
@@ -2040,6 +2045,8 @@ function describe(result, context, calls, symbols){
             say(`      host buffer locks: ${counts(shadow.hostLocks)}`);
             say(`      host level locks: ${counts(shadow.hostLevelLocks)}`);
             say(`        by level: ${counts(shadow.hostLevelKinds)}`);
+            say('      UpdateTexture in the ring and by the host, and those a texture let go of or'
+                + ` locked had played early: ${counts(shadow.updates)}`);
         }
         if (graphics.compressedTextures && !(options.digestTexels || options.keepImages.length > 0))
         {
@@ -2129,10 +2136,11 @@ function describe(result, context, calls, symbols){
                 + ` ${under.submits} submits of their own, ${under.waits} waits for the GPU;`
                 + ` staging buffers at most ${mb(gpuHeld.holders?.staging?.peakBytes ?? NaN)} MB`
                 : '      texture uploads under way: not measured');
-            // Copies through a view mean the run's memory was not opted into one buffer.
+            // Each through a view leaves it for the collector.
             const copies = gpuHeld.copies;
-            say(copies ? `      copies past 64 bytes: ${copies.within} within one buffer,`
-                + ` ${copies.viewed} through a view` : '      copies: not measured');
+            say(copies ? `      copies past 64 bytes: ${copies.within} within the run's memory,`
+                + ` ${copies.worded} by words, ${copies.viewed} through a view, ${copies.long}`
+                + ` of them longer than 32 KB, ${copies.longKb} KB` : '      copies: not measured');
         }
         // How often a present waited for the device, and how far behind the
         // device ever was: a run on a slow adapter goes at the device's pace.

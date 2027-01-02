@@ -1,0 +1,207 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  What of a run a browser's graphics process keeps once the program is over or its tab is closed.
+  The engine plays a program of a few draws for some seconds, then what the address asks for is
+  done and the title says that it may be counted, or closed. It cannot read the graphics process:
+  count its devices outside, before the page, at the title, and 60 s after the tab is closed. A
+  key takes one part away; the first arm with which nothing is kept names the part.
+
+  ?play=d3d9 (as it is)   ?play=gl   ?play=none: no engine, a bare worker that shows frames in the
+                  page's canvas, transferred to it as the engine transfers its own
+  &end=nothing (as it is)  the program plays on: close the tab
+  &end=dispose    app.dispose(), the canvas left on the page
+  &end=canvas     app.dispose() and the canvas taken off the page, whose workers go 10 s later
+  &graphics=0     no graphics worker: drawn on the engine's thread    &graphics=pixels  frames back
+  &canvas=0       no canvas at all, so nothing is transferred and nothing drawn
+  &cores=1        one executor         &memory=128   the program's MiB
+  &sound=1        a speaker opened too: press the page once, as a browser asks for a gesture
+  &seconds=5      how long it plays    &dist=URL     where the built package's core.js is
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Engine held probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; max-width: 60em; }
+  a { display: block; margin: 0 0 4px; }
+  canvas { display: block; margin: 8px 0; width: 320px; height: 240px; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Engine held probe</h1>
+<pre id="out"></pre>
+<div id="stage"></div>
+<div id="arms"></div>
+<script type="module">
+/** tools/fixtures' frames programs, 50 draws a frame for good, gzipped: engine-held.test.js. */
+const PROGRAMS = {
+    d3d9:
+    'H4sIAAAAAAACA+1az2sTQRh9G1NRRJJDIx4Krj15ikNjwILQabvrpVFCqhZEhNBs3UA0IbtgFMFcApZcPHpULJhDD7kp' +
+    'eMnJerPH4slD/gD/AsfO7s7uZitWxUPF70Fm9r3ve99+++Myk712G38MDqBsAiVNm9C/IKWdktJsTMwGP+WUxykgHSjp' +
+    'eNGUf3hMGbPxOVYGwB4Dyvj7GDCA/SSed62Ou5934XzQ0GzUt4Iub8URx6sh43g9rXPsTF3SOaBz2FmdQ+QGjMOWOclB' +
+    'lwNPBj5lbc/sDwBEblvWvqFzbO54JpEbMY7ND3ZL5lyWg5TXbE3VudU/Lp7L0v2il2MoraaFmnc+Vx55tlzYgxb2xZXt' +
+    'TlSqI4eTKrCXqAd0F2ymZ0XUS9TQdljFo1sA3s+F2qp9RSWOQ1EUXVXbi6Sj803L2lsXOWz5vthplVLSgJVM740Qol/0' +
+    'uk2p0Fn8kjuwaZO2UPOS7SfqMmYA9EaZ3mfvhOHVDZC8Mwfuh3wq4nRX58j03n4TInjcu4yDQCAQCAQCgUAgEAhHE0tN' +
+    '123UNx5dbVfvW87v7f3ItfsZAPHdHy0xHwYhxNOkpqWEOOfvpnSBzHDK2wrKdIHxEBi/jPEuceLEiRMnTpw4ceLEiRMn' +
+    '/q9yTa59T/hciIml8YL8nxoCAmgtHdQkvi4enie1ZN6PvBXrXt1xrfZyo+o4MobltlV1rbX6g1rzodmRkmFt+LTcbq4v' +
+    'AjdXzUphLl9rNGS+UW9b627B8H3zMArGvIqZnborTZbjYMWsXDdLkW+GAXkG8OAjjCS/m5gfJ+YXsY83Ksz/nuNdTGvt' +
+    '1xox4GNMe8aAXfZ/7f98B6dtclEAJAAA',
+    gl:
+    'H4sIAAAAAAACA+1XP2wbVRj/uUmjSDRthloyd4fEghRVKApOCkVCycX2xVSNi2WnFKEMfcl9to+e76J3z7ErVSJC6tYh' +
+    'QwcGhPg3INShA0MlOjAg6AYDQoyhI1MGJoR07Xt3Pl+cJkIIJBD+JL/3+37f3/fu2fdceRt/WUwAVQtYzWQO8Hs4kXlG' +
+    'UqdT5HT86UdKfAIYj5n+jOcjXspYP3A6PafSSHkOsPH3y7gB/HGMfVZQTwCwp+KGTg/6Ti1lD/9y+fiUYeLT6ZyJ707O' +
+    '5UwgZ6J1KmcizI4bJlrSZ3jYl4OZGTJ8j5YKjgYAYXbSMFENs9OyxLqkF3KKmDESfH5d1XrRMNHHt6X7tbR1V/rfVPCh' +
+    'YeIdhD+0dmW+jCrzjTT/MiXhlxKKHQnvS/hjv5nWxFmgNab8H6iFLUt4xzDxVV7a76j070dr3lmSw6KMVGgpzH6gOlRV' +
+    'o1IfSddxlfCzAzsVZu8e3rkwey9FyoSHnCR5L1V/OFNCSqcw+7k0TSTxUSdfGyYunbk1G4Zhf/PmpPdUL2fizK2JMAzj' +
+    'JPuGiZGMZCQjGcn/Vgq+EK7TuFF2/3zMDDJ4oX9XG0hu8piYuZfy8wvnX37lwqtsY9OmxpMX1Lvdplvvsq2LniC+zVzr' +
+    'rbW+987S4QzHcTuL8k39dL+j9DQv8bAeSSa+1o3Fd9STMd90y+QVOo0G8WC5Voi5guPZEZnilF5igg24KvebnLUtb7vK' +
+    'OGuTIL7Q2B6OqXc20mFouhW2FZlqzGsSkl6ueO2+JfGWfIlcEjTUJoAaNZ1AEC+6LAiWJVPkxARddTzb71o9SZWoEalV' +
+    '7m8qnzKJUhFX6lZtPj9ru+rEFFu+H1DV6ZG74vM2k3fiOomDBORjjrtAuXQxCe823ahw0ffiC7XkKuw6FTuckyeidRRd' +
+    'YlyhVZ/ZFSa402tEFt/1+UIj2f016okOp0inpuMpZHm2mteoV/R9bucbUd43iQvqzcea5bENl9K46DrkibpgglL+Vd+R' +
+    'RzbaYc66y5yzG0FyKuIWgmgtZRJqA22bUxAkMZZLbfJEHFVwybNXOt5m/NS2RKvCgutKq286QeBzvFG1LpdXBztv9RyV' +
+    'OcpaJlEX9uvMs6MVXOWOoBXHJVyyapetJO63Z4EJDchpwDktOg1P4xY1oKYB9hH6TQ3Y1YBPNOCuBjzQgIca8LMGPNKA' +
+    'XzXgdw2Y1IGzOnBOB17TgVUdWNeBLR14Twd2deBD/Z/LeV8HvtWBn47Q9/XBtz6vRf/7csaA4xowYwAXUtwXOnDbAPZS' +
+    '3KMn9feN/97v/2Orh3FJABAAAA==',
+};
+/** What of a canvas's workers goes after it is off the page, and a little more. */
+const GOES_MS = 15_000;
+const LOSSES_MOST = 5;
+const asked = new URLSearchParams(location.search);
+const play = asked.get('play') ?? 'd3d9';
+const end = asked.get('end') ?? 'nothing';
+const seconds = Number(asked.get('seconds') ?? 5);
+const out = document.getElementById('out');
+const say = line=>{
+    out.textContent += `${line}\n`;
+};
+const pause = ms=>new Promise(resolve=>setTimeout(resolve, ms));
+
+/** A worker that shows a frame each sixtieth of a second, and no more of a run than that. */
+const BARE = `onmessage = async({ data: canvas })=>{
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter)
+    {
+        postMessage('no WebGPU adapter in a worker here');
+        return;
+    }
+    const device = await adapter.requestDevice();
+    const context = canvas.getContext('webgpu');
+    context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+    let shown = 0;
+    setInterval(()=>{
+        const encoder = device.createCommandEncoder();
+        encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture()
+            .createView(), clearValue: [0, shown % 60 / 60, 0, 1], loadOp: 'clear',
+            storeOp: 'store' }] }).end();
+        device.queue.submit([encoder.finish()]);
+        shown++;
+    }, 16);
+    postMessage('');
+};`;
+
+async function bare(canvas){
+    const worker = new Worker(URL.createObjectURL(new Blob([BARE], { type: 'text/javascript' })));
+    const started = new Promise((resolve, reject)=>{
+        worker.onmessage = ({ data })=>(data ? reject(new Error(data)) : resolve());
+        worker.onerror = event=>reject(new Error(event.message));
+    });
+    const offscreen = canvas.transferControlToOffscreen();
+    worker.postMessage(offscreen, [offscreen]);
+    await started;
+    return { dispose: ()=>worker.terminate() };
+}
+
+async function engine(canvas){
+    const dist = new URL(asked.get('dist') ?? '../../../modules/core/dist/core.js', location.href);
+    const { createApp, openSpeaker } = await import(dist.href);
+    const packed = Uint8Array.from(atob(PROGRAMS[play]), letter=>letter.charCodeAt(0));
+    const executable = new Uint8Array(await new Response(new Blob([packed]).stream()
+        .pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    const graphics = asked.get('graphics');
+    let speaker = null;
+    if (asked.get('sound') === '1')
+    {
+        say('press the page once, for the sound');
+        await new Promise(resolve=>addEventListener('pointerdown', resolve, { once: true }));
+        speaker = await openSpeaker();
+    }
+    const app = await createApp({ executable, transfer: [executable.buffer], canvas,
+        imagePath: 'C:\\probe.exe', exitNotice: false,
+        ...asked.has('memory') ? { memorySize: Number(asked.get('memory')) * 2 ** 20 } : {},
+        ...asked.has('cores') ? { cpu: { cores: Number(asked.get('cores')) } } : {},
+        ...speaker ? { audio: speaker.audioOptions() } : {},
+        ...graphics === null ? {}
+            : { device: { graphicsWorker: graphics === '0' ? false : graphics } } });
+    /** A GPU that is lost says so at every frame after. */
+    const lost = new Set();
+    app.on('loss', ({ api, detail })=>{
+        const line = `loss: ${api}: ${detail}`;
+        lost.has(line) || lost.size >= LOSSES_MOST || say(line);
+        lost.add(line);
+    });
+    let over = false;
+    app.run().then(code=>over || say(`ended by itself: ${code}`),
+        error=>over || say(`failed: ${error?.message ?? error}`));
+    return { frames: async()=>(await app.presented()).count, async dispose(){
+        over = true;
+        await app.dispose();
+        await speaker?.close?.();
+    } };
+}
+
+const state = window.answer = { stage: 'starting' };
+const at = stage=>{
+    state.stage = stage;
+    document.title = stage;
+    say(stage);
+};
+try
+{
+    say(`${location.search || '(no keys)'}; isolated: ${crossOriginIsolated}`);
+    let canvas = null;
+    if (asked.get('canvas') !== '0')
+    {
+        canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 480;
+        document.getElementById('stage').append(canvas);
+    }
+    const run = await (play === 'none' ? bare(canvas) : engine(canvas));
+    at('plays');
+    await pause(seconds * 1000);
+    if (run.frames)
+    {
+        state.frames = await run.frames();
+        say(`${state.frames} frames shown`);
+    }
+    if (end !== 'nothing')
+    {
+        await run.dispose();
+        end === 'canvas' && canvas?.remove();
+        at('disposed');
+        await pause(GOES_MS);
+    }
+    at('count now, then close');
+}
+catch (e){
+    at(`not measured: ${e?.message ?? e}`);
+}
+const arms = ['', 'play=none', 'end=dispose', 'end=canvas', 'graphics=0', 'graphics=pixels',
+    'canvas=0', 'cores=1', 'memory=128', 'play=gl', 'sound=1'];
+for (const arm of arms)
+{
+    const link = document.createElement('a');
+    link.href = `?${arm}`;
+    link.textContent = arm || 'all of it';
+    document.getElementById('arms').append(link);
+}
+</script>
+</body>
+</html>

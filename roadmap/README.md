@@ -46,12 +46,16 @@
 - **[`direct3d-rust-default.md`](direct3d-rust-default.md):** Direct3D 7 to 9 drawn in Rust by default, decided: what was measured of it, and what was not.
 - **[`opengl-rust-default.md`](opengl-rust-default.md):** what is wanted before OpenGL is drawn in Rust by default and JavaScript's leaves the package: GLSL first (a plan).
 - **[`opengl-one-core.md`](opengl-one-core.md):** the core that draws OpenGL answers the program too, and what becomes of the second one, `context-rust`: who owns what, what is missing, the order (a plan).
+- **[`opengl-vertex-arrays.md`](opengl-vertex-arrays.md):** a plan: vertex array objects in
+  OpenGL's guest ring.
 - **[`gpu-buffers.md`](gpu-buffers.md):** a buffer's bytes from the program to the GPU, and one way for the Rust OpenGL and Direct3D 9: no mirror, one upload ring (a plan).
 - **[`one-transport.md`](one-transport.md):** the guest's ring read by the graphics worker, and the engine's own copy of a context let go (a plan).
 - **[`ready-pipelines.md`](ready-pipelines.md):** the pipelines a run of a bottle asked for made again as its next run loads, at the device and so for every renderer (from a second run on; the first is a plan).
 - **[`known-code.md`](known-code.md):** code translated before the program asks for it, from what its last run translated (from a second run on).
 - **[`one-ring-d3d9.md`](one-ring-d3d9.md):** Direct3D 9's ring played once, by the side that draws: what the engine must see of a record, and the steps (a plan).
 - **[`ring-read-in-place.md`](ring-read-in-place.md):** the reading side of that: how the worker reads the ring, and when what a record names may be given back (proposed).
+- **[`ring-read-gl.md`](ring-read-gl.md):** the same for OpenGL's ring, and what the engine's thread still does of a run (step 1 done).
+- **[`ring-read-d3d10.md`](ring-read-d3d10.md):** the same for Direct3D 10 and 11, and what the engine needs before it stops playing their ring (plan, no code).
 - **[`d3d-device-in-rust.md`](d3d-device-in-rust.md):** the Direct3D device's state in Rust as the program's side of that ring: what it stands for, what it lacks, in what order (a plan).
 - **[`gpu-calls.md`](gpu-calls.md):** one narrow table of GPU calls under Direct3D and OpenGL in Rust, with what JavaScript decides at each draw moved into the cores, for WebGPU now and Metal later (a plan).
 - **[`one-byte-textures.md`](one-byte-textures.md):** Direct3D's L8, A8 and A8L8 in a byte or two on the GPU, where each core has four (a plan).

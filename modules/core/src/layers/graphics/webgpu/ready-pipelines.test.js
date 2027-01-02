@@ -342,15 +342,17 @@ function translating({ device, asked }, build){
     /** @type {Set<string>} */
     const born = new Set();
     /** @param {string} source */
-    const textOf = source=>(born.has(source) ? `// ${build}
+    const textOf = source=>(born.has(source) ? written(source) : null);
+    /** @param {string} source */
+    const written = source=>`// ${build}
         @vertex fn v() -> @builtin(position) vec4f { return vec4f(${source.slice(1, -1)}.0); }
-        @fragment fn f() -> @location(0) vec4f { return vec4f(${source.slice(1, -1)}.0); }` : null);
+        @fragment fn f() -> @location(0) vec4f { return vec4f(${source.slice(1, -1)}.0); }`;
     const sources = /** @type {any} */ (device).sources(build, textOf);
     return { create: (/** @type {string} */ source)=>{
         born.add(source);
         sources.came();
     }, draw: (/** @type {string} */ source, over = {})=>{
-        const module = device.createShaderModule({ code: textOf(source), source, by: build });
+        const module = device.createShaderModule({ code: written(source), source, by: build });
         const all = asked(1, over);
         return device.createRenderPipeline({ ...all, vertex: { ...all.vertex, module },
             fragment: { ...all.fragment, module } });
@@ -573,4 +575,38 @@ test('a list of names no renderer knows leaves the others to be made', async()=>
     sources.came('x');
     await settled();
     assert.equal(second.made(), 1);
+});
+
+test('the report says why a pipeline was not ready', async()=>{
+    const first = run();
+    const own = translating(first, 'build');
+    for (const source of ['[1]', '[2]', '[3]'])
+    {
+        own.create(source);
+        own.draw(source);
+    }
+    /** @type {() => void} */
+    let go = ()=>{};
+    const second = run({ turn: ()=>new Promise(done=>{
+        go = ()=>done(undefined);
+    }) });
+    assert.equal(second.ready.figures().missed, 'none');
+    void second.ready.begin(first.ready.recipes(), true);
+    const there = translating(second, 'build');
+    there.create('[1]');
+    there.draw('[1]');
+    go();
+    await settled();
+    there.draw('[2]');
+    there.create('[3]');
+    go();
+    await settled();
+    there.draw('[3]');
+    there.draw('[3]', { primitive: { topology: 'line-list' } });
+    there.draw('[7]');
+    second.device.createRenderPipeline(second.asked(1));
+    assert.equal(second.ready.figures().ready, 1);
+    assert.match(second.ready.figures().missed, new RegExp('^not its turn yet 1, '
+        + 'its shader just came 1, a new state of a known pair 1, a new shader 1, '
+        + 'named by no source 1; lately '));
 });

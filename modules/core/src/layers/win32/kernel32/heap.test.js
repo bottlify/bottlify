@@ -1205,6 +1205,72 @@ test('frames kept for a heap are given back past the bound, the oldest first, an
     assert.deepEqual(order.slice(0, kept), new Array(kept).fill('unmap heap'));
 });
 
+test('a large block all of whose frames read zero says so, and no other does', ()=>{
+    const FRAME = GRANULARITY;
+    const COUNT = 256;
+    let large = 0;
+    let told = 0;
+    for (let seed = 1; seed <= 20; seed++)
+    {
+        let state = seed * 7919 >>> 0;
+        const next = (/** @type {number} */ below)=>{
+            state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+            return Math.floor(state / 2 ** 32 * below);
+        };
+        // What each frame is: with no page, or the program's bytes in it, or zeros.
+        const [NONE, WRITTEN, ZEROS] = [0, 1, 2];
+        const frames = new Uint8Array(COUNT + 1).fill(NONE);
+        const heap = createHeapAllocator({ base: FRAME, size: COUNT * FRAME, keep: 12,
+            isRead: ()=>next(8) === 0,
+            clean: (address, length)=>{
+                frames.fill(ZEROS, address / FRAME, (address + length) / FRAME);
+                return next(5) > 0;
+            },
+            back: (from, to, _caller, given)=>{
+                for (let at = Math.floor(from / FRAME); at < Math.ceil(to / FRAME); at++)
+                {
+                    if (frames[at] === NONE)
+                    {
+                        frames[at] = ZEROS;
+                        given?.push(at * FRAME, (at + 1) * FRAME);
+                    }
+                }
+                return true;
+            },
+            // A frame somebody holds keeps its page, and what is in it.
+            unback: (/** @type {number} */ from, /** @type {number} */ to)=>{
+                next(6) > 0 && frames.fill(NONE, from / FRAME, to / FRAME);
+            } });
+        const live = [];
+        for (let turn = 0; turn < 400; turn++)
+        {
+            if (live.length > 12 || live.length > 0 && next(3) === 0)
+            {
+                heap.free(live.splice(next(live.length), 1)[0]);
+                continue;
+            }
+            const bytes = next(3) === 0 ? 1 + next(3 * FRAME) : 8 * FRAME + next(20 * FRAME);
+            const at = heap.allocate(bytes, 1);
+            if (at === 0)
+            {
+                continue;
+            }
+            const block = heap.block(at);
+            const its = frames.subarray(Math.floor(at / FRAME), Math.ceil((at + bytes) / FRAME));
+            const isZero = its.every(one=>one === ZEROS);
+            if (bytes >= 8 * FRAME)
+            {
+                assert.ok(!block?.fresh || isZero, `seed ${seed}, turn ${turn}: ${bytes} at ${at}`);
+                large++;
+                told += block?.fresh ? 1 : 0;
+            }
+            its.fill(WRITTEN);
+            live.push(at);
+        }
+    }
+    assert.ok(told > large * 0.35 && told < large, `${told} of ${large} large blocks`);
+});
+
 test('the frames kept for a heap are given back where the memory has no room, and when asked',
     ()=>{
         const { allocator, by, refuseNext } = framesMachine();

@@ -30,12 +30,11 @@ const { BUFFER, TEXTURE1D, TEXTURE3D } = D3D10_RESOURCE_DIMENSION;
 const PASSING_BYTES = 4 << 20;
 
 /**
- * Guest memory for the bytes of the resources a program maps. `unseen`: the same, for what the side
- * that draws reads later by the copy that takes it; `reading`: whether a copy not made yet reads
- * there; `playedFirst` has every call made so far played; what `keeps` is told is the resource's.
+ * Guest memory for the bytes of the resources a program maps (`render.js` says what each is).
  *
  * @typedef {{ memory: Port, unseen?: Port, allocate: (bytes: number) => number,
  *     free?: (address: number) => void, watchWrites?: (address: number, length: number) => any,
+ *     promised?: (of: object, address: number, length: number, noOverwrite: boolean) => void,
  *     reading?: (address: number, length: number) => boolean, playedFirst?: () => void,
  *     keeps?: (address: number) => void }} GuestStorage
  */
@@ -309,14 +308,16 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         return backing.lent ? spanIn(backing, at, length) : backing.bytes.subarray(at, at + length);
     };
 
-    /** The same to be written: a map puts them where the program reads them first.
-     * @param {any} resource @param {number} subresource */
-    const writtenHere = (resource, subresource)=>{
-        const bytes = subresourceBytes(resource, subresource);
-        const backing = backingOf(resource);
+    /** @param {any} backing @param {Uint8Array} bytes  its own here, about to be written: a map
+     * puts them where the program reads them first */
+    const writtenIn = (backing, bytes)=>{
         backing.hostNewer = backing.guest !== null;
         return bytes;
     };
+    /** A subresource's bytes to be written, and no others. @param {any} resource
+     * @param {number} subresource */
+    const writtenHere = (resource, subresource)=>writtenIn(backingOf(resource),
+        /** @type {Uint8Array} */ (subresourceBytes(resource, subresource)));
 
     /** What a map hands out: an address, the bytes here put there first where they are newer.
      * @param {any} backing @param {number} at */
@@ -498,7 +499,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         }
         const bytes = from.lent ? spanIn(from, 0, from.size) : from.bytes;
         to.unkept ? noteRead(bytes)
-            : putBytes(writtenHere(destination, 0), offset, bytes, left, size);
+            : putBytes(writtenIn(to, to.bytes), offset, bytes, left, size);
     };
     /** The program's bytes into a box of a resource's here. @param {any} resource
      * @param {number} subresource @param {Box | null} box @param {any} data @param {number} from
@@ -512,8 +513,8 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             const length = !box ? backing.size
                 : box.top === 0 && box.front === 0 && box.bottom > 0 && box.back > 0
                     ? Math.max(0, Math.min(box.right, backing.size) - left) : 0;
-            length > 0 && putRows(writtenHere(resource, 0), left, length, data, from, rowPitch,
-                length, 1);
+            length > 0 && putRows(writtenIn(backing, backing.bytes), left, length, data, from,
+                rowPitch, length, 1);
             return;
         }
         const geometry = levelOf(resource, subresource);
@@ -528,6 +529,44 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         }
     };
 
+    /**
+     * An unmap's bytes, for the side that draws and for what is kept here. `promised`: told the
+     * ranges the program will not write again before they are read, null for a map that says
+     * nothing.
+     *
+     * @param {any} resource @param {number} subresource
+     * @param {((of: object, address: number, length: number, noOverwrite: boolean) => void)
+     *     | null} promised @param {boolean} [noOverwrite]  the storage may have more unread
+     */
+    const unmapped = (resource, subresource, promised, noOverwrite = false)=>{
+        const backing = backingOf(resource);
+        // Of bytes that are the program's alone the copy that takes them reads them.
+        if (!backing.guest || backing.lent)
+        {
+            return;
+        }
+        const at = startOf(resource, subresource);
+        const length = lengthOf(resource, subresource);
+        if (!backing.inGuest)
+        {
+            hasBytes(resource, 'Unmap') && takeWritten(backing, at, length);
+            return;
+        }
+        backing.due = false;
+        // Read alone, so that the side that draws is lent it.
+        const count = guestSpans(backing, at, length);
+        for (let index = 0; index < count; index += 2)
+        {
+            const from = backing.guest.base + WRITTEN_SPANS[index];
+            const size = WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index];
+            if (promised)
+            {
+                promised(resource, from, size, noOverwrite);
+                continue;
+            }
+            verifyGuestRange(/** @type {GuestStorage} */ (guest).memory, from, size);
+        }
+    };
     /** Whether a copy not made yet reads a part of a resource where the program writes it.
      * @param {any} resource @param {any} backing @param {number} address @param {number} length */
     const stillRead = (resource, backing, address, length)=>
@@ -636,10 +675,11 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
 
         /**
          * @param {any} resource @param {number} subresource
+         * @param {number} [mapType]
          * @returns {{ data: Uint8Array | null, rowPitch: number, depthPitch: number,
          *     address?: number, bytes?: number } | null}  none where there is no room for its bytes
          */
-        map(resource, subresource){
+        map(resource, subresource, mapType = 0){
             const backing = backingOf(resource);
             const level = levelOf(resource, subresource);
             MAPPED.rowPitch = level.rowPitch;
@@ -658,6 +698,10 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
                 MAPPED.address = address;
                 // As on Windows, a map waits until a copy out of it was made.
                 stillRead(resource, backing, address, MAPPED.bytes) && guest?.playedFirst?.();
+                // A DISCARD with no other storage to go on: what was lent of this one with no page
+                // held is read first.
+                mapType === D3D10_MAP.WRITE_DISCARD && guest?.reading?.(address, MAPPED.bytes)
+                    && guest.playedFirst?.();
                 return MAPPED;
             }
             if (!hasBytes(resource, 'Map'))
@@ -681,28 +725,7 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
         },
         /** @param {any} resource @param {number} subresource */
         unmap(resource, subresource){
-            const backing = backingOf(resource);
-            // Of bytes that are the program's alone the copy that takes them reads them.
-            if (!backing.guest || backing.lent)
-            {
-                return;
-            }
-            const at = startOf(resource, subresource);
-            const length = lengthOf(resource, subresource);
-            if (!backing.inGuest)
-            {
-                hasBytes(resource, 'Unmap') && takeWritten(backing, at, length);
-                return;
-            }
-            backing.due = false;
-            // Read alone, so that the side that draws is lent it.
-            const count = guestSpans(backing, at, length);
-            for (let index = 0; index < count; index += 2)
-            {
-                const from = WRITTEN_SPANS[index];
-                verifyGuestRange(/** @type {GuestStorage} */ (guest).memory,
-                    backing.guest.base + from, WRITTEN_SPANS[index + 1] - from);
-            }
+            unmapped(resource, subresource, null);
         },
         /** More storages for a mapped buffer, in one block, which the guest's map may move it onto
          * for a DISCARD (`seam/d3d10-inguest.js`): the first's address, 0 for none.
@@ -720,16 +743,20 @@ export function createKept({ guest, side, holds, compressedTextures = false, ast
             }
             return first;
         },
+        /** Whether the side that draws reads in a storage yet. @param {any} resource
+         * @param {number} base */
+        storageUnread: (resource, base)=>guest?.reading?.(base, backingOf(resource).size) === true,
         /** An unmap the guest made of a buffer on one of its storages, which it is on from here on.
-         * @param {any} resource @param {number} base */
-        unmapStorage(resource, base){
+         * @param {any} resource @param {number} base
+         * @param {boolean} discard @param {boolean} noOverwrite */
+        unmapStorage(resource, base, discard, noOverwrite){
             const { guest: place } = backingOf(resource);
             const storage = place?.storages.get(base);
             if (storage)
             {
                 place.base = base;
                 place.tracked = storage.tracked;
-                this.unmap(resource, 0);
+                unmapped(resource, 0, guest?.promised ?? null, noOverwrite);
             }
         },
 

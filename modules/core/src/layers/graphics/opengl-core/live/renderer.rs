@@ -115,13 +115,16 @@ const CLEAR_DEPTH: usize = PIXEL_REPORTS + 1;
 const TESSELLATION: usize = CLEAR_DEPTH + 2;
 /// Each array's last pointer call, as the command ring's block has them (`ring_words.rs`).
 const POINTED: usize = TESSELLATION + 8;
-/// The table of what a run leaves to the context that draws, 0 for none.
+/// How a run of the ring is played, four words (`ring_words::leaves`).
 const LEAVES: usize = POINTED + ring_words::POINTED_WORDS;
 /// The viewport and the layer a repeated draw is for, as whole numbers; negative for any.
 const ROUTE: usize = LEAVES + 4; // the last of its four words is `assembly::WRONG_AT`
 const WORDS: usize = ROUTE + 4; // keep the following scratch space aligned
 const _: () = assert!(WORDS * 4 == 1041 * 1024 + 240); // as bridge.mjs places it
 const _: () = assert!(HIGH_MATRICES + 512 < assembly::WORDS_END);
+/// A texture unit before a program changed it: its mode, its combiner, its sources and operands.
+const NEW_UNIT: [u32; 20] = [0, 0, 0, 0x2100, 0x2100, 0x2100, 1, 1, 0x1702, 0x8578, 0x8576, 0x1702,
+    0x8578, 0x8576, 0x300, 0x300, 0x302, 0x302, 0x302, 0x302];
 fn unit_at(unit: usize) -> usize {
     if unit < 8 { UNITS + unit * 32 } else { HIGH_UNITS + (unit - 8) * 32 }
 }
@@ -174,6 +177,7 @@ mod lighting;
 mod generation;
 mod environment;
 mod named;
+mod named_text;
 mod paged;
 mod pipelines;
 mod assembly;
@@ -250,12 +254,7 @@ pub unsafe extern "C" fn init(state: *mut State, w: u32, h: u32) {
     vao::init(s);
     for n in 0..16 {
         let t = unit_at(n);
-        s[t+3] = 0x2100; s[t+4] = 0x2100; s[t+5] = 0x2100;
-        s[t+6] = 1; s[t+7] = 1;
-        s[t+8] = 0x1702; s[t+9] = 0x8578; s[t+10] = 0x8576;
-        s[t+11] = 0x1702; s[t+12] = 0x8578; s[t+13] = 0x8576;
-        s[t+14] = 0x300; s[t+15] = 0x300;
-        s[t+16..t+20].fill(0x302);
+        s[t+3..t+20].copy_from_slice(&NEW_UNIT[3..]);
     }
 }
 
@@ -608,6 +607,7 @@ unsafe fn pipeline(s: &mut State) -> Option<usize> {
     if s[PROGRAM_F] != 0 || s[buffer::PLAN] == 0 {
         return pipeline_for_draw(s);
     }
+    raster::unsampled(s);
     // An incomplete unit is disabled for this fixed-function draw only.
     let mut skipped = 0u32;
     for unit in 0..8 {
@@ -1813,7 +1813,8 @@ mod lists {
                 fail(s, code)
             });
         }
-        if matches!(op, glTexImage1D | glTexSubImage1D) { return fail(s, 0x502); }
+        // Right, and not done.
+        if matches!(op, glTexImage1D | glTexSubImage1D) { left_out(s, op); return true; }
         let Some(words) = extend(&mut s[PENDING..PENDING+3], 3+p.len()) else { return fail(s, 0x505); };
         let start = words.len()-3-p.len();
         words[start..start+3].copy_from_slice(&[op, mode, p.len() as u32]);
@@ -2406,24 +2407,13 @@ pub unsafe extern "C" fn play(state: *mut State, data: *const u32, words: u32, m
     let input = core::slice::from_raw_parts(data, words as usize);
     let mut at = 0;
     let mut calls = 0;
-    let mut waiting = None;
     while at < input.len() {
         if at+2 > input.len() { return -1; }
         let length = input[at+1] as usize;
         let next = if mode == 1 { input.len() } else { at+length/4 };
         if length < 8 || length & 3 != 0 || next > input.len() { return -1; }
         let op = input[at];
-        // A call made by itself is made, whatever the ring's last run left.
-        let left = if mode < LENT { ring_words::left(&*state, op) } else { 0 };
-        if left == ring_words::UNDONE { waiting = Some(at); }
-        if left == 0 {
-            // Of what the next one undoes, the last before a call that is made.
-            if let Some(from) = waiting.take() {
-                let to = from + input[from + 1] as usize / 4;
-                apply(&mut *state, input[from], &input[from + 2..to], mode);
-            }
-        }
-        if (left == 0 || ring_words::checked(op)) && !apply(&mut *state,op,&input[at+2..next],mode) {
+        if !apply(&mut *state,op,&input[at+2..next],mode) {
             left_out(&mut *state, op);
         }
         at = next; calls += 1;

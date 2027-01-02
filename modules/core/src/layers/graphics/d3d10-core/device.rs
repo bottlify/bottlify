@@ -838,6 +838,9 @@ impl Device {
             laid = (pulled > 0 || pipeline.based).then(|| indirect::tell(counts, &words[..all],
                 &pipeline.instanced, pipeline.based, &mut self.frame));
         }
+        if draw.indexed || made.is_some() {
+            self.frame.no_longer(self.now.stencil);
+        }
         // What is drawn into may be as large as the depth image, and only their overlap a target's.
         let (standing, back);
         let (colours, over) = match &depth {
@@ -1166,6 +1169,50 @@ pub mod call {
     pub const CLEAR_DEPTH: u32 = 36;
     pub const UNMAP: u32 = 98;
     pub const FLOAT_VIEWPORTS: u32 = 99;
+}
+
+/// Where a call's arguments name objects, and where more of them follow, as many as it says; none for
+/// a slot no call has.
+fn names_at(slot: u32, w: &[u32]) -> Option<[core::ops::Range<usize>; 2]> {
+    let word = |at: usize| w.get(at).copied().unwrap_or(0) as usize;
+    Some(match slot {
+        call::VERTEX_PROGRAM | call::PIXEL_PROGRAM | call::GEOMETRY_PROGRAM | call::LAYOUT
+            | call::RASTER | call::INDICES | call::BLENDING | call::DEPTH | call::CLEAR_COLOUR
+            | call::CLEAR_DEPTH | call::UPDATE | call::UNMAP => [0..1, 0..0],
+        call::VERTEX_CONSTANTS | call::PIXEL_CONSTANTS | call::GEOMETRY_CONSTANTS
+            | call::VERTEX_VIEWS | call::PIXEL_VIEWS | call::GEOMETRY_VIEWS
+            | call::VERTEX_SAMPLERS | call::PIXEL_SAMPLERS | call::GEOMETRY_SAMPLERS
+            | call::STREAMS => [0..0, 2..2 + word(1)],
+        call::TARGETS => [1..2, 2..2 + word(0)],
+        call::DRAW | call::DRAW_INDEXED | call::DRAW_INSTANCED | call::DRAW_INDEXED_INSTANCED
+            | call::TOPOLOGY | call::VIEWPORTS | call::SCISSORS | call::FLOAT_VIEWPORTS => {
+            [0..0, 0..0]
+        }
+        _ => return None,
+    })
+}
+/// A ring's records given the numbers of the objects they name, in the order they name them; each
+/// call is counted by its slot. How many there were to the end, or to what is no record.
+pub fn name_objects(mut records: &mut [u32], objects: &[u32], calls: &mut [u32; 128]) -> u32 {
+    let (mut next, mut count) = (objects.iter(), 0);
+    while let [slot, bytes, ..] = *records {
+        let length = (bytes as usize / 4).min(records.len());
+        if length < 2 {
+            break;
+        }
+        let (record, rest) = records.split_at_mut(length);
+        let Some(names) = names_at(slot, &record[2..]) else { break };
+        for at in names.into_iter().flatten() {
+            let number = next.next().copied().unwrap_or(0);
+            if let Some(word) = record.get_mut(2 + at) {
+                *word = number;
+            }
+        }
+        calls[slot as usize] += 1;
+        count += 1;
+        records = rest;
+    }
+    count
 }
 
 fn floats<const N: usize>(words: &[u32]) -> [f32; N] {

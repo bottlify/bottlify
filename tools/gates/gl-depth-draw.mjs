@@ -15,6 +15,8 @@ import { createOpengl } from '/src/layers/graphics/opengl/exports.js';
 import { directRoot } from '/src/layers/graphics/opengl-core/live/direct.mjs';
 import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
+import { latePipelines } from '/src/layers/graphics/webgpu/late-pipelines.js';
+import { namesHeld } from '/src/layers/graphics/opengl-core/live/named-text.fixture.js';
 import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 import { portOver } from '/src/layers/memory/pointers.fixture.js';
 import { createMemory } from '@bottlify/cellar';
@@ -32,11 +34,22 @@ const ANSWER = 0x8000;
 const floatWord = value=>new Int32Array(new Float32Array([value]).buffer)[0];
 
 const PROGRAM_BYTES = 0x40000;
+/** Each device's pipelines as the graphics worker has them: those not made yet are drawn with once
+ * they come. @type {WeakMap<object, ReturnType<typeof latePipelines>>} */
+const LATE = new WeakMap();
+
+/** How many of a device's came late. @param {any} device */
+export const lateOf = device=>LATE.get(device)?.figures().late ?? 0;
 
 /** @param {any} device @param {number} size  the window's side
  * @param {boolean} [whole]  by two contexts, as a program is answered */
 export async function openGl(device, size, whole = false){
     await bringPlayer();
+    if (!LATE.has(device))
+    {
+        LATE.set(device, latePipelines(device));
+        /** @type {any} */ (globalThis).named = namesHeld(device).counts;
+    }
     const { scratches, holds } = deviceRooms();
     const own = await createMemory({ memory: { hot: 64 << 20 } });
     // The program's addresses are the memory's own, as in a space.
@@ -83,25 +96,38 @@ export async function openGl(device, size, whole = false){
     /** @type {any} */
     const gl = createOpengl(given);
     /** @param {string} name @param {any[]} args  numbers, `{ f }` a float, `{ d }` a double,
-     *     `{ bytes }` its bytes,
+     *     `{ bytes }` its bytes, `{ pointers }` where each of several lies,
      *     `{ answer }` room for so many */
-    const call = (name, args)=>gl.table[name].handler(args.flatMap(arg=>{
-        if (arg?.d !== undefined)
-        {
-            return [...new Int32Array(new Float64Array([arg.d]).buffer)];
-        }
-        if (arg?.bytes)
-        {
-            bytes.set(arg.bytes, BYTES);
-            return at + BYTES;
-        }
-        if (arg?.answer)
-        {
-            answered = arg.answer;
-            return at + ANSWER;
-        }
-        return arg?.f === undefined ? arg : floatWord(arg.f);
-    }));
+    const call = (name, args)=>{
+        // What one call points at lies together.
+        let next = BYTES;
+        const put = (/** @type {ArrayLike<number>} */ values)=>{
+            const place = next;
+            bytes.set(values, place);
+            next += values.length + 15 & ~15;
+            return at + place;
+        };
+        return gl.table[name].handler(args.flatMap(arg=>{
+            if (arg?.d !== undefined)
+            {
+                return [...new Int32Array(new Float64Array([arg.d]).buffer)];
+            }
+            if (arg?.bytes)
+            {
+                return put(arg.bytes);
+            }
+            if (arg?.pointers)
+            {
+                return put(new Uint8Array(Uint32Array.from(arg.pointers, put).buffer));
+            }
+            if (arg?.answer)
+            {
+                answered = arg.answer;
+                return at + ANSWER;
+            }
+            return arg?.f === undefined ? arg : floatWord(arg.f);
+        }));
+    };
     call('wglSetPixelFormat', [HDC, FORMAT, 0]);
     const context = call('wglCreateContext', [HDC]);
     call('wglMakeCurrent', [HDC, context]);

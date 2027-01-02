@@ -694,8 +694,9 @@ export function createGraphicsModule(){
                     // Pages an OpenGL root lends where they lie, held from the
                     // program's writes until the worker has read them.
                     holdPages: (/** @type {number} */ address, /** @type {number} */ length,
-                        /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
-                        memory.holdPages(address, length, reader, anyway) ?? null,
+                        /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway,
+                        /** @type {boolean | undefined} */ short)=>
+                        memory.holdPages(address, length, reader, anyway, short) ?? null,
                     touches: config?.givenLocks === false ? undefined
                         : { followed: what=>(kernel.onSliceHere(bridge.callerThread())
                             ? memory.followed(what) : null),
@@ -705,6 +706,8 @@ export function createGraphicsModule(){
                     // but those it is to read: it may be waiting for one to go itself.
                     outsideFrames: wait=>memory.outsideFrames(wait),
                     keepFrames: (address, length)=>memory.keepFrames(address, length),
+                    keepRead: (address, length, reader, lend, kind)=>
+                        memory.keepRead(address, length, reader, lend, kind),
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,
@@ -766,8 +769,9 @@ export function createGraphicsModule(){
                     base: memory.ramStart(), entryBytes: config?.run.entryBytes },
                 pointerSize: /** @type {4 | 8} */ (config?.pointerSize === 8 ? 8 : 4),
                 holdPages: (/** @type {number} */ address, /** @type {number} */ length,
-                    /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
-                    memory.holdPages(address, length, reader, anyway) ?? null });
+                    /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway,
+                    /** @type {boolean | undefined} */ short)=>
+                    memory.holdPages(address, length, reader, anyway, short) ?? null });
             const playedHere = (/** @type {any} */ factory, /** @type {any} */ rootServices)=>{
                 const { openglHere } = apiCode.get('openglHere');
                 state.glHere = openglHere(answering(factory), rootServices, processHere());
@@ -1217,6 +1221,7 @@ export function createGraphicsModule(){
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory, placedRun: services.placedRun,
                     unpinRun: services.unpinRun, ringMemory: services.ringMemory,
+                    outsideFrames: services.outsideFrames,
                     screen: ()=>services.screen,
                     // A device queues the frame itself. A headless build
                     // draws on the processor and presents guest pixels.
@@ -2263,7 +2268,7 @@ export function createGraphicsModule(){
                 opengl: guarded('opengl', ()=>state.seam.opengl),
 
                 /**
-                 * The Direct3D 8 and 9 and OpenGL command rings played where they hold
+                 * The command rings of Direct3D 8 to 11 and OpenGL played where they hold
                  * `RING_DRAIN_BYTES` or more: called between the engine's turns.
                  */
                 drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),
@@ -2361,6 +2366,8 @@ export function createGraphicsModule(){
                         // What held a Direct3D core in Rust, and for how long at the worst.
                         rustSpent: worker?.gpuMemory?.rustSpent ?? null,
                         readyPipelines: worker?.gpuMemory?.readyPipelines ?? null,
+                        // And those its draws waited for, how often and how long.
+                        latePipelines: worker?.gpuMemory?.latePipelines ?? null,
                         // What the graphics worker's device was asked to do, from the start.
                         gpuWork: worker?.gpuMemory?.work ?? null,
                         // And what the device that draws holds, on a line a report keeps.

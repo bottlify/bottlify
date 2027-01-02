@@ -3756,43 +3756,44 @@ draws all its text in its one font, from the left. What an RTF stream says of fo
 Each is said as a divergence. Drawing them takes lines of more than one height in the edit both
 controls share. *2026-12-25.*
 
-**A370. A file read in small pieces is read by the guest itself, from 16 to 64 KB of it in its memory.**
+**A370. A file read in small pieces is read by the guest itself, out of 64 KB pieces in its memory.**
 ReadFile, SetFilePointer, GetFileSize and their Ex forms were a call of the host each: The Sims 2
-made 473 695 reads on its way to a house, 362 713 of 1 KB or less. An open handle, one that may
-write too, has a window from its second read near another on (`kernel32/file-rows.js`); a read
-whole in it and a seek within it are guest code (`file-guest.js`). Any write or cut of the file, by
-any handle, empties the window; the host takes the file pointer back before it does anything with
-the open. Her reads by size, a tenth of them, runs of 5 by turns in node: 1798 and 1805 ms before,
-744 and 723 after, 32 bits; 2195 and 2339 before, 828 and 889 after, 64 bits. On Doom 3's demo the
-host's own time in the two calls, two runs: 1824 ms before, 1173 and 1194 after (one before).
+made 473 695 reads on its way to a house, 362 713 of 1 KB or less. An open that is only read has a row
+from its first moment, one that may write too from its first read (`kernel32/file-rows.js`): its file
+pointer, its length and its file's number, by which guest code (`file-guest.js`) finds the file's pieces
+in a table of 64, 32 sets of two, 4 MB a process at the most. So reads of 32 KB or less, seeks and
+GetFileType are the guest's own. A piece is filled by a read near the open's last, or where one of the
+last 32 reads by themselves was.
 
-Of an open whose reads are far apart the guest has the pointer alone and seeks by itself, till a
-second thread reads it. Given to that open too, two threads that look a record up through
-one open ran at the same time for the first time, and 205 to 912 of 3,000 lookups met another thread's
-(`archive-threads.itest.js`): a lookup there is a read of the host's, where Windows takes a microsecond.
+The pieces are the file's, not the open's, and outlive it: Doom 3 opens its archive anew for an entry,
+some 6 300 times in 150 s, and of its 27 007 reads that no window of an open's own answered 24 837
+were in 64 KB read lately. A file is known by its name and, once any name of the volume has changed, by
+where it is kept, its length and its time. Where the volume has no change words the pieces go with the
+file's last open. Any write or cut of the file, by any handle, takes them from it; the host takes the
+file pointer back before it does anything with the open.
+
+A piece is written again only while no thread copies out of it. A thread says which two it reads in its
+own block by a locked instruction, then looks again whose they are; the host takes a piece from its file
+by another, then looks at every thread's words. A count in the piece was refused: nobody gives back what
+a thread ended in its copy had counted, where its block goes with it. The change word is looked at before
+the copy and not after: what is copied is the file as it was before the change, whole, which a read
+beside a write may answer with.
 
 What differs from the host's answers, and is left so: into a page made read-only the guest writes
 (A248: every store of the program's does), where Windows and the host answer ERROR_NOACCESS - to
 be looked at again when such a page refuses a store; and the bytes of the buffer past the count,
-where another thread moved the pointer meanwhile, may be the window's - or another file's, where
-its row went to one at that moment: a copy in between would cost every read as much again.
+where another thread moved the pointer meanwhile, may be a piece's.
 
-A window holds for as long as its file's change word stands (`filesystem/internal/change-words.js`):
+A piece holds for as long as its file's change word stands (`filesystem/internal/change-words.js`):
 each process lends 257 words of its own memory, 1 KB, and a change of a file by any process, under
 any of its names, raises the word of its kind in all of them, once made and before its maker is
 answered. A read that finds the word as it was is a read made before the change. The kinds are 256,
 by a hash of where the file is kept: two files of one kind cost each other a visit to the host. The
 Sims 2 has a second process and changes files some 200 000 times to her 470 573 reads, so a word a
-drive would have stood still for none, and until these words she had one window in all. An open two
-processes share the pointer of has no window, nor a file a view of the program's writes, nor any
-where the memory is not the run's and another process is there. *2026-12-31.*
-
-A window of 16 KB answered 7 in a hundred of Call of Duty 4's 10,677 reads: an archive's entry is a head of
-30 bytes, a seek, and pieces of 9 to 12 KB, each of which filled a window for itself. One is 64 KB where a
-read is of more than 4 KB or a second window follows the first, and there are 32 of them, made as they are
-asked for and handed on, 2 MB at the most. Of a read by itself the guest has the file pointer alone, so a
-seek is its own wherever it goes, of an open that no two threads share. The same pattern in node, 2,961 reads and 800 seeks: 2,959 reads
-came to the host, 1,019 now, and no seek. *2027-01-02.*
+drive would have stood still for none. An open two processes share the pointer of has no row, nor a
+file a view of the program's writes, nor any where the memory is not the run's and another process is
+there. The pattern of an archive's entries in node, 2 961 reads and 800 seeks: 2 959 reads came to the
+host with 16 KB an open, 1 019 with up to 64 KB, 641 with pieces, and no seek. *2027-01-02.*
 
 **A371. The workers of a canvas end as the page says that it is over, or a second after it is off the
 page.** A canvas gives its control to a worker once, so the worker outlives its program for the next
@@ -3969,6 +3970,12 @@ D3DX's texels, WIC's conversions, scaling, turning and palettes, and GDI+'s, go 
 GIF and TIFF are parsed and unpacked by `media/internal`, which the crate has not. A grey averaged to
 the very middle of two may fall to the other of them than before: it goes through the sRGB curve and
 back, whose last bit is the machine's. *2027-01-02.*
+
+**A394. Direct3D 9's UpdateTexture reads its source as the ring is played.** The guest answers it and writes a
+record, so the texels are read some time after the call, before any lock of either texture is answered. A
+program that writes the source through a pointer kept from a lock it has let go of may have those bytes
+carried too, where Windows copies within the call. The interface forbids such a write, and nothing but a
+watch of the source's pages would see it. *2027-01-02.*
 
 **A390. DirectDraw's objects and blits are the crate's alone.** Surfaces, palettes, clippers and every
 pixel of Blt and BltFast are in Rust (`d3d-device-rust`, `dd_*`), with no JavaScript kept in any package to

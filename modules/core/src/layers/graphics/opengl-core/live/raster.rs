@@ -397,12 +397,37 @@ const MULTISAMPLE: u32 = 1 << 8;
 const DITHER: u32 = 1 << 15;
 const COLOR_LOGIC_OP: u32 = 1 << 17;
 const DISCARD: u32 = 1 << 24;
+pub(super) const TWO_SIDE: u32 = 1 << 23;
 // One bit per unit and target, outside the shader-visible 2D and cube map
 // mask. Binding/upload for the extra targets is independent of these enables.
 pub(super) const TEXTURE_BITS: usize = read_state::RESULT + 38;
 
 fn extra_bits(unit: u32) -> usize {
     if unit < 8 { TEXTURE_BITS } else { HIGH_TEXTURES }
+}
+
+/// Says once that a unit's texture is not sampled, where a draw without a shader has one of a
+/// target it has no sampler for, and no other that goes before it (2.1 section 3.8.16).
+pub unsafe fn unsampled(s: &mut State) {
+    const SAID: u32 = 1 << 19;
+    if s[TEXTURE_BITS] & 0xff_ffff == 0 || s[REPORTED] & SAID != 0 { return; }
+    for unit in 0..8 {
+        let on = s[unit_at(unit) + 2];
+        let enabled = s[TEXTURE_BITS] >> unit;
+        let target = match () {
+            _ if on & 2 != 0 => continue,
+            _ if enabled & 1 << 8 != 0 => 0x806f,
+            _ if enabled & 1 << 16 != 0 => 0x84f5,
+            _ if on & 1 == 0 && enabled & 1 != 0 => 0xde0,
+            _ => continue,
+        };
+        let id = s[texture::binding(unit, texture::target(target).unwrap())] as usize;
+        if encoder::complete(s, id, false) {
+            s[REPORTED] |= SAID;
+            glsl::lose("a texture of one dimension, a rectangle or a volume enabled without a shader is not sampled");
+            return;
+        }
+    }
 }
 fn texture_flag(key: u32, unit: u32) -> Option<u32> {
     let offset = match key {
@@ -468,7 +493,7 @@ fn flag(key: u32) -> Option<u32> {
         0x884f => 1 << 20,
         0x92e0 => 1 << 21,
         0x8242 => 1 << 22,
-        0x8643 => 1 << 23,
+        0x8643 => TWO_SIDE,
         0x8c89 => DISCARD,
         // The reference checks boolean state in glIsEnabled. Its drawable
         // query for DOUBLEBUFFER lives separately in glGet*.

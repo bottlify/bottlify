@@ -58,6 +58,7 @@ const swapped = ()=>1;
  *     (`texel-digests.js`), on whichever side reads it
  * @property {boolean} [astcTextures]
  * @property {import('./gpu.js').GpuServices['texelCache']} [texelCache]
+ * @property {typeof import('./mark-run.fixture.js').markRun} [markRun]  a test's (context.js)
  * @property {import('./kept-ranges.js').Keep} [keep]  the client ranges a remote
  *     root's side keeps (`GlContextOptions.keep`)
  * @property {import('./kept-ranges.js').WatchWrites} [watchWrites]  the engine's write
@@ -212,6 +213,7 @@ export function createOpenglRoot(services){
                 keepPrimitives: services.keepPrimitives,
                 holds: services.holds,
                 keep: services.keep,
+                markRun: services.markRun,
                 run,
                 groupGone,
             });

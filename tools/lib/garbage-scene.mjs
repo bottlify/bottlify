@@ -98,15 +98,17 @@ export async function startScene(scene){
     return ()=>{
         const metricsOf = (/** @type {string} */ name)=>app.debug.tables().find(
             (/** @type {any} */ one)=>one.name === name)?.metrics;
-        if (high && ended === '')
+        let why = ended;
+        if (high && why === '')
         {
             // A scene of high addresses whose device lay at 64 MB read a third of what it is for.
-            const at = metricsOf('graphics')?.shadow?.at ?? 0;
-            ended = at >= HIGH ? '' : `its device's block lies at ${at}, not past 1 GiB`;
+            const graphics = metricsOf('graphics');
+            const at = graphics?.shadow?.at || graphics?.seam?.openglBlockAt || 0;
+            why = at >= HIGH ? '' : `its device's block lies at ${at}, not past 1 GiB`;
         }
         return { steps: count(metricsOf(layer)) / (step.each ?? 1), waits,
             records: metricsOf('graphics')?.worker?.sent.batches ?? 0,
             regions: metricsOf('cpu').cork.emitters.taken.regions,
-            at: performance.now(), ended, drawnBy: metricsOf('graphics')?.drawnBy ?? '' };
+            at: performance.now(), ended: why, drawnBy: metricsOf('graphics')?.drawnBy ?? '' };
     };
 }

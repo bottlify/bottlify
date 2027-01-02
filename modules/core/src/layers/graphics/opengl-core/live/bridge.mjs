@@ -7,12 +7,13 @@
 /** GL wire adapter. The remote worker consumes a transport stream. The direct
  * worker installs local query and memory hooks on the same Rust context. */
 import { createIndexCopies } from '../../opengl/index-copies.js';
+import { partOf } from '../../../../system/buffer-now.js';
 import { utf8 } from '../../../../system/text.js';
 import { putBytes } from '../../../../system/byte-source.js';
 import { storeReads } from '../../opengl/context-arrays.js';
 import { DEFAULT_VERSION, shadingLanguageVersion, versionString } from '../../opengl/version.js';
 import { VIDEO_ADAPTER_NAME } from '../../../win32/devices.js';
-import { GL_COMMANDS, markRing } from '../../opengl/commands.js';
+import { GL_COMMANDS, KEPT_RECORD_WORDS, RING_WALK, ringTable } from '../../opengl/commands.js';
 import { GL_BLOCK, GL_BOUND, GL_POINTERS } from '../../seam/block.js';
 import { playedOpengl } from '../../remote/opengl.js';
 import { refusedInRust } from '../../webgpu/internal/gpu-work.js';
@@ -22,7 +23,7 @@ import { createModel } from './model.mjs';
 
 /** What each call reads stores for. @type {Map<string, number>} */
 const reads = new Map();
-/** The most names made at once (buffer.rs). */
+/** The most names made at once (`gen_*` and `reserve_*`). */
 const MOST_NAMES = 1 << 20;
 /** The buffers it asks for, filled again by the next. @type {number[]} */
 const wanted = [];
@@ -133,6 +134,8 @@ const DEPARTS = {
 const relayed = relay=>(/** @type {number} */ op, /** @type {number} */ address,
     /** @type {number} */ length, /** @type {number} */ mode)=>relay.emit(op, address, length, mode);
 const gone = ()=>0;
+/** A run's marks: how many, and the most pairs there can be (`MARKS`, ring_words.rs). */
+const MARKS_BYTES = 4 * (1 + 2 * 1024) + 4;
 
 /**
  * @param {any} given @param {WebAssembly.Module} module @param {any} createDevice
@@ -151,13 +154,13 @@ export function createRustRoot(given, module, createDevice, local){
     };
     /** Theirs, walked after each call. @type {any[]} */
     const holders = [];
-    /** Where the tables of what runs leave lie in the run. @type {Map<Uint8Array, number>} */
+    /** Where the tables of what runs leave lie in the run. @type {Map<any, number>} */
     const tables = new Map();
-    /** @param {Uint8Array} table */
-    const keepTable = table=>{
-        const at = run.place(table.length, ROOM);
+    /** @param {any} passed  one of `PASSED`, or none left */
+    const keepTable = passed=>{
+        const table = ringTable(passed), at = run.place(table.length, ROOM);
         new Uint8Array(run.memory.buffer, at, table.length).set(table);
-        tables.set(table, at);
+        tables.set(passed, at);
         return at;
     };
     // The read and draw DCs can belong to different contexts.
@@ -307,6 +310,9 @@ export function createRustRoot(given, module, createDevice, local){
              * @param {number} mode
              */
             emit(op, address, length, mode){
+                // What is told may lie where the memory grew in this very call.
+                (address >>> 0) < packets.byteLength
+                    || (packets = new Uint32Array(memory.buffer));
                 if (op === 92)
                 {
                     // Snapshot the packed result before Rust releases its scratch space.
@@ -328,8 +334,6 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     if (twin ? given.occlusionCounted : !local)
                     {
-                        (address >>> 0) < packets.byteLength
-                            || (packets = new Uint32Array(memory.buffer));
                         counts.push([packets[address >>> 2], (length >>> 0) + (mode >>> 0)*2**32]);
                         given.occlusionCounted?.();
                     }
@@ -357,7 +361,7 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     returned = answer;
                 }
-                return op === 13 || op === 17 || op === 35 || op === 99
+                return op === 13 || op === 17 || op === 35 || op === 99 || op === 101
                     ? answer : 0;
             },
         };
@@ -452,13 +456,25 @@ export function createRustRoot(given, module, createDevice, local){
         let playMs = 0;
         /** The whole address of a map just made, 0 for none. @param {number} offset */
         const mappedAt = offset=>offset && farther(words[FAR], offset);
+        const ours = partOf(memory);
+        /** The marks of a run, as `play_ring` has them. */
+        const marked = new Uint32Array(memory.buffer, run.place(MARKS_BYTES, ROOM),
+            MARKS_BYTES / 4);
         /**
-         * Whether it lies in our memory. Growing that replaces its buffer, and the ring opened by
-         * the worker still names the same.
-         * @param {any} bytes
+         * Where the core reads a run: where it lies, which its reader holds until play returns, or
+         * copied out where that is not our memory.
+         *
+         * @param {any} records  on the engine's thread a span of the program's memory
+         * @param {number} start @param {number} bytes
          */
-        const ours = bytes=>bytes.buffer === memory.buffer
-            || (bytes.buffer !== undefined && bytes.buffer === given.glRing);
+        const placeOf = (records, start, bytes)=>{
+            const lies = records.within ?? records;
+            const address = lies.byteOffset + (records.within ? records.place : 0) + start;
+            const inPlace = (address & 3) === 0 && ours(lies);
+            inPlace || grow(bytes);
+            inPlace || putBytes(input, 0, records, start, bytes);
+            return inPlace ? address : at;
+        };
         /** @param {number} length @param {number} mode */
         const execute = (length, mode, address = at, pagedAt = -1)=>{
             if (failure)
@@ -471,8 +487,9 @@ export function createRustRoot(given, module, createDevice, local){
                 packets = new Uint32Array(memory.buffer);
             }
             const started = local ? performance.now() : 0;
-            const calls = pagedAt < 0 ? wasm.play(state, address, length, mode)
-                : wasm.play_pages(state, address, length*4, pagedAt);
+            const calls = mode < 0 ? wasm.play_ring(state, address, length, marked.byteOffset)
+                : pagedAt < 0 ? wasm.play(state, address, length, mode)
+                    : wasm.play_pages(state, address, length*4, pagedAt);
             if (local)
             {
                 playMs += performance.now() - started;
@@ -686,13 +703,14 @@ export function createRustRoot(given, module, createDevice, local){
         }
         /**
          * @param {number} kind @param {any} object @param {any} level @param {any} format
-         * @param {any} type @param {number} limit @param {any} [box]
+         * @param {any} type @param {number} limit @param {number} [to]  where in the program's
+         * pixel buffer, if it has one bound @param {any} [box]
          */
-        function readTexture(kind, object, level, format, type, limit, box){
+        function readTexture(kind, object, level, format, type, limit, to = 0, box){
             returned = null;
             wasm.read_texture(state, kind, object, level, format, type, limit,
                 box?.x ?? 0, box?.y ?? 0, box?.z ?? 0, box?.width ?? 0, box?.height ?? 0,
-                box?.depth ?? 0);
+                box?.depth ?? 0, to);
             return returned;
         }
         /**
@@ -718,15 +736,17 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 fn(state, first, count, copy ? view.byteOffset : 0);
             };
+        /** Where the names are put, as many as are made at once. @param {number} n */
+        const wordsFor = n=>(grow(n > MOST_NAMES ? 0 : n * 4), input.byteOffset);
         /** @param {number} count */
         function samplerNames(count){
-            const address = input.byteOffset;
+            const address = wordsFor(count);
             return wasm.gen_samplers(state, count, address)
                 ? new Uint32Array(run.memory.buffer, address, count).slice() : [];
         }
         /** @param {number} count @param {any} [target] */
         function textureNames(count, target){
-            const address = input.byteOffset;
+            const address = wordsFor(count);
             const first = target === undefined ? wasm.reserve_textures(state, count, address)
                 : wasm.create_textures(state, target, count, address);
             if (count === 1 && first)
@@ -739,7 +759,7 @@ export function createRustRoot(given, module, createDevice, local){
         /** @param {boolean} rb @param {boolean} makeLive */
         function targetNames(rb, makeLive){
             return (/** @type {any} */ count)=>{
-                const address = input.byteOffset;
+                const address = wordsFor(count);
                 return wasm.gen_targets(state, rb, makeLive, count, address)
                     ? new Uint32Array(run.memory.buffer, address, count).slice() : [];
             };
@@ -783,8 +803,7 @@ export function createRustRoot(given, module, createDevice, local){
             wasm.get_parameter(state, target, index, isLocal) ? parameter : null;
         /** @param {any} instantiate */
         const bufferNames = instantiate=>(/** @type {any} */ count)=>{
-            grow(Math.min(count, MOST_NAMES) * 4);
-            const address = input.byteOffset;
+            const address = wordsFor(count);
             if (!wasm.reserve_buffers(state, count, address, instantiate))
             {
                 return [];
@@ -1133,43 +1152,19 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 wasm.read_drawable_size(state, holder.read?.width ?? 0, holder.read?.height ?? 0);
             },
-            /** @param {any} pieces */
-            commands(pieces){
+            /** @param {any} records @param {any} marks  of its lists, to be filled by the model
+             * @param {number} [from] @param {number} [to] */
+            commands(records, marks, from = 0, to = records.byteLength){
                 try
                 {
-                    let made = 0;
                     // A routine writes no pointer past 4 GiB into the ring.
                     words[FAR] = 0;
-                    const { records, base: offset, cuts, cutsAt, marks, marksAt,
-                        count } = pieces;
-                    // On the engine's thread the run is a span of the program's memory.
-                    const lies = records.within ?? records;
-                    const first = lies.byteOffset + (records.within ? records.place : 0);
-                    for (let k = 0; k < count; k++)
-                    {
-                        const i = cutsAt + k * 2;
-                        const start = offset + cuts[i];
-                        const end = offset + cuts[i+1];
-                        if (start === end)
-                        {
-                            continue;
-                        }
-                        if (start < 0 || end < start || end > records.byteLength
-                            || (end - start) % 4)
-                        {
-                            throw new Error('invalid GL piece');
-                        }
-                        // The reader holds this batch until play returns. Hand WASM
-                        // the original address when it belongs to our linear memory.
-                        let address = first + start;
-                        if ((address & 3) || !ours(lies))
-                        {
-                            grow(end - start);
-                            putBytes(input, 0, records, start, end - start);
-                            address = at;
-                        }
-                        made += execute((end - start) / 4, marks[marksAt+k], address);
-                    }
+                    marked[0] = 0;
+                    twin || marks?.putInto(marked);
+                    // Rounded up, a run that ends within a word is not whole.
+                    const made = execute(Math.ceil((to - from) / 4), -1,
+                        placeOf(records, from, to - from));
+                    twin && marks?.take(marked);
                     return made;
                 }
                 catch (e){
@@ -1408,15 +1403,13 @@ export function createRustRoot(given, module, createDevice, local){
             texParameterI: textureParameter(false, true),
             /**
              * @param {any} x @param {any} y @param {any} width @param {any} height
-             * @param {any} format @param {any} type @param {any} limit
+             * @param {any} format @param {any} type @param {any} limit @param {any} [to]
              */
-            glReadnPixels(x, y, width, height, format, type, limit){
-                return direct(1006, [x, y, width, height, format, type, 0, limit]);
-            },
+            glReadnPixels: (x, y, width, height, format, type, limit, to = 0)=>
+                direct(1006, [x, y, width, height, format, type, to, limit]),
             /** @param {number} count */
             glGenProgramsARB(count){
-                grow(Math.min(count, MOST_NAMES) * 4);
-                const address = input.byteOffset;
+                const address = wordsFor(count);
                 return wasm.reserve_programs(state, count, address)
                     ? new Uint32Array(run.memory.buffer, address, count) : [];
             },
@@ -1612,10 +1605,13 @@ export function createRustRoot(given, module, createDevice, local){
             textureSubImage: subImage(false),
             compressedTextureSubImage: subImage(true),
             glGetCompressedTextureImage: led(readBlocks, 1),
-            /** @param {any} target @param {any} level @param {any} format @param {any} type */
-            glGetTexImage(target, level, format, type){
+            /**
+             * @param {any} target @param {any} level @param {any} format @param {any} type
+             * @param {any} to
+             */
+            glGetTexImage(target, level, format, type, to){
                 /** @type {any} */
-                const answer = readTexture(0, target, level, format, type, 0x7fffffff);
+                const answer = readTexture(0, target, level, format, type, 0x7fffffff, to);
                 return answer?.then((/** @type {any} */ packed)=>packed && { packed }) ?? null;
             },
             glGetTextureImage: led(readTexture, 2),
@@ -1754,10 +1750,13 @@ export function createRustRoot(given, module, createDevice, local){
                 }
                 wasm.take_bound(state, from, BOUND_AT, POINTERS_AT);
             },
-            ringMarks: (/** @type {any} */ records, /** @type {number} */ since)=>
-                markRing(records, since, given.keep),
-            /** @param {Uint8Array | null} table  the calls a run leaves to the twin, by slot */
-            leaves(table){ wasm.leaves(state, table ? tables.get(table) ?? keepTable(table) : 0); },
+            /** @param {any} table  the calls a run leaves to the twin, by slot
+             * @param {number} since @param {any} named */
+            leaves(table, since, named){
+                given.keep?.asks(since, named);
+                wasm.leaves(state, tables.get(table) ?? keepTable(table), RING_WALK.length,
+                    Array.isArray(table) ? RING_WALK.length : 0, KEPT_RECORD_WORDS);
+            },
             /** @param {any} value */
             putError(value){ wasm.error(state, value, 0); },
             errorCause(){},
@@ -1793,6 +1792,7 @@ export function createRustRoot(given, module, createDevice, local){
                     leave(holder);
                     resources.delete(context);
                     scratch && run.give(scratch);
+                    run.give(marked.byteOffset);
                     run.give(base);
                     context.destroyed = true;
                     relay.emit = gone;
@@ -1855,10 +1855,10 @@ export function createRustRoot(given, module, createDevice, local){
                 readBlocks(0, target, level, 0x7fffffff, offset),
             glGetCompressedTextureSubImage: (id, level, box, limit, offset)=>
                 readBlocks(2, id, level, limit, offset, box),
-            getnTexImage: (compressed, target, level, format, type, limit)=>
-                readTexture(compressed ? 4 : 1, target, level, format, type, limit),
-            glGetTextureSubImage: (id, level, box, format, type, limit)=>
-                readTexture(3, id, level, format, type, limit, box),
+            getnTexImage: (compressed, target, level, format, type, limit, to)=>
+                readTexture(compressed ? 4 : 1, target, level, format, type, limit, to),
+            glGetTextureSubImage: (id, level, box, format, type, limit, to)=>
+                readTexture(3, id, level, format, type, limit, to, box),
             glCompressedTexImage3DARB: (target, level, format, w, h, d, border, extent, data)=>
                 wasm.compressed_volume(state, target, level, format, w, h, d, extent, reach(words,
                     data), false, border, 0, 0, nativeBC),
@@ -2316,7 +2316,7 @@ export function createRustRoot(given, module, createDevice, local){
         /** @param {any} generate @param {boolean} [make] */
         const objectNames =
             (generate, make)=>(/** @type {number} */ count, /** @type {any} */ made)=>{
-                const address = input.byteOffset;
+                const address = wordsFor(count);
                 return generate(state, count, address, make ?? made)
                     ? new Uint32Array(run.memory.buffer, address, count).slice() : [];
             };

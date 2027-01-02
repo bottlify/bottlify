@@ -401,21 +401,22 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
     function buffer(owner, kind, args){
         resource(owner, 'Buffer', (/** @type {number} */ id)=>{
             probe['create'+kind](id, ...args);
-            probe.addStorage(id, owner.base, true);
+            probe.storage(id, owner.base, 3);
             memory.add(id, owner.base, owner.length, true);
         });
         const id = identify(owner);
         memory.attach(probe, owner, id);
-        const add = owner.AddStorage;
-        owner.AddStorage = function(){
-            const address = add.call(this);
-            if (address)
-            {
-                probe.addStorage(id, address);
-                memory.add(id, address, owner.length, false);
-            }
-            return address;
-        };
+        // Dynamic buffers alone. A move in a run its record tells the core (`bindings.mjs`).
+        owner.usage & 0x200 && ['AddStorage', 'Rename', 'DropStorage'].forEach((name, what)=>{
+            owner[name] = function(/** @type {number} */ address){
+                const said = Object.getPrototypeOf(this)[name].call(this, address);
+                const at = what === 0 ? said : address;
+                (what === 1 ? said === 0 : said) && probe.storage(id, at, what);
+                said && what === 0 && memory.add(id, at, owner.length, false);
+                said && what === 2 && memory.release({ storages: [at] }, id);
+                return said;
+            };
+        });
     }
     for (const kind of ['VertexBuffer', 'IndexBuffer'])
     {

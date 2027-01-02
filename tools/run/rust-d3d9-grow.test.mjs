@@ -53,8 +53,8 @@ test('released intervals zero recycled contents, including dynamic backing store
     const { core: e } = instance(wasm);
     const initial = pages(e);
     assert.equal(e.create_index_buffer(3, PAGE, 0x200, 101, 0), 0);
-    assert.equal(e.add_storage(3, 0x10000, 1), 0);
-    assert.equal(e.add_storage(3, 0x20000, 0), 0);
+    assert.equal(e.storage(3, 0x10000, 3), 0);
+    assert.equal(e.storage(3, 0x20000, 0), 0);
     const a = e.lock(3, 0, 0, 0, 0x20000);
     new Uint8Array(e.memory.buffer, a, PAGE).fill(0x5a);
     assert.equal(e.unlock(3, 0x20000), 0);

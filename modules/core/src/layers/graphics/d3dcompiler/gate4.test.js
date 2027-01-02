@@ -19,6 +19,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+// reference: the Rust translator's caller names a pipeline's parts by a list kept beside it.
 import { generator, runGate4 } from './gate4.fixture.js';
 
 /**

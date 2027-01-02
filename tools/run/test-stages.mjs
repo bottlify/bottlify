@@ -46,6 +46,9 @@ const LIMIT_S = 180;
 /** The workspace a region emitted on the main thread needs. */
 const WORKSPACE = ['--import',
     new URL('../../modules/cork/src/testing/workspace.preload.js', import.meta.url).href];
+/** Throws at a wait for another thread that could be a wait for this one. */
+const SECTION_WAITS = ['--import',
+    new URL('../checks/section-waits.preload.mjs', import.meta.url).href];
 
 /** Has core's programs translated by the Rust. */
 const BY_RUST = ['--import',
@@ -58,7 +61,7 @@ const BY_RUST = ['--import',
 
 /** @type {Record<string, Tests>} */
 export const PACKAGES = {
-    core: { cwd: 'modules/core', nodeArgs: WORKSPACE,
+    core: { cwd: 'modules/core', nodeArgs: [...WORKSPACE, ...SECTION_WAITS],
         unit: ['src/**/*.test.js', 'scripts/**/*.test.js', 'test/**/*.test.js'],
         integration: ['src/**/*.itest.js'] },
     networking: { cwd: 'modules/networking', unit: ['src/**/*.test.js'] },

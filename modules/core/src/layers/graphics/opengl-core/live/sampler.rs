@@ -17,7 +17,7 @@ const KEYS: usize = TABLE + 3;
 const OUTPUT: usize = texture::NAMES + texture::CUBE;
 const _: () = assert!(OUTPUT + shader::TEXTURES * 4 <= REVISIONS);
 pub(super) const END: usize = KEYS + 64 * 5;
-const LIMIT: usize = 16384;
+const LIMIT: usize = 1 << 20; // as many as are named at once
 const KEYS_GL: [u32; 10] = [
     0x2802, 0x2803, 0x8072, 0x2801, 0x2800, 0x813a, 0x813b, 0x884c, 0x884d, 0x84fe,
 ];

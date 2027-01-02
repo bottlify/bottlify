@@ -230,7 +230,10 @@ export const SHADOW = {
     HELD_WAITED: 5940 + 8,
     /** The words of the ring's reader: how far it is, for any thread (Cellar's `openTape`). */
     READER: 5940 + 12,
-    SIZE: 5952 + 16,
+    /** How many UpdateTexture the ring holds yet: the host makes each by itself, between the runs
+     * of records before and after it. */
+    UPDATES: 5952 + 16,
+    SIZE: 5968 + 4,
 };
 
 /**
@@ -311,10 +314,11 @@ export const POLLS_BETWEEN = 128;
 /** Who holds `SHADOW.HELD`: a routine in the guest, or the host. */
 export const HELD_GUEST = 1;
 export const HELD_HOST = 2;
-/** The looks a routine gives another's hold before it leaves for the host (`takeHeld`): 1.4 to
- * 1.9 ns each where measured, so some 2 us, where the way to the host takes a program's thread
- * about 180 and has the host hold the lock against the next. */
-export const HELD_TRIES = 1000;
+/** The looks a routine gives a hold before it leaves for the host (`takeHeld`): 1.4 to 1.9 ns each
+ * where measured, so some 0.2 ms, about what the way to the host takes a program's thread. The
+ * host has the lock for 8 us in the median and 60 in nine of ten, and a routine that goes to it for
+ * that has it play the ring and hold the lock again, against the next one. */
+export const HELD_TRIES = 100_000;
 
 /** The bits of `SHADOW.DRAWABLE`. */
 export const DRAW = Object.freeze({
@@ -545,13 +549,24 @@ export const TEXTURE = {
     DEPTH: 88,
     /** The device's `SHADOW.PLAYS` as a stage last let go of the texture. */
     UNBOUND_AT: 92,
+    /**
+     * What Direct3D 9's UpdateTexture in the guest has to know of each of the two: a flat
+     * texture's format, zero for any other and for one whose updates are the host's, and its pool.
+     */
+    FORMAT: 96,
+    POOL: 100,
+    /**
+     * The device's `SHADOW.PLAYS` as the texture was last named by an UpdateTexture in the ring,
+     * -1 before: no lock of its levels is the guest's until the ring is played.
+     */
+    SENT_AT: 104,
     /** A level's block (`LEVEL`) per level, zero for one the guest does not lock. */
-    LOCKS: 96,
-    SIZE: 96 + 16 * 4,
+    LOCKS: 108,
+    SIZE: 108 + 16 * 4,
     /** A cube's, of each face the same as `LOCKS`, sixteen a face; its block is that much longer. */
-    FACES: 96 + 16 * 4,
+    FACES: 108 + 16 * 4,
     FACE_COUNT: 6,
-    CUBE_SIZE: 160 + 6 * 16 * 4,
+    CUBE_SIZE: 172 + 6 * 16 * 4,
 };
 
 /**
@@ -663,6 +678,11 @@ export const COMMAND_RING_BYTES = 64 * 1024;
  * Duty 4's first level writes some 13 000 records.
  */
 export const DEVICE_RING_BYTES = 1024 * 1024;
+/**
+ * A Direct3D 10 or 11 device's: played some times a frame, not at each tenth of one. A longer one
+ * was no faster, nor was this one (`roadmap/negative-results.md`): the work is the records'.
+ */
+export const D3D10_RING_BYTES = 256 * 1024;
 
 /**
  * How long the host waits for a routine to let the device's lock go before it

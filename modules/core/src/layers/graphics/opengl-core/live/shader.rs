@@ -79,6 +79,7 @@ pub(super) fn shadow(word: u32) -> bool {
 
 /// What a pipeline is made for of the texture at a unit, which a slot's word says above 8 bits.
 pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
+    if let Some(key) = named_text::told(unit, word) { return key; }
     if shadow(word) {
         // It compares whatever the texture's mode is, as GL leaves that open.
         return texture::COMPARE_KEY;
@@ -90,6 +91,13 @@ pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
 }
 
 impl Shader<'_> {
+    /// The window's height, which each draw gives: a text with it in would be another at each size.
+    fn height(&mut self) -> Option<()> {
+        add!(self, "f32(bitcast<u32>(");
+        self.uniform(HEIGHT, 0)?;
+        add!(self, ".x))");
+        Some(())
+    }
     fn slot(&mut self, data: [u32; 5]) -> Option<usize> {
         for k in 0..self.count {
             if self.slots[5 * k..5 * k + 5] == data {
@@ -886,10 +894,11 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             for k in 0..16 {
                 self.slot([(polygon::PATTERN + 4 * k) as u32, 1, 0, 0, 0])?;
             }
-            // The target key includes its height and orientation.
             add!(self, "let sx=u32(v.position.x)&31u;let sy=(");
             if !framebuffer::offscreen(self.state) {
-                add!(self, self.state[framebuffer::H] as usize, "u-1u-");
+                add!(self, "u32(");
+                self.height()?;
+                add!(self, ")-1u-");
             }
             add!(
                 self,
@@ -1187,7 +1196,9 @@ pub const LEAD_AT: usize = COUNT_AT + 1;
 const TEXT_AT: usize = LEAD_AT + 1;
 /// How many buffers and images the fragment stage writes, and a word of each (`glsl_kept.rs`).
 const KEPT_AT: usize = TEXT_AT + 2;
-const SLOT_WORDS: usize = KEPT_AT + 1 + glsl::MOST;
+/// The length of the text's name, which lies after it (`named_text.rs`).
+const NAME_AT: usize = KEPT_AT + 1 + glsl::MOST;
+const SLOT_WORDS: usize = NAME_AT + 1;
 
 /// The text of the state's pipeline, `slots` filled for its draws: its length, or an error below.
 #[no_mangle]
@@ -1216,16 +1227,21 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
     if w.build(vp.as_ref(), fp.as_ref()).is_none() {
         return -(w.line as i32);
     }
-    let Shader { slots, code, .. } = w;
+    let Shader { slots, mut code, .. } = w;
     let size = code.len() as i32;
+    let name = named_text::name(&*state, slots);
+    slots[NAME_AT] = name.len() as u32;
+    code.push_str(&name);
     // Pixels are drawn by a text of ours, whatever program is in use.
     if (*state)[PIPE + 7] & raster::PIXELS == 0 {
         let kind = (*state)[PIPE + 7];
         slots[LEAD_AT] = if kind & raster::FIXED == 0 { glsl::lead(&*state) } else { 0 };
         let all: &[glsl::Kept] =
             if kind & raster::COMPUTES != 0 && kind != raster::COMPUTES { &[] } else { glsl::kept(&*state) };
-        let ours = glsl::words(kind).iter().copied();
-        for (k, word) in all.iter().map(|one| one.word()).chain(ours).take(glsl::MOST).enumerate() {
+        let ours = glsl::words(kind);
+        // Each has a place, or the draw is lost and said (`device.mjs` madeOf).
+        if all.len() + ours.len() > glsl::MOST { return -5; }
+        for (k, word) in all.iter().map(|one| one.word()).chain(ours.iter().copied()).enumerate() {
             slots[KEPT_AT] = k as u32 + 1;
             slots[KEPT_AT + 1 + k] = word;
         }

@@ -232,7 +232,7 @@ export function volumeCreateResult(request){
     // no device draws from, and only in whole blocks across (Wine's d3d8 and
     // d3d9 test_volume_blocks); its depth is not blocked.
     const blocks = info?.blockSize;
-    if (!info || info.depth || (info.video && request.pool !== D3DPOOL.SCRATCH)
+    if (!info || info.depth || (info.held && request.pool !== D3DPOOL.SCRATCH)
         || (blocks !== undefined && (request.pool !== D3DPOOL.SCRATCH
         || request.width % blocks !== 0 || request.height % blocks !== 0)))
     {

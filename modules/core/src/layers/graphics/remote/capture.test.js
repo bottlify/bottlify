@@ -173,7 +173,7 @@ test('the frames marked end the capture, the memory of the last batch in it; end
         { batches: 3, presents: 3, ranges: 2, rangeBytes: 128, failed: '' },
         'equal ranges once, and nothing past the frames marked');
     const [opened, ...records] = await batchesOf(written);
-    assert.deepEqual(opened.json, { format: 2, frames: 'count', commit: 'abc', memory: true,
+    assert.deepEqual(opened.json, { format: 3, frames: 'count', commit: 'abc', memory: true,
         features: ['depth-clip-control'], limits: { maxBindGroups: 4 } });
     const calls = records.filter(record=>record.kind === CAPTURE.CALLS);
     assert.deepEqual(calls.map(({ reads })=>reads?.map(({ call, lend, address, bytes })=>
@@ -182,7 +182,7 @@ test('the frames marked end the capture, the memory of the last batch in it; end
 });
 
 test('a capture made without the program\'s memory is refused, not played with zeros', async()=>{
-    const opened = { kind: CAPTURE.OPEN, root: 0, json: { format: 2, memory: false } };
+    const opened = { kind: CAPTURE.OPEN, root: 0, json: { format: 3, memory: false } };
     await assert.rejects(async()=>{
         for await (const record of capturedBatches(/** @type {any} */ ([opened])))
         {

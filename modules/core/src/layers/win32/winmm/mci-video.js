@@ -22,7 +22,7 @@
  *     put <a> destination [at <x> <y> <width> <height>]
  *     seek <a> to start | end
  *     break <a> on <virtual key> | off
- *     play <a> [fullscreen] [wait]
+ *     play <a> [from 0] [to <n>] [repeat] [fullscreen] [wait]
  *     stop | pause <a>, resume <a>, close <a>
  *     status <a> mode | ready | length | position
  */
@@ -51,15 +51,32 @@ const SHOWN_STATES = new Map([
  */
 
 /**
- * @typedef {Object} FilmDevice
- * @property {import('../quartz/graph.js').Film | null} film  null for a device opened with
- *           no file, which closes and says its version and nothing else.
+ * @typedef {Object} OfFilm
+ * @property {import('../quartz/graph.js').Film | null} film  null for one opened with no file
  * @property {number} parent  The window `open` named, where the picture goes by default.
  * @property {number} breakKey  The virtual key that ends a wait, zero for none.
- * @property {boolean} cut  The play going on is being stopped short of its end.
+ */
+
+/**
+ * The play of a film going on, or the last.
+ *
+ * @typedef {Object} OfPlay
+ * @property {boolean} cut  stopped short of its end
  * @property {boolean} paused
+ * @property {number | undefined} to  the frame it ends at, the film's end where none
+ * @property {boolean} repeat  starts again where it ends
  * @property {import('./mci.js').Ended | null} ended  Told when the play going on or paused ends.
  */
+
+/** @typedef {OfFilm & OfPlay} FilmDevice */
+
+/**
+ * At once where the value is here, or once it is.
+ *
+ * @template T, R @param {T | Promise<T>} value @param {(value: T) => R} then
+ * @returns {R | Promise<R>}
+ */
+const once = (value, then)=>(value instanceof Promise ? value.then(then) : then(value));
 
 /**
  * @param {MciVideoHost} host
@@ -73,11 +90,41 @@ export function createMciVideo(host){
         device.film?.stop();
     };
 
+    /**
+     * A frame a command names: the film's start and where it is can be gone to, as the decoder
+     * reads forward only.
+     *
+     * @param {import('../quartz/graph.js').Film} film @param {string | undefined} word
+     * @returns {{ error: number, rewinds: boolean }}
+     */
+    const placeOf = (film, word)=>{
+        const { frames, shown } = film.position();
+        const named = word?.toLowerCase();
+        const frame = named === 'start' ? 0 : named === 'end' ? frames : mciInteger(word);
+        if (frame === null)
+        {
+            return { error: MCIERR.BAD_INTEGER, rewinds: false };
+        }
+        if (frame < 0 || frame > frames)
+        {
+            return { error: MCIERR.OUTOFRANGE, rewinds: false };
+        }
+        if (frame !== 0 && frame !== shown)
+        {
+            host.divergence?.('MCI', 'a place in a film is refused: this decoder reads forward'
+                + ' only and goes back only to the start');
+            return { error: MCIERR.UNSUPPORTED_FUNCTION, rewinds: false };
+        }
+        return { error: 0, rewinds: frame === 0 };
+    };
+
     return {
         open(file, words){
             /** @param {import('../quartz/graph.js').Film | null} film @param {number} parent */
             const made = (film, parent)=>({ error: 0, device: /** @type {FilmDevice} */ (
-                { film, parent, breakKey: 0, cut: false, paused: false, ended: null }) });
+                { film,
+                    parent, breakKey: 0, cut: false, paused: false, repeat: false, to: undefined,
+                    ended: null }) });
             const parentWord = wordAfter(words, 'parent');
             const parent = parentWord === undefined ? 0 : mciInteger(parentWord);
             if (parent === null)
@@ -107,7 +154,8 @@ export function createMciVideo(host){
         },
 
         /**
-         * From where the film is. The break key ends it only for a call that
+         * From where the film is or its start, and with `repeat` from there again at each
+         * end, until it is stopped. The break key ends it only for a call that
          * waits, as MCI's own wait loop does.
          *
          * @param {FilmDevice} device @param {string[]} words @param {boolean} wait
@@ -119,35 +167,88 @@ export function createMciVideo(host){
             {
                 return { error: MCIERR.UNSUPPORTED_FUNCTION };
             }
+            const from = keywordAt(words, 'from') < 0 ? { error: 0, rewinds: false }
+                : placeOf(film, wordAfter(words, 'from'));
+            if (from.error !== 0)
+            {
+                return { error: from.error };
+            }
+            const { frames, shown } = film.position();
+            const named = keywordAt(words, 'to') < 0 ? frames
+                : mciInteger(wordAfter(words, 'to'));
+            if (named === null)
+            {
+                return { error: MCIERR.BAD_INTEGER };
+            }
+            if (named > frames || named < (from.rewinds ? 0 : shown))
+            {
+                return { error: MCIERR.OUTOFRANGE };
+            }
+            const to = named === frames ? undefined : named;
             film.place({ visible: true,
                 ...keywordAt(words, 'fullscreen') >= 0 ? { fullScreen: true } : {} });
-            if (['from', 'to', 'repeat'].some(word=>keywordAt(words, word) >= 0))
+            // A new start to the same end keeps what the play was to be told of.
+            const goesOn = device.ended !== null && device.to === to;
+            goesOn || halt(device);
+            const before = device.ended;
+            if (from.rewinds)
             {
-                host.divergence?.('MCI', 'play from/to/repeat plays the film once from where it is');
+                film.whenEnded(null);
+                film.stop();
             }
-            // Every play is to the film's end, so one over another goes on with it.
-            const goesOn = device.ended !== null;
             device.cut = false;
             device.paused = false;
+            device.repeat = keywordAt(words, 'repeat') >= 0;
+            device.to = to;
             device.ended = ended;
+            const over = ()=>{
+                film.whenEnded(null);
+                film.stopWhen(null);
+                device.ended = null;
+            };
+            /** Whether this play is still the one, after the film's file was opened again. */
+            const stands = ()=>device.ended === ended;
             film.whenEnded(()=>{
                 if (device.paused)
                 {
                     return;
                 }
-                film.whenEnded(null);
-                film.stopWhen(null);
-                const told = device.ended;
-                device.ended = null;
-                told?.(!device.cut);
+                if (!device.repeat || device.cut)
+                {
+                    over();
+                    ended(!device.cut);
+                    return;
+                }
+                once(film.rewind(), again=>{
+                    if (stands() && !again)
+                    {
+                        over();
+                        ended(false);
+                    }
+                    else if (stands() && !device.paused)
+                    {
+                        film.play(to);
+                    }
+                });
             });
             const key = device.breakKey;
             film.stopWhen(!wait || key === 0 ? null : ()=>{
                 device.cut = host.keyDown(key);
                 return device.cut;
             });
-            film.play();
-            return { error: 0, goesOn };
+            return once(from.rewinds ? film.rewind() : true, there=>{
+                if (stands() && !there)
+                {
+                    over();
+                    before?.(false);
+                    return { error: MCIERR.FILE_NOT_FOUND };
+                }
+                if (stands() && !device.paused)
+                {
+                    film.play(to);
+                }
+                return { error: 0, goesOn };
+            });
         },
 
         /** @param {string} verb @param {FilmDevice} device @param {string[]} rest */
@@ -170,17 +271,24 @@ export function createMciVideo(host){
                 case 'resume':
                     device.paused = false;
                     film.place({ visible: true });
-                    film.play();
+                    film.play(device.to);
                     return { error: 0 };
                 case 'seek':
                 {
-                    const to = wordAfter(rest, 'to')?.toLowerCase();
-                    if (to !== 'start' || film.position().shown > 0)
+                    const to = wordAfter(rest, 'to');
+                    if (to === undefined)
                     {
-                        host.divergence?.('MCI', `seek to ${to ?? '?'} is not honoured: `
-                            + 'this decoder reads forward only');
+                        return { error: MCIERR.MISSING_PARAMETER };
                     }
-                    return { error: 0 };
+                    const { error, rewinds } = placeOf(film, to);
+                    if (error !== 0)
+                    {
+                        return { error };
+                    }
+                    // A seek ends a play: the film stands where it was sent.
+                    halt(device);
+                    return once(rewinds ? film.rewind() : true, there=>
+                        ({ error: there ? 0 : MCIERR.FILE_NOT_FOUND }));
                 }
                 case 'break':
                 {
@@ -237,7 +345,8 @@ export function createMciVideo(host){
                 {
                     const item = rest[0]?.toLowerCase();
                     const { frames, shown } = film.position();
-                    const text = item === 'mode' ? film.mode()
+                    const text = item === 'mode'
+                        ? device.ended !== null && !device.paused ? 'playing' : 'stopped'
                         : item === 'ready' ? 'true'
                             : item === 'length' ? String(frames)
                                 : item === 'position' ? String(shown) : null;

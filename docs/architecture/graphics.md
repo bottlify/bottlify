@@ -135,7 +135,10 @@ flowchart TB
   outstanding. A thread's stack is not held while its stores through `esp` go untested (cork's
   `looseStacks`), as no closed page would stop them: a range there - a stack array handed to
   `glBufferData` - is lent and stashed at once, its copy's room taken at the lend (`untested`,
-  `lending.js` `stashed`), the copy a store's claim would have made. So is a range the
+  `lending.js` `stashed`), the copy a store's claim would have made. So is a range of 16 KB or less (`SHORT`, `fence.js`),
+  which costs less to copy than to hold, held only where the stash has no room - of OpenGL's and
+  Direct3D 10 and 11's, whose played sides read nothing beside what they are lent; Direct3D 7 to 9's
+  reads a page written again whole. So is a longer one the
   program wrote while a lend of it was still to be read (`raced`), for some 640 KB of its copies
   (`rewritten`), about what such a store's fault costs; it is then held again, and copied for
   twice as long if raced for at once. A store that finds the read ended is no race, and mostly
@@ -440,7 +443,8 @@ flowchart TB
 - **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
   word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
   the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB
-  for Direct3D 10 and 11 and some 1.1 MB a device or context for the others, let go of with it,
+  for Direct3D 10 and 11 and, for the others, some 1.1 MB a device or context, 2.1 where the graphics
+  thread plays the ring where it lies (`remote/ring-reads.js`; `graphics.ringReads`), let go of with it,
   before its memory goes back to the heap; a process that ends lets go of all. A ring whose frames
   lie apart, or for which a full bottle has no room, is read by address, slower, and looked for again
   each time it starts over. The memory layer's report counts them (`pinnedRuns`: held by whom, their bytes,
@@ -450,8 +454,23 @@ flowchart TB
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
   the viewports, scissors and targets, the four draws and the two clears go into the device's
   ring, and the host makes them on its way into any method of its own (`d3d10-ring.js`,
-  `d3d10/commands.js`). What a resource maps lives in the program's memory: a map is the
-  address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
+  `d3d10/commands.js`) and, as of Direct3D 8 and 9, between the engine's turns once it holds
+  16 KiB. It is 256 KB long. The two copies and a query's begin and end are in it too, but not in the run: the
+  host makes each as a call of its own between the runs on either side (`apart`). A timestamp's end is
+  the host's at once, as the moment of the call is what it asks. What a routine binds it keeps in the device's block as well (`BOUND10`), and the getters
+  hand it out from there, a reference taken on each object, with no crossing and no play of the ring. A
+  call of the host's that may bind anything moves the block's turn on, which puts every entry out of date;
+  the host's own getter says it again. A view of a resource that can also be drawn into is the
+  host's to hand out, as the runtime unbinds it by itself. What a resource maps lives in the program's memory: a map is the
+  address, and an unmap reads the pages written since (`d3d10/kept.js`, `GuestStorage`). What was
+  written under WRITE_DISCARD or WRITE_NO_OVERWRITE is lent to the graphics worker with no page
+  held and no copy made (`remote/promised.js`), its frames alone kept in the memory until the worker
+  has read it (`keep` in the memory layer's `page-holds.js`): a DISCARD is given no storage of the
+  buffer before
+  the worker has read what was left there, and where none is left and no more may be had it waits
+  for one. A program that writes under NO_OVERWRITE over what is not read yet has the draw take
+  the new bytes, as a real driver's does; with the draw check on (`checkDraws`) that is found and
+  said, and such a buffer is lent held from then on.
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
   is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the
   program may map, for another from the first call that writes or reads them. A texture or buffer the
@@ -481,7 +500,7 @@ flowchart TB
   has a block too, with no storage, for its whole updates: an `UpdateSubresource` of a buffer
   with no box, up to 4 KiB, is a record carrying the bytes, copied as the call is made.
 - **OpenGL's command ring.** A context's state calls, buffer data up to 72 KiB and its draws
-  go into a ring of a megabyte in the context's block, found through the calling thread's TEB
+  go into a ring of a megabyte, two where the graphics thread plays it, in the context's block, found through the calling thread's TEB
   (`graphics/opengl/commands.js`, `seam/routines/command.js`), and the host plays it on its
   way into any other GL call and between the engine's turns, as Direct3D 9's (`drainRings`),
   after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
@@ -515,7 +534,7 @@ flowchart TB
   run is played whole, so an error, a new name and its object are found as they always were. A
   draw whose copied indices the engine's write watch finds unwritten since before the ring was
   last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
-  renderer keeps that range, so a graphics worker is sent the copy once and the address after,
+  renderer keeps that range, so a graphics worker takes the copy once and is told the address after,
   until the program writes the indices again.
   A program parameter given the four words it holds makes no record: the routine keeps in the
   block what its records gave each, the environment's and the bound program's own
@@ -523,13 +542,11 @@ flowchart TB
   (`GL_REPEATS`); `openglRepeats` in the report counts both.
   A function that answers nothing and is still the host's says why in
   `opengl/host-calls.test.js`, which fails for one that does not.
-  A run of the ring goes to the worker as one `commands`
-  call: its records in pieces, each draw by address a piece of its own, marked kept (its
-  header and arguments only) or handed (the whole record). The pieces travel as one run of
-  bytes with the cuts between them and their marks (`BytePieces`), which the worker reads
-  where the batch holds them, with no view made a piece. Where the context's state then
-  forbids reading the indices in place, the worker plays the copy instead, a kept draw's
-  record coming as the answer the engine's own play of it gave (`playPieces`). A record's own bytes (a draw's
+  A run of the ring goes to the worker as one `commands` call, whole. The core finds the long
+  lists of indices as it plays the run on the engine's thread, in its one pass over the records
+  (`play_ring`), and the worker is told of them after the run: a pair a draw, its record and
+  whether the worker has the list or is to take the record's copy (`RunMarks`). What is bound is
+  left to the block, and a bind made here only once the run writes into what is bound. A record's own bytes (a draw's
   indices, `glBufferSubData`'s data) reach the context as a part of the records, the source
   with where they begin (`ByteWindow`), carried that way to the scan, the kept copy and the
   device's ring rather than cut into a view.
@@ -710,7 +727,14 @@ flowchart TB
   process's frames come by its ring and its own surfaces by the link, so each picture says when
   its program presented it, on that program's thread, and one older than the newest is not shown;
   of two presents of one device that wait for their pipelines at once, a later one done first
-  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
+  counts as the earlier. Direct3D 7 to 9 and OpenGL in Rust go on past a pipeline the GPU has not made yet
+  (`webgpu/late-pipelines.js`): it is asked for with all the others the next draws need, as a driver
+  compiles several side by side, and from the first submit that needs one everything for the GPU's
+  queue is kept in its order until it comes - submits, writes with their bytes, what is destroyed,
+  read back or shown. No draw is left out; the program is held as by a GPU that is behind, three
+  frames on, and where 64 MB of writes are kept its calls are read no further. What has not come in
+  ten seconds is made there and then (`latePipelines` in the report). OpenGL ends the commands it
+  has open before the first that is late, as they were begun for the GPU itself. The core of Direct3D 10 and 11 keeps its own frames so. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
   not copied to be kept: the surface it was drawn into is that picture until the backend says it is
   about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
   is a copy made (`kept` in the report's `screen`).

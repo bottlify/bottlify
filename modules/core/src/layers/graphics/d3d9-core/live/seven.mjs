@@ -122,7 +122,7 @@ function surfaces(on, device, initial, depthOf, draw, probe, memory){
         {
             const id = ++next;
             probe.createVertexBuffer(id, owner.length, 0, owner.fvf, 0);
-            probe.addStorage(id, owner.base, true);
+            probe.storage(id, owner.base, 3);
             memory.add(id, owner.base, owner.length, true);
             const mirror = { base: owner.base, length: owner.length, id };
             memory.attach(probe, mirror, id);

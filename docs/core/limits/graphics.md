@@ -46,6 +46,10 @@
   saying so. A program that ships its shaders compiled asks only for what its cache lacks.
   `D3DX10SaveTextureToFile`, `D3DX11SaveTextureToFile`, `D3DX11SaveTextureToMemory` and
   `D3DX11LoadTextureFromTexture` answer `E_NOTIMPL`.
+- Direct3D 9's software vertex processing has 2,048 float constants of the 8,192 it may have: a
+  shader of `vs_2_sw` or `vs_3_sw` that reads past c2047 is not drawn, a loss said. Every other
+  kind of shader the Direct3D 8 and 9 specifications allow is taken, versions 1.0 to 3.0
+  (`npm run cdp:kinds`).
 - D3DX 10 and 11 read DDS (classic and DX10), BMP, PNG, JPEG, GIF and TIFF (strips, plain,
   LZW or PackBits); a JPEG XR file is refused with `E_FAIL`, as some Windows installs refuse it.
   BC6H and BC7 files are loaded as they are: a size or format asked of them that their file does
@@ -57,7 +61,7 @@
   `glGetTexImage`, `glGetTextureImage`, `glGetTextureSubImage` and `glGetnTexImage` are answered
   by the side that draws (the program's own thread, or the graphics worker), which reads such a
   level back from the device, the calling thread waiting as for `glReadPixels`; a sized level the
-  device holds converted (a depth, a 16-bit normalized or a decoded compressed format) is
+  device holds converted (a 16-bit normalized or a decoded compressed format) is
   answered from the bytes kept there, a loss said. `glGetCompressedTexImage`
   answers an S3TC level's blocks while they are held and refuses them (`GL_INVALID_OPERATION`, a
   loss said) once they were let go.
@@ -65,8 +69,11 @@
   `GL_COMPRESSED_RGBA` (which become DXT1 and DXT5), are compressed by the GPU where it takes BC;
   the blocks differ from any one Windows driver's. Such a level is no colour attachment
   (`GL_FRAMEBUFFER_UNSUPPORTED`).
+- OpenGL reads a depth back, the window's, a framebuffer's and an image's (`GL_DEPTH_COMPONENT`);
+  a stencil (`GL_STENCIL_INDEX`, `GL_DEPTH_STENCIL`) is not read, a loss said.
 - OpenGL keeps 8191 textures at once in a share group, of any names; one past them is
-  `GL_OUT_OF_MEMORY` and said as a loss. Buffer objects are as many as the memory holds.
+  `GL_OUT_OF_MEMORY` and said as a loss, as are 65535 renderbuffers and 4095 transform feedback
+  objects. Objects of the other kinds are as many as the memory holds.
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
   GLSL 1.10 to 4.60, and OpenGL ES's 1.00 to 3.20 (`#version 300 es`). A feature the shader
   translator does not write fails the program's link with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
@@ -81,7 +88,7 @@
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the
   edge (decisions A244, A186); a combiner source naming another unit (`GL_TEXTUREn`) reads the
-  previous unit's result; `GL_COORD_REPLACE` is not done; a 3D texture enabled on the fixed pipeline
+  previous unit's result; `GL_COORD_REPLACE` is not done; a 3D texture, a rectangle or one of one dimension enabled on the fixed pipeline
   is not sampled (a loss); an image's border texels are sampled as part of the image; the sRGB
   luminance formats are sampled without their decode; the mipmaps generated of a compressed sized
   format are not made on the device; a texture sampled by a draw into a framebuffer it is attached
@@ -183,6 +190,8 @@
 - The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images; `D3DXCreateTeapot`,
   `D3DXCreateTextA`, `D3DXSimplifyMesh`, `D3DXUVAtlasPartition` and `D3DXComputeNormalMap` answer
   `E_NOTIMPL`.
+- `ID3DXRenderToEnvMap` draws into cube maps; `BeginSphere`, `BeginHemisphere` and
+  `BeginParabolic` answer `E_NOTIMPL`. A glyph index of `ID3DXFont` is the character's code.
 - No DirectX redistributables ship with the engine: a program brings `d3dx9_*`, XAudio2 and the
   rest itself (through its installer's DirectX setup, or as DLLs beside its exe); without them the
   engine's own `d3dx9` table answers.
