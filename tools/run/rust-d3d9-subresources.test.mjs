@@ -15,6 +15,7 @@ import { D3DFMT, D3DPOOL,
     D3DERR_INVALIDCALL } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { rustFactory } from '../../modules/core/src/layers/graphics/d3d9-core/live/root.mjs';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -190,7 +191,7 @@ test('UpdateSurface writes X8 to the implicit backbuffer and converts R5G6B5 reg
 test('Rust checks the visible edge of a compressed mip and rejects bad loans', ()=>{
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, ()=>assert.fail('unexpected ' + m.name)]));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(8, 8), 0);
     const fmt = D3DFMT.DXT1;
     assert.ok(core.create_image(17, 12, 12, 1, 3, 2, 0, fmt, 0, 1) > 0);

@@ -20,6 +20,7 @@ function setup(){
 }
 
 import { pixelsWritten, writePixels } from '../../modules/core/src/layers/graphics/d3d9/resources.js';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 /** @param {import('node:test').TestContext} t */
 function compare(t){
@@ -91,7 +92,7 @@ test('formats, odd pitches, offset views, native floats and boundaries of scratc
 
 test('invalid input layout or oversized pack request rejected before a guest write', t=>{
     const imports = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>{}]));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu: imports }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, imports).exports);
     for (const args of [[23, 0, 1, 0], [23, 16385, 1, 65540], [23, 1, 16385, 65540], [23, 5, 3, 59],
         [23, 1, 1, 2], [111, 1, 1, 4], [116, 5, 3, 180], [0xffff, 1, 1, 4], [23, 1, 0, 0]])
     {

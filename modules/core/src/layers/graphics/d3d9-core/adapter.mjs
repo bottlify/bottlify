@@ -13,6 +13,7 @@ import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
 import { passState } from './pass-adapter.mjs';
 import { frontImages } from './front-adapter.mjs';
+import { putBytes } from '../../../system/byte-source.js';
 import { queryAdapter } from './query-adapter.mjs';
 import { imageAdapter, depthFormatOf } from './image-adapter.mjs';
 
@@ -70,6 +71,10 @@ export const spentLine = ()=>[
 /** A target's use: drawn into, and copied from and to. */
 const DRAWN_AND_COPIED = TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
     | TextureUsage.COPY_DST;
+/** Where a draw's words are, from its first (`DrawWords` in lib.rs). */
+export const DRAW_WORDS = Object.freeze({ key: 0, stride: 1, vertex: 2, index: 3, format: 4,
+    count: 5, uniform: 6, high: 7, vs: 8, ps: 9, bindings: 10, pixelUniform: 11, vb: 12, ib: 13,
+    first: 14, base: 15, view: 16, scissor: 22 });
 const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
 /** The most arenas a submit fills, 2 MB each, and the submits one is kept unused. */
 const ARENAS = 16, SPARE_SUBMITS = 120;
@@ -110,17 +115,25 @@ export function createProbeSync(device, compiledModule, width, height,
         front: Infinity, back: -Infinity };
     const whole = { left: 0, top: 0, right: Infinity, bottom: Infinity };
     let dirtyWords = new Float64Array(core.memory.buffer);
+    const areas = core.merged_areas?.() / 8;
+    /** @param {number} at @param {any} area @param {any} depth */
+    const putArea = (at, area, depth)=>{
+        dirtyWords[areas + at] = area.left;
+        dirtyWords[areas + at + 1] = area.top;
+        dirtyWords[areas + at + 2] = area.right;
+        dirtyWords[areas + at + 3] = area.bottom;
+        dirtyWords[areas + at + 4] = depth ? area.front : 0;
+        dirtyWords[areas + at + 5] = depth ? area.back : 0;
+    };
     /**
      * @param {number} w @param {number} h @param {any} depth @param {any} faces
      * @param {number} side @param {number} level @param {any} held @param {any} area
+     * @param {any} [spare]  a mark nobody reads any more, to be filled again
      */
-    function mergeDirty(w, h, depth, faces, side, level, held, area){
-        const prev = typeof held === 'symbol' ? whole : held ?? empty;
-        const part = area ?? empty;
-        const ptr = core.merge_dirty(w, h, depth, faces, side, level, +(area != null),
-            part.left, part.top, part.right, part.bottom, depth ? part.front : 0,
-            depth ? part.back : 0, prev.left, prev.top, prev.right, prev.bottom,
-            depth ? prev.front : 0, depth ? prev.back : 0);
+    function mergeDirty(w, h, depth, faces, side, level, held, area, spare){
+        putArea(0, area ?? empty, depth);
+        putArea(6, typeof held === 'symbol' ? whole : held ?? empty, depth);
+        const ptr = core.merge_dirty(w, h, depth, faces, side, level, +(area != null));
         if (!ptr)
         {
             return null;
@@ -130,7 +143,7 @@ export function createProbeSync(device, compiledModule, width, height,
             return held;
         }
         const at = ptr / 8;
-        const mark = held ?? {};
+        const mark = held ?? spare ?? {};
         mark.left = dirtyWords[at];
         mark.top = dirtyWords[at+1];
         mark.right = dirtyWords[at+2];
@@ -159,6 +172,7 @@ export function createProbeSync(device, compiledModule, width, height,
     let texture = newColor(), depth = newDepth();
     let state = new Uint32Array(core.memory.buffer);
     let floats = new Float32Array(core.memory.buffer);
+    let words = new Int32Array(core.memory.buffer);
     // Keep room for the full uniform binding at the final dynamic offset.
     // Max float registers + viewport/point or alpha + 16 integer and
     // four packed boolean registers. Only the active prefixes are uploaded.
@@ -372,6 +386,7 @@ export function createProbeSync(device, compiledModule, width, height,
             dirtyWords = new Float64Array(core.memory.buffer);
             state = new Uint32Array(core.memory.buffer);
             floats = new Float32Array(core.memory.buffer);
+            words = new Int32Array(core.memory.buffer);
             input = new Uint8Array(core.memory.buffer, start, capacity);
             list = new Uint32Array(core.memory.buffer, objectStart, objectCapacity);
         }
@@ -524,6 +539,8 @@ export function createProbeSync(device, compiledModule, width, height,
         stats.stagedWrites++;
         stats.stagedBytes += bytes;
     }
+    /** @type {any} */
+    const texels = { buffer: null, offset: 0, bytesPerRow: 0, rowsPerImage: 0 };
     /**
      * Texels for a level the kept draws read: a copy between two passes, its
      * rows as wide apart as a copy takes them. Past the arena's room they have
@@ -554,7 +571,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             if (spreads)
             {
-                room.set(source.subarray(begin, begin + (rows - 1) * pitch + rowBytes), at);
+                putBytes(room, at, source, begin, (rows - 1) * pitch + rowBytes);
             }
             for (let y = rows - 1; y >= 0; y--)
             {
@@ -580,8 +597,12 @@ export function createProbeSync(device, compiledModule, width, height,
             used = at + bytes;
         }
         finishPass('texels written that a draw reads');
-        encoder.copyBufferToTexture({ buffer: own ?? arena, offset: at, bytesPerRow: row,
-            rowsPerImage: rows }, { ...to, origin: [...to.origin] }, [...size]);
+        texels.buffer = own ?? arena;
+        texels.offset = at;
+        texels.bytesPerRow = row;
+        texels.rowsPerImage = rows;
+        encoder.copyBufferToTexture(texels, to, size);
+        texels.buffer = null;
         stats.stagedWrites++;
         stats.stagedBytes += bytes;
     }
@@ -627,8 +648,6 @@ export function createProbeSync(device, compiledModule, width, height,
         }
     }
     let passDraws = 0;
-    /** Read at the call that is given it. */
-    const blendColor = { r: 0, g: 0, b: 0, a: 0 };
     /** @type {any} */
     let pass;
     const paired = new WeakMap();
@@ -931,19 +950,24 @@ export function createProbeSync(device, compiledModule, width, height,
         pack(ptr, bytes, dst);
         used = dst + bytes;
     }
-    const cover = new Map();
+    /** Few, and looked through: a name for each was made at every pass. @type {any[]} */
+    const cover = [];
     /** @param {number} w @param {number} h @param {number} kind @param {number} slot */
     function temporary(w, h, kind, slot){
-        const id = w + '/' + h + '/' + kind + '/' + slot;
-        let item = cover.get(id);
-        if (!item)
+        for (let k = 0; k < cover.length; k++)
         {
-            const gpu = device.createTexture({ format: kind, size: [w, h],
-                usage: slot === -2 ? TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
-                    : slot < 0 ? TextureUsage.RENDER_ATTACHMENT : DRAWN_AND_COPIED });
-            item = { gpu, view: gpu.createView({ aspect: slot === -2 ? 'depth-only' : 'all' }) };
-            cover.set(id, item);
+            const one = cover[k];
+            if (one.w === w && one.h === h && one.kind === kind && one.slot === slot)
+            {
+                return one;
+            }
         }
+        const gpu = device.createTexture({ format: kind, size: [w, h],
+            usage: slot === -2 ? TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST
+                : slot < 0 ? TextureUsage.RENDER_ATTACHMENT : DRAWN_AND_COPIED });
+        const item = { w, h, kind, slot, gpu,
+            view: gpu.createView({ aspect: slot === -2 ? 'depth-only' : 'all' }) };
+        cover.push(item);
         return item;
     }
     /**
@@ -974,11 +998,11 @@ export function createProbeSync(device, compiledModule, width, height,
         return raw.group;
     }
     function clearTemporary(){
-        for (const t of cover.values())
+        for (const t of cover)
         {
             t.gpu.destroy();
         }
-        cover.clear();
+        cover.length = 0;
     }
     /** @param {any} targets */
     function resize(targets){
@@ -1030,6 +1054,13 @@ export function createProbeSync(device, compiledModule, width, height,
             stageColor(targets, i, w, h, cw, ch);
         }
     }
+    /** A pass's targets with the staged among them, and what goes back at its end: filled again
+     * for each. @type {any[]} */
+    const wider = [];
+    /** @type {any[]} */
+    const back = [];
+    /** @type {any[]} */
+    const backs = [];
     /**
      * @param {any} targets @param {number} i @param {number} w @param {number} h
      * @param {number} cw @param {number} ch
@@ -1040,11 +1071,24 @@ export function createProbeSync(device, compiledModule, width, height,
         if (!targets.copies)
         {
             // Keep the original subresources in slots for texture alias checks.
-            targets.colors = targets.colors.slice();
-            targets.copies = [];
+            wider.length = targets.colors.length;
+            for (let k = 0; k < wider.length; k++)
+            {
+                wider[k] = targets.colors[k];
+            }
+            targets.colors = wider;
+            targets.copies = back;
         }
-        targets.copies.push({ from: { texture: t.gpu, mipLevel: t.level ?? 0,
-            origin: [0, 0, t.face ?? 0] }, into: { texture: next.gpu }, size: [cw, ch] });
+        // One a slot: `separateReads` stages none a second time.
+        const copy = backs[back.length] ??= { from: { texture: null, mipLevel: 0,
+            origin: [0, 0, 0] }, into: { texture: null }, size: [0, 0] };
+        copy.from.texture = t.gpu;
+        copy.from.mipLevel = t.level ?? 0;
+        copy.from.origin[2] = t.face ?? 0;
+        copy.into.texture = next.gpu;
+        copy.size[0] = cw;
+        copy.size[1] = ch;
+        back.push(copy);
         targets.colors[i] = next;
     }
     /**
@@ -1262,6 +1306,12 @@ export function createProbeSync(device, compiledModule, width, height,
         slots.fill(null);
         bound.colors = slots;
         bound.z = bound.copies = null;
+        wider.fill(null);
+        for (let k = 0; k < back.length; k++)
+        {
+            back[k].from.texture = back[k].into.texture = null;
+        }
+        back.length = 0;
     }
     // Only formats are immutable across target changes. Keep this small
     // and bounded even if a game uses many different MRT configurations.
@@ -1507,18 +1557,18 @@ export function createProbeSync(device, compiledModule, width, height,
         return which;
     }
     const constantStage = { fixed: 'post_constant', signature: 'post/constant', reads: [] };
-    /**
-     * @param {number} key @param {number} stride @param {number} startVertex
-     * @param {number} index @param {any} type @param {any} count @param {number} uniform
-     * @param {any} vx @param {any} vy @param {any} vw @param {any} vh @param {any} near
-     * @param {any} far @param {number} x @param {number} y @param {number} w @param {number} h
-     * @param {number} vs @param {number} ps @param {number} ptr @param {number} pixelOffset
-     * @param {any} vb @param {any} ib @param {any} first @param {any} base
-     * @param {number} high  where the vertex registers past the hardware's are
-     */
-    function draw(key, stride, startVertex, index, type, count, uniform, vx, vy, vw, vh,
-        near, far, x, y, w, h, high, vs, ps, ptr, pixelOffset, vb, ib, first, base)
-    {
+    /** @param {number} ptr  the draw's words (`DrawWords` in lib.rs) */
+    function draw(ptr){
+        const from = ptr >>> 2;
+        const key = words[from + DRAW_WORDS.key], stride = words[from + DRAW_WORDS.stride];
+        const type = words[from + DRAW_WORDS.format], count = words[from + DRAW_WORDS.count];
+        const uniform = words[from + DRAW_WORDS.uniform], high = words[from + DRAW_WORDS.high];
+        const vs = words[from + DRAW_WORDS.vs], ps = words[from + DRAW_WORDS.ps];
+        const taken = words[from + DRAW_WORDS.bindings];
+        const vb = words[from + DRAW_WORDS.vb], ib = words[from + DRAW_WORDS.ib];
+        const first = words[from + DRAW_WORDS.first], base = words[from + DRAW_WORDS.base];
+        let startVertex = words[from + DRAW_WORDS.vertex], index = words[from + DRAW_WORDS.index];
+        let pixelOffset = words[from + DRAW_WORDS.pixelUniform];
         if (vb)
         {
             consumed[vb] = serial;
@@ -1536,7 +1586,7 @@ export function createProbeSync(device, compiledModule, width, height,
             index += baseOffset;
         }
         pixelOffset += baseOffset;
-        const at = ptr >>> 2;
+        const at = taken >>> 2;
         const targets = bindings(at);
         if (!targets.z && !targets.colors.length)
         {
@@ -1615,7 +1665,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         if (!pass)
         {
-            clear(0, 0, 0, 0, 0, 1, 0, ptr, readOnly);
+            clear(0, 0, 0, 0, 0, 1, 0, taken, readOnly);
         }
         const specialized = passthrough || vertexModule?.tokens
             ? variant(program, decl, (key >>> 26 & 3) | (post ? 4 : 0), requested,
@@ -1635,12 +1685,7 @@ export function createProbeSync(device, compiledModule, width, height,
         if ((key >> 16 & 255) && ((key >> 16 & 15) >= 14 || (key >> 20 & 15) >= 14
             || (alphaBlend & 65536 && ((alphaBlend & 15) >= 14 || (alphaBlend >> 4 & 15) >= 14))))
         {
-            const color = state[at + 107];
-            blendColor.r = (color >> 16 & 255) / 255;
-            blendColor.g = (color >> 8 & 255) / 255;
-            blendColor.b = (color & 255) / 255;
-            blendColor.a = (color >>> 24) / 255;
-            pass.setBlendConstant(blendColor);
+            drawState.setBlendColour(words, at + 107);
         }
         if (state[at + 56])
         {
@@ -1650,8 +1695,9 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             drawState.setBindGroup(sampled.fixed ? 1 : 2, snapshot ?? sampled.group);
         }
-        drawState.setViewport(vx, vy, vw, vh, near, far);
-        drawState.setScissorRect(x, y, w, h);
+        drawState.setViewport(words, floats, from + DRAW_WORDS.view);
+        const box = from + DRAW_WORDS.scissor;
+        drawState.setScissorRect(words[box], words[box + 1], words[box + 2], words[box + 3]);
         offsets[0] = uniform + baseOffset;
         offsets[1] = high + baseOffset;
         drawState.setBindGroup(0, program && !post ? vertex.uniform : group, offsets, 0,
@@ -2033,14 +2079,14 @@ export function createProbeSync(device, compiledModule, width, height,
         const shape = declarations.get(decl);
         if (!shape.fixed)
         {
-            const words = new Uint32Array(core.memory.buffer, core.fixed_attributes(decl), 26);
+            const fixed = new Uint32Array(core.memory.buffer, core.fixed_attributes(decl), 26);
             /** @type {any[][]} */
             const attrs = [[]];
             const streams = [];
             for (let shaderLocation = 0; shaderLocation < 13; shaderLocation++)
             {
-                const addr = words[shaderLocation*2];
-                const kind = words[shaderLocation*2+1];
+                const addr = fixed[shaderLocation*2];
+                const kind = fixed[shaderLocation*2+1];
                 if (kind === 255)
                 {
                     continue;
@@ -2058,13 +2104,13 @@ export function createProbeSync(device, compiledModule, width, height,
             // Set the absolute channel order only for declared colour inputs.
             /** @type {{ rgbaDiffuse?: boolean, rgbaSpecular?: boolean }} */
             const order = {};
-            if (words[3] !== 255)
+            if (fixed[3] !== 255)
             {
-                order.rgbaDiffuse = words[3] !== 4;
+                order.rgbaDiffuse = fixed[3] !== 4;
             }
-            if (words[7] !== 255)
+            if (fixed[7] !== 255)
             {
-                order.rgbaSpecular = words[7] !== 4;
+                order.rgbaSpecular = fixed[7] !== 4;
             }
             shape.fixed = { attrs, streams, order, signature: shape.bytes };
         }
@@ -2268,10 +2314,10 @@ export function createProbeSync(device, compiledModule, width, height,
             release(pixel, id);
         },
         get input(){ return input; },
-        /** @param {number} kind @param {number} id @param {number[]} words */
-        saveLegacy(kind, id, words){
-            new Uint32Array(input.buffer, input.byteOffset, input.length / 4).set(words);
-            const result = core.save_legacy(kind, id, words.length);
+        /** @param {number} kind @param {number} id @param {number[]} given */
+        saveLegacy(kind, id, given){
+            new Uint32Array(input.buffer, input.byteOffset, input.length / 4).set(given);
+            const result = core.save_legacy(kind, id, given.length);
             refreshViews();
             checked(result);
         },
@@ -2585,6 +2631,14 @@ export function createProbeSync(device, compiledModule, width, height,
                 checked(core.lock(unsigned(id), unsigned(offset), unsigned(size), unsigned(flags),
                     address));
             return new Uint8Array(core.memory.buffer, ptr, core.locked_size());
+        },
+        /** As `lock`, but where in `memory` alone: a view of it was made for every unlock.
+         * @param {number} id @param {number} offset @param {number} size
+         * @param {number} address */
+        lockedAt: (id, offset, size, address)=>checked(core.lock(unsigned(id), unsigned(offset),
+            unsigned(size), 0, address)),
+        get memory(){
+            return core.memory.buffer;
         },
         /** @param {number} id */
         unlock(id, address = 0){

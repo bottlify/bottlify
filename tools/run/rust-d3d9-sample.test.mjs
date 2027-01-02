@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { pixel } from './d3d9-sample-scenes.mjs';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -15,7 +16,7 @@ const wasm = new WebAssembly.Module(readFileSync(new URL(
 function compiler(){
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
         [m.name, ()=>assert.fail('unexpected ' + m.name)]));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     return (/** @type {any} */ tokens, /** @type {number} */ style, special = true)=>{
         new Uint32Array(core.memory.buffer, core.token_input(), tokens.length).set(tokens);
         const styles = new Uint32Array(core.memory.buffer, core.style_input(), 16);

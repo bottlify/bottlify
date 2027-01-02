@@ -172,11 +172,12 @@ test('what comes after the first body is kept as parts of it, and the last of al
         let at = 0;
         /** @type {Map<number, Uint8Array>} */
         const kept = new Map();
-        const first = run({ now: ()=>at, keep: async(/** @type {Uint8Array} */ bytes,
-            /** @type {number} */ part)=>{
+        /** @param {Uint8Array} bytes @param {number} part */
+        const keep = async(bytes, part)=>{
             kept.set(part, bytes);
             return true;
-        } });
+        };
+        const first = run({ now: ()=>at, keep });
         for (const colours of [[1, 2, 3], [4], [5, 1]])
         {
             colours.forEach(colour=>first.device.createRenderPipeline(first.asked(colour)));

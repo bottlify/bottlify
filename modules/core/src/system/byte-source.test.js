@@ -50,7 +50,7 @@ test('whole words go from one memory to another with no view made, and what is n
     });
     const into = new Uint8Array(new ArrayBuffer(1 << 20)).subarray(4096);
     /** @type {[number, number, number][]}  at, from, size: by words, past them, and by less */
-    const parts = [[0, 0, 68], [8, 1000, 16384], [64, 400, 16388], [1, 401, 400], [4, 6, 400],
+    const parts = [[0, 0, 68], [8, 1000, 32768], [64, 400, 32772], [1, 401, 400], [4, 6, 400],
         [12, 40, 402]];
     for (const [at, from, size] of parts)
     {
@@ -62,7 +62,7 @@ test('whole words go from one memory to another with no view made, and what is n
         });
         into.fill(0);
         putBytes(into, at, source, from, size);
-        assert.equal(views, Number((at | from | size) % 4 !== 0 || size > 16384), `${size} bytes`);
+        assert.equal(views, Number((at | from | size) % 4 !== 0 || size > 32768), `${size} bytes`);
         for (let k = -4; k < size + 4; k++)
         {
             assert.equal(into[at + k] ?? 0, k >= 0 && k < size ? source[from + k] : 0);

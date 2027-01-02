@@ -18,6 +18,10 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
     /** @type {any} */
     let bytes;
 
+    /** The core's memory whole, one view while it does not grow. @param {ArrayBufferLike} memory */
+    function wholeOf(memory){
+        return bytes?.buffer === memory ? bytes : bytes = new Uint8Array(memory);
+    }
     /** @param {number} id @param {number} address @param {number} length @param {boolean} first */
     function add(id, address, length, first){
         const watch = watchWrites(address, length);
@@ -164,11 +168,7 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
         {
             return null;
         }
-        if (bytes?.buffer !== memory)
-        {
-            bytes = new Uint8Array(memory);
-        }
-        copy(address, bytes, base, count, status);
+        copy(address, wholeOf(memory), base, count, status);
         tookIn?.(address, length);
         return updated.end === 0 ? null : updated;
     }
@@ -194,8 +194,8 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
             if (count)
             {
                 const { start, end } = updated;
-                const dst = probe.lock(id, start, end-start, 0, address);
-                copy(address, dst, -start, count);
+                const at = probe.lockedAt(id, start, end-start, address);
+                copy(address, wholeOf(probe.memory), at - start, count);
                 probe.unlock(id, address);
             }
             size = 0;
@@ -218,10 +218,10 @@ export function storageReads(/** @type {any} */ { guest, watchWrites, tookIn }){
             return false;
         }
         const { start, end } = updated;
-        const dst = probe.lock(id, start, end-start, 0, address);
+        const at = probe.lockedAt(id, start, end-start, address);
         try
         {
-            copy(address, dst, -start, count);
+            copy(address, wholeOf(probe.memory), at - start, count);
         }
         finally
         {

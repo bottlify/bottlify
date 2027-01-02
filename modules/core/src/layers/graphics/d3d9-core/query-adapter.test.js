@@ -34,8 +34,8 @@ function counting(){
     const samples = new Map();
     const encoder = {
         resolveQuerySet(){},
-        copyBufferToBuffer(/** @type {any} */ from,
-        /** @type {number} */ _a, /** @type {any} */ to){
+        /** @param {any} _from @param {number} _at @param {any} to */
+        copyBufferToBuffer(_from, _at, to){
             const words = new BigUint64Array(to.bytes);
             samples.forEach((n, slot)=>{
                 words[slot] = BigInt(n);

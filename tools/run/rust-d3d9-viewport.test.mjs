@@ -12,6 +12,7 @@ import { machine, PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { runCommands } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { record, scenes, word } from './d3d9-scenes.mjs';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -49,7 +50,7 @@ function fixture(w, h){
         const flags = new Uint32Array(core.memory.buffer, core.input()+args[6]+80, 1)[0];
         reversed.push(Boolean(flags & 4));
     };
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(w, h), 0);
     /** @param {any} bytes */
     const replay = bytes=>{

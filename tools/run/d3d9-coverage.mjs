@@ -15,13 +15,14 @@ import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { CAPTURE, captureRecords } from '../../modules/core/src/layers/graphics/remote/capture.js';
 import { OP, createReader } from '../../modules/core/src/layers/graphics/remote/wire.js';
 import { OPCODE } from '../../modules/core/src/layers/graphics/d3d9/shader.js';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(i=>[i.name, ()=>{
     throw new Error('Unexpected GPU command during compilation');
 }]));
-const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
 const input = new Uint32Array(core.memory.buffer, core.token_input(), core.token_limit());
 /** @type {any} */
 const meta = new Uint32Array(core.memory.buffer, core.wgsl_meta(), 40);

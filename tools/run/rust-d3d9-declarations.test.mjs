@@ -11,13 +11,14 @@ import { declaration } from '../../modules/core/src/layers/graphics/d3d9-core/li
 import { declarationEnd, elementsOfFvf, validateElements }
     from '../../modules/core/src/layers/graphics/d3d9/declaration.js';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
     [m.name, ()=>assert.fail('unexpected ' + m.name)]));
 function fixture(){
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(640, 480), 0);
     /** @param {any} elements */
     const create = elements=>{

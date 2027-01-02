@@ -28,6 +28,7 @@ import { eyePosition, viewerDirection }
     from '../../modules/core/src/layers/graphics/d3d8/render.js';
 import { samplerScenes } from './d3d9-sampler-scenes.mjs';
 import { scenes, edge, record, word } from './d3d9-scenes.mjs';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -40,7 +41,7 @@ function probe(){
         'clear_rect', 'stretch', 'make_buffer', 'write_buffer', 'drop_buffer', 'idle_buffer',
         'read_buffer'].map(name=>
         [name, (/** @type {any[]} */ ...args)=>log.push([name, ...args])]));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(edge, edge), 0);
     const input = new Uint8Array(core.memory.buffer, core.input(), core.capacity());
     /** @param {any} data */
@@ -991,7 +992,7 @@ test('Crysis A8 surface locks upload the dirty rectangle with the original row s
     update();
     assert.equal(sample(), first);
     assert.deepEqual(reads, [[1024, 17 * 1024 + 11]]);
-    assert.deepEqual(writes, [[[43, 25, 0], [11, 18], 50, 121]]);
+    assert.deepEqual(writes, [[[43, 25, 0], [11, 18, 1], 50, 121]]);
     assert.equal(sample(), first);
     assert.equal(writes.length, 1);
     surface.surface.release();
@@ -1299,7 +1300,7 @@ test('deferred reads merge adjacent writes to one physical buffer, reset keeps i
     gpu.write_buffer =
         (/** @type {any} */ slot, /** @type {any} */ offset, /** @type {any} */ ptr,
             /** @type {any} */ length)=>ranges.push([slot, offset, length]);
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     core.reset(edge, edge);
     core.lazy_buffers(1);
     assert.equal(core.create_vertex_buffer(17, 120, 0, 0, 1), 0);
@@ -1363,7 +1364,7 @@ test('deferred unlocks survive a rejected run and upload once at the first succe
     gpu.write_buffer =
         (/** @type {any} */ slot, /** @type {any} */ offset, /** @type {any} */ ptr,
             /** @type {any} */ length)=>ranges.push([slot, offset, length]);
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     core.reset(edge, edge);
     core.lazy_buffers(1);
     assert.equal(core.create_vertex_buffer(17, 120, 0, 0, 1), 0);

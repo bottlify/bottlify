@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { machine } from '../../modules/core/src/layers/graphics/d3d9/kept-draws.fixture.js';
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -58,7 +59,7 @@ function setup(t){
 
 test('INTZ flags require a real depth slot and distinguish all eight reads', ()=>{
     const imports = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>{}]));
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu: imports }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, imports).exports);
     const compile = (/** @type {number} */ flags)=>core.compile_fixed(2, flags, 0,
         new TextEncoder().encodeInto('shadeTyped',
             new Uint8Array(core.memory.buffer, core.token_input(), 64)).written);

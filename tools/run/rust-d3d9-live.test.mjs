@@ -14,6 +14,7 @@ import { bindings } from '../../modules/core/src/layers/graphics/d3d9-core/live/
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { storageReads } from '../../modules/core/src/layers/graphics/d3d9-core/live/memory.mjs';
 import { declaration } from '../../modules/core/src/layers/graphics/d3d9-core/live/resources.mjs';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 /** @param {string} file */
 function source(file){
@@ -134,7 +135,8 @@ test('a read-only lock uploads nothing and the last writable unlock updates just
     const dst = new Uint8Array(64);
     let writes = 0;
     storage.attach({
-        lock: (/** @type {any} */ id, /** @type {number} */ start, /** @type {any} */ size)=>dst.subarray(start, start+size),
+        lockedAt: (/** @type {any} */ _id, /** @type {number} */ start)=>start,
+        memory: dst.buffer,
         unlock: ()=>writes++,
     }, owner, 12);
     owner.locked(0, 64, 16);
@@ -177,7 +179,8 @@ test('a managed buffer sharing a page with another resource uses only its own le
     /** @type {any} */
     const owner = { base: 4096, length: 64, pool: 1 };
     memory.add(5, 4096, 64, true);
-    memory.attach({ lock: (/** @type {any} */ id, /** @type {number} */ at, /** @type {any} */ n)=>dst.subarray(at, at+n), unlock(){} }, owner, 5);
+    memory.attach({ lockedAt: (/** @type {any} */ _id, /** @type {number} */ at)=>at,
+        memory: dst.buffer, unlock(){} }, owner, 5);
     owner.locked(0, 40, 0);
     owner.unlocked();
     assert.deepEqual(reads, [[4096, 40], [4136, 24]]);
@@ -204,7 +207,7 @@ test('the Rust batch publishes only surviving bindings and preserves storage cha
     const module = new WebAssembly.Module(readFileSync(file));
     const gpu = Object.fromEntries(WebAssembly.Module.imports(module).map(({ name })=>
         [name, ()=>{}]));
-    const { exports: core } = /** @type {any} */ (new WebAssembly.Instance(module, { gpu }));
+    const { exports: core } = /** @type {any} */ (coreAlone(module, gpu));
     assert.equal(core.reset(64, 64), 0);
     const com = core.com_changes()/4;
     assert.equal(core.create_vertex_buffer(7, 256, 512, 0, 0), 0);

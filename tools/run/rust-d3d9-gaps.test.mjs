@@ -13,6 +13,7 @@ import { runCommands } from '../../modules/core/src/layers/graphics/d3d9/command
 import { createProbeSync } from '../../modules/core/src/layers/graphics/d3d9-core/adapter.mjs';
 import { edge, record } from './d3d9-scenes.mjs';
 import { gapScenes } from './d3d9-gap-scenes.mjs';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -74,7 +75,7 @@ test('shader-only attributes keep their full stride when a vertex program is act
     const draws = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>[m.name, ()=>{}]));
     gpu.draw = (/** @type {any[]} */ ...a)=>draws.push(a[1]);
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(edge, edge), 0);
     const decl = Uint32Array.of(0, 2, 12<<16, 0x5000f, 16<<16, 0x60002);
     new Uint32Array(core.memory.buffer, core.decl_input(), decl.length).set(decl);

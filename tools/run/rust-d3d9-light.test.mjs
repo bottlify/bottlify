@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { record, word } from './d3d9-scenes.mjs';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -32,7 +33,7 @@ function run(...calls){
         draws.push({ cascade: Boolean(a[0] >>> 31), chain: Boolean(a[0] & 0x40000000),
             factor: words[83], first: words[81] & 255, second: words[100] & 255 });
     };
-    const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+    const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
     assert.equal(core.reset(64, 64), 0);
     assert.equal(core.register_shader(11, 0, 0, 0, 1, 0), 0);
     assert.equal(core.register_shader(12, 1, 0, 0, 0, 0), 0);

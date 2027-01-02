@@ -46,34 +46,7 @@ extern "C" {
         stencil: u32,
         bindings: *const Bindings,
     );
-    fn draw(
-        key: u32,
-        stride: u32,
-        vertex: usize,
-        index: usize,
-        format: u32,
-        count: usize,
-        uniform: usize,
-        vx: u32,
-        vy: u32,
-        vw: u32,
-        vh: u32,
-        near: f32,
-        far: f32,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
-        high: usize,
-        vs: u32,
-        ps: u32,
-        bindings: *const Bindings,
-        pixel_uniform: usize,
-        vb: usize,
-        ib: usize,
-        first: u32,
-        base: i32,
-    );
+    fn draw(words: *const DrawWords);
     fn stretch(
         src: u32,
         dst: u32,
@@ -99,6 +72,32 @@ extern "C" {
         bindings: *const Bindings,
     );
     fn submit();
+}
+
+/// A draw as `adapter.mjs` reads it in place: as arguments its fractions, and what is past 2^30,
+/// were each an object of the collector's. Words alone, in the order of its `DRAW_WORDS`.
+#[repr(C)]
+struct DrawWords {
+    key: u32,
+    stride: u32,
+    vertex: usize,
+    index: usize,
+    format: u32,
+    count: usize,
+    uniform: usize,
+    high: usize,
+    vs: u32,
+    ps: u32,
+    bindings: *const Bindings,
+    pixel_uniform: usize,
+    vb: usize,
+    ib: usize,
+    first: u32,
+    base: i32,
+    view: [u32; 4],
+    near: f32,
+    far: f32,
+    scissor: [u32; 4],
 }
 
 const BLIT: &[u8] = include_bytes!("blit.wgsl");
@@ -586,7 +585,7 @@ impl Op {
                 let near = f32::from_bits(n);
                 let far = f32::from_bits(f);
                 let far = if far > near { far } else { (near as f64 + 0.001) as f32 };
-                draw(
+                draw(&DrawWords {
                     key,
                     stride,
                     vertex,
@@ -594,16 +593,6 @@ impl Op {
                     format,
                     count,
                     uniform,
-                    vx,
-                    vy,
-                    vw,
-                    vh,
-                    near.clamp(0., 1.),
-                    far.clamp(0., 1.),
-                    x,
-                    y,
-                    r - x,
-                    b - y,
                     high,
                     vs,
                     ps,
@@ -613,7 +602,11 @@ impl Op {
                     ib,
                     first,
                     base,
-                );
+                    view: [vx, vy, vw, vh],
+                    near: near.clamp(0., 1.),
+                    far: far.clamp(0., 1.),
+                    scissor: [x, y, r - x, b - y],
+                });
             }
         }
     }

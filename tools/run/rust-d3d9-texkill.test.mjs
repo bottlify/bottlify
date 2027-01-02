@@ -9,12 +9,13 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseShader } from '../../modules/core/src/layers/graphics/d3d9/shader.js';
 import { translateShader } from '../../modules/core/src/layers/graphics/d3d9/wgsl.js';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
 const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
     [m.name, ()=>assert.fail('Shader translation should never call the GPU')]));
-const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
 
 /** @param {any} words */
 function compile(words){

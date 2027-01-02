@@ -16,21 +16,33 @@ const NONE = Object.freeze({ state: 'none' });
 
 /** One measurement of a query: what it counted so far, and the stretches whose counts are to come. */
 class Count {
-    constructor(){
-        this.promise = null;
-        this.begin();
-    }
+    /** @type {Promise<number | null> | null} */
+    promise = null;
+    state = 'building';
+    /** @type {number | null} */
+    value = null;
+    sum = 0;
+    /** Stretches of it that are not in. */
+    left = 0;
+    block = -1;
+    measurement = 0;
+    /** The submit that counts the last of it. @type {any} */
+    room = null;
+    /** Whether its query has a later one: it is free once it is known. */
+    passed = false;
+    /** The free one after this. @type {Count | null} */
+    next = null;
 
     begin(){
+        this.promise = null;
         this.state = 'building';
-        /** @type {number | null} */
         this.value = null;
         this.sum = 0;
         this.left = 0;
         this.block = -1;
         this.measurement = 0;
-        /** The submit that counts the last of it. @type {any} */
         this.room = null;
+        this.passed = false;
     }
 
     /** Resolved with the count, for a program that waits for it. */
@@ -53,15 +65,41 @@ class Count {
  * @param {any} device @param {any} options
  */
 export function queryAdapter(device, options){
-    /** The records of the queries that count now. @type {Count[]} */
+    // How many each list holds is beside it: one cut short gives its room back, and takes it again.
+    /** The records of the queries that count now. @type {any[]} */
     const open = [];
+    let opens = 0;
     /** Those that ended with nothing drawn: known once the caller is done. @type {Count[]} */
     const empty = [];
+    let empties = 0;
     /** @type {any[]} */
     const pool = [];
+    /** The first of the records nobody reads any more. @type {Count | null} */
+    let free = null;
+    /** @param {Count} count */
+    function giveBack(count){
+        count.next = free;
+        free = count;
+    }
+    /** A query's record before the last. Who waits for it holds its promise, not it.
+     * @param {Count | null} count */
+    function outlived(count){
+        if (count)
+        {
+            count.passed = true;
+            count.state === 'done' && giveBack(count);
+        }
+    }
     let disposed = false, since = LATELY, slot = -1, counts = false, telling = false;
     /** What this submit counts in, null while nothing has. @type {any} */
     let room = null;
+    function fresh(){
+        const count = free ?? new Count();
+        free = count.next;
+        count.next = null;
+        count.begin();
+        return count;
+    }
     /** A record all of whose stretches are in. @param {Count} count */
     function settle(count){
         const { block, measurement } = count;
@@ -75,6 +113,7 @@ export function queryAdapter(device, options){
         count.room = null;
         options.occlusionCounted?.();
         count.promise && count.resolve?.(value);
+        count.passed && giveBack(count);
     }
     /** @param {any} own  its counts, which are mapped */
     function add(own){
@@ -162,12 +201,12 @@ export function queryAdapter(device, options){
     }
     /** @param {any} pass */
     function go(pass){
-        if (open.length > 0)
+        if (opens > 0)
         {
             // `full` is asked at each run of calls: past it, what is drawn counts as seen.
             slot = room.used < SLOTS ? room.used++ : -1;
             slot < 0 || pass.beginOcclusionQuery(slot);
-            for (let k = 0; k < open.length; k++)
+            for (let k = 0; k < opens; k++)
             {
                 open[k].left++;
                 room.parts[room.held] = open[k];
@@ -177,14 +216,15 @@ export function queryAdapter(device, options){
     }
     function tellEmpty(){
         telling = false;
-        for (let count = empty.pop(); count !== undefined; count = empty.pop())
+        while (empties > 0)
         {
+            const count = empty[--empties];
             count.state === 'pending' && count.left === 0 && settle(count);
         }
     }
     return {
         start(){
-            counts = open.length > 0 || since < LATELY;
+            counts = opens > 0 || since < LATELY;
             return counts ? opened().set : undefined;
         },
         begin: go,
@@ -225,7 +265,7 @@ export function queryAdapter(device, options){
         },
         dispose(){
             disposed = true;
-            open.length = 0;
+            opens = open.length = 0;
             pool.splice(0).forEach(destroy);
         },
         api: {
@@ -234,25 +274,20 @@ export function queryAdapter(device, options){
             },
             /** @param {any} query */
             beginOcclusion(query){
-                const at = query.open ? open.indexOf(query.open) : -1;
-                // The record before the last is free once it is known, and nobody waits for it.
-                const spare = query.spare;
-                const free = spare?.state === 'done' && !spare.promise;
-                query.spare = free ? null : spare;
-                const count = free ? spare : new Count();
-                count.begin();
+                const at = query.open ? open.indexOf(query.open) : opens++;
+                const count = fresh();
                 query.open = count;
-                open[at < 0 ? open.length : at] = count;
+                open[at] = count;
             },
             /** @param {any} query */
             endOcclusion(query){
                 // An end with no beginning counts nothing.
-                const count = query.open ?? new Count();
+                const count = query.open ?? fresh();
                 const at = open.indexOf(count);
                 if (at >= 0)
                 {
-                    open[at] = open[open.length - 1];
-                    open.length--;
+                    open[at] = open[--opens];
+                    open[opens] = null;
                 }
                 count.block = query.block;
                 count.measurement = query.measurement;
@@ -260,11 +295,11 @@ export function queryAdapter(device, options){
                 count.room = room;
                 query.open = null;
                 query.block = -1;
-                query.spare = query.latest;
+                outlived(query.latest);
                 query.latest = count;
                 if (count.left === 0)
                 {
-                    empty.push(count);
+                    empty[empties++] = count;
                     telling || queueMicrotask(tellEmpty);
                     telling = true;
                 }

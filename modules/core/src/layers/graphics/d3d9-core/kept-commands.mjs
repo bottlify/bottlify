@@ -87,6 +87,52 @@ class KeptDescriptor {
     }
 }
 
+/** One side of a copy, as `take` fills it. */
+class KeptPlace {
+    constructor(){
+        /** @type {any} */
+        this.texture = null;
+        this.mipLevel = 0;
+        this.origin = [0, 0, 0];
+    }
+
+    /** @param {{ texture: any, mipLevel?: number, origin?: number[] }} from */
+    take({ texture, mipLevel = 0, origin }){
+        this.texture = texture;
+        this.mipLevel = mipLevel;
+        for (let k = 0; k < 3; k++)
+        {
+            this.origin[k] = origin?.[k] ?? 0;
+        }
+        return this;
+    }
+}
+
+/** What a kept copy to a texture is of: the caller fills its own descriptors again. */
+class KeptCopy {
+    constructor(){
+        this.source = new KeptPlace();
+        this.target = new KeptPlace();
+        /** @type {any} */
+        this.texels = { buffer: null, offset: 0, bytesPerRow: 0, rowsPerImage: 0 };
+        this.size = [0, 0, 1];
+    }
+
+    /** @param {any} to @param {number[]} size */
+    into(to, size){
+        this.target.take(to);
+        for (let k = 0; k < 3; k++)
+        {
+            this.size[k] = size[k] ?? 1;
+        }
+        return this;
+    }
+
+    clear(){
+        this.source.texture = this.target.texture = this.texels.buffer = null;
+    }
+}
+
 export class KeptCommands {
     /** @param {any} device */
     constructor(device){
@@ -99,6 +145,9 @@ export class KeptCommands {
         /** @type {KeptDescriptor[]} */
         this.passes = [];
         this.opened = 0;
+        /** @type {KeptCopy[]} */
+        this.copies = [];
+        this.copied = 0;
         this.offset = new Uint32Array(2);
         this.colour = { r: 0, g: 0, b: 0, a: 0 };
     }
@@ -123,20 +172,24 @@ export class KeptCommands {
         this.objects[this.held++] = object;
     }
 
+    copy(){
+        return this.copies[this.copied++] ??= new KeptCopy();
+    }
+
     /** @param {any} from @param {any} to @param {any} size */
     copyTextureToTexture(from, to, size){
         this.begin(COPY_TEXTURE);
-        this.hold(from);
-        this.hold(to);
-        this.hold(size);
+        this.copy().into(to, size).source.take(from);
     }
 
     /** @param {any} from @param {any} to @param {any} size */
     copyBufferToTexture(from, to, size){
         this.begin(COPY_TEXELS);
-        this.hold(from);
-        this.hold(to);
-        this.hold(size);
+        const { texels } = this.copy().into(to, size);
+        texels.buffer = from.buffer;
+        texels.offset = from.offset;
+        texels.bytesPerRow = from.bytesPerRow;
+        texels.rowsPerImage = from.rowsPerImage;
     }
 
     /** @param {any} from @param {number} start @param {any} to @param {number} at
@@ -185,9 +238,13 @@ export class KeptCommands {
     }
 
     /** @param {{ r: number, g: number, b: number, a: number }} colour */
-    setBlendConstant({ r, g, b, a }){
+    setBlendConstant(colour){
         this.begin(BLEND);
-        this.rectangle(r, g, b, a);
+        // Straight from its fields: a fraction given to a call is an object.
+        this.numbers[this.count++] = colour.r;
+        this.numbers[this.count++] = colour.g;
+        this.numbers[this.count++] = colour.b;
+        this.numbers[this.count++] = colour.a;
     }
 
     /** @param {number} x @param {number} y @param {number} width @param {number} height
@@ -294,24 +351,28 @@ export class KeptCommands {
         {
             this.passes[i].clear();
         }
-        this.count = this.held = this.opened = 0;
+        for (let i = 0; i < this.copied; i++)
+        {
+            this.copies[i].clear();
+        }
+        this.count = this.held = this.opened = this.copied = 0;
     }
 
     /** @param {any} encoder */
     replay(encoder){
         const { numbers: n, objects: o, offset } = this;
-        let pass, i = 0, k = 0, p = 0;
+        let pass, copy, i = 0, k = 0, p = 0, c = 0;
         while (i < this.count)
         {
             switch (n[i++])
             {
                 case COPY_TEXTURE:
-                    encoder.copyTextureToTexture(o[k], o[k + 1], o[k + 2]);
-                    k += 3;
+                    copy = this.copies[c++];
+                    encoder.copyTextureToTexture(copy.source, copy.target, copy.size);
                     break;
                 case COPY_TEXELS:
-                    encoder.copyBufferToTexture(o[k], o[k + 1], o[k + 2]);
-                    k += 3;
+                    copy = this.copies[c++];
+                    encoder.copyBufferToTexture(copy.texels, copy.target, copy.size);
                     break;
                 case COPY_BUFFER:
                     encoder.copyBufferToBuffer(o[k], n[i], o[k + 1], n[i + 1], n[i + 2]);

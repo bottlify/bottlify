@@ -18,13 +18,18 @@ test('WebGPU state is scoped to the current pass, including the scratch dynamic 
     const cache = passState(stats);
     /** @type {any[]} */
     const log = [];
-    const pass = Object.fromEntries(Object.keys(cache).filter(k=>k !== 'begin')
+    const pass = Object.fromEntries([...Object.keys(cache), 'setBlendConstant']
         .map(k=>[k, ()=>log.push(k)]));
     const a = {}, b = {};
+    const words = Int32Array.of(0, 0, 16, 16, 0, 0, 0x01020304);
+    const floats = new Float32Array(words.buffer);
+    floats[5] = 1;
     const offset = Uint32Array.of(256);
     function apply(){
         cache.setPipeline(a);
-        cache.setViewport(0, 0, 16, 16, 0, 1);
+        floats[5] = 1;
+        cache.setViewport(words, floats, 0);
+        cache.setBlendColour(words, 6);
         cache.setScissorRect(0, 0, 16, 16);
         cache.setStencilReference(0);
         cache.setIndexBuffer(a, 'uint16', 0);
@@ -37,13 +42,16 @@ test('WebGPU state is scoped to the current pass, including the scratch dynamic 
     cache.begin(pass);
     apply();
     apply();
-    assert.equal(stats.gpuSkipped, 10);
-    assert.equal(log.length, 10);
+    assert.equal(stats.gpuSkipped, 11);
+    assert.equal(log.length, 11);
     offset[0] = 512;
     apply();
-    assert.deepEqual(log.slice(10), ['setBindGroup', 'setBindGroup']);
+    assert.deepEqual(log.slice(11), ['setBindGroup', 'setBindGroup']);
     cache.setPipeline(b);
-    cache.setViewport(0, 0, 16, 16, 0, 0.5);
+    floats[5] = 0.5;
+    cache.setViewport(words, floats, 0);
+    words[6]++;
+    cache.setBlendColour(words, 6);
     cache.setScissorRect(1, 0, 16, 16);
     cache.setStencilReference(7);
     cache.setIndexBuffer(a, 'uint32', 0);
@@ -52,7 +60,7 @@ test('WebGPU state is scoped to the current pass, including the scratch dynamic 
     cache.setBindGroup(2, b);
     cache.setVertexBuffer(0, b, 0);
     cache.setVertexBuffer(2, b, 512);
-    assert.equal(log.length, 22);
+    assert.equal(log.length, 24);
     apply();
     const before = log.length;
     cache.begin(pass);
@@ -60,7 +68,7 @@ test('WebGPU state is scoped to the current pass, including the scratch dynamic 
     cache.begin(null);
     cache.begin(pass);
     apply();
-    assert.equal(log.length, before+20);
+    assert.equal(log.length, before+22);
     assert.equal(stats.gpuSets, log.length);
 });
 

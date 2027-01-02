@@ -12,6 +12,7 @@ import { machine, PARAMETERS } from '../../modules/core/src/layers/graphics/d3d9
 import { createDirect3D9 } from '../../modules/core/src/layers/graphics/d3d9/device.js';
 import { commandSlot } from '../../modules/core/src/layers/graphics/d3d9/commands.js';
 import { D3DFMT } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const wasm = new WebAssembly.Module(readFileSync(new URL(
     '../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url)));
@@ -29,7 +30,7 @@ for (const enabled of [false, true])
             autoDepthStencilFormat: D3DFMT.D24S8 };
         assert.equal(root.CreateDevice(p, out), 0);
         const { device } = out;
-        const core = /** @type {any} */ (new WebAssembly.Instance(wasm, { gpu }).exports);
+        const core = /** @type {any} */ (coreAlone(wasm, gpu).exports);
         /** @type {any[]} */
         const defaults = [];
         const probe = {

@@ -24,18 +24,6 @@ export function passState(stats){
     /** @type {any} */
     let start;
     /** @type {any} */
-    let left;
-    /** @type {any} */
-    let top;
-    /** @type {any} */
-    let width;
-    /** @type {any} */
-    let height;
-    /** @type {any} */
-    let near;
-    /** @type {any} */
-    let far;
-    /** @type {any} */
     let x;
     /** @type {any} */
     let y;
@@ -43,6 +31,10 @@ export function passState(stats){
     let w;
     /** @type {any} */
     let h;
+    // What was set, as the words it came by: a fraction kept as a number is made anew each time.
+    const view = new Int32Array(6), colour = new Int32Array(1);
+    let viewed = false, coloured = false;
+    const blend = { r: 0, g: 0, b: 0, a: 0 };
     const groups = [null, null, null];
     const uniform = new Uint32Array(3), second = new Uint32Array(3);
     const streams = Array(16).fill(null);
@@ -53,7 +45,8 @@ export function passState(stats){
         /** @param {any} next */
         begin(next){
             pass = next;
-            pipeline = stencil = index = left = x = undefined;
+            pipeline = stencil = index = x = undefined;
+            viewed = coloured = false;
             groups[0] = groups[1] = groups[2] = null;
             while (used)
             {
@@ -85,23 +78,40 @@ export function passState(stats){
             stats.gpuSets++;
         },
         /**
-         * @param {number} a @param {number} b @param {number} c @param {number} d
-         * @param {number} min @param {number} max
+         * @param {Int32Array} words  the box, then the depths as the same words of `floats`
+         * @param {Float32Array} floats @param {number} at
          */
-        setViewport(a, b, c, d, min, max){
-            if (left === a && top === b && width === c && height === d && near === min
-                && far === max)
+        setViewport(words, floats, at){
+            if (viewed && view[0] === words[at] && view[1] === words[at + 1]
+                && view[2] === words[at + 2] && view[3] === words[at + 3]
+                && view[4] === words[at + 4] && view[5] === words[at + 5])
             {
                 stats.gpuSkipped++;
                 return;
             }
-            pass.setViewport(a, b, c, d, min, max);
-            left = a;
-            top = b;
-            width = c;
-            height = d;
-            near = min;
-            far = max;
+            pass.setViewport(words[at], words[at + 1], words[at + 2], words[at + 3],
+                floats[at + 4], floats[at + 5]);
+            for (let k = 0; k < 6; k++)
+            {
+                view[k] = words[at + k];
+            }
+            viewed = true;
+            stats.gpuSets++;
+        },
+        /** @param {Int32Array} words @param {number} at  where a D3DCOLOR is */
+        setBlendColour(words, at){
+            if (coloured && colour[0] === words[at])
+            {
+                stats.gpuSkipped++;
+                return;
+            }
+            const value = colour[0] = words[at];
+            blend.r = (value >> 16 & 255) / 255;
+            blend.g = (value >> 8 & 255) / 255;
+            blend.b = (value & 255) / 255;
+            blend.a = (value >>> 24) / 255;
+            pass.setBlendConstant(blend);
+            coloured = true;
             stats.gpuSets++;
         },
         /** @param {number} a @param {number} b @param {number} c @param {number} d */

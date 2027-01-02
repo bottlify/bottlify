@@ -173,7 +173,7 @@ export function putBytes(into, at, source, from = 0, length = source.byteLength 
 const SHORT_COPY = 64;
 /** And the most it copies by words into another memory: a few microseconds more than through two
  * views, which are what such a copy leaves for the collector. */
-const WORD_COPY = 16384;
+const WORD_COPY = 32768;
 
 /** Each buffer's words, made once for it. @type {WeakMap<ArrayBufferLike, Int32Array>} */
 const wordsSeen = new WeakMap();

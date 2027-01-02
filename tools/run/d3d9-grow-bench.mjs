@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isMain } from '../lib/common.mjs';
+import { coreAlone } from '../lib/d3d9-core-alone.mjs';
 
 const path = new URL('../../modules/core/src/layers/graphics/d3d9-core/d3d9.wasm', import.meta.url);
 export const PAGE = 65536;
@@ -28,7 +29,7 @@ export function instance(mod){
             written += n;
         };
     imports.drop_buffer = ()=>{ released++; };
-    const core = /** @type {any} */ (new WebAssembly.Instance(mod, { gpu: imports }).exports);
+    const core = /** @type {any} */ (coreAlone(mod, imports).exports);
     return { core, stats: ()=>({ created, uploaded, released, gpuBytes, written }) };
 }
 
