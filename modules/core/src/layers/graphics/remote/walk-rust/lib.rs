@@ -15,6 +15,11 @@
 
 use core::ptr::{copy_nonoverlapping, read, write};
 
+#[path = "../../../../system/byte-spans-rust/set.rs"]
+#[allow(dead_code)]
+mod set;
+use set::Set;
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}
@@ -43,7 +48,7 @@ const PLACES: u32 = 14;
 const BOUND_MORE: u32 = 15;
 /// Draws that were to be played, by why: something had changed since the last that drew, or that
 /// one was not asked about; of a kind, or with a layout, the processor may read; over a buffer
-/// nothing is known of; with bytes that wait to be sent.
+/// nothing is known of; with bytes that wait and that this side cannot tell of.
 const CHANGED: u32 = 16;
 const READ: u32 = 17;
 const UNKNOWN: u32 = 18;
@@ -52,7 +57,14 @@ const WAITING: u32 = 19;
 const NOTHING: u32 = 0;
 /// Of the draws passed over, those of a buffer known for this run alone.
 const PASSED_BRIEF: u32 = 20;
-const HEAD: u32 = 21;
+/// Where the list of what was told of is: how many, and then each its storage's number, from, to.
+const TOLD: u32 = 21;
+/// Where the table of what ranges of index buffers name is.
+const RANGES: u32 = 22;
+const HEAD: u32 = 23;
+const TOLD_MOST: u32 = 1024;
+/// One that goes on from the last is joined to it up to so many bytes.
+const JOINED_MOST: i32 = 64 << 10;
 
 /// A place a program binds at: OWED, the object's number in the run and 1, or FORMAT for a vertex
 /// format; its pointer; and the arguments beside. The streams are first, and then these.
@@ -68,17 +80,32 @@ const TEXTURES_AT: u32 = 20;
 const TEXTURES: u32 = 16;
 const FORMAT_OWED: u32 = u32::MAX;
 
-/// An entry of the table, by a pointer: of a buffer, the bytes from LOW up to HIGH of which none
-/// waits to be sent, and whether a strip may be drawn by them; of a declaration, the streams it
-/// reads. It stands while its stamp does.
+/// An entry of the table, by a pointer. Of a buffer, whether a strip may be drawn by it; of one the
+/// program writes, where what was written of it and not sent is, where what its storage holds and
+/// the worker's copy does not (0: nothing), its length, where in a page it begins, and its number
+/// in the list told of. Of a declaration, the streams it reads. It stands while its stamp does.
 const KEY: u32 = 0;
 const STAMP: u32 = 1;
-const LOW_BYTE: u32 = 2;
-const HIGH_BYTE: u32 = 3;
+const READS: u32 = 2;
 const MAY: u32 = 4;
-const ENTRY: u32 = 8;
+const UNSENT: u32 = 5;
+const STALE: u32 = 6;
+const LENGTH: u32 = 7;
+const OFFSET: u32 = 8;
+const NUMBER: u32 = 9;
+const ENTRY: u32 = 10;
 const ENTRY_BITS: u32 = 9;
 const PROBES: u32 = 8;
+
+/// A range of an index buffer the recording side read: by the buffer's pointer, its first index and how
+/// many, the lowest and the highest vertex they name. It stands while its stamp does.
+const RANGE_FIRST: u32 = 2;
+const RANGE_COUNT: u32 = 3;
+const LOWEST: u32 = 4;
+const HIGHEST: u32 = 5;
+const RANGE: u32 = 6;
+const RANGE_BITS: u32 = 10;
+const RANGE_PROBES: u32 = 4;
 
 /// An area's words: how many first and second arguments it is laid for, the words of a state,
 /// where its first value and its first mark are, and the states owed, from LOW up to HIGH.
@@ -110,7 +137,7 @@ const INDICES: u32 = 10;
 const TEXTURE: u32 = 11;
 const BIND: u32 = 12;
 const FORMAT: u32 = 13;
-/// Played, and what is known of a buffer for this run alone stands no more: one has other storage.
+/// Played, and what is known of the buffer it names stands no more: it has other storage.
 const MOVED: u32 = 14;
 
 /// D3DPT_LINELIST and D3DPT_TRIANGLELIST, and the strips of both, a bit each: a fan and points
@@ -204,12 +231,6 @@ unsafe fn lay(room: u32, area: u32, how: u32, args: u32, length: u32) -> bool {
     true
 }
 
-/// A word of the room or a record as the signed number it is, wide enough to add up.
-#[inline(always)]
-unsafe fn signed(at: u32) -> i64 {
-    word(at) as i32 as i64
-}
-
 /// The table's entry of a pointer that stands, or 0.
 #[inline(always)]
 unsafe fn known(room: u32, pointer: u32) -> u32 {
@@ -227,51 +248,126 @@ unsafe fn known(room: u32, pointer: u32) -> u32 {
     0
 }
 
-/// Whether bytes `from` up to `to` of an entry's buffer were all sent.
+/// How many vertices or indices so many primitives take.
 #[inline(always)]
-unsafe fn sent(entry: u32, from: i64, to: i64) -> bool {
-    let (low, high) = (signed(entry + LOW_BYTE), signed(entry + HIGH_BYTE));
-    (low == i32::MIN as i64 || from >= low) && (high == i32::MAX as i64 || to <= high)
+fn corners(kind: u32, primitives: i64) -> i64 {
+    match kind {
+        2 => primitives * 2,
+        3 => primitives + 1,
+        4 => primitives * 3,
+        _ => primitives + 2,
+    }
 }
 
-/// NOTHING where a draw tells the recording device nothing: every buffer it reads is known, with none of
-/// what it may read of it waiting to be sent; else why not. Its last argument is how many primitives, the one
-/// before its first vertex or index. A draw by indices may name any vertex, whatever it says.
+/// Whether nothing of a buffer waits: none of its bytes written since, or none it may be written.
+#[inline(always)]
+unsafe fn quiet(entry: u32) -> bool {
+    word(entry + UNSENT) == 0
+        || Set(word(entry + UNSENT)).count() == 0
+            && (word(entry + STALE) == 0 || Set(word(entry + STALE)).count() == 0)
+}
+
+/// What a draw reads of a buffer and was not sent is told of: what of its storage the worker's copy
+/// does not hold by whole pages, as it may be written there. False with no room for it.
+unsafe fn tell(room: u32, entry: u32, from: i64, to: i64) -> bool {
+    if quiet(entry) {
+        return true;
+    }
+    let length = word(entry + LENGTH) as i64;
+    let (from, to) = (from.max(0), to.min(length));
+    if to <= from {
+        return true;
+    }
+    let unsent = Set(word(entry + UNSENT));
+    if word(entry + STALE) != 0 {
+        let offset = word(entry + OFFSET) as i64;
+        let first = ((offset + from) >> 12 << 12) - offset;
+        let last = (((offset + to - 1) >> 12) + 1 << 12) - offset;
+        if !Set(word(entry + STALE)).give(unsent, first.max(0) as i32, last.min(length) as i32) {
+            return false;
+        }
+    }
+    let list = room + word(room + TOLD);
+    if word(list) + unsent.count() > TOLD_MOST {
+        return false;
+    }
+    let number = word(entry + NUMBER);
+    unsent.take(from as i32, to as i32, |start, end| {
+        let count = word(list);
+        let last = list + 1 + 3 * count;
+        if count > 0
+            && word(last - 3) == number
+            && word(last - 1) == start as u32
+            && end - word(last - 2) as i32 <= JOINED_MOST
+        {
+            put(last - 1, end as u32);
+            return;
+        }
+        put(last, number);
+        put(last + 1, start as u32);
+        put(last + 2, end as u32);
+        put(list, count + 1);
+    })
+}
+
+/// Index bytes a draw has for each byte of vertices it declares, at the least: with fewer the indices
+/// are read for those they name (`drawn.js`, `SCAN_RATIO`), on the recording side.
+const SCAN_RATIO: i64 = 4;
+
+/// What a range of an index buffer names, by its entry, or 0 where nobody read it since it was written.
+#[inline(always)]
+unsafe fn named(room: u32, pointer: u32, first: u32, count: u32) -> u32 {
+    let from = (pointer ^ first).wrapping_mul(0x9E37_79B1) >> (32 - RANGE_BITS);
+    for probe in 0..RANGE_PROBES {
+        let entry = room + word(room + RANGES) + (from + probe & ((1 << RANGE_BITS) - 1)) * RANGE;
+        if word(entry + KEY) == pointer
+            && word(entry + RANGE_FIRST) == first
+            && word(entry + RANGE_COUNT) == count
+        {
+            let stamp = word(entry + STAMP);
+            return if stamp == word(room + RUN) || stamp == word(room + KEPT) { entry } else { 0 };
+        }
+    }
+    0
+}
+
+/// NOTHING where the recording device has nothing to do for a draw: every buffer it reads is known, and
+/// what of them waits to be sent is told of here; else why not. Its last argument is how many primitives,
+/// the one before its first vertex or index; of one by indices, before that the vertices it declares.
 #[inline(always)]
 unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> u32 {
     let kind = word(args);
     if word(room + FIT) == 0 {
         return CHANGED;
     }
-    if length < 3 || kind > 31 || (LISTS | STRIPS) >> kind & 1 == 0 {
+    if length < if how == INDEXED { 5 } else { 3 } || kind > 31 || (LISTS | STRIPS) >> kind & 1 == 0 {
         return READ;
     }
-    let primitives = word(args + length - 1) as i64;
     let first = word(args + length - 2) as i64;
-    let corners = match kind {
-        2 => primitives * 2,
-        3 => primitives + 1,
-        4 => primitives * 3,
-        _ => primitives + 2,
-    };
+    let count = corners(kind, word(args + length - 1) as i64);
     let places = room + word(room + PLACES);
     let run = word(room + RUN);
     let mut brief = false;
+    let mut waits = false;
+    let mut declared = 0;
+    let (mut from, mut vertices, mut size, mut indices, mut base) = (first, count, 0, 0, 0);
     if how == INDEXED {
-        let entry = known(room, word(places + INDICES_AT * PLACE + POINTER));
-        if entry == 0 {
+        let place = places + INDICES_AT * PLACE;
+        indices = known(room, word(place + POINTER));
+        if indices == 0 {
             return UNKNOWN;
         }
-        brief = word(entry + STAMP) == run;
+        brief = word(indices + STAMP) == run;
         // Twice the size of an index and, in its lowest bit, whether strips may be.
-        let may = word(entry + MAY);
-        let size = (may >> 1) as i64;
+        let may = word(indices + MAY);
+        size = (may >> 1) as i64;
         if may & 1 == 0 && STRIPS >> kind & 1 == 1 {
             return READ;
         }
-        if !sent(entry, first * size, (first + corners) * size) {
-            return WAITING;
-        }
+        // Direct3D 9 has the first vertex among the arguments, 8 where the indices are bound.
+        base = word(if length == 5 { place + BESIDE_1 } else { args + 1 }) as i32 as i64;
+        from = base + word(args + length - 4) as i64;
+        vertices = word(args + length - 3) as i64;
     }
     let mut mask = word(room + MASK);
     while mask != 0 {
@@ -287,17 +383,55 @@ unsafe fn nothing_new(room: u32, how: u32, args: u32, length: u32) -> u32 {
         if stride == 0 || (offset | stride) & 3 != 0 {
             return READ;
         }
-        let whole = signed(entry + LOW_BYTE) == i32::MIN as i64
-            && signed(entry + HIGH_BYTE) == i32::MAX as i64;
-        if !whole {
-            let from = offset as i64 + first * stride as i64;
-            if how == INDEXED || !sent(entry, from, from + corners * stride as i64) {
-                return WAITING;
-            }
+        if word(entry + UNSENT) != 0 {
+            declared += vertices * stride as i64;
+            waits |= !quiet(entry);
+        }
+    }
+    if waits && how == INDEXED && declared >= count * size * SCAN_RATIO {
+        let pointer = word(places + INDICES_AT * PLACE + POINTER);
+        let range = named(room, pointer, first as u32, count as u32);
+        if range == 0 {
+            return WAITING;
+        }
+        from = base + word(range + LOWEST) as i64;
+        vertices = word(range + HIGHEST) as i64 - word(range + LOWEST) as i64 + 1;
+    }
+    if how == INDEXED && !tell(room, indices, first * size, (first + count) * size) {
+        return WAITING;
+    }
+    mask = if waits { word(room + MASK) } else { 0 };
+    while mask != 0 {
+        let place = places + mask.trailing_zeros() * PLACE;
+        mask &= mask - 1;
+        let (offset, stride) = (word(place + BESIDE_1) as i64, word(place + BESIDE_2) as i64);
+        let at = offset + from * stride;
+        if !tell(room, known(room, word(place + POINTER)), at, at + vertices * stride) {
+            return WAITING;
         }
     }
     put(room + PASSED_BRIEF, word(room + PASSED_BRIEF).wrapping_add(brief as u32));
     NOTHING
+}
+
+/// A pointer is not known until it is told of again.
+#[inline(always)]
+unsafe fn forget(room: u32, pointer: u32, written_alone: bool) {
+    let entry = known(room, pointer);
+    if entry != 0 && (!written_alone || word(entry + UNSENT) != 0) {
+        put(entry + STAMP, 0);
+    }
+}
+
+/// The recording device makes a draw: what waits of the buffers it reads is its to take, and the places
+/// of their sets may be others after.
+unsafe fn forget_bound(room: u32) {
+    let mut mask = word(room + MASK) & ((1 << STREAMS) - 1) | 1 << INDICES_AT;
+    while mask != 0 {
+        let at = room + word(room + PLACES) + mask.trailing_zeros() * PLACE;
+        mask &= mask - 1;
+        forget(room, word(at + POINTER), true);
+    }
 }
 
 /// Whether a state is one played at once that leaves the next draw as fit as it was.
@@ -363,7 +497,7 @@ unsafe fn lay_binding(room: u32, how: u32, of: u32, args: u32, length: u32) -> b
                     put(room + FIT, 0);
                     put(room + MASK, (1 << STREAMS) - 1);
                 } else {
-                    put(room + MASK, word(entry + LOW_BYTE));
+                    put(room + MASK, word(entry + READS));
                 }
             }
             bind(room, of, word(args), 0, 0);
@@ -406,7 +540,10 @@ pub unsafe extern "C" fn next(room: u32, mut at: u32, end: u32) -> u32 {
             BESIDE => return at,
             UNFIT => false,
             MOVED => {
-                put(room + RUN, word(room + RUN).wrapping_add(1) & 0x7fff_ffff);
+                // The buffer's pointer is its first argument.
+                if rest > 0 {
+                    forget(room, word(args), false);
+                }
                 return at;
             }
             STATE if rest > 1 && beside(room, room + (code >> 8), word(args)) => return at,
@@ -414,6 +551,7 @@ pub unsafe extern "C" fn next(room: u32, mut at: u32, end: u32) -> u32 {
                 let why = nothing_new(room, how, args, rest);
                 if why != NOTHING {
                     put(room + why, word(room + why).wrapping_add(1));
+                    forget_bound(room);
                     return at;
                 }
                 put(room + PASSED, word(room + PASSED).wrapping_add(1));

@@ -38,7 +38,7 @@ for (const [wide, zero] of /** @type {const} */ ([[false, 0], [true, 0n]]))
         two.words[ROOM.WAITING] = 3;
         const told = '20 records taken, 7 draws of them passed over; draws made: 0 after what'
             + ' changes one, 0 of a kind or layout'
-            + ' the processor may read, 0 over a buffer not known, 3 with bytes to send';
+            + ' the processor may read, 0 over a buffer not known, 3 whose indices nobody read yet';
         assert.equal(walks.told(), told, 'of every root');
         second.close();
         second.close();

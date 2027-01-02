@@ -784,7 +784,7 @@ function runner(on){
          */
         async look(label){
             await on.settle();
-            const looked = { label, ...asked(on.gpu.calls), calls: on.given.splice(0) };
+            const looked = { label, ...asked(on.gpu.calls), calls: on.given.splice(0).map(byAddress) };
             if (on.early)
             {
                 // Sent before a draw asks, a texture's writes are split otherwise and stand at no
@@ -830,6 +830,33 @@ function parting(direct, played, what){
     }
     return null;
 }
+
+/**
+ * A call given with what it was lent told by address, pieces that meet made one: a walk tells of
+ * what the draws it passed over read after what the device's own draws did, and of the same bytes.
+ *
+ * @param {string} line
+ */
+const byAddress = line=>{
+    if (!line.includes('"lent":['))
+    {
+        return line;
+    }
+    const call = JSON.parse(line);
+    /** @type {[number, number][]} */
+    const pieces = [];
+    for (const { address, length } of [...call.lent].sort((a, b)=>a.address - b.address))
+    {
+        const last = pieces[pieces.length - 1];
+        if (last && address <= last[0] + last[1])
+        {
+            last[1] = Math.max(last[1], address + length - last[0]);
+            continue;
+        }
+        pieces.push([address, length]);
+    }
+    return JSON.stringify({ ...call, lent: pieces });
+};
 
 /**
  * Runs a scenario on a device that draws itself and through every way, and
@@ -5545,7 +5572,7 @@ test('what a ring walked in Rust knows of a buffer ends as the buffer changes', 
     }
 });
 
-test('a program that stops appending is passed over again within sixteen draws', async()=>{
+test('the draws of a program that appends are passed over, as are those after it stops', async()=>{
     for (const version of /** @type {const} */ ([9, 8]))
     {
         for (const given of [true, false])
@@ -5556,8 +5583,8 @@ test('a program that stops appending is passed over again within sixteen draws',
                     passed += words[2];
                 }, reference: { walks: false } }, 'ring', given);
             assert.deepEqual(found, [], `Direct3D ${version}:\n${found.join('\n')}`);
-            assert.ok(passed >= TURNS * (REPEATED - 17) && passed <= TURNS * REPEATED,
-                `Direct3D ${version}: ${passed} of ${TURNS * REPEATED} passed over`);
+            assert.ok(passed >= TURNS * REPEATED, `Direct3D ${version}: ${passed} passed over, of`
+                + ` ${TURNS * REPEATED} after it stopped`);
         }
     }
 });

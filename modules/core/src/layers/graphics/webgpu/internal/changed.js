@@ -222,78 +222,11 @@ export class Unsent extends Spans {
 export const unsentOf = (watch, base, length, all = false)=>
     new Unsent(watch.sets, base, length, all);
 
-/** The pages of a buffer `watch` was asked of already: none as it is made, its first 0.
- * @param {Watch} watch */
-export const pagesAsked = watch=>new Spans(watch.sets);
-
 /**
- * A buffer whose writes are watched: what `writtenSpans` and `sentFrom` look at.
+ * A buffer whose writes are watched: what `writtenSpans` looks at.
  *
  * @typedef {{ watch: Watch, dirty: Unsent }} Tracked
  */
-
-/**
- * The watch asked of the pages from `first` to `last` (exclusive) not in `asked`, which then are.
- *
- * @param {Tracked} tracked @param {number} first @param {number} last @param {Spans} asked
- */
-const askUnasked = ({ watch, dirty }, first, last, asked)=>{
-    for (let page = asked.find(first, last, false); page < last;
-        page = asked.find(page, last, false))
-    {
-        const end = asked.find(page, last, true);
-        dirty.wrote(watch.take((dirty.first + page) * 4096, (end - page) * 4096));
-        asked.add(page, end);
-    }
-};
-
-/** How many pages past a draw's first byte are looked at for what was sent: a program that
- * appends draws what comes next. */
-const AHEAD = 16;
-/** Past a buffer's beginning and its end: words, as a number past them is an object each time. */
-export const BEFORE_ALL = -0x80000000, AFTER_ALL = 0x7fffffff;
-/** What `sentFrom` found: of no more than one buffer, read before the next. */
-export const SENT = { low: 0, high: 0 };
-
-/**
- * The bytes from about `at` on of which none was written and not sent, into `SENT`: from `low` up
- * to `high`, the same where that byte waits; past the buffer's ends where they reach them, since a
- * draw that names more is cut there. With `at` below 0 it is the whole buffer or none of it.
- *
- * @param {Tracked} tracked @param {number} at @param {Spans} asked  as `writtenSpans` has it
- */
-export function sentFrom(tracked, at, asked){
-    const { dirty } = tracked;
-    const { offset, length, pages } = dirty;
-    SENT.low = SENT.high = 0;
-    if (at < 0 || dirty.size === 0)
-    {
-        // Nothing waits that is known of: the rest is asked about, once a run.
-        dirty.size === 0 && askUnasked(tracked, 0, pages, asked);
-        if (dirty.size === 0)
-        {
-            SENT.low = BEFORE_ALL;
-            SENT.high = AFTER_ALL;
-            return;
-        }
-        if (at < 0)
-        {
-            return;
-        }
-    }
-    if (at >= length)
-    {
-        return;
-    }
-    const here = offset + at >>> 12;
-    const past = Math.min(pages, here + AHEAD + 1);
-    askUnasked(tracked, here, past, asked);
-    // No further than was asked: what was written past that is not known.
-    const low = Math.max(dirty.clearFrom(at), (here << 12) - offset);
-    const high = dirty.find(at, (past << 12) - offset, true);
-    SENT.low = low <= 0 ? BEFORE_ALL : low;
-    SENT.high = high >= length ? AFTER_ALL : high;
-}
 
 /**
  * The parts of a buffer's `[from, to)` on pages its write watch says were written since they were
@@ -305,11 +238,10 @@ export function sentFrom(tracked, at, asked){
  * @param {number} from @param {number} reach  what a draw names of it, which may run past
  *     its end (MinIndex and NumVertices as the program gave them): cut there, since
  *     the buffer's last page is often the next data's too
- * @param {Spans | null} [asked]  the buffer's pages the watch was asked of already, whose
- *     answer still stands: only the others are asked, and marked here
+ * @param {boolean} [looked]  the watch was asked of all of it, and what it said still stands
  * @returns {number}  how many numbers it wrote into `WRITTEN_SPANS`, two a span
  */
-export function writtenSpans(tracked, from, reach, asked = null){
+export function writtenSpans(tracked, from, reach, looked = false){
     const { watch, dirty } = tracked;
     const { first, offset } = dirty;
     // Places in a buffer held whole (`| 0`): V8 takes what comes of a float for one, and boxes it
@@ -319,13 +251,9 @@ export function writtenSpans(tracked, from, reach, asked = null){
     {
         return 0;
     }
-    if (asked === null)
+    if (!looked)
     {
         dirty.wrote(watch.take(first * 4096 + offset + from, to - from));
-    }
-    else
-    {
-        askUnasked(tracked, offset + from >>> 12, (offset + to - 1 >>> 12) + 1, asked);
     }
     if (dirty.size === 0)
     {

@@ -130,8 +130,9 @@ export function recordedDirect3D(factory, services, transport){
         // what was sent.
         drawsFrom: (/** @type {any} */ buffer, /** @type {number} */ from, /** @type {number} */ to)=>
             recording?.drawsFrom(buffer, from, to),
-        sentFrom: (/** @type {any} */ buffer, /** @type {number} */ at)=>
-            recording?.sentFrom(buffer, at) ?? null,
+        storeOf: (/** @type {any} */ buffer)=>recording?.storeOf(buffer) ?? null,
+        drewOf: (/** @type {number} */ number, /** @type {number} */ from,
+            /** @type {number} */ to)=>recording?.drewOf(number, from, to),
         // What the played side's processor reads of guest memory to make a draw
         // (`reportProcessorReads`), sent with it.
         drawReads: (/** @type {number} */ address, /** @type {number} */ length)=>

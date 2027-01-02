@@ -97,7 +97,7 @@ import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import {
-    createIndexRanges, leavesFit, readsWrittenAlone,
+    createIndexRanges,
     tellKnown, reportDynamicReads, reportProcessorReads,
 } from '../d3d8/drawn.js';
 import { DeviceBuffer } from '../d3d8/device-buffer.js';
@@ -741,9 +741,10 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
  * @property {(device: any, guest: any, model: any, ...args: any[]) => number} [processRecorded]
  *     Optional synchronous vertex processor for a device recording for a worker.
- * @property {(buffer: any, at: number) => { low: number, high: number } | null} [sentFrom]
- *     the bytes of a dynamic buffer around one that `drawsFrom` or an unlock told of since they
- *     were written
+ * @property {(buffer: any) => import('../d3d8/drawn.js').Store | null} [storeOf]  the storage a
+ *     dynamic buffer is on, looked at whole for the run being made
+ * @property {(number: number, from: number, to: number) => void} [drewOf]  bytes of one that
+ *     draws of the run read, and were not sent
  * @property {(words: number) => import('../remote/ring-walk.js').WalkRoom} [walkRoom]
  * @property {(buffer: any, from: number, to: number) => boolean | void} [drawsFrom]
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
@@ -790,7 +791,7 @@ export function createDirect3D9(options = {}){
         dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, sentFrom, walkRoom, drawReads, updatesFrom, takesSources, leftStorage,
+        drawsFrom, storeOf, drewOf, walkRoom, drawReads, updatesFrom, takesSources, leftStorage,
         redirtied, rectangleBump,
         drawsNothing,
         processRecorded, extendedVertexFloats,
@@ -807,7 +808,7 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frames, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, sentFrom, walkRoom, drawReads, updatesFrom, takesSources, leftStorage,
+        drawsFrom, storeOf, drewOf, walkRoom, drawReads, updatesFrom, takesSources, leftStorage,
         redirtied, rectangleBump,
         drawsNothing,
         processRecorded, extendedVertexFloats,
@@ -6038,11 +6039,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 [`Set${stage}ShaderConstantI`, [ints.length / 4, 4, 'ints']],
                 [`Set${stage}ShaderConstantB`, [bools.length, 1, 'words']]])),
         refusedCommand, ['SetVertexShader', 'SetRenderTarget', 'SetDepthStencilSurface'],
-        { room: services.walkRoom, known(of, asks){
-            if (!checkMixed && !asks && readsWrittenAlone())
-            {
-                return leavesFit(renderStates);
-            }
+        { room: services.walkRoom, told: services.drewOf, storeOf: services.storeOf,
+         known(of){
             if (checkMixed || (streamBias(false) ?? DRAWS_NOTHING) < 0)
             {
                 return false;
@@ -6052,7 +6050,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const elements = vertexDeclaration.fvf === 0
                 ? vertexDeclaration.declaration?.elements : undefined;
             (elements && streamsRead.get(elements) || STREAM_ZERO).forEach(of.reads);
-            return tellKnown(asks ? services.sentFrom : undefined, read, indices, renderStates, of);
+            return tellKnown(services.storeOf, read, indices, renderStates, of);
         },
         moves: ()=>bindingMoves + streams.moves });
     }

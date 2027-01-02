@@ -193,7 +193,7 @@ export function commandRefusals(report){
  * @property {boolean} [stale]  it may change state the device's block mirrors
  * @property {'empty' | 'any'} [nullable]  its pointer may be null: with a count of zero
  *     alone, or whatever the count
- * @property {boolean} [draws] @property {boolean} [pends]
+ * @property {boolean} [draws] @property {boolean} [pends] @property {boolean} [moves]
  * @property {boolean} [arrays]  an OpenGL draw by the arrays (`commandCode`)
  * @property {{ count: number, type: number, indices: number, most: number }} [elements]
  *     and by indices, copied when no element buffer is bound (`commandCode`)
@@ -764,7 +764,12 @@ export function commandSet(slots, table){
             {
                 refused(/** @type {string} */ (names.get(entry)), /** @type {number} */ (hr) >>> 0);
             }
-            walk !== null && /** @type {any} */ (owed).played(entry.draws === true, run);
+            if (walk !== null)
+            {
+                const its = /** @type {any} */ (owed);
+                entry.moves === true && its.moved(own[args], run.objects[run.next - 1]);
+                its.played(entry.draws === true, run);
+            }
             at = (resume < 0 ? at + length : resume) | 0;
             resume = -1;
         }
@@ -993,7 +998,7 @@ export const BUFFER_SLOTS = /** @type {[string, number][]} */ ([['Buffer.Rename'
 
 /** @type {Readonly<Record<string, CommandEntry>>} */
 export const BUFFER_COMMANDS = {
-    'Buffer.Rename': { args: 2, self: true, objects: [0],
+    'Buffer.Rename': { args: 2, self: true, objects: [0], moves: true,
         make: (d, c)=>c.object()?.Rename(c.arg(1)) ?? D3DERR_INVALIDCALL },
 };
 

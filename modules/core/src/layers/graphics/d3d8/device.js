@@ -60,7 +60,7 @@ import { vertexCountOf } from './primitives.js';
 import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, samePlane,
     writeLight, writeMaterial } from './state-values.js';
 import {
-    createIndexRanges, leavesFit, readsWrittenAlone,
+    createIndexRanges,
     tellKnown, reportDynamicReads, reportProcessorReads,
 } from './drawn.js';
 import { DeviceBuffer } from './device-buffer.js';
@@ -373,9 +373,10 @@ function isTransformType(type){
  *     waits.
  * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
- * @property {(buffer: any, at: number) => { low: number, high: number } | null} [sentFrom]
- *     the bytes of a dynamic buffer around one that `drawsFrom` or an unlock told of since they
- *     were written
+ * @property {(buffer: any) => import('./drawn.js').Store | null} [storeOf]  the storage a
+ *     dynamic buffer is on, looked at whole for the run being made
+ * @property {(number: number, from: number, to: number) => void} [drewOf]  bytes of one that
+ *     draws of the run read, and were not sent
  * @property {(words: number) => import('../remote/ring-walk.js').WalkRoom} [walkRoom]
  * @property {(buffer: any, from: number, to: number) => boolean | void} [drawsFrom]
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
@@ -504,7 +505,7 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, keepsFloat32,
         skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
-        sentFrom, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
+        storeOf, drewOf, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
         readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
@@ -519,7 +520,7 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, keepsFloat32,
         skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frames, drawsFrom,
-        sentFrom, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
+        storeOf, drewOf, walkRoom, drawReads, occlusionCounted, leftStorage, redirtied,
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn, handed,
         readHanded, takers,
         verifyDynamic, keepConstantBlocks, keepSampled, keepStates, texelCache,
@@ -4021,21 +4022,18 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         owed = createOwedStates(D3D8_COMMANDS, ringDevice, {
             SetVertexShaderConstant: [vertexConstants.floats.length / 4, 4],
             SetPixelShaderConstant: [pixelConstants.floats.length / 4, 4],
-        }, refusedCommand, [], { room: services.walkRoom, known(of, asks){
+        }, refusedCommand, [], { room: services.walkRoom, told: services.drewOf, storeOf: services.storeOf,
+         known(of){
             if (!stream(0).buffer)
             {
                 return false;
-            }
-            if (!asks && readsWrittenAlone())
-            {
-                return leavesFit(renderStates);
             }
             of.afresh();
             for (let k = 0; k < streamRecords.length; k++)
             {
                 streamRecords[k].buffer && of.reads(streamRecords[k].index);
             }
-            return tellKnown(asks ? services.sentFrom : undefined, streamRecords, indices,
+            return tellKnown(services.storeOf, streamRecords, indices,
                 renderStates, of);
         },
         moves: ()=>bindingMoves });
