@@ -99,12 +99,19 @@ export function createKnownCode(state){
     /** What was asked for and the program did not come to yet, by `weightOf`, when it was weighed,
      * and the first row past what is held for it: `knownHeld` of them, the nearest. */
     let waiting = 0, weighedAt = -Infinity, heldTo = 0;
+    /** What of the process's `knownHeld` the other executors leave this one: a battle is fought on
+     * one of them, and the others have little to wait for. */
+    let most = settings.knownHeld;
+    const share = ()=>{
+        const others = rt.codeShared?.hasAhead(Math.ceil(waiting / 1024)) ?? 0;
+        most = settings.knownHeld - others * 1024;
+    };
     /** By `PASSED_OF` rows, whether the program came to half of them and more. */
     let passed = new Uint8Array(0);
     let changed = false;
     /** Told that there is more to keep. */
     let came = ()=>{};
-    const figures = { listed: 0, asked: 0, came: 0, alike: 0, otherBytes: 0 };
+    const figures = { listed: 0, noRoom: 0, asked: 0, came: 0, alike: 0, otherBytes: 0 };
 
     /** A row as it is made or looked at: each region that comes to stand makes one, and lists of
      * its starts and spans for that were a tenth of what an executor left to the collector. */
@@ -214,14 +221,14 @@ export function createKnownCode(state){
     const holdNearest = ()=>{
         notePassed();
         waiting = 0;
-        heldTo = looks.length;
+        heldTo = 0;
+        // cold: once a second, as a relink begins and as what ran cold is let go of
         for (let k = 0; k < looks.length; k++)
         {
-            // cold: once a second, as a relink begins and as what ran cold is let go of
-            const waits = looks[k] === ASKED && !isPassed(k) && !cameTo(k);
-            waiting += waits ? weightOf(k) : 0;
-            heldTo = waiting > settings.knownHeld ? Math.min(heldTo, k) : heldTo;
+            waiting += looks[k] === ASKED && !isPassed(k) && !cameTo(k) ? weightOf(k) : 0;
+            heldTo = waiting <= most ? k + 1 : heldTo;
         }
+        share();
     };
     const over = ()=>{
         last.release();
@@ -336,7 +343,7 @@ export function createKnownCode(state){
                 weighedAt = now;
                 holdNearest();
             }
-            if (waiting >= settings.knownHeld)
+            if (waiting >= most)
             {
                 return;
             }
@@ -401,6 +408,11 @@ export function createKnownCode(state){
             {
                 figures.came++;
                 figures[last.get(last.starts[k] + SUM) === row[SUM] ? 'alike' : 'otherBytes']++;
+                if (looks[k] < ASKED && waiting >= most)
+                {
+                    figures.noRoom++;
+                    rt.codeShared?.noRoom(1);
+                }
                 looks[k] = looks[k] === ASKED ? ASKED : DONE;
             }
             met.add(row, size);
@@ -446,10 +458,18 @@ export function createKnownCode(state){
                 low = Math.min(low, k);
             }
         },
+        /** Room for so much machine code waiting for the program, as it was last weighed. */
+        get room(){
+            return most;
+        },
+        /** How often the process's program came to code of the list there was no room for. */
+        noRoom: ()=>rt.codeShared?.noRoom(0) ?? figures.noRoom,
         figures: ()=>({ ...figures, met: met.starts.length, waiting }),
         /** The runtime ends. */
         release(){
             over();
+            waiting = 0;
+            share();
             met.release();
             metKeys.clear();
         },

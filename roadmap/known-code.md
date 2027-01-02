@@ -17,11 +17,12 @@ came to them and up to 500 past the last the program reached; one whose bytes do
 once a second, twenty times, and then passed over. What is formed is formed of the bytes there are, so a list of other
 code costs a look and changes nothing.
 
-What was asked for so is held until the program comes to it, up to 48 MB of machine code an executor (`knownHeld`), as
-reckoned: 20 bytes of wasm a byte of the program's code, and 4.5 of machine code a byte of wasm. With as much waiting no
+What was asked for so is held until the program comes to it, up to 96 MB of machine code a process (`knownHeld`), for
+whichever of its executors has use for it, as reckoned: 20 bytes of wasm a byte of the program's code, and 4.5 of machine code a byte of wasm. With as much waiting no
 more is asked for until the program comes to some of it; and by whole modules what is past it goes, and is asked for
 again as the program comes near. Else code nothing entered is let go of as a relink begins, and a module not run in for
-`coldMs`. In the second run of Call of Duty 4 (the stand, 317938f46f) a film of 40 s had the
+`coldMs`. A slow frame of the report (`slowFrames`) says to how many regions of the list the program came that
+there had been no room for. In the second run of Call of Duty 4 (the stand, 317938f46f) a film of 40 s had the
 process's executor let go of 631 regions of the battle after it; 426 were made again, and in the 5 s of the battle's
 beginning it interpreted 14.5 M instructions, half of all it did in the run. With this, one run: 0.9 M, and the battle's
 longest frame 696 ms for 919.

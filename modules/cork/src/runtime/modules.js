@@ -721,7 +721,7 @@ export function createModules(state){
                 continue;
             }
             const machine = held.bytes * MACHINE_OF;
-            if (isAwaited(held) && kept + machine <= settings.knownHeld)
+            if (isAwaited(held) && kept + machine <= rt.knownCode.room)
             {
                 kept += machine;
                 continue;

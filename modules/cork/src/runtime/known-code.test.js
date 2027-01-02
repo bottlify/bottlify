@@ -99,6 +99,9 @@ for (const [knownHeld, all] of /** @type {const} */ ([[48 << 20, true], [100_000
             const before = left();
             assert.ok(all ? before === battle.length : before > 10 && before < battle.length / 2,
                 `${before} of ${battle.length}`);
+            // The farthest: on the list, and not asked for.
+            await comeTo(COUNT - 1);
+            assert.equal(known.noRoom(), all ? 0 : 1);
             // It goes on, and the list with it: the most of it is there before it is come to.
             let ready = 0;
             for (const i of battle)
