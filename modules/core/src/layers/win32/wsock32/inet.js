@@ -13,6 +13,8 @@
 
 import { byteAt } from '../kernel32/byte-input.js';
 
+import { numberOf, parseHost } from './sockaddr.js';
+
 /** @typedef {import('../kernel32/byte-input.js').ByteInput} AddressBytes */
 
 /** @param {AddressBytes} bytes @param {number} [at] */
@@ -37,7 +39,8 @@ export function parseIpv4Text(text){
         return null;
     }
     const bytes = parts.slice(1).map(Number);
-    return bytes.every(byte=>byte <= 255) ? Uint8Array.from(bytes) : null;
+    return bytes.every((byte, at)=>byte <= 255 && String(byte) === parts[at + 1])
+        ? Uint8Array.from(bytes) : null;
 }
 
 /**
@@ -111,7 +114,7 @@ export function parseIpv6Text(text){
 /**
  * An IPv6 address in RFC 5952's form: lower-case hex without leading zeros,
  * the longest run of two or more zero groups (the first of equal ones) as
- * `::`, and an IPv4-mapped address's last 32 bits dotted.
+ * `::`, and the last 32 bits dotted where they are an IPv4 address: mapped, compatible or ISATAP's.
  *
  * @param {AddressBytes} bytes
  */
@@ -133,9 +136,15 @@ export function formatIpv6Text(bytes){
             bestLength = run;
         }
     }
+    const dotted = best === 0 && bestLength === 6 && groupAt(bytes, 6) !== 0
+        || groupAt(bytes, 5) === 0x5efe && (groupAt(bytes, 4) & ~0x200) === 0;
     let text = '';
     for (let at = 0; at < 8;)
     {
+        if (at === 6 && dotted)
+        {
+            return `${text}${text.endsWith(':') ? '' : ':'}${formatIpv4Text(bytes, 12)}`;
+        }
         if (at === best)
         {
             text += '::';
@@ -149,4 +158,39 @@ export function formatIpv6Text(bytes){
         text += groupAt(bytes, at++).toString(16);
     }
     return text;
+}
+
+/** @param {string | undefined} text @returns {number} a port, NaN for what is none */
+const portOf = text=>{
+    const port = text === undefined ? 0 : numberOf(text);
+    return text !== undefined && port === 0 || port > 0xffff ? NaN : port;
+};
+
+/**
+ * An IPv4 address with its port, as WSAStringToAddress reads it: one to four numbers, the last of
+ * them every byte the others left, and no character beside them.
+ *
+ * @param {string} text
+ * @returns {{ host: number, port: number } | null}  The address in host order.
+ */
+export function parseIpv4Endpoint(text){
+    const [address, service, ...rest] = text.split(':');
+    const host = parseHost(address);
+    const port = portOf(service);
+    return rest.length > 0 || host === null || Number.isNaN(port) ? null : { host, port };
+}
+
+/**
+ * An IPv6 address with its scope and its port, which needs the address in brackets.
+ *
+ * @param {string} text
+ * @returns {{ bytes: Uint8Array, scope: number, port: number } | null}
+ */
+export function parseIpv6Endpoint(text){
+    const found = /^\[([^\]%]+)(?:%(\d+))?\](?::(.*))?$/.exec(text)
+        ?? /^([^[\]%]+)(?:%(\d+))?$/.exec(text);
+    const bytes = found && parseIpv6Text(found[1]);
+    const port = portOf(found?.[3]);
+    return !bytes || Number.isNaN(port) ? null
+        : { bytes, scope: Number(found?.[2] ?? 0) >>> 0, port };
 }

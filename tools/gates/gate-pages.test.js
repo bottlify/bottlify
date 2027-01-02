@@ -33,8 +33,8 @@ for (const entry of LOADED)
 
 /** Loaded by a page alone: what they import lies where the page is served it. */
 const PAGES = ['drawing-device.mjs', 'gl-core-draw.mjs', 'gl-depth-draw.mjs',
-    'gl-language-draw.mjs', 'gl-stages-draw.mjs', 'gl-texel-draw.mjs', 'kept-textures-draw.mjs',
-    'd3dx-copy-draw.mjs', 'arb-frames-page.mjs'];
+    'gl-language-draw.mjs', 'gl-stages-draw.mjs', 'gl-texel-draw.mjs', 'gl-values-draw.mjs',
+    'kept-textures-draw.mjs', 'd3dx-copy-draw.mjs', 'arb-frames-page.mjs'];
 
 test('every gate loads, whatever it imports there under the name it asks for', async()=>{
     const gates = readdirSync(new URL('.', import.meta.url))

@@ -102,6 +102,11 @@ whole programs, both ways. *In node*, a turn handed to and fro 400 times: the pr
 is brought up, never past the machine's, where the process finds everybody idle; one asleep by itself waits as
 long as the machine's clock says, so such a start is not made up for: 0.6 s once in that program.
 
+**Left as it is.** A signal posted wakes a thread of a higher priority after the caller went on. Of two bound to
+one processor of two, the woken had run by the setter's next instruction in 0 of 24 runs (32 and 64 bits, node,
+2027-01-02), where on Windows it has. A call that looks at who waits, and asks the process where that one ranks
+above, would cure it at some tens of microseconds each such call; not taken, as no program was seen to need it.
+
 ## Order
 
 1. `PeekMessage`: done, in the guest's own code.

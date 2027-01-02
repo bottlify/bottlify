@@ -583,7 +583,7 @@ export function createCpuModule(){
              *          awaitedAnswers: ReturnType<typeof awaitedAnswers> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          afterTrap: (() => void) | null,
-             *          awaited: (() => boolean) | null,
+             *          awaited: (() => boolean) | null, noRoom: number,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
              *          remoteAnswered: Map<number, number>,
              *          remoteAsked: Map<number, number>, remoteWhole: Map<number, number | null>,
@@ -656,6 +656,8 @@ export function createCpuModule(){
                 afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
                 awaited: null,
+                // How often the program came to code of its last run there was no room for.
+                noRoom: 0,
                 // The other executors' translator figures, as each last answered.
                 remoteFigures: new Map(),
                 // And when that was.
@@ -751,6 +753,13 @@ export function createCpuModule(){
                 frameCounters.set(0, 5, state.host.trapCrossings());
                 frameCounters.set(0, 6, state.host.hostWrittenBytes());
                 feedTranslator();
+                if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+                {
+                    const noRoom = state.cork?.knownCode?.noRoom?.() ?? 0;
+                    noRoom > state.noRoom && log.note('code of the last run without room',
+                        noRoom - state.noRoom);
+                    state.noRoom = noRoom;
+                }
                 if (state.cork)
                 {
                     const cork = state.cork.counters();
@@ -2340,6 +2349,15 @@ export function createCpuModule(){
 
                 /** The work the last slice did past the instructions it retired. */
                 sliceWork: ()=>state.host?.sliceWork() ?? 0,
+                /**
+                 * Whether the thread on the processor goes round and waits for another's write
+                 * (`internal/still-loop.js`), `most` instructions of it run to tell.
+                 *
+                 * @param {number} most
+                 */
+                standsStill: most=>state.host?.standsStill?.(most) ?? false,
+                /** Instructions the last `standsStill` ran. */
+                stillRan: ()=>state.host?.stillRan?.() ?? 0,
 
                 /**
                  * Runs at most `maxInstructions` and reports how many were retired.
