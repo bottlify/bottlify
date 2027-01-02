@@ -19,6 +19,7 @@ import { createFakeDevice } from '../src/layers/graphics/webgpu/internal/fake-de
 import { KEPT_FRAMES, playedKeep } from '../src/layers/graphics/opengl/kept-ranges.js';
 import { GL_COMMANDS } from '../src/layers/graphics/opengl/commands.js';
 import { copiedDraws, copiedImages } from '../src/layers/graphics/opengl/copied-elements.fixture.js';
+import { utf8 } from '../src/system/text.js';
 
 import { INDEXED_BUFFER_TARGETS } from '../src/layers/graphics/opengl/context-uniform-buffers.js';
 import { packImage } from '../src/layers/graphics/opengl/context-pixels.js';
@@ -72,7 +73,7 @@ function linkArb({ state, wasm, memory }, slots, vertex, fragment){
 }
 const linkedText = (memory, slots, size)=>{
     const text = new Uint32Array(memory.buffer, slots, SLOT_WORDS)[COUNT_AT + 2];
-    return new TextDecoder().decode(new Uint8Array(memory.buffer, text, size).slice());
+    return utf8.decode(new Uint8Array(memory.buffer, text, size).slice());
 };
 
 /** The module alone. @param {boolean} [heap]  whether it may take memory, as a text is made in */
@@ -306,7 +307,7 @@ function sink(guest, live = false, inThread = false, scratch = {}, width = 640, 
         emit(op, address, length, mode){
             if (op === 96)
             {
-                said.push(new TextDecoder().decode(new Uint8Array(memory.buffer, address,
+                said.push(utf8.decode(new Uint8Array(memory.buffer, address,
                     length).slice()));
                 return 0;
             }
@@ -8959,7 +8960,7 @@ test('JS, direct and worker GL answer context version, extension names and reset
         };
         const string = (name, ...args)=>{
             const addr = call(name, ...args);
-            return [addr ? new TextDecoder().decode(bytes.subarray(addr, bytes.indexOf(0, addr)))
+            return [addr ? utf8.decode(bytes.subarray(addr, bytes.indexOf(0, addr)))
                 : null, call('glGetError')];
         };
         const count = integer(GL.NUM_EXTENSIONS);
@@ -9095,7 +9096,7 @@ test('JS, direct and worker GL filter compatibility extensions for debug core pr
         for (let i = 0; i < count; i++)
         {
             const addr = call('glGetStringi', GL.EXTENSIONS, i);
-            names.push(new TextDecoder().decode(bytes.subarray(addr, bytes.indexOf(0, addr))));
+            names.push(utf8.decode(bytes.subarray(addr, bytes.indexOf(0, addr))));
         }
         assert.ok(count && !names.includes('GL_ARB_compatibility'));
         return [integer(GL.CONTEXT_PROFILE_MASK), integer(GL.CONTEXT_FLAGS),
@@ -18408,7 +18409,7 @@ test('active subroutine names use function indices and uniform order on direct a
                 return null;
             }
             assert.equal(bytes[out+4+n], size > 0 ? 0 : 0xcc);
-            return new TextDecoder().decode(bytes.subarray(out+4, out+4+n));
+            return utf8.decode(bytes.subarray(out+4, out+4+n));
         };
         for (const method of [fn, uniform])
         {
