@@ -31,7 +31,7 @@ const PALETTE_BYTES = 1024;
 /** @typedef {import('../common/image-work.js').Work} Work */
 /** @typedef {import('./surface-access.js').GuestMethod} GuestMethod */
 /** @typedef {import('./texture-work.js').Place} Place */
-/** @typedef {import('./texture.js').Found} Found */
+/** @typedef {import('./image-source.js').Found} Found */
 /** @typedef {{ left: number, top: number, right: number, bottom: number, front: number,
  *     back: number }} Region */
 /** @typedef {{ width: number, height: number, depth: number }} Size */
@@ -41,11 +41,10 @@ const PALETTE_BYTES = 1024;
  * @typedef {{ format: number, region: Region, whole: Size | null, drawn?: boolean }} Area
  *     `whole`: null where only the program knows how far its memory goes.
  */
-/** @typedef {{ filter: number, colorKey: number, palette: Uint8Array | null }} How */
-/**
- * Where the texels come from.
- *
- * @typedef {Object} Origin
+/** `palette`: the file's own, or null; `paletteAt`: the program's, or 0.
+ * @typedef {{ filter: number, colorKey: number, palette?: Uint8Array | null,
+ *     paletteAt?: number }} How */
+/** @typedef {Object} Origin  Where the texels come from.
  * @property {(method: GuestMethod, scratch: number) => Promise<number | Area>} area
  * @property {(method: GuestMethod, scratch: number, region: Region,
  *     take: (place: Place) => void, drawn: boolean) => Promise<number>} read
@@ -124,7 +123,7 @@ function moveRows(outer, around, inner, within, inwards){
 }
 
 /**
- * @param {import('./texture.js').TextureHost} host
+ * @param {import('./image-source.js').TextureHost} host
  * @param {ReturnType<typeof import('./image-source.js').createImageSources>} images
  */
 export function createLevelLoaders(host, { firstLevelOf, sources }){
@@ -145,8 +144,6 @@ export function createLevelLoaders(host, { firstLevelOf, sources }){
     /** @param {number} locked @param {boolean} volume @returns {Place} */
     const placeAt = (locked, volume)=>(volume ? lockedBox(locked)
         : { ...lockedRect(locked), slicePitch: 0 });
-    /** A palette's entries, or null for none. @param {number} at */
-    const paletteAt = at=>(at === 0 ? null : guest.snapshot(at, PALETTE_BYTES));
 
     /**
      * What of a surface or a volume is meant: its rectangle or box, or all of it.
@@ -236,8 +233,10 @@ export function createLevelLoaders(host, { firstLevelOf, sources }){
             {
                 return typeof from === 'number' ? from : /** @type {number} */ (to);
             }
-            const how = { ...asked,
-                colorKey: keyFor(asked.colorKey, from.format, guest.pointerSize) };
+            const { paletteAt: entries = 0 } = asked;
+            const how = { ...asked, palette: asked.palette ?? (entries === 0 ? null
+                : guest.snapshot(entries, PALETTE_BYTES, work.allocate(PALETTE_BYTES))),
+            colorKey: keyFor(asked.colorKey, from.format, guest.pointerSize) };
             if (from.format === FMT.UNKNOWN)
             {
                 return E_FAIL;
@@ -417,7 +416,7 @@ export function createLevelLoaders(host, { firstLevelOf, sources }){
         const known = loadFilter(filter);
         return known === null || given.some(pointer=>pointer === 0) || !host.callGuest
             || !host.heap ? null : { filter: known, colorKey: colorKey >>> 0,
-                palette: paletteAt(palette) };
+                paletteAt: palette };
     };
 
     /** @param {Kind} kind @param {string} api

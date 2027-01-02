@@ -45,59 +45,16 @@ const E_OUTOFMEMORY = 0x8007000e;
 
 /** @typedef {import('./surface-access.js').GuestMethod} GuestMethod */
 
-
 const D3DPOOL_DEFAULT = 0;
 const D3DPOOL_MANAGED = 1;
 const D3DPOOL_SYSTEMMEM = 2;
 const D3DUSAGE_DYNAMIC = 0x200;
 
-/**
- * @typedef {Object} TextureHost
- * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
- * @property {(api: string, detail: string) => void} [divergence]
- * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
- * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
- *     [callGuest]
- * @property {() => any} [currentThread]
- * @property {(path: string, use: (bytes: Uint8Array) => Promise<number>) =>
- *     Promise<number | typeof import('../kernel32/vfs.js').NO_ROOM | null>} [withHeldFile]
- *     `use` on a file read into the program's heap for the FromFile loaders, held
- *     until `use` is done (`vfs.js` withHeldFile); null when there is no such file.
- * @property {import('../common/image-work.js').ResourceReader} [resource]
- *     A module's resource, for the FromResource loaders.
- * @property {import('../../cache/module.js').CacheSpace} images
- *     Where the loaders keep the images they decoded: the run's cache, for every
- *     process of it (`image-cache.js`).
- */
-
-
-/**
- * Where a loader's image is: `use` handed its bytes, or null for none, for
- * as long as what `use` answers takes - a file read into the program's heap
- * is let go of after.
- *
- * @typedef {import('../common/image-work.js').Work} Work
- * @typedef {Uint8Array | import('../common/image-work.js').ResourceRange} FileBytes
- * @typedef {FileBytes | { dib: FileBytes } | null} Source
- * @typedef {(use: (bytes: Source) => Promise<number>) => Promise<number>} Found
- */
-
-/**
- * What a loader is asked to make, as the Ex forms' arguments say it.
- *
- * @typedef {Object} TextureAsk
- * @property {number} width
- * @property {number} height
- * @property {number} [depth]
- * @property {number} mips
- * @property {number} usage
- * @property {number} format
- * @property {number} pool
- * @property {number} filter @property {number} mipFilter
- * @property {number} colorKey
- * @property {number} info  Where D3DXIMAGE_INFO goes, or 0.
- * @property {number} out
- */
+/** @typedef {import('./image-source.js').TextureHost} TextureHost */
+/** @typedef {import('./image-source.js').Work} Work */
+/** @typedef {import('./image-source.js').Source} Source */
+/** @typedef {import('./image-source.js').Found} Found */
+/** @typedef {import('./image-levels.js').TextureAsk} TextureAsk */
 
 /**
  * The Ex forms' arguments after the image's source, from Width (a cube's

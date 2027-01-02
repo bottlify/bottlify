@@ -945,7 +945,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/d3dx10/texels.js": {
-   "block into block (.set)": 2
+   "block into block (.set)": 1
   },
   "src/layers/win32/d3dx9/compile-cache.js": {
    "block copied (.slice)": 3,
@@ -987,11 +987,21 @@
   "src/layers/win32/d3dx9/image-cache.js": {
    "block into block (.set)": 2
   },
+  "src/layers/win32/d3dx9/image-source.js": {
+   "block copied (.slice)": 1
+  },
   "src/layers/win32/d3dx9/images.js": {
+   "block into block (.set)": 1
+  },
+  "src/layers/win32/d3dx9/levels.js": {
    "block into block (.set)": 1
   },
   "src/layers/win32/d3dx9/line.js": {
    "host -> guest (writeMemory)": 2
+  },
+  "src/layers/win32/d3dx9/load-level.js": {
+   "block into block (.set)": 2,
+   "guest -> unverified destination": 1
   },
   "src/layers/win32/d3dx9/mesh-object.js": {
    "guest -> unverified destination": 1,
@@ -1015,12 +1025,11 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/d3dx9/texture-work.js": {
+   "block into block (.set)": 1,
    "guest -> unverified destination": 2,
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/d3dx9/texture.js": {
-   "block into block (.set)": 1,
-   "guest -> host, string": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/dbghelp/functions.js": {

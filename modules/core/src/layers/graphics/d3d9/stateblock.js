@@ -292,7 +292,11 @@ export function fillRecord(record, type, view){
             record.textures.set(stage, null);
         }
         // Set or not: one nobody set is the identity it was once the block is applied.
-        for (const key of [...NAMED_TRANSFORMS, ...view.transforms.keys()])
+        for (let i = 0; i < NAMED_TRANSFORMS.length; i++)
+        {
+            record.transforms.set(NAMED_TRANSFORMS[i], new Float32Array(16));
+        }
+        for (const key of view.transforms.keys())
         {
             record.transforms.set(key, new Float32Array(16));
         }

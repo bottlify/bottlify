@@ -19,8 +19,16 @@ import { loadFilter, mipFilterOf } from './resample.js';
 /** @typedef {import('../common/image-work.js').Work} Work */
 /** @typedef {import('./images.js').Image} Image */
 /** @typedef {import('./formats.js').Level & { depth: number }} Level */
-/** @typedef {import('./texture.js').TextureAsk} TextureAsk */
 /** @typedef {{ width: number, height: number, depth: number }} Size */
+
+/**
+ * What a loader is asked to make, as the Ex forms' arguments say it; `info`: where D3DXIMAGE_INFO
+ * goes, or 0.
+ *
+ * @typedef {{ width: number, height: number, depth?: number, mips: number, usage: number,
+ *     format: number, pool: number, filter: number, mipFilter: number, colorKey: number,
+ *     info: number, out: number }} TextureAsk
+ */
 
 export const D3DX_DEFAULT = 0xffffffff;
 const D3DX_DEFAULT_NONPOW2 = 0xfffffffe;

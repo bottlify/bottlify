@@ -269,7 +269,11 @@ export function fillBlock(type, view, uncaptured = new Set()){
         {
             block.textures.set(stage, null);
         }
-        for (const transform of [...NAMED_TRANSFORMS, ...view.transforms.keys()])
+        for (let i = 0; i < NAMED_TRANSFORMS.length; i++)
+        {
+            block.transforms.set(NAMED_TRANSFORMS[i], new Float32Array(16));
+        }
+        for (const transform of view.transforms.keys())
         {
             block.transforms.set(transform, new Float32Array(16));
         }

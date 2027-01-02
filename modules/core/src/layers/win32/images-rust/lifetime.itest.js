@@ -139,9 +139,8 @@ function reference(pointerSize){
         /** @type {import('../ole32/objects.js').ComObject} */
         const object = entry.object;
         const record = object.interfaceFor(entry.id);
-        const method = record?.methods.find(m=>m.name === name);
-        assert.ok(method?.invoke, name);
-        return (await method.invoke(object, args)) | 0;
+        assert.ok(record, name);
+        return (await rig.invoke(record, name, object, args)) | 0;
     };
     // cold: reference COM tables are confined to this fixture.
     return { rig, guest, make, call, convert: api.convertBitmapSource,

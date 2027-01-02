@@ -532,7 +532,7 @@
  "modules/core/src/layers/win32/d3dx9/shapes.js": 1,
  "modules/core/src/layers/win32/d3dx9/sprite.js": 1,
  "modules/core/src/layers/win32/d3dx9/texture-tools.js": 1,
- "modules/core/src/layers/win32/d3dx9/texture.js": 5,
+ "modules/core/src/layers/win32/d3dx9/texture.js": 2,
  "modules/core/src/layers/win32/dbghelp/functions.js": 2,
  "modules/core/src/layers/win32/dbghelp/image-certificates.js": 1,
  "modules/core/src/layers/win32/devenum/devenum.js": 5,

@@ -22,10 +22,30 @@ import {
 import { ImageError } from './image-error.js';
 import { readBmp, readImage } from './images.js';
 
-/** @typedef {import('./texture.js').TextureHost} TextureHost */
-/** @typedef {import('./texture.js').Source} Source */
-/** @typedef {import('../common/image-work.js').Work} Work */
 /** @typedef {import('../common/text.js').Text} Text  The A and W forms' width. */
+
+/**
+ * `withHeldFile`: `use` on a file read into the program's heap, held until `use` is done; null
+ * when there is no such file. `images`: where decoded images are kept, for every process.
+ *
+ * @typedef {import('./device.js').DeviceHost & { currentThread?: () => any,
+ *     divergence?: (api: string, detail: string) => void, resource?: ResourceReader,
+ *     withHeldFile?: (path: string, use: (bytes: Uint8Array) => Promise<number>) =>
+ *         Promise<number | typeof NO_ROOM | null>,
+ *     images: import('../../cache/module.js').CacheSpace }} TextureHost
+ */
+/** @typedef {import('../common/image-work.js').ResourceReader} ResourceReader */
+
+/**
+ * Where a loader's image is: `use` handed its bytes, or null for none, for
+ * as long as what `use` answers takes - a file read into the program's heap
+ * is let go of after.
+ *
+ * @typedef {import('../common/image-work.js').Work} Work
+ * @typedef {Uint8Array | import('../common/image-work.js').ResourceRange} FileBytes
+ * @typedef {FileBytes | { dib: FileBytes } | null} Source
+ * @typedef {(use: (bytes: Source) => Promise<number>) => Promise<number>} Found
+ */
 
 const D3D_OK = 0;
 const D3DXERR_INVALIDDATA = 0x88760b59;
