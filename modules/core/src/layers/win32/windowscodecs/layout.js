@@ -194,6 +194,18 @@ export const INTERFACES = {
             'HRESULT Commit(void)',
             'HRESULT GetMetadataQueryWriter(IWICMetadataQueryWriter **ppIMetadataQueryWriter)',
         ]) },
+    IPropertyBag2: {
+        iid: '{22F55882-280B-11D0-A8A9-00A0C90C2004}', base: 'IUnknown',
+        methods: slotsOf([
+            'HRESULT Read(ULONG cProperties, PROPBAG2 *pPropBag, IErrorLog *pErrLog, '
+                + 'VARIANT *pvarValue, HRESULT *phrError)',
+            'HRESULT Write(ULONG cProperties, PROPBAG2 *pPropBag, VARIANT *pvarValue)',
+            'HRESULT CountProperties(ULONG *pcProperties)',
+            'HRESULT GetPropertyInfo(ULONG iProperty, ULONG cProperties, PROPBAG2 *pPropBag, '
+                + 'ULONG *pcProperties)',
+            'HRESULT LoadObject(LPCOLESTR pstrName, DWORD dwHint, IUnknown *pUnkObject, '
+                + 'IErrorLog *pErrLog)',
+        ]) },
     IWICBitmapEncoderInfo: {
         iid: '{94C9B4EE-A09F-4F92-8A1E-4A9BCE7E76FB}', base: 'IWICBitmapCodecInfo',
         methods: slotsOf([

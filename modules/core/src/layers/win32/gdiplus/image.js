@@ -25,10 +25,11 @@ import { overlappingRows } from '../windowscodecs/sources.js';
 import { predefinedPalette } from '../windowscodecs/palettes.js';
 import { Status, fn } from './kit.js';
 import {
-    IMAGE_FORMAT, bmpEncoding, codecInfoBytes, decoders, encodedFile, encoders, pngEncoding,
+    IMAGE_FORMAT, codecInfoBytes, decoders, encoders,
     writeCodecInfos,
     formatOfContainer, gifTiming,
 } from './codecs.js';
+import { bmpEncoding, encodedFile, pngEncoding } from '../windowscodecs/encode.js';
 import { writePacked } from '../common/packed.js';
 import { MADE_BYTES, guestFields } from '../../../system/port.js';
 import { roomDenied } from '../../../system/byte-range.js';
@@ -244,7 +245,7 @@ const defaultPalette = format=>{
  * @property {(name: string, args: number[]) => number} [gdi32]
  * @property {(name: string, args: number[]) => number} [user32]
  * @property {{ read: <T>(stream: number, use: (bytes: Uint8Array) => T) => Promise<T | null>,
- *     write: (stream: number, file: import('./codecs.js').Encoding) => Promise<number> }} [streams]
+ *     write: (stream: number, file: import('../windowscodecs/encode.js').Encoding) => Promise<number> }} [streams]
  */
 
 /**
@@ -1056,7 +1057,7 @@ export function createImageFunctions(kit, host){
      * The image as a file of an encoder's container.
      *
      * @param {Bitmap} image @param {string} clsid
-     * @returns {import('./codecs.js').Encoding | null}
+     * @returns {import('../windowscodecs/encode.js').Encoding | null}
      */
     const encode = (image, clsid)=>{
         const codec = encoders().find(c=>c.clsid === clsid);

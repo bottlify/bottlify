@@ -114,6 +114,7 @@
 "{1DD9E8DA-1C77-4D40-B0CF-98FEFDFF9512}": {"name":"IDirect3D8","methods":["RegisterSoftwareDevice:p GetAdapterIdentifier:wwp GetAdapterModeCount:w EnumAdapterModes:wwp GetAdapterDisplayMode:wp CheckDeviceType:wwwww CheckDeviceFormat:wwwwww CheckDeviceMultiSampleType:wwwww CheckDepthStencilMatch:wwwww GetDeviceCaps:wwp GetAdapterMonitor:w CreateDevice:wwnwpp"]},
 "{1EDD9491-9853-4299-898F-6432983B6F3A}": {"name":"IDWriteGdiInterop","methods":["CreateFontFromLOGFONT:pp ConvertFontToLOGFONT:ppp ConvertFontFaceToLOGFONT:pp CreateFontFaceFromHdc:np CreateBitmapRenderTarget:nwwp"]},
 "{22F03340-547D-101B-8E65-08002B2BD119}": {"name":"ICreateErrorInfo","methods":["SetGUID:p SetSource:p SetDescription:p SetHelpFile:p SetHelpContext:w"]},
+"{22F55882-280B-11D0-A8A9-00A0C90C2004}": {"name":"IPropertyBag2","methods":["Read:wpppp Write:wpp CountProperties:p GetPropertyInfo:wwpp LoadObject:pwpp"]},
 "{23BC3F0A-698B-4357-886B-F24D50671334}": {"name":"IWICComponentInfo","methods":["GetComponentType:p GetCLSID:p GetSigningStatus:p GetAuthor:wpp GetVendorGUID:p GetVersion:wpp GetSpecVersion:wpp GetFriendlyName:wpp"]},
 "{2411E7E1-12AC-4CCF-BD14-9798E8534DC0}": {"name":"IDXGIAdapter","methods":["SetPrivateData:pwp SetPrivateDataInterface:pp GetPrivateData:ppp GetParent:pp EnumOutputs:wp GetDesc:p CheckInterfaceSupport:pp"]},
 "{24F416E6-1F67-4AA7-B88E-D33F6F3128A1}": {"name":"IDirect3DVolume9","methods":["GetDevice:p SetPrivateData:ppww GetPrivateData:ppp FreePrivateData:p GetContainer:pp GetDesc:p LockBox:ppw UnlockBox:"]},

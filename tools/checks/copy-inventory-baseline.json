@@ -1115,9 +1115,6 @@
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/win32/gdiplus/codecs.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/win32/gdiplus/fonts.js": {
    "guest -> host, string": 3
   },
@@ -2130,6 +2127,12 @@
    "block into block (.set)": 3,
    "guest -> host, string": 3,
    "host -> guest (writeMemory)": 2
+  },
+  "src/layers/win32/windowscodecs/encode.js": {
+   "block into block (.set)": 1
+  },
+  "src/layers/win32/windowscodecs/encoders.js": {
+   "guest -> host, string": 2
   },
   "src/layers/win32/windowscodecs/frames.js": {
    "block into block (.set)": 2

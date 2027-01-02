@@ -247,8 +247,12 @@ and scales bitmaps for the program, .NET's WPF among them.
   gives, except TIFF: its first image only, always as 32bppBGRA. DDS and JPEG XR are refused
   (`WINCODEC_ERR_COMPONENTNOTFOUND`). A decoder reads its whole stream and decodes every frame
   when it is initialized.
-- No encoders, no metadata (query readers and writers, metadata blocks, fast metadata encoders),
-  no colour transforms and no embedded ICC profiles: refused, and said once as a divergence.
+- Encoders: BMP and PNG, one frame each, with the resolution and the palette a program sets. A
+  PNG's data is stored, not compressed (`roadmap/decisions.md` A263), never interlaced, and a BMP
+  has no V5 header, so it keeps no alpha. The file is written when the frame is committed.
+- No JPEG, GIF, TIFF, JPEG XR or DDS encoder, no metadata (query readers and writers, metadata
+  blocks, fast metadata encoders), no colour transforms and no embedded ICC profiles: refused, and
+  said once as a divergence.
 - The scaler's linear, cubic and Fant modes all average the source area under each pixel;
   nearest neighbour is the pixel under its centre. Indexed formats scale by nearest neighbour.
 - Conversion covers the integer, float and half formats and CMYK (without colour management);

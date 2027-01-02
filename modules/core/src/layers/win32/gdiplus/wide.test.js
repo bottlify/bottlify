@@ -13,7 +13,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeBmp, encodePng as savePng, encoders } from './codecs.js';
+import { encoders } from './codecs.js';
+import { encodeBmp, encodePng as savePng } from '../windowscodecs/encode.js';
 import { gdiplusMachine } from './machine.fixture.js';
 import { encodePng } from '../user32/png.fixture.js';
 import { argumentPlan, readLongArguments } from '../../bridge/internal/arguments.js';

@@ -60,8 +60,11 @@ export const E_INVALIDARG = 0x80070057 | 0;
  * @property {(call: { entry: number, args: number[], thread?: unknown }) => Promise<number>}
  *     callGuest
  * @property {() => unknown} currentThread
- * @property {import('../kernel32/vfs.js').NamedFiles} files
- *     the volume, whose files the codecs read into the process or as a stream
+ * @property {import('../kernel32/vfs.js').NamedFiles & {
+ *     open: (path: string, mode: { read: boolean, write?: boolean, create?: boolean,
+ *         truncate?: boolean }) => any,
+ *     write: (node: any, at: number, bytes: Uint8Array) => number }} files
+ *     the volume, whose files the codecs read into the process or as a stream, and write
  * @property {(handle: number) => { path: string, node: any } | null} [fileOf]
  *     the open file a handle names, or null for none
  * @property {(handle: number) => HeldPixels | null} [bitmapOf]  an HBITMAP's pixels, top-down
