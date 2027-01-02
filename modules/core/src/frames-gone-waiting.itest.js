@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { constantsOf, d3d11FramesProgram } from '../../../tools/fixtures/d3d11-frames-program.mjs';
 import { d3d7FramesProgram } from '../../../tools/fixtures/ddraw-frames-program.mjs';
-import { d3d8FramesProgram } from '../../../tools/fixtures/d3d8-frames-program.mjs';
+import { d3d8FramesProgram, filledOf } from '../../../tools/fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../../../tools/fixtures/d3d9-frames-program.mjs';
 import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
 import { runInGraphicsThread } from './host/graphics-thread.fixture.js';
@@ -139,12 +139,13 @@ for (const [name, program] of Object.entries(PROGRAMS))
         t.after(()=>Reflect.deleteProperty(navigator, 'storage'));
         const mark = new Uint8Array(32).fill(GONE);
         const behind = name.endsWith('behind');
-        const ran = await runInGraphicsThread(program(), eleven ? MAPPED : [], DRAWN,
-            { memorySize: RAM, machineMemory: 2 * RAM, cpu: { cores: 1, whileOutside },
-                pageFile: { root: disk.root }, graphics: {
-                    ringBytes: behind && !eleven ? 1 << 20 : 512,
-                    ...name.endsWith('copied') ? { ringReads: 'copy' } : {} } }, [mark],
-            { lag: LAG, late: behind ? LATE : 0 });
+        const ran = await runInGraphicsThread(program(), eleven ? MAPPED
+            : behind ? filledOf(8, SHAPE.draws) : [], DRAWN,
+        { memorySize: RAM, machineMemory: 2 * RAM, cpu: { cores: 1, whileOutside },
+            pageFile: { root: disk.root }, graphics: {
+                ringBytes: behind && !eleven ? 1 << 20 : 512,
+                ...name.endsWith('copied') ? { ringReads: 'copy' } : {} } }, [mark],
+        { lag: LAG, late: behind ? LATE : 0 });
         const { by, code, divergences, draws, given, text } = ran;
         assert.equal(code, 0, text);
         // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.

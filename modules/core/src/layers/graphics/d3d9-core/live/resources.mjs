@@ -407,6 +407,24 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
             }
             return address;
         };
+        const rename = owner.Rename;
+        // The core knows of a move in a run by its record, and then calls `Rename` itself
+        // (`bindings.mjs`): this one is the host's, between two.
+        owner.Rename = function(/** @type {number} */ address){
+            const hr = rename.call(this, address);
+            hr === 0 && probe.renameBuffer(id, this.base);
+            return hr;
+        };
+        const drop = owner.DropStorage;
+        owner.DropStorage = function(/** @type {number} */ address){
+            const dropped = drop.call(this, address);
+            if (dropped)
+            {
+                probe.dropStorage(id, address);
+                memory.drop(id, address);
+            }
+            return dropped;
+        };
     }
     for (const kind of ['VertexBuffer', 'IndexBuffer'])
     {
