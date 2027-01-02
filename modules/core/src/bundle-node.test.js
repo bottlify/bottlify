@@ -14,7 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, open, writeFile, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -275,5 +275,27 @@ test('what is not a bundle is refused before anything is read', async()=>{
     await writeFile(path, Buffer.alloc(64, 0x7f));
 
     await assert.rejects(()=>openBundle(path), /is not a \.btl bundle/);
+    await rm(directory, { recursive: true, force: true });
+});
+
+test('a bundle whose index cannot be read leaves no file open', async()=>{
+    const directory = await mkdtemp(join(tmpdir(), 'btl-torn-'));
+    const path = join(directory, 'torn.btl');
+    const torn = Buffer.alloc(128);
+    torn.write('BTL1', 'latin1');
+    torn.writeUInt32LE(2, 4);
+    torn.writeUInt32LE(0x40000, 8);
+    torn.writeBigUInt64LE(64n, 0x10);
+    torn.writeBigUInt64LE(64n, 0x18);
+    torn.writeUInt32LE(1, 0x20);
+    await writeFile(path, torn);
+
+    const probe = await open(path, 'r');
+    const next = probe.fd;
+    await probe.close();
+    await assert.rejects(()=>openBundle(path), /invalid stored block lengths/);
+    const after = await open(path, 'r');
+    assert.equal(after.fd, next, 'the descriptor is free again');
+    await after.close();
     await rm(directory, { recursive: true, force: true });
 });
