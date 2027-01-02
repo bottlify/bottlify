@@ -39,7 +39,7 @@ const IDLE_RUNS = 2;
  * at, and how often one whose bytes are not there yet is looked at again, and when. */
 const AHEAD = 500, LOOKED_AT = 64, LOOKS = 20, AGAIN_MS = 1000;
 /** By so many rows one after another it is told where the program has been: where it came to half
- * of them. */
+ * of them, and it is past what lies before two such places. */
 const PASSED_OF = 64;
 /** Bytes of wasm a byte of the program's code is, and of machine code a byte of wasm. */
 const WASM_OF = 20;
@@ -106,8 +106,8 @@ export function createKnownCode(state){
         const others = rt.codeShared?.hasAhead(Math.ceil(waiting / 1024)) ?? 0;
         most = settings.knownHeld - others * 1024;
     };
-    /** By `PASSED_OF` rows, whether the program came to half of them and more. */
-    let passed = new Uint8Array(0);
+    /** The first row the program is not past. */
+    let pastTo = 0;
     let changed = false;
     /** Told that there is more to keep. */
     let came = ()=>{};
@@ -200,21 +200,23 @@ export function createKnownCode(state){
     const weightOf = k=>sizes[k] * WASM_OF * MACHINE_OF;
     /** Whether the program came to a row. @param {number} k */
     const cameTo = k=>rt.entered.ever(last.get(last.starts[k] + ENTRY));
-    /** Whether it is past the rows around one: among those after them as well, or the half it is
-     * still to come to would go as it comes. @param {number} k */
-    const isPassed = k=>passed[k / PASSED_OF | 0] === 1 && passed[(k / PASSED_OF | 0) + 1] === 1;
-    /** Notes where the program has been: a module goes whole, and a tenth of a list is not come to
-     * in a run, so each of a load's had some row to wait for and stayed, all that ran in it too. */
+    /** Whether the program is past a row. @param {number} k */
+    const isPassed = k=>k < pastTo;
+    /** Notes where the program has been. What lies before is not waited for: a tenth of a list is
+     * not come to in a run, and each of a load's modules had some row of it and stayed, all that
+     * ran in it too. Two places, as one is a part of the program that runs earlier this time. */
     const notePassed = ()=>{
-        for (let from = 0; from < looks.length; from += PASSED_OF)
+        for (let from = looks.length - 1 - (looks.length - 1) % PASSED_OF, been = 0;
+            from >= pastTo && been < 2; from -= PASSED_OF)
         {
             const end = Math.min(looks.length, from + PASSED_OF);
             let there = 0;
-            for (let k = from; k < end && passed[from / PASSED_OF] === 0; k++)
+            for (let k = from; k < end; k++)
             {
                 there += cameTo(k) ? 1 : 0;
             }
-            passed[from / PASSED_OF] ||= Number(there * 2 >= end - from);
+            been += there * 2 >= end - from ? 1 : 0;
+            pastTo = been === 2 ? from : pastTo;
         }
     };
     /** Weighs what waits for the program, the nearest first: before `awaits` is asked. */
@@ -235,7 +237,7 @@ export function createKnownCode(state){
         places.clear();
         looks = new Uint8Array(0);
         sizes = new Uint32Array(0);
-        passed = new Uint8Array(0);
+        pastTo = 0;
     };
     /** @param {(body: Uint8Array, n: number) => boolean} send */
     const sendAll = send=>{
@@ -315,8 +317,6 @@ export function createKnownCode(state){
             looks.set(seen);
             sizes = new Uint32Array(looks.length);
             sizes.set(had);
-            // Looked at anew: a part of these rows is another with the next piece.
-            passed = new Uint8Array(Math.ceil(looks.length / PASSED_OF));
             for (let k = had.length; k < sizes.length; k++)
             {
                 const from = last.starts[k], next = from + last.sizeAt(from);

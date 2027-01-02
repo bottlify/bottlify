@@ -27,11 +27,11 @@ process's executor let go of 631 regions of the battle after it; 426 were made a
 beginning it interpreted 14.5 M instructions, half of all it did in the run. With this, one run: 0.9 M, and the battle's
 longest frame 696 ms for 919.
 
-It waits only while the program is not past it: once it came to half of the 64 rows around one and to half of the next
-64, the rest of them goes as any other code, and a module stays for it only where most of its regions wait. Without that a tenth of each of a
-load's modules, never come to, kept the whole of it: Doom 3's demo, second runs, two executors, 512 MB, fake GPU, after
-100 s, by turns. Wasm held 43 43 MB, and 23 27 with none held for the program; now 31 31, and 27. The renderer 906 MB,
-and 804 816; now 866 829, and 825. At the most the same in all, 959 to 1004.
+It waits only while the program is not past it: once two places of 64 rows after it were come to, half of each, it goes
+as any other code, and a module stays for it only where most of its regions wait. A tenth of a list is not come to in a
+run, and by the rows around it alone such code filled the whole bound for good. Doom 3's demo, second runs, two
+executors, 512 MB, fake GPU, Chrome, 2027-01-02, the renderer after 100 s: 864 841 MB with this, 1032 1010 1028 by the
+rows around, 867 with no list (`knownHeld` 0), 1085 with every module kept that had one region to wait for.
 
 - **Before it**: two runs of a program had 89.6 % of their regions alike in Doom 3 and 79.4 % in Call of Duty 4, and a
   list read 500 ahead covered 92 % and 83 to 96 % of what they interpreted while loading (`recipe.mjs`).

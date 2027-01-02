@@ -119,30 +119,34 @@ for (const [knownHeld, all] of /** @type {const} */ ([[48 << 20, true], [100_000
     });
 }
 
-test('what the program passed by goes, and the code it ran beside it', { timeout: 120_000 },
-    async()=>{
-        const { m, figures, there, step, comeTo } = await program(await lastRun());
-        try
-        {
-            while (figures().knownCode.came < COUNT)
+// A load comes to nine in ten of what the last one did, or goes round a whole part of it.
+for (const [how, skips] of /** @type {[string, (i: number) => boolean][]} */ ([
+    ['by', i=>i % 10 === 9], ['round', i=>i >= FILM && i < 2 * FILM]]))
+{
+    test(`what the program passed ${how} goes, and the code it ran beside it`, { timeout: 120_000 },
+        async()=>{
+            const { m, figures, there, step, comeTo } = await program(await lastRun());
+            try
             {
-                await step(1);
+                while (figures().knownCode.came < COUNT)
+                {
+                    await step(1);
+                }
+                const load = Array.from({ length: COUNT }, (_, i)=>i);
+                for (const i of load.filter(one=>!skips(one)))
+                {
+                    await comeTo(i);
+                }
+                const left = ()=>load.filter(there).length;
+                for (let turns = 0; left() > COUNT / 4; turns++)
+                {
+                    await comeTo(turns % 5);
+                    await step(1);
+                }
             }
-            // A load comes to nine in ten of what the last one did.
-            const load = Array.from({ length: COUNT }, (_, i)=>i);
-            for (const i of load.filter(one=>one % 10 !== 9))
+            finally
             {
-                await comeTo(i);
+                await m.runtime.flush();
             }
-            const left = ()=>load.filter(there).length;
-            for (let turns = 0; left() > COUNT / 4; turns++)
-            {
-                await comeTo(turns % 5);
-                await step(1);
-            }
-        }
-        finally
-        {
-            await m.runtime.flush();
-        }
-    });
+        });
+}
