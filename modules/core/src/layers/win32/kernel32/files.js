@@ -660,6 +660,7 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(name: string) => LibraryReader | null} [borrowLibrary]
  * @property {(node: any) => number | null} [standInSize]
  * @property {(node: any) => number | undefined} [sizeOf]  an open file's size now, by its node
+ * @property {(node: any) => number} [changeKind]  which change word of the volume's it has
  *           rather than its name; undefined where the volume has none
  * @property {(path: string) => boolean} remove
  * @property {(path: string, modified: number) => boolean} [setModified]
@@ -1086,10 +1087,8 @@ export function withSystemLibraries(real, libraries, where = {}){
                 return this.standInSize(node) ?? real.sizeOf?.(node);
             },
         } : {},
-        ...real.changeKind ? {
-            /** Nothing changes a stand-in: any word says so. @param {any} node */
-            changeKind: node=>(opened.has(node) ? 0 : real.changeKind?.(node) ?? 0),
-        } : {},
+        /** Nothing changes a stand-in: any word says so. @param {any} node */
+        changeKind: node=>(opened.has(node) ? 0 : real.changeKind?.(node) ?? 0),
         /** @param {any} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>{
             const held = opened.get(node);
