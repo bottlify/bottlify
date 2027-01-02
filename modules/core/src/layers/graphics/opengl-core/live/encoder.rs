@@ -12,8 +12,9 @@ use super::*;
 pub(crate) mod buffer;
 const ARENA: u32 = 8 * 1024 * 1024;
 const INVALID: u32 = u32::MAX;
+/// Of no buffer: one of our own that none has, as a program's may be any other.
+pub(super) const NO_NAME: u32 = named::OWN as u32 + 255;
 const VERTICES: usize = named::NEAR;
-const OWN: usize = named::OWN;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Buffer {
@@ -204,7 +205,7 @@ impl Encoder {
         self.pipeline = INVALID;
         self.element = INVALID;
         self.vertices.fill(Buffer {
-            name: INVALID,
+            name: NO_NAME,
             offset: INVALID,
         });
     }
@@ -254,7 +255,7 @@ pub unsafe extern "C" fn stage_indices(e: &mut Encoder, count: u32) -> bool {
 
 #[no_mangle]
 pub extern "C" fn buffer_in_use(e: &Encoder, name: usize) -> bool {
-    name < OWN && e.buffer_reads[name % VERTICES / 32] & (1 << (name % 32)) != 0
+    !named::own(name) && e.buffer_reads[name % VERTICES / 32] & (1 << (name % 32)) != 0
 }
 
 #[no_mangle]
@@ -333,7 +334,7 @@ pub unsafe extern "C" fn encode(
                 name: d[at],
                 offset: d[at + 1],
             };
-            if (v.name as usize) < OWN {
+            if !named::own(v.name as usize) {
                 if e.pending == v.name && e.bytes != 0 {
                     e.commit();
                 }

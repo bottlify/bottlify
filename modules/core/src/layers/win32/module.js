@@ -2510,6 +2510,7 @@ export function createWin32Module(){
                 },
                 heap,
                 currentThread: callerThread,
+                onThreadEnd: kernel.onThreadEnd,
                 registry: sockets,
                 // The socket's completion port, as a file's: the WSAOVERLAPPED
                 // and its event are winsock's to write, the packet kernel32's.

@@ -227,11 +227,20 @@ export function createRustRoot(given, module, createDevice, local){
     };
     /** @type {any} */
     let failure = null;
+    /** @param {string} message */
+    const unreadable = message=>Object.assign(new Error(message), { ring: true });
     /** The newest context's figures, of those there are: one gone has given its memory back. */
     const report = ()=>({ rust: [...contexts].at(-1)?.stats(), failure }); // cold: a report
     given.liveDump?.devices.add(report);
-    /** @param {any} e */
-    const abort = e=>{
+    /** What a call was refused for is that call's loss: the program draws on. A ring that cannot be
+     * read stops every context for good: nothing after it can be told.
+     * @param {any} e @param {string} [what] */
+    const abort = (e, what = 'a call stopped the core')=>{
+        if (!e?.ring)
+        {
+            given.divergence?.(`${what}: ${e?.message ?? e}`, 'loss');
+            return 0;
+        }
         if (!failure)
         {
             failure = String(e.stack ?? e);
@@ -354,11 +363,18 @@ export function createRustRoot(given, module, createDevice, local){
                 {
                     return deep(wasm.glsl_walk, address);
                 }
-                const answer = device.issue(op, packets, address >>> 2, length, mode);
-                if (op === 12)
+                // No refusal goes through the core: it would leave its state where it was.
+                let answer;
+                try
                 {
-                    returned = answer;
+                    answer = device.issue(op, packets, address >>> 2, length, mode);
                 }
+                catch (e){
+                    answer = abort(e, 'the device');
+                    device.forget?.();
+                }
+                op === 12 && (returned = answer && answer.catch((/** @type {any} */ e)=>
+                    void abort(e, 'the device')));
                 return op === 13 || op === 17 || op === 35 || op === 99
                     ? answer : 0;
             },
@@ -459,7 +475,7 @@ export function createRustRoot(given, module, createDevice, local){
         const execute = (length, mode, address = at, pagedAt = -1)=>{
             if (failure)
             {
-                throw new Error(failure);
+                throw unreadable(failure);
             }
             if (pagedAt >= 0 ? packets.buffer !== memory.buffer
                 : address + length*4 > packets.byteLength)
@@ -467,15 +483,28 @@ export function createRustRoot(given, module, createDevice, local){
                 packets = new Uint32Array(memory.buffer);
             }
             const started = local ? performance.now() : 0;
-            const calls = pagedAt < 0 ? wasm.play(state, address, length, mode)
-                : wasm.play_pages(state, address, length*4, pagedAt);
-            if (local)
+            let calls = 0;
+            // A call that stops the core is over with, and those after it in the run are made.
+            while (length > 0)
             {
-                playMs += performance.now() - started;
+                let made = length;
+                try
+                {
+                    calls += pagedAt < 0 ? wasm.play(state, address, length, mode)
+                        : wasm.play_pages(state, address, length*4, pagedAt);
+                }
+                catch (e){
+                    top.value = state;
+                    abort(e);
+                    made = pagedAt < 0 ? wasm.played() : length;
+                }
+                address += made*4;
+                length -= made;
             }
+            playMs += local ? performance.now() - started : 0;
             if (calls < 0)
             {
-                throw new Error('a run of GL commands that is not whole');
+                throw unreadable('a run of GL commands that is not whole');
             }
             const left = wasm.take_left_out(state);
             left && leftOut(known.get(left - 1) ?? left - 1);
@@ -483,137 +512,131 @@ export function createRustRoot(given, module, createDevice, local){
         };
         /** @param {number} op @param {any} args */
         function direct(op, args, count = args.length){
-            try
+            // WGL supplies private RGBA bytes, never a guest address. Keep
+            // this storage only through the synchronous texture write.
+            if (op === 1000 || op === extras.glTexImage1D)
             {
-                // WGL supplies private RGBA bytes, never a guest address. Keep
-                // this storage only through the synchronous texture write.
-                if (op === 1000 || op === extras.glTexImage1D)
+                const rgba = args[count-1]?.stored;
+                if (rgba)
                 {
-                    const rgba = args[count-1]?.stored;
-                    if (rgba)
+                    const height = op === 1000 ? args[4] : 1;
+                    const bytes = args[3] * height * 4;
+                    if (rgba.byteLength < bytes)
                     {
-                        const height = op === 1000 ? args[4] : 1;
-                        const bytes = args[3] * height * 4;
-                        if (rgba.byteLength < bytes)
-                        {
-                            throw new RangeError('short drawable');
-                        }
-                        const src = run.place(bytes, ROOM);
-                        try
-                        {
-                            new Uint8Array(memory.buffer, src, bytes).set(rgba.subarray(0, bytes));
-                            wasm.drawable_image(state, args[0], args[2], args[3], height, src,
-                                bytes, given.gpuDevice?.limits?.maxTextureDimension2D ?? 8192);
-                        }
-                        finally { run.give(src); }
-                        return;
+                        throw new RangeError('short drawable');
                     }
-                }
-                const name = known.get(op);
-                const fp = floatFrom[/** @type {any} */ (name)];
-                const double =
-                    op === extras.glEvalCoord2f || op === 1031 || op === 1022 || op === 1023
-                        || name === 'glClearDepth'
-                    || name === 'glDepthRange' || name === 'glOrtho'
-                    || name === 'glFrustum' || (op >= 1010 && op <= 1014)
-                    || (op >= 1052 && op <= 1055) || op === extras.glIndexi
-                    || op === 1045 || op === 1046 || op === 1017 || op === 1048;
-                const map = op === extras.glMap1f || op === extras.glMap2f;
-                if (map)
-                {
-                    grow(64 + (args[count - 1]?.length ?? 0) * 8);
-                }
-                let k = 2;
-                view[0] = op;
-                words[FAR] = 0;
-                for (let i = 0; i < count; i++)
-                {
-                    /** @type {any} */
-                    const value = args[i];
-                    if (isList(value))
+                    const src = run.place(bytes, ROOM);
+                    try
                     {
-                        // Both float and double map exports share the same context method.
-                        if (map)
+                        new Uint8Array(memory.buffer, src, bytes).set(rgba.subarray(0, bytes));
+                        wasm.drawable_image(state, args[0], args[2], args[3], height, src,
+                            bytes, given.gpuDevice?.limits?.maxTextureDimension2D ?? 8192);
+                    }
+                    finally { run.give(src); }
+                    return;
+                }
+            }
+            const name = known.get(op);
+            const fp = floatFrom[/** @type {any} */ (name)];
+            const double =
+                op === extras.glEvalCoord2f || op === 1031 || op === 1022 || op === 1023
+                    || name === 'glClearDepth'
+                || name === 'glDepthRange' || name === 'glOrtho'
+                || name === 'glFrustum' || (op >= 1010 && op <= 1014)
+                || (op >= 1052 && op <= 1055) || op === extras.glIndexi
+                || op === 1045 || op === 1046 || op === 1017 || op === 1048;
+            const map = op === extras.glMap1f || op === extras.glMap2f;
+            if (map)
+            {
+                grow(64 + (args[count - 1]?.length ?? 0) * 8);
+            }
+            let k = 2;
+            view[0] = op;
+            words[FAR] = 0;
+            for (let i = 0; i < count; i++)
+            {
+                /** @type {any} */
+                const value = args[i];
+                if (isList(value))
+                {
+                    // Both float and double map exports share the same context method.
+                    if (map)
+                    {
+                        view[k++] = 1; // distinguish packed points from a null pointer
+                        for (const point of value)
                         {
-                            view[k++] = 1; // distinguish packed points from a null pointer
-                            for (const point of value)
-                            {
-                                doubles.setFloat64(k*4, point, true);
-                                k += 2;
-                            }
-                            continue;
+                            doubles.setFloat64(k*4, point, true);
+                            k += 2;
                         }
-                        // Each viewport consumes four words, including pairs of doubles.
-                        if (op >= 1059 && op <= 1061)
+                        continue;
+                    }
+                    // Each viewport consumes four words, including pairs of doubles.
+                    if (op >= 1059 && op <= 1061)
+                    {
+                        const n = Math.min(value.length, op === 1061 ? 32 : 64);
+                        for (let j = 0; j < n; j++)
                         {
-                            const n = Math.min(value.length, op === 1061 ? 32 : 64);
-                            for (let j = 0; j < n; j++)
-                            {
-                                if (op === 1061)
-                                {
-                                    doubles.setFloat64(k*4, value[j], true);
-                                }
-                                else if (op === 1059)
-                                {
-                                    single[k] = value[j];
-                                }
-                                else
-                                {
-                                    view[k] = value[j];
-                                }
-                                k += op === 1061 ? 2 : 1;
-                            }
-                            continue;
-                        }
-                        if (double || op === 1038 || op === 1033 || op === 1034
-                            || (op >= 1026 && op <= 1029) || (op >= 1015 && op <= 1018))
-                        {
-                            for (let j = 0; j < value.length; j++)
+                            if (op === 1061)
                             {
                                 doubles.setFloat64(k*4, value[j], true);
-                                k += 2;
                             }
-                            continue;
+                            else if (op === 1059)
+                            {
+                                single[k] = value[j];
+                            }
+                            else
+                            {
+                                view[k] = value[j];
+                            }
+                            k += op === 1061 ? 2 : 1;
                         }
-                        view[k++] = 0;
-                        if (name === 'glColor4ubv')
+                        continue;
+                    }
+                    if (double || op === 1038 || op === 1033 || op === 1034
+                        || (op >= 1026 && op <= 1029) || (op >= 1015 && op <= 1018))
+                    {
+                        for (let j = 0; j < value.length; j++)
                         {
-                            view[k++] = value[0] | value[1]<<8 | value[2]<<16 | value[3]<<24;
-                            continue;
+                            doubles.setFloat64(k*4, value[j], true);
+                            k += 2;
                         }
-                        single.set(value, k);
-                        k += value.length;
+                        continue;
                     }
-                    else if ((double && op !== 1022) || (map && (i === 1 || i === 2))
-                        || (op === extras.glMap2f && (i === 5 || i === 6))
-                        || (op === extras.glMapGrid2f && i !== 0 && i !== 3))
+                    view[k++] = 0;
+                    if (name === 'glColor4ubv')
                     {
-                        doubles.setFloat64(k*4, value, true);
-                        k += 2;
+                        view[k++] = value[0] | value[1]<<8 | value[2]<<16 | value[3]<<24;
+                        continue;
                     }
-                    else if (i >= fp || op === extras.glClearAccum || op === 1069
-                        || (op === 1068 && i >= 1)
-                        || (op === extras.glAccum && i === 1) || op === 1044 || op === 1047
-                        || (i === 0 && (op === 1039 || op === 1040)))
-                    {
-                        single[k] = value;
-                        k++;
-                    }
-                    else
-                    {
-                        // Of what a call here takes, only its pointer can be past 4 GiB.
-                        view[k++] = value >= 2 ** 32 ? reach(words, value) : value;
-                    }
+                    single.set(value, k);
+                    k += value.length;
                 }
-                view[1] = k * 4;
-                returned = undefined;
-                execute(k, local && (name === 'glDrawRangeElements'
-                    || name === 'glDrawRangeElementsEXT') ? 4 : 3);
-                return returned;
+                else if ((double && op !== 1022) || (map && (i === 1 || i === 2))
+                    || (op === extras.glMap2f && (i === 5 || i === 6))
+                    || (op === extras.glMapGrid2f && i !== 0 && i !== 3))
+                {
+                    doubles.setFloat64(k*4, value, true);
+                    k += 2;
+                }
+                else if (i >= fp || op === extras.glClearAccum || op === 1069
+                    || (op === 1068 && i >= 1)
+                    || (op === extras.glAccum && i === 1) || op === 1044 || op === 1047
+                    || (i === 0 && (op === 1039 || op === 1040)))
+                {
+                    single[k] = value;
+                    k++;
+                }
+                else
+                {
+                    // Of what a call here takes, only its pointer can be past 4 GiB.
+                    view[k++] = value >= 2 ** 32 ? reach(words, value) : value;
+                }
             }
-            catch (e){
-                return abort(e);
-            }
+            view[1] = k * 4;
+            returned = undefined;
+            execute(k, local && (name === 'glDrawRangeElements'
+                || name === 'glDrawRangeElementsEXT') ? 4 : 3);
+            return returned;
         }
         /**
          * The JS command decoder lends us a vector, sometimes larger than the
@@ -1035,13 +1058,7 @@ export function createRustRoot(given, module, createDevice, local){
                 view[3] = count;
                 view[4] = type;
                 view[5] = reach(words, address);
-                try
-                {
-                    execute(6, local ? 4 : 3);
-                }
-                catch (e){
-                    abort(e);
-                }
+                execute(6, local ? 4 : 3);
             },
             swap(){ return direct(1005, noArgs); },
             get shareGroup(){ return holder.group; },
@@ -1133,46 +1150,40 @@ export function createRustRoot(given, module, createDevice, local){
             },
             /** @param {any} pieces */
             commands(pieces){
-                try
+                let made = 0;
+                // A routine writes no pointer past 4 GiB into the ring.
+                words[FAR] = 0;
+                const { records, base: offset, cuts, cutsAt, marks, marksAt,
+                    count } = pieces;
+                // On the engine's thread the run is a span of the program's memory.
+                const lies = records.within ?? records;
+                const first = lies.byteOffset + (records.within ? records.place : 0);
+                for (let k = 0; k < count; k++)
                 {
-                    let made = 0;
-                    // A routine writes no pointer past 4 GiB into the ring.
-                    words[FAR] = 0;
-                    const { records, base: offset, cuts, cutsAt, marks, marksAt,
-                        count } = pieces;
-                    // On the engine's thread the run is a span of the program's memory.
-                    const lies = records.within ?? records;
-                    const first = lies.byteOffset + (records.within ? records.place : 0);
-                    for (let k = 0; k < count; k++)
+                    const i = cutsAt + k * 2;
+                    const start = offset + cuts[i];
+                    const end = offset + cuts[i+1];
+                    if (start === end)
                     {
-                        const i = cutsAt + k * 2;
-                        const start = offset + cuts[i];
-                        const end = offset + cuts[i+1];
-                        if (start === end)
-                        {
-                            continue;
-                        }
-                        if (start < 0 || end < start || end > records.byteLength
-                            || (end - start) % 4)
-                        {
-                            throw new Error('invalid GL piece');
-                        }
-                        // The reader holds this batch until play returns. Hand WASM
-                        // the original address when it belongs to our linear memory.
-                        let address = first + start;
-                        if ((address & 3) || !ours(lies))
-                        {
-                            grow(end - start);
-                            putBytes(input, 0, records, start, end - start);
-                            address = at;
-                        }
-                        made += execute((end - start) / 4, marks[marksAt+k], address);
+                        continue;
                     }
-                    return made;
+                    if (start < 0 || end < start || end > records.byteLength
+                        || (end - start) % 4)
+                    {
+                        throw unreadable('invalid GL piece');
+                    }
+                    // The reader holds this batch until play returns. Hand WASM
+                    // the original address when it belongs to our linear memory.
+                    let address = first + start;
+                    if ((address & 3) || !ours(lies))
+                    {
+                        grow(end - start);
+                        putBytes(input, 0, records, start, end - start);
+                        address = at;
+                    }
+                    made += execute((end - start) / 4, marks[marksAt+k], address);
                 }
-                catch (e){
-                    return abort(e);
-                }
+                return made;
             },
             countsKnown: ()=>counts.splice(0),
             countWaited, countTold,
@@ -2474,8 +2485,23 @@ export function createRustRoot(given, module, createDevice, local){
         }
         if (local)
         {
-            local(context, options, { words, wasm, state, execute, grow, abort,
+            local(context, options, { words, wasm, state, execute, grow,
                 input: ()=>input, direct, replies });
+        }
+        /** A call of the program's, or its loss. @param {any} call */
+        const guarded = call=>/** @this {any} */ function(/** @type {any[]} */ ...args){
+            try
+            {
+                return call.apply(this, args);
+            }
+            catch (e){
+                top.value = state;
+                return abort(e);
+            }
+        };
+        for (const [name, { value }] of Object.entries(Object.getOwnPropertyDescriptors(context)))
+        {
+            typeof value === 'function' && (context[name] = guarded(value));
         }
         resources.set(context, holder);
         contexts.add(context);

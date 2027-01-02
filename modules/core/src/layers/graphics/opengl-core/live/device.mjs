@@ -42,7 +42,7 @@ const A = 4880;
 const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
 /** The first name of the core's own stores (named.rs OWN). */
-const SCRATCH = -256;
+const SCRATCH = 0xd5c05a00 | 0;
 const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2597];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
@@ -376,13 +376,13 @@ export function createDevice(services, s, f, wasm, holder){
     }
     /** @param {string} why  for a report, as the pass is one more to load and store */
     function end(why){
-        pass && passEnded(why);
-        copyPass?.end();
-        copyPass = copyTarget = null;
-        pass && measuring && pass.endOcclusionQuery();
-        pass?.end();
-        pass = null;
-        last = null;
+        // None is open from here on, whatever the device says of its end.
+        const [drawing, copying] = [pass, copyPass];
+        pass = last = copyPass = copyTarget = null;
+        drawing && passEnded(why);
+        copying?.end();
+        drawing && measuring && drawing.endOcclusionQuery();
+        drawing?.end();
     }
     // WebGPU consumes the descriptors synchronously. Keep their shape stable.
     const color = { view: surface.view, loadOp: 'load', storeOp: 'store',
@@ -564,9 +564,10 @@ export function createDevice(services, s, f, wasm, holder){
         if (frame)
         {
             active.set(gpu, null);
-            frame.end();
+            const made = frame;
             frame = encoder = null;
             making++;
+            made.end();
             // By index: an empty list's iterator was half of what a frame left.
             for (let k = 0; k < resolves.length; k++)
             {
@@ -1753,7 +1754,12 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
         reader !== target && release(reader);
         reader = next;
     }
-    return { stats, flush, fence, computeRead, readDrawable, selectDrawable,
+    /** After a refusal: no bind group is known to be there, as one may not have been made. */
+    const forget = ()=>{
+        wasm.forget_groups(s.byteOffset);
+        groups.clear();
+    };
+    return { stats, forget, flush, fence, computeRead, readDrawable, selectDrawable,
         submitQueries, waitQueries: ()=>Promise.all(mapping),
         replayed: ()=>replayedSync,
         close(){
@@ -1822,6 +1828,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                         early('parameters grew');
                         groups.clear();
                         params.destroy();
+                        params = null;
                     }
                     params = gpu.createBuffer({ size: length, usage: 72 });
                     break;
@@ -1912,18 +1919,9 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                             pass.drawIndexedIndirect(storeOf(SCRATCH + 5), 0));
                         break;
                     }
-                    if (mode === 1)
-                    {
-                        pass.drawIndirect(storeOf(SCRATCH + 18), last.points ? 36 : 0);
-                    }
-                    else if (last.points)
-                    {
-                        pass.draw(6, w[i+4], 0, w[i+3]);
-                    }
-                    else
-                    {
-                        pass.draw(w[i+4], mode ? w[mode >>> 2] : 1, w[i+3]);
-                    }
+                    mode === 1 ? pass.drawIndirect(storeOf(SCRATCH + 18), last.points ? 36 : 0)
+                        : last.points ? pass.draw(6, w[i+4], 0, w[i+3])
+                            : pass.draw(w[i+4], mode ? w[mode >>> 2] : 1, w[i+3]);
                     issued++;
                     break;
                 case 34:
@@ -2003,10 +2001,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 54:
                 case 50: {
                     const image = imageOf(length);
-                    if (image?.gpu)
-                    {
-                        letGo(image.gpu);
-                    }
+                    image?.gpu && letGo(image.gpu);
                     imagesFor(length).delete(length);
                     if (op === 53 && w[i] && w[i+1])
                     {
@@ -2024,14 +2019,8 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     break;
                 case 18:
                     // The program's own thread lends nothing: its memory is as the call left it.
-                    if (services.inThread)
-                    {
-                        guest.snapshot(given(w[i+3]), mode, indexBytes, length*4);
-                    }
-                    else
-                    {
-                        retained(w, i, length, 4);
-                    }
+                    services.inThread ? guest.snapshot(given(w[i+3]), mode, indexBytes, length*4)
+                        : retained(w, i, length, 4);
                     break;
                 case 17: return retained(w, i, length, mode);
                 case 62: leaveIndices(w, i, length, mode); break;
@@ -2053,10 +2042,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 42: copy(w, i, mode, length); break;
                 case 11:
                     flush(true, !!mode);
-                    if (mode)
-                    {
-                        generation++;
-                    }
+                    mode && generation++;
                     break;
                 case 12: return read(w[i], w[i+1], w[i+2], w[i+3], w[i+4], w[i+5],
                     w[i+6], w[i+7], mode, length === 9 ? w[i+8] : undefined);

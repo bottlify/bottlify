@@ -995,15 +995,11 @@ impl Checker {
     fn function(&mut self, decl: &tree::Function) -> Result<()> {
         let tree::Name { text: name, at } = decl.name;
         let returns = self.resolve(&decl.returns)?;
-        if (returns.is_array() && !self.modern) || returns.holds_opaque() {
+        if (returns.is_array() && self.language.version < 120) || returns.holds_opaque() {
             fail!(at, "'{name}' : a function cannot return a sampler or an array");
         }
         if name.starts_with("gl_") {
             fail!(at, "'{name}' : identifiers starting with \"gl_\" are reserved");
-        }
-        let version = self.language.version;
-        if (120..400).contains(&version) && !builtins::overloads(name, &self.language).is_empty() {
-            fail!(at, "'{name}' : a built-in function cannot be redefined or overloaded");
         }
         let mut params = Vec::new();
         for one in &decl.params {

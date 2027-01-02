@@ -191,6 +191,10 @@ event, an error. Neither stops the program.
 
 - No raw TCP or UDP. Sockets go through the relay over WebSocket; without `network` only the
   loopback adapter exists.
+- A name resolves to IPv4 addresses alone: of `getaddrinfo` and `GetAddrInfoW`'s hints, those of
+  IPv6 and of the DNS (AI_V4MAPPED, AI_ALL, AI_ADDRCONFIG, AI_DNS_ONLY) are taken and change
+  nothing. A name in letters past ASCII is asked as it is written, not in its DNS form. What a
+  refused address leaves in the output (`inet_pton`, `WSAStringToAddress`) is not Windows'.
 - The relay links tabs in one room and reaches outside hosts only from its server's allow list.
 - crypt32 builds a certificate chain from the certificates it was given and the ROOT store
   (`win32.trustedRoots`); it fetches nothing, so a missing intermediate is a partial chain and
@@ -201,6 +205,11 @@ event, an error. Neither stops the program.
   request goes on from further back: a server on the same machine that broke at every megabyte of
   16 MiB cost up to 393 KB a break, and sending as fast as it could it was given up on after 6
   attempts (WebKitGTK 2.52.6, one run a speed; Chrome lost nothing).
+- A thread that goes round a word another is to write gives its turn, but not where it also reads
+  the time-stamp counter as it looks: on one processor it may hold a thread below it for four seconds.
+- `SetEvent` by a thread on the second executor does not wait for its answer: of two threads bound to
+  that one processor, the one woken has the processor soon after and not by the setter's next
+  instruction, though it is of a higher priority.
 - `WSAPoll` waits without running an APC queued to its thread, which Windows runs during the wait;
   it runs at the thread's next alertable wait.
 

@@ -106,6 +106,9 @@
   "src/layers/cpu/internal/fpu-image.js": {
    "block into block (.set)": 2
   },
+  "src/layers/cpu/internal/still-loop.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/cpu/internal/store-link.js": {
    "block into block (.set)": 1
   },
@@ -2186,9 +2189,9 @@
   },
   "src/layers/win32/wsock32/functions.js": {
    "block into block (.set)": 3,
-   "guest -> host, string": 9,
+   "guest -> host, string": 6,
    "guest -> unverified destination": 2,
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/wsock32/sockaddr.js": {
    "host -> guest (writeMemory)": 1

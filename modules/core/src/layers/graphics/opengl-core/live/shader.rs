@@ -857,7 +857,9 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         add!(self, "return o;}\n");
         let facing = program.is_some_and(|one| one.faces());
         let sinks = fp.is_some_and(|one| one.writes(|to| *to == To::Depth));
-        let depth = sinks || program.is_some_and(|one| one.fragment_reads("gl_FragDepth"));
+        // WebGPU has no pipeline that writes a depth where there is none.
+        let depth = framebuffer::has(self.state, 2)
+            && (sinks || program.is_some_and(|one| one.fragment_reads("gl_FragDepth")));
         let outputs = self.fragment_header(back, facing, depth)?;
         if back {
             add!(

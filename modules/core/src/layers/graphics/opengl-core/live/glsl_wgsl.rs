@@ -480,12 +480,26 @@ impl<'a> Shader<'a> {
             }
         }
         if language.fragment_reads("gl_FragCoord") {
+            // A target of the program's lies with its first row at the bottom, the window does not.
+            let (upper, whole) = program.stage(Stage::Fragment)
+                .map_or((false, false), |one| one.pixel_places());
+            let offscreen = framebuffer::offscreen(self.state);
             add!(self, "fgl_FragCoord=");
-            if framebuffer::offscreen(self.state) {
+            if offscreen != upper {
                 add!(self, "v.position;");
             } else {
-                add!(self, "vec4f(v.position.x,", self.state[HEIGHT] as usize,
-                    ".-v.position.y,v.position.zw);");
+                add!(self, "vec4f(v.position.x,");
+                if offscreen {
+                    add!(self, "f32(bitcast<u32>(");
+                    self.uniform(framebuffer::H, 0)?;
+                    add!(self, ".x))");
+                } else {
+                    add!(self, self.state[HEIGHT] as usize, ".");
+                }
+                add!(self, "-v.position.y,v.position.zw);");
+            }
+            if whole {
+                add!(self, "fgl_FragCoord-=vec4f(.5,.5,0.,0.);");
             }
         }
         if language.fragment_reads("gl_FrontFacing") {

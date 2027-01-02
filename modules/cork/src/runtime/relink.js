@@ -613,7 +613,7 @@ export function createRelink(state){
         {
             // Not one the program had no time to come to: a relink may begin among new code.
             const since = rt.corkRetired - settings.relinkQuiet;
-            rt.knownCode.holdLast();
+            rt.knownCode.holdNearest();
             const unentered = [...regions].filter(record=>!record.linked
                 && record.madeAt <= since && !rt.entered.ever(record.entry)
                 && !rt.cameTo.has(record.entry) && !rt.knownCode.awaits(record));

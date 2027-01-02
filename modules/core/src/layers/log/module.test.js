@@ -111,6 +111,25 @@ test('a phase is measured against the host clock, not the guest\'s', async()=>{
     await logModule.dispose();
 });
 
+test('a slow frame says what it waited for and how much code there was no room to have ready',
+    async()=>{
+        let wall = 0;
+        const api = await logModule.create({ run: testRun, now: ()=>0, wallClock: ()=>wall });
+        for (const noted of [true, false])
+        {
+            api.beginFrame();
+            noted && api.note('code of the last run without room', 7);
+            noted && api.note('main waited: event x1 ended by the host', 40);
+            wall += noted ? 200 : 100;
+            api.endFrame();
+        }
+        const [first, second] = logModule.diagnostics().metrics?.slowFrames ?? [];
+        assert.match(first, / \[main waited: event x1 ended by the host 40ms\]/);
+        assert.match(first, / \[code of the last run without room: 7 regions\]$/);
+        assert.doesNotMatch(second, /\[/);
+        await logModule.dispose();
+    });
+
 test('with no clock given, phases are measured to better than a millisecond', async()=>{
     // `Date.now` moves in whole milliseconds, so a phase entered tens of
     // thousands of times reads as a column of zeroes and ones -- a distribution

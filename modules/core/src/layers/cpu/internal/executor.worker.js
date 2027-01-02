@@ -26,6 +26,7 @@ import { storeClient } from './store-relay.js';
 import { readPieces, sentIfRoom } from './store-writes.js';
 import { answersInParts } from '../../../system/answer-parts.js';
 import { linkSide } from '../../../system/run-link.js';
+import { STILL_LOOK, restAfter } from '../../../system/still-look.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
 import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, MOST_OF_SET, Said,
     Word, framesPrefix, lookFor,
@@ -123,7 +124,7 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, fault
     held: 0, idleMs: 0, slices: 0, traps: 0, posted: 0, sleeps: 0, sleptThrough: 0, sleptMs: 0,
     faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0, inChainYields: 0,
     turnsBetween: 0,
-    ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
+    ends: { halted: 0, stopped: 0, faulted: 0, still: 0, released: 0, turned: 0, chained: 0 },
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
 
@@ -813,6 +814,26 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // Keep the thread while no other one waits. Yield between slices so
         // translations can land without a round trip through the process.
         time.fedAt = time.chained;
+        still = false;
+        stillRest = stillMissed = 0;
+    };
+    /** Whether the slice ended as its thread only waits for another's write, the slices till it is
+     * looked at for that again, and how many the last look asked. */
+    let still = false;
+    let stillRest = 0;
+    let stillMissed = 0;
+    /** Whether the thread, a slice of it run out while another waits for an executor, only goes
+     * round until one of them writes (`still-loop.js`): it is given up at once. */
+    const lookStill = ()=>{
+        if (host.halted() || host.stopRequested() || host.fault() !== null || --stillRest > 0
+            || routines !== null && routines.inside(host.eip()))
+        {
+            return false;
+        }
+        const stands = host.standsStill(STILL_LOOK);
+        retired += host.stillRan();
+        stillMissed = stillRest = stands ? 0 : restAfter(stillMissed);
+        return stands;
     };
     /** @returns {boolean} whether the chain ended: else `goOn` is called later */
     const chain = ()=>{
@@ -820,12 +841,15 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         {
             host.slicesUntil[0] = Math.min(time.lookedAt + YIELD_MS, time.fedAt + FEED_MS,
                 time.chained + CHAIN_MS);
-            retired += runSlices(budget, true);
-            time.sliceEnd = performance.now();
+            const ran = runSlices(budget, true);
+            retired += ran;
             const go = bellWords.load(Bell.GO_ON);
+            // Only while others wait for an executor: one wanted back is given up whatever it does.
+            still = go === 2 && ran >= budget && lookStill();
+            time.sliceEnd = performance.now();
             const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'
                 : host.fault() !== null ? 'faulted'
-                    : go === 0 ? 'released'
+                    : still ? 'still' : go === 0 ? 'released'
                         : go === 2 && time.sliceEnd - time.chained >= HOLD_MS ? 'turned'
                             : time.sliceEnd - time.chained >= CHAIN_MS ? 'chained' : null;
             if (end !== null)
@@ -855,7 +879,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         bellWords.add(Bell.RUNNING, -1);
         tellWork();
         link.reply[0] = retired;
-        link.reply[1] = (host.halted() ? Said.HALTED : 0) | (fault !== null ? Said.FAULTED : 0);
+        link.reply[1] = (host.halted() ? Said.HALTED : 0) | (fault !== null ? Said.FAULTED : 0)
+            | (still ? Said.STILL : 0);
         // Answer before forming code so the process can schedule the next thread.
         link.answerWords();
         // The executor's own feed, as the process's is once a frame: what its
