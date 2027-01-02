@@ -189,6 +189,8 @@ struct Info {
     // The subroutines: a label's number, and where its first instruction is.
     labels: [(usize, usize); 64],
     labelled: usize,
+    // The temporary the first of a co-issued pair writes, and where: the second reads it as it was.
+    held: Option<(usize, usize)>,
     texcoords: u32,
     temp: u32,
     colors: u32,
@@ -237,6 +239,7 @@ impl Info {
             divided: false,
             labels: [(0, 0); 64],
             labelled: 0,
+            held: None,
             texcoords: 0,
             temp: 0,
             colors: 0,
@@ -678,7 +681,10 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
     };
     text.write_str(prefix)?;
     match kind(s) {
-        0 => write!(text, "r{n}")?,
+        0 => match info.held {
+            Some((written, at)) if written == n => write!(text, "held{at}")?,
+            _ => write!(text, "r{n}")?,
+        },
         1 if relative(s) => {
             write!(text, "ins[clamp({n}+")?;
             by(text, s)?;
@@ -764,6 +770,8 @@ fn declaration(t: &mut Text, i: &Instruction) -> Result {
     }
     Ok(())
 }
+// Of an instruction of ps_1_x: it runs beside the one before, on what the registers held then.
+const PAIRED: u32 = 1 << 30;
 // Of a sampler's style: its reads add a bias to their level, or mirror an axis once or end in a
 // colour, by the numbers that come with the constants (`Sampling`).
 const BIASED: u32 = 1 << 12;
@@ -1747,10 +1755,10 @@ impl Legacy {
             i.token = 0;
             return Ok(());
         }
-        if v.pixel && i.token & (1 << 30) != 0 {
+        if v.pixel && i.token & PAIRED != 0 {
             // Co-issued CND bypasses the comparison in 1.1–1.3. In 1.4
             // it still compares each component, like an ordinary CND.
-            i.token &= !(1 << 30);
+            i.token &= !PAIRED;
             if v.minor < 4 && op == 80 {
                 i.token = 1;
                 i.count = 1;
@@ -2058,10 +2066,24 @@ fn translate(
             }
             _ => {}
         }
+        let old = v.major == 1 && v.pixel;
+        let second = old && i.token & PAIRED != 0;
         if v.major == 1 {
             legacy.lower(&mut i, &mut info)?;
         }
+        if !second {
+            info.held = None;
+        }
+        let mut ahead = decoder;
+        let first = old && i.has_dest && kind(i.dest) == 0
+            && ahead.next()?.is_some_and(|next| next.token & PAIRED != 0);
+        if first {
+            writeln!(t, "let held{}=r{};", i.at, index(i.dest))?;
+        }
         flow.next(t, &info, &i)?;
+        if first {
+            info.held = Some((index(i.dest), i.at));
+        }
     }
     if calls != 0 {
         return Err(Error::Control);
