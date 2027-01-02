@@ -1691,7 +1691,7 @@ export function createOle2Functions(env){
                 /** @type {CompObjFormat} */
                 const format = id === 0 ? null : name !== null ? { name } : { id };
                 return writeCompObj(wholeAddress(storage), format,
-                    wholeAddress(userType) === 0 ? null : guest.wstr(userType, 2048),
+                    wholeAddress(userType) === 0 ? null : guest.wstr(userType, 1024 * 2),
                     thread);
             },
         },

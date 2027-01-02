@@ -552,7 +552,7 @@ export function createDwriteFunctions(host){
                 o.state.entries.length },
         { sig: 'HRESULT FindLocaleName(WCHAR const*, UINT32 *index, BOOL *exists)',
             name: 'FindLocaleName', invoke: (o, [name, indexAt, existsAt])=>{
-                const wanted = (name >>> 0) === 0 ? '' : guest.wstr(name, 170).toLowerCase();
+                const wanted = (name >>> 0) === 0 ? '' : guest.wstr(name, 85 * 2).toLowerCase();
                 const index = o.state.entries.findIndex((/** @type {[string, string]} */ [locale])=>
                     locale === wanted);
                 guest.set32s(indexAt, [index < 0 ? 0xffffffff : index]);
