@@ -2187,9 +2187,12 @@
    "block into block (.set)": 1
   },
   "src/layers/win32/winhttp/functions.js": {
-   "guest -> host, string": 4
+   "guest -> host, string": 2
   },
   "src/layers/win32/winhttp/requests.js": {
+   "guest -> host, string": 2
+  },
+  "src/layers/win32/winhttp/url.js": {
    "guest -> host, string": 2
   },
   "src/layers/win32/wininet/functions.js": {
