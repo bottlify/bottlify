@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { goOn } from '../after-wait.js';
 import { WS_CHILD, WS_VISIBLE, WS_DISABLED } from '../user32/frame.js';
 import { describe } from '../common/com-interface.js';
 import { dispatch } from './automation.js';
@@ -202,7 +203,7 @@ export function videoWindow(guest, host, of){
             return d.hwnd && controls?.send ? result(await controls.send(d.hwnd,
                 WM_SETTEXT, 0, caption, host?.currentThread(), true)) : E_NOTIMPL;
         },
-        get_Caption: async(state, [out])=>{
+        get_Caption: (state, [out])=>{
             if (!out)
             {
                 return E_POINTER;
@@ -219,30 +220,33 @@ export function videoWindow(guest, host, of){
             {
                 return E_NOTIMPL;
             }
-            const strings = await host.strings();
-            allocation[0] = d.window.caption || 0;
-            allocation[1] = title?.length ?? d.window.characters ?? 0;
-            const text = strings.SysAllocStringLen.handler(allocation);
-            if (!text)
-            {
-                return E_OUTOFMEMORY;
-            }
-            try
-            {
-                const caption = title ?? '';
-                for (let i = 0; i < caption.length; i++)
-                {
-                    guest.set16(text + i * 2, caption.charCodeAt(i));
-                }
-                guest.setPtr(out, text);
-                return S_OK;
-            }
-            catch (e){
-                freeing[0] = text;
-                strings.SysFreeString.handler(freeing);
-                freeing[0] = 0;
-                throw e;
-            }
+            // The library may be on its way: the string is made as the caller's all the same.
+            return goOn({ callerThread: host.currentThread, answering: host.answering },
+                host.strings(), strings=>{
+                    allocation[0] = d.window.caption || 0;
+                    allocation[1] = title?.length ?? d.window.characters ?? 0;
+                    const text = strings.SysAllocStringLen.handler(allocation);
+                    if (!text)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    try
+                    {
+                        const caption = title ?? '';
+                        for (let i = 0; i < caption.length; i++)
+                        {
+                            guest.set16(text + i * 2, caption.charCodeAt(i));
+                        }
+                        guest.setPtr(out, text);
+                        return S_OK;
+                    }
+                    catch (e){
+                        freeing[0] = text;
+                        strings.SysFreeString.handler(freeing);
+                        freeing[0] = 0;
+                        throw e;
+                    }
+                });
         },
         SetWindowForeground: async(state, [focus])=>{
             const d = of(state);

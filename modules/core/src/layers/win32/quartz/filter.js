@@ -211,6 +211,7 @@ const EMPTY_FORMAT = new Uint8Array(0);
  * @property {(entry: number, args: any[], thread: any) => Promise<number>} callGuest
  *           Its arguments numbers, or a quadword by value a bigint in a 64-bit process.
  * @property {() => any} currentThread
+ * @property {<T>(thread: any, step: () => T) => T} [answering]  a step as a thread's own
  * @property {(object: import('../ole32/objects.js').ComObject, iid: string) => number} publish
  * @property {(clsid: string, iid: string) => number | Promise<number>} createInstance
  *           A class of this process made for an interface, one reference held; 0 refused.

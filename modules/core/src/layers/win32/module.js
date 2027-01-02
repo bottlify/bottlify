@@ -2052,6 +2052,7 @@ export function createWin32Module(){
                     // quartz's own filters: File Source reads the volume's files.
                     filters: {
                         guest,
+                        answering: (thread, step)=>bridge.answering(thread, step),
                         windows: ()=>{
                             void libraries['USER32.dll'];
                             return videoWindows;
