@@ -34,9 +34,10 @@ const SETTLE_MS = 3500;
 
 /** Each program, the cores it wants, whether it draws and whether its sound is played.
  * `settle`: the milliseconds until it is, where that is longer than the others'. `step`: what a
- * step of it is counted by, a frame where it says none.
+ * step of it is counted by, a frame where it says none. `high`: its memory and its device's block
+ * lie past 1 GiB, or it is not measured.
  * @type {Record<string, { program: () => Uint8Array, cores?: number, graphics?: boolean,
- *     heard?: boolean, windows?: string, settle?: number,
+ *     high?: boolean, heard?: boolean, windows?: string, settle?: number,
  *     step?: import('./garbage-scene.mjs').Step }>} */
 export const ENDLESS = {
     // Two threads on executors, each calling into the host, answered on the engine's.

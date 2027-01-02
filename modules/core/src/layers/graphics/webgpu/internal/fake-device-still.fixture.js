@@ -257,7 +257,8 @@ export class PassRules {
     }
 }
 
-/** @typedef {{ stats: { draws: number, bindGroups: number }, refuse: (message: string) => void }}
+/** @typedef {{ stats: { draws: number, bindGroups: number, passes: number },
+ *     refuse: (message: string) => void }}
  *     Told  what the still frames say to their device */
 
 class StillPass {
