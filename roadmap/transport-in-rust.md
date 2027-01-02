@@ -36,9 +36,10 @@ Direct3D's bench does not read in place yet, and a game was not profiled since: 
 
 Words, little endian, a multiple of 8 bytes: `bytes | kind`, `root`, then the kind's own. The bytes' word is stored last.
 
-- `RUN`: the ring's first byte and its reader's words (as words of memory), from, to, how many pieces; then a piece each:
-  from, to, mark (0 plain, 1 the worker has this list, 2 take it from the record). **One record, written after the engine
-  played the run**, when pieces and marks are known: the worker plays it, then says it is read. `LIES` and `THROUGH` go.
+- `RUN`: the ring's first byte and its reader's words (as words of memory), from, to, how many draws are marked; then two
+  words each: at which word of the run the draw's record begins, and its mark (1 the worker has this list, 2 take it from
+  the record). The core that plays the run writes them as it goes (`play_ring`, `ring_words.rs`). **One record, written
+  after the engine played the run**: the worker plays it, then says it is read. `LIES` and `THROUGH` go.
 - `READS`: before its `RUN`, what its draws read where it lies: place, length, a list of them.
 - `CALL`: the object's number, the method's, words. What is long lies in the run's memory, by place and length.
 - `ANSWER`: a place in memory the worker writes and rings.
