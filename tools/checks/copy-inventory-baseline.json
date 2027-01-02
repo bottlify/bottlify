@@ -696,7 +696,7 @@
   },
   "src/layers/win32/advapi32/functions.js": {
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 6,
+   "block into block (.set)": 7,
    "guest -> host (readMemory)": 1,
    "guest -> host, string": 4,
    "guest read use": 2,

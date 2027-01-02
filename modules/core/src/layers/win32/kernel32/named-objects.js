@@ -47,9 +47,8 @@ const STATUS_OBJECT_PATH_NOT_FOUND = 0xc000003a;
 export const TAKEN = Symbol('taken');
 
 /**
- * What a native create's OBJECT_ATTRIBUTES name the object, null for no name; or the status
- * that refuses it. An object already there collides, unless OBJ_OPENIF lets the create open it
- * (`openIf`), which is the caller's to do: a look here takes no reference.
+ * What a native create's attributes name the object, null for none, or the status that refuses
+ * it. A name already held collides, unless OBJ_OPENIF lets the caller open it (`openIf`).
  *
  * @param {{ keyOf: (given: import('./object-attributes.js').ObjectAttributes, kind: string)
  *     => string | number, existing: (name: string | null, kind: string, probe?: boolean) => any }
@@ -66,16 +65,24 @@ export function nameToMake(names, given, kind){
     const openIf = ((given?.attributes ?? 0) & OBJ_OPENIF) !== 0;
     if (given === null || walked.name === null)
     {
+        // cold: as an object is made
         return { name: null, openIf };
     }
     const name = names?.keyOf(given, kind) ?? STATUS_OBJECT_PATH_NOT_FOUND;
     if (typeof name === 'number')
     {
+        // cold: as an object is refused
         return { status: name };
     }
     const found = openIf ? null : names?.existing(name, kind, true);
-    return found === TAKEN ? { status: STATUS_OBJECT_TYPE_MISMATCH }
-        : found ? { status: STATUS_OBJECT_NAME_COLLISION } : { name, openIf };
+    if (found)
+    {
+        // cold: as an object is refused
+        return { status: found === TAKEN ? STATUS_OBJECT_TYPE_MISMATCH
+            : STATUS_OBJECT_NAME_COLLISION };
+    }
+    // cold: as an object is made
+    return { name, openIf };
 }
 
 /**

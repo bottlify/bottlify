@@ -391,6 +391,10 @@ export function createSyncNatives(host){
         return (alertable & 0xff) !== 0 ? kernel.alertably(thread, park) : park();
     };
 
+    /** NtCreateDebugObject's makers, by its flags. */
+    const debugObjects = [false, true].map(kill=>(/** @type {any} */ named)=>
+        host.creates.debugObject(named, kill));
+
     return {
         RtlInitializeResource: {
             sig: 'void RtlInitializeResource(PRTL_RWLOCK)',
@@ -551,17 +555,6 @@ export function createSyncNatives(host){
                     return new Uint8Array(record.buffer);
                 });
             },
-        },
-
-        /** What is done with one is `debug-events.js`'s. DEBUG_KILL_ON_CLOSE is its one flag. */
-        NtCreateDebugObject: {
-            sig: 'NTSTATUS NtCreateDebugObject(PHANDLE DebugObjectHandle, '
-                + 'ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Flags)',
-            /** @param {number[]} args */
-            handler: ([out, , attributes, flags])=>((flags & ~DEBUG_KILL_ON_CLOSE) !== 0
-                ? STATUS.INVALID_PARAMETER
-                : create('debug-object', out, attributes, named=>host.creates.debugObject(named,
-                    (flags & DEBUG_KILL_ON_CLOSE) !== 0))),
         },
 
         NtCreateMutant: {
@@ -822,6 +815,16 @@ export function createSyncNatives(host){
                     return new Uint8Array(record.buffer);
                 });
             },
+        },
+
+        /** What is done with one is `debug-events.js`'s. DEBUG_KILL_ON_CLOSE is its one flag. */
+        NtCreateDebugObject: {
+            sig: 'NTSTATUS NtCreateDebugObject(PHANDLE DebugObjectHandle, '
+                + 'ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Flags)',
+            /** @param {number[]} args */
+            handler: ([out, , attributes, flags])=>(flags > DEBUG_KILL_ON_CLOSE
+                ? STATUS.INVALID_PARAMETER
+                : create('debug-object', out, attributes, debugObjects[flags])),
         },
     };
 }

@@ -1209,6 +1209,8 @@ export function createMappingFunctions(host){
         return STATUS.SUCCESS;
     };
 
+    /** A native call sets no last error. */
+    const leftAlone = ()=>{};
     /**
      * The native calls over the same sections, which ntdll publishes. The
      * table keeps no access rights with a handle, so one opened without
@@ -1261,7 +1263,7 @@ export function createMappingFunctions(host){
                     {
                         return made.status;
                     }
-                    host.namedObjects.remember(named.name, 'mapping', made, false, ()=>{});
+                    host.namedObjects.remember(named.name, 'mapping', made, false, leftAlone);
                     guest.setPtr(outAt, openSection(made, rights));
                     return STATUS.SUCCESS;
                 });

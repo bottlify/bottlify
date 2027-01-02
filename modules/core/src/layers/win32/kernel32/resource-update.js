@@ -571,6 +571,7 @@ export function createResourceUpdates(host){
         const { global, pointer } = host.globalMemory();
         global.free(guest.ptr(pointer(handle) + QUEUED_UPDATES.at(guest.pointerSize).pFileName));
         global.free(handle);
+        // cold: as an update ends
         updates.delete(handle);
     };
 

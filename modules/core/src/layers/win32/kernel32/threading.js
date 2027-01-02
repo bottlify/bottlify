@@ -860,6 +860,7 @@ export function createThreadingFunctions(host){
             ()=>kernel.createTimer({ manualReset: manual, name: given.name ?? 'timer' })),
         /** @param {Given} given @param {boolean} killOnClose */
         debugObject: (given, killOnClose)=>createNamed('debug-object', given,
+            // cold: as a debugger starts
             ()=>({ killOnClose })),
     };
     /**

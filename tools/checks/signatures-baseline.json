@@ -1,8 +1,7 @@
 {
     "unsigned": {
         "CRTDLL.dll": 26,
-        "IPHLPAPI.dll": 2,
-        "MSI.dll": 27,
+        "MSI.dll": 3,
         "MSVCR120.dll": 26,
         "MSVCR71.dll": 26,
         "MSVCR80.dll": 26,
@@ -25,7 +24,7 @@
     },
     "patches": {
         "=== -1": 2,
-        ">>> 0": 2678,
+        ">>> 0": 2666,
         "forwarded": 25,
         "lowDword": 4,
         "pointerArg": 27,

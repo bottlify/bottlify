@@ -4091,7 +4091,7 @@ export function createHeapFunctions(host){
                 {
                     return 1;
                 }
-                if (!blockOf(wholeAddress(args[0]), address))
+                if (!blockOf(args[0], address))
                 {
                     return 0;
                 }
@@ -4105,7 +4105,7 @@ export function createHeapFunctions(host){
             sig: 'SIZE_T HeapSize(HANDLE hHeap, DWORD dwFlags, LPCVOID lpMem)',
             /** @param {number[]} args */
             handler: ([handle, , pointer])=>{
-                const block = blockOf(wholeAddress(handle), wholeAddress(pointer));
+                const block = blockOf(handle, wholeAddress(pointer));
                 // The requested size, not the rounded one: a program that copies
                 // HeapSize bytes out of a block would otherwise read whatever
                 // padding follows it.
@@ -4496,13 +4496,13 @@ export function createHeapFunctions(host){
         HeapLock: {
             sig: 'BOOL HeapLock(HANDLE hHeap)',
             /** @param {number[]} args */
-            handler: ([handle])=>heaps.has(wholeAddress(handle)) ? 1 : 0,
+            handler: ([handle])=>heaps.has(handle) ? 1 : 0,
         },
 
         HeapUnlock: {
             sig: 'BOOL HeapUnlock(HANDLE hHeap)',
             /** @param {number[]} args */
-            handler: ([handle])=>heaps.has(wholeAddress(handle)) ? 1 : 0,
+            handler: ([handle])=>heaps.has(handle) ? 1 : 0,
         },
 
         /**
