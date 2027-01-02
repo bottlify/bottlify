@@ -1258,8 +1258,7 @@ export function createTextureLoader(host){
      * which waits for all that is drawn; one such to another, unchanged, is the device's to copy:
      * Dead Space's back buffer every frame, 2 MB read back and sent again.
      *
-     * @param {number[]} args
-     * @param {any} [thread]  whose call it answers, from a caller on this side past an await
+     * @param {number[]} args @param {any} [thread]  whose call it answers, given past an await
      * @returns {number | Promise<number>}
      */
     const loadSurface = (args, thread = host.currentThread?.())=>{

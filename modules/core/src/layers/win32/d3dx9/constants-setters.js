@@ -91,8 +91,8 @@ const SET_PS_F = 109;
  * so the whole register has a way of its own.
  *
  * @guestCode cdecl
- * @param {Guest} guest @param {ptr} out @param {ptr} m @param {u32} count @param {u32} lanes
- * @param {u32} across @param {u32} down
+ * @param {Pick<Guest, 'u32' | 'setU32'>} guest @param {ptr} out @param {ptr} m
+ * @param {u32} count @param {u32} lanes @param {u32} across @param {u32} down
  */
 export function LayRegisters({ u32, setU32 }, out, m, count, lanes, across, down){
     const end = out + count * 16;
