@@ -1281,7 +1281,19 @@ export function createRelink(state){
      * noted with the profile off but its flag's load.
      */
     const sampleCalls = ()=>{
-        const words = view();
+        const words = view(), there = rt.callsRead?.() ?? null;
+        if (there !== null)
+        {
+            // Between slices made in wasm they are read there, each millisecond.
+            there.read();
+            readingsPast(there.told[1]);
+            for (let i = 0; i < there.told[0]; i++)
+            {
+                noteCall(words, there.at + i * 8);
+            }
+            there.told[0] = there.told[1] = 0;
+            return;
+        }
         if (words.getUint32(profileAt + CallProfile.ASKED, true) === 0)
         {
             // The count runs on from the reading before: begun again here, the
@@ -1300,30 +1312,37 @@ export function createRelink(state){
             return;
         }
         words.setUint32(profileAt + CallProfile.ASKED, 0, true);
-        if (++readings % CALL_WINDOW === 0)
-        {
-            callSamples.sweep();
-        }
+        readingsPast(1);
         for (let i = 0; i < 16; i++)
         {
-            const site = words.getUint32(profileAt + CallProfile.SITE + i * 8, true);
-            if (site === 0)
+            noteCall(words, profileAt + CallProfile.SITE + i * 8);
+        }
+    };
+    /** So many readings more: what was sampled is let go every `CALL_WINDOW`. @param {number} n */
+    const readingsPast = n=>{
+        readings += n;
+        if (readings >= CALL_WINDOW)
+        {
+            readings %= CALL_WINDOW;
+            callSamples.sweep();
+        }
+    };
+    /** A call noted, by where its pair lies: none where its address is 0.
+     * @param {DataView} words @param {number} at */
+    const noteCall = (words, at)=>{
+        const site = words.getUint32(at, true);
+        const one = site === 0 ? undefined : resting.get(site >>> 12)?.get(site & 0xfff);
+        if (site === 0 || one !== undefined && rt.corkRetired < one.until)
+        {
+            return;
+        }
+        callSamples.add(words, at);
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+        {
+            const log = logOf(site);
+            if (log)
             {
-                continue;
-            }
-            const one = resting.get(site >>> 12)?.get(site & 0xfff);
-            if (one !== undefined && rt.corkRetired < one.until)
-            {
-                continue;
-            }
-            callSamples.add(words, profileAt + CallProfile.SITE + i * 8);
-            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-            {
-                const log = logOf(site);
-                if (log)
-                {
-                    log.samples++;
-                }
+                log.samples++;
             }
         }
     };

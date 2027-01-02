@@ -88,11 +88,11 @@ const CHAIN_MS = 250;
  */
 const HOLD_MS = 1;
 /**
- * The longest a chain goes without asking its translator for what its
- * interpreters found hot: asked after every slice, a quantum of 40 µs, it took
- * a twelfth of a lone thread's time on its own executor.
+ * The longest a chain goes without asking its translator for what its interpreters found hot, and
+ * has slices made in wasm between: asked after every slice, a quantum of 40 µs, it took a twelfth
+ * of a lone thread's time on its own executor. What is hot and worth it is asked for in the slice.
  */
-const FEED_MS = 1;
+const FEED_MS = 4;
 
 /** The executor's host, once started. @type {any} */
 let running = null;

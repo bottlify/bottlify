@@ -612,7 +612,7 @@ export function createRuntimeBy(emitter, env){
     };
     const wholeTook = new Float64Array(2);
     const takeEnds = ()=>turns?.ends.take(sliceEnded);
-    join(rt, { foldExits, takeEnds });
+    join(rt, { foldExits, takeEnds, callsRead: ()=>turns?.calls ?? null });
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
         pages,
