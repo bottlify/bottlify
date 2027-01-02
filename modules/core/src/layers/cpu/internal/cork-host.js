@@ -4984,7 +4984,8 @@ export function createCorkHost(config){
     /**
      * What this host learns between its slices of what its code is made by: how the space's run may
      * be read, the code others wrote and what they learned of the program, and how far the memory
-     * reaches, which may have grown on another executor.
+     * reaches, which may have grown on another executor. A slice does the same step by step: one
+     * function for it cost each slice an object.
      */
     const followProgram = ()=>{
         followRun();
@@ -5015,7 +5016,7 @@ export function createCorkHost(config){
         try
         {
             gatherRun();
-            followProgram();
+            followRun();
             const ran = runSliceInside(maxInstructions, exact);
             tinyFloats.note();
             watched !== null && depth === 0 && sharedAt >= 0 && losesSight();
@@ -5095,7 +5096,7 @@ export function createCorkHost(config){
         foldSlices();
         sliceBegan();
         pending === 0 && hotStarts.next();
-        followProgram();
+        followRun();
         const ran = runSliceInside(asked, false, pending);
         readySlices();
         return ran;
@@ -5651,6 +5652,13 @@ export function createCorkHost(config){
             sliceCells[depth + HOST_BEFORE] = hostTime[CALLS_MS];
         }
         const tierAt = paced ? wasmTier?.entered() ?? 0 : 0;
+        if (sharedAt >= 0)
+        {
+            // What the process's other executors wrote over code meanwhile.
+            runtime.takeCodeWrites();
+        }
+        // The memory may have grown on another executor since the last slice.
+        fitRam();
         pending === 0 && slateClean();
         if (!entered)
         {
