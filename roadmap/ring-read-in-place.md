@@ -1,0 +1,132 @@
+# The worker reads Direct3D's ring: the reading side
+
+Status: proposed 2027-01-02. The reader and the places are in Cellar's crate (`Tape`), nothing here calls
+them. By reading alone; what is not measured is said so. It fills in one step of
+[`one-ring-d3d9.md`](one-ring-d3d9.md), "The last step: the worker reads the ring": how the worker reads,
+and when what a record names may be given back or written over. Direct3D 9 first, 8 and 7 by the same code,
+both widths from the first commit.
+
+## What stays as it is
+
+The routines write as they do (`seam/routines/command.js`). A record's length is its last store, an
+`xchg`, over zeros: so a thread that reads a length finds the record whole. What is read is made zeros
+again. The head goes back to the start by one compare-and-swap, from where it was read. The ring is
+pinned for the device's life. All of that holds for a reader on another thread; today it is the engine's.
+
+## The words, in the device's block
+
+| word | who writes | what it says |
+| --- | --- | --- |
+| `COMMAND_HEAD` | routines, and the reader as it starts over | as now |
+| `READ` | the reader | the place it is done up to |
+| `ROUND_BASE` | the reader | the place the head counts from; its lowest bit is set while it starts over |
+| `READ_SLEEPS` | who waits | how many sleep on `READ` |
+| `CLEARED` | the reader | the bytes made zeros |
+
+**A place** is one word: the bytes of records written before it since the device was made, on from 0 past
+2^32. A routine's own is `ROUND_BASE` + the byte its record ends at, taken before the record's length is stored,
+and asked again while `ROUND_BASE` has its bit. It is passed where `place - READ` is 0 or more than the ring's
+bytes: one load and a compare, in a routine or in Rust. The crate has `after`, `now`, `passed` and `wait`.
+
+## What waits for a place
+
+One list a device, in order, the engine's: a place and what is to be done once the worker passed it.
+It is looked at where something is wanted of it: room in the heap, a storage for a DISCARD, a lock.
+
+| what | its place | until then |
+| --- | --- | --- |
+| an object let go of: its block, its memory, its pointer's entry in the table | `now` as the last holder lets go | the pointer is no other object's |
+| a storage a DISCARD left | the end of the move's record ([below](#a-new-place-for-a-discarded-buffer-one-form-for-three)) | the lock takes another; with none free it waits for the oldest |
+| a plain lock, UpdateTexture, UpdateSurface, or a write with no lock, over what may be unread | `now` if the buffer is bound, else when it was last unbound: a word of its block, written by the routine that binds another | copied aside, or waited for, as today with a lend |
+| NOOVERWRITE | none | it promised |
+
+The bytes that wait are bounded as the stash is, 16 MiB or less. Past it the program waits for the oldest.
+
+**Counted by the stand**: no draw's bytes were written over before they were read in 119,725 reads of Call of
+Duty 4 and 103,828 of a second game; in Crysis one buffer, by an honest NOOVERWRITE. Who breaks the promise is
+found as `one-ring-d3d9.md` says, is said aloud, and that buffer is lent for the rest of the run.
+
+## A new place for a discarded buffer: one form for three
+
+Direct3D 9's Lock with DISCARD, Direct3D 10's Map with WRITE_DISCARD and the walk in Rust all need the same:
+bytes nobody reads any more. Direct3D 9's block has it nearly so already: two other storages (`SPARES`), and
+a flag beside each that the host sets once it has played the move (`SPARE_FREE`). **The flag becomes a
+place.** Then nobody has to set it.
+
+| a buffer's words | |
+| --- | --- |
+| `BASE` | where its bytes are now |
+| `SPARES[n]` | its other storages, 0 for none |
+| `SPARE_LEFT[n]` | the place at which the buffer left it; a new one's is `READ` |
+
+DISCARD, by whoever plays it, under the device's lock:
+
+1. The first spare whose place is passed. None: see below.
+2. A record of the move is taken. Its own end is the place: every draw before it read the storage left.
+3. The two addresses change places, and `SPARE_LEFT` is that place. The record's length is stored last.
+
+None passed, and the host is asked: it adds a storage where the buffer has a word for one and the bytes of
+all storages that wait are under the bound; else it waits for the oldest place, and the lock goes on by step
+1. It does not copy and does not take a storage a draw may read.
+
+- **NOOVERWRITE** moves nothing and asks nothing.
+- **A lock with neither flag** asks for the place of the last record that may read the storage it is in:
+  `now`, where the buffer is bound. Passed, it goes on in place. Not passed, it is the host's: a wait or a
+  copy, as today.
+- **What the program wrote before and did not write again** is undefined after DISCARD by the contract; the
+  copy of it that Direct3D 9's move makes today (`moveCopyCode`) stays as it is.
+- **The buffer let go of**: each storage is given back at its own place, the current one at `now`.
+- **A GPU's copy is not this.** A place says the bytes were read, not that the GPU has drawn with them.
+
+Three owners, one rule: the words and the order above are this page's, the routine that plays them each
+one's own. Two spares are what Direct3D 9 has; how often a third would save a wait is not measured.
+
+## Calls that cross
+
+Two rings have one order only if each names the other's place.
+
+- A call of the host's goes into the engine's ring with the place it comes after. The worker plays the
+  guest's ring up to there, then the call.
+- Before the engine lets the program go on, it puts a record `HOST` with that call's number into the
+  guest's ring, under the device's lock. A worker that meets it has made that call already, or waits for it.
+
+So neither side guesses, and a record written after `CreateTexture` returned is never read before it.
+
+## Reading, sleeping, and what is out on the disk
+
+- The worker reads the ring where it is pinned, and a buffer's bytes by `Space::hold` of the crate, a frame at
+  a time, let go of as the draw has copied them. A frame out on the disk is not held: JavaScript's `pin`
+  brings it back. For that **the worker opens the program's space**, which it does not today.
+- No store in a routine rings a bell. The engine looks at the head between slices, as it does now
+  (`drainRings`), and rings the worker's. A worker that found records looks again before it sleeps.
+- A program waits only for `READ`: the ring full, no storage free, the bound reached. Each is counted apart.
+- A worker that ended: the engine plays on from `READ`, as today. A record not whole, or a pointer in no
+  table, is the same.
+
+## Who writes what
+
+| Cellar's side | Direct3D's side |
+| --- | --- |
+| the reader in the crate: the next whole record, `READ`, zeros, the start over, the sleep | the record lengths checked, what each record does, the objects by pointer |
+| places: `now`, `passed`, the wait for one, the list of what waits | the words in `seam/block.js`, and who puts what on the list |
+| the worker's opening of the space, and holds there | the record of an Unlock; storages by place in `seam/routines/locks.js` |
+| the bell between the two | the `HOST` record, as it goes with the calls |
+| a gate of the reader alone: two threads, seeded, the reader stopped at any word, the ring started over under it, a process or a worker ended in the middle | the seeded programs of `replay-contract.itest.js` by this way, and its sabotages |
+
+## In what order
+
+1. The crate's reader and places, with their gate. The engine's own `take` goes over to it: one reader,
+   still on the engine's thread, and the code in JavaScript goes.
+2. The worker opens the space.
+3. Both sides read: the engine plays as today, the worker reads beside it and compares. Nothing is drawn by
+   it.
+4. The worker draws by what it read; the engine sends only what crosses, and the list of places is used.
+
+Steps 1 and 2 change nothing a program sees. Step 3 says in a game whether 4 is right, before it is.
+
+## Open
+
+- What a second opening of a space costs the run, and each `hold`: not measured.
+- Whether the worker, the busier thread in some games, has the time for what it takes over: it plays the same
+  records today, so none is added but the holds.
+- Whether a device's lock is still needed by the reader. It reads only whole records, so it should not be.
