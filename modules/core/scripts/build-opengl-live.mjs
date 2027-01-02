@@ -19,6 +19,9 @@ import { withSharedMemoryImport } from '../../cork/src/wasm/shared-import.js';
 import { SIZED_FORMATS, componentTypeOf,
     sizedFormatOf } from '../src/layers/graphics/opengl/formats.js';
 import { GL } from '../src/layers/graphics/opengl/constants.js';
+import { computeAnswers } from '../src/layers/graphics/opengl/context-compute.js';
+import { NOT_SAVED } from '../src/layers/graphics/opengl/attributes.js';
+import { DEFAULT_STATE } from '../src/layers/graphics/opengl/state.js';
 import { baseFormatOf } from '../src/layers/graphics/opengl/texture.js';
 import { UNSIZED_FORMATS, copyFormatOf } from '../src/layers/graphics/opengl/texture-copy.js';
 import { FORMATS, NAMED, storedAs, texelRows } from './opengl-live-formats.mjs';
@@ -56,7 +59,14 @@ const copyFormats = storage.map(key=>{
 });
 // Some sized formats use the legacy storage path but are still queryable.
 const queryFormats = [...SIZED_FORMATS.keys()].sort((a, b)=>a-b);
+// What nothing a program calls changes, by its query: how many numbers, and they.
+const limits = [...DEFAULT_STATE.filter(({ query, dependsOn })=>NOT_SAVED.has(query) && !dependsOn),
+    { query: GL.INDEX_CLEAR_VALUE, value: [0] },
+    ...computeAnswers().map(([query, value])=>({ query, value: [value] }))]
+    .sort((a, b)=>a.query - b.query).map(({ query, value })=>
+        [query, value.length, ...value, ...new Array(4 - value.length).fill(0)]);
 const table = 'const STORAGE_FORMATS: &[u32] = &' + JSON.stringify(storage) + ';\n'
+    + 'const LIMITS: &[[i32; 6]] = &' + JSON.stringify(limits) + ';\n'
     + 'const QUERY_FORMATS: &[u16] = &' + JSON.stringify(queryFormats) + ';\n'
     + 'const COPY_FORMATS: &[[u16; 3]] = &' + JSON.stringify(copyFormats) + ';\n'
     + 'const SIZED_LEVELS: &[[u16; 10]] = &' + JSON.stringify(formats) + ';\n'
@@ -98,6 +108,7 @@ const pixels = readFileSync(join(root, 'pixels.rs'));
 const mapped = readFileSync(join(root, 'mapped.rs'));
 const buffer = readFileSync(join(root, 'buffer.rs'));
 const instances = readFileSync(join(root, 'instances.rs'));
+const ringWords = readFileSync(join(root, 'ring_words.rs'));
 const listed = readFileSync(join(root, 'listed.rs'));
 const vao = readFileSync(join(root, 'vao.rs'));
 const client = readFileSync(join(root, 'client.rs'));
@@ -126,7 +137,8 @@ const glsl = [...['heap.rs', 'glsl.rs', 'glsl_reflection.rs', 'glsl_uniforms.rs'
     .filter(name=>name.endsWith('.rs') && name !== 'gate.rs').sort()
     .map(name=>[join(LANGUAGE, name), readFileSync(join(beside, name))])];
 const digest =
-    createHash('sha256').update(buffer).update(instances).update(listed).update(vao)
+    createHash('sha256').update(buffer).update(instances).update(ringWords)
+        .update(listed).update(vao)
         .update(client).update(matrices)
         .update(generation).update(lighting).update(paged).update(env).update(fog)
         .update(clearBuffer).update(pixels).update(mapped).update(queries).update(raster)
@@ -171,6 +183,7 @@ try
         writeFileSync(join(dir, 'mapped.rs'), mapped);
         writeFileSync(join(dir, 'buffer.rs'), buffer);
         writeFileSync(join(dir, 'instances.rs'), instances);
+        writeFileSync(join(dir, 'ring_words.rs'), ringWords);
         writeFileSync(join(dir, 'listed.rs'), listed);
         writeFileSync(join(dir, 'vao.rs'), vao);
         writeFileSync(join(dir, 'client.rs'), client);
