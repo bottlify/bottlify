@@ -109,6 +109,8 @@ pub struct Device {
     pub said: Said,
     /// What was last read of the program's memory.
     pub taken: Vec<u8>,
+    /// The spans of a place the program wrote, kept to be filled again.
+    pub spans: Vec<[u32; 2]>,
 }
 
 impl Device {
@@ -138,6 +140,7 @@ impl Device {
             blind_sides: (0, 0),
             said: Said::default(),
             taken: Vec::new(),
+            spans: Vec::new(),
         }
     }
 
