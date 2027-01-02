@@ -1014,6 +1014,16 @@ pub(super) unsafe fn draw_depth(
     emit(50, core::ptr::null(), GIVEN, 0);
 }
 
+/// Part of a depth, `[x, y, w, h]` from the lowest row, drawn as numbers into the image GIVEN, whose
+/// bytes the device gives; it is let go of once what is asked of it is sent.
+pub(super) unsafe fn numbers_of_depth(s: &mut State, src: u32, [width, height]: [u32; 2], [x, y, w, h]: [u32; 4]) {
+    emit(40, [GIVEN, w, h, 0, 1, texels::named(NUMBERS)].as_ptr(), 0, 0);
+    let (a, b) = (1. / width as f32, 1. / height as f32);
+    let (c, d) = (x as f32 * a, y as f32 * b);
+    let transform = if src == 0 { [a, -b, c, 1. - d] } else { [a, b, c, d] };
+    framebuffer::transfer(s, src, GIVEN, [0, 0, w, h], transform, framebuffer::LOADED);
+}
+
 // A draw writes no stencil, so that of a copy stays what it was.
 fn depth_copied(s: &mut State, internal: u32) {
     if framebuffer::kind(internal) == 6 { raster::report(s, 1 << 15, 0x84f9, 0); }
@@ -1034,7 +1044,6 @@ pub(super) unsafe fn copy_layer(s: &mut State, p: &[u32]) {
     blit(s, key as usize, 0, z, &rect, width, height, src, false);
 }
 
-/// Whether a level of a format is of integers.
 /// The error of texels of this format and type for a level of colours: of a depth's, of a packed
 /// type with other parts than the format, and of whole numbers for a level of others.
 pub(super) fn given_for(internal: u32, format: u32, ty: u32) -> Result<(), u32> {
@@ -1043,6 +1052,7 @@ pub(super) fn given_for(internal: u32, format: u32, ty: u32) -> Result<(), u32> 
     if matches!(format, 0x8228 | 0x8d94..=0x8d9b) == whole_format(internal) { Ok(()) } else { Err(0x502) }
 }
 
+/// Whether a level of a format is of integers.
 fn whole_format(internal: u32) -> bool {
     SIZED_LEVELS.binary_search_by_key(&internal, |row| row[0] as u32)
         .is_ok_and(|i| matches!(SIZED_LEVELS[i][8], 0x1404 | 0x1405))
