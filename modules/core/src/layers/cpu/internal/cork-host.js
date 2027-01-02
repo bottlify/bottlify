@@ -7902,6 +7902,8 @@ export function createCorkHost(config){
             + ` r${one.retired} t${one.traps}${one.halted ? ' H' : ''}`),
         hostWrites: ()=>totals[WRITES],
         hostWrittenBytes: ()=>totals[WRITTEN_BYTES],
+        /** Frames this thread put out and had straight back since it was last taken. */
+        takePagesBack: ()=>standing.takeBack(),
         compiledModules: ()=>runtime.counters().modules,
         // Both interpreters' instructions, the wasm tier's among them: a frame's
         // share of them is what tells a drop on new code from one in translated code.

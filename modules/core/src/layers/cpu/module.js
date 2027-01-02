@@ -2841,6 +2841,7 @@ export function createCpuModule(){
                         + workBeside(state, Word.EXITS);
                 },
                 hostWrittenBytes: ()=>started().hostWrittenBytes(),
+                takePagesBack: ()=>started().takePagesBack(),
                 /**
                  * An engine's own account of where the guest ran, by address and
                  * weighted by instructions, kept between start and stop by an

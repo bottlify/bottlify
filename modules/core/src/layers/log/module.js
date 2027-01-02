@@ -61,6 +61,12 @@ const waitsOf = notes=>{
         .map(([name, ms])=>`${name} ${ms.toFixed(0)}ms`).join('; ')}]`; // cold: so
 };
 
+/** As many pages put out and straight back in a frame, and they are what it was held by. */
+const PAGES_BACK_TOLD = 16;
+/** @param {Record<string, number>} notes */
+const pagesBackOf = ({ pagesBack = 0 })=>(pagesBack < PAGES_BACK_TOLD ? ''
+    : ` [${pagesBack} pages put out and straight back: too few beside the other processes]`);
+
 /** What `profile` answers with no profiler to ask: a closed machine, or a production bundle. */
 const noProfile = ()=>({
     // Said, not left to the zeros below: a meter reading them took a build
@@ -504,7 +510,8 @@ export function createLogModule(){
                         + ` guest=${frame.byKind.guest.toFixed(0)}`
                         + ` longest=${frame.longest.name}:${frame.longest.ms.toFixed(0)}`
                         + ` slice=${frame.longestGuest.ms.toFixed(0)}ms`
-                        + `/${frame.longestGuest.instructions}${waitsOf(frame.notes)}`),
+                        + `/${frame.longestGuest.instructions}${waitsOf(frame.notes)}`
+                        + pagesBackOf(frame.notes)),
                     topPhases: profile.phases.slice(0, TOP_PHASES).map((/** @type {any} */ row)=>
                         `${row.name} ${row.kind} x${row.count} self=${row.selfMs.toFixed(3)}`
                         + ` worst=${row.worstMs.toFixed(3)}`),

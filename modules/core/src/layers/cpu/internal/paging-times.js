@@ -12,6 +12,9 @@ const EACH = 9;
 const ROOM = 0;
 const READ = 3;
 const WRITTEN = 6;
+/** How many of the frames put out last are known, and how soon one is straight back. */
+const WENT_KEPT = 64;
+const STRAIGHT_MS = 1000;
 
 /**
  * How long this thread stood for pages of its space, by the half minute of its life it did: for
@@ -23,6 +26,10 @@ export class PagingTimes
     /** Of each half minute and kind: how many, their milliseconds, the longest.
      * @type {number[]} */
     #times = [];
+    #went = new Int32Array(WENT_KEPT).fill(-1);
+    #wentAt = new Float64Array(WENT_KEPT);
+    #last = 0;
+    #back = 0;
 
     /** @param {number} kind @param {number} from  when it began */
     note(kind, from){
@@ -36,6 +43,31 @@ export class PagingTimes
         times[part + kind]++;
         times[part + kind + 1] += now - from;
         times[part + kind + 2] = Math.max(times[part + kind + 2], now - from);
+    }
+
+    /** A frame was put out. @param {number} frame */
+    went(frame){
+        this.#last = (this.#last + 1) % WENT_KEPT;
+        this.#went[this.#last] = frame;
+        this.#wentAt[this.#last] = performance.now();
+    }
+
+    /** One was read back: counted where it had just gone. @param {number} frame */
+    came(frame){
+        const where = this.#went.indexOf(frame);
+        if (where >= 0 && performance.now() - this.#wentAt[where] < STRAIGHT_MS)
+        {
+            this.#went[where] = -1;
+            this.#back++;
+        }
+    }
+
+    /** How many frames this thread put out and had straight back since this was last asked: many,
+     * and its process has not the pages its steps need, and goes round for them. */
+    takeBack(){
+        const back = this.#back;
+        this.#back = 0;
+        return back;
     }
 
     /** A wait for room that began then is over. @param {number} from */
@@ -103,6 +135,7 @@ class TimedByFrame
         const from = performance.now();
         const took = this.file.evict(prefix, frame, generation, at, bytes);
         this.times.note(WRITTEN, from);
+        this.times.went(frame);
         return took;
     }
 
@@ -112,6 +145,7 @@ class TimedByFrame
         const from = performance.now();
         const came = this.file.restore(prefix, frame, generation, at, bytes);
         this.times.note(READ, from);
+        this.times.came(frame);
         return came;
     }
 
