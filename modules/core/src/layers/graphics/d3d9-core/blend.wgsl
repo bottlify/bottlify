@@ -14,7 +14,7 @@ struct Blended {
 
 fn blendVertex(at: vec3f, facing: vec3f, weights: vec3f, bones: vec4u) -> Blended {
     let given = select(weights, weights.zyx, g.blend.y != 0u);
-    // Direct3D 7 and its elders light by the matrix itself.
+    // Direct3D 1 to 6 light by the matrix itself.
     let plain = (g.flags & 8u) != 0u;
     var sum = Blended(vec4f(0.0), vec3f(0.0));
     var left = 1.0;

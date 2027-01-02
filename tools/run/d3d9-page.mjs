@@ -19,7 +19,7 @@ import { flatScenes } from './d3d9-flat-scenes.mjs';
 import { textureScenes } from './d3d9-texture-scenes.mjs';
 import { samplerScenes } from './d3d9-sampler-scenes.mjs';
 import { resourceScenes } from './d3d9-resource-scenes.mjs';
-import { blendScenes } from './d3d9-xyzb-scenes.mjs';
+import { blendScenes, oldLightScene } from './d3d9-xyzb-scenes.mjs';
 import { bufferScenes } from './d3d9-buffer-scenes.mjs';
 
 /** @param {any} gpu @param {any} rust */
@@ -56,7 +56,7 @@ function reference(gpu, rust){
         ...stageScenes(out.device, rust), ...flatScenes(out.device, rust),
         ...resourceScenes(out.device, ram, 0x40000000, rust),
         ...samplerScenes(out.device, ram, 0x40000000, rust),
-        ...textureScenes(out.device, ram, 0x40000000, rust)];
+        ...textureScenes(out.device, ram, 0x40000000, rust), oldLightScene(rust)];
     /** @param {any} scene */
     const js = async scene=>{
         texture = null;

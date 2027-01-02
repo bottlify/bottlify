@@ -251,3 +251,29 @@ export function blendScenes(rust){
             corners.flatMap(([x, y])=>[...mixed(bones.map(m=>through(m, [x, y, 0.25, 1])),
                 [0.2, 0.4, 0.4]).map(word), tint]))];
 }
+
+/**
+ * A light of Direct3D 1 to 6, which weighs by the share of its range left: as one of Direct3D 9
+ * that is as bright where every vertex lies, all of them as far from it. The core is an older
+ * version's from here on.
+ *
+ * @param {any} rust
+ */
+export function oldLightScene(rust){
+    const full = [1, 1, 1, 1], none = [0, 0, 0, 0], far = Math.sqrt(1 + 1 + 0.25);
+    const left = 1 - far / 10;
+    const scene = (/** @type {number[]} */ weighs)=>{
+        const data = corners.flatMap(([x, y])=>[word(x), word(y), word(0.5), 0, 0, word(-1)]);
+        const state = (/** @type {number} */ rs, /** @type {number} */ value)=>
+            record('SetRenderState', rs, value);
+        return frame('old-light', record('SetFVF', 0x12),
+            ...[2, 3, 256].map(kind=>record('SetTransform', kind, 1, ...identity.map(word))),
+            state(137, 1), state(143, 1), state(139, 0), record('SetMaterial', 1,
+                ...[...full, ...none, ...none, ...none, 0].map(word)),
+            record('SetLight', 0, 1, 1, ...[...full, ...none, ...none, 0, 0, 0, 0, 0, 1,
+                10, 1, ...weighs, 0, 0].map(word)), record('LightEnable', 0, 1),
+            draw(data, 24, false), state(137, 0), state(143, 0), record('LightEnable', 0, 0));
+    };
+    return { ...scene([0, 0, 1]), reference: scene([1 / left ** 2, 0, 0]),
+        prepare: ()=>rust.legacyNormals() };
+}

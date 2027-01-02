@@ -201,8 +201,11 @@ fn illuminate(pos: vec3f, normal: vec3f, color: vec4f, spec: vec4f) -> Out {
             let dist = length(delta);
             if (dist > l.position.w) { continue; }
             toward = delta / max(dist, 1e-8);
-            let d = l.attenuation.x + l.attenuation.y * dist + l.attenuation.z * dist * dist;
-            if (d > 0.0) { scale = 1.0/d; }
+            let old = (g.flags & 8u) != 0u;
+            // Direct3D 1 to 6 weighs by the share left of the range, and divides by nothing.
+            let far = select(dist, 1.0 - dist / l.position.w, old);
+            let d = l.attenuation.x + l.attenuation.y * far + l.attenuation.z * far * far;
+            if (old) { scale = d; } else if (d > 0.0) { scale = 1.0/d; }
             if (l.direction.w == 2.0) {
                 let rho = dot(axis,-toward);
                 let cone = cos(l.cone.xy * 0.5);

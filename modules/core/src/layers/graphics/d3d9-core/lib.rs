@@ -1944,7 +1944,9 @@ impl Batch<'_> {
         }
         let constant = if vs != 0 && ps == 0 && s.bindings.textures[0] == 0 {
             let t = &self.numeric.stages[0];
-            self.constant_stage(stage_op(t, 1, 26, false), stage_op(t, 4, 27, false))
+            // The highlight is added after the stages, those that only pass the colour on too.
+            (self.numeric.render[SPECULARENABLE as usize] != 0
+                || self.constant_stage(stage_op(t, 1, 26, false), stage_op(t, 4, 27, false)))
                 && self.numeric.stages.iter().enumerate()
                     .take_while(|(_, stage)| stage[1] != 1)
                     .all(|(i, _)| s.bindings.textures[i] == 0)
