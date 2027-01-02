@@ -616,7 +616,7 @@
   },
   "src/layers/loader/internal/synth.js": {
    "block copied (.slice)": 1,
-   "block into block (.set)": 5
+   "block into block (.set)": 6
   },
   "src/layers/loader/internal/tls.js": {
    "block into block (.set)": 3,
