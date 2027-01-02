@@ -2185,9 +2185,9 @@
   },
   "src/layers/win32/wsock32/functions.js": {
    "block into block (.set)": 3,
-   "guest -> host, string": 9,
+   "guest -> host, string": 6,
    "guest -> unverified destination": 2,
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/wsock32/sockaddr.js": {
    "host -> guest (writeMemory)": 1
