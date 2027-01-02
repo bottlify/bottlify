@@ -32,8 +32,9 @@ pub const NOTHING: u32 = 0;
 pub const SEMAPHORE: u32 = 1;
 pub const EVENT: u32 = 2;
 pub const MUTEX: u32 = 3;
-/// Of the table alone, never in the ring: a wait its executor sleeps through (`sleeps.rs`).
+/// Of the table alone, never in the ring: the waits its executor sleeps through (`sleeps.rs`).
 pub const WAIT: u32 = 4;
+pub const WAIT_SET: u32 = 5;
 
 /// Where things lie, by word: the handles' words, then two spans of objects' words, the events'
 /// with the semaphores' and the mutexes'.

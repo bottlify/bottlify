@@ -65,6 +65,61 @@ const turns = bits=>widthProgram(bits, {
 });
 
 /**
+ * The same by sets: the second thread waits for either of two, the second of which comes, and then
+ * for both of two. The exit code is how many answers were not the one there is.
+ * @param {32 | 64} bits
+ */
+const setsOf = bits=>widthProgram(bits, {
+    imports: { 'KERNEL32.dll': ['CreateEventA', 'CreateSemaphoreA', 'SetEvent', 'ReleaseSemaphore',
+        'WaitForSingleObject', 'WaitForMultipleObjects', 'CreateThread', 'ExitProcess'] },
+    // Two arrays of handles, one after the other.
+    data: { either: bits / 8, go: bits / 8, both: bits / 8, more: bits / 8, back: 8, n1: 8, n2: 8,
+        t: 8, wrong: 8, got: 8 },
+    routines: { other: { args: 1, body: w=>{
+        w.store('n2', 0, ROUNDS);
+        w.label('l2');
+        works(w);
+        w.call('WaitForMultipleObjects', [2, at('either'), 0, FOREVER]);
+        w.keep('got');
+        w.compare('got', 0, 1);
+        w.jump('jz', 'second');
+        w.add('wrong', 1);
+        w.label('second');
+        w.call('ReleaseSemaphore', [held('back'), 1, 0]);
+        w.call('WaitForMultipleObjects', [2, at('both'), 1, FOREVER]);
+        w.keep('got');
+        w.compare('got', 0, 0);
+        w.jump('jz', 'whole');
+        w.add('wrong', 1);
+        w.label('whole');
+        w.call('ReleaseSemaphore', [held('back'), 1, 0]);
+        w.add('n2', -1);
+        w.jump('jnz', 'l2');
+    } } },
+}, w=>{
+    for (const name of ['either', 'go', 'both', 'more'])
+    {
+        w.call('CreateEventA', [0, 0, 0, 0]);
+        w.keep(name);
+    }
+    w.call('CreateSemaphoreA', [0, 0, 1, 0]);
+    w.keep('back');
+    w.call('CreateThread', [0, 0, at('other'), 0, 0, 0]);
+    w.keep('t');
+    w.store('n1', 0, ROUNDS);
+    w.label('l1');
+    w.call('SetEvent', [held('go')]);
+    w.call('WaitForSingleObject', [held('back'), FOREVER]);
+    w.call('SetEvent', [held('both')]);
+    w.call('SetEvent', [held('more')]);
+    w.call('WaitForSingleObject', [held('back'), FOREVER]);
+    w.add('n1', -1);
+    w.jump('jnz', 'l1');
+    w.call('WaitForSingleObject', [held('t'), FOREVER]);
+    w.call('ExitProcess', [held('wrong')]);
+});
+
+/**
  * What becomes of one asleep there, told in the exit code, a digit each: one suspended and then
  * set goes on only once it is resumed; a wait of 120 ms, longer than it sleeps by itself, lasts
  * so long and no less; one ended while asleep ends, and what is set after is another's to take.
@@ -213,6 +268,21 @@ for (const bits of /** @type {const} */ ([32, 64]))
     {
         const how = `${bits} bits, ${posts ? 'by itself' : 'by the process'}`;
         const cpu = { cores: 2, eager: true, posts };
+        test(`a wait for either of two and for both, on an executor of its own: ${how}`,
+            { timeout: 60_000 }, async()=>{
+                const app = await createApp({ executable: setsOf(bits), exitNotice: false, cpu });
+                try
+                {
+                    assert.equal(await app.run({ timeoutMs: 50_000 }), 0);
+                    const { sleptThrough } = await spentOf(app);
+                    posts ? assert.ok(sleptThrough > ROUNDS / 4, `${sleptThrough} slept through`)
+                        : assert.equal(sleptThrough, 0);
+                }
+                finally
+                {
+                    await app.dispose();
+                }
+            });
         test(`one asleep on an executor of its own is suspended, resumed and ended: ${how}`,
             { timeout: 60_000 }, async()=>{
                 // Where each thread runs is the machine's to say: again, till one slept there.
