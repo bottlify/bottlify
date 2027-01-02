@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { DXGI_FORMAT } from '../d3d10/constants.js';
 import { textureStorage } from '../d3d10/gpuformats.js';
+import { boundAtDraws } from '../webgpu/internal/bound-at-draws.fixture.js';
 import { OBJECT } from './drawing.mjs';
 import { clearsAsSeen, hash, shownOf } from './drawn.fixture.js';
 import { diceOf } from './random-shaders.fixture.js';
@@ -186,6 +187,49 @@ test('a frame waits for its own pipelines, and what is called meanwhile is of th
         assert.equal(streams[at], one.streams[0], `draw ${at}`);
     }
     assert.deepEqual(gpu.errors, []);
+});
+
+test('constants given what the GPU has are read so by each draw, and the program\'s again once'
+    + ' it gives them all', async()=>{
+    const side = ready();
+    const [CONSTANTS, FILLED] = [60, 61];
+    side.shader(SLICES, assemble({ kind: SHADER_KIND.PIXEL, major: 5,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [dclConstantBuffer(0, 2), dclOutput(o(0)), mov(o(0), cb(0, 1)), ret()] }),
+    true);
+    const of = (/** @type {number} */ value, bytes = 16)=>new Uint8Array(bytes).fill(value);
+    side.buffer(CONSTANTS, of(1), 4);
+    side.buffer(FILLED, of(2, 32), 16);
+    const box = (/** @type {number} */ left, /** @type {number} */ right)=>({ left, right, top: 0,
+        bottom: 1, front: 0, back: 1 });
+    play(side, record('PSSetShader', SLICES), record('PSSetConstantBuffers', 0, 1, CONSTANTS));
+    /** All of them, then a part, then the program's own part, and all of them again. */
+    const changes = [()=>{}, ()=>side.copy(CONSTANTS, 0, [0, 0, 0], FILLED, 0, box(0, 16)), ()=>{
+        side.update(FILLED, 0, of(3, 32));
+        side.copy(CONSTANTS, 0, [8, 0, 0], FILLED, 0, box(4, 8));
+    }, ()=>side.update(CONSTANTS, 4, of(4, 4)), ()=>side.update(CONSTANTS, 0, of(5))];
+    const seen = [];
+    for (const change of changes)
+    {
+        change();
+        play(side, TRIANGLE);
+        await side.frame();
+        const [range] = boundAtDraws(side.gpu.calls).at(-1)?.[1] ?? [];
+        seen.push([...range.range].filter((_, at)=>at % 4 === 0));
+    }
+    assert.deepEqual(seen, [[1, 1, 1, 1], [2, 2, 2, 2], [2, 2, 3, 2], [2, 4, 3, 2], [5, 5, 5, 5]]
+        .map(own=>[...own, 0, 0, 0, 0]));
+    // In one frame each change is between the draws it was made between.
+    side.gpu.calls.length = 0;
+    changes.forEach(change=>{
+        change();
+        play(side, TRIANGLE);
+    });
+    await side.frame();
+    const turns = side.gpu.calls.map(({ op })=>op).filter(op=>/^draw|^copyBufferToBuffer/.test(op))
+        .map(op=>op[0]).join('');
+    assert.match(turns, /^dc+dc+dc+dd$/);
+    assert.deepEqual(side.gpu.errors, []);
 });
 
 test('a frame drawn again and again makes nothing and takes no more memory', async()=>{

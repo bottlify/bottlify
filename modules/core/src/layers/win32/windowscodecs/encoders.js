@@ -15,35 +15,64 @@
 import { VARIANT } from '../common/variant.js';
 import { wholeAddress } from '../common/pointers.js';
 import { guestFields } from '../../../system/port.js';
-import { bmpEncoding, encodeInto, pngEncoding } from './encode.js';
+import { bmpEncoding, encodeInto } from './encode.js';
+import { pngEncoding } from './png.js';
+import { GIF_END, gifPart } from './gif.js';
+import { jpegEncoding } from './jpeg.js';
 import { formatOf, rowBytes } from './formats.js';
 import { CodecError, WINCODEC } from './frames.js';
 import { E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, S_OK } from './kit.js';
 import { GUID, INTERFACES } from './layout.js';
 import { checkedRect, convertedSource, withBlock } from './sources.js';
+import { COMPRESSION, tiffPart } from './tiff.js';
 
 /** @typedef {import('./encode.js').Encodable} Encodable */
+/** @typedef {import('../images-rust/commands.js').Run} Run */
 /** @typedef {import('./formats.js').PixelFormat} PixelFormat */
 /** @typedef {import('../ole32/objects.js').ComObject} ComObject */
 
 const CLSID_FRAME = '{B7A73A04-9D07-4E54-8C4C-C3B8E1A6E90A}';
 const CLSID_OPTIONS = '{B7A73A04-9D07-4E54-8C4C-C3B8E1A6E90B}';
 const STG_E_MEDIUMFULL = 0x80030070 | 0;
+const STREAM_SEEK_SET = 0;
 
-const [VT_EMPTY, VT_BOOL, VT_UI1, VT_ARRAY] = [0, 11, 17, 0x2000];
+const [VT_EMPTY, VT_I4, VT_R4, VT_BOOL, VT_UI1, VT_ARRAY] = [0, 3, 4, 11, 17, 0x2000];
 const PROPBAG2_TYPE_DATA = 1;
+
+/** WICJpegYCrCbSubsamplingOption's: unsaid, 4:2:0, 4:2:2, 4:4:4 and 4:4:0. */
+const SAMPLINGS = /** @type {const} */ ([undefined, [2, 2], [2, 1], [1, 1], [1, 2]]);
+/** The options kept and not done, but where they are as nobody set them. */
+const NOT_DONE = ['InterlaceOption', 'FilterOption', 'EnableV5Header32bppBGRA', 'BitmapTransform',
+    'SuppressApp0'];
+
+/** WICTiffCompressionOption's: none, and the two that are LZW here; the others are LZW too. */
+const TIFF_NONE = 1;
+const TIFF_LZW = [0, 4, 7];
 
 /** Where PNG's bytes of a 16-bit channel lie: the high one first. */
 const WORDS = Object.freeze([1, 0, 3, 2, 5, 4, 7, 6]);
+/** And where TIFF's do, for a file of low bytes first. */
+const AS_THEY_ARE = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7]);
 const GREY = Object.freeze({ grey: true });
+/** A BMP of a palette has the whole of one, whatever its depth. */
+const TABLE = Object.freeze({ colours: 256 });
+
+/** @typedef {Map<string, number | null>} Options */
+/** What is written of a file: its bytes, its frames, where in it a TIFF's last image says the next
+ * is, and a GIF's own colours.
+ * @typedef {{ stream: number, committed: number, done: boolean, at: number, link: number,
+ *     palette: number[] | null }} FileSoFar */
+/** @typedef {(image: Encodable, run: Run | undefined, options: Options, file: FileSoFar) =>
+ *     import('./encode.js').Encoding & { link?: number }} Writing */
+/** @typedef {{ file: Writing, several?: boolean, end?: Uint8Array,
+ *     formats: Readonly<Record<string, Partial<Encodable>>>,
+ *     options: readonly [name: string, type: number, initial: number | null][] }} Kind */
 
 /**
  * What each container is written from: its formats, each with what `encode.js` is told of it, and
- * the options of its frames, each with its type and what it is where nobody set it.
- *
- * @type {Readonly<Record<string, { file: (image: Encodable) => import('./encode.js').Encoding,
- *     formats: Readonly<Record<string, Partial<Encodable>>>,
- *     options: readonly [name: string, type: number, initial: number | null][] }>>}
+ * the options of its frames, each with its type and what it is where nobody set it. One of
+ * `several` has as many frames as a program makes, each a part of the file written as it is
+ * committed. @type {Readonly<Record<string, Kind>>}
  */
 const WRITTEN = Object.freeze({
     Png: {
@@ -57,9 +86,41 @@ const WRITTEN = Object.freeze({
     },
     Bmp: {
         file: bmpEncoding,
-        formats: { '1bppIndexed': {}, '4bppIndexed': {}, '8bppIndexed': {}, '16bppBGR555': {},
-            '16bppBGR565': { masks: [0xf800, 0x7e0, 0x1f] }, '24bppBGR': {}, '32bppBGR': {} },
+        formats: { '1bppIndexed': TABLE, '4bppIndexed': TABLE, '8bppIndexed': TABLE,
+            '16bppBGR555': {}, '16bppBGR565': { masks: [0xf800, 0x7e0, 0x1f] }, '24bppBGR': {},
+            '32bppBGR': {} },
         options: [['EnableV5Header32bppBGRA', VT_BOOL, 0]],
+    },
+    Jpeg: {
+        file: (image, run, options)=>jpegEncoding(image, run, {
+            quality: options.get('ImageQuality') ?? undefined,
+            sampling: SAMPLINGS[options.get('JpegYCrCbSubsampling') ?? 0] }),
+        formats: { '8bppGray': GREY, '24bppBGR': {} },
+        options: [['ImageQuality', VT_R4, null], ['BitmapTransform', VT_UI1, 0],
+            ['Luminance', VT_I4 | VT_ARRAY, null], ['Chrominance', VT_I4 | VT_ARRAY, null],
+            ['JpegYCrCbSubsampling', VT_UI1, 0], ['SuppressApp0', VT_BOOL, 0]],
+    },
+    Gif: {
+        file: (image, run, options, { committed, palette })=>
+            gifPart(image, run, { first: committed === 0, palette }),
+        several: true,
+        end: GIF_END,
+        formats: { '8bppIndexed': {} },
+        options: [],
+    },
+    Tiff: {
+        file: (image, run, options, { at })=>tiffPart(image, run, { at, compression:
+            options.get('TiffCompressionMethod') === TIFF_NONE ? COMPRESSION.none : undefined }),
+        several: true,
+        formats: { BlackWhite: GREY, '4bppGray': GREY, '8bppGray': GREY,
+            '16bppGray': { grey: true, order: AS_THEY_ARE.slice(0, 2) },
+            '1bppIndexed': {}, '4bppIndexed': {}, '8bppIndexed': {}, '24bppBGR': {},
+            '32bppBGRA': { alpha: true }, '32bppPBGRA': { alpha: true, associated: true },
+            '48bppRGB': { order: AS_THEY_ARE.slice(0, 6) },
+            '64bppRGBA': { alpha: true, order: AS_THEY_ARE },
+            '64bppPRGBA': { alpha: true, associated: true, order: AS_THEY_ARE },
+            '32bppCMYK': { inks: true, order: AS_THEY_ARE.slice(0, 4) } },
+        options: [['TiffCompressionMethod', VT_UI1, 0], ['CompressionQuality', VT_R4, null]],
     },
 });
 
@@ -82,12 +143,14 @@ const named = name=>/** @type {PixelFormat} */ (formatOf(
  */
 export function writtenAs(container, asked){
     const { formats } = WRITTEN[container];
+    const grey = asked.channels === 1 && !asked.indexed && '8bppGray' in formats;
     const nearest = asked.bpp <= 8 ? ['1bppIndexed', '2bppIndexed', '4bppIndexed', '8bppIndexed']
         .filter(name=>named(name).bpp >= asked.bpp)
         : asked.bpp === 32 && !asked.alpha && asked.channels === 3 ? ['32bppBGR', '24bppBGR']
             : [...asked.bpp > 32 ? [asked.alpha ? '64bppRGBA' : '48bppRGB'] : [],
                 ...asked.alpha ? ['32bppBGRA', '32bppBGR'] : [], '24bppBGR'];
-    const name = [asked.name, ...nearest].find(each=>each in formats);
+    const name = [asked.name, ...grey ? ['8bppGray'] : [], ...nearest, '24bppBGR']
+        .find(each=>each in formats);
     return named(/** @type {string} */ (name));
 }
 
@@ -153,7 +216,8 @@ export function createEncoders(tools){
                     const at = out + i * VARIANT_BYTES;
                     guest.fill(at, 0, VARIANT_BYTES);
                     guest.set16(at, value === null ? VT_EMPTY : type);
-                    guest.set32(at + 8, value ?? 0);
+                    type === VT_R4 ? guest.setF32(at + 8, value ?? 0)
+                        : guest.set32(at + 8, value ?? 0);
                 }
                 return S_OK;
             },
@@ -178,7 +242,8 @@ export function createEncoders(tools){
                         continue;
                     }
                     values.set(name, type === VT_UI1 ? guest.u8(at + 8)
-                        : type === VT_BOOL ? guest.u16(at + 8) : guest.u32(at + 8));
+                        : type === VT_BOOL ? guest.u16(at + 8)
+                            : type === VT_R4 ? guest.f32(at + 8) : guest.u32(at + 8));
                 }
                 return S_OK;
             },
@@ -211,33 +276,54 @@ export function createEncoders(tools){
         }, { values });
     };
 
-    /**
-     * A file written where a stream stands.
-     *
-     * @param {number} stream @param {import('./encode.js').Encoding} file @param {unknown} caller
-     */
-    const writeTo = (stream, file, caller)=>withBlock(access, file.size + 4, async block=>{
-        encodeInto(guest, block + 4, file);
-        const args = [block + 4, file.size, block];
+    /** A stream's method, ours or the program's. @param {number} stream @param {string} name
+     * @param {number} slot @param {number[]} args @param {unknown} caller */
+    const ofStream = async(stream, name, slot, args, caller)=>{
         const object = ours(stream);
         const own = object?.interfaceFor(INTERFACES.IStream.iid)?.methods
-            .find(each=>each.name === 'Write');
-        const hr = object && own?.invoke ? await own.invoke(object, args)
-            : await method(caller, stream, 4, args);
-        return (hr | 0) < 0 || guest.u32(block) === file.size ? hr | 0 : STG_E_MEDIUMFULL;
+            .find(each=>each.name === name);
+        return (object && own?.invoke ? await own.invoke(object, args)
+            : await method(caller, stream, slot, args)) | 0;
+    };
+
+    /**
+     * A part of a file written where its stream stands, the end of what there is.
+     *
+     * @param {FileSoFar} over @param {import('./encode.js').Encoding} part @param {unknown} caller
+     */
+    const writeTo = (over, part, caller)=>withBlock(access, part.size + 4, async block=>{
+        const size = encodeInto(guest, block + 4, part);
+        const hr = await ofStream(over.stream, 'Write', 4, [block + 4, size, block], caller);
+        if (hr >= 0 && guest.u32(block) !== size)
+        {
+            return STG_E_MEDIUMFULL;
+        }
+        over.at += hr >= 0 ? size : 0;
+        return hr;
+    });
+
+    /** A number written into a file before its end, and the stream back at that.
+     * @param {FileSoFar} over @param {number} at @param {number} value @param {unknown} caller */
+    const writeBack = (over, at, value, caller)=>withBlock(access, 8, async block=>{
+        guest.set32(block + 4, value);
+        let hr = await ofStream(over.stream, 'Seek', 5, [at, 0, STREAM_SEEK_SET, 0], caller);
+        hr = hr < 0 ? hr : await ofStream(over.stream, 'Write', 4, [block + 4, 4, block], caller);
+        return hr < 0 ? hr : ofStream(over.stream, 'Seek', 5, [over.at, 0, STREAM_SEEK_SET, 0],
+            caller);
     });
 
     /**
      * A frame of an encoder's.
      *
      * @param {import('./frames.js').Container} container @param {ComObject} encoder
-     * @param {{ stream: number, committed: number }} over
+     * @param {FileSoFar} over
      */
     const makeFrame = (container, encoder, over)=>{
         const kind = WRITTEN[container.name];
         const state = { ready: false, committed: false, width: 0, height: 0, block: 0, stride: 0,
             lines: 0, format: /** @type {PixelFormat | null} */ (null),
             palette: /** @type {number[] | null} */ (null),
+            options: /** @type {Options} */ (new Map()),
             dpi: /** @type {[number, number]} */ ([0, 0]) };
         const free = ()=>{
             const at = state.block;
@@ -282,10 +368,16 @@ export function createEncoders(tools){
                     diverge('IWICBitmapFrameEncode::Initialize', 'options of the program\'s own '
                         + 'are not read');
                 }
-                if (given?.get('InterlaceOption') || given?.get('EnableV5Header32bppBGRA'))
+                for (const name of NOT_DONE.filter(each=>given?.get(each)))
                 {
-                    diverge(`${container.name} encoder`, 'neither interlaced nor with a V5 header');
+                    diverge(`${container.name} encoder`, `the option ${name} is not done`);
                 }
+                const asked = given?.get('TiffCompressionMethod') ?? 0;
+                if (asked !== TIFF_NONE && !TIFF_LZW.includes(asked))
+                {
+                    diverge('Tiff encoder', `compression ${asked} is LZW here`);
+                }
+                state.options = given ?? state.options;
                 state.ready = true;
                 return S_OK;
             },
@@ -388,7 +480,9 @@ export function createEncoders(tools){
                     }
                 }
                 const at = roomFor(r.height);
-                await copyPixels(from === to ? source : convertedSource(source, to, state.palette),
+                // No colour past those a pixel's bits can say.
+                const colours = state.palette?.slice(0, 2 ** to.bpp) ?? null;
+                await copyPixels(from === to ? source : convertedSource(source, to, colours),
                     caller, r, to, at, state.stride, true);
                 state.lines += r.height;
                 return S_OK;
@@ -405,8 +499,16 @@ export function createEncoders(tools){
                 }
                 const file = kind.file({ width, height, bpp: format.bpp, alpha: false,
                     palette: state.palette ?? [], dpi: state.dpi, ...kind.formats[format.name],
-                    rows: y=>guestFields(guest, state.block + y * stride, stride) });
-                const hr = await writeTo(over.stream, file, thread());
+                    rows: y=>guestFields(guest, state.block + y * stride, stride) },
+                guest.run, state.options, over);
+                const caller = thread();
+                const start = over.at;
+                let hr = await writeTo(over, file, caller);
+                if (hr >= 0 && file.link !== undefined)
+                {
+                    hr = over.link === 0 ? hr : await writeBack(over, over.link, start, caller);
+                    over.link = file.link;
+                }
                 if (hr >= 0)
                 {
                     state.committed = true;
@@ -432,9 +534,12 @@ export function createEncoders(tools){
         {
             return null;
         }
-        const over = { stream: 0, committed: 0, done: false };
+        /** @type {FileSoFar} */
+        const over = { stream: 0, committed: 0, done: false, at: 0, link: 0, palette: null };
         /** @type {Held} */
         const held = [];
+        /** @type {ComObject | null} */
+        let info = null;
         const unready = ()=>(over.stream === 0 ? WINCODEC.NOTINITIALIZED
             : WINCODEC.UNSUPPORTEDOPERATION);
         /** @type {ComObject} */
@@ -461,11 +566,28 @@ export function createEncoders(tools){
                 return S_OK;
             },
             GetEncoderInfo: (object, [out])=>{
-                const info = out === 0 ? null : infoOf(container.encoder);
-                return info ? hand(info, 'IWICBitmapEncoderInfo', out) : E_INVALIDARG;
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                // One info an encoder, handed out again each time it is asked.
+                info && !info.destroyed ? info.addRef() : info = infoOf(container.encoder);
+                return info ? hand(info, 'IWICBitmapEncoderInfo', out)
+                    : WINCODEC.COMPONENTNOTFOUND;
             },
             SetColorContexts: unready,
-            SetPalette: unready,
+            SetPalette: async(object, [palette])=>{
+                if (over.stream === 0 || container.name !== 'Gif')
+                {
+                    return unready();
+                }
+                if (palette === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                over.palette = (await paletteOf(palette, thread())).colours;
+                return S_OK;
+            },
             SetThumbnail: unready,
             SetPreview: unready,
             CreateNewFrame: async(object, [out, optionsOut])=>{
@@ -477,7 +599,7 @@ export function createEncoders(tools){
                 {
                     return WINCODEC.NOTINITIALIZED;
                 }
-                if (over.done || over.committed > 0)
+                if (over.done || over.committed > 0 && !kind.several)
                 {
                     return WINCODEC.UNSUPPORTEDOPERATION;
                 }
@@ -486,13 +608,15 @@ export function createEncoders(tools){
                 return hr < 0 || optionsOut === 0 ? hr
                     : hand(makeOptions(kind.options), 'IPropertyBag2', optionsOut);
             },
-            Commit: ()=>{
+            Commit: async()=>{
                 if (over.committed === 0 || over.done)
                 {
                     return WINCODEC.WRONGSTATE;
                 }
                 over.done = true;
-                return S_OK;
+                const { end } = kind;
+                return end ? writeTo(over, { size: end.length,
+                    write: put=>put(end.length, out=>out.set(end)) }, thread()) : S_OK;
             },
         }, over, holding(held));
         return encoder;

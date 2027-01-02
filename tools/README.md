@@ -2239,6 +2239,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/last-words-gate.mjs`](gates/last-words-gate.mjs) - Does each worker of the build that dies say why, with its stack, to the thread that made it? (`node tools/gates/last-words-gate.mjs [--browser chrome | webkit]`)
 - [`gates/player-gate.mjs`](gates/player-gate.mjs) - Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI) (`npm run cdp:player, npm run cdp:rust (graphics.rust), npm run cdp:shown (device.shownBy, as in Safari)`)
 - [`gates/sound-gate.mjs`](gates/sound-gate.mjs) - Does the player page play a program's sound after a press as a person's: does the audio thread take its blocks, and is what goes to the loudspeaker no silence? (CI) (`npm run cdp:sound`)
+- [`gates/http-gate.mjs`](gates/http-gate.mjs) - Do a program's WinHTTP and WinINet requests reach a server and come back in a real browser, the engine or the process in a worker, by a proxy and straight? (`npm run cdp:http`)
 - [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
 - [`gates/gl-core-gate.mjs`](gates/gl-core-gate.mjs) - How do the existing GL context and an isolated Rust/Wasm subset compare in Chrome on the same ring bytes? (`node tools/gates/gl-core-gate.mjs [--adapter hardware] [--capture FILE]`)
@@ -2248,7 +2249,9 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/gl-assembly-gate.mjs`](gates/gl-assembly-gate.mjs) - Does the OpenGL renderer in Rust draw ARB vertex and fragment programs as their extensions have them: every instruction, state, parameter, target and result? (`npm run cdp:assembly`)
 - [`gates/gl-format-gate.mjs`](gates/gl-format-gate.mjs) - Does the OpenGL renderer in Rust keep a texel as its format has it, read back as floats: past one, below nought, in finer steps than eight bits - given, cleared, copied, blitted, averaged and sampled, on a device of every feature and one of none? (`npm run cdp:formats`)
 - [`gates/gl-values-gate.mjs`](gates/gl-values-gate.mjs) - Does GLSL compute the numbers of its specification in the renderer in Rust, where both renderers once had them wrong alike? (`npm run cdp:values`)
+- [`gates/gl-reference-gate.mjs`](gates/gl-reference-gate.mjs) - Do programs of GLSL, desktop and ES, and of ARB's assembly come out in the renderer in Rust as in an OpenGL nobody here wrote: what the language has, each of its functions and lookups, and random assembly? Says "not measured" and does not pass where the machine has no Mesa. (`npm run cdp:reference [-- language|embedded|functions|lookups|assembled ...]`)
 - [`gates/gl-texel-gate.mjs`](gates/gl-texel-gate.mjs) - Does a program read out of an OpenGL texture what its format holds, by BC, by ASTC and decoded? (`npm run cdp:texels`)
+- [`gates/d3dx-sprite-gate.mjs`](gates/d3dx-sprite-gate.mjs) - Do ID3DXSprite and ID3DXFont draw, pixel for pixel, what they drew in another checkout of this tree, and leave the device's state as they found it? (`node tools/gates/d3dx-sprite-gate.mjs --against DIR [--only NAME] [--out DIR]`)
 - [`gates/d3dx-copy-gate.mjs`](gates/d3dx-copy-gate.mjs) - Does D3DXLoadSurfaceFromSurface between render targets leave the same texels copied by the device as by the program's memory, whatever the formats, rectangles, levels and overlap? (`npm run cdp:copies`)
 - [`gates/kept-textures-gate.mjs`](gates/kept-textures-gate.mjs) - Does every draw show the textures bound at it, by its pixels, where one binding, texel or shader changed since the draw before (Direct3D 8 and 9, OpenGL by ARB programs and by GLSL)? (`npm run cdp:kept`)
 - [`gates/spirv-gate.mjs`](gates/spirv-gate.mjs) - Does OpenGL's SPIR-V path compute what its GLSL source does? (`npm run cdp:spirv`)
@@ -2369,6 +2372,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 ### `lib/`
 
 - [`lib/cellar-numbers.mjs`](lib/cellar-numbers.mjs) - The numbers of Cellar's layouts a module in Rust has written down, held to Cellar's own sources
+- [`lib/http-proxy.mjs`](lib/http-proxy.mjs) - The server's side of a program's requests from a page: made here, where no CORS is, and the answer said whole
 - [`lib/bundle-page.mjs`](lib/bundle-page.mjs) - The code of a page a Direct3D comparison serves, built one way for them all
 - [`lib/engine-exports.mjs`](lib/engine-exports.mjs) - What the engine's own libraries export by name on a Windows and a width, for the checks that hold it against a list
 - [`lib/memory-road-arm.mjs`](lib/memory-road-arm.mjs) - One arm of bench/memory-road.mjs: a program at two lengths, their difference timed, and the road its memory was on, the same in node and in a page's worker
@@ -2428,6 +2432,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`lib/fake-gpu.mjs`](lib/fake-gpu.mjs) - A GPU for the shipped build that takes every call and draws nothing: a module its workers import first (`import { fakeGpuModule } from '../lib/fake-gpu.mjs'`)
 - [`lib/canvas-texture.mjs`](lib/canvas-texture.mjs) - A canvas for a browser whose software GPU loses the device once one is shown: a plain texture in its place (`import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs'`)
 - [`lib/cdp.mjs`](lib/cdp.mjs) - A Chrome DevTools Protocol client
+- [`lib/system-gl.mjs`](lib/system-gl.mjs) - Call the system's own OpenGL, Mesa's software driver, from Node: a reference nobody here wrote
 - [`lib/browser.mjs`](lib/browser.mjs) - Find and launch a Chromium with a GPU and a CDP endpoint
 - [`lib/shipped-script.mjs`](lib/shipped-script.mjs) - A source of ours as a shipped bundle has it, for a harness that runs the sources
 - [`lib/server.mjs`](lib/server.mjs) - A static server for the pages, the sources and a bundle
@@ -2463,12 +2468,14 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`fixtures/allocation.mjs`](fixtures/allocation.mjs) - How many bytes a function allocates a call, JS heap and ArrayBuffer backing stores apart, for the tests that hold a hot path to making no garbage
 - [`fixtures/call-program.mjs`](fixtures/call-program.mjs) - Build a PE program of either width from the calls it makes, with routines and COM objects of its own for the system to call
 - [`fixtures/make-pe.mjs`](fixtures/make-pe.mjs) - Build PE programs for the packages' tests
+- [`fixtures/http-program.mjs`](fixtures/http-program.mjs) - Build a program of either width that makes one request by WinHTTP or WinINet and exits with the first dword of the answer
 - [`fixtures/width-code.mjs`](fixtures/width-code.mjs) - Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)
 - [`fixtures/guest-heap-world.mjs`](fixtures/guest-heap-world.mjs) - Run the guest's heap routines of either width on cork's test machine over the memory the host's half has, each call saying whether it was handed over (`guest-heap.test.js`, `long-blocks.test.js`)
 - [`fixtures/width-program.mjs`](fixtures/width-program.mjs) - Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)
 - [`fixtures/once-programs.mjs`](fixtures/once-programs.mjs) - Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, 11, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI
 - [`fixtures/vulkan-program.mjs`](fixtures/vulkan-program.mjs) - A Vulkan program from its instance to the shown frame: a swapchain, a render pass that clears to each colour in turn, the last left standing
 - [`fixtures/ddraw-frames-program.mjs`](fixtures/ddraw-frames-program.mjs) - A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate
+- [`fixtures/d3dx-sprite-program.mjs`](fixtures/d3dx-sprite-program.mjs) - Programs that draw an interface with ID3DXSprite and ID3DXFont, by every flag and transform, and tell by a bar whether the device's state came back, for the sprite gate
 - [`fixtures/ddraw-still-program.mjs`](fixtures/ddraw-still-program.mjs) - A DirectDraw program that leaves its last picture standing: fills, a sprite through its colour key, GDI by a surface's DC and a flip, at each depth a mode has or in a window, for the picture gates
 - [`fixtures/gdi-frames-program.mjs`](fixtures/gdi-frames-program.mjs) - A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate
 - [`fixtures/tone-program.mjs`](fixtures/tone-program.mjs) - Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test

@@ -210,6 +210,14 @@ Joliet specification.
 - No code is copied; the decoder is original work under the MPL
 - License: zlib (the tables are data of the format, reproduced with acknowledgement)
 
+## JPEG (ITU-T T.81) and a fast cosine transform: used as specifications
+
+`modules/core/src/layers/win32/windowscodecs/jpeg.js` and `jpeg-rust` write a baseline JPEG by ITU-T
+Recommendation T.81, with the quantization and Huffman tables its annex K gives as examples. The
+scaled cosine transform follows the factorization published by Y. Arai, T. Agui and M. Nakajima ("A
+fast DCT-SQ scheme for images", Transactions of the IEICE, 1988). The code is ours; no code of another
+encoder is in it.
+
 ## wabt: the WebAssembly text format, for a development tool
 
 - Source: the npm package `wabt` 1.0.39 (https://github.com/WebAssembly/wabt), a WebAssembly

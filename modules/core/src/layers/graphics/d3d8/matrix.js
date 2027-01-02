@@ -14,6 +14,9 @@ export const IDENTITY = Object.freeze([
     0, 0, 0, 1,
 ]);
 
+/** The matrices every program may count on, set or not: VIEW, PROJECTION, TEXTURE0 to 7, WORLD. */
+export const NAMED_TRANSFORMS = Object.freeze([2, 3, 16, 17, 18, 19, 20, 21, 22, 23, 256]);
+
 /**
  * `a * b` for two row-major matrices in Direct3D's row-vector convention: a point goes through
  * `a` first. WGSL reads the product's memory as column-major, which is its transpose, and its

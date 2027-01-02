@@ -259,8 +259,10 @@ impl Device {
             (of, Seen::Elements([format, first, second, third], NONE))
         } else {
             let number = self.seen_as(of, format).unwrap_or(of);
-            let Object::Image(image) = &mut self.objects.get_mut(number as usize)?.object else {
-                return None;
+            let image = match &mut self.objects.get_mut(number as usize)?.object {
+                Object::Image(image) => image,
+                Object::Unmade => return Some(Object::Unmade),
+                _ => return None,
             };
             image.kin.settled = true;
             let asked = format;

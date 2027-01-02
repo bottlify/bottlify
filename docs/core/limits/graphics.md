@@ -55,6 +55,9 @@
   shader of `vs_2_sw` or `vs_3_sw` that reads past c2047 is not drawn, a loss said. Every other
   kind of shader the Direct3D 8 and 9 specifications allow is taken, versions 1.0 to 3.0
   (`npm run cdp:kinds`).
+- What a program writes into a Direct3D 8 or 9 buffer past the range it locked is not drawn, where
+  Windows draws it: of a buffer that is neither managed nor dynamic the locked range alone goes to
+  the GPU. Of a dynamic one a draw reads what it reaches, as on Windows.
 - D3DX 10 and 11 read DDS (classic and DX10), BMP, PNG, JPEG, GIF and TIFF (strips, plain,
   LZW or PackBits); a JPEG XR file is refused with `E_FAIL`, as some Windows installs refuse it.
   BC6H and BC7 files are loaded as they are: a size or format asked of them that their file does
@@ -81,7 +84,8 @@
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
   GLSL 1.10 to 4.60, and OpenGL ES's 1.00 to 3.20 (`#version 300 es`). A feature the shader
   translator does not write fails the program's link with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
-  captured (such a program does not link); arrays of subroutine uniforms are refused. Every
+  captured (such a program does not link); arrays of subroutine uniforms, and arrays of blocks
+  passed from a stage to the next, are refused. Every
   target draws with one sample a pixel. A framebuffer whose attachments differ in size, has
   separate depth and stencil images, or a slice of a 3D texture is
   `GL_FRAMEBUFFER_UNSUPPORTED`; `glBlitFramebuffer` copies colour only. Some limits are below
@@ -92,6 +96,9 @@
   the device has WebGPU's `primitive-index`; elsewhere, and in a draw of wide points or of
   outlines, it is 0, which the journal says. An array of uniform or storage blocks is read by a
   variable index; written by one, the program is refused.
+- A cube of whole numbers, and a cube of depths compared at a level the shader names
+  (`textureLod`, `textureGrad`, a bias), are read at their largest level, which the journal says
+  where there are smaller ones.
 - Direct3D 3 to 9 keep these render states and no draw reads them, which is said once when a program
   sets one to what would be seen: `D3DRS_WRAP0` to `WRAP15` (coordinates go the straight way between
   two vertices), `LASTPIXEL`, `MULTISAMPLEMASK`, `ANTIALIASEDLINEENABLE`, and of the older versions
@@ -207,9 +214,21 @@
   blends them (`float32-filterable` and `float32-blendable`), and are half floats elsewhere; A16B16G16R16,
   G16R16 and L16 are half floats of their value everywhere, and A2R10G10B10 keeps eight bits of a
   channel's ten. Each is said once a format, whichever renderer draws.
-- The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images; `D3DXCreateTeapot`,
+- The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images and writes DDS, BMP and TGA:
+  another file, a BMP or TGA of a format of more than eight bits a channel or signed, and a
+  palette's format with no palette are refused. A DDS of a side past 2^31 is refused too, where
+  Windows counts its size in 32 bits and may take it. `D3DXCreateTeapot`,
   `D3DXCreateTextA`, `D3DXSimplifyMesh`, `D3DXUVAtlasPartition` and `D3DXComputeNormalMap` answer
   `E_NOTIMPL`.
+- `D3DXLoadSurfaceFrom*`, `D3DXLoadVolumeFrom*` and the texture loaders convert between every
+  Direct3D 9 colour format, with D3DX's filters, ordered dither and colour key. Texels are not
+  written as palette indices or as pairs (`UYVY`, `YUY2`, `R8G8_B8G8`, `G8R8_G8B8`), blocks are not
+  dithered, and `D3DX_FILTER_DITHER_DIFFUSION` dithers nothing. `D3DXFilterTexture` leaves a texture
+  that does not lock as it is, and says so.
+- `ID3DXFragmentLinker` is made and holds no fragments: `AddFragments` and the `Link` methods answer
+  `E_NOTIMPL`. `ID3DXTextureShader` runs a compiled `tx_1_0` function; HLSL is not compiled to one.
+- `ID3DXRenderToEnvMap` draws into cube maps; `BeginSphere`, `BeginHemisphere` and
+  `BeginParabolic` answer `E_NOTIMPL`. A glyph index of `ID3DXFont` is the character's code.
 - No DirectX redistributables ship with the engine: a program brings `d3dx9_*`, XAudio2 and the
   rest itself (through its installer's DirectX setup, or as DLLs beside its exe); without them the
   engine's own `d3dx9` table answers.

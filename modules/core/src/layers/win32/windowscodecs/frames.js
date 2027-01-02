@@ -27,11 +27,13 @@
 
 import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
-import { encodedImage, ImageBytes, PixelPlane } from '../../media/internal/encoded-image.js';
+import { encodedImage, ImageBytes, pixelBytes, PixelPlane }
+    from '../../media/internal/encoded-image.js';
 import { bitmapPixels } from '../d3dx9/images.js';
 import { readPng, readPngPixels } from '../../media/internal/png.js';
 import { decodeGifIndexed, isGif } from '../../media/internal/gif.js';
-import { decodeTiff, isTiff } from '../../media/internal/tiff.js';
+import { isTiff, tiffImages, tiffRow, tiffSamples, tiffTexels }
+    from '../../media/internal/tiff.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
 import { GUID } from './layout.js';
 import { formatOf, rowByte, rowBytes } from './formats.js';
@@ -81,6 +83,7 @@ export class CodecError extends Error {
  * @property {ImageBytes} [storage]
  * @property {DecodedFrame[]} frames
  * @property {number[] | null} palette  the container's own (a GIF's global table)
+ * @property {string | null} [unread]  why a file's later images are not among the frames
  */
 
 /**
@@ -101,6 +104,8 @@ export class CodecError extends Error {
  * @property {boolean} animation
  * @property {boolean} lossless
  * @property {((bytes: Uint8Array, storage?: ImageBytes) => DecodedImage) | null} decode
+ * @property {boolean} [keeps]  whether a decoder asked what it can do of a file has it from then
+ *     on; and such a one has no frames before, where the others are in the wrong state
  */
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -284,7 +289,7 @@ function decodeBmp(bytes, storage){
     const { width, height, bits, compression, masks } = dib;
     const native = nativeBmp(bits, compression, masks);
     const pixels = native ? dib.pixels : unused(dibBgra(dib, false, plane.pixels));
-    const palette = bits <= 8 ? dib.palette : null;
+    const palette = bits <= 8 ? dib.palette.slice(0, 1 << bits) : null;
     return { frames: [{ width, height, format: pixelFormat(native ?? '32bppBGR'),
         pixels, palette, dpiX, dpiY }], palette: null };
 }
@@ -686,18 +691,85 @@ function decodeJpegContainer(bytes, storage){
         palette: null, dpiX: 96, dpiY: 96 }], palette: null };
 }
 
+/**
+ * The format WIC gives a TIFF's samples as they are, or null for those it widens: a colour of
+ * fewer than eight bits, and grey with alpha.
+ *
+ * @param {import('../../media/internal/tiff.js').TiffImage} image
+ */
+function nativeTiff({ photometric, samples, depth, associated }){
+    const colours = photometric === 2 && samples <= 4 || photometric === 5 && samples === 4;
+    if (!colours && samples > 1)
+    {
+        return null;
+    }
+    const p = associated ? 'P' : '';
+    const names = photometric === 3 ? { 1: '1bppIndexed', 2: '2bppIndexed', 4: '4bppIndexed',
+        8: '8bppIndexed' }
+        : photometric === 5 ? { 8: '32bppCMYK', 16: '64bppCMYK' }
+            : photometric !== 2 ? { 1: 'BlackWhite', 2: '2bppGray', 4: '4bppGray', 8: '8bppGray',
+                16: '16bppGray', 32: '32bppGrayFloat' }
+                : samples === 3 ? { 8: '24bppBGR', 16: '48bppRGB', 32: '96bppRGBFloat' }
+                    : { 8: `32bpp${p}BGRA`, 16: `64bpp${p}RGBA`, 32: `128bpp${p}RGBAFloat` };
+    return /** @type {Record<number, string>} */ (names)[depth] ?? null;
+}
+
+/**
+ * An image of a TIFF's as a frame.
+ *
+ * @param {Uint8Array} bytes @param {import('../../media/internal/tiff.js').TiffImage} image
+ * @param {ImageBytes} [storage] @returns {DecodedFrame}
+ */
+function tiffFrame(bytes, image, storage){
+    const { width, height, photometric, samples, depth, map, dpi } = image;
+    const native = nativeTiff(image);
+    const info = { width, height, palette: null, dpiX: dpi[0], dpiY: dpi[1] };
+    if (native)
+    {
+        const pixels = pixelBytes(tiffRow(image) * height, storage);
+        tiffSamples(bytes, image, pixels);
+        if (photometric === 2 && depth === 8)
+        {
+            swapRedBlue(pixels, samples);
+        }
+        else if (photometric === 0 && depth <= 16)
+        {
+            for (let at = 0; at < pixels.length; at++)
+            {
+                pixels[at] = ~pixels[at];
+            }
+        }
+        const colours = 1 << depth;
+        return { ...info, format: pixelFormat(native), pixels,
+            palette: photometric === 3 && map ? Array.from({ length: colours }, (_, i)=>
+                (0xff000000 | map[i] >> 8 << 16 | map[colours + i] >> 8 << 8
+                    | map[2 * colours + i] >> 8) >>> 0) : null };
+    }
+    const bgra = swapRedBlue(tiffTexels(bytes, image, storage).rgba, 4);
+    if (photometric === 3 || photometric === 2 && !image.alpha)
+    {
+        for (let at = 0; at < width * height; at++)
+        {
+            bgra.copyWithin(at * 3, at * 4, at * 4 + 3);
+        }
+        return { ...info, format: pixelFormat('24bppBGR'),
+            pixels: bgra.subarray(0, width * height * 3) };
+    }
+    return { ...info, pixels: bgra,
+        format: pixelFormat(image.associated ? '32bppPBGRA' : '32bppBGRA') };
+}
+
 /** @param {Uint8Array} bytes @param {ImageBytes} [storage] @returns {DecodedImage} */
 function decodeTiffContainer(bytes, storage){
-    let image;
     try
     {
-        image = decodeTiff(bytes, storage);
+        const { images, unread } = tiffImages(bytes);
+        return { frames: images.map(image=>tiffFrame(bytes, image, storage)), palette: null,
+            unread };
     }
     catch (e){
         throw imageError(e);
     }
-    const bgra = swapRedBlue(image.rgba, 4);
-    return { frames: [bgraFrame(image.width, image.height, bgra)], palette: null };
 }
 
 /** @param {string} text */
@@ -722,7 +794,8 @@ export const CONTAINERS = [
         lossless: false, decode: decodeGif },
     { name: 'Tiff', friendly: 'TIFF Decoder', mime: 'image/tiff,image/tif',
         extensions: '.tiff,.tif', patterns: [[0x49, 0x49, 0x2a, 0], [0x4d, 0x4d, 0, 0x2a]],
-        multiframe: true, animation: false, lossless: true, decode: decodeTiffContainer },
+        multiframe: true, animation: false, lossless: true, decode: decodeTiffContainer,
+        keeps: true },
     { name: 'Dds', friendly: 'DDS Decoder', mime: 'image/vnd.ms-dds', extensions: '.dds',
         patterns: [ascii('DDS ')], multiframe: true, animation: false, lossless: false,
         decode: null },

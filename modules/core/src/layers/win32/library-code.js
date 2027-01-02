@@ -331,6 +331,8 @@ const OWN_CODE = {
             import('./urlmon/security.js'),
             import('./ole32/objects.js')),
         needs: ['SHLWAPI.dll', 'ole32.dll'],
+        classes: ['{7B8A2D94-0AC9-11D1-896C-00C04FB6BFC4}',
+            '{7B8A2D95-0AC9-11D1-896C-00C04FB6BFC4}'],
     },
     'UXTHEME.dll': {
         code: ()=>import('./uxtheme/functions.js'),
@@ -346,8 +348,10 @@ const OWN_CODE = {
             '{1A3F11DC-B514-4B17-8C5F-2154513852F1}',
             '{6B462062-7CBF-400D-9FDB-813DD10F2778}',
             '{389EA17B-5078-4CDE-B6EF-25C15175C751}',
-            // The encoders of PNG and BMP.
+            // The encoders of PNG, BMP, JPEG, GIF and TIFF.
             '{27949969-876A-41D7-9447-568F6A35A4DC}', '{69BE8BB4-D66D-47C8-865A-ED1589433782}',
+            '{1A34F5C1-4A5A-46DC-B644-1F4567E7A676}', '{114F5598-0B22-40A0-86A1-C83EA495ADBD}',
+            '{0131BE10-2001-4C5F-A9B0-CC88FAB64CE8}',
             '{C61BFCDF-2E0F-4AAD-A8D7-E06BAFEBCDFE}',
             '{9456A480-E88B-43EA-9E73-0B2D9B71B1CA}',
             '{381DDA3C-9CE9-4834-A23E-1F98F8FC52BE}',

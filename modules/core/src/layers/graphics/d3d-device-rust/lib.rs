@@ -2097,6 +2097,19 @@ pub unsafe extern "C" fn loss(head: u32, id: u32, restorable: u32) -> u32 {
     OK
 }
 
+/// The matrices every program may count on named in the live state, those nobody set as the
+/// identities they are: a block of everything brings them back too.
+unsafe fn name_transforms(live: u32) {
+    let table = live + TRANSFORMS;
+    for i in 0..11 {
+        let key = if i < 2 { 2 + i } else if i < 10 { 14 + i } else { 256 };
+        if lookup(table, MATRIX_ROW, key) == 0 && get(table) < MATRIX_LIMIT {
+            let entry = append(table, MATRIX_ROW, key);
+            identity(u64::from(entry + 1) * 4);
+        }
+    }
+}
+
 unsafe fn predefined9(record: u32, kind: u32, device: u32) {
     let pixel = kind != 3;
     let vertex = kind != 2;
@@ -2115,6 +2128,9 @@ unsafe fn predefined9(record: u32, kind: u32, device: u32) {
     }
     let live = device + LIVE;
     let saved = record + MASK;
+    if kind == 1 {
+        name_transforms(live);
+    }
     save_table(live, saved, TRANSFORMS, MATRIX_ROW, kind == 1);
     save_table(live, saved, LIGHTS, LIGHT_ROW, vertex);
     for state in 0..STAGES {
@@ -3011,13 +3027,22 @@ fn signed_format(format: u32) -> bool {
     matches!(format, 60 | 61 | 63)
 }
 
+/// Formats the runtime knows and no device here has, YUY2, UYVY, R8G8_B8G8 and G8R8_G8B8 among
+/// them: a surface of one is memory and no more.
+fn held_format(format: u32) -> bool {
+    matches!(format, 20 | 27 | 29 | 31..=33 | 40 | 41 | 62 | 64 | 67 | 110 | 117
+        | 0x3259_5559 | 0x5956_5955 | 0x4742_4752 | 0x4247_5247)
+}
+
 // Bytes of one unit, a texel or a 4 by 4 block. Keep the four-character codes separate.
 fn unit(format: u32) -> u32 {
     if compressed(format) {
         return if matches!(format, DXT1 | ATI1) { 8 } else { 16 };
     }
-    if matches!(format, 0x3259_5559 | 0x5956_5955) {
-        return 2;
+    if held_format(format) {
+        return if matches!(format, 27 | 41) { 1 } else if format == 20 { 3 }
+            else if format == 110 { 8 } else if matches!(format, 31..=33 | 62 | 64 | 67) { 4 }
+            else { 2 };
     }
     if matches!(format, 111..=116) {
         let n = format - 111;
@@ -3101,7 +3126,7 @@ unsafe fn valid_spec(
             _ => false,
         };
     }
-    let video = matches!(format, 0x3259_5559 | 0x5956_5955);
+    let held = held_format(format);
     let depth = depth_format(format);
     let dynamic = usage & DYNAMIC != 0;
     let formats = get(objects(head) + FORMATS);
@@ -3116,7 +3141,7 @@ unsafe fn valid_spec(
             29 => pool == 0 && usage & 2 != 0 && depth && format != INTZ && options == 0,
             36 => pool != 1 && (!depth || formats & DEPTH_PLAIN != 0)
                 && !matches!(format, INTZ | NULL_FORMAT)
-                && (!(video || ati(format)) || pool == 3)
+                && (!(held || ati(format)) || pool == 3)
                 && (options == 0 || (options == TIGHT && pool == 2)),
             _ => false,
         };
@@ -3125,12 +3150,12 @@ unsafe fn valid_spec(
         return w.max(h).max(d) <= get(objects(head) + ROOT_VOLUME)
             && levels <= 32 - w.max(h).max(d).leading_zeros()
             && usage & (AUTOGEN | 11) == 0 && (!dynamic || matches!(pool, 0 | 2))
-            && !depth && (!(video || compressed(format)) || pool == 3) && options == 0;
+            && !depth && (!(held || compressed(format)) || pool == 3) && options == 0;
     }
     if options != 0 && !(options == TIGHT && kind == TEXTURE && pool == 2 && levels == 1) {
         return false;
     }
-    if video {
+    if held {
         return pool == 3 && usage == 0;
     }
     if matches!(format, INTZ | NULL_FORMAT)
@@ -4938,7 +4963,7 @@ fn check_format(formats: u32, display: u32, usage: u32, kind: u32, format: u32) 
     if matches!(kind, VERTEX_BUFFER | INDEX_BUFFER) {
         return INVALID;
     }
-    if unit(format) == 0 || matches!(format, 0x3259_5559 | 0x5956_5955) {
+    if unit(format) == 0 || held_format(format) {
         return UNAVAILABLE;
     }
     if matches!(format, INTZ | NULL_FORMAT) {
@@ -6055,6 +6080,9 @@ unsafe fn predefined8(record: u32, kind: u32, row: u32) {
         }
     }
     let live = row + LIVE;
+    if all {
+        name_transforms(live);
+    }
     save_table(live, record + MASK, TRANSFORMS, MATRIX_ROW, all);
     save_table(live, record + MASK, LIGHTS, LIGHT_ROW, vertex);
     if pixel {
@@ -6274,15 +6302,15 @@ unsafe fn supports8(head: u32, kind: u32, format: u32, usage: u32, pool: u32) ->
         || usage & 8 != 0 {
         return false;
     }
-    let video = matches!(format, 0x3259_5559 | 0x5956_5955);
+    let held = held_format(format);
     let z = depth_format(format);
     let dynamic = usage & DYNAMIC != 0;
     let target = usage & 3;
     if kind == VOLUME {
-        return !z && (pool == 3 || (!video && !compressed(format)))
+        return !z && (pool == 3 || (!held && !compressed(format)))
             && usage & (AUTOGEN | 3) == 0 && (!dynamic || matches!(pool, 0 | 2));
     }
-    if video {
+    if held {
         return usage == 0 && (pool == 3 || (pool == 2 && kind == SURFACE));
     }
     if matches!(format, INTZ | NULL_FORMAT) || target == 3

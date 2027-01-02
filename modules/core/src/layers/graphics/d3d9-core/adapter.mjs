@@ -10,6 +10,7 @@ import { contentName } from '../../../system/hash.js';
 import { ownedBuffer } from '../../../system/buffers.js';
 import { relayed } from '../internal/relayed.js';
 import { createRefusals } from '../internal/core-refusals.js';
+import { RECORDING_BYTES } from '../internal/recorded.js';
 import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
@@ -333,7 +334,8 @@ export function createProbeSync(device, compiledModule, width, height,
     const wordEach = ()=>new Uint32Array(core.buffer_slots() + 1);
     // By buffer, the last is the submit whose kept draws read it last.
     const staged = wordEach(), renamed = wordEach(), consumed = wordEach();
-    let used = 0, baseOffset = 0, serial = 1;
+    // `apart`: the bytes that wait for the submit in buffers of their own.
+    let used = 0, baseOffset = 0, serial = 1, apart = 0;
     /** Where Rust reads which submit is being gathered. */
     const submitWord = core.submit_number() / 4;
     state[submitWord] = serial;
@@ -629,12 +631,8 @@ export function createProbeSync(device, compiledModule, width, height,
         const own = fits ? null : device.createBuffer({ label: 'texels', size: bytes,
             usage: BufferUsage.COPY_SRC, mappedAtCreation: true });
         const at = own ? 0 : (used + 255) & ~255;
-        if (!own)
-        {
-            writeAppends();
-        }
-        const room =
-            own ? new Uint8Array(own.getMappedRange()) : packed;
+        own || writeAppends();
+        const room = own ? new Uint8Array(own.getMappedRange()) : packed;
         const pitch = shape.bytesPerRow, slice = pitch * (shape.rowsPerImage ?? rows);
         const begin = shape.offset ?? 0;
         // A layer whole and its rows then moved apart, from the last: a view of each was most of
@@ -664,6 +662,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             own.unmap();
             renames.spend(own);
+            apart += bytes;
         }
         else
         {
@@ -1766,6 +1765,8 @@ export function createProbeSync(device, compiledModule, width, height,
         passDraws++;
         stats.draws++;
     }
+    /** Whether what is kept is to be sent: of a frame never shown all texels would wait else. */
+    const full = ()=>queries.full() || apart > RECORDING_BYTES;
     /** Why a pass does not go on over the next run, in a report's words. */
     function whyNotOn(){
         if (active?.copies)
@@ -1776,7 +1777,7 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             return 'vertices given outside';
         }
-        return queries.full() ? 'a set of counts filled' : 'a texture to refresh';
+        return full() ? 'a set of counts filled, or what waits apart' : 'a texture to refresh';
     }
     function submit(){
         unfed = false;
@@ -1787,7 +1788,7 @@ export function createProbeSync(device, compiledModule, width, height,
         // and the store of its targets. Arena offsets stay disjoint until submission; what
         // changes, reads, copies or lets go of a target ends the pass itself.
         if (pass && active && !active.copies && !directUp
-            && !queries.full() && !(managed && state[managed]))
+            && !full() && !(managed && state[managed]))
         {
             return;
         }
@@ -1806,7 +1807,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         // One submit a frame: what must see the pixels, a full arena and a
         // write to something the kept draws read each ask for theirs.
-        if (queries.full())
+        if (full())
         {
             drain('a run\'s end');
         }
@@ -1844,6 +1845,7 @@ export function createProbeSync(device, compiledModule, width, height,
         }
         SUBMITS.set(why, (SUBMITS.get(why) ?? 0) + 1);
         finishPass('the submit');
+        apart = 0;
         releaseBindings();
         writeAppends();
         writeArena();

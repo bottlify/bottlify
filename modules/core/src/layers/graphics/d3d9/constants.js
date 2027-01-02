@@ -309,7 +309,23 @@ export const D3DFMT = Object.freeze({
     INTZ: 0x5a544e49,
     // A colour target that is none: what a depth buffer alone is drawn into beside.
     NULL: 0x4c4c554e,
-    // Packed 4:2:2 video, two pixels to four bytes.
+    // Formats the runtime knows and no device here has: they are only held in memory.
+    R8G8B8: 20,
+    R3G3B2: 27,
+    A8R3G3B2: 29,
+    A2B10G10R10: 31,
+    A8B8G8R8: 32,
+    X8B8G8R8: 33,
+    A8P8: 40,
+    P8: 41,
+    X8L8V8U8: 62,
+    V16U16: 64,
+    A2W10V10U10: 67,
+    Q16W16V16U16: 110,
+    CxV8U8: 117,
+    // Packed 4:2:2 colour and video, two pixels to four bytes.
+    R8G8_B8G8: 0x47424752,
+    G8R8_G8B8: 0x42475247,
     YUY2: 0x32595559,
     UYVY: 0x59565955,
 });
@@ -330,6 +346,11 @@ function wideFormat(bytesPerPixel, alpha, float, channels, stored){
     });
 }
 
+/** A format only held in memory. @param {number} bytesPerPixel */
+function heldFormat(bytesPerPixel){
+    return Object.freeze({ bytesPerPixel, depth: false, alpha: false, held: true });
+}
+
 /**
  * Bytes per pixel of the uncompressed formats this layer lays out, and whether
  * a format is a depth one -- the validity tables branch on that and on nothing
@@ -346,6 +367,8 @@ function wideFormat(bytesPerPixel, alpha, float, channels, stored){
  * `driver` names a format of a driver's own, which only some cards have
  * (`DeviceCaps.driverFormats`), and Direct3D 8 none.
  *
+ * `held` marks a format no device here has: a surface of it is memory and no more.
+ *
  * `signed` marks a format whose channels are -1..1: sampled, never drawn into.
  *
  * `float` marks a floating-point format: drawn into and sampled as numbers, not
@@ -361,7 +384,7 @@ function wideFormat(bytesPerPixel, alpha, float, channels, stored){
  *
  * @type {Readonly<Record<number,
  *     { bytesPerPixel: number, depth: boolean, alpha: boolean,
- *       blockBytes?: number, blockSize?: number, video?: boolean, signed?: boolean,
+ *       blockBytes?: number, blockSize?: number, held?: boolean, signed?: boolean,
  *       float?: boolean, driver?: string, wide?: WideFormat }>>}
  */
 export const FORMAT_INFO = Object.freeze({
@@ -415,11 +438,27 @@ export const FORMAT_INFO = Object.freeze({
         driver: 'INTZ' }),
     [D3DFMT.NULL]: Object.freeze({ bytesPerPixel: 4, depth: false, alpha: false,
         driver: 'NULL' }),
-    // Video the runtime holds and no device samples or draws into: made in the
+    // What the runtime holds and no device here samples or draws into: made in the
     // scratch pool, and as a plain surface in system memory, and nowhere else
-    // (Wine's test_surface_blocks and test_volume_blocks, in any size).
-    [D3DFMT.YUY2]: Object.freeze({ bytesPerPixel: 2, depth: false, alpha: false, video: true }),
-    [D3DFMT.UYVY]: Object.freeze({ bytesPerPixel: 2, depth: false, alpha: false, video: true }),
+    // (Wine's test_surface_blocks and test_volume_blocks, in any size). D3DX keeps
+    // and converts pictures in them.
+    [D3DFMT.R8G8B8]: heldFormat(3),
+    [D3DFMT.R3G3B2]: heldFormat(1),
+    [D3DFMT.A8R3G3B2]: heldFormat(2),
+    [D3DFMT.A2B10G10R10]: heldFormat(4),
+    [D3DFMT.A8B8G8R8]: heldFormat(4),
+    [D3DFMT.X8B8G8R8]: heldFormat(4),
+    [D3DFMT.A8P8]: heldFormat(2),
+    [D3DFMT.P8]: heldFormat(1),
+    [D3DFMT.X8L8V8U8]: heldFormat(4),
+    [D3DFMT.V16U16]: heldFormat(4),
+    [D3DFMT.A2W10V10U10]: heldFormat(4),
+    [D3DFMT.Q16W16V16U16]: heldFormat(8),
+    [D3DFMT.CxV8U8]: heldFormat(2),
+    [D3DFMT.R8G8_B8G8]: heldFormat(2),
+    [D3DFMT.G8R8_G8B8]: heldFormat(2),
+    [D3DFMT.YUY2]: heldFormat(2),
+    [D3DFMT.UYVY]: heldFormat(2),
     // A compressed format has no bytes per pixel at all: its unit is a 4x4
     // block, and a size in pixels only becomes a size in bytes after rounding
     // up to whole blocks. `bytesPerPixel` is left at zero deliberately -- any
@@ -539,19 +578,19 @@ export function isCompressed(format){
 
 /**
  * @param {number} format  D3DFMT
- * @returns {boolean} whether it is packed video the runtime only holds
+ * @returns {boolean} whether the runtime only holds it in memory
  */
-export function isVideo(format){
-    return FORMAT_INFO[format]?.video === true;
+export function isHeldOnly(format){
+    return FORMAT_INFO[format]?.held === true;
 }
 
 /**
- * Where a video format may be made: any resource of the scratch pool, and a
+ * Where such a format may be made: any resource of the scratch pool, and a
  * plain surface of system memory.
  *
  * @param {number} pool @param {boolean} plain
  */
-export function videoPoolAllowed(pool, plain){
+export function heldPoolAllowed(pool, plain){
     return pool === D3DPOOL.SCRATCH || (plain && pool === D3DPOOL.SYSTEMMEM);
 }
 

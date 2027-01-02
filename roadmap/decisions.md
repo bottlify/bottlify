@@ -1158,7 +1158,11 @@ flush, without a replay at every glFlush a program issues each frame. *2026-11-0
 that set it; a window starts at 1. *2026-11-07.*
 
 **A125. Every double-buffered pixel format exchanges its buffers on a swap**
-(PFD_SWAP_EXCHANGE): after a swap the back buffer holds what the front held. *2026-11-07.*
+(PFD_SWAP_EXCHANGE): after a swap the back buffer holds what the front held. A program that clears
+the whole window before anything else cannot tell, and has one picture for both; the second (width
+x height x 4 bytes) is made when one first draws over the last picture or reads it. What was there
+before the last is not kept until then, so that first time it gets the last. *2026-11-07, the
+second picture on demand 2027-01-02.*
 
 **A126. A mapped buffer's pointer is on a 64-byte boundary,** offset by the mapped range's own
 offset within one (`address % 64 == offset % 64`), as drivers give, which programs writing it
@@ -2658,13 +2662,14 @@ XP's own documentation of the time described them as the versions they name. Win
 ask. OS_HOME is always no, OS_WIN2000PRO answers as OS_PROFESSIONAL, which the documentation
 sends it to. *2026-11-17.*
 
-**A263. GDI+ encodes BMP and PNG only, a PNG's data in stored deflate blocks.**
-GDI+ lists BMP, JPEG, GIF, TIFF and PNG encoders. This engine has no encoder of its own for JPEG,
-GIF or TIFF, so GdipGetImageEncoders lists BMP and PNG, the two `windowscodecs/encode.js` writes
-(WIC's encoders too, 2027-01-02); a save asked of another encoder is UnknownImageFormat, as for an encoder GDI+ does not have. A PNG's IDAT
-is stored, not compressed: a valid file every reader opens, larger than Windows' own. BMP keeps an
-indexed, 24 or 32-bit image's depth and writes the rest as 32 bits. Revisit when a program is found
-saving JPEG or reading back the size of what it saved. *2026-11-17.*
+**A263. GDI+ and WIC write BMP, PNG, JPEG, GIF and TIFF, not with the bytes of Windows' own
+encoders.** One code writes them for both (`windowscodecs/encode.js`, `png.js`, `jpeg.js`, `gif.js`,
+`tiff.js`). A PNG's rows are filtered and compressed by our own deflate, which looks for a repeat in
+four places: within a tenth of zlib's usual size, for two fifths of the time that looking in 24
+takes. BMP keeps an indexed, 24 or 32-bit image's depth and writes the rest as 32 bits. A JPEG is
+baseline with T.81's example tables. A TIFF is in one strip, by LZW where no compression is asked.
+GDI+ saves a GIF of an image with no palette by the nearest colours of its halftone one, with no
+dithering. *2026-11-17, JPEG, GIF, TIFF, WIC and the compression 2027-01-02.*
 
 **A264. Temporary: DirectSound's standard effects keep their parameters and pass the sound through
 unchanged.** SetFX makes each effect a buffer names through COM, gives it the buffer's format in
@@ -4010,3 +4015,9 @@ its own sixteen-bit formats unfiltered alone, and 32-bit floats as well, so what
 as an empty texture. Halves it filters, and they hold eleven bits of the sixteen: a texture read back
 there is the nearest half's, not the program's own code. Where 32-bit floats are filtered, as on a
 desktop, each code is whole. *2027-01-02.*
+
+**A395. D3DX's spherical harmonics turned or multiplied in place are as out of place.** Windows'
+D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficients they have already
+written when the output is an input (the values Wine's d3dx9 math test holds), and the SDK says nothing
+of it. Here the inputs are read first, so the answer is the rotation or the product: a program that
+turns its light in place gets the light turned. *2027-01-02.*

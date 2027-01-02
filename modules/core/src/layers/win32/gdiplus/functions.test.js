@@ -16,11 +16,16 @@ import { compactIcon } from '../windowscodecs/frames.fixture.js';
 import { FORMATS } from '../windowscodecs/formats.js';
 import { createGdiplusFunctions } from './functions.js';
 import { encodePng } from '../user32/png.fixture.js';
+import { decodeGifIndexed } from '../../media/internal/gif.js';
+import { decodeJpeg } from '../../media/internal/jpeg.js';
+import { decodeTiff } from '../../media/internal/tiff.js';
 import { encoders } from './codecs.js';
-import { encodeBmp, encodePng as savePng } from '../windowscodecs/encode.js';
+import { encodeBmp, encodedFile } from '../windowscodecs/encode.js';
+import { pngEncoding } from '../windowscodecs/png.js';
+import { pngParts, unfiltered } from '../windowscodecs/png.fixture.js';
+import { testRun } from '../../log/testing.fixture.js';
 import { inflateSync } from 'node:zlib';
 import { MADE_BYTES } from '../../../system/port.js';
-import { crc32 } from '../../../system/hash.js';
 import { parseGuid } from '../../../system/guid.js';
 import { fontWithNames } from '../gdi32/faces.test.js';
 import { NO_ROOM, withFile } from '../kernel32/vfs.js';
@@ -626,56 +631,36 @@ test('RotateFlip releases an unpublished destination on a failed source read', (
     assert.deepEqual(freed, [0x10000]);
 });
 
-/** @param {Uint8Array} png */
-function pngChunks(png){
-    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
-    /** @type {Record<string, Uint8Array>} */
-    const chunks = {};
-    let at = 8;
-    while (at < png.length)
-    {
-        const end = at + 8 + view.getUint32(at);
-        const type = String.fromCharCode(...png.subarray(at + 4, at + 8));
-        assert.equal(view.getUint32(end), crc32(png.subarray(at + 4, end)), type);
-        chunks[type] = png.subarray(at + 8, end);
-        at = end + 4;
-    }
-    assert.equal(at, png.length);
-    return chunks;
-}
-
-test('PNG crosses a stored block mid-pixel and borrows just one row at a time', ()=>{
+test('PNG borrows just one row at a time', ()=>{
     const width = 21845;
     const row = new Uint8Array(width * 3);
-    const png = savePng({ width, height: 2, bpp: 24, alpha: false, palette: [], rows: y=>{
-        for (let x = 0; x < width; x++)
-        {
-            row[x * 3] = y + 1;
-            row[x * 3 + 1] = 2;
-            row[x * 3 + 2] = x;
-        }
-        return row;
-    } });
-    const data = inflateSync(pngChunks(png).IDAT);
-    assert.equal(data.length, 131072);
+    const png = encodedFile(pngEncoding({ width, height: 2, bpp: 24, alpha: false, palette: [],
+        rows: y=>{
+            for (let x = 0; x < width; x++)
+            {
+                row[x * 3] = y + 1;
+                row[x * 3 + 1] = 2;
+                row[x * 3 + 2] = x;
+            }
+            return row;
+        } }, testRun));
+    const data = unfiltered(inflateSync(pngParts(png).IDAT), width * 3, 3);
     for (let y = 0; y < 2; y++)
     {
-        const at = y * 65536;
-        assert.equal(data[at], 0);
-        assert.deepEqual([...data.subarray(at + 1, at + 4)], [0, 2, y + 1]);
-        assert.deepEqual([...data.subarray(at + 65533, at + 65536)], [84, 2, y + 1]);
+        const at = y * 65535;
+        assert.deepEqual([...data.subarray(at, at + 3)], [0, 2, y + 1]);
+        assert.deepEqual([...data.subarray(at + 65532, at + 65535)], [84, 2, y + 1]);
     }
 });
 
-test('indexed PNG preserves transparency and an exact final deflate block', ()=>{
+test('indexed PNG preserves transparency', ()=>{
     const row = new Uint8Array(65534);
     row[65533] = 1;
-    const png = savePng({ width: row.length, height: 1, bpp: 8, rows: [row],
-        palette: [0xff123456, 0x00887766], alpha: false });
-    const chunks = pngChunks(png);
+    const png = encodedFile(pngEncoding({ width: row.length, height: 1, bpp: 8, rows: [row],
+        palette: [0xff123456, 0x00887766], alpha: false }, testRun));
+    const chunks = pngParts(png);
     assert.deepEqual([...chunks.PLTE], [18, 52, 86, 136, 119, 102]);
     assert.deepEqual([...chunks.tRNS], [255, 0]);
-    assert.equal(chunks.IDAT.length, 65535 + 11);
     assert.equal(inflateSync(chunks.IDAT)[65534], 1);
 });
 
@@ -697,8 +682,79 @@ test('GDI+ saves a negative-stride PARGB image to BMP and PNG without retaining 
         assert.equal(fns.GdipSaveImageToFile.handler([bitmap, 0x400, 0x300, 0]), Ok);
     }
     assert.deepEqual([...files[0].subarray(54)], [0, 0, 255, 255, 255, 0, 0, 128]);
-    assert.deepEqual([...inflateSync(pngChunks(files[1]).IDAT)],
-        [0, 0, 0, 255, 128, 0, 255, 0, 0, 255]);
+    const png = encoders().findIndex(({ mime })=>mime === 'image/png');
+    assert.deepEqual([...unfiltered(inflateSync(pngParts(files[png]).IDAT), 4, 4)],
+        [0, 0, 255, 128, 255, 0, 0, 255]);
+});
+
+test('a JPEG is saved at the quality the encoder\'s parameters say, 75 without', ()=>{
+    /** @type {Uint8Array[]} */
+    const files = [];
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const { memory, guest, fns } = machine(pointerSize, {
+            writeFile: (/** @type {string} */ path, /** @type {Uint8Array} */ bytes)=>{
+                files.push(bytes);
+                return true;
+            },
+        });
+        for (let i = 0; i < 16 * 16; i++)
+        {
+            guest.set32(0x1000 + i * 4, 0xff000000 | (i * 2654435761 >>> 8));
+        }
+        assert.equal(fns.GdipCreateBitmapFromScan0.handler([16, 16, 64, 0x26200a, 0x1000, 0x200]),
+            Ok);
+        const jpeg = /** @type {import('./codecs.js').Codec} */ (
+            encoders().find(({ mime })=>mime === 'image/jpeg'));
+        memory.set(/** @type {Uint8Array} */ (parseGuid(jpeg.clsid)), 0x300);
+        // EncoderParameters: how many, and one: EncoderQuality, one value, a long, where it is.
+        const first = 0x500 + pointerSize;
+        guest.set32(0x500, 1);
+        guest.setGuid(first, '{1D5BE4B5-FA4A-452D-9CDB-5DB35105E7EB}');
+        guest.set32(first + 16, 1);
+        guest.set32(first + 20, 4);
+        guest.setPtr(first + 24, 0x600);
+        for (const quality of [100, 75, 10])
+        {
+            guest.set32(0x600, quality);
+            assert.equal(fns.GdipSaveImageToFile.handler([guest.ptr(0x200), 0x400, 0x300, 0x500]),
+                Ok);
+        }
+        assert.equal(fns.GdipSaveImageToFile.handler([guest.ptr(0x200), 0x400, 0x300, 0]), Ok);
+        const [best, usual, worst, unsaid] = files.splice(0);
+        assert.deepEqual([...unsaid], [...usual]);
+        assert.ok(best.length > usual.length && usual.length > worst.length);
+        const { width, height, components } = decodeJpeg(unsaid);
+        assert.deepEqual([width, height, components], [16, 16, 3]);
+    }
+});
+
+test('a picture is saved as a GIF by GDI+\'s own palette, and as a TIFF as it is', ()=>{
+    /** @type {Map<string, Uint8Array>} */
+    const files = new Map();
+    let name = '';
+    const { memory, guest, fns } = machine(8, {
+        writeFile: (/** @type {string} */ path, /** @type {Uint8Array} */ bytes)=>{
+            files.set(name, bytes);
+            return true;
+        },
+    });
+    // Red, white and one between two of the palette's steps of 51.
+    const colours = [0xffff0000, 0xffffffff, 0xff9a3505];
+    colours.forEach((colour, i)=>guest.set32(0x1000 + i * 4, colour));
+    assert.equal(fns.GdipCreateBitmapFromScan0.handler([3, 1, 12, 0x26200a, 0x1000, 0x200]), Ok);
+    for (const codec of encoders())
+    {
+        ({ name } = codec);
+        memory.set(/** @type {Uint8Array} */ (parseGuid(codec.clsid)), 0x300);
+        assert.equal(fns.GdipSaveImageToFile.handler([guest.ptr(0x200), 0x400, 0x300, 0]), Ok);
+    }
+    assert.deepEqual([...files.keys()], ['Bmp', 'Jpeg', 'Gif', 'Tiff', 'Png']);
+    const [frame] = decodeGifIndexed(/** @type {Uint8Array} */ (files.get('Gif'))).frames;
+    assert.deepEqual([...frame.indices].map(i=>[...frame.table.subarray(3 * i, 3 * i + 3)]),
+        [[255, 0, 0], [255, 255, 255], [153, 51, 0]]);
+    assert.deepEqual([...decodeTiff(/** @type {Uint8Array} */ (files.get('Tiff'))).rgba],
+        [255, 0, 0, 255, 255, 255, 255, 255, 0x9a, 0x35, 5, 255]);
 });
 
 test('codec lists validate the size before writing names, signatures or masks', ()=>{

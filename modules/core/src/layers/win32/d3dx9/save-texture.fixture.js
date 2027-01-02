@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { bmpHeader, bmpRow, ddsHeader } from './save-texture.js';
+import { ddsHeader } from './dds.js';
 
 /**
  * A DDS file of these levels.
@@ -13,11 +13,9 @@ import { bmpHeader, bmpRow, ddsHeader } from './save-texture.js';
  * @returns {Uint8Array}
  */
 export function writeDds(format, levels){
-    const total = levels.reduce((sum, level)=>sum + level.bytes.length, 0);
-    const out = new Uint8Array(128 + total);
-    const [top] = levels;
-    ddsHeader(out, format, { width: top.width, height: top.height, length: top.bytes.length },
-        levels.length);
+    const out = new Uint8Array(128 + levels.reduce((sum, level)=>sum + level.bytes.length, 0));
+    const [{ width, height }] = levels;
+    ddsHeader(out, { format, width, height, depth: 1, mipLevels: levels.length, cube: false });
     let at = 128;
     for (const level of levels)
     {
@@ -28,21 +26,24 @@ export function writeDds(format, levels){
 }
 
 /**
- * BMP or DIB, bottom row first. The source is BGRA or P8 with `colours`.
- * @param {Uint8Array} bgra @param {number} width @param {number} height
- * @param {boolean} alpha @param {boolean} [dib]
- * @param {import('../../../system/port.js').GuestFields} [colours]
+ * The bitmap file of a picture, written from the format's description alone: what the saver's
+ * own is held to.
+ *
+ * @param {Uint8Array} bgra @param {number} width @param {number} height @param {boolean} alpha
  */
-export function writeBmp(bgra, width, height, alpha, dib = false, colours){
+export function writeBmp(bgra, width, height, alpha){
     const bytes = alpha ? 4 : 3;
-    const stride = (width * bytes + 3) & ~3;
-    const header = dib ? 0 : 14;
-    const out = new Uint8Array(header + 40 + stride * height);
-    bmpHeader(out, width, height, alpha, header, stride);
-    for (let y = 0; y < height; y++)
+    const stride = Math.ceil(width * bytes / 4) * 4;
+    const out = new Uint8Array(54 + stride * height);
+    const view = new DataView(out.buffer);
+    out.set([0x42, 0x4d]);
+    [[2, out.length], [10, 54], [14, 40], [18, width], [22, height], [26, 1 | bytes * 8 << 16],
+        [34, stride * height], [38, 2835], [42, 2835]].forEach(([at, value])=>
+        view.setUint32(at, value, true));
+    for (let i = 0; i < width * height; i++)
     {
-        const row = header + 40 + (height - 1 - y) * stride;
-        bmpRow(out, row, bgra, y * width, width, alpha, colours);
+        out.set(bgra.subarray(i * 4, i * 4 + bytes),
+            54 + (height - 1 - Math.floor(i / width)) * stride + i % width * bytes);
     }
     return out;
 }

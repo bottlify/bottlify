@@ -154,11 +154,13 @@ async function textOf(request){
  * @param {(url: URL, body: string | null) => { json: unknown } | { file: string } | null}
  *     [roots.answer]  Asked before any route, with the text of a POST: what a tool's own server
  *     says at an address, or the file it has there.
+ * @param {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) =>
+ *     boolean} [roots.take]  Asked before all of them: whether it answers this request itself.
  * @returns {Promise<StaticServer>}
  */
 export async function serveStatic({
     sandboxDir, srcDir, extra = [], coi = false, port = 0, receive = [],
-    script = (_pathname, code)=>code, answer = ()=>null,
+    script = (_pathname, code)=>code, answer = ()=>null, take = ()=>false,
 })
 {
     const served = libraries();
@@ -180,6 +182,10 @@ export async function serveStatic({
         // Lets a page or worker served here run the JS sampler (`sampleJs`);
         // asked for by nothing else, so it changes nothing for a run without it.
         res.setHeader('Document-Policy', 'js-profiling');
+        if (take(req, res))
+        {
+            return;
+        }
         const url = new URL(req.url ?? '/', 'http://localhost');
         const add = req.method === 'POST' ? pieces.get(url.pathname) : undefined;
         if (add)

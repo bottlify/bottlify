@@ -21,12 +21,19 @@
  * count among its outputs too: that is what Windows answers for one that
  * writes oC# from v#.
  *
+ * Beside them what else is asked of bytecode: its size, its comments, its samplers' names.
+ *
  * The function is walked an instruction at a time (`common/shader-tokens.js`).
  */
 
-import { COMMENT_OPCODE, END_TOKEN, MOST_TOKENS, tokensAfter } from '../common/shader-tokens.js';
+import { COMMENT_OPCODE, END_TOKEN, MOST_TOKENS, findComment, functionLength, isFunction,
+    tokensAfter } from '../common/shader-tokens.js';
+import { guestFields } from '../../../system/port.js';
+import { findConstantTable, parseConstantTable } from './constants.js';
 import { wholeAddress } from '../common/pointers.js';
 
+/** D3DXREGISTER_SET's. */
+const D3DXRS_SAMPLER = 3;
 const OP_DCL = 31;
 const OP_DEFB = 47;
 const OP_DEFI = 48;
@@ -154,6 +161,7 @@ function shaderSemantics(token, output){
 export function createShaderSemantics(host){
     const { guest } = host;
     const D3D_OK = 0;
+    const S_FALSE = 1;
     const D3DERR_INVALIDCALL = 0x8876086c;
     const D3DXERR_INVALIDDATA = 0x88760b59;
     /**
@@ -202,6 +210,52 @@ export function createShaderSemantics(host){
             sig: 'DWORD D3DXGetShaderVersion(const DWORD *pFunction)',
             /** @param {number[]} args */
             handler: ([code])=>(wholeAddress(code) === 0 ? 0 : guest.u32(wholeAddress(code))),
+        },
+        /** In bytes, the end token's too. */
+        D3DXGetShaderSize: {
+            sig: 'UINT D3DXGetShaderSize(const DWORD *pFunction)',
+            handler: (/** @type {number[]} */ [code])=>(code === 0 ? 0
+                : functionLength(index=>guest.u32(code + index * 4)) * 4),
+            noRoom: 0,
+        },
+        D3DXFindShaderComment: {
+            sig: 'HRESULT D3DXFindShaderComment(const DWORD *pFunction, DWORD FourCC, '
+                + 'LPCVOID *ppData, UINT *pSizeInBytes)',
+            handler: (/** @type {number[]} */ [code, tag, dataOut, sizeOut])=>{
+                const token = (/** @type {number} */ index)=>guest.u32(code + index * 4);
+                const known = code !== 0 && isFunction(token(0));
+                const found = known ? findComment(token, tag) : null;
+                if (dataOut !== 0)
+                {
+                    guest.setPtr(dataOut, found ? code + found.at * 4 : 0);
+                }
+                if (sizeOut !== 0)
+                {
+                    guest.set32(sizeOut, found ? found.length * 4 : 0);
+                }
+                return found ? D3D_OK : known ? S_FALSE
+                    : code === 0 ? D3DERR_INVALIDCALL : D3DXERR_INVALIDDATA;
+            },
+        },
+        /** Their names, in the table's order: each a pointer into the shader itself. */
+        D3DXGetShaderSamplers: {
+            sig: 'HRESULT D3DXGetShaderSamplers(const DWORD *pFunction, LPCSTR *pSamplers, '
+                + 'UINT *pCount)',
+            handler: (/** @type {number[]} */ [code, samplers, count])=>{
+                const table = code === 0 ? null : findConstantTable(guest.u32, code);
+                const names = table ? parseConstantTable(guestFields(guest, table.at, table.size),
+                    table.at).constants.filter(constant=>constant.set === D3DXRS_SAMPLER)
+                    .map(constant=>constant.nameAt) : [];
+                if (samplers !== 0)
+                {
+                    names.forEach((at, i)=>guest.setPtr(samplers + i * guest.pointerSize, at));
+                }
+                if (count !== 0)
+                {
+                    guest.set32(count, names.length);
+                }
+                return D3D_OK;
+            },
         },
     };
 }

@@ -89,7 +89,7 @@ miss gives zero. Counts, pointer parts and predicates have their own result doma
 | 15 | OnResetDevice |
 | 16 | Texture parameter a on loss, c is the returned pool. Clear a default-pool texture |
 | 17, 18 | Device low, high |
-| 19 | Count of assignments omitted for unsupported resource usage or FXLC |
+| 19 | Count of assignments omitted for FXLC or a resource usage past 1: an element picked by an expression (2), which the JavaScript reads, is one |
 
 ## Values
 

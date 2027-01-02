@@ -267,6 +267,10 @@ export const TAKEN = [
         + 'uniform vec4 a[2][3]; uniform int i; out vec4 c; void main(){ c=a[1][i]; }',
     '#version 430\n'
         + 'in vec4 p; void main(){ gl_Position = p; }'],
+    ['array attribute', 'varying vec4 c; void main(){ gl_FragColor = c; }',
+        '#version 150 compatibility\n'
+        + 'in vec4 p; in vec2 a[3]; uniform int i; varying vec4 c; '
+        + 'void main(){ gl_Position = p; c = vec4(a[i], a[2]); }'],
     ['NUL/utf8 comment', '// \u00e9\u00fc\n'
         + 'void main(){ gl_FragColor=vec4(1.); }'],
 ];

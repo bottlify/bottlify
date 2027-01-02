@@ -8,16 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTextureTools, formatCandidates, shaderProfile, textureRequirements }
     from './texture-tools.js';
+import { createTextureFills } from './fill-texture.js';
 import { deviceRig } from './device.fixture.js';
-import { D3DX_DEFAULT } from './texture.js';
-import { FMT, layoutOf } from './formats.js';
-import { decodeTexels } from './reference/pixels.js';
-import { texelsOf } from '../images-rust/texels.js';
-import { readLevel, textureWork } from './texture-work.js';
-import { trackedRun } from '../../../system/byte-range.fixture.js';
-import { NoRoom } from '@bottlify/cellar';
-import { argBytesOf } from '../../../system/signature.js';
-import { liesIn } from '../../../system/buffer-now.js';
+import { D3DX_DEFAULT } from './image-levels.js';
+import { FMT } from './formats.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const POW2 = 0x2;
@@ -123,138 +117,6 @@ test('D3DXCreateTexture makes the corrected texture with the device\'s CreateTex
         D3DERR_INVALIDCALL);
 });
 
-test('D3DXFillTexture asks the function for each texel\'s colour at its centre', async()=>{
-    const r = deviceRig();
-    const tools = /** @type {any} */ (createTextureTools(r.host));
-    /** @type {number[][]} */
-    const asked = [];
-    const fill = r.guestFunction(([out, coord, size, data])=>{
-        const [u, v] = r.floats(coord, 2);
-        asked.push([u, v, ...r.floats(size, 2), data]);
-        // Red across, green down, blue a half, alpha one.
-        r.putFloats(out, [u, v, 0.5, 1]);
-        return 0;
-    });
-    const texture = r.texture(4, 2, 0, 0, FMT.A8R8G8B8, 1);
-    assert.equal(await r.call(tools.D3DXFillTexture, [texture, fill, 0x1234]), 0);
-    assert.equal(asked.length, 4 * 2 + 2 * 1 + 1, 'every texel of every level');
-    assert.deepEqual(asked[0], [0.125, 0.25, 0.25, 0.5, 0x1234]);
-    assert.deepEqual(asked[5], [0.375, 0.75, 0.25, 0.5, 0x1234]);
-    assert.deepEqual(asked.at(-1), [0.5, 0.5, 1, 1, 0x1234]);
-    const level0 = r.objects.get(r.objects.get(texture).surfaces[0]);
-    // B, G, R, A of the texel at (1, 1): u 0.375, v 0.75.
-    assert.deepEqual([...r.memory.subarray(level0.data + 20, level0.data + 24)],
-        [128, 191, 96, 255]);
-    assert.equal(level0.locked, false, 'unlocked again');
-});
-
-test('D3DXFillTexture keeps row padding and packs the requested channels only', async()=>{
-    const r = deviceRig();
-    const tools = /** @type {any} */ (createTextureTools(r.host));
-    const fill = r.guestFunction(([out, coord])=>{
-        const [u, v] = r.floats(coord, 2);
-        r.putFloats(out, [u, v, -1, 2]);
-        return 0;
-    });
-    for (const [format, rows] of /** @type {const} */ ([
-        [111, [[0, 52, 0, 58], [0, 52, 0, 58]]],
-        [112, [[0, 52, 0, 52, 0, 58, 0, 52], [0, 52, 0, 58, 0, 58, 0, 58]]],
-        [FMT.A8R8G8B8, [[0, 64, 64, 255, 0, 64, 191, 255],
-            [0, 191, 64, 255, 0, 191, 191, 255]]],
-    ]))
-    {
-        const texture = r.texture(2, 2, 1, 0, format, 1);
-        const level = r.objects.get(r.objects.get(texture).surfaces[0]);
-        level.pitch += 4;
-        level.data = r.heap.allocate(level.pitch * 2);
-        const image = r.memory.subarray(level.data, level.data + level.pitch * 2);
-        image.fill(0xcc);
-        assert.equal(await r.call(tools.D3DXFillTexture, [texture, fill, 0]), 0);
-        const pad = [0xcc, 0xcc, 0xcc, 0xcc];
-        assert.deepEqual([...image], [...rows[0], ...pad, ...rows[1], ...pad]);
-    }
-});
-
-test('D3DXFillTexture writes float formats from the floats, halves as the library rounds',
-    async()=>{
-        const r = deviceRig();
-        const tools = /** @type {any} */ (createTextureTools(r.host));
-        const fill = r.guestFunction(([out])=>{
-            r.putFloats(out, [1.5, -2, 0.1, 70000]);
-            return 0;
-        });
-        const single = r.texture(1, 1, 1, 0, 116, 1);
-        assert.equal(await r.call(tools.D3DXFillTexture, [single, fill, 0]), 0);
-        const at = r.objects.get(r.objects.get(single).surfaces[0]).data;
-        assert.deepEqual(r.floats(at, 4), [1.5, -2, Math.fround(0.1), 70000]);
-        const half = r.texture(1, 1, 1, 0, 113, 1);
-        assert.equal(await r.call(tools.D3DXFillTexture, [half, fill, 0]), 0);
-        const h = r.objects.get(r.objects.get(half).surfaces[0]).data;
-        assert.deepEqual([0, 1, 2, 3].map(i=>r.view.getUint16(h + i * 2, true)),
-            [0x3e00, 0xc000, 0x2e66, 0x7c46], '70000 past the half range, as the library keeps it');
-        assert.equal(r.call(tools.D3DXFillTexture, [0, fill, 0]), D3DERR_INVALIDCALL);
-        assert.equal(r.call(tools.D3DXFillTexture, [half, 0, 0]), D3DERR_INVALIDCALL);
-        const odd = r.texture(1, 1, 1, 0, 0x3159564b, 1);
-        assert.equal(await r.call(tools.D3DXFillTexture, [odd, fill, 0]), D3DERR_INVALIDCALL);
-        assert.equal(r.diverged.at(-1)?.[0], 'D3DXFillTexture');
-    });
-
-/** A surface's texels, packed. @param {ReturnType<typeof deviceRig>} r @param {number} at */
-const bytesOf = (r, at)=>{
-    const surface = r.objects.get(at);
-    return [...r.memory.subarray(surface.data, surface.data + surface.pitch * surface.height)];
-};
-
-test('D3DXFilterTexture makes each level below the source from the one above, a box of two by'
-    + ' two', async()=>{
-    const r = deviceRig();
-    const tools = /** @type {any} */ (createTextureTools(r.host));
-    const texture = r.texture(4, 2, 0, 0, FMT.A8R8G8B8, 1);
-    const [top, second, third] = r.objects.get(texture).surfaces;
-    r.memory.set([0, 0, 0, 0, 4, 8, 12, 16, 100, 100, 100, 100, 50, 50, 50, 50,
-        8, 8, 8, 8, 4, 0, 4, 0, 0, 0, 0, 0, 10, 10, 10, 10], r.objects.get(top).data);
-    r.memory.fill(0xee, r.objects.get(third).data, r.objects.get(third).data + 4);
-    assert.equal(argBytesOf(tools.D3DXFilterTexture), 16);
-    assert.equal(await r.call(tools.D3DXFilterTexture, [texture, 0, D3DX_DEFAULT,
-        D3DX_DEFAULT]), 0);
-    assert.deepEqual(bytesOf(r, second), [4, 4, 6, 6, 40, 40, 40, 40], 'each the mean, rounded');
-    assert.deepEqual(bytesOf(r, third), [22, 22, 23, 23], 'from the second, not the first');
-    assert.deepEqual(r.calls.filter(c=>c[0] === 'LockRect').map(c=>[c[1], c[4]]),
-        [[0, 0x10], [1, 0], [2, 0]], 'the source only read');
-
-    r.memory.fill(0, r.objects.get(third).data, r.objects.get(third).data + 4);
-    assert.equal(await r.call(tools.D3DXFilterTexture, [texture, 0, 1, 5]), 0);
-    assert.deepEqual(bytesOf(r, third), [22, 22, 23, 23], 'from level one down');
-    assert.deepEqual(bytesOf(r, top).slice(0, 4), [0, 0, 0, 0], 'the source untouched');
-});
-
-test('D3DXFilterTexture filters every face of a cube texture and refuses what it cannot',
-    async()=>{
-        const r = deviceRig();
-        const tools = /** @type {any} */ (createTextureTools(r.host));
-        const cube = r.cubeTexture(2, 2, 0, FMT.X8R8G8B8, 1);
-        const faces = r.objects.get(cube).faces;
-        faces.forEach((/** @type {number[]} */ levels, /** @type {number} */ n)=>
-            r.memory.fill(n * 10, r.objects.get(levels[0]).data,
-                r.objects.get(levels[0]).data + 16));
-        assert.equal(await r.call(tools.D3DXFilterTexture, [cube, 0, 0, 2]), 0);
-        faces.forEach((/** @type {number[]} */ levels, /** @type {number} */ n)=>
-            assert.deepEqual(bytesOf(r, levels[1]), [n * 10, n * 10, n * 10, 255],
-                `face ${n}, made opaque as X8R8G8B8 is`));
-        assert.ok(r.calls.some(c=>c[0] === 'LockRect' && c[1] === 5 && c[2] === 1),
-            'the face named before the level');
-
-        const texture = r.texture(2, 2, 2, 0, FMT.A8R8G8B8, 1);
-        assert.equal(await r.call(tools.D3DXFilterTexture, [texture, 0, 2, D3DX_DEFAULT]),
-            D3DERR_INVALIDCALL, 'no third level');
-        assert.equal(r.call(tools.D3DXFilterTexture, [texture, 0, 0, 0]), D3DERR_INVALIDCALL,
-            'no filter');
-        assert.equal(r.call(tools.D3DXFilterTexture, [texture, 0, 0, 6]), D3DERR_INVALIDCALL);
-        assert.equal(r.call(tools.D3DXFilterTexture, [0, 0, 0, 5]), D3DERR_INVALIDCALL);
-        const floats = r.texture(2, 2, 2, 0, 116, 1);
-        assert.equal(await r.call(tools.D3DXFilterTexture, [floats, 0, 0, 5]), 0x80004001);
-        assert.match(r.diverged.flat().join(' '), /format 116 is not one a filter reads/);
-    });
 
 test('D3DXCreateCubeTexture makes a square of the size asked, a power of two where cubes need it',
     async()=>{
@@ -278,37 +140,6 @@ test('D3DXCreateVolumeTexture corrects its three sides by the volume caps', asyn
     assert.deepEqual(r.calls.find(c=>c[0] === 'CreateVolumeTexture')?.slice(1, 10),
         [32, 64, 1, 7, 0, FMT.A8R8G8B8, 1, out, 0],
         'powers of two, the height cut to the largest extent, a depth of one, the full chain');
-});
-
-test('D3DXFillVolumeTexture asks the function for each texel of each slice', async()=>{
-    const r = deviceRig();
-    const tools = /** @type {any} */ (createTextureTools(r.host));
-    /** @type {number[][]} */
-    const asked = [];
-    const fill = r.guestFunction(([out, coord, size])=>{
-        const [u, v, w] = r.floats(coord, 3);
-        asked.push([u, v, w, ...r.floats(size, 3)]);
-        r.putFloats(out, [u, v, w, 1]);
-        return 0;
-    });
-    const out = r.heap.allocate(4);
-    await r.call(tools.D3DXCreateVolumeTexture, [r.device, 2, 2, 2, 1, 0, FMT.A8R8G8B8, 1, out]);
-    const volume = r.view.getUint32(out, true);
-    assert.equal(await r.call(tools.D3DXFillVolumeTexture, [volume, fill, 0]), 0);
-    assert.equal(asked.length, 8);
-    assert.deepEqual(asked[7], [0.75, 0.75, 0.75, 0.5, 0.5, 0.5]);
-    const level = r.objects.get(volume).levels[0];
-    // A later fill of the working plane must not alias an earlier slice.
-    for (const z of [0, 1])
-    {
-        const at = level.data + z * level.slicePitch;
-        const blue = z === 0 ? 64 : 191;
-        assert.deepEqual([...r.memory.subarray(at, at + 16)], [
-            blue, 64, 64, 255, blue, 64, 191, 255,
-            blue, 191, 64, 255, blue, 191, 191, 255,
-        ]);
-    }
-    assert.equal(level.locked, false, 'unlocked again');
 });
 
 const D3DERR_NOTAVAILABLE = 0x8876086a;
@@ -414,83 +245,10 @@ test('a 64-bit process: the texture comes out as a quadword pointer, made and fi
         r.putFloats(texel, [u, v, 0.5, 1]);
         return 0;
     });
-    assert.equal(await r.call(tools.D3DXFillTexture, [texture, fill, 0]), 0);
+    assert.equal(await r.call(/** @type {any} */ (createTextureFills(r.host, ()=>null))
+        .D3DXFillTexture, [texture, fill, 0]), 0);
     const level0 = r.objects.get(r.objects.get(texture).surfaces[0]);
     assert.deepEqual([...r.memory.subarray(level0.data + 20, level0.data + 24)],
         [128, 191, 96, 255], 'the texel at (1, 1), where the lock said its bits are');
     assert.equal(level0.locked, false);
-});
-
-test('fragmented and pitched levels decode into a single run plane', async()=>{
-    const r = deviceRig();
-    const run = await trackedRun();
-    const guest = r.host.guest;
-    Object.assign(guest, { run });
-    // In one piece it is read where it lies, and only rows whose pages lie apart are packed.
-    const { contiguous, snapshot } = guest;
-    let whole = true;
-    guest.contiguous = (at, length)=>(whole ? contiguous(at, length) : null);
-    guest.snapshot = (...args)=>(whole ? assert.fail('staged a source before decoding')
-        : snapshot(...args));
-    texelsOf(run);
-    const kept = run.count();
-    const width = 7;
-    const height = 5;
-    for (const format of [FMT.R5G6B5, FMT.R8G8B8, FMT.DXT1, FMT.DXT5])
-    {
-        const { rowBytes, rows } = layoutOf(format, width, height);
-        const packed = Uint8Array.from({ length: rowBytes * rows }, (_, i)=>i * 13 + 3);
-        for (const pitch of [rowBytes, rowBytes + 5])
-        {
-            const at = r.heap.allocate(pitch * rows);
-            for (let row = 0; row < rows; row++)
-            {
-                r.memory.set(packed.subarray(row * rowBytes, (row + 1) * rowBytes),
-                    at + row * pitch);
-            }
-            for (whole of [true, false])
-            {
-                assert.equal(await textureWork(guest, async work=>{
-                    const level = readLevel(guest, work, at, pitch, { width, height, format });
-                    assert.ok(liesIn(level, run.memory));
-                    assert.equal(run.count(), kept + 1);
-                    assert.deepEqual(level, decodeTexels(format, packed, width, height));
-                    return 0;
-                }), 0);
-                assert.equal(run.count(), kept);
-            }
-        }
-    }
-    texelsOf(run).dispose();
-    run.close();
-});
-
-test('filter unlocks and releases its plane on refusal or a failed destination write', async()=>{
-    const r = deviceRig();
-    const run = await trackedRun();
-    const guest = r.host.guest;
-    const tools = /** @type {any} */ (createTextureTools(r.host));
-    const texture = r.texture(4, 2, 0, 0, FMT.A8R8G8B8, 1);
-    const [top, next] = r.objects.get(texture).surfaces;
-    const filter = ()=>r.call(tools.D3DXFilterTexture, [texture, 0, 0, D3DX_DEFAULT]);
-    Object.assign(guest, { run: { ...run, place: ()=>{
-        throw new NoRoom('surface', 32, 'not-ready');
-    } } });
-    assert.equal(await filter(), 0x8007000e);
-    assert.equal(r.objects.get(top).locked, false);
-    Object.assign(guest, { run });
-    const set = guest.setBytes;
-    guest.setBytes = (at, bytes)=>{
-        if (at === r.objects.get(next).data)
-        {
-            assert.ok(liesIn(bytes, run.memory));
-            assert.equal(run.count(), 2, 'the plane, and the command of the run\'s texels');
-            throw new Error('forced write failure');
-        }
-        set(at, bytes);
-    };
-    await assert.rejects(filter(), /forced write failure/);
-    assert.equal(r.objects.get(next).locked, false);
-    texelsOf(run).dispose();
-    run.close();
 });

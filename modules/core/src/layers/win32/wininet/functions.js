@@ -29,7 +29,10 @@
 import { URL_COMPONENTS as URL_COMPONENTS_LAYOUT, buildUrl, crackUrl, createUrl, defaultPort,
     schemeNumber } from './url.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
-import { liesIn } from '../../../system/buffer-now.js';
+import {
+    ERROR_HTTP_CANNOT_CONNECT, ERROR_HTTP_HEADER_NOT_FOUND, QUERY_NUMBER, addHeaders,
+    createHttpExchange, headerText as queriedHeader, ledTo, parseHeaders,
+} from '../common/http-exchange.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { OwnedBytes } from '../common/owned-bytes.js';
 import { createCookieJar } from './cookies.js';
@@ -144,10 +147,9 @@ const ERROR_INTERNET_INVALID_OPERATION = 12016;
 const ERROR_INTERNET_INCORRECT_HANDLE_TYPE = 12018;
 const ERROR_INTERNET_INCORRECT_HANDLE_STATE = 12019;
 const ERROR_INTERNET_ITEM_NOT_FOUND = 12028;
-const ERROR_INTERNET_CANNOT_CONNECT = 12029;
-const ERROR_HTTP_HEADER_NOT_FOUND = 12150;
-const ERROR_HTTP_INVALID_HEADER = 12153;
-const ERROR_HTTP_HEADER_ALREADY_EXISTS = 12155;
+/** A redirect from https to http, which the request was not opened to take. */
+const ERROR_INTERNET_HTTPS_TO_HTTP_ON_REDIR = 12040;
+const ERROR_HTTP_REDIRECT_FAILED = 12156;
 
 /** INTERNET_SERVICE_*: FTP and Gopher connect at once, HTTP when a request is sent. */
 const INTERNET_SERVICE_FTP = 1;
@@ -159,54 +161,14 @@ const INTERNET_FLAG_NO_COOKIES = 0x00080000;
 /** INTERNET_FLAG_NO_CACHE_WRITE: the body is not kept, so it cannot be seeked in. */
 const INTERNET_FLAG_NO_CACHE_WRITE = 0x04000000;
 
+/** INTERNET_FLAG_NO_AUTO_REDIRECT, and _IGNORE_REDIRECT_TO_HTTP: one from https is taken. */
+const INTERNET_FLAG_NO_AUTO_REDIRECT = 0x00200000;
+const INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP = 0x00008000;
+/** How many redirects a request follows. */
+const MOST_REDIRECTS = 10;
+
 /** INTERNET_FLAG_SECURE, which is what picks https over http. */
 const INTERNET_FLAG_SECURE = 0x00800000;
-
-/**
- * The high bits of dwInfoLevel, which change what the buffer receives rather
- * than which header is read. NUMBER is the one that matters: a client asking
- * for a status code with it gets a DWORD, and a client given text instead reads
- * the first four characters as an integer.
- */
-const HTTP_QUERY_FLAG_REQUEST_HEADERS = 0x80000000;
-const HTTP_QUERY_FLAG_NUMBER = 0x20000000;
-
-/**
- * HTTP_QUERY_* levels, and the response header each names.
- *
- * Only the ones whose numbers are certain. An unknown level is reported as a
- * header that is not there rather than mapped onto a guess -- a wrong mapping
- * answers confidently with the wrong header, which is worse for whoever has to
- * find it later than a clean "not found".
- */
-const QUERY_HEADERS = new Map([
-    [0, 'mime-version'], [1, 'content-type'], [2, 'content-transfer-encoding'],
-    [3, 'content-id'], [4, 'content-description'], [5, 'content-length'],
-    [6, 'content-language'], [7, 'allow'], [8, 'public'], [9, 'date'], [10, 'expires'],
-    [11, 'last-modified'], [12, 'message-id'], [13, 'uri'], [14, 'derived-from'],
-    [15, 'cost'], [16, 'link'], [17, 'pragma'], [23, 'connection'], [24, 'accept'],
-    [25, 'accept-charset'], [26, 'accept-encoding'], [27, 'accept-language'],
-    [28, 'authorization'], [29, 'content-encoding'], [30, 'forwarded'], [31, 'from'],
-    [32, 'if-modified-since'], [33, 'location'], [34, 'orig-uri'], [35, 'referer'],
-    [36, 'retry-after'], [37, 'server'], [38, 'title'], [39, 'user-agent'],
-    [40, 'www-authenticate'], [41, 'proxy-authenticate'], [42, 'accept-ranges'],
-    [43, 'set-cookie'], [44, 'cookie'], [46, 'refresh'], [47, 'content-disposition'],
-    [48, 'age'], [49, 'cache-control'], [50, 'content-base'], [51, 'content-location'],
-    [52, 'content-md5'], [53, 'content-range'], [54, 'etag'], [55, 'host'],
-    [56, 'if-match'], [57, 'if-none-match'], [58, 'if-range'], [59, 'if-unmodified-since'],
-    [60, 'max-forwards'], [61, 'proxy-authorization'], [62, 'range'],
-    [63, 'transfer-encoding'], [64, 'upgrade'], [65, 'vary'], [66, 'via'], [67, 'warning'],
-    [68, 'expect'], [69, 'proxy-connection'], [70, 'unless-modified-since'],
-]);
-
-/** HTTP_QUERY_CUSTOM: the header's name is the text the caller left in the buffer. */
-const HTTP_QUERY_CUSTOM = 0xffff;
-
-const HTTP_QUERY_VERSION = 18;
-const HTTP_QUERY_STATUS_CODE = 19;
-const HTTP_QUERY_STATUS_TEXT = 20;
-const HTTP_QUERY_RAW_HEADERS = 21;
-const HTTP_QUERY_RAW_HEADERS_CRLF = 22;
 
 /**
  * INTERNET_BUFFERS as wininet.h declares it (A and W alike). `Next` points at
@@ -221,12 +183,6 @@ const INTERNET_BUFFERS = struct([['dwStructSize', 'u32'], ['Next', 'ptr'], ['lpc
 const INTERNET_PROXY_INFO = struct([['dwAccessType', 'u32'], ['lpszProxy', 'ptr'],
     ['lpszProxyBypass', 'ptr']]);
 
-/** HttpAddRequestHeaders' modifiers. COALESCE is COALESCE_WITH_COMMA. */
-const HTTP_ADDREQ_FLAG_ADD_IF_NEW = 0x10000000;
-const HTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA = 0x40000000;
-const HTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON = 0x01000000;
-const HTTP_ADDREQ_FLAG_ADD = 0x20000000;
-const HTTP_ADDREQ_FLAG_REPLACE = 0x80000000;
 
 /** InternetQueryOption and InternetSetOption's option numbers, the ones answered. */
 const Option = Object.freeze({
@@ -356,14 +312,6 @@ const TRUE = 1;
 const FALSE = 0;
 
 /**
- * @typedef {Object} HttpResponse
- * @property {number} status
- * @property {string} [statusText]
- * @property {Record<string, string>} [headers]  Names are matched case-insensitively.
- * @property {Uint8Array} [body]
- */
-
-/**
  * @typedef {Object} WininetHost
  * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
  * @property {<T>(thread: any, work: () => T) => T} [answering]
@@ -372,42 +320,12 @@ const FALSE = 0;
  * @property {((api: string, detail: string, kind?: string) => void) | undefined} [divergence]
  *           Told, once per kind, when a call is answered differently from
  *           the real library.
- * @property {((request: { method: string, url: string,
- *                         headers: Record<string, string>,
- *                         body: Uint8Array | null }) => Promise<HttpResponse>) | null}
- *           [request] The transport borrows the body until its promise settles.
- *           An upload can be a view into shared memory. Absent means offline.
+ * @property {import('../common/http-exchange.js').HttpTransport | null} [request]  Absent means
+ *           offline.
  * @property {() => number} [now]  The guest's wall clock, milliseconds since
  *           1970: what a cookie's expiry is compared with. Without it an
  *           expiry is kept and never acted on.
  */
-
-/**
- * Splits a "Name: value" header block, as HttpSendRequest and HttpOpenRequest
- * both receive one.
- *
- * @param {string} text
- * @returns {Record<string, string>}
- */
-function parseHeaders(text){
-    /** @type {Record<string, string>} */
-    const headers = {};
-    for (const line of text.split(/\r?\n/))
-    {
-        const colon = line.indexOf(':');
-        if (colon <= 0)
-        {
-            continue;
-        }
-        const name = line.slice(0, colon).trim();
-        const value = line.slice(colon + 1).trim();
-        if (name)
-        {
-            headers[name] = value;
-        }
-    }
-    return headers;
-}
 
 /**
  * Builds the function table: name -> { sig, handler }.
@@ -419,6 +337,7 @@ function parseHeaders(text){
 export function createWininetFunctions(host){
     const andThen = afterWait(host);
     const { guest } = host;
+    const http = createHttpExchange(host, 'WinINet');
     const URL_COMPONENTS = URL_COMPONENTS_LAYOUT.at(guest.pointerSize);
     const BUFFERS = INTERNET_BUFFERS.at(guest.pointerSize);
     const PROXY_INFO = INTERNET_PROXY_INFO.at(guest.pointerSize);
@@ -437,8 +356,7 @@ export function createWininetFunctions(host){
     const globalOptions = new Map(INHERITED_DEFAULTS);
     const connectionLimits = new Map(CONNECTION_LIMIT_DEFAULTS);
 
-    /** Whether anything here can reach a server at all. */
-    const online = ()=>Boolean(host.request);
+    const { online } = http;
 
     const cookies = createCookieJar({ now: host.now });
     /** The sites a program has decided about, by host name. @type {Map<string, number>} */
@@ -725,31 +643,6 @@ export function createWininetFunctions(host){
     };
 
     /**
-     * Copies out of the response body and advances the cursor. Both readers go
-     * through here so that the cursor cannot advance in one and not the other.
-     *
-     * @param {WininetHandle} request
-     * @param {number} buffer
-     * @param {number} capacity
-     * @returns {number} how many bytes were taken
-     */
-    const readBody = (request, buffer, capacity)=>{
-        const response = request.state.response;
-        if (!response)
-        {
-            return 0;
-        }
-        const from = request.state.readOffset;
-        const taken = Math.max(0, Math.min(capacity, response.body.length - from));
-        if (taken > 0 && buffer !== 0)
-        {
-            guest.setBytes(buffer, response.body.subarray(from, from + taken));
-            request.state.readOffset = from + taken;
-        }
-        return taken;
-    };
-
-    /**
      * Sends a request and keeps what came back, answering TRUE once it is
      * in -- a promise, which is what parks the calling thread.
      *
@@ -767,82 +660,36 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        if (!host.request)
-        {
-            return fail(ERROR_INTERNET_CANNOT_CONNECT);
-        }
-        /** @type {Record<string, string>} */
-        const headers = {};
-        for (const [name, value] of request.state.headers)
-        {
-            headers[name] = value;
-        }
-        Object.assign(headers, parseHeaders(headerText));
-        const withCookies = (request.state.flags & INTERNET_FLAG_NO_COOKIES) === 0;
-        if (withCookies && !Object.keys(headers).some(name=>name.toLowerCase() === 'cookie'))
-        {
-            const jar = cookies.get(url);
-            if ('text' in jar)
-            {
-                headers.Cookie = jar.text;
-            }
-        }
-        const sending = { method: request.state.verb, url, headers, body };
-        let delivery;
-        try
-        {
-            delivery = host.request(sending);
-        }
-        catch {
-            return deliveryFailed();
-        }
-        return andThen(delivery, response=>{
+        const { flags, verb } = request.state;
+        const jar = (flags & INTERNET_FLAG_NO_COOKIES) === 0 ? cookies : null;
+        /** @param {import('../common/http-exchange.js').HttpSending} sending @param {number} left
+         * @returns {number | Promise<number>} */
+        const ask = (sending, left)=>http.ask(sending, { cookies: jar }, (error, reply)=>{
             // The handle may have been closed while this was in flight,
             // in which case there is nothing left to deliver it to.
             if (!handles.has(handle >>> 0) || file?.run?.scope?.closed)
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            /** @type {Record<string, string>} */
-            const received = {};
-            for (const [name, value] of Object.entries(response.headers ?? {}))
+            if (!reply)
             {
-                received[name.toLowerCase()] = value;
+                return fail(error);
             }
-            const setCookie = received['set-cookie'];
-            if (withCookies && setCookie)
+            const onward = (flags & INTERNET_FLAG_NO_AUTO_REDIRECT) !== 0 ? null
+                : ledTo(sending, reply);
+            if (onward !== null)
             {
-                // Several cookies arrive folded into one value; a comma that
-                // starts the next "name=" separates them, and the one inside
-                // an expiry date does not.
-                for (const one of setCookie.split(/,(?=\s*[^;,=\s]+=)/))
-                {
-                    cookies.set(url, null, one);
-                }
+                return left === 0 ? fail(ERROR_HTTP_REDIRECT_FAILED)
+                    : sending.url.startsWith('https:') && onward.url.startsWith('http:')
+                        && (flags & INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP) === 0
+                        ? fail(ERROR_INTERNET_HTTPS_TO_HTTP_ON_REDIR) : ask(onward, left - 1);
             }
-            request.state.responseFile?.dispose();
-            // The transport can echo a view into this upload. The
-            // response then owns it until replaced or closed.
-            const reply = response.body;
-            request.state.responseFile = file?.run && body && reply
-                && liesIn(reply, body.buffer)
-                && reply.byteOffset < body.byteOffset + body.length
-                && body.byteOffset < reply.byteOffset + reply.length ? file : null;
-            request.state.responseFile?.attach();
-            request.state.response = {
-                status: response.status >>> 0,
-                statusText: response.statusText ?? '',
-                headers: received,
-                body: response.body ?? new Uint8Array(0),
-            };
-            request.state.readOffset = 0;
+            http.keep(request.state, reply, file, body);
+            request.state.url = sending.url;
             return TRUE;
-        }, deliveryFailed);
-    };
-
-    const deliveryFailed = ()=>{
-        host.divergence?.('WinINet', 'HTTP transport failed to deliver the request', 'loss');
-        return fail(ERROR_INTERNET_CANNOT_CONNECT);
+        });
+        return ask({ method: verb, url, body, headers: { ...Object.fromEntries(
+            request.state.headers), ...parseHeaders(headerText) } }, MOST_REDIRECTS);
     };
 
     /**
@@ -962,7 +809,7 @@ export function createWininetFunctions(host){
                 otherServiceReported = true;
                 host.divergence?.('WinINet', 'InternetConnect: FTP and Gopher are not served');
             }
-            return failHandle(ERROR_INTERNET_CANNOT_CONNECT);
+            return failHandle(ERROR_HTTP_CANNOT_CONNECT);
         }
         if (kind !== INTERNET_SERVICE_HTTP)
         {
@@ -1132,7 +979,7 @@ export function createWininetFunctions(host){
         if (!online())
         {
             pending.file.dispose();
-            return fail(ERROR_INTERNET_CANNOT_CONNECT);
+            return fail(ERROR_HTTP_CANNOT_CONNECT);
         }
         request.state.pending?.file.dispose();
         request.state.pending = pending;
@@ -1217,12 +1064,7 @@ export function createWininetFunctions(host){
     };
 
     /**
-     * HttpAddRequestHeaders: one or more "Name: value" lines, split at any
-     * run of CR and LF, each applied by the modifier. REPLACE takes the first
-     * header of the name out and puts the new one at the end -- or only takes
-     * it out, for an empty value -- and falls back to adding only with ADD;
-     * ADD_IF_NEW refuses a name already there; COALESCE folds the value into
-     * the first of the name; ADD, and no modifier, append.
+     * HttpAddRequestHeaders (`addHeaders`).
      *
      * @param {boolean} wide
      */
@@ -1235,58 +1077,8 @@ export function createWininetFunctions(host){
         }
         const count = (headersLength >>> 0) === 0 ? 0xffffffff : headersLength;
         const text = !headers ? null : readCounted(headers, count, wide);
-        const lines = (text ?? '').split(/[\r\n]+/).filter(line=>line.trim() !== '');
-        if (lines.length === 0)
-        {
-            return fail(ERROR_INVALID_PARAMETER);
-        }
-        const flags = modifiers >>> 0;
-        /** @type {[string, string][]} */
-        const list = request.state.headers;
-        for (const line of lines)
-        {
-            const colon = line.indexOf(':');
-            if (colon <= 0)
-            {
-                return fail(ERROR_HTTP_INVALID_HEADER);
-            }
-            const name = line.slice(0, colon).trim();
-            const value = line.slice(colon + 1).trim();
-            const found = list.findIndex(([held])=>held.toLowerCase() === name.toLowerCase());
-            if ((flags & HTTP_ADDREQ_FLAG_REPLACE) !== 0)
-            {
-                if (found !== -1)
-                {
-                    list.splice(found, 1);
-                }
-                else if ((flags & HTTP_ADDREQ_FLAG_ADD) === 0)
-                {
-                    return fail(ERROR_HTTP_HEADER_NOT_FOUND);
-                }
-                if (value !== '')
-                {
-                    list.push([name, value]);
-                }
-                continue;
-            }
-            if (value === '')
-            {
-                return fail(ERROR_INVALID_PARAMETER);
-            }
-            if ((flags & HTTP_ADDREQ_FLAG_ADD_IF_NEW) !== 0 && found !== -1)
-            {
-                return fail(ERROR_HTTP_HEADER_ALREADY_EXISTS);
-            }
-            const separator = (flags & HTTP_ADDREQ_FLAG_COALESCE_WITH_COMMA) !== 0 ? ', '
-                : (flags & HTTP_ADDREQ_FLAG_COALESCE_WITH_SEMICOLON) !== 0 ? '; ' : null;
-            if (separator !== null && found !== -1)
-            {
-                list[found][1] += separator + value;
-                continue;
-            }
-            list.push([name, value]);
-        }
-        return TRUE;
+        const error = addHeaders(request.state.headers, text ?? '', modifiers);
+        return error === 0 ? TRUE : fail(error);
     };
 
     /**
@@ -1306,89 +1098,18 @@ export function createWininetFunctions(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        const level = infoLevel >>> 0;
-        const query = level & 0xffff;
-        /** The name a level asks for: its own, or the caller's for CUSTOM. */
-        const nameOf = ()=>(query === HTTP_QUERY_CUSTOM
-            ? reader(wide)(buffer).toLowerCase() : QUERY_HEADERS.get(query));
         const index = !indexPointer ? 0 : guest.u32(indexPointer);
-
-        // Every branch below either assigns this or returns, so it is a
-        // string by the time anything reads it.
-        /** @type {string} */
-        let text;
-        if ((level & HTTP_QUERY_FLAG_REQUEST_HEADERS) !== 0)
+        // Before anything was sent there are no headers of a response to read,
+        // which is no header that is simply absent.
+        const text = queriedHeader(request.state, infoLevel, index, ()=>reader(wide)(buffer),
+            ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
+        if (typeof text === 'number')
         {
-            /** @type {[string, string][]} */
-            const list = request.state.headers;
-            if (query === HTTP_QUERY_RAW_HEADERS_CRLF || query === HTTP_QUERY_RAW_HEADERS)
-            {
-                const lines = [`${request.state.verb} ${request.state.objectName} HTTP/1.1`,
-                    ...list.map(([name, value])=>`${name}: ${value}`)];
-                text = query === HTTP_QUERY_RAW_HEADERS ? `${lines.join('\0')}\0`
-                    : `${lines.join('\r\n')}\r\n\r\n`;
-            }
-            else
-            {
-                const name = nameOf();
-                const matching = list.filter(([held])=>held.toLowerCase() === name);
-                if (index >= matching.length)
-                {
-                    return fail(ERROR_HTTP_HEADER_NOT_FOUND);
-                }
-                text = matching[index][1];
-            }
-        }
-        else
-        {
-            const response = request.state.response;
-            if (!response)
-            {
-                // Nothing has been sent, so there are no response headers to
-                // read -- distinct from a header that is simply absent.
-                return fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
-            }
-            const raw = [...Object.entries(response.headers)]
-                .map(([name, value])=>`${name}: ${value}`);
-            if (query === HTTP_QUERY_STATUS_CODE)
-            {
-                text = String(response.status);
-            }
-            else if (query === HTTP_QUERY_STATUS_TEXT)
-            {
-                text = response.statusText;
-            }
-            else if (query === HTTP_QUERY_VERSION)
-            {
-                text = 'HTTP/1.1';
-            }
-            else if (query === HTTP_QUERY_RAW_HEADERS)
-            {
-                // NUL between headers and two at the end, which is what the
-                // name distinguishes from the CRLF form below.
-                text = `${raw.join('\0')}\0`;
-            }
-            else if (query === HTTP_QUERY_RAW_HEADERS_CRLF)
-            {
-                text = `${raw.join('\r\n')}\r\n\r\n`;
-            }
-            else
-            {
-                // The transport hands over one value per name, so there is
-                // never a second of anything.
-                const name = nameOf();
-                const found = name === undefined || index > 0 ? undefined
-                    : response.headers[name];
-                if (found === undefined)
-                {
-                    return fail(ERROR_HTTP_HEADER_NOT_FOUND);
-                }
-                text = found;
-            }
+            return fail(text);
         }
 
         let answered;
-        if ((level & HTTP_QUERY_FLAG_NUMBER) !== 0)
+        if ((infoLevel & QUERY_NUMBER) !== 0)
         {
             const value = Number.parseInt(text, 10);
             if (!Number.isFinite(value))
@@ -1589,7 +1310,8 @@ export function createWininetFunctions(host){
                     : fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
             case Option.URL:
             {
-                const url = target?.kind === 'request' ? requestUrl(target) : null;
+                const url = target?.kind === 'request'
+                    ? target.state.url ?? requestUrl(target) : null;
                 return url === null ? fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE)
                     : text(out, length, url);
             }
@@ -2118,7 +1840,7 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const taken = readBody(request, buffer, wanted >>> 0);
+                const taken = http.read(request.state, buffer, wanted >>> 0);
                 writeDwordIf(readPointer, taken);
                 return TRUE;
             },
@@ -2147,7 +1869,7 @@ export function createWininetFunctions(host){
                 const base = buffers;
                 const buffer = guest.ptr(base + BUFFERS.lpvBuffer);
                 const capacity = guest.u32(base + BUFFERS.dwBufferLength);
-                const taken = readBody(request, buffer, capacity);
+                const taken = http.read(request.state, buffer, capacity);
                 guest.set32(base + BUFFERS.dwBufferLength, taken);
                 const response = request.state.response;
                 guest.set32(base + BUFFERS.dwBufferTotal,
@@ -2392,13 +2114,13 @@ export function createWininetFunctions(host){
          */
         InternetAttemptConnect: {
             sig: 'DWORD InternetAttemptConnect(DWORD dwReserved)',
-            handler: ()=>(online() ? ERROR_SUCCESS : ERROR_INTERNET_CANNOT_CONNECT),
+            handler: ()=>(online() ? ERROR_SUCCESS : ERROR_HTTP_CANNOT_CONNECT),
         },
 
         /** Nothing to dial, only to have */
         InternetAutodial: {
             sig: 'BOOL InternetAutodial(DWORD dwFlags, HWND hwndParent)',
-            handler: ()=>(online() ? TRUE : fail(ERROR_INTERNET_CANNOT_CONNECT)),
+            handler: ()=>(online() ? TRUE : fail(ERROR_HTTP_CANNOT_CONNECT)),
         },
 
         /**
@@ -2407,7 +2129,7 @@ export function createWininetFunctions(host){
          */
         InternetGoOnlineW: {
             sig: 'BOOL InternetGoOnlineW(LPCWSTR lpszURL, HWND hwndParent, DWORD dwFlags)',
-            handler: ()=>(online() ? TRUE : fail(ERROR_INTERNET_CANNOT_CONNECT)),
+            handler: ()=>(online() ? TRUE : fail(ERROR_HTTP_CANNOT_CONNECT)),
         },
 
         InternetErrorDlg: {

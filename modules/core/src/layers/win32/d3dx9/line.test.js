@@ -14,14 +14,24 @@ const D3DERR_INVALIDCALL = 0x8876086c;
 /** @param {number} value */
 const bits = value=>new Uint32Array(Float32Array.of(value).buffer)[0];
 
-function setup(){
+async function setup(){
     const r = deviceRig();
-    const lines = createLines(r.host);
+    /** What the methods answering a FLOAT left. @type {number[]} */
+    const answered = [];
+    const lines = createLines(Object.assign(r.host, { fpu: { get: ()=>0, pop: ()=>{},
+        setResult: (/** @type {number} */ value)=>{
+            answered.push(value);
+        } } }));
     const out = r.heap.allocate(4);
-    assert.equal(r.call({ handler: lines.create }, [r.device, out]), 0);
+    assert.equal(await r.call({ handler: lines.create }, [r.device, out]), 0);
     const object = lines.objectAt(r.view.getUint32(out, true));
+    r.calls.length = 0;
     /** @param {string} name @param {number[]} args */
-    const invoke = (name, args = [])=>r.invoke(lines.line, name, object, args);
+    const invoke = (name, args = [])=>{
+        answered.length = 0;
+        const answer = r.invoke(lines.line, name, object, args);
+        return answered.length > 0 ? bits(answered[0]) : answer;
+    };
     /** The vertices of each DrawPrimitiveUP: x, y, z, rhw, colour. */
     const draws = ()=>r.calls.filter(c=>c[0] === 'DrawPrimitiveUP').map(([, type, count, at])=>({
         type, count, vertices: Array.from({ length: type === 2 ? count * 2 : count * 3 }, (_, k)=>
@@ -36,15 +46,15 @@ function floatsAt(r, values){
     return at;
 }
 
-test('D3DXCreateLine refuses a null device or out-pointer and starts thin and solid', ()=>{
+test('D3DXCreateLine refuses a null device or out-pointer and starts thin and solid', async()=>{
     const r = deviceRig();
     const lines = createLines(r.host);
     const out = r.heap.allocate(4);
     r.view.setUint32(out, 0xdead, true);
     assert.equal(r.call({ handler: lines.create }, [0, out]), D3DERR_INVALIDCALL);
-    assert.equal(r.view.getUint32(out, true), 0, 'the out-pointer cleared');
+    assert.equal(r.view.getUint32(out, true), 0xdead, 'the out-pointer as it was');
     assert.equal(r.call({ handler: lines.create }, [r.device, 0]), D3DERR_INVALIDCALL);
-    const { invoke } = setup();
+    const { invoke } = await setup();
     assert.equal(invoke('GetWidth'), bits(1));
     assert.equal(invoke('GetPatternScale'), bits(1));
     assert.equal(invoke('GetPattern'), 0xffffffff);
@@ -52,8 +62,8 @@ test('D3DXCreateLine refuses a null device or out-pointer and starts thin and so
     assert.equal(invoke('GetGLLines'), 0);
 });
 
-test('the setters keep what they are given; a width of zero or less is refused', ()=>{
-    const { invoke } = setup();
+test('the setters keep what they are given; a width of zero or less is refused', async()=>{
+    const { invoke } = await setup();
     assert.equal(invoke('SetWidth', [bits(0)]), D3DERR_INVALIDCALL);
     assert.equal(invoke('SetWidth', [bits(-2)]), D3DERR_INVALIDCALL);
     assert.equal(invoke('SetWidth', [bits(2.5)]), 0);
@@ -67,7 +77,7 @@ test('the setters keep what they are given; a width of zero or less is refused',
 });
 
 test('Begin and End pair: a second Begin and an unpaired End are refused', async()=>{
-    const { r, invoke } = setup();
+    const { r, invoke } = await setup();
     assert.equal(await invoke('Begin'), 0);
     assert.equal(invoke('Begin'), D3DERR_INVALIDCALL);
     assert.equal(await invoke('End'), 0);
@@ -79,7 +89,7 @@ test('Begin and End pair: a second Begin and an unpaired End are refused', async
 });
 
 test('a thin Draw outside Begin is a list of segments in its own Begin and End', async()=>{
-    const { r, invoke, draws } = setup();
+    const { r, invoke, draws } = await setup();
     const points = floatsAt(r, [10, 20, 30, 20, 30, 50]);
     assert.equal(await invoke('Draw', [points, 3, 0xff00ff00]), 0);
     assert.deepEqual(draws(), [{ type: 2, count: 2, vertices: [[10, 20, 0, 1, 0xff00ff00],
@@ -90,7 +100,7 @@ test('a thin Draw outside Begin is a list of segments in its own Begin and End',
 });
 
 test('a rejected state setup returns the saved block and permits a fresh Begin', async()=>{
-    const { r, invoke } = setup();
+    const { r, invoke } = await setup();
     const call = r.host.callGuest;
     r.host.callGuest = async request=>{
         if (request.entry === 0xe0000 + 57)
@@ -107,7 +117,7 @@ test('a rejected state setup returns the saved block and permits a fresh Begin',
 });
 
 test('a release failure cannot hide the original device error', async()=>{
-    const { r, invoke } = setup();
+    const { r, invoke } = await setup();
     const call = r.host.callGuest;
     const lost = new Error('device lost');
     const release = new Error('release failed');
@@ -132,7 +142,7 @@ test('a release failure cannot hide the original device error', async()=>{
 });
 
 test('a long line retains the joint at each bounded write and skips empty segments', async()=>{
-    const { r, invoke, draws } = setup();
+    const { r, invoke, draws } = await setup();
     invoke('SetWidth', [bits(2)]);
     const points = floatsAt(r, Array.from({ length: 2400 }, (_, i)=>
         i % 2 ? 0 : Math.floor(i / 4)));
@@ -152,7 +162,7 @@ test('a long line retains the joint at each bounded write and skips empty segmen
 });
 
 test('a projected draw owns its input across the viewport wait and cleans up errors', async()=>{
-    const { r, invoke, draws } = setup();
+    const { r, invoke, draws } = await setup();
     const identity = floatsAt(r, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     const points = floatsAt(r, [0, 0, 0.5, 1, 1, 0]);
     await invoke('Begin');
@@ -181,7 +191,7 @@ test('a projected draw owns its input across the viewport wait and cleans up err
 });
 
 test('a wide line is a quad along each segment, half the width to each side', async()=>{
-    const { r, invoke, draws } = setup();
+    const { r, invoke, draws } = await setup();
     invoke('SetWidth', [bits(4)]);
     await invoke('Begin');
     const points = floatsAt(r, [0, 0, 10, 0, 10, 0]);
@@ -197,7 +207,7 @@ test('a wide line is a quad along each segment, half the width to each side', as
 });
 
 test('DrawTransform projects through the matrix into the viewport', async()=>{
-    const { r, invoke, draws } = setup();
+    const { r, invoke, draws } = await setup();
     const identity = floatsAt(r, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     const points = floatsAt(r, [0, 0, 0.5, 1, 1, 0]);
     assert.equal(await invoke('DrawTransform', [points, 2, identity, 0xffffffff]), 0);
@@ -215,7 +225,7 @@ test('DrawTransform projects through the matrix into the viewport', async()=>{
 });
 
 test('a pattern and OpenGL-style lines are told, and the line drawn solid', async()=>{
-    const { r, invoke, draws } = setup();
+    const { r, invoke, draws } = await setup();
     invoke('SetPattern', [0x0f0f0f0f]);
     invoke('SetGLLines', [1]);
     invoke('SetWidth', [bits(3)]);
@@ -224,16 +234,3 @@ test('a pattern and OpenGL-style lines are told, and the line drawn solid', asyn
     assert.deepEqual(r.diverged.map(d=>d[0]), ['ID3DXLine::Draw', 'ID3DXLine::Draw']);
 });
 
-test('GetWidth and GetPatternScale load their answer into ST0 in guest code', ()=>{
-    const { r, lines } = setup();
-    const method = /** @type {any} */ (lines.line.methods.find(m=>m.name === 'GetWidth'));
-    const at = method.guest({ trap: 0x7000, register: ()=>0 });
-    assert.deepEqual([...r.memory.subarray(at, at + 17)], [0xff, 0x74, 0x24, 0x04, 0xe8,
-        ...new Uint8Array(Int32Array.of(0x7000 - (at + 9)).buffer), 0x50, 0xd9, 0x04, 0x24,
-        0x58, 0xc2, 0x04, 0x00]);
-    assert.equal(method.guest({ trap: 0x8000, register: ()=>0 }), at, 'placed once');
-    assert.equal(lines.floatSlot('GetWidth'), at);
-    const other = /** @type {any} */ (lines.line.methods.find(m=>m.name
-        === 'GetPatternScale'));
-    assert.notEqual(other.guest({ trap: 0x9000, register: ()=>0 }), at, 'each its own trap');
-});

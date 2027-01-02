@@ -13,7 +13,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ImageError } from '../d3dx9/images.js';
+import { ImageError } from '../d3dx9/image-error.js';
 import { DIMENSION } from './dds10.js';
 import { dds10 } from './dds10.fixture.js';
 import { IFF10, NotRead, readImage10 } from './image10.js';

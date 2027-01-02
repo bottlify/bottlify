@@ -214,16 +214,19 @@ export function createKit(host){
     };
 
     /**
-     * A guest object's method by its vtable slot, its HRESULT.
+     * A guest object's method by its vtable slot, its HRESULT. After a turn whoever calls, so that
+     * each names its thread: one that leaned on the call in flight would work until it waited.
      *
      * @param {unknown} thread @param {number} pointer @param {number} slot
      * @param {(number | bigint)[]} args  a quadword by value as the width passes it
      */
-    const method = (thread, pointer, slot, args)=>host.callGuest({
-        entry: guest.method(pointer, slot),
-        args: /** @type {number[]} */ ([wholeAddress(pointer),
-            ...args.map(arg=>(typeof arg === 'bigint' ? arg : wholeAddress(arg)))]),
-        ...(thread === undefined ? {} : { thread }) }).then(hr=>hr | 0);
+    const method = async(thread, pointer, slot, args)=>{
+        await null;
+        return await host.callGuest({ entry: guest.method(pointer, slot),
+            args: /** @type {number[]} */ ([wholeAddress(pointer),
+                ...args.map(arg=>(typeof arg === 'bigint' ? arg : wholeAddress(arg)))]),
+            ...(thread === undefined ? {} : { thread }) }) | 0;
+    };
     const { quadword } = pointerWidth(guest.pointerSize);
     /**
      * IStream::Seek of a program's stream from its start, its HRESULT.
