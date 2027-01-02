@@ -695,15 +695,15 @@ function patchCases(){
         triangles: 'p(0) * at.x + p(1) * at.y + p(2) * at.z',
         isolines: 'mix(mix(p(0), p(1), at.x), mix(p(3), p(2), at.x), at.y + 0.1)' };
     const own = (/** @type {string} */ name, { mode = 'quads', layout = '', takes = 4,
-        count = takes, outer = [3, 5, 4, 2], inner = [4, 3], control = true, makes = takes,
+        count = 0, outer = [3, 5, 4, 2], inner = [4, 3], control = true, makes = 0,
         declared = '', made = '', seen = 'vec4(at, 1.0)', read = '', geometry = '', flat = '',
         arrays = {}, patches = {}, fragment = 'gl_FragColor = seen;' } = {})=>({
         name: `patches: ${name}`, seed: 5, patches: { takes, ...patches },
-        arrays: { what: 'mode', mode: 14, count, ...arrays },
+        arrays: { what: 'mode', mode: 14, count: count || takes, ...arrays },
         vertex: `${head}layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
             out vec4 tint; void main() { gl_Position = vec4(place * 1.3 + vec2(
             float(gl_InstanceID) * 0.2, 0.0), 0.0, 1.0); tint = tinted; }`,
-        ...control ? { control: `${head}layout(vertices = ${makes}) out; in vec4 tint[];
+        ...control ? { control: `${head}layout(vertices = ${makes || takes}) out; in vec4 tint[];
             out vec4 kept[]; ${declared} void main() {
             gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;
             kept[gl_InvocationID] = tint[gl_InvocationID];

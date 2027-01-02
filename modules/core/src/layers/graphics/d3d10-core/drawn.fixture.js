@@ -442,8 +442,12 @@ function readCalls(calls, bytesOf, viewed, sampled, made){
  * One side's frames with each clear where it is first seen: before the next draw into its texture
  * or that reads it, or, of a colour, at its frame's end. Until then a renderer may make it when it
  * likes, as a draw left out between them may or may not have begun a pass.
+ *
+ * @param {boolean} [byPasses]  whether what a compute pass reads is seen by it: the JavaScript
+ *     makes no clear for those ahead of a geometry shader, and `drawing-edges.itest.js` holds the
+ *     core to it
  */
-export function clearsAsSeen(){
+export function clearsAsSeen(byPasses = true){
     /** What waits, by the texture and the aspect. @type {Map<string, any>} */
     const waiting = new Map();
     const textureOf = (/** @type {string} */ view)=>view.split(':')[0];
@@ -464,7 +468,7 @@ export function clearsAsSeen(){
         const seen = new Set([...one.targets, one.depth?.[0] ?? '']);
         const read = new Set(one.groups.flatMap((/** @type {any} */ group)=>Object.values(group))
             .map(textureOf));
-        return [...taken(key=>read.has(textureOf(key))
+        return one.dispatch && !byPasses ? [one] : [...taken(key=>read.has(textureOf(key))
             || seen.has(key.slice(0, key.lastIndexOf(':')))), one];
     }), ...taken(key=>key.endsWith('colour'))];
 }
