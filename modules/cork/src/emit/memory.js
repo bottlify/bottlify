@@ -2833,9 +2833,10 @@ function exitWindow(e, at){
 
 /**
  * @typedef {{ base: number, index: number, scale: number, lo: number, hi: number,
- *     stride: number }} Range
+ *     stride: number, ends?: boolean }} Range
  *     the values a long-mode loop's dword writes cut (`longWrite`), off a base and an
- *     index register as the turn found them: from `lo` to `hi` past them in a turn
+ *     index register as the turn found them: from `lo` to `hi` past them in a turn; ends: the
+ *     loop ends as it comes to nothing, so that no turn has it lower than the first
  */
 
 /**
@@ -2984,7 +2985,8 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors, 
             }
         }
         const turns = widest === 0 ? 1 << 16 : 1 + Math.floor(4096 / widest);
-        return { plan, streams, turns, forward: forward && strings, ranges: rangesOf(values),
+        return { plan, streams, turns, forward: forward && strings,
+            ranges: rangesOf(values, streams, told && countsToZero(instructions, end, values)),
             short: told ? shortRun(values) : null };
     }
     finally
@@ -3163,7 +3165,7 @@ function cut(values, at){
     if (i < 0)
     {
         i = values.cuts++;
-        const row = CUTS[i] ??= { base, index, scale, lo: d, hi: d, stride: 0 };
+        const row = CUTS[i] ??= { base, index, scale, lo: d, hi: d, stride: 0, ends: false };
         row.base = base;
         row.index = index;
         row.scale = scale;
@@ -3177,16 +3179,36 @@ function cut(values, at){
 /** @type {Range[]} */
 const NO_RANGES = [];
 
-/** @param {Values} values */
-function rangesOf(values){
+/**
+ * Whether the loop ends where the register `SHORT` names, a doubleword one less at every turn, has
+ * come to nothing: what its compare looks at then never goes below it.
+ *
+ * @param {import('../decode/decoder.js').Instruction[]} instructions @param {number} end
+ * @param {Values} values  as the turn leaves them
+ */
+const countsToZero = (instructions, end, values)=>SHORT.less < 0
+    && instructions[instructions.length - 1].cc === NOT_EQUAL
+    && instructions[end].operands[0].size === 4
+    && fixedRegister(values, SHORT.from) && values.delta[SHORT.from] === -1;
+const NOT_EQUAL = 5;
+
+/** The values cut to 32 bits that a stream goes by, off the registers it does: of a count beside
+ * them nothing is asked. @param {Values} values @param {Stream[]} streams
+ * @param {boolean} counted  the loop `countsToZero` */
+function rangesOf(values, streams, counted){
     /** @type {Range[]} */
     let ranges = NO_RANGES;
+    /** @param {number} r */
+    const used = r=>r >= 0 && streams.some(one=>one.base === r || one.index === r);
     for (let i = 0; i < values.cuts; i++)
     {
         const row = CUTS[i];
         const { base, index, scale } = row;
-        if (fixedRegister(values, base) && fixedRegister(values, index))
+        if (fixedRegister(values, base) && fixedRegister(values, index)
+            && (used(base) || used(index)))
         {
+            row.ends = counted && index < 0 && base === SHORT.from && row.lo >= SHORT.limit;
+            row.lo = row.ends ? SHORT.limit : row.lo;
             row.stride = values.delta[base] + (index < 0 ? 0 : values.delta[index] * scale);
             ranges = ranges === NO_RANGES ? [] : ranges;
             ranges.push(row);
@@ -3393,7 +3415,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             b.localGet(registerLocal(e, range.index)).i64const(range.scale)
                 .op(I64.mul).op(I64.add);
         }
-        b.localTee(Local.t64).i64const(range.lo + Math.min(0, span)).op(I64.add)
+        b.localTee(Local.t64).i64const(range.lo + (range.ends ? 0 : Math.min(0, span))).op(I64.add)
             .localGet(Local.t64).i64const(range.hi + Math.max(0, span)).op(I64.add)
             .op(I64.or).i64const(reachBits(e)).op(I64.shrU).op(I64.wrap)
             .op(I32.or);
