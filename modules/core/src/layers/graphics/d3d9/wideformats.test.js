@@ -18,17 +18,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testScratch } from '../../cache/testing.fixture.js';
-import { deviceRooms } from '../device-rooms.fixture.js';
+import { machineHere } from '../remote/drawn-here.fixture.js';
+import { drawsSeen } from '../webgpu/internal/draws-seen.fixture.js';
 import { D3DFMT, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js';
-import { D3DBLEND, D3DCLEAR, D3DPT, D3DTA, D3DTOP, D3DTSS } from '../d3d8/constants.js';
-import { createDirect3D9 } from './device.js';
+import { D3DBLEND, D3DCLEAR, D3DLOCK, D3DPT, D3DTA, D3DTOP, D3DTSS } from '../d3d8/constants.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { fromHalf, toHalf } from '../../../system/floats.js';
-import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
 const RAM_SIZE = 4 << 20;
@@ -50,15 +49,12 @@ const WIDE = [
 ];
 
 /**
- * What the fixed-function stage's sample fills of a texture of so many
- * channels: green and blue for one, blue for two, as Direct3D reads them.
+ * How the core marks a texture of so many channels to its shader, which reads those the format
+ * lacks as one: green and blue, or blue (`d3d9-core/fixed.wgsl`, `kReads`).
  *
- * @type {Record<number, string>}
+ * @type {Record<number, number>}
  */
-const FILLED = {
-    1: 'vec4f(textureSampleLevel(texture0, sampler0, uv, level).x, 1.0, 1.0, 1.0)',
-    2: 'vec4f(textureSampleLevel(texture0, sampler0, uv, level).xy, 1.0, 1.0)',
-};
+const FILLED = { 1: 2, 2: 3, 4: 0 };
 
 /** @param {'half' | 'float' | 'unorm16'} stored */
 const channelBytes = stored=>(stored === 'float' ? 4 : 2);
@@ -92,19 +88,18 @@ function harness(features = []){
         scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0,
     });
-    const ram = new Uint8Array(RAM_SIZE);
+    const here = machineHere({ gpu, ramBytes: RAM_SIZE, base: RAM_BASE });
     let next = RAM_BASE;
     /** @type {string[]} */
     const reports = [];
-    const d3d = createDirect3D9({ ...deviceRooms(), backend,
-        guest: portOver(ram, {}, 4, RAM_BASE),
-        createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-        allocate: bytes=>{
+    const d3d = here.createDirect3D9({ backend,
+        allocate: (/** @type {number} */ bytes)=>{
             const address = next;
             next += bytes + 0x100;
             return address;
         },
-        divergence: (_api, detail)=>reports.push(detail),
+        divergence: (/** @type {string} */ _api, /** @type {string} */ detail)=>
+            reports.push(detail),
     });
     /** @type {{ device?: any }} */
     const out = {};
@@ -118,9 +113,23 @@ function harness(features = []){
         device,
         reports,
         /** @param {number} address @param {Uint8Array} bytes */
-        write: (address, bytes)=>ram.set(bytes, address - RAM_BASE),
+        write: (address, bytes)=>here.guest.setBytes(address, bytes),
         /** @param {number} address @param {number} length */
-        read: (address, length)=>ram.slice(address - RAM_BASE, address - RAM_BASE + length),
+        read: (address, length)=>here.ram.slice(address - RAM_BASE,
+            address - RAM_BASE + length),
+        /** A surface's bytes as the program has them: by a lock, which waits for what is coming.
+         * @param {any} surface @param {number} length */
+        async locked(surface, length){
+            /** @type {{ pBits?: number }} */
+            const out = {};
+            assert.equal(await surface.LockRect(out, null, D3DLOCK.READONLY), D3D_OK);
+            const bytes = here.ram.slice(/** @type {number} */ (out.pBits) - RAM_BASE,
+                /** @type {number} */ (out.pBits) - RAM_BASE + length);
+            assert.equal(surface.UnlockRect(), D3D_OK);
+            return bytes;
+        },
+        /** The texture the last draw reads. */
+        sampled: ()=>drawsSeen(gpu).at(-1)?.textures.at(-1),
         /** A triangle of the one stage's texture, the frame presented. */
         async drawTextured(){
             assert.equal(device.SetTextureStageState(0, D3DTSS.COLOROP, D3DTOP.SELECTARG1),
@@ -157,17 +166,10 @@ for (const { format, gpu, channels, stored, name } of WIDE)
         assert.equal(device.SetTexture(0, out.texture), D3D_OK);
         await h.drawTextured();
 
-        const made = h.gpu.of('createTexture').find((/** @type {any} */ call)=>
-            call.descriptor.label === 'texture');
-        assert.equal(made.descriptor.format, gpu);
-        const upload = h.gpu.of('writeTexture').find((/** @type {any} */ call)=>
-            call.destination.texture === made.texture);
-        assert.equal(upload.layout.bytesPerRow, 2 * channels * 2);
-        assert.deepEqual([...new Uint16Array(upload.bytes.buffer)], values.map(toHalf),
+        const sampled = h.sampled();
+        assert.equal(sampled.format, gpu);
+        assert.deepEqual([...new Uint16Array(sampled.bytes.slice().buffer)], values.map(toHalf),
             'n/32 is a half exactly, whatever the format held it as');
-        const draw = h.device.diagnostics().lastFrame.find(
-            (/** @type {any} */ command)=>command.kind === 'draw');
-        assert.equal(draw.stageBindings[0].view.texture, made.texture, 'and the draw samples it');
 
         const narrowed = h.reports.filter(report=>report.includes(` of ${name} `));
         assert.equal(narrowed.some(report=>report.includes('half precision')), stored === 'float');
@@ -175,19 +177,11 @@ for (const { format, gpu, channels, stored, name } of WIDE)
             stored === 'unorm16');
         assert.ok(!h.reports.some(report=>report.includes('lacks')),
             'a channel the format lacks is no longer a divergence');
-        // Direct3D samples the channels the format lacks as one; the GPU's
-        // texture has them as zero, so the stage's sample fills them.
-        const stage = h.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
-            call.descriptor.code).find((/** @type {string} */ code)=>code.includes('fn sampleStage0'));
-        if (channels === 4)
-        {
-            assert.ok(stage.includes(
-                'return textureSampleLevel(texture0, sampler0, uv, level);'), 'nothing filled');
-        }
-        else
-        {
-            assert.ok(stage.includes(`return ${FILLED[channels]};`), stage);
-        }
+        // Direct3D samples the channels the format lacks as one; the GPU's texture has them as zero.
+        const { code } = drawsSeen(h.gpu).at(-1)?.pipeline.fragment.module.descriptor;
+        const [, reads] = /** @type {RegExpExecArray} */ (/kReads=array<vec4u,8>\(vec4u\((\d+)u/
+            .exec(code));
+        assert.equal(Number(reads) >> 17 & 3, FILLED[channels]);
         assert.equal(device.SetTexture(0, null), D3D_OK);
         out.texture.release();
     });
@@ -226,8 +220,9 @@ for (const { format, gpu, channels, stored, name } of WIDE)
         const pass = h.gpu.of('beginRenderPass').find((/** @type {any} */ call)=>
             call.descriptor.colorAttachments[0].view.texture.format === gpu);
         assert.ok(pass, `the target is an ${gpu}`);
-        assert.equal(pass.descriptor.colorAttachments[0].clearValue.a,
-            channels === 4 ? 128 / 255 : 1);
+        // One without alpha is read as opaque by the blend, whatever it was cleared with.
+        channels === 4 && assert.ok(Math.abs(pass.descriptor.colorAttachments[0].clearValue.a
+            - 128 / 255) < 1e-6);
         const pipeline = h.gpu.of('createRenderPipeline').find((/** @type {any} */ call)=>
             call.descriptor.fragment?.targets?.[0]?.format === gpu);
         assert.ok(pipeline, 'the draw has a pipeline for the target');
@@ -239,7 +234,7 @@ for (const { format, gpu, channels, stored, name } of WIDE)
             .map(value=>fromHalf(toHalf(value)));
         const pixel = stored === 'half' ? storedBytes('half', kept)
             : stored === 'float' ? storedBytes('float', kept) : storedBytes('unorm16', kept);
-        const read = h.read(twin.surface.base, 16 * pixel.length);
+        const read = await h.locked(twin.surface, 16 * pixel.length);
         for (let at = 0; at < 16; at++)
         {
             assert.deepEqual([...read.subarray(at * pixel.length, (at + 1) * pixel.length)],
@@ -287,9 +282,9 @@ test('a lockable HDR target locks as its own format, and a stretch takes it to t
             call.source.texture.format === 'rgba16float'
                 && call.destination.texture.format === 'rgba16float');
         assert.ok(copy, 'A32B32G32R32F into A16B16G16R16F is a copy');
-        const stretch = h.gpu.of('createRenderPipeline').find((/** @type {any} */ call)=>
-            call.descriptor.label === 'stretch:bgra8unorm');
-        assert.ok(stretch, 'A16B16G16R16F onto the back buffer is drawn');
+        assert.ok(drawsSeen(h.gpu).some(({ targets, textures })=>targets[0].format === 'bgra8unorm'
+            && textures.includes(copy.destination.texture)),
+        'A16B16G16R16F onto the back buffer is drawn');
         back.surface.release();
         hdr.surface.release();
         half.surface.release();
@@ -325,13 +320,9 @@ for (const { format, gpu, channels, name } of WHOLE)
             assert.equal(device.SetTexture(0, out.texture), D3D_OK);
             await h.drawTextured();
 
-            const made = h.gpu.of('createTexture').find((/** @type {any} */ call)=>
-                call.descriptor.label === 'texture');
-            assert.equal(made.descriptor.format, gpu);
-            const upload = h.gpu.of('writeTexture').find((/** @type {any} */ call)=>
-                call.destination.texture === made.texture);
-            assert.equal(upload.layout.bytesPerRow, 2 * channels * 4);
-            assert.deepEqual([...upload.bytes], [...bytes]);
+            const sampled = h.sampled();
+            assert.equal(sampled.format, gpu);
+            assert.deepEqual([...sampled.bytes], [...bytes]);
             assert.ok(!h.reports.some(report=>report.includes(` of ${name} `)),
                 'nothing is narrowed, so nothing is reported');
             assert.equal(device.SetTexture(0, null), D3D_OK);
@@ -364,7 +355,7 @@ for (const { format, gpu, channels, name } of WHOLE)
                 call.descriptor.colorAttachments[0].view.texture.format === gpu));
             // 128/255 as a float, not as the half it was narrowed to before.
             const pixel = storedBytes('float', [1, 128 / 255, 0, 128 / 255].slice(0, channels));
-            const read = h.read(twin.surface.base, 16 * pixel.length);
+            const read = await h.locked(twin.surface, 16 * pixel.length);
             for (let at = 0; at < 16; at++)
             {
                 assert.deepEqual([...read.subarray(at * pixel.length, (at + 1) * pixel.length)],
@@ -394,11 +385,7 @@ test('a narrow format\'s rows go up without the gap its pitch leaves', async()=>
     assert.equal(out.texture.UnlockRect(0), D3D_OK);
     assert.equal(device.SetTexture(0, out.texture), D3D_OK);
     await h.drawTextured();
-    const made = h.gpu.of('createTexture').find((/** @type {any} */ call)=>
-        call.descriptor.label === 'texture');
-    const upload = h.gpu.of('writeTexture').find((/** @type {any} */ call)=>
-        call.destination.texture === made.texture);
-    const bytes = /** @type {Uint8Array} */ (upload.bytes);
+    const { bytes } = h.sampled();
     assert.deepEqual(Array.from({ length: 6 }, (_, texel)=>bytes[texel * 4]),
         [10, 20, 30, 40, 50, 60]);
 });
@@ -423,9 +410,10 @@ test('a colour of a wide declaration type reaches the fixed-function stage red f
     assert.equal(device.EndScene(), D3D_OK);
     assert.equal(device.Present(), D3D_OK);
     await device.idle();
-    const code = h.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
-        /** @type {string} */ (call.descriptor.code)).join('\n');
-    assert.match(code, /out\.diffuse = vertex\.diffuse;/);
-    assert.doesNotMatch(code, /vertex\.diffuse\.bgra/);
+    const { vertex } = /** @type {any} */ (drawsSeen(h.gpu).at(-1)).pipeline;
+    // The core's shader turns a D3DCOLOR's round, and is told of one that is red first.
+    assert.equal(vertex.constants?.rgbaDiffuse, true);
+    assert.ok(vertex.buffers[0].attributes.some((/** @type {any} */ one)=>
+        one.format === 'float32x4' && one.offset === 12));
     made.declaration.release();
 });

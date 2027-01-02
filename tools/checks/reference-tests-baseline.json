@@ -18,7 +18,6 @@
   "modules/core/src/layers/graphics/d3d9/observed.test.js",
   "modules/core/src/layers/graphics/d3d9/sequence.test.js",
   "modules/core/src/layers/graphics/d3d9/upload-rooms.test.js",
-  "modules/core/src/layers/graphics/d3d9/wideformats.test.js",
   "modules/core/src/layers/graphics/d3dcompiler/gate4.test.js",
   "modules/core/src/layers/graphics/d3dcompiler/geometry4.test.js",
   "modules/core/src/layers/graphics/internal/grown-rooms.test.js",
