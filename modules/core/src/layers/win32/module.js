@@ -25,7 +25,7 @@ import { SKIP_THREAD_ATTACH, blockLayouts } from './kernel32/teb.js';
 import { createModuleFunctions } from './kernel32/modules.js';
 import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibraries }
     from './kernel32/files.js';
-import { createRichEditControls } from './riched/richedit.js';
+import { RICH_OBJECTS, createRichEditControls } from './riched/richedit.js';
 import { CHANGE_WORDS } from '../../system/change-kinds.js';
 import { loadGuestCode } from '../../system/guest-code.js';
 import { Walked } from '../../system/walked.js';
@@ -5791,7 +5791,14 @@ export function createWin32Module(){
                 // libraries a program loads before it makes one.
                 'RICHED32.DLL': ()=>({}),
                 'RICHED20.DLL': ({ createRichedLibraries })=>
-                    createRichedLibraries({ guest })['RICHED20.DLL'],
+                    createRichedLibraries({ guest, objects: {
+                        guest, publish: comVtables.publish, divergence: config?.divergence,
+                        allocate: bytes=>heap.allocate(bytes), release: at=>heap.free(at),
+                        callerThread: ()=>bridge.callerThread(),
+                        callMethod: (object, slot, args, thread)=>bridge.callGuest({
+                            entry: guest.method(object, slot), args: [object, ...args],
+                            thread: thread ?? bridge.callerThread() }),
+                    } })['RICHED20.DLL'],
 
                 // The old iostream library: its objects live in the program's
                 // memory and its methods run over the C runtime's heap, locks
@@ -6637,7 +6644,8 @@ export function createWin32Module(){
                                     ? controlled(known.name, record, message, thread)
                                     : arrived('COMCTL32.dll', ()=>
                                         controlled(known.name, record, message, thread))) })),
-                            ...createRichEditControls(controlHost, toolkit),
+                            ...createRichEditControls(controlHost, toolkit,
+                                use=>arrived('RICHED20.DLL', riched=>use(riched[RICH_OBJECTS]))),
                             ...browserClasses(controlHost,
                                 (hwnd, thread)=>ieframe.navigated(hwnd, thread))])
                         {

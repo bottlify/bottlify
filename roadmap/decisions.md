@@ -3999,3 +3999,10 @@ its own sixteen-bit formats unfiltered alone, and 32-bit floats as well, so what
 as an empty texture. Halves it filters, and they hold eleven bits of the sixteen: a texture read back
 there is the nearest half's, not the program's own code. Where 32-bit floats are filtered, as on a
 desktop, each code is whole. *2027-01-02.*
+
+**A394. A rich edit has its objects, drawn over the text, and no Text Object Model.**
+EM_GETOLEINTERFACE hands out an IRichEditOle whose objects are inserted, counted, found and let go
+of as Windows does it, and each draws itself (IViewObject) from where its character stands. The text
+makes it no room: lines of more than one height are what A368 waits for too. ITextDocument is
+refused with E_NOINTERFACE, and no object is opened in place. Each is said as a divergence.
+*2027-01-02.*

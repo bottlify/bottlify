@@ -31,6 +31,9 @@ import {
 import { TextFormats } from './formats.js';
 import { wordEnd, wordStart } from './links.js';
 
+/** The key riched20's table keeps its OLE side under (`objects.js`): no export, so no string. */
+export const RICH_OBJECTS = Symbol('richObjects');
+
 /** The classes, as riched32 (1.0), riched20 (2.0 and 3.0) and msftedit (4.1) name them. */
 export const RICHEDIT_CLASSES = ['RichEdit', 'RichEdit20A', 'RichEdit20W', 'RICHEDIT50W'];
 
@@ -46,26 +49,35 @@ const EM_EXLIMITTEXT = WM_USER + 53;
 const EM_EXLINEFROMCHAR = WM_USER + 54;
 const EM_EXSETSEL = WM_USER + 55;
 const EM_GETCHARFORMAT = WM_USER + 58;
+const EM_GETOLEINTERFACE = WM_USER + 60;
 const EM_GETEVENTMASK = WM_USER + 59;
 const EM_GETOPTIONS = WM_USER + 78;
 const EM_GETPARAFORMAT = WM_USER + 61;
 const EM_HIDESELECTION = WM_USER + 63;
+const EM_SELECTIONTYPE = WM_USER + 66;
 const EM_SETBKGNDCOLOR = WM_USER + 67;
 const EM_SETCHARFORMAT = WM_USER + 68;
 const EM_SETEVENTMASK = WM_USER + 69;
 const EM_SETOPTIONS = WM_USER + 77;
 const EM_SETPARAFORMAT = WM_USER + 71;
 const EM_SETTARGETDEVICE = WM_USER + 72;
+const EM_SETOLECALLBACK = WM_USER + 70;
 const EM_STREAMIN = WM_USER + 73;
 const EM_STREAMOUT = WM_USER + 74;
 const EM_GETTEXTRANGE = WM_USER + 75;
 const EM_AUTOURLDETECT = WM_USER + 91;
 const EM_GETTEXTLENGTHEX = WM_USER + 95;
 const EM_GETMODIFY = 0x00b8;
+const WM_NCDESTROY = 0x0082;
 const WM_SETFONT = 0x0030;
 const EM_SETFONTSIZE = WM_USER + 223;
 const WM_PAINT = 0x000f;
 const WM_COMMAND = 0x0111;
+/** EM_SELECTIONTYPE's answers. */
+const SEL_TEXT = 1;
+const SEL_OBJECT = 2;
+const SEL_MULTICHAR = 4;
+const SEL_MULTIOBJECT = 8;
 /** EM_SETEVENTMASK's ENM_UPDATE, and the notification it asks for. */
 const ENM_UPDATE = 0x0002;
 const EN_UPDATE = 0x0400;
@@ -363,19 +375,23 @@ export function sizeAfter(size, points){
         start + (points > 0 ? Math.ceil(steps) : Math.floor(steps)) * step);
 }
 
+/** @typedef {ReturnType<typeof import('./objects.js').createRichObjects>} RichObjects */
+/** Has the OLE side's code do something, once it is here.
+ * @typedef {(use: (objects: RichObjects) => any) => any} WithObjects */
+
 /**
- * The rich edit classes, each the multi-line edit with a rich edit's own
- * messages answered first.
+ * The rich edit classes: the multi-line edit, a rich edit's own messages answered first.
  *
  * @param {import('../user32/controls.js').ControlHost & {
  *     call?: (entry: number, args: number[], thread?: unknown) => number | Promise<number> }} host
  * @param {Pick<import('../user32/controls.js').ControlToolkit,
- *     'stateOf' | 'editProc' | 'replaceText' | 'rememberUndo'>} toolkit
+ *     'stateOf' | 'editProc' | 'replaceText' | 'rememberUndo' | 'caretPoint'>} toolkit
+ * @param {WithObjects} [withObjects]
  * @returns {{ name: string, procedure: any, atom: number }[]}
  */
-export function createRichEditControls(host, toolkit){
+export function createRichEditControls(host, toolkit, withObjects){
     const edit = toolkit.editProc;
-    const { stateOf, replaceText, rememberUndo } = toolkit;
+    const { stateOf, replaceText, rememberUndo, caretPoint } = toolkit;
     const { guest } = host;
     const EDITSTREAM = editStream.at(guest.pointerSize);
     const TEXTRANGE = textRange.at(guest.pointerSize);
@@ -688,6 +704,74 @@ export function createRichEditControls(host, toolkit){
     };
 
     /**
+     * The OLE side of a control, made when a program first asks for it, and what is asked of it.
+     *
+     * @param {any} record
+     * @param {(objects: RichObjects,
+     *     ole: import('./objects.js').RichOle) => any} use
+     */
+    const withOle = (record, use)=>withObjects?.(objects=>{
+        const state = stateOf(record);
+        state.ole ??= objects.make({
+            hwnd: record.hwnd, state,
+            selection: ()=>selectionOf(state),
+            /** An object in place of the selection, or at a character.
+             * @param {object} object @param {number | null} at */
+            placeObject(object, at){
+                const length = record.title.length;
+                const [from, to] = at === null ? selectionOf(state)
+                    : [Math.max(0, Math.min(at, length)), Math.max(0, Math.min(at, length))];
+                rememberUndo(record);
+                replaceText(record, from, to, ' ');
+                state.formats.place(from, object);
+                state.selStart = state.selEnd = from + 1;
+                state.modified = true;
+                host.invalidate(record);
+            },
+        });
+        return use(objects, state.ole);
+    }) ?? 0;
+
+    /** EM_SELECTIONTYPE: of what the selection is, and whether of more than one. @param {any} state */
+    const selectionType = state=>{
+        const [from, to] = selectionOf(state);
+        const objects = state.formats.placedObjects().filter((/** @type {{ at: number }} */ one)=>
+            one.at >= from && one.at < to).length;
+        const characters = to - from - objects;
+        return (characters > 0 ? SEL_TEXT : 0) | (characters > 1 ? SEL_MULTICHAR : 0)
+            | (objects > 0 ? SEL_OBJECT : 0) | (objects > 1 ? SEL_MULTIOBJECT : 0);
+    };
+
+    /** The objects in view, each over the text from its character on. @param {any} record
+     * @param {unknown} thread */
+    const paintObjects = (record, thread)=>withOle(record, async objects=>{
+        const placed = stateOf(record).formats.placedObjects()
+            .filter((/** @type {any} */ { object })=>object.poleobj !== 0);
+        if (placed.length === 0 || !host.draw)
+        {
+            return;
+        }
+        host.divergence?.('IRichEditOle::InsertObject', 'an object is drawn from its character on,'
+            + ' over what follows: the text makes it no room');
+        const { hdc, rect } = host.contextOn(record);
+        try
+        {
+            for (const { at, object } of hdc === 0 ? [] : placed)
+            {
+                const point = caretPoint(record, hdc, rect, at);
+                if (point.y >= rect.top && point.y < rect.bottom)
+                {
+                    await objects.draw(object, hdc, point, thread);
+                }
+            }
+        }
+        finally
+        {
+            host.endPaint(record, hdc);
+        }
+    });
+
+    /**
      * @param {any} record
      * @param {{ hwnd: number, message: number, wParam: number, lParam: number }} message
      * @param {unknown} thread
@@ -793,6 +877,15 @@ export function createRichEditControls(host, toolkit){
                 }
                 state.formats.detecting = wParam !== 0;
                 return 0;
+            case EM_GETOLEINTERFACE:
+                return withOle(record, (objects, ole)=>objects.handOut(ole, lParam));
+            case EM_SETOLECALLBACK:
+                return withOle(record, (objects, ole)=>objects.listen(ole, lParam, thread));
+            case EM_SELECTIONTYPE:
+                return selectionType(state);
+            case WM_NCDESTROY:
+                return after(state.ole ? withOle(record, (objects, ole)=>objects.close(ole, thread))
+                    : 0, ()=>edit(record, message, thread));
             case EM_SETTARGETDEVICE:
                 return 1;
             case EM_HIDESELECTION:
@@ -809,11 +902,11 @@ export function createRichEditControls(host, toolkit){
                 // With ENM_UPDATE the parent hears EN_UPDATE before every redraw,
                 // a scroll's too: an installer's licence page reads the box's
                 // scroll bar then, and enables "I accept" once it is at the end.
-                return ((state.eventMask ?? 0) & ENM_UPDATE) !== 0 && record.parent
-                    ? after(host.send(record.parent, WM_COMMAND,
-                        ((EN_UPDATE << 16 | record.id & 0xffff) >>> 0), record.hwnd, thread),
-                    ()=>edit(record, message, thread))
-                    : edit(record, message, thread);
+                return after(after(((state.eventMask ?? 0) & ENM_UPDATE) !== 0 && record.parent
+                    ? host.send(record.parent, WM_COMMAND,
+                        ((EN_UPDATE << 16 | record.id & 0xffff) >>> 0), record.hwnd, thread) : 0,
+                ()=>edit(record, message, thread)), painted=>(state.ole?.held.size > 0
+                    ? after(paintObjects(record, thread), ()=>painted) : painted));
             default:
                 return edit(record, message, thread);
         }
@@ -825,8 +918,12 @@ export function createRichEditControls(host, toolkit){
         procedure: (record, message, thread)=>after(answer(record, message, thread,
             name.endsWith('W') ? guest.W : guest.A), answered=>{
             // A format waiting for what is typed next goes as the caret does.
-            stateOf(record).formats?.selected(...selectionOf(stateOf(record)));
-            return answered;
+            const state = stateOf(record);
+            state.formats?.selected(...selectionOf(state));
+            // Objects the message took out of the text, or an undo it forgot.
+            return state.ole?.held.size > 0
+                ? after(withOle(record, (objects, ole)=>objects.settle(ole, state, thread)),
+                    ()=>answered) : answered;
         }),
     }));
 }

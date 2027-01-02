@@ -23,11 +23,13 @@ import {
  * @typedef {import('./format-structures.js').Format} Format
  * @typedef {{ mask: number, said: Format }} Change
  * @typedef {{ characters: import('./runs.js').Runs<Format | null>,
- *     paragraphs: import('./runs.js').Runs<Format | null> }} Kept
+ *     paragraphs: import('./runs.js').Runs<Format | null>,
+ *     objects: import('./runs.js').Runs<object | null> }} Kept
  */
 
-/** @type {Kept} */
-const PLAIN = { characters: wholeRun(null), paragraphs: wholeRun(null) };
+/** With nothing said of any character. An object (`objects.js`) is at one, a space to who reads
+ * the text, and follows it as a format does. @type {Kept} */
+const PLAIN = { characters: wholeRun(null), paragraphs: wholeRun(null), objects: wholeRun(null) };
 
 /** Where the paragraph of a place starts. @param {string} text @param {number} at */
 const paragraphStart = (text, at)=>(at === 0 ? 0 : text.lastIndexOf('\n', at - 1) + 1);
@@ -80,11 +82,12 @@ export class TextFormats {
     replaced(before, after, from, to){
         const length = after.length - before.length + to - from;
         // With nothing left of it the control's paragraph is as at first.
-        const { characters, paragraphs } = this.kept;
+        const { characters, paragraphs, objects } = this.kept;
         this.kept = {
             characters: replaced(characters, from, to, length, this.typed(before, from, to)),
             paragraphs: after === '' ? PLAIN.paragraphs
                 : replaced(paragraphs, from, to, length, valueAt(paragraphs, to)),
+            objects: replaced(objects, from, to, length, null),
         };
         this.typing = null;
         this.detect(after, wordStart(after, from), wordEnd(after, from + length));
@@ -103,6 +106,32 @@ export class TextFormats {
         }
         const at = from === to && from > paragraphStart(text, from) ? from - 1 : from;
         return valueAt(this.kept.characters, at);
+    }
+
+    /** An object stands at a character. @param {number} at @param {object} object */
+    place(at, object){
+        this.kept = { ...this.kept, objects: changed(this.kept.objects, at, at + 1, ()=>object) };
+    }
+
+    /** The objects and where each stands, in the text's order. @param {Kept} [kept] */
+    placedObjects(kept = this.kept){
+        /** @type {{ at: number, object: object }[]} */
+        const placed = [];
+        let at = 0;
+        for (const { length, value } of kept.objects)
+        {
+            if (value !== null)
+            {
+                placed.push({ at, object: value });
+            }
+            at += length;
+        }
+        return placed;
+    }
+
+    /** The objects of the text, or of one an undo goes back to. @param {Kept | null} [kept] */
+    objects(kept = this.kept){
+        return kept === null ? [] : this.placedObjects(kept).map(one=>one.object);
     }
 
     /** @param {Change} change  for the control's own character format */

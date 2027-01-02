@@ -2090,14 +2090,15 @@ export function createControlProcedures(host){
 
     /**
      * Where an edit's caret goes: before the character its selection ends
-     * at, on the line that character is on, measured as the text is drawn --
+     * at, on the line that character is on, measured as the text is drawn -
      * and outside the client area when that line is scrolled out of view,
-     * where the caret is clipped away rather than moved to an edge.
+     * where the caret is clipped away rather than moved to an edge. With a
+     * character asked for, where that one is drawn.
      *
-     * @param {any} record @param {number} hdc @param {Rect} rect
+     * @param {any} record @param {number} hdc @param {Rect} rect @param {number} [asked]
      * @returns {{ x: number, y: number, height: number }}
      */
-    const caretPoint = (record, hdc, rect)=>{
+    const caretPoint = (record, hdc, rect, asked)=>{
         const draw = /** @type {Drawing} */ (host.draw);
         const state = editState(record);
         const grid = editGrid(record, hdc);
@@ -2107,9 +2108,10 @@ export function createControlProcedures(host){
             : rect.top + Math.max(0, Math.floor((rect.bottom - rect.top - grid.cellHeight) / 2));
         const first = multiline(record) ? Math.min(state.firstLine, lines.length - 1) : 0;
         const scrolled = multiline(record) ? 0 : state.firstColumn ?? 0;
-        const index = lines.lineEndingPast(state.selEnd);
+        const place = asked ?? state.selEnd;
+        const index = asked === undefined ? lines.lineEndingPast(place) : lines.lineAt(place);
         const text = shown(record, lines.textOf(index));
-        const column = Math.max(0, Math.min(text.length, state.selEnd - lines.starts[index]));
+        const column = Math.max(0, Math.min(text.length, place - lines.starts[index]));
         const x = rect.left + EDIT_MARGIN + (column >= scrolled
             ? draw.measure(hdc, text.slice(scrolled, column)).width
             : -draw.measure(hdc, text.slice(column, scrolled)).width);
@@ -5581,6 +5583,7 @@ export function createControlProcedures(host){
             clientRect, stateOf, notify, controlColor, background, painting,
             common, disabled, scrollOf, keepBar, itemHeight,
             paintScrollBar, scrollHit, shrink, contains, editProc, replaceText, rememberUndo,
+            caretPoint,
         },
     };
 }

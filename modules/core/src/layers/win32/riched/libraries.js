@@ -6,6 +6,8 @@
 
 import { guidBytes } from '../../../system/guid.js';
 import { wholeAddress } from '../common/pointers.js';
+import { createRichObjects } from './objects.js';
+import { RICH_OBJECTS } from './richedit.js';
 
 /**
  * riched32 and riched20 as libraries a program can load.
@@ -26,6 +28,7 @@ const E_NOTIMPL = 0x80004001;
 /**
  * @typedef {Object} RichedHost
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
+ * @property {import('./objects.js').RichObjectsHost} [objects]  What a control's OLE side needs.
  */
 
 /** @param {RichedHost} host */
@@ -33,6 +36,7 @@ export function createRichedLibraries(host){
     return {
         'RICHED32.DLL': {},
         'RICHED20.DLL': {
+            ...host.objects ? { [RICH_OBJECTS]: createRichObjects(host.objects) } : {},
             IID_ITextServices: { data: ()=>guidBytes('{8D33F740-CF58-11CE-A89D-00AA006CADC5}') },
             IID_ITextHost: { data: ()=>guidBytes('{13E670F4-1A5A-11CF-ABEB-00AA00B65EA1}') },
             IID_ITextHost2: { data: ()=>guidBytes('{13E670F5-1A5A-11CF-ABEB-00AA00B65EA1}') },
