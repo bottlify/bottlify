@@ -59,16 +59,17 @@ pub unsafe extern "C" fn save_legacy(kind: u32, key: u32, words: usize) -> i32 {
     (*addr_of_mut!(BUFFERS)).save(kind, key, data).map_or_else(|e| e, |_| 0)
 }
 
+/// The primitives `n` vertices or indices make: none of too few, which draws nothing. Whether such a
+/// call is refused its device has answered already.
 fn primitives(kind: u32, n: u32) -> Checked<u32> {
-    let count = match kind {
+    Ok(match kind {
         1 => n,
         2 => n / 2,
         3 => n.saturating_sub(1),
         4 => n / 3,
         5 | 6 => n.saturating_sub(2),
         _ => return Err(INVALID),
-    };
-    if count == 0 { Err(INVALID) } else { Ok(count) }
+    })
 }
 
 pub fn sampler(kind: u32) -> Option<u32> {
@@ -91,6 +92,9 @@ impl Batch<'_> {
             let width = self.state.fvf_width;
             let indexed = *indices != 0;
             let count = primitives(*kind, if indexed { *indices } else { *n })?;
+            if count == 0 {
+                return Ok(());
+            }
             let args = if indexed {
                 [*kind, 0, *n, count, 1, 101, 1, width]
             } else {
@@ -190,6 +194,9 @@ impl Batch<'_> {
             (DRAWPRIMITIVE, [kind, fvf, _, n, _, data @ ..]) if api == 7 => {
                 issue!(SETFVF, &[*fvf])?;
                 let count = primitives(*kind, *n)?;
+                if count == 0 {
+                    return Ok(());
+                }
                 let width = self.state.fvf_width;
                 let args = [*kind, count, 1, width];
                 self.drawn(|b| b.geometry_data(&args, at + 3, false, 0, false, data))
@@ -205,9 +212,13 @@ impl Batch<'_> {
                 self.state.offset = 0;
                 let result = match (slot, a) {
                     (DRAWPRIMITIVEVB, [kind, _, start, n, _]) => {
-                        let count = primitives(*kind, *n)?;
-                        self.drawn(|b| b.streamed(&[*kind, *start, count]))
+                        match primitives(*kind, *n)? {
+                            0 => Ok(()),
+                            count => self.drawn(|b| b.streamed(&[*kind, *start, count])),
+                        }
                     }
+                    (DRAWINDEXEDPRIMITIVEVB, [kind, _, _, _, _, count, _, ..])
+                        if primitives(*kind, *count)? == 0 => Ok(()),
                     (DRAWINDEXEDPRIMITIVEVB, [kind, _, start, n, _, count, _, indices @ ..]) => {
                         self.drawn(|b| b.indexed_vb(*kind, *start, *n, *count, indices))
                     }

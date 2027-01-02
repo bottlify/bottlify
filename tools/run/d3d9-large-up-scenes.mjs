@@ -47,9 +47,9 @@ export function largeScenes(){
         const center = color === 0xff00ff00 ? [0, 255, 0, 255] : [255, 0, 0, 255];
         out.push({ name, method, args, bytes, center });
     }
-    add('inline-before', 5, 256, 4093);
-    add('header-overflow', 5, 256, 4094);
-    add('wide-stride', 5, 256, 4095);
+    add('inline-before', 5, 512, 4093);
+    add('header-overflow', 5, 512, 4094);
+    add('wide-stride', 5, 512, 4095);
     add('direct-list', 4, 20, 18000);
     add('direct-list-cap', 4, 20, 65535);
     add('direct-fan', 6, 32, 40000);

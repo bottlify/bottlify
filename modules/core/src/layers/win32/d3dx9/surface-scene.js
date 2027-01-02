@@ -204,7 +204,7 @@ export function createSurfaceScenes(host, loadSurface){
         if (state.ownTarget !== 0)
         {
             const copied = await loadSurface([state.surface, 0, 0, state.ownTarget, 0, 0,
-                D3DX_FILTER_NONE, 0]);
+                D3DX_FILTER_NONE, 0], thread);
             answer = answer === D3D_OK ? copied >>> 0 : answer;
         }
         await leave(state, thread);
