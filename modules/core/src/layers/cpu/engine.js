@@ -1106,10 +1106,12 @@ export function engineContractProblem(engineModule, url){
  *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
  *     instructions no translation ran, all of them, and where it began.
  * @property {() => number} [codeRoom]  The bytes of machine code the engine has room for.
- * @property {{ begin: (body: Uint8Array) => void, kept: () => Uint8Array | null,
+ * @property {{ begin: (body: Uint8Array) => boolean,
+ *     kept: (send: (body: Uint8Array, n: number) => boolean) => void,
  *     heard: (tell: () => void) => void, figures: () => Record<string, number> }} [knownCode]
- *     What the last run translated, to be translated in this one before it is asked for, and what
- *     the next one is to begin with, null where nothing came since (cork's `known-code.js`).
+ *     What the last run translated, piece after piece while one says that another follows, to be
+ *     translated in this one before it is asked for; and the pieces the next one is to begin with,
+ *     none where nothing came since (cork's `known-code.js`).
  * @property {(configure: (...pages: number[]) => void,
  *     tell?: (brief: Record<string, any>) => void) => void} [countInterpreted]  With
  *     `interpretedBy`, what the interpreter runs is counted by why it is not translated, and told
