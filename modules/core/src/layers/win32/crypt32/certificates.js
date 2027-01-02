@@ -48,6 +48,7 @@ import { bufferPort } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { fromBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
+import { afterWait, asCaller } from '../after-wait.js';
 
 /** @typedef {import('../crypto/x509.js').Certificate} Certificate */
 
@@ -277,6 +278,8 @@ const STORE_BASE = 0x5c000000;
 
 /**
  * @typedef {Object} CertificatesHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest  its pointer size is the
  *           width contexts are laid out at (`certificateLayout`)
  * @property {(code: number) => void} setLastError
@@ -398,6 +401,7 @@ export function nameMatches(pattern, host){
 
 /** @param {CertificatesHost} host */
 export function createCertificateFunctions(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     const shape = certificateLayout(guest.pointerSize);
     /** @param {number} code @param {number} [value] */
@@ -1388,6 +1392,7 @@ export function createCertificateFunctions(host){
      */
     const queryFile = async(path, wanted, formats, finish)=>{
         const files = host.files;
+        const as = asCaller(host);
         const opened = files ? await withSubjectFile(files, path, async file=>(file && {
             size: file.size,
             head: file.size === 0 ? -1 : (await file.read(0, 1))[0],
@@ -1396,14 +1401,14 @@ export function createCertificateFunctions(host){
         })) : null;
         if (!files || !opened)
         {
-            return fail(ERROR_FILE_NOT_FOUND);
+            return as(()=>fail(ERROR_FILE_NOT_FOUND));
         }
         const length = opened.head === 0x30 ? opened.size : Math.min(opened.size, 0x100000);
         const queried = await withFile(files, { heap: { allocate: host.localAlloc,
             free: host.localFree }, guest }, path,
-        bytes=>finish(queryContent(bytes, wanted, formats, opened.subject)), length);
-        return queried === null ? fail(ERROR_FILE_NOT_FOUND)
-            : queried === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY) : queried;
+        bytes=>as(()=>finish(queryContent(bytes, wanted, formats, opened.subject))), length);
+        return as(()=>(queried === null ? fail(ERROR_FILE_NOT_FOUND)
+            : queried === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY) : queried));
     };
 
     /** @param {string} sig @param {boolean} wide */
@@ -2177,7 +2182,7 @@ export function createCertificateFunctions(host){
                 // which waits; the other forms answer at once.
                 if (embedded && !readSubject(bytes) && bytes[0] === 0xd0 && bytes[1] === 0xcf)
                 {
-                    return Promise.resolve(msiSubject(bytesFile(bytes))).then(subject=>finish(
+                    return andThen(msiSubject(bytesFile(bytes)), subject=>finish(
                         queryContent(bytes, wanted, formats, subject)));
                 }
                 return finish(queryContent(bytes, wanted, formats));

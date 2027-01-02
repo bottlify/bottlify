@@ -42,7 +42,6 @@
  * Holding an arrow down steps once: the auto-repeat on a timer is not done.
  */
 
-import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_CAPTURECHANGED, WM_HSCROLL, WM_VSCROLL, COLOR_3DFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT,
@@ -53,6 +52,7 @@ import { notifyWindow, sendNotify } from './notify.js';
 import { NMUPDOWN, fieldsIn } from './structs.js';
 import { EVENT_OBJECT_VALUECHANGE, CHILDID_SELF, raiseEvent } from './winevents.js';
 import { messageAddress, messageWord, wholeAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 /** The class name a program creates the control by. */
 export const UPDOWN_CLASS = 'msctls_updown32';
@@ -177,6 +177,7 @@ export const parsePosition = (text, base)=>{
  *     => number | Promise<number>}
  */
 export function createUpDownProcedure(host, tk, subclassing){
+    const after = afterWait(host);
     const { guest } = host;
     const { get, put, getInts, putInts } = fieldsIn(guest);
     const STEP = NMUPDOWN.at(guest.pointerSize);

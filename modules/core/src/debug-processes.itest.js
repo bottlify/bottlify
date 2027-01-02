@@ -81,6 +81,9 @@ test('the first process by its id is the program, not the child the facade speak
             [...row[1].matchAll(/`(\w+)`/g)].map(name=>name[1]));
         assert.ok(told.length >= 6, told.join());
         assert.deepEqual((await app.debug.figures(told)).missing, [], 'each documented name');
+        const use = await app.debug.memoryUse([0.2]);
+        assert.ok(use.spaces.length >= 1 && use.spaces.every((/** @type {any} */ one)=>
+            one.why ?? one.held > 0), 'what each process uses of its memory, or why not');
         // Neither program ends by itself, and a stop only ends the slice: the run was waited
         // out to its limit, a minute.
         await app.dispose();

@@ -682,7 +682,7 @@ export function createMenuTracking(given){
                         toolkit.buttonEdge(hdc, { left: 0, top: 0, right: layout.width,
                             bottom: layout.height }, false);
                         const { draw } = host;
-                        return paintPopup({ color: toolkit.color,
+                        return paintPopup(host, { color: toolkit.color,
                             fill: (rect, color)=>draw.fill(hdc, rect, color),
                             label: (text, rect, color, right)=>toolkit.drawText(hdc, text, rect,
                                 DT_VCENTER | DT_SINGLELINE | (right ? DT_RIGHT : 0), color),
