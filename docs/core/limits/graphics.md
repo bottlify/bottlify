@@ -84,7 +84,7 @@
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the
   edge (decisions A244, A186); a combiner source naming another unit (`GL_TEXTUREn`) reads the
-  previous unit's result; `GL_COORD_REPLACE` is not done; a 3D texture enabled on the fixed pipeline
+  previous unit's result; `GL_COORD_REPLACE` is not done; a 3D texture, a rectangle or one of one dimension enabled on the fixed pipeline
   is not sampled (a loss); an image's border texels are sampled as part of the image; the sRGB
   luminance formats are sampled without their decode; the mipmaps generated of a compressed sized
   format are not made on the device; a texture sampled by a draw into a framebuffer it is attached

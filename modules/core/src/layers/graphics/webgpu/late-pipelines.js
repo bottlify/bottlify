@@ -33,8 +33,8 @@ const DESTROY = Symbol('destroy'), MAP = Symbol('mapAsync');
 
 /** @param {any} place  a side of a copy, whose maker fills it again */
 const placeOf = place=>({ ...place,
-    ...place.origin?.slice ? { origin: place.origin.slice() } : {} });
-/** @param {any} size */
+    ...place.origin ? { origin: sizeOf(place.origin) } : {} });
+/** @param {any} size  a list or an object, as a place and a colour may be */
 const sizeOf = size=>(size?.slice ? size.slice() : typeof size === 'object' ? { ...size } : size);
 /** @param {any} one  an attachment, by its fields: it may be of a class of its maker's */
 const attached = one=>one && { view: one.view, resolveTarget: one.resolveTarget,
@@ -143,6 +143,10 @@ export function pipelineSoon(device, lists, asked){
         ?? device.createRenderPipeline(asked);
     return item;
 }
+
+/** Whether an encoder may be told to draw with a stand-in: the device's own may not.
+ * @param {any} encoder */
+export const takesStandIn = encoder=>encoder instanceof KeptEncoder;
 
 /** @param {StandIn} one */
 const stillWaits = one=>one.made === null;
