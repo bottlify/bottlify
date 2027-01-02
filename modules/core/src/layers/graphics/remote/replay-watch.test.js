@@ -23,7 +23,8 @@ import { D3D_OK } from '../d3d9/constants.js';
 import { sharedGuest } from './lending.fixture.js';
 import { STASH_BYTES } from './lending.js';
 import { lendPlay, lendTally } from './lend-tally.js';
-import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
+import { WRITTEN_SPANS, unsentOf, writtenSpans } from '../webgpu/internal/changed.js';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 /** A seeded generator. @param {number} seed */
 function random(seed){
@@ -104,7 +105,7 @@ function watches(){
             const watch = { first: address >>> 12, last: (address + length - 1) >>> 12,
                 dirty: new Set() };
             all.add(watch);
-            return {
+            return { sets: testSpanSets,
                 /** @param {number} from @param {number} bytes */
                 take(from, bytes){
                     const pages = [];
@@ -565,12 +566,13 @@ test('a range a draw sends that could not be lent, read in place by the played s
                 Draw(buffer, from, to){
                     if (!tracked)
                     {
-                        tracked = { watch: services.watchWrites(buffer.base, buffer.length),
-                            dirty: pageMarksOf(buffer.base, buffer.length, true) };
+                        const watch = services.watchWrites(buffer.base, buffer.length);
+                        tracked = { watch,
+                            dirty: unsentOf(watch, buffer.base, buffer.length, true) };
                         held = new Uint8Array(buffer.length);
                     }
-                    const count = writtenSpans(tracked, buffer.length, from, to);
-                    const spans = WRITTEN_SPANS.slice(0, count);
+                    const count = writtenSpans(tracked, from, to);
+                    const spans = Array.from(WRITTEN_SPANS.subarray(0, count));
                     for (let index = 0; index < spans.length; index += 2)
                     {
                         held?.set(services.guest.view(buffer.base + spans[index],
@@ -646,10 +648,11 @@ async function runInRuns(seed, runs){
         checkDraws: ()=>1,
         watchWrites: (/** @type {number} */ address, /** @type {number} */ length)=>{
             const watch = engine.watchWrites(address, length);
-            return { take: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
-                asked += Math.floor((from + bytes - 1) / 4096) - Math.floor(from / 4096) + 1;
-                return watch.take(from, bytes);
-            } };
+            return { sets: testSpanSets,
+                take: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+                    asked += Math.floor((from + bytes - 1) / 4096) - Math.floor(from / 4096) + 1;
+                    return watch.take(from, bytes);
+                } };
         },
     };
     /** Pages asked for by the runs that close each step, the same both ways. */

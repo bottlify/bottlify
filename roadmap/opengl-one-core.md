@@ -91,7 +91,7 @@ median; the rounds of one call lay within 8 % but for `glColor4f` in JavaScript 
 
 Of a context made so, in the run: 1.27 MB of its words and 0.56 MB of its objects, 1.83 MB, all given
 back with it; a device has two arenas of 8 MB besides. 500 textures and 200 buffers of no bytes add
-nothing, nor do a buffer's bytes until a call asks for them. Not in it: the module's code on the engine's thread (1.45 MB of wasm); a program's run, not measured.
+nothing, nor do a buffer's bytes until a call asks for them. Not in it: the module's code on the engine's thread (1.45 MB of wasm).
 
 Garbage of sixteen calls through the DLL's table (V8's heap over 20 000 calls each, node 24.24, the
 median of five): the same as the JavaScript context's, 3 bytes for thirteen of them, which is the
@@ -142,7 +142,6 @@ done: until then a program with them needs the JavaScript on both threads.
 
 ## Not known
 
-- Speed in a program. A call by itself is no bar and no reason; a frame of a program was not
-  measured.
+- Speed in a game, and its memory there.
 - What the JavaScript context takes of the heap, to set beside 1.83 MB.
 - Whether compiling GLSL twice in Rust costs more than JavaScript once and Rust once.

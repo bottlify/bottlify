@@ -12,6 +12,7 @@ use crate::counts::Counts;
 use crate::depths::Depths;
 use crate::frame::{any_usage, Frame};
 use crate::geometry::{Made, Rooms, STREAMED};
+use crate::indirect::{self, Indirect, Unknown};
 use crate::link::Pass;
 use crate::making::{Can, Pipelines, State, DEFAULT_DEPTH};
 use crate::objects::{self, Object, Program, Range, Target, READ_ONLY_DEPTH, READ_ONLY_STENCIL};
@@ -54,9 +55,11 @@ pub struct Draw {
 /// Where a draw's vertices come from: the program's streams, as many as it says or as the GPU has
 /// counted; or what a geometry shader made.
 #[derive(Clone, Copy)]
-enum Source<'a> {
+pub enum Source<'a> {
     Streams,
     Counted(Number),
+    /// As many as the GPU alone knows.
+    Indirect(Unknown),
     Made(&'a Made),
 }
 
@@ -93,6 +96,7 @@ pub struct Device {
     /// The compute passes, and what lies between those of a geometry shader.
     pub passes: crate::passes::Made,
     pub geometry: Rooms,
+    pub indirect: Indirect,
     /// What the streams had counted, by the host's number; none of what was lost.
     pub streamed: BTreeMap<u32, Option<[u32; STREAMED as usize]>>,
     pub counts: Counts,
@@ -105,6 +109,8 @@ pub struct Device {
     pub said: Said,
     /// What was last read of the program's memory.
     pub taken: Vec<u8>,
+    /// The spans of a place the program wrote, kept to be filled again.
+    pub spans: Vec<[u32; 2]>,
 }
 
 impl Device {
@@ -124,6 +130,7 @@ impl Device {
             depths: Depths::default(),
             passes: Default::default(),
             geometry: Rooms::default(),
+            indirect: Indirect::default(),
             streamed: BTreeMap::new(),
             counts: Counts::default(),
             returns: Returns::default(),
@@ -133,6 +140,7 @@ impl Device {
             blind_sides: (0, 0),
             said: Said::default(),
             taken: Vec::new(),
+            spans: Vec::new(),
         }
     }
 
@@ -535,7 +543,11 @@ impl Device {
         }
     }
 
-    fn draw(&mut self, draw: Draw) {
+    pub fn draw(&mut self, draw: Draw) {
+        self.draw_from(draw, Source::Streams);
+    }
+    /// A draw of the program's streams, as many as it or the GPU knows.
+    pub fn draw_from(&mut self, draw: Draw, source: Source) {
         let format = match self.now.index_format {
             WIDE_INDICES => IndexFormat::Uint32,
             SHORT_INDICES => IndexFormat::Uint16,
@@ -552,7 +564,7 @@ impl Device {
             lacks("a draw through the tessellator");
         }
         let Some(program) = self.program(self.now.geometry.program) else {
-            self.draw_stage(&draw, format, self.now.vertex.program, Source::Streams);
+            self.draw_stage(&draw, format, self.now.vertex.program, source);
             return;
         };
         let own = program.geometry.is_ok();
@@ -563,13 +575,14 @@ impl Device {
         }
         // It runs, and streams out, whether or not anything is drawn then. One that only streams
         // out what the vertex shader wrote is drawn as if there were none.
-        self.through(&draw, format, &mut |device, draw, made| {
+        let limit = if let Source::Indirect(counts) = &source { Some(counts) } else { None };
+        self.through(&draw, format, limit, &mut |device, draw, made| {
             if let (true, Some(made)) = (own, made) {
                 device.draw_stage(draw, format, made.drawn.program, Source::Made(made));
             }
         });
         if !own && !dropped {
-            self.draw_stage(&draw, format, self.now.vertex.program, Source::Streams);
+            self.draw_stage(&draw, format, self.now.vertex.program, source);
         }
     }
     /// A draw of what was last streamed into the first stream's buffer, as many as it has.
@@ -749,6 +762,7 @@ impl Device {
             viewport: route.map(|(index, count)| Pass { index, count }),
             drawn: made.map(|made| made.drawn),
             early: early.as_ref().map(|one| (one.0, one.1)),
+            indirect: matches!(source, Source::Indirect(_)),
         }, &self.can, &mut self.groups, &mut self.frame, &mut self.said);
         let pipeline = match pipeline {
             Ok(pipeline) => pipeline,
@@ -757,6 +771,30 @@ impl Device {
                 return;
             }
         };
+        // The streams the stage reads itself, each whole, and where its elements begin.
+        let mut words = [0u32; 4 * (SLOTS + 1)];
+        let mut buffers = [NONE; SLOTS];
+        for (at, &slot) in pipeline.pulled.iter().enumerate() {
+            let stream = self.now.streams[slot as usize];
+            if let Object::Buffer(buffer) = &mut self.objects[stream.buffer as usize].object {
+                buffer.touched = self.frame.number;
+                buffers[at] = buffer.gpu;
+                words[at * 4..][..4].copy_from_slice(&[stream.offset, stream.stride, buffer.size,
+                    draw.first_instance]);
+            }
+        }
+        let pulled = pipeline.pulled.len();
+        if pipeline.based {
+            words[pulled * 4] = if draw.indexed { draw.base as u32 } else { draw.first };
+        }
+        let all = (pulled + pipeline.based as usize).max(1) * 4;
+        // What the GPU knows is brought where it reads it before the pass.
+        let (mut laid, mut indirect) = (None, NONE);
+        if let Source::Indirect(counts) = &source {
+            indirect = self.indirect.take(counts, &mut self.frame);
+            laid = (pulled > 0 || pipeline.based).then(|| indirect::tell(counts, &words[..all],
+                &pipeline.instanced, pipeline.based, &mut self.frame));
+        }
         // What is drawn into may be as large as the depth image, and only their overlap a target's.
         let (standing, back);
         let (colours, over) = match &depth {
@@ -799,24 +837,7 @@ impl Device {
         self.frame.stencil(self.now.stencil);
         self.frame.blend(&self.now.factor);
 
-        // The streams the stage reads itself, each whole, and where its elements begin.
-        let mut words = [0u32; 4 * (SLOTS + 1)];
-        let mut buffers = [NONE; SLOTS];
-        for (at, &slot) in pipeline.pulled.iter().enumerate() {
-            let stream = self.now.streams[slot as usize];
-            if let Object::Buffer(buffer) = &mut self.objects[stream.buffer as usize].object {
-                buffer.touched = self.frame.number;
-                buffers[at] = buffer.gpu;
-                words[at * 4..][..4].copy_from_slice(&[stream.offset, stream.stride, buffer.size,
-                    draw.first_instance]);
-            }
-        }
-        let pulled = pipeline.pulled.len();
-        if pipeline.based {
-            words[pulled * 4] = if draw.indexed { draw.base as u32 } else { draw.first };
-        }
-        let all = (pulled + pipeline.based as usize).max(1) * 4;
-        let pulls = Pulls { words: &words[..all], buffers: &buffers[..pulled],
+        let pulls = Pulls { words: &words[..all], buffers: &buffers[..pulled], laid,
             early: early.map_or(NONE, |one| one.2) };
         for (slot, bound) in [&self.now.vertex, &self.now.pixel].into_iter().enumerate() {
             self.groups.bind(slot, &pipeline.bindings[slot], bound, &pulls, &mut self.objects,
@@ -889,6 +910,7 @@ impl Device {
             match source {
                 Source::Made(made) => commands.draw_indirect(true, made.counts.0, made.counts.1),
                 Source::Counted(counts) => commands.draw_indirect(false, counts, 0),
+                Source::Indirect(of) => commands.draw_indirect(of.indexed, indirect, 0),
                 Source::Streams if draw.indexed => {
                     commands.draw_indexed(draw.count, draw.instances, draw.first, draw.base, 0);
                 }

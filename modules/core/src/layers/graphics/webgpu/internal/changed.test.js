@@ -4,17 +4,33 @@
  * See LICENSE for details
  */
 
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { createWriteStamps } from '../../remote/write-stamps.js';
 import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import { threadCpuMs } from '../../../../../../../tools/fixtures/cpu-time.mjs';
-import { PageMarks, WRITTEN_SPANS, changedSpans, pageMarksOf, writtenSpans as spansFound }
+import { SOURCE_SHA256 } from '../../../../system/byte-spans.bytes.js';
+import { createSpanSets } from '../../../../system/byte-spans.js';
+import { testRun } from '../../../cpu/testing.fixture.js';
+import { Unsent, WRITTEN_SPANS, changedSpans, unsentOf, writtenSpans as spansFound }
     from './changed.js';
 
+const sets = createSpanSets(testRun);
+/** @param {import('./changed.js').Watch} watch @param {number} base @param {number} length
+ * @param {boolean} [all] */
+const watched = (watch, base, length, all = false)=>({ watch,
+    dirty: unsentOf(watch, base, length, all) });
+
 /** What `writtenSpans` found, as a list of its own. @param {Parameters<typeof spansFound>} args */
-const writtenSpans = (...args)=>WRITTEN_SPANS.slice(0, spansFound(...args));
+const writtenSpans = (...args)=>{
+    const count = spansFound(...args);
+    return Array.from(WRITTEN_SPANS.subarray(0, count));
+};
+/** @param {number} count @param {Int32Array} [list] */
+const found = (count, list = WRITTEN_SPANS)=>Array.from(list.subarray(0, count));
 
 test('a draw takes the pages written straight into its spans', async t=>{
     const run = await createMemory({ memory: { hot: 8 << 20 } });
@@ -22,21 +38,21 @@ test('a draw takes the pages written straight into its spans', async t=>{
     const stamps = createWriteStamps(run);
     const base = 0x10000;
     const length = 32 * 4096;
-    const tracked = { watch: stamps.watch(base, length), dirty: pageMarksOf(base, length, false) };
+    const tracked = watched(stamps.watch(base, length), base, length);
     const draw = ()=>{
         stamps.mark(base, length);
-        spansFound(tracked, length, 0, length);
+        spansFound(tracked, 0, length);
     };
     const made = await bytesPerCall(draw);
-    assert.deepEqual(WRITTEN_SPANS.slice(0, 2), [0, length]);
+    assert.deepEqual(found(2), [0, length]);
     stamps.mark(base + 4096, 1);
-    assert.deepEqual(writtenSpans(tracked, length, 0, length), [4096, 8192]);
-    assert.deepEqual(writtenSpans(tracked, length, 0, length), []);
+    assert.deepEqual(writtenSpans(tracked, 0, length), [4096, 8192]);
+    assert.deepEqual(writtenSpans(tracked, 0, length), []);
     const high = 2 ** 32 + base;
-    const wide = { watch: stamps.watch(high, length), dirty: pageMarksOf(high, length, false) };
+    const wide = watched(stamps.watch(high, length), high, length);
     stamps.mark(high + 8192, 1);
-    assert.deepEqual(writtenSpans(wide, length, 0, length), [8192, 12288]);
-    assert.deepEqual(writtenSpans(tracked, length, 0, length), []);
+    assert.deepEqual(writtenSpans(wide, 0, length), [8192, 12288]);
+    assert.deepEqual(writtenSpans(tracked, 0, length), []);
     stamps.close();
     assert.ok(made < 12, `${made} bytes a draw`);
 });
@@ -162,66 +178,145 @@ const seededBelow = seed=>{
     };
 };
 
-test('page marks answer every question a set of the same pages does, over seeded steps', ()=>{
-    for (let seed = 1; seed <= 30; seed++)
+/** The runs of ones in `[from, to)` of a list of zeros and ones. @param {Uint8Array} bytes
+ * @param {number} [from] @param {number} [to] */
+const runsOf = (bytes, from = 0, to = bytes.length)=>{
+    const runs = [];
+    for (let at = from; at < to; at++)
+    {
+        if (bytes[at] === 1)
+        {
+            const start = at;
+            while (at < to && bytes[at] === 1)
+            {
+                at++;
+            }
+            runs.push(start, at);
+        }
+    }
+    return runs;
+};
+
+test('sets of spans answer every question the same bytes one by one do, over seeded steps', ()=>{
+    for (let seed = 1; seed <= 60; seed++)
     {
         const below = seededBelow(seed);
-        const first = 100 + below(5000);
-        const count = 1 + below(300);
-        const all = below(2) === 0;
-        const marks = new PageMarks(first, count, all);
-        const other = new PageMarks(first, count);
-        /** @type {Set<number>} */
-        const set = new Set(all ? Array.from({ length: count }, (_, at)=>first + at) : []);
-        /** @type {Set<number>} */
-        const otherSet = new Set();
+        const length = 1 + below(600);
+        const [one, other] = [1, 2].map(()=>new Unsent(sets, 0, length, false));
+        const [its, others] = [new Uint8Array(length), new Uint8Array(length)];
         for (let step = 0; step < 300; step++)
         {
-            const from = first - 3 + below(count + 6);
-            const last = from + below(80) - 10;
-            const kind = below(5);
-            if (kind === 0)
+            const from = below(length);
+            const to = Math.min(length, from + below(below(2) === 0 ? 12 : length));
+            const kind = below(6);
+            const said = `seed ${seed} step ${step}: ${kind} of [${from}, ${to})`;
+            if (kind < 2)
             {
-                marks.add(from);
-                if (from >= first && from < first + count)
-                {
-                    set.add(from);
-                }
+                one.add(from, to);
+                its.fill(1, from, Math.max(from, to));
             }
-            else if (kind === 1)
+            else if (kind < 4)
             {
-                const into = below(2) === 0;
-                marks.take(from, last, into ? other : undefined);
-                for (let page = from; page <= last; page++)
+                assert.deepEqual(found(one.take(from, to), sets.found), runsOf(its, from, to),
+                    said);
+                its.fill(0, from, Math.max(from, to));
+            }
+            else if (kind === 4)
+            {
+                one.give(other, from, to);
+                for (let at = from; at < to; at++)
                 {
-                    if (set.delete(page) && into)
-                    {
-                        otherSet.add(page);
-                    }
+                    others[at] |= its[at];
+                    its[at] = 0;
                 }
             }
             else
             {
-                const want = kind === 2;
-                let expected = -1;
-                for (let page = Math.max(from, first); page <= Math.min(last, first + count - 1);
-                    page++)
-                {
-                    if (set.has(page) === want)
-                    {
-                        expected = page;
-                        break;
-                    }
-                }
-                assert.equal(marks.find(from, last, want), expected,
-                    `seed ${seed} step ${step}: the first ${want ? 'marked' : 'clear'} page`
-                    + ` in [${from}, ${last}]`);
+                const first = (/** @type {number} */ is)=>{
+                    const at = its.subarray(from, Math.max(from, to)).indexOf(is);
+                    return at < 0 ? to : from + at;
+                };
+                assert.equal(one.find(from, to, true), first(1), said);
+                assert.equal(one.find(from, to, false), first(0), said);
+                assert.equal(one.clearFrom(from), its[from] === 1 ? from
+                    : its.lastIndexOf(1, from) + 1, said);
             }
-            assert.equal(marks.size, set.size, `seed ${seed} step ${step}: size`);
-            assert.equal(other.size, otherSet.size, `seed ${seed} step ${step}: size moved into`);
-            assert.equal(marks.has(from), set.has(from));
+            assert.equal(one.size, runsOf(its).length / 2, said);
+            assert.equal(other.size, runsOf(others).length / 2, said);
         }
+        assert.deepEqual(found(one.take(0, length), sets.found), runsOf(its));
+        assert.deepEqual(found(other.take(0, length), sets.found), runsOf(others));
     }
+});
+
+test('sets the run has no room for hold what they did and more, never less', ()=>{
+    for (const rooms of [0, 1, 2])
+    {
+        let left = rooms;
+        const short = createSpanSets({ memory: testRun.memory,
+            place: (bytes, options)=>{
+                assert.equal(options.wait, false, 'a draw waits for no room');
+                // A chunk holds some sets lengthened a few times.
+                return left-- > 0 ? testRun.place(bytes) : -1;
+            } });
+        for (let seed = 1; seed <= 20; seed++)
+        {
+            const below = seededBelow(seed);
+            const length = 4000;
+            const [one, other] = [new Unsent(short, 0, length, false),
+                new Unsent(short, 0, length, false)];
+            const [its, others] = [new Uint8Array(length), new Uint8Array(length)];
+            for (let step = 0; step < 600; step++)
+            {
+                const from = below(length);
+                const to = Math.min(length, from + 1 + below(9));
+                const kind = below(8);
+                if (kind < 5)
+                {
+                    one.add(from, to);
+                    its.fill(1, from, to);
+                }
+                else if (kind < 7)
+                {
+                    const said = new Uint8Array(length);
+                    const spans = found(one.take(from, to), short.found);
+                    for (let k = 0; k < spans.length; k += 2)
+                    {
+                        assert.ok(spans[k] >= from && spans[k + 1] <= to, 'of what was asked');
+                        said.fill(1, spans[k], spans[k + 1]);
+                    }
+                    assert.ok(its.subarray(from, to).every((is, k)=>is <= said[from + k]));
+                    its.fill(0, from, to);
+                }
+                else
+                {
+                    one.give(other, from, to);
+                    its.subarray(from, to).forEach((is, k)=>{
+                        others[from + k] |= is;
+                    });
+                    its.fill(0, from, to);
+                }
+            }
+            for (const [set, bytes] of /** @type {[Unsent, Uint8Array][]} */ (
+                [[one, its], [other, others]]))
+            {
+                const said = new Uint8Array(length);
+                const spans = found(set.take(0, length), short.found);
+                for (let k = 0; k < spans.length; k += 2)
+                {
+                    said.fill(1, spans[k], spans[k + 1]);
+                }
+                assert.ok(bytes.every((is, k)=>is <= said[k]), `seed ${seed}: one was lost`);
+            }
+        }
+        assert.ok(left < 0, 'refused');
+    }
+});
+
+test('the sets\' bytes are built from their source as it is', ()=>{
+    assert.equal(createHash('sha256').update(readFileSync(new URL(
+        '../../../../system/byte-spans-rust/lib.rs', import.meta.url), 'utf8').replaceAll('\r\n', '\n')).digest('hex'), SOURCE_SHA256,
+    'node modules/core/scripts/build-rust-bytes.mjs');
 });
 
 /**
@@ -229,7 +324,7 @@ test('page marks answer every question a set of the same pages does, over seeded
  * byte is unsent from a write to its page until a range sends it, and a range
  * sends each run of unsent bytes it reaches.
  *
- * @param {{ watch: { take: (address: number, length: number) => number[] },
+ * @param {{ watch: import('./changed.js').Watch,
  *     unsent: Uint8Array }} tracked
  * @param {number} base @param {number} length @param {number} from @param {number} to
  */
@@ -263,10 +358,6 @@ const spansByByte = (tracked, base, length, from, to)=>{
     return spans;
 };
 
-/** Whether a page has a byte not sent. @param {Uint8Array} unsent @param {number} base @param {number} page */
-const unsentOn = (unsent, base, page)=>unsent.subarray(Math.max(0, page * 4096 - base),
-    Math.max(0, (page + 1) * 4096 - base)).includes(1);
-
 /**
  * A write watch over a buffer's pages fed the same writes as another: what
  * each take answers is the pages written since that watch last took them.
@@ -280,6 +371,7 @@ const pagesWatch = (base, length)=>{
         /** @param {number} page */
         write: page=>written.add(page),
         watch: {
+            sets,
             /** @param {number} address @param {number} bytes */
             take(address, bytes){
                 const pages = [];
@@ -311,7 +403,7 @@ test('written spans with page marks are the unsent bytes a draw reaches, over se
             const dynamic = below(2) === 0;
             const one = pagesWatch(base, length);
             const two = pagesWatch(base, length);
-            const marked = { watch: one.watch, dirty: pageMarksOf(base, length, !dynamic) };
+            const marked = watched(one.watch, base, length, !dynamic);
             const asked = { watch: two.watch,
                 unsent: new Uint8Array(length).fill(dynamic ? 0 : 1) };
             for (let step = 0; step < 200; step++)
@@ -324,15 +416,11 @@ test('written spans with page marks are the unsent bytes a draw reaches, over se
                 }
                 const from = below(length);
                 const to = Math.min(length, from + 1 + below(below(3) === 0 ? length : 20000));
-                assert.deepEqual(writtenSpans(marked, length, from, to),
+                assert.deepEqual(writtenSpans(marked, from, to),
                     spansByByte(asked, base, length, from, to),
                     `seed ${seed} step ${step}: [${from}, ${to}) of ${length} at ${base}`);
             }
-            for (let page = firstPage; page < firstPage + pageCount; page++)
-            {
-                assert.equal(marked.dirty.has(page), unsentOn(asked.unsent, base, page),
-                    `seed ${seed}: page ${page}`);
-            }
+            assert.equal(marked.dirty.size, runsOf(asked.unsent).length / 2, `seed ${seed}`);
         }
     });
 
@@ -343,9 +431,9 @@ test('written spans end at the buffer\'s end when a draw names bytes past it', (
     const base = 0x400100;
     const length = 60;
     const one = pagesWatch(base, length);
-    const marked = { watch: one.watch, dirty: pageMarksOf(base, length, false) };
+    const marked = watched(one.watch, base, length, false);
     one.write(base >>> 12);
-    assert.deepEqual(writtenSpans(marked, length, 0, 120), [0, 60]);
+    assert.deepEqual(writtenSpans(marked, 0, 120), [0, 60]);
 });
 
 test('written spans of a buffer past 4 GiB are its own pages, by their whole numbers', ()=>{
@@ -354,9 +442,9 @@ test('written spans of a buffer past 4 GiB are its own pages, by their whole num
     const base = 2 ** 32 + 0x400100;
     const length = 0x3000;
     const one = pagesWatch(base, length);
-    const marked = { watch: one.watch, dirty: pageMarksOf(base, length, false) };
+    const marked = watched(one.watch, base, length, false);
     one.write(Math.floor(base / 4096) + 1);
-    assert.deepEqual(writtenSpans(marked, length, 0, length), [0xf00, 0x1f00]);
+    assert.deepEqual(writtenSpans(marked, 0, length), [0xf00, 0x1f00]);
 });
 
 test('written spans are found with nothing allocated a call', async()=>{
@@ -390,22 +478,22 @@ test('written spans are found with nothing allocated a call', async()=>{
         }
         return pages;
     };
-    const marked = { watch: { take }, dirty: pageMarksOf(base, length, false) };
+    const marked = watched({ take, sets }, base, length);
     const draw = ()=>{
         writes++;
         unread |= (1 << (writes % 8)) | (1 << ((writes * 3) % 8));
         const from = (writes % 6) * 4096;
-        spansFound(marked, length, from, from + 0x2000);
-        spansFound(marked, length, 0, length);
+        spansFound(marked, from, from + 0x2000);
+        spansFound(marked, 0, length);
     };
     for (let k = 0; k < 100; k++)
     {
         draw();
     }
-    assert.ok(spansFound(marked, length, 0, length) === 0, 'all of it sent');
+    assert.ok(spansFound(marked, 0, length) === 0, 'all of it sent');
     unread = 1 << 5;
-    assert.equal(spansFound(marked, length, 0, length), 2);
-    assert.deepEqual(WRITTEN_SPANS.slice(0, 2), [0x5000, 0x6000], 'the page written is found');
+    assert.equal(spansFound(marked, 0, length), 2);
+    assert.deepEqual(found(2), [0x5000, 0x6000], 'the page written is found');
     const bytes = await bytesPerCall(draw);
     assert.ok(bytes <= 8, `${bytes.toFixed(1)} bytes a draw's two looks, 8 at most`);
 });
@@ -418,13 +506,13 @@ test('written spans over thousands of pages sent in part, in reverse order, cost
     const base = 0x10000000;
     const length = PAGES * 4096;
     const none = /** @type {number[]} */ ([]);
-    const marked = { watch: { take: ()=>none }, dirty: pageMarksOf(base, length, true) };
+    const marked = watched({ take: ()=>none, sets }, base, length, true);
     const began = threadCpuMs();
     for (let page = PAGES - 1; page >= 0; page--)
     {
-        assert.equal(spansFound(marked, length, page * 4096 + 256, page * 4096 + 512), 2);
+        assert.equal(spansFound(marked, page * 4096 + 256, page * 4096 + 512), 2);
     }
-    const count = spansFound(marked, length, 0, length);
+    const count = spansFound(marked, 0, length);
     const took = threadCpuMs() - began;
     let bytes = 0;
     for (let k = 0; k < count; k += 2)
@@ -433,7 +521,7 @@ test('written spans over thousands of pages sent in part, in reverse order, cost
         bytes += WRITTEN_SPANS[k + 1] - WRITTEN_SPANS[k];
     }
     assert.equal(bytes, length - PAGES * 256, 'all of it but the parts sent');
-    assert.equal(spansFound(marked, length, 0, length), 0, 'all of it sent');
+    assert.equal(spansFound(marked, 0, length), 0, 'all of it sent');
     // Quadratic, the walk took 4.8 s of processor time on a 4-core VM; n log n, under 0.1 s.
     assert.ok(took < 2000, `${took.toFixed(0)} ms of processor time for ${PAGES} pages`);
 });

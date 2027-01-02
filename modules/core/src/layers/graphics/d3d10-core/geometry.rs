@@ -11,6 +11,7 @@
 //! one draw alone and then by the next: a pass begins as the one before it has ended.
 use crate::device::{Device, Draw};
 use crate::frame::{any_usage, counts_usage, Frame};
+use crate::indirect::Unknown;
 use crate::link::Attribute;
 use crate::making::{made_layout, Drawn};
 use crate::objects::{translated, Object, Program, StreamOut, Write, SLOTS_OUT};
@@ -65,6 +66,7 @@ enum Between {
     Made,
     Firsts,
     Indices,
+    Limit,
     Unbound,
 }
 const BETWEEN: usize = Between::Unbound as usize + SLOTS_OUT;
@@ -286,12 +288,14 @@ impl Device {
 
     /// A draw through the geometry shader bound, and what it streams out. What of it is drawn is
     /// handed to `then`, once a piece: those before it are drawn first.
-    pub fn through(&mut self, draw: &Draw, format: IndexFormat,
+    pub fn through(&mut self, draw: &Draw, format: IndexFormat, limit: Option<&Unknown>,
         then: &mut dyn FnMut(&mut Device, &Draw, Option<&Made>))
     {
-        let whole = Cut { draw: *draw, primitive: 0, instance: 0 };
+        // Sized by the most it may be; the shader stops at what the GPU has.
+        let draw = limit.map_or(*draw, |limit| self.most_of(limit, vertices_of(self.now.topology)));
+        let whole = Cut { draw, primitive: 0, instance: 0 };
         for cut in self.pieces(whole) {
-            let made = self.make_piece(&cut, format);
+            let made = self.make_piece(&cut, format, limit);
             then(self, &cut.draw, made.as_ref());
         }
     }
@@ -340,7 +344,9 @@ impl Device {
     }
 
     /// The passes of one piece. None where it makes nothing that is drawn.
-    fn make_piece(&mut self, cut: &Cut, format: IndexFormat) -> Option<Made> {
+    fn make_piece(&mut self, cut: &Cut, format: IndexFormat, limit: Option<&Unknown>)
+        -> Option<Made>
+    {
         let Cut { draw, .. } = *cut;
         let (topology, taken) = (self.now.topology, vertices_of(self.now.topology));
         let stage = self.stage_bound(taken)?;
@@ -366,7 +372,7 @@ impl Device {
             return None;
         }
         let first = self.vertex_pass(&stage);
-        let second = self.geometry_pass(&stage);
+        let second = self.geometry_pass(&stage, limit.is_some());
         for why in [&first, &second].into_iter().filter_map(|key| {
             self.passes[key].as_ref().err().cloned()
         }).collect::<Vec<_>>() {
@@ -390,7 +396,15 @@ impl Device {
         let firsts = self.lie(Between::Firsts, sizes.invocations * 16);
         let lists = self.lie(Between::Indices, sizes.lists);
         let indices = self.indices_read(&draw);
-        self.pass(&second, 2, &[taken, indices, places, starts, made], &words, groups);
+        let mut given = [taken, indices, places, starts, made, NONE];
+        let given = if let Some(limit) = limit {
+            given[5] = self.lie(Between::Limit, 16);
+            self.frame.copy_part(limit.from, (given[5], 0), 8);
+            &given[..]
+        } else {
+            &given[..5]
+        };
+        self.pass_told(&second, 2, given, 5, &words, groups);
 
         // The sums of what each made, and the lists by them.
         let counts = self.geometry.counts(&mut self.frame);
@@ -521,15 +535,15 @@ impl Device {
         self.of_shader(module, &given, read)
     }
 
-    fn geometry_pass(&mut self, stage: &Geometry) -> Vec<u32> {
-        let key = [GEOMETRY, self.serial(self.now.geometry.program), stage.taken];
+    fn geometry_pass(&mut self, stage: &Geometry, limited: bool) -> Vec<u32> {
+        let key = [GEOMETRY, self.serial(self.now.geometry.program), stage.taken, limited as u32];
         if !self.passes.contains_key(&key[..]) {
-            let made = self.link_geometry(stage);
+            let made = self.link_geometry(stage, limited);
             self.passes.insert(key.into(), made);
         }
         key.into()
     }
-    fn link_geometry(&mut self, stage: &Geometry) -> Result<Pass, String> {
+    fn link_geometry(&mut self, stage: &Geometry, limited: bool) -> Result<Pass, String> {
         let damaged = || String::from("a shader whose program is damaged");
         let bytes = self.program_of(self.now.geometry.program).ok_or_else(damaged)?.bytes.clone();
         let container = dxbc::read(&bytes).ok_or_else(damaged)?;
@@ -537,8 +551,9 @@ impl Device {
         if container.stage != dxbc::Stage::Geometry {
             shader = stages::passed(shader, stage.taken).0;
         }
-        let module = stages::geometry(&shader, stage, false, false);
-        self.of_shader(module, &[Read, Read, Written, Written, Written, Told], Vec::new())
+        let module = stages::geometry(&shader, stage, limited, limited);
+        let given = [Read, Read, Written, Written, Written, Told, Read];
+        self.of_shader(module, &given[..6 + limited as usize], Vec::new())
     }
 
     // What is streamed out.
@@ -600,7 +615,7 @@ impl Device {
             self.geometry.counted += 1;
             buffer.counter = self.geometry.counted;
         }
-        (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
+        buffer.write_unknown(self.frame.number);
         Some((buffer.gpu, STREAMED + buffer.counter - 1, buffer.size & !3))
     }
 

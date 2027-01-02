@@ -33,6 +33,7 @@
 
 import { viewsTo } from '@bottlify/cellar/advanced';
 import { wholeAddress } from '../../../system/address.js';
+import { createSpanSets } from '../../../system/byte-spans.js';
 import { rustModule } from '../../../system/rust-module.js';
 import { WRITE_CLOCK_32, WRITE_CLOCK_64 } from './write-clock.bytes.js';
 
@@ -46,23 +47,23 @@ const BLOCK_PAGES = 256;
 const BLOCK_BYTES = 8 + BLOCK_PAGES * (4 + 1);
 
 /** The clock's words there: how many pages are not settled, each executor's count, a look's pages
- * in and out, their ticks out, then the snapshots of the counts. */
+ * in and out, then the snapshots of the counts. */
 const WAITING = 1, COUNTS = 2, EXECUTORS = 32, PAGES = COUNTS + EXECUTORS;
-const CLOCK_BYTES = (PAGES + 2 * BLOCK_PAGES + 64 * EXECUTORS) * 4;
+const CLOCK_BYTES = (PAGES + BLOCK_PAGES + 64 * EXECUTORS) * 4;
 
 /** The last tick, then they begin again (`startOver`): a whole number of 31 bits is no object to
  * V8, and a look that finds a write keeps several. */
 const LAST_TICK = 2 ** 30 - 1;
 
 /**
- * A watch over a range: the pages of it that may differ from what the caller
- * last looked at.
+ * A watch over a range: its pages that may differ from what the caller last looked at.
  *
  * @typedef {Object} WriteWatch
  * @property {(address: number, length: number) => number[]} take  the pages of
  *     `[address, address + length)` (clipped to the watched range) written since
  *     this watch last took them, or since it began; looked at from now. The list is
  *     the clock's, filled again by the next take of any of its watches: read it first.
+ * @property {import('../../../system/byte-spans.js').SpanSets} sets  for what its caller keeps
  */
 
 /**
@@ -70,7 +71,7 @@ const LAST_TICK = 2 ** 30 - 1;
  * no room. Of a block with none every page is answered as written at every look.
  *
  * @typedef {{ memory: { readonly buffer: ArrayBufferLike },
- *     place: (bytes: number, options: { wait: boolean }) => number }} ClockRoom
+ *     place: (bytes: number, options: { wait: boolean, name: string }) => number }} ClockRoom
  */
 
 /**
@@ -185,14 +186,14 @@ export function createWriteClock({ take, epochs }, run, lastTick = LAST_TICK){
     /**
      * A look, at a new tick (`step`), at the pages of a range: those the engine found written and
      * those still unsettled are made written at it. Into `pages` go those last written after tick
-     * `since`, in order, their ticks into `ticks`, and as `~page` those of a block
-     * with no room: written for all one knows.
+     * `since`, in order, and those of a block with no room: written for all one knows.
      *
-     * @param {number} first @param {number} last  pages
-     * @param {number} since
-     * @returns {number} how many
+     * @param {number} first @param {number} last  pages @param {number} since
+     * @param {number} [seen]  the word of page `home`, and of each after it, with the tick it was
+     *     last answered at: only one written later is, and the tick is now. 0: none
+     * @param {number} [home] @returns {number} how many
      */
-    const look = (first, last, since)=>{
+    const look = (first, last, since, seen = 0, home = 0)=>{
         const count = take(first, last, marks);
         const waits = at !== NO_ROOM && views.ints[at + WAITING] > 0;
         if (count === 0 && !waits && roomless === 0 && latest <= since)
@@ -225,7 +226,7 @@ export function createWriteClock({ take, epochs }, run, lastTick = LAST_TICK){
                 for (; mark < count && marks[mark] <= start + to; mark++);
                 for (let page = start + from; page <= start + to; page++)
                 {
-                    pages[total++] = ~page;
+                    pages[total++] = page;
                 }
                 continue;
             }
@@ -240,18 +241,19 @@ export function createWriteClock({ take, epochs }, run, lastTick = LAST_TICK){
             {
                 latest = tick;
             }
-            const found = lookIn(at, block, from, to, its, tick, during, since);
+            const found = lookIn(at, block, from, to, its, tick, during, since,
+                seen === 0 ? 0 : seen + start - home);
             for (let k = 0; k < found; k++)
             {
-                clock.ticks[total] = words[list + BLOCK_PAGES + k];
                 pages[total++] = start + words[list + k];
             }
         }
         return total;
     };
 
-    const clock = { look, pages: /** @type {number[]} */ ([]),
-        ticks: /** @type {number[]} */ ([]),
+    const clock = { look, views, pages: /** @type {number[]} */ ([]),
+        /** Where what is known of a watched range is kept (graphics' `changed.js`). */
+        sets: createSpanSets(run),
         /** What `take` answers, by its length (`listOf`). @type {(number[] | null)[]} */
         lists: new Array(LISTED + 1).fill(null),
         /** How often the ticks began again. */
@@ -357,15 +359,16 @@ function listOf(lists, pages, count){
 /**
  * A watch's own state, its `take` shared by all: a caller may hold tens of thousands
  * (the GL ranges a draw reads), and a closure, its context and a page array each was
- * most of the bytes they cost. A watch of one page keeps its tick as a number.
+ * most of the bytes they cost.
  *
  * @implements {WriteWatch}
  */
 class Watch {
     /**
-     * @param {{ look: (first: number, last: number, since: number) => number,
-     *     step: () => number, pages: number[], ticks: number[], lists: (number[] | null)[],
-     *     round: number }} clock
+     * @param {{ look: (first: number, last: number, since: number, seen?: number,
+     *     home?: number) => number, step: () => number, pages: number[],
+     *     lists: (number[] | null)[], round: number, views: ReturnType<typeof viewsTo>,
+     *     sets: import('../../../system/byte-spans.js').SpanSets }} clock
      * @param {number} first @param {number} last  pages
      * @param {number} at  the tick of the look it began with
      */
@@ -377,19 +380,43 @@ class Watch {
         this.since = at;
         this.round = clock.round;
         /**
-         * The tick each page was last answered as written at, or the watch's first: one not
-         * written keeps it, as a write to come is later than both.
+         * Where a word a page says the tick it was last answered at, 0 for none: made by the
+         * first take of less than all of it, as after one of all `since` says it.
          *
-         * @type {number | Int32Array}
+         * @type {import('../../../system/byte-spans.js').Place | null}
          */
-        this.seen = first === last ? at : new Int32Array(last - first + 1).fill(at);
+        this.seen = null;
+        this.askAt = 0;
+    }
+
+    get sets(){
+        return this.clock.sets;
     }
 
     /** The clock's ticks began again: all it knew of are before the first of them. */
     startOver(){
         this.round = this.clock.round;
         this.since = 0;
-        this.seen = typeof this.seen === 'number' ? 0 : this.seen.fill(0);
+        this.askAt = 0;
+        this.seen !== null && this.clearSeen(this.seen.at);
+    }
+
+    /** @param {number} at */
+    clearSeen(at){
+        this.clock.views.ints.fill(0, at, at + this.last - this.first + 1);
+    }
+
+    /** Where what each page was answered at lies: 0 where the run has no room for it, and a page
+     * written is answered till all of the range is taken. Asked for again some looks later.
+     * @param {number} at  the tick now */
+    seenAt(at){
+        if (this.seen === null && at >= this.askAt)
+        {
+            this.seen = this.clock.sets.wordsOf(this, this.last - this.first + 1);
+            this.askAt = at + ASK_AGAIN;
+            this.seen !== null && this.clearSeen(this.seen.at);
+        }
+        return this.seen === null ? 0 : this.seen.at;
     }
 
     /** @param {number} from @param {number} bytes @returns {number[]} */
@@ -402,43 +429,21 @@ class Watch {
         {
             return NO_PAGES;
         }
+        const whole = low === first && high === last;
         const at = clock.step();
         this.round === clock.round || this.startOver();
-        const found = clock.look(low, high, this.since);
-        const seen = this.seen;
-        // Most looks find nothing written: those answer the one empty list. Never emptied,
-        // the clock's list keeps its room.
-        const pages = clock.pages;
-        let count = 0;
-        for (let k = 0; k < found; k++)
-        {
-            const page = pages[k];
-            if (page < 0)
-            {
-                pages[count++] = ~page;
-            }
-            else if (typeof seen === 'number')
-            {
-                if (clock.ticks[k] > seen)
-                {
-                    pages[count++] = page;
-                    this.seen = at;
-                }
-            }
-            else if (clock.ticks[k] > seen[page - first])
-            {
-                pages[count++] = page;
-                seen[page - first] = at;
-            }
-        }
-        if (low === first && high === last)
+        const count = clock.look(low, high, this.since,
+            whole && this.seen === null ? 0 : this.seenAt(at), first);
+        if (whole)
         {
             this.since = at;
         }
+        // Most looks find nothing written: those answer the one empty list. Never emptied,
+        // the clock's list keeps its room.
         if (count === 0)
         {
             return NO_PAGES;
         }
-        return listOf(clock.lists, pages, count);
+        return listOf(clock.lists, clock.pages, count);
     }
 }

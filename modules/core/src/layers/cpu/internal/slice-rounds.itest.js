@@ -124,12 +124,42 @@ function insideOf(h, memory){
         } };
 }
 
-/** @param {32 | 64} bits @param {number} seed @param {boolean | 'inside'} by  the host alone, its
- * rounds in wasm, or the slices whole */
-async function run(bits, seed, by){
+/** Slices asked for many at a time, as an executor in a thread of its own asks for them while its
+ * thread may go on: its words are others' to read.
+ * @param {any} memory @param {() => number} next */
+function manyOf(memory, next){
+    const at = memory.place(64);
+    const words = new Int32Array(memory.memory.buffer, at, 16).fill(0);
+    const counted = { memory: memory.memory, state: words, epoch: 0, retired: 1, plays: 2,
+        bell: words, go: 3 };
+    return { counted, words, met: { many: 0, calls: 0 },
+        /** @param {any} h @param {number} asked */
+        run(h, asked){
+            words[3] = next() < 0.9 ? 1 : 0;
+            words[1] = 0;
+            const epoch = words[0];
+            const ran = h.runSlices(asked, performance.now() + next());
+            assert.ok((words[0] - epoch) % 2 === 0 && words[0] > epoch, 'outside after it');
+            assert.equal(words[1], ran, 'what all retired, told as it is answered');
+            const { length } = this.slicesOf(epoch);
+            this.met.calls++;
+            this.met.many += length > 1 ? 1 : 0;
+            return { ran, length };
+        },
+        /** One for each run of guest code begun and ended. @param {number} epoch */
+        slicesOf: epoch=>({ length: (words[0] - epoch) / 2 }) };
+}
+
+/** @param {32 | 64} bits @param {number} seed @param {boolean | 'inside' | 'many'} by  the host
+ * alone, its rounds in wasm, or the slices whole: one by one, or many at a time
+ * @param {number} [each]  instructions a slice, where all are alike */
+async function run(bits, seed, by, each){
     const wasmRuntime = by !== false;
     const memory = await createMemory({ memory: { hot: 2 ** 25, window: 2 ** 27 } });
-    const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, bits,
+    const next = random(seed + 99);
+    const many = by === 'many' ? manyOf(memory, next) : null;
+    const h = createCorkHost({ ...many && { counted: many.counted },
+        memoryBudget: testAccount(), engine, run: memory, bits,
         memorySize: 2 ** 25, space: bits === 64 ? 2 ** 33 : 2 ** 32, trapPort: PORT,
         entryVector: 0x7000, initialStack: STACK[1] - 0x100, stack: /** @type {any} */ (STACK),
         closedBelow: FRAME, pageFile: testPageFile(), cork: { sliceMs: Infinity,
@@ -141,9 +171,14 @@ async function run(bits, seed, by){
     {
         assert.ok(h.back(from, to));
     }
-    let traps = 0;
+    let traps = 0, retired = 0;
+    const quiet = /** @type {import('@bottlify/cellar').Quiet} */ (h.framesQuiet());
+    let ticket = quiet.ticket();
     h.onTrap((/** @type {number} */ value)=>{
         traps++;
+        // A page given back now waits for this thread, which may hold its address.
+        ticket = quiet.ticket();
+        assert.ok(!quiet.passed(ticket), 'a slice is inside the section');
         h.writeReg32('ebx', Math.imul(value, 31) + traps | 0);
     });
     let stepped = 0;
@@ -164,19 +199,27 @@ async function run(bits, seed, by){
     h.writeMxcsr(0x9fc0);
     /** @type {string[]} */
     const slices = [];
-    const next = random(seed + 99);
     // An instruction stepped halts the machine too, its trap taken: it goes on.
     const ended = ()=>h.halted() && h.readReg32('eip') === CODE + code.length;
     const inside = by === 'inside' ? insideOf(h, memory) : null;
-    while (slices.length < 20_000 && !ended() && h.fault() === null)
+    while (slices.length < 90_000 && !ended() && h.fault() === null)
     {
         // Long ones too, in which so much is interpreted that the clock is looked at.
-        const asked = 1 + Math.floor(next() * (slices.length % 9 === 2 ? 40_000 : 900));
-        const ran = inside === null ? h.runSlice(asked) : inside.run(asked);
+        const asked = each ?? 1 + Math.floor(next() * (slices.length % 9 === 2 ? 40_000 : 900));
+        const made = many?.run(h, asked);
+        for (let k = 1; k < (made?.length ?? 1); k++)
+        {
+            // Between two of them nobody looked.
+            slices.push('');
+        }
+        const ran = made?.ran ?? (inside === null ? h.runSlice(asked) : inside.run(asked));
         const sum = h.readPhysical(DATA, 0x100).reduce((/** @type {number} */ all,
             /** @type {number} */ byte)=>Math.imul(all, 31) + byte | 0, 0);
-        slices.push([ran, traps, stepped, sum, ...REGISTERS.map(name=>
-            h.readReg32(/** @type {'eax'} */ (name)) >>> 0), h.eflags?.() ?? 0].join(' '));
+        retired += ran;
+        slices.push([each === undefined ? ran : retired, traps, stepped, sum,
+            ...REGISTERS.map(name=>h.readReg32(/** @type {'eax'} */ (name)) >>> 0),
+            h.eflags?.() ?? 0].join(' '));
+        assert.ok(inside !== null || quiet.passed(ticket), 'no slice\'s section is left open');
         await h.cork().translatePending();
     }
     const { translatedShare, rounds, turnsInWasm, exits,
@@ -186,8 +229,9 @@ async function run(bits, seed, by){
     const tiny = h.corkDiagnostics().tinyFloats.slices;
     await h.cork().flush();
     memory.close();
-    return { slices, ended: done, tiny, met: inside?.met, fault: h.fault(), translatedShare, rounds,
-        turnsInWasm, exits, left: exitsByTarget.map((/** @type {any} */ of)=>[of.address, of.count, of.held]) };
+    return { slices, ended: done, tiny, met: inside?.met, many: many?.met, fault: h.fault(),
+        translatedShare, rounds, turnsInWasm, exits,
+        left: exitsByTarget.map((/** @type {any} */ of)=>[of.address, of.count, of.held]) };
 }
 
 for (const bits of /** @type {const} */ ([32, 64]))
@@ -233,5 +277,24 @@ for (const bits of /** @type {const} */ ([32, 64]))
             }
         }
         assert.ok(met.inside > 200 && met.host > 200, JSON.stringify(met));
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`slices made many at a time leave what they leave one by one, ${bits} bits`, async()=>{
+        let calls = 0, many = 0;
+        for (let seed = 1; seed <= SEEDS; seed++)
+        {
+            const one = await run(bits, seed, true, 40), all = await run(bits, seed, 'many', 40);
+            assert.deepEqual([all.ended, all.fault], [one.ended, one.fault], `seed ${seed}`);
+            all.slices.forEach((slice, k)=>slice === '' || assert.equal(slice, one.slices[k],
+                `seed ${seed}, slice ${k}`));
+            assert.equal(all.slices.length, one.slices.length);
+            assert.deepEqual(all.exits, one.exits, `seed ${seed}`);
+            calls += all.many?.calls ?? 0;
+            many += all.many?.many ?? 0;
+        }
+        assert.ok(many > 100, `${many} of ${calls} calls made more than one`);
     });
 }
