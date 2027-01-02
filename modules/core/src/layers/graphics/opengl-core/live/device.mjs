@@ -187,9 +187,9 @@ export function createDevice(services, s, f, wasm, holder){
         item.users++;
         return item;
     }
-    /** @param {number} width @param {number} height */
-    const pictureOf = (width, height)=>
-        backend.createSurface({ label: 'gl-rust', format: colourFormat, width, height });
+    /** @param {number} width @param {number} height @param {string} [label]  for a report */
+    const pictureOf = (width, height, label = 'gl-window')=>
+        backend.createSurface({ label, format: colourFormat, width, height });
     /**
      * What a window is drawn into. After a swap that is the picture before the one shown
      * (PFD_SWAP_EXCHANGE); a program that clears all of it first cannot tell, and has one picture
@@ -201,11 +201,11 @@ export function createDevice(services, s, f, wasm, holder){
         const shown = item.surface;
         if (item.swapped && (!cleared || item.front))
         {
-            const { width, height } = item;
-            item.surface = item.front ?? pictureOf(width, height);
+            item.surface = item.front ?? pictureOf(item.width, item.height, 'gl-window-second');
             // The one before is gone: the last, this once. Before the first there was none.
-            item.front || item.swaps < 2 || commands().copyTextureToTexture(
-                { texture: shown.texture }, { texture: item.surface.texture }, [width, height]);
+            item.front || (item.second = item.swaps) < 2 || commands().copyTextureToTexture(
+                { texture: shown.texture }, { texture: item.surface.texture },
+                [item.width, item.height]);
             item.front = shown;
         }
         item.swapped = false;
@@ -292,9 +292,12 @@ export function createDevice(services, s, f, wasm, holder){
     /** @type {any} */
     let error = null;
     const stats = ()=>({ indexHits: wasm.hit_count(plan), submitted: issued, lists,
-        pipelines: pipelines.size, clipped: s[5805],
-        programs: s[5844], bufferBytes: wasm.buffer_bytes(plan),
-        images: textures.size + (holder?.group.images.size ?? 0),
+        // The swap after which the window came to have two pictures (`backOf`), 0 while it has one.
+        // The ledger has the bytes of the second, `gl-window-second`.
+        secondPictureAt: target.front ? target.second : 0,
+        pipelines: pipelines.size, clipped: s[5805], programs: s[5844],
+        bufferBytes: wasm.buffer_bytes(plan), images: textures.size
+            + (holder?.group.images.size ?? 0),
         buffers: stores.size + (holder?.group.buffers.size ?? 0),
         limitedRasterDraws: wasm.limited_raster_draws(s.byteOffset),
         unsupportedBlits: wasm.unsupported_blits(s.byteOffset), error });

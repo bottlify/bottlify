@@ -767,6 +767,22 @@ test('a run goes on after a call that stops the core, wherever in the run that i
     }
 });
 
+test('a report says since which swap a window has two pictures', async t=>{
+    const { gl } = await glslPair(t);
+    gl.attach({ width: 64, height: 32, depthBits: 24, doubleBuffered: true });
+    const frame = clears=>{
+        gl.takeRing(new Uint8Array(Uint32Array.from([...clears ? record('glClear', 0x4000) : [],
+            ...record('glRectf', ...[-1, -1, 1, 1].map(value=>floats(value)[0]))]).buffer));
+        gl.swap();
+    };
+    frame(true);
+    frame(true);
+    assert.equal(gl.stats().secondPictureAt, 0);
+    frame(false);
+    frame(true);
+    assert.equal(gl.stats().secondPictureAt, 2);
+});
+
 test('a run that is whole leaves no place to go on from', ()=>{
     const { play, wasm } = sink({ mapping: null }, true);
     play(0, record('glClear', 0x4000), record('glClear', 0x4000));
