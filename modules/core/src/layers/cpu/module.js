@@ -2542,11 +2542,8 @@ export function createCpuModule(){
                     // left was whatever RAX held at the call.
                     if (context.layout?.bits === 64 && context.block instanceof Uint8Array)
                     {
-                        new DataView(context.block.buffer, context.block.byteOffset,
-                            context.block.byteLength).setUint32(context.layout.regs + 4,
-                            typeof returnValue === 'bigint'
-                                ? Number(BigInt.asUintN(32, returnValue >> 32n))
-                                : low < 0 ? 0xffffffff : 0, true);
+                        context.put(context.layout.regs + 4, typeof returnValue === 'bigint'
+                            ? Number(BigInt.asIntN(32, returnValue >> 32n)) : low < 0 ? -1 : 0);
                     }
                     if (registers !== null)
                     {
