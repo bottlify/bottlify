@@ -38,7 +38,7 @@ import { createComPublisher } from '../../bridge/com-seam.js';
  * What the descriptions of a kind of object say for every one of it, read once: what each is told
  * at the end, and the kind's `settles`, `state` and `maker`.
  *
- * @typedef {{ released: NonNullable<InterfaceDescriptor['released']>[],
+ * @typedef {{ released: ((target: any, pointers: Iterable<number>) => void)[],
  *     settles: InterfaceDescriptor['settles'], state: InterfaceDescriptor['state'],
  *     maker: InterfaceDescriptor['maker'] }} Kind
  */

@@ -24,6 +24,7 @@ import { SpanWords } from '../internal/span-words.js';
 import { createCommandReader, deviceLock, placeCommandRing } from './shadow.js';
 import { COMMAND, D3D10_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
+import { BOUND10, createBound10 } from './d3d10-bound.js';
 
 const PAGE = 4096;
 
@@ -105,6 +106,8 @@ const MAP_WRITE_NO_OVERWRITE = 5;
  *     attachBuffer: (buffer: any, mapped: boolean) => number,
  *     hostMap: (buffer: any, type: number) => number,
  *     hostUnmap: (buffer: any) => boolean, released: (buffer: any) => void,
+ *     bound: () => void, forget: (pointers: Iterable<number>) => void,
+ *     note: (name: string, args: readonly number[]) => void,
  *     close: () => void } | null}
  *     null where there is no memory for one
  */
@@ -131,14 +134,15 @@ export function createDeviceRing(deps){
         // signed result is another number for the same page.
         return span === 0 ? 0 : ((span + PAGE - 1) & ~(PAGE - 1)) >>> 0;
     };
-    const block = pages(SHADOW.SIZE);
+    const block = pages(BOUND10.END);
     const ring = block === 0 ? 0 : pages(ringBytes);
     if (block === 0 || ring === 0)
     {
         spans.forEach(span=>deps.free?.(span));
         return null;
     }
-    guest.fill(block, 0, SHADOW.SIZE);
+    guest.fill(block, 0, BOUND10.END);
+    const bound = createBound10(guest, block, objectAt);
     placeCommandRing(block, ring, guest, ringBytes);
     // The records where they lie: every call they hold is made before the
     // guest runs again and before the reader zeroes the ring, and what a call
@@ -165,10 +169,10 @@ export function createDeviceRing(deps){
                 }
                 if (end > 0)
                 {
-                    // cold: a copy's, some tens in a frame of thousands of records.
+                    // cold: a copy's or a query's, some tens in a frame of thousands of records.
                     made += device.commands(rest.subarray(0, end), objects);
                 }
-                const copied = copy(rest, end);
+                const copied = apart(rest, end);
                 if (copied === 0)
                 {
                     refuse('a record of no call the ring carries');
@@ -284,16 +288,18 @@ export function createDeviceRing(deps){
     };
     const copySlot = D3D10_COMMANDS.commandSlot('CopySubresourceRegion');
     const wholeSlot = D3D10_COMMANDS.commandSlot('CopyResource');
+    const beginSlot = D3D10_COMMANDS.commandSlot('Query.Begin');
+    const endSlot = D3D10_COMMANDS.commandSlot('Query.End');
     const near = new SpanWords();
     /**
-     * A copy, which is the device's own call, between two runs of the rest: what it may not do is
-     * for the device to say, and the twin has it as any call made on the host.
+     * A copy or a query's begin or end, each a call of its own between two runs of the rest: what
+     * it may not do is for its object to say, and the twin has it as any call made on the host.
      *
      * @param {import('../internal/guest-span.js').ByteSource} records
      * @param {number} from  the record's first byte in them
      * @returns {number} its bytes, 0 where it is none
      */
-    const copy = (records, from)=>{
+    const apart = (records, from)=>{
         const all = walkWords(records, near);
         const at = wordBase(records) + from / 4;
         const slot = commandWord(all, at);
@@ -302,6 +308,16 @@ export function createDeviceRing(deps){
         if (slot === wholeSlot)
         {
             device.CopyResource(objectAt(given(0)), objectAt(given(1)));
+            return bytes;
+        }
+        if (slot === beginSlot)
+        {
+            objectAt(given(0))?.Begin();
+            return bytes;
+        }
+        if (slot === endSlot)
+        {
+            objectAt(given(0))?.End();
             return bytes;
         }
         if (slot !== copySlot)
@@ -375,6 +391,8 @@ export function createDeviceRing(deps){
     // routine on another executor may be writing a record.
     const { hold, letGo, whenFree } = deviceLock(guest,
         ()=>(closed ? 0 : block + SHADOW.HELD), refuse, memory.pumpMemory, memory.outsideFrames);
+    /** The head after the last look at the ring: one further on, a routine bound since. */
+    let headSeen = 0;
     const syncNow = ()=>{
         if (closed)
         {
@@ -399,9 +417,11 @@ export function createDeviceRing(deps){
             }
             // A device let go of inside a take is over once that is.
             closed = over && outer;
+            headSeen = read(block + SHADOW.COMMAND_HEAD);
             letGo();
             counted.syncs++;
         }
+        outer && bound.payOwed();
         const spent = performance.now() - from;
         counted.syncMs += spent;
         if (closed)
@@ -413,6 +433,35 @@ export function createDeviceRing(deps){
     };
     return {
         address: ()=>block,
+        /** A call the host makes binds something, or may (`mayBind`). */
+        bound(){
+            closed || bound.outOfDate();
+        },
+        /** An object went with its interfaces. @param {Iterable<number>} pointers */
+        forget(pointers){
+            closed || bound.forget(pointers);
+        },
+        /**
+         * What a getter the host made handed out, for the guest's; nothing where a routine has
+         * written a record since the ring was played for it.
+         *
+         * @param {string} name @param {readonly number[]} args  as the program gave them
+         */
+        note(name, args){
+            if (closed)
+            {
+                return;
+            }
+            hold();
+            try
+            {
+                read(block + SHADOW.COMMAND_HEAD) === headSeen && bound.note(name, args);
+            }
+            finally
+            {
+                letGo();
+            }
+        },
         /**
          * The host's flag raised or lowered: raised, every routine leaves its
          * call to the host -- while a Direct3D 11 context draws as Direct3D
@@ -422,6 +471,7 @@ export function createDeviceRing(deps){
          */
         slow(raised){
             write(block + SHADOW.FLAGS, raised ? FLAG_SLOW_PATH : 0);
+            this.bound();
         },
         /**
          * A buffer's block, made before the buffer is published: for one

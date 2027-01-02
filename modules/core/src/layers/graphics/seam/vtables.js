@@ -43,7 +43,7 @@ const ANSWERED_ELSEWHERE = new Set(['Present', 'PresentEx', 'Present1']);
  * @param {Record<string, (builder: { trap: number }) => number>} [guests]
  *        Methods that run in the guest, by name; each answers the address of
  *        its code, built with the method's own trap to fall back to.
- * @param {(target: any, pointers: Iterable<number>) => void} [released]
+ * @param {import('./com.js').InterfaceDescriptor['released']} [released]
  *        Told when the program lets go of an object's last reference, before
  *        its pointers stop naming it.
  * @param {Record<string, (call: number[]) => number | undefined>} [inPlace]  What a

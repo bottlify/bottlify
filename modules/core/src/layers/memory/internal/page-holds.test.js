@@ -118,7 +118,7 @@ test('a store that waits on a held page is counted with how long it waited and b
         lost: detail=>void lost.push(detail) });
     assert.deepEqual(holds.figures(), { held: 0, ranges: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
         timedOut: 0, refused: 0, untested: 0, copied: 0, roomless: 0, faulted: 0, raced: 0,
-        rewritten: 0, rewrittenBytes: 0, holds: 0,
+        rewritten: 0, rewrittenBytes: 0, kept: 0, holds: 0, keeping: 0,
         refusedFor: '', waitedBy: '' });
     const { reader, lend } = lendsReader();
     const slow = lend(0x1000, 0x2000, 'texels');
@@ -557,4 +557,100 @@ test('a hold read and opened before the next is asked for has its record used ag
     });
     assert.equal(holds.figures().holds, 0);
     assert.ok(bytes < 24, `${bytes} bytes a hold`);
+});
+
+/** Holds that keep frames, and how often each is kept. */
+function keeping(){
+    /** @type {Map<number, number>} */
+    const frames = new Map();
+    const state = { pins: 0, refuse: false };
+    /** @param {number} address @param {number} length @param {number} by */
+    const count = (address, length, by)=>{
+        assert.equal(address % 0x10000 + length % 0x10000, 0, 'whole frames');
+        for (let at = address; at < address + length; at += 0x10000)
+        {
+            const now = (frames.get(at) ?? 0) + by;
+            assert.ok(now >= 0, 'let go of more than was kept');
+            now === 0 ? frames.delete(at) : frames.set(at, now);
+        }
+    };
+    const holds = createPageHolds({ lost: assert.fail,
+        close: ()=>assert.fail('a page closed'), open: ()=>assert.fail('a page opened'),
+        pin: (address, length)=>{
+            if (state.refuse)
+            {
+                return false;
+            }
+            state.pins++;
+            count(address, length, 1);
+            return true;
+        },
+        unpin: (address, length)=>count(address, length, -1) });
+    const made = lendsReader({ stash: true });
+    /** @param {number} address @param {number} length */
+    const keep = (address, length)=>holds.keep(address, length, made.reader,
+        (from, bytes, kind)=>made.lend(from, bytes, kind).id, 'promised');
+    return { holds, frames, state, keep, ...made };
+}
+
+test('frames are kept until what was lent there is read, and no page is closed', ()=>{
+    const { holds, frames, state, keep, lends } = keeping();
+    for (let at = 0; at < 8; at++)
+    {
+        assert.equal(keep(0x20000 + at * 64, 64), at);
+    }
+    assert.equal(state.pins, 1, 'storages one after another are kept once');
+    assert.equal(keep(0x2fff0, 32), 8);
+    assert.deepEqual([...frames], [[0x20000, 2], [0x30000, 1]], 'one across two frames');
+    lends.slice(0, 7).forEach(one=>{ one.read = true; });
+    holds.sweep();
+    assert.equal(frames.get(0x20000), 2, 'the last of them is still to be read');
+    lends[7].read = true;
+    holds.sweep();
+    assert.deepEqual([...frames], [[0x20000, 2], [0x30000, 1]], 'the next reaches into it');
+    assert.equal(holds.readsOut(), true, 'who waits for pages is told that some are read');
+    lends[8].read = true;
+    assert.equal(holds.readsOut(), false);
+    assert.equal(frames.size, 0);
+});
+
+test('a write over the last lend of frames leaves them to those before it', ()=>{
+    const { holds, frames, keep, lends } = keeping();
+    keep(0x20000, 64);
+    keep(0x20040, 64);
+    holds.writing(0x20040, 64);
+    lends[1].stashed = true;
+    holds.sweep();
+    assert.equal(frames.get(0x20000), 1, 'the first is read where it lies yet');
+    lends[0].read = true;
+    holds.sweep();
+    assert.equal(frames.size, 0);
+});
+
+test('a reader that closes lets go of every frame, and one not kept is not lent', ()=>{
+    const { holds, frames, state, keep, reader, close, lends } = keeping();
+    state.refuse = true;
+    assert.equal(keep(0x20000, 64), -1);
+    assert.equal(lends.length, 0);
+    state.refuse = false;
+    keep(0x20000, 64);
+    keep(0x50000, 64);
+    assert.equal(frames.size, 2);
+    close();
+    reader.look?.();
+    assert.equal(frames.size, 0);
+    assert.equal(holds.figures().keeping, 0);
+});
+
+test('frames kept and let go of make nothing', async t=>{
+    const holds = createPageHolds({ close: ()=>true, open: ()=>{}, lost: assert.fail });
+    let now = 0;
+    /** @type {import('./page-holds.js').PageReader} */
+    const reader = { reads: ()=>-1, kindOf: ()=>'promised', claim: ()=>true, closed: ()=>false,
+        readsInPlace: lend=>lend > now - 3 };
+    const lend = ()=>++now & 0xffff;
+    const bytes = await bytesPerCall(()=>void holds.keep((now & 7) * 0x10000, 64, reader, lend,
+        'promised'));
+    t.diagnostic(String(bytes));
+    assert.ok(bytes < 1, `${bytes} bytes a range`);
 });
