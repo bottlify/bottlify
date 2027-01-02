@@ -30,7 +30,7 @@ const WRONG_LAYOUT: u32 = u32::MAX;
 const NEED_BYTES: u32 = 0x4000_0000;
 
 // Word offsets in one placement. The header precedes the device rows and then the block rows.
-const LAYOUT: u32 = 0x4433_440c;
+const LAYOUT: u32 = 0x4433_440d;
 const DEVICES: u32 = 1;
 const BLOCKS: u32 = 2;
 const WORDS: u32 = 3;

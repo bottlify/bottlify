@@ -24,7 +24,8 @@ The explicit raw initializer is
 `open_guest(head, bytes, devices, blocks, pointerSize, hostLo, hostHi, guestLo,
 guestHi, sizeLo, sizeHi)`. Use a fresh placement for either initializer. Layout
 0x4433440b appends 25,227 words for receipt cursors, hold masks and protected
-generations after the Wave 9 share counters, and 0x4433440c a word in every row for where its count is. Payload storage is separate.
+generations after the Wave 9 share counters, 0x4433440c a word in every row for where its count is, and 0x4433440d the words of the
+tables that grow. Payload storage is separate.
 Obtain the size from `bytes` again. Reopen fresh placements with matching module bytes.
 
 All grants, stream tables, resource storage, `resourceInfo` bases and command
@@ -148,8 +149,9 @@ value, including these codes.
 
 ## Bindable object numbers
 
-The arena owns IDs and both counts. It has 4096 object rows shared by devices. Bits 0..11
-select the row. Bits 12..30 are its generation. Zero unbinds. An ID has one device and one
+The arena owns IDs and both counts. It has 4096 object rows at first, shared by devices
+([more](#the-tables-grow) as they fill). Bits 0..15
+select the row. Bits 16..30 are its generation. Zero unbinds. An ID has one device and one
 kind for its lifetime. A program reference crossing from zero to one takes a device reference.
 The reverse crossing returns it. Each live binding, recorded binding and saved block slot
 keeps a separate hold, invisible to AddRef. End transfers holds to the block. Replacement,
