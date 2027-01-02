@@ -159,15 +159,6 @@ const PROGRAMS = {
     'a volume of compressed blocks': world=>{
         world.texture(BC1_UNORM, SHADER_RESOURCE, { Depth: 4 });
     },
-    'a write into a buffer that begins inside a word': world=>world.device.UpdateSubresource(
-        world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, left: 2, right: 6, bottom: 1 },
-        new Uint8Array(4), 0, 0),
-    'a write into a buffer that ends inside a word': world=>world.device.UpdateSubresource(
-        world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, right: 3, bottom: 1 }, new Uint8Array(3), 0,
-        0),
-    'a copy between buffers that begins or ends inside a word': world=>
-        world.device.CopySubresourceRegion(world.buffer(64, VERTEX_BUFFER), 0, 2, 0, 0,
-            world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, bottom: 1 }),
     'constants copied from what only the GPU has': world=>world.device.CopyResource(
         world.buffer(64, CONSTANT_BUFFER), world.buffer(64, VERTEX_BUFFER)),
     'constants copied from what is on its way back from the GPU': world=>

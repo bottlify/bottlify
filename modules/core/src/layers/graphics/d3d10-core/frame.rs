@@ -361,9 +361,14 @@ impl Frame {
     }
     /// Bytes into a buffer, after what was drawn. Whole words of them, at a whole word.
     pub fn write_after(&mut self, to: Number, offset: u32, bytes: &[u8]) {
+        let staged = self.stage(bytes);
+        self.now.commands.copy_buffer(staged, (to, offset), bytes.len() as u32);
+    }
+    /// Bytes where what follows what was drawn may read them.
+    pub fn stage(&mut self, bytes: &[u8]) -> (Number, u32) {
         let (staging, at) = self.room_for(bytes.len() as u32);
         self.staging.put(at, bytes);
-        self.now.commands.copy_buffer((staging, at), (to, offset), bytes.len() as u32);
+        (staging, at)
     }
     /// Room in a buffer for bytes that follow what was drawn: which, and where. Each is written
     /// once, before the frame goes, and is another frame's as this one has gone.
@@ -394,11 +399,10 @@ impl Frame {
         self.now.fills.push(Fill { from, made, to, at, apart });
         (to, at)
     }
-    /// Bytes on their way back to the program into a buffer, once they are there.
-    pub fn fill_buffer(&mut self, from: Lines, to: Number, offset: u32) {
+    /// The same of bytes on their way back to the program, once they are there.
+    pub fn fill(&mut self, from: Lines) -> (Number, u32) {
         let bytes = (from.bytes() as u32).next_multiple_of(4);
-        let staging = self.room_to_fill(from, Made::AsTheyAre, bytes as usize);
-        self.now.commands.copy_buffer(staging, (to, offset), bytes);
+        self.room_to_fill(from, Made::AsTheyAre, bytes as usize)
     }
     /// The same of texels into a part of a texture, each row of `row` bytes there.
     pub fn fill_image(&mut self, from: Lines, made: Made, row: u32, to: &Place, size: Size) {

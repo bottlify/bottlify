@@ -25,7 +25,8 @@ const FIXED = ()=>glFramesProgram({ frames: 30, draws: 4 });
 const eleven = (bits, geometry = true)=>()=>
     d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry });
 /** Its draws are of patches, which the core has no part for. */
-const patches = ()=>d3d11FramesProgram({ frames: 10, draws: 4, patches: true });
+const patches = (another = false)=>d3d11FramesProgram({ frames: 10, draws: 4, patches: true,
+    another });
 /** A shader Rust leaves undrawn. */
 const READS_IMAGE = `#version 430 compatibility
 layout(rgba8) uniform readonly image1D kept;
@@ -155,7 +156,7 @@ test('what the core has not is counted in one run, drawn in JavaScript to its en
         const said = [];
         try
         {
-            const app = await createApp({ executable: patches(),
+            const app = await createApp({ executable: patches(true),
                 graphics: { rust: 'direct3d10-census' },
                 device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                     canvas: gpu.canvas, openWorker,

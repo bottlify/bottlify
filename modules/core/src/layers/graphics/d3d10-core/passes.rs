@@ -41,6 +41,8 @@ pub const SET: u32 = 6;
 pub const AUTO: u32 = 7;
 /// A compute shader, and then the formats it writes textures in.
 pub const COMPUTED: u32 = 8;
+/// Bytes that are no whole words, from one buffer into another.
+pub const BYTES: u32 = 9;
 
 /// A binding a pass is given: read, written, or its words.
 #[derive(Clone, Copy)]
