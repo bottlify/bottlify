@@ -451,6 +451,32 @@ float4 main(float4 p : TEXCOORD0) : SV_Target
     while (j < n * 2) { acc.y += 0.5; j += 3; }
     return acc;
 }`],
+    ['a loop of no test, left by what is not known, too large to unroll', 'ps_4_0', `
+float4 step4;
+float4 taken(float4 v, float4 p)
+{
+    ${Array.from({ length: 24 }, (_, i)=>`v = v.yzwx * 0.5 + p * ${i}.25;`).join('\n    ')}
+    if (v.a <= 0) return v;
+    v.a *= 0.5;
+    return v - step4;
+}
+float4 main(float4 p : TEXCOORD0) : SV_Target
+{
+    float4 acc = 0;
+    float gone = 0;
+    for (;;)
+    {
+        float4 s = taken(acc, p);
+        if (s.a > 0)
+        {
+            acc += s * 0.125;
+            if (acc.a > 40) break;
+        }
+        gone += 1 + abs(step4.x);
+        if (gone > 9) break;
+    }
+    return acc + gone;
+}`],
 ]);
 
 for (const [name, profile, source] of WRITTEN)

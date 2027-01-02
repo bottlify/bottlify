@@ -75,6 +75,9 @@ export class LowerError extends Error {
 const MAX_UNROLL = 1024;
 /** The most instructions a program may grow to before it is given up on. */
 const MAX_INSTRUCTIONS = 60000;
+/** Instructions past which a loop is run as one rather than unrolled any further: as many as a
+ * model 3 shader may have at the most. */
+const MAX_UNROLLED = 32768;
 
 /** Semantic names, to the usage a declaration gives them. @type {Record<string, number>} */
 const SEMANTICS = {
@@ -1628,6 +1631,10 @@ export function lower(module, entry, profile, options = {}){
                     {
                         failLoop(loop, 'unable to unroll loop, loop does not appear to terminate '
                             + `in a timely manner (${most} iterations)`);
+                    }
+                    if (go && profile.major >= 3 && b.instrs.length > MAX_UNROLLED)
+                    {
+                        failLoop(loop, 'unable to unroll loop, the shader grows too large');
                     }
                     if (go)
                     {
