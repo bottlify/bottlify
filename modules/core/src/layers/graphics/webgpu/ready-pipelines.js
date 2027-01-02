@@ -20,7 +20,7 @@ import { utf8 } from '../../../system/text.js';
 /**
  * Pipelines asked for, those handed over made, those of the last run not made yet, the ms in which
  * the rest were asked for, recipes kept, those the device refused, how often they could not be
- * kept, whether there is where to keep them, and the shader modules made and those given again.
+ * kept, whether there is where to keep them, and the shader modules built and those given again.
  *
  * @typedef {{ asked: number, ready: number, making: number, took: number, kept: number,
  *     refused: number, unkept: number, store: string, modules: number,
@@ -104,7 +104,8 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     const size = { recipes: 0, text: 0 };
     /** Those asked for since the last was kept. @type {string[]} */
     let fresh = [];
-    /** The names of the texts kept by this run, in the body of all or a part after it.
+    /** The recipes kept by this run and the names of their texts, in the body of all or a part
+     * after it: one of the last run's is in the body, and in a part too once this one asks for it.
      * @type {Set<string>} */
     const written = new Set();
     /** What its parts are told from another run's by, and how many it kept. */
@@ -118,8 +119,8 @@ export function readyPipelines(device, options = NOTHING_ASKED){
     /** @type {ReadyFigures} */
     const figures = { asked: 0, ready: 0, making: 0, took: 0, kept: 0, refused: 0, unkept: 0,
         store: 'open', modules: 0, shared: 0 };
-    const make = device.createRenderPipeline.bind(device);
-    const makeLater = device.createRenderPipelineAsync.bind(device);
+    const makeBuilt = device.createRenderPipeline.bind(device);
+    const makeBuiltLater = device.createRenderPipelineAsync.bind(device);
     const module = device.createShaderModule.bind(device);
     const group = device.createBindGroupLayout.bind(device);
     const layout = device.createPipelineLayout.bind(device);
@@ -129,6 +130,13 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         madeOf.set(made, of);
         return made;
     };
+    /** The texts of the last run's recipes: a module of one is most likely asked for so as to ask
+     * for a pipeline that is ready, and is built only where one is made of it after all.
+     * @type {Set<string>} */
+    const keptTexts = new Set();
+    /** What was handed out for a module not built, and how to build it.
+     * @type {WeakMap<object, () => any>} */
+    const unbuilt = new WeakMap();
     /** Each text's module for as long as it lives: one is a parsed tree in the GPU's process till
      * it is collected, and a renderer that makes one a pipeline made it again for each of a text's.
      * @type {Map<string, WeakRef<any>>} */
@@ -138,6 +146,29 @@ export function readyPipelines(device, options = NOTHING_ASKED){
         alive.get(text)?.deref() === undefined && alive.delete(text);
     });
     /** @param {any} asked */
+    const build = asked=>{
+        figures.modules++;
+        return module(asked);
+    };
+    /** In place of a module, built once it is needed. @param {any} asked */
+    const standIn = asked=>{
+        /** @type {any} */
+        let built = null;
+        const real = ()=>(built ??= build(asked));
+        const one = { label: asked.label ?? '',
+            getCompilationInfo: ()=>real().getCompilationInfo() };
+        unbuilt.set(one, real);
+        return one;
+    };
+    /** A stage as the device takes it, its module built. @param {any} stage */
+    const stageOf = stage=>{
+        const real = stage && unbuilt.get(stage.module);
+        return real ? { ...stage, module: real() } : stage;
+    };
+    /** @param {any} asked */
+    const drawing = asked=>({ ...asked, vertex: stageOf(asked.vertex),
+        fragment: stageOf(asked.fragment) });
+    /** @param {any} asked */
     const moduleFor = asked=>{
         const held = alive.get(asked.code)?.deref();
         if (held !== undefined)
@@ -145,14 +176,24 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             figures.shared++;
             return held;
         }
-        const made = noted(module(asked), asked.code);
+        const made = noted(keptTexts.has(asked.code) ? standIn(asked) : build(asked), asked.code);
         asked.source && sourceOf.set(made, { source: asked.source, by: asked.by ?? '' });
-        figures.modules++;
         alive.set(asked.code, new WeakRef(made));
         collected.register(made, asked.code);
         return made;
     };
+    const make = (/** @type {any} */ asked)=>makeBuilt(drawing(asked));
+    const makeLater = (/** @type {any} */ asked)=>makeBuiltLater(drawing(asked));
     device.createShaderModule = moduleFor;
+    for (const name of ['createComputePipeline', 'createComputePipelineAsync'])
+    {
+        const compute = device[name]?.bind(device);
+        if (compute)
+        {
+            device[name] = (/** @type {any} */ asked)=>
+                compute({ ...asked, compute: stageOf(asked.compute) });
+        }
+    }
     device.createBindGroupLayout = (/** @type {any} */ asked)=>
         noted(group(asked), JSON.stringify(asked.entries, plain));
     device.createPipelineLayout = (/** @type {any} */ asked)=>
@@ -219,6 +260,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                 const text = textOf(name);
                 if (text !== null)
                 {
+                    keptTexts.add(text);
                     return known(name, text, by);
                 }
             }
@@ -421,7 +463,8 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             {
                 size.text += written.has(name) ? 0 : texts.get(name)?.text?.length ?? 0;
             }
-            if (size.recipes === most.pipelines || size.text > most.text)
+            const again = written.has(one[0]);
+            if (!again && size.recipes === most.pipelines || size.text > most.text)
             {
                 break;
             }
@@ -435,7 +478,8 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                 }
             }
             pipelines.push(one);
-            size.recipes++;
+            written.add(one[0]);
+            size.recipes += again ? 0 : 1;
         }
         figures.kept = size.recipes;
         fresh = [];
@@ -511,6 +555,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
                 {
                     texts.has(name) || texts.set(name, { text, by, module: null });
                     nameOfText.has(text) || nameOfText.set(text, name);
+                    keptTexts.add(text);
                 }
                 for (const [key, idle] of last.pipelines)
                 {
@@ -585,6 +630,7 @@ export function readyPipelines(device, options = NOTHING_ASKED){
             nameOfText.clear();
             translators.clear();
             alive.clear();
+            keptTexts.clear();
         },
     };
 }

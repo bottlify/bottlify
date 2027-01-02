@@ -30,11 +30,11 @@ knows.
   runs; otherwise the recipe waits for its shader and has the text of this build.
 - **Recipes alone**: `app.debug.pipelines()` answers those of sources only, with no text, deflated:
   hashes, declarations, states and formats. 113 of them are 146 KB and 4 KB deflated (a made scene, not
-  a program's). `graphics.pipelines` takes them where the bottle has none of its own.
+  a program's). `graphics.pipelines` takes them, after the bottle's own.
 - **Where**: one body of the run's cache kept for the next run (`disk: 'kept'`), as the D3DX
   compiles are, under the bottle's name and the device's features. All of it is written in the first
-  pause and as the program's last device goes, and in the pauses between a part with what came since. WGSL texts are in it once each,
-  and a text is compared whole before a pipeline of it is handed over, its hash being a name.
+  pause and as the program's last device goes, and in the pauses between a part with what came
+  since. WGSL texts are in it once each, and a text is compared whole before a pipeline of it is handed over, its hash being a name.
 - **Limit**: 1,024 pipelines and 4 MB of text, this run's before others; one that two runs in a row
   did not ask for goes, as what is made of it is memory of the GPU's process.
 - **When**: from the device's opening by `createRenderPipelineAsync`, in the order the last run came to
@@ -45,6 +45,9 @@ knows.
 - **A shader is known as it is created**: the worker makes one of Direct3D 9 when it is first bound, in
   the frame that draws. Its bytecode is handed to the renderer at its creation (`knowShader`), which
   translates it then only where a recipe asks.
+- **Modules**: one of a text the last run kept is built only where a pipeline is made of it after
+  all: the renderer has to name a module to ask for a pipeline that is ready, and a battle's second
+  run built each of its 189 modules twice for that. A new text's is built as it is asked for.
 - **Cost a frame**: nothing. The wrapper is in the way of a pipeline's making alone.
 - **Failure**: one the device refuses is dropped from the file, inside an error scope: no loss said.
 
