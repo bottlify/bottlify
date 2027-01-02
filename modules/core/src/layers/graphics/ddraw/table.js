@@ -10,6 +10,7 @@
  * kept beside the row: a field is read there, a call is the crate's.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { write } from '../../../system/layout.js';
 import { bufferPort } from '../../../system/port.js';
 import { createDirectDrawState } from '../d3d-device-rust/direct-draw.js';
@@ -58,6 +59,28 @@ export const paletteSize = caps=>((caps & DDPCAPS_1BIT) !== 0 ? 2 : (caps & DDPC
     : (caps & DDPCAPS_4BIT) !== 0 ? 16 : 256);
 
 /**
+ * @typedef {{ left: number, top: number, right: number, bottom: number }} Rect
+ * @typedef {{ low: number, high: number }} ColorKey
+ */
+
+/**
+ * @typedef {Object} SurfaceRequest
+ * @property {number} flags       dwFlags, saying which of the rest was filled in.
+ * @property {number} caps
+ * @property {number} [caps2]
+ * @property {number} [width]
+ * @property {number} [height]
+ * @property {number} [backBufferCount]
+ * @property {number} [mipMapCount]      dwMipMapCount, when DDSD_MIPMAPCOUNT names it.
+ * @property {number} [zBufferBitDepth]  dwZBufferBitDepth, in the older layout.
+ * @property {import('./structs.js').PixelFormatFields} [pixelFormat]
+ * @property {ColorKey} [srcColorKey]   ddckCKSrcBlt, when DDSD_CKSRCBLT names it.
+ * @property {ColorKey} [destColorKey]  ddckCKDestBlt, when DDSD_CKDESTBLT names it.
+ * @property {number} [pitch]           lPitch, when DDSD_PITCH names it.
+ * @property {number} [surfacePointer]  lpSurface, when DDSD_LPSURFACE names it.
+ */
+
+/**
  * The table of a process's DirectDraw objects, on the thread its engine runs on: the crate's, with
  * its rows read in place, the room a call's arguments go through, and the object each number is
  * held as. All the process's roots share it: a blit may go from one's surface to another's.
@@ -71,8 +94,8 @@ export class DirectDrawTable {
      * @type {Map<number, { end: () => void, recoloured?: (palette: Palette) => void }>}
      */
     objects = new Map();
-    /** What to look at once a reference has gone. @type {Set<() => void>} */
-    roots = new Set();
+    /** What to look at once a reference has gone. @type {(() => void)[]} */
+    roots = [];
     /** @type {Uint32Array[]} */
     #pieces = [];
     #settling = false;
@@ -106,13 +129,16 @@ export class DirectDrawTable {
         this.from = (desk + DESK.FROM) | 0;
         this.fx = (desk + DESK.FX) | 0;
         this.out = (desk + DESK.OUT) | 0;
-        this.words = new Int32Array(run.memory.buffer, desk, DESK_BYTES / 4);
-        this.port = bufferPort(new Uint8Array(run.memory.buffer, desk, DESK_BYTES), pointerSize);
+        const buffer = bufferReaching(run.memory, desk + DESK_BYTES);
+        this.words = new Int32Array(buffer, desk, DESK_BYTES / 4);
+        this.port = bufferPort(new Uint8Array(buffer, desk, DESK_BYTES), pointerSize);
     }
 
     /** @param {number} word */
     #rowsAt(word){
-        return new Uint32Array(this.run.memory.buffer, word * 4, PIECE * ROW_WORDS);
+        const at = word * 4;
+        const bytes = PIECE * ROW_WORDS * 4;
+        return new Uint32Array(bufferReaching(this.run.memory, at + bytes), at, bytes / 4);
     }
 
     /** The rows an object's is among; `offsetOf` where it begins. @param {number} id */
@@ -175,7 +201,7 @@ export class DirectDrawTable {
     }
 
     /** @param {number} at  a place of the desk, in bytes
-     * @param {import('./surface.js').Rect} rect */
+     * @param {Rect} rect */
     putRect(at, rect){
         const { words } = this;
         words[at / 4] = rect.left;
@@ -187,7 +213,7 @@ export class DirectDrawTable {
     /**
      * Writes a request where the crate reads a descriptor, as the version's own structure.
      *
-     * @param {import('./surface.js').SurfaceRequest} request @param {number} version
+     * @param {SurfaceRequest} request @param {number} version
      */
     putDescriptor(request, version){
         const { port } = this;
@@ -239,9 +265,10 @@ export class DirectDrawTable {
                 this.objects.delete(id >>> 0);
                 gone?.end();
             }
-            for (const look of this.roots)
+            // From the last: one that has gone takes itself off.
+            for (let index = this.roots.length - 1; index >= 0; index--)
             {
-                look();
+                this.roots[index]?.();
             }
         }
         finally
@@ -257,7 +284,7 @@ export class DirectDrawTable {
 
     dispose(){
         this.objects.clear();
-        this.roots.clear();
+        this.roots.length = 0;
         Object.values(this.rooms).forEach(room=>room.release());
         this.state.dispose();
         this.run.give(this.room);
@@ -380,7 +407,7 @@ export class Clipper extends Held {
         return this.counted(REF.RELEASE, 0);
     }
 
-    /** @returns {import('./surface.js').Rect[]} */
+    /** @returns {Rect[]} */
     get clipList(){
         const { table } = this;
         const count = this.word(AT.RECTS);
@@ -414,7 +441,7 @@ export class Clipper extends Held {
         return this.word(AT.WINDOW);
     }
 
-    /** @param {number} op @param {readonly import('./surface.js').Rect[] | null} rects */
+    /** @param {number} op @param {readonly Rect[] | null} rects */
     #put(op, rects){
         const { table } = this;
         const count = rects?.length ?? 0;
@@ -430,13 +457,13 @@ export class Clipper extends Held {
      * A clipper bound to a window takes its list from it, and one set by hand is refused. Null
      * takes the list away (Wine's test_clipper_blt).
      *
-     * @param {readonly import('./surface.js').Rect[] | null} rects
+     * @param {readonly Rect[] | null} rects
      */
     setClipList(rects){
         return this.#put(CLIP.LIST, rects);
     }
 
-    /** What is seen of its window as a blit is made. @param {readonly import('./surface.js').Rect[]} rects  one or none */
+    /** What is seen of its window as a blit is made. @param {readonly Rect[]} rects  one or none */
     seen(rects){
         this.#put(CLIP.AREA, rects);
     }

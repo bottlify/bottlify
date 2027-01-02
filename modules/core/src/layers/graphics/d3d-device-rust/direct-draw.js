@@ -11,18 +11,19 @@ import { D3D_DEVICE_32, D3D_DEVICE_64 } from './device.bytes.js';
 /** @typedef {[head: number, id: number, op: number]} Call */
 /** @typedef {(...args: [...Call, a: number, b: number, c: number, d: number,
  *     ...Span]) => number} Method */
+/** @typedef {{ dd_left: (head: number, heard: number) => number,
+ *     dd_named: (head: number, id: number, field: number) => number,
+ *     dd_place: (head: number, id: number, what: number, lo: number, hi: number) => number
+ *     }} Apart */
 /** @typedef {{ dd_bytes: (rows: number) => number, dd_piece: () => number,
  *     dd_grow: (head: number, at: number) => number, dd_whole: (head: number) => number,
- *     dd_left: (head: number, heard: number) => number,
- *     dd_named: (head: number, id: number, field: number) => number,
- *     dd_place: (head: number, id: number, what: number, lo: number, hi: number) => number,
  *     dd_open: (head: number, bytes: number, rows: number, width: number,
  *     hl: number, hh: number, gl: number, gh: number, sl: number, sh: number) => number,
  *     dd_root: Method, dd_surface: Method,
  *     dd_ref: (...args: [...Call, via: number]) => number,
  *     dd_clip: (...args: [...Call, value: number, ...Span]) => number,
  *     dd_palette: (...args: [...Call, a: number, count: number, v: number, outer: number,
- *     ...Span, ...Span]) => number }} Objects */
+ *     ...Span, ...Span]) => number } & Apart} Objects */
 /** @typedef {{ dd_create: (...args: [head: number, root: number, version: number,
  *     outer: number, unsupportedFormat: number, ...Span, ...Span, ...Span]) => number,
  *     dd_desc: (...args: [...Call, version: number, flags: number, ...Span, ...Span,

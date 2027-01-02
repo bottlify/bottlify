@@ -354,7 +354,7 @@ function versionOf(id){
  * @property {number} height
  * @property {number} pitch
  * @property {number} bitCount
- * @property {ArrayLike<number> | null} palette  256 PALETTEENTRY dwords when the surface is indexed.
+ * @property {ArrayLike<number> | null} palette  256 PALETTEENTRY dwords where it is indexed.
  */
 
 /**

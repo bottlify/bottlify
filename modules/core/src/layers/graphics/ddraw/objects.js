@@ -343,11 +343,11 @@ export function createDirectDraw(options){
         {
             keepMode();
             destroyed = true;
-            table.roots.delete(look);
+            table.roots.splice(table.roots.indexOf(look), 1);
             tellGone?.();
         }
     };
-    table.roots.add(look);
+    table.roots.push(look);
     const keepMode = ()=>{
         const { width, height, bitCount } = mode();
         last ??= { width, height, bitCount };

@@ -40,27 +40,9 @@ const BI_BITFIELDS = 3;
 /** @typedef {import('./table.js').Palette} Palette */
 /** @typedef {import('./table.js').Clipper} Clipper */
 
-/**
- * @typedef {{ left: number, top: number, right: number, bottom: number }} Rect
- * @typedef {{ low: number, high: number }} ColorKey
- */
-
-/**
- * @typedef {Object} SurfaceRequest
- * @property {number} flags       dwFlags, saying which of the rest was filled in.
- * @property {number} caps
- * @property {number} [caps2]
- * @property {number} [width]
- * @property {number} [height]
- * @property {number} [backBufferCount]
- * @property {number} [mipMapCount]      dwMipMapCount, when DDSD_MIPMAPCOUNT names it.
- * @property {number} [zBufferBitDepth]  dwZBufferBitDepth, in the older layout.
- * @property {import('./structs.js').PixelFormatFields} [pixelFormat]
- * @property {ColorKey} [srcColorKey]   ddckCKSrcBlt, when DDSD_CKSRCBLT names it.
- * @property {ColorKey} [destColorKey]  ddckCKDestBlt, when DDSD_CKDESTBLT names it.
- * @property {number} [pitch]           lPitch, when DDSD_PITCH names it.
- * @property {number} [surfacePointer]  lpSurface, when DDSD_LPSURFACE names it.
- */
+/** @typedef {import('./table.js').Rect} Rect */
+/** @typedef {import('./table.js').ColorKey} ColorKey */
+/** @typedef {import('./table.js').SurfaceRequest} SurfaceRequest */
 
 /**
  * What a blit is asked: a RECT or a key null where the program gave none.
@@ -132,10 +114,10 @@ const BI_BITFIELDS = 3;
  *
  * @typedef {Object} Owner
  * @property {any} directDraw
- * @property {import('./objects.js').DirectDrawOptions['surfaceCountOf']} countOf
- * @property {import('./objects.js').DirectDrawOptions['surfaceRefusal']} refusal
- * @property {import('./objects.js').DirectDrawOptions['surfaceSupports']} supports
- * @property {import('./objects.js').DirectDrawOptions['gamma']} gamma
+ * @property {((key: string, own: string) => string) | undefined} countOf
+ * @property {((key: string, own: string) => number | undefined) | undefined} refusal
+ * @property {((key: string, own: string) => boolean) | undefined} supports
+ * @property {import('../webgpu/internal/presenter.js').DisplayGamma | undefined} gamma
  * @property {(surface: Surface) => void} ended
  * @property {(surface: Surface) => void} written
  * @property {(surface: Surface) => Promise<void> | null} current
@@ -150,8 +132,9 @@ const BI_BITFIELDS = 3;
 
 /** Some rows of a surface, by bytes from its first. @typedef {{ first: number, size: number }} Rows */
 
-/** @type {Readonly<Rows>} */
-const NO_ROWS = Object.freeze({ first: 0, size: 0 });
+/** What a blit writes and what it reads, one blit at a time: of itself it reads what it writes. */
+const written = { first: 0, size: 0 };
+const read = { first: 0, size: 0 };
 
 /**
  * A surface. What it answers of itself is its row's; who it belongs to and who is told of what
@@ -547,6 +530,12 @@ export class Surface extends Held {
         return hr;
     }
 
+    /** What the crate gave of a palette for a DC, at the desk. @returns {number[] | null} */
+    #palettePixels(){
+        const words = new Uint32Array(this.table.words.buffer, this.table.words.byteOffset, 257);
+        return words[0] === 0 ? null : Array.from(words.subarray(1, 1 + words[0]));
+    }
+
     /** @returns {{ hr: number, dc: number | null }} */
     getDC(){
         this.owner.notice();
@@ -556,23 +545,25 @@ export class Surface extends Held {
         {
             return { hr, dc: null };
         }
-        const colours = table.words[DESK.MAIN / 4];
-        const two = this.bytesPerPixel === 2;
         const format = this.pixelFormat;
         // The palette as it is now: one changed or set again while the DC is held does not reach
         // it (Wine's test_palette_gdi).
-        const dc = this.owner.createDc({
+        /** @type {DcAttributes} */
+        const attributes = {
             width: this.width, height: this.height, pitch: this.pitch,
             bitCount: this.bytesPerPixel * 8, bits: this.buffer,
-            palette: colours === 0 ? null : Array.from({ length: colours },
-                (_, index)=>table.words[DESK.MAIN / 4 + 1 + index] >>> 0),
+            palette: this.#palettePixels(),
             format: format.greenMask === 0x07e0 ? '565' : '555',
             // The section a surface's DC reports: no image size, and a 16-bit one laid out by its
             // masks (test_getdc).
             sizeImage: 0,
-            ...(two ? { compression: BI_BITFIELDS,
-                bitfields: [format.redMask, format.greenMask, format.blueMask] } : {}),
-        });
+        };
+        if (this.bytesPerPixel === 2)
+        {
+            attributes.compression = BI_BITFIELDS;
+            attributes.bitfields = [format.redMask, format.greenMask, format.blueMask];
+        }
+        const dc = this.owner.createDc(attributes);
         // No DC is a failure, and leaves the surface free.
         if (!dc)
         {
@@ -764,16 +755,17 @@ export class Surface extends Held {
         const top = request.fast ? request.y ?? 0 : destRect?.top ?? 0;
         const bottom = destRect ? destRect.bottom : top + (srcRect ? srcRect.bottom - srcRect.top
             : from?.height ?? 0);
-        const rows = this.#rows(top, bottom, from === this || (!request.fast && !destRect));
-        const read = from && from !== this
-            ? from.#rows(srcRect?.top ?? 0, srcRect?.bottom ?? 0, !srcRect) : NO_ROWS;
-        let hr = this.#transfer(memory, rows, from, read, request, 0, 0);
+        this.#rows(written, top, bottom, from === this || (!request.fast && !destRect));
+        if (from && from !== this)
+        {
+            from.#rows(read, srcRect?.top ?? 0, srcRect?.bottom ?? 0, !srcRect);
+        }
+        let hr = this.#transfer(memory, from, request, 0, 0);
         if (hr >= NEED_ROWS && hr < 0x80000000)
         {
             // Room to work in, which may move what the program's memory lies in: placed anew.
             const at = table.rooms.work.bytes(hr - NEED_ROWS).byteOffset;
-            hr = this.#transfer(memory, rows, from, read, request, at | 0,
-                Math.floor(at / HIGH) | 0);
+            hr = this.#transfer(memory, from, request, at | 0, Math.floor(at / HIGH) | 0);
         }
         if (hr === DD_OK)
         {
@@ -787,35 +779,36 @@ export class Surface extends Held {
      * The bytes of its rows from `top` to `bottom`, or of `all`: of a surface of blocks, whose rows
      * are of fours, always all.
      *
-     * @param {number} top @param {number} bottom @param {boolean} all
+     * @param {Rows} into @param {number} top @param {number} bottom @param {boolean} all
      */
-    #rows(top, bottom, all){
+    #rows(into, top, bottom, all){
         const length = this.word(AT.LENGTH);
         const { pitch } = this;
         if (all || this.bytesPerPixel === 0)
         {
-            return { first: 0, size: length };
+            into.first = 0;
+            into.size = length;
+            return;
         }
-        const first = Math.min(Math.max(top, 0) * pitch, length);
+        into.first = Math.min(Math.max(top, 0) * pitch, length);
         // The last of them whole, where the program's pitch is less than a row.
         const past = bottom <= 0 ? 0
             : (bottom - 1) * pitch + Math.max(pitch, this.width * this.bytesPerPixel);
-        return { first, size: Math.max(0, Math.min(past, length) - first) };
+        into.size = Math.max(0, Math.min(past, length) - into.first);
     }
 
     /**
-     * The crate's blit, each surface where its rows lie: in the program's memory, or where that is
-     * apart or away in a copy of them, the destination's taken back.
+     * The crate's blit, each surface where its rows lie (`written`, `read`): in the program's
+     * memory, or where that is apart or away in a copy of them, the destination's taken back.
      *
-     * @param {BlitMemory} memory @param {Rows} rows  written
-     * @param {Surface | null} from @param {Rows} read @param {BlitRequest} request
+     * @param {BlitMemory} memory @param {Surface | null} from @param {BlitRequest} request
      * @param {number} low @param {number} high  where it may work, 0 for nowhere
      */
-    #transfer(memory, rows, from, read, request, low, high){
+    #transfer(memory, from, request, low, high){
         const { table } = this;
-        let inPlace = from === null || read === NO_ROWS || from.#read(memory, read);
-        const loan = rows.size > 0
-            ? memory.lend?.(this.buffer + rows.first, rows.size) ?? null : null;
+        const { first, size } = written;
+        let inPlace = from === null || from === this || from.#read(memory);
+        const loan = size > 0 ? memory.lend?.(this.buffer + first, size) ?? null : null;
         let hr = DDERR_INVALIDPARAMS;
         try
         {
@@ -823,20 +816,20 @@ export class Surface extends Held {
             let copy = null;
             if (loan)
             {
-                this.#lies(loan.bytes.byteOffset - rows.first);
+                this.#lies(loan.bytes.byteOffset - first);
             }
             else
             {
                 copy = table.rooms.dest.bytes(this.word(AT.LENGTH));
-                memory.snapshot(this.buffer + rows.first, rows.size, copy, rows.first);
+                memory.snapshot(this.buffer + first, size, copy, first);
                 this.#lies(copy.byteOffset);
                 // That may have moved what the source lay in.
-                inPlace &&= from === null || read === NO_ROWS || from.#read(memory, read);
+                inPlace &&= from === null || from === this || from.#read(memory);
             }
             hr = this.#blt(from, request, low, high);
-            if (copy && hr === DD_OK && rows.size > 0)
+            if (copy && hr === DD_OK && size > 0)
             {
-                memory.setBytes(this.buffer + rows.first, copy, rows.first, rows.size);
+                memory.setBytes(this.buffer + first, copy, first, size);
             }
         }
         finally
@@ -867,9 +860,10 @@ export class Surface extends Held {
     /**
      * Places it for a blit from it: whether its rows are read where they lie.
      *
-     * @param {BlitMemory} memory @param {Rows} rows
+     * @param {BlitMemory} memory
      */
-    #read(memory, { first, size }){
+    #read(memory){
+        const { first, size } = read;
         const at = memory.liesAt?.(this.buffer + first, size) ?? -1;
         if (at >= 0)
         {
