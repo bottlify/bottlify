@@ -6214,8 +6214,8 @@ test('framebuffer ring validates an EXT name, keeps read separate and releases s
         return new Float64Array(memory.buffer, state+6104*4, 1)[0];
     };
     assert.equal(get(0xc02), GL.BACK);
-    // The context's, and the state of the heap the contexts share.
-    assert.equal(blocks.size, 2);
+    // The context's, its runs' marks, and the state of the heap the contexts share.
+    assert.equal(blocks.size, 3);
     const id = 0x80000000;
     gl.glBindFramebufferEXT(0x8ca8, id);
     assert.equal(blocks.size, 3);

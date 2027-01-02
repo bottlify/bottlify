@@ -48,6 +48,19 @@ const TOP_PHASES = 16;
 const REJECTED = 0;
 const UNBALANCED = 1;
 
+/** What is said of a slow frame's waits, by the longest, and the least of them worth it. */
+const WAITS_TOLD = 6;
+const WAIT_TOLD_MS = 5;
+/** The notes that are times waited (`frame-waits.js`, the bridge's, the run loop's `idle-`).
+ * @param {Record<string, number>} notes */
+const waitsOf = notes=>{
+    // cold: a report's.
+    const waits = Object.entries(notes).filter(([name, ms])=>ms >= WAIT_TOLD_MS
+        && /^idle-| waited: |^executors /.test(name)).sort((one, two)=>two[1] - one[1]);
+    return waits.length === 0 ? '' : ` [${waits.slice(0, WAITS_TOLD) // cold: so
+        .map(([name, ms])=>`${name} ${ms.toFixed(0)}ms`).join('; ')}]`; // cold: so
+};
+
 /** What `profile` answers with no profiler to ask: a closed machine, or a production bundle. */
 const noProfile = ()=>({
     // Said, not left to the zeros below: a meter reading them took a build
@@ -405,6 +418,9 @@ export function createLogModule(){
                         profiler?.note(name, amount);
                     }
                 },
+                /** How long the frame under way is open, ms: what made a long one is worth a note. */
+                openFor: ()=>(import.meta.BOTTLIFY_DIAGNOSTICS !== false && live()
+                    ? profiler?.openFor() ?? 0 : 0),
                 beginFrame: ()=>{
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && live())
                     {
@@ -483,11 +499,12 @@ export function createLogModule(){
                     // has moved past it.
                     slowFrames: profile.slowestFrames.map((/** @type {any} */ frame)=>
                         `#${frame.index} ${frame.ms.toFixed(0)}ms`
+                        + ` at=${(frame.startedAt / 1000).toFixed(1)}s`
                         + ` host=${frame.byKind.host.toFixed(0)}`
                         + ` guest=${frame.byKind.guest.toFixed(0)}`
                         + ` longest=${frame.longest.name}:${frame.longest.ms.toFixed(0)}`
                         + ` slice=${frame.longestGuest.ms.toFixed(0)}ms`
-                        + `/${frame.longestGuest.instructions}`),
+                        + `/${frame.longestGuest.instructions}${waitsOf(frame.notes)}`),
                     topPhases: profile.phases.slice(0, TOP_PHASES).map((/** @type {any} */ row)=>
                         `${row.name} ${row.kind} x${row.count} self=${row.selfMs.toFixed(3)}`
                         + ` worst=${row.worstMs.toFixed(3)}`),

@@ -608,6 +608,7 @@ unsafe fn pipeline(s: &mut State) -> Option<usize> {
     if s[PROGRAM_F] != 0 || s[buffer::PLAN] == 0 {
         return pipeline_for_draw(s);
     }
+    raster::unsampled(s);
     // An incomplete unit is disabled for this fixed-function draw only.
     let mut skipped = 0u32;
     for unit in 0..8 {

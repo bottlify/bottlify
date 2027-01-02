@@ -94,19 +94,17 @@ export const keptLooks = ()=>looks;
  *     drawnLast: RangeSum, older: RangeSum }} KeptFigures
  */
 
+/** @typedef {{ kept: number, handed: number, written: number }} NamedDraws */
 /**
- * @typedef {{ (kind: string, address: number, length: number, ring?: RingIndices | null):
- *     KeptRange,
+ * @typedef {{ (kind: string, address: number, length: number,
+ *     ring?: RingIndices | null): KeptRange,
  *     stillAt: (kind: string, address: number, length: number, since: number)
- *         => 'kept' | 'handed' | 'written' | null,
- *     asks: (since: number,
- *         named: { kept: number, handed: number, written: number }) => void,
+ *         => keyof NamedDraws | null,
+ *     asks: (since: number, named: NamedDraws) => void,
  *     still: (kind: string, address: number, length: number) => number,
- *     frame: () => void, doubt: () => void,
- *     figures: () => KeptFigures }} Keep
- *     a range a draw reads as `kind`, its `bytes` where the drawing side is to take them
- *     (always, on the recording), null where it binds its copy; a ring's draw gives `ring`, and
- *     is answered its copy. `frame`: a swap; `doubt`: the other side lacks a range, so all go anew
+ *     frame: () => void, doubt: () => void, figures: () => KeptFigures }} Keep
+ *     `bytes` of a range where the side that draws is to take them, null where it binds its copy;
+ *     `ring`, a ring's draw's; `doubt`: the other side lacks one, so all go anew
  */
 
 /**

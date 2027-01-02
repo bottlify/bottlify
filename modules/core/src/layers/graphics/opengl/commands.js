@@ -797,17 +797,19 @@ function indexElements(){
 }
 indexElements();
 
-/** What a run may write into of what is bound, a bit a kind, and the bits of each call by slot. */
+/** What a run may write into of what is bound, a bit a kind. */
 const WRITES = Object.freeze({ buffer: 1, texture: 2 });
-const WRITING = Uint8Array.from({ length: NAMES.length + 3 });
-function markWriting(){
-    for (const [name, { writes }] of Object.entries(TABLE))
+/** What the core is told of each call to play a run by (`play_ring`, ring_words.rs), by its slot: a
+ * bit a kind it writes into, and where the count of a draw by indices is among its arguments. */
+export const RING_WALK = Uint8Array.from({ length: NAMES.length + 3 });
+function markWalk(){
+    for (const [name, { writes, elements }] of Object.entries(TABLE))
     {
-        WRITING[GL_COMMANDS.commandSlot(name)] = writes === undefined ? 0
-            : WRITES[/** @type {keyof typeof WRITES} */ (writes)];
+        RING_WALK[GL_COMMANDS.commandSlot(name)] = (writes === undefined ? 0
+            : WRITES[/** @type {keyof typeof WRITES} */ (writes)]) | (elements?.count ?? 0) << 2;
     }
 }
-markWriting();
+markWalk();
 
 /**
  * What the engine's own context leaves to the one that draws of a run its routines had no
@@ -821,19 +823,22 @@ export const PASSED = {
         kind=>(bits & WRITES[/** @type {keyof typeof WRITES} */ (kind)]) !== 0)),
 };
 
-/** What the core is told of each call to play a run by (`play_ring`, ring_words.rs), by its slot: a
- * bit a kind it writes into, and where the count of a draw by indices is among its arguments. */
-export const RING_WALK = Uint8Array.from(WRITING, (writes, slot)=>writes
-    | (ELEMENTS[slot]?.elements?.count ?? 0) << 2);
-
 /**
- * The same with what a run leaves to its twin, two bits under it: a table for each mix of kinds a
- * run has written into, where that matters.
+ * `RING_WALK` over two bits of what a run leaves to its twin, a table for each mix of kinds a run
+ * has written into, where that matters.
  *
  * @param {Uint8Array | Uint8Array[] | null} passed  one of `PASSED`, null where nothing is left
  */
-export const ringTable = passed=>Uint8Array.from((Array.isArray(passed) ? passed : [passed])
-    .flatMap(left=>Array.from(RING_WALK, (walk, slot)=>walk << 2 | (left?.[slot] ?? 0))));
+export function ringTable(passed){
+    const all = Array.isArray(passed) ? passed : [passed];
+    const slots = RING_WALK.length;
+    const table = new Uint8Array(all.length * slots);
+    for (let at = 0; at < table.length; at++)
+    {
+        table[at] = RING_WALK[at % slots] << 2 | (all[Math.floor(at / slots)]?.[at % slots] ?? 0);
+    }
+    return table;
+}
 
 /**
  * The words of the shortest record whose indices are kept and named by address: of bytes, so
@@ -851,10 +856,8 @@ const MARKED_DRAW = lastingSpanWords();
 const RUN = { marks: [new RunMarks()], playing: 0 };
 
 /**
- * Plays a run of a context's ring as one `commands` call, which a remote context sends whole. Its
- * long lists of indices still at the program's address are marked as it is played here
- * (`RunMarks`), and whoever plays it after this is told.
- *
+ * Plays a run of a context's ring as one `commands` call, which a remote context sends whole, its
+ * long lists of indices marked as it is played here (`RunMarks`).
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records  whole
  * @param {number} since  `keptLooks` before the ring was last read: every record is newer
  * @param {{ kept: number, handed: number, written: number }} named  draws counted by mark
@@ -881,12 +884,9 @@ export function playRing(context, records, since, named, passed = null){
 }
 
 /**
- * Makes a ring's run, the same on either side: a marked draw takes its list into the ranges both
- * keep, at its turn.
- *
+ * Makes a ring's run: a marked draw takes its list into the ranges both sides keep, at its turn.
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records
- * @param {RunMarks | null} marks  each `RING_KEPT` or `RING_HANDED`
- * @param {(name: string, hr: number) => void} refused
+ * @param {RunMarks | null} marks @param {(name: string, hr: number) => void} refused
  * @param {Uint8Array | null} [passed]  by slot, the calls this side leaves to its twin
  * @param {number} [from] @param {number} [to]  where in the records the run lies, in bytes
  * @returns {number} how many calls were made

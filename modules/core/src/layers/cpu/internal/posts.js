@@ -31,11 +31,12 @@ const WHAT = Object.freeze({ semaphore: [Posted.SEMAPHORE, 3], event: [Posted.EV
     sleep: [Posted.SLEEP, 1], sleepEx: [Posted.SLEEP, 2] });
 /** What a report calls each, by its number here. */
 const NAMES = Object.freeze(['', 'semaphore', 'event', 'mutex', 'wait', 'waitSet', 'sleep']);
-/** Why a wait was the process's to answer after all, by its number (`sleeps.rs`); the last three
- * are of one that slept: wanted back, for as long as it may at once, or for a call queued to it. */
-const WHY = Object.freeze(['', 'not here', 'asks only', 'mutex', 'no word',
-    'no place yet', 'too many', 'there already', 'posted', 'wanted back', 'long', 'call queued']);
-export const [WANTED_BACK, LONG, CALL_QUEUED] = [9, 10, 11];
+/** Why a wait was the process's to answer after all, by its number (`sleeps.rs`); the last four
+ * are of one that slept: its thread wanted back, as long as it may at once, for a call queued to
+ * it, and its executor wanted by a ready thread that has none. */
+const WHY = Object.freeze(['', 'not here', 'asks only', 'mutex', 'no word', 'no place yet',
+    'too many', 'there already', 'posted', 'wanted back', 'long', 'call queued', 'others wait']);
+export const [WANTED_BACK, LONG, CALL_QUEUED, OTHERS_WAIT] = [9, 10, 11, 12];
 
 const ENTRIES = 256;
 /** The next place to take and to read, its lowest bit of the first the ring being shut; where

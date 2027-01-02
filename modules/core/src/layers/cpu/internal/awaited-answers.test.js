@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { Asked, LONG_ANSWER_US, AWAITED_WORDS, awaitedAnswers } from './awaited-answers.js';
+import { ASLEEP, Asked, LONG_ANSWER_US, AWAITED_WORDS, awaitedAnswers } from './awaited-answers.js';
 
 const placed = ()=>({ memory: new SharedArrayBuffer((AWAITED_WORDS + 1) * 4), at: 0,
     count: AWAITED_WORDS });
@@ -59,6 +59,28 @@ test('a wait of eight milliseconds or more is kept by itself, with when it began
         assert.equal(table.latest().length, 256);
         assert.equal(Math.min(...table.latest().map(({ asked })=>asked)), 44);
     });
+
+test('what was waited since the last asking is told once, one asleep as no call of eight', ()=>{
+    const table = awaitedAnswers(placed());
+    /** @returns {[number, number, boolean][]} */
+    const since = ()=>{
+        /** @type {[number, number, boolean][]} */
+        const said = [];
+        table.since((...one)=>said.push(one));
+        return said.sort((one, other)=>one[1] - other[1]);
+    };
+    table.note(4, 3000);
+    table.note(4, 2000);
+    table.note(Asked.HELD, 1000);
+    table.note(ASLEEP + 4, 20_000);
+    assert.deepEqual(since(), [[Asked.HELD, 1, false], [4, 5, false], [4, 20, true]]);
+    assert.deepEqual(since(), []);
+    assert.deepEqual(table.latest(), [], 'asleep it held up nobody');
+    table.note(4, 1500);
+    table.since(null);
+    table.note(4, 2500);
+    assert.deepEqual(since(), [[4, 2.5, false]], 'what was passed over is not told later');
+});
 
 test('two threads that note at once lose nothing', { timeout: 60_000 }, async()=>{
     const place = placed();
