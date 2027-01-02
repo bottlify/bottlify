@@ -5,8 +5,8 @@
  */
 
 /**
- * The native calls over kernel32's events, mutants, semaphores and timers,
- * which ntdll publishes.
+ * The native calls over kernel32's events, mutants, semaphores and timers, and
+ * the create of a debug object, which ntdll publishes.
  *
  * One object, two front doors: an event NtCreateEvent makes is the object
  * CreateEvent makes, found by the same name and waited on by the same wait.
@@ -18,8 +18,9 @@
  * left alone, as the kernel leaves it.
  */
 
-import { OBJ_INHERIT, OBJ_OPENIF, nameToWalk, readObjectAttributes } from './object-attributes.js';
-import { TAKEN } from './named-objects.js';
+import { OBJ_INHERIT, nameToWalk, readObjectAttributes } from './object-attributes.js';
+import { TAKEN, nameToMake } from './named-objects.js';
+import { DEBUG_KILL_ON_CLOSE } from './debug-events.js';
 import { KEYEDEVENT_WAIT, KEYEDEVENT_WAKE, MODIFY_STATE, QUERY_STATE, allows,
     grantedAccess } from './access.js';
 import { dueInMs, FILETIME_EPOCH_MS } from './due-time.js';
@@ -49,7 +50,7 @@ const TIMER_BASIC_SIZE = 12;
  * @property {import('../common/guest.js').Guest} guest
  * @property {any} kernel
  * @property {{ mutex: Function, event: Function, semaphore: Function, timer: Function,
- *     keyedEvent: Function }} creates
+ *     keyedEvent: Function, debugObject: Function }} creates
  *     kernel32's creates over a name already read (`threading.js`), or null where refused
  * @property {(name: string | null, kind: string, probe?: boolean) => any} existing
  * @property {(given: import('./object-attributes.js').ObjectAttributes, kind: string)
@@ -125,28 +126,16 @@ export function createSyncNatives(host){
         // makes nothing.
         guest.setPtr(out, 0);
         const given = readObjectAttributes(guest, attributes);
-        const walked = nameToWalk(given, false);
-        if ('status' in walked)
+        const named = nameToMake(host, given, kind);
+        if ('status' in named)
         {
-            return walked.status;
-        }
-        let name = null;
-        if (given !== null && walked.name !== null)
-        {
-            const key = host.keyOf(given, kind);
-            if (typeof key === 'number')
-            {
-                return key;
-            }
-            name = key;
+            return named.status;
         }
         const flags = given?.attributes ?? 0;
-        const alone = (flags & OBJ_OPENIF) === 0;
-        // Looked at first, so that a collision takes no reference; `make`
-        // answers for a name another process makes after the look.
-        const found = alone ? host.existing(name, kind, true) : null;
-        const made = found === TAKEN ? TAKEN : found ? { handle: 0, reused: true }
-            : make({ name, sd: given?.security ?? 0, inherit: (flags & OBJ_INHERIT) !== 0, alone });
+        const alone = !named.openIf;
+        // `make` answers for a name another process makes after the look.
+        const made = make({ name: named.name, sd: given?.security ?? 0,
+            inherit: (flags & OBJ_INHERIT) !== 0, alone });
         if (made === TAKEN)
         {
             return STATUS.OBJECT_TYPE_MISMATCH;
@@ -562,6 +551,17 @@ export function createSyncNatives(host){
                     return new Uint8Array(record.buffer);
                 });
             },
+        },
+
+        /** What is done with one is `debug-events.js`'s. DEBUG_KILL_ON_CLOSE is its one flag. */
+        NtCreateDebugObject: {
+            sig: 'NTSTATUS NtCreateDebugObject(PHANDLE DebugObjectHandle, '
+                + 'ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Flags)',
+            /** @param {number[]} args */
+            handler: ([out, , attributes, flags])=>((flags & ~DEBUG_KILL_ON_CLOSE) !== 0
+                ? STATUS.INVALID_PARAMETER
+                : create('debug-object', out, attributes, named=>host.creates.debugObject(named,
+                    (flags & DEBUG_KILL_ON_CLOSE) !== 0))),
         },
 
         NtCreateMutant: {

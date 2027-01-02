@@ -33,7 +33,7 @@ import { STATUS, toDosError } from '../ntdll/status.js';
 import { overlappedLayout, overlappedPosition, overlappedResult } from '../common/overlapped.js';
 import { dueInMs } from './due-time.js';
 import { nameToWalk, readObjectAttributes } from './object-attributes.js';
-import { TAKEN } from './named-objects.js';
+import { TAKEN, nameToMake } from './named-objects.js';
 import { createCodeOverHandles } from './handle-table.js';
 import { COMPILED } from './port-guest.calls.js';
 import { ONE_PACKET, PORT_TAG } from './port-guest.js';
@@ -725,27 +725,6 @@ export function createIoCompletionPorts(host){
     };
 
     /**
-     * The Win32 name an OBJECT_ATTRIBUTES gives a port, null for none, or the
-     * status a path outside the Win32 directory answers.
-     *
-     * @param {number} attributes @param {boolean} [opening]
-     * @returns {string | null | number}
-     */
-    const portName = (attributes, opening = false)=>{
-        const given = readObjectAttributes(guest, attributes);
-        const walked = nameToWalk(given, opening);
-        if ('status' in walked)
-        {
-            return walked.status;
-        }
-        if (given === null || walked.name === null)
-        {
-            return null;
-        }
-        return host.namedObjects?.keyOf(given, 'iocp') ?? STATUS.OBJECT_PATH_NOT_FOUND;
-    };
-
-    /**
      * The native calls over the same ports, which ntdll publishes: a packet
      * one front door queues the other dequeues. A native packet's status is
      * the caller's own; a Win32 completion's is its operation's.
@@ -764,22 +743,26 @@ export function createIoCompletionPorts(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const named = portName(attributes);
-                if (typeof named === 'number')
+                const named = nameToMake(host.namedObjects,
+                    readObjectAttributes(guest, attributes), 'iocp');
+                if ('status' in named)
                 {
-                    return named;
+                    return named.status;
                 }
-                const found = named === null ? null : host.namedObjects?.existing(named, 'iocp');
+                const found = named.openIf ? host.namedObjects?.existing(named.name, 'iocp')
+                    : null;
                 if (found === TAKEN)
                 {
                     return STATUS.OBJECT_TYPE_MISMATCH;
                 }
                 if (found)
                 {
-                    return STATUS.OBJECT_NAME_COLLISION;
+                    host.namedObjects?.reference(found);
+                    guest.setPtr(wholeAddress(out), kernel.handles.open('iocp', found));
+                    return STATUS.OBJECT_NAME_EXISTS;
                 }
                 const port = makePort();
-                host.namedObjects?.remember(named, 'iocp', port, false, ()=>{});
+                host.namedObjects?.remember(named.name, 'iocp', port, false, ()=>{});
                 guest.setPtr(wholeAddress(out), port.handle);
                 return STATUS.SUCCESS;
             },
@@ -792,14 +775,17 @@ export function createIoCompletionPorts(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const named = portName(attributes, true);
+                const given = readObjectAttributes(guest, attributes);
+                const walked = nameToWalk(given, true);
+                if ('status' in walked || given === null)
+                {
+                    return 'status' in walked ? walked.status : STATUS.INVALID_PARAMETER;
+                }
+                const named = host.namedObjects?.keyOf(given, 'iocp')
+                    ?? STATUS.OBJECT_PATH_NOT_FOUND;
                 if (typeof named === 'number')
                 {
                     return named;
-                }
-                if (named === null)
-                {
-                    return STATUS.INVALID_PARAMETER;
                 }
                 const found = host.namedObjects?.existing(named, 'iocp');
                 if (found === TAKEN)

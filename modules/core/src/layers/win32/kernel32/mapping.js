@@ -11,7 +11,7 @@ import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { COM_DESCRIPTOR, sectionBasic, sectionImage, writeImageInformation }
     from './section-information.js';
-import { TAKEN } from './named-objects.js';
+import { TAKEN, nameToMake } from './named-objects.js';
 import { nameToWalk, readObjectAttributes } from './object-attributes.js';
 import { STATUS, toDosError } from '../ntdll/status.js';
 import { laidRanges } from '../../../system/laid-image.js';
@@ -1221,8 +1221,7 @@ export function createMappingFunctions(host){
                 + 'ULONG AllocationAttributes, HANDLE FileHandle)',
             /** @param {number[]} args */
             handler: ([out, access, attributes, maximum, page, flags, file])=>{
-                const [outAt, namedAt, maximumAt] = [wholeAddress(out),
-                    wholeAddress(attributes), wholeAddress(maximum)];
+                const [outAt, maximumAt] = [wholeAddress(out), wholeAddress(maximum)];
                 if (outAt === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
@@ -1236,12 +1235,23 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.ACCESS_DENIED;
                 }
-                // OBJECT_ATTRIBUTES.ObjectName, its third field of a pointer's width.
-                if (namedAt !== 0
-                    && guest.ptr(namedAt + 2 * (host.pointerSize ?? 4)) !== 0)
+                const named = nameToMake(host.namedObjects,
+                    readObjectAttributes(guest, attributes), 'mapping');
+                if ('status' in named)
                 {
-                    host.divergence?.('NtCreateSection',
-                        'a named section is made without its name');
+                    return named.status;
+                }
+                const rights = mappedAccess('mapping', access);
+                const found = named.openIf ? host.namedObjects.existing(named.name, 'mapping')
+                    : null;
+                if (found === TAKEN)
+                {
+                    return STATUS.OBJECT_TYPE_MISMATCH;
+                }
+                if (found)
+                {
+                    guest.setPtr(outAt, openNamed(found, rights));
+                    return STATUS.OBJECT_NAME_EXISTS;
                 }
                 const size = maximumAt === 0 ? [0, 0]
                     : [guest.u32(maximumAt + 4), guest.u32(maximumAt)];
@@ -1251,8 +1261,8 @@ export function createMappingFunctions(host){
                     {
                         return made.status;
                     }
-                    guest.setPtr(outAt,
-                        openSection(made, mappedAccess('mapping', access)));
+                    host.namedObjects.remember(named.name, 'mapping', made, false, ()=>{});
+                    guest.setPtr(outAt, openSection(made, rights));
                     return STATUS.SUCCESS;
                 });
             },

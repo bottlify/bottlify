@@ -107,6 +107,8 @@ function setup(named = createNamedObjects()){
             /** @param {any} given @param {boolean} manual @param {boolean} initial */
             event: (given, manual, initial)=>make('event', { manualReset: manual,
                 signalled: initial })(given),
+            /** @param {any} given @param {boolean} killOnClose */
+            debugObject: (given, killOnClose)=>make('debug-object', { killOnClose })(given),
             /** @param {any} given @param {number} initial @param {number} maximum */
             semaphore: (given, initial, maximum)=>make('semaphore', { count: initial,
                 maximum })(given),
@@ -301,6 +303,16 @@ test('a keyed event whose wait timed out is not released; its handle has the rig
         'GENERIC_WRITE is KEYEDEVENT_WAKE');
     assert.equal(call('NtReleaseKeyedEvent', [0, 8, 0, 0x2108]), STATUS.TIMEOUT,
         'a NULL handle is the system\'s keyed event');
+});
+
+test('a debug object is made with its one flag, and with another not at all', ()=>{
+    const { call, handles, u32 } = setup();
+    assert.equal(call('NtCreateDebugObject', [0x200, 0, 0, 2]), STATUS.INVALID_PARAMETER);
+    for (const [flags, killOnClose] of /** @type {const} */ ([[0, false], [1, true]]))
+    {
+        assert.equal(call('NtCreateDebugObject', [0x200, 0, 0, flags]), STATUS.SUCCESS);
+        assert.equal(handles.get(u32(0x200))?.object.killOnClose, killOnClose);
+    }
 });
 
 test('a native name collision and a refused open need no object reference', ()=>{

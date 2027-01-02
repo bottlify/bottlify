@@ -23,8 +23,8 @@ import { writeRecords } from '../../../system/records.js';
 import { blockLayouts } from './teb.js';
 import { SELECTORS } from './seh.js';
 import { PROCESSOR } from './processor.js';
-import { TAKEN } from './named-objects.js';
-import { OBJ_OPENIF, nameToWalk, readObjectAttributes } from './object-attributes.js';
+import { TAKEN, nameToMake } from './named-objects.js';
+import { nameToWalk, readObjectAttributes } from './object-attributes.js';
 import { STATUS } from '../ntdll/status.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -812,28 +812,13 @@ export function createProcessPolicyFunctions(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const given = readObjectAttributes(guest, attributes);
-                const walked = nameToWalk(given, false);
-                if ('status' in walked)
+                const named = nameToMake(host.namedObjects,
+                    readObjectAttributes(guest, attributes), 'job');
+                if ('status' in named)
                 {
-                    return walked.status;
+                    return named.status;
                 }
-                const name = given === null || walked.name === null ? null
-                    : host.namedObjects?.keyOf(given, 'job') ?? STATUS.OBJECT_PATH_NOT_FOUND;
-                if (typeof name === 'number')
-                {
-                    return name;
-                }
-                const found = host.namedObjects?.existing(name, 'job') ?? null;
-                if (found === TAKEN)
-                {
-                    return STATUS.OBJECT_TYPE_MISMATCH;
-                }
-                if (found && ((given?.attributes ?? 0) & OBJ_OPENIF) === 0)
-                {
-                    return STATUS.OBJECT_NAME_COLLISION;
-                }
-                const made = makeJob(name);
+                const made = makeJob(named.name);
                 if (made === TAKEN)
                 {
                     return STATUS.OBJECT_TYPE_MISMATCH;

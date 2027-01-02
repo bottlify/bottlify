@@ -27,6 +27,7 @@
 
 import { DIRECTORY, SYMBOLIC_LINK, bootNamespace, createObjectNamespace, nameIn }
     from './object-namespace.js';
+import { OBJ_OPENIF, nameToWalk } from './object-attributes.js';
 import { foldName } from '../../../system/text.js';
 import { NameHolds, RunNames } from '../../../system/object-names.js';
 import { KeyedRows } from '../../../system/keyed-rows.js';
@@ -39,8 +40,43 @@ const STATUS_OBJECT_TYPE_MISMATCH = 0xc0000024;
 
 /** @typedef {import('../../../system/object-names.js').Named} Named */
 
+const STATUS_OBJECT_NAME_COLLISION = 0xc0000035;
+const STATUS_OBJECT_PATH_NOT_FOUND = 0xc000003a;
+
 /** A live name standing for an object of a different kind. */
 export const TAKEN = Symbol('taken');
+
+/**
+ * What a native create's OBJECT_ATTRIBUTES name the object, null for no name; or the status
+ * that refuses it. An object already there collides, unless OBJ_OPENIF lets the create open it
+ * (`openIf`), which is the caller's to do: a look here takes no reference.
+ *
+ * @param {{ keyOf: (given: import('./object-attributes.js').ObjectAttributes, kind: string)
+ *     => string | number, existing: (name: string | null, kind: string, probe?: boolean) => any }
+ *     | undefined} names
+ * @param {import('./object-attributes.js').ObjectAttributes | null} given @param {string} kind
+ * @returns {{ status: number } | { name: string | null, openIf: boolean }}
+ */
+export function nameToMake(names, given, kind){
+    const walked = nameToWalk(given, false);
+    if ('status' in walked)
+    {
+        return walked;
+    }
+    const openIf = ((given?.attributes ?? 0) & OBJ_OPENIF) !== 0;
+    if (given === null || walked.name === null)
+    {
+        return { name: null, openIf };
+    }
+    const name = names?.keyOf(given, kind) ?? STATUS_OBJECT_PATH_NOT_FOUND;
+    if (typeof name === 'number')
+    {
+        return { status: name };
+    }
+    const found = openIf ? null : names?.existing(name, kind, true);
+    return found === TAKEN ? { status: STATUS_OBJECT_TYPE_MISMATCH }
+        : found ? { status: STATUS_OBJECT_NAME_COLLISION } : { name, openIf };
+}
 
 /**
  * @param {Object} [options]

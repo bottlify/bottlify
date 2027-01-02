@@ -291,5 +291,5 @@ export const TYPE_NAMES = new Map([
     [DIRECTORY, 'Directory'], [SYMBOLIC_LINK, 'SymbolicLink'], ['event', 'Event'],
     ['mutex', 'Mutant'], ['semaphore', 'Semaphore'], ['timer', 'Timer'],
     ['mapping', 'Section'], ['iocp', 'IoCompletion'], ['job', 'Job'],
-    ['keyedEvent', 'KeyedEvent'],
+    ['keyedevent', 'KeyedEvent'], ['debug-object', 'DebugObject'],
 ]);

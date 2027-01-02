@@ -122,14 +122,13 @@ const ERROR_INVALID_PARAMETER = 87;
 const ERROR_SEM_TIMEOUT = 121;
 const STATUS_SUCCESS = 0;
 const STATUS_INFO_LENGTH_MISMATCH = 0xc0000004;
-const STATUS_ACCESS_VIOLATION = 0xc0000005;
 const STATUS_INVALID_HANDLE = 0xc0000008;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 const STATUS_ACCESS_DENIED = 0xc0000022;
 /** NtRemoveProcessDebug's answer for a process its debug object does not debug. */
 const STATUS_PORT_NOT_SET = 0xc0000353;
-/** NtCreateDebugObject's one flag, and its information class. */
-const DEBUG_KILL_ON_CLOSE = 1;
+/** NtCreateDebugObject's one flag (`sync-natives.js`), and its information class. */
+export const DEBUG_KILL_ON_CLOSE = 1;
 const DEBUG_OBJECT_KILL_PROCESS_ON_EXIT_INFORMATION = 1;
 /** The code a debuggee ends with when its debugger ends and takes it along. */
 const STATUS_DEBUGGER_INACTIVE = 0xc0000354;
@@ -978,26 +977,6 @@ export function createDebuggerFunctions(host){
                 // The native calls on debug objects, ntdll's, over the same
                 // objects and debuggees.
                 natives: {
-                    /** DEBUG_KILL_ON_CLOSE is its one flag. */
-                    NtCreateDebugObject: {
-                        sig: 'NTSTATUS NtCreateDebugObject(PHANDLE DebugObjectHandle, '
-                            + 'ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Flags)',
-                        /** @param {number[]} args */
-                        handler: ([out, , , flags])=>{
-                            if (((flags >>> 0) & ~DEBUG_KILL_ON_CLOSE) !== 0)
-                            {
-                                return STATUS_INVALID_PARAMETER;
-                            }
-                            if (wholeAddress(out) === 0)
-                            {
-                                return STATUS_ACCESS_VIOLATION;
-                            }
-                            guest.setPtr(out, kernel.handles.open('debug-object',
-                                { killOnClose: ((flags >>> 0) & DEBUG_KILL_ON_CLOSE) !== 0 }));
-                            return STATUS_SUCCESS;
-                        },
-                    },
-
                     /**
                      * Its one class, DebugObjectKillProcessOnExitInformation: a
                      * ULONG of DEBUG_KILL_ON_CLOSE or 0.
