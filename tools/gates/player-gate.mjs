@@ -19,7 +19,8 @@
  *
  * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
  * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them: the
- * programs are played all the same, and judged by all but their pictures.
+ * programs are played all the same, and judged by all but their pictures. A program the build
+ * lacks a file for (a film without the video decoder) is said as not measured.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -131,11 +132,15 @@ async function evaluate(cdp, sessionId, expression){
 
 /**
  * @param {string} folder @param {string} name @param {Uint8Array} program
+ * @param {Record<string, Uint8Array>} [beside]  other files of its folder
  */
-export async function packBottle(folder, name, program){
+export async function packBottle(folder, name, program, beside = {}){
     const files = join(folder, 'files', name);
     mkdirSync(files, { recursive: true });
-    writeFileSync(join(files, 'still.exe'), program);
+    for (const [file, bytes] of Object.entries({ 'still.exe': program, ...beside }))
+    {
+        writeFileSync(join(files, file), bytes);
+    }
     execFileSync(process.execPath, [join(REPO_ROOT, 'tools', 'bundles', 'make-btl.mjs'), 'pack',
         files, name, '--entry=still.exe'], { stdio: ['ignore', 'ignore', 'inherit'],
         env: { ...process.env, BOTTLIFY_BUNDLES: join(folder, 'bundles') } });
@@ -151,14 +156,20 @@ export async function packBottle(folder, name, program){
  * @param {boolean} kept  its graphics worker lives on past the run, and is to hold none of it: the
  *     engine's thread ends with it
  * @param {boolean} later @param {boolean} falls
+ * @param {string | null} says  a line of the program's the picture waits for
  */
-async function picturesOf(cdp, url, ends, seconds, kept, later, falls){
+async function picturesOf(cdp, url, ends, seconds, kept, later, falls, says){
     const { targetId, sessionId } = await openPage(cdp, url);
     let crashed = false;
     const off = cdp.on('Inspector.targetCrashed', (_params, from)=>{
         crashed ||= from === sessionId;
     });
     await cdp.send('Inspector.enable', {}, sessionId);
+    let saidIt = says === null;
+    const offSaid = cdp.on('Runtime.consoleAPICalled', ({ args }, from)=>{
+        saidIt ||= from === sessionId && String(args[0]?.value).includes(says ?? '');
+    });
+    await cdp.send('Runtime.enable', {}, sessionId);
     // The page's workers, and theirs: each on a session of its own.
     const auto = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
     /** The workers' sessions, by their files' names. @type {Record<string, string>} */
@@ -286,7 +297,7 @@ async function picturesOf(cdp, url, ends, seconds, kept, later, falls){
                 {
                     throw new Error(status);
                 }
-                return (ends ? /^exited/ : /\d+×\d+/).test(status);
+                return saidIt && (ends ? /^exited/ : /\d+×\d+/).test(status);
             });
             return still();
         };
@@ -368,6 +379,7 @@ async function picturesOf(cdp, url, ends, seconds, kept, later, falls){
     finally
     {
         off();
+        offSaid();
         offWorkers();
         offEnded();
         await cdp.send('Target.closeTarget', { targetId }).catch(()=>{});
@@ -531,17 +543,27 @@ export function refuseStaleBuild(root = REPO_ROOT){
 /**
  * @param {{ only?: string, seconds?: number, headed?: boolean, rust?: boolean | string,
  *     bitmap?: boolean }} [options]
- * @returns {Promise<{ available: boolean, said: string[], failed: string[] }>}
+ * @returns {Promise<{ available: boolean, said: string[], failed: string[],
+ *     unmeasured: string[] }>}
  */
 export async function playerGate({ only, seconds = 40, headed = false, rust = false,
     bitmap = false } = {})
 {
-    const names = Object.keys(STILL).filter(name=>!only || name === only);
-    if (names.length === 0)
+    const listed = Object.keys(STILL).filter(name=>!only || name === only);
+    if (listed.length === 0)
     {
         throw new Error(`no program ${only}: ${Object.keys(STILL).join(', ')}`);
     }
     refuseStaleBuild();
+    /** @param {string} name */
+    const lacks = name=>{
+        const { needs } = STILL[name];
+        return needs !== undefined
+            && !existsSync(join(REPO_ROOT, 'modules', 'core', 'dist', needs));
+    };
+    const names = listed.filter(name=>!lacks(name));
+    const unmeasured = listed.filter(lacks)
+        .map(name=>`${name}: the build has no ${STILL[name].needs}`);
     const folder = mkdtempSync(join(tmpdir(), 'bottlify-player-'));
     /** @type {string[]} */
     const said = [];
@@ -555,7 +577,7 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
     {
         for (const name of names)
         {
-            await packBottle(folder, name, STILL[name].program());
+            await packBottle(folder, name, STILL[name].program(), STILL[name].files?.());
         }
         server = await servePlayer({ bundles: join(folder, 'bundles') });
         const base = `http://127.0.0.1:${server.port}/`;
@@ -567,7 +589,7 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
         for (const name of names)
         {
             const { samples, ends = false, falls = false, ownDevice = false, concurrency = 1,
-                executors = 1, later = null }
+                executors = 1, later = null, says = null }
                 = STILL[name];
             try
             {
@@ -584,7 +606,7 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
                         + `&concurrency=${concurrency}&cores=${executors}`
                         + (way === 'canvas' && rust ? `&rust=${rust === true ? '1' : rust}` : '')
                         + (bitmap && way === 'canvas' ? '&shown=bitmap' : ''),
-                    ends, seconds, way === 'canvas', later !== null, falls).catch(e=>{
+                    ends, seconds, way === 'canvas', later !== null, falls, says).catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
                     }));
                     const left = await devicesLeft(cdp, sessionId);
@@ -641,7 +663,7 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
                 failed.push(`${name}: ${e instanceof Error ? e.message : e}`);
             }
         }
-        return { available: pictured, said, failed };
+        return { available: pictured, said, failed, unmeasured };
     }
     finally
     {
@@ -658,11 +680,17 @@ export async function playerGate({ only, seconds = 40, headed = false, rust = fa
 if (isMain(import.meta.url))
 {
     const argv = process.argv.slice(2);
-    const { available, said, failed } = await playerGate({ only: option(argv, '--only', undefined),
+    const { available, said, failed, unmeasured } = await playerGate({
+        only: option(argv, '--only', undefined),
         seconds: number(argv, '--seconds', 40), headed: argv.includes('--headed'),
         rust: option(argv, '--rust-as', undefined) ?? argv.includes('--rust'),
         bitmap: argv.includes('--bitmap') });
     said.forEach(line=>console.log(line));
+    unmeasured.forEach(line=>console.error(`NOT MEASURED ${line}`));
+    if (said.length === 0 && failed.length === 0)
+    {
+        process.exit(3);
+    }
     if (!available && failed.length === 0)
     {
         console.error('not measured: no WebGPU canvas of this browser is in its screenshots');
