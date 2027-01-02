@@ -561,6 +561,8 @@ pub unsafe extern "C" fn image(
     if plan.is_null() {
         return false;
     }
+    let blocks = 0x83f0..=0x83f3;
+    if kind == 1 && !blocks.contains(&*data.add(2)) { return fail(s, 0x500); }
     if id > texture::LINE { return false; }
     let mut t = *image_slot(s, plan, id);
     let compressed = kind & 1 != 0;
@@ -614,6 +616,12 @@ pub unsafe extern "C" fn image(
     if !update && t.immutable { return fail(s, 0x502); }
     // WebGPU takes no bytes into a depth: what is given or copied is drawn into it.
     let depth = !compressed && texture::depth_format(fmt);
+    // Whole numbers go to an image of them, and to no other.
+    if matches!(kind, 0 | 2) && !depth && !lists::playing(s)
+        && (buffer::pixels::texel_error(d[6], d[7]) || matches!(d[6], 0x8228 | 0x8d94..=0x8d9b) != whole_format(fmt))
+    {
+        return fail(s, 0x502);
+    }
     let given = kind != 4 && (d[if kind == 1 { 7 } else { 8 }] != 0 || s[buffer::pixels::UNPACK] != 0);
     if depth {
         if let Err(code) = texture::depth_transfer(fmt, d[6], d[7]) { return fail(s, code); }
@@ -861,6 +869,13 @@ pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: b
         }
         0xde1 | 0x84f5 => (texture::flat(s, p[0]).unwrap(), 0),
         0x8515..=0x851a => (s[unit + 1] as usize, p[0] - 0x8515),
+        // Right, and not done: said, and no error of the program's.
+        0xde0 => {
+            let id = texture::bound_line(s);
+            if !define && texture::line_level(s, id, p[1])[0] == 0 { fail(s, 0x502); return; }
+            left_out(s, if define { 1003 } else { glCopyTexSubImage2D });
+            return;
+        }
         _ => { fail(s, 0x500); return; }
     };
     if !define {
@@ -875,9 +890,7 @@ pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: b
     {
         fail(s, 0x501); return;
     }
-    if sized.is_ok_and(|i| matches!(SIZED_LEVELS[i][8], 0x1404 | 0x1405)) {
-        fail(s, 0x502); return;
-    }
+    if whole_format(fmt) { fail(s, 0x502); return; }
     let depth = texture::depth_format(fmt);
     let Some((cols, rows, src)) = copied_from(s, depth) else { return; };
     if src != 0 && src & 0x1ffff == id as u32 { fail(s, 0x502); return; }
@@ -891,7 +904,9 @@ pub(super) unsafe fn copy_bound(s: &mut State, unit: usize, p: &[u32], define: b
     };
     let args = [p[0], level, fmt, w, h, 0, format, ty, 0];
     if !image(s, id, args.as_ptr(), 4, false, 8192) {
-        fail(s, 0x502); return;
+        // Of a level that fits no chain.
+        if s[GL_ERROR] == 0 { left_out(s, 1003); }
+        return;
     }
     if w == 0 || h == 0 || image_level(s, id, face as usize, level).0 == 0 { return; }
     if depth { depth_copied(s, fmt); }
@@ -978,16 +993,18 @@ pub(super) unsafe fn copy_layer(s: &mut State, p: &[u32]) {
     blit(s, key as usize, 0, z, &rect, width, height, src, false);
 }
 
+/// Whether a level of a format is of integers.
+fn whole_format(internal: u32) -> bool {
+    SIZED_LEVELS.binary_search_by_key(&internal, |row| row[0] as u32)
+        .is_ok_and(|i| matches!(SIZED_LEVELS[i][8], 0x1404 | 0x1405))
+}
+
 fn valid_copy(s: &mut State, cols: u32, rows: u32, internal: u32, rect: &[u32]) -> bool {
     let (dx, dy, w, h) = (rect[0], rect[1], rect[4], rect[5]);
     if w > cols || h > rows || dx > cols - w || dy > rows - h {
         fail(s, 0x501); return false;
     }
-    if SIZED_LEVELS.binary_search_by_key(&internal, |row| row[0] as u32)
-        .is_ok_and(|i| matches!(SIZED_LEVELS[i][8], 0x1404 | 0x1405))
-    {
-        fail(s, 0x502); return false;
-    }
+    if whole_format(internal) { fail(s, 0x502); return false; }
     w != 0 && h != 0
 }
 

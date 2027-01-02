@@ -1943,6 +1943,20 @@
    ]
   },
   {
+   "path": "tools/gates/gl-assembly-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the OpenGL renderer in Rust draw ARB vertex and fragment programs as their extensions have them: every instruction, state, parameter, target and result?",
+   "command": "npm run cdp:assembly",
+   "tests": [
+    "tools/gates/gl-assembly-gate.test.js"
+   ],
+   "parts": [
+    "tools/gates/gl-depth-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/gl-format-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -4283,6 +4297,15 @@
    "kind": "fixture",
    "browser": false,
    "question": "A program that draws as a 2D game of DirectDraw's does, a fill, sprites through a colour key, a lock and a copy to its window for ever, and one whose Direct3D 7 device draws there, for the garbage gate",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/ddraw-still-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A DirectDraw program that leaves its last picture standing: fills, a sprite through its colour key, GDI by a surface's DC and a flip, at each depth a mode has or in a window, for the picture gates",
    "command": "",
    "tests": []
   },

@@ -197,7 +197,7 @@ export function createDrawStatistics(){
         /**
          * One draw as the program issued it.
          *
-         * @param {import('./pipeline.js').DrawFacts} facts
+         * @param {import('./pipeline.fixture.js').DrawFacts} facts
          * @param {{ vertexCount: number, indexCount?: number, instanceCount?: number }} draw
          */
         note({ topology, shades, colours, viewport, target: view }, draw){

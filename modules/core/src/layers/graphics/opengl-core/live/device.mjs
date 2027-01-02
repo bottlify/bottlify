@@ -41,7 +41,7 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
-const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [640, 656, 660, 677];
+const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2597];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
 const DEPTH_KEY = 1 << 21;
@@ -1489,6 +1489,19 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     });
     /** Those of the one draw that waits. @type {any} */
     let writtenHere = null;
+    /** What makes a pipeline made, or its draws lost: no program stops for one.
+     * @param {(id: number) => number} make @param {number} id */
+    function madeOf(make, id){
+        try
+        {
+            return make(id);
+        }
+        catch (e){
+            services.divergence?.(`what a shader is for is not drawn: ${e}`, 'loss');
+            // Where its table would be (renderer.rs LOST).
+            return 1;
+        }
+    }
     /** A compute program's pipeline, among those of draws. @param {number} id */
     function createKernel(id){
         const slot = run.place(SLOT_WORDS*4, ROOM);
@@ -1967,7 +1980,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     leaveStore(length);
                     storesFor(length).delete(length);
                     break;
-                case 13: return s[P+7] & 2048 ? createKernel(mode) : createPipeline(mode);
+                case 13: return madeOf(s[P+7] & 2048 ? createKernel : createPipeline, mode);
                 case 14: bind(pipelines.get(length), mode); break;
                 case 15: groups.clear(); break;
                 case 55: createTransfer(i*4+mode, length); break;

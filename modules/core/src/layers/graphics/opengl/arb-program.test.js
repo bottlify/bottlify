@@ -283,7 +283,7 @@ END
     assert.deepEqual(program.temporaries, ['a', 'b', 'r0']);
     assert.equal(program.address, 'a0');
     assert.deepEqual(program.aliases, [{ name: 'c', target: 'a' }]);
-    assert.equal(program.attribs[0].binding.attrib, 9);
+    assert.equal(/** @type {any} */ (program.attribs[0].binding).attrib, 9);
     assert.deepEqual(program.outputs[0].binding,
         { kind: 'result', name: 'color', face: 'front', colour: 'secondary', index: 0 });
     const alias = program.instructions[1].dst;
@@ -426,7 +426,7 @@ ATTRIB gen = vertex.attrib[15];
 MOV result.position, pos;
 END
 `);
-    assert.deepEqual(program.attribs.map(a=>a.binding.attrib), [0, 2, 3, 4, 5, 11, 15]);
+    assert.deepEqual(program.attribs.map(a=>/** @type {any} */ (a.binding).attrib), [0, 2, 3, 4, 5, 11, 15]);
     assert.equal(program.counts.attribs, 7);
     const pair = parseProgram('!!ARBvp1.0\nATTRIB p = vertex.position;\n'
         + 'MOV result.position, vertex.attrib[0];\nEND\n');

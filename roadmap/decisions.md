@@ -3765,6 +3765,11 @@ the open. Her reads by size, a tenth of them, runs of 5 by turns in node: 1798 a
 744 and 723 after, 32 bits; 2195 and 2339 before, 828 and 889 after, 64 bits. On Doom 3's demo the
 host's own time in the two calls, two runs: 1824 ms before, 1173 and 1194 after (one before).
 
+Of an open whose reads are far apart the guest has the pointer alone and seeks by itself, once one
+thread has read it 16 times and no other has. Given at once, two threads that look a record up through
+one open ran at the same time for the first time, and 205 to 912 of 3,000 lookups met another thread's
+(`archive-threads.itest.js`): a lookup there is a read of the host's, where Windows takes a microsecond.
+
 What differs from the host's answers, and is left so: into a page made read-only the guest writes
 (A248: every store of the program's does), where Windows and the host answer ERROR_NOACCESS - to
 be looked at again when such a page refuses a store; and the bytes of the buffer past the count,
@@ -3785,7 +3790,7 @@ A window of 16 KB answered 7 in a hundred of Call of Duty 4's 10,677 reads: an a
 30 bytes, a seek, and pieces of 9 to 12 KB, each of which filled a window for itself. One is 64 KB where a
 read is of more than 4 KB or a second window follows the first, and there are 32 of them, made as they are
 asked for and handed on, 2 MB at the most. Of a read by itself the guest has the file pointer alone, so a
-seek is its own wherever it goes. The same pattern in node, 2,961 reads and 800 seeks: 2,959 reads
+seek is its own wherever it goes, of an open that no two threads share. The same pattern in node, 2,961 reads and 800 seeks: 2,959 reads
 came to the host, 1,019 now, and no seek. *2027-01-02.*
 
 **A371. The workers of a canvas end as the page says that it is over, or a second after it is off the
