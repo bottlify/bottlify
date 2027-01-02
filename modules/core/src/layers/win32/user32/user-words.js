@@ -99,8 +99,10 @@ export function createUserWords(host, mirrorForeground){
             resting--;
         }
     };
-    /** ShowCursor's count while there is no block. */
+    /** ShowCursor's count while there is no block, and the word it is in after that: read at every
+     * turn, where below zero as a dword it is an object. */
     let showCount = 0;
+    let shown = /** @type {Int32Array | null} */ (null);
 
     const place = ()=>{
         if (block !== 0 || !usable)
@@ -115,6 +117,7 @@ export function createUserWords(host, mirrorForeground){
             guest.fill(block + USER_WORD.FOREGROUND, 0, USER_WORD.SIZE - USER_WORD.FOREGROUND);
             host.whenCursorMoves?.((x, y)=>
                 guest.set32(block + USER_WORD.CURSOR, cursorWord(x, y)));
+            shown = host.wordsOver?.(block + USER_WORD.SHOW_COUNT, 4) ?? null;
             const word = host.wordsOver?.(block + USER_WORD.FOREGROUND, 8) ?? null;
             if (word !== null)
             {
@@ -199,7 +202,8 @@ export function createUserWords(host, mirrorForeground){
         usable: queueTold,
 
         /** ShowCursor's count, whichever side changed it last. */
-        showCount: ()=>(block === 0 ? showCount : guest.i32(block + USER_WORD.SHOW_COUNT)),
+        showCount: ()=>(block === 0 ? showCount
+            : shown === null ? guest.i32(block + USER_WORD.SHOW_COUNT) : Atomics.load(shown, 0)),
 
         /** ShowCursor on the host. @param {number} step @returns {number} the count after it */
         addToShowCount(step){
