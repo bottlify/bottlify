@@ -89,6 +89,8 @@ for (const [executable, rust, by, api = 'opengl'] of RUNS)
             assert.match(told.gpuHeld, /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
             // The core says what its own memory holds, and the JavaScript its resources.
             assert.equal(told.d3d10Held?.memory > 0, api === 'd3d10' && by === 'Rust');
+            // Nothing missed is an answer too, and no Direct3D 10 is none.
+            assert.equal(told.d3d10Lacks, api === 'd3d10' ? 'nothing' : null);
         }));
 }
 
@@ -102,8 +104,10 @@ for (const [executable, rust, by] of RUNS.filter(one=>one.length === 3))
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`with no graphics worker Direct3D 11 is drawn by the same core, ${bits} bits`,
-        { timeout: 120000 }, ()=>reported(eleven(bits)(), undefined, false, told=>
-            assert.equal(told.drawnBy, 'this thread, Direct3D in Rust')));
+        { timeout: 120000 }, ()=>reported(eleven(bits)(), undefined, false, told=>{
+            assert.equal(told.drawnBy, 'this thread, Direct3D in Rust');
+            assert.equal(told.d3d10Lacks, 'nothing');
+        }));
 }
 
 test('what the core of Direct3D 10 and 11 has not is a loss, and the program goes to its end',
@@ -125,7 +129,7 @@ test('what the core of Direct3D 10 and 11 has not is a loss, and the program goe
                 const told = ()=>app.debug.tables().find((/** @type {any} */ one)=>
                     one.name === 'graphics').metrics;
                 // A worker answers with what it said the time before.
-                for (let look = 0; look < 500 && !told().d3d10Lacks; look++)
+                for (let look = 0; look < 500 && !/frames/.test(told().d3d10Lacks ?? ''); look++)
                 {
                     await setTimeout(20);
                 }

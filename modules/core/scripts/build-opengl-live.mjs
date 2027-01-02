@@ -117,6 +117,7 @@ const immediate = readFileSync(join(root, 'immediate.rs'));
 const matrices = readFileSync(join(root, 'matrix.rs'));
 const queries = readFileSync(join(root, 'read_state.rs'));
 const raster = readFileSync(join(root, 'raster.rs'));
+const reads = readFileSync(join(root, 'reads.rs'));
 const polygon = readFileSync(join(root, 'polygon.rs'));
 const framebuffer = readFileSync(join(root, 'framebuffer.rs'));
 const debug = readFileSync(join(root, 'debug.rs'));
@@ -129,7 +130,8 @@ const texels = readFileSync(join(root, 'texels.rs'));
 /** The language of shaders, a folder of its own beside the renderer. */
 const LANGUAGE = 'shader-language';
 const beside = join(root, '..', LANGUAGE);
-const glsl = [...['heap.rs', 'glsl.rs', 'glsl_reflection.rs', 'glsl_uniforms.rs',
+const glsl = [...['heap.rs', 'assembly_text.rs', 'assembly_wgsl.rs', 'glsl.rs',
+    'glsl_reflection.rs', 'glsl_uniforms.rs',
     'glsl_wgsl.rs', 'glsl_compute.rs', 'glsl_kept.rs', 'glsl_capture.rs',
     'glsl_geometry.rs', 'glsl_tessellation.rs', 'glsl_keep.rs']
     .map(name=>[name, readFileSync(join(root, name))]),
@@ -144,7 +146,7 @@ const digest =
         .update(client).update(matrices)
         .update(generation).update(lighting).update(paged).update(env).update(fog)
         .update(clearBuffer).update(pixels).update(mapped).update(away)
-        .update(queries).update(raster)
+        .update(queries).update(raster).update(reads)
         .update(polygon).update(framebuffer).update(sampler).update(sync).update(debug).update(
             objects)
         .update(texture).update(texels).update(assembly)
@@ -195,6 +197,7 @@ try
         writeFileSync(join(dir, 'matrix.rs'), matrices);
         writeFileSync(join(dir, 'read_state.rs'), queries);
         writeFileSync(join(dir, 'raster.rs'), raster);
+        writeFileSync(join(dir, 'reads.rs'), reads);
         writeFileSync(join(dir, 'polygon.rs'), polygon);
         writeFileSync(join(dir, 'framebuffer.rs'), framebuffer);
         writeFileSync(join(dir, 'sync.rs'), sync);

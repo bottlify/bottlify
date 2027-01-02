@@ -478,6 +478,11 @@ pub(crate) fn texel_layout(fmt: u32, ty: u32) -> Result<(u32, u32), u32> {
     Ok((pixel, unit))
 }
 
+/// Whether a packed type has other parts than its format, which is an error of its own.
+pub(crate) fn texel_error(fmt: u32, ty: u32) -> bool {
+    texel_layout(colour_of(fmt).0, ty) == Err(0x502)
+}
+
 // `texel_layout` of a depth's, which no colour is read from.
 fn depth_texel(fmt: u32, ty: u32) -> Option<(u32, u32)> {
     match (fmt, ty) {
@@ -1848,6 +1853,7 @@ unsafe fn queue_pixels(s: &mut State, count: u32) -> Option<()> {
     s[KEY + 2 + 9] = 0;
     s[KEY + 2 + 17] = 0;
     let pipe = find_pipeline(s, KEY + 26)?;
+    if lost(s, pipe) { return Some(()); }
     reserve(s, 0)?;
     queue_draw(s, pipe, false, 0, count, NON_INDEXED)
 }

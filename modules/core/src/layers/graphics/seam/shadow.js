@@ -2947,6 +2947,8 @@ export function createShadow(deps){
             // Numbers rather than booleans: a report keeps a flat structure of
             // numbers and drops anything else.
             placed: address !== 0 ? 1 : 0,
+            // Where its block lies: past 1 GiB each address in it is an object in Chrome.
+            at: address,
             slowPath: slow ? 1 : 0,
             // Buffer locks and unlocks that never crossed into the host, as of
             // the last entry that settled a buffer the guest let go of.

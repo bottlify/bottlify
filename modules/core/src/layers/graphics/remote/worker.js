@@ -1199,6 +1199,8 @@ export function serveGraphics(scope, deps){
                 ...granted,
                 cacheLink: undefined,
                 sharing,
+                // Where a deferred context keeps what is bound.
+                run: here,
                 ...roomServices,
                 liveDump,
                 backend,

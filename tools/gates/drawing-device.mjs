@@ -24,7 +24,7 @@ export function openDrawingDevice(gpu){
     /** @type {string[]} */
     const said = [];
     gpu.pushErrorScope('validation');
-    const { scratches, holds } = deviceRooms();
+    const { scratches, holds, direct3d10Renderer, direct3d10Bindings } = deviceRooms();
     // An object, not `any`: the device's options then ask for the holds beside it.
     const backend = /** @type {object} */ (createBackend({ scratches, device: gpu,
         queue: gpu.queue, presentTo: ()=>{} }));
@@ -37,7 +37,7 @@ export function openDrawingDevice(gpu){
         }
     };
     check('D3D11CreateDevice', D3D11CreateDevice(null, 1, null, 0, [0xb000], out, {
-        backend, holds,
+        backend, holds, direct3d10Renderer, direct3d10Bindings,
         createSampler: (/** @type {any} */ descriptor)=>gpu.createSampler(descriptor),
         divergence: (/** @type {string} */ _api, /** @type {string} */ detail)=>said.push(detail),
     }));

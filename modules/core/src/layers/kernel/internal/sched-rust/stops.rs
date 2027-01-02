@@ -13,10 +13,10 @@ use super::{
 };
 
 /// Of the head, by word: the host's moment of what is told, and until when a wait lasts.
-const AT: u32 = 2294;
+pub const AT: u32 = 2294;
 const DUE: u32 = 2296;
 /// Of a thread's row: when it last began to wait, and when that was ended.
-const BLOCKED_AT: u32 = 11;
+pub const BLOCKED_AT: u32 = 11;
 const WOKEN_AT: u32 = 12;
 /// Of its flags: it works in short periods, and it was woken and has not run since.
 const SHORT_WAIT: u32 = 1 << 17;

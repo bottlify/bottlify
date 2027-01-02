@@ -33,7 +33,7 @@ import { attachCom } from '../d3d10/com.js';
 
 /**
  * The calls a context makes on the pipeline and its resources, past the
- * bindings' own setters and getters (`pipeline.js`): what an immediate
+ * bindings' own setters and getters (`d3d10/bound.js`): what an immediate
  * context hands to the device and a deferred one records.
  */
 const CONTEXT_COMMANDS = Object.freeze([
@@ -58,11 +58,11 @@ const isGetter = name=>/^(?:[A-Z]{2})?Get/.test(name);
  * @property {() => void} releaseDevice
  * @property {(name: string, length: number) => ListBlock} [holds]
  * @property {() => ContextState} state  a context's bindings, fresh
+ * @property {readonly string[]} methods  what the device answers of its own
  */
 
 /**
- * What a context has bound: in Rust where the device only records (`d3d10/bound.js`), as objects
- * where it draws (`d3d10/pipeline.js`). A copy or another's bindings are its own to read.
+ * What a context has bound (`d3d10/bound.js`). A copy or another's bindings are its own to read.
  *
  * @typedef {{ methods: Record<string, any>, clear: () => void, copy: () => any,
  *     dropCopy: (copied: any) => void, restore: (copied: any) => void,
@@ -108,7 +108,8 @@ export function createImmediateContext(services){
      * (`SwapDeviceContextState`): Direct3D 11's calls are ignored, and its
      * getters see nothing bound.
      */
-    const ignored = services.state().methods;
+    /** @type {Record<string, any> | null} */
+    let ignored = null;
     /**
      * Under Direct3D 10's state a getter answers nothing bound -- but for the
      * pixel stage's samplers, which Windows leaves unwritten
@@ -118,12 +119,12 @@ export function createImmediateContext(services){
      */
     const forward = name=>(/** @type {any[]} */ ...args)=>(device().drawsAsTen?.()
         ? (isGetter(name) && name !== 'PSGetSamplers'
-            ? /** @type {any} */ (ignored)[name]?.(...args) : undefined)
+            ? (ignored ??= services.state().methods)[name]?.(...args) : undefined)
         : device()[name](...args));
     /** A call the context state does not decide about. @param {string} name */
     const always = name=>(/** @type {any[]} */ ...args)=>device()[name](...args);
     return attachCom({
-        ...Object.fromEntries([...Object.keys(ignored), ...CONTEXT_COMMANDS]
+        ...Object.fromEntries([...services.methods, ...CONTEXT_COMMANDS]
             .map(name=>[name, forward(name)])),
         ...Object.fromEntries(['Enter', 'Leave', 'SetMultithreadProtected',
             'GetMultithreadProtected', 'SwapDeviceContextState']

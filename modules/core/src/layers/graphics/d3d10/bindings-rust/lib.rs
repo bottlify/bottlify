@@ -5,7 +5,7 @@
  */
 
 //! What a Direct3D 10 or 11 context holds bound, kept by one walk over the records of the
-//! program's ring (`bindings.js`). `pipeline.js` is the reference it is held to. Each place is told
+//! program's ring (`bindings.js`). `pipeline.fixture.js` is the reference it is held to. Each place is told
 //! by a 32-bit word: a device's head, and a block for each context. An object is a number, 0 none,
 //! with a row that says what of a resource a view reaches and how often it is bound. The records name
 //! objects by the program's pointers, which are the host's to know: it gives their numbers beside.

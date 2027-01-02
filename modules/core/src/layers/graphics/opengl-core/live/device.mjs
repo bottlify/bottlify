@@ -10,6 +10,7 @@ import { passEnded, sentEarly } from '../../webgpu/internal/gpu-work.js';
 import { utf8 } from '../../../../system/text.js';
 import { indexKind } from '../../opengl/kept-ranges.js';
 import { FAR, farther } from './far.mjs';
+import { ObjectList } from '../../internal/object-list.js';
 import { NAMES } from '../../gpu-core/names.mjs';
 
 
@@ -40,7 +41,7 @@ const R = 4864;
 const A = 4880;
 const BYTES = 8 << 20;
 // What the link of a pipeline answers in (shader.rs link).
-const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [640, 656, 660, 677];
+const [TEXTURES_AT, COUNT_AT, KEPT_AT, SLOT_WORDS] = [2560, 2576, 2580, 2597];
 const active = new WeakMap();
 /** Of a sampled unit's word: a depth is bound there (`texture.rs`). */
 const DEPTH_KEY = 1 << 21;
@@ -92,31 +93,25 @@ export function createDevice(services, s, f, wasm, holder){
     const incomplete = new Map();
     /** @type {any} */
     const ringIndices = { copy: null, from: 0 };
-    /** @type {any[]} */
-    const retired = [];
+    const retired = new ObjectList();
     /** @type {any} */
     let copyScratch = null;
     // Only fully initialized replacements can use an old buffer. Keep the
     // unsubmitted and reusable lists separate, with a bounded spare pool.
-    /** @type {any[]} */
-    const recycling = [];
-    /** @type {any[]} */
-    const spare = [];
+    const recycling = new ObjectList();
+    const spare = new ObjectList();
     let spareBytes = 0;
     let victim = 0;
     /** @param {number} size @param {any} reuse */
     function bufferOf(size, reuse){
         if (reuse)
         {
-            for (let k = spare.length-1; k >= 0; k--)
+            for (let k = spare.count-1; k >= 0; k--)
             {
-                const b = spare[k];
-                if (b.size === size)
+                if (spare.items[k].size === size)
                 {
-                    spare[k] = spare[spare.length-1];
-                    spare.pop();
                     spareBytes -= size;
-                    return b;
+                    return spare.take(k);
                 }
             }
         }
@@ -324,7 +319,8 @@ export function createDevice(services, s, f, wasm, holder){
         const readback = gpu.createBuffer({ size, usage: 9 });
         encoder.resolveQuerySet(set, 0, count, resolved, 0);
         encoder.copyBufferToBuffer(resolved, 0, readback, 0, size);
-        retired.push(set, resolved);
+        retired.push(set);
+        retired.push(resolved);
         resolves.push({ ids, readback, count });
     }
     async function readSamples(/** @type {any} */ { ids, readback, count }){
@@ -569,16 +565,17 @@ export function createDevice(services, s, f, wasm, holder){
             frame.end();
             frame = encoder = null;
             making++;
-            for (const item of resolves)
+            // By index: an empty list's iterator was half of what a frame left.
+            for (let k = 0; k < resolves.length; k++)
             {
-                const done = readSamples(item);
+                const done = readSamples(resolves[k]);
                 mapping.add(done);
                 done.finally(()=>mapping.delete(done));
             }
             resolves.length = 0;
         }
         pendingSync !== replayedSync && queueReplay();
-        while (recycling.length)
+        while (recycling.count)
         {
             const b = recycling.pop();
             // Rotate out cold sizes from the loading screen. Only a complete
@@ -588,21 +585,17 @@ export function createDevice(services, s, f, wasm, holder){
                 b.destroy();
                 continue;
             }
-            while (spare.length >= 128 || spareBytes+b.size > BYTES)
+            while (spare.count >= 128 || spareBytes+b.size > BYTES)
             {
-                victim %= spare.length;
-                const evicted = spare[victim];
+                const evicted = spare.take(victim++ % spare.count);
                 spareBytes -= evicted.size;
                 evicted.destroy();
-                spare[victim] = spare[spare.length-1];
-                spare.pop();
-                victim++;
             }
             spare.push(b);
             spareBytes += b.size;
         }
         copyScratch = null;
-        while (retired.length)
+        while (retired.count)
         {
             retired.pop().destroy();
         }
@@ -991,7 +984,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             { binding: 0, resource: image.createView() },
             { binding: 1, resource: { buffer: table } },
         ] });
-        retired.push(image, table);
+        retired.push(image);
+        retired.push(table);
     }
     /** The layout of what a pipeline reads: its uniforms and its textures.
      * @param {any} linked @param {number} visibility */
@@ -1495,6 +1489,19 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     });
     /** Those of the one draw that waits. @type {any} */
     let writtenHere = null;
+    /** What makes a pipeline made, or its draws lost: no program stops for one.
+     * @param {(id: number) => number} make @param {number} id */
+    function madeOf(make, id){
+        try
+        {
+            return make(id);
+        }
+        catch (e){
+            services.divergence?.(`what a shader is for is not drawn: ${e}`, 'loss');
+            // Where its table would be (renderer.rs LOST).
+            return 1;
+        }
+    }
     /** A compute program's pipeline, among those of draws. @param {number} id */
     function createKernel(id){
         const slot = run.place(SLOT_WORDS*4, ROOM);
@@ -1755,9 +1762,9 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
             {
                 black?.texture.destroy();
             }
-            for (const buffer of spare)
+            for (const buffer of spare.items)
             {
-                buffer.destroy();
+                buffer?.destroy();
             }
             for (const store of stores.values())
             {
@@ -1973,7 +1980,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     leaveStore(length);
                     storesFor(length).delete(length);
                     break;
-                case 13: return s[P+7] & 2048 ? createKernel(mode) : createPipeline(mode);
+                case 13: return madeOf(s[P+7] & 2048 ? createKernel : createPipeline, mode);
                 case 14: bind(pipelines.get(length), mode); break;
                 case 15: groups.clear(); break;
                 case 55: createTransfer(i*4+mode, length); break;

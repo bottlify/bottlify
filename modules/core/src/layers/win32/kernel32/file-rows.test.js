@@ -21,6 +21,7 @@ const SIZE = 300_000;
  * @param {{ alone?: boolean, changes?: Int32Array | null }} [how] */
 function world({ alone = true, changes = null } = {}){
     const words = new Map();
+    let reader = 1;
     let end = 0x1000;
     const given = new Map();
     const guest = /** @type {any} */ ({
@@ -56,7 +57,7 @@ function world({ alone = true, changes = null } = {}){
             words.set(TABLE + handle, row);
             return TABLE + handle;
         }, alone: ()=>alone,
-        changes: ()=>changes && { words: changes, at: 0x8000 } });
+        changes: ()=>changes && { words: changes, at: 0x8000 }, reader: ()=>reader });
     /** @param {string} path @param {any} [more] */
     const open = (path, more = {})=>({ node: volume.open(path, { write: more.write }), position: 0,
         terms: { shareWrite: true }, ...more });
@@ -70,7 +71,9 @@ function world({ alone = true, changes = null } = {}){
         rows.give(handle, file);
         return given.has(handle) && guest.u32(given.get(handle) + LENGTH) > 0;
     };
-    return { guest, rows, given, volume, open, read, view(/** @type {boolean} */ is){
+    return { guest, rows, given, volume, open, read, readBy(/** @type {number} */ thread){
+        reader = thread;
+    }, view(/** @type {boolean} */ is){
         viewed = is;
     }, finish: ()=>finish(1) };
 }
@@ -345,4 +348,41 @@ test('bytes that come late for a window that was not waited for go into no windo
     assert.equal(rows.read(there, 64, 64, 0x9000), 64);
     late.forEach(come=>come());
     assert.deepEqual([...memory.values()], ['there']);
+});
+
+test('the seeks of an open that threads share are the host\'s, as its reads are: between two of the'
+    + ' guest\'s own another thread\'s would fit; one thread\'s are the guest\'s', ()=>{
+    const { given, open, read, readBy } = world();
+    /** Whether the guest has the open's pointer after a read by itself. @param {any} file */
+    const seeks = file=>{
+        file.at = ((file.at ?? 0) + LARGE_BYTES * 2) % SIZE;
+        assert.equal(read(file, file.at), false, 'no window for a read by itself');
+        return given.size > 0;
+    };
+    const own = open('a');
+    const shared = open('b');
+    assert.ok(seeks(own) && seeks(shared));
+    readBy(2);
+    assert.equal(seeks(shared), false);
+    readBy(1);
+    for (let count = 0; count < 20; count++)
+    {
+        assert.equal(seeks(shared), false, 'another has it still');
+    }
+    assert.ok(seeks(own));
+    // Bytes that are here are the guest's all the same.
+    read(shared, 0);
+    readBy(2);
+    assert.ok(read(shared, 64));
+});
+
+test('the reads by themselves are told apart: an open\'s first, the short, and where one was', ()=>{
+    const { rows, open, read } = world();
+    const [one, other] = [open('C:\\a'), open('C:\\a')];
+    read(one, 0);
+    read(one, 200_000, 8192);
+    read(other, 200_100);
+    read(open('C:\\b'), 200_100);
+    const { far, first, short, again } = rows.diagnostics();
+    assert.deepEqual({ far, first, short, again }, { far: 4, first: 3, short: 3, again: 1 });
 });
