@@ -386,6 +386,8 @@ const EMITTED = {
     327: 'e1a97a900adbcf24',
     // A long mode's loop is tested once for its turns whatever a count beside its streams does.
     328: '20d9ee24edef0b9e',
+    // A quadword on the x87 stack is exact across regions and exchanges; none of these has one.
+    329: '20d9ee24edef0b9e',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };

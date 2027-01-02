@@ -122,6 +122,8 @@ export const PARTS = Object.freeze({
     words: { source: 'layers/cpu/internal/words-rust/lib.rs',
         target: 'layers/cpu/internal/words.bytes.js', name: 'WORDS',
         own: ['-C', 'target-feature=+atomics'] },
+    spans: { source: 'system/byte-spans-rust/lib.rs', target: 'system/byte-spans.bytes.js',
+        name: 'SPANS' },
     writeClock: { source: 'layers/cpu/internal/write-clock-rust/lib.rs',
         target: 'layers/cpu/internal/write-clock.bytes.js', name: 'WRITE_CLOCK' },
     // Keep word offsets distinct and the palette lookup out of shared memory.

@@ -31,7 +31,8 @@ import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
     signalStopped, sinceUs } from './executor-channel.js';
 import { joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
-import { Posted, openPosts } from './posts.js';
+import { openPosts } from './posts.js';
+import { linkedTo } from '../../../system/rust-module.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -52,6 +53,7 @@ import { tellOpen } from '../../../system/link-tell.js';
  *     slice ends inside
  * @property {import('../../../system/placed-words.js').PlacedWords} [posts]  the calls it makes
  *     and does not wait for (`posts.js`)
+ * @property {WebAssembly.Module | null} [calls]  what answers them (`calls.rs`)
  * @property {import('../../../system/placed-words.js').PlacedWords} [awaitedAnswers]  the
  *     process's table of what was waited long for
  * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
@@ -124,6 +126,8 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, fault
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
 
 /** Where a 64-bit call's first arguments are at its trap, whose stub spends RDX. */
+/** What `answers` says where the call's answer is in its record (`calls.rs`). */
+const ANSWERED = 1;
 const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8']);
 
 /** The bucket of `ANSWER_BOUNDS_US` a wait is counted in. @param {number} us */
@@ -300,7 +304,8 @@ function framesAcross(link){
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken,
-    awaitedAnswers: awaitedPlaced, posts: postsPlaced, store, paged, cache, records,
+    awaitedAnswers: awaitedPlaced, posts: postsPlaced, calls: callsModule = null, store, paged,
+    cache, records,
     interpreter, known = null }, here)
 {
     const link = side.open(here.parent);
@@ -314,7 +319,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     // asks the run's cache for room and says a refusal (`createRemoteExecutor`).
     const across = (/** @type {string} */ method, /** @type {any[]} */ args)=>
         link.ask('executor', method, args);
+    const words = openWords(stateBuffer), bellWords = openWords(bell);
     const host = createCorkHost({ ...config, engine, memory, run: here,
+        // cold: once an executor
+        counted: { memory: /** @type {WebAssembly.Memory} */ (words.place.memory), state: words.view, epoch: Word.EPOCH, retired: Word.RETIRED, plays: Word.PLAYS,
+            bell: bellWords.view, go: Bell.GO_ON },
         memoryRoom: (/** @type {number} */ bytes)=>across('room', [bytes]) === true,
         onMemoryRefused: (/** @type {any} */ refusal)=>{
             across('refused', [refusal]);
@@ -382,29 +391,21 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             }
         },
     });
-    const bellWords = openWords(bell);
     const routines = unbroken === undefined ? null : unbrokenTable(unbroken);
     // How long a wait looks before it sleeps: longer while the host has a core
     // to spare, which the slices out say (`Bell.RUNNING`).
     const look = lookFor(bellWords, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
     calls.look = look;
     calls.interrupt = ()=>host.interruptProcess();
-    const words = openWords(stateBuffer);
     waits = link;
     /**
-     * A slice, its run of guest code counted (`Word.EPOCH`), what it retired
-     * (`Word.RETIRED`), and the processor it plays (`Word.PLAYS`).
-     * @param {number} budget
+     * Slices until `until` or something else is to be done, counted by the host (`counted`).
+     * @param {number} budget @param {number} until
      */
-    const runSlice = budget=>{
-        const plays = words.load(Word.PLAYS);
-        host.playProcessor(plays === 0 ? undefined : plays - 1);
-        words.add(Word.EPOCH, 1);
+    const runSlices = (budget, until)=>{
         inGuest = true;
-        const retired = host.runSlice(budget);
+        const retired = host.runSlices(budget, until);
         inGuest = false;
-        words.add(Word.EPOCH, 1);
-        words.add(Word.RETIRED, retired);
         if (reportsAsked.length > 0)
         {
             for (const { resolve, whole } of reportsAsked.splice(0))
@@ -443,7 +444,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         for (let step = 0; step < UNBROKEN_STEPS && !host.halted() && !host.stopRequested()
             && host.fault() === null && routines.inside(host.eip()); step++)
         {
-            retired += runSlice(UNBROKEN_STEP);
+            retired += runSlices(UNBROKEN_STEP, 0);
         }
         return retired;
     };
@@ -463,34 +464,56 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const posts = postsPlaced === undefined ? null : openPosts(postsPlaced);
     const processBell = openDoorbell({ index: bell.at / 4 + Bell.RUNG,
         buffer: /** @type {SharedArrayBuffer} */ (bellWords.view.buffer) });
-    const guestWord = (/** @type {number} */ at)=>host.readU32(at);
-    const writeGuestWord = (/** @type {number} */ at, /** @type {number} */ value)=>
-        host.writeU32Data(at, value);
-    /** An argument of the call being made, by its place: a dword. @param {number} at */
-    const argument = at=>(host.bits() === 64
-        ? host.readRegHalf(LONG_ARGUMENTS[at], false) >>> 0
-        : host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4) >>> 0);
-    /** The call of trap `value` posted, its answer 1; false where it is to be asked.
-     * @param {number} value */
-    const posted = value=>{
-        const kind = posts?.kindOf(value) ?? Posted.NOTHING;
-        // A semaphore's count before the call is the host's to say.
-        if (kind === Posted.NOTHING || kind === Posted.SEMAPHORE && !noPrevious()
-            || !posts?.post(kind, argument(0), kind === Posted.SEMAPHORE ? argument(1) | 0 : 0,
-                guestWord, writeGuestWord))
+    const ring = (postsPlaced?.at ?? 0) / 4;
+    const call = stateBuffer.at / 4 + Word.THREAD;
+    /** Answers the call in the record by the table beside the ring, or has the process asked.
+     * @type {(ring: number, call: number) => number} */
+    const answers = callsModule === null ? ()=>0
+        : /** @type {any} */ (linkedTo(here.memory, callsModule)).answers;
+    /** A dword of the call being made, whole at 64 bits. @param {number} at  which argument
+     * @param {number} to  where its two words go */
+    const putArgument = (at, to)=>{
+        const { view } = words;
+        if (host.bits() === 64)
+        {
+            view[to] = host.readRegHalf(LONG_ARGUMENTS[at], false);
+            view[to + 1] = host.readRegHalf(LONG_ARGUMENTS[at], true);
+            return;
+        }
+        view[to] = host.readU32((host.readReg32('esp') >>> 0) + 4 + at * 4);
+        view[to + 1] = 0;
+    };
+    /** Whether the call of trap `value` was answered here, by the table of those that are
+     * (`calls.rs`); else the process is asked. @param {number} value */
+    const answered = value=>{
+        const count = posts === null ? -1 : posts.argumentsOf(value);
+        if (count < 0)
         {
             return false;
         }
-        host.bits() === 64 ? host.writeRegHalves('rax', 1, 0) : host.writeReg32('eax', 1);
-        processBell.ring();
-        calls.interrupt();
+        const { view } = words;
+        view[Word.TRAP] = value;
+        for (let at = 0; at < count; at++)
+        {
+            putArgument(at, Word.ARGUMENTS + at * 2);
+        }
+        if (answers(ring, call) !== ANSWERED)
+        {
+            return false;
+        }
+        host.bits() === 64
+            ? host.writeRegHalves('rax', view[Word.ANSWER], view[Word.ANSWER + 1])
+            : host.writeReg32('eax', view[Word.ANSWER]);
+        if (/** @type {NonNullable<typeof posts>} */ (posts).waiting())
+        {
+            processBell.ring();
+            calls.interrupt();
+        }
         spent.posted++;
         return true;
     };
-    const noPrevious = ()=>argument(2) === 0
-        && (host.bits() === 32 || host.readRegHalf('r8', true) === 0);
     host.onTrap((/** @type {number} */ value)=>{
-        if (posted(value))
+        if (answered(value))
         {
             return;
         }
@@ -652,7 +675,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const chain = ()=>{
         for (;;)
         {
-            retired += runSlice(budget);
+            retired += runSlices(budget, Math.min(time.lookedAt + YIELD_MS,
+                time.fedAt + FEED_MS, time.chained + CHAIN_MS));
             time.sliceEnd = performance.now();
             const go = bellWords.load(Bell.GO_ON);
             const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'

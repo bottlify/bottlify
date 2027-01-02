@@ -18,8 +18,8 @@ import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { D3D11_RESOURCE_MISC, DXGI_FORMAT, S_OK } from '../d3d10/constants.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    assemble, colouredPixelShader, colouredVertexShader, dclOutput, dclUavTyped, l, mov, o,
-    passThroughVertexShader, ret, storeUavTyped, u,
+    assemble, colouredPixelShader, colouredVertexShader, dclInput, dclOutputSiv, dclUavTyped, l,
+    mov, o, passThroughVertexShader, ret, solidPixelShader, storeUavTyped, u, v,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { rustCensus } from './rust-shaders.fixture.js';
@@ -95,12 +95,14 @@ test('what else a draw asks for is said beside what it is refused for first', as
     const counts = made('CreateBuffer', { ByteWidth: 16, Usage: 0, BindFlags: 1, CPUAccessFlags: 0,
         MiscFlags: 0, MiscFlags11: D3D11_RESOURCE_MISC.DRAWINDIRECT_ARGS },
     [{ pSysMem: new Uint8Array(Uint32Array.of(3, 1, 0, 0).buffer) }]);
-    context.VSSetShader(made('CreateVertexShader', passThroughVertexShader()));
-    context.PSSetShader(made('CreatePixelShader', assemble({ kind: SHADER_KIND.PIXEL, major: 5,
-        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+    const position = { name: 'POSITION', register: 0 };
+    context.VSSetShader(made('CreateVertexShader', assemble({ kind: SHADER_KIND.VERTEX, major: 5,
+        inputs: [position], outputs: [{ ...position, name: 'SV_POSITION',
+            systemValue: SYSTEM_VALUE.POSITION }],
         instructions: [dclUavTyped(1, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
-            dclOutput(o(0)), storeUavTyped(u(1), l(0, 0, 0, 0), l(0, 0, 0, 0)),
-            mov(o(0), l(0, 0, 0, 0)), ret()] })));
+            dclInput(v(0)), dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
+            storeUavTyped(u(1), l(0, 0, 0, 0), l(0, 0, 0, 0)), mov(o(0), v(0)), ret()] })));
+    context.PSSetShader(made('CreatePixelShader', solidPixelShader([1, 0, 0, 1])));
     context.IASetInputLayout(made('CreateInputLayout', ELEMENTS, passThroughVertexShader()));
     // Patches, with no stage that takes them.
     context.IASetPrimitiveTopology(35);
@@ -112,6 +114,6 @@ test('what else a draw asks for is said beside what it is refused for first', as
     await device.idle();
     const told = said.filter(one=>one.startsWith('the core has not')).map(one=>one.replace(
         'the core has not, frame 0: ', ''));
-    assert.deepEqual(told.filter(one=>!one.startsWith('lost')), ['a draw whose counts a buffer has',
-        'a draw through the tessellator', 'a shader that writes through views']);
+    assert.deepEqual(told.filter(one=>!one.startsWith('lost')), ['a draw through the tessellator',
+        'a vertex shader that writes through views']);
 });

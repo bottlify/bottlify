@@ -21,9 +21,9 @@ import {
 } from '../d3d10/constants.js';
 import { D3D11CreateDevice } from '../d3d10/device.js';
 import {
-    add, assemble, atomicIadd, cb, colouredVertexShader, dclConstantBuffer, dclInput, dclOutput,
-    dclOutputSiv, dclThreadGroup, dclUavTyped, lu, mov, o, ret, solidPixelShader, storeUavTyped,
-    u, v,
+    add, assemble, cb, colouredVertexShader, dclConstantBuffer, dclGsInputPrimitive,
+    dclGsOutputTopology, dclInput, dclMaxOutputVertexCount, dclOutput, dclOutputSiv, dclThreadGroup,
+    dclUavTyped, lu, mov, o, ret, solidPixelShader, storeUavTyped, u, v,
 } from '../d3d10/shader-fixtures.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
@@ -36,7 +36,7 @@ const { VERTEX_BUFFER, CONSTANT_BUFFER, SHADER_RESOURCE, RENDER_TARGET,
     DEPTH_STENCIL } = D3D10_BIND;
 const { STAGING } = D3D10_USAGE;
 const UNORDERED = 0x80, INDIRECT = 0x10, READ = 0x20000, SHARED = 2;
-const { R8G8B8A8_UNORM, R10G10B10A2_UNORM, R32_UINT, R32_FLOAT,
+const { R8G8B8A8_UNORM, B8G8R8A8_UNORM, R32_UINT, R32_FLOAT,
     R32_TYPELESS, R16_FLOAT, R16_UNORM, D32_FLOAT,
     BC1_UNORM, R32G32B32A32_FLOAT } = DXGI_FORMAT;
 const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, SemanticIndex: 0,
@@ -51,13 +51,14 @@ const constantVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
     instructions: [dclConstantBuffer(0, 1), dclInput(v(0)), dclInput(v(1)),
         dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), add(o(0), v(0), cb(0, 0)),
         add(o(1), v(1), cb(0, 0)), ret()] });
-/** Writes a texel through a view. */
-const writingPixelShader = ()=>assemble({ kind: SHADER_KIND.PIXEL,
-    inputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 }],
-    outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+/** A shader of a stage that writes a texel through a view too.
+ * @param {number} kind @param {any[]} instructions */
+const writing = (kind, instructions)=>assemble({ kind, major: 5,
+    inputs: [{ name: 'POSITION', register: 0 }, { name: 'COLOR', register: 1 }],
+    outputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+        { name: 'COLOR', register: 1 }],
     instructions: [dclUavTyped(1, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.UINT),
-        dclOutput(o(0)), storeUavTyped({ type: 30, indices: [1] }, lu(0, 0, 0, 0),
-            lu(1, 1, 1, 1)), mov(o(0), lu(0, 0, 0, 0)), ret()] });
+        ...instructions, storeUavTyped(u(1), lu(0, 0, 0, 0), lu(1, 1, 1, 1)), ret()] });
 
 /** A device of Direct3D 11 drawn by the core, or by the JavaScript under a census.
  * @param {any} extra @param {string[]} features */
@@ -145,8 +146,16 @@ const PROGRAMS = {
         world.device.IASetPrimitiveTopology(35);
         world.device.Draw(3, 0);
     },
-    'a shader that writes through views': world=>{
-        bound(world, { pixel: writingPixelShader() });
+    'a vertex shader that writes through views': world=>{
+        bound(world, { vertex: writing(SHADER_KIND.VERTEX, [
+            dclInput(v(0)), dclInput(v(1)), dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
+            dclOutput(o(1)), mov(o(0), v(0)), mov(o(1), v(1))]) });
+        world.device.Draw(3, 0);
+    },
+    'a geometry shader that writes through views': world=>{
+        bound(world);
+        world.device.GSSetShader(world.made('CreateGeometryShader', writing(SHADER_KIND.GEOMETRY, [
+            dclGsInputPrimitive(3), dclGsOutputTopology(5), dclMaxOutputVertexCount(3)])));
         world.device.Draw(3, 0);
     },
     'a buffer bound as constants and made for something else': world=>{
@@ -186,22 +195,19 @@ const PROGRAMS = {
     'a texture shared between devices': world=>{
         world.texture(R8G8B8A8_UNORM, RENDER_TARGET, { MiscFlags: SHARED });
     },
-    'a draw whose counts a buffer has': world=>{
+    'a draw through a geometry shader whose counts only the GPU has': world=>{
         bound(world);
-        world.device.DrawInstancedIndirect(world.buffer(16, 0, { MiscFlags11: INDIRECT }), 0);
+        world.device.GSSetShader(world.made('CreateGeometryShader', assemble({
+            kind: SHADER_KIND.GEOMETRY, inputs: [], outputs: [], instructions: [
+                dclGsInputPrimitive(3), dclGsOutputTopology(5), dclMaxOutputVertexCount(3),
+                ret()] })));
+        world.device.DrawInstancedIndirect(world.buffer(16, UNORDERED,
+            { MiscFlags11: INDIRECT }), 0);
     },
     'a device context opened over a texture': world=>world.texture(DXGI_FORMAT.B8G8R8A8_UNORM,
         RENDER_TARGET, { MiscFlags: 0x20 }).OpenDC(false),
-    'a texture written through a view': world=>computed(world, R10G10B10A2_UNORM, RETURN_TYPE.FLOAT,
+    'a texture written through a view': world=>computed(world, B8G8R8A8_UNORM, RETURN_TYPE.FLOAT,
         storeUavTyped(u(0), lu(0, 0, 0, 0), lu(0, 0, 0, 0))),
-    'atomic operations on a texture': world=>computed(world, R32_UINT, RETURN_TYPE.UINT,
-        atomicIadd(u(0), lu(0, 0, 0, 0), lu(1))),
-    'a draw that hangs on a predicate': world=>{
-        bound(world);
-        world.device.SetPredication(world.made('CreatePredicate', { Query: 5, MiscFlags: 0 }),
-            true);
-        world.device.Draw(3, 0);
-    },
 };
 /** What the census does not tell yet, and why. One it learns to tell leaves this list. */
 const UNTOLD = {

@@ -108,7 +108,7 @@ impl Device {
     fn bound(&mut self, key: &[u32], stage: usize) -> Option<(Number, Vec<u32>)> {
         let own = self.passes[key].as_ref().ok()?.own.as_ref()?;
         let (group, offsets) = self.groups.gather(own, self.now.stage(stage),
-            &Pulls { words: &[], buffers: &[] }, &mut self.objects, &mut self.frame, &mut self.said);
+            &Pulls { words: &[], buffers: &[], laid: None, early: NONE }, &mut self.objects, &mut self.frame, &mut self.said);
         Some((group, offsets.to_vec()))
     }
 

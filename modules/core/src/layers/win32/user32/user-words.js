@@ -83,12 +83,21 @@ export function createUserWords(host, mirrorForeground){
     /** The milliseconds `tscMid` counts one in, 0 where the counter's rate is not said. */
     const perUnit = host.timeStampMhz ? 2 ** 20 / (host.timeStampMhz * 1000) : 0;
     const clientInfo = (host.pointerSize === 8 ? TEB64 : TEB).WIN32_CLIENT_INFO;
-    /** The blocks of the threads whose word says their queue is empty, by id. @type {Map<number, number>} */
-    const resting = new Map();
-    /** @param {number} thread @param {number} teb */
-    const wake = (thread, teb)=>{
-        guest.set32(teb + clientInfo, QUEUE_WORD.ASK);
-        resting.delete(thread);
+    /** The threads whose queue was ever found empty, and the block of each; whether its word says
+     * so now, and how many do. A look at a queue comes some hundred times a frame and makes
+     * nothing. */
+    const threads = /** @type {number[]} */ ([]);
+    const blocks = /** @type {number[]} */ ([]);
+    const rests = /** @type {boolean[]} */ ([]);
+    let resting = 0;
+    /** @param {number} at  among those */
+    const wake = at=>{
+        if (rests[at])
+        {
+            guest.set32(blocks[at] + clientInfo, QUEUE_WORD.ASK);
+            rests[at] = false;
+            resting--;
+        }
     };
     /** ShowCursor's count while there is no block. */
     let showCount = 0;
@@ -222,35 +231,44 @@ export function createUserWords(host, mirrorForeground){
             {
                 return;
             }
-            // The moment first: the thread reads it only past the other word. Rounded up, or the
-            // last looks before it would all be the host's.
+            // The moment first: the thread reads it only past the other word. Rounded down: a look
+            // just past it, called too early, left the timer to the look after the next sleep.
             until !== Infinity && guest.set32(teb + clientInfo + 4,
-                Math.ceil(until / perUnit) % 2 ** 32);
+                Math.floor(until / perUnit) % 2 ** 32);
             guest.set32(teb + clientInfo, until === Infinity ? QUEUE_WORD.EMPTY
                 : QUEUE_WORD.UNTIL);
-            resting.set(id, teb);
+            let at = threads.indexOf(id);
+            if (at < 0)
+            {
+                at = threads.push(id) - 1;
+                blocks.push(teb);
+                rests.push(false);
+            }
+            blocks[at] = teb;
+            resting += rests[at] ? 0 : 1;
+            rests[at] = true;
         },
 
         /** The thread's queue, or every one for null, may have something. @param {number | null} thread */
         stirred: thread=>{
-            if (resting.size === 0)
+            for (let at = resting === 0 ? 0 : threads.length; at-- > 0;)
             {
-                return;
-            }
-            if (thread === null)
-            {
-                resting.forEach((teb, id)=>wake(id, teb));
-                return;
-            }
-            const teb = resting.get(thread);
-            if (teb !== undefined)
-            {
-                wake(thread, teb);
+                (thread === null || threads[at] === thread) && wake(at);
             }
         },
 
         /** Its block is given back: written no more. @param {any} thread */
-        threadEnded: thread=>void resting.delete(threadIdOf(thread) ?? thread),
+        threadEnded(thread){
+            const at = threads.indexOf(threadIdOf(thread) ?? thread);
+            if (at >= 0)
+            {
+                resting -= rests[at] ? 1 : 0;
+                for (const list of [threads, blocks, rests])
+                {
+                    list.splice(at, 1);
+                }
+            }
+        },
 
         /**
          * An export with its guest code, `entry` answering what the words do not say.

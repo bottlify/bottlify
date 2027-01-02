@@ -21,6 +21,7 @@ import { GL } from '../opengl/constants.js';
 import { indexBounds } from '../opengl/gpu-layout.js';
 import { createDynamicBuffer } from '../webgpu/internal/buffers.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 /**
  * A RAM of `length` bytes whose first byte is guest address `base` in a run's memory,
@@ -241,7 +242,7 @@ const watchesAskingEachPage = ()=>{
             const seen = new Map();
             const first = Math.floor(address / 4096);
             const end = Math.floor((address + Math.max(length, 1) - 1) / 4096);
-            return {
+            return { sets: testSpanSets,
                 /** @param {number} from @param {number} bytes */
                 take(from, bytes){
                     const taken = [];

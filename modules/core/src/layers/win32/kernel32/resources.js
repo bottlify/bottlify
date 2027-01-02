@@ -40,7 +40,7 @@ const GUEST_ACCESS = 'GUEST_ACCESS';
  */
 const MAX_INTEGER_RESOURCE = 0x10000;
 
-/** A resource name is at most this long; longer is a pointer that is not one. */
+/** A resource name is at most this many characters; longer is a pointer that is not one. */
 const MAX_NAME = 260;
 
 /** @param {number[] & { high?: number[] }} args @param {number} index */
@@ -93,7 +93,7 @@ export function createResourceFunctions(host){
         {
             return raw;
         }
-        const text = guest.text(raw, wide, MAX_NAME);
+        const text = guest.text(raw, wide, wide ? MAX_NAME * 2 : MAX_NAME);
         const numbered = /^#(\d+)$/.exec(text);
         if (numbered)
         {

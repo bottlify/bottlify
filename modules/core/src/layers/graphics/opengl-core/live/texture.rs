@@ -1854,6 +1854,20 @@ unsafe fn allocate_storage(key: u32, fmt: u32, [w, h, d]: [u32; 3], levels: u32,
 const MOST_TEXELS: u32 = 1 << 23;
 pub const MAX_SAMPLES: i32 = 4;
 
+#[no_mangle]
+pub unsafe extern "C" fn multisample_storage(
+    s: &mut State, target_id: u32, samples: i32, fmt: u32, w: u32, h: u32, d: u32, fixed: u32,
+) {
+    multisample(s, target_id, samples, fmt, w, h, d, fixed, true, false);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn multisample_storage_named(
+    s: &mut State, target_id: u32, samples: i32, fmt: u32, w: u32, h: u32, d: u32, fixed: u32,
+) {
+    multisample(s, target_id, samples, fmt, w, h, d, fixed, true, true);
+}
+
 // Like the reference, keep the declared samples on a single blank level.
 // The backing image uses the ordinary array path, with one slice for 2D.
 #[no_mangle]

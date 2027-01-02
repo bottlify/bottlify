@@ -23,17 +23,39 @@ const NOTHING_MORE = Object.freeze({});
  * @returns {WebAssembly.Exports}
  */
 export function rustModule(memory, narrow, wide, more = NOTHING_MORE){
-    // Where its statics and its table would be, had it any: a number of the memory's width.
-    /** @type {[Uint8Array, any][]} */
-    const builds = [[narrow, 0], [wide, 0n]];
     /** @type {unknown} */
     let refused;
-    for (const [bytes, zero] of builds)
+    for (const bytes of [narrow, wide])
     {
         try
         {
-            return new WebAssembly.Instance(new WebAssembly.Module(
-                /** @type {BufferSource} */ (bytes)), { env: { ...more, memory,
+            return linkedTo(memory, new WebAssembly.Module(
+                /** @type {BufferSource} */ (bytes)), more);
+        }
+        catch (e){
+            refused = e;
+        }
+    }
+    throw refused;
+}
+
+/**
+ * One compiled already, as another thread handed it over.
+ *
+ * @param {WebAssembly.Memory} memory @param {WebAssembly.Module} module  of the memory's width
+ * @param {Record<string, () => void>} [more]
+ */
+export function linkedTo(memory, module, more = NOTHING_MORE){
+    // Where its statics and its table would be, had it any: a number of the memory's width.
+    /** @type {any[]} */
+    const zeros = [0, 0n];
+    /** @type {unknown} */
+    let refused;
+    for (const zero of zeros)
+    {
+        try
+        {
+            return new WebAssembly.Instance(module, { env: { ...more, memory,
                 __memory_base: zero, __table_base: zero } }).exports;
         }
         catch (e){

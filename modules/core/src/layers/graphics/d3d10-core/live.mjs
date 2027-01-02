@@ -13,12 +13,12 @@
 
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import {
-    D3D10_BIND, D3D10_RESOURCE_DIMENSION, D3D10_USAGE, D3D11_BIND_UNORDERED_ACCESS, FORMAT_INFO,
-    formatPitch,
+    D3D10_BIND, D3D10_RESOURCE_DIMENSION, D3D10_USAGE, D3D11_BIND_UNORDERED_ACCESS,
+    D3D11_RESOURCE_MISC, FORMAT_INFO, formatPitch,
 } from '../d3d10/constants.js';
 import { STATE_KIND } from '../d3d10/states.js';
 import { utf8 } from '../../../system/text.js';
-import { COMPUTE, OBJECT, SAID, createDrawing } from './drawing.mjs';
+import { COMPUTE, HOLDS_COUNTS, OBJECT, SAID, createDrawing } from './drawing.mjs';
 
 /** D3D10_MAP's, as an unmap names them. */
 const WRITE = 2, WRITE_DISCARD = 4, WRITE_NO_OVERWRITE = 5;
@@ -259,8 +259,10 @@ export function createLive(module, options, eleven, cannot = stops){
             }
             if (dimension === BUFFER)
             {
-                made(resource, OBJECT.BUFFER, length, desc.Usage, desc.BindFlags, place >>> 0,
-                    Math.floor(place / 2 ** 32));
+                const counts = (desc.MiscFlags11 ?? 0) & D3D11_RESOURCE_MISC.DRAWINDIRECT_ARGS
+                    ? HOLDS_COUNTS : 0;
+                made(resource, OBJECT.BUFFER, length, desc.Usage, desc.BindFlags | counts,
+                    place >>> 0, Math.floor(place / 2 ** 32));
                 place && drawing.watch(place, length);
             }
             else
@@ -367,8 +369,8 @@ export function createLive(module, options, eleven, cannot = stops){
         },
         shareBacking: ()=>cannot('a texture shared between devices'),
         adoptBacking: ()=>cannot('a texture shared between devices'),
-        bufferBytes: ()=>cannot('a draw whose counts a buffer has'),
-        gpuArguments: ()=>cannot('a draw whose counts a buffer has'),
+        // The core has them, or the GPU.
+        gpuArguments: ()=>true,
         updateSubresource: update,
         /** @param {any} to @param {number} into @param {{ x: number, y: number, z: number }} at
          * @param {any} from @param {number} of @param {any} box */
@@ -395,8 +397,9 @@ export function createLive(module, options, eleven, cannot = stops){
         /** @param {any} to @param {number} offset @param {any} view */
         copyStructureCount: (to, offset, view)=>drawing.copyCount(numberOf(to), offset,
             numberOf(view)),
-        /** @param {any} _ @param {{ x: number, y: number, z: number }} groups */
-        dispatch: (_, { x, y, z })=>drawing.dispatch(x, y, z),
+        /** @param {any} _ @param {any} groups  the grid, or where a buffer has it */
+        dispatch: (_, { x, y, z, buffer, offset })=>(buffer
+            ? drawing.dispatchIndirect(numberOf(buffer), offset) : drawing.dispatch(x, y, z)),
         drawAuto: drawing.drawAuto,
         /** @param {readonly any[]} buffers @param {readonly number[]} offsets */
         streamTargets: (buffers, offsets)=>drawing.streamTo(buffers.map(numberOf),
@@ -412,7 +415,9 @@ export function createLive(module, options, eleven, cannot = stops){
             figures.draws++;
             if (asked.indirect)
             {
-                return void cannot('a draw whose counts a buffer has');
+                drawing.drawIndirect(asked.indexCount !== undefined,
+                    numberOf(asked.indirect.buffer), asked.indirect.offset);
+                return;
             }
             const { instanceCount: instances = 1, startInstance = 0 } = asked;
             asked.indexCount === undefined ? record('DrawInstanced', asked.vertexCount, instances,
@@ -450,7 +455,8 @@ export function createLive(module, options, eleven, cannot = stops){
         dispose: ()=>void drawing.gone().then(drawing.close),
     };
 
-    return { renderer, state: stateOf(drawing, record, cannot),
+    const state = stateOf(drawing, record, detail=>options.divergence?.('Direct3D 10', detail));
+    return { renderer, state,
         /** A view, a shader, a layout or a state, as the device made it. @param {any} object
          * @param {any} [what]  a shader's program, or the flag a view is bound by */
         made(object, what){
@@ -541,9 +547,9 @@ function viewMade(view, bind, made){
  *
  * @param {ReturnType<typeof createDrawing>} drawing
  * @param {(name: string, ...words: number[]) => void} record
- * @param {(what: string) => any} cannot
+ * @param {(detail: string) => void} diverge
  */
-function stateOf(drawing, record, cannot){
+function stateOf(drawing, record, diverge){
     /** @param {string} name */
     const one = name=>(/** @type {any} */ object)=>record(name, numberOf(object));
     /** @param {string} name */
@@ -559,6 +565,10 @@ function stateOf(drawing, record, cannot){
     /** @param {number} what  of `COMPUTE` */
     const computing = what=>(/** @type {number} */ start, /** @type {readonly any[]} */ objects)=>
         drawing.setCompute(what, start, objects.map(numberOf));
+    /** @param {number} at  the stage @param {number} start @param {readonly any[] | null} views
+     * @param {readonly number[] | null} counts */
+    const write = (at, start, views, counts)=>drawing.setWritten(at, start,
+        (views ?? []).map(numberOf), (views ?? []).map((_, slot)=>counts?.[slot] ?? -1));
     /** @param {readonly any[]} targets @param {any} depth */
     const setTargets = (targets, depth)=>record('OMSetRenderTargets', (targets ?? []).length,
         numberOf(depth), ...(targets ?? []).map(numberOf));
@@ -587,12 +597,11 @@ function stateOf(drawing, record, cannot){
             CSSetSamplers: computing(COMPUTE.SAMPLERS),
             /** @param {number} start @param {readonly any[] | null} views
              * @param {readonly number[]} counts */
-            CSSetUnorderedAccessViews: (start, views, counts)=>drawing.setWritten(3, start,
-                (views ?? []).map(numberOf), (views ?? []).map((_, at)=>counts?.[at] ?? -1)),
+            CSSetUnorderedAccessViews: (start, views, counts)=>write(3, start, views, counts),
             SOSetTargets: (/** @type {readonly any[] | null} */ buffers)=>drawing.streamTo(
                 (buffers ?? []).map(numberOf), (buffers ?? []).map(()=>-1)),
-            SetPredication: (/** @type {any} */ predicate)=>
-                predicate && cannot('a draw that hangs on a predicate'),
+            SetPredication: (/** @type {any} */ predicate)=>void (predicate && diverge(
+                'predication is recorded and never consulted: every draw runs')),
             IASetInputLayout: one('IASetInputLayout'),
             /** @param {number} start @param {readonly any[]} buffers
              * @param {ArrayLike<number>} strides @param {ArrayLike<number>} offsets */
@@ -614,10 +623,15 @@ function stateOf(drawing, record, cannot){
             RSSetScissorRects: all=>record('RSSetScissorRects', (all ?? []).length,
                 ...(all ?? []).flatMap(of=>[of.left, of.top, of.right, of.bottom])),
             OMSetRenderTargets: setTargets,
-            /** @param {number} count @param {readonly any[]} targets @param {any} depth */
-            OMSetRenderTargetsAndUnorderedAccessViews(count, targets, depth){
-                // D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL.
+            /** @param {number} count @param {readonly any[]} targets @param {any} depth
+             * @param {number} start @param {number} writes @param {readonly any[] | null} views
+             * @param {readonly number[]} counts */
+            OMSetRenderTargetsAndUnorderedAccessViews(count, targets, depth, start, writes, views,
+                counts)
+            {
+                // D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, _KEEP_UNORDERED_ACCESS_VIEWS.
                 count >>> 0 === 0xffffffff || setTargets(targets, depth);
+                writes >>> 0 === 0xffffffff || write(1, start, views, counts);
             },
             /** @param {any} state @param {ArrayLike<number> | null} factor @param {number} mask */
             OMSetBlendState: (state, factor, mask)=>record('OMSetBlendState', numberOf(state), mask,
@@ -651,6 +665,7 @@ function bindAll(from, methods){
     methods.OMSetDepthStencilState(from.depthStencilState, from.stencilRef);
     methods.SOSetTargets(from.streamOutput);
     methods.CSSetUnorderedAccessViews(0, from.computeViews);
+    methods.OMSetRenderTargetsAndUnorderedAccessViews(-1, [], null, 0, 0, from.pixelViews);
     for (const [stage, bound] of Object.entries(from.stages))
     {
         methods[`${stage.toUpperCase()}SetShaderResources`](0, bound.shaderResources);

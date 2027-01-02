@@ -600,7 +600,7 @@ impl Device {
             self.geometry.counted += 1;
             buffer.counter = self.geometry.counted;
         }
-        (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
+        buffer.write_unknown(self.frame.number);
         Some((buffer.gpu, STREAMED + buffer.counter - 1, buffer.size & !3))
     }
 

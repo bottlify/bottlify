@@ -909,6 +909,26 @@ impl Emitter<'_> {
             let spare = self.float_scratch(0);
             self.x87_cycles(to, spare, Self::single);
         }
+        if self.x87.marks >= 0 {
+            self.x87_move_exact(to);
+        }
+    }
+
+    /// The exact quadwords and their marks with them: left behind, a quadword loaded before an
+    /// exchange was stored after a way out as its double.
+    fn x87_move_exact(&mut self, to: State) {
+        let (from, shadow) = (self.x87.current, self.x87.shadow);
+        let spare = self.roster.scratch(I64, false);
+        self.x87_cycles(to, spare, |_, k| shadow + k as u32);
+        let marks = self.x87.marks as u32;
+        let moved = || (0..8).map(|k| (slot_of(from, k), slot_of(to, k)))
+            .filter(|(source, dest)| source != dest);
+        self.b.get(marks).i32(!moved().fold(0, |all, (_, dest)| all | 1 << dest)).op(op::AND);
+        for (source, dest) in moved() {
+            self.b.get(marks).i32(source).op(op::SHR_U).i32(1).op(op::AND).i32(dest).op(op::SHL)
+                .op(op::OR);
+        }
+        self.b.set(marks);
     }
 
     fn x87_cycles(&mut self, to: State, spare: u32, local: impl Fn(&mut Self, i32) -> u32) {

@@ -54,6 +54,7 @@ import {
     clear as referenceClear, createReferenceSurface, toBase64,
 } from '../webgpu/internal/reference.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { testSpanSets } from '../../../system/byte-spans.fixture.js';
 
 /**
  * Guest memory as the engine gives it: a bump heap, and a write watch at
@@ -83,6 +84,7 @@ function guestMemory(){
             free: ()=>{},
             memory: portOver(memory),
             watchWrites: ()=>({
+                sets: testSpanSets,
                 take: (/** @type {number} */ address, /** @type {number} */ length)=>{
                     const pages = [...written].filter(page=>page >= address >>> 12
                         && page <= (address + length - 1) >>> 12);

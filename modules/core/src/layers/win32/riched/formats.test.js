@@ -80,6 +80,23 @@ function richEdit(pointerSize, style = 0){
     return { guest, memory, record, send, sendText, blank, setEffects, effectsOf, linkAt, said };
 }
 
+testAtWidths('a font\'s name is as long as its field, in either text', pointerSize=>{
+    // Thirty-one letters and the terminator.
+    const name = 'Microsoft Sans Serif Condensed X';
+    for (const [size, wide] of /** @type {[number, boolean][]} */ ([[60, false], [84, false],
+        [92, true], [116, true]]))
+    {
+        const { guest, send } = richEdit(pointerSize);
+        guest.set32(AT, size);
+        guest.set32(AT + CF.mask, FACE);
+        guest.setText(AT + CF.face, name.slice(0, 31), wide);
+        assert.equal(send(EM_SETCHARFORMAT, SCF_ALL, AT), 1, `${size}`);
+        guest.setText(AT + CF.face, '', wide);
+        send(EM_GETCHARFORMAT, SCF_SELECTION, AT);
+        assert.equal(guest.text(AT + CF.face, wide, 64), name.slice(0, 31), `${size}`);
+    }
+});
+
 testAtWidths('each of the four CHARFORMATs is filled to its size and answered by its mask',
     width=>{
         const { guest, memory, send, blank } = richEdit(width);

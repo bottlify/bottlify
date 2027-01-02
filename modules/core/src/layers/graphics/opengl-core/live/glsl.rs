@@ -31,8 +31,11 @@ mod kept;
 mod capture;
 #[path = "glsl_geometry.rs"]
 mod geometry;
+#[path = "glsl_tessellation.rs"]
+mod tessellation;
+pub use tessellation::{asked, first_room, ASKED};
 pub use capture::{capture, write as write_capture, NUMBERS, SCRATCH};
-pub use geometry::{accepts, made, order, spread, through, write_fixed};
+pub use geometry::{accepts, made, made_by_tessellator, order, spread, through, write_fixed};
 pub use kept::{bind_kept, kept, ready_kept, words, Kept, MOST};
 pub use reflection::glsl_choose_subroutines;
 pub use uniforms::{command, fill, glsl_write, lead, lose, Layout, WRITTEN};
@@ -47,6 +50,8 @@ const VERTEX: u32 = 0x8b31;
 const FRAGMENT: u32 = 0x8b30;
 const COMPUTE: u32 = 0x91b9;
 const GEOMETRY: u32 = 0x8dd9;
+const CONTROL: u32 = 0x8e88;
+const EVALUATION: u32 = 0x8e87;
 const PROGRAM: u32 = 0x8b40;
 /// What a name has to be: either kind is 0.
 const SH: u32 = 1;
@@ -119,8 +124,8 @@ pub struct Executable {
     serial: u32,
     /// Whether its fragment stage is passed a value flat.
     flat: bool,
-    /// The bytes of the vertices its geometry stage made for the draw at hand.
-    made: u32,
+    /// What the passes before the draw at hand made for it, in the order it has them.
+    made: Vec<[u32; 3]>,
     pub linked: Program,
     /// Whether its vertex stage reads gl_FogCoord, which is asked at each vertex of glBegin's.
     fog: bool,
@@ -150,7 +155,7 @@ impl Executable {
             choices: Default::default(),
             layout: None,
             flat: passed(&linked, false, false).iter().any(|one| one.interpolate.contains("flat")),
-            made: 0,
+            made: Vec::new(),
             linked,
         })
     }
@@ -334,7 +339,7 @@ pub unsafe extern "C" fn glsl_create(s: &mut State, program: bool, kind: u32) ->
     if !enter(s) {
         return 0;
     }
-    if !program && !matches!(kind, VERTEX | FRAGMENT | COMPUTE | GEOMETRY) {
+    if !program && !matches!(kind, VERTEX | FRAGMENT | COMPUTE | GEOMETRY | CONTROL | EVALUATION) {
         fail(s, ENUM);
         return 0;
     }
@@ -440,6 +445,8 @@ impl Object {
             VERTEX => Stage::Vertex,
             FRAGMENT => Stage::Fragment,
             GEOMETRY => Stage::Geometry,
+            CONTROL => Stage::TessControl,
+            EVALUATION => Stage::TessEvaluation,
             _ => Stage::Compute,
         };
         let made = shader_language::compile(source, lengths, stage, &VERSIONS);

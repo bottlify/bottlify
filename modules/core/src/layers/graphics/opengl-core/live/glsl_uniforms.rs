@@ -18,13 +18,13 @@ use shader_language::wgsl_passes::GeometryPass;
 
 /// Where a draw's uniforms lie, in words.
 pub struct Layout {
-    stages: [Option<Placed>; 4],
+    stages: [Option<Placed>; 6],
     blocks: Vec<Copied>,
     words: u32,
     /// What the fragment or the compute stage has as it is, where it must: then no storage block of it is copied.
     pub kept: Vec<Kept>,
     /// What the first draw's text is made of.
-    pub texts: [Option<StageText>; 4],
+    pub texts: [Option<StageText>; 6],
 }
 
 /// A block a draw has a copy of: a uniform one, or a storage one nothing writes.
@@ -69,9 +69,10 @@ impl Layout {
 }
 
 /// The stages whose text a pipeline has, and what of the draw's structure is each one's.
-pub const WRITTEN: [(Stage, &str, &str); 4] = [(Stage::Vertex, "u.v", "VertexBlock"),
+pub const WRITTEN: [(Stage, &str, &str); 6] = [(Stage::Vertex, "u.v", "VertexBlock"),
     (Stage::Fragment, "u.f", "FragmentBlock"), (Stage::Compute, "u.c", "ComputeBlock"),
-    (Stage::Geometry, "u.g", "GeometryBlock")];
+    (Stage::Geometry, "u.g", "GeometryBlock"),
+    (Stage::TessControl, "u.t", "ControlBlock"), (Stage::TessEvaluation, "u.e", "EvaluationBlock")];
 
 impl Executable {
     /// Writes the program's text once, which says what it reads; what WGSL cannot say loses the
@@ -101,10 +102,10 @@ impl Executable {
 
     fn laid(&self) -> Result<Layout, String> {
         let mut layout = Layout {
-            stages: [None, None, None, None],
+            stages: Default::default(),
             blocks: Vec::new(),
             words: 0,
-            texts: [None, None, None, None],
+            texts: Default::default(),
             kept: Vec::new(),
         };
         let mut blocks: Vec<(bool, usize)> = Vec::new();
@@ -187,10 +188,11 @@ impl Executable {
             blocks: "u.b",
             storage: if bound { Memory::Bound(STORAGE_BINDING) } else { Memory::Copied("u.s") },
             apart: true,
+            tessellates: true,
             swizzle,
             geometry: (stage == Stage::Geometry).then_some(GeometryPass {
                 fields,
-                limited: false,
+                limited: self.has(Stage::TessEvaluation),
                 params: Some("gsGiven()"),
             }),
             subroutine: &|name| self.implementation(stage, name),

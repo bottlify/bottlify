@@ -68,6 +68,8 @@ impl Numbers {
 #[derive(Clone, Copy)]
 pub enum Grid {
     Of(Size),
+    /// As many as a buffer says at a byte of it.
+    At(Number, u32),
 }
 
 pub struct Clear {
@@ -87,6 +89,9 @@ struct Open {
     depth: Number,
     /// The set its draws may count in.
     counts: Number,
+    /// The views its draws write through: one pass has no other, as no resource is both written and
+    /// read in it.
+    writes: Vec<u32>,
 }
 
 /// What the pass has been told, which is not told again.
@@ -340,6 +345,11 @@ impl Frame {
         self.close();
         self.now.commands.image_to_buffer(from, buffer, rows, size);
     }
+    /// A part of a buffer into a texture, after what was drawn.
+    pub fn write_image(&mut self, from: Number, rows: &Rows, to: &Place, size: Size) {
+        self.close();
+        self.now.commands.buffer_to_image(from, rows, to, size);
+    }
     /// A compute stage run over so many groups, after what was drawn.
     /// `bound`: each of its groups, and the offsets in it.
     pub fn compute(&mut self, pipeline: Number, bound: &[(Number, &[u32])], grid: Grid) {
@@ -352,6 +362,7 @@ impl Frame {
             }
             match grid {
                 Grid::Of(size) => commands.dispatch(size),
+                Grid::At(buffer, offset) => commands.dispatch_indirect(buffer, offset),
             }
             commands.end();
         });
@@ -523,6 +534,12 @@ impl Frame {
     pub fn pass(&mut self, colours: &[Option<Target>], depth: Option<&Target>, counts: Number,
         said: &mut Said)
     {
+        self.writing_pass(colours, depth, counts, &[], said);
+    }
+    /// The same of draws that write through views.
+    pub fn writing_pass(&mut self, colours: &[Option<Target>], depth: Option<&Target>,
+        counts: Number, writes: &[u32], said: &mut Said)
+    {
         let mut keys = [None; 8];
         for (key, one) in keys.iter_mut().zip(colours) {
             *key = one.as_ref().map(Target::key);
@@ -530,7 +547,7 @@ impl Frame {
         let over = depth.map_or(NONE, |one| one.image);
         if self.open.as_ref().is_some_and(|open| {
             open.slots == colours.len() && open.depth == over && open.colours == keys
-                && (counts == NONE || open.counts == counts)
+                && (counts == NONE || open.counts == counts) && open.writes == writes
         }) {
             return;
         }
@@ -566,7 +583,7 @@ impl Frame {
         self.now.commands.pass(&images[..colours.len()], image.as_ref(), counts);
         self.told.clear();
         self.open = Some(Open { colours: keys, slots: colours.len(), depth: over,
-            counts });
+            counts, writes: writes.into() });
     }
 
     fn depth_image(&mut self, target: &Target, said: &mut Said) -> DepthImage {

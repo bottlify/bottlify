@@ -63,7 +63,8 @@ pub fn advance(known: Shape, used: &Use, top: i32) -> Shape {
 pub struct Facts {
     pub active: bool,
     pub control_written: bool,
-    /// A quadword is loaded as an integer and one stored: the pair copies eight bytes.
+    /// A quadword is loaded as an integer and one stored: the pair copies eight bytes. The other
+    /// half may lie in another region (`quadword_crosses`).
     pub exact: bool,
     /// MMX is in the region too.
     pub mixed: bool,
@@ -80,10 +81,64 @@ pub fn facts_of(region: &Region) -> Facts {
     out
 }
 
-pub fn moves_quadwords(region: &Region) -> bool {
+/// Whether the region has a quadword's load, and its store.
+fn quadword_halves(region: &Region) -> (bool, bool) {
     let any = |is: fn(&Ins) -> bool| region.ins.items().iter().any(is);
-    any(|one| one.op == FILD && one.ops[1].size == 8)
-        && any(|one| matches!(one.op, FISTP | FISTTP) && one.ops[0].size == 8)
+    (any(quadword_load), any(quadword_store))
+}
+
+pub fn moves_quadwords(region: &Region) -> bool {
+    let (load, store) = quadword_halves(region);
+    load && store
+}
+
+fn quadword_load(one: &Ins) -> bool {
+    one.op == FILD && one.ops[1].size == 8
+}
+
+fn quadword_store(one: &Ins) -> bool {
+    matches!(one.op, FISTP | FISTTP) && one.ops[0].size == 8
+}
+
+/// Whether a quadword may be loaded in this region and stored in another, or the other way: one
+/// still held as a block ends, or one stored that its block found in the register. Where the
+/// region has but one half of the pair and it does not cross, as in a float made an integer, no
+/// mark is kept: every x87 instruction would pay for it.
+fn quadword_crosses(region: &Region, states: T<State>) -> bool {
+    for (i, block) in region.blocks.items().iter().enumerate() {
+        let mut state = states[i];
+        if state < 0 {
+            continue;
+        }
+        // The registers that hold a quadword loaded here, and those that may hold one from before.
+        let (mut held, mut before) = (0, 0xff);
+        for one in region.code(block).iter().filter(|one| is_x87(one)) {
+            let first = 1 << local_of(state, 0);
+            if quadword_store(one) && before & first != 0 {
+                return true;
+            }
+            let writes = exact_writes(one, state);
+            let written = writes.map_or(0, |(written, _)| written);
+            let gone = writes.map_or(0xff, |(written, popped)| written | popped);
+            // A copy of a register takes with it what that holds.
+            let from = match one.op {
+                FLD if one.ops[1].kind == ST => 1 << local_of(state, one.ops[1].reg as i32),
+                FST | FSTP if one.ops[0].kind == ST => first,
+                _ => 0,
+            };
+            let copied = |of: i32| if of & from != 0 { written } else { 0 };
+            held = held & !gone | copied(held) | if quadword_load(one) { written } else { 0 };
+            before = before & !gone | copied(before);
+            state = step(one, state);
+            if state < 0 {
+                break;
+            }
+        }
+        if held != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn writes_control(one: &Ins) -> bool {
@@ -182,6 +237,9 @@ pub fn analyse(arena: &mut Arena, region: &Region, index: &Index, facts: Facts, 
     } else {
         plan_stack(arena, region, index, &ways, states, !checked)
     };
+    let mut facts = facts;
+    let (load, store) = quadword_halves(region);
+    facts.exact |= !facts.mixed && load != store && quadword_crosses(region, states);
     Analysis { facts, ways, states, ends, guarded, shapes, needs }
 }
 
