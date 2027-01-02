@@ -17,7 +17,7 @@
  * that makes it has returned.
  */
 
-import { layoutOf } from './pixels.js';
+import { layoutOf } from './formats.js';
 import { formatGuid } from '../../../system/guid.js';
 import { guestOver } from '../common/guest.fixture.js';
 

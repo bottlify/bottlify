@@ -125,7 +125,8 @@ function gate(version, list){
         const put = (/** @type {number} */ at, /** @type {number} */ value)=>
             view.setUint32(at - LOW, value >>> 0, true);
         put(OBJECT + 4, BLOCK);
-        for (let at = BLOCK; at < BLOCK + SHADOW.SIZE; at += 4)
+        // All but the words of the ring's reader, which no routine looks at.
+        for (let at = BLOCK; at < BLOCK + SHADOW.READER; at += 4)
         {
             put(at, next() % 4 === 0 ? next() : 0);
         }

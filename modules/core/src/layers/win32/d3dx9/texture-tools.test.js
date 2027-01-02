@@ -10,7 +10,9 @@ import { createTextureTools, formatCandidates, shaderProfile, textureRequirement
     from './texture-tools.js';
 import { deviceRig } from './device.fixture.js';
 import { D3DX_DEFAULT } from './texture.js';
-import { FMT, decodeTexels, layoutOf } from './pixels.js';
+import { FMT, layoutOf } from './formats.js';
+import { decodeTexels } from './reference/pixels.js';
+import { texelsOf } from '../images-rust/texels.js';
 import { readLevel, textureWork } from './texture-work.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { NoRoom } from '@bottlify/cellar';
@@ -198,7 +200,7 @@ test('D3DXFillTexture writes float formats from the floats, halves as the librar
     });
 
 /** A surface's texels, packed. @param {ReturnType<typeof deviceRig>} r @param {number} at */
-const texelsOf = (r, at)=>{
+const bytesOf = (r, at)=>{
     const surface = r.objects.get(at);
     return [...r.memory.subarray(surface.data, surface.data + surface.pitch * surface.height)];
 };
@@ -215,15 +217,15 @@ test('D3DXFilterTexture makes each level below the source from the one above, a 
     assert.equal(argBytesOf(tools.D3DXFilterTexture), 16);
     assert.equal(await r.call(tools.D3DXFilterTexture, [texture, 0, D3DX_DEFAULT,
         D3DX_DEFAULT]), 0);
-    assert.deepEqual(texelsOf(r, second), [4, 4, 6, 6, 40, 40, 40, 40], 'each the mean, rounded');
-    assert.deepEqual(texelsOf(r, third), [22, 22, 23, 23], 'from the second, not the first');
+    assert.deepEqual(bytesOf(r, second), [4, 4, 6, 6, 40, 40, 40, 40], 'each the mean, rounded');
+    assert.deepEqual(bytesOf(r, third), [22, 22, 23, 23], 'from the second, not the first');
     assert.deepEqual(r.calls.filter(c=>c[0] === 'LockRect').map(c=>[c[1], c[4]]),
         [[0, 0x10], [1, 0], [2, 0]], 'the source only read');
 
     r.memory.fill(0, r.objects.get(third).data, r.objects.get(third).data + 4);
     assert.equal(await r.call(tools.D3DXFilterTexture, [texture, 0, 1, 5]), 0);
-    assert.deepEqual(texelsOf(r, third), [22, 22, 23, 23], 'from level one down');
-    assert.deepEqual(texelsOf(r, top).slice(0, 4), [0, 0, 0, 0], 'the source untouched');
+    assert.deepEqual(bytesOf(r, third), [22, 22, 23, 23], 'from level one down');
+    assert.deepEqual(bytesOf(r, top).slice(0, 4), [0, 0, 0, 0], 'the source untouched');
 });
 
 test('D3DXFilterTexture filters every face of a cube texture and refuses what it cannot',
@@ -237,7 +239,7 @@ test('D3DXFilterTexture filters every face of a cube texture and refuses what it
                 r.objects.get(levels[0]).data + 16));
         assert.equal(await r.call(tools.D3DXFilterTexture, [cube, 0, 0, 2]), 0);
         faces.forEach((/** @type {number[]} */ levels, /** @type {number} */ n)=>
-            assert.deepEqual(texelsOf(r, levels[1]), [n * 10, n * 10, n * 10, 255],
+            assert.deepEqual(bytesOf(r, levels[1]), [n * 10, n * 10, n * 10, 255],
                 `face ${n}, made opaque as X8R8G8B8 is`));
         assert.ok(r.calls.some(c=>c[0] === 'LockRect' && c[1] === 5 && c[2] === 1),
             'the face named before the level');
@@ -424,14 +426,14 @@ test('fragmented and pitched levels decode into a single run plane', async()=>{
     const run = await trackedRun();
     const guest = r.host.guest;
     Object.assign(guest, { run });
-    guest.snapshot = ()=>assert.fail('staged a source before decoding');
-    guest.foldBytes = (at, length, take, seed)=>{
-        for (let i = 0; i < length; i++)
-        {
-            seed = take(seed, i, r.memory.subarray(at + i, at + i + 1));
-        }
-        return seed;
-    };
+    // In one piece it is read where it lies, and only rows whose pages lie apart are packed.
+    const { contiguous, snapshot } = guest;
+    let whole = true;
+    guest.contiguous = (at, length)=>(whole ? contiguous(at, length) : null);
+    guest.snapshot = (...args)=>(whole ? assert.fail('staged a source before decoding')
+        : snapshot(...args));
+    texelsOf(run);
+    const kept = run.count();
     const width = 7;
     const height = 5;
     for (const format of [FMT.R5G6B5, FMT.R8G8B8, FMT.DXT1, FMT.DXT5])
@@ -446,16 +448,20 @@ test('fragmented and pitched levels decode into a single run plane', async()=>{
                 r.memory.set(packed.subarray(row * rowBytes, (row + 1) * rowBytes),
                     at + row * pitch);
             }
-            assert.equal(await textureWork(guest, async work=>{
-                const level = readLevel(guest, work, at, pitch, { width, height, format });
-                assert.ok(liesIn(level, run.memory));
-                assert.equal(run.count(), 1);
-                assert.deepEqual(level, decodeTexels(format, packed, width, height));
-                return 0;
-            }), 0);
-            assert.equal(run.count(), 0);
+            for (whole of [true, false])
+            {
+                assert.equal(await textureWork(guest, async work=>{
+                    const level = readLevel(guest, work, at, pitch, { width, height, format });
+                    assert.ok(liesIn(level, run.memory));
+                    assert.equal(run.count(), kept + 1);
+                    assert.deepEqual(level, decodeTexels(format, packed, width, height));
+                    return 0;
+                }), 0);
+                assert.equal(run.count(), kept);
+            }
         }
     }
+    texelsOf(run).dispose();
     run.close();
 });
 
@@ -478,12 +484,13 @@ test('filter unlocks and releases its plane on refusal or a failed destination w
         if (at === r.objects.get(next).data)
         {
             assert.ok(liesIn(bytes, run.memory));
-            assert.equal(run.count(), 1);
+            assert.equal(run.count(), 2, 'the plane, and the command of the run\'s texels');
             throw new Error('forced write failure');
         }
         set(at, bytes);
     };
     await assert.rejects(filter(), /forced write failure/);
     assert.equal(r.objects.get(next).locked, false);
+    texelsOf(run).dispose();
     run.close();
 });

@@ -495,7 +495,7 @@ export function createDirect3D7Seam(
             free,
             guest: memory.guest,
             shared: memory.sharedMemory, placedRun: memory.placedRun,
-            unpinRun: memory.unpinRun,
+            unpinRun: memory.unpinRun, ringMemory: memory.ringMemory,
             pumpMemory: memory.pumpMemory,
             outsideFrames: memory.outsideFrames,
             device: legacy ? withoutStates(device, legacy.answersFor) : device,

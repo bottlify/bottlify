@@ -7,6 +7,7 @@
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { TAPE_MARKS_BYTES } from '@bottlify/cellar/advanced';
 import { GuestSpan, viewOf, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { commandWord, recordWords, wordBase } from '../d3d8/commands.js';
@@ -303,7 +304,8 @@ test('the block fits its two pages and its regions follow one another', ()=>{
     assert.equal(SHADOW.MODE + 4 * 4, SHADOW.PLAYS);
     assert.equal(SHADOW.PLAYS + 4, SHADOW.LEFT_HOST);
     assert.equal(SHADOW.LEFT_HOST + 4, SHADOW.HELD_WAITED);
-    assert.equal(SHADOW.HELD_WAITED + 4, SHADOW.SIZE);
+    assert.equal(SHADOW.HELD_WAITED + 4, SHADOW.READER);
+    assert.equal(SHADOW.READER + TAPE_MARKS_BYTES, SHADOW.SIZE);
     assert.equal(BUFFER.QUEUED + 4, BUFFER.SPARES);
     // A dynamic buffer's other storages, then whether each is the guest's to move onto.
     assert.equal(BUFFER.SPARES + BUFFER.SPARE_COUNT * 4, BUFFER.SPARE_FREE);
@@ -1725,6 +1727,80 @@ test('a take reads the block and the ring where the frame table puts them in the
     words.setUint32(up + block + SHADOW.COMMAND_HEAD, 32, true);
     reader.take();
     assert.deepEqual(slots, [7, 8, 9, 10], 'the records where they lie');
+});
+
+test('Rust finds a ring\'s whole records and clears them as this side does, take for take', ()=>{
+    const [block, ring, up, bytes, slack] = [0x1000, 0x3000, 0x10000, 4096, 512];
+    const memory = new WebAssembly.Memory({ initial: 3, maximum: 3, shared: true });
+    const sides = [new Uint8Array(memory.buffer), new Uint8Array(new SharedArrayBuffer(0x30000))]
+        .map((ram, which)=>{
+            /** @type {number[][]} */
+            const told = [];
+            /** @type {string[]} */
+            const refused = [];
+            return { ram, words: new Int32Array(ram.buffer), told, refused,
+                reader: createCommandReader({ block, ring, bytes, slack, plays: SHADOW.PLAYS,
+                    shared: ()=>ram, placedRun: address=>address + up, marks: SHADOW.READER,
+                    ringMemory: ()=>(which === 0 ? memory : null),
+                    guest: portOver(ram.subarray(up)),
+                    take: records=>{
+                        told.push([...new Uint32Array(captureRecords(records).buffer)]);
+                        return 1;
+                    }, refuse: detail=>void refused.push(detail) }) };
+        });
+    let seed = 11;
+    /** @param {number} n */
+    const below = n=>((seed = Math.imul(seed, 1103515245) + 12345 >>> 0) >>> 8) % n;
+    const at = (/** @type {number} */ place)=>(up + place) / 4;
+    const put = (/** @type {number} */ place, /** @type {number} */ value)=>
+        sides.forEach(side=>void (side.words[at(place)] = value));
+    /** Room taken and no length yet, by where its length goes. @type {[number, number][]} */
+    const open = [];
+    let rounds = 0;
+    for (let step = 0; step < 6000; step++)
+    {
+        const head = sides[0].words[at(block + SHADOW.COMMAND_HEAD)];
+        const length = 8 + 4 * below(100);
+        if (below(3) > 0 && head + length <= bytes)
+        {
+            put(block + SHADOW.COMMAND_HEAD, head + length);
+            put(ring + head, step);
+            open.push([ring + head + COMMAND.BYTES, length]);
+            below(2) === 0 && put(block + SHADOW.DRAWS_PENDING, step + 1);
+        }
+        while (open.length > 0 && below(3) > 0)
+        {
+            const [[place, whole]] = open.splice(below(open.length), 1);
+            put(place, whole);
+        }
+        // Now and then what no routine writes: a length of no words.
+        if (step % 1500 === 1499 && open.length > 0)
+        {
+            put(open[0][0], 6);
+            open.length = 0;
+        }
+        if (below(4) === 0)
+        {
+            sides.forEach(side=>side.reader.take());
+            const after = sides[0].words[at(block + SHADOW.COMMAND_HEAD)];
+            rounds += after < head ? 1 : 0;
+            // A record given up as broken holds what comes after it no more.
+            sides[0].refused.length > 0 && open.splice(0, open.length,
+                ...open.filter(([place])=>sides[0].words[at(place) - 1] !== 0));
+        }
+        const [rust, here] = sides;
+        assert.deepEqual(rust.told, here.told, `step ${step}`);
+        assert.deepEqual(rust.refused, here.refused);
+        assert.equal(rust.words[at(block + SHADOW.COMMAND_HEAD)],
+            here.words[at(block + SHADOW.COMMAND_HEAD)]);
+        assert.equal(rust.reader.pending(), here.reader.pending());
+        assert.equal(rust.reader.queued(), here.reader.queued());
+        rust.told.length = here.told.length = 0;
+    }
+    assert.ok(rounds > 20, `${rounds} rounds`);
+    assert.ok(sides[0].refused.length > 0);
+    assert.notEqual(sides[0].words[at(block + SHADOW.READER)], 0, 'Rust read the one');
+    assert.equal(sides[1].words[at(block + SHADOW.READER)], 0, 'and not the other');
 });
 
 // The ring's pages are allocated after the block's, which puts them above it only where the

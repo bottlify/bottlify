@@ -230,16 +230,18 @@ impl Emitter<'_> {
         self.read_op(by);
         self.b.tee(divisor).op(op::EQZ_64);
         self.divide_fault();
-        self.b.get(rdx);
-        if signed {
-            self.b.get(rax).i64(63).op(op::SHR_S_64);
-        } else {
-            self.b.i64(0);
+        if !self.widened_before(signed, 8) {
+            self.b.get(rdx);
+            if signed {
+                self.b.get(rax).i64(63).op(op::SHR_S_64);
+            } else {
+                self.b.i64(0);
+            }
+            self.b.op(op::NE_64);
+            self.open_guard(name::ANY);
+            self.exit_before(exit::UNTRANSLATED, 0);
+            self.close();
         }
-        self.b.op(op::NE_64);
-        self.open_guard(name::ANY);
-        self.exit_before(exit::UNTRANSLATED, 0);
-        self.close();
         if signed {
             self.b.get(divisor).i64(-1).op(op::EQ_64).get(rax).long(i64::MIN).op(op::EQ_64)
                 .op(op::AND);

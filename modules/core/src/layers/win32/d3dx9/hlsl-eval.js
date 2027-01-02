@@ -42,6 +42,8 @@ import { evaluateIntrinsic, fmodFloat, isPureIntrinsic } from './hlsl-intrinsics
  *     coords: number[], extra: { value?: number, ddx?: number[], ddy?: number[] })
  *     => number[]} [sample]
  * @property {(axis: 'x' | 'y', value: Value) => Value} [derivative]
+ * @property {(stream: number, vertex: Value | null) => void} [stream]   A vertex appended to a
+ *     geometry shader's stream, null where its strip ends.
  * @property {(op: TextureOp) => number[]} [texture]   A Shader Model 4 texture method; for
  *     GetDimensions, the values of its outs in order.
  * @property {number} [maxIterations]
@@ -486,6 +488,12 @@ export function createEvaluator(module, env = /** @type {Environment} */ ({})){
             }
             case 'call': return evalCall(e, frame);
             case 'texop': return evalTexture(e, frame);
+            case 'append':
+            case 'restart':
+                // A stream's value is its number: what goes into it is the environment's.
+                env.stream?.(Number(ev(e.stream, frame)), e.kind === 'append'
+                    ? cloneValue(ev(e.value, frame)) : null);
+                return 0;
             case 'construct': {
                 const lanes = e.args.flatMap((/** @type {any} */ a)=>flattenValue(ev(a, frame),
                     a.type));

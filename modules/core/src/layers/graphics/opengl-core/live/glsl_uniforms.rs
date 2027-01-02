@@ -252,6 +252,11 @@ pub fn lose(what: &str) {
     unsafe { emit(96, what.as_ptr().cast(), what.len() as u32, 0) };
 }
 
+/// The same of a call refused before it is recorded: the side that draws never hears of it.
+pub fn refuse(what: &str) {
+    unsafe { emit(96, what.as_ptr().cast(), what.len() as u32, 1) };
+}
+
 /// The vec4s a draw's uniforms start with that are the shader's.
 pub fn lead(s: &State) -> u32 {
     active(s).and_then(|exe| exe.layout.as_ref()).map_or(0, Layout::vectors)

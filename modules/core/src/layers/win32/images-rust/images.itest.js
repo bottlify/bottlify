@@ -12,25 +12,33 @@ import { freshSpace } from '../../cache/testing.fixture.js';
 import { block, encode, FLAT } from '../../media/internal/jpeg.fixture.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
 import { png } from '../../media/internal/png.fixture.js';
-import { guestOver, piecesVolume } from '../../win32/common/guest.fixture.js';
-import { deviceRig } from '../../win32/d3dx9/device.fixture.js';
-import { ImageError, readImage } from '../../win32/d3dx9/images.js';
-import { decodeTexels, encodeTexels, FMT, layoutOf } from '../../win32/d3dx9/pixels.js';
-import { createTextureLoader, D3DX_DEFAULT } from '../../win32/d3dx9/texture.js';
+import { guestOver, piecesVolume } from '../common/guest.fixture.js';
+import { deviceRig } from '../d3dx9/device.fixture.js';
+import { ImageError, readImage } from '../d3dx9/images.js';
+import { FMT, layoutOf } from '../d3dx9/formats.js';
+import { decodeTexels, encodeTexels } from '../d3dx9/reference/pixels.js';
+import { createTextureLoader, D3DX_DEFAULT } from '../d3dx9/texture.js';
 import { createTextureTools, formatCandidates, shaderProfile, textureRequirements }
-    from '../../win32/d3dx9/texture-tools.js';
-import { createComRegistry } from '../../win32/ole32/objects.js';
-import { alphaPresent, convertRow, defaultConverts, FORMATS, premultiplyBgra, rowBytes }
-    from '../../win32/windowscodecs/formats.js';
+    from '../d3dx9/texture-tools.js';
+import { createComRegistry } from '../ole32/objects.js';
+import { alphaPresent, defaultConverts, FORMATS, premultiplyBgra, rowBytes }
+    from '../windowscodecs/formats.js';
+import { convertRow } from '../windowscodecs/reference/codecs.js';
+import { medianCut } from '../windowscodecs/reference/median-cut.js';
+import { scaled, turned } from '../windowscodecs/reference/geometry.js';
 import { CodecError, cropRows, decodeContainer, sniff, WINCODEC }
-    from '../../win32/windowscodecs/frames.js';
-import { createWindowscodecs } from '../../win32/windowscodecs/functions.js';
-import { INTERFACES } from '../../win32/windowscodecs/layout.js';
-import { medianCut, predefinedPalette } from '../../win32/windowscodecs/palettes.js';
-import { conversionOf, flippedSource, heldSource, scaledSource }
-    from '../../win32/windowscodecs/sources.js';
+    from '../windowscodecs/frames.js';
+import { createWindowscodecs } from '../windowscodecs/functions.js';
+import { INTERFACES } from '../windowscodecs/layout.js';
+import { predefinedPalette } from '../windowscodecs/palettes.js';
+import { conversionOf } from '../windowscodecs/sources.js';
 import { IMAGES_32, IMAGES_64, SOURCE_SHA256 } from './images.bytes.js';
 import { createImages } from './images.js';
+import { ImageBytes } from '../../media/internal/encoded-image.js';
+import { testRun } from '../../log/testing.fixture.js';
+
+/** Where the files read for comparison have their planes. */
+const IN_RUN = new ImageBytes(testRun);
 
 const HIGH = 2 ** 32;
 const SIZE = 32768;
@@ -45,8 +53,8 @@ const INVALID_DATA = 0x88760b59 | 0;
 
 /** @typedef {ReturnType<typeof fixture>} Side */
 /** @typedef {Record<string, number>} Fields */
-/** @typedef {import('../../win32/windowscodecs/formats.js').PixelFormat} Format */
-/** @typedef {import('../../win32/ole32/objects.js').ComInterface} Interface */
+/** @typedef {import('../windowscodecs/formats.js').PixelFormat} Format */
+/** @typedef {import('../ole32/objects.js').ComInterface} Interface */
 
 /** @param {import('@bottlify/cellar').MemoryHandle} run @param {number} at */
 function fixture(run, at){
@@ -182,7 +190,7 @@ function dwords(values){
 /** @param {Side} side @param {Format} format @param {number} width */
 function samples(side, format, width){
     const input = side.bytes(rowBytes(format, width));
-    if (format.linear && format.read)
+    if (format.linear && format.codec)
     {
         const view = new DataView(input.buffer);
         const floats = format.name.endsWith('Float');
@@ -338,9 +346,6 @@ async function geometry(side){
         {
             bytes.set(samples(side, format, width), y * pitch);
         }
-        const held = { bytes, stride: pitch };
-        const source = heldSource({ width, height, format: format.guid, dpiX: 96, dpiY: 96 },
-            ()=>null, ()=>held);
         for (const scale of [false, true])
         {
             for (const mode of scale ? [0, 1, 2, 3] : [0, 1, 2, 3, 8, 9, 10, 17, 19, 27])
@@ -348,9 +353,10 @@ async function geometry(side){
                 const dw = scale ? 4 : mode & 1 ? height : width;
                 const dh = scale ? 7 : mode & 1 ? width : height;
                 const rect = { x: 1, y: 1, width: dw - 1, height: dh - 2 };
-                const result = scale ? scaledSource(source, dw, dh, mode)
-                    : flippedSource(source, mode);
-                const expected = await result.copy(null, rect);
+                const size0 = { width, height };
+                const expected = scale ? scaled(format, bytes, pitch, size0,
+                    { width: dw, height: dh }, mode, rect)
+                    : turned(format, bytes, pitch, size0, mode, rect);
                 const row = rowBytes(format, rect.width);
                 const stride = row + pick(5);
                 const size = (rect.height - 1) * stride + row;
@@ -366,13 +372,11 @@ async function geometry(side){
         }
     }
     const input = Uint8Array.of(0, 0, 255, 0, 40, 60, 90, 255, 200, 30, 5, 128);
-    const narrow = { bytes: input, stride: 12 };
-    const source = heldSource({ width: 3, height: 1, format: FORMATS[16].guid,
-        dpiX: 96, dpiY: 96 }, ()=>null, ()=>narrow);
     for (const mode of [0, 3])
     {
         const rect = { x: 0, y: 0, width: 1, height: 1 };
-        const value = await scaledSource(source, 1, 1, mode).copy(null, rect);
+        const value = scaled(FORMATS[16], input, 12, { width: 3, height: 1 },
+            { width: 1, height: 1 }, mode, rect);
         begin(side, 'WIC_SCALE', { ...rect, columns: 3, rows: 1, scaled_width: 1,
             scaled_height: 1, pitch: 12, stride: 4, size: 4, mode, from: 17, to: 17 });
         buffers(side, input, 4);
@@ -489,7 +493,7 @@ function imaging(width){
         next += (size + 15) & ~15;
         return at;
     };
-    /** @typedef {import('../../win32/windowscodecs/kit.js').CodecsHost} Host */
+    /** @typedef {import('../windowscodecs/kit.js').CodecsHost} Host */
     const api = createWindowscodecs({
         guest, registry: createComRegistry(), heap: { allocate, free: ()=>{} },
         currentThread: ()=>undefined, callGuest: async()=>assert.fail('foreign WIC object'),
@@ -1078,7 +1082,7 @@ function dds(side, format, width, height, held, levels, faces = 1, depth = 1){
  */
 function readLevel(side, file, face = 0, level = 0, slice = 0, offset = 128){
     const { f, data } = side;
-    const image = readImage(file);
+    const image = readImage(file, IN_RUN);
     const { width, height, format, fileFormat, mipLevels, volume, faces, depth } = image;
     const stored = volume?.length ?? image.levels.length;
     const item = volume ? volume[level][slice] : (faces?.[face] ?? image.levels)[level];
@@ -1120,7 +1124,7 @@ function files(side){
     readLevel(side, dds(side, 23, 4, 2, 2, 2, 1, 3), 0, 0, 2, 128 + 32);
     const valid = dds(side, 21, 3, 2, 1, 1);
     const partial = dds(side, FMT.DXT1, 7, 5, 3, 3);
-    const first = readImage(partial).levels[0];
+    const first = readImage(partial, IN_RUN).levels[0];
     begin(side, 'TEXTURE', { kind: 3, file: FMT.DXT1, from: FMT.DXT1, columns: 7, rows: 5,
         stored: 3, count: 3, levels: 0xfffffffd, width: 0xfffffffe, height: 0xfffffffd });
     const native = partial.slice(128);
@@ -1148,13 +1152,13 @@ function files(side){
     for (const length of [4, 127, 128, valid.length - 1])
     {
         const cut = valid.slice(0, length);
-        assert.throws(()=>readImage(cut), ImageError);
+        assert.throws(()=>readImage(cut, IN_RUN), ImageError);
         begin(side, 'IMAGE_LEVEL');
         buffers(side, cut, 24);
         refuse(side, INVALID_DATA);
     }
     const invalid = dds(side, 21, 5, 3, 1, 2, 6);
-    assert.throws(()=>readImage(invalid), ImageError);
+    assert.throws(()=>readImage(invalid, IN_RUN), ImageError);
     begin(side, 'IMAGE_LEVEL');
     buffers(side, invalid, 60);
     refuse(side, INVALID_DATA);
@@ -1204,7 +1208,7 @@ function bitmaps(side){
         compare(side, expected, { width: 5, columns: 5, rows: 2, height: 2,
             depth: 1, levels: 1, stored: 1, kind: 3, entries: 3, to: 16, from: 41,
             result: 40 });
-        assert.throws(()=>readImage(file), ImageError);
+        assert.throws(()=>readImage(file, IN_RUN), ImageError);
         begin(side, 'IMAGE_LEVEL');
         buffers(side, file, 40);
         refuse(side, INVALID_DATA);
@@ -1245,7 +1249,7 @@ function bitmaps(side){
                 const expected = data.slice();
                 expected.set(bytes, OUT);
                 expected.set(colors, TABLE);
-                const from = bits === 2 ? 41 : readImage(file).format;
+                const from = bits === 2 ? 41 : readImage(file, IN_RUN).format;
                 compare(side, expected, { width: 5, columns: 5, rows: 2, height: 2,
                     depth: 1, levels: 1, stored: 1, kind: 3, file: 0, entries: colors.length / 4,
                     to, from, result: bytes.length });
@@ -1263,7 +1267,7 @@ function containers(side){
         assert.throws(()=>frameOf(file),
             (/** @type {unknown} */ error)=>error instanceof CodecError
                 && error.hr === WINCODEC.UNKNOWNIMAGEFORMAT);
-        assert.throws(()=>readImage(file), ImageError);
+        assert.throws(()=>readImage(file, IN_RUN), ImageError);
         begin(side, 'WIC_PNG', { columns: 1, rows: 1, mode: colour, pitch: 1,
             depth, result: 0xabababab });
         buffers(side, Uint8Array.of(0), 4);
@@ -1295,7 +1299,7 @@ function containers(side){
         buffers(side, file, 8);
         refuse(side, f.UNSUPPORTED);
         const frame = frameOf(file);
-        const image = readImage(file);
+        const image = readImage(file, IN_RUN);
         for (const wic of [true, false])
         {
             const colors = wic ? frame.palette ?? [] : [];
@@ -1340,7 +1344,7 @@ function containers(side){
         begin(side, 'IMAGE_LEVEL');
         buffers(side, file, 24);
         refuse(side, f.UNSUPPORTED);
-        const image = readImage(file);
+        const image = readImage(file, IN_RUN);
         const source = decodeJpeg(file);
         assert.equal(source.adobe, transform >= 0);
         assert.equal(source.transform, Math.max(0, transform));

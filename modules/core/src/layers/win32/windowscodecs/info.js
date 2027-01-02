@@ -69,7 +69,7 @@ const COMPONENTS = [
         container: c, formats: [] })),
     { type: TYPE.CONVERTER, clsid: GUID.CLSID_DefaultFormatConverter,
         friendly: 'Default Format Converter', iface: 'IWICFormatConverterInfo',
-        formats: FORMATS.filter(f=>f.read && f.write).map(f=>f.guid) },
+        formats: FORMATS.filter(f=>f.codec).map(f=>f.guid) },
     ...FORMATS.map(f=>({ type: TYPE.PIXEL_FORMAT, clsid: f.guid, friendly: f.name,
         iface: 'IWICPixelFormatInfo2', format: f, formats: [] })),
 ];

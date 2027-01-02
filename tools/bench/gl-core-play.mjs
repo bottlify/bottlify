@@ -11,21 +11,23 @@ import { serveGraphics } from '../../modules/core/src/layers/graphics/remote/wor
 import { createWriteStamps } from '../../modules/core/src/layers/graphics/remote/write-stamps.js';
 import * as ring from '../../modules/core/src/layers/graphics/remote/ring.js';
 import { createReader, OP } from '../../modules/core/src/layers/graphics/remote/wire.js';
-import { PLAY } from '../../modules/core/src/layers/graphics/remote/plays-opengl.js';
+import { RUST_APIS } from '../../modules/core/src/layers/graphics/remote/apis.js';
 import { playedOpengl } from '../../modules/core/src/layers/graphics/remote/opengl.js';
 import { createOpenglRoot } from '../../modules/core/src/layers/graphics/opengl/root.js';
 import { GL_COMMANDS, RING_KEPT } from '../../modules/core/src/layers/graphics/opengl/commands.js';
 import { createGpuRenderer } from '../../modules/core/src/layers/graphics/opengl/gpu.js';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 
+/** @type {Record<string, (services: any) => any>} */
+const PLAY = { opengl: services=>playedOpengl(createOpenglRoot,
+    { ...services, createRenderer: createGpuRenderer }) };
 /** The renderer measured is the one in JavaScript: what is hooked into below is its own. */
 const engine = { createWriteStamps, ...ring, createReader, createFakeDevice,
     /** @param {any} scope @param {any} deps */
     serveGraphics(scope, deps){
         const handlers = /** @type {any} */ ({});
-        const served = serveGraphics(scope, { ...deps, handlers });
-        handlers.graphics.rust(false);
-        return served;
+        return serveGraphics(scope, { ...deps, handlers,
+            rustParts: { ...RUST_APIS, opengl: async()=>({ PLAY }) } });
     } };
 const names = new Map(Object.keys(GL_COMMANDS.COMMANDS).map(name=>
     [GL_COMMANDS.commandSlot(name), name]));
