@@ -472,9 +472,6 @@ export const SETTINGS = {
     sharedModulePart: { kind: 'test', value: 3,
         doc: 'An executor running a stored module whole that another pays for is charged this'
             + ' part of it (a third): its instance and the records of its regions.' },
-    manyRead: { kind: 'test', value: false,
-        doc: 'The interpreter keeps the last 262,144 instructions it read, 15 MB an executor, where'
-            + ' it keeps 16,384 and is lent room for 65,536 as the bottle has some.' },
     warmCode: { kind: 'test', value: true,
         doc: 'The hot counts are halved by what is interpreted, 2^26 of it unless `hotDecay` says,'
             + ' and by 64 times as many retired: code a program comes to a few times a frame is'
@@ -484,8 +481,8 @@ export const SETTINGS = {
             + ' of the time, or the counts are halved as without it: what is left costs less than'
             + ' the memory of its code (0: always as with it).' },
     hotDecay: { kind: 'test', value: 2 ** 26, shown: '2^26',
-        doc: 'Instructions a host interprets, or without `warmCode` retires, between two halvings of'
-            + ' every hot count, which makes a count a rate (0: counts only grow).' },
+        doc: 'Instructions a host interprets, or without `warmCode` retires, between two halvings'
+            + ' of every hot count, which makes a count a rate (0: counts only grow).' },
     // A stub reached through such exits alone is no jump of the interpreter's, which counts it
     // in no other way.
     missThreshold: { kind: 'test', value: 256,

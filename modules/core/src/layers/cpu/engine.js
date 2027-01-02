@@ -233,8 +233,6 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [hotDecay]  Instructions a host interprets, or without `warmCode`
  *     retires, between two halvings of every hot count, which makes a count a rate (0: counts
  *     only grow). Default 67108864.
- * @property {boolean} [manyRead]  The interpreter keeps 262,144 instructions it read, 15 MB an
- *     executor. Default false.
  * @property {boolean} [warmCode]  Code a program comes to a few times a frame is translated, for
  *     the memory it takes. Default true.
  * @property {number} [warmFrom]  With `warmCode`: of so many instructions retired one is to be
