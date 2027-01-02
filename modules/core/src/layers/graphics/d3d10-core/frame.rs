@@ -64,6 +64,12 @@ impl Numbers {
     }
 }
 
+/// The groups of a compute stage.
+#[derive(Clone, Copy)]
+pub enum Grid {
+    Of(Size),
+}
+
 pub struct Clear {
     target: Target,
     /// Or of a depth image, by its flags.
@@ -319,6 +325,11 @@ impl Frame {
         self.close();
         self.now.commands.copy_buffer(from, to, bytes);
     }
+    /// Zeros in a buffer, after what was drawn.
+    pub fn clear_buffer(&mut self, buffer: Number, offset: u32, bytes: u32) {
+        self.close();
+        self.now.commands.clear_buffer(buffer, offset, bytes);
+    }
     /// A part of a texture into another's, after what was drawn.
     pub fn copy_image(&mut self, from: &Place, to: &Place, size: Size) {
         self.close();
@@ -331,7 +342,7 @@ impl Frame {
     }
     /// A compute stage run over so many groups, after what was drawn.
     /// `bound`: each of its groups, and the offsets in it.
-    pub fn compute(&mut self, pipeline: Number, bound: &[(Number, &[u32])], groups: u32) {
+    pub fn compute(&mut self, pipeline: Number, bound: &[(Number, &[u32])], grid: Grid) {
         self.close();
         self.of_pipeline(pipeline, |commands| {
             commands.compute_pass();
@@ -339,7 +350,9 @@ impl Frame {
             for (slot, (group, offsets)) in bound.iter().enumerate() {
                 commands.group(slot as u32, *group, offsets);
             }
-            commands.dispatch([groups, 1, 1]);
+            match grid {
+                Grid::Of(size) => commands.dispatch(size),
+            }
             commands.end();
         });
     }

@@ -14,6 +14,7 @@ extern crate alloc;
 
 mod bindings;
 mod blits;
+mod clears;
 mod copies;
 mod counts;
 mod declare;
@@ -56,6 +57,7 @@ mod translate;
 #[path = "../shader-core/wgsl.rs"]
 mod wgsl;
 mod wire;
+mod writes;
 
 use staged::Bytes;
 use alloc::vec::Vec;
@@ -229,6 +231,34 @@ pub extern "C" fn stream_to(count: usize) {
 #[no_mangle]
 pub extern "C" fn draw_auto() {
     device().draw_auto();
+}
+/// What a compute shader is bound: of 0 itself, 1 constants, 2 views, 3 samplers. The room has the
+/// first slot, how many, and the objects.
+#[no_mangle]
+pub extern "C" fn set_compute(what: u32, count: usize) {
+    device().set_compute(what, given(count + 2));
+}
+/// What a stage writes through from a slot on: the room has the views, and the count each goes on
+/// from.
+#[no_mangle]
+pub extern "C" fn set_written(stage: usize, first: usize, count: usize) {
+    let (views, counts) = given(count * 2).split_at(count);
+    device().set_written(stage, first, views, counts);
+}
+#[no_mangle]
+pub extern "C" fn dispatch(x: u32, y: u32, z: u32) {
+    device().dispatch(frame::Grid::Of([x, y, z]));
+}
+/// All a view written through reaches, cleared to four values: the room has them, floats as bits.
+#[no_mangle]
+pub extern "C" fn clear_written(view: u32, float: bool) {
+    let values = given(4);
+    device().clear_written(view, core::array::from_fn(|at| values[at]), float);
+}
+/// The count of an append view into a buffer.
+#[no_mangle]
+pub extern "C" fn copy_count(to: u32, offset: u32, view: u32) {
+    device().copy_count(to, offset, view);
 }
 /// What the streams have counted, asked for under a number of the host's.
 #[no_mangle]

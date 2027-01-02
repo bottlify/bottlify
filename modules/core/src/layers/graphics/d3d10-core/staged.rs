@@ -27,6 +27,8 @@ pub enum Bytes<'a> {
     Given,
     /// A place in the program's memory.
     Memory(u64),
+    /// The same few, again and again.
+    Again(&'a [u8]),
 }
 impl Bytes<'_> {
     pub fn read(&self, from: u32, into: &mut [u8]) {
@@ -34,6 +36,9 @@ impl Bytes<'_> {
         match *self {
             Self::Here(all) => into.copy_from_slice(&all[from as usize..][..bytes as usize]),
             Self::Given => unsafe { given_read(from, at, bytes) },
+            Self::Again(few) => into.iter_mut().zip(from as usize..).for_each(|(to, at)| {
+                *to = few[at % few.len()];
+            }),
             Self::Memory(place) => unsafe { guest_read((place + from as u64) as f64, at, bytes) },
         }
     }
