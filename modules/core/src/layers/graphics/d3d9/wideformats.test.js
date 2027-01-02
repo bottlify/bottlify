@@ -121,10 +121,10 @@ function harness(features = []){
          * @param {any} surface @param {number} length */
         async locked(surface, length){
             /** @type {{ pBits?: number }} */
-            const out = {};
-            assert.equal(await surface.LockRect(out, null, D3DLOCK.READONLY), D3D_OK);
-            const bytes = here.ram.slice(/** @type {number} */ (out.pBits) - RAM_BASE,
-                /** @type {number} */ (out.pBits) - RAM_BASE + length);
+            const lock = {};
+            assert.equal(await surface.LockRect(lock, null, D3DLOCK.READONLY), D3D_OK);
+            const bytes = here.ram.slice(/** @type {number} */ (lock.pBits) - RAM_BASE,
+                /** @type {number} */ (lock.pBits) - RAM_BASE + length);
             assert.equal(surface.UnlockRect(), D3D_OK);
             return bytes;
         },
@@ -177,8 +177,9 @@ for (const { format, gpu, channels, stored, name } of WIDE)
             stored === 'unorm16');
         assert.ok(!h.reports.some(report=>report.includes('lacks')),
             'a channel the format lacks is no longer a divergence');
-        // Direct3D samples the channels the format lacks as one; the GPU's texture has them as zero.
-        const { code } = drawsSeen(h.gpu).at(-1)?.pipeline.fragment.module.descriptor;
+        // Direct3D samples the channels the format lacks as one; the GPU's texture has zero there.
+        const [last] = drawsSeen(h.gpu).slice(-1);
+        const { code } = last.pipeline.fragment.module.descriptor;
         const [, reads] = /** @type {RegExpExecArray} */ (/kReads=array<vec4u,8>\(vec4u\((\d+)u/
             .exec(code));
         assert.equal(Number(reads) >> 17 & 3, FILLED[channels]);
