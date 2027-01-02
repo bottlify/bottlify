@@ -62,21 +62,26 @@ const { machine, play } = standOn(cork);
 /** @typedef {import('../../../gl-threads.fixture.js').Step} Step */
 
 /** With the core in Rust on the engine's side there is a worker that draws (`MODELS`). */
-const MODES = /** @type {Mode[]} */ (process.env.BOTTLIFY_GL_MODELS ? ['worker']
-    : ['processor', 'device', 'worker']);
+const MODES = /** @type {Mode[]} */ (process.env.BOTTLIFY_GL_MODELS
+    ? ['worker', 'compare', 'place'] : ['processor', 'device', 'worker', 'compare', 'place']);
 /** The programs each mode runs: as many seeds as a gate's minute allows on each. */
-const SEEDS = /** @type {Record<Mode, number>} */ ({ processor: 120, device: 80, worker: 40 });
+const SEEDS = /** @type {Record<Mode, number>} */ ({ processor: 120, device: 80, worker: 40,
+    compare: 40, place: 40 });
 const STEPS = 300;
+/** How that worker has the rings, beside by copies. @type {Partial<Record<Mode, string>>} */
+const WAYS = { compare: ', the rings compared with their copies,',
+    place: ' that plays the rings where they lie' };
 
 for (const mode of /** @type {Mode[]} */ (MODES))
 {
     test(`two threads drawing through the ring ${mode === 'processor' ? 'on the processor'
-        : mode === 'device' ? 'on a device' : 'through a graphics worker'} leave their contexts`
+        : mode === 'device' ? 'on a device' : `through a graphics worker${WAYS[mode] ?? ''}`} leave`
+        + ' their contexts'
         + ' and the picture as every call made at once would', { timeout: 600000 }, async()=>{
         /** @type {string[]} */
         const wrong = [];
         const total = { taken: 0, trapped: 0, inside: 0, reserved: 0, draws: 0, presented: 0,
-            left: 0 };
+            left: 0, inRing: 0 };
         for (let seed = 0; seed < SEEDS[mode]; seed++)
         {
             const shared = seed % 2 === 1;
@@ -90,6 +95,7 @@ for (const mode of /** @type {Mode[]} */ (MODES))
             total.draws += outcome.draws;
             total.presented += outcome.presented;
             total.left += outcome.left;
+            total.inRing += outcome.inRing;
         }
         assert.deepEqual(wrong, [],
             'the ring leaves both threads\' contexts as calls made at once');
@@ -104,7 +110,8 @@ for (const mode of /** @type {Mode[]} */ (MODES))
         {
             assert.ok(total.draws > 0, 'the GPU was given draws');
         }
-        if (mode === 'worker')
+        assert.equal(total.inRing > SEEDS[mode], mode in WAYS, `${total.inRing} runs in the ring`);
+        if (mode !== 'processor' && mode !== 'device')
         {
             // Runs in no doubt, played without some calls, among those played whole.
             assert.ok(total.left > total.taken / 100 && total.left < total.taken * 0.9,

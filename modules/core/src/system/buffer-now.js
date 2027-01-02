@@ -62,6 +62,36 @@ export function growthOf(memory){
 }
 
 /**
+ * `liesIn` of one memory for a caller that asks at each call: the last buffer of it that is not its
+ * own object, and the last that is a stranger's, are not asked of again.
+ *
+ * @param {{ buffer: ArrayBufferLike }} memory
+ * @returns {(view: { buffer: ArrayBufferLike | undefined }) => boolean}  false of what has none
+ */
+export function partOf(memory){
+    /** @type {ArrayBufferLike | undefined} */
+    let older;
+    /** @type {ArrayBufferLike | undefined} */
+    let another;
+    return view=>{
+        const { buffer } = view;
+        if (buffer === memory.buffer)
+        {
+            return true;
+        }
+        if (buffer === undefined || buffer === older || buffer === another)
+        {
+            return buffer !== undefined && buffer === older;
+        }
+        // cold: as a buffer is met
+        const its = liesIn(/** @type {{ buffer: ArrayBufferLike }} */ (view), memory);
+        older = its ? buffer : older;
+        another = its ? another : buffer;
+        return its;
+    };
+}
+
+/**
  * Whether a view lies in a memory. A shared memory has many buffers, one more each time it grows
  * or is asked how long it is, so the objects differ where the memory is one: Cellar knows a run
  * by the mark in its head (`copyWithinRun`, of nothing here).
