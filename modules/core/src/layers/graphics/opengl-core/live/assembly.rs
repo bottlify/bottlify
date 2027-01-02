@@ -8,6 +8,8 @@
 //! use the existing register area. A local file is allocated in Cellar on the
 //! first write only. Uninitialised registers always read as zero.
 use super::*;
+use alloc::string::String;
+use assembly_text::{From, To};
 
 const CAPACITY: usize = 512;
 const BOUND_PROGRAM: usize = 5836; // two slot numbers, zero and one are defaults
@@ -21,6 +23,8 @@ const TOMB: u32 = 2;
 const VERTEX: u32 = 0x8620;
 const FRAGMENT: u32 = 0x8804;
 const SOURCE_COUNT: usize = 5844;
+/// The byte the last text was wrong at, and 1; 0 for one that was right.
+pub(super) const WRONG_AT: usize = ROUTE + 3;
 // Record usage once on upload. Keep ordinary immediate draws at their
 // existing stride, including those with an unrelated ARB program.
 pub(super) const EXTRA: usize = SECONDARY - CAPACITY / 32;
@@ -315,15 +319,18 @@ pub unsafe fn upload(s: &mut State, p: &[u32]) -> bool {
         return fail(s, 0x505);
     }
     let text = core::slice::from_raw_parts(source as *const u8, len as usize);
-    let header = if st == 0 {
-        b"!!ARBvp1.0"
-    } else {
-        b"!!ARBfp1.0"
+    // Its text as the program gave it: what follows a zero was no part of it.
+    let read = core::str::from_utf8(text).map_err(|one| (one.valid_up_to(), String::new()))
+        .and_then(|text| assembly_text::read(text, st == 0));
+    let program = match read {
+        Ok(program) => program,
+        Err((at, _)) => {
+            emit(39, core::ptr::null(), source, 0);
+            s[WRONG_AT] = at as u32 + 1;
+            return fail(s, 0x502);
+        }
     };
-    if !text.starts_with(header) {
-        emit(39, core::ptr::null(), source, 0);
-        return fail(s, 0x502);
-    }
+    s[WRONG_AT] = 0;
     let i = bound(s, st);
     let slot = entry(i) + 3;
     if s[slot] != 0 {
@@ -331,12 +338,10 @@ pub unsafe fn upload(s: &mut State, p: &[u32]) -> bool {
     } else {
         s[SOURCE_COUNT] += 1;
     }
-    let extra = text.windows(9).any(|w| w == b"secondary")
-        || (st == 0 && text.windows(16).any(|w| w == b"vertex.attrib[4]"));
+    let extra = program.reads(|from| matches!(from, From::Vertex { k: 4, .. } | From::Colour { second: true }))
+        || program.writes(|to| matches!(to, To::Colour { second: true, .. }));
     toggle(s, EXTRA + i / 32, 1 << (i % 32), extra);
-    let fog = st == 0
-        && (text.windows(15).any(|w| w == b"vertex.fogcoord")
-            || text.windows(16).any(|w| w == b"vertex.attrib[5]"));
+    let fog = program.reads(|from| matches!(from, From::Vertex { k: 5, .. }));
     toggle(s, FOG_INPUT + i / 32, 1 << (i % 32), fog);
     s[slot] = source;
     s[LENGTH + i] = len;
@@ -354,14 +359,7 @@ pub unsafe fn invariant(s: &State) -> bool {
     let Ok(text) = core::str::from_utf8(bytes) else {
         return false;
     };
-    let Some(body) = text.trim_start().strip_prefix("!!ARBvp1.0") else {
-        return false;
-    };
-    body.split(';')
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .and_then(|line| line.split_once(char::is_whitespace))
-        .is_some_and(|(op, value)| op == "OPTION" && value.trim() == "ARB_position_invariant")
+    assembly_text::invariant(text)
 }
 
 pub fn select(s: &mut State, st: usize, on: bool) -> bool {
