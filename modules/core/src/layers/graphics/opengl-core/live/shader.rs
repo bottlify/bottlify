@@ -748,9 +748,8 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             return self.pixels();
         }
         if self.state[PIPE + 7] & raster::FIXED != 0 {
-            self.code = glsl::write_fixed(self.state);
-            self.count = 1;
-            self.slots[COUNT_AT] = 1;
+            (self.code, self.count) = glsl::write_fixed(self.state);
+            self.slots[COUNT_AT] = self.count as u32;
             return Some(());
         }
         if second_source(self.state) { add!(self, "enable dual_source_blending;\n"); }
@@ -765,12 +764,20 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             self.language_geometry(program?)?;
             return self.declare(program);
         }
+        if self.state[PIPE + 7] & raster::CONTROL != 0 {
+            self.language_control(program?)?;
+            return self.declare(program);
+        }
+        if self.state[PIPE + 7] & raster::EVALUATION != 0 {
+            self.language_evaluation(program?)?;
+            return self.declare(program);
+        }
         if program.is_some_and(|one| one.compute.is_some()) {
             self.language_compute(program?)?;
             return self.declare(program);
         }
         let through = program.is_some_and(|one| one.through);
-        if through {
+        if through && self.state[PIPE + 7] & raster::TESSELLATED == 0 {
             add!(self, "@group(1) @binding(0) var<storage,read> gsVertices:array<vec4u>;\n");
         }
         let glsl_v = through || program.is_some_and(|one| one.vertex.is_some());

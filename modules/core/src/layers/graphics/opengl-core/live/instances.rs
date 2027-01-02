@@ -97,7 +97,7 @@ unsafe fn draw_instances(
     if primitive > PATCHES || (indexed && index_size(ty) == 0) {
         return fail(s, 0x500);
     }
-    if s[immediate::ACTIVE] != 0 || primitive == PATCHES || !takes(s, primitive) {
+    if s[immediate::ACTIVE] != 0 || !takes(s, primitive) {
         return fail(s, 0x502);
     }
     if !framebuffer::ready(s)

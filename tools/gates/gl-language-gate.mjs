@@ -416,6 +416,9 @@ function computeCases(){
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
  *     made?: boolean, tall?: number },
+ *     control?: string, evaluation?: string,
+ *     patches?: { takes: number, culled?: boolean,
+ *         outer?: number[], inner?: number[] },
  *     compute?: string, geometry?: string, byList?: boolean,
  *     written?: boolean, expected?: number[], listed?: boolean,
  *     arrays?: { what: string, divided?: number, restarts?: boolean, mode?: number,
@@ -681,6 +684,82 @@ function geometryCases(){
     ];
 }
 
+/** Draws of patches: each mode, spacing and order, what the control shader makes, what the
+ * evaluation shader reads, and a geometry shader after. @returns {Case[]} */
+function patchCases(){
+    const head = '#version 400 compatibility\n';
+    const levels = (/** @type {number[]} */ outer, /** @type {number[]} */ inner)=>outer.map((v, k)=>
+        `gl_TessLevelOuter[${k}] = ${v.toFixed(2)};`).concat(inner.map((v, k)=>
+        `gl_TessLevelInner[${k}] = ${v.toFixed(2)};`)).join(' ');
+    const corners = { quads: 'mix(mix(p(0), p(1), at.x), mix(p(3), p(2), at.x), at.y)',
+        triangles: 'p(0) * at.x + p(1) * at.y + p(2) * at.z',
+        isolines: 'mix(mix(p(0), p(1), at.x), mix(p(3), p(2), at.x), at.y + 0.1)' };
+    const own = (/** @type {string} */ name, { mode = 'quads', layout = '', takes = 4,
+        count = 0, outer = [3, 5, 4, 2], inner = [4, 3], control = true, makes = 0,
+        declared = '', made = '', seen = 'vec4(at, 1.0)', read = '', geometry = '', flat = '',
+        arrays = {}, patches = {}, fragment = 'gl_FragColor = seen;' } = {})=>({
+        name: `patches: ${name}`, seed: 5, patches: { takes, ...patches },
+        arrays: { what: 'mode', mode: 14, count: count || takes, ...arrays },
+        vertex: `${head}layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
+            out vec4 tint; void main() { gl_Position = vec4(place * 1.3 + vec2(
+            float(gl_InstanceID) * 0.2, 0.0), 0.0, 1.0); tint = tinted; }`,
+        ...control ? { control: `${head}layout(vertices = ${makes || takes}) out; in vec4 tint[];
+            out vec4 kept[]; ${declared} void main() {
+            gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;
+            kept[gl_InvocationID] = tint[gl_InvocationID];
+            ${levels(outer, inner)} ${made} }` } : {},
+        evaluation: `${head}layout(${mode}${layout}) in; in vec4 ${control ? 'kept' : 'tint'}[];
+            ${read} ${flat} out vec4 ${geometry ? 'passed' : 'seen'};
+            vec4 p(int k) { return gl_in[k].gl_Position; } void main() { vec3 at = gl_TessCoord;
+            gl_Position = ${corners[/** @type {keyof typeof corners} */ (mode)]};
+            ${geometry ? 'passed' : 'seen'} = ${seen}; }`,
+        ...geometry ? { geometry: `${head}${geometry}` } : {},
+        fragment: `${head}${flat} in vec4 seen; void main() { ${fragment} }` });
+    const shrunk = `layout(triangles) in; layout(triangle_strip, max_vertices = 3) out;
+        in vec4 passed[]; out vec4 seen; void main() { vec4 middle = (gl_in[0].gl_Position
+        + gl_in[1].gl_Position + gl_in[2].gl_Position) / 3.0; for (int k = 0; k < 3; k++) {
+        gl_Position = mix(gl_in[k].gl_Position, middle, 0.25); seen = passed[k];
+        EmitVertex(); } }`;
+    return [
+        ...['quads', 'triangles', 'isolines'].flatMap(mode=>['', ', fractional_even_spacing',
+            ', fractional_odd_spacing'].map(layout=>own(`${mode}${layout}`, { mode, layout,
+            takes: mode === 'triangles' ? 3 : 4, outer: [3.4, 5.2, 4.7, 2.3] }))),
+        own('points', { layout: ', point_mode' }),
+        own('clockwise', { layout: ', cw' }), own('the other way, culled', { layout: ', cw',
+            patches: { culled: true } }),
+        own('culled', { patches: { culled: true } }),
+        own('none of a level 0', { outer: [0, 3, 3, 3] }),
+        own('the most there is', { outer: [64, 64, 64, 64], inner: [64, 64] }),
+        own('with no control shader', { control: false }),
+        own('with no control shader, by levels set', { control: false, mode: 'triangles', takes: 3,
+            patches: { outer: [5, 2, 3, 1], inner: [6, 1] } }),
+        own('several', { mode: 'triangles', takes: 3, count: 12, seen: 'kept[1]' }),
+        own('with a tail', { mode: 'triangles', takes: 3, count: 11, seen: 'kept[2]' }),
+        own('instances', { arrays: { what: 'instances of a mode' } }),
+        own('by indices', { arrays: { what: 'a mode by indices' } }),
+        { ...own('by a list', { mode: 'triangles', takes: 3, count: 6 }), byList: true },
+        own('fewer points made than taken', { mode: 'triangles', takes: 5, makes: 3 }),
+        own('numbers of a patch', { mode: 'triangles', takes: 3, count: 12,
+            seen: 'vec4(float(gl_PrimitiveID) / 4.0, float(gl_PatchVerticesIn) / 8.0,'
+                + ' gl_TessLevelOuter[0] / 8.0, gl_TessLevelInner[0] / 8.0)' }),
+        own('levels by the patch', { mode: 'triangles', takes: 3, count: 12,
+            made: 'gl_TessLevelInner[0] = float(gl_PrimitiveID * 2 + 1);', seen: 'fract(vec4('
+                + 'at * 3.0, 1.0))' }),
+        own('values of the patch', { declared: 'patch out vec4 whole; patch out float part[3];',
+            made: `barrier(); whole = kept[0] + kept[(gl_InvocationID + 1) & 3] * 0.5;
+                part[gl_InvocationID % 3] = 0.75;`.replace('kept[(gl_InvocationID + 1) & 3]',
+                    'kept[2]'),
+            read: 'patch in vec4 whole; patch in float part[3];',
+            seen: 'vec4(whole.rgb * part[1], part[0] + part[2])' }),
+        own('uniforms', { declared: 'uniform float finer;', made: `gl_TessLevelInner[0]
+            = 4.0 + finer;`, read: 'uniform vec4 shift; uniform sampler2D own;',
+        seen: 'textureLod(own, at.xy, 0.0) + shift * 0.2' }),
+        own('through geometry', { mode: 'triangles', takes: 3, count: 6, geometry: shrunk }),
+        own('through geometry, with no control shader', { mode: 'triangles', takes: 3,
+            control: false, patches: { outer: [3, 4, 5, 1], inner: [3, 1] }, geometry: shrunk }),
+    ];
+}
+
 /** What transform feedback keeps of a program's vertices, drawn from where it was kept.
  * @returns {Case[]} */
 function capturedCases(){
@@ -767,6 +846,7 @@ async function main(){
             // Last: a case may read what the window holds, and the JavaScript draws none of these.
             ...writtenCases(), ...computeCases()],
         lists: listCases(), captured: capturedCases(), geometry: geometryCases(),
+        patches: patchCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
