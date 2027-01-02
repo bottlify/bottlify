@@ -32,7 +32,7 @@ import { FONT_STYLE, SIMULATION, familiesOf, localized, matching, readFace } fro
 import { FACE_TYPE, FILE_TYPE, FontFormatError, GuestFont, analyzeFile, tablesOf, tagText }
     from './sfnt.js';
 import { GLYPH_COUNT, SYSTEM_FAMILIES, UNITS_PER_EM, createSystemFace } from './system.js';
-import { wholeAddress } from '../common/pointers.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 
 const S_OK = 0;
@@ -101,6 +101,7 @@ export const bitsOf = value=>{
  */
 export function createDwriteFunctions(host){
     const { method } = createDeviceCalls(host);
+    const { quadword } = pointerWidth(host.guest.pointerSize);
     const { guest } = host;
     /** @type {Set<string>} */
     const said = new Set();
@@ -380,7 +381,8 @@ export function createDwriteFunctions(host){
             {
                 return null;
             }
-            hr = await method(thread, stream, 3, [out, 0, 0, size, 0, out + 8]);
+            hr = await method(thread, stream, 3,
+                [out, ...quadword(0), ...quadword(size), out + 8]);
             if (hr !== 0)
             {
                 return null;

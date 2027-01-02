@@ -16,7 +16,7 @@ import { createComObject } from '../ole32/objects.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { CodecError } from './frames.js';
 import { INTERFACES } from './layout.js';
-import { wholeAddress } from '../common/pointers.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
 
 const double = new DataView(new ArrayBuffer(8));
 
@@ -213,12 +213,21 @@ export function createKit(host){
     /**
      * A guest object's method by its vtable slot, its HRESULT.
      *
-     * @param {unknown} thread @param {number} pointer @param {number} slot @param {number[]} args
+     * @param {unknown} thread @param {number} pointer @param {number} slot
+     * @param {(number | bigint)[]} args  a quadword by value as the width passes it
      */
     const method = (thread, pointer, slot, args)=>host.callGuest({
         entry: guest.method(pointer, slot),
-        args: [wholeAddress(pointer), ...args.map(wholeAddress)],
+        args: [wholeAddress(pointer), ...args.map(arg=>(typeof arg === 'bigint' ? arg
+            : wholeAddress(arg)))],
         ...(thread === undefined ? {} : { thread }) }).then(hr=>hr | 0);
+    const { quadword } = pointerWidth(guest.pointerSize);
+    /**
+     * IStream::Seek of a program's stream from its start, its HRESULT.
+     *
+     * @param {unknown} thread @param {number} stream @param {number} at
+     */
+    const seekTo = (thread, stream, at)=>method(thread, stream, 5, [...quadword(at), 0, 0]);
 
     /**
      * An object of ours, made with the interfaces named and published
@@ -291,7 +300,7 @@ export function createKit(host){
     const definitionOf = object=>/** @type {import('../ole32/objects.js').ComClassDefinition} */ (
         definitions.get(object));
 
-    return { diverge, descriptors, make, definitionOf, hand, drop, method,
+    return { diverge, descriptors, make, definitionOf, hand, drop, method, seekTo,
         doubleOf, rect, giveString };
 }
 

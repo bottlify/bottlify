@@ -21,7 +21,7 @@ import { declarationOf, shapeOf } from '../../../system/signature.js';
 import { CodecError, WINCODEC } from './frames.js';
 import { PixelWork } from './sources.js';
 import { commandsOf } from '../images-rust/commands.js';
-import { guestOver, piecesVolume } from '../common/guest.fixture.js';
+import { guestOver, piecesVolume, testAtWidths } from '../common/guest.fixture.js';
 import { encodeBmp } from '../gdiplus/codecs.js';
 import { liesIn } from '../../../system/buffer-now.js';
 
@@ -1277,6 +1277,45 @@ test('memory and file stream regions decode in place without a second file-sized
             assert.deepEqual([...t.guest.view(out, 6)], [1, 2, 3, 4, 5, 6]);
         }
     });
+
+testAtWidths('a picture is decoded from a stream of the program\'s', async pointerSize=>{
+    const bmp = encodeBmp({ width: 2, height: 1, bpp: 24, palette: [], alpha: false,
+        rows: [Uint8Array.of(1, 2, 3, 4, 5, 6)] });
+    let position = 0;
+    /** The stream's methods by slot, each given what its own code finds past `this`.
+     * @type {Record<number, (...args: any[]) => number>} */
+    const methods = {
+        1: ()=>2, 2: ()=>1,
+        3: (at, count, done)=>{
+            const length = Math.min(count, bmp.length - position);
+            t.guest.setBytes(at, bmp.subarray(position, position + length));
+            position += length;
+            t.guest.set32(done, length);
+            return S_OK;
+        },
+        5: (...args)=>{
+            // Seek's LARGE_INTEGER: two stack dwords, or one slot.
+            assert.deepEqual(args.slice(pointerSize === 8 ? 1 : 2), [0, 0], 'the origin, no out');
+            position = Number(args[0]);
+            return S_OK;
+        },
+        12: at=>(t.guest.set64(at + 2 * pointerSize, bmp.length), S_OK),
+    };
+    const t = setup(pointerSize, pointerSize === 8 ? 2 ** 32 : 0, {
+        /** @param {{ entry: number, args: any[] }} call */
+        callGuest: async({ entry, args })=>methods[entry](...args.slice(1)) });
+    const stream = t.block(8);
+    const table = t.block(16 * pointerSize);
+    t.guest.setPtr(stream, table);
+    Object.keys(methods).forEach(slot=>t.guest.setPtr(table + Number(slot) * pointerSize,
+        Number(slot)));
+    const f = await t.factory();
+    const frame = await t.made(await t.made(f, 'CreateDecoderFromStream', [stream, 0, 0]),
+        'GetFrame', [0]);
+    const out = t.block(8);
+    assert.equal(await t.call(frame, 'CopyPixels', [0, 6, 6, out]), S_OK);
+    assert.deepEqual([...t.guest.view(out, 6)], [1, 2, 3, 4, 5, 6]);
+});
 
 test('external stream reads use the decoder block and keep failed regional reads private',
     async()=>{

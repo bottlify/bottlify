@@ -81,7 +81,8 @@ export function createDeviceCalls(host){
     /**
      * A method of a COM object in guest memory, its answer as an unsigned HRESULT.
      *
-     * @param {any} thread @param {number} object @param {number} slot @param {number[]} rest
+     * @param {any} thread @param {number} object @param {number} slot
+     * @param {(number | bigint)[]} rest  a quadword by value as the width passes it
      * @returns {Promise<number>}
      */
     const method = (thread, object, slot, rest)=>
