@@ -25,9 +25,10 @@
 
 /** Handles below four times this have a word, as `sync-guest.js` has it. */
 const HANDLE_SLOTS = 0x4000;
-/** A row, by byte: the file pointer less BASE; the generation, odd while the host has the row; the
- * window's first byte in the file, how many it has and where it lies; the file's size; where its
- * change word is, and what it said; and how many calls are copying out of the window. */
+/** A row, by byte: the file pointer less BASE, by 2^32 more where it is before that; the
+ * generation, odd while the host has the row; the window's first byte in the file, how many it
+ * has and where it lies; the file's size; where its change word is, and what it said; and how
+ * many calls are copying out of the window. */
 export const PLACE = 0;
 export const GENERATION = 4;
 export const BASE_LOW = 8;
@@ -118,6 +119,7 @@ export function ReadFile({ u8, u32, setU8, setU32, copyUp, compareExchange, exch
  * DWORD SetFilePointer(HANDLE, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, DWORD method)
  *
  * @guestCode stdcall
+ * @faults host
  * @param {Guest} guest @param {u32} handle @param {i32} distance @param {ptr} high
  * @param {u32} method
  * @returns {u32}
@@ -126,7 +128,7 @@ export function SetFilePointer({ u32, setU32, compareExchange, exchangePair, teb
     pointerBytes }, handle, distance, high, method)
 {
     const index = handle >>> 2;
-    if (index >= HANDLE_SLOTS || high !== 0 || method > FILE_END)
+    if (index >= HANDLE_SLOTS || method > FILE_END)
     {
         return host();
     }
@@ -138,41 +140,40 @@ export function SetFilePointer({ u32, setU32, compareExchange, exchangePair, teb
     const generation = compareExchange(row + GENERATION, HOST, HOST);
     const place = u32(row + PLACE);
     const base = u32(row + BASE_LOW);
-    const length = u32(row + LENGTH);
+    let by = distance >> 31;
+    if (high !== 0)
+    {
+        by = u32(high) | 0;
+        // As it is, so that what is not there to be written moves nothing.
+        setU32(high, by);
+    }
+    // A file below 4 GiB, and less than that either way.
     if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
-        || (u32(row + BASE_HIGH) | u32(row + SIZE_HIGH)) !== 0)
+        || (u32(row + BASE_HIGH) | u32(row + SIZE_HIGH)) !== 0 || by >> 31 !== by
+        || (method === FILE_BEGIN && by !== 0)
+        || (method === FILE_END && u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS)))
     {
         return host();
     }
-    // From the window's start; what is before it wraps, and is past its end.
-    let next = (distance - base) >>> 0;
-    if (method === FILE_BEGIN)
+    let from = u32(row + SIZE_LOW);
+    if (method !== FILE_END)
     {
-        if (distance < 0)
-        {
-            return host();
-        }
+        from = method === FILE_CURRENT ? (base + place) >>> 0 : 0;
     }
-    else
-    {
-        if (method === FILE_END && u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS))
-        {
-            return host();
-        }
-        const from = method === FILE_CURRENT ? place : (u32(row + SIZE_LOW) - base) >>> 0;
-        next = (from + distance) >>> 0;
-        // A sum that wrapped went the other way than the distance.
-        if ((distance < 0 && next >= from) || (distance >= 0 && next < from))
-        {
-            return host();
-        }
-    }
-    if (next > length || exchangePair(row, place, generation, next, generation) === 0)
+    const next = (from + distance) >>> 0;
+    // A sum that wrapped went the other way than the distance. The place is counted from the
+    // window's start, and one before it wraps.
+    if ((by !== 0 && next >= from) || (by === 0 && next < from)
+        || exchangePair(row, place, generation, (next - base) >>> 0, generation) === 0)
     {
         return host();
+    }
+    if (high !== 0)
+    {
+        setU32(high, 0);
     }
     setU32(teb() + (pointerBytes === 8 ? 0x68 : 0x34), 0);
-    return (base + next) >>> 0;
+    return next;
 }
 
 /**
@@ -201,37 +202,23 @@ export function SetFilePointerEx({ u32, setU32, compareExchange, exchangePair, l
     const generation = compareExchange(row + GENERATION, HOST, HOST);
     const place = u32(row + PLACE);
     const base = u32(row + BASE_LOW);
-    const length = u32(row + LENGTH);
-    const by = low64(distance) | 0;
-    // Below 2 GB either way, as each of these is of a file below 4 GB.
+    const by = low64(distance) >>> 0;
+    const sign = high64(distance) | 0;
+    // Of a file below 4 GiB, and less than that either way.
     if ((generation & HOST) !== 0 || u32(HANDLE_WORDS[0] + index * 4) !== row
-        || (u32(row + BASE_HIGH) | u32(row + SIZE_HIGH)) !== 0
-        || (high64(distance) | 0) !== by >> 31)
+        || (u32(row + BASE_HIGH) | u32(row + SIZE_HIGH)) !== 0 || sign >> 31 !== sign
+        || (method === FILE_BEGIN && sign !== 0)
+        || (method === FILE_END && u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS)))
     {
         return host();
     }
-    let next = (by - base) >>> 0;
-    if (method === FILE_BEGIN)
+    let from = u32(row + SIZE_LOW);
+    if (method !== FILE_END)
     {
-        if (by < 0)
-        {
-            return host();
-        }
+        from = method === FILE_CURRENT ? (base + place) >>> 0 : 0;
     }
-    else
-    {
-        if (method === FILE_END && u32(u32(row + CHANGE_AT)) !== u32(row + CHANGE_WAS))
-        {
-            return host();
-        }
-        const from = method === FILE_CURRENT ? place : (u32(row + SIZE_LOW) - base) >>> 0;
-        next = (from + by) >>> 0;
-        if ((by < 0 && next >= from) || (by >= 0 && next < from))
-        {
-            return host();
-        }
-    }
-    if (next > length)
+    const next = (from + by) >>> 0;
+    if ((sign !== 0 && next >= from) || (sign === 0 && next < from))
     {
         return host();
     }
@@ -241,13 +228,13 @@ export function SetFilePointerEx({ u32, setU32, compareExchange, exchangePair, l
         setU32(moved, u32(moved));
         setU32(moved + 4, u32(moved + 4));
     }
-    if (exchangePair(row, place, generation, next, generation) === 0)
+    if (exchangePair(row, place, generation, (next - base) >>> 0, generation) === 0)
     {
         return host();
     }
     if (moved !== 0)
     {
-        setU32(moved, (base + next) >>> 0);
+        setU32(moved, next);
         setU32(moved + 4, 0);
     }
     return 1;
