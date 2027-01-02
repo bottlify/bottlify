@@ -41,8 +41,8 @@ const STACK_WORDS = PAGES / 32;
 /** The head, by word: which executors opened the record (READERS), the
  * switches flipped, who relinks, the relinks stored, the 4 GiB block of code whose pages the
  * record is of, plus one, when the window of the entered bytes began, and the page being let
- * go, plus one, with the executor that does past `LEAVER`'s bits; how often the program came to code
- * of its last run there was no room for (`known-code.js`). */
+ * go, plus one, with the executor that does past `LEAVER`'s bits; how often the program came to
+ * code of its last run there was no room for (`known-code.js`). */
 const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5, LEAVING = 6,
     NO_ROOM = 7;
 const STACKS_AT = 64;

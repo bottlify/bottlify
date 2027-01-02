@@ -596,8 +596,8 @@ export const SETTINGS = {
     // relink: a third of the wasm CoD4 held in a fight, a tenth of Doom 3's.
     knownHeld: { kind: 'test', value: 96 << 20, shown: '96 MiB',
         doc: 'Bytes of machine code, reckoned as 4.5 of its wasm, translated from the last run\'s'
-            + ' list and held until the program comes to it, a process: with as much waiting no more'
-            + ' is asked for (0: nothing is).' },
+            + ' list and held until the program comes to it, a process: with as much waiting no'
+            + ' more is asked for (0: nothing is).' },
     relinkUnrun: { kind: 'test', value: false,
         doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
             + ' to the store, which gives them back if one is asked for.' },
