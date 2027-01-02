@@ -182,8 +182,8 @@ test('seeded Execute branches, state and transformed vertices agree through both
             assert.deepEqual(rust.buffer.getExecuteData(), js.buffer.getExecuteData());
             assert.deepEqual(rust.bytes, js.bytes);
             assert.deepEqual(rust.draws, js.draws);
-            assert.equal(rust.device.processingState().renderState(22),
-                js.device.processingState().renderState(22));
+            assert.equal(rust.device.processingState().renderStates.get(22),
+                js.device.processingState().renderStates.get(22));
         }
     });
 
