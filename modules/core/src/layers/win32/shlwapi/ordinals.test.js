@@ -582,3 +582,13 @@ test('without a way into the guest the COM helpers call nothing', ()=>{
     const m = shlwapiMachine();
     assert.equal(m.fns.IUnknown_GetClassID.handler([0x10000, 0x10010]), 0x80004001 | 0);
 });
+
+test('a handle mapped for another process has the room a 64-bit answer takes', async()=>{
+    const m = machine({ 'KERNEL32.dll': { GetCurrentProcessId: ()=>7, GetCurrentProcess: ()=>-1,
+        DuplicateHandle: (/** @type {number[]} */ [, , , out])=>{
+            m.view.setBigUint64(out, 0x44n, true);
+            return 1;
+        } } }, 8);
+    assert.equal(await m.fns.SHMapHandle.handler([0x40, 7, 7, 0, 0]), 0x44);
+    assert.deepEqual(m.taken, [8]);
+});
