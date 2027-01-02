@@ -68,7 +68,7 @@ for (const { why, left: [from, to], frame, places, interprets, ...of } of ROWS)
             const part = interprets === undefined ? 1 : places * PLACE_RUNS / interprets;
             const island = await createIsland({ engineUrl, places, bits, ...of,
                 frame: Math.round(interprets === undefined ? frame / SHORTER : frame * part),
-                cork: { warmCode: true, hotDecay: HALVED_EVERY * part,
+                cork: { hotDecay: HALVED_EVERY * part,
                     warmFrom: interprets === undefined ? WARM_FROM / SHORTER : WARM_FROM } });
             try
             {
@@ -102,8 +102,7 @@ const LOADS = [
 for (const [what, load] of LOADS)
 {
     test(`code a load ${what} and never again is not translated`, async()=>{
-        const island = await createIsland({ engineUrl, places: LOADED, frame: 0,
-            cork: { warmCode: true } });
+        const island = await createIsland({ engineUrl, places: LOADED, frame: 0 });
         try
         {
             await load(island);
@@ -120,7 +119,7 @@ for (const [what, load] of LOADS)
 
 test('without `warmCode` a large game\'s frame outruns the halving', async()=>{
     const island = await createIsland({ engineUrl, places: 200, frame: 2e7 / SHORTER,
-        cork: { hotDecay: 2 ** 27 / SHORTER } });
+        cork: { warmCode: false, hotDecay: 2 ** 27 / SHORTER } });
     try
     {
         await island.run(WARM);

@@ -475,7 +475,7 @@ export const SETTINGS = {
     manyRead: { kind: 'test', value: false,
         doc: 'The interpreter keeps the last 262,144 instructions it read, 15 MB an executor, where'
             + ' it keeps 16,384 and is lent room for 65,536 as the bottle has some.' },
-    warmCode: { kind: 'test', value: false,
+    warmCode: { kind: 'test', value: true,
         doc: 'The hot counts are halved by what is interpreted, 2^26 of it unless `hotDecay` says,'
             + ' and by 64 times as many retired: code a program comes to a few times a frame is'
             + ' translated, for the memory it takes. Without it by what is retired.' },
@@ -483,8 +483,8 @@ export const SETTINGS = {
         doc: 'With `warmCode`: of so many instructions retired one is to be interpreted, some 4 %'
             + ' of the time, or the counts are halved as without it: what is left costs less than'
             + ' the memory of its code (0: always as with it).' },
-    hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
-        doc: 'Instructions a host retires, or with `warmCode` interprets, between two halvings of'
+    hotDecay: { kind: 'test', value: 2 ** 26, shown: '2^26',
+        doc: 'Instructions a host interprets, or without `warmCode` retires, between two halvings of'
             + ' every hot count, which makes a count a rate (0: counts only grow).' },
     // A stub reached through such exits alone is no jump of the interpreter's, which counts it
     // in no other way.

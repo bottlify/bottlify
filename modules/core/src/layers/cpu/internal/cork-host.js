@@ -3255,7 +3255,7 @@ export function createCorkHost(config){
     const wasmTier = wasmWanted
         ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
             hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
-            warmCode: corkConfig?.warmCode === true, manyRead,
+            warmCode: corkConfig?.warmCode !== false, manyRead,
             atomic: corkConfig?.atomic === true,
             bring: bringBeside, rdtsc: (/** @type {number} */ budget)=>putTsc(budget),
             // Made below: the machine's clock is theirs too.
@@ -4123,7 +4123,7 @@ export function createCorkHost(config){
     const hotCounts = wasmTier?.hotCounts ?? new Uint8Array(engine.HOT_SLOTS);
     const HOT_MASK = hotCounts.length - 1;
     const hotStarts = wasmTier?.hotStarts ?? createHotStarts(hotCounts, hotThreshold,
-        corkConfig?.warmCode === true);
+        corkConfig?.warmCode !== false);
     /** A start is to be translated: the runtime is told. @param {number} address
      * @param {number} count */
     const noteHotStart = (address, count)=>{
@@ -4138,7 +4138,7 @@ export function createCorkHost(config){
     // burst and never again cools before it is translated; a loop stays hot. Counted in
     // the guest's instructions, not time: what is translated is then the same however
     // fast or busy the machine. 0: counts only grow.
-    const warmCode = corkConfig?.warmCode === true;
+    const warmCode = corkConfig?.warmCode !== false;
     const hotDecay = corkConfig?.hotDecay ?? (warmCode ? 2 ** 26 : 2 ** 27);
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset,
         hotCounts.length >>> 2);

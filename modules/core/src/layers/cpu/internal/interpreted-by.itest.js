@@ -129,7 +129,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
     test(`a loop longer than what is kept is lent room for more, and runs the same, ${bits} bits`,
         async()=>{
             const loop = { hotThreshold: 2 ** 24, program: loopOf(1.5 * RECORDS), turns: 40 };
-            const [lent, kept] = [await run(bits, 0, { ...loop, hotDecay: 2 ** 18 }),
+            const [lent, kept] = [await run(bits, 0, { ...loop, hotDecay: 2 ** 17 }),
                 await run(bits, 0, loop)];
             assert.deepEqual([lent.eax, lent.interpreted], [kept.eax, kept.interpreted]);
             assert.deepEqual([lent.lentRecords.lent, kept.lentRecords.lent], [1, 0]);

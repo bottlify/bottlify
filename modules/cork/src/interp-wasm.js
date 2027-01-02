@@ -310,7 +310,7 @@ function wasmModule(key, shared, build){
 export function createWasmInterpreter({ memory, layout, area, hotThreshold,
     trapPort, parkBase, atomic = false, lowHash = 0, bring = ()=>false,
     rdtsc = ()=>{}, ports, playing = ()=>undefined, table = ()=>null,
-    warmCode = false, manyRead = false })
+    warmCode = true, manyRead = false })
 {
     const long = layout.bits === 64;
     const wide = layout.space !== undefined;
