@@ -130,7 +130,8 @@ export function createFontPages10(host, sprites){
             }
             const [left, top, width, height] = area;
             const floats = color.map(bitsFloat);
-            yield* sprites.add(target, placed.map(({ page, source: [u, v, right, bottom], at })=>{
+            yield* sprites.add(target, placed.map(({ page, source, at })=>{
+                const [u, v, right, bottom] = source;
                 const [w, h] = [right - u, bottom - v];
                 // A unit about the middle of where the glyph is, a pixel the viewport's.
                 return { texture: page.view, slice: 0, color: floats,
