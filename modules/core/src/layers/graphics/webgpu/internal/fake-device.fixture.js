@@ -381,7 +381,7 @@ export function createFakeDevice(options = {}){
      * groups set, and what the queue was handed to copy.
      */
     const stats = { draws: 0, bindGroups: 0, writes: 0, written: 0, textureWrites: 0,
-        texels: 0, submits: 0 };
+        texels: 0, submits: 0, passes: 0 };
     /** @type {any[]} */
     const calls = [];
     if (quiet)
@@ -971,6 +971,7 @@ export function createFakeDevice(options = {}){
                 hold(rules.indexed());
             };
         }
+        stats.passes++;
         calls.push({ op: 'beginRenderPass', pass, descriptor });
         return pass;
     };
@@ -1442,6 +1443,10 @@ export function createFakeDevice(options = {}){
                 return;
             }
             beforeDraws(buffer, 'writeBuffer', bufferOffset, length);
+            if (quiet && !buffer.bytes)
+            {
+                return;
+            }
             const source = ArrayBuffer.isView(data)
                 ? new Uint8Array(data.buffer, data.byteOffset + sourceAt, length)
                 : new Uint8Array(data, sourceAt, length);

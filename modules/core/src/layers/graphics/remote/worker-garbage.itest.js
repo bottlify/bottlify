@@ -21,43 +21,27 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/gl-ring-draws
     import.meta.url));
 
 /**
- * The worker's KB a frame of 690 draws, at most: 20 to 21 now. Counted after twelve frames, once
- * compiling has settled: counted after three, the code tiered later beside other work and the
- * number moved with the load.
+ * The worker's KB a frame of 690 draws by the core in Rust, at most: 16 to 18 now. Counted after
+ * twelve frames, once compiling has settled: counted after three, the code tiered later beside
+ * other work and the number moved with the load.
  */
-const FRAME_KB = 26;
+const FRAME_KB = 22;
 
-/**
- * The engine's, in the GL calls, watching the program's writes by the processor's write
- * clock as a run does: 21 to 23 KB over 48 frames (24 to 28 with an argument list a call;
- * 38 to 39 while the engine's write watch emptied its list of pages at every clean look; 42
- * to 44 with a stand-in for the ring's service and a span for each kept range every time).
- */
-const ENGINE_KB = 26;
+/** The engine's, in the GL calls, which the core answers, watching the program's writes by the
+ * processor's write clock as a run does: 17 to 19. */
+const ENGINE_KB = 24;
 
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';
 
-/**
- * Sites a draw once allocated at, and the most each makes a frame now: `uniformsOf` made
- * 12 KB and its iterator 8, `slotsOf`, `allBuffers`, `clearWith`, `noteWritten` 4 to 6 each,
- * `lentWhole` 3, `setBindings` 5, the wire's `record` 2 and its ring run's views 3; on the
- * engine's side the twin's `drawArrays` 4 and its iterator 4, `clientReads` 9, `indexBounds`
- * 6, `claimWritten`'s iterator 2, `serviceOf` 4 and the kept range's span 2. One sample
- * alone reads as 1 KB, so a site that makes nothing is held under 2.
- * @type {Record<'worker' | 'engine', [RegExp, number][]>}
- */
-const CUT = {
-    worker: [[/^uniformsOf /, 6], [/^next :0 <- uniformsOf /, 2],
-        [/^next :0 <- allBuffers /, 2], [/^slotsOf /, 2], [/^clearWith /, 2],
-        [/^noteWritten /, 2], [/^keepUnits /, 2], [/^lentWhole /, 2], [/^setBindings /, 2],
-        [/^colourAttachmentsOf /, 2], [/^record wire/, 2], [/ <- pieces wire/, 2]],
-    engine: [[/^drawArrays gpu-model/, 2], [/^next :0 <- drawArrays gpu-model/, 2],
-        [/^clientReads /, 2], [/^indexBounds /, 2], [/^next :0 <- claimWritten /, 2],
-        [/^serviceOf /, 2], [/^\(anonymous\) kept-ranges/, 2]],
-};
+/** What a site makes a frame at most, KB: each is of a frame's end or of a batch, none of a draw.
+ * `glDrawElements` is the calls that no ring carries, out of the program's own arrays; the bench's
+ * own marks are left out. */
+const SITE_KB = 2;
+const OF_CALLS = /^(glDrawElements exports|subarray :0 <- window pointers|mark side-allocations)/;
 
-const SCENE = ['--runs', '0', '--frames', '60', '--warm', '12', '--dynamic', '--models', '8'];
+const SHAPE = ['--runs', '0', '--frames', '60', '--warm', '12', '--dynamic', '--models', '8'];
+const SCENE = ['--rust', ...SHAPE];
 
 test('a frame of Doom 3\'s shape leaves under a bound of garbage on the graphics worker and in'
     + ' the engine\'s GL calls', { skip: REALTIME ? false : ALONE }, ()=>{
@@ -68,8 +52,16 @@ test('a frame of Doom 3\'s shape leaves under a bound of garbage on the graphics
         `the engine made ${total.engine} KB a frame, past ${ENGINE_KB}`);
     for (const { side, site, kb } of garbageSitesOf(BENCH, SCENE))
     {
-        const most = CUT[/** @type {'worker' | 'engine'} */ (side)]
-            .find(([pattern])=>pattern.test(site))?.[1] ?? Infinity;
-        assert.ok(kb < most, `${side} ${site}: ${kb} KB a frame, ${most} at most`);
+        assert.ok(kb <= SITE_KB || OF_CALLS.test(site), `${side} ${site}: ${kb} KB a frame`);
     }
 });
+
+test('a frame that fills a buffer between its draws is sent in no more parts than JavaScript\'s',
+    { skip: REALTIME ? false : ALONE }, ()=>{
+        // 90 submits and as many passes, while the core kept one bit for a buffer that was read.
+        const [core, reference] = [SCENE, SHAPE].map(args=>garbageOf(BENCH, args));
+        assert.ok((core.submits ?? NaN) <= (reference.submits ?? NaN)
+            && (core.passes ?? NaN) <= (reference.passes ?? NaN),
+        `${core.submits} submits and ${core.passes} passes a frame, ${reference.submits} and ${
+            reference.passes} by JavaScript`);
+    });

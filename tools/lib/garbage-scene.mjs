@@ -46,6 +46,8 @@ export function makeKnown(count){
     }
 }
 
+/** The least address that is a number on Chrome's heap. */
+const HIGH = 2 ** 30;
 /** The translator of a player's package: the Rust's, on workers of its own. A run in node that
  * names none has the JavaScript's. */
 const CORK = { config: { emitRust: 'alone', worker: true } };
@@ -56,10 +58,12 @@ const CORK = { config: { emitRust: 'alone', worker: true } };
 
 /**
  * @param {{ executable: Uint8Array, step: Step, options?: any, openWorker?: any,
- *     listen?: (output: any) => Promise<any> }} scene  `options`: createApp's beside the device
+ *     listen?: (output: any) => Promise<any>, high?: boolean }} scene  `options`: createApp's
+ *     beside the device; `high`: the device's block has to lie past 1 GiB, as a big game's may
  * @returns {Promise<() => Mark>}
  */
-export async function startScene({ executable, step, options = {}, openWorker, listen }){
+export async function startScene(scene){
+    const { executable, step, options = {}, openWorker, listen, high = false } = scene;
     const gpu = createFakeDevice({ workDone: true, quiet: true, empty: true });
     setInterval(()=>gpu.finish(), 1);
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
@@ -94,6 +98,12 @@ export async function startScene({ executable, step, options = {}, openWorker, l
     return ()=>{
         const metricsOf = (/** @type {string} */ name)=>app.debug.tables().find(
             (/** @type {any} */ one)=>one.name === name)?.metrics;
+        if (high && ended === '')
+        {
+            // A scene of high addresses whose device lay at 64 MB read a third of what it is for.
+            const at = metricsOf('graphics')?.shadow?.at ?? 0;
+            ended = at >= HIGH ? '' : `its device's block lies at ${at}, not past 1 GiB`;
+        }
         return { steps: count(metricsOf(layer)) / (step.each ?? 1), waits,
             records: metricsOf('graphics')?.worker?.sent.batches ?? 0,
             regions: metricsOf('cpu').cork.emitters.taken.regions,
