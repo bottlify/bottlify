@@ -5,27 +5,26 @@
  */
 
 // A vertex in the world, of up to four matrices by weights: the last one's share is what the others
-// leave of one, and a matrix the draw has not is zero and its weight with it (D3DRS_VERTEXBLEND).
-fn sharesOf(weights: vec3f, count: u32) -> vec4f {
-    let given = select(vec3f(0.0), weights, vec3u(1, 2, 3) < vec3u(count));
-    let last = 1.0 - given.x - given.y - given.z;
-    return select(vec4f(given, 0.0), vec4f(last), vec4u(1, 2, 3, 4) == vec4u(count));
+// leave of one (D3DRS_VERTEXBLEND). `bones`: which of the matrices, the first ones in their order
+// where the vertex does not say.
+struct Blended {
+    position: vec4f,
+    normal: vec3f,
 }
 
-fn blendPosition(worlds: array<mat4x4f, 4>, shares: vec4f, v: vec4f) -> vec4f {
-    let p = vec4f(v.xyz, 1.0);
-    return worlds[0] * p * shares.x + worlds[1] * p * shares.y
-        + worlds[2] * p * shares.z + worlds[3] * p * shares.w;
-}
-
-// `plain`: by the matrix itself, as the early versions of Direct3D light.
-fn blendNormal(worlds: array<mat4x4f, 4>, shares: vec4f, v: vec3f, plain: bool) -> vec3f {
-    var sum = vec3f(0.0);
-    for (var i = 0; i < 4; i++) {
-        if (shares[i] != 0.0) {
-            let m = worlds[i];
-            sum += shares[i] * select(transformNormal(m, v), (m * vec4f(v, 0.0)).xyz, plain);
-        }
+fn blendVertex(at: vec3f, facing: vec3f, weights: vec3f, bones: vec4u) -> Blended {
+    let given = select(weights, weights.zyx, g.blend.y != 0u);
+    // Direct3D 7 and its elders light by the matrix itself.
+    let plain = (g.flags & 8u) != 0u;
+    var sum = Blended(vec4f(0.0), vec3f(0.0));
+    var left = 1.0;
+    for (var i = 0u; i < g.blend.x; i++) {
+        var share = left;
+        if (i + 1u < g.blend.x) { share = given[i]; }
+        left -= share;
+        let m = g.worlds[min(bones[i], g.blend.z)];
+        sum.position += share * (m * vec4f(at, 1.0));
+        sum.normal += share * select(transformNormal(m, facing), (m * vec4f(facing, 0.0)).xyz, plain);
     }
     return sum;
 }

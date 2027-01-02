@@ -90,7 +90,7 @@ test('fixed beta offsets participate in the pipeline cache even at equal stride'
 test('a blended vertex has its weights where its format does, and more matrices no pipeline', t=>{
     const { rust, gpu } = setup(t);
     const seen = [];
-    for (const scene of blendScenes().slice(0, 6))
+    for (const scene of blendScenes(rust).slice(0, 6))
     {
         rust.input.set(scene.bytes);
         assert.equal(rust.replay(scene.bytes.length), scene.calls);
@@ -105,8 +105,8 @@ test('a blended vertex has its weights where its format does, and more matrices 
     assert.deepEqual(gpu.errors, []);
 });
 
-test('reject invalid fixed beta layouts, short strides, bad indices and matrices by'
-    + ' an index before upload', ()=>{
+test('reject invalid fixed beta layouts, short strides and bad indices'
+    + ' before upload', ()=>{
     /** @type {any[]} */
     const events = [];
     const gpu = Object.fromEntries(WebAssembly.Module.imports(wasm).map(m=>
@@ -135,7 +135,6 @@ test('reject invalid fixed beta layouts, short strides, bad indices and matrices
         assert.equal(send(fvf(layout | 1), up(size)), -2);
         assert.equal(send(fvf(layout), record('DrawIndexedPrimitiveUP',
             5, 0, 4, 2, 1, 101, 1, size, 0x10000, 0x40002, ...Array(size).fill(0))), -1);
-        assert.equal(send(fvf(layout), record('SetRenderState', 167, 1), up(size)), -2);
     }
     assert.equal(send(fvf(0x1042), up(16)), -2);
     assert.deepEqual(events, []);

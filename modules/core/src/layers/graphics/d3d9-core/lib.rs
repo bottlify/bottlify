@@ -24,6 +24,7 @@ mod regions;
 mod stages;
 mod targets;
 mod textures;
+use declarations::Blend;
 use targets::Bindings;
 mod translate;
 use buffers::{Resources, BUFFERS};
@@ -377,7 +378,7 @@ impl State {
     fn xyzb(&self) -> bool {
         matches!(self.bindings.fvf & 0x400e, 6 | 8 | 10 | 12 | 14)
     }
-    fn layout(&self, programmable: bool, numeric: &Numeric) -> Checked<u32> {
+    fn layout(&self, programmable: bool) -> Checked<u32> {
         if (programmable || self.bindings.fvf != u32::MAX) && self.bindings.declaration != 0 {
             return Ok(declarations::widths(self.bindings.declaration, programmable)?[0]);
         }
@@ -391,9 +392,8 @@ impl State {
         if self.xyzb() {
             // Fixed XYZB1..5 still occupy all beta slots when blending is
             // disabled. from_fvf includes a packed LASTBETA in the byte count.
-            // Matrices by an index of the vertex's own (167) are not emulated.
             if fvf & !0xffff_dffe != 0 || fvf & 0x9000 == 0x9000
-                || self.fvf_width == 0 || numeric.render[167] != 0
+                || self.fvf_width == 0
             {
                 return Err(UNSUPPORTED);
             }
@@ -641,8 +641,7 @@ struct Batch<'a> {
     state: State,
     uniform: Option<usize>,
     uniform_points: bool,
-    // How many world matrices the block blends.
-    uniform_blend: u32,
+    uniform_blend: Blend,
     // How the fixed stages shade by that block (`combiner::number`).
     shape: u32,
     /// The last uniform blocks of each kind (globals, VS, PS): where, and their words.
@@ -826,7 +825,7 @@ impl Batch<'_> {
     // pair is a fully lit fixed fragment and a VS with all aux registers.
     const UNIFORM_ROOM: usize = (fixed::LIGHTS + CombinerChain::READ_WORDS + 32 * 28) + (256 * 4 + 8 + 80)
         + 20 * targets::SAMPLING + 2 * fixed::CLIP_WORDS
-        + fixed::WORLDS + 2 * 63;
+        + fixed::BLEND_WORDS + fixed::MOST_WORLDS * 16 + 2 * 63;
 
     unsafe fn emit_part(&self) {
         for (all, sent) in (*addr_of_mut!(VERTEX_SENT)).iter_mut().zip(self.sent) {
@@ -937,23 +936,32 @@ impl Batch<'_> {
             && (self.state.bindings.second_stage != 0
                 || color & 0xffff != 0x102 || alpha & 0xffff != 0x102)
     }
-    // The world matrices the fixed stages blend a vertex of: one more than the weights asked for,
-    // which are no more than it has.
-    fn blended(&self) -> Checked<u32> {
+    fn blended(&self) -> Checked<Blend> {
         let asked = self.numeric.render[VERTEXBLEND as usize];
+        let by_index = self.numeric.render[INDEXEDVERTEXBLENDENABLE as usize] != 0;
         let b = &self.state.bindings;
-        if !(1..=3).contains(&asked) || self.stages.active_vertex() != 0
+        // No vertex blended is most of them, and costs no search of its format.
+        if asked == 0 && !by_index || self.stages.active_vertex() != 0
             || b.fvf & 0x400e == 4 || self.state.custom_transformed()
         {
-            return Ok(0);
+            return Ok(Blend::None);
         }
-        match declarations::weights_of(b.declaration, b.fvf) {
-            None => Ok(0),
-            Some([_, kind @ 0..=3]) => Ok(asked.min(kind + 1) + 1),
-            Some(_) => Err(UNSUPPORTED),
+        Blend::of(b.declaration, b.fvf, if asked == 0 { 256 } else { asked }, by_index)
+    }
+    // The world matrices a blended vertex's shader has room for. Of the sizes there are few, a
+    // pipeline being made for each.
+    fn worlds(&self, blend: Blend) -> usize {
+        match blend {
+            Blend::Worlds { indexed: true, .. } => match self.fixed.last_world() {
+                0..=15 => 16,
+                16..=63 => 64,
+                _ => fixed::MOST_WORLDS,
+            },
+            Blend::Worlds { .. } => 4,
+            _ => 0,
         }
     }
-    fn globals(&mut self, points: bool, blend: u32, chain: CombinerChain) -> Checked<usize> {
+    fn globals(&mut self, points: bool, blend: Blend, chain: CombinerChain) -> Checked<usize> {
         if points != self.uniform_points || blend != self.uniform_blend {
             self.uniform_blend = blend;
             self.uniform = None;
@@ -990,8 +998,12 @@ impl Batch<'_> {
         let textured = bound || self.stages.ps.id != 0 || constant;
         let short = if active && textured { 1 + second as usize } else { 0 };
         let clip = self.clip_mask();
-        let worlds = if blend != 0 { fixed::WORLDS } else { 0 };
-        let added = worlds + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
+        let worlds = self.worlds(blend);
+        let made = match blend {
+            Blend::None => 0,
+            _ => fixed::BLEND_WORDS + worlds * 16,
+        };
+        let added = made + if clip != 0 { fixed::CLIP_WORDS } else { 0 };
         let fixed_end = if chain.many() {
             fixed::LIGHTS + CombinerChain::READ_WORDS
         } else if chain.count != 0 {
@@ -1019,11 +1031,17 @@ impl Batch<'_> {
         // A word the draw has no use for is zero, or equal blocks differ in it.
         self.tail[at..at + size].fill(0);
         let [mut world, view, projection] = self.state.transforms;
-        if blend != 0 {
-            // The vertex comes to the rest of the stage in the world already.
-            let end = at + fixed::COMBINERS + added;
-            self.fixed.worlds(&mut self.tail[end - worlds..end], blend as usize);
-            world = IDENTITY;
+        let end = at + if made != 0 { fixed::COMBINERS + added } else { 0 };
+        let (head, matrices) = self.tail[end - made..end].split_at_mut(made.min(fixed::BLEND_WORDS));
+        match blend {
+            Blend::None => {}
+            Blend::Tween => head[0] = self.numeric.render[TWEENFACTOR as usize],
+            Blend::Worlds { count, swapped, .. } => {
+                head.copy_from_slice(&[count, swapped as u32, worlds as u32 - 1, 0]);
+                self.fixed.worlds(matrices);
+                // The vertex comes to the rest of the stage in the world already.
+                world = IDENTITY;
+            }
         }
         if clip != 0 {
             let offset = at + fixed::COMBINERS;
@@ -1042,7 +1060,6 @@ impl Batch<'_> {
             | ((self.state.luminance() as u32) << 2)
             | ((constant as u32) << 3)
             | ((chain.count as u32) << 8)
-            | (blend << 16)
             | (((second && self.state.bindings.textures[1] == 0) as u32) << 4);
         let b = &self.state.bindings;
         self.tail[at + 21] = if b.alpha_test != 0 { b.alpha_func } else { 8 };
@@ -1093,7 +1110,7 @@ impl Batch<'_> {
             Ok(textures::lookup(b.textures[slot])?.key)
         };
         let mut world_view = fog;
-        if textured || points || blend != 0 {
+        if textured || points || blend != Blend::None {
             let decl = if b.declaration != 0 {
                 Some(declarations::declaration(b.declaration)?)
             } else {
@@ -1139,7 +1156,7 @@ impl Batch<'_> {
                 }
             }
         }
-        if self.stages.ps.id != 0 || blend != 0 {
+        if self.stages.ps.id != 0 || blend != Blend::None {
             self.tail[at + 80] = fvf;
         }
         if self.stages.ps.id == 0 && textured {
@@ -1454,7 +1471,7 @@ impl Batch<'_> {
             self.stages.active_vertex() != 0 || (self.stages.ps.id != 0 && s.custom_transformed());
         // A refused UP still owns an inline packet. Check its complete layout
         // and indices without requesting a shader layout or borrowing data.
-        let stride = if refused { 4 } else { s.layout(programmable, &self.numeric)? };
+        let stride = if refused { 4 } else { s.layout(programmable)? };
         if !refused && s.bindings.declaration != 0 {
             let widths = declarations::widths(s.bindings.declaration, programmable)?;
             if widths[1..].iter().any(|&w| w != 0) {
@@ -1639,7 +1656,7 @@ impl Batch<'_> {
         let s = self.state;
         let programmable =
             self.stages.active_vertex() != 0 || (self.stages.ps.id != 0 && s.custom_transformed());
-        let width = s.layout(programmable, &self.numeric)?;
+        let width = s.layout(programmable)?;
         let indexed = a.len() == 6;
         let n = a[a.len() - 1] as usize;
         let (mut topology, vertices) = shape(a[0], n)?;
@@ -1962,7 +1979,7 @@ impl Batch<'_> {
                     // The fixed fragment reads its ordinary global block and texture
                     // group. Only the vertex register file moves to a third group.
                     shaped = true;
-                    (self.globals(false, 0, chain)?, self.vertex_constants()?)
+                    (self.globals(false, Blend::None, chain)?, self.vertex_constants()?)
                 } else {
                     (self.vertex_constants()?, self.pixel_constants()?)
                 }
@@ -1989,7 +2006,8 @@ impl Batch<'_> {
             vs,
             ps,
             bindings: chain.bind(Bindings {
-                shape: if shaped { self.shape } else { 0 }, blend, ..s.bindings
+                shape: if shaped { self.shape } else { 0 },
+                blend: blend.key() | (self.worlds(blend) as u32) << 8, ..s.bindings
             }),
             pixel_uniform,
             vb,
@@ -2414,7 +2432,7 @@ impl Batch<'_> {
             }
             (SETTRANSFORM | MULTIPLYTRANSFORM, [kind, _, m @ ..]) if m.len() == 16 => {
                 let m = self.fixed.begin().matrix(*kind, m, slot == MULTIPLYTRANSFORM)?;
-                if (16..24).contains(kind) || (257..260).contains(kind) {
+                if (16..24).contains(kind) || (257..512).contains(kind) {
                     self.uniform = None;
                 }
                 if *kind == 3 && s.bindings.fog != 0 {
@@ -2711,7 +2729,7 @@ unsafe fn run_parts(base: usize, ids: Option<&[u32]>, emitting: bool,
         state: DEVICE,
         uniform: None,
         uniform_points: false,
-        uniform_blend: 0,
+        uniform_blend: Blend::None,
         shape: 0,
         last: [[(0, 0); KEPT_BLOCKS]; 3],
         has_draw: false,

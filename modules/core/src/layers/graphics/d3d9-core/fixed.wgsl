@@ -49,7 +49,8 @@ struct Globals {
     coordinates: array<vec4u, 8>,
     textureMatrix: array<mat4x4f, 8>,
     /*clip planes: array<vec4f, 6>, */
-    /*blend worlds: array<mat4x4f, 4>, */
+    /*tween tween: vec4f, */
+    /*blend blend: vec4u, worlds: array<mat4x4f, kWorlds>, */
 // @long-chain
     // COLOROP, ALPHAOP, CONSTANT, RESULTARG plus physical sample index.
     combiners: array<vec4u, 8>,
@@ -463,13 +464,22 @@ fn fixedStage(n: u32, pos: vec4f, color: vec4f, normal: vec3f,
         @location(6) pointSize: f32,
         @location(7) uv2: vec4f, @location(8) uv3: vec4f, @location(9) uv4: vec4f,
         @location(10) uv5: vec4f, @location(11) uv6: vec4f, @location(12) uv7: vec4f
-        /*blend , @location(13) weights: vec3f */) -> TexturedOut {
+        /*blend , @location(13) weights: vec3f */ /*indexed , @location(14) bones: vec4u */
+        /*tween , @location(13) next: vec3f, @location(14) facingNext: vec3f */) -> TexturedOut {
     var pos = at;
     var normal = facing;
+    /*tween
+    pos = vec4f(mix(at.xyz, next, g.tween.x), 1.0);
+    normal = mix(facing, facingNext, g.tween.x);
+    */
     /*blend
-    let shares = sharesOf(weights, (g.outputFlags >> 16u) & 7u);
-    pos = blendPosition(g.worlds, shares, at);
-    normal = blendNormal(g.worlds, shares, facing, (g.flags & 8u) != 0u);
+    var which = vec4u(0, 1, 2, 3);
+    */
+    /*indexed which = bones; */
+    /*blend
+    let blended = blendVertex(at.xyz, facing, weights, which);
+    pos = blended.position;
+    normal = blended.normal;
     */
     let sets = array(uv, uv1, uv2, uv3, uv4, uv5, uv6, uv7);
     return fixedStage(n, pos, color, normal, spec, sets, pointSize, false);
@@ -500,13 +510,22 @@ struct MixedOut {
         @location(6) pointSize: f32,
         @location(7) uv2: vec4f, @location(8) uv3: vec4f, @location(9) uv4: vec4f,
         @location(10) uv5: vec4f, @location(11) uv6: vec4f, @location(12) uv7: vec4f
-        /*blend , @location(13) weights: vec3f */) -> MixedOut {
+        /*blend , @location(13) weights: vec3f */ /*indexed , @location(14) bones: vec4u */
+        /*tween , @location(13) next: vec3f, @location(14) facingNext: vec3f */) -> MixedOut {
     var pos = at;
     var normal = facing;
+    /*tween
+    pos = vec4f(mix(at.xyz, next, g.tween.x), 1.0);
+    normal = mix(facing, facingNext, g.tween.x);
+    */
     /*blend
-    let shares = sharesOf(weights, (g.outputFlags >> 16u) & 7u);
-    pos = blendPosition(g.worlds, shares, at);
-    normal = blendNormal(g.worlds, shares, facing, (g.flags & 8u) != 0u);
+    var which = vec4u(0, 1, 2, 3);
+    */
+    /*indexed which = bones; */
+    /*blend
+    let blended = blendVertex(at.xyz, facing, weights, which);
+    pos = blended.position;
+    normal = blended.normal;
     */
     let sets = array(uv, uv1, uv2, uv3, uv4, uv5, uv6, uv7);
     let v = fixedStage(n, pos, color, normal, spec, sets, pointSize, true);
@@ -890,13 +909,22 @@ fn postInput(i: ProgramOut) -> TexturedOut {
         @location(6) pointSize: f32,
         @location(7) uv2: vec4f, @location(8) uv3: vec4f, @location(9) uv4: vec4f,
         @location(10) uv5: vec4f, @location(11) uv6: vec4f, @location(12) uv7: vec4f
-        /*blend , @location(13) weights: vec3f */) -> MixedOut {
+        /*blend , @location(13) weights: vec3f */ /*indexed , @location(14) bones: vec4u */
+        /*tween , @location(13) next: vec3f, @location(14) facingNext: vec3f */) -> MixedOut {
     var pos = at;
     var normal = facing;
+    /*tween
+    pos = vec4f(mix(at.xyz, next, g.tween.x), 1.0);
+    normal = mix(facing, facingNext, g.tween.x);
+    */
     /*blend
-    let shares = sharesOf(weights, (g.outputFlags >> 16u) & 7u);
-    pos = blendPosition(g.worlds, shares, at);
-    normal = blendNormal(g.worlds, shares, facing, (g.flags & 8u) != 0u);
+    var which = vec4u(0, 1, 2, 3);
+    */
+    /*indexed which = bones; */
+    /*blend
+    let blended = blendVertex(at.xyz, facing, weights, which);
+    pos = blended.position;
+    normal = blended.normal;
     */
     let sets = array(uv, uv1, uv2, uv3, uv4, uv5, uv6, uv7);
     let v = fixedStage(n, pos, color, normal, spec, sets, pointSize, false);
