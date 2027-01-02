@@ -4656,6 +4656,7 @@ export function createWin32Module(){
                         guest,
                         setLastError: setError,
                         allocate: bytes=>allocator.allocate(bytes),
+                        free: address=>allocator.free(address),
                         // What a program believes it was started with. Kept stable
                         // because the pointer is handed out once and callers keep it.
                         commandLine: ()=>config?.commandLine ?? `"${modules.imagePath()}"`,

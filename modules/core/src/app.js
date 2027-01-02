@@ -41,6 +41,7 @@ import { readGuestTls } from './layers/loader/internal/tls.js';
 import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js';
 
 import { blockLayouts, createProcessBlocks } from './layers/win32/kernel32/teb.js';
+import { TELL_ENVIRONMENT } from './layers/win32/kernel32/environment.js';
 import { DEBUG_EVENT } from './layers/win32/kernel32/debug-events.js';
 import { listedFrom, markGuest, noteBuffer, runBuffers, watchBuffers, watchingBuffers }
     from './system/buffers.js';
@@ -3359,6 +3360,9 @@ async function buildApp(options){
             } : held),
     });
     threadBlocks = process;
+    /** @type {any} */ (allLibraries['KERNEL32.dll'])?.[TELL_ENVIRONMENT]?.(
+        (/** @type {number} */ address)=>memory.port(pointerSize).setPtr(process.params
+            + blockLayouts(pointerSize).params.ENVIRONMENT, address));
     for (const held of withTls)
     {
         if (held.tls)
