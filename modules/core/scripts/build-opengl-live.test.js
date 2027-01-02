@@ -7494,6 +7494,32 @@ test('a shader nested as deep as one compiles is drawn, in a pipeline too, and c
     assert.deepEqual(lost, []);
 });
 
+test('an assembled colour is held from nought to one where every target has it so', async t=>{
+    const [, { call, bytes, fake }] = await libraries(t);
+    const text = '!!ARBfp1.0\nMUL result.color, fragment.color, {4., -2., 1., 1.};\nEND';
+    bytes.set(new TextEncoder().encode(text), 0x2000);
+    call('glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, 1);
+    call('glProgramStringARB', GL.FRAGMENT_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB, text.length,
+        0x2000);
+    call('glEnable', GL.FRAGMENT_PROGRAM_ARB);
+    call('glGenFramebuffers', 1, 512);
+    call('glBindFramebuffer', GL.FRAMEBUFFER, 1);
+    // Sixteen bits are kept as halves, and hold no more than one for all that.
+    for (const [format, held] of [[GL.RGBA8, true], [0x805b, true], [0x8814, false],
+        [0x881a, false], [0x8c3a, false]])
+    {
+        call('glBindTexture', GL.TEXTURE_2D, 1);
+        call('glTexImage2D', GL.TEXTURE_2D, 0, format, 4, 4, 0, GL.RGBA, GL.FLOAT, 0);
+        call('glFramebufferTexture2D', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, 1, 0);
+        call('glRectf', ...floats(-1, -1, 1, 1));
+        call('glFlush');
+        assert.equal(call('glGetError'), 0);
+        const { code } = fake.of('createRenderPipeline').at(-1).descriptor.fragment.module
+            .descriptor;
+        assert.equal(code.includes('col=clamp('), held, `0x${format.toString(16)}`);
+    }
+});
+
 test('a line of whole numbers is an image as a plane of them is', async t=>{
     const { gl } = await glslPair(t);
     for (const [inside, format, type, code] of [[0x8d82, 0x8d99, GL.INT, 0],

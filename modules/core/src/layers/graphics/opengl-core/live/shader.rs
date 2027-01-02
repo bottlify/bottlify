@@ -250,6 +250,13 @@ impl Shader<'_> {
         );
         Some(())
     }
+    /// The fragment's colour held from nought to one, where its targets have it so.
+    fn hold(&mut self) -> Option<()> {
+        if framebuffer::clamps(self.state) {
+            add!(self, "col=clamp(col,vec4f(0.),vec4f(1.));");
+        }
+        Some(())
+    }
     fn environment(&mut self, k: usize) -> Option<()> {
         let t = UNITS + 32 * k;
         // The GL base format controls which components participate.
@@ -263,7 +270,8 @@ impl Shader<'_> {
                 } else {
                     self.combine(k, true)?;
                 }
-                add!(self, "col=clamp(vec4f(cr,ca),vec4f(0.),vec4f(1.));");
+                add!(self, "col=vec4f(cr,ca);");
+                self.hold()?;
             }
             0x2101 => {
                 if kind == 2 {
@@ -910,7 +918,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         } else if let Some(fp) = fp {
             if sinks { add!(self, "var depthResult=v.position;"); }
             self.assembled(fp)?;
-            add!(self, "col=clamp(col,vec4f(0.),vec4f(1.));");
+            self.hold()?;
             if let Some(mode) = fp.fog {
                 // ARB fog evaluates the interpolated coordinate per fragment, even
                 // with GL_FOG disabled. Preserve the program's clamped alpha.
@@ -953,10 +961,11 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         if (shine || sum) && fixed_f {
             add!(
                 self,
-                "col=vec4f(clamp(col.rgb+",
+                "col=vec4f(col.rgb+",
                 if shine { "v.shine" } else { "v.extra.rgb" },
-                ",vec3f(0.),vec3f(1.)),col.a);"
+                ",col.a);"
             );
+            self.hold()?;
         }
         if fog {
             add!(self, "col=vec4f(mix(");

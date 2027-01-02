@@ -560,15 +560,28 @@ pub fn takes_whole(s: &State) -> bool {
     (0..s[OUTPUTS] as usize).any(|k| numbers(s, k) != texels::FLOATS)
 }
 
-/// Whether an image's colours have no alpha, by the same key; the window's are as they are.
-pub unsafe fn opaque(s: &State, key: u32) -> bool {
+/// The format an image was asked for in, by the same key; 0 for the window's.
+unsafe fn asked(s: &State, key: u32) -> u32 {
     let id = (key & 0x3fff) as usize;
-    key != 0 && key & 0xfffff != encoder::GIVEN && texels::opaque(
-        if key & (1 << 18) != 0 { texture::volume_level(s, id, key >> 14 & 15)[3] }
-        else if key & (1 << 17) != 0 { texture::line_of(s, key & 0x1ffff) }
-        else if key & RENDER != 0 { table(s).renders[id].format }
-        else { encoder::image_level(s, id, 0, key >> 20 & 15).2 })
+    if key == 0 || key & 0xfffff == encoder::GIVEN { 0 }
+    else if key & (1 << 18) != 0 { texture::volume_level(s, id, key >> 14 & 15)[3] }
+    else if key & (1 << 17) != 0 { texture::line_of(s, key & 0x1ffff) }
+    else if key & RENDER != 0 { table(s).renders[id].format }
+    else { encoder::image_level(s, id, 0, key >> 20 & 15).2 }
 }
+
+/// Whether an image's colours have no alpha; the window's are as they are.
+pub unsafe fn opaque(s: &State, key: u32) -> bool {
+    texels::opaque(asked(s, key))
+}
+
+/// Whether the fragments' colours are held from nought to one before fog and the alpha test: where
+/// every target is of fixed point (GL_CLAMP_FRAGMENT_COLOR of GL_FIXED_ONLY, 4.6 section 14.2.9.1).
+pub fn clamps(s: &State) -> bool {
+    s[FORMATS] & FLOATING == 0
+}
+/// Of `FORMATS`, past its four colours: one is of floats.
+const FLOATING: u32 = 1 << 24;
 
 /// Whether a copy writes an alpha of one.
 pub unsafe fn solid(s: &State, src: u32, dst: u32) -> bool {
@@ -729,7 +742,7 @@ pub unsafe fn ready(s: &mut State) -> bool {
     for (k, &image) in colors[..count].iter().enumerate() {
         if offscreen(s) {
             let kept = kept_in(s, image);
-            s[FORMATS] |= kept << (6 * k);
+            s[FORMATS] |= kept << (6 * k) | if texels::floats(asked(s, image)) { FLOATING } else { 0 };
             names = if k == 0 { texels::drawn_as(kept) } else { names | texels::drawn_as(kept) << (6 * k) };
         }
     }
