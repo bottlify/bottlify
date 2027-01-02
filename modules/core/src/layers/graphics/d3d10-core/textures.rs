@@ -83,6 +83,15 @@ impl core::fmt::Display for Shape {
     }
 }
 impl Shape {
+    /// About how many bytes the GPU has of it.
+    pub fn room(&self) -> u64 {
+        // Blocks kept as the texels they make are of texels.
+        let edge = if matches!(self.kept.made, Made::Blocks { .. }) { 1 } else { self.kept.edge as u64 };
+        let [width, height, deep] = self.size.map(u64::from);
+        let all = width.div_ceil(edge) * height.div_ceil(edge) * deep * self.samples as u64
+            * self.kept.held as u64;
+        if self.levels > 1 { all + all / 3 } else { all }
+    }
     /// Whether another device may have it too.
     pub fn is_shared(&self) -> bool {
         self.bind & BIND_SHARED != 0

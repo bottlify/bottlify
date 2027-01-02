@@ -441,3 +441,44 @@ test('a target of alpha alone is given nothing but alpha, by a clear or a draw',
     const [{ writeMask }] = gpu.of('createRenderPipeline').at(-1).descriptor.fragment.targets;
     assert.equal(writeMask, 8);
 });
+
+test('textures let go of with no frame between are not held past sixty-four megabytes', async()=>{
+    const { gpu, context, make, texture, pixel, ready } = await bench([], true);
+    ready();
+    context.PSSetShader(await pixel('float4 main() : SV_Target { return 1; }'));
+    // Its pipeline is there: a frame that waits for one is sent after it.
+    const sent = ()=>{
+        context.Flush();
+        return new Promise(done=>setTimeout(done, 5));
+    };
+    context.Draw(3, 0);
+    await sent();
+    // A level unloaded: each of sixteen megabytes, seen by a view that goes after it.
+    const SIXTEEN = { Width: 2048, Height: 2048 };
+    for (let at = 0; at < 20; at++)
+    {
+        const one = texture(SIXTEEN);
+        const view = make('CreateShaderResourceView', one, null);
+        // Something of the frame waits to be sent.
+        context.Draw(3, 0);
+        one.release();
+        view.release();
+    }
+    await sent();
+    // How many the GPU had at once: each is there from its making to its end.
+    const ends = new Set(gpu.of('destroyTexture').map((/** @type {any} */ call)=>call.texture));
+    let [alive, most, made] = [0, 0, 0];
+    for (const { op, texture: of, descriptor } of gpu.calls)
+    {
+        const size = (op === 'createTexture' ? descriptor : of?.descriptor)?.size;
+        if ((size?.width ?? size?.[0]) === 2048 && /^(create|destroy)Texture$/.test(op))
+        {
+            alive += op === 'createTexture' ? 1 : -1;
+            made += op === 'createTexture' ? 1 : 0;
+            most = Math.max(most, alive);
+        }
+    }
+    assert.deepEqual([made, alive, gpu.errors, gpu.stats.draws], [20, 0, [], 21]);
+    // Four wait, a fifth sends the frame, and its view is not yet let go of.
+    assert.ok(ends.size >= 20 && most <= 6, `${most} at once`);
+});
