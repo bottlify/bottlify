@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs';
 import { rustModule } from '../../../../system/rust-module.js';
-import { testHold } from '../../../cache/testing.fixture.js';
+import { devicesRun, testHold } from '../../../cache/testing.fixture.js';
 import { portOver } from '../../../memory/pointers.fixture.js';
 import { miscFlagsIn, miscFlagsOut } from '../../seam/d3d11.js';
 import { ASTC_BLOCKS } from '../../webgpu/internal/astc.js';
@@ -104,6 +104,7 @@ function harness(run, pool, api, level){
     const reports = [];
     /** @type {import('../device.js').DeviceOptions} */
     const options = {
+        run: devicesRun,
         holds(name, length){
             const one = testHold(name, length);
             if (name.startsWith('d3d10/resource/'))

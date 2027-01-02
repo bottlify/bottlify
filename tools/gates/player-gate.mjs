@@ -16,9 +16,8 @@
  *
  * `--bitmap` has the canvas stay the page's and each frame sent to it, as in Safari
  * (`device.shownBy`). Who draws is as in any run that says nothing; with `--rust` the shaders of
- * Direct3D 10 and 11 are in Rust too on the canvas's side (`graphics.rust`), and `--rust-as
- * direct3d` has OpenGL in JavaScript. `--rust-as direct3d10` has all of
- * their drawing so, by any value `graphics.rust` takes.
+ * Direct3D 10 and 11 are in Rust too on the canvas's side (`graphics.rust`). `--rust-as
+ * direct3d10` has all of their drawing so, by any value `graphics.rust` takes.
  *
  * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
  * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them: the

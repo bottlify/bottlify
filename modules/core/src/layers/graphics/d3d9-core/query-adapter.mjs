@@ -10,34 +10,127 @@ import { BufferUsage, MapMode } from '../webgpu/gpu-flags.js';
  * query, and the sets kept for the next. */
 const SLOTS = 4096, LATELY = 60, KEPT = 4;
 
+/** What is said of a query that counts yet, and of one that never did. */
+const BUILDING = Object.freeze({ state: 'building' });
+const NONE = Object.freeze({ state: 'none' });
+
+/** A measurement of a query that begins. `sum` is what it counted so far and `left` the stretches
+ * whose counts are to come, the last by the submit of `room`; `passed`: its query has a later one;
+ * `next` is the free one after it. */
+const BEGUN = Object.freeze({ state: 'building', value: null, sum: 0, left: 0, block: -1,
+    measurement: 0, room: null, passed: false, promise: null, next: null });
+
+/** @typedef {any} Count */
+class Counted {
+    constructor(){
+        Object.assign(/** @type {Count} */ (this), BEGUN);
+    }
+
+    /** Resolved with the count, for a program that waits for it. */
+    get settled(){
+        // cold: a program that polls never asks
+        const count = /** @type {Count} */ (this);
+        return count.promise ??= count.state === 'done' ? Promise.resolve(count.value)
+            : new Promise((resolve, reject)=>void Object.assign(count, { resolve, reject }));
+    }
+}
+
 /**
  * Occlusion counts. A pass goes on over queries that begin and end in it: each stretch between two
  * such changes has a slot of the submit's set, which every query open over it adds up. A count
- * comes back once the submit has gone, which a GetData that flushes asks for (`waits`).
+ * comes back once the submit has gone, which a GetData that flushes asks for (`waits`). Nothing is
+ * made for a query but its first record: a scene may ask hundreds in a frame.
  *
  * @param {any} device @param {any} options
  */
 export function queryAdapter(device, options){
-    const open = new Set();
+    // How many each list holds is beside it: one cut short gives its room back, and takes it again.
+    /** The records of the queries that count now. @type {any[]} */
+    const open = [];
+    let opens = 0;
     /** @type {any[]} */
     const pool = [];
+    /** The first of the records nobody reads any more. @type {Count | null} */
+    let free = null;
+    /** A record is free once it is known and its query has a later one. Who waits for it holds its
+     * promise, not it. @param {Count} count */
+    function spare(count, passed = count.passed){
+        count.passed = passed;
+        if (passed && count.state === 'done')
+        {
+            count.next = free;
+            free = count;
+        }
+    }
     let disposed = false, since = LATELY, slot = -1, counts = false;
     /** What this submit counts in, null while nothing has. @type {any} */
     let room = null;
+    function fresh(){
+        const count = free ?? new Counted();
+        free = count.next;
+        return Object.assign(count, BEGUN);
+    }
+    /** A record all of whose stretches are in. @param {Count} count */
+    function settle(count){
+        const { block, measurement } = count;
+        const value = count.sum >>> 0;
+        if (block !== -1)
+        {
+            options.storeCount?.(block, measurement, value);
+        }
+        count.value = value;
+        count.state = 'done';
+        count.room = null;
+        options.occlusionCounted?.();
+        count.promise && count.resolve?.(value);
+        spare(count);
+    }
+    /** @param {any} own  its counts, which are mapped */
+    function add(own){
+        // The low word of each: a count is given in 32 bits.
+        const words = new Uint32Array(own.read.getMappedRange(0, 8 * own.used));
+        const { parts, slots } = own;
+        for (let k = 0; k < own.held; k++)
+        {
+            const count = parts[k];
+            count.sum += slots[k] < 0 ? 1 : words[2 * slots[k]];
+            --count.left === 0 && count.state === 'pending' && settle(count);
+        }
+        own.read.unmap();
+    }
+    function made(){
+        // cold: once a submit that finds none free
+        const own = {
+            set: device.createQuerySet({ type: 'occlusion', count: SLOTS }),
+            result: device.createBuffer({ size: 8 * SLOTS,
+                usage: BufferUsage.QUERY_RESOLVE | BufferUsage.COPY_SRC }),
+            read: device.createBuffer({ size: 8 * SLOTS,
+                usage: BufferUsage.COPY_DST | BufferUsage.MAP_READ }),
+            /** The stretches: whose each is, and its slot, -1 past the last. @type {any[]} */
+            parts: [],
+            /** @type {number[]} */
+            slots: [],
+            held: 0,
+            used: 0,
+            got: ()=>{
+                add(own);
+                over(own);
+            },
+            failed: (/** @type {any} */ e)=>{
+                for (let k = 0; k < own.held; k++)
+                {
+                    own.parts[k].promise && own.parts[k].reject?.(e);
+                }
+                over(own);
+            },
+        };
+        return own;
+    }
     function opened(){
         if (!room)
         {
-            room = pool.pop() ?? {
-                set: device.createQuerySet({ type: 'occlusion', count: SLOTS }),
-                result: device.createBuffer({ size: 8 * SLOTS,
-                    usage: BufferUsage.QUERY_RESOLVE | BufferUsage.COPY_SRC }),
-                read: device.createBuffer({ size: 8 * SLOTS,
-                    usage: BufferUsage.COPY_DST | BufferUsage.MAP_READ }),
-            };
-            room.used = 0;
-            const own = room;
-            own.answer = new Promise((resolve, reject)=>Object.assign(own, { resolve, reject }));
-            own.answer.catch(()=>{});
+            room = pool.pop() ?? made();
+            room.used = room.held = 0;
         }
         return room;
     }
@@ -47,18 +140,8 @@ export function queryAdapter(device, options){
         one.result.destroy();
         one.read.destroy();
     }
-    /** @param {any} one */
-    async function read(one){
-        try
-        {
-            await one.read.mapAsync(MapMode.READ, 0, 8 * one.used);
-            const values = new BigUint64Array(one.read.getMappedRange(0, 8 * one.used)).slice();
-            one.read.unmap();
-            one.resolve(values);
-        }
-        catch (e){
-            one.reject(e);
-        }
+    /** @param {any} one  its counts are in, or lost */
+    function over(one){
         if (disposed || pool.length >= KEPT)
         {
             destroy(one);
@@ -78,21 +161,26 @@ export function queryAdapter(device, options){
     }
     /** @param {any} pass */
     function go(pass){
-        if (open.size > 0)
+        if (opens > 0)
         {
-            const { answer } = room;
             // `full` is asked at each run of calls: past it, what is drawn counts as seen.
             slot = room.used < SLOTS ? room.used++ : -1;
             slot < 0 || pass.beginOcclusionQuery(slot);
-            for (const query of open)
+            for (let k = 0; k < opens; k++)
             {
-                query.open.push({ answer, slot });
+                open[k].left++;
+                room.parts[room.held] = open[k];
+                room.slots[room.held++] = slot;
             }
         }
     }
+    /** One that ended with nothing drawn. @param {Count} count */
+    function tellEmpty(count){
+        count.state === 'pending' && count.left === 0 && settle(count);
+    }
     return {
         start(){
-            counts = open.size > 0 || since < LATELY;
+            counts = opens > 0 || since < LATELY;
             return counts ? opened().set : undefined;
         },
         begin: go,
@@ -101,11 +189,11 @@ export function queryAdapter(device, options){
             stop(pass);
             pass.end();
         },
-        /** Queries that begin or end, over the pass under way if there is one.
-         * @param {any} pass @param {() => void} change */
-        change(pass, change){
+        /** A query begins or ends, over the pass under way if there is one.
+         * @param {any} pass @param {any} query @param {boolean} begins */
+        change(pass, query, begins){
             pass && stop(pass);
-            change();
+            begins ? this.api.beginOcclusion(query) : this.api.endOcclusion(query);
             since = 0;
             pass && go(pass);
         },
@@ -126,13 +214,14 @@ export function queryAdapter(device, options){
             since++;
             if (room)
             {
-                room.used ? read(room) : pool.push(room);
+                room.used ? room.read.mapAsync(MapMode.READ, 0, 8 * room.used)
+                    .then(room.got, room.failed) : pool.push(room);
                 room = null;
             }
         },
         dispose(){
             disposed = true;
-            open.clear();
+            opens = open.length = 0;
             pool.splice(0).forEach(destroy);
         },
         api: {
@@ -141,37 +230,36 @@ export function queryAdapter(device, options){
             },
             /** @param {any} query */
             beginOcclusion(query){
-                query.open = [];
-                open.add(query);
+                const at = query.open ? open.indexOf(query.open) : opens++;
+                const count = fresh();
+                query.open = count;
+                open[at] = count;
             },
             /** @param {any} query */
             endOcclusion(query){
-                open.delete(query);
-                const parts = query.open ?? [];
-                const { block, measurement } = query;
+                // An end with no beginning counts nothing.
+                const count = query.open ?? fresh();
+                const at = open.indexOf(count);
+                if (at >= 0)
+                {
+                    open[at] = open[--opens];
+                    open[opens] = null;
+                }
+                count.block = query.block;
+                count.measurement = query.measurement;
+                count.state = 'pending';
+                count.room = room;
                 query.open = null;
                 query.block = -1;
-                /** @type {any} */
-                const count = { state: 'pending', value: null, room };
+                const before = query.latest;
                 query.latest = count;
-                count.settled = Promise.all(parts.map((/** @type {any} */ part)=>part.answer))
-                    .then(answers=>{
-                        const value = answers.reduce((sum, values, i)=>sum
-                            + (parts[i].slot < 0 ? 1 : Number(values[parts[i].slot])), 0) >>> 0;
-                        if (block !== -1)
-                        {
-                            options.storeCount?.(block, measurement, value);
-                        }
-                        count.value = value;
-                        count.state = 'done';
-                        count.room = null;
-                        options.occlusionCounted?.();
-                        return value;
-                    });
+                before && spare(before, true);
+                // Known once the caller is done.
+                count.left === 0 && Promise.resolve(count).then(tellEmpty);
             },
             /** @param {any} query */
             occlusionResult(query){
-                return query.open ? { state: 'building' } : query.latest ?? { state: 'none' };
+                return query.open ? BUILDING : query.latest ?? NONE;
             },
         },
     };

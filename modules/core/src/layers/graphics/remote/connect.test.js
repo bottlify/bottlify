@@ -1085,8 +1085,9 @@ test('the root of every API a worker plays is joined to the run\'s cache: it hol
     const end = connectIn({ worker });
     try
     {
-        assert.deepEqual(Object.keys(OWNS_NAMES).sort(), Object.keys(PLAYED_APIS).sort());
-        for (const api of Object.keys(PLAYED_APIS))
+        assert.deepEqual(Object.keys(OWNS_NAMES).sort(),
+            ['opengl', ...Object.keys(PLAYED_APIS)].sort());
+        for (const api of Object.keys(OWNS_NAMES))
         {
             const guest = portOver(new Uint8Array(0x10000));
             end.root(api, (/** @type {any} */ given)=>({ services: given }),

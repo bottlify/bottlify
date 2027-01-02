@@ -33,7 +33,7 @@ export {
 } from './runtime/layout.js';
 export { createWriteTrace, storeObserver, writeTraceBytes } from './runtime/write-trace.js';
 export {
-    createWasmInterpreter, loadInterpreter, WasmExit, WASM_INTERPRETER_AREA,
+    createWasmInterpreter, loadInterpreter, WasmExit, WASM_INTERPRETER_AREA, MOST_RECORDS_BYTES,
     HOT_SLOTS, MANY_RECORDS_BYTES,
     HOST_ROUNDS, Round, Rounds, Slices, WholeSlice, Hosts,
 } from './interp-wasm.js';

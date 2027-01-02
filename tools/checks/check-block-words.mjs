@@ -68,6 +68,7 @@ const DIRECT3D = {
     // A byte each, and the vertex format's.
     BOUND_VALID: BOUND.COUNT + 1,
     MODE: 4 * WORD,
+    READER: 4 * WORD,
 };
 
 /**
@@ -101,6 +102,7 @@ export const LAYOUTS = {
         ...placesOf('GL_DOUBT', BLOCK.GL_DOUBT, words(BLOCK.GL_DOUBT, { CALL: null })),
         ...placesOf('GL_REPEATS', BLOCK.GL_REPEATS, words(BLOCK.GL_REPEATS, { NONE: null })),
         { name: 'GL_NO_ERROR_KEPT', at: BLOCK.GL_NO_ERROR_KEPT, bytes: WORD },
+        { name: 'GL_READER', at: BLOCK.GL_READER, bytes: 4 * WORD },
         { name: 'GL_DEBUG_CALLBACK', at: BLOCK.GL_DEBUG_CALLBACK, bytes: WORD },
         ...placesOf('GL_BOUND', GL_BOUND, words(GL_BOUND, { END: null,
             TEXTURE_DEPTHS: GL_UNITS * WORD, TEXTURES: GL_UNITS * GL_UNIT_WORDS * WORD })),

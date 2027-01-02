@@ -33,7 +33,7 @@
     "cdp:gs": "node tools/gates/gs-gate.mjs",
     "cdp:pull": "node tools/gates/vertex-pull-gate.mjs",
     "cdp:triangle": "node tools/gates/triangle.mjs",
-    "cdp:glsl": "node tools/gates/triangle.mjs --glsl --graphics-worker --rust",
+    "cdp:glsl": "node tools/gates/triangle.mjs --glsl --graphics-worker",
     "cdp:arb": "node tools/gates/arb-frames-gate.mjs",
     "cdp:player": "node tools/gates/player-gate.mjs",
     "cdp:rust": "node tools/gates/player-gate.mjs --rust",

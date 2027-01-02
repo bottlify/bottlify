@@ -157,6 +157,10 @@ export function putBytes(into, at, source, from = 0, length = source.byteLength 
             // of its buffers each view was made over.
             copies.within++;
         }
+        else if (size <= WORD_COPY && copyByWords(into, at, source, from, size))
+        {
+            copies.worded++;
+        }
         else
         {
             writeRange(into, at, source.subarray(from, from + size));
@@ -167,12 +171,66 @@ export function putBytes(into, at, source, from = 0, length = source.byteLength 
 
 /** The most bytes `putBytes` copies one at a time rather than through a view. */
 const SHORT_COPY = 64;
+/** And the most it copies by words into another memory: a few microseconds more than through two
+ * views, which are what such a copy leaves for the collector. */
+const WORD_COPY = 32768;
+
+/** The least a buffer is to be a memory's, which lives for the run, and what a less has. */
+const MEMORY = 1 << 20;
+const NO_WORDS = new Int32Array(0);
+/** Each buffer's words, made once for it. @type {WeakMap<ArrayBufferLike, Int32Array>} */
+const wordsSeen = new WeakMap();
+/** @param {ArrayBufferLike} buffer */
+const wordsIn = buffer=>{
+    const seen = wordsSeen.get(buffer);
+    if (seen !== undefined)
+    {
+        return seen;
+    }
+    // cold: once a buffer, and a memory has another only as it grows
+    const { byteLength } = buffer;
+    const words = byteLength < MEMORY ? NO_WORDS
+        : new Int32Array(buffer, 0, Math.floor(byteLength / 4));
+    wordsSeen.set(buffer, words);
+    return words;
+};
 
 /**
- * The parts `putBytes` copied past `SHORT_COPY`: within the run's memory both lie in, or
- * through a view of the part made for the copy (own bytes, another memory).
+ * Whole words from one memory to another with no view made. False, nothing copied, where a place is
+ * not a word's or a buffer is small: one's own bytes are as often made for the copy, and a view of
+ * it is made then once for one use.
+ *
+ * @param {Uint8Array} into @param {number} at @param {Uint8Array} source
+ * @param {number} from @param {number} size
  */
-const copies = { within: 0, viewed: 0 };
+function copyByWords(into, at, source, from, size){
+    if (((into.byteOffset | at | source.byteOffset | from | size) & 3) !== 0
+        || at + size > into.byteLength)
+    {
+        return false;
+    }
+    const to = wordsIn(into.buffer);
+    const words = wordsIn(source.buffer);
+    if (to === NO_WORDS || words === NO_WORDS)
+    {
+        return false;
+    }
+    // By words throughout: a byte's place past 2^30 is a number made on the heap.
+    const first = (into.byteOffset >>> 2) + (at >>> 2);
+    const start = (source.byteOffset >>> 2) + (from >>> 2);
+    const count = size >>> 2;
+    for (let k = 0; k < count; k++)
+    {
+        to[first + k] = words[start + k];
+    }
+    return true;
+}
+
+/**
+ * The parts `putBytes` copied past `SHORT_COPY`: within the run's memory both lie in, by words into
+ * another memory, or through a view of the part made for the copy (own bytes, another memory).
+ */
+const copies = { within: 0, worded: 0, viewed: 0 };
 
 /** What `putBytes` copied each way on this thread, so far. */
 export const copyFigures = ()=>({ ...copies });

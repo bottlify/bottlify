@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScratches } from '../../cache/scratch.js';
-import { testCache } from '../../cache/testing.fixture.js';
+import { devicesRun, testCache } from '../../cache/testing.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { boundAtDraws } from '../webgpu/internal/bound-at-draws.fixture.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
@@ -83,7 +83,7 @@ async function run(seed, { offsets, recorded }){
             void said.push(`${api}: ${detail}`) };
     const root = recorded
         ? recordedDirect3D10(createDirect3D10, { ...holding(own), guest: guest.storage,
-            holdPages: guest.shared.holdPages },
+            run: devicesRun, holdPages: guest.shared.holdPages },
         playedAtOnce(playedDirect3D10(createDirect3D10, { ...drawing,
             borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
         guest.shared))

@@ -323,14 +323,14 @@ function unlike(one, pixels){
 function pageRunner(){
     const page = /** @type {any} */ (globalThis);
     /** @param {any[][][]} lists @param {number} size @param {boolean} able  of what the adapter
-     *     has of features, or of none */
-    page.formatRun = async(lists, size, able)=>{
+     *     has of features, or of none @param {boolean} apart */
+    page.formatRun = async(lists, size, able, apart)=>{
         const { openGl } = await import('/sandbox/gl-depth-draw.mjs');
         const adapter = await /** @type {any} */ (navigator).gpu.requestAdapter();
         const device = await adapter.requestDevice({ requiredFeatures: able
             ? ['rg11b10ufloat-renderable', 'float32-filterable', 'float32-blendable'].filter(name=>
                 adapter.features.has(name)) : [] });
-        const draw = openGl(device, size);
+        const draw = await openGl(device, size, apart);
         const results = [];
         for (const calls of lists)
         {
@@ -347,11 +347,13 @@ async function main(){
     const [kept, seen] = [cases(), sights()];
     const all = [...kept, ...seen];
     let failed = 0;
-    // A device that has all it may, and one that has the least there is.
-    for (const able of [true, false])
+    // A device that has all it may, and one that has the least there is; answered by the context
+    // that draws, and by one of its own, as a program is.
+    for (const [able, apart] of [[true, false], [false, false], [true, true], [false, true]])
     {
         await onGatePage([pageRunner], async call=>{
-            const { results } = sound(await call('formatRun', all.map(one=>one.calls), SIZE, able));
+            const { results } = sound(await call('formatRun', all.map(one=>one.calls), SIZE, able,
+                apart));
             for (const [k, { pixels, answer, error, said, refused }] of results.entries())
             {
                 // In halves, which are finer, where no pass draws into packed floats.
@@ -362,13 +364,14 @@ async function main(){
                 if (count || error || refused || said.length)
                 {
                     failed++;
-                    console.log(`${all[k].name}${able ? '' : ', with no feature'}: ${
+                    console.log(`${all[k].name}${able ? '' : ', with no feature'}${
+                        apart ? ', answered apart' : ''}: ${
                         JSON.stringify({ count, first, error, refused, said })}`);
                 }
             }
         });
     }
-    const asked = all.length * 2;
+    const asked = all.length * 4;
     console.log(`formats in Rust: ${asked - failed} of ${asked} as OpenGL has them`);
     process.exitCode = failed === 0 ? 0 : 1;
 }
