@@ -7,6 +7,7 @@
 //! Context-owned framebuffer attachments. GPU keys carry a physical image
 //! slot, mip and cube layer. They survive reuse of the public object name.
 use super::*;
+use alloc::{boxed::Box, vec, vec::Vec};
 
 const PTR: usize = texture::END;
 const DRAW: usize = PTR + 1;
@@ -22,7 +23,8 @@ const DOUBLE: usize = BITS + 1;
 const DEPTH_BITS: usize = DOUBLE + 1;
 const READ_W: usize = DEPTH_BITS + 1;
 const READ_H: usize = READ_W + 1;
-const LIMIT: usize = 1024;
+/// A renderbuffer's number has sixteen bits of a framebuffer's word of what is attached.
+const MOST_RENDERS: usize = 1 << 16;
 const RENDER: u32 = 0x10000;
 const LAYERED: u32 = 1 << 18;
 const ARRAY: u32 = 1 << 19;
@@ -74,9 +76,10 @@ impl Render {
         }
     }
 }
+/// Of names the program chose too, so each is looked for by its name.
 struct Table {
-    frames: [Frame; LIMIT + 1],
-    renders: [Render; LIMIT + 1],
+    frames: Vec<Frame>,
+    renders: Vec<Render>,
 }
 pub fn init(s: &mut State) {
     s[W] = s[WIDTH];
@@ -113,27 +116,17 @@ fn check(s: &mut State) -> bool {
     }
     true
 }
-unsafe fn ensure(s: &mut State) -> bool {
+unsafe fn ensure(s: &mut State) {
     if s[PTR] == 0 {
-        let a = emit(
-            38,
-            core::ptr::null(),
-            core::mem::size_of::<Table>() as u32,
-            0,
-        );
-        if a == 0 {
-            fail(s, 0x505);
-            return false;
-        }
-        (a as *mut Table).write_bytes(0, 1);
-        s[PTR] = a;
+        // The first of each is the window's.
+        let table = Table { frames: vec![Frame::default()], renders: vec![Render::default()] };
+        s[PTR] = Box::into_raw(Box::new(table)) as u32;
     }
-    true
 }
 #[no_mangle]
 pub unsafe extern "C" fn release_framebuffers(s: &mut State) {
     if s[PTR] != 0 {
-        emit(39, core::ptr::null(), s[PTR], 0);
+        drop(Box::from_raw(s[PTR] as *mut Table));
         s[PTR] = 0;
     }
 }
@@ -174,7 +167,6 @@ fn find(tab: &Table, rb: bool, n: u32) -> usize {
     if n == 0 {
         return 0;
     }
-    let i = 1 + (n as usize - 1) % LIMIT;
     let matches = |i: usize| {
         if rb {
             let r = &tab.renders[i];
@@ -183,30 +175,26 @@ fn find(tab: &Table, rb: bool, n: u32) -> usize {
             tab.frames[i].name == n
         }
     };
-    if matches(i) {
-        return i;
+    let held = if rb { tab.renders.len() } else { tab.frames.len() };
+    // Those glGen* answered lie by their names.
+    if (n as usize) < held && matches(n as usize) {
+        return n as usize;
     }
-    (1..=LIMIT).find(|&j| matches(j)).unwrap_or(0)
+    (1..held).find(|&j| matches(j)).unwrap_or(0)
 }
-fn free(tab: &Table, rb: bool, i: usize) -> bool {
-    if rb {
-        tab.renders[i].name == 0
-    } else {
-        tab.frames[i].name == 0
-    }
-}
+/// Its place, 0 where there is none.
 fn add(tab: &mut Table, rb: bool, n: u32, live: bool) -> usize {
-    let i = 1 + (n as usize - 1) % LIMIT;
-    let i = if free(tab, rb, i) {
-        i
-    } else if let Some(j) = (1..=LIMIT).find(|&j| free(tab, rb, j)) {
-        j
-    } else {
-        return 0;
-    };
+    let held = if rb { tab.renders.len() } else { tab.frames.len() };
+    let free = |i: usize| if rb { tab.renders[i].name == 0 } else { tab.frames[i].name == 0 };
+    let i = if (n as usize) < held && free(n as usize) { n as usize }
+        else if n as usize == held { held }
+        else { (1..held).find(|&j| free(j)).unwrap_or(held) };
     if rb {
+        if i == MOST_RENDERS { glsl::refuse("renderbuffers past 65535 at once"); return 0; }
+        if i == held { tab.renders.push(Render::default()); }
         tab.renders[i] = Render::new(n, live)
     } else {
+        if i == held { tab.frames.push(Frame::default()); }
         tab.frames[i] = Frame::new(n, live)
     }
     i
@@ -226,24 +214,22 @@ pub unsafe extern "C" fn gen_targets(
         fail(s, 0x501);
         return false;
     }
-    if count as usize > LIMIT {
+    // The words for them (`bridge.mjs` MOST_NAMES).
+    if count > 1 << 20 {
         fail(s, 0x505);
         return false;
     }
-    if !ensure(s) {
-        return false;
-    }
+    ensure(s);
     let tab = edit(s);
-    if (1..=LIMIT).filter(|&j| free(tab, rb, j)).count() < count as usize {
-        fail(s, 0x505);
-        return false;
-    }
     let mut n = 1;
     for j in 0..count as usize {
         while find(tab, rb, n) != 0 {
             n += 1;
         }
-        add(tab, rb, n, create);
+        if add(tab, rb, n, create) == 0 {
+            fail(s, 0x505);
+            return false;
+        }
         *out.add(j) = n;
         n += 1;
     }
@@ -287,9 +273,7 @@ pub unsafe extern "C" fn bind_target(s: &mut State, rb: bool, target: u32, n: u3
     };
     let mut id = 0;
     if n != 0 {
-        if !ensure(s) {
-            return;
-        }
+        ensure(s);
         let tab = edit(s);
         id = find(tab, rb, n);
         if id == 0 {

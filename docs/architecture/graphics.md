@@ -443,7 +443,8 @@ flowchart TB
 - **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
   word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
   the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB
-  for Direct3D 10 and 11 and some 1.1 MB a device or context for the others, let go of with it,
+  for Direct3D 10 and 11 and, for the others, some 1.1 MB a device or context, 2.1 where the graphics
+  thread plays the ring where it lies (`remote/ring-reads.js`; `graphics.ringReads`), let go of with it,
   before its memory goes back to the heap; a process that ends lets go of all. A ring whose frames
   lie apart, or for which a full bottle has no room, is read by address, slower, and looked for again
   each time it starts over. The memory layer's report counts them (`pinnedRuns`: held by whom, their bytes,
@@ -463,7 +464,9 @@ flowchart TB
   host's to hand out, as the runtime unbinds it by itself. What a resource maps lives in the program's memory: a map is the
   address, and an unmap reads the pages written since (`d3d10/kept.js`, `GuestStorage`). What was
   written under WRITE_DISCARD or WRITE_NO_OVERWRITE is lent to the graphics worker with no page
-  held and no copy made (`remote/promised.js`): a DISCARD is given no storage of the buffer before
+  held and no copy made (`remote/promised.js`), its frames alone kept in the memory until the worker
+  has read it (`keep` in the memory layer's `page-holds.js`): a DISCARD is given no storage of the
+  buffer before
   the worker has read what was left there, and where none is left and no more may be had it waits
   for one. A program that writes under NO_OVERWRITE over what is not read yet has the draw take
   the new bytes, as a real driver's does; with the draw check on (`checkDraws`) that is found and
@@ -497,7 +500,7 @@ flowchart TB
   has a block too, with no storage, for its whole updates: an `UpdateSubresource` of a buffer
   with no box, up to 4 KiB, is a record carrying the bytes, copied as the call is made.
 - **OpenGL's command ring.** A context's state calls, buffer data up to 72 KiB and its draws
-  go into a ring of a megabyte in the context's block, found through the calling thread's TEB
+  go into a ring of a megabyte, two where the graphics thread plays it, in the context's block, found through the calling thread's TEB
   (`graphics/opengl/commands.js`, `seam/routines/command.js`), and the host plays it on its
   way into any other GL call and between the engine's turns, as Direct3D 9's (`drainRings`),
   after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,

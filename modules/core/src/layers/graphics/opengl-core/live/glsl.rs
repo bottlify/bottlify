@@ -68,7 +68,7 @@ pub(super) const UNIFORM_COMPONENTS: usize = 1024;
 pub(super) const BLOCKS_PER_STAGE: usize = 10;
 pub(super) const COMBINED_BLOCKS: usize = 2 * BLOCKS_PER_STAGE;
 pub(super) const BLOCK_BYTES: usize = 16384;
-const PIPELINE_LIMIT: usize = 4096;
+const PIPELINE_LIMIT: usize = 1 << 20; // as many as are named at once
 /// A shader's text is not copied past this.
 const SOURCE_BYTES: i32 = 1 << 24;
 

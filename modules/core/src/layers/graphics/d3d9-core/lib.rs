@@ -100,6 +100,8 @@ struct DrawWords {
     near: f32,
     far: f32,
     scissor: [u32; 4],
+    // What its pipeline is kept by (`Bindings::pipeline`).
+    kept: [u32; targets::KEPT_WORDS],
 }
 
 const BLIT: &[u8] = include_bytes!("blit.wgsl");
@@ -596,6 +598,7 @@ impl Op {
                         near: near.clamp(0., 1.),
                         far: far.clamp(0., 1.),
                         scissor: [x, y, r - x, b - y],
+                        kept: bindings.pipeline(key, stride),
                     },
                     stride,
                     vertex,

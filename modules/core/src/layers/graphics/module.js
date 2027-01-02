@@ -706,6 +706,8 @@ export function createGraphicsModule(){
                     // but those it is to read: it may be waiting for one to go itself.
                     outsideFrames: wait=>memory.outsideFrames(wait),
                     keepFrames: (address, length)=>memory.keepFrames(address, length),
+                    keepRead: (address, length, reader, lend, kind)=>
+                        memory.keepRead(address, length, reader, lend, kind),
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,
@@ -1219,6 +1221,7 @@ export function createGraphicsModule(){
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory, placedRun: services.placedRun,
                     unpinRun: services.unpinRun, ringMemory: services.ringMemory,
+                    outsideFrames: services.outsideFrames,
                     screen: ()=>services.screen,
                     // A device queues the frame itself. A headless build
                     // draws on the processor and presents guest pixels.

@@ -11,7 +11,8 @@ import { describeAway, describeBatchRooms, describeBuffers, describeCauses, desc
     describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeUntranslatable, describeShare, describeWakes,
-    describeAccounts, describeLinks, describeAwaitedAnswers, describePageWaits,
+    describeAccounts, describeLinks, describeAwaitedAnswers, describeLongCalls,
+    describePageWaits,
     describeReadSwitches,
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMade,
     describeMappings, describeMemoryRoad, describeSoundTaken,
@@ -794,6 +795,32 @@ test('the calls an executor waited for are told by name, and their absence by wh
     assert.deepEqual(describeAwaitedAnswers([]), ['calls executors waited on: none']);
     assert.match(describeAwaitedAnswers(null)[0], /not measured \(one executor, or/);
     assert.match(describeAwaitedAnswers(undefined)[0], /not measured \(the report has none\)/);
+});
+
+test('the calls that held a frame are told from the level on, the longest first, by what', ()=>{
+    const [READ, ALLOC, LOAD] = ['ReadFile', 'VirtualAlloc', 'LoadLibraryA'].map(name=>
+        `KERNEL32.dll!${name}`);
+    const calls = [{ name: READ, at: 900, ms: 300, later: true },
+        { name: ALLOC, at: 3000, ms: 18, later: false },
+        { name: LOAD, at: 2502, ms: 30, later: false },
+        { name: READ, at: 2533, ms: 10, later: false }];
+    const asked = [{ name: READ, at: 2500, ms: 45.25 }];
+    assert.deepEqual(describeLongCalls({ count: 4, calls, asked }, 1000), [
+        'calls of 8 ms or more once it played: 3, 0.09 s, 4 in the run (second, call, ms, by'
+            + ' what):',
+        '  1.5 KERNEL32.dll!ReadFile 45.3: the engine at work 10.0, the engine at something else'
+            + ' 35.3 (KERNEL32.dll!LoadLibraryA)',
+        '  1.5 KERNEL32.dll!LoadLibraryA 30.0: the engine at work 30.0',
+        '  2.0 KERNEL32.dll!VirtualAlloc 18.0: the engine at work 18.0']);
+    const whole = describeLongCalls({ count: 900, calls, asked }, null, 1);
+    assert.match(whole[0], /^calls of 8 ms or more in the whole run, its load not told from its/);
+    assert.match(whole[0], /900 in the run, the last 4 of 900 known/);
+    assert.deepEqual(whole.slice(1), ['  0.9 KERNEL32.dll!ReadFile 300.0: an answer that came'
+        + ' later 300.0', '  and 3 more, the longest 45.3']);
+    assert.deepEqual(describeLongCalls({ count: 4, calls, asked }, 5000),
+        ['calls of 8 ms or more once it played: none, 4 in the run']);
+    assert.match(describeLongCalls(null)[0], /not measured \(a build without diagnostics/);
+    assert.match(describeLongCalls(undefined)[0], /not measured \(the report has none/);
 });
 
 test('the switches of reads are told by reason with those that came back', ()=>{

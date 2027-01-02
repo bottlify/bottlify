@@ -44,7 +44,7 @@ const INLINE_STRING = 0xfffffffe;
 const TAG = {
     UNDEFINED: 0, NULL: 1, FALSE: 2, TRUE: 3, INT: 4, DOUBLE: 5, STRING: 6, ARRAY: 7,
     OBJECT: 8, BYTES: 9, REF: 10, SERVICE: 11, NEW_SHAPE: 12, SHAPE: 13, FLAT: 14,
-    MAP: 15, SET: 16, PIECES: 17, LIST: 18, REFS: 19, PLACE: 20,
+    MAP: 15, SET: 16, PIECES: 17, LIST: 18, REFS: 19, PLACE: 20, CUTS: 21,
 };
 
 /**
@@ -320,6 +320,26 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         for (let k = cutsAt; k < cutsAt + count * 2; k += 2)
         {
             carry(records, base + cuts[k], cuts[k + 1] - cuts[k]);
+        }
+    };
+
+    /**
+     * A source's pieces without its bytes, which the other side reads where they lie: the cuts are
+     * of the source whole. @param {BytePieces} item
+     */
+    const cutsOf = ({ cuts, marks, count, cutsAt, marksAt })=>{
+        room(16);
+        bytes[at++] = TAG.CUTS;
+        view.setUint32(at, count, true);
+        at += 4;
+        at += -length() & 7;
+        for (let k = cutsAt; k < cutsAt + count * 2; k++)
+        {
+            emit32(cuts[k]);
+        }
+        for (let k = marksAt; k < marksAt + count; k++)
+        {
+            emit8(marks[k]);
         }
     };
 
@@ -721,6 +741,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             placedFrom = least;
             placed = told;
         },
+        /** A run of a ring the other side reads where it lies: nothing of it, or of pieces how
+         * they are cut. @param {any} run */
+        placed(run){
+            run instanceof BytePieces ? cutsOf(run) : emit8(TAG.NULL);
+        },
         /** A word about a ring read where it lies (`ring-reads.js`). @param {number} kind
          * @param {number} place @param {number} marks @param {number} first @param {number} last */
         ring(kind, place, marks, first, last){
@@ -1017,7 +1042,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
      * the reading's one `BytePieces`, good until the call is played. Three views and the
      * pieces made at every ring run were the played side's garbage.
      */
-    const pieces = ()=>{
+    const pieces = (lies = false)=>{
         // Only calls go as pieces, viewed in their batch; an answer, which its reader owns, is
         // never one.
         if (owned)
@@ -1034,10 +1059,17 @@ export function createReader({ ref, service, owned = false, run, guest }){
         at += count * 8;
         out.marks = bytes;
         out.marksAt = at;
+        out.count = count;
+        if (lies)
+        {
+            at += count;
+            out.records = NO_BYTES;
+            out.base = -1;
+            return out;
+        }
         at = aligned(at + count);
         out.records = bytes;
         out.base = at;
-        out.count = count;
         const length = count > 0 ? out.cuts[out.cutsAt + count * 2 - 1] : 0;
         need(length);
         at += length;
@@ -1115,6 +1147,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
             }
             case TAG.BYTES: return typed();
             case TAG.PIECES: return pieces();
+            case TAG.CUTS: return pieces(true);
             case TAG.PLACE:
             {
                 need(12);

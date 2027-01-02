@@ -12,6 +12,9 @@
  * kept here are only the ranges closed, a few looked at per hold or trapped store,
  * so pages nothing reads any more open without a trap each, and a trapped store
  * opens the ranges over its page that its claim left read in place by nothing.
+ *
+ * A range nobody writes before it is read is kept (`keep`): its pages stay open, and only its
+ * frames stay in the memory until then.
  */
 
 /*
@@ -75,6 +78,9 @@ const MOST_RACE_BYTES = 16 * RACE_BYTES;
 /** The pages raced for last, each in the place its number gives. */
 const RACED_PAGES = 1024;
 
+/** What is brought back and kept together. */
+const FRAME = 0x10000;
+
 /** Closed ranges looked at, at each hold or trapped store. */
 const LOOKED_AT = 4;
 
@@ -86,13 +92,16 @@ const WALKED_PAGES = 16;
  * @param {(address: number, length: number) => true | string} options.close  Hold whole pages.
  *     Preserve existing holds. On failure answer why, without closing new pages.
  * @param {(address: number, length: number) => void} options.open  Open held pages.
+ * @param {(address: number, length: number) => boolean} [options.pin]  Brings a range's frames
+ *     back where they are out and keeps them in the memory: false where it cannot.
+ * @param {(address: number, length: number) => void} [options.unpin]  Lets go of them.
  * @param {(detail: string) => void} options.lost  Report a reader that timed out
  *     before the write proceeds over unread bytes.
  * @param {(address: number, length: number) => boolean} [options.held]  Any page held?
  * @param {(address: number, length: number) => boolean} [options.untested]  May skip page checks?
  */
 export function createPageHolds({ close, open: release, lost, held = ()=>true,
-    untested = ()=>false })
+    untested = ()=>false, pin = ()=>true, unpin = ()=>{} })
 {
     // One writer can borrow memory at a time. A competing writer can always
     // use an ordinary store. A reader must never see a partially written page.
@@ -157,6 +166,39 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         }
         spare.push(hold);
     };
+    /** The frames kept and not read yet, in the order they were: a list kept as `closed` is.
+     * @type {(Hold | null)[]} */
+    const keeping = [];
+    let keptHead = 0;
+    let keptTail = 0;
+    /** The frames at the head nothing reads any more let go of. A reader that closed reads none. */
+    const letGoRead = ()=>{
+        while (keptHead < keptTail)
+        {
+            const one = /** @type {Hold} */ (keeping[keptHead]);
+            if (!one.reader.readsInPlace(one.lend))
+            {
+                // Its last lend is read, or was copied for a write: one before it may not be.
+                one.lend = one.reader.closed() ? -1 : one.reader.reads(one.address, one.length);
+                if (one.lend < 0)
+                {
+                    unpin(one.address, one.length);
+                    keeping[keptHead++] = null;
+                    spare.push(one);
+                    continue;
+                }
+            }
+            break;
+        }
+        if (keptHead > 0 && keptHead * 2 >= keptTail)
+        {
+            // As `lookAt` takes its list in.
+            keeping.copyWithin(0, keptHead, keptTail);
+            keeping.fill(null, keptTail - keptHead, keptTail);
+            keptTail -= keptHead;
+            keptHead = 0;
+        }
+    };
     const holdAt = (/** @type {number} */ k)=>/** @type {Hold} */ (closed[k]);
     const left = ()=>tail - head;
     /** The last hold made: its lend is made next, or its pages wait for nothing. @type {Hold | null} */
@@ -167,11 +209,12 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
      * at most, and those past their limit; holds refused, and over pages whose stores test none
      * (`untested`); short ranges copied as they were lent, and held for no room (`roomless`); the
      * program's accesses that found a page held (`faulted`), of them a lend still read (`raced`),
-     * and the ranges copied for one such before, with the bytes of their pages (`rewritten`).
+     * and the ranges copied for one such before, with the bytes of their pages (`rewritten`);
+     * and the runs of frames kept with no page held (`kept`).
      */
     const figures = { held: 0, ranges: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0,
         refused: 0, untested: 0, copied: 0, roomless: 0, faulted: 0, raced: 0, rewritten: 0,
-        rewrittenBytes: 0 };
+        rewrittenBytes: 0, kept: 0 };
     /** The holds refused, by why. @type {Record<string, number>} */
     const refusedFor = {};
     /** The stores that waited and their milliseconds, by what the lend was. @type {Record<string, { waited: number, ms: number }>} */
@@ -370,6 +413,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
      * same pages, read by now, would open them under it.
      */
     const lookEnded = ()=>{
+        letGoRead();
         if (making !== null && making.lend < 0)
         {
             return;
@@ -480,6 +524,46 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             return hold;
         },
         /**
+         * Keeps a range's frames in the memory until `reader` has read `lend`, its pages open: for
+         * bytes nobody writes before that. `lend` is asked for once they are there, as a frame
+         * brought back may lie elsewhere. Its answer, or -1 where they cannot be kept.
+         *
+         * @param {number} address @param {number} length @param {PageReader} reader
+         * @param {(address: number, length: number, kind: string) => number} lend
+         * @param {string} kind  what it is lent as
+         */
+        keep(address, length, reader, lend, kind){
+            letGoRead();
+            const from = Math.floor(address / FRAME) * FRAME;
+            const bytes = Math.ceil((address + length) / FRAME) * FRAME - from;
+            const last = keptHead < keptTail ? /** @type {Hold} */ (keeping[keptTail - 1]) : null;
+            if (last !== null && last.reader === reader && last.address <= from
+                && from + bytes <= last.address + last.length)
+            {
+                // Kept already: a buffer's storages lie one after another.
+                const more = lend(address, length, kind);
+                last.lend = more < 0 ? last.lend : more;
+                return more;
+            }
+            if (!pin(from, bytes))
+            {
+                return -1;
+            }
+            const lent = lend(address, length, kind);
+            if (lent < 0)
+            {
+                unpin(from, bytes);
+                return -1;
+            }
+            readers.includes(reader) || readers.push(reader);
+            reader.look = lookEnded;
+            const one = recordOf(from, bytes, reader, false);
+            one.lend = lent;
+            keeping[keptTail++] = one;
+            figures.kept++;
+            return lent;
+        },
+        /**
          * Before a host write, or before the RAM under the range is given back (a
          * frame a reader still reads is no frame to give another owner): the range
          * claimed of its readers, and its whole pages opened where nothing reads them.
@@ -528,7 +612,8 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             {
                 lookAt(left());
             }
-            return left() > 0;
+            letGoRead();
+            return left() > 0 || keptHead < keptTail;
         },
         /**
          * The program's access to a page it held: the page claimed of its readers and
@@ -568,6 +653,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         /** Every closed range looked at now. */
         sweep(){
             lookAt(left(), true);
+            letGoRead();
         },
         /**
          * The bytes held so far and the ranges closed not looked at since; the waits
@@ -575,6 +661,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
          * stay flat: a report keeps only a flat table of a layer's).
          */
         figures: ()=>({ ...figures, holds: left(),
+            keeping: keptTail - keptHead,
             refusedFor: Object.entries(refusedFor).sort((a, b)=>b[1] - a[1])
                 .map(([why, count])=>`${why} ${count}`).join(', '),
             waitedBy: Object.entries(waitedBy)

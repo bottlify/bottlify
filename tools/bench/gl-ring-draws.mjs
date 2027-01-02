@@ -28,7 +28,7 @@
  *   node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24]
  *       [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3]
  *       [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--beside]
- *       [--models 1]
+ *       [--ring copy|place] [--models 1]
  *       [--fresh 0] [--warm 3] [--doubted] [--rust]
  *       [--capture FILE [--scene triangle|random --seed 1]]
  *
@@ -61,6 +61,8 @@
  * buffer objects, a draw reading its model's, as a level's models each have their own.
  * --doubted plays every call of the ring on the engine's side too, as a run is whose routines
  * could not rule an error out; without it the calls of `PASSED` are the worker's alone.
+ * --ring copy|place has the ring as a game's that is pinned, two megabytes written round and read
+ * by the tape: its runs sent as copies, or played by the worker where they lie.
  * --fresh makes that many of the draws' textures anew each frame (deleted, named and
  * specified again), as a level streamed in or a texture of a video is. Each run prints its
  * bind groups: made, held and let go of, and the pipelines its draws had made.
@@ -89,6 +91,8 @@ const { playedOpengl, recordedOpengl } = await import(inGraphics('remote/opengl.
 const { sharedGuest } = await import(inGraphics('remote/lending.fixture.js'));
 const { testCache } = await import(inGraphics('../cache/testing.fixture.js'));
 const { glRun } = await import(inGraphics('opengl/run.fixture.js'));
+const { createRingHand, readRings } = await import(inGraphics('remote/ring-reads.js'));
+const { openTape } = await import('@bottlify/cellar/advanced');
 const { GuestSpan } = await import(inGraphics('internal/guest-span.js'));
 const { createWriteClock } = await import(inGraphics('../cpu/internal/write-clock.js'));
 /** `putBytes`' copies each way, where the tree counts them. */
@@ -123,6 +127,12 @@ const topSites = Number(flag('--sites', '12'));
 const clockWatch = flag('--watch', 'clock') === 'clock';
 const dynamicGeometry = args.includes('--dynamic');
 const besideIndices = args.includes('--beside');
+/** How a pinned ring's runs reach the worker, '' for one read through the memory layer. */
+const ringWay = flag('--ring', '');
+if (!['', 'copy', 'place'].includes(ringWay) || (ringWay && !remote))
+{
+    throw new Error('--ring is copy or place, of --mode remote');
+}
 const models = Math.max(1, Number(flag('--models', '1')));
 const fresh = Math.max(0, Number(flag('--fresh', '0')));
 /** The run's cache: the textures, the buffer stores and the backend's scratch rings. */
@@ -167,6 +177,73 @@ const floatBits = value=>{
 const marks = createMarks();
 /** The engine's work, marked. @template T @param {(value?: any) => T} work @param {any} [value] */
 const engineSide = (work, value = undefined)=>marks.side('engine', work, value);
+
+const RING_BYTES = 2 << 20;
+/** More than a run of the bench's is long. */
+const RING_SLACK = 512 << 10;
+
+/**
+ * The ring as a game's reader has it (`seam/shadow.js`): pinned, its records found and cleared by
+ * the tape, here or behind the worker.
+ *
+ * @param {Awaited<ReturnType<typeof sharedGuest>>} shared @param {number} ringAt
+ */
+function pinnedRing({ ram, run: { memory } }, ringAt){
+    const at = ram.byteOffset + ringAt;
+    const head = at + RING_BYTES;
+    const words = new Int32Array(memory.buffer, head, 8);
+    words[1] = RING_BYTES;
+    const readAt = head + 16;
+    const tape = openTape({ memory, at, bytes: RING_BYTES, slack: RING_SLACK, head,
+        marks: readAt, limit: head + 4 });
+    if (tape === null)
+    {
+        throw new Error('no crate over the run\'s memory');
+    }
+    const hand = ringWay === 'place' ? createRingHand(memory, tape, at, readAt) : null;
+    let from = 0;
+    let end = 0;
+    const goOn = (/** @type {number} */ to)=>{
+        from = (hand ? tape.turn(to) : tape.done(to)) & ~1;
+    };
+    return {
+        within: ram,
+        /** @param {number} most @param {() => void} played */
+        room(most, played){
+            if (most > RING_SLACK)
+            {
+                throw new Error(`a run of ${most} bytes: more than the slack`);
+            }
+            for (;;)
+            {
+                if (from + most <= words[1] && from <= RING_BYTES - RING_SLACK)
+                {
+                    return from;
+                }
+                played();
+                goOn(from);
+            }
+        },
+        /** @param {number} to */
+        wrote(to){
+            words[0] = to;
+        },
+        /** @param {any} records */
+        begins(records){
+            end = tape.whole(from);
+            if (end !== words[0])
+            {
+                throw new Error(`whole records up to ${end} of ${words[0]}`);
+            }
+            records.hand = hand;
+            hand?.begins(from, end);
+        },
+        ends(){
+            hand?.ends();
+            goOn(end);
+        },
+    };
+}
 
 /**
  * One run: µs a draw for each frame measured, and the wire's bytes a draw; profiled, the
@@ -287,7 +364,7 @@ async function run(profiler = null, capture = null){
             const given = { ...services, texelCache: null,
                 writeBack: services.guest.setBytes, borrower: shared.borrower };
             const played = PLAY ? PLAY.opengl({ ...given, run: shared.run, gpuDevice: gpu.device,
-                glRing: null, holds: cache.api.hold,
+                holds: cache.api.hold,
                 divergence: (/** @type {string} */ detail)=>{
                     throw new Error(detail);
                 } }) : playedOpengl(factory, given);
@@ -327,6 +404,18 @@ async function run(profiler = null, capture = null){
     // The ring's records as the routines write them: slot, length, arguments, what is copied.
     const ringAt = 0x2000000;
     let write = ringAt;
+    readRings(ringWay === 'place' ? 'place' : 'copy');
+    const pinned = ringWay ? pinnedRing(shared, ringAt) : null;
+    /** Where the run being written begins. */
+    let runAt = ringAt;
+    /** Room for a run of `most` bytes, the worker's play for it its own time. @param {number} most */
+    const openRun = most=>{
+        runAt = ringAt + (pinned?.room(most, ()=>{
+            flush();
+            take?.();
+        }) ?? 0);
+        write = runAt;
+    };
     /** @param {string} name @param {number[]} words */
     const record = (name, ...words)=>{
         // Those a program does not give - a draw's vertices, which the guest may carry - are 0.
@@ -815,9 +904,10 @@ async function run(profiler = null, capture = null){
     let last = { kind: /** @type {string | null} */ (null), light: -1 };
     /** A run of the ring: `count` draws from the `first`, each after its state. */
     const play = (/** @type {number} */ first, /** @type {number} */ count)=>{
-        write = ringAt;
+        const most = count * (2560 + indexCount * 4);
+        openRun(most);
         epoch++;
-        writing(ringAt, count * (2560 + indexCount * 4));
+        writing(runAt, most);
         let ms = 0;
         for (let d = first; d < first + count; d++)
         {
@@ -839,7 +929,7 @@ async function run(profiler = null, capture = null){
                 // plays what the ring holds first.
                 ms += playRun() + timed(()=>gl('glDrawElements', GL.TRIANGLES, indexCount,
                     GL.UNSIGNED_INT, source));
-                write = ringAt;
+                openRun(most);
                 continue;
             }
             record('glDrawElements', GL.TRIANGLES, indexCount, GL.UNSIGNED_INT, source);
@@ -857,12 +947,14 @@ async function run(profiler = null, capture = null){
     };
     /** Plays what the ring holds. */
     const playRun = ()=>{
-        if (write === ringAt)
+        if (write === runAt)
         {
             return 0;
         }
         // In guest memory, as a game's ring is read where a shared view of it is not at hand.
-        ringNow.records = new GuestSpan(shared.guest, ringAt, write - ringAt);
+        ringNow.records = new GuestSpan(shared.guest, runAt, write - runAt, pinned?.within,
+            runAt);
+        pinned?.wrote(write - ringAt);
         const now = keptLooks();
         ringNow.since = since;
         const ms = timed(()=>engineSide(playNow));
@@ -880,7 +972,11 @@ async function run(profiler = null, capture = null){
         return playRing(context, ringNow.records, ringNow.since, ringNow.named,
             doubted ? null : PASSED.bound);
     };
-    const playNow = ()=>opengl.withContext(playOn);
+    const playNow = ()=>{
+        pinned?.begins(ringNow.records);
+        opengl.withContext(playOn);
+        pinned?.ends();
+    };
     /** @type {number[]} */
     const perDraw = [];
     /** @type {number[]} */
