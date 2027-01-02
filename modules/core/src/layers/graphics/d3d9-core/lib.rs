@@ -2176,7 +2176,7 @@ impl Batch<'_> {
                 // rectangle out first, and what follows reads that.
                 let by_copy = if textures::one_subresource(src, dst) { 4 } else { 0 };
                 // The alpha a source has stays out of a target whose format has none.
-                let solid = |id| textures::lookup(id).map(|image| image.solid != 0);
+                let solid = |id| targets::format(id).map(textures::solid);
                 let masked = solid(src) == Ok(false)
                     && solid(dst) == Ok(true)
                     && targets::color(dst, false).is_ok();

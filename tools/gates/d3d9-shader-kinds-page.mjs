@@ -206,10 +206,11 @@ export async function run(){
 
 /**
  * @typedef {{ vertex: Uint32Array, vertices: number[][], want: number[], type?: number,
- *     near?: number,
+ *     near?: number, first?: number[],
  *     make: (probe: any) => number[][], draw?: number[] }} Picture  `vertices`: three of the same
  *     length, their place in the first 16 bytes and a TEXCOORD0 of `type` after it; `make`: makes
- *     what the draw reads and answers the records that bind it; `draw`: in place of the triangle's;
+ *     what the draw reads and answers the records that bind it; `draw`: in place of the triangle's,
+ *     and `first` in place of the frame's Clear;
  *     `want`: rgba in bytes, and how `near`
  */
 /** A target drawn into a picture at a time, by the core. @param {any} gpu @param {any} module */
@@ -219,6 +220,7 @@ function drawing(gpu, module){
     const { failures } = figures;
     /** @param {string} name @param {Picture} picture */
     const shown = async(name, { vertex, vertices, want, type = 3, near = 1, make,
+        first = record('Clear', 0, 0, 1, 0xcc336699, float(1), 0),
         draw = record('DrawPrimitive', 4, 0, 1) })=>
     {
         gpu.pushErrorScope('validation');
@@ -233,7 +235,7 @@ function drawing(gpu, module){
             probe.lock(BUFFER).set(vertices.flat());
             probe.unlock(BUFFER);
             const made = make(probe);
-            const calls = [record('BeginScene'), record('Clear', 0, 0, 1, 0xcc336699, float(1), 0),
+            const calls = [record('BeginScene'), first,
                 record('SetRenderState', 22, 1), record('SetRenderState', 7, 0),
                 record('SetVertexDeclaration', LAYOUT),
                 record('SetStreamSource', 0, BUFFER, 0, stride), record('SetVertexShader', 1),

@@ -94,7 +94,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
     function make(id, width, height, d, levels, kind, usage, fmt, pool, mipFilter){
         const ptr = checked(core.create_image(word(id), word(width), word(height), word(d),
             word(levels), kind, word(usage), word(fmt), word(pool), features));
-        const meta = new Uint32Array(core.memory.buffer, ptr, 18);
+        const meta = new Uint32Array(core.memory.buffer, ptr, 14);
         /** @type {any} */
         const format = formats[meta[8]];
         const faces = kind === 3 ? 6 : 1;
@@ -112,7 +112,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         const image = { id, width, height, d, gpu: null, view: null, kind, levels, faces,
             gpuLevels, autoGen, mipFilter,
             usage, pool, fmt, flags, format, base: 0, depthOnly: isDepth && kind !== 1,
-            none: fmt === 1280070990, solid: meta[17] && 0xff000000,
+            none: fmt === 1280070990,
             gpuFormat: meta[8], outputUnit: meta[12] ? core.converted_unit(meta[12]) : 0,
             unit: meta[10], block: meta[9], convert: meta[12], refs: 1, lod: 0,
             keys: null, dirty: false, read: 0, pending: new Uint8Array(levels * faces) };
@@ -123,7 +123,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
         {
             allocate(image, 0);
             // The alpha of a target whose format has none is one from the start: no draw writes it.
-            for (let k = usage & 1 && image.solid ? levels * faces : 0; k-- > 0;)
+            for (let k = usage & 1 && core.implied_alpha(id) ? levels * faces : 0; k-- > 0;)
             {
                 image.read = kept;
                 fillView(commands(), levelView(image.gpu, k % levels, k / levels | 0), 0xff000000);
@@ -992,7 +992,7 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             const level = t.level ?? 0;
             const w = Math.max(1, (parent.width ?? color.width) >> level);
             const h = Math.max(1, (parent.height ?? color.height) >> level);
-            value |= parent.solid;
+            value |= core.implied_alpha(id);
             const x = rect?.left ?? rect?.[0] ?? 0, y = rect?.top ?? rect?.[1] ?? 0;
             const endX = rect?.right ?? rect?.[2] ?? w, endY = rect?.bottom ?? rect?.[3] ?? h;
             if (x < 0 || y < 0 || endX <= x || endY <= y || endX > w || endY > h)
@@ -1162,10 +1162,8 @@ export function imageAdapter(device, core, stats, options, color, depth, checked
             checked(core.default_surfaces(word(colorId), word(depthId), format));
             hasDefaults = true;
             surfaces.set(colorId, fallback.color);
-            if (depthId)
-            {
-                surfaces.set(depthId, fallback.depth);
-            }
+            depthId && surfaces.set(depthId, fallback.depth);
+            core.implied_alpha(colorId) && fillView(commands(), fallback.color.view, 0xff000000);
         },
     };
     /**

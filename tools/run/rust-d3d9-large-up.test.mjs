@@ -138,6 +138,8 @@ test('a failed large vertex copy releases the map and leaves subsequent draws us
     const copyError = new Error('inaccessible test span');
     const data =
         new GuestSpan(/** @type {any} */ ({ snapshot(){ throw copyError; } }), 0, 65536*20);
+    // What the device's making filled goes by itself: nothing but the draw's is looked at.
+    d.countedBy.flush();
     const first = gpu.calls.length;
     d.DrawPrimitiveUP(5, 65534, data, 20);
     assert.equal(d.diagnostics().rustD3D9.refused, 1);

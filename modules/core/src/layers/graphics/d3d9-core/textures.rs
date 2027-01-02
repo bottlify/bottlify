@@ -49,9 +49,8 @@ pub struct Image {
     pub key: u32,
     // A surface's level and face in its parent.
     pub place: u32,
-    /// Its format has no alpha, which is read as one: its GPU texture has one of its own.
-    pub solid: u32,
 }
+/// A format with no alpha, which is read as one: its GPU texture has one of its own.
 pub fn solid(format: u32) -> bool {
     matches!(format, 22..=24 | 30 | 50 | 81)
 }
@@ -74,7 +73,6 @@ impl Image {
         lod: 0,
         key: 0,
         place: 0,
-        solid: 0,
     };
     fn make(
         id: u32,
@@ -186,7 +184,6 @@ impl Image {
             lod: 0,
             key: 0,
             place: 0,
-            solid: solid(format) as u32,
         })
     }
 }

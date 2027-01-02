@@ -269,4 +269,43 @@ export async function draws(shown){
                 } });
         }
     }
+    // The back buffer is a target as well: a frame copied out of it to be worked on, and the
+    // alpha it is read with drawn as a colour.
+    for (const [back, kept, format, id] of /** @type {[string, number, string, number][]} */ ([
+        ['A8R8G8B8', 21, 'X8R8G8B8', 22], ['X8R8G8B8', 22, 'X8R8G8B8', 22],
+        ['X8R8G8B8', 22, 'A8R8G8B8', 21],
+        ['A8R8G8B8', 21, 'A8R8G8B8', 21]]))
+    {
+        for (const [how, edge] of /** @type {[string, number][]} */ ([['whole', 4], ['scaled', 8]]))
+        {
+            // Of one with no alpha nothing but the draw says so: the frame is not cleared.
+            await shown(`a back buffer of ${back} copied into ${format}, ${how}`, { ...rest,
+                first: kept === 21 ? record('Clear', 0, 0, 1, HALF_RED, ...words([1]), 0) : [],
+                want: id === 21 && kept === 21 ? [128, 128, 128, 128] : [255, 255, 255, 255],
+                draw: record('DrawPrimitiveUP', TRIANGLES, 1, 1, 16, ...words(PLACED.flat())),
+                make: probe=>{
+                    probe.setDefaultSurfaces(FACES, FACES + 1, kept);
+                    probe.createTexture(1, edge, edge, 1, 1, id, 0);
+                    probe.getSurfaceLevel(INTO, 1, 0);
+                    return [record('StretchRect', FACES, 0, INTO, 0, 1),
+                        record('SetPixelShader', 0), record('SetVertexShader', 0),
+                        record('SetFVF', 4), record('SetTexture', 0, 1),
+                        ...[[1, 2], [2, 2 | 0x20], [4, 2], [5, 2]].map(([state, value])=>
+                            record('SetTextureStageState', 0, state, value))];
+                } });
+        }
+    }
+    await shown('a back buffer of X8R8G8B8 filled by ColorFill, copied into A8R8G8B8', { ...rest,
+        want: [255, 255, 255, 255],
+        draw: record('DrawPrimitiveUP', TRIANGLES, 1, 1, 16, ...words(PLACED.flat())),
+        make: probe=>{
+            probe.setDefaultSurfaces(FACES, FACES + 1, 22);
+            probe.createTexture(1, 4, 4, 1, 1, 21, 0);
+            probe.getSurfaceLevel(INTO, 1, 0);
+            probe.colorFill(FACES, null, 0x00ff0000);
+            return [record('StretchRect', FACES, 0, INTO, 0, 1), record('SetPixelShader', 0),
+                record('SetVertexShader', 0), record('SetFVF', 4), record('SetTexture', 0, 1),
+                ...[[1, 2], [2, 2 | 0x20], [4, 2], [5, 2]].map(([state, value])=>
+                    record('SetTextureStageState', 0, state, value))];
+        }, first: [] });
 }

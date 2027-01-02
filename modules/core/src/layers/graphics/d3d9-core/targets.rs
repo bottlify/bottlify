@@ -157,10 +157,7 @@ impl Bindings {
         if id == 0 {
             return Ok(0);
         }
-        if id == unsafe { DEFAULTS[0] } {
-            return Ok(unsafe { COLOR_FORMAT });
-        }
-        Ok(crate::textures::lookup(id)?.format)
+        format(id)
     }
     pub fn depth_size(&self) -> Checked<[u32; 2]> {
         if self.depth == unsafe { DEFAULTS[1] } {
@@ -256,6 +253,18 @@ pub unsafe extern "C" fn default_surfaces(color: u32, depth: u32, format: u32) -
     0
 }
 
+/// A colour surface's D3DFORMAT, the first back buffer's among them.
+pub fn format(id: u32) -> Checked<u32> {
+    if id == unsafe { DEFAULTS[0] } {
+        return Ok(unsafe { COLOR_FORMAT });
+    }
+    Ok(crate::textures::lookup(id)?.format)
+}
+/// The alpha a fill of a surface has whatever its colour: one, where the format has none.
+#[no_mangle]
+pub extern "C" fn implied_alpha(id: u32) -> u32 {
+    if format(id).is_ok_and(crate::textures::solid) { 0xff00_0000 } else { 0 }
+}
 // Dimensions and WebGPU format token. The default
 // backbuffer uses the same BGRA8 storage as D3DFMT_A8R8G8B8/X8R8G8B8.
 pub fn color(id: u32, source: bool) -> Checked<([u32; 2], u32)> {
