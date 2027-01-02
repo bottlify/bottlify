@@ -83,7 +83,7 @@ const PURE_GETTERS = new Set([
     // OpenGL's: the buffers whose bytes this side has to ask for, and those bytes come.
     'storesAsked', 'storeVersion', 'takeStore',
     // And which calls of a ring's runs this side leaves to the played one, and what was bound.
-    'leaves', 'takeBound',
+    'leaves', 'takeBound', 'looks', 'namedLists',
     // The error a program asks for is this side's, kept by its ring's doubts (`doubts.js`).
     'takeError', 'putError', 'errorCause',
 ]);

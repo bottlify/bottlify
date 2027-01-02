@@ -16,7 +16,7 @@
  */
 
 import { createRecording, playedInPlace } from './replay.js';
-import { playedKeep, recordedKeep } from '../opengl/kept-ranges.js';
+import { SIDE } from '../opengl/kept-ranges.js';
 import { GL_COUNTS } from './counted.js';
 import { spentOnceSent } from '../internal/recorded.js';
 import { createPort, observed } from '../../../system/port.js';
@@ -72,11 +72,6 @@ export function recordedOpengl(factory, services, transport, holdPages){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     const { guest, allocate } = services;
-    // The client ranges a draw reads, lent once until written.
-    const keep = guest && recordedKeep(guest, services.watchWrites,
-        (address, length)=>recording?.read(address, length));
-    // The played side found one it was named and does not have.
-    transport.onUnkept?.(()=>keep?.doubt());
     const root = factory({
         ...services,
         model: true,
@@ -97,7 +92,10 @@ export function recordedOpengl(factory, services, transport, holdPages){
         }), guest.pointerSize),
         // Both contexts know the buffer's contents. Only the guest needs the initial bytes.
         fillMap: guest?.setBytes,
-        keep,
+        // The client ranges a draw reads, lent once until written.
+        lists: guest && { side: SIDE.LENDS, guest, wrote: services.watchWrites,
+            lend: (/** @type {number} */ address, /** @type {number} */ length)=>
+                recording?.read(address, length) },
         allocate: allocate && ((/** @type {number} */ bytes)=>{
             // GL lends the exact mapped range on flush or unmap. No lock needs its block.
             const address = allocate(bytes);
@@ -105,6 +103,8 @@ export function recordedOpengl(factory, services, transport, holdPages){
             return address;
         }),
     });
+    // The played side found one it was named and does not have.
+    transport.onUnkept?.(()=>root.unkept?.());
     recording = createRecording({
         root,
         // Contexts given no memory of the program's read none.
@@ -183,7 +183,7 @@ export function playedOpengl(factory, services){
         ...services,
         model: false,
         guest: memory.guest,
-        keep: playedKeep(memory.guest, memory.lent),
+        lists: { side: SIDE.LENT, guest: memory.guest, lent: memory.lent },
         allocate: memory.allocate,
         free: memory.free,
     }), { write: services.writeBack, pointerSize: services.pointerSize,

@@ -9,7 +9,6 @@
 import { passEnded, sentEarly } from '../../webgpu/internal/gpu-work.js';
 import { pipelineSoon, takesStandIn } from '../../webgpu/late-pipelines.js';
 import { utf8 } from '../../../../system/text.js';
-import { indexKind } from '../../opengl/kept-ranges.js';
 import { FAR, farther } from './far.mjs';
 import { ObjectList } from '../../internal/object-list.js';
 import { NAMES } from '../../gpu-core/names.mjs';
@@ -94,7 +93,6 @@ export function createDevice(services, s, f, wasm, holder){
     /** By a view's dimension (`missing`). @type {Map<string, any>} */
     const incomplete = new Map();
     /** @type {any} */
-    const ringIndices = { copy: null, from: 0 };
     const retired = new ObjectList();
     /** @type {any} */
     let copyScratch = null;
@@ -210,7 +208,6 @@ export function createDevice(services, s, f, wasm, holder){
     /** @type {any} */
     let index = null;
     let indexCapacity = 0;
-    const indexOwner = {};
     const indexBase = run.place(BYTES, ROOM);
     const indices = new Uint32Array(run.memory.buffer, indexBase, BYTES/4);
     const indexBytes = new Uint8Array(indices.buffer, indexBase, BYTES);
@@ -241,7 +238,6 @@ export function createDevice(services, s, f, wasm, holder){
     let copyPass = null;
     /** @type {any} */
     let copyTarget = null;
-    let generation = 1;
     /** @type {any} */
     let encoder = null;
     /** @type {any} */
@@ -1163,93 +1159,6 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
     /** The address of an offset from the call's own pointer. @param {number} offset */
     const given = offset=>farther(s[FAR], offset);
 
-    /**
-     * Retained offsets name the CPU arena. Growing the GPU buffer resets
-     * its upload watermark and keeps these bytes until the next arena wrap.
-     *
-     * @param {any} w @param {number} i @param {number} first
-     * @param {number} mode  how the bytes come: 3 from the program's memory, 4 from there into a
-     *     copy the draw changes, which no later one may take for the list
-     */
-    function retained(w, i, first, mode){
-        const address = given(w[i+3]);
-        const bytes = w[i+1]*(w[i+2] === 0x1401 ? 1 : w[i+2] === 0x1403 ? 2 : 4);
-        const to = indexBase + first*4;
-        ringIndices.copy = mode === 2 ? indices : null;
-        ringIndices.from = first*4;
-        const range = services.keep(indexKind(w[i+2]), address, bytes,
-            mode >= 3 ? null : ringIndices);
-        let entry = range.buffer;
-        if (range.bytes)
-        {
-            entry ??= services.retainIndices(range);
-            seen(entry.address+bytes);
-            if (mode >= 3)
-            {
-                guest.snapshot(address, bytes, heap, to);
-            }
-            heap.copyWithin(entry.address, to, to+bytes);
-        }
-        else if (!entry)
-        {
-            services.unkept?.();
-            services.divergence?.('a draw\'s indices at 0x' + address.toString(16)
-                + ' were neither handed over nor kept', 'loss');
-            return -1;
-        }
-        else if (mode !== 4 && entry.owner === indexOwner && entry.generation === generation)
-        {
-            return entry.first;
-        }
-        else
-        {
-            seen(entry.address+bytes);
-            heap.copyWithin(to, entry.address, entry.address+bytes);
-        }
-        if (mode === 4)
-        {
-            // The list lies in its own copy alone from here on.
-            entry.owner = null;
-            return first;
-        }
-        entry.owner = indexOwner;
-        entry.generation = generation;
-        entry.first = first;
-        return first;
-    }
-
-    /**
-     * The list of a draw that was not made: kept where the call was handed it (`leave_elements`).
-     *
-     * @param {any} w @param {number} i @param {number} bytes @param {number} mode
-     */
-    function leaveIndices(w, i, bytes, mode){
-        if (services.inThread || !services.keep)
-        {
-            return;
-        }
-        const address = given(w[i+3]);
-        ringIndices.copy = mode === 2 ? indices : null;
-        const range = services.keep(indexKind(w[i+2]), address, bytes,
-            mode >= 3 ? null : ringIndices);
-        if (!range.bytes)
-        {
-            return;
-        }
-        const entry = range.buffer ?? services.retainIndices(range);
-        heap = new Uint8Array(run.memory.buffer);
-        if (mode === 2)
-        {
-            const from = w.byteOffset + (i+4)*4;
-            heap.copyWithin(entry.address, from, from+bytes);
-        }
-        else
-        {
-            guest.snapshot(address, bytes, heap, entry.address);
-        }
-        entry.owner = null;
-    }
-
     const offsets = new Uint32Array(1);
     let lists = 0;
 
@@ -2029,15 +1938,7 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                     {
                         immediateSent = immediateEnd = 0;
                     }
-                    generation++;
                     break;
-                case 18:
-                    // The program's own thread lends nothing: its memory is as the call left it.
-                    services.inThread ? guest.snapshot(given(w[i+3]), mode, indexBytes, length*4)
-                        : retained(w, i, length, 4);
-                    break;
-                case 17: return retained(w, i, length, mode);
-                case 62: leaveIndices(w, i, length, mode); break;
                 case 60: textureView(w, i); break;
                 case 61: snapshotPixels(w, i, mode); break;
                 case 59: {
@@ -2056,7 +1957,6 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 42: copy(w, i, mode, length); break;
                 case 11:
                     flush(true, !!mode);
-                    mode && generation++;
                     break;
                 case 12: return read(w[i], w[i+1], w[i+2], w[i+3], w[i+4], w[i+5],
                     w[i+6], w[i+7], mode, length === 9 ? w[i+8] : undefined);

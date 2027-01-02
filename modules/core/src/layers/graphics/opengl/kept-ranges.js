@@ -5,14 +5,13 @@
  */
 
 /**
- * The client ranges a GL draw reads (indices, vertex arrays) kept in the renderer's own
- * buffers, taken again only where the write watch finds them written: a static mesh drawn
- * from client memory thousands of times a frame. Both sides of a remote context walk one
- * key list in draw order (`gpu-model.js` mirrors `gpu.js`), so both keep the same ranges:
- * the recording lends a range new or written, the played side takes what was lent whole,
- * else binds its copy; a lend is held until its call plays, so a later write never reaches it.
- * A ring record's copy stands for the range while unwritten since the copy (`stillAt`); a
- * range no draw keeps yet is watched apart from the list, by the side that asks.
+ * The client ranges a GL draw reads (indices, vertex arrays) kept in the renderer's own buffers,
+ * taken again only where the write watch finds them written. Both sides of a remote context walk
+ * one key list in draw order, so both keep the same ranges: the recording lends a range new or
+ * written, the played side takes what was lent whole, else binds its copy. A ring record's copy
+ * stands for the range while unwritten since (`stillAt`); a range no draw keeps yet is watched
+ * apart, by the side that asks. A context in Rust keeps its lists of indices in the core, compared
+ * with this (`opengl-core/live/kept_ranges.rs`, `kept-ranges.itest.js`).
  */
 
 import { GuestSpan } from '../internal/guest-span.js';
@@ -100,8 +99,6 @@ export const keptLooks = ()=>looks;
  *     ring?: RingIndices | null): KeptRange,
  *     stillAt: (kind: string, address: number, length: number, since: number)
  *         => keyof NamedDraws | null,
- *     asks: (since: number, named: NamedDraws) => void,
- *     still: (kind: string, address: number, length: number) => number,
  *     frame: () => void, doubt: () => void, figures: () => KeptFigures }} Keep  a range's `bytes`
  *     are null where its copy is bound; `doubt`: the other side lacks one, so all go anew
  */
@@ -129,8 +126,6 @@ class KeptRecord extends GuestSpan {
         this.code = 0;
         /** @type {((range: any) => void) | null} */
         this.drop = null;
-        /** Its place among those the played side holds (`retainIndices`). */
-        this.spot = 0;
         /** Undefined until the first look, null where the side has none. */
         /** @type {RangeWatch | number | null | undefined} */
         this.watch = undefined;
@@ -227,7 +222,7 @@ export function createKeptRanges(guest, take, watchWrites = null){
                 }
                 const added = spareWatched.pop() ?? /** @type {KeptRange} */ ({ code: 0,
                     address: 0, length: 0, watch: null, from: 0, drop: null, bytes: null,
-                    at: 0, spot: 0 });
+                    at: 0 });
                 added.code = code;
                 added.address = address;
                 added.length = length;
@@ -360,25 +355,7 @@ export function createKeptRanges(guest, take, watchWrites = null){
         }
         return { ranges: kept.count(), bytes, aged, agedBytes, drawnLast, older };
     };
-    /** How the lists of the run being played are looked at, and counted. */
-    let since = 0;
-    let named = { kept: 0, handed: 0, written: 0 };
-    /** @type {Keep['asks']} */
-    const asks = (from, counted)=>{
-        since = from;
-        named = counted;
-    };
-    /** @type {Keep['still']} */
-    const still = (kind, address, length)=>{
-        const how = stillAt(kind, address, length, since);
-        if (how === null)
-        {
-            return 0;
-        }
-        named[how]++;
-        return how === 'kept' ? RING_KEPT : how === 'handed' ? RING_HANDED : 0;
-    };
-    return Object.assign(keep, { stillAt, asks, still, frame, doubt, figures });
+    return Object.assign(keep, { stillAt, frame, doubt, figures });
 }
 
 /** Records in the order they were appended, chained through themselves. */
@@ -626,3 +603,23 @@ export function recordedKeep(guest, watchWrites, lend){
 export function playedKeep(guest, lent){
     return createKeptRanges(guest, (entry, address, length)=>lent(address, length));
 }
+
+/**
+ * What a root is given to keep its lists by, in either language: whose they are (`SIDE`), the
+ * program's memory unobserved, and of that side the engine's number of a range's last write
+ * (`wrote`), what lends a range with the call (`lend`), and whether the call was lent one (`lent`).
+ *
+ * @typedef {{ side: number, guest: import('../../../system/port.js').Port,
+ *     wrote?: WatchWrites, lend?: (address: number, length: number) => void,
+ *     lent?: (address: number, length: number) => boolean }} Lists
+ */
+
+/** As `kept_open` has them (kept_ranges.rs). */
+export const SIDE = Object.freeze({ LENDS: 0, LENT: 1, OWN: 2 });
+
+/** @param {Lists | undefined} lists */
+export const keepOf = lists=>lists && (lists.side === SIDE.OWN ? localKeep(lists.guest, lists.wrote)
+    : lists.side === SIDE.LENT
+        ? playedKeep(lists.guest, /** @type {NonNullable<Lists['lent']>} */ (lists.lent))
+        : recordedKeep(lists.guest, lists.wrote,
+            /** @type {NonNullable<Lists['lend']>} */ (lists.lend)));

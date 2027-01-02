@@ -44,7 +44,7 @@
  */
 
 import { glslPrograms } from './context-glsl.js';
-import { keptLooks, localKeep } from './kept-ranges.js';
+import { SIDE } from './kept-ranges.js';
 import { PASSED, playRing } from './commands.js';
 import { ownBytes } from './objects.js';
 import { GL, PFD, WGL, WIN32_ERROR } from './constants.js';
@@ -695,7 +695,8 @@ export function createOpengl(services){
         holds: services.holds,
         watchWrites: services.watchWrites,
         // A remote root's sides make their own (`remote/opengl.js`).
-        keep: guest && !services.remote ? localKeep(guest, services.watchWrites) : undefined,
+        lists: guest && !services.remote
+            ? { side: SIDE.OWN, guest, wrote: services.watchWrites } : undefined,
         dumpDraws: services.dumpDraws,
         dumpEvery: services.dumpEvery,
         maxDraws: services.maxDraws,
@@ -818,7 +819,7 @@ export function createOpengl(services){
     /**
      * Each context's command ring (`commands.js`): a block the routines find through the TEB of
      * the thread it is current on, and the host's reader of what they wrote; none without guest
-     * memory to make one in. `since` is `keptLooks` when the ring was last read: what the reader
+     * memory to make one in. `since` is its `looks` when the ring was last read: what the reader
      * finds next was written after it (`playRing`). `parameters` is how many had been written
      * then, and `stamp` what the routines keep them under (`GL_REPEATS`).
      *
@@ -840,11 +841,6 @@ export function createOpengl(services){
     const doubts = createDoubts({ guest, divergence: services.divergence });
     /** Calls the rings carried past the bridge, every context's. */
     let ringCalls = 0;
-    /**
-     * Of those, the elements draws whose copied indices were found unwritten and named by
-     * address, the copy handed or kept, and those found written since (`playRing`).
-     */
-    const ringIndices = { kept: 0, handed: 0, written: 0 };
     /** Of the ring's calls, those of runs in no doubt: played without what is `PASSED`. */
     let ringLeft = 0;
     /** And of these, the ones of runs whose binds and pointers were left out too. */
@@ -907,7 +903,7 @@ export function createOpengl(services){
                 const left = !services.remote || 'takeRing' in context || entry.reader.doubted()
                     || context.listOpen ? null
                     : settling === context || stands(context) ? PASSED.bound : PASSED.unread;
-                const calls = playRing(context, records, entry.since, ringIndices, left);
+                const calls = playRing(context, records, entry.since, left);
                 if (left === PASSED.bound)
                 {
                     ringUnbound += calls;
@@ -1082,7 +1078,7 @@ export function createOpengl(services){
         const ring = rings.get(context);
         if (ring)
         {
-            const since = keptLooks();
+            const since = context.looks();
             ring.reader.take();
             ring.since = since;
             if (context !== settling && context.errorFlag > 0)
@@ -3357,7 +3353,9 @@ export function createOpengl(services){
             // Chrome.
             blockAt,
             commandCalls: ringCalls,
-            ringIndices: { ...ringIndices },
+            // Of the ring's elements draws, those whose copied indices were found unwritten and
+            // named by address, the copy handed or kept, and those found written since.
+            ringIndices: root.namedLists(),
             ringLeft,
             ringUnbound,
             repeats: { left: repeatsLeft + leftNow(), forgotten: repeatsForgotten },
