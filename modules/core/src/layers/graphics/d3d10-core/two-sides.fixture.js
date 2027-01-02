@@ -303,6 +303,11 @@ export function inJavaScript(can){
         /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
         setWritten: (start, views, counts)=>out.context.CSSetUnorderedAccessViews(start,
             views.map(number=>objects[number] ?? null), counts),
+        /** What a pixel shader writes through, the targets as they are. @param {number} start
+         * @param {readonly number[]} views @param {readonly number[]} counts */
+        setDrawnWritten: (start, views, counts)=>
+            out.context.OMSetRenderTargetsAndUnorderedAccessViews(0xffffffff, [], null, start,
+                views.length, views.map(number=>objects[number] ?? null), counts),
         /** @param {number} x @param {number} y @param {number} z */
         dispatch: (x, y, z)=>out.context.Dispatch(x, y, z),
         /** @param {number} view @param {readonly number[]} values @param {boolean} float */
@@ -528,6 +533,8 @@ export function inRust(can){
             Samplers: COMPUTE.SAMPLERS }[what], start, numbers),
         /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
         setWritten: (start, views, counts)=>drawing.setWritten(3, start, views, counts),
+        /** @param {number} start @param {readonly number[]} views @param {readonly number[]} counts */
+        setDrawnWritten: (start, views, counts)=>drawing.setWritten(1, start, views, counts),
         /** @param {number} x @param {number} y @param {number} z */
         dispatch: (x, y, z)=>drawing.dispatch(x, y, z),
         /** @param {number} view @param {readonly number[]} values @param {boolean} float */

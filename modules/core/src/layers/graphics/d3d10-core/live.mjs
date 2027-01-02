@@ -559,6 +559,10 @@ function stateOf(drawing, record, cannot){
     /** @param {number} what  of `COMPUTE` */
     const computing = what=>(/** @type {number} */ start, /** @type {readonly any[]} */ objects)=>
         drawing.setCompute(what, start, objects.map(numberOf));
+    /** @param {number} at  the stage @param {number} start @param {readonly any[] | null} views
+     * @param {readonly number[] | null} counts */
+    const write = (at, start, views, counts)=>drawing.setWritten(at, start,
+        (views ?? []).map(numberOf), (views ?? []).map((_, slot)=>counts?.[slot] ?? -1));
     /** @param {readonly any[]} targets @param {any} depth */
     const setTargets = (targets, depth)=>record('OMSetRenderTargets', (targets ?? []).length,
         numberOf(depth), ...(targets ?? []).map(numberOf));
@@ -587,8 +591,7 @@ function stateOf(drawing, record, cannot){
             CSSetSamplers: computing(COMPUTE.SAMPLERS),
             /** @param {number} start @param {readonly any[] | null} views
              * @param {readonly number[]} counts */
-            CSSetUnorderedAccessViews: (start, views, counts)=>drawing.setWritten(3, start,
-                (views ?? []).map(numberOf), (views ?? []).map((_, at)=>counts?.[at] ?? -1)),
+            CSSetUnorderedAccessViews: (start, views, counts)=>write(3, start, views, counts),
             SOSetTargets: (/** @type {readonly any[] | null} */ buffers)=>drawing.streamTo(
                 (buffers ?? []).map(numberOf), (buffers ?? []).map(()=>-1)),
             SetPredication: (/** @type {any} */ predicate)=>
@@ -614,10 +617,15 @@ function stateOf(drawing, record, cannot){
             RSSetScissorRects: all=>record('RSSetScissorRects', (all ?? []).length,
                 ...(all ?? []).flatMap(of=>[of.left, of.top, of.right, of.bottom])),
             OMSetRenderTargets: setTargets,
-            /** @param {number} count @param {readonly any[]} targets @param {any} depth */
-            OMSetRenderTargetsAndUnorderedAccessViews(count, targets, depth){
-                // D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL.
+            /** @param {number} count @param {readonly any[]} targets @param {any} depth
+             * @param {number} start @param {number} writes @param {readonly any[] | null} views
+             * @param {readonly number[]} counts */
+            OMSetRenderTargetsAndUnorderedAccessViews(count, targets, depth, start, writes, views,
+                counts)
+            {
+                // D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, _KEEP_UNORDERED_ACCESS_VIEWS.
                 count >>> 0 === 0xffffffff || setTargets(targets, depth);
+                writes >>> 0 === 0xffffffff || write(1, start, views, counts);
             },
             /** @param {any} state @param {ArrayLike<number> | null} factor @param {number} mask */
             OMSetBlendState: (state, factor, mask)=>record('OMSetBlendState', numberOf(state), mask,
@@ -651,6 +659,7 @@ function bindAll(from, methods){
     methods.OMSetDepthStencilState(from.depthStencilState, from.stencilRef);
     methods.SOSetTargets(from.streamOutput);
     methods.CSSetUnorderedAccessViews(0, from.computeViews);
+    methods.OMSetRenderTargetsAndUnorderedAccessViews(-1, [], null, 0, 0, from.pixelViews);
     for (const [stage, bound] of Object.entries(from.stages))
     {
         methods[`${stage.toUpperCase()}SetShaderResources`](0, bound.shaderResources);
