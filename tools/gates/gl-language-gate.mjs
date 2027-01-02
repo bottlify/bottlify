@@ -30,6 +30,8 @@ import {
     randomProgram,
 } from '../../modules/core/src/layers/graphics/opengl-core/shader-language/random.fixture.js';
 import { isMain } from '../lib/common.mjs';
+import { TAKEN } from
+    '../../modules/core/src/layers/graphics/opengl/shaders-taken.fixture.js';
 
 const CORPUS = new URL('../../modules/core/src/layers/graphics/opengl-core/shader-language/'
     + 'corpus.json.gz', import.meta.url);
@@ -482,7 +484,7 @@ function computeCases(){
  *     blocks?: number, binary?: Record<string, { entry: string, words: number[] }>,
  *     constants?: [number, number][], direct?: string, primitives?: string | null,
  *     compute?: string, geometry?: string, byList?: boolean,
- *     written?: boolean, expected?: number[], listed?: boolean,
+ *     written?: boolean, expected?: number[], listed?: boolean, alone?: boolean,
  *     arrays?: { what: string, divided?: number, restarts?: boolean, mode?: number,
  *         count?: number, last?: boolean },
  *     image?: import('./gl-language-draw.mjs').ImageCase,
@@ -605,10 +607,14 @@ function corpusCases(){
             return [];
         }
         const name = `the tests' shader ${k}`;
+        // What 1.30 deprecated is in the core profile to 4.10, and the JavaScript refuses it there.
+        const alone = /#version (1[56]0|330|4[01]0)(?! comp)/.test(source)
+            && /\b(attribute|varying|gl_Frag(Color|Data)|texture[123]D|textureCube)\b/.test(source);
         return stage === 'vertex'
-            ? [{ name, seed: k, vertex: source, fragment: PLAIN_FRAGMENT }]
-            : stage === 'fragment' ? [{ name, seed: k, vertex: PLAIN_VERTEX, fragment: source },
-                { name: `${name} alone`, seed: k, vertex: null, fragment: source }] : [];
+            ? [{ name, seed: k, vertex: source, fragment: PLAIN_FRAGMENT, alone }]
+            : stage === 'fragment' ? [{ name, seed: k, vertex: PLAIN_VERTEX,
+                fragment: source, alone },
+            { name: `${name} alone`, seed: k, vertex: null, fragment: source, alone }] : [];
     });
 }
 
@@ -995,6 +1001,11 @@ function difference(js, rust){
         + `${at >> 6}: ${pixel(js)} in JavaScript, ${pixel(rust)} in Rust`;
 }
 
+/** @returns {Case[]} */
+const takenCases = ()=>TAKEN.map(([name, fragment,
+    vertex = 'void main(){ gl_Position = gl_Vertex; }'])=>(
+    { name, fragment, vertex, seed: 5, alone: true }));
+
 async function main(){
     const flag = (/** @type {string} */ name, /** @type {number} */ fallback)=>{
         const at = process.argv.indexOf(name);
@@ -1008,6 +1019,7 @@ async function main(){
             ...writtenCases(), ...computeCases()],
         lists: listCases(), captured: capturedCases(), geometry: geometryCases(),
         patches: patchCases(),
+        taken: takenCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');
@@ -1031,7 +1043,10 @@ async function main(){
                 const some = cases.slice(first, first + 50);
                 const { results } = sound(await call('languageRun', some));
                 some.forEach((c, k)=>{
-                    const [js, rust] = c.expected ? [{ linked: true, pixels: c.expected,
+                    // Of a shader the JavaScript does not take the device has to take the text.
+                    const [js, rust] = c.alone ? [{ linked: true, said: [], refused: null, error: 0,
+                        pixels: results[k][1].pixels, primitives: results[k][1].primitives },
+                    results[k][1]] : c.expected ? [{ linked: true, pixels: c.expected,
                         said: [], refused: null, error: 0 }, ...results[k].slice(1)] : results[k];
                     // The JavaScript counts nothing of patches: a count is worked out by hand.
                     if (c.expected || c.evaluation)

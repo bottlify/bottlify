@@ -105,13 +105,19 @@ const fn gives(
 }
 
 #[rustfmt::skip]
-static EXTENSIONS: [Extension; 34] = [
+static EXTENSIONS: [Extension; 41] = [
     gives("GL_ARB_uniform_buffer_object", &[UniformBlocks, Layout], &["layout"], &[]),
     gives("GL_ARB_explicit_attrib_location", &[ExplicitLocation, Layout], &["layout"], &[]),
     gives("GL_ARB_blend_func_extended", &[DualSource, Layout], &["layout"], &[]),
     gives("GL_ARB_draw_instanced", &[], &[], &[]),
-    // Of its integer language the bit operators, gl_VertexID and gl_InstanceID alone.
-    gives("GL_EXT_gpu_shader4", &[Bitwise], &[], &[]),
+    gives("GL_EXT_gpu_shader4", &[Bitwise, Uint], &["flat", "noperspective"], &[]),
+    gives("GL_EXT_texture_array", &[], &["sampler1DArray", "sampler2DArray"], &[]),
+    gives("GL_ARB_shader_texture_lod", &[], &[], &[]),
+    gives("GL_EXT_shader_texture_lod", &[], &[], &[]),
+    gives("GL_ARB_draw_buffers", &[], &[], &[]),
+    gives("GL_EXT_draw_buffers", &[], &[], &[]),
+    gives("GL_ATI_draw_buffers", &[], &[], &[]),
+    gives("GL_OES_standard_derivatives", &[], &[], &[]),
     gives("GL_ARB_texture_rectangle", &[], &["sampler2DRect", "sampler2DRectShadow"], &[]),
     gives("GL_ARB_shading_language_packing", &[], &[], &["packSnorm2x16", "unpackSnorm2x16",
         "packUnorm2x16", "unpackUnorm2x16", "packHalf2x16", "unpackHalf2x16", "packUnorm4x8",
@@ -211,6 +217,8 @@ const RESERVED_UNTIL: [(&str, u32); 24] = [("packed", 140), ("volatile", 420), (
 pub enum Profile {
     Core,
     Compatibility,
+    /// OpenGL ES's, of the desktop version that has all of it.
+    Es,
 }
 
 /// The language a shader is in: its version, its profile and the extensions it enabled.
@@ -221,6 +229,9 @@ pub struct Language {
     pub profile: Option<Profile>,
     /// Whether the compatibility profile's features are there.
     pub compatibility: bool,
+    /// Whether what 1.30 deprecated and 4.20 took from the core profile is there: `attribute`,
+    /// `varying`, gl_FragColor, gl_FragData and the lookups named by their samplers.
+    pub deprecated: bool,
     /// By their places in `EXTENSIONS`.
     extensions: u64,
     features: u32,
@@ -249,8 +260,9 @@ impl Language {
         }
         Language {
             version,
-            profile: (version >= 150).then(|| profile.unwrap_or(Profile::Core)),
+            profile: profile.or((version >= 150).then_some(Profile::Core)),
             compatibility: version < 150 || profile == Some(Profile::Compatibility),
+            deprecated: version < 420 || profile == Some(Profile::Compatibility),
             extensions,
             features,
         }
@@ -286,6 +298,7 @@ impl Language {
     pub fn names_type(&self, word: &str) -> bool {
         basic_type(word).is_some_and(|(ty, since)| {
             since <= self.version
+                || (since <= 140 && self.extension("GL_EXT_gpu_shader4"))
                 || self.enabled().any(|extension| extension.keywords.contains(&word))
                 || (matches!(ty, super::types::Type::Image(_))
                     && self.extension("GL_ARB_shader_image_load_store"))
