@@ -38,7 +38,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from '../remote/d3d10.js';
-import { COMMAND_RING_BYTES, DEVICE_RING_BYTES } from './block.js';
+import { COMMAND_RING_BYTES, D3D10_RING_BYTES } from './block.js';
 import { COMPILED } from './d3d10-inguest.x86.js';
 
 /** @type {Record<string, any>} */
@@ -1401,7 +1401,7 @@ for (const [bits, eleven] of WIDTHS.flatMap(width=>[false, true].map(one=>
             const call = (method, args)=>m.run({ on: on[0], kind: on[1], method, args });
             let crossed = 0;
             // 36 bytes of record each, a ring and a quarter of them.
-            const sets = Math.ceil(DEVICE_RING_BYTES * 1.25 / 36);
+            const sets = Math.ceil(D3D10_RING_BYTES * 1.25 / 36);
             for (let k = 0; k < sets; k++)
             {
                 crossed += call('OMSetBlendState', [0, { words: [k, k, k, k].map(one=>

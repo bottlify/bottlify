@@ -37,7 +37,7 @@ import { gpuReads, idle } from '../seam/frames-contract.itest.js';
 import { clearsAsSeen, watchDraws } from '../d3d10-core/drawn.fixture.js';
 import { rustLive, rustShaders } from '../d3d10-core/rust-shaders.fixture.js';
 import { GuestSpan } from '../internal/guest-span.js';
-import { DEVICE_RING_BYTES } from '../seam/block.js';
+import { D3D10_RING_BYTES } from '../seam/block.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import {
@@ -68,7 +68,7 @@ test('a ring\'s run is played from a copy, a whole ring\'s too, where an update 
     // The ring is cleared as soon as the run was sent, and the played side may read it after: a run
     // of exactly the ring's length was lent, found cleared, and ended the drawing.
     const guest = await guestMemory(32, 4 << 20, true);
-    const at = guest.storage.allocate(DEVICE_RING_BYTES);
+    const at = guest.storage.allocate(D3D10_RING_BYTES);
     const { setBytes } = guest.shared.raw;
     /** @type {string[]} */
     const read = [];
@@ -91,15 +91,15 @@ test('a ring\'s run is played from a copy, a whole ring\'s too, where an update 
         writeBack: setBytes });
     const root = recordedDirect3D10(factory, { ...deviceRooms(), guest: guest.storage,
         holdPages: guest.shared.holdPages }, playedAtOnce(played, guest.shared));
-    for (const bytes of [DEVICE_RING_BYTES - 4, DEVICE_RING_BYTES])
+    for (const bytes of [D3D10_RING_BYTES - 4, D3D10_RING_BYTES])
     {
         setBytes(at, new Uint8Array(16).fill(7));
         root.commands(new GuestSpan(guest.storage.memory, at, bytes), []);
     }
     setBytes(at, new Uint8Array(16).fill(7));
-    root.Update(new GuestSpan(guest.storage.memory, at, DEVICE_RING_BYTES));
-    assert.deepEqual(read, [`run ${DEVICE_RING_BYTES - 4} 7`, `run ${DEVICE_RING_BYTES} 7`,
-        `update ${DEVICE_RING_BYTES} 0`]);
+    root.Update(new GuestSpan(guest.storage.memory, at, D3D10_RING_BYTES));
+    assert.deepEqual(read, [`run ${D3D10_RING_BYTES - 4} 7`, `run ${D3D10_RING_BYTES} 7`,
+        `update ${D3D10_RING_BYTES} 0`]);
 });
 
 test('a block a call reads and lets go of is read before the heap has it, whatever records it',

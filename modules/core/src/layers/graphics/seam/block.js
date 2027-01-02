@@ -658,11 +658,16 @@ export const FLAG_DRAW_STALE = 4;
  */
 export const COMMAND_RING_BYTES = 64 * 1024;
 /**
- * A Direct3D 8 to 11 device's, and an OpenGL context's: it holds a frame. A
+ * A Direct3D 8 or 9 device's, and an OpenGL context's: it holds a frame. A
  * ring that fills sends its next call to the host, and a frame of Call of
  * Duty 4's first level writes some 13 000 records.
  */
 export const DEVICE_RING_BYTES = 1024 * 1024;
+/**
+ * A Direct3D 10 or 11 device's: played some times a frame, not at each tenth of one. A longer one
+ * was no faster, nor was this one (`roadmap/negative-results.md`): the work is the records'.
+ */
+export const D3D10_RING_BYTES = 256 * 1024;
 
 /**
  * How long the host waits for a routine to let the device's lock go before it

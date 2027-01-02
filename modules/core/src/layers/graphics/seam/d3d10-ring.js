@@ -22,7 +22,7 @@ import { commandWord, walkWords, wordBase } from '../d3d8/commands.js';
 import { NumberList } from '../internal/number-list.js';
 import { SpanWords } from '../internal/span-words.js';
 import { createCommandReader, deviceLock, placeCommandRing } from './shadow.js';
-import { COMMAND, DEVICE_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
+import { COMMAND, D3D10_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
 const PAGE = 4096;
@@ -111,7 +111,7 @@ const MAP_WRITE_NO_OVERWRITE = 5;
 export function createDeviceRing(deps){
     const { memory, device, objectAt, refuse } = deps;
     const { guest } = memory;
-    const ringBytes = deps.ringBytes ?? DEVICE_RING_BYTES;
+    const ringBytes = deps.ringBytes ?? D3D10_RING_BYTES;
     // Pages of their own: a write near translated code drops what the
     // translator made of it, and the routines write the block every call.
     /** The heap's blocks, as the heap gave them (`close`). @type {number[]} */
