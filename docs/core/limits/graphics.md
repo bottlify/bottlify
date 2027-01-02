@@ -104,6 +104,9 @@
 - A program that locks a part of a vertex buffer and writes outside it has what it wrote there drawn
   only once that part is locked too. Windows shows it at once where the buffer is in the default or
   the system pool.
+- A cube of whole numbers, and a cube of depths compared at a level the shader names
+  (`textureLod`, `textureGrad`, a bias), are read at their largest level, which the journal says
+  where there are smaller ones.
 - OpenGL texturing departs from 2.1 where WebGPU or the fixed pipeline here has no way to follow,
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the

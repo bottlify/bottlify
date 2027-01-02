@@ -152,7 +152,7 @@ export async function openGl(device, size, whole = false){
         return { pixels, error, said: [...said],
             answer: [...bytes.subarray(ANSWER, ANSWER + answered)] };
     };
-    return Object.assign(play, {
+    return Object.assign(play, { said,
         /** One call, and what it answers. @param {string} name @param {...any} args */
         call: (name, ...args)=>call(name, args),
         /** The bytes the last call that gives some gave. */

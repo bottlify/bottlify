@@ -718,7 +718,7 @@ unsafe fn same_channels(s: &State, slots: *const u32) -> bool {
     for k in 0..shader::TEXTURES {
         let word = *slots.add(shader::TEXTURES_AT + k);
         if word == 0 { continue; }
-        if word >> 8 & texture::KEY_BITS != shader::key(s, shader::unit_of(k, word), word) {
+        if shader::made_for(word) != shader::key(s, shader::unit_of(k, word), word) {
             return false;
         }
     }

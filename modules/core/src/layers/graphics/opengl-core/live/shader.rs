@@ -81,12 +81,28 @@ pub(super) fn shadow(word: u32) -> bool {
 pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
     if shadow(word) {
         // It compares whatever the texture's mode is, as GL leaves that open.
-        return texture::COMPARE_KEY;
+        let id = s[texture::binding(unit, target(word))] as usize;
+        return texture::COMPARE_KEY | if word & COARSE == 0 { 0 } else {
+            unsafe { texture::coarse_key(s, unit, id) }
+        };
     }
     if texture::numbers(s, s[texture::binding(unit, target(word))] as usize) != numbers(word) {
         return 0;
     }
     texture::sample_key(s, unit, target(word), word & COMPARES != 0)
+}
+
+/// A slot's word with what its pipeline is made for of the texture: eighteen bits of the key above
+/// eight, and one past them in the word's second.
+pub(super) fn keyed(word: u32, key: u32) -> u32 {
+    word | (key & texture::KEY_BITS) << 8 | (key >> 18) << 1
+}
+
+/// Of a shadow sampler's word: it compares at levels the shader names.
+pub(super) const COARSE: u32 = 2;
+
+pub(super) fn made_for(word: u32) -> u32 {
+    word >> 8 & texture::KEY_BITS | if shadow(word) { 0 } else { (word >> 1 & 1) << 18 }
 }
 
 impl Shader<'_> {
@@ -250,6 +266,13 @@ impl Shader<'_> {
         );
         Some(())
     }
+    /// The fragment's colour held from nought to one, where its targets have it so.
+    fn hold(&mut self) -> Option<()> {
+        if framebuffer::clamps(self.state) {
+            add!(self, "col=clamp(col,vec4f(0.),vec4f(1.));");
+        }
+        Some(())
+    }
     fn environment(&mut self, k: usize) -> Option<()> {
         let t = UNITS + 32 * k;
         // The GL base format controls which components participate.
@@ -263,7 +286,8 @@ impl Shader<'_> {
                 } else {
                     self.combine(k, true)?;
                 }
-                add!(self, "col=clamp(vec4f(cr,ca),vec4f(0.),vec4f(1.));");
+                add!(self, "col=vec4f(cr,ca);");
+                self.hold()?;
             }
             0x2101 => {
                 if kind == 2 {
@@ -910,7 +934,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         } else if let Some(fp) = fp {
             if sinks { add!(self, "var depthResult=v.position;"); }
             self.assembled(fp)?;
-            add!(self, "col=clamp(col,vec4f(0.),vec4f(1.));");
+            self.hold()?;
             if let Some(mode) = fp.fog {
                 // ARB fog evaluates the interpolated coordinate per fragment, even
                 // with GL_FOG disabled. Preserve the program's clamped alpha.
@@ -953,10 +977,11 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         if (shine || sum) && fixed_f {
             add!(
                 self,
-                "col=vec4f(clamp(col.rgb+",
+                "col=vec4f(col.rgb+",
                 if shine { "v.shine" } else { "v.extra.rgb" },
-                ",vec3f(0.),vec3f(1.)),col.a);"
+                ",col.a);"
             );
+            self.hold()?;
         }
         if fog {
             add!(self, "col=vec4f(mix(");

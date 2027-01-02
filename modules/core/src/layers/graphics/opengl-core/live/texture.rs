@@ -7,6 +7,7 @@
 //! GL names are arbitrary u32s. Units and the encoder use dense image slots.
 //! The ninth word ends a binding key, leaving one word per slot for its name.
 use super::*;
+use crate::shader_language::wgsl::{Compared, Look, Turn};
 
 pub const NAMES: usize = GROUPS + MAX_GROUPS * GROUP_WORDS;
 const MAX: usize = 8191;
@@ -1055,7 +1056,8 @@ pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) ->
     let unfiltered = !texels::filtered(kept) && !texels::whole_numbers(kept) && !blocks && !depth
         && SIZED_LEVELS.binary_search_by_key(&internal, |row| row[0] as u32).is_ok()
         && block_bytes(internal) == 0;
-    if !opaque && !depth && !unfiltered && channels == INITIAL.swizzle { return 0; }
+    let whole = texels::whole_numbers(kept) && slot != BUFFER_SLOT;
+    if !opaque && !depth && !unfiltered && !whole && channels == INITIAL.swizzle { return 0; }
     // An incomplete programmable texture uses the unmodified black fallback.
     if s[PROGRAM_F] != 0 && slot != BUFFER_SLOT
         && !unsafe { encoder::complete(s, id, cube) } { return 0; }
@@ -1076,8 +1078,63 @@ pub(super) fn sample_key(s: &State, unit: usize, slot: usize, compares: bool) ->
         };
         key |= (code as u32) << (3 * i);
     }
+    if whole {
+        let codes = (0..4).fold(0, |all, i| all * 6 + (key >> (3 * i) & 7));
+        let flags = unsafe { sampler::flags(s, unit, id) };
+        let turns = turn(flags, 0x2802) + 3 * turn(flags, 0x2803) + 9 * turn(flags, 0x8072);
+        return 1 + codes + 1296 * (turns % 6) | (turns / 6) << 15 | (flags >> 2 & 1) << 18;
+    }
     let compared = depth && compares && sampler::comparison(s, unit, id, false) != 0;
     (key + 1) | if depth || unfiltered { DEPTH_KEY } else { 0 } | if compared { COMPARE_KEY } else { 0 }
+}
+/// What a key says to who writes the text.
+pub(super) fn look(key: u32, numbers: u32) -> Look {
+    let made = key & !(DEPTH_KEY | COMPARE_KEY);
+    if made == 0 { return Look::default(); }
+    if numbers == texels::FLOATS {
+        let lanes = [0, 1, 2, 3].map(|i| b"rgba01"[((made - 1) >> (3 * i) & 7) as usize]);
+        return Look { swizzle: Some(lanes), ..Look::default() };
+    }
+    let (codes, turns) = ((key & 0x1fff) - 1, (key >> 15 & 7) * 6 + ((key & 0x1fff) - 1) / 1296);
+    let lanes = [216, 36, 6, 1].map(|by| b"rgba01"[(codes / by % 6) as usize]);
+    let turn = |by| TURNS[(turns / by % 3) as usize];
+    Look {
+        swizzle: Some(lanes).filter(|lanes| lanes != b"rgba"),
+        whole: Some(([turn(1), turn(3), turn(9)], key >> 18 & 1 != 0)),
+        compared: None,
+    }
+}
+const TURNS: [Turn; 3] = [Turn::Repeats, Turn::Mirrors, Turn::Stays];
+
+/// Of a wrap in a sampler's flags, its place in `TURNS`.
+fn turn(flags: u32, key: u32) -> u32 {
+    match flags >> shift(key) & 7 { 0 => 0, 4 => 1, _ => 2 }
+}
+
+/// What a comparison at a level of the shader's own is made for, 0 where there is one level: the
+/// comparison, its filter and its wraps.
+pub(super) unsafe fn coarse_key(s: &State, unit: usize, id: usize) -> u32 {
+    let flags = sampler::flags(s, unit, id);
+    if flags & 4 == 0 { return 0; }
+    sampler::comparison(s, unit, id, true) | (flags >> 1 & 1) << 4 | (flags >> 3 & 1) << 5
+        | turn(flags, 0x2802) << 6 | turn(flags, 0x2803) << 8
+}
+
+pub(super) fn coarse_look(key: u32) -> Look {
+    let with = match key & 15 {
+        0 => return Look::default(),
+        1 => "false",
+        2 => "<",
+        3 => "==",
+        4 => "<=",
+        5 => ">",
+        6 => "!=",
+        7 => ">=",
+        _ => "true",
+    };
+    let turns = [6, 8, 8].map(|at| TURNS[(key >> at & 3) as usize]);
+    let compared = Compared { with, linear: key & 16 != 0, between: key & 32 != 0, turns };
+    Look { compared: Some(compared), ..Look::default() }
 }
 /// Of a unit's key: its texture is bound as a depth, which no filter takes.
 pub(super) const DEPTH_KEY: u32 = 1 << 13;

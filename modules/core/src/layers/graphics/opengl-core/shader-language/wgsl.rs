@@ -55,8 +55,8 @@ pub struct Options<'a> {
     /// group, each block said to be only read where it is, and an image of one dimension is held a
     /// texel high; else they are as JavaScript's.
     pub apart: bool,
-    /// The swizzle of the texture a sampler reads, of `rgba01`, where it has one.
-    pub swizzle: &'a dyn Fn(usize) -> Option<[u8; 4]>,
+    /// What the text has of the texture a sampler reads and of how it does.
+    pub look: &'a dyn Fn(usize) -> Look,
     /// Of a geometry stage, its pass; else the entry point is the caller's.
     pub geometry: Option<GeometryPass<'a>>,
     /// Of a tessellation stage, whether it is written as its pass runs it.
@@ -104,6 +104,37 @@ pub struct UsedImage {
     pub writes: bool,
 }
 
+/// What is known of a sampler's texture as the text is written.
+#[derive(Clone, Copy, Default)]
+pub struct Look {
+    /// Its channels, of `rgba01`, where they are not its own.
+    pub swizzle: Option<[u8; 4]>,
+    /// Of whole numbers, which no sampler of WGSL's reads: how each coordinate goes on past the
+    /// edge, and whether the filter takes smaller levels.
+    pub whole: Option<([Turn; 3], bool)>,
+    /// Of a depth compared at a level the shader names, which WGSL's samplers do at the largest
+    /// alone.
+    pub compared: Option<Compared>,
+}
+
+/// How a depth's smaller levels are compared with.
+#[derive(Clone, Copy)]
+pub struct Compared {
+    /// Between the reference and the texel, or `true` or `false` of any.
+    pub with: &'static str,
+    /// Whether the filter weighs four texels, and two levels.
+    pub linear: bool,
+    pub between: bool,
+    pub turns: [Turn; 3],
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Turn {
+    Repeats,
+    Mirrors,
+    Stays,
+}
+
 pub struct StageText {
     /// Everything but the entry point.
     pub code: String,
@@ -122,6 +153,8 @@ pub struct StageText {
     pub written: Vec<usize>,
     pub images: Vec<UsedImage>,
     pub counters: Vec<u32>,
+    /// The samplers that compare at a level the shader names (`Look::compared`).
+    pub coarse: Vec<usize>,
 }
 
 /// A value's parts with a location each, by which one stage passes it to the next.
@@ -191,6 +224,7 @@ pub(super) struct Used {
     pub written: Vec<usize>,
     pub images: Vec<UsedImage>,
     pub counters: Vec<u32>,
+    pub coarse: Vec<usize>,
     /// The uniform blocks read at an offset found at run time, and such copies of storage ones.
     pub dynamic: Vec<(bool, usize)>,
     pub inverses: Vec<u8>,
@@ -837,7 +871,7 @@ impl<'a> Writer<'a> {
             )
         }));
         parts.extend(functions);
-        let Used { samplers, blocks, storage, written, images, counters, .. } = self.used;
+        let Used { samplers, blocks, storage, written, images, counters, coarse, .. } = self.used;
         let code = parts.join("\n\n");
         Ok(StageText {
             code,
@@ -850,6 +884,7 @@ impl<'a> Writer<'a> {
             written,
             images,
             counters,
+            coarse,
         })
     }
 }
