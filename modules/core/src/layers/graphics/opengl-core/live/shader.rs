@@ -23,7 +23,6 @@ struct Shader<'a> {
     /// The sampler of a program of GLSL each texture slot is, where it is one's.
     names: [Option<usize>; TEXTURES],
     line: u32,
-    fp_fog: Option<u32>,
 }
 trait Token {
     fn put(self, w: &mut Shader) -> Option<()>;
@@ -48,6 +47,7 @@ macro_rules! add {
 }
 
 include!("glsl_wgsl.rs");
+include!("assembly_wgsl.rs");
 
 // Of a sampled unit's word: what samples it takes a comparison, where the texture asks for one.
 pub(super) const COMPARES: u32 = 128;
@@ -89,29 +89,6 @@ pub(super) fn key(s: &State, unit: usize, word: u32) -> u32 {
     texture::sample_key(s, unit, target(word), word & COMPARES != 0)
 }
 
-fn index(name: &str, prefix: &str, max: usize) -> Option<usize> {
-    let n: usize = name.strip_prefix(prefix)?.strip_suffix(']')?.parse().ok()?;
-    (n < max).then_some(n)
-}
-
-fn split_mask(name: &str) -> (&str, &str) {
-    if let Some((base, tail)) = name.rsplit_once('.') {
-        if (1..=4).contains(&tail.len()) && tail.bytes().all(|b| b"xyzwrgba".contains(&b)) {
-            return (base, tail);
-        }
-    }
-    (name, "")
-}
-
-fn component(ch: u8) -> &'static str {
-    match ch {
-        b'x' | b'r' => "x",
-        b'y' | b'g' => "y",
-        b'z' | b'b' => "z",
-        _ => "w",
-    }
-}
-
 impl Shader<'_> {
     fn slot(&mut self, data: [u32; 5]) -> Option<usize> {
         for k in 0..self.count {
@@ -120,7 +97,7 @@ impl Shader<'_> {
             }
         }
         let k = self.count;
-        if k >= 128 {
+        if k >= VECTORS {
             return None;
         }
         self.slots[5 * k..5 * k + 5].copy_from_slice(&data);
@@ -172,15 +149,16 @@ impl Shader<'_> {
         Some(())
     }
     fn texture(&mut self, k: usize, logical: usize, cube: bool) -> Option<()> {
-        self.unit(k, logical, cube, 0)
+        self.unit(k, logical, cube as usize, 0)
     }
     // A unit a depth may be compared in as it is read: whether it is now.
     fn shadow(&mut self, k: usize, logical: usize) -> Option<bool> {
-        self.unit(k, logical, false, COMPARES)?;
+        self.unit(k, logical, 0, COMPARES)?;
         Some(self.slots[TEXTURES_AT + k] >> 8 & texture::COMPARE_KEY != 0)
     }
-    fn unit(&mut self, k: usize, logical: usize, cube: bool, compares: u32) -> Option<()> {
-        let kind = 1 | (cube as u32) << TARGET | compares;
+    /// `target` as `texture::binding` numbers it.
+    fn unit(&mut self, k: usize, logical: usize, target: usize, compares: u32) -> Option<()> {
+        let kind = 1 | (target as u32) << TARGET | compares;
         let was = self.slots[TEXTURES_AT + k];
         let taken = was != 0 && was & (15 << TARGET | 1 | COMPARES) != kind;
         if taken || self.names[k].is_some() {
@@ -199,253 +177,6 @@ impl Shader<'_> {
             add!(self, ")");
         }
         Some(())
-    }
-    fn register(&mut self, name: &str, vars: &[&str], fragment: bool, dest: bool) -> Option<()> {
-        if let Some(k) = vars.iter().position(|v| *v == name) {
-            add!(self, "r", k);
-        } else if name == "result.pointsize" && !fragment && dest {
-            add!(self, "pointResult");
-        } else if name == "result.fogcoord" && !fragment && dest {
-            add!(self, "fogResult");
-        } else if name == "vertex.fogcoord" && !fragment && !dest {
-            self.attr(5)?;
-        } else if name == "fragment.fogcoord" && fragment && !dest {
-            add!(self, "vec4f(v.fog,0.,0.,1.)");
-        } else if name == "result.color.secondary" && !fragment {
-            add!(self, "o.extra");
-        } else if name == "vertex.color.secondary" && !fragment && !dest {
-            self.attr(4)?;
-        } else if name == "result.color" {
-            add!(self, if fragment { "col" } else { "o.color" });
-        } else if name == "result.position" && !fragment {
-            add!(self, "o.position");
-        } else if let Some(k) = index(name, "result.texcoord[", 8) {
-            add!(self, "o.t", k);
-        } else if dest {
-            return None;
-        } else if name == "fragment.color" {
-            add!(self, "v.color");
-        } else if name == "fragment.color.secondary" && fragment {
-            if lighting::active(self.state) && lighting::separate(self.state) {
-                add!(self, "vec4f(v.shine,1.)");
-            } else {
-                add!(self, "v.extra");
-            }
-        } else if name == "fragment.position" && framebuffer::offscreen(self.state) {
-            add!(self, "v.position");
-        } else if name == "fragment.position" {
-            add!(
-                self,
-                "vec4f(v.position.x,",
-                self.state[HEIGHT] as usize,
-                ".0-v.position.y,v.position.zw)"
-            );
-        } else if let Some(k) = index(name, "fragment.texcoord[", 8) {
-            add!(self, "v.t", k);
-        } else if let Some(k) = index(name, "vertex.attrib[", 16) {
-            self.attr(k)?;
-        } else if let Some(k) = index(name, "vertex.texcoord[", 8) {
-            self.attr(8 + k)?;
-        } else if let Some(k) = index(name, "program.env[", 96) {
-            self.uniform(ENV + fragment as usize * 1024 + 4 * k, 1)?;
-        } else if let Some(k) = index(name, "program.local[", 256) {
-            self.uniform(LOCAL + fragment as usize * 1024 + 4 * k, 1)?;
-        } else if let Some(rest) = name.strip_prefix("state.matrix.") {
-            let (matrix, row) = rest.split_once('.')?;
-            let base = match matrix {
-                "mvp" => MVP,
-                "modelview" => MV,
-                "projection" => PROJ,
-                _ => return None,
-            };
-            self.uniform(base + index(row, "row[", 4)?, 4)?;
-        } else {
-            self.attr(match name {
-                "vertex.normal" => 2,
-                "vertex.position" => 0,
-                "vertex.color" => 3,
-                _ => return None,
-            })?;
-        }
-        Some(())
-    }
-    fn arg(&mut self, name: &str, vars: &[&str], fragment: bool) -> Option<()> {
-        let mut name = name.trim();
-        if let Some(n) = name.strip_prefix('-') {
-            add!(self, "-");
-            name = n.trim();
-        }
-        if let Ok(value) = name.parse::<f32>() {
-            let v = value.to_bits();
-            let k = self.slot([0, v, v, v, v])?;
-            add!(self, self.uniforms, k, "]");
-            return Some(());
-        }
-        let (base, mask) = split_mask(name);
-        if mask.len() == 1 {
-            add!(self, "vec4f(");
-        }
-        self.register(base, vars, fragment, false)?;
-        if !mask.is_empty() {
-            if mask.len() != 1 && mask.len() != 4 {
-                return None;
-            }
-            add!(self, ".");
-            for ch in mask.bytes() {
-                add!(self, component(ch));
-            }
-        }
-        if mask.len() == 1 {
-            add!(self, ")");
-        }
-        Some(())
-    }
-    fn arb(&mut self, text: &str, frag: bool) -> Option<()> {
-        let mut names = [""; 64];
-        let mut n = 0;
-        let mut invariant = false;
-        let mut options = true;
-        let head = if frag { "!!ARBfp1.0" } else { "!!ARBvp1.0" };
-        let body = text.trim_start().strip_prefix(head)?;
-        for (i, line) in body.split(';').enumerate() {
-            self.line = 1000 + frag as u32 * 10000 + i as u32;
-            let line = line.trim();
-            if line == "END" {
-                return Some(());
-            }
-            if line.is_empty() {
-                continue;
-            }
-            let (ins, rest) = line.split_once(char::is_whitespace)?;
-            let rest = rest.trim();
-            if options && ins == "OPTION" {
-                if frag {
-                    match rest {
-                        "ARB_precision_hint_fastest" | "ARB_precision_hint_nicest" => {}
-                        _ if self.fp_fog.is_some() => return None,
-                        "ARB_fog_linear" => self.fp_fog = Some(0x2601),
-                        "ARB_fog_exp" => self.fp_fog = Some(0x800),
-                        "ARB_fog_exp2" => self.fp_fog = Some(0x801),
-                        _ => return None,
-                    }
-                } else if rest == "ARB_position_invariant" {
-                    invariant = true;
-                    self.position()?;
-                } else {
-                    return None;
-                }
-                continue;
-            }
-            options = false;
-            if ins == "TEMP" {
-                for name in rest.split(',') {
-                    *names.get_mut(n)? = name.trim();
-                    add!(self, "var r", n, ":vec4f;\n");
-                    n += 1;
-                }
-                continue;
-            }
-            if ins == "PARAM" {
-                let (name, literal) = rest.split_once('=')?;
-                let mut data = [0u32; 5];
-                let mut numbers = literal
-                    .trim()
-                    .strip_prefix('{')?
-                    .strip_suffix('}')?
-                    .split(',');
-                for v in &mut data[1..] {
-                    *v = numbers.next()?.trim().parse::<f32>().ok()?.to_bits();
-                }
-                if numbers.next().is_some() {
-                    return None;
-                }
-                let k = self.slot(data)?;
-                *names.get_mut(n)? = name.trim();
-                add!(self, "let r", n, "=", self.uniforms, k, "];\n");
-                n += 1;
-                continue;
-            }
-            let sat = ins.ends_with("_SAT");
-            let op = ins.strip_suffix("_SAT").unwrap_or(ins);
-            let mut args = rest.split(',').map(str::trim);
-            let first = args.next()?;
-            if op == "KIL" && frag {
-                add!(self, "if(any(");
-                self.arg(first, &names[..n], frag)?;
-                add!(self, "<vec4f(0.))){discard;}\n");
-                continue;
-            }
-            let (dst, mask) = split_mask(first);
-            if invariant && dst == "result.position" {
-                return None;
-            }
-            let count = match op {
-                "MAD" => 3,
-                "MOV" | "RCP" | "RSQ" | "TEX" | "TXP" => 1,
-                _ => 2,
-            };
-            add!(self, "{");
-            for local in ["a", "b", "c"].iter().take(count) {
-                add!(self, "let ", *local, "=");
-                self.arg(args.next()?, &names[..n], frag)?;
-                add!(self, ";");
-            }
-            add!(self, "let val=");
-            if sat {
-                add!(self, "clamp(");
-            }
-            match op {
-                "TEX" | "TXP" if frag => {
-                    let k = index(args.next()?, "texture[", 8)?;
-                    let cube = match args.next()? {
-                        "CUBE" => true,
-                        "2D" => false,
-                        _ => return None,
-                    };
-                    self.texture(k, k, cube)?;
-                    add!(self, "textureSample(t", k, ",s", k, ",");
-                    match (cube, op == "TXP") {
-                        (true, true) => add!(self, "a.xyz/a.w"),
-                        (true, false) => add!(self, "a.xyz"),
-                        (false, true) => add!(self, "select(vec2f(0.),a.xy/a.w,a.w!=0.)"),
-                        _ => add!(self, "a.xy"),
-                    }
-                    add!(self, ")");
-                    self.sampled(k)?;
-                }
-                "MOV" => add!(self, "a"),
-                "MAD" => add!(self, "a*b+c"),
-                "ADD" => add!(self, "a+b"),
-                "SUB" => add!(self, "a-b"),
-                "MUL" => add!(self, "a*b"),
-                "MIN" => add!(self, "min(a,b)"),
-                "MAX" => add!(self, "max(a,b)"),
-                "RCP" => add!(self, "vec4f(1./a.x)"),
-                "RSQ" => add!(self, "vec4f(1./sqrt(a.x))"),
-                "DP3" => add!(self, "vec4f(dot(a.xyz,b.xyz))"),
-                "DP4" => add!(self, "vec4f(dot(a,b))"),
-                _ => return None,
-            }
-            if args.next().is_some() {
-                return None;
-            }
-            if sat {
-                add!(self, ",vec4f(0.),vec4f(1.))");
-            }
-            add!(self, ";");
-            if mask.is_empty() {
-                self.register(dst, &names[..n], frag, true)?;
-                add!(self, "=val;");
-            } else {
-                for ch in mask.bytes() {
-                    let c = component(ch);
-                    self.register(dst, &names[..n], frag, true)?;
-                    add!(self, ".", c, "=val.", c, ";");
-                }
-            }
-            add!(self, "}\n");
-        }
-        None
     }
     fn position(&mut self) -> Option<()> {
         add!(self, "o.position=");
@@ -744,7 +475,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         Some(())
     }
 
-    fn build(&mut self, vp: &str, fp: &str) -> Option<()> {
+    fn build(&mut self, vp: Option<&Program>, fp: Option<&Program>) -> Option<()> {
         if self.state[PIPE + 7] & raster::PIXELS != 0 {
             return self.pixels();
         }
@@ -786,8 +517,8 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         let whole = program.filter(|one| one.whole());
         let asks = |name| program.is_some_and(|one| one.asks(name));
         add!(self, "struct Attr{");
-        let fixed_v = !glsl_v && vp.is_empty();
-        let fixed_f = !glsl_f && fp.is_empty();
+        let fixed_v = !glsl_v && vp.is_none();
+        let fixed_f = !glsl_f && fp.is_none();
         let mut loc = 0usize;
         for i in 0..16 {
             let size = self.state[ATTR + i * 8 + 3] as usize;
@@ -822,7 +553,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         // A shader is clipped by the distances it writes, or by those of the vertex it writes for
         // them; one that writes neither leaves them undefined (2.1 section 2.12).
         let clips = program.filter(|one| one.clips());
-        let planes = if fixed_v || vp.contains("ARB_position_invariant") || clips.is_some() {
+        let planes = if fixed_v || vp.is_some_and(|one| one.invariant) || clips.is_some() {
             self.state[generation::MASK]
         } else {
             0
@@ -835,12 +566,17 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             }
         }
         let lit = fixed_v && lighting::active(self.state);
-        let back = lit && lighting::two(self.state);
+        let writes = |to: fn(&To) -> bool| vp.is_some_and(|one| one.writes(to));
+        let reads = |from: fn(&Register) -> bool| fp.is_some_and(|one| one.reads(from));
+        let two = writes(|to| matches!(to, To::Colour { back: true, .. }))
+            && glsl::two_sided(self.state);
+        let back = two || (lit && lighting::two(self.state));
         let shine = lit && lighting::separate(self.state);
         let sum = self.state[FLAGS] & COLOR_SUM != 0;
-        let second = fp.contains("fragment.color.secondary") || asks("gl_SecondaryColor");
+        let second = reads(|from| matches!(from, Register::Colour { second: true }))
+            || asks("gl_SecondaryColor");
         let extra = whole.is_none()
-            && ((!shine && (sum || second)) || vp.contains("result.color.secondary"));
+            && ((!shine && (sum || second)) || writes(|to| matches!(to, To::Colour { back: false, second: true })));
         let qualifier = if self.state[FLAGS] & FLAT != 0 {
             "@interpolate(flat) "
         } else {
@@ -859,9 +595,9 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             }
         }
         let fog = self.state[FLAGS] & fog::ON != 0 && fixed_f;
-        let writes_coord = vp.contains("result.fogcoord");
-        let raw = fp.contains("fragment.fogcoord")
-            || fp.contains("ARB_fog_")
+        let writes_coord = writes(|to| *to == To::Fog);
+        let raw = reads(|from| *from == Register::Fog)
+            || fp.is_some_and(|one| one.fog.is_some())
             || asks("gl_FogFragCoord");
         if fog || raw {
             add!(self, "@location(9) fog:f32,");
@@ -893,14 +629,16 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 add!(self, "o.extra=", second);
             }
             if through { self.language_through(one)?; } else { self.language_vertex(one)?; }
-        } else if !vp.is_empty() {
+        } else if let Some(vp) = vp {
             add!(self, "o.color=");
             self.uniform(COLOR, 1)?;
             add!(self, ";");
             for i in 0..8 {
                 add!(self, "o.t", i, "=vec4f(0.,0.,0.,1.);");
             }
-            if vp.contains("result.pointsize") {
+            // Both are there to be written, whether or not both sides are drawn.
+            add!(self, "var backResult=o.color;var backExtra=vec4f(0.);");
+            if vp.writes(|to| *to == To::PointSize) {
                 add!(self, "var pointResult=vec4f(1.);");
             }
             if writes_coord {
@@ -908,7 +646,8 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 self.uniform(fog::PARAM, 1)?;
                 add!(self, ".w,0.,0.,1.);");
             }
-            self.arb(vp, false)?;
+            self.assembled(vp)?;
+            if two { add!(self, "o.backColor=backResult;"); }
         } else {
             self.position()?;
             add!(self, "o.color=");
@@ -1041,7 +780,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 add!(self, ";let cFog=", if written { "vgl_FogFragCoord;" } else { "0.;" });
             } else if writes_coord {
                 add!(self, ";let cFog=fogResult.x;");
-            } else if !vp.is_empty() {
+            } else if vp.is_some() {
                 add!(self, ";let cFog=pFog.w;");
             } else if fog::coordinate(self.state) {
                 if self.state[ATTR + 5 * 8 + 3] != 0 {
@@ -1088,7 +827,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             let sized = program.is_some_and(|one| one.vertex_writes("gl_PointSize"));
             if sized && self.state[PIPE + 7] & 16 != 0 {
                 add!(self, ";let size=vgl_PointSize;");
-            } else if self.state[PIPE + 7] & 16 != 0 && vp.contains("result.pointsize") {
+            } else if self.state[PIPE + 7] & 16 != 0 && writes(|to| *to == To::PointSize) {
                 add!(self, ";let size=pointResult.x;");
             } else if self.state[PIPE + 7] & 32 != 0 {
                 add!(self, ";let pe=");
@@ -1117,7 +856,8 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         }
         add!(self, "return o;}\n");
         let facing = program.is_some_and(|one| one.faces());
-        let depth = program.is_some_and(|one| one.fragment_reads("gl_FragDepth"));
+        let sinks = fp.is_some_and(|one| one.writes(|to| *to == To::Depth));
+        let depth = sinks || program.is_some_and(|one| one.fragment_reads("gl_FragDepth"));
         let outputs = self.fragment_header(back, facing, depth)?;
         if back {
             add!(
@@ -1161,10 +901,11 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         }
         if let Some(one) = program.filter(|_| glsl_f) {
             self.language_fragment(one)?;
-        } else if !fp.is_empty() {
-            self.arb(fp, true)?;
+        } else if let Some(fp) = fp {
+            if sinks { add!(self, "var depthResult=v.position;"); }
+            self.assembled(fp)?;
             add!(self, "col=clamp(col,vec4f(0.),vec4f(1.));");
-            if let Some(mode) = self.fp_fog {
+            if let Some(mode) = fp.fog {
                 // ARB fog evaluates the interpolated coordinate per fragment, even
                 // with GL_FOG disabled. Preserve the program's clamped alpha.
                 add!(self, "let cFog=v.fog;let pFog=");
@@ -1342,7 +1083,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
             self.fragment_color(one.exe, 0, 1, texels::FLOATS)?;
         }
         if depth {
-            add!(self, ",clamp(fgl_FragDepth,0.,1.)");
+            add!(self, ",clamp(", if program.is_some() { "fgl_FragDepth" } else { "depthResult.z" }, ",0.,1.)");
         }
         if several {
             add!(self, ")");
@@ -1374,6 +1115,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                     None => match (compared, target(word)) {
                         (true, _) => "texture_depth_2d",
                         (_, 1) => "texture_cube<f32>",
+                        (_, 3) => "texture_3d<f32>",
                         _ => "texture_2d<f32>",
                     }.into(),
                 };
@@ -1432,10 +1174,12 @@ unsafe fn clean(at: u32, len: u32) -> Option<String> {
     String::from_utf8(text).ok()
 }
 
-// What a pipeline's draws gather: 128 slots of five words, a word of each texture bound, the vec4s
+// What a pipeline's draws gather: `VECTORS` slots of five words, a word of each texture bound, the vec4s
 // of these and those of a program of GLSL before them. After it, for the adapter: where the text
 // is, and the text itself for `link_over`.
-pub const TEXTURES_AT: usize = 128 * 5;
+pub const TEXTURES_AT: usize = VECTORS * 5;
+/// An ARB program's parameters are 256, and the other stage has its own.
+pub const VECTORS: usize = 512;
 /// The textures a pipeline binds: all a stage may read by GL_MAX_TEXTURE_IMAGE_UNITS.
 pub const TEXTURES: usize = 16;
 pub const COUNT_AT: usize = TEXTURES_AT + TEXTURES;
@@ -1459,13 +1203,17 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
         head: String::new(),
         names: [None; TEXTURES],
         line: 2,
-        fp_fog: None,
     };
     let [vs, vs_len, fs, fs_len] = [0, 1, 2, 3].map(|k| w.state[assembly::SOURCES + k]);
     let (Some(v), Some(f)) = (clean(vs, vs_len), clean(fs, fs_len)) else {
         return -3;
     };
-    if w.build(&v, &f).is_none() {
+    // Each was read as it was given (`assembly::upload`).
+    let program = |text: &str, vertex| {
+        if text.is_empty() { Ok(None) } else { assembly_text::read(text, vertex).map(Some) }
+    };
+    let (Ok(vp), Ok(fp)) = (program(&v, true), program(&f, false)) else { return -4 };
+    if w.build(vp.as_ref(), fp.as_ref()).is_none() {
         return -(w.line as i32);
     }
     let Shader { slots, code, .. } = w;

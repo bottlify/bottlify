@@ -13,6 +13,7 @@ import {
     IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS,
 } from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { callProgram, le } from './call-program.mjs';
+import { DDRAW_SAMPLES, ddrawStillProgram } from './ddraw-still-program.mjs';
 import { GDI, PICTURE, onceProgram } from './once-programs.mjs';
 import { vulkanProgram } from './vulkan-program.mjs';
 
@@ -309,6 +310,9 @@ const once = (api, { small = false, letsGo = false, concurrency = 1,
         : { width: WIDTH, height: HEIGHT } }),
     samples: [{ x: 5, y: 5, rgb: letsGo ? GDI : PICTURE }], concurrency, executors });
 
+/** @param {Parameters<typeof ddrawStillProgram>[0]} how */
+const ddraw = how=>({ program: ()=>ddrawStillProgram(how), samples: [...DDRAW_SAMPLES] });
+
 /**
  * `ends`: the program is over with its last frame, which stays on the screen; `ownDevice`: it
  * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's, and
@@ -332,6 +336,12 @@ export const STILL = {
     ownDevice: true },
     // Its surface comes to the screen from a worker of the program's own.
     apart: { program: gdiWindow, samples: DRAWN.filter(({ rgb })=>rgb === LAST), concurrency: 2 },
+    // DirectDraw at each depth a mode has, in a window, and of a 64-bit program.
+    'ddraw-8': ddraw({ depth: 8 }),
+    'ddraw-16': ddraw({ depth: 16 }),
+    'ddraw-32': ddraw({ depth: 32 }),
+    'ddraw-window': ddraw({}),
+    'ddraw-64': ddraw({ depth: 16, bits: 64 }),
     'window-over': WINDOW_OVER,
     'window-over-apart': { ...WINDOW_OVER, concurrency: 2, executors: 2 },
     ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', BRIEFLY) }), samples: DRAWN,

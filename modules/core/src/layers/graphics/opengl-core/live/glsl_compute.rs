@@ -110,6 +110,7 @@ pub(super) unsafe fn computes(
     let fixed = s[PIPE + 7] & raster::FIXED != 0;
     let end = if fixed { KEY + 2 } else { choice_key(s, KEY + 2) };
     let pipe = find_pipeline(s, end)?;
+    if lost(s, pipe) { return Some(()); }
     reserve(s, 0)?;
     let slots = s[PIPELINES + pipe * 256 + 255] as *const u32;
     let lead = *slots.add(shader::LEAD_AT);

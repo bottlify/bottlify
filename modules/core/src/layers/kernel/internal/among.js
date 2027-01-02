@@ -158,8 +158,10 @@ export function createAmong(how){
             tellBeside();
             return kernel().waits_for(block, thread.seat.place, visitor.seat.place) === 1;
         },
-        /** The place of the one that does, or 0. */
-        stays: ()=>(words[AMONG.STAYING] === GONE ? 0 : words[AMONG.STAYING]),
+        /** Where the turn's words lie, as the turn was told. */
+        block: ()=>block,
+        /** Who is open is told anew, where that has a say in who stays on this executor. */
+        looks: tellBeside,
         /** The one that does, or null. */
         staying: ()=>named(words[AMONG.STAYING]),
         nobodyStays(){

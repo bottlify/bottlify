@@ -18,8 +18,10 @@
  * object.
  */
 
+import { commandWord, walkWords, wordBase } from '../d3d8/commands.js';
+import { SpanWords } from '../internal/span-words.js';
 import { createCommandReader, deviceLock, placeCommandRing } from './shadow.js';
-import { COMMAND_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
+import { COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
 const PAGE = 4096;
@@ -148,8 +150,34 @@ export function createDeviceRing(deps){
         guest: guest,
         shared: memory.sharedMemory, placedRun: memory.placedRun,
         unpinRun: memory.unpinRun, ringMemory: memory.ringMemory, marks: SHADOW.READER,
-        take: records=>device.commands(records,
-            D3D10_COMMANDS.commandObjects(records, objectAt, noteUnmap, runObjects)),
+        take: records=>{
+            let made = 0;
+            for (let rest = records; rest.byteLength > 0;)
+            {
+                const objects = D3D10_COMMANDS.commandObjects(rest, objectAt, noteUnmap,
+                    runObjects);
+                const end = D3D10_COMMANDS.walkedBytes();
+                if (end === rest.byteLength)
+                {
+                    return made + device.commands(rest, objects);
+                }
+                if (end > 0)
+                {
+                    // cold: a copy's, some tens in a frame of thousands of records.
+                    made += device.commands(rest.subarray(0, end), objects);
+                }
+                const copied = copy(rest, end);
+                if (copied === 0)
+                {
+                    refuse('a record of no call the ring carries');
+                    break;
+                }
+                made++;
+                // cold: the same.
+                rest = rest.subarray(end + copied);
+            }
+            return made;
+        },
         refuse,
     });
 
@@ -208,6 +236,39 @@ export function createDeviceRing(deps){
         {
             moveOnto(held, arg(1));
         }
+    };
+    const copySlot = D3D10_COMMANDS.commandSlot('CopySubresourceRegion');
+    const wholeSlot = D3D10_COMMANDS.commandSlot('CopyResource');
+    const near = new SpanWords();
+    /**
+     * A copy, which is the device's own call, between two runs of the rest: what it may not do is
+     * for the device to say, and the twin has it as any call made on the host.
+     *
+     * @param {import('../internal/guest-span.js').ByteSource} records
+     * @param {number} from  the record's first byte in them
+     * @returns {number} its bytes, 0 where it is none
+     */
+    const copy = (records, from)=>{
+        const all = walkWords(records, near);
+        const at = wordBase(records) + from / 4;
+        const slot = commandWord(all, at);
+        const given = (/** @type {number} */ index)=>commandWord(all, at + COMMAND.ARGS / 4 + index);
+        const bytes = commandWord(all, at + COMMAND.BYTES / 4);
+        if (slot === wholeSlot)
+        {
+            device.CopyResource(objectAt(given(0)), objectAt(given(1)));
+            return bytes;
+        }
+        if (slot !== copySlot)
+        {
+            return 0;
+        }
+        // cold: a copy's own, which a recording keeps till it is sent.
+        const box = given(7) === 0 ? null : { left: given(8), top: given(9), front: given(10),
+            right: given(11), bottom: given(12), back: given(13) };
+        device.CopySubresourceRegion(objectAt(given(0)), given(1), given(2), given(3), given(4),
+            objectAt(given(5)), given(6), box);
+        return bytes;
     };
     /** @type {RingCounters} */
     const counted = { syncs: 0, syncMs: 0, left: { held: 0, host: 0, waited: 0 },
