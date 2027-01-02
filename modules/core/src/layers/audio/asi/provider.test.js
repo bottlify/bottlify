@@ -12,6 +12,7 @@ import { decodeLayer3, decodeLayer3Frame } from './layer3.fixture.js';
 import { LAYER3_STATE_BYTES, createLayer3 } from './layer3.js';
 import { roomIn, soundRun } from '../output/sound.fixture.js';
 import { makeStream } from './layer3-frames.fixture.js';
+import { utf8 } from '../../../system/text.js';
 
 const RIB_HANDLE = 0x7100;
 const RIB_REGISTER = 0x7200;
@@ -165,7 +166,7 @@ function fixture(options = {}){
             {
                 end++;
             }
-            return new TextDecoder().decode(bytes.subarray(address, end));
+            return utf8.decode(bytes.subarray(address, end));
         },
         /** @param {number} at @param {number} count */
         entries: (at, count)=>Array.from({ length: count }, (_, index)=>{

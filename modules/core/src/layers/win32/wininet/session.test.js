@@ -13,6 +13,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createWininetFunctions } from './functions.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { liesIn } from '../../../system/buffer-now.js';
+import { utf8 } from '../../../system/text.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
@@ -351,7 +352,7 @@ test('HttpSendRequestEx, InternetWriteFile and HttpEndRequest send one body, at 
     assert.equal(fx.last(), ERROR_INVALID_PARAMETER);
     assert.equal(await fx.call('HttpEndRequestA', [request, 0, 0, 0]), 1);
     assert.equal(sent.length, 1);
-    assert.equal(new TextDecoder().decode(sent[0].body), 'mode=Test');
+    assert.equal(utf8.decode(sent[0].body), 'mode=Test');
     assert.equal(sent[0].headers['Content-Type'], 'text/plain');
 
     fx.setDword(buffers + 12, 0);
@@ -389,7 +390,7 @@ test('a declared upload writes directly into the body sent and never retains gue
         assert.equal(fx.call('InternetWriteFile', [request, fx.ansi(B, 'f'), 1, LENGTH]), 1);
         fx.ansi(B, 'overwritten');
         assert.equal(await fx.call('HttpEndRequestA', [request, 0, 0, 0]), 1);
-        assert.equal(new TextDecoder().decode(sent[0].body), 'abcdef');
+        assert.equal(utf8.decode(sent[0].body), 'abcdef');
         assert.equal(writes.length, 3);
         for (const span of writes)
         {
@@ -413,7 +414,7 @@ test('an upload sends exactly what was written even when the declared total is w
                 [request, fx.ansi(B, text), text.length, LENGTH]), 1);
         }
         assert.equal(await fx.call('HttpEndRequestW', [request, 0, 0, 0]), 1);
-        assert.equal(new TextDecoder().decode(sent[0].body), 'abcdef', String(total));
+        assert.equal(utf8.decode(sent[0].body), 'abcdef', String(total));
     }
 });
 
@@ -838,7 +839,7 @@ test('past 4 GiB a 64-bit process gets the pointers in its structures whole', as
     assert.equal(call('HttpSendRequestExA', [request, buffers, 0, 0, 0]), 1);
     ansi(0x240, 'gone');
     assert.equal(await call('HttpEndRequestA', [request, 0, 0, 0]), 1);
-    assert.equal(new TextDecoder().decode(sent[0].body), 'mode', 'INTERNET_BUFFERS at 8 bytes');
+    assert.equal(utf8.decode(sent[0].body), 'mode', 'INTERNET_BUFFERS at 8 bytes');
     assert.equal(sent[0].headers['Content-Type'], 'text/plain');
 });
 
@@ -861,7 +862,7 @@ test('an undeclared upload grows one store across small writes and sends fixed b
     assert.ok(stores.size <= 8);
     fx.ansi(B, 'zz');
     assert.equal(await fx.call('HttpEndRequestA', [request, 0, 0, 0]), 1);
-    assert.equal(new TextDecoder().decode(sent[0].body), 'xy'.repeat(80));
+    assert.equal(utf8.decode(sent[0].body), 'xy'.repeat(80));
     assert.ok(!sent[0].body.buffer.resizable);
 });
 
@@ -909,7 +910,7 @@ for (const transfer of [true, false])
         }
         fx.ansi(B, 'overwritten');
         assert.equal(await fx.call('HttpEndRequestA', [request, 0, 0, 0]), 1);
-        assert.equal(new TextDecoder().decode(sent[0].body), 'abcdefghi');
+        assert.equal(utf8.decode(sent[0].body), 'abcdefghi');
         assert.ok(!sent[0].body.buffer.resizable);
     });
 }
@@ -985,7 +986,7 @@ test('one-shot sends borrow their run placement even if the caller reuses the fr
     fx.ansi(B, 'xyz');
     assert.equal(run.count(), 1);
     assert.ok(liesIn(sent[0].body, run.memory));
-    assert.equal(new TextDecoder().decode(sent[0].body), 'abc');
+    assert.equal(utf8.decode(sent[0].body), 'abc');
     assert.equal(await pending, 1);
     assert.equal(run.count(), 0);
     run.close();
