@@ -432,7 +432,7 @@ pub fn name(s: &State, id: u32) -> u32 {
         word(s, NAMES + id as usize)
     }
 }
-fn target(t: u32) -> Option<usize> {
+pub(super) fn target(t: u32) -> Option<usize> {
     match t {
         0xde0 => Some(2),
         0x806f => Some(3),

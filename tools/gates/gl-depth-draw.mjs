@@ -15,6 +15,7 @@ import { createOpengl } from '/src/layers/graphics/opengl/exports.js';
 import { directRoot } from '/src/layers/graphics/opengl-core/live/direct.mjs';
 import { glRun } from '/src/layers/graphics/opengl/run.fixture.js';
 import { createBackend } from '/src/layers/graphics/webgpu/backend.js';
+import { latePipelines } from '/src/layers/graphics/webgpu/late-pipelines.js';
 import { deviceRooms } from '/src/layers/graphics/device-rooms.fixture.js';
 import { portOver } from '/src/layers/memory/pointers.fixture.js';
 import { createMemory } from '@bottlify/cellar';
@@ -32,11 +33,18 @@ const ANSWER = 0x8000;
 const floatWord = value=>new Int32Array(new Float32Array([value]).buffer)[0];
 
 const PROGRAM_BYTES = 0x40000;
+/** Each device's pipelines as the graphics worker has them: those not made yet are drawn with once
+ * they come. @type {WeakMap<object, ReturnType<typeof latePipelines>>} */
+const LATE = new WeakMap();
+
+/** How many of a device's came late. @param {any} device */
+export const lateOf = device=>LATE.get(device)?.figures().late ?? 0;
 
 /** @param {any} device @param {number} size  the window's side
  * @param {boolean} [whole]  by two contexts, as a program is answered */
 export async function openGl(device, size, whole = false){
     await bringPlayer();
+    LATE.has(device) || LATE.set(device, latePipelines(device));
     const { scratches, holds } = deviceRooms();
     const own = await createMemory({ memory: { hot: 64 << 20 } });
     // The program's addresses are the memory's own, as in a space.
