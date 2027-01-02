@@ -2200,6 +2200,48 @@ for (const pointerSize of /** @type {const} */ ([4, 8]))
     });
 }
 
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test('a mapped image\'s pages keep their protection when its headers are written over,'
+        + ` in a ${8 * pointerSize}-bit process`, ()=>{
+        // PECompact unpacks, then puts back headers whose code section is not
+        // writable; 3DMark06's setup reads a file into that section.
+        const host = { ...fakeHost({ base: 0x10000, size: 0x40000 }, undefined, pointerSize),
+            pointerSize };
+        const allocator = createHeapAllocator(host.arena);
+        const fns = createHeapFunctions({ ...host, allocator });
+        const buffer = allocator.allocate(0x100);
+        const view = new DataView(host.bytes.buffer);
+        const { Protect, SIZE } = memoryBasicInformation(pointerSize);
+        /** @param {number} address */
+        const protection = address=>{
+            assert.equal(fns.VirtualQuery.handler([address, buffer, SIZE]), SIZE);
+            return view.getUint32(buffer + Protect, true);
+        };
+        const mapped = /** @type {any} */ (fns)[IMAGE_MAPPED];
+        const base = allocator.allocate(0x3000, { alignment: 0x10000, owner: 'image' });
+        host.writeMemory(base, imageHeaders(0x3000, [[0x1000, 0x2000, 0xe0000020]]));
+        mapped(base);
+        assert.equal(fns.VirtualProtect.handler([base + 0x2000, 1, 0x02, buffer + 0x40]), 1);
+
+        const packed = imageHeaders(0x3000, [[0x1000, 0x2000, 0x60000020]]);
+        // Its TimeDateStamp too, by which an unannounced image is told from another.
+        packed[new DataView(packed.buffer).getUint32(0x3c, true) + 8] ^= 1;
+        for (const [what, headers] of /** @type {[string, Uint8Array][]} */ ([
+            ['other headers', packed], ['none', new Uint8Array(0x400)]]))
+        {
+            host.writeMemory(base, headers);
+            assert.equal(protection(base + 0x1000), 0x80, `its section's as mapped: ${what}`);
+            assert.equal(protection(base + 0x2000), 0x02, `VirtualProtect's: ${what}`);
+        }
+
+        host.writeMemory(base, packed);
+        mapped(base);
+        assert.equal(protection(base + 0x1000), 0x20, 'a new mapping has its own');
+        assert.equal(protection(base + 0x2000), 0x20, 'and nothing of the earlier one');
+    });
+}
+
 test('a 64-bit VirtualQuery past 4 GiB answers whole addresses, its walk reaching the image there',
     ()=>{
         // A packer walks the space with `address += RegionSize` up to an image at

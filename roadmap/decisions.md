@@ -2475,7 +2475,8 @@ thread's stack is an allocation of its own, `PAGE_READWRITE`, wherever it lies. 
 loaded image, and a view of a `SEC_IMAGE` section, answers as Windows maps one: `MEM_IMAGE` from its base, allocated
 `PAGE_EXECUTE_WRITECOPY`, its headers `PAGE_READONLY`, each section by its characteristics (a
 writable one copy-on-write unless shared), a page no section covers `PAGE_NOACCESS`, read from the
-image's own headers; `VirtualProtect` of its pages is kept and handed back, a section view's
+image's own headers as it is mapped (what a packer writes over them later changes no page);
+`VirtualProtect` of its pages is kept and handed back, a section view's
 writable protection kept as its copy-on-write form. A view's copy-on-write page reads
 `PAGE_READWRITE` (`PAGE_EXECUTE_READWRITE`) once it is written, as on Windows: the view is
 watched from its first such page by the engine's page marks, which every store tests anyway, and
