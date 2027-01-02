@@ -152,11 +152,22 @@ test('a negative height is the character height and a positive one the cell', ()
         height: 12, ascent: 9, descent: 3, internalLeading: 2, externalLeading: 0,
         aveCharWidth: 5, maxCharWidth: 5,
     });
-    // A cell of 16 at 1.15 cell per em is a 13-pixel em: 12 up, 4 down.
+    // A cell of 16 at 1.15 cell per em is nearest a 14-pixel em: 12.5 up, the rest down.
     const cell = engine.metrics(font({ height: 16 }));
     assert.equal(cell?.height, 16);
-    assert.equal(cell?.ascent, 12);
-    assert.equal(cell?.internalLeading, 3);
+    assert.equal(cell?.ascent, 13);
+    assert.equal(cell?.internalLeading, 2);
+});
+
+test('a font asked for by its cell has that cell, at every height', ()=>{
+    const engine = createFontEngine({ ...glyphRooms(), canvas: fakeCanvas().canvas });
+    for (let height = 1; height <= 255; height++)
+    {
+        const got = engine.metrics(font({ height }));
+        assert.equal(got?.height, height);
+        assert.equal((got?.ascent ?? 0) + (got?.descent ?? 0), height);
+        assert.ok((got?.descent ?? -1) >= 0 && (got?.internalLeading ?? -1) >= 0, `${height}`);
+    }
 });
 
 test('a glyph is the canvas coverage, placed against the pen and the cell top', ()=>{

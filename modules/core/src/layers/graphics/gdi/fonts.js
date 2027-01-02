@@ -333,22 +333,23 @@ export function createFontEngine(options){
         }
         const requested = font.height | 0;
         let em = requested < 0 ? -requested : DEFAULT_EM_HEIGHT;
+        /** The ascent of a font asked for by its cell, in pixels not rounded yet. */
+        let share = 0;
         if (requested > 0)
         {
-            // A positive height is the cell, and GDI picks the largest face
-            // whose cell fits it: the cell grows in proportion to the em, so
-            // one probe says how much em a pixel of cell buys.
+            // A positive height is the cell: the em is the nearest one whose cell, which grows
+            // in proportion, is that high, and the font's cell is then exactly what was asked.
             ctx.font = cssFont(font, PROBE_EM);
             const probe = ctx.measureText('M');
-            const cellPerEm = (probe.fontBoundingBoxAscent + probe.fontBoundingBoxDescent)
-                / PROBE_EM;
-            em = Math.max(1, Math.floor(requested / cellPerEm));
+            const cell = probe.fontBoundingBoxAscent + probe.fontBoundingBoxDescent;
+            em = Math.max(1, Math.round(requested * PROBE_EM / cell));
+            share = requested * probe.fontBoundingBoxAscent / cell;
         }
         const css = cssFont(font, em);
         ctx.font = css;
         const box = ctx.measureText('M');
-        const ascent = Math.ceil(box.fontBoundingBoxAscent);
-        const descent = Math.ceil(box.fontBoundingBoxDescent);
+        const ascent = requested > 0 ? Math.round(share) : Math.ceil(box.fontBoundingBoxAscent);
+        const descent = requested > 0 ? requested - ascent : Math.ceil(box.fontBoundingBoxDescent);
         let maxCharWidth = 0;
         for (let code = 0x20; code < 0x7f; code++)
         {
