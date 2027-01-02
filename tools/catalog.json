@@ -2923,6 +2923,20 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-reference-tests.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Which tests run what moved to Rust in the JavaScript no package has, and does each new one say why?",
+   "command": "node tools/checks/check-reference-tests.mjs [--list]",
+   "tests": [
+    "tools/checks/check-reference-tests.test.js"
+   ],
+   "parts": [
+    "tools/checks/reference-tests-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-routine-leaves.mjs",
    "category": "checks",
    "kind": "check",
