@@ -871,9 +871,9 @@ held {watch,from,length}: 17618 (0.40 MB shallow), by what keeps them:
 
 From `node tools/read/heap-held.mjs <engine-255s> --top 5 --tree 3.5 --diff <engine-190s> --held '^\{watch,from,length\}$' on two snapshots of the Doom 3 demo's engine worker in its level (bundle 3f84befac918afe335547b36, game.mjs --route --worker --graphics-worker --coi --memory 512 --heap-snapshot 190,255, dev 6c57f934d, Chrome headless on an 8 GB Mac, 2026-12-18)`. "by kind" is shallow bytes by class or a plain object's first keys (V8's own code by its kind, `code:BytecodeArray`); "native" is array buffers and wasm memory, not the JS heap, so the JS heap is the total less it. "top-level owners" adds up, by kind, what the roots alone hold and all it keeps; "owners" is the dominator tree from the roots down to owners retaining the threshold, each by the edge that first holds it (a context's variable, an object's property): here the GL model's textures, the GL ranges' write watches (`watched`), cork's entry hash. "grown" is by kind against the earlier snapshot: what keeps growing in play. Each "held" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first). `--path '^Memory$'` prints instead the shortest way from the roots to each object of that name, a run's memory by this one: a memory of a run that is over is held by the last step that is not V8's.
 
-### In a saved CPU profile, how much of its time did the thread work, wait in a spin, sleep in a wait, and stand idle?
+### In a saved CPU profile, how much of its time did the thread work, wait in a spin, sleep in a wait, and stand idle, and what was the work made of?
 
-[`read/thread-time.mjs`](read/thread-time.mjs): `node tools/read/thread-time.mjs <file.cpuprofile>...`
+[`read/thread-time.mjs`](read/thread-time.mjs): `node tools/read/thread-time.mjs [--work [--most N]] <file.cpuprofile>...`
 
 ```
 game-2026-12-25T06-32-32-610Z-cpu-0.cpuprofile: WORK 92.1 %, garbage collector 0.8 %, waiting in a spin 0.0 %, asleep in a wait 0.3 % (the event loop 0.2 %), idle 6.8 %
@@ -881,7 +881,7 @@ game-2026-12-25T06-32-32-610Z-cpu-1.cpuprofile: WORK 4.7 %, garbage collector 0.
 game-2026-12-25T06-32-32-610Z-cpu-2.cpuprofile: WORK 56.2 %, garbage collector 0.7 %, waiting in a spin 0.0 %, asleep in a wait 0.0 %, idle 43.1 %; no wait of ours is in it: it made none, or the page is built and its spins and sleeps are under WORK
 ```
 
-From `game.mjs doom3 --worker --graphics-worker --fake-gpu --memory 512 --cpu-config '{"cores":1}' --cpu-profile 20 on dev c119cf6bc: the engine's thread, the graphics worker, a translator, 2026-12-25`. WORK is all that is not a wait: the program's own idle loop is in it. A spin shows as busy in every system monitor and here does not. The functions are those that asked for the wait. A built page has other names for our functions, so its waits lie in WORK, and the line says so; the graphics here are the stand-in's.
+From `game.mjs doom3 --worker --graphics-worker --fake-gpu --memory 512 --cpu-config '{"cores":1}' --cpu-profile 20 on dev c119cf6bc: the engine's thread, the graphics worker, a translator, 2026-12-25`. WORK is all that is not a wait: the program's own idle loop is in it. A spin shows as busy in every system monitor and here does not. The functions are those that asked for the wait. A built page has other names for our functions, so its waits lie in WORK, and the line says so; the graphics here are the stand-in's. With `--work` the work is our JavaScript, wasm, the browser's calls by what they are of, and what is not told apart; our functions follow until they are 95 % of our JavaScript (the sample in `bench/hot-js.mjs`).
 
 ### Which JS functions made a run's garbage, worker by worker, in bytes a second and a frame, a built-in's bytes given to the function that called it?
 
@@ -1876,6 +1876,33 @@ Rust, 2000 DXT1 of 256, 1 a level: 87.4 MB unlocked, worker 721 ms of 1086; 1800
 
 From `node tools/bench/d3d9-level-load.mjs --textures 2000 --size 256, without and with --rust, on a752726 with the lends' lookup by address as of this change, node 24.24.0 on a 4-core Linux VM shared with a test run, 2026-12-31`. The worker's time is what the program's thread waits out while a level loads. It is to grow with the bytes: before the textures were found by address the second line took 101978 ms, as each of 18000 ranges looked at every level of every texture. The renderer in JavaScript sends BC blocks through a staging buffer, so its texture writes read 0. The fake GPU takes no time of its own, and a driver's is not in it.
 
+### How much of each hot thread's time is still our JavaScript, and which functions is it?
+
+[`bench/hot-js.mjs`](bench/hot-js.mjs): `node tools/bench/hot-js.mjs [scene...] [--seconds 8] [--most 25] [--save DIR]`
+
+```
+% of a thread's time          ours   wasm  cross    api     gc  sleep   spin  other
+d3d11        engine       60.3   28.7    0.2    0.0    0.6    4.4    0.0    5.8
+d3d11        graphics     26.5   11.8    1.0    0.0    0.2   58.2    0.0    2.2
+d3d11        translator    0.0    0.0    0.0    0.0    0.4   99.0    0.0    0.7
+gl           engine       45.5   35.8    0.3    0.0    0.4   11.3    0.0    6.7
+gl           graphics     15.0   65.4    1.3    0.0    0.4   15.2    0.0    2.6
+gl           translator    0.0    0.0    0.0    0.0    0.4   99.0    0.0    0.6
+sound-heard  engine        1.9    0.0    0.0    0.0    1.0   94.7    0.0    2.3
+
+d3d11, engine: OUR JAVASCRIPT 60.3 %, wasm 28.7 %, the way between them 0.2 %, calls of the browser's 0.0 %, garbage collector 0.6 %, asleep or idle 4.4 %, a spin 0.0 %, the browser's own code 1.1 %, a stand-in's 4.4 %, not told apart 0.3 %
+  not told apart: enqueueMicrotask 0.1 %, toggleImmediateRef 0.1 %, getLibuvNow 0.1 %
+    8.3 % wake cellar/src/bell.js:1560
+    5.1 % commandObjects modules/core/src/layers/graphics/d3d8/commands.js:402
+    2.5 % call modules/core/src/layers/graphics/remote/replay.js:3322
+    2.1 % take modules/core/src/layers/graphics/seam/d3d10-ring.js:159
+    1.9 % putBytes modules/core/src/system/byte-source.js:136
+    1.8 % list modules/core/src/layers/graphics/remote/wire.js:699
+    ...
+```
+
+From `node tools/bench/hot-js.mjs d3d11 gl sound-heard on cloud/cork-quality a975ed63ae, one run, node 24.24.0 on a 4-core Linux VM, nothing else running, 2027-01-02`. A row a thread, shares of all its time; `ours` has the language's own functions our code called (a typed array's `set`), `cross` is V8's way between wasm and JavaScript, `other` the browser's own code, stand-ins and native functions of no list. Then each thread's functions, the costliest first, until they are 95 % of its JavaScript. The engine's thread runs the program too here, in `wasm`. The GPU, the disk and the sound card are stand-ins: `api` is not what a browser's calls cost, and the audio thread is not measured; for those and for a game, `game.mjs --cpu-profile` in Chrome and `read/thread-time.mjs --work`. A short call V8 compiles in place (Atomics) is in the function that made it.
+
 ### What does a frame of thousands of Direct3D 11 draws cost the graphics worker by a game's whole way?
 
 [`bench/d3d11-frame.mjs`](bench/d3d11-frame.mjs): `node tools/bench/d3d11-frame.mjs [--draws 2000] [--runs 3] [--seconds 6] [--settle 12] [--bits 32|64] [--sites 0]`
@@ -2271,6 +2298,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`gates/d3dx-copy-gate.mjs`](gates/d3dx-copy-gate.mjs) - Does D3DXLoadSurfaceFromSurface between render targets leave the same texels copied by the device as by the program's memory, whatever the formats, rectangles, levels and overlap? (`npm run cdp:copies`)
 - [`gates/kept-textures-gate.mjs`](gates/kept-textures-gate.mjs) - Does every draw show the textures bound at it, by its pixels, where one binding, texel or shader changed since the draw before (Direct3D 8 and 9, OpenGL by ARB programs and by GLSL)? (`npm run cdp:kept`)
 - [`gates/spirv-gate.mjs`](gates/spirv-gate.mjs) - Does OpenGL's SPIR-V path compute what its GLSL source does? (`npm run cdp:spirv`)
+- [`gates/scenes-run.mjs`](gates/scenes-run.mjs) - After a merge, does every endless program of ours still run? (`node tools/gates/scenes-run.mjs [scene...] [--seconds 4] [--jobs 4]`)
 
 ### `checks/`
 
