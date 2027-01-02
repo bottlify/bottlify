@@ -115,6 +115,8 @@ const INSTRUCTION_AT = ENDS_AT + 4 * END_WORDS * KEPT_ENDS;
 /** Where the calls read wait (`call_pairs.rs`): how many, how often they were read, and the row. */
 const CALLS_AT = INSTRUCTION_AT + INSTRUCTION_BYTES + 15 & ~15;
 const CALLS_BYTES = 8 + 64 * 8;
+/** Where the clock is put for it, a double. */
+const CLOCK_AT = CALLS_AT + CALLS_BYTES + 7 & ~7;
 /**
  * How the last slices ended, those run whole in wasm and the host's own in one row.
  * @param {ArrayBufferLike} buffer @param {number} at @param {Int32Array} slices
@@ -172,7 +174,7 @@ const createSliceEnds = (buffer, at, slices)=>{
 };
 /** Where the starts that wait to be hot again lie, and their bytes (`Waiting` of `hot_starts.rs`:
  * eleven a place, 4,096 places). */
-const HOT_STARTS_AT = CALLS_AT + CALLS_BYTES + 15 & ~15;
+const HOT_STARTS_AT = CLOCK_AT + 8 + 15 & ~15;
 const HOT_STARTS_BYTES = 11 * 4096;
 /** Where in the area an instance keeps what is its own. */
 export const TIER_OWN_AT = HOT_STARTS_AT + HOT_STARTS_BYTES;
@@ -379,7 +381,9 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
                 rdtsc,
                 cpuid: answerCpuid,
                 random: ()=>crypto.getRandomValues(RANDOM)[0],
-                clock: ()=>performance.now(),
+                clock: ()=>{
+                    clock[0] = performance.now();
+                },
                 portIn: (/** @type {number} */ port, /** @type {number} */ size)=>
                     ports?.read(port, size) ?? -1,
                 portOut: (/** @type {number} */ port, /** @type {number} */ size,
@@ -436,6 +440,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
         layout.regs + stateBlockSize(layout)));
     const slices = new Int32Array(buffer, area + SLICES_AT, Slices.WORDS).fill(0);
     const sliceEnds = createSliceEnds(buffer, area + ENDS_AT, slices);
+    const clock = new Float64Array(buffer, area + CLOCK_AT, 1);
     const view = new DataView(buffer);
     /** What the last fault was for: one, told again by the next. */
     const access = { write: false, address: 0.5 };
@@ -509,7 +514,7 @@ export function createWasmInterpreter({ memory, layout, area, hotThreshold,
                 layout.stackLo ?? 0, layout.stackHi ?? 0, runsFrom);
             slices[Slices.HOSTS] |= Hosts.CLOSED;
             configureCalls?.(Math.max(layout.callProfile ?? 0, 0), area + CALLS_AT);
-            configureSlices?.(area + SLICES_AT, area + ENDS_AT, layout.regs,
+            configureSlices?.(area + SLICES_AT, area + ENDS_AT, area + CLOCK_AT, layout.regs,
                 stateBlockSize(layout));
             return { enter: turn, at: area + TURN_AT, rounds,
                 words: new Int32Array(buffer, words, Rounds.WORDS), slices,

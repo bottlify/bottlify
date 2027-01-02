@@ -5366,9 +5366,9 @@ export function createCorkHost(config){
     /** @type {Slice[]} */
     const slicesUnderWay = [];
     /** The rounds of every slice: the stretches interpreted by those made in wasm, and the host's
-     * own, by why it was asked; how often wasm was called for them, and for how many slices whole,
-     * from the begin to the end. */
-    const roundsMade = { slices: 0, whole: 0, calls: 0, stretches: 0, host: 0 };
+     * own, by why it was asked; how often wasm was called for them, for how many slices whole,
+     * from the begin to the end, and how many the host began itself. */
+    const roundsMade = { slices: 0, whole: 0, begun: 0, calls: 0, stretches: 0, host: 0 };
     /** @type {Record<string, number>} */
     const roundsAsked = {};
     /** @param {string} why */
@@ -5897,6 +5897,7 @@ export function createCorkHost(config){
     /** A slice from its begin: what ran of it.
      * @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
+        roundsMade.begun++;
         const crossings = trapCrossings;
         const paced = runtime.slicePaced?.() === true;
         beginPace(paced);
@@ -7657,6 +7658,31 @@ export function createCorkHost(config){
         /** The state block, for the block-based context capture and the tests. */
         block: ()=>block,
         blockLayout: ()=>inBlock,
+        /**
+         * This host's state block and another executor's changed for one another, but for the
+         * count of what each retired: counted with the thread's, a frame presented inside another
+         * executor's call read its word and jumped by the difference.
+         * @param {number} at  where the other lies
+         */
+        swapBlock(at){
+            const words = block.length >> 2;
+            const kept = inBlock.counter - inBlock.regs >= 0
+                ? (inBlock.counter - inBlock.regs) >> 2 : words;
+            const swap = wasmTier?.module()?.swapBlocks;
+            if (swap !== undefined)
+            {
+                swap(block.byteOffset, at, words, kept);
+                return;
+            }
+            const ours = new Int32Array(block.buffer, block.byteOffset, words);
+            const theirs = new Int32Array(reaching(memory, at + block.length), at, words);
+            for (let i = 0; i < words; i++)
+            {
+                const word = ours[i];
+                ours[i] = i === kept ? word : theirs[i];
+                theirs[i] = i === kept ? theirs[i] : word;
+            }
+        },
         instructionAt,
         /** The host-built fault record, or null. */
         fault: ()=>lastFault,

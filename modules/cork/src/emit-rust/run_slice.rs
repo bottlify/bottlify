@@ -9,7 +9,7 @@ use crate::run_machine::*;
 use crate::run_step::{self, ENTERED_AT};
 use crate::run_turn;
 use crate::section;
-use core::ptr::{null_mut, read_volatile};
+use core::ptr::{null, null_mut, read_volatile};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Why the rounds stopped (`Round` of `interp-wasm.js`). The budget is spent.
@@ -103,13 +103,15 @@ struct Places {
     runs_from: u32,
     slices: *mut Slices,
     ends: *mut End,
+    clock: *const f64,
     block: usize,
     block_bytes: u32,
 }
 
 static mut PLACES: Places = Places { words: null_mut(), record: null_mut(), stale: null_mut(),
     stale_high: null_mut(), interrupt: null_mut(), stack_low: null_mut(), stack_high: null_mut(),
-    runs_from: 0, slices: null_mut(), ends: null_mut(), block: 0, block_bytes: 0 };
+    runs_from: 0, slices: null_mut(), ends: null_mut(), clock: null(), block: 0,
+    block_bytes: 0 };
 
 /// Where they lie; 0 for what there is none of.
 #[no_mangle]
@@ -117,8 +119,8 @@ pub unsafe extern "C" fn configureRounds(words: usize, record: usize, stale: usi
     stale_high: usize, interrupt: usize, stack_low: usize, stack_high: usize, runs_from: u32) {
     PLACES = Places { words: words as _, record: record as _, stale: stale as _,
         stale_high: stale_high as _, interrupt: interrupt as _, stack_low: stack_low as _,
-        stack_high: stack_high as _, runs_from, slices: null_mut(), ends: null_mut(), block: 0,
-        block_bytes: 0 };
+        stack_high: stack_high as _, runs_from, slices: null_mut(), ends: null_mut(),
+        clock: null(), block: 0, block_bytes: 0 };
 }
 
 /// Whether the guest's stack pointer lies on the stack its thread is known to have.
@@ -451,8 +453,15 @@ pub unsafe extern "C" fn run_slice(_head: u32, _thread: u32, asked: i32, out: *m
 
 #[link(wasm_import_module = "env")]
 extern "C" {
-    /// The machine's clock, in milliseconds.
-    fn clock() -> f64;
+    /// Puts the machine's clock, in milliseconds, in the cell told of: an answer was a number on
+    /// the host's heap, twice a slice.
+    #[link_name = "clock"]
+    fn put_clock();
+}
+
+unsafe fn clock() -> f64 {
+    put_clock();
+    read_volatile((*core::ptr::addr_of!(PLACES)).clock)
 }
 
 /// How the last of the slices asked for went: the host is to run it, nothing was done; it ran; it
@@ -504,8 +513,9 @@ unsafe fn shared<'a>(at: u32) -> &'a AtomicU32 {
 }
 
 /// A slice of `asked` instructions from its begin to its end, where nothing is the host's to do
-/// before: the thread in the section of the frames meanwhile. `since`: when it begins, 0 untimed.
-unsafe fn whole_slice(asked: i32, since: f64) -> i32 {
+/// before: the thread in the section of the frames meanwhile. `since`: when it begins, 0 untimed;
+/// `now`: the clock as it ends, where it was read before.
+unsafe fn whole_slice(asked: i32, since: f64, now: &mut f64) -> i32 {
     let m = machine();
     let slices = (*core::ptr::addr_of!(PLACES)).slices;
     if host_first(&*slices) || (*slices).ends.wrapping_sub((*slices).taken) >= ENDS
@@ -532,11 +542,14 @@ unsafe fn whole_slice(asked: i32, since: f64) -> i32 {
     let places = &*core::ptr::addr_of!(PLACES);
     let slices = &mut *read_volatile(&places.slices);
     let words = &*read_volatile(&places.words);
+    if *now > 0.0 {
+        *now = clock();
+    }
     *end = End {
         entry: if out[4] == ENDED { entry_here(m, words) } else { u32::MAX },
         ran: out[0],
         interpreted: words.interpreted.wrapping_add((*tier).wrapping_sub(tier_before)),
-        took: if since > 0.0 { (clock() - since) as f32 } else { 0.0 },
+        took: if since > 0.0 { (*now - since) as f32 } else { 0.0 },
         began: (*end).began,
         at: [out[2], out[3]],
         traps: 0,
@@ -570,7 +583,7 @@ pub unsafe extern "C" fn whole_slices(asked: i32, until: f64) -> i32 {
     let times = (*slices).timed != 0 || until > 0.0;
     let mut now = if times { clock() } else { 0.0 };
     loop {
-        let how = whole_slice(asked, if (*slices).timed != 0 { now } else { 0.0 });
+        let how = whole_slice(asked, if (*slices).timed != 0 { now } else { 0.0 }, &mut now);
         let words = &*read_volatile(&(*core::ptr::addr_of!(PLACES)).words);
         if how != WHOLE {
             return if how == NOT_BEGUN && (*slices).made > 0 { WHOLE } else { how };
@@ -580,7 +593,6 @@ pub unsafe extern "C" fn whole_slices(asked: i32, until: f64) -> i32 {
             || words.noted != 0 && words.due <= 0 {
             return WHOLE;
         }
-        now = clock();
         crate::call_pairs::read_by(now);
         if now >= until {
             return WHOLE;
@@ -606,13 +618,24 @@ pub unsafe extern "C" fn switch_to(from: *mut u8, to: *const u8) {
     }
 }
 
-/// Where what both tell each other of slices lies, the slices' ends, and the state block.
+/// Two state blocks changed for one another, `words` of them, but for the word at `counted`: what an
+/// executor retired is its own, whoever's thread it has.
 #[no_mangle]
-pub unsafe extern "C" fn configureSlices(slices: usize, ends: usize, block: usize,
+pub unsafe extern "C" fn swapBlocks(ours: *mut u32, theirs: *mut u32, words: u32, counted: u32) {
+    for k in (0..words).filter(|k| *k != counted) {
+        core::ptr::swap(ours.add(k as usize), theirs.add(k as usize));
+    }
+}
+
+/// Where what both tell each other of slices lies, the slices' ends, the clock's cell and
+/// the state block.
+#[no_mangle]
+pub unsafe extern "C" fn configureSlices(slices: usize, ends: usize, clock: usize, block: usize,
     block_bytes: u32) {
     let places = &mut *core::ptr::addr_of_mut!(PLACES);
     places.slices = slices as _;
     places.ends = ends as _;
+    places.clock = clock as _;
     places.block = block;
     places.block_bytes = block_bytes;
 }
