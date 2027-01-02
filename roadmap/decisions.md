@@ -3983,3 +3983,9 @@ fall back on: it is the gates' reference. 16,384 objects of a process and 16 loc
 the most, and a program past them is refused as for want of memory, said as a loss: no program has met
 either. Where the two part, in the JavaScript's mistakes, is in `directdraw-rust.md`.
 *2027-01-02.*
+
+**A392. D3DX's spherical harmonics turned or multiplied in place are as out of place.** Windows'
+D3DXSHRotate (orders 2 and 3), D3DXSHRotateZ and D3DXSHMultiply read coefficients they have already
+written when the output is an input (the values Wine's d3dx9 math test holds), and the SDK says nothing
+of it. Here the inputs are read first, so the answer is the rotation or the product: a program that
+turns its light in place gets the light turned. *2027-01-02.*

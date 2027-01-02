@@ -193,17 +193,29 @@ export function parseConstantTable(view, base){
 }
 
 /**
- * The register values a constant takes from a run of numbers given in its own
- * order -- a scalar or a vector an element a register, a matrix a register a
- * row, or a column when the shader packs it by column -- as many registers as
- * the numbers fill, up to the constant's own.
+ * The registers a constant takes from numbers in its own order: a scalar or a vector one
+ * an element, a matrix one a row, or a column where its class says so, as many as the
+ * numbers fill up to the constant's own; a boolean register holds one number.
  *
- * @param {Constant} constant
- * @param {number[]} values
+ * @param {Constant} constant @param {number[]} values
  * @returns {{ registers: number[], count: number }}  Four numbers a register.
  */
 export function registerValues(constant, values){
     const { cls, rows, columns } = constant;
+    if (constant.set === SET.BOOL)
+    {
+        const size = Math.max(1, rows) * Math.max(1, columns);
+        const count = Math.min(constant.count, values.length);
+        const registers = new Array(count * 4).fill(0);
+        for (let i = 0; i < count; i++)
+        {
+            const e = i - i % size;
+            const from = cls === CLASS.MATRIX_COLUMNS
+                ? e + (i - e) % rows * columns + Math.floor((i - e) / rows) : i;
+            registers[i * 4] = values[from] ?? 0;
+        }
+        return { registers, count };
+    }
     const perElement = cls === CLASS.SCALAR ? 1 : cls === CLASS.VECTOR ? columns : rows * columns;
     const registersPerElement = cls === CLASS.MATRIX_COLUMNS ? columns
         : cls === CLASS.MATRIX_ROWS ? rows : 1;

@@ -89,13 +89,13 @@ function dot(a, n){
 
 /**
  * @typedef {Object} Preshader
- * @property {Constant[]} inputs   The parameters it reads, by name, and where they go.
+ * @property {Input[]} inputs   The parameters it reads, by name, and where they go.
  * @property {{ offset: number } | null} copies   For a program of one instruction that
  *     moves one input component to the first output -- most states an effect
  *     computes, a parameter given as it is -- the component it moves; null otherwise.
- * @property {(values: (constant: Constant) => number[] | null) => number[]} run
+ * @property {(values: (constant: Input) => number[] | null) => number[]} run
  *     The output registers' components, given each input's numbers.
- * @property {(values: (constant: Constant) => number[] | null) =>
+ * @property {(values: (constant: Input) => number[] | null) =>
  *     { float: number[], int: number[], bool: number[] }} outputs
  *     The float, int and bool output tables, a component the program did not
  *     write a hole: a shader's preshader writes each into the shader's
@@ -109,6 +109,39 @@ function dot(a, n){
  *     inputs: Operand[], output: Operand }} Instruction  an instruction as read: its
  *     opcode (bits 20 to 30 of its first word) and how many inputs it takes
  */
+
+/**
+ * A step from a structure to a member of it: which element, where it is an array.
+ *
+ * @typedef {{ element: number, member: string }} Step
+ * @typedef {Constant & { path?: Step[] }} Input
+ *     A constant under its parameter's name, and the way to the member it is of that one.
+ */
+
+/**
+ * What a constant's numbers are read from: itself, or each member of each element of a
+ * structure, as far as the registers it was given reach.
+ *
+ * @param {Input} constant
+ * @returns {Input[]}
+ */
+function leavesOf(constant){
+    const { members, path = [] } = constant;
+    if (members.length === 0)
+    {
+        return [constant];
+    }
+    const end = constant.index + constant.count;
+    const span = members.reduce((sum, member)=>sum + member.count, 0);
+    // The members' registers are counted from the first element's first.
+    const start = constant.index - members[0].index;
+    return Array.from({ length: constant.elements }, (_, element)=>members.flatMap(member=>{
+        const index = member.index + start + element * span;
+        return index >= end ? [] : leavesOf({ ...member, index,
+            count: Math.min(member.count, end - index), name: constant.name,
+            path: [...path, { element, member: member.name }] });
+    })).flat();
+}
 
 class PreshaderError extends Error {}
 
@@ -151,8 +184,8 @@ export function readPreshader(words){
     }
 
     const table = comment(CTAB);
-    const inputs = table ? parseConstantTable(new DataView(table.buffer, table.byteOffset,
-        table.byteLength), 0).constants : [];
+    const inputs = (table ? parseConstantTable(new DataView(table.buffer, table.byteOffset,
+        table.byteLength), 0).constants : []).flatMap(leavesOf);
 
     const code = comment(FXLC);
     /** @type {(Instruction & { op: { all?: boolean, run: (a: number[], n: number) => number } })[]} */
@@ -214,7 +247,7 @@ export function readPreshader(words){
     /**
      * The register tables after the program, given each input's numbers.
      *
-     * @param {(constant: Constant) => number[] | null} values
+     * @param {(constant: Input) => number[] | null} values
      * @returns {number[][]}
      */
     const evaluate = values=>{
@@ -240,14 +273,27 @@ export function readPreshader(words){
         }
         /** @param {Operand} o @param {number} component */
         const read = (o, component)=>{
-            const base = o.index ? Math.round(tables[o.index.table][o.index.offset] ?? 0) : 0;
-            return tables[o.table][base * width(o.table) + o.offset + component] ?? 0;
+            const held = tables[o.table];
+            if (!o.index)
+            {
+                return held[o.offset + component] ?? 0;
+            }
+            // A register found through another wraps, its offset taken unsigned, at the end
+            // of the literals or at the next power of two of the inputs' registers, and is
+            // zero past the last of them: what Windows' D3DX reads.
+            const size = width(o.table);
+            const registers = Math.max(1, Math.ceil(held.length / size));
+            const wrap = size * (o.table === TABLE.IMMED ? registers
+                : 2 ** Math.ceil(Math.log2(registers)));
+            const from = Math.round(tables[o.index.table][o.index.offset] ?? 0) * size;
+            return held[((o.offset + from + component) >>> 0) % wrap] ?? 0;
         };
         /** @param {Operand} o @param {number} component @param {number} value */
         const write = (o, component, value)=>{
             tables[o.table][o.offset + component] = o.table === TABLE.IMMED ? value
                 : o.table === TABLE.OICONST ? Math.round(value)
-                    : o.table === TABLE.OBCONST ? (value ? 1 : 0) : Math.fround(value);
+                    : o.table === TABLE.OBCONST ? (value ? 1 : 0)
+                        : o.table === TABLE.TEMP ? value : Math.fround(value);
         };
         for (const { op, scalar, count, inputs: ins, output } of program)
         {

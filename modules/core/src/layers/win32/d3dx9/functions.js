@@ -50,6 +50,8 @@ import { guestEntry } from '../msvcrt/guest-code.js';
 import { createComObject } from '../ole32/objects.js';
 import { createConstantTableObjects } from './constants.js';
 import { createShaderSemantics } from './semantics.js';
+import { createSphericalHarmonics } from './sh.js';
+import { createMatrixStacks } from './matrix-stack.js';
 import { createMeshFunctions } from './mesh.js';
 import { createMeshObjects } from './mesh-object.js';
 import { createShapes } from './shapes.js';
@@ -738,9 +740,21 @@ export function createD3dxFunctions(host, options = {}){
         return assembleWork(api, source(include), macrosAt(defines), shaderOut, errorsOut);
     };
 
+    const maths = Object.fromEntries(IN_GUEST.flatMap(([source, compiled])=>
+        Object.keys(compiled).map(name=>[name, guestEntry(source[name], compiled[name], host)])));
+    const matrixStacks = createMatrixStacks(host, (name, args)=>maths[name].handler(args));
+
     return {
-        ...Object.fromEntries(IN_GUEST.flatMap(([source, compiled])=>Object.keys(compiled)
-            .map(name=>[name, guestEntry(source[name], compiled[name], host)]))),
+        ...maths,
+
+        /** See sh.js. */
+        ...createSphericalHarmonics(host),
+
+        /** See matrix-stack.js. */
+        D3DXCreateMatrixStack: {
+            sig: 'HRESULT D3DXCreateMatrixStack(DWORD Flags, LPD3DXMATRIXSTACK *ppStack)',
+            handler: matrixStacks.create,
+        },
 
         ...constantTables.exports,
 
