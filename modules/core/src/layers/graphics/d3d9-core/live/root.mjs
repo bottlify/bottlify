@@ -39,6 +39,7 @@ export function rustFactory(services, create, notify, replayed = false){
                 const probe = create(gpu, width, height, {
                     comBindings: true,
                     onScreen: options.onScreen,
+                    compressedTextures: options.compressedTextures,
                     blockRows: Boolean(options.handed),
                     vertexProcessing: flags & 0xa0,
                     deferShaderErrors: true,
@@ -404,7 +405,10 @@ export function rustFactory(services, create, notify, replayed = false){
                     }
                     else
                     {
+                        // A picture kept and not shown is a frame the GPU is given all the same.
+                        const ticket = frames?.recorded();
                         probe.rememberFront(owner, shown, probe.flush(id));
+                        frames?.submitted(ticket);
                     }
                     if (!buffer)
                     {

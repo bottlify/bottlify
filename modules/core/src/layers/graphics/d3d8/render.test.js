@@ -40,12 +40,13 @@ import { IDENTITY, multiplyMatrices } from './matrix.js';
 import { vertexCountOf } from './primitives.js';
 import {
     LIGHT_FLOATS, UNIFORM_AT, UNIFORM_FLOATS, colorToFloats, expandTexels, eyePosition,
-    gpuFormatOf, normalMatrixFor, normalMatrixOf, viewerDirection, HARDWARE_SAMPLER,
+    normalMatrixFor, normalMatrixOf, viewerDirection, HARDWARE_SAMPLER,
     filledIndices, indicesFrom, listIndices, packLight, pipelineStateOf, samplerFlagsOf,
     screenExtent, transformPosition, uniformBlock, uniformsOf, pixelUniformsOf, fogModeOf,
     fogOf, clipMaskOf, clipPlanesOf, isAffine, samplerDescriptorOf, stageCascade,
     describeConstants, describeDeclaration,
 } from './render.js';
+import { gpuFormatOf } from './kept-format.js';
 import { addressVariantOf, lodBiasOf } from './sampling.js';
 import { parseShader } from '../d3d9/shader.js';
 import { createBackend } from '../webgpu/backend.js';

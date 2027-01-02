@@ -5,25 +5,27 @@
  */
 
 /**
- * What of cork's JavaScript a package may carry. Its programs are translated by the Rust and
- * interpreted by the wasm, so the translator, the interpreter and the decoder in JavaScript, the
- * references those are held to, are no part of it. Told by the bytes the build wrote of each
- * module, whichever file they went into: an import that brings one back stops the build.
+ * What of the references in JavaScript a package may not carry. A program is translated by the Rust
+ * and interpreted by the wasm, so the translator, the interpreter and the decoder in JavaScript are
+ * no part of it; nor is the renderer of Direct3D 7 to 9 the one in Rust is held to. Told by the
+ * bytes the build wrote of each module, whichever file they went into: an import that brings one
+ * back stops the build.
  */
 
-/** Cork's modules that are one of the three. */
-const REFERENCE = new RegExp('(?:^|/)cork/src/((?:emit|decode)/.+'
+/** The modules that are one of them: cork's three, and the renderer. */
+const REFERENCE = new RegExp('(?:^|/)(cork/src/(?:(?:emit|decode)/.+'
     + '|(?:interp|interp64|fast|ir|ir64|ir-\\w+'
-    + '|region|region-module|region-switch\\w*)\\.js)$');
+    + '|region|region-module|region-switch\\w*)\\.js)'
+    + '|core/src/layers/graphics/(?:d3d8/render|remote/plays-d3d)\\.js)$');
 
 /** Names and widths others go by too: no code of a decoder. */
-const KEPT = new Set(['decode/flag-bits.js', 'decode/mode.js']);
+const KEPT = new Set(['cork/src/decode/flag-bits.js', 'cork/src/decode/mode.js']);
 
 /** Those still carried and not meant to be, with who asks for them: each goes from here with the
  * last that does. @type {Record<string, string>} */
 export const OWED = Object.fromEntries(['bases', 'calls', 'exit-vectors', 'flags', 'hash-slot',
     'helper-imports', 'helpers', 'math-imports', 'module', 'module-options', 'page-helpers',
-    'width', 'workspace', 'x87-helpers'].map(name=>[`emit/${name}.js`,
+    'width', 'workspace', 'x87-helpers'].map(name=>[`cork/src/emit/${name}.js`,
     'the helpers regions call are still made in JavaScript as a run begins']));
 
 /**
@@ -48,10 +50,10 @@ export function carried(held, owed = OWED){
         problems: [
             ...held.size === 0 ? ['nothing was told of what the build wrote'] : [],
             ...[...found].filter(([name])=>!(name in owed)).map(([name, bytes])=>
-                `cork/src/${name}: ${bytes} bytes of it, a reference no package runs`),
+                `${name}: ${bytes} bytes of it, a reference no package runs`),
             ...Object.keys(owed).filter(name=>!found.has(name)).map(name=>
-                `cork/src/${name}: carried no more, take it from OWED`)],
+                `${name}: carried no more, take it from OWED`)],
         owes: [...found].filter(([name])=>name in owed).map(([name, bytes])=>
-            `cork/src/${name}: ${bytes} bytes, as ${owed[name]}`),
+            `${name}: ${bytes} bytes, as ${owed[name]}`),
     };
 }

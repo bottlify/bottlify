@@ -27,6 +27,7 @@ import { testLog } from '../log/testing.fixture.js';
 import { guestOver } from '../win32/common/guest.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { testHold } from '../cache/testing.fixture.js';
+import { bringDirect3D, guestInRun } from './guest-in-run.fixture.js';
 import { bringDrawingApis } from './api-code.fixture.js';
 
 await bringDrawingApis();
@@ -49,6 +50,7 @@ const SCREEN = { width: 16, height: 8, bitsPerPixel: 32 };
  * @param {{ canvas?: boolean }} [options]  Whether the device has a canvas to show on.
  */
 async function assemble({ canvas = false } = {}){
+    const direct3d = canvas ? await guestInRun() : null;
     const log = await testLog();
     const ram = new Uint8Array(0x40000);
     const view = new DataView(ram.buffer);
@@ -71,6 +73,7 @@ async function assemble({ canvas = false } = {}){
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
             ...(canvas ? { screen: gpu.screen, canvas: gpu.canvas } : {}),
         },
+        run: direct3d?.lent.run,
         screen: SCREEN,
         now: ()=>0,
         schedule: ()=>{},
@@ -79,7 +82,8 @@ async function assemble({ canvas = false } = {}){
         requireApi: name=>{
             if (name === 'memory')
             {
-                return withPointers({
+                // Where a Direct3D device's player is told the program's memory lies.
+                return withPointers({ ...direct3d?.memory,
                     readBytes: (/** @type {number} */ address, /** @type {number} */ length)=>
                         ram.subarray(address, address + length),
                     writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
@@ -110,6 +114,10 @@ async function assemble({ canvas = false } = {}){
             return { callGuest: ()=>Promise.resolve(0), callerThread: ()=>null };
         },
     }));
+    if (direct3d)
+    {
+        await bringDirect3D(graphics);
+    }
     const drawing = graphics.gdiDrawing();
     const gdi = createGdiFunctions({ hold: testHold,
         guest: guestOver(ram),

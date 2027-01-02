@@ -52,13 +52,18 @@ async function brought(rust, api, { fails = false, shaders = false, left = null 
     {
         await linking.shows.call('graphics', 'rust', [rust]);
     }
-    await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
-    await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
-    const said = linking.told.filter(({ type })=>type === 'unloaded')
-        .map(({ message })=>message);
-    await served.close?.();
-    await linking.close();
-    return { loaded, said };
+    try
+    {
+        await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
+        await linking.shows.call('graphics', 'bring', [api, { shaders, left }]);
+        return { loaded, said: linking.told.filter(({ type })=>type === 'unloaded')
+            .map(({ message })=>message) };
+    }
+    finally
+    {
+        await served.close?.();
+        await linking.close();
+    }
 }
 
 test('a run that says nothing draws Direct3D 7 to 9 in Rust, and OpenGL but with GLSL', async()=>{
@@ -91,9 +96,7 @@ test('by what is linked, OpenGL is in Rust unless Rust leaves some of it undrawn
 
 test('one that says no, or names another, has none of it', async()=>{
     assert.deepEqual(await brought(false, 'opengl'), { loaded: [], said: [] });
-    assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
     assert.deepEqual(await brought('direct3d9', 'opengl'), { loaded: [], said: [] });
-    assert.deepEqual(await brought('direct3d9', 'd3d8'), { loaded: [], said: [] });
 });
 
 test('Direct3D 10 and 11 are in Rust only where they are asked for', async()=>{
@@ -106,8 +109,28 @@ test('Direct3D 10 and 11 are in Rust only where they are asked for', async()=>{
     assert.deepEqual(await brought('direct3d10', 'd3d10'), { loaded: ['d3d10-whole'], said: [] });
     assert.deepEqual(await brought('direct3d10-census', 'd3d10'),
         { loaded: ['d3d10-census'], said: [] });
-    assert.deepEqual(await brought('direct3d10', 'd3d9'), { loaded: [], said: [] });
 });
+
+test('Direct3D 7 to 9 are in Rust whatever is asked but false, which only a test does', async()=>{
+    for (const rust of /** @type {const} */ ([undefined, true, 'direct3d9', 'direct3d10', 'opengl',
+        'glsl']))
+    {
+        for (const api of ['d3d7', 'd3d8', 'd3d9'])
+        {
+            assert.deepEqual(await brought(rust, api), { loaded: [api], said: [] });
+        }
+    }
+    assert.deepEqual(await brought(false, 'd3d9'), { loaded: [], said: [] });
+});
+
+test('where the renderer of Direct3D 7 to 9 does not load it is an error: there is no other',
+    async()=>{
+        for (const api of ['d3d7', 'd3d8', 'd3d9'])
+        {
+            await assert.rejects(brought(undefined, api, { fails: true }),
+                new RegExp(`${api} is not drawn: .*renderer.wasm: 404`));
+        }
+    });
 
 test('asked for, it is loaded once, as a library is brought', async()=>{
     assert.deepEqual(await brought(true, 'd3d7'), { loaded: ['d3d7'], said: [] });

@@ -21,6 +21,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { createDirect3D9 } from './device.js';
+import { createRenderer } from '../d3d8/render.js';
 
 /** vs_2_0: dcl_position v0, dcl_texcoord v1, m4x4 oPos, v0, c0, mov oT0, v1. */
 const VERTEX_SHADER = [0xfffe0200, 0x0200001f, 0x80000000, 0x900f0000, 0x0200001f, 0x80000005,
@@ -63,7 +64,8 @@ for (const compressedTextures of [true, false])
         };
         let heap = 0x10000;
         const scratches = (/** @type {string} */ name)=>rooms.scratch(name);
-        const d3d = createDirect3D9({ guest: shared.guest, watchWrites: shared.watchWrites,
+        const d3d = createDirect3D9({ guest: shared.guest, direct3dRenderer: createRenderer,
+            watchWrites: shared.watchWrites,
             texelCache: cache.api.owner('texels'), compressedTextures, scratches,
             holds: rooms.hold,
             backend: createBackend({ scratches, device: gpu.device, queue, presentTo: ()=>{},

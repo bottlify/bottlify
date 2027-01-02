@@ -725,7 +725,7 @@ export function createGraphicsModule(){
             /** Whether OpenGL's contexts draw on this thread's device. */
             const drawsGl = Boolean(device) && !remote;
             /** And Direct3D 7 to 9's devices, by the player in Rust. */
-            const drawsHere = drawsGl && drawnInRust(config?.rust, 'd3d9');
+            const drawsHere = drawsGl;
             const glInRust = (/** @type {any} */ glsl)=>drawnInRust(config?.rust,
                 'opengl', glsl);
             /** Whether by the graphics thread's player (`remote/here.js`), known once OpenGL's code
@@ -871,6 +871,11 @@ export function createGraphicsModule(){
              * @param {any} services
              */
             const direct3d = (name, make, services)=>{
+                if (device && services.driverRules === 'current')
+                {
+                    config?.divergence?.('Direct3D', "driverRules 'current': its renderer in Rust"
+                        + " follows the 'legacy' ones alone");
+                }
                 const factory = /** @type {(services: any) => any} */ (
                     apiCode.get('direct3d')[make]);
                 if (remote)

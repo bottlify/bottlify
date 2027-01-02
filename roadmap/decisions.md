@@ -3931,3 +3931,12 @@ runs of one seed; and a protection or a loader that counts on low addresses find
 settled: the lowest fit for what `VirtualAlloc` places, the heap's own blocks staying by size, held
 against Wine's kernel32:virtual and against what a take costs once there are thousands of holes.
 *2027-01-01.*
+
+**A385. Direct3D 7 to 9 are drawn in Rust or not at all.** With the graphics worker, and without one on
+the program's own thread by the same player (`remote/direct3d-here.js`). Where the Rust does not load,
+or does not take a device, the run says so and the program's library or device fails: going on in
+JavaScript kept a second renderer of 645 KB in every package, for a case no run has met. That renderer
+stays in the tree, where the gates compare the two and `graphics.rust: false` still chooses it. Lost
+with it: DXT kept as ASTC on a card with no BC (A362 holds for OpenGL and Direct3D 10 and 11 alone),
+`driverRules: 'current'`, which is said where asked for, and the dump of a frame's draws.
+*2027-01-02.*

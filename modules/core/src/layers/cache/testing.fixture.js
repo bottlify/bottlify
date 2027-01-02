@@ -12,6 +12,7 @@
  */
 
 import { createReader, openKeeper } from '@bottlify/cellar';
+import { createRenderer as direct3dRenderer } from '../graphics/d3d8/render.js';
 import { cacheSpace, createCacheModule } from './module.js';
 
 /**
@@ -121,10 +122,12 @@ export const testScratch = name=>{
 };
 
 /**
- * What a device that draws is handed from `roomy`: names of its own for the
- * texels it keeps, and the cache's scratches and holds.
+ * What a device that draws is handed from `roomy`: names of its own for the texels it keeps, and
+ * the cache's scratches and holds. And for Direct3D 7 to 9 the renderer in JavaScript, which only
+ * tests draw by.
  */
 export const deviceRooms = ()=>({
+    direct3dRenderer,
     texelCache: /** @type {NonNullable<ReturnType<typeof roomy.api.owner>>} */ (
         roomy.api.owner('texels')),
     scratches: testScratch,

@@ -23,6 +23,7 @@ import { serveWhileWaiting } from '@bottlify/cellar';
 const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);
 const inGraphics = (/** @type {string} */ path)=>new URL(path, graphics).href;
 const { createDirect3D9 } = await import(inGraphics('d3d9/device.js'));
+const { createRenderer: direct3dRenderer } = await import(inGraphics('d3d8/render.js'));
 const { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK, surfaceBytes } =
     await import(inGraphics('d3d9/constants.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
@@ -67,7 +68,7 @@ const services = {
     scratches: (/** @type {string} */ one)=>cache.api.scratch(one),
     holds: (/** @type {string} */ one, /** @type {number} */ length)=>cache.api.hold(one, length),
     compressedTextures: !args.includes('--no-blocks'),
-    backend, guest: shared.guest, takesSources: true,
+    backend, direct3dRenderer, guest: shared.guest, takesSources: true,
     createSampler: (/** @type {any} */ descriptor)=>({ descriptor }),
     allocate: (/** @type {number} */ length)=>{
         const at = heap;

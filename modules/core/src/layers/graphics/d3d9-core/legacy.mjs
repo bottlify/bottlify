@@ -44,6 +44,7 @@ export function attach(services, create, device, p, seven){
     const probe = create(gpu, p.backBufferWidth || 640, p.backBufferHeight || 480, {
         comBindings: true,
         onScreen: services.onScreen,
+        compressedTextures: services.compressedTextures,
         deferShaderErrors: true,
         blockRows: Boolean(services.handed),
         recordedPackets: true,
@@ -232,7 +233,9 @@ export function attach(services, create, device, p, seven){
         }
         else
         {
+            const ticket = frames?.recorded();
             probe.flush(id);
+            frames?.submitted(ticket);
         }
         counts.presents++;
         store.sweep();

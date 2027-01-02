@@ -22,8 +22,14 @@
  *     & Partial<typeof import('./plays-opengl.js')>} PlayedPart
  */
 
-/** @type {() => Promise<PlayedPart>} */
-const direct3d = ()=>import('./plays-d3d.js');
+/** Whether Direct3D 7 to 9's renderer in JavaScript is here: in the tree, for the gates, and in no
+ * package (`scripts/build.mjs`). */
+const SCRIPTED = import.meta.BOTTLIFY_D3D_SCRIPT !== false;
+/** The build leaves out what an `import()` names only where the flag itself stands before it.
+ * @type {() => Promise<PlayedPart>} */
+const direct3d = import.meta.BOTTLIFY_D3D_SCRIPT === false
+    ? ()=>Promise.reject(new Error('a package draws Direct3D 7 to 9 in Rust alone'))
+    : ()=>import('./plays-d3d.js');
 
 /** @type {Readonly<Record<string, () => Promise<PlayedPart>>>} */
 export const PLAYED_APIS = Object.freeze({
@@ -57,9 +63,9 @@ export const RUST_APIS = Object.freeze({
     [CENSUS]: ()=>import('./plays-d3d10-census.js'),
     opengl: ()=>import('./plays-opengl-rust.js'),
 });
-/** What each name asks for. @type {Readonly<Record<string, readonly string[]>>} */
-const ASKED = Object.freeze({ direct3d: ['d3d7', 'd3d8', 'd3d9'], direct3d9: ['d3d9'],
-    direct3d10: ['d3d10'], 'direct3d10-census': ['d3d10'], opengl: ['opengl'] });
+/** What each name asks for beside Direct3D 7 to 9, which are so whatever is asked. @type {Readonly<Record<string, readonly string[]>>} */
+const ASKED = Object.freeze({ direct3d: [], direct3d9: [], direct3d10: ['d3d10'],
+    'direct3d10-census': ['d3d10'], opengl: ['opengl'] });
 
 /** Which of `RUST_APIS` plays an API a run asked for so.
  * @param {RustAsked | undefined} asked @param {string} api */
@@ -70,20 +76,24 @@ export const rustPartOf = (asked, api)=>(api !== 'd3d10' ? api : asked === 'dire
 /** @type {GlslSeen} */
 export const NO_GLSL = Object.freeze({ shaders: false, left: null });
 
+/** The APIs with one renderer, in Rust. */
+export const DIRECT3D = new Set(['d3d7', 'd3d8', 'd3d9']);
+
 /**
- * Whether a process draws an API in Rust, of either width of pointer. A run that says nothing draws
- * all there is so but Direct3D 10 and 11, still being brought up, and OpenGL for a program that
- * asked for GLSL before it drew; `'glsl'` is the same, but Rust draws OpenGL unless a
+ * Whether a process draws an API in Rust, of either width of pointer. Direct3D 7 to 9 always are,
+ * but where a test says `false`. A run that says nothing draws all else there is so but
+ * Direct3D 10 and 11, still being brought up, and OpenGL for a program that asked for GLSL before
+ * it drew; `'glsl'` is the same, but Rust draws OpenGL unless a
  * program linked by then has what it leaves undrawn (roadmap/opengl-rust-default.md).
  *
  * @param {RustAsked | undefined} asked  `graphics.rust`
  * @param {string} api @param {GlslSeen} [glsl]
  */
 export const drawnInRust = (asked, api, { shaders, left } = NO_GLSL)=>
-    Object.hasOwn(RUST_APIS, api)
+    (DIRECT3D.has(api) ? !SCRIPTED || asked !== false : Object.hasOwn(RUST_APIS, api)
     && (asked === undefined || asked === 'glsl' ? api !== 'd3d10' && (api !== 'opengl'
         || (asked === 'glsl' ? left === null : !shaders))
-        : asked === true || (asked !== false && ASKED[asked]?.includes(api) === true));
+        : asked === true || (asked !== false && ASKED[asked]?.includes(api) === true)));
 
 /**
  * Why OpenGL is drawn by who draws it, for a report; nothing where the run chose by name.
