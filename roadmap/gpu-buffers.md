@@ -9,7 +9,7 @@ this tree at 5fe7b3cebe with 34086c4bfb merged, and of WebKit's main branch that
 | --- | --- | --- | --- |
 | JS, Direct3D 8/9, not dynamic | the program's memory alone (A302) | 0: lent and read in place | `writeBuffer` as the unlock is played |
 | JS, Direct3D 8/9, dynamic | the program's memory, and a copy in the run's cache from the first lock | 1 | one `writeBuffer` a buffer at the frame's end, from the first written byte to the last |
-| Rust, Direct3D 9 | the program's memory, and a mirror of every buffer in the module's own wasm memory, up to 256 MiB and 4,096 buffers | 1, and 1 more into a 2 MiB array of JavaScript's where a waiting draw reads the buffer | at the draw or unlock, or copied in the encoder between two passes |
+| Rust, Direct3D 9 | the program's memory, and a mirror of every buffer in the module's own wasm memory, up to 256 MiB and 16,384 buffers | 1, and 1 more into a 2 MiB array of JavaScript's where a waiting draw reads the buffer | at the draw or unlock, or copied in the encoder between two passes |
 | JS, OpenGL | the object's store in the run's cache: GL takes the bytes at the call, so one copy is the contract's | 1 | at the frame's end |
 | Rust, OpenGL | the same store, in the run's cache | 1 | `glBufferData` at once; `glBufferSubData` gathered for one buffer at a time |
 

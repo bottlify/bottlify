@@ -817,6 +817,20 @@
    ]
   },
   {
+   "path": "tools/read/pipeline-recipes.mjs",
+   "category": "read",
+   "browser": false,
+   "question": "How many of the render pipelines a program asked for could be made before its draws ask, and by which rule?",
+   "command": "node tools/read/pipeline-recipes.mjs <body> [<part 1> ...] (what a run keeps under pipelines/<bottle> in its cache)",
+   "tests": [
+    "tools/read/pipeline-recipes.test.js"
+   ],
+   "sample": "recipes 113, of them only the run before asked for 0\nvertex shaders 7, pixel shaders 27, pairs 27 of 189 there could be, sets of targets 3\nvertex shaders with one layout of vertices 7 (100 %), two 0, more 0 (the most 1)\npixel shaders a vertex shader goes with: one 1, two 1, more 5 (the most 6)\nstates 63; a pair has one 5 (19 %), two 5, more 17 (the most 12)\nas it was asked for, both its modules were there 86 (76 %), its pair 86 (76 %)\na pair made with the 1 commonest state: 5 (4 %) ready, 27 made\na pair made with the 2 commonest states: 9 (8 %) ready, 54 made\na pair made with the 3 commonest states: 13 (12 %) ready, 81 made\na pair made with the 5 commonest states: 21 (19 %) ready, 135 made\na pair made with the 8 commonest states: 31 (27 %) ready, 216 made\na pair made with the 12 commonest states: 43 (38 %) ready, 324 made",
+   "source": "what the core in Rust asked for over three seeded scenes of 40 draws (modules/core/src/layers/graphics/d3d9-core/born-once.test.js, seeds 1 to 3), node 24.24.0, the fake GPU, 2027-01-02",
+   "read": "Numbers alone: no text, name or hash of a shader is printed, so what it says of a game may be passed on. A rule's line says how many recipes it would have had ready and how many pipelines it makes for that, the pair of shaders and the layout being known. Both modules there and the pair not is what making modules ahead leaves to the draw.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/read/rust-d3d9-replay.mjs",
    "category": "read",
    "kind": "check",
@@ -1391,11 +1405,11 @@
    "category": "bench",
    "browser": false,
    "question": "What does a draw cost the engine's thread, and the graphics worker, when an OpenGL context's command ring is played for the worker, in time and in bytes allocated, and how many holds of the run's cache does a frame ask for?",
-   "command": "node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--models 1] [--fresh 0] [--capture FILE [--scene triangle|random --seed N]]",
+   "command": "node tools/bench/gl-ring-draws.mjs [--lights 30] [--indices 300] [--frames 24] [--batch 64] [--resident 3000] [--state doom|none] [--mode remote|direct] [--runs 3] [--sites 12] [--profile <file>] [--watch clock|cellar-stamps] [--dynamic] [--ring copy|place] [--models 1] [--fresh 0] [--capture FILE [--scene triangle|random --seed N]]",
    "tests": [],
    "sample": "remote, state doom, 690 draws a frame of 300 indices, 64 a ring run, 3000 other ranges kept, 24 frames (median of the last 21); node 26.15.0\nrun 1: 6.79 µs a draw (min 6.17, max 77.43), wire 690 bytes a draw, 0.0 holds a frame; worker 17.17 µs a draw (min 13.17)\nrun 2: 22.81 µs a draw (min 7.62, max 93.66), wire 690 bytes a draw, 0.0 holds a frame; worker 33.02 µs a draw (min 14.17)\nrun 3: 9.12 µs a draw (min 7.25, max 89.73), wire 690 bytes a draw, 0.0 holds a frame; worker 30.42 µs a draw (min 13.55)\nallocated a frame, sampled: engine 493 KB, worker 2018 KB\n  engine  299 KB  subarray :0\n  engine   29 KB  playRun commands.js:413\n  engine   26 KB  drawElementsWith context-arrays.js:1512\n  worker  487 KB  (anonymous) fake-device.fixture.js:641\n  worker  310 KB  record gpu.js:4013\n  worker  125 KB  typed wire.js:753",
    "source": "node tools/bench/gl-ring-draws.mjs --runs 3 (the sites from a run more under --no-turbo-inlining --no-maglev-inlining) on core 052a1f213 with the ring's pieces, marks and kept ranges reused and the draw's state key and bindings found without being made, an 8 GB M-series Mac shared with other jobs (load average above 20), 2026-12-18",
-   "read": "A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, the holds a frame asks the run's cache for on both sides (Doom 3's two vertex stores made anew every frame; a graphics worker's hold waits for the engine's thread, so it should be 0), then the played side's time a draw, measured apart. Then one run more under V8's sampling heap profiler: the bytes each side allocates a frame, garbage included, which is what fills a worker's young generation, and the functions that allocate most of them on each side (a function's own bytes). A line before them says whether each is booked on the function that allocated, which the run proves by garbage of its own: V8 books what a small function makes on the caller it was compiled into, and only node's --no-turbo-inlining --no-maglev-inlining keeps them apart. A side is told by marks in the samples' order. The frame is Doom 3's lit room (30 lights, 690 draws: depth, stencil shadows, interactions, GUI). The processor's write clock watches the ranges, as a run's engine does, with another executor running at every other ring read (--watch cellar-stamps watches by Cellar's write stamps instead); --dynamic gives it what a Doom 3 run has besides: the shadow volumes' vertices put by glBufferSubDataARB and their indices written again each frame. Doom 3's run on 052a1f213 allocated 1.3 MB a frame in the graphics worker and 0.55 MB in the engine; the bench on 052a1f213 gives 2.4 MB and 0.8 MB, of which the fake GPU's own (fake-device.fixture.js, about 0.65 MB) and the test port's reads of guest memory (subarray, about 0.3 MB on the engine) are the bench's, not the engine's. On a loaded machine the min is the steadier figure. Here the worker's 2 MB a frame is mostly the fake GPU, the recorded draw itself (record), which lives until the replay, and the wire's typed views. The run's cache lies in the run's memory, as a run's does. --models spreads the static vertices over that many buffer objects; --fresh makes that many textures anew each frame, and each run's bind groups line says what the backend's bind-group cache made, found again, holds and let go of: with --fresh 4 it made about 16 groups a frame, 9822 in 600 frames, holding 5756 of them (two generations of 4096 at most); before the cache had generations it held every one it made.",
+   "read": "A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, the holds a frame asks the run's cache for on both sides (Doom 3's two vertex stores made anew every frame; a graphics worker's hold waits for the engine's thread, so it should be 0), then the played side's time a draw, measured apart. Then one run more under V8's sampling heap profiler: the bytes each side allocates a frame, garbage included, which is what fills a worker's young generation, and the functions that allocate most of them on each side (a function's own bytes). A line before them says whether each is booked on the function that allocated, which the run proves by garbage of its own: V8 books what a small function makes on the caller it was compiled into, and only node's --no-turbo-inlining --no-maglev-inlining keeps them apart. A side is told by marks in the samples' order. The frame is Doom 3's lit room (30 lights, 690 draws: depth, stencil shadows, interactions, GUI). The processor's write clock watches the ranges, as a run's engine does, with another executor running at every other ring read (--watch cellar-stamps watches by Cellar's write stamps instead); --dynamic gives it what a Doom 3 run has besides: the shadow volumes' vertices put by glBufferSubDataARB and their indices written again each frame. Doom 3's run on 052a1f213 allocated 1.3 MB a frame in the graphics worker and 0.55 MB in the engine; the bench on 052a1f213 gives 2.4 MB and 0.8 MB, of which the fake GPU's own (fake-device.fixture.js, about 0.65 MB) and the test port's reads of guest memory (subarray, about 0.3 MB on the engine) are the bench's, not the engine's. On a loaded machine the min is the steadier figure. Here the worker's 2 MB a frame is mostly the fake GPU, the recorded draw itself (record), which lives until the replay, and the wire's typed views. The run's cache lies in the run's memory, as a run's does. --ring has the ring pinned, as a game's is, and its runs sent as copies or played by the worker where they lie. --models spreads the static vertices over that many buffer objects; --fresh makes that many textures anew each frame, and each run's bind groups line says what the backend's bind-group cache made, found again, holds and let go of: with --fresh 4 it made about 16 groups a frame, 9822 in 600 frames, holding 5756 of them (two generations of 4096 at most); before the cache had generations it held every one it made.",
    "kind": "instrument"
   },
   {
@@ -1427,7 +1441,7 @@
    "category": "bench",
    "browser": false,
    "question": "What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, does the played frame ask the GPU what a device of its own asks, and how far is a draw by shader from the least it can cost?",
-   "command": "node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>] [--rust] [--whole] [--asks]",
+   "command": "node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>] [--stream mixed|shader|states|still|appended] [--floor] [--makes <n>] [--rust] [--whole] [--asks] [--decals]",
    "tests": [],
    "sample": "remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3\nrun 1: engine 1.69 ms a frame (min 1.48, max 3.18); worker 3.44 ms a frame (min 2.84)\nrun 2: engine 2.20 ms a frame (min 1.82, max 3.03); worker 3.81 ms a frame (min 3.28)\nrun 3: engine 2.02 ms a frame (min 1.75, max 2.93); worker 3.53 ms a frame (min 3.14)\nallocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes, worker 299 bytes\n  engine   11 KB  readU32 pointers.fixture.js:123\n  engine    7 KB  subarray :0 <- window pointers.fixture.js:128\n  engine    3 KB  take write-stamps.js:31\n  engine    3 KB  commandObjects commands.js:291\n  engine    3 KB  call replay.js:1835\n  engine    2 KB  unwrap replay.js:882\n  worker   68 KB  constantBlocks programmable.js:197\n  worker   12 KB  splice :0 <- noteRead buffers.js:306\n  worker   12 KB  noteRead buffers.js:306\n  worker    3 KB  take write-stamps.js:31\n  worker    3 KB  get timeOrigin performance:154\n  worker    3 KB  sleptAsync bell.js:876",
    "source": "node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22",
@@ -2084,6 +2098,17 @@
    ],
    "parts": [
     "tools/checks/core-glue-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-core-tables.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "What does each table of a fixed length in OpenGL's core in Rust do with one thing more than it holds?",
+   "command": "node tools/checks/check-core-tables.mjs [--list]",
+   "tests": [
+    "tools/checks/check-core-tables.test.js"
    ]
   },
   {
