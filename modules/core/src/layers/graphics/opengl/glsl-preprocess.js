@@ -65,6 +65,9 @@
 /** The versions a 2.1 implementation compiles. */
 const GLSL_VERSIONS = Object.freeze([110, 120]);
 
+/** Extensions a shader may enable that the context does not name. */
+const UNNAMED = /^GL_(?:EXT_(?:gpu_shader4|texture_array)|ATI_draw_buffers)$/;
+
 /** Every desktop version of the language, 1.10 to 4.60. */
 export const ALL_GLSL_VERSIONS = Object.freeze([110, 120, 130, 140, 150, 330, 400, 410, 420,
     430, 440, 450, 460]);
@@ -411,8 +414,7 @@ export function preprocess(sources, options = {}){
             }
             if (token.kind === 'ident')
             {
-                error(token, `'${token.text}' : undefined identifier in a preprocessor expression`);
-                failed = true;
+                // No macro: an error of the specification's, zero to the drivers.
                 return 0;
             }
             failed = true;
@@ -665,6 +667,12 @@ export function preprocess(sources, options = {}){
     for (const predefined of ['__VERSION__', '__LINE__', '__FILE__'])
     {
         macros.set(predefined, { params: null, body: [], predefined: true });
+    }
+    // And each extension the context names (section 3.3).
+    for (const extension of supported)
+    {
+        UNNAMED.test(extension) || macros.set(extension, { params: null, predefined: true,
+            body: [{ kind: 'number', text: '1', string: 0, line: 1 }] });
     }
 
     while (lineIndex < lines.length)

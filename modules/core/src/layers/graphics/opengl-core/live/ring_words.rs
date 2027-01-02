@@ -180,7 +180,7 @@ const COUNT: u8 = 3;
 const MARKS: usize = 1024;
 /// Whether a list's bytes are the program's still, and both sides have it (1), or the record's are
 /// to be handed on (2); 0 for a draw by its record.
-const STILL: u32 = 101;
+const STILL: u32 = 102;
 
 /// Plays a run of the ring. `marks`: how many lists are named by the program's address, and a pair
 /// each, its record's first word and how: told of, or found and written where this context answers

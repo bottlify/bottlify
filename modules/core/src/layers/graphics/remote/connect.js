@@ -238,9 +238,8 @@ const phasesOf = senders=>{
  * @param {string} api */
 const callsBytes = api=>(ringReads.place && /^d3d[789]$/.test(api) ? CALLS_BYTES / 2 : undefined);
 
-/** What the worker compared with the rings where they lie, every root's as it said it last.
- * @param {{ ringCheck: () => { runs: number, bytes: number, others: number, first: string,
- *     placed: number } | null }[]} senders */
+/** What the worker played of the rings where they lie, every root's as it said it last.
+ * @param {{ ringCheck: () => { placed: number } | null }[]} senders */
 const ringChecks = senders=>{
     let said = '';
     for (const sender of senders)
@@ -249,11 +248,6 @@ const ringChecks = senders=>{
         if (one !== null && one.placed > 0)
         {
             said += `${said && '; '}${one.placed} bytes played where they lie`;
-        }
-        if (one !== null && one.runs > 0)
-        {
-            said += `${said && '; '}${one.runs} runs of ${one.bytes} bytes compared,`
-                + ` ${one.others} others${one.first && `: ${one.first}`}`;
         }
     }
     return said || null;

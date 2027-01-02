@@ -81,8 +81,24 @@ async function profiled(name, seconds){
         throw new Error(`${name} is not measured: ${to.ended || 'it made no step'}`);
     }
     return { steps: to.steps - from.steps, ms: to.at - from.at,
-        profiles: [{ name: MAIN, profile }, ...await Promise.all(followed.map(async one=>({
-            name: one.name, profile: JSON.parse(await one.profile.stop()) })))] };
+        profiles: [{ name: MAIN, profile }, ...(await Promise.all(followed.map(async one=>({
+            name: one.name, profile: await stopped(one.profile) })))).filter(one=>one.profile)] };
+}
+
+/** A thread's profile; null of one that ended meanwhile, as the compiler ahead does with no work.
+ * @param {{ stop: () => Promise<string> }} profile @returns {Promise<any>} */
+async function stopped(profile){
+    try
+    {
+        return JSON.parse(await profile.stop());
+    }
+    catch (e){
+        if (/** @type {any} */ (e).code !== 'ERR_WORKER_NOT_RUNNING')
+        {
+            throw e;
+        }
+        return null;
+    }
 }
 
 /** A thread's share of our JavaScript and the rest, a row of a table.

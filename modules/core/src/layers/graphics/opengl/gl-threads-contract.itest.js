@@ -63,13 +63,13 @@ const { machine, play } = standOn(cork);
 
 /** With the core in Rust on the engine's side there is a worker that draws (`MODELS`). */
 const MODES = /** @type {Mode[]} */ (process.env.BOTTLIFY_GL_MODELS
-    ? ['worker', 'compare', 'place'] : ['processor', 'device', 'worker', 'compare', 'place']);
+    ? ['worker', 'place'] : ['processor', 'device', 'worker', 'place']);
 /** The programs each mode runs: as many seeds as a gate's minute allows on each. */
 const SEEDS = /** @type {Record<Mode, number>} */ ({ processor: 120, device: 80, worker: 40,
-    compare: 40, place: 40 });
+    place: 40 });
 const STEPS = 300;
 /** How that worker has the rings, beside by copies. @type {Partial<Record<Mode, string>>} */
-const WAYS = { compare: ', the rings compared with their copies,',
+const WAYS = {
     place: ' that plays the rings where they lie' };
 
 for (const mode of /** @type {Mode[]} */ (MODES))

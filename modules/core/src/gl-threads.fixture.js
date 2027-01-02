@@ -60,7 +60,7 @@ export const ARRAYS = [0x50000, 0x52000];
  * the ring is played, or not.
  */
 export const KEPT_INDICES = [0x54000, 0x56000];
-/** As many as make a record long enough for a draw to name them by address (`markRing`). */
+/** As many as make a record long enough for a draw to name them by address (`play_ring`). */
 export const KEPT_COUNT = 1026;
 /** And each thread's list of 32-bit ones, past the 16-bit, as long at half as many. */
 const KEPT_WIDE = 0x1000;
@@ -449,10 +449,10 @@ async function idle(gpu){
 /**
  * Where the contexts draw: on the processor, on a device, or on a device in a
  * graphics worker -- a recorded root here and its twin played at once, which is given copies of
- * the rings' runs ('worker'), compares them with the rings ('compare') or plays the rings where
+ * the rings' runs ('worker'), or plays the rings where
  * they lie ('place').
  *
- * @typedef {'processor' | 'device' | 'worker' | 'compare' | 'place'} Mode
+ * @typedef {'processor' | 'device' | 'worker' | 'place'} Mode
  */
 
 /**
@@ -1400,7 +1400,7 @@ export function generate(seed, length, shared, indices = false){
  */
 async function play(engine, steps, shared, mode, turn, how){
     // `mode` says how the rings are read, which each context asks as it is made.
-    readRings(mode === 'place' || mode === 'compare' ? mode : 'copy');
+    readRings(mode === 'place' ? mode : 'copy');
     const before = ringReads.runs;
     try
     {

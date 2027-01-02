@@ -14,7 +14,7 @@
 import { commandWord, placedRecords, walkWords, wordBase } from '../d3d8/commands.js';
 import { ByteWindow } from '../internal/guest-span.js';
 import { SpanWords } from '../internal/span-words.js';
-import { loseToRoom } from '../internal/lost-rooms.js';
+import { loseCall } from '../internal/lost-rooms.js';
 import { reachOf } from '../remote/ring-walk.js';
 import { countsSet, leftUnbound } from './binding.js';
 import { KEEPS_ALL, KEEPS_RASTERIZER, createBindings } from './bindings-rust/bindings.js';
@@ -781,7 +781,7 @@ export function createBound(run, diverge, commands = D3D10_COMMANDS){
                     words[args + 2] >>> 0);
             }
             catch (e){
-                loseToRoom(e);
+                loseCall(e);
             }
         };
         /**

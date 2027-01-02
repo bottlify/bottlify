@@ -117,7 +117,7 @@ go as ever, and the worker compares each run with the ring where it lies. In the
 draws a frame, 3,552 runs of 23 MB over 22 rounds, none was another. A game is not measured yet.
 
 **And without the copy**, as a run has it from 2027-01-02 on: the record of a run is where it lies, and the
-worker plays it there. `'compare'` and `'copy'` are the other ways. The seeded programs of
+worker plays it there. `'copy'` is the other way; `'compare'` went with its record once it had nothing to find (`transport-in-rust.md`). The seeded programs of
 `replay-contract.itest.js` go this way too (`ring, in place`). In 125 s of Call of Duty 4 the worker was sent
 41 MB, not 545, at the same 25 frames a second; 504 MB compared before that, and 706 MB of Warcraft 3, had no
 run that was another. The worker was a round behind at 4.4 % of the takes, so the ring is 2 MB now and the

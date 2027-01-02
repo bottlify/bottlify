@@ -32,7 +32,25 @@ import { wholeAddress } from '../../../system/address.js';
  * What a record is. A FENCE, its number after it, is answered once the played side
  * has played every record before it (`fence`): what a call it could not lend waits on.
  */
-export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6, RING: 7 };
+export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6, RUN: 7 };
+/**
+ * A run of a program's ring: after its byte words alone, at a multiple of eight bytes. Its length
+ * in bytes with its kind (`OP.RUN`), the object it is of, the ring's first byte and its reader's
+ * words as words of the run's memory, where the run begins and ends in the ring, whether it is read
+ * through once played, and how many there are of what follows: the numbers of the objects its
+ * records name, each one more and 0 for none; two words a run before it that nobody was told of,
+ * from and to; two a mark (`RunMarks`); five a lend; two an allocation.
+ */
+export const RUN_WORD = Object.freeze({ BYTES: 0, OBJECT: 1, RING: 2, READER: 3, FROM: 4, TO: 5,
+    THROUGH: 6, OBJECTS: 7, BEFORE: 8, MARKS: 9, LENDS: 10, ALLOCS: 11, HEAD: 12 });
+/**
+ * Where the run handed on lies: its ring's first byte and its reader's words in the run's memory,
+ * from where to where in the ring, and the runs before it nobody was told of yet, from and to, the
+ * first `waiting` numbers of `unread`: written over, as a list emptied gives its room back.
+ *
+ * @typedef {{ ring: number, reader: number, from: number, to: number, unread: number[],
+ *     waiting: number }} RunPlace
+ */
 /** What an error calls each of them. @type {Record<number, string>} */
 const OP_NAMES = Object.fromEntries(Object.entries(OP).map(([name, op])=>[op, name]));
 
@@ -684,7 +702,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             placedFrom = least;
             placed = told;
         },
-        /** The marks of the run just played (`SECTION.MARKS`), read where they lie.
+        /** The marks of a run sent as its bytes (`SECTION.MARKS`), read where they lie.
          * @param {RunMarks} marks */
         marks({ words, at: first, count }){
             room(12 + count * 8);
@@ -697,17 +715,82 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
                 emit32(words[k]);
             }
         },
-        /** A word about a ring read where it lies (`ring-reads.js`). @param {number} kind
-         * @param {number} place @param {number} marks @param {number} first @param {number} last */
-        ring(kind, place, marks, first, last){
-            room(18);
-            bytes[at] = OP.RING;
-            bytes[at + 1] = kind;
-            view.setUint32(at + 2, place / 4, true);
-            view.setUint32(at + 6, marks / 4, true);
-            view.setUint32(at + 10, first, true);
-            view.setUint32(at + 14, last, true);
-            at += 18;
+        /**
+         * The objects a run names by their numbers, for the record of it (`ran`): taken before it
+         * is played, which may let go of them.
+         *
+         * @param {readonly any[]} items @param {RefOf} refOf
+         */
+        names(items, refOf){
+            if (items.length > numbers.length)
+            {
+                numbers = new Uint32Array(items.length * 2);
+            }
+            for (let index = 0; index < items.length; index++)
+            {
+                const item = items[index];
+                const ref = item === null ? undefined : refOf(item);
+                numbers[index] = ref === undefined || ref === SERVICE_REF ? 0 : ref + 1;
+            }
+        },
+        /**
+         * The record of a run just played where it lies (`RUN_WORD`), its objects those `names` was
+         * given. Its lends and its allocations are as a call's.
+         *
+         * @param {number} target @param {RunPlace} run
+         * @param {boolean} through @param {number} objects  how many
+         * @param {RunMarks | null} marks
+         * @param {import('../internal/number-list.js').NumberList} lent
+         * @param {import('../internal/number-list.js').NumberList} allocs
+         */
+        ran(target, run, through, objects, marks, lent, allocs){
+            const marked = marks === null ? 0 : marks.count;
+            const lends = lent.length / 3;
+            const before = through ? run.waiting : 0;
+            // Of whole eights, as its kind is in the bits below.
+            const size = (RUN_WORD.HEAD + objects + before + marked * 2 + lends * 5
+                + allocs.length * 2 + 1 & ~1) * 4;
+            room(8 + size);
+            bytes[at++] = OP.RUN;
+            at += -length() & 7;
+            const over = at + size;
+            view.setUint32(at, size | OP.RUN, true);
+            view.setUint32(at + RUN_WORD.OBJECT * 4, target, true);
+            view.setUint32(at + RUN_WORD.RING * 4, run.ring / 4, true);
+            view.setUint32(at + RUN_WORD.READER * 4, run.reader / 4, true);
+            view.setUint32(at + RUN_WORD.FROM * 4, run.from, true);
+            view.setUint32(at + RUN_WORD.TO * 4, run.to, true);
+            view.setUint32(at + RUN_WORD.THROUGH * 4, through ? 1 : 0, true);
+            view.setUint32(at + RUN_WORD.OBJECTS * 4, objects, true);
+            view.setUint32(at + RUN_WORD.BEFORE * 4, before / 2, true);
+            view.setUint32(at + RUN_WORD.MARKS * 4, marked, true);
+            view.setUint32(at + RUN_WORD.LENDS * 4, lends, true);
+            view.setUint32(at + RUN_WORD.ALLOCS * 4, allocs.length, true);
+            at += RUN_WORD.HEAD * 4;
+            for (let k = 0; k < objects; k++, at += 4)
+            {
+                view.setUint32(at, numbers[k], true);
+            }
+            for (let k = 0; k < before; k++, at += 4)
+            {
+                view.setUint32(at, run.unread[k], true);
+            }
+            for (let k = 0; k < marked * 2; k++, at += 4)
+            {
+                const { words, at: first } = /** @type {RunMarks} */ (marks);
+                view.setUint32(at, words[first + k], true);
+            }
+            for (let k = 0; k < lent.length; k += 3, at += 20)
+            {
+                setWhole(view, at, wholeAddress(lent.numbers[k]));
+                view.setUint32(at + 8, lent.numbers[k + 1], true);
+                setWhole(view, at + 12, lent.numbers[k + 2]);
+            }
+            for (let k = 0; k < allocs.length; k++, at += 8)
+            {
+                setWhole(view, at, wholeAddress(allocs.numbers[k]));
+            }
+            at = over;
         },
         /** Whether anything has been written since the last `finish`. */
         empty: ()=>!begun || length() === 0,
@@ -775,6 +858,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
  * @property {number} lentAt  byte of the first lend in that batch
  * @property {number} lentCount  how many successive lends to read
  * @property {number} [wait]       one of `WAIT`
+ * @property {number} runAt  byte of a run's head (`RUN_WORD`)
  * @property {number} [serial]     a waited call's number, which its answer comes back under;
  *     a FENCE's number
  */
@@ -782,6 +866,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
 /** An address, a byte count and a slot or fence sequence. */
 const LEND_BYTES = 8 + 4 + 8;
 
+/** @param {DataView} view @param {number} at @param {number} integer */
+const setWhole = (view, at, integer)=>{
+    view.setUint32(at, integer % 2 ** 32, true);
+    view.setUint32(at + 4, Math.floor(integer / 2 ** 32), true);
+};
 /** @param {DataView} view @param {number} at */
 const wholeAt = (view, at)=>view.getUint32(at, true) + view.getUint32(at + 4, true) * 2 ** 32;
 
@@ -1161,7 +1250,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
     /** @returns {ReadCall} */
     const freshCall = ()=>({ op: 0, t: 0, m: undefined, a: undefined, v: undefined,
         replies: undefined, batch: undefined, allocAt: 0, allocCount: 0, refused: false,
-        lentAt: 0, lentCount: 0, wait: undefined, serial: undefined });
+        lentAt: 0, lentCount: 0, wait: undefined, serial: undefined, runAt: 0 });
     /**
      * The call each depth of reading reads into, and its argument lists by count: a reading
      * within a played call (a nested `read`) has its own, so the outer call's stay as read.
@@ -1177,6 +1266,52 @@ export function createReader({ ref, service, owned = false, run, guest }){
     let began = 0;
     let records = 0;
     let before = /** @type {string | undefined} */ (undefined);
+    /** A run's record (`RUN_WORD`): a call of `run` whose bytes are not said, but where they lie
+     * (`ring-reads.js`), and its head. @param {ReadCall} call */
+    const ranOf = call=>{
+        at = aligned(at);
+        need(RUN_WORD.HEAD * 4);
+        const head = at >>> 2;
+        const size = words[head] & ~7;
+        const objects = words[head + RUN_WORD.OBJECTS];
+        const marked = words[head + RUN_WORD.MARKS];
+        const first = at + RUN_WORD.HEAD * 4 + objects * 4;
+        const marksAt = first + words[head + RUN_WORD.BEFORE] * 8;
+        call.lentCount = words[head + RUN_WORD.LENDS];
+        call.allocCount = words[head + RUN_WORD.ALLOCS];
+        call.lentAt = marksAt + marked * 8;
+        call.allocAt = call.lentAt + call.lentCount * LEND_BYTES;
+        if ((call.allocAt + call.allocCount * 8 - at + 7 & ~7) !== size)
+        {
+            throw new RangeError('remote: a run extends past its record');
+        }
+        need(size);
+        call.t = words[head + RUN_WORD.OBJECT];
+        call.m = run;
+        call.runAt = at;
+        call.wait = WAIT.NONE;
+        const reading = depths[depth - 1];
+        const args = call.a = reading.lists[4] ??= new Array(4);
+        args[1] = undefined;
+        if (marked > 0)
+        {
+            const { marks } = reading;
+            marks.words = words;
+            marks.at = marksAt >>> 2;
+            marks.count = marked;
+            args[1] = marks;
+        }
+        else if (objects > 0)
+        {
+            const out = args[1] = sizedList(reading.runs, objects);
+            for (let index = 0; index < objects; index++)
+            {
+                const number = words[head + RUN_WORD.HEAD + index];
+                out[index] = number === 0 ? null : ref(number - 1);
+            }
+        }
+        at += size;
+    };
     /** Locate the lends in the current record. @param {ReadCall} call */
     const readLends = call=>{
         const count = emit32();
@@ -1215,6 +1350,7 @@ export function createReader({ ref, service, owned = false, run, guest }){
         call.lentCount = 0;
         call.wait = undefined;
         call.serial = undefined;
+        call.runAt = 0;
         if (op === OP.LENT)
         {
             readLends(call);
@@ -1225,12 +1361,9 @@ export function createReader({ ref, service, owned = false, run, guest }){
             call.serial = emit32();
             return call;
         }
-        if (op === OP.RING)
+        if (op === OP.RUN)
         {
-            need(17);
-            call.serial = bytes[at];
-            call.lentAt = at + 1;
-            at += 17;
+            ranOf(call);
             return call;
         }
         need(8);
