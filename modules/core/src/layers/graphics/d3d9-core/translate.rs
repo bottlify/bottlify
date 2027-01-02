@@ -171,6 +171,8 @@ struct Info {
     attributes: [[u32; 2]; 16],
     inputs: u32,
     out: [u32; 16],
+    // Coordinates divided by their third or fourth, of ps_1_4.
+    divided: bool,
     texcoords: u32,
     temp: u32,
     colors: u32,
@@ -212,6 +214,7 @@ impl Info {
             attributes: [[0, 255]; 16],
             inputs: 0,
             out: [NONE; 16],
+            divided: false,
             texcoords: 0,
             temp: 0,
             colors: 0,
@@ -455,6 +458,8 @@ impl Info {
             match (s.register >> 8) & 15 {
                 0 | 1 | 11 | 12 => {}
                 2..=8 if p && self.version.major == 1 => {}
+                9 | 10 if p && self.version.major == 1 && self.version.minor == 4
+                    && matches!(opcode, 64 | 66) => self.divided = true,
                 _ => return Err(Error::Operand),
             }
             if relative(s) {
@@ -589,6 +594,8 @@ fn source(text: &mut Text, info: &Info, s: Operand, plus: usize) -> Result {
         6 => ("(vec4f(1.0)-", ")"),
         7 => ("(", "*2.0)"),
         8 => ("(", "*(-2.0))"),
+        9 => ("byThird(", ")"),
+        10 => ("byFourth(", ")"),
         11 => ("abs(", ")"),
         12 => ("(-abs(", "))"),
         _ => return Err(Error::Operand),
@@ -747,6 +754,10 @@ fn header(t: &mut Text, info: &Info, post: bool) -> Result {
             "@group({group}) @binding({}) var samp{n}:sampler;",
             binding + 1
         )?;
+    }
+    if info.divided {
+        t.write_str("fn byThird(v:vec4f)->vec4f{return select(v/v.z,vec4f(0.0),v.z==0.0);}\n")?;
+        t.write_str("fn byFourth(v:vec4f)->vec4f{return select(v/v.w,vec4f(0.0),v.w==0.0);}\n")?;
     }
     if info.beyond {
         // Zero past what the program ever wrote, and wherever the hardware processes vertices:
@@ -1672,7 +1683,7 @@ impl Legacy {
                     self.written |= 1 << n;
                     i.dest.register = (i.dest.register & 4095) | ((16 + n as u32) << 16);
                 }
-                3 if n < 4 && v.minor < 4 && op == 65 => info.texcoords |= 1 << n,
+                3 if n < if v.minor < 4 { 4 } else { 6 } && op == 65 => info.texcoords |= 1 << n,
                 8 | 9 => return Err(Error::Register),
                 _ => {}
             }
