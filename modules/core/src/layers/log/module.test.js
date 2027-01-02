@@ -83,6 +83,13 @@ test('diagnostics carry the share the thresholds watch', async()=>{
     assert.equal(metrics.hostShare, 0.04, 'four of a hundred milliseconds were ours');
     assert.equal(metrics.journal.capacity, 4096);
     assert.ok(metrics.topPhases[0].startsWith('run guest x1'));
+    assert.match(metrics.slowFrames[0], /^#\d+ 100ms/);
+    assert.ok(!metrics.slowFrames[0].includes('straight back'));
+    at(100).beginFrame();
+    api.note('pagesBack', 900);
+    at(700).endFrame();
+    assert.match((logModule.diagnostics().metrics ?? {}).slowFrames[0],
+        / 600ms .* \[900 pages put out and straight back: too few beside the other processes\]$/);
 
     await logModule.dispose();
     assert.equal(logModule.diagnostics().status, 'created');

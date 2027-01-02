@@ -623,6 +623,7 @@ export function processesBeside(deps){
             answering = link.serve();
             // It may hold a frame busy that this thread waits for the page of: every wait here
             // answers what it asks of the page file and the cache.
+            // Held by no test: without it `child-crowded.itest.js` ends all the same.
             unserve = serveWhileWaiting(()=>{
                 link.closed() || link.pump(WORDS_ONLY);
             }, { bell: link.bell.memory });
