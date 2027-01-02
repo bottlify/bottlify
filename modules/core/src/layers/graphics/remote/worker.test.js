@@ -21,7 +21,7 @@ import { lendBackend } from './connect.js';
 import { placeLeaving, sayLeaving } from '../../../system/leaving.js';
 import { createSender, sharedNow } from './channel.js';
 import { connectGraphicsWorker } from './connect.js';
-import { createDirectDraw } from '../ddraw/objects.js';
+import { createDirectDraw } from '../ddraw/table.fixture.js';
 import { liveDumpOf } from '../../../process/live-dump.js';
 import { placeRings } from './ring.js';
 import { recordedDirect3D } from './direct3d.js';

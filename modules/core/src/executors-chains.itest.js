@@ -977,7 +977,8 @@ test('a launcher whose executors fail under its threads starts its game, in a wo
             0x6a, 9, 0xff, 0x15, ...u32(iat('ExitProcess'))],
     });
     const app = await createApp({ executable: launcher, imagePath: 'C:\\launcher.exe',
-        cpu: { ...atOnce(3), executorWorker: new URL(
+        // Their threads' sleeps are the process's, or no executor sleeps between slices.
+        cpu: { ...atOnce(3), posts: false, executorWorker: new URL(
             './layers/cpu/internal/executor-failed.fixture.js', import.meta.url).href },
         concurrency: 2,
         storage: { load: async()=>({ files: [{ path: 'C:\\game.exe', bytes: game }] }) } });

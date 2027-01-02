@@ -30,7 +30,9 @@ export const HOST = Symbol('the host\'s');
 export const TIMEOUT = WaitResult.TIMEOUT;
 const MOST = 3;
 /** The traps of the calls an executor may answer. @type {Record<string, number>} */
-const TRAPS = { release: 1, set: 2, unlock: 3 };
+const TRAPS = { release: 1, set: 2, unlock: 3, wait: 4, waitSet: 5 };
+/** What the table says of a wait its thread is to sleep through (`calls.rs`). */
+const ASLEEP = 2;
 
 /** The objects, over `words` or none, and their threads' wakes as they come. */
 export function kernel(/** @type {any} */ words = null){
@@ -98,7 +100,7 @@ export function executorOver({ memory: run, ram, ring, seat, record }, guestCode
         void Atomics.store(words, at >>> 2, value);
     const compareExchange = (/** @type {number} */ at, /** @type {number} */ was,
         /** @type {number} */ value)=>Number(Atomics.compareExchange(words, at >>> 2, was, value));
-    const call = wordsOf(record, Word.SLEEPER + 1);
+    const call = wordsOf(record, Word.ASLEEP);
     const own = wordsOf(seat, PLACE.WORDS);
     const { answers } = schedKernelOf(run);
     guestCode.HANDLE_WORDS[0] = HANDLES;
@@ -110,7 +112,7 @@ export function executorOver({ memory: run, ram, ring, seat, record }, guestCode
         call[Word.TRAP] = TRAPS[op] ?? 0;
         call[Word.ARGUMENTS] = which * 4 + 4;
         call[Word.ARGUMENTS + 2] = n;
-        return TRAPS[op] !== undefined && answers(ring / 4, record / 4 + Word.THREAD) === 1;
+        return TRAPS[op] < TRAPS.wait && answers(ring / 4, record / 4 + Word.THREAD) === 1;
     };
     /** What the guest's own code answers, or `HOST`. @param {any} thread @param {any} call */
     const inGuest = (thread, { op, which, n, set, all, timed })=>{
@@ -150,7 +152,7 @@ export function postedKernel(guestCode, step = ()=>{}){
     const ram = placeWords(testRun, RAM / 4, 'ram');
     const placed = placeWords(testRun, POST_WORDS, 'posts');
     const seat = placeWords(testRun, PLACE.WORDS, 'seat');
-    const record = placeWords(testRun, Word.SLEEPER + 1, 'record');
+    const record = placeWords(testRun, Word.ASLEEP, 'record');
     wordsAt(ram).fill(0);
     wordsAt(record).fill(0);
     /** @type {Places} */
@@ -193,8 +195,50 @@ export function postedKernel(guestCode, step = ()=>{}){
     posts.serves(TRAPS.release, 'semaphore', HANDLES, memory.writeU32);
     posts.serves(TRAPS.set, 'event', HANDLES, memory.writeU32);
     posts.serves(TRAPS.unlock, 'mutex', HANDLES, memory.writeU32);
-    return { ...made, places, posts, table, taker, tables, byTable, inGuest,
+    posts.serves(TRAPS.wait, 'wait', HANDLES, memory.writeU32);
+    posts.serves(TRAPS.waitSet, 'waitSet', HANDLES, memory.writeU32);
+    /** The row each sleeps by, on an executor of its own. @type {Map<any, any>} */
+    const sleepers = new Map();
+    const rust = schedKernelOf(testRun.memory);
+    /** Whether a wait is slept through by its own thread, told of in `thread.state` and, as it is
+     * handed something, in `wakes` as any is. @param {any} thread @param {any} call */
+    const falls = (thread, { op, which, set, all, timed })=>{
+        thread.seat ??= { place: seat.at / 4 };
+        const sleeper = sleepers.get(thread) ?? made.sync.sleeper(thread, ()=>{
+            const handed = rust.sleep_ends(placed.at / 4, sleepers.get(thread).place);
+            thread.state = 'ready';
+            thread.asleep = false;
+            made.wakes.push([thread.name, handed - 1]);
+        });
+        sleepers.set(thread, sleeper);
+        const own = wordsAt(record);
+        const ms = timed ? 1000 : -1;
+        own[Word.TRAP] = TRAPS[op];
+        own[Word.SLEEPER] = sleeper.place;
+        own.set(op === 'wait' ? [which * 4 + 4, 0, ms, 0] : [set.length, 0, 0, 0, all ? 1 : 0, 0,
+            ms, 0], Word.ARGUMENTS);
+        set.forEach((/** @type {number} */ one, /** @type {number} */ at)=>{
+            own[Word.SET + at] = one * 4 + 4;
+        });
+        if (rust.answers(placed.at / 4, record.at / 4 + Word.THREAD) !== ASLEEP)
+        {
+            return false;
+        }
+        thread.state = 'blocked';
+        thread.timed = timed;
+        thread.asleep = true;
+        return true;
+    };
+    /** Its time is over there. @param {any} thread */
+    const wakesByTime = thread=>{
+        const handed = rust.sleep_ends(placed.at / 4, sleepers.get(thread).place);
+        thread.state = 'ready';
+        thread.asleep = false;
+        return handed === 0 ? TIMEOUT : handed - 1;
+    };
+    return { ...made, falls, wakesByTime, places, posts, table, taker, tables, byTable, inGuest,
         close(){
+            sleepers.forEach(sleeper=>made.sync.unsleeper(sleeper));
             made.sync.settleAll(()=>true, made.threads);
             for (const { at } of [ram, { at: pinnedAt }, placed, seat, record])
             {
