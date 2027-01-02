@@ -557,6 +557,7 @@ pub(super) unsafe fn record(s: &mut State) -> u32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn query_samples(s: &mut State, serial: u32, first: u64, second: u64) {
+    if serial == glsl::ASKED { return glsl::asked(s, first as u32, (first >> 32) as u32); }
     if let Some(i) = table(s).iter().position(|q| q.serial == serial && q.pending > 0 && q.pending != UNTOLD) {
         let q = &mut table(s)[i];
         q.value += first + second;

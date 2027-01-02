@@ -180,18 +180,6 @@ function viewExtent(view){
     return extent;
 }
 
-/** @param {readonly any[]} targets  views by slot, null for none @returns {any} */
-function firstTarget(targets){
-    for (let slot = 0; slot < targets.length; slot++)
-    {
-        if (targets[slot])
-        {
-            return targets[slot];
-        }
-    }
-    return null;
-}
-
 /**
  * The running totals every query reads its span out of: a query takes a copy
  * at its beginning and the difference at its end.
@@ -209,19 +197,17 @@ export function createDrawStatistics(){
         /**
          * One draw as the program issued it.
          *
-         * @param {import('./render.js').PipelineSnapshot} pipeline
+         * @param {import('./pipeline.js').DrawFacts} facts
          * @param {{ vertexCount: number, indexCount?: number, instanceCount?: number }} draw
          */
-        note(pipeline, draw){
+        note({ topology, shades, colours, viewport, target: view }, draw){
             const instances = draw.instanceCount ?? 1;
             const count = draw.indexCount ?? draw.vertexCount;
-            const primitives = primitivesOf(pipeline.topology, count) * instances;
+            const primitives = primitivesOf(topology, count) * instances;
             totals.iaVertices += count * instances;
             totals.iaPrimitives += primitives;
-            totals.vsInvocations += pipeline.stages.vs.shader ? count * instances : 0;
-            const viewport = pipeline.viewports[0];
-            const target = viewExtent(firstTarget(pipeline.renderTargets))
-                ?? viewExtent(pipeline.depthStencilView);
+            totals.vsInvocations += shades ? count * instances : 0;
+            const target = viewExtent(view);
             if (primitives === 0 || !viewport || !target)
             {
                 return;
@@ -233,7 +219,7 @@ export function createDrawStatistics(){
             const covered = Math.max(0, right - left) * Math.max(0, bottom - top)
                 * target.samples * instances;
             totals.samples += covered;
-            totals.psInvocations += pipeline.stages.ps.shader ? covered : 0;
+            totals.psInvocations += colours ? covered : 0;
         },
     };
 }

@@ -117,10 +117,17 @@ const scribble = (bytes, turn)=>{
         bytes[at] = Math.imul(at + 7, turn * 2 + 1) >>> 3;
     }
 };
+/** Whether a draw writes through views. @param {any} call */
+const writes = ({ bound: groups })=>groups.some((/** @type {any} */ { group })=>
+    group.descriptor.layout.descriptor.entries.some((/** @type {any} */ one)=>one.storageTexture
+        || one.buffer?.type === 'storage'));
 /** What a run leaves in the buffers it writes. @param {any} call
  * @param {(buffer: any) => Uint8Array} bytesOf */
 const leaves = (call, bytesOf)=>writtenRanges(call).forEach(({ buffer, offset, size })=>
     scribble(bytesOf(buffer).subarray(offset, offset + size), call.turn));
+/** @param {any} group @param {number} binding */
+const storedInto = (group, binding)=>!!group.descriptor.layout.descriptor.entries.find(
+    (/** @type {any} */ one)=>one.binding === binding).storageTexture;
 /** The textures it stores into, and the rest it reads. @param {any} call @param {boolean} stores */
 const textured = ({ bound: groups }, stores)=>groups.flatMap((/** @type {any} */ { group })=>{
     const { entries } = group.descriptor.layout.descriptor;
@@ -191,6 +198,31 @@ export function watchDraws(gpu, nameOf){
             encoders.set(pass, encoder);
             // What its draws sample is there as it begins: no copy is made within a pass.
             encoder.deferred.push(()=>sampled.get(pass)?.forEach(fill=>fill()));
+            /** @type {any[]} */
+            const groups = [];
+            const bind = pass.setBindGroup;
+            pass.setBindGroup = (/** @type {number} */ index, /** @type {any[]} */ ...more)=>{
+                bind(index, ...more);
+                groups[index] = gpu.calls.at(-1);
+            };
+            for (const name of ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect'])
+            {
+                const draw = pass[name];
+                pass[name] = (/** @type {any[]} */ ...args)=>{
+                    draw(...args);
+                    const call = gpu.calls.at(-1);
+                    call.bound = groups.filter(Boolean);
+                    if (writes(call))
+                    {
+                        // What its pixel shader writes, as a compute shader does.
+                        call.turn = ++turns;
+                        encoder.deferred.push(()=>{
+                            leaves(call, buffer=>buffer.bytes);
+                            texelsWritten(call);
+                        });
+                    }
+                };
+            }
             return pass;
         };
         const compute = encoder.beginComputePass;
@@ -305,7 +337,8 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
         sampled.set(now.pass, all);
         now.groups.forEach((/** @type {any} */ { group }, /** @type {number} */ at)=>
             group.entries.forEach((/** @type {any} */ { binding, resource })=>{
-                resource.texture && all.push(()=>{
+                // Of one it writes, how its passes are cut would tell.
+                resource.texture && !storedInto(group, binding) && all.push(()=>{
                     one.groups[at][binding] += ` ${texelsOf(resource)}`;
                 });
             }));
@@ -405,6 +438,11 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
         });
         return one;
     };
+    /** What a call's shaders leave in buffers. @param {any} call */
+    const left = call=>{
+        leaves(call, bytesOf);
+        writtenRanges(call).forEach((/** @type {any} */ { buffer })=>made.delete(buffer));
+    };
     /** A compute shader of the program's: all it is given, and then what it leaves. */
     const runOf = (/** @type {any} */ call)=>{
         const { grid, pipeline, bound: groups } = call;
@@ -420,7 +458,7 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
             one.texels = /\bcleared\b/.test(
                 pipeline.descriptor.compute.module.descriptor.code) ? [] : call.texels;
         });
-        leaves(call, bytesOf);
+        left(call);
         return one;
     };
     for (const call of calls)
@@ -432,6 +470,13 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
                 bytesOf(call.destination).set(bytesOf(call.source).slice(call.sourceOffset,
                     call.sourceOffset + call.size), call.destinationOffset);
                 break;
+            case 'copyTextureToBuffer': {
+                // What a texture holds then is known once the submit is made: which it is, is said.
+                const { texture, mipLevel = 0, origin } = call.source;
+                made.set(call.destination.buffer, `${viewed({ texture })} ${mipLevel} ${
+                    origin?.z ?? origin?.[2] ?? 0}`);
+                break;
+            }
             case 'clearBuffer':
                 made.delete(call.buffer);
                 bytesOf(call.buffer).fill(0, call.offset, call.offset + call.size);
@@ -500,12 +545,14 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
                 const [count, instances = 1, first = 0, instance = 0] = call.args;
                 draw([count, instances, first, instance], Array.from({ length: count },
                     (_, at)=>first + at), instances, instance);
+                call.turn && left(call);
                 break;
             }
             case 'drawIndirect':
             case 'drawIndexedIndirect':
                 // Each draw's counts may lie apart: where of them its stream's do is said.
                 draw([call.op.length, call.offset % COUNTS], [], 0, 0);
+                call.turn && left(call);
                 break;
             case 'drawIndexed': {
                 const [count, instances = 1, first = 0, base = 0, instance = 0] = call.args;
@@ -516,6 +563,7 @@ function readCalls(calls, bytesOf, viewed, sampled, made, late){
                     : new Uint16Array(bytes.buffer)];
                 draw([count, instances, base, instance, ...indices], indices.map(at=>at + base),
                     instances, instance);
+                call.turn && left(call);
                 break;
             }
             default:

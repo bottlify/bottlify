@@ -245,6 +245,7 @@ fn written(program: &Program, flat: bool, sides: bool, out: &mut String) -> core
             blocks: "glb",
             storage: Memory::Bound(STORAGE_BINDING),
             apart: false,
+            tessellates: false,
             swizzle: &|_| None,
             geometry: (stage == Stage::Geometry)
                 .then_some(GeometryPass { fields: &fields, limited: has(Stage::TessEvaluation), params: None }),

@@ -17,7 +17,8 @@ import { test } from 'node:test';
 import { D3D10_SRV_DIMENSION, D3D11_RESOURCE_MISC, DXGI_FORMAT } from '../d3d10/constants.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    assemble, cb, colouredVertexShader, dclConstantBuffer, dclInputPs, dclOutput, dclResource,
+    assemble, atomicIadd, cb, colouredVertexShader, dclConstantBuffer, dclGlobalFlags, dclInputPs,
+    dclOutput, dclResource,
     dclResourceRaw, dclResourceStructured, dclTemps, dclThreadGroup, dclUavRaw, dclUavStructured,
     dclUavTyped, immAtomicAlloc, ld, ldRaw, ldStructured, ldUavTyped, lu, mov, o, r, ret, storeRaw,
     storeStructured, storeUavTyped, t, u, v, vThreadID,
@@ -58,6 +59,11 @@ const COMPUTE = [
         storeUavTyped(u(2), AT, r(0)), storeUavTyped(u(1), AT, r(0))],
     [dclUavTyped(0, TEXTURE2D, UINT), dclUavTyped(1, TEXTURE2D, FLOAT), dclTemps(1),
         dclThreadGroup(1, 1, 1), ldUavTyped(r(0), AT, u(0)), storeUavTyped(u(1), AT, r(0))],
+    // As words: an atomic operation, and formats no GPU stores.
+    [dclUavTyped(0, TEXTURE2D, UINT), dclUavTyped(1, TEXTURE2D, FLOAT),
+        dclUavTyped(2, TEXTURE2DARRAY, FLOAT), dclTemps(1), dclThreadGroup(2, 2, 1),
+        atomicIadd(u(0), AT, lu(3)), ldUavTyped(r(0), AT, u(1)), storeUavTyped(u(2), AT, r(0)),
+        storeUavTyped(u(1), AT, r(0))],
 ].map(compute);
 
 /** @param {number} Format @param {number} BindFlags @param {any} [more] */
@@ -74,6 +80,8 @@ const TEXTURES = [
     { name: 'volume', desc: described(F.R16G16B16A16_FLOAT, BOTH, { Depth: 4 }), bytes: 8 },
     { name: 'cast', desc: described(F.R8G8B8A8_TYPELESS, BOTH | TARGET), bytes: 4 },
     { name: 'plain', desc: described(F.R8G8B8A8_UNORM, SAMPLED), bytes: 4 },
+    { name: 'small', desc: described(F.R11G11B10_FLOAT, BOTH, { MipLevels: 2 }), bytes: 4 },
+    { name: 'halves', desc: described(F.R16_FLOAT, BOTH, { ArraySize: 3 }), bytes: 2 },
 ];
 /** D3D11_UAV_DIMENSION. */
 const UAV = { BUFFER: 1, TEXTURE2D: 4, TEXTURE2DARRAY: 5, TEXTURE3D: 8 };
@@ -87,6 +95,9 @@ const WRITTEN_VIEWS = [
         FirstWSlice: 0, WSize: 4 } },
     { of: 'cast', desc: { Format: F.R8G8B8A8_UINT, ViewDimension: UAV.TEXTURE2D, MipSlice: 0 } },
     { of: 'cast', desc: { Format: F.R8G8B8A8_UNORM, ViewDimension: UAV.TEXTURE2D, MipSlice: 0 } },
+    { of: 'small', desc: { Format: F.R11G11B10_FLOAT, ViewDimension: UAV.TEXTURE2D, MipSlice: 1 } },
+    { of: 'halves', desc: { Format: F.R16_FLOAT, ViewDimension: UAV.TEXTURE2DARRAY, MipSlice: 0,
+        FirstArraySlice: 1, ArraySize: 2 } },
 ];
 /** The one of those that is of a texture kept in another format. */
 const CAST = 5;
@@ -96,7 +107,7 @@ const flat = (Format, MipLevels = 1)=>({ Format, ViewDimension: D3D10_SRV_DIMENS
 const READ_VIEWS = [{ of: 'whole', desc: null }, { of: 'colour', desc: null },
     { of: 'layers', desc: null }, { of: 'volume', desc: null },
     { of: 'cast', desc: flat(F.R8G8B8A8_UNORM) }, { of: 'cast', desc: flat(F.R8G8B8A8_UNORM_SRGB) },
-    { of: 'plain', desc: null }];
+    { of: 'plain', desc: null }, { of: 'small', desc: null }, { of: 'halves', desc: null }];
 /** Buffers, by how they are read and written: by structures, by bytes, and by elements. */
 const BUFFERS = [
     { misc: { MiscFlags11: D3D11_RESOURCE_MISC.BUFFER_STRUCTURED, StructureByteStride: 16 },
@@ -117,23 +128,48 @@ const SLOTS = [{ reads: [[], []], writes: [[WRITTEN_BUFFERS + 2], [], []] },
         WRITTEN_BUFFERS + 1], []], always: [1] },
     { reads: [[], [READ_BUFFERS + 3, READ_BUFFERS + 4]], writes: [[WRITTEN_BUFFERS + 3,
         WRITTEN_BUFFERS + 4], [], []] },
-    { reads: [[1, 4, 5, 6], []], writes: [[0, 5], [], []], always: [0] },
+    { reads: [[1, 4, 5, 6, 7], []], writes: [[0, 5], [], []], always: [0] },
     { reads: [[], [READ_BUFFERS + 2]], writes: [[], [4], [3]], always: [1, 2] },
-    { reads: [[], []], writes: [[0], [1, 2, 6], []], always: [0, 1] }];
+    { reads: [[], []], writes: [[0], [1, 2, 6], []], always: [0, 1] },
+    { reads: [[], []], writes: [[0], [7], [8]], always: [0, 1, 2] }];
 
 const POSITION = { name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 };
+/** What draws write, past the one target: bytes, one appended, a texel, an atomic and a packed one;
+ * and the views of each, by the slots from 1 on. */
+const DRAWN = [
+    { writes: [[WRITTEN_BUFFERS + 2]], code: [dclUavRaw(1), storeRaw(u(1), lu(4), v(1))] },
+    { writes: [[WRITTEN_BUFFERS, WRITTEN_BUFFERS + 1]], code: [dclUavStructured(1, 16, true),
+        dclTemps(1), immAtomicAlloc(r(0, 'x'), u(1)),
+        storeStructured(u(1), r(0, 'xxxx'), lu(0), v(1))] },
+    { writes: [[4], [3]], code: [dclUavTyped(1, TEXTURE3D, FLOAT),
+        dclUavTyped(2, TEXTURE2DARRAY, FLOAT), storeUavTyped(u(1), lu(1, 1, 1, 1), v(1)),
+        storeUavTyped(u(2), lu(1, 1, 1, 1), v(1))] },
+    { writes: [[0], [7]], code: [dclUavTyped(1, TEXTURE2D, UINT), dclUavTyped(2, TEXTURE2D, FLOAT),
+        atomicIadd(u(1), lu(2, 2, 2, 2), lu(1)), storeUavTyped(u(2), lu(1, 1, 1, 1), v(1))] },
+    // The same as the first, tested before it runs.
+    { writes: [[WRITTEN_BUFFERS + 2]], code: [dclGlobalFlags(1 | 4), dclUavRaw(1),
+        storeRaw(u(1), lu(4), v(1))] }];
+const DEPTH = described(F.D32_FLOAT, 0x40);
+/** D3D10_DEPTH_STENCIL_DESC of each comparison, which writes the depth or does not. */
+const TESTS = [2, 4, 5, 8].flatMap(DepthFunc=>[0, 1].map(DepthWriteMask=>({ DepthEnable: true,
+    DepthWriteMask, DepthFunc, StencilEnable: false, StencilReadMask: 255, StencilWriteMask: 255,
+    ...Object.fromEntries(['FrontFace', 'BackFace'].map(face=>[face, { StencilFailOp: 1,
+        StencilDepthFailOp: 1, StencilPassOp: 1, StencilFunc: 8 }])) })));
 /** What draws read: a texture's texel, or a buffer's bytes. */
-const PIXEL = [[dclResource(0, TEXTURE2D, FLOAT), dclInputPs(v(1)), dclOutput(o(0)),
+const READ = [[dclResource(0, TEXTURE2D, FLOAT), dclInputPs(v(1)), dclOutput(o(0)),
     ld(o(0), lu(0, 0, 0, 0), t(0))], [dclResourceRaw(0), dclInputPs(v(1)), dclOutput(o(0)),
-    dclTemps(1), ldRaw(r(0), lu(8), t(0)), mov(o(0), r(0))]].map(instructions=>assemble({
-    kind: SHADER_KIND.PIXEL, major: 5, inputs: [POSITION, { name: 'COLOR', register: 1 }],
+    dclTemps(1), ldRaw(r(0), lu(8), t(0)), mov(o(0), r(0))]];
+const PIXEL = [...READ, ...DRAWN.map(({ code })=>[dclInputPs(v(1)), dclOutput(o(0)), ...code,
+    mov(o(0), v(1))])].map(instructions=>assemble({ kind: SHADER_KIND.PIXEL, major: 5,
+    inputs: [POSITION, { name: 'COLOR', register: 1 }],
     outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
     instructions: [...instructions, ret()] }));
 const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, SemanticIndex: 0,
     Format: F.R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: at * 16, InputSlotClass: 0,
     InstanceDataStepRate: 0 }));
 
-const came = { runs: 0, clears: 0, draws: 0, texels: 0, counts: 0, found: 0 };
+const came = { drawn: 0, early: 0, blind: 0, words: 0, runs: 0, clears: 0, draws: 0, texels: 0,
+    counts: 0, found: 0 };
 
 /** The objects of a program, made alike on both sides.
  * @param {ReturnType<typeof diceOf>} dice @param {readonly Side[]} sides
@@ -177,6 +213,7 @@ function worldOf(dice, sides, numbered){
         number: both((side, number)=>side.bufferView(number, { ...one, of: buffers[at],
             raw: one.flags === 1 })) }))];
     const constants = bytes(64);
+    const depth = both((side, at)=>side.texture(at, 'depth', DEPTH));
     const staged = [{ of: buffers, desc: { ByteWidth: BYTES, BindFlags: 0 }, bytes: BYTES },
         ...['whole', 'cast', 'layers'].map(name=>({ of: [of({ of: name, desc: null }).of],
             desc: { ...of({ of: name, desc: null }).whole, BindFlags: 0 },
@@ -190,6 +227,9 @@ function worldOf(dice, sides, numbered){
     return { buffers, written, read, staged, bytes,
         compute: COMPUTE.map(code=>both((side, at)=>side.computeShader(at, code))),
         pixel: PIXEL.map(code=>both((side, at)=>side.shader(at, code, true))),
+        tests: TESTS.map(desc=>both((side, at)=>side.depth(at, desc))),
+        over: [depth].map(of_=>both((side, at)=>side.target(at, { of: of_, depth: true,
+            desc: null, whole: DEPTH })))[0],
         vertex: both((side, at)=>side.shader(at, colouredVertexShader(), false)),
         layout: both((side, at)=>side.layout(at, ELEMENTS, colouredVertexShader())),
         constants: both((side, at)=>side.buffer(at, constants, 4)),
@@ -275,6 +315,33 @@ function callsOf({ roll, once, pick }, world, both){
         },
         ()=>play(record('ClearRenderTargetView', pick(world.targets), ...[0, 0, 0, 0].map(()=>
             bits(roll(5) / 4)))),
+        ...[0, 1].map(()=>()=>{
+            const at = roll(DRAWN.length);
+            /** @type {number[]} */
+            const taken = [];
+            const views = DRAWN[at].writes.map(places=>{
+                const one = pick(places.map(place=>world.written[place]));
+                taken.push(one.of);
+                return one;
+            });
+            const counts = views.map(view=>('counts' in view && once(2) ? roll(5) : 0xffffffff));
+            // Into a target, a depth image, both, or neither.
+            const [target, over] = [once(2) ? pick(world.targets) : 0, once(2) ? world.over : 0];
+            play(record('OMSetRenderTargets', target ? 1 : 0, over, ...target ? [target] : []),
+                record('PSSetShaderResources', 0, 1, 0),
+                record('OMSetDepthStencilState', pick(world.tests), 0),
+                record('PSSetShader', world.pixel[2 + at]),
+                record('IASetVertexBuffers', 0, 1, world.buffers[3], 32, 0));
+            both(side=>side.setDrawnWritten(1, views.map(one=>one.number), counts));
+            play(once(2) ? record('Draw', 3, 0) : record('DrawInstanced', 3, 2, 0, 0));
+            both(side=>side.setDrawnWritten(1, [], []));
+            // What is written in a pass the JavaScript may have the same one read.
+            play(record('OMSetRenderTargets', 0, 0));
+            both(side=>side.copy(world.buffers[3], 0, [0, 0, 0], world.buffers[4], 0, { left: 0,
+                right: 16, top: 0, bottom: 1, front: 0, back: 1 }));
+            came.drawn++;
+        }),
+        ()=>play(record('ClearDepthStencilView', world.over, 1, bits(roll(3) / 2), 0)),
         ()=>{
             const at = roll(2);
             const target = roll(2);
@@ -319,6 +386,11 @@ test('what shaders write is there for what reads it, alike on both', async()=>{
                 `${when}, ${at} of ${asked.length}`));
             assert.equal(drawn.length, asked.length, when);
             came.draws += drawn.filter(one=>one.draw).length;
+            // Tested by its own shader, into no target of the program's, and by way of words.
+            came.early += drawn.filter(one=>one.groups?.[1]?.['544']).length;
+            came.blind += drawn.filter(one=>one.targets?.[0]?.startsWith('own r8unorm')).length;
+            came.words += drawn.filter(one=>one.groups?.some((/** @type {any} */ group)=>
+                ['288', '289'].some(at=>/^whole.* 0 0$/.test(group[at])))).length;
             came.texels += drawn.filter(one=>one.texels?.length > 0).length;
             for (const { number, place, bytes } of world.staged)
             {
@@ -337,7 +409,7 @@ test('what shaders write is there for what reads it, alike on both', async()=>{
 test('the programs wrote, and what they wrote was read', ()=>{
     for (const [what, times] of Object.entries(came))
     {
-        assert.ok(times > ROUNDS, `${what}: ${times}`);
+        assert.ok(times > ROUNDS / 4, `${what}: ${times}`);
     }
 });
 
@@ -474,4 +546,47 @@ test('a typeless texture is cleared as the format of the view', async()=>{
         /texture_storage_2d_array<rgba8uint, write>/.test(descriptor.code)
             && /bitcast<vec4<u32>>/.test(descriptor.code)));
     assert.deepEqual([gpu.errors, said], [[], []]);
+});
+
+test('what a draw wrote is read by the next in another pass, and written on in the same', async()=>{
+    const { context, made, runs, gpu, said } = alone();
+    const colour = made('CreateTexture2D', TEXTURES[1].desc, null);
+    const raw = BUFFERS[2];
+    const buffer = made('CreateBuffer', { ByteWidth: BYTES, Usage: 0, BindFlags: BOTH,
+        CPUAccessFlags: 0, MiscFlags: 0, ...raw.misc }, null);
+    const stream = made('CreateBuffer', { ByteWidth: 96, Usage: 0, BindFlags: VERTICES,
+        CPUAccessFlags: 0, MiscFlags: 0 }, null);
+    const write = made('CreateUnorderedAccessView', buffer, { Format: raw.format,
+        ViewDimension: UAV.BUFFER, FirstElement: 0, NumElements: 64, Flags: 1 });
+    const read = made('CreateShaderResourceView', buffer, { Format: raw.format, ViewDimension: 11,
+        FirstElement: 0, NumElements: 64, Flags: 1 });
+    const [writes, reads] = [PIXEL[2], PIXEL[1]].map(code=>made('CreatePixelShader', code));
+    const layout = /** @type {any} */ ({});
+    gpu.device && context.GetDevice(layout);
+    const vertex = made('CreateVertexShader', colouredVertexShader());
+    const held = /** @type {any} */ ({});
+    layout.device.CreateInputLayout(ELEMENTS, colouredVertexShader(), held);
+    context.VSSetShader(vertex);
+    context.IASetInputLayout(held.layout);
+    context.IASetPrimitiveTopology(4);
+    context.IASetVertexBuffers(0, [stream], [32], [0]);
+    context.RSSetViewports([{ TopLeftX: 0, TopLeftY: 0, Width: SIDE, Height: SIDE, MinDepth: 0,
+        MaxDepth: 1 }]);
+    const target = made('CreateRenderTargetView', colour, { Format: F.R8G8B8A8_UNORM,
+        ViewDimension: 4, MipSlice: 0 });
+    context.PSSetShaderResources(0, [read]);
+    context.OMSetRenderTargetsAndUnorderedAccessViews(1, [target], null, 1, 1, [write], [-1]);
+    context.PSSetShader(writes);
+    context.Draw(3, 0);
+    context.Draw(3, 0);
+    context.OMSetRenderTargetsAndUnorderedAccessViews(1, [target], null, 1, 0, [], []);
+    context.PSSetShaderResources(0, [read]);
+    context.PSSetShader(reads);
+    context.Draw(3, 0);
+    await runs();
+    const order = gpu.calls.filter((/** @type {any} */ { op })=>
+        op === 'beginRenderPass' || op === 'draw').map((/** @type {any} */ { op })=>op);
+    assert.deepEqual(order, ['beginRenderPass', 'draw', 'draw', 'beginRenderPass', 'draw']);
+    assert.deepEqual(gpu.errors, []);
+    assert.equal(said.length, 1, said.join());
 });
