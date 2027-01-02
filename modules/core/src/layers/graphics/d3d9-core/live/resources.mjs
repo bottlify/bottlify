@@ -7,7 +7,8 @@
 import { commandSlot } from '../../d3d9/commands.js';
 import { D3DLOCK, D3DPRESENTFLAG } from '../../d3d8/constants.js';
 import { HANDED } from '../../internal/handed.js';
-import { D3DPOOL, FORMAT_INFO, surfaceBytes } from '../../d3d9/constants.js';
+import { CallRefused } from '../../internal/lost-rooms.js';
+import { D3DERR_INVALIDCALL, D3DPOOL, FORMAT_INFO, surfaceBytes } from '../../d3d9/constants.js';
 import { ByPlace } from '../../remote/by-place.js';
 import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../../d3d9/resources.js';
 
@@ -44,6 +45,15 @@ export function declaration(elements){
 export const refusedShader = ({ id, pixel, code, word, opcode })=>
     `${pixel ? 'pixel' : 'vertex'} shader ${id} was not drawn (compiler error ${code} at word ${
         word}, opcode ${opcode})`;
+
+/**
+ * What is said of a call, or an operation of one, that was not carried out.
+ *
+ * @param {(slot: number) => string} nameOf @param {number | string} call  its slot, or what it was
+ * @param {string} why
+ */
+export const refusedCall = (nameOf, call, why)=>
+    `${typeof call === 'number' ? nameOf(call) : call} was not carried out: ${why}`;
 
 /**
  * Wrap successful creation and lifetime calls on the COM side of the worker.
@@ -184,7 +194,8 @@ export function resources(device, guest, probe, memory, backend, parameters, rep
         const ref = held.get(owner);
         if (!ref)
         {
-            throw new Error('Unregistered D3D9 object ' + owner.constructor?.name);
+            throw new CallRefused('unregistered D3D9 object ' + owner.constructor?.name,
+                D3DERR_INVALIDCALL);
         }
         if (!ref.active)
         {

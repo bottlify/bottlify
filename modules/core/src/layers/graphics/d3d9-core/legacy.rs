@@ -47,7 +47,7 @@ pub unsafe extern "C" fn replay_legacy(api: u32, bytes: usize, count: usize) -> 
     {
         return INVALID;
     }
-    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), false, 0, api)
+    run_parts(bytes / 4, Some(&(&*addr_of!(IDS))[..count]), 0, api, LEAVES_OUT)
 }
 
 #[no_mangle]

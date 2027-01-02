@@ -46,16 +46,20 @@ pub unsafe extern "C" fn com_changes() -> *const usize {
     addr_of!(CHANGES).cast()
 }
 
-pub unsafe fn begin() -> Option<&'static mut Changes> {
+// A part of a packet adds its own after the `before` of those carried out already.
+pub unsafe fn begin(before: usize) -> Option<&'static mut Changes> {
     if !ENABLED {
         return None;
     }
     let changes = &mut *addr_of_mut!(CHANGES);
-    changes.len = 0;
+    changes.len = before;
     changes.scene = 0;
     changes.unbind = 0;
     changes.at.fill(usize::MAX);
     Some(changes)
+}
+pub unsafe fn count() -> usize {
+    (*addr_of!(CHANGES)).len
 }
 
 impl Changes {

@@ -9,6 +9,8 @@ import { utf8 } from '../../../system/text.js';
 import { contentName } from '../../../system/hash.js';
 import { ownedBuffer } from '../../../system/buffers.js';
 import { relayed } from '../internal/relayed.js';
+import { CallRefused } from '../internal/lost-rooms.js';
+import { D3DERR_INVALIDCALL } from '../d3d9/constants.js';
 import { KeptCommands } from './kept-commands.mjs';
 import { RenamedBuffers } from './renamed-buffers.mjs';
 import { supportsDepthClamp, clampSteps } from './depth-clamp.mjs';
@@ -104,6 +106,11 @@ const DRAWN_AND_COPIED = TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
 export const DRAW_WORDS = Object.freeze({ key: 0, view: 1, scissor: 7 });
 /** An area's, in the order of `merge_dirty`'s. */
 const SIDES = ['left', 'top', 'right', 'bottom', 'front', 'back'];
+/** Why the core refuses, by its code. */
+const REASONS = ['invalid record, resource or state', 'unsupported command or value',
+    'batch or resource capacity exceeded', 'unavailable shader'];
+const UNAVAILABLE = -4;
+const reasonOf = (/** @type {number} */ code)=>REASONS[-code - 1];
 const UPLOADS = Object.freeze({ layer: 'graphics', purpose: 'uploads of Direct3D in Rust' });
 /** The most arenas a submit fills, 2 MB each, and the submits one is kept unused. */
 const ARENAS = 16, SPARE_SUBMITS = 120;
@@ -117,10 +124,15 @@ const LANE = 1 << 18;
 export function createProbeSync(device, compiledModule, width, height,
     /** @type {any} */ options = {})
 {
+    const refusalAnswer = options.refusalAnswer ?? D3DERR_INVALIDCALL;
     const { core, letGo } = relayed(compiledModule, { gpu: {
-        upload, clear, draw, submit, stretch, clear_rect: clearRect,
+        upload: uploadAlone, clear: alone('Clear', clear),
+        submit: submitAlone,
+        stretch: alone('StretchRect', stretch), clear_rect: alone('Clear', clearRect), refused,
+        draw: drawAlone,
         make_buffer: makeBuffer, write_buffer: writeBuffer,
         read_buffer: readBuffer, drop_buffer: dropBuffer, idle_buffer: idleBuffer } });
+    options.refused && core.leave_out_refused();
     if (core.reset(width, height) !== 0)
     {
         throw new RangeError('Bad D3D9 probe extent');
@@ -1556,6 +1568,8 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     const constantStage = { fixed: 'post_constant', signature: 'post/constant', reads: [] };
     /**
+     * `draw`, lost alone where the GPU's side refuses it.
+     *
      * @param {number} ptr  its words (`DRAW_WORDS`) @param {number} stride
      * @param {number} startVertex @param {number} index @param {number} type
      * @param {number} count @param {number} uniform
@@ -1564,6 +1578,23 @@ export function createProbeSync(device, compiledModule, width, height,
      * @param {number} pixelOffset @param {number} vb @param {number} ib @param {number} first
      * @param {number} base
      */
+    function drawAlone(ptr, stride, startVertex, index, type, count, uniform, high, vs, ps,
+        snapshot, pixelOffset, vb, ib, first, base)
+    {
+        if (unfed)
+        {
+            return;
+        }
+        try
+        {
+            draw(ptr, stride, startVertex, index, type, count, uniform, high, vs, ps, snapshot,
+                pixelOffset, vb, ib, first, base);
+        }
+        catch (e){
+            lost('a draw', e);
+        }
+    }
+    /** @type {typeof drawAlone} */
     function draw(ptr, stride, startVertex, index, type, count, uniform, high, vs, ps, snapshot,
         pixelOffset, vb, ib, first, base)
     {
@@ -1882,11 +1913,86 @@ export function createProbeSync(device, compiledModule, width, height,
     function checked(result){
         if (result < 0)
         {
-            const why = ['invalid record, resource or state', 'unsupported D3D9 command or value',
-                'batch or resource capacity exceeded'];
-            throw new Error(why[-result - 1]);
+            throw new CallRefused(reasonOf(result), refusalAnswer);
         }
         return result;
+    }
+    /** Whether what the draws until the next submit read did not come: they are lost with it. */
+    let unfed = false;
+    /** @param {number} ptr @param {number} bytes @param {number} offset */
+    function uploadAlone(ptr, bytes, offset){
+        try
+        {
+            upload(ptr, bytes, offset);
+        }
+        catch (e){
+            unfed = true;
+            lost('the upload of a packet, and its draws', e);
+        }
+    }
+    function submitAlone(){
+        unfed = false;
+        try
+        {
+            submit();
+        }
+        catch (e){
+            lost('a submit', e);
+        }
+    }
+    /** An object's number, or none's: the commands that name it are then refused, each alone.
+     * @param {(ref: any) => number} identify @param {any} ref */
+    function identified(identify, ref){
+        try
+        {
+            return identify(ref);
+        }
+        catch (e){
+            lost('the making of an object', e);
+            return 0xffffffff;
+        }
+    }
+    /** A queued command left out of its packet. @param {number} slot @param {number} code */
+    function refused(slot, code){
+        stats.refused = (stats.refused ?? 0) + 1;
+        if (code === UNAVAILABLE)
+        {
+            reportRefusal(vertex, core.bound_shader(0) >>> 0);
+            reportRefusal(pixel, core.bound_shader(1) >>> 0);
+            return;
+        }
+        options.refused(slot, reasonOf(code));
+    }
+    /**
+     * An operation the core has decided on and the GPU's side did not make: it is lost alone, as
+     * the state after it is the core's. A trap of the core itself is none of these.
+     *
+     * @param {string} what @param {any} e
+     */
+    function lost(what, e){
+        if (!options.refused || e instanceof WebAssembly.RuntimeError)
+        {
+            throw e;
+        }
+        stats.refused = (stats.refused ?? 0) + 1;
+        options.refused(what, String(e?.message ?? e));
+    }
+    /** Each argument by name: a list of them would be garbage at every call.
+     * @param {string} what @param {(...args: any[]) => void} make */
+    function alone(what, make){
+        return (/** @type {any} */ a, /** @type {any} */ b, /** @type {any} */ c,
+            /** @type {any} */ d, /** @type {any} */ m, /** @type {any} */ f,
+            /** @type {any} */ g, /** @type {any} */ h, /** @type {any} */ i,
+            /** @type {any} */ j, /** @type {any} */ k, /** @type {any} */ l)=>
+        {
+            try
+            {
+                make(a, b, c, d, m, f, g, h, i, j, k, l);
+            }
+            catch (e){
+                lost(what, e);
+            }
+        };
     }
     /**
      * A caller of a direct API can receive INVALIDCALL. A queue whose
@@ -1910,7 +2016,7 @@ export function createProbeSync(device, compiledModule, width, height,
             stats.mixedRefusals = (stats.mixedRefusals ?? 0) + 1;
             return -5; // rejected draw, but COM bindings must still be synchronized
         }
-        if (result === -4)
+        if (result === UNAVAILABLE)
         {
             stats.refusedShaderDraws = (stats.refusedShaderDraws ?? 0) + 1;
             // Direct calls on a playback device have no return channel.
@@ -1919,7 +2025,36 @@ export function createProbeSync(device, compiledModule, width, height,
             reportRefusal(pixel, core.bound_shader(1) >>> 0);
             return -1;
         }
+        if (result < 0 && options.refused)
+        {
+            // Where it is played, no one reads the answer.
+            (result !== -1 || options.recordedPackets)
+                && refused(new Uint32Array(core.memory.buffer, core.last_command(), 2)[1], result);
+            return -1;
+        }
         return result === -1 ? result : completed(result);
+    }
+    /** What a played packet came to, its draws left out told. @param {number} result */
+    function played(result){
+        const undrawn = core.undrawn();
+        if (undrawn > 0)
+        {
+            stats.undrawn = (stats.undrawn ?? 0) + undrawn;
+            options.undrawn?.();
+        }
+        if (result & 0x40000000)
+        {
+            // IDs recorded at the first refusal, before later commands
+            // in the packet can replace or unbind the failed program.
+            const [count, command, slot, offset, vs, ps] =
+                new Uint32Array(core.memory.buffer, core.refused_draws(), 6);
+            stats.refusedShaderDraws = (stats.refusedShaderDraws ?? 0) + count;
+            const refusal = { command, slot, offset };
+            reportRefusal(vertex, vs, refusal);
+            reportRefusal(pixel, ps, refusal);
+            return result & 0x3fffffff;
+        }
+        return result;
     }
     /** @param {any} result */
     function completed(result){
@@ -1928,7 +2063,7 @@ export function createProbeSync(device, compiledModule, width, height,
             const [index, slot, offset] = new Uint32Array(core.memory.buffer,
                 core.last_command(), 3);
             throw new Error('D3D9 error ' + result + ' at command ' + index + ', slot ' + slot
-                + ', byte ' + offset + (result === -4 ? ' (unavailable shader)' : ''));
+                + ', byte ' + offset + (result === UNAVAILABLE ? ' (unavailable shader)' : ''));
         }
         if (result & mixedRefusal)
         {
@@ -2617,14 +2752,14 @@ export function createProbeSync(device, compiledModule, width, height,
             }
         },
         /** @param {number} length @param {any} ids */
-        replayDirect(length, ids){
+        replayDirect(length, ids, api = 9){
             settleOwed();
             for (let i=0; i<ids.length; i++)
             {
                 list[i] = unsigned(ids[i]);
             }
-            const result = core.replay_objects(length, ids.length);
-            return directResult(result);
+            const result = core.replay_one(api, length, ids.length);
+            return api === 9 || result < 0 ? directResult(result) : played(result);
         },
         /** @param {number} length @param {any} [objectIds] @param {any} [identify] */
         replay(length, objectIds, identify, api = 9){
@@ -2646,34 +2781,15 @@ export function createProbeSync(device, compiledModule, width, height,
                 const ref = objectIds[i];
                 // Lazy resource creation can grow memory and replace list.
                 // Evaluate the destination only after resolving this reference.
-                const id = identify ? (ref == null ? 0 : identify(ref)) : ref;
+                const id = identify ? (ref == null ? 0 : identified(identify, ref)) : ref;
                 list[i] = unsigned(id);
             }
             if (!options.recordedPackets && api === 9)
             {
                 return completed(core.replay_objects(length, objectIds.length));
             }
-            const result = completed(api === 9 ? core.replay_played(length, objectIds.length)
-                : core.replay_legacy(api, length, objectIds.length));
-            const undrawn = core.undrawn();
-            if (undrawn > 0)
-            {
-                stats.undrawn = (stats.undrawn ?? 0) + undrawn;
-                options.undrawn?.();
-            }
-            if (result & 0x40000000)
-            {
-                // IDs recorded at the first refusal, before later commands
-                // in the packet can replace or unbind the failed program.
-                const [count, command, slot, offset, vs, ps] =
-                    new Uint32Array(core.memory.buffer, core.refused_draws(), 6);
-                stats.refusedShaderDraws = (stats.refusedShaderDraws ?? 0) + count;
-                const refusal = { command, slot, offset };
-                reportRefusal(vertex, vs, refusal);
-                reportRefusal(pixel, ps, refusal);
-                return result & 0x3fffffff;
-            }
-            return result;
+            return played(completed(api === 9 ? core.replay_played(length, objectIds.length)
+                : core.replay_legacy(api, length, objectIds.length)));
         },
         destroy(){
             drain('its end');

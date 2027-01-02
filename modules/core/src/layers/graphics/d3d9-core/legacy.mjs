@@ -15,7 +15,8 @@ import { D3DERR_INVALIDCALL } from '../d3d9/constants.js';
 import { legacyBlocks } from './live/legacy-blocks.mjs';
 import { bindings } from './live/bindings.mjs';
 import { packets, individual } from './live/packets.mjs';
-import { after, declaration, endsWithRoot, refusedShader, resources } from './live/resources.mjs';
+import { after, declaration, endsWithRoot, refusedCall, refusedShader,
+    resources } from './live/resources.mjs';
 import { storageReads } from './live/memory.mjs';
 
 /** @type {readonly never[]} */
@@ -56,6 +57,9 @@ export function attach(services, create, device, p, seven){
         readBuffer: memory.readBuffer,
         readTexture: (/** @type {number} */ id, /** @type {number} */ level, face = 0,
             x = 0, y = 0, w = 0, h = 0)=>store.readTexture(id, level, face, x, y, w, h, true),
+        refused: (/** @type {any} */ call, /** @type {string} */ why)=>services.divergence?.(
+            'Direct3D ' + api, refusedCall(set.commandName, call, why), 'loss'),
+        refusalAnswer: seven ? DDERR_INVALIDPARAMS : D3DERR_INVALIDCALL,
         undrawn: ()=>services.divergence?.('Direct3D ' + api, 'Rust skipped a draw', 'loss'),
         shaderRefused: (/** @type {any} */ why)=>
             services.divergence?.('Direct3D ' + api, refusedShader(why), 'loss'),

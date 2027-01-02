@@ -152,17 +152,17 @@ for (const stage of ['Pixel', 'Vertex'])
         assert.equal(stats(d).programmable, 1);
     });
 
-    test(stage+' shader reports exact command in a failed packet and rolls back state', t=>{
+    test(stage+' shader loses the draw of a packet that asks for it, and stays bound', t=>{
         const { rust: d } = fixture(t);
         const /** @type {any} */ out = {}, /** @type {any} */ current = {};
         setupDevice(d);
         ok(d[create](unavailable[stage], out));
         const packet = commands(commandSlot(set), 12, 1, commandSlot('DrawPrimitiveUP'), 72,
             4, 1, 1, 16, ...new Uint32Array(12));
-        assert.throws(()=>d.commands(packet, [out.shader]),
-            /command 1, slot 83, byte 12 .*unavailable shader/);
+        assert.equal(d.commands(packet, [out.shader]), 2);
         ok(d[get](current));
-        assert.equal(current.shader, null);
+        assert.equal(current.shader, out.shader);
+        assert.equal(stats(d).refused, 1);
         assert.equal(stats(d).draws, 0);
         assert.equal(d.commands(commands(commandSlot(set), 12, 1, commandSlot(set), 12, 0),
             [out.shader, null]), 2);
@@ -227,7 +227,7 @@ for (const stage of ['Pixel', 'Vertex'])
         ok(d.Present(false));
         assert.equal(stats(d).draws, 4);
     });
-    test(stage+' bad geometry or trailing record still rolls back the entire played packet', t=>{
+    test(stage+' bad geometry of a played packet is lost alone', t=>{
         /** @type {any[]} */
         const reports = [];
         const { rust: d } =
@@ -240,18 +240,23 @@ for (const stage of ['Pixel', 'Vertex'])
             [commandSlot('DrawPrimitive'), 20, 4, 0, 0],
             [...indexedUp.slice(0, 10), 0x10000, 3, ...new Uint32Array(12)]])
         {
-            assert.throws(()=>d.commands(commands(...up, commandSlot(set), 12, 1, ...tail),
-                [out.shader]), /D3D9 error -1/);
+            const { draws } = stats(d);
+            const send = ()=>d.commands(commands(...up, commandSlot(set), 12, 1, ...tail,
+                commandSlot(set), 12, 0), [out.shader, null]);
+            // What is no record at all ends the packet.
+            tail.length > up.length && tail[0] === up[0]
+                ? assert.throws(send, /D3D9 error -1/) : assert.equal(send(), 4);
             ok(d[get](current));
-            assert.equal(current.shader, null);
-            assert.equal(stats(d).draws, 0);
+            ok(d[set](null));
+            assert.ok(stats(d).draws <= draws + 1);
             assert.equal(stats(d).refusedShaderDraws, undefined);
         }
         assert.equal(reports.filter(s=>s.refusedDraw).length, 0);
+        const { draws } = stats(d);
         ok(draw(d));
         ok(d.EndScene());
         ok(d.Present(false));
-        assert.equal(stats(d).draws, 1);
+        assert.equal(stats(d).draws, draws + 1);
     });
 }
 
