@@ -22,7 +22,7 @@
  *     put <a> destination [at <x> <y> <width> <height>]
  *     seek <a> to start | end
  *     break <a> on <virtual key> | off
- *     play <a> [from 0] [repeat] [fullscreen] [wait]
+ *     play <a> [from 0] [to <n>] [repeat] [fullscreen] [wait]
  *     stop | pause <a>, resume <a>, close <a>
  *     status <a> mode | ready | length | position
  */
@@ -51,13 +51,22 @@ const SHOWN_STATES = new Map([
  */
 
 /**
- * @typedef {Object} FilmDevice
+ * @typedef {Object} OfFilm
  * @property {import('../quartz/graph.js').Film | null} film  null for one opened with no file
  * @property {number} parent  The window `open` named, where the picture goes by default.
  * @property {number} breakKey  The virtual key that ends a wait, zero for none.
- * @property {boolean} cut  The play going on is being stopped short of its end.
+ */
+
+/**
+ * A film and the play of it going on, or the last.
+ *
+ * @typedef {OfFilm & OfPlay} FilmDevice
+ *
+ * @typedef {Object} OfPlay
+ * @property {boolean} cut  stopped short of its end
  * @property {boolean} paused
- * @property {boolean} repeat  The play going on starts again at the film's end.
+ * @property {number | undefined} to  the frame it ends at, the film's end where none
+ * @property {boolean} repeat  starts again where it ends
  * @property {import('./mci.js').Ended | null} ended  Told when the play going on or paused ends.
  */
 
@@ -113,7 +122,8 @@ export function createMciVideo(host){
         open(file, words){
             /** @param {import('../quartz/graph.js').Film | null} film @param {number} parent */
             const made = (film, parent)=>({ error: 0, device: /** @type {FilmDevice} */ (
-                { film, parent, breakKey: 0, cut: false, paused: false, repeat: false,
+                { film,
+                    parent, breakKey: 0, cut: false, paused: false, repeat: false, to: undefined,
                     ended: null }) });
             const parentWord = wordAfter(words, 'parent');
             const parent = parentWord === undefined ? 0 : mciInteger(parentWord);
@@ -163,16 +173,24 @@ export function createMciVideo(host){
             {
                 return { error: from.error };
             }
+            const { frames, shown } = film.position();
+            const named = keywordAt(words, 'to') < 0 ? frames
+                : mciInteger(wordAfter(words, 'to'));
+            if (named === null)
+            {
+                return { error: MCIERR.BAD_INTEGER };
+            }
+            if (named > frames || named < (from.rewinds ? 0 : shown))
+            {
+                return { error: MCIERR.OUTOFRANGE };
+            }
+            const to = named === frames ? undefined : named;
             film.place({ visible: true,
                 ...keywordAt(words, 'fullscreen') >= 0 ? { fullScreen: true } : {} });
-            if (keywordAt(words, 'to') >= 0
-                && mciInteger(wordAfter(words, 'to')) !== film.position().frames)
-            {
-                host.divergence?.('MCI', 'play to a place in a film plays it to its end');
-            }
-            // Every play is to the film's end, so one over another goes on with it.
+            // A new start to the same end keeps what the play was to be told of.
+            const goesOn = device.ended !== null && device.to === to;
+            goesOn || halt(device);
             const before = device.ended;
-            const goesOn = before !== null;
             if (from.rewinds)
             {
                 film.whenEnded(null);
@@ -181,6 +199,7 @@ export function createMciVideo(host){
             device.cut = false;
             device.paused = false;
             device.repeat = keywordAt(words, 'repeat') >= 0;
+            device.to = to;
             device.ended = ended;
             const over = ()=>{
                 film.whenEnded(null);
@@ -208,7 +227,7 @@ export function createMciVideo(host){
                     }
                     else if (stands() && !device.paused)
                     {
-                        film.play();
+                        film.play(to);
                     }
                 });
             });
@@ -226,7 +245,7 @@ export function createMciVideo(host){
                 }
                 if (stands() && !device.paused)
                 {
-                    film.play();
+                    film.play(to);
                 }
                 return { error: 0, goesOn };
             });
@@ -252,7 +271,7 @@ export function createMciVideo(host){
                 case 'resume':
                     device.paused = false;
                     film.place({ visible: true });
-                    film.play();
+                    film.play(device.to);
                     return { error: 0 };
                 case 'seek':
                 {
