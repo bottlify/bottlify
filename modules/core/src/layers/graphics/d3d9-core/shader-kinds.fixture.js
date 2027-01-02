@@ -384,6 +384,16 @@ export function shadersOf(version){
         add('call l0', [clear, op(25, [label])], ended);
         add('callnz l0, b0', [clear, op(26, [label, b0])], ended);
         add('callnz l0, !b0', [clear, op(26, [label, from(CONSTBOOL, 0, SAME, 13)])], ended);
+        add('ret in an if', [clear, op(25, [label])], {
+            last: [op(1, [output, from(TEMP, 0)]), op(28, []),
+                op(30, [label]), op(40, [b0]), step, op(28, []), op(43, []), step, op(28, [])] });
+        add('ret in an if of a rep', [clear, op(25, [label])], {
+            last: [op(1, [output, from(TEMP, 0)]),
+                op(28, []), op(30, [label]), op(38, [i0]), op(40, [b0]), op(28, []),
+                op(43, []), step,
+                op(39, []), step, op(28, [])] });
+        add('the program left in an if', [clear, op(1, [output, from(TEMP, 0)]), op(40, [b0]),
+            op(28, []), op(43, [])], { last: [op(1, [output, from(TEMP, 1)]), op(28, [])] });
         add('ret at the end', [clear], { last: [op(1, [output, from(TEMP, 0)]), op(28, [])] });
         if (!extended)
         {
