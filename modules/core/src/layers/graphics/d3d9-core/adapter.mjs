@@ -1826,8 +1826,6 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     // What waited for the submit: counts to read, objects its draws read.
     function settled(){
-        // Half a megabyte each in the GPU's process, and of no use once its pipelines are made.
-        performance.now() - modulesAsked > (options.modulesMs ?? 10_000) && letModulesGo();
         queries.submitted();
         images.submitted();
         renames.submitted();
@@ -1905,15 +1903,18 @@ export function createProbeSync(device, compiledModule, width, height,
     const modules = new Map();
     const native = new Map();
     const capacityLimit = 64;
-    /** When a pipeline last asked for one. */
-    let modulesAsked = 0;
-    const letModulesGo = ()=>{
-        stats.moduleEvictions += native.size;
-        native.clear();
-        stats.liveShaders = 0;
+    // Every pipeline to come asks for one, in the midst of a frame: as many are kept as the
+    // owner gives room for, and past it the one asked for longest ago goes alone.
+    const moduleRoom = options.moduleBytes ?? 50 << 20;
+    let moduleBytes = 0;
+    /** What one takes in the GPU's process (Chrome 159, by modules of 1 to 10 KB of text). */
+    const costOf = (/** @type {any} */ shared)=>400_000 + 100 * shared.code.length;
+    const letModuleGo = (/** @type {any} */ shared, evicted = 0)=>{
+        moduleBytes -= native.delete(shared) ? costOf(shared) : 0;
+        stats.moduleEvictions += evicted;
+        stats.liveShaders = native.size;
     };
-    stats.moduleEvictions = 0;
-    stats.sourceCount = 0;
+    stats.moduleEvictions = stats.sourceCount = 0;
     /**
      * Rust marks just the inter-stage color fields in each source. Resolve
      * them lazily on pipeline misses, also for shaders registered before
@@ -1967,19 +1968,24 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             shared = shared.flat ??= { code: flatCode(shared.code) };
         }
-        modulesAsked = performance.now();
         let shader = native.get(shared);
+        // Put back last: the order is the order of the asking.
+        native.delete(shared);
         if (!shader)
         {
-            native.size === (options.modules ?? 1024) && letModulesGo();
+            moduleBytes += costOf(shared);
+            for (const one of native.keys())
+            {
+                moduleBytes > moduleRoom && letModuleGo(one, 1);
+            }
             shader = device.createShaderModule({ code: shared.code });
             // Either has the GPU test depth after it.
             const said = shared.code.replaceAll(/\/\*[^]*?\*\/|\/\/.*/g, '');
             shader.late = ['discard', 'frag_depth'].filter(word=>said.includes(word)).join(' ');
             stats.shaderCreates++;
-            native.set(shared, shader);
-            stats.liveShaders = native.size;
         }
+        native.set(shared, shader);
+        stats.liveShaders = native.size;
         return shader;
     }
     /** @param {string} code */
@@ -1993,11 +1999,8 @@ export function createProbeSync(device, compiledModule, width, height,
     }
     /** @param {any} shared */
     function dropNative(shared){
-        native.delete(shared);
-        for (const use of ['flat', 'tested', 'clip'])
-        {
-            shared[use] && dropNative(shared[use]);
-        }
+        letModuleGo(shared);
+        ['flat', 'tested', 'clip'].forEach(use=>shared[use] && dropNative(shared[use]));
     }
     /** @param {any} shared */
     function drop(shared){
@@ -2005,7 +2008,6 @@ export function createProbeSync(device, compiledModule, width, height,
         {
             modules.delete(shared.code);
             dropNative(shared);
-            stats.liveShaders = native.size;
         }
     }
     const dropOf = (/** @type {any} */ info)=>drop(info.shared);
