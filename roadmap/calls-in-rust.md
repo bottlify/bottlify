@@ -1,6 +1,8 @@
 # A call an executor answers by itself, in Rust
 
-Status: agreed between the calls' side and the scheduler's, 2027-01-01, no code yet.
+Status: agreed between the calls' side and the scheduler's, 2027-01-01. In the product since 2027-01-02: the
+table with three rows, `SetEvent`, `ReleaseSemaphore` and `ReleaseMutex` of an object somebody waits for
+(`kernel/internal/sched-rust/calls.rs`). The sleep and the call from a region are not written.
 
 **What for.** A call of a program's on another executor than the process's stands until the process's
 thread answers. Call of Duty 4, 125 s, two runs of the stand (dfaa4e869d): some 95,000 such calls took the
@@ -22,16 +24,16 @@ binds the export, its function last; **read** by every executor; a row once writ
 
 | In a row | |
 | --- | --- |
-| the function | its place in the thread's one table of functions ([wasm-to-wasm.md](wasm-to-wasm.md)) |
-| how many arguments, and the bytes a 32-bit call pops | so that one reader serves both widths |
-| takes a lock | it is not called by an executor that holds another |
+| what it does | a number the module chooses the function by; its place in the thread's one table of functions ([wasm-to-wasm.md](wasm-to-wasm.md)) once cork calls it |
+| how many arguments | so that one reader serves both widths; the bytes a 32-bit call pops are the trap's stub's to pop till then |
+| takes a lock | it is not called by an executor that holds another: no row does yet |
 
 ```rust
-unsafe extern "C" fn answers(call: u32) -> i32;
+unsafe extern "C" fn answers(table: u32, call: u32) -> i32;
 ```
 
-`call` is a place of the executor's own: the arguments, two words each whatever the width; the thread's
-row; its TEB; the answer, two words. What it says:
+`call` is a place of the executor's own: the place of its thread; the trap; the answer, two words; the
+arguments, two words each whatever the width. The TEB joins it with the first row that fails a call. What it says:
 
 - **0**: not mine, and nothing was touched. The process is asked, as now.
 - **1**: answered. The answer is in the record, and the last error in the TEB, which no other thread writes.
@@ -76,8 +78,9 @@ and one that ran out costs 42 to 58 us today (the scheduler's measurements, in n
 ## Order
 
 1. `PeekMessage`: nothing to write, runs in pairs of what there is.
-2. The table, with one call that does not sleep, chosen by the list. *Gate:* seeded programs on two and three
-   executors, the same calls answered by the table and by the process: every answer, last error and
-   word of memory; and a count of calls that still cross, held by the test.
+2. The table, by three calls whose answer is known before whom they wake: done. *Gate:* `posted-words.test.js`,
+   3,000 seeded programs of three threads whose calls are the guest's, the table's or the host's, played
+   again with the host alone; `posted-wakes.itest.js`, programs on two executors. It found one loss as it was
+   written: a mutex given up hands on an event waited for with it, so that word is out of date too.
 3. The sleep, by the scheduler, in the same table.
 4. Cork calls the table from the region.
