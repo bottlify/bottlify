@@ -1043,8 +1043,9 @@ is read back from its buffer. *2026-11-06.*
 
 **A100. Framebuffer objects are shared between contexts wglShareLists joins.** GL 3.0 core keeps
 framebuffer objects per context; GL_EXT_framebuffer_object, which predates it, shares them with
-the other objects, and Windows drivers share both kinds. Here every framebuffer object is in the
-share group. A core-profile context may need the specification's rule; revisit when they exist.
+the other objects, and Windows drivers share both kinds, as they do renderbuffers, samplers, ARB
+programs and syncs (Wine's test_sharelists). Here every one of them is in the share group, and one
+deleted while another context has it bound is that one's until it binds another. A core-profile context may need the specification's rule; revisit when they exist.
 *2026-11-06.*
 
 **A101. wglChoosePixelFormatARB's best format comes first in the format list's own order.** The
