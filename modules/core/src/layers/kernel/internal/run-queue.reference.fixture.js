@@ -390,6 +390,10 @@ export function createRunQueue(rowOf, had){
          * @param {any} other */
         answeredBefore: (one, other)=>
             one.place.answered - other.place.answered << ANSWERS_UP < 0,
+        on: (/** @type {any} */ thread)=>thread.outOn ?? 0,
+        puts(/** @type {any} */ thread, /** @type {number} */ index){
+            thread.outOn = index;
+        },
         /** The processors it may run on; undefined, every one. @param {any} thread
          * @returns {number | undefined} */
         mask: thread=>(thread.place === null ? undefined : thread.place.mask),
