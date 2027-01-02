@@ -2355,6 +2355,7 @@ From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`
 - [`checks/check-source-characters.mjs`](checks/check-source-characters.mjs) - Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread? (`node tools/checks/check-source-characters.mjs`)
 - [`checks/check-bundle-characters.mjs`](checks/check-bundle-characters.mjs) - Every built Core JavaScript file fits in Latin-1, including regular expressions (`npm run build && node tools/checks/check-bundle-characters.mjs`)
 - [`checks/check-package-files.mjs`](checks/check-package-files.mjs) - Core's package ships what its files import (`npm run check:boundaries`)
+- [`checks/check-reference-tests.mjs`](checks/check-reference-tests.mjs) - Which tests run what moved to Rust in the JavaScript no package has, and does each new one say why? (`node tools/checks/check-reference-tests.mjs [--list]`)
 - [`checks/check-routine-leaves.mjs`](checks/check-routine-leaves.mjs) - A 64-bit process's graphics routine, and each compiled function the build marks one, is a leaf to the unwinder, and it can follow the others (`npm run check:boundaries`)
 - [`checks/check-scan-windows.mjs`](checks/check-scan-windows.mjs) - A scan of guest memory stays in its region (`npm run check:boundaries`)
 - [`checks/check-stack-pointer.mjs`](checks/check-stack-pointer.mjs) - A thread's stack pointer is read and moved whole, never by its low half (`npm run check:boundaries`)
