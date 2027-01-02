@@ -16,6 +16,7 @@ import { readyPipelines } from '../webgpu/ready-pipelines.js';
 import { GL } from './constants.js';
 
 process.env.BOTTLIFY_GL_MODELS = 'both';
+// reference: the fixture holds the old renderer for other tests, and nothing here draws by it.
 const { HDC, VERTICES, begin, side } = await import('./two-sides.fixture.js');
 
 const [NAMES, TEXT] = [0x3000, 0xc000];
