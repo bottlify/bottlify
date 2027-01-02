@@ -33,9 +33,15 @@ import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
 import { joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { Asked, awaitedAnswers } from './awaited-answers.js';
 import { Posted, openPosts } from './posts.js';
+import { SLEEPS_32, SLEEPS_64 } from './sleeps.bytes.js';
+import { rustModule } from '../../../system/rust-module.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
+
+/** @typedef {{ sleep_on: (woken: number, tables: number, sleeper: number,
+ *         handle: number) => number, sleeps_on: (sleeper: number) => number,
+ *     sleep_over: (woken: number, sleeper: number) => number }} SleepsKernel  `sleeps-rust` */
 
 /**
  * What the process hands the executor as it attaches it (Cellar's `attach`, `extra`):
@@ -117,12 +123,18 @@ let storeRelay = null;
  * long after the process gave one (`Word.GIVEN`) it was taken here.
  */
 const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, faultWaitMs: 0,
-    held: 0, idleMs: 0, slices: 0, traps: 0, posted: 0,
+    held: 0, idleMs: 0, slices: 0, traps: 0, posted: 0, sleeps: 0, sleptThrough: 0, sleptMs: 0,
     faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0, inChainYields: 0,
     turnsBetween: 0,
     ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
+
+/** The longest a thread sleeps here by itself, in ms: the process may end a turn with everyone
+ * asleep and its own clock to move, which it does for those it knows to wait. */
+const SLEEP_MS = 20;
+const INFINITE = 0xffffffff;
+const WAIT_TIMEOUT = 0x102;
 
 /** Where a 64-bit call's first arguments are at its trap, whose stub spends RDX. */
 const LONG_ARGUMENTS = Object.freeze(['rcx', 'r11', 'r8']);
@@ -192,6 +204,8 @@ const side = linkSide({ handlers: { translator: loans.handlers, parts: inParts.h
     // In a slice too: a sum over what is kept of the slices before it.
     paceOver: ()=>running?.paceOver() ?? null,
     warm: (/** @type {number[]} */ list, /** @type {number} */ mostMs)=>warm(list, mostMs),
+    // That it came is all it says (`sleeps`).
+    rouse: ()=>{},
 } }, lost: detail=>{
     if (opened !== null)
     {
@@ -477,7 +491,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const posted = value=>{
         const kind = posts?.kindOf(value) ?? Posted.NOTHING;
         // A semaphore's count before the call is the host's to say.
-        if (kind === Posted.NOTHING || kind === Posted.SEMAPHORE && !noPrevious()
+        if (kind === Posted.NOTHING || kind === Posted.WAIT
+            || kind === Posted.SEMAPHORE && !noPrevious()
             || !posts?.post(kind, argument(0), kind === Posted.SEMAPHORE ? argument(1) | 0 : 0,
                 guestWord, writeGuestWord))
         {
@@ -489,10 +504,74 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         spent.posted++;
         return true;
     };
+    /** The sleep under way: until when, and since. */
+    const sleep = new Float64Array(2);
+    const kernel = posts === null ? null : /** @type {SleepsKernel} */ (/** @type {unknown} */ (
+        rustModule(here.memory, SLEEPS_32, SLEEPS_64)));
+    const isWanted = ()=>bellWords.load(Bell.GO_ON) !== 1;
+    const isOver = ()=>isWanted() || /** @type {SleepsKernel} */ (kernel).sleeps_on(
+        words.load(Word.SLEEPER)) === 0;
+    /** Asleep till its row says otherwise, its thread is wanted back or its time is over, serving
+     * the process's asks as any wait does. */
+    const sleepHere = ()=>{
+        for (let now = sleep[1]; now < sleep[0] && !isOver(); now = performance.now())
+        {
+            link.idle(sleep[0] - now, isOver);
+        }
+    };
+    /**
+     * A wait on one object slept through here: its answer is its caller's. False where the process
+     * is to be asked, for as long as is left of it.
+     * @param {number} value  the trap
+     */
+    const sleeps = value=>{
+        const sleeper = words.load(Word.SLEEPER);
+        if (kernel === null || sleeper === 0 || posts?.kindOf(value) !== Posted.WAIT
+            || isWanted() || posts.waiting())
+        {
+            return false;
+        }
+        const ms = argument(1);
+        const woken = words.load(Word.WOKEN);
+        if (ms === 0 || kernel.sleep_on(woken, words.load(Word.TABLES), sleeper,
+            argument(0)) === 0)
+        {
+            return false;
+        }
+        sleep[1] = performance.now();
+        sleep[0] = sleep[1] + Math.min(ms, SLEEP_MS);
+        words.store(Word.ASLEEP, 1);
+        words.add(Word.EPOCH, 1);
+        bellWords.add(Bell.RUNNING, -1);
+        host.outsideFrames(sleepHere);
+        bellWords.add(Bell.RUNNING, 1);
+        words.add(Word.EPOCH, 1);
+        words.store(Word.ASLEEP, 0);
+        const handed = kernel.sleep_over(woken, sleeper) === 1;
+        const slept = performance.now() - sleep[1];
+        words.add(Word.SLEPT, Math.round(slept * 1000));
+        spent.sleeps++;
+        spent.sleptMs += slept;
+        if (handed || slept >= ms)
+        {
+            spent.sleptThrough++;
+            host.bits() === 64 ? host.writeRegHalves('rax', handed ? 0 : WAIT_TIMEOUT, 0)
+                : host.writeReg32('eax', handed ? 0 : WAIT_TIMEOUT);
+            return true;
+        }
+        if (ms !== INFINITE)
+        {
+            // What the process is asked for is the rest: the argument is the callee's to change.
+            const left = Math.ceil(ms - slept);
+            host.bits() === 64 ? host.writeRegHalves(LONG_ARGUMENTS[1], left, 0)
+                : host.writeU32Data((host.readReg32('esp') >>> 0) + 8, left);
+        }
+        return false;
+    };
     const noPrevious = ()=>argument(2) === 0
         && (host.bits() === 32 || host.readRegHalf('r8', true) === 0);
     host.onTrap((/** @type {number} */ value)=>{
-        if (posted(value))
+        if (posted(value) || sleeps(value))
         {
             return;
         }

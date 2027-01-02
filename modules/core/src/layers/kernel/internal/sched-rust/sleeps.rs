@@ -4,10 +4,12 @@
 //! word: what a mutex has of its owner lies with the process's thread.
 
 use super::owned::take_held;
+use super::posts::shared;
 use super::waits::{
     can_take, leave, ASLEEP, HANDED, LINKS, OBJECT, PLACED, RUNG, SLEEPS, WOKEN,
 };
 use super::{get, lock, set, unlink};
+use core::sync::atomic::Ordering::SeqCst;
 
 /// Where things lie (`posts.rs`), and past what it has the rows of the events' and the semaphores'
 /// words (`owned.rs`), and how many handles have a word.
@@ -64,6 +66,12 @@ pub unsafe extern "C" fn sleep_on(woken: u32, tables: u32, sleeper: u32, handle:
     }
     lock::give(woken);
     sleeps
+}
+
+/// Whether nobody has handed it anything yet.
+#[no_mangle]
+pub unsafe extern "C" fn sleeps_on(sleeper: u32) -> u32 {
+    (shared(sleeper + SLEEPS).load(SeqCst) == ASLEEP) as u32
 }
 
 /// It sleeps no more: 1 where it was handed what it waited for, 0 where it left the queue first.

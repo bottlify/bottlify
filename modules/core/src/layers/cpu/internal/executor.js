@@ -731,8 +731,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * block, the thread it holds; `step` answers what it raises.
          *
          * @param {number} budget
+         * @param {{ place: number, woken: number, tables: number } | null} [sleeper]  by what
+         *     its thread may be put to sleep there (`Word.SLEEPER`)
          */
-        start(budget){
+        start(budget, sleeper = null){
             if (failed !== null)
             {
                 throw new Error(`executor ${index}: ${failed}`);
@@ -743,6 +745,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             }
             running = true;
             state.store(Word.RETIRED, 0);
+            state.store(Word.SLEPT, 0);
+            state.store(Word.SLEEPER, sleeper === null ? 0 : sleeper.place);
+            if (sleeper !== null)
+            {
+                state.store(Word.WOKEN, sleeper.woken);
+                state.store(Word.TABLES, sleeper.tables);
+            }
             link.request[0] = budget;
             stampUs(state.view, Word.GIVEN);
             try
@@ -876,6 +885,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         block: ()=>theirBlock,
         /** Its runs of guest code so far, odd while one is on (`Word.EPOCH`). */
         epoch: ()=>state.load(Word.EPOCH),
+        /** Whether its thread sleeps there by itself, and how long it did in the slice out. */
+        asleep: ()=>state.load(Word.ASLEEP) === 1,
+        sleptMs: ()=>state.load(Word.SLEPT) / 1000,
+        /** Has a thread that sleeps there look what became of its wait. */
+        rouse(){
+            running && lost === null && !link.closed() && link.tell('worker', 'rouse');
+        },
         /** What the slice out has retired so far; 0 with none out (`Word.RETIRED`). */
         retiredSoFar: ()=>(running ? state.load(Word.RETIRED) >>> 0 : 0),
         /** The process's side of its link: what it sent, and the executor's sleeps it woke. */

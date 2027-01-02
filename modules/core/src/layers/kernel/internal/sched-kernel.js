@@ -40,7 +40,7 @@ export const ROW = Object.freeze({ lastRanAt: 0, readySince: 1, quantumUsed: 2, 
 export const AMONG = Object.freeze({ OPEN: 0, FREE: 1, CAN_OPEN: 2, PROCESSORS: 3, TRADE: 4,
     DWELLER: 5, DWELLS_ON: 6, HOW: 7, COUNT: 8, RECALL: 9, GO_ON: 10, STAYING: 11, AWAITING: 12,
     ASKS: 13, ASKS_PINNED: 14, WALL: 16, IDLE_SINCE: 18, PLAYED: 20, OUT: 52, SENT: 84,
-    WORDS: 182 });
+    ASLEEP: 181, WORDS: 182 });
 /** How threads are placed there. */
 export const HOW = Object.freeze({ CONCENTRATED: 1, BESIDE: 2, BY_NEED: 4, WANTS: 8 });
 /** Where a place has its next in each list. */
@@ -89,7 +89,9 @@ export const FLAG = Object.freeze({ HELD: 1, SUSPENDED: 2, TAKES: 4, MASKED: 32,
  *     posts_take: (ring: number, tables: number, woken: number) => number }} OfWaits
  */
 /**
- * @typedef {{ sleep_on: (woken: number, tables: number, sleeper: number, handle: number) => number,
+ * @typedef {{ sleep_on: (woken: number, tables: number, sleeper: number,
+ *         handle: number) => number,
+ *     sleeps_on: (sleeper: number) => number,
  *     sleep_over: (woken: number, sleeper: number) => number }} OfSleeps
  */
 /**

@@ -19,8 +19,11 @@
 
 import { openWords } from '@bottlify/cellar';
 
-/** What is posted. */
-export const Posted = Object.freeze({ NOTHING: 0, SEMAPHORE: 1, EVENT: 2 });
+/** What is posted; and the wait on one object, which an executor may sleep through by itself
+ * (`kernel/internal/sched-rust/sleeps.rs`). */
+export const Posted = Object.freeze({ NOTHING: 0, SEMAPHORE: 1, EVENT: 2, WAIT: 3 });
+const KINDS = Object.freeze({ semaphore: Posted.SEMAPHORE, event: Posted.EVENT,
+    wait: Posted.WAIT });
 
 const ENTRIES = 256;
 /** Left free, as several executors may find room at once. */
@@ -131,12 +134,12 @@ export function openPosts(placed, beforeClaim){
             taker = work;
         },
         /** What the trap numbered `id` posts; the process's alone.
-         * @param {number} id @param {'semaphore' | 'event'} posted
+         * @param {number} id @param {keyof typeof KINDS} posted
          * @param {number} handles  where the handles' words lie
          * @param {(at: number, value: number) => void} write  a word of the guest's memory */
         serves(id, posted, handles, write){
             store = write;
-            const kind = posted === 'event' ? Posted.EVENT : Posted.SEMAPHORE;
+            const kind = KINDS[posted];
             const count = view[COUNT];
             if (taker === null || count >= TRAPS)
             {

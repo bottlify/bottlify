@@ -359,6 +359,9 @@ const isOpen = (remotes, index)=>remoteAt(remotes, index) !== null;
  * @param {number} [options.boostMs]  Host ms of the processor such a thread stays raised for,
  *        until it waits; one at a time. Unset, the one turn.
  * @param {() => number} [options.now]  The guest's clock, for timed waits and starvation.
+ * @param {(thread: any, remote: any) => { place: number, woken: number, tables: number } | null}
+ *        [options.sleeperOf]  by what a thread placed on `remote` may sleep there by itself
+ * @param {(thread: any) => void} [options.sleeperGone]  told as one that ended is off it
  * @param {(deadline: number) => boolean} [options.skipTo]
  *        Moves the guest's clock to a deadline when every thread is waiting on
  *        one, and answers whether it moved -- which it does not once the
@@ -1548,7 +1551,8 @@ export function createScheduler(options){
         let ran = row[CPU] - row[WINDOW_CPU];
         for (let which = 0; which < placed.length; which++)
         {
-            ran += placed[which].thread === thread ? at - placed[which].began : 0;
+            const { thread: its, began, remote } = placed[which];
+            ran += its === thread ? at - began - (remote.sleptMs?.() ?? 0) : 0;
         }
         return Math.min(ran, took);
     };
@@ -1805,7 +1809,7 @@ export function createScheduler(options){
         {
             noteWoken(next, wakes.elsewhere, began);
         }
-        remote.start(quantum);
+        remote.start(quantum, options.sleeperOf?.(next, remote) ?? null);
         executorSlices++;
         mostAtOnce = Math.max(mostAtOnce, placed.length + (inSlice ? 1 : 0));
     };
@@ -2090,6 +2094,7 @@ export function createScheduler(options){
                 if (on.thread.state === ThreadState.TERMINATED)
                 {
                     cpu.releaseContext(on.thread.context);
+                    options.sleeperGone?.(on.thread);
                 }
                 const at = takenEip;
                 if (ended.fault !== null)
@@ -2098,7 +2103,8 @@ export function createScheduler(options){
                 }
                 readWall();
                 const { of } = slices;
-                of[HELD] = wallMs[0] - on.began;
+                // Asleep there by itself it ran nothing.
+                of[HELD] = Math.max(0, wallMs[0] - on.began - (remote.sleptMs?.() ?? 0));
                 of[BEGAN] = on.began;
                 of[FROM] = on.from;
                 of[TO] = at;
@@ -2394,6 +2400,14 @@ export function createScheduler(options){
         return here;
     };
 
+    /** A thread asleep by itself on another executor looks whether it is wanted back. */
+    const rouse = ()=>{
+        for (let at = 0; at < placed.length; at++)
+        {
+            placed[at].remote.asleep?.() === true && placed[at].remote.rouse();
+        }
+    };
+
     /** Does what `decide` said. @param {any[]} remotes @param {any} bell */
     const carryOut = (remotes, bell)=>{
         for (let at = 0; at < among.sent(); at++)
@@ -2408,9 +2422,12 @@ export function createScheduler(options){
         if (among.goOn() === A_TURN && bell.hold !== undefined)
         {
             bell.hold();
-            return;
         }
-        bell.goOn(among.goOn() === ALL);
+        else
+        {
+            bell.goOn(among.goOn() === ALL);
+        }
+        among.goOn() === ALL || rouse();
     };
 
     /**
@@ -3415,6 +3432,7 @@ export function createScheduler(options){
             if (placedElsewhere(thread))
             {
                 cpu.executorBell()?.goOn(false);
+                rouse();
             }
             return previous - thread.frozen;
         },
@@ -3510,6 +3528,7 @@ export function createScheduler(options){
             }
             const bell = cpu.executorBell();
             bell.goOn(false);
+            rouse();
             readWall();
             const from = wallMs[0];
             while (runs() && wall() - from < ENDING_WAIT_MS)
@@ -3581,6 +3600,7 @@ export function createScheduler(options){
             if (placedElsewhere(thread))
             {
                 cpu.executorBell()?.goOn(false);
+                rouse();
             }
             else if (thread !== onSlice)
             {

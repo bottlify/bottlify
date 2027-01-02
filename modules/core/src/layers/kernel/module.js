@@ -18,6 +18,7 @@ import {
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { STILL_ACTIVE, createProcessTable, observedProcesses } from './internal/processes.js';
 import { createClock, createHostClock } from './internal/time.js';
+import { PLACE } from './internal/sched-kernel.js';
 import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
@@ -282,7 +283,8 @@ export function createKernelModule(){
              *          hostAnswering: (() => boolean) | undefined, readyWord: number,
              *          words: any, handleWords: any,
              *          readWord: ((address: number) => number) | null,
-             *          unwake: (() => void) | null, unpin: (() => void) | null, needLook: any }}
+             *          unwake: (() => void) | null, unpin: (() => void) | null,
+             *          sleeps: { woken: number, tables: number } | null, needLook: any }}
              */
             const state = {
                 stacks,
@@ -296,6 +298,7 @@ export function createKernelModule(){
                 // Stops this machine hearing the link's wakes (`onWake`).
                 unwake: null,
                 unpin: null,
+                sleeps: null,
                 needLook: null,
                 refreshClock: undefined,
                 othersRunning: undefined,
@@ -391,8 +394,31 @@ export function createKernelModule(){
             // frequency CPUID states, on whichever executor it reads it.
             cpu.useGuestClock(state.clock.virtualTime, state.clock.whenMoved,
                 ()=>state.refreshClock?.());
+            // cold: as a thread is first placed on another executor.
+            const makeSleeper = (/** @type {any} */ thread)=>{
+                const one = { place: 0, woken: 0, tables: 0, remote: /** @type {any} */ (null),
+                    row: /** @type {any} */ (null) };
+                // cold: the same.
+                one.row = state.sync.sleeper(thread, ()=>one.remote.rouse());
+                one.place = one.row.place;
+                thread.sleeper = one;
+                return one;
+            };
             state.scheduler = createScheduler({
                 run: config?.run,
+                // By what its thread may sleep on `remote` with nobody asked; null where it may not.
+                sleeperOf: (/** @type {any} */ thread, /** @type {any} */ remote)=>{
+                    if (state.sleeps === null || hostClock.virtual)
+                    {
+                        return null;
+                    }
+                    const one = thread.sleeper ?? makeSleeper(thread);
+                    one.remote = remote;
+                    one.woken = state.sleeps.woken;
+                    one.tables = state.sleeps.tables;
+                    return one;
+                },
+                sleeperGone: (/** @type {any} */ thread)=>letSleeper(thread),
                 cpu,
                 switcher: state.switcher,
                 // The guest's clock, which is what a timed wait is timed against
@@ -512,7 +538,9 @@ export function createKernelModule(){
                 // cold: once a process.
                 posts?.takenBy((/** @type {number} */ ring)=>
                     state.sync.takePosts(ring, placed.tables));
+                state.sleeps = { woken: state.sync.queues(), tables: placed.tables };
                 state.unpin = ()=>{
+                    state.sleeps = null;
                     run.give(placed.at);
                     unpin();
                 };
@@ -575,6 +603,14 @@ export function createKernelModule(){
             // Per-consumer notifications, not a new waiter for each thread.
             /** @type {((thread: any) => void)[]} */
             const endListeners = [];
+            /** What a thread that ended slept by. @param {any} thread */
+            const letSleeper = thread=>{
+                if (thread.sleeper)
+                {
+                    state.sync?.unsleeper(thread.sleeper.row);
+                    thread.sleeper = null;
+                }
+            };
             /** The kernel's `threadGone`. @param {any} thread */
             const threadGone = thread=>thread.state === ThreadState.TERMINATED
                 && !state.scheduler.running(thread);
@@ -1147,6 +1183,11 @@ export function createKernelModule(){
                         for (const listener of endListeners)
                         {
                             listener(thread);
+                        }
+                        // One out on another executor lets go as its slice is taken.
+                        if (thread.seat?.get(PLACE.ON) === 0)
+                        {
+                            letSleeper(thread);
                         }
                     }
                 },
