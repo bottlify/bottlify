@@ -7137,7 +7137,12 @@ async function glslPair(t, deviceOptions, twinCounts = false){
         assert.equal(gl.takeRing({ within, length: within.length, place: 0 }), commands.length);
         assert.equal(gl.glGetError(), 0);
     };
-    return { lost, gl, js, send, both, owned, fake, play, allocated: ()=>next };
+    /** The memory grows, and what is asked for from now on lies in what it grew by. */
+    const grow = ()=>{
+        next = memory.buffer.byteLength;
+        memory.grow(1024);
+    };
+    return { lost, gl, js, send, both, owned, fake, play, grow, allocated: ()=>next };
 }
 
 function glslProgram(gl, vs, fs){
@@ -7487,6 +7492,39 @@ test('a shader nested as deep as one compiles is drawn, in a pipeline too, and c
     gl.glDispatchCompute(1, 1, 1);
     written();
     assert.deepEqual(lost, []);
+});
+
+test('a line of whole numbers is an image as a plane of them is', async t=>{
+    const { gl } = await glslPair(t);
+    for (const [inside, format, type, code] of [[0x8d82, 0x8d99, GL.INT, 0],
+        [0x8236, 0x8d94, GL.UNSIGNED_INT, 0], [0x8236, GL.RED, GL.UNSIGNED_INT, 0x502],
+        [0x8d82, 0x1234, GL.INT, 0x500]])
+    {
+        gl.glTexImage1D(GL.TEXTURE_1D, 0, inside, 4, 0, format, type, null);
+        assert.equal(gl.glGetError(), code, `0x${format.toString(16)}`);
+    }
+});
+
+test('what the core says from memory grown since the last call is heard', async t=>{
+    const { gl, lost, fake, grow } = await glslPair(t);
+    const program = glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}', `#version 430
+        layout(std430, binding = 0) buffer Kept { uint word[]; }; out vec4 c;
+        void main(){ word[0] = 1u; c = vec4(1.0); }`);
+    gl.glBindBufferBase(GL.SHADER_STORAGE_BUFFER, 0, 5);
+    gl.glBufferData(GL.SHADER_STORAGE_BUFFER, 64, null, GL.DYNAMIC_DRAW);
+    gl.glUseProgram(program);
+    grow();
+    // Until what the core has left is full, and its lists lie in what the memory grew by.
+    for (let k = 0; k < 300; k++)
+    {
+        glslProgram(gl, 'void main(){gl_Position=gl_Vertex;}',
+            `void main(){gl_FragColor=vec4(${k}.0);}`);
+        gl.glRectf(-1, -1, 1, 1);
+    }
+    gl.glFinish();
+    assert.equal(gl.glGetError(), 0);
+    assert.deepEqual(lost, []);
+    assert.equal(fake.count('draw') + fake.count('drawIndexed'), 300);
 });
 
 test('gl_PrimitiveID is the device\'s count, two triangles a quad, and is a loss elsewhere',

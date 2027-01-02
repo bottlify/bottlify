@@ -2315,7 +2315,7 @@ unsafe fn apply_call(s: &mut State, op: u32, p: &[u32], mode: u32) -> bool {
             };
             // A depth of one dimension is right, and not done: it is left out.
             if texture::depth_format(args[2]) && args[6] == 0x1902 { return false; }
-            if let Err(code) = buffer::pixels::texel_layout(args[6], args[7]) {
+            if let Err(code) = buffer::pixels::given_texel(args[6], args[7]) {
                 return fail(s, code);
             }
             if update && !encoder::validate_update(s, id, &args, false) { return true; }
