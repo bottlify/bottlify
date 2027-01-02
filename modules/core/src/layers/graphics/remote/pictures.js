@@ -249,7 +249,8 @@ export function bitmapMaker(canvas){
         const encoder = device.createCommandEncoder();
         encoder.copyTextureToTexture({ texture }, { texture: screen.getCurrentTexture() },
             [width, height]);
-        device.queue.submit([encoder.finish()]);
+        // Taken in this turn: past what waits for a pipeline (`webgpu/late-pipelines.js`).
+        (device.directQueue ?? device.queue).submit([encoder.finish()]);
         return screen.canvas.transferToImageBitmap();
     };
 }

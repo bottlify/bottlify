@@ -122,3 +122,51 @@ test('1000 programs at once are drawn with each, and one text is one program', a
     assert.equal(await on.gl('glGetError'), 0);
     assert.deepEqual(on.said, []);
 });
+
+/** Two stages compiled, linked and put in use, as a level's loading does.
+ * @param {any} on @param {string} colour @param {number} [location]  of the vertices */
+const linked = async(on, colour, location = 0)=>{
+    const made = await on.gl('glCreateProgram');
+    for (const [stage, text] of /** @type {const} */ ([
+        [GL.VERTEX_SHADER, 'attribute vec4 at; void main(){ gl_Position = at; }'],
+        [GL.FRAGMENT_SHADER, `uniform vec4 u; void main(){ gl_FragColor = u+vec4(${colour}); }`]]))
+    {
+        const shader = await on.gl('glCreateShader', stage);
+        on.write(TEXT, new TextEncoder().encode(`${text}\0`));
+        on.write(NAMES, new Uint8Array(Uint32Array.of(TEXT).buffer));
+        await on.gl('glShaderSource', shader, 1, NAMES, 0);
+        await on.gl('glCompileShader', shader);
+        await on.gl('glAttachShader', made, shader);
+        await on.gl('glDeleteShader', shader);
+    }
+    on.write(TEXT, new TextEncoder().encode('at\0'));
+    await on.gl('glBindAttribLocation', made, location, TEXT);
+    await on.gl('glLinkProgram', made);
+    await on.gl('glUseProgram', made);
+    return made;
+};
+
+test('a program of GLSL made again of the same texts makes no pipeline again', async t=>{
+    const { on, made, frame } = await drawing(t);
+    await on.gl('glVertexAttribPointer', 0, 3, GL.FLOAT, 0, 0, VERTICES);
+    await on.gl('glEnableVertexAttribArray', 0);
+    await linked(on, '0.5');
+    assert.deepEqual(await frame(), { drawn: true, made: 1 });
+    for (let k = 0; k < 20; k++)
+    {
+        const again = await linked(on, '0.5');
+        assert.deepEqual(await frame(), { drawn: true, made: 0 }, `made again, ${k}`);
+        await on.gl('glUseProgram', 0);
+        await on.gl('glDeleteProgram', again);
+    }
+    // Another text, and the same with its vertices elsewhere, are others.
+    await linked(on, '0.25');
+    assert.deepEqual(await frame(), { drawn: true, made: 1 }, 'another text');
+    await on.gl('glVertexAttribPointer', 3, 3, GL.FLOAT, 0, 0, VERTICES);
+    await on.gl('glEnableVertexAttribArray', 3);
+    await linked(on, '0.5', 3);
+    assert.equal((await frame()).made, 1, 'its vertices elsewhere');
+    assert.equal(made.pipelines, 3);
+    assert.equal(await on.gl('glGetError'), 0);
+    assert.deepEqual(on.said, []);
+});

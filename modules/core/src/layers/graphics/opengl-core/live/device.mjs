@@ -7,12 +7,12 @@
 /** WebGPU sink for the Rust GL worker. All GL records have already been decoded.
  * Rust produces WGSL. The browser owns native handles and the device queue. */
 import { passEnded, sentEarly } from '../../webgpu/internal/gpu-work.js';
+import { pipelineSoon, takesStandIn } from '../../webgpu/late-pipelines.js';
 import { utf8 } from '../../../../system/text.js';
 import { indexKind } from '../../opengl/kept-ranges.js';
 import { FAR, farther } from './far.mjs';
 import { ObjectList } from '../../internal/object-list.js';
 import { NAMES } from '../../gpu-core/names.mjs';
-
 
 const compare = ['never', 'less', 'equal', 'less-equal',
     'greater', 'not-equal', 'greater-equal', 'always'];
@@ -1060,7 +1060,8 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
             : s[P+7] & 1024 ? pixelLayout ??= gpu.createBindGroupLayout({ entries: [
                 { binding: 0, visibility: 2, texture: {} },
                 { binding: 1, visibility: 2, buffer: { type: 'read-only-storage' } }] }) : null;
-        const handle = gpu.createRenderPipeline({
+        // No list of draws is kept here with it: each names it by its number.
+        const handle = pipelineSoon(gpu, [], {
             layout: gpu.createPipelineLayout({
                 bindGroupLayouts: written ? [group, written] : [group] }),
             vertex: { module, buffers, entryPoint: 'vertexMain' },
@@ -1075,6 +1076,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
                 depthBiasSlopeScale: f[P+6], stencilFront: face(P+8), stencilBack: face(P+16),
                 stencilReadMask: s[P+10], stencilWriteMask: s[P+11] } : undefined,
         });
+        // Commands begun before one was late take no stand-in for it: those after it do.
+        handle.pipeline.made === null && frame && !takesStandIn(encoder)
+            && early('a pipeline on its way');
         wasm.layout(plan, id, buffers.length, linked.bytes);
         pipelines.set(id, { group, handle, slot, points, streams: buffers.length,
             constant: s[P+2]>>>25, textures: linked.textures, bytes: linked.bytes, written,
@@ -1321,8 +1325,9 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         end('a copy');
         transferOffset === 65536 && early('transfer parameters full');
         ends.length = 0;
-        const src = w[i] ? imageView(w[i], ends, deep)
-            : deep ? deepen(reader).depthRead : reader.surface.view;
+        // The window's colour is filtered, so what is loaded of it is its depth.
+        const src = w[i] ? imageView(w[i], ends, how > 1)
+            : how > 1 ? deepen(reader).depthRead : reader.surface.view;
         const dst = w[i+1] ? imageView(w[i+1], ends) : deep ? depthView : surface.view;
         destination.depthSlice = w[i+1] && spot.image.solid ? spot.layer : undefined;
         ends.forEach(note);
@@ -1512,11 +1517,12 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const linked = translate(slot);
         const group = readLayout(linked, 4);
         const written = linked.written.length ? storeLayout(linked.written, 4) : null;
-        pipelines.set(id, { ...linked, slot, group, written, handle: gpu.createComputePipeline({
-            layout: gpu.createPipelineLayout({
-                bindGroupLayouts: written ? [group, written] : [group] }),
-            compute: { module: gpu.createShaderModule({ code: linked.code,
-                label: 'gl-rust:compute' }), entryPoint: 'computeMain' } }) });
+        pipelines.set(id, { ...linked, slot, group, written, handle: {
+            pipeline: gpu.createComputePipeline({
+                layout: gpu.createPipelineLayout({
+                    bindGroupLayouts: written ? [group, written] : [group] }),
+                compute: { module: gpu.createShaderModule({ code: linked.code,
+                    label: 'gl-rust:compute' }), entryPoint: 'computeMain' } }) } });
         return slot;
     }
     /** @param {any} w @param {number} i @param {number} id @param {number} bound */
@@ -1524,7 +1530,7 @@ struct O { @builtin(position) at:vec4f, @location(0) @interpolate(flat) value:u3
         const kernel = pipelines.get(id);
         const grid = w[i+4] ? writable(w[i]) : null;
         const computePass = commands().beginComputePass();
-        computePass.setPipeline(kernel.handle);
+        computePass.setPipeline(kernel.handle.pipeline);
         offsets[0] = w[i+3];
         computePass.setBindGroup(0, groupFor(bound), offsets, 0, 1);
         kernel.written && computePass.setBindGroup(1, writtenHere);
@@ -1870,17 +1876,11 @@ fn copyBytes(@builtin(global_invocation_id) id: vec3u) {
                 case 20: end('a long pass in Safari'); begin(); break;
                 case 21:
                     last = pipelines.get(length);
-                    pass.setPipeline(last.handle);
-                    if (last.constant)
-                    {
-                        setConstant();
-                    }
+                    pass.setPipeline(last.handle.pipeline);
+                    last.constant && setConstant();
                     break;
                 case 37:
-                    if (pass && last?.constant)
-                    {
-                        setConstant();
-                    }
+                    pass && last?.constant && setConstant();
                     break;
                 case 22: {
                     const at = i - s.byteOffset/4;

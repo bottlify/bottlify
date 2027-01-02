@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "1a89cf976",
+  "commit": "091eec2a3",
   "node": "v24.24.0"
  },
  "scenarios": {
@@ -710,50 +710,32 @@
    "engine": {
     "sites": {
      "(no JS caller)": 247,
-     "Map modules/core/src/layers/graphics/d3d10/resources.js": 50.3,
-     "OMSetBlendState modules/core/src/layers/graphics/d3d10/pipeline.js": 38.8,
      "answered modules/core/src/layers/bridge/internal/callback.js": 197,
-     "aside modules/core/src/layers/cpu/internal/cork-host.js": 9.07,
-     "called modules/core/src/layers/graphics/remote/channel.js": 234,
      "claim modules/core/src/layers/memory/internal/page-holds.js": 2.86,
      "commandWord modules/core/src/layers/graphics/d3d8/commands.js": 3.27,
      "copySwapChainDesc modules/core/src/layers/graphics/d3d10/dxgi.js": 501,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 107,
      "fault modules/cork/src/interp-wasm.js": 4.42,
      "finishBatch modules/cork/src/runtime/publish.js": 1.12,
      "giveCallees modules/cork/src/runtime/relink.js": 1.89,
      "lookAsync cellar/src/bell.js": 169,
-     "make modules/core/src/layers/graphics/d3d10/commands.js": 8.7,
-     "mapNow modules/core/src/layers/graphics/seam/d3d10.js": 81.7,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 2.3,
-     "nextTurn cellar/src/bell.js": 40.8,
+     "nextTurn cellar/src/bell.js": 5.19,
      "noteUnformed modules/cork/src/runtime/relink.js": 0.958,
      "presented modules/core/src/layers/graphics/seam/d3d10.js": 300,
      "readBy modules/core/src/layers/memory/internal/page-holds.js": 3.8,
      "recordOf modules/core/src/layers/memory/internal/page-holds.js": 1.66,
      "reformStep modules/cork/src/runtime/relink.js": 9.17,
-     "rounds modules/cork/src/runtime/runtime.js": 17.3,
      "run modules/core/src/process/controller.js": 452,
-     "settleLater modules/core/src/layers/bridge/module.js": 101,
      "shown modules/core/src/layers/graphics/seam/d3d10.js": 72.6,
      "sleptAsync cellar/src/bell.js": 132,
      "sweepNext cellar/src/keeper.js": 3.45
     },
     "sometimes": {
-     "(anonymous) modules/core/src/layers/bridge/internal/dispatch.js": 1.13,
      "addCallees modules/cork/src/runtime/relink.js": 3.9,
-     "controlBytes cellar/src/keeper.js": 1.24,
      "copy32 modules/cork/src/runtime/batch-record.js": 1.18,
-     "coverKeys modules/cork/src/runtime/translators.js": 0.951,
-     "end modules/core/src/layers/log/module.js": 1.46,
      "exportsOf modules/cork/src/runtime/publish.js": 1.13,
-     "hasBytes modules/core/src/layers/graphics/d3d10/render.js": 3.33,
-     "longestOf modules/cork/src/runtime/batch-rooms.js": 1.16,
      "placed modules/core/src/layers/cpu/internal/cork-host.js": 1.14,
-     "readAnswer modules/cork/src/runtime/batch-record.js": 0.958,
-     "readInteger modules/core/src/layers/memory/internal/accessors.js": 11.5,
-     "unwrapInto modules/core/src/layers/graphics/remote/replay.js": 3.27,
-     "upload modules/core/src/layers/graphics/d3d10/render.js": 1.08
+     "readAnswer modules/cork/src/runtime/batch-record.js": 0.958
     },
     "numbers": 812,
     "waits": 0.867,
@@ -761,34 +743,15 @@
    },
    "graphics": {
     "sites": {
-     "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 26,
      "(no JS caller)": 323,
-     "BindingRun modules/core/src/layers/graphics/d3d10/draw-records.js": 32.5,
-     "DrawRecord modules/core/src/layers/graphics/d3d10/draw-records.js": 73.2,
-     "IdList modules/core/src/layers/graphics/d3d10/draw-records.js": 6.76,
-     "Map modules/core/src/layers/graphics/d3d10/resources.js": 64.5,
-     "OMSetBlendState modules/core/src/layers/graphics/d3d10/pipeline.js": 46.6,
-     "bind modules/core/src/layers/graphics/d3d10/draw-records.js": 5.16,
-     "flat modules/core/src/layers/graphics/remote/wire.js": 76.8,
      "frameShown modules/core/src/layers/graphics/webgpu/internal/shader-text.js": 1.11,
      "into modules/core/src/layers/graphics/d3d10/draw-records.js": 4.79,
      "lookAsync cellar/src/bell.js": 198,
-     "rasterize modules/core/src/layers/graphics/d3d10/render.js": 8.35,
-     "replay modules/core/src/layers/graphics/d3d10/render.js": 41.4,
      "settle modules/core/src/layers/graphics/d3d10/draw-records.js": 3.73,
-     "settleLeft modules/core/src/layers/graphics/d3d10/render.js": 114,
      "sleptAsync cellar/src/bell.js": 116,
-     "stream modules/core/src/layers/graphics/d3d10/draw-records.js": 30.6,
-     "submit modules/core/src/layers/graphics/d3d10/render.js": 117,
-     "take modules/core/src/layers/graphics/d3d10/draw-records.js": 35.4,
      "woken cellar/src/bell.js": 2.04
     },
-    "sometimes": {
-     "arg modules/core/src/layers/graphics/d3d8/commands.js": 9.73,
-     "unlock modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2.25,
-     "variantOf modules/core/src/layers/graphics/d3d10/render.js": 1.71
-    },
-    "numbers": 338
+    "numbers": 62.4
    },
    "translator": {
     "sites": {

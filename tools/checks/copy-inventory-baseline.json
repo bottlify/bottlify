@@ -593,6 +593,9 @@
   "src/layers/graphics/webgpu/internal/word-table.js": {
    "block copied (.slice)": 1
   },
+  "src/layers/graphics/webgpu/late-pipelines.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/input/dinput/devices.js": {
    "block into block (.set)": 2
   },

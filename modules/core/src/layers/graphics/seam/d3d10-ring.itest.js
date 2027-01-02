@@ -45,7 +45,8 @@ import { COMPILED } from './d3d10-inguest.x86.js';
 const IN_GUEST = COMPILED;
 import { gpuReads, idle } from './frames-contract.itest.js';
 import {
-    CONTEXT_RING, ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS, IDXGISWAPCHAIN_SLOTS, ID3D10VIEW_SLOTS,
+    CONTEXT_RING, ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS, ID3D10QUERY_SLOTS,
+    ID3D10VIEW_SLOTS, IDXGISWAPCHAIN_SLOTS,
 } from './d3d10.js';
 import { ID3D11DEVICECONTEXT_SLOTS, ID3D11DEVICE_SLOTS, ID3D11RESOURCEDESC_SLOTS } from
     './d3d11.js';
@@ -84,6 +85,7 @@ const SLOTS = /** @type {Record<string, readonly [string, number, string?][]>} *
     buffer: ID3D10BUFFER_SLOTS,
     chain: IDXGISWAPCHAIN_SLOTS,
     view: ID3D10VIEW_SLOTS,
+    query: ID3D10QUERY_SLOTS,
     // Its references alone are moved here.
     state: [],
     device11: ID3D11DEVICE_SLOTS,
@@ -402,18 +404,37 @@ const words = bytes=>[...new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.b
 
 /**
  * Three slots of each array a program binds objects in, read back into the three
- * out-parameters, a pointer apart.
+ * out-parameters, a pointer apart, and what there is one of, with the words beside it.
  *
  * @param {(method: string, args: Given[]) => any} call @param {number} start
+ * @param {Given[]} [instances]  Direct3D 11's of a shader, and how many of them
  */
-const boundAt = (call, start)=>{
+const boundAt = (call, start, instances = [])=>{
     for (const stage of ['VS', 'PS', 'GS'])
     {
         call(`${stage}GetConstantBuffers`, [start, 3, 'out']);
         call(`${stage}GetSamplers`, [start, 3, 'out']);
         call(`${stage}GetShaderResources`, [start, 3, 'out']);
     }
+    for (const stage of ['VS', 'PS', 'GS'])
+    {
+        call(`${stage}GetShader`, ['out', ...instances]);
+    }
     call('IAGetVertexBuffers', [start, 3, 'out', 0, 0]);
+    call('IAGetVertexBuffers', [start, 1, 'out', 'out2', 'out3']);
+    call('IAGetInputLayout', ['out']);
+    call('IAGetPrimitiveTopology', ['out']);
+    call('IAGetIndexBuffer', ['out', 'out2', 'out3']);
+    call('OMGetRenderTargets', [2, 'out', 'out3']);
+    call('OMGetRenderTargets', [1, 'out', 0]);
+    call('OMGetBlendState', ['out', 0, 'out2']);
+    call('OMGetDepthStencilState', ['out', 'out2']);
+    call('RSGetState', ['out']);
+    for (const method of ['RSGetViewports', 'RSGetScissorRects'])
+    {
+        call(method, ['out', 0]);
+        call(method, [{ words: [1] }, 'out']);
+    }
 };
 
 /** The draws the GPU makes of a program at least, or the gate compares little. */
@@ -470,7 +491,51 @@ const askApart = (call, pick, program)=>{
     const { out: made } = call('#0', device, 'CreateBuffer', [{ words: bufferWords }, 0, 'out']);
     call(...setters, 'PSSetConstantBuffers', [2, 1, { pointers: [made] }]);
     call(made, kept, 'Release');
+    // Nobody's but the binding's, and then, of Direct3D 10's device, nobody's at all.
+    call(...setters, 'PSGetConstantBuffers', [2, 1, 'out']);
     call(...setters, 'PSSetConstantBuffers', [2, 1, { pointers: [0] }]);
+    call(...setters, 'PSGetConstantBuffers', [2, 1, 'out']);
+};
+
+/**
+ * What a seed may leave out, and a place of each stage's whose view is answered in the guest.
+ *
+ * @param {(method: string, args: Given[]) => any} call @param {string[]} queries
+ * @param {{ sampled: string, updated: string }} made
+ * @param {(method: 'Begin' | 'End', name: string) => void} bound
+ */
+const carryAll = (call, queries, { sampled, updated }, bound)=>{
+    for (const method of /** @type {const} */ (['Begin', 'End']))
+    {
+        queries.forEach(name=>bound(method, name));
+    }
+    for (const stage of ['VS', 'PS', 'GS'])
+    {
+        call(`${stage}SetShaderResources`, [0, 3, { pointers: [sampled, 0, sampled] }]);
+        call(`${stage}SetConstantBuffers`, [0, 3, { pointers: [updated, 0, updated] }]);
+        call(`${stage}SetSamplers`, [0, 3, { pointers: [0, 0, 0] }]);
+    }
+    call('UpdateSubresource', [updated, 0, 0, { words: [1, 2, 3, 4] }, 0, 0]);
+};
+/** D3D10_QUERY's kinds a program of the gate asks, each with the bytes of its answer. */
+const QUERIES = /** @type {const} */ ([['event', 0, 4], ['occlusion', 1, 8], ['timestamp', 2, 8],
+    ['disjoint', 3, 16], ['statistics', 4, 64], ['predicate', 5, 4]]);
+/**
+ * Some of a program's queries begun, ended or asked of, in no order they have to be: twice begun,
+ * ended and never begun, asked of before its end, with the work it waits for sent and not.
+ *
+ * @param {ReturnType<typeof random>} pick @param {{ name: string, bytes: number }[]} queries
+ * @param {(method: 'Begin' | 'End', name: string) => void} bound
+ * @param {(name: string, bytes: number, flags: number) => void} asked
+ */
+const askQueries = (pick, queries, bound, asked)=>{
+    for (let left = 2; left > 0; left--)
+    {
+        const { name, bytes } = pick.pick(queries);
+        const what = pick.below(7);
+        what < 2 ? bound('Begin', name) : what < 5 ? bound('End', name)
+            : asked(name, bytes, pick.below(2));
+    }
 };
 
 const STRIDE = 32;
@@ -492,6 +557,8 @@ const CARRIED = new Set(Object.keys(IN_GUEST).filter(name=>/^[A-Z]/.test(name)
 async function play(seed, steps, guestCode, worker, bits, live, how = {}){
     const m = await machine(guestCode, worker, { bits, live, ...how });
     let calls = 0;
+    /** The program's timestamp query. */
+    let stamp = '';
     const pick = random(seed);
     /** @type {string[]} */
     const answers = [];
@@ -510,8 +577,10 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
         how.drained && ++calls % 5 === 0 && m.libraries.drainRings(1);
         const answer = m.run({ on, kind, method, args },
             method.startsWith('Create') || method === 'GetBuffer');
-        const routine = kind === 'buffer' ? `Buffer${method}` : method;
-        if ((kind === 'device' || kind === 'buffer') && CARRIED.has(routine))
+        const routine = kind === 'buffer' ? `Buffer${method}`
+            : kind === 'query' ? `Query${method}` : method;
+        const ours = kind === 'device' || kind === 'buffer' || kind === 'query';
+        if (ours && CARRIED.has(routine))
         {
             carried.add(routine);
             if (answer.traps.length === 0)
@@ -519,8 +588,7 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
                 inGuest.add(routine);
             }
         }
-        if ((kind === 'device' || kind === 'buffer') && CARRIED.has(routine)
-            && answer.traps.includes(method))
+        if (ours && CARRIED.has(routine) && answer.traps.includes(method))
         {
             trapped++;
             trappedBy.set(method, (trappedBy.get(method) ?? 0) + 1);
@@ -531,6 +599,12 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
         }
         // Where a map puts the bytes is the device's to choose: that it put them somewhere is
         // what the program sees.
+        // And when a timestamp was taken is the clock's.
+        if (method === 'GetData' && [on, args[0]].includes(stamp))
+        {
+            answers.push(`GetData ${answer.eax}`);
+            return answer;
+        }
         answers.push(method === 'Map'
             ? `Map ${answer.eax.toString(16)} ${answer.out !== 0} ${answer.upper}`
             : `${method} ${answer.eax.toString(16)} ${answer.out} ${answer.upper} ${answer.out2} ${
@@ -554,9 +628,11 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
     const target = make('CreateRenderTargetView', [back, 0, 'out']);
     // One more, bound second, and what the stages' resources are.
     const drawn = make('CreateTexture2D', [{ words: [16, 16, 1, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 1,
-        0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET, 0, 0] }, 0,
+        0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET | D3D10_BIND.SHADER_RESOURCE, 0, 0] }, 0,
     'out']);
     const second = make('CreateRenderTargetView', [drawn, 0, 'out']);
+    // Unbound from the stages while it is drawn into.
+    const both = make('CreateShaderResourceView', [drawn, 0, 'out']);
     const texels = make('CreateTexture2D', [{ words: [4, 4, 1,
         1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.SHADER_RESOURCE, 0,
         0] }, 0, 'out']);
@@ -584,6 +660,9 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
     // first pixel shader's colour after the ring is played.
     const updated = make('CreateBuffer', [{ words: [16, D3D10_USAGE.DEFAULT,
         D3D10_BIND.CONSTANT_BUFFER, 0, 0] }, 0, 'out']);
+    const queries = QUERIES.map(([, kind, bytes])=>({
+        name: make('CreateQuery', [{ words: [kind, 0] }, 'out']), bytes: bytes }));
+    stamp = queries[2].name;
     const vsCode = colouredVertexShader();
     const vs = make('CreateVertexShader', [{ words: words(vsCode) }, { size: vsCode.length },
         'out']);
@@ -639,7 +718,8 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
                 // Every input resource slot a record copies (128), and one past it.
                 const views = pick.pick([0, 1, 20, 128 - 2, 129]);
                 device(`${stage}SetShaderResources`, [pick.below(3), views,
-                    { pointers: Array.from({ length: views }, ()=>pick.pick([sampled, 0])) }]);
+                    { pointers: Array.from({ length: views },
+                        ()=>pick.pick([sampled, both, 0])) }]);
             }
         },
         states: ()=>{
@@ -741,6 +821,8 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
                 write(m);
                 call(on, 'buffer', 'Unmap');
             }),
+        queries: ()=>askQueries(pick, queries, (method, name)=>call(name, 'query', method),
+            (name, bytes, flags)=>call(name, 'query', 'GetData', ['out', bytes, flags])),
         present: ()=>{
             call('#1', 'chain', 'Present', [0, 0]);
         },
@@ -765,6 +847,10 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
     {
         actions[pick.pick(names)]();
     }
+    // Every call the ring carries at least once, whatever was drawn from the seed.
+    carryAll(device, queries.map(({ name })=>name), { sampled, updated },
+        (method, name)=>call(name, 'query', method));
+    boundAt(device, 0);
     call('#1', 'chain', 'Present', [0, 0]);
     await idle(m.gpu);
     return { answers, reads: m.reads, drawn: clearsAsSeen()(m.drawn()),
@@ -780,6 +866,8 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5, 6, 7].map(
         const traps = await play(seed, 120, false, false, bits);
         const ring = await play(seed, 120, true, false, bits, undefined,
             { ringBytes: COMMAND_RING_BYTES });
+        // Whether a query's work was sent yet, asked with no flush, is that side's to say.
+        const apart = await play(seed, 120, false, true, bits);
         const elsewhere = await play(seed, 120, true, true, bits, undefined, { drained: true });
         const byCore = await play(seed, 120, true, true, bits, rustLive);
         const draws = traps.reads.filter(line=>line.includes('draw')).length;
@@ -799,9 +887,9 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5, 6, 7].map(
         assert.equal(ring.resourcesTrapped, 0, 'every stage\'s 128 resources go in the ring');
         assert.deepEqual(ring.answers, traps.answers, 'every answer, through the ring');
         assert.deepEqual(ring.reads, traps.reads, 'what every draw read, through the ring');
-        assert.deepEqual(elsewhere.answers, traps.answers, 'every answer, drawn elsewhere');
+        assert.deepEqual(elsewhere.answers, apart.answers, 'every answer, drawn elsewhere');
         assert.deepEqual(elsewhere.reads, traps.reads, 'what every draw read, drawn elsewhere');
-        assert.deepEqual(byCore.answers, traps.answers, 'every answer, drawn by the core');
+        assert.deepEqual(byCore.answers, apart.answers, 'every answer, drawn by the core');
         byCore.drawn.forEach((one, at)=>assert.deepEqual(one, traps.drawn[at],
             `${at}: what every draw read, drawn by the core`));
         assert.equal(byCore.drawn.length, traps.drawn.length);
@@ -1059,6 +1147,8 @@ const CARRIED11 = new Set(Object.values(CONTEXT_RING));
 async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
     const m = await machine(guestCode, worker, { eleven: true, bits, live, ...how });
     let calls = 0;
+    /** The program's timestamp query. */
+    let stamp = '';
     const pick = random(seed);
     /** @type {string[]} */
     const answers = [];
@@ -1090,6 +1180,12 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
             }
         }
         // Where a map puts the bytes is the device's to choose; its pitches are not.
+        // And when a timestamp was taken is the clock's.
+        if (method === 'GetData' && [on, args[0]].includes(stamp))
+        {
+            answers.push(`GetData ${answer.eax}`);
+            return answer;
+        }
         answers.push(method === 'Map'
             ? `Map ${answer.eax.toString(16)} ${answer.out !== 0} ${answer.upper} ${answer.out2} ${
                 answer.out3}`
@@ -1115,9 +1211,11 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
     const target = make('CreateRenderTargetView', [back, 0, 'out']);
     // One more, bound second, and what the stages' resources are.
     const drawn = make('CreateTexture2D', [{ words: [16, 16, 1, 1, DXGI_FORMAT.R8G8B8A8_UNORM, 1,
-        0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET, 0, 0] }, 0,
+        0, D3D10_USAGE.DEFAULT, D3D10_BIND.RENDER_TARGET | D3D10_BIND.SHADER_RESOURCE, 0, 0] }, 0,
     'out']);
     const second = make('CreateRenderTargetView', [drawn, 0, 'out']);
+    // Unbound from the stages while it is drawn into.
+    const both = make('CreateShaderResourceView', [drawn, 0, 'out']);
     const texels = make('CreateTexture2D', [{ words: [4, 4, 1,
         1, DXGI_FORMAT.R8G8B8A8_UNORM, 1, 0, D3D10_USAGE.DEFAULT, D3D10_BIND.SHADER_RESOURCE, 0,
         0] }, 0, 'out']);
@@ -1143,6 +1241,10 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
     // Constants the program updates whole, as programs do every draw.
     const updated = make('CreateBuffer', [{ words: [16, D3D10_USAGE.DEFAULT,
         D3D10_BIND.CONSTANT_BUFFER, 0, 0, 0] }, 0, 'out']);
+    const queries = QUERIES.map(([, kind, bytes])=>({
+        name: make('CreateQuery', [{ words: [kind, 0] }, 'out']),
+        bytes: kind === 4 ? 88 : bytes }));
+    stamp = queries[2].name;
     const vsCode = colouredVertexShader();
     const vs = make('CreateVertexShader', [{ words: words(vsCode) }, { size: vsCode.length }, 0,
         'out']);
@@ -1200,7 +1302,8 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
                 // Every input resource slot a record copies (128), and one past it.
                 const views = pick.pick([0, 1, 20, 128 - 2, 129]);
                 context(`${stage}SetShaderResources`, [pick.below(3), views,
-                    { pointers: Array.from({ length: views }, ()=>pick.pick([sampled, 0])) }]);
+                    { pointers: Array.from({ length: views },
+                        ()=>pick.pick([sampled, both, 0])) }]);
             }
         },
         states: ()=>{
@@ -1281,7 +1384,7 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
             // Past the first of each array too, which no draw here reads.
             for (const start of [0, 3])
             {
-                boundAt(context, start);
+                boundAt(context, start, [0, 'out2']);
             }
             context('IAGetIndexBuffer', ['out', 'out2', 'out3']);
             context('PSGetShader', ['out', 0, 0]);
@@ -1300,6 +1403,8 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
                 write(m);
                 context('Unmap', [on, 0]);
             }),
+        queries: ()=>askQueries(pick, queries, (method, name)=>context(method, [name]),
+            (name, bytes, flags)=>context('GetData', [name, 'out', bytes, flags])),
         present: ()=>{
             call('#1', 'chain', 'Present', [0, 0]);
         },
@@ -1309,6 +1414,10 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
     {
         actions[pick.pick(names)]();
     }
+    // Every call the ring carries at least once, whatever was drawn from the seed.
+    carryAll(context, queries.map(({ name })=>name), { sampled, updated },
+        (method, name)=>context(method, [name]));
+    boundAt(context, 0, [0, 'out2']);
     call('#1', 'chain', 'Present', [0, 0]);
     await idle(m.gpu);
     return { answers, reads: m.reads, drawn: clearsAsSeen()(m.drawn()),
@@ -1325,6 +1434,8 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5].map(
         const traps = await play11(seed, 120, false, false, bits);
         const ring = await play11(seed, 120, true, false, bits, undefined,
             { ringBytes: COMMAND_RING_BYTES });
+        // Whether a query's work was sent yet, asked with no flush, is that side's to say.
+        const apart = await play11(seed, 120, false, true, bits);
         const elsewhere = await play11(seed, 120, true, true, bits, undefined, { drained: true });
         const byCore = await play11(seed, 120, true, true, bits, rustLive);
         const draws = traps.reads.filter(line=>line.includes('draw')).length;
@@ -1339,9 +1450,9 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5].map(
             + ` of ${traps.trapped} trapped: ${JSON.stringify([...ring.trappedBy])})`);
         assert.deepEqual(ring.answers, traps.answers, 'every answer, through the ring');
         assert.deepEqual(ring.reads, traps.reads, 'what every draw read, through the ring');
-        assert.deepEqual(elsewhere.answers, traps.answers, 'every answer, drawn elsewhere');
+        assert.deepEqual(elsewhere.answers, apart.answers, 'every answer, drawn elsewhere');
         assert.deepEqual(elsewhere.reads, traps.reads, 'what every draw read, drawn elsewhere');
-        assert.deepEqual(byCore.answers, traps.answers, 'every answer, drawn by the core');
+        assert.deepEqual(byCore.answers, apart.answers, 'every answer, drawn by the core');
         byCore.drawn.forEach((one, at)=>assert.deepEqual(one, traps.drawn[at],
             `${at}: what every draw read, drawn by the core`));
         assert.equal(byCore.drawn.length, traps.drawn.length);
@@ -1371,10 +1482,14 @@ for (const bits of WIDTHS)
         call('#0', 'device11', 'CheckFormatSupport', [DXGI_FORMAT.R8G8B8A8_UNORM, 'out']);
         assert.equal(syncs(), before);
         assert.equal(call('#2', 'context', 'PSGetConstantBuffers', [0, 1, 'out']).out, made);
-        assert.ok(syncs() > before, 'and one that reads the bindings plays them');
+        assert.equal(syncs(), before, 'what is bound is answered in the guest');
+        call('#2', 'context', 'ClearState', []);
+        assert.ok(syncs() > before, 'and one that changes the bindings plays them');
+        assert.equal(call('#2', 'context', 'PSGetConstantBuffers', [0, 1, 'out']).out, 0);
         // What a report says of whose time a host call's was, and of the maps that came to it.
         const said = m.libraries.diagnostics().direct3d10;
-        assert.deepEqual(Object.keys(said.playedFor), ['PSGetConstantBuffers']);
+        assert.deepEqual(Object.keys(said.playedFor).sort(),
+            ['ClearState', 'PSGetConstantBuffers']);
         assert.equal(said.playedFor.PSGetConstantBuffers.calls, 1);
         assert.deepEqual(said.hostMaps, {});
         const staging = /** @type {string} */ (call('#0', 'device11', 'CreateBuffer',

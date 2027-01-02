@@ -706,6 +706,8 @@ export function createGraphicsModule(){
                     // but those it is to read: it may be waiting for one to go itself.
                     outsideFrames: wait=>memory.outsideFrames(wait),
                     keepFrames: (address, length)=>memory.keepFrames(address, length),
+                    keepRead: (address, length, reader, lend, kind)=>
+                        memory.keepRead(address, length, reader, lend, kind),
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,
@@ -2364,6 +2366,8 @@ export function createGraphicsModule(){
                         // What held a Direct3D core in Rust, and for how long at the worst.
                         rustSpent: worker?.gpuMemory?.rustSpent ?? null,
                         readyPipelines: worker?.gpuMemory?.readyPipelines ?? null,
+                        // And those its draws waited for, how often and how long.
+                        latePipelines: worker?.gpuMemory?.latePipelines ?? null,
                         // What the graphics worker's device was asked to do, from the start.
                         gpuWork: worker?.gpuMemory?.work ?? null,
                         // And what the device that draws holds, on a line a report keeps.
