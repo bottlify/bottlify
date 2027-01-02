@@ -185,6 +185,7 @@ test('UP reads zeros for a stream that has no buffer, and the buffer of one that
     p.createVertexBuffer(50, 16, 0, 0, 0);
     for (const geometry of [up, indexed])
     {
+        batch(record('SetStreamSource', 1, 0, 0, 0));
         assert.throws(()=>batch(record('SetVertexDeclaration', 30), geometry), /D3D9 error -2/);
         const start = calls.length;
         batch(record('SetVertexDeclaration', 31), record('SetStreamSource', 1, 50, 0, 4), geometry);
