@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testHold } from '../../cache/testing.fixture.js';
 import { deviceRooms } from '../device-rooms.fixture.js';
+import { createValuesInScript } from './values-in-script.js';
 import { NoRoom } from '../../cache/scratch.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { createDirect3D8 } from '../d3d8/device.js';
@@ -1855,7 +1856,7 @@ for (const create of [createDirect3D8, createDirect3D9])
                 held.release();
             } };
         };
-        const root = create({ holds });
+        const root = create({ holds, direct3dValues: createValuesInScript });
         /** @type {{ device?: any }} */
         const out = {};
         assert.equal(root.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -1923,7 +1924,7 @@ for (const create of [createDirect3D8, createDirect3D9])
     });
 
     test(create.name + ' retains palette state on a standalone device without services', ()=>{
-        const root = create();
+        const root = create({ direct3dValues: createValuesInScript });
         /** @type {{ device?: any }} */
         const out = {};
         assert.equal(root.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,

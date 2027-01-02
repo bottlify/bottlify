@@ -355,6 +355,7 @@ test('a device that stopped says so in its part of the report, and a call of the
         whileFull: ()=>receiver.take() });
     let heap = 0x10000;
     const root = recordedDirect3D(createDirect3D9, { ...rooms.services, guest: shared.guest,
+        direct3dValues: createValuesInScript,
         watchWrites: shared.watchWrites, holdPages: shared.holdPages,
         allocate: (/** @type {number} */ bytes)=>{
             heap += (bytes + 0xfff) & ~0xfff;

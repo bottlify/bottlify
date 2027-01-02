@@ -23,7 +23,7 @@ test('the references in JavaScript are found in a package by what was written of
 
 test('and the renderer of Direct3D 7 to 9 in JavaScript is, by whatever brings it', ()=>{
     const graphics = '/a/tree/modules/core/src/layers/graphics/';
-    for (const name of ['d3d8/render.js', 'remote/plays-d3d.js'])
+    for (const name of ['d3d8/render.js', 'd3d9/values-in-script.js', 'remote/plays-d3d.js'])
     {
         assert.match(carried(new Map([[graphics + name, 7]]), {}).problems.join(), /7 bytes of it/);
     }
