@@ -252,3 +252,48 @@ test('nothing is written in a window a call in the guest is reading yet: the row
     guest.set32(row + READERS, 1);
     assert.ok(lie.includes(filled(40_000)), 'and no more is taken of the program\'s memory');
 });
+
+test('bytes that come late for a window that was not waited for go into no window', ()=>{
+    /** @type {Map<number, string>} */
+    const memory = new Map();
+    /** @type {(() => void)[]} */
+    const late = [];
+    let end = 0x1000;
+    const words = new Map();
+    const guest = /** @type {any} */ ({ u32: (/** @type {number} */ at)=>words.get(at) ?? 0,
+        set32: (/** @type {number} */ at, /** @type {number} */ value)=>void words.set(at, value),
+        fill(){},
+        setBytes: (/** @type {number} */ at, /** @type {any} */ bytes)=>
+            void memory.set(at, bytes.of) });
+    // Of the first file nothing is here yet, and it comes once the other was read.
+    const volume = { sizeOf: ()=>50_000, changeKind: ()=>0,
+        readInto: (/** @type {any} */ node, /** @type {number} */ _at,
+            /** @type {number} */ length, /** @type {any} */ put)=>
+        {
+            const give = ()=>put({ of: node.path, length }, 0);
+            if (node.path === 'there')
+            {
+                give();
+                return length;
+            }
+            return new Promise(resolve=>late.push(()=>{
+                give();
+                resolve(length);
+            }));
+        } };
+    const rows = createFileRows({ guest, files: ()=>/** @type {any} */ (volume), copy(){},
+        compareExchange: at=>words.get(at) ?? 0, allocate: bytes=>(end += bytes) - bytes,
+        giveWord: ()=>null, alone: ()=>true });
+    const open = (/** @type {string} */ path)=>({ node: { path }, position: 0,
+        terms: { shareWrite: true } });
+    const [away, there] = [open('away'), open('there')];
+    for (const at of [0, 64])
+    {
+        assert.equal(rows.read(away, at, 64, 0x9000), -1);
+    }
+    assert.equal(late.length, 1, 'asked for, and not waited for');
+    rows.read(there, 0, 64, 0x9000);
+    assert.equal(rows.read(there, 64, 64, 0x9000), 64);
+    late.forEach(come=>come());
+    assert.deepEqual([...memory.values()], ['there']);
+});
