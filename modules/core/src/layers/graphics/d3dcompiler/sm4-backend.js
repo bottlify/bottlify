@@ -17,6 +17,8 @@
  *
  * The signatures give each element a register of its own in the order the program met them,
  * a pixel shader's targets the register of their index; Direct3D links the stages by name.
+ *
+ * cold: once a shader, as it is compiled
  */
 
 import { OPCODE, OPERAND, SELECTION } from '../d3d10/sm4.js';
