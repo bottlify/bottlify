@@ -485,10 +485,20 @@ impl<'a> Writer<'a> {
         }
         self.structs.push(ty.clone());
         let fields: Vec<String> = made.fields.iter()
-            .map(|field| format!("    m_{}: {},", field.name, self.type_of(&field.ty)))
+            .map(|field| format!("    m_{}: {},", field.name, self.held_as(&field.ty)))
             .collect();
         self.declarations
             .push(format!("struct {} {{\n{}\n}};", self.type_of(ty), fields.join("\n")));
+    }
+
+    /// The type of a structure's member: a sampler there is a number nothing reads, as what names
+    /// it is the uniform.
+    fn held_as(&self, ty: &Type) -> String {
+        match ty {
+            Type::Sampler(_) | Type::Image(_) | Type::Atomic => "i32".into(),
+            Type::Array(made) => format!("array<{}, {}>", self.held_as(&made.0), made.1),
+            _ => self.type_of(ty),
+        }
     }
 
     /// The type a value has in a uniform structure.
@@ -539,7 +549,9 @@ impl<'a> Writer<'a> {
     pub fn read_padded(&self, code: String, ty: &Type) -> String {
         match ty {
             Type::Scalar(Base::Bool) => format!("({code}.x != 0i)"),
-            Type::Scalar(_) => format!("{code}.x"),
+            Type::Scalar(_) | Type::Sampler(_) | Type::Image(_) | Type::Atomic => {
+                format!("{code}.x")
+            }
             Type::Vector(base, size) => {
                 let part = match size {
                     4 => String::new(),
@@ -560,7 +572,7 @@ impl<'a> Writer<'a> {
                 let all: Vec<String> = (0..made.1)
                     .map(|k| self.read_padded(format!("{code}[{k}]"), &made.0))
                     .collect();
-                format!("{}({})", self.type_of(ty), joined(&all))
+                format!("{}({})", self.held_as(ty), joined(&all))
             }
             _ => code,
         }
@@ -576,7 +588,8 @@ impl<'a> Writer<'a> {
     fn place_uniforms(&mut self) {
         let (linked, program) = (self.linked, self.program);
         for (_, symbol) in linked.globals() {
-            let opaque = symbol.ty.holds_opaque() && !matches!(symbol.ty, Type::Struct(_));
+            let opaque =
+                symbol.ty.holds_opaque() && !matches!(symbol.ty.innermost(), Type::Struct(_));
             if symbol.storage != Storage::Uniform
                 || !linked.uses(&symbol.name)
                 || symbol.block.is_some()
