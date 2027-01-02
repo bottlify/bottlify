@@ -746,7 +746,7 @@ class Shader extends ComObject {
         return this.#container ??= this.#read();
     }
 
-    /** Its last reference gone: the room of its bytecode may be another shader's from here on. */
+    /** Gone, and bound nowhere: the room of its bytecode may be another shader's from here on. */
     forget(){
         this.#container = null;
         this.#read = ()=>{
@@ -1286,10 +1286,11 @@ function createDevice(options = {}){
             interfaces: [kind >= SHADER_KIND.HULL ? IID.ID3D11DeviceChild : IID.ID3D10DeviceChild,
                 iid],
             onFirstRef: retainDevice,
-            onLastRef: ()=>{
+            onLastRef: releaseDevice,
+            // Bound, Direct3D 11's is drawn with yet.
+            onGone: ()=>{
                 shader.forget();
                 kept?.release();
-                releaseDevice();
             },
         });
         live?.made(out.shader, kept?.bytes);
@@ -1878,6 +1879,7 @@ function createDevice(options = {}){
                     ? { entries: declaration.map(entry=>({ ...entry })),
                         strides: strides ? [...strides] : null }
                     : null;
+                live?.streamed(out.shader);
             }
             return hr;
         },

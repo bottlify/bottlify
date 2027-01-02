@@ -416,8 +416,10 @@ function computeCases(){
  *     depth: boolean }, store?: { sampler: number, internal: number, bytes: number[],
  *     offset: number }, rows?: { sampler: number, internal: number, mips: boolean,
  *     made?: boolean, tall?: number },
- *     compute?: string, written?: boolean, expected?: number[], listed?: boolean,
- *     arrays?: { what: string, divided?: number, restarts?: boolean },
+ *     compute?: string, geometry?: string, byList?: boolean,
+ *     written?: boolean, expected?: number[], listed?: boolean,
+ *     arrays?: { what: string, divided?: number, restarts?: boolean, mode?: number,
+ *         count?: number, last?: boolean },
  *     image?: import('./gl-language-draw.mjs').ImageCase,
  *     depths?: { sampler: number, target: number, layers: number } }} Case */
 
@@ -574,6 +576,144 @@ function listCases(){
             fragment: 'varying vec4 seen; void main() { gl_FragColor = seen; }' }];
 }
 
+/**
+ * Draws through a geometry shader: what it takes, what it makes and what it reads; and values flat
+ * by the last vertex without one.
+ *
+ * @returns {Case[]}
+ */
+function geometryCases(){
+    const head = '#version 400 compatibility\n';
+    const fan = `for (int k = 0; k < gl_in.length(); k++) { vec4 at = gl_in[k].gl_Position;
+        seen = tint[k]; gl_Position = at; EmitVertex();
+        gl_Position = at + vec4(0.3, 0.05 * float(k + 1), 0.0, 0.0); EmitVertex();
+        gl_Position = at + vec4(0.1, 0.35, 0.0, 0.0); EmitVertex(); EndPrimitive(); }`;
+    const own = (/** @type {string} */ name, /** @type {any} */ arrays,
+        { input = 'triangles', output = 'triangle_strip, max_vertices = 18', body = fan,
+            declared = '', flat = '', runs = '', fragment = 'gl_FragColor = seen;' } = {})=>({
+        name: `through geometry: ${name}`, seed: 5, arrays: { what: 'mode', ...arrays },
+        vertex: `${head}layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
+            out vec4 tint; void main() { gl_Position = vec4(place * 0.8 + vec2(
+            float(gl_InstanceID) * 0.2, 0.0), 0.0, 1.0); tint = tinted; }`,
+        geometry: `${head}layout(${input}${runs}) in; layout(${output}) out; in vec4 tint[];
+            ${flat} out vec4 seen; ${declared} void main() { ${body} }`,
+        fragment: `${head}${flat} in vec4 seen; ${declared.includes('uniform') ? declared : ''}
+            void main() { ${fragment} }` });
+    const whole = (/** @type {number} */ n)=>`for (int k = 0; k < ${n}; k++) { seen = tint[k];
+        gl_Position = gl_in[k].gl_Position; EmitVertex(); }`;
+    // Each vertex beside a primitive, as a triangle of its own in its place.
+    const beside = `for (int k = 0; k < gl_in.length(); k++) { vec4 at = gl_in[k].gl_Position;
+        seen = vec4(float(k) / 6.0, tint[k].gb, 1.0);
+        gl_Position = at; EmitVertex(); gl_Position = at + vec4(0.25, 0.0, 0.0, 0.0);
+        EmitVertex(); gl_Position = at + vec4(0.0, 0.25, 0.0, 0.0); EmitVertex();
+        EndPrimitive(); }`;
+    // The same with no geometry shader between: values flat by the last vertex, as GL has it.
+    const plain = (/** @type {number} */ mode, /** @type {number} */ count)=>({
+        name: `flat values of the last vertex of mode ${mode}`, seed: 5,
+        arrays: { what: 'mode', mode, count, last: true },
+        vertex: `${head}layout(location = 0) in vec2 place; layout(location = 1) in vec4 tinted;
+            flat out vec4 seen; void main() { gl_Position = vec4(place, 0.0, 1.0);
+            seen = tinted; }`,
+        fragment: `${head}flat in vec4 seen; void main() { gl_FragColor = seen; }` });
+    const lines = { input: 'lines' }, points = { input: 'points' };
+    return [
+        plain(4, 9), plain(5, 6), plain(6, 6), plain(1, 8), plain(3, 6),
+        own('triangles', {}),
+        ...['mode', 'a mode by indices', 'instances of a mode'].map(what=>({
+            ...own(`a list of ${what}`, { what, mode: 5, count: 4 }), byList: true })),
+        own('triangles as they are', {}, { output: 'triangle_strip, max_vertices = 3',
+            body: whole(3) }),
+        own('a strip', { mode: 5, count: 7 }), own('a fan', { mode: 6, count: 7 }),
+        own('lines', { mode: 1, count: 8 }, lines), own('a line strip', { mode: 3 }, lines),
+        own('a line loop', { mode: 2, count: 5 }, lines), own('points', { mode: 0 }, points),
+        own('lines with adjacency', { mode: 10, count: 9 },
+            { input: 'lines_adjacency', body: beside }),
+        own('a line strip with adjacency', { mode: 11, count: 7 },
+            { input: 'lines_adjacency', body: beside }),
+        own('triangles with adjacency', { mode: 12, count: 13 },
+            { input: 'triangles_adjacency', body: beside }),
+        ...[6, 8, 10, 13].map(count=>own(`a strip of ${count} with adjacency`, { mode: 13, count },
+            { input: 'triangles_adjacency', body: beside })),
+        own('indices', { what: 'a mode by indices', mode: 5, count: 4 }),
+        own('indices restarted', { what: 'a mode by indices', mode: 5, count: 10,
+            restarts: true }),
+        own('instances', { what: 'instances of a mode', count: 6 }),
+        own('lines made', {}, { output: 'line_strip, max_vertices = 4',
+            body: `${whole(3)} seen = tint[0]; gl_Position = gl_in[0].gl_Position;
+                EmitVertex();` }),
+        own('points made', {}, { output: 'points, max_vertices = 3', body: whole(3) }),
+        own('a long strip', { mode: 0, count: 2 }, { ...points,
+            output: 'triangle_strip, max_vertices = 40',
+            body: `for (int k = 0; k < 40; k++) { seen = vec4(float(k) / 40.0, tint[0].g,
+                float(k & 1), 1.0); gl_Position = vec4(float(k) / 20.0 - 1.0,
+                float(k & 1) * 0.5 - 0.5 + float(gl_PrimitiveIDIn) * 0.6, 0.0, 1.0);
+                EmitVertex(); }` }),
+        ...[false, true].map(last=>own(`flat values of the ${last ? 'last' : 'first'} vertex`,
+            { last }, { flat: 'flat', output: 'triangle_strip, max_vertices = 4',
+                body: `${whole(3)} seen = vec4(0.0, 1.0, 1.0, 1.0);
+                    gl_Position = vec4(0.9, 0.9, 0.0, 1.0); EmitVertex();` })),
+        own('some primitives dropped', { count: 18 }, { body: `if ((gl_PrimitiveIDIn & 1) == 0)
+            { ${fan} }` }),
+        own('more emitted than may be', {}, { output: 'triangle_strip, max_vertices = 5' }),
+        own('run more than once', {}, { runs: ', invocations = 3',
+            body: `for (int k = 0; k < 3; k++) { seen = tint[k] * (1.0 - float(gl_InvocationID)
+                * 0.3); gl_Position = gl_in[k].gl_Position + vec4(float(gl_InvocationID) * 0.2,
+                0.0, 0.0, 0.0); EmitVertex(); }` }),
+        own('its number given on', { count: 12 }, { body: `gl_PrimitiveID = gl_PrimitiveIDIn * 3;
+            ${fan.replaceAll('EmitVertex', 'gl_PrimitiveID = gl_PrimitiveIDIn * 3; EmitVertex')}`,
+        fragment: 'gl_FragColor = vec4(float(gl_PrimitiveID) / 12.0, seen.gb, 1.0);' }),
+        own('uniforms of both', {}, { declared: 'uniform vec4 shift; uniform float by[3];',
+            body: fan.replace('vec4 at = ', 'vec4 at = shift * 0.2 * by[k] + '),
+            fragment: 'gl_FragColor = seen + shift * 0.25;' }),
+        own('a texture of both', {}, { declared: 'uniform sampler2D own;',
+            body: fan.replace('tint[k]', 'textureLod(own, at.xy, 0.0)'),
+            fragment: 'gl_FragColor = seen * texture(own, gl_FragCoord.xy / 16.0);' }),
+        { name: 'through geometry: glBegin with what GL gives', seed: 5,
+            vertex: `${head}out vec3 n; void main() { gl_Position = gl_ModelViewProjectionMatrix
+                * gl_Vertex; gl_FrontColor = gl_Color; gl_TexCoord[0] = gl_MultiTexCoord0;
+                n = gl_Normal; }`,
+            geometry: `${head}layout(triangles) in; layout(triangle_strip, max_vertices = 3) out;
+                in vec3 n[]; void main() { for (int k = 0; k < 3; k++) {
+                gl_Position = gl_in[k].gl_Position; gl_FrontColor = gl_in[k].gl_FrontColor;
+                gl_TexCoord[0] = gl_in[k].gl_TexCoord[0] + vec4(n[k], 0.0); EmitVertex(); } }`,
+            fragment: `${head}void main() { gl_FragColor = gl_Color * 0.5
+                + fract(gl_TexCoord[0]) * 0.5; }` },
+    ];
+}
+
+/** What transform feedback keeps of a program's vertices, drawn from where it was kept.
+ * @returns {Case[]} */
+function capturedCases(){
+    const own = (/** @type {string} */ name, more = {})=>({ name: `captured of ${name}`, seed: 5,
+        captured: { names: ['gl_Position', 'tint'], stride: 28, mode: 4, count: 9, ...more },
+        vertex: `#version 330 compatibility
+            layout(location = 0) in vec2 place; layout(location = 3) in float age;
+            uniform vec4 moved; out vec3 tint;
+            flat out ivec2 whole;
+            void main() { gl_Position = vec4(place * (1.0 - float(gl_InstanceID) * 0.3), 0.0, 1.0)
+                + moved * 0.01;
+                whole = ivec2(gl_VertexID, 7);
+                tint = vec3(float(gl_VertexID & 7) / 7.0, float(gl_InstanceID) / 3.0,
+                    abs(place.x) + age * 0.5); }`,
+        fragment: '#version 330\nout vec4 c; void main() { c = vec4(1.0); }' });
+    return [own('triangles'), own('points', { mode: 0 }), own('lines', { mode: 1, count: 8 }),
+        own('a line loop', { mode: 2, count: 5 }), own('a line strip', { mode: 3, count: 5 }),
+        own('a strip', { mode: 5, count: 7 }), own('a fan', { mode: 6, count: 7 }),
+        own('a strip flat by its last', { mode: 5, count: 7, last: true }),
+        own('triangles flat by their last', { last: true }),
+        own('a strip by indices', { mode: 5, count: 4, indexed: true }),
+        own('instances', { times: 3, count: 6 }),
+        own('words skipped', { names: ['gl_Position', 'gl_SkipComponents2', 'tint'], stride: 36 }),
+        own('whole numbers beside them', { names: ['gl_Position', 'whole', 'tint'], stride: 36 }),
+        own('buffers apart', { apart: true, stride: 16 }),
+        own('more than there is room for', { room: 28 * 7 }),
+        own('what was captured', { again: true }),
+        { ...own('a texture and the scene'), vertex: `#version 130
+            in vec2 place; uniform sampler2D seen; out vec3 tint;
+            void main() { gl_Position = gl_ModelViewProjectionMatrix * vec4(place, 0.0, 1.0);
+                tint = texture(seen, place + 0.5).rgb; }` }];
+}
+
 /* c8 ignore start -- the page's. */
 function pageRunner(){
     /** @type {any} */ (globalThis).languageRun = async(/** @type {any[]} */ cases)=>{
@@ -626,7 +766,7 @@ async function main(){
             ...storeCases(), ...depthCases(), ...rowCases(), ...imageCases(),
             // Last: a case may read what the window holds, and the JavaScript draws none of these.
             ...writtenCases(), ...computeCases()],
-        lists: listCases(),
+        lists: listCases(), captured: capturedCases(), geometry: geometryCases(),
         random: randomCases(flag('--count', 300), flag('--seed', 1)),
         corpus: flag('--corpus', 1) ? corpusCases() : [] };
     const only = process.argv.indexOf('--only');

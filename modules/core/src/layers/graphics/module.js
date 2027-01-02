@@ -368,9 +368,11 @@ const ringLine = direct3d10=>{
     return `${rings.join('; ') || 'no ring'}${unattached ? `; unattached ${unattached}` : ''}`;
 };
 
-/** @param {any} renderer  Direct3D 10's diagnostics @returns {string | null} */
+/** @param {any} renderer  Direct3D 10's diagnostics @returns {string} */
 const lacksLine = renderer=>(renderer?.coreLacks ? `${renderer.coreAsked} calls asked of it; ${
-    renderer.coreLacks.join(' | ') || 'it has them all'}` : null);
+    renderer.coreLacks.join(' | ') || 'it has them all'}`
+    // A worker answers with what it said the time before.
+    : 'not said yet by the device that draws: ask again');
 
 /**
  * What this layer holds of the tab's memory, by zone (`memory-zones.js`): of the heaps, what is
@@ -895,10 +897,10 @@ export function createGraphicsModule(){
                  *
                  * @param {number} address @param {number} length
                  */
-                placedRun: (address, length)=>memory.pinnedRun(address, length),
+                placedRun: (address, length)=>memory.pinnedRun(address, length, 'rings'),
                 /** The ring's end, before its memory goes back.
                  * @param {number} address @param {number} length */
-                unpinRun: (address, length)=>memory.unpinRun(address, length),
+                unpinRun: (address, length)=>memory.unpinRun(address, length, 'rings'),
                 /** Pages held to count who touches them (`lock-touches.js`), as `holdPages`. */
                 watchPages: (/** @type {number} */ address, /** @type {number} */ length,
                     /** @type {any} */ reader)=>memory.holdPages(address, length, reader, true),
@@ -2274,7 +2276,7 @@ export function createGraphicsModule(){
                         d3d10Rings: ringLine(seam?.direct3d10),
                         // What its core in Rust has not, where that is counted
                         // (`d3d10-core/census.mjs`).
-                        d3d10Lacks: lacksLine(seam?.direct3d10?.renderer),
+                        d3d10Lacks: instance.census ? lacksLine(seam?.direct3d10?.renderer) : null,
                         // The bytes its resources hold in the bottle where they are drawn; the
                         // recording side's are the cache's `heldByName`.
                         d3d10Held: seam?.direct3d10?.renderer?.held ?? null,

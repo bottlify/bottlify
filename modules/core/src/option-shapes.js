@@ -39,6 +39,7 @@ const SHAPE = {
     nap: 'function',
     memoryHolder: 'number',
     heapSize: 'number',
+    heapBase: '"away"|number',
     traceStrings: 'boolean',
     unattended: ['boolean|object', {
         answer: 'function',
@@ -62,6 +63,9 @@ const SHAPE = {
         journal: '*',
         now: 'function',
         shaders: 'boolean',
+    }],
+    input: ['object', {
+        deviceRows: 'boolean',
     }],
     audio: ['object', {
         drained: 'boolean',

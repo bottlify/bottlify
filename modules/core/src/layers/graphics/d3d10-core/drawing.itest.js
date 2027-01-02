@@ -19,10 +19,12 @@ import {
 } from '../d3d10/constants.js';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
-    add, assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer, dclInput,
-    dclInputPs, dclInputSiv, dclOutput, dclOutputSiv, dclResource, dclResourceRaw,
-    dclResourceStructured, dclSampler, dclTemps, indexedBy, l, ld, ldRaw, ldStructured, lu, mov, o,
-    oDepth, passThroughVertexShader, r, ret, s, sample, sampleCLz, solidPixelShader, t, utof, v,
+    add, assemble, cb, colouredPixelShader, colouredVertexShader, cut, dclConstantBuffer,
+    dclGsInputPrimitive, dclGsOutputTopology, dclInput, dclInputPs, dclInputSiv,
+    dclMaxOutputVertexCount, dclOutput, dclOutputSiv, dclResource, dclResourceRaw,
+    dclResourceStructured, dclSampler, dclTemps, emit, indexedBy, l, ld, ldRaw, ldStructured, lu,
+    mov, o, oDepth, passThroughVertexShader, r, ret, s, sample, sampleCLz, solidPixelShader, t,
+    utof, v, vgs,
 } from '../d3d10/shader-fixtures.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
 import { clearsAsSeen, hash } from './drawn.fixture.js';
@@ -39,6 +41,50 @@ const SIDE = 16;
 const POSITION = { name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 };
 const COLOUR = { name: 'COLOR', register: 1 };
 const OUT = { name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 };
+
+/** An entry of what is streamed out. @param {string | null} SemanticName @param {number} at
+ * @param {number} count @param {number} [slot] */
+const streamed = (SemanticName, at, count, slot = 0)=>({ Stream: 0, SemanticName, SemanticIndex: 0,
+    StartComponent: at, ComponentCount: count, OutputSlot: slot });
+/** Geometry shaders, by the primitive each takes: triangles handed on by a constant and a texture,
+ * points each made a strip of four, lines; what they stream out, and a vertex shader's vertices.
+ * @type {{ code: Uint8Array, out?: import('./two-sides.fixture.js').Streamed }[]} */
+const GEOMETRY = [
+    { code: assemble({ kind: SHADER_KIND.GEOMETRY, inputs: [POSITION, COLOUR],
+        outputs: [POSITION, COLOUR], instructions: [dclConstantBuffer(1, 2),
+            dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT),
+            dclGsInputPrimitive(3), dclGsOutputTopology(5), dclMaxOutputVertexCount(3),
+            dclInputSiv(vgs(3, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(3, 1)),
+            dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)), dclTemps(1),
+            mov(r(0), lu(0, 0, 0, 0)), ld(r(0), r(0), t(0)),
+            ...[0, 1, 2].flatMap(at=>[add(o(0), vgs(at, 0), cb(1, 1)),
+                add(o(1), vgs(at, 1), r(0)), emit()]), cut(), ret()] }) },
+    { code: assemble({ kind: SHADER_KIND.GEOMETRY, inputs: [POSITION, COLOUR],
+        // Its colour is in another register than the triangles' above.
+        outputs: [POSITION, { ...COLOUR, register: 2 }], instructions: [dclGsInputPrimitive(1),
+            dclGsOutputTopology(5), dclMaxOutputVertexCount(4),
+            dclInputSiv(vgs(1, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(1, 1)),
+            dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(2)),
+            ...[[0, 0], [1, 0], [0, 1], [1, 1]].flatMap(([x, y])=>[
+                add(o(0), vgs(0, 0), l(x, y, 0, 0)), mov(o(2), vgs(0, 1)), emit()]),
+            cut(), ret()] }),
+    out: { entries: [streamed('SV_POSITION', 0, 3), streamed(null, 0, 1),
+        streamed('COLOR', 1, 2)], strides: [28], drawn: 0 } },
+    { code: assemble({ kind: SHADER_KIND.GEOMETRY, inputs: [POSITION, COLOUR],
+        outputs: [POSITION, COLOUR], instructions: [dclGsInputPrimitive(2),
+            dclGsOutputTopology(3), dclMaxOutputVertexCount(2),
+            dclInputSiv(vgs(2, 0), SYSTEM_VALUE.POSITION), dclInput(vgs(2, 1)),
+            dclOutputSiv(o(0), SYSTEM_VALUE.POSITION), dclOutput(o(1)),
+            ...[1, 0].flatMap(at=>[mov(o(0), vgs(at, 0)), mov(o(1), vgs(at, 1)), emit()]),
+            ret()] }) },
+    { code: colouredVertexShader(),
+        out: { entries: [streamed('COLOR', 0, 4)], strides: [20], drawn: 0 } },
+];
+/** The same, that nothing is drawn by, into two buffers: of Direct3D 11. */
+const GEOMETRY11 = [{ code: GEOMETRY[0].code, out: { drawn: 0xffffffff, strides: null,
+    entries: [streamed('SV_POSITION', 0, 4), streamed('COLOR', 0, 4, 1)] } }];
+/** D3D10_BIND_STREAM_OUTPUT, and a stream. */
+const STREAMED_INTO = 0x10 | 1;
 
 /** Vertex shaders: of buffers' elements, of constants, and of what the GPU counts. */
 const VERTEX = [
@@ -320,6 +366,8 @@ function worldOf(dice, sides, eleven){
         maps.set(number, { length, bind, storages });
     })[0]);
     const pixels = eleven ? [...PIXEL, ...PIXEL11] : PIXEL;
+    const throughs = eleven ? [...GEOMETRY, ...GEOMETRY11] : GEOMETRY;
+    const outs = some(3, ()=>bytes(512));
     const words = (eleven ? ELEVEN : []).map(({ MiscFlags11, StructureByteStride })=>{
         const held = bytes(256);
         return several(1, (side, number)=>side.buffer(number, held, 8,
@@ -345,6 +393,9 @@ function worldOf(dice, sides, eleven){
         vertex: several(VERTEX.length, (side, number, at)=>
             side.shader(number, VERTEX[at], false)),
         pixel: several(pixels.length, (side, number, at)=>side.shader(number, pixels[at], true)),
+        geometry: several(throughs.length, (side, number, at)=>
+            side.geometry(number, throughs[at].code, throughs[at].out)),
+        outs: several(3, (side, number, at)=>side.buffer(number, outs[at], STREAMED_INTO)),
         layouts: several(4, (side, number, at)=>side.layout(number, layouts[at], VERTEX[1])),
         blends: several(3, (side, number, at)=>side.blend(number, blends[at])),
         depths: several(3, (side, number, at)=>side.depth(number, depths[at])),
@@ -483,7 +534,7 @@ function callsOf(dice, world, update, store, both){
     const stageBytes = ()=>{
         const { stagedBytes: staged } = world;
         const inward = once(2);
-        const [vertices, grain] = [world.vertices[roll(4)], inward ? 1 : 4];
+        const [vertices, grain] = [world.vertices[roll(4)], pick([1, 4])];
         const start = grain * roll(160 / grain);
         const box = { left: start, right: start + grain * (1 + roll(40 / grain)), top: 0,
             bottom: 1, front: 0, back: 1 };
@@ -511,9 +562,12 @@ function callsOf(dice, world, update, store, both){
     const filter = ()=>{
         const [colour, four] = [world.imageOf('colour'), world.imageOf('four')];
         const [from, to] = [roll(4), roll(4)];
-        const [start, length] = [4 * roll(200), 4 * (1 + roll(50))];
+        // Any bytes, or whole words; and to the end of one alone.
+        const grain = pick([1, 4]);
+        const [start, length] = [grain * roll(800 / grain), once(4) ? 1024
+            : grain * (1 + roll(200 / grain))];
         const view = world.views[VIEWS.findIndex(({ of })=>of === 'made levels') + roll(2)];
-        const offset = 4 * roll(9);
+        const offset = grain * roll(36 / grain);
         const box = { left: start, right: start + length, top: 0, bottom: 1, front: 0, back: 1 };
         /** @type {((side: Side) => void)[]} */
         const ways = [side=>side.mips(view),
@@ -521,14 +575,28 @@ function callsOf(dice, world, update, store, both){
             side=>side.copyAll(world.imageOf('cast').number, colour.number)];
         if (from !== to)
         {
-            ways.push(side=>side.copy(world.vertices[to], 0, [offset, 0, 0], world.vertices[from],
-                0, box));
+            ways.push(side=>side.copy(world.vertices[to], 0, [offset, 0, 0],
+                world.vertices[from], 0, box));
         }
         return both(pick(ways));
     };
     /** A shader of Direct3D 11's own, and what it reads by structures or by bytes. */
     const readWords = ()=>[...record('PSSetShader', pick(world.pixel.slice(PIXEL.length))),
         ...record('PSSetShaderResources', 0, 2, ...world.inWords)];
+    /** A geometry shader, and the primitives it takes. */
+    const throughGeometry = ()=>{
+        const at = roll(world.geometry.length);
+        return [...record('GSSetShader', world.geometry[at]), ...record('IASetPrimitiveTopology',
+            pick([[4, 5], [1, 1], [2, 3], [1, 2, 4], [4, 5]][at])), ...pick(draws)(),
+        ...pick(draws)()];
+    };
+    /** Buffers to stream into, and where: some after what they have. */
+    const streamTo = ()=>{
+        const [count, first] = [roll(3), roll(3)];
+        const buffers = [0, 1].slice(0, count).map(at=>world.outs[(first + at) % 3]);
+        const offsets = buffers.map(()=>pick([0, 0, 16, 0xffffffff]));
+        return both(side=>side.streamTo(buffers, offsets));
+    };
     /** Samples counted from here, or up to here. */
     const counting = ()=>{
         const number = pick(world.queries);
@@ -548,6 +616,11 @@ function callsOf(dice, world, update, store, both){
         ()=>record('VSSetShader', pick(world.vertex)),
         ()=>record('PSSetShader', maybe(world.pixel)),
         ()=>record('PSSetShader', maybe(world.pixel)),
+        // Most draws have none, or what every other call makes of them is seen in few.
+        ()=>record('GSSetShader', once(3) ? pick(world.geometry) : 0), throughGeometry,
+        slots('GSSetConstantBuffers', world.constants, 3),
+        slots('GSSetShaderResources', world.views, 3), slots('GSSetSamplers', world.samplers, 2),
+        streamTo, ()=>both(side=>side.drawAuto()),
         ()=>record('IASetInputLayout', maybe(world.layouts)),
         ()=>record('RSSetState', maybe(world.rasters)),
         ()=>record('OMSetDepthStencilState', maybe(world.depths), roll(256)),
@@ -592,7 +665,9 @@ function callsOf(dice, world, update, store, both){
         },
         ()=>{
             const size = once(3) ? 1024 : 4 * (1 + roll(32));
-            update(world.vertices[roll(4)], size === 1024 ? 0 : 4 * roll(128), world.bytes(size));
+            size === 1024 || once(2) ? update(world.vertices[roll(4)], size === 1024 ? 0
+                : 4 * roll(128), world.bytes(size))
+                : update(world.vertices[roll(4)], roll(900), world.bytes(1 + roll(140)));
             return [];
         },
         ()=>{
@@ -615,6 +690,7 @@ const OF_BINDING = /read as (?:an empty texture|zeros)|sampler/;
 const came = { draws: 0, clears: 0, lost: 0, said: new Set(), textures: 0, blended: 0,
     stencil: 0, indexed: 0, pulled: 0, mapped: 0, elements: 0,
     brought: 0, sent: 0, found: 0,
+    made: 0, passes: 0, streamed: 0, auto: 0,
     words: 0, copied: 0, counted: 0, layers: 0, standIns: 0, filtered: 0 };
 
 test('a program draws alike on both, whatever it sets, writes and clears', async()=>{
@@ -735,9 +811,16 @@ function tally(drawn){
     for (const one of drawn)
     {
         came.clears += one.clear ? 1 : 0;
+        came.passes += one.dispatch ? 1 : 0;
+        // Into a buffer that held something: an unbound slot's says nothing.
+        came.streamed += one.dispatch && ['5', '6'].some(binding=>/^[0-9a-f]{12}$/.test(
+            one.groups[0][binding] ?? '')) ? 1 : 0;
         if (one.draw)
         {
             came.draws++;
+            // By counts of the GPU's own, an indexed draw and one that is not.
+            came.made += one.draw.length === 2 && one.groups.length === 3 ? 1 : 0;
+            came.auto += one.draw.length === 2 && one.groups.length === 2 ? 1 : 0;
             came.layers += one.targets.some((/** @type {string} */ name)=>
                 /^layers.*:[12]:1:all$/.test(name)) ? 1 : 0;
             came.standIns += one.targets.some((/** @type {string} */ name)=>
@@ -763,7 +846,7 @@ test('the programs drew, and met every way a draw goes', ()=>{
     assert.ok(came.draws > ROUNDS * 5, `${came.draws} draws`);
     for (const way of /** @type {const} */ (['clears', 'textures', 'blended', 'stencil', 'indexed',
         'pulled', 'mapped', 'brought', 'sent', 'found', 'elements', 'words', 'copied', 'counted',
-        'layers', 'standIns', 'filtered']))
+        'layers', 'standIns', 'filtered', 'made', 'passes', 'streamed', 'auto']))
     {
         assert.ok(came[way] > ROUNDS / 3, `${way}: ${came[way]}`);
     }

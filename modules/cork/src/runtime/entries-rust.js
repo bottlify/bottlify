@@ -38,6 +38,9 @@ export function createEntriesInRust(module, { run, hashBase = 0, shift = 16, loa
     zeroed = false, wide = false, full = undefined })
 {
     const place = (/** @type {number} */ at)=>(wide ? BigInt(at) : at);
+    /** A place the Rust answers: of a memory32 it comes signed, below zero past 2 GiB. */
+    const placeFrom = (/** @type {number | bigint} */ said)=>(typeof said === 'bigint'
+        ? Number(said) : said >>> 0);
     const slotCount = 2 ** (32 - shift);
     const load = Math.ceil(slotCount * Math.min(Math.max(share, 0.1), 0.95));
     /** A page of the run: a spare one, else one it makes room for; null for none. */
@@ -105,7 +108,7 @@ export function createEntriesInRust(module, { run, hashBase = 0, shift = 16, loa
         const places = [];
         for (let k = 0; k < count(keys ? COUNTS.keyPages : COUNTS.rowPages); k++)
         {
-            places.push(Number(rust.entriesPage(map, keys, k)));
+            places.push(placeFrom(rust.entriesPage(map, keys, k)));
         }
         return places;
     };
@@ -249,7 +252,7 @@ export function createEntriesInRust(module, { run, hashBase = 0, shift = 16, loa
             {
                 return;
             }
-            for (let taken; (taken = Number(rust.entriesTaken(map))) !== 0;)
+            for (let taken; (taken = placeFrom(rust.entriesTaken(map))) !== 0;)
             {
                 run.give(taken);
             }

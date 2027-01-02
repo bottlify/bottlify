@@ -18,16 +18,21 @@
  *
  * @param {{ callerThread?: () => unknown,
  *     answering?: <T>(thread: unknown, fn: () => T) => T }} host
- * @returns {(value: any, then: (answer: any) => any) => any}
+ * @returns {(value: any, then: (answer: any) => any, failed?: (e: any) => any) => any}
+ *     `failed`: what it does where the wait failed
  */
 export function afterWait(host){
-    return (value, then)=>{
-        if (typeof value?.then !== 'function')
-        {
-            return then(value);
-        }
-        return stepAfter(host, value, then);
-    };
+    return (value, then, failed)=>goOn(host, value, then, failed);
+}
+
+/**
+ * `afterWait` for a function that is handed its host at each call.
+ *
+ * @param {Parameters<typeof afterWait>[0]} host @param {any} value
+ * @param {(answer: any) => any} then @param {(e: any) => any} [failed]
+ */
+export function goOn(host, value, then, failed){
+    return typeof value?.then === 'function' ? stepAfter(host, value, then, failed) : then(value);
 }
 
 /**
@@ -49,8 +54,10 @@ export function asCaller(host){
  *
  * @param {Parameters<typeof afterWait>[0]} host
  * @param {Promise<any>} value @param {(answer: any) => any} then
+ * @param {((e: any) => any) | undefined} failed
  */
-function stepAfter(host, value, then){
+function stepAfter(host, value, then, failed){
     const resumed = asCaller(host);
-    return value.then(answer=>resumed(()=>then(answer)));
+    return value.then(answer=>resumed(()=>then(answer)),
+        failed && ((/** @type {any} */ e)=>resumed(()=>failed(e))));
 }

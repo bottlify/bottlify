@@ -23,8 +23,10 @@ mod doubles;
 mod dxbc;
 mod fetch;
 mod frame;
+mod geometry;
 #[path = "../gpu-core/heap.rs"]
 mod heap;
+mod held;
 mod instructions;
 #[path = "../shader-core/ir.rs"]
 mod ir;
@@ -34,6 +36,7 @@ mod link;
 mod making;
 mod memory;
 mod objects;
+mod passes;
 mod pipeline;
 mod returns;
 mod said;
@@ -54,6 +57,7 @@ mod translate;
 mod wgsl;
 mod wire;
 
+use staged::Bytes;
 use alloc::vec::Vec;
 use device::Device;
 use making::Can;
@@ -147,26 +151,18 @@ pub extern "C" fn let_go(number: u32) {
 pub extern "C" fn take_back(number: u32) {
     device().take_back(number);
 }
-/// The room's bytes into a buffer.
+/// So many of the bytes the host is given into a buffer.
 #[no_mangle]
-pub extern "C" fn update(number: u32, offset: u32, bytes: usize) {
-    let words = given(bytes.div_ceil(4));
-    // Words are bytes one after another.
-    let bytes = unsafe { core::slice::from_raw_parts(words.as_ptr().cast(), bytes) };
-    device().update(number, offset, bytes);
+pub extern "C" fn update(number: u32, offset: u32, bytes: u32) {
+    device().update(number, offset, Bytes::Given, bytes);
 }
-/// The room's bytes into a subresource of a texture, after the words that say where: whether there
-/// is a box and its six, the bytes from a row to the next and from a slice to the next.
+/// The same into a subresource of a texture. The room has where: whether there is a box and its
+/// six, the bytes from a row to the next and from a slice to the next.
 #[no_mangle]
-pub extern "C" fn update_texture(number: u32, subresource: u32, bytes: usize) {
-    const WHERE: usize = 9;
-    let words = given(WHERE + bytes.div_ceil(4));
-    // Words are bytes one after another.
-    let texels = unsafe {
-        core::slice::from_raw_parts(words[WHERE..].as_ptr().cast(), bytes)
-    };
+pub extern "C" fn update_texture(number: u32, subresource: u32, bytes: u32) {
+    let words = given(9);
     let area = (words[0] != 0).then(|| core::array::from_fn(|at| words[1 + at]));
-    device().update_texture(number, subresource, area, [words[7], words[8]], texels);
+    device().update_texture(number, subresource, area, [words[7], words[8]], Bytes::Given, bytes);
 }
 /// A subresource of a texture the program wrote into in its own memory, at `place`.
 #[no_mangle]
@@ -223,6 +219,40 @@ pub extern "C" fn counted(query: u32) -> f64 {
 pub extern "C" fn forget_count(query: u32) {
     device().counts.forget(query);
 }
+/// The buffers vertices are streamed out into from here on, and where in each: so many of both.
+#[no_mangle]
+pub extern "C" fn stream_to(count: usize) {
+    let (buffers, offsets) = given(count * 2).split_at(count);
+    device().stream_to(buffers, offsets);
+}
+/// A draw of what was last streamed into the first stream's buffer.
+#[no_mangle]
+pub extern "C" fn draw_auto() {
+    device().draw_auto();
+}
+/// What the streams have counted, asked for under a number of the host's.
+#[no_mangle]
+pub extern "C" fn stream_counts(number: u32) {
+    device().stream_counts(number);
+}
+/// One of those, -1 while it is on its way, -2 where it is lost.
+#[no_mangle]
+pub extern "C" fn stream_count(number: u32, at: u32) -> f64 {
+    match device().streamed.get(&number) {
+        Some(Some(words)) => words.get(at as usize).copied().unwrap_or(0) as f64,
+        Some(None) => -2.0,
+        None => -1.0,
+    }
+}
+#[no_mangle]
+pub extern "C" fn forget_streams(number: u32) {
+    device().streamed.remove(&number);
+}
+/// What a geometry shader streams out, in the room. Whether it was a declaration.
+#[no_mangle]
+pub extern "C" fn stream_out(number: u32, words: usize) -> bool {
+    device().set_stream_out(number, given(words))
+}
 /// The room's records, made in order. Whether each was one.
 #[no_mangle]
 pub extern "C" fn play(words: usize) -> bool {
@@ -239,6 +269,11 @@ pub extern "C" fn finish() -> bool {
 pub extern "C" fn present(number: u32) -> bool {
     device().present(number);
     device().frame.waits()
+}
+/// The bytes held of a kind (`held.rs`), and past those the ones given back and free.
+#[no_mangle]
+pub extern "C" fn held(kind: usize) -> f64 {
+    device().held().get(kind).copied().unwrap_or_else(|| HEAP.free()) as f64
 }
 /// The number of the frame being made, and of the last that has gone.
 #[no_mangle]

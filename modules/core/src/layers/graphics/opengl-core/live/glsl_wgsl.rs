@@ -13,6 +13,7 @@ use crate::shader_language::link::fixed_location;
 use crate::shader_language::types::{Base, Dim, Type};
 use crate::shader_language::versions::Stage;
 use crate::shader_language::wgsl::{passed, Passed, StageText};
+use crate::shader_language::wgsl_passes::from_register;
 
 /// An input of a compute stage and WGSL's built-in value of it.
 const COMPUTED: [(&str, &str, &str); 5] = [
@@ -28,6 +29,9 @@ struct Language<'a> {
     vertex: Option<StageText>,
     fragment: Option<StageText>,
     compute: Option<StageText>,
+    geometry: Option<StageText>,
+    /// The draw of what a geometry stage made: its vertices are read where its pass put them.
+    through: bool,
     /// What passes between two stages of the program.
     fields: Vec<Passed>,
     two_side: bool,
@@ -35,7 +39,7 @@ struct Language<'a> {
 
 impl Language<'_> {
     fn whole(&self) -> bool {
-        self.vertex.is_some() && self.fragment.is_some()
+        (self.vertex.is_some() || self.through) && self.fragment.is_some()
     }
 
     fn vertex_writes(&self, name: &str) -> bool {
@@ -59,7 +63,7 @@ impl Language<'_> {
     /// A built-in input whose value the other stage is asked for: of a fragment stage after the
     /// renderer's vertices.
     fn asks(&self, name: &str) -> bool {
-        self.vertex.is_none() && self.fragment_reads(name)
+        self.vertex.is_none() && !self.through && self.fragment_reads(name)
     }
 }
 
@@ -72,28 +76,46 @@ impl<'a> Shader<'a> {
             return Some(None);
         };
         let layout = exe.layout.as_ref()?;
+        let kind = state[PIPE + 7];
+        let through = kind & (raster::THROUGH | raster::CAPTURES) == raster::THROUGH;
+        // A pass is of one stage, and the draw after a geometry stage's of the last.
+        let only = if kind & raster::CAPTURES != 0 {
+            Some(Stage::Vertex)
+        } else if kind & raster::GEOMETRY != 0 {
+            Some(Stage::Geometry)
+        } else if through {
+            Some(Stage::Fragment)
+        } else {
+            None
+        };
+        let two_side = glsl::two_sided(state);
+        let fields = passed(&exe.linked, state[FLAGS] & FLAT != 0, two_side);
         self.uniforms = "u.a[";
-        let mut texts = [None, None, None];
+        let mut texts = [None, None, None, None];
         for (k, (stage, ..)) in WRITTEN.into_iter().enumerate() {
-            if !exe.has(stage) {
+            if !exe.has(stage) || only.is_some_and(|one| one != stage) {
                 continue;
             }
             let plain = layout.texts[k].as_ref()?;
             let swizzles = self.samplers(exe, &plain.samplers)?;
             let swizzle =
                 |sampler: usize| swizzles.iter().find(|one| one.0 == sampler).map(|one| one.1);
-            texts[k] = Some(exe.text(stage, &swizzle, layout.bound(stage)).ok()?);
+            texts[k] = Some(exe.text_passing(stage, &swizzle, layout.bound(stage), &fields).ok()?);
         }
-        let [vertex, fragment, compute] = texts;
-        let two_side = glsl::two_sided(state);
-        let fields = passed(&exe.linked, state[FLAGS] & FLAT != 0, two_side);
+        let [vertex, fragment, compute, geometry] = texts;
         let mut head = String::from("struct Draw{");
-        for (k, text) in [&vertex, &fragment, &compute].into_iter().enumerate() {
-            let Some(text) = text else { continue };
+        for (k, text) in [&vertex, &fragment, &compute, &geometry].into_iter().enumerate() {
+            let (_, member, block) = WRITTEN[k];
+            let Some(text) = text else {
+                // Its room is there all the same.
+                if let Some(words) = layout.room(k) {
+                    head += &format!("{}:array<vec4u,{}>,", &member[2..], words / 4);
+                }
+                continue;
+            };
             self.code.push_str(&text.code);
             self.code.push('\n');
             if text.plan.is_some() {
-                let (_, member, block) = WRITTEN[k];
                 head += &format!("{}:{block},", &member[2..]);
             }
         }
@@ -106,7 +128,7 @@ impl<'a> Shader<'a> {
             add!(self, "struct Scene{misc:vec4f,modelViewProjection:mat4x4f}\n",
                 "var<private> uniforms:Scene;\n");
         }
-        Some(Some(Language { exe, vertex, fragment, compute, fields, two_side }))
+        Some(Some(Language { exe, vertex, fragment, compute, geometry, through, fields, two_side }))
     }
 
     /// Gives each sampler a stage reads a slot of its own, and answers the swizzles of their
@@ -202,6 +224,39 @@ impl<'a> Shader<'a> {
         Some(())
     }
 
+    /// The vertex stage as a pass that captures what it gives (`glsl_capture.rs`).
+    fn language_capture(&mut self, language: &Language) -> Option<()> {
+        let through = self.state[PIPE + 7] & raster::THROUGH != 0;
+        let written = glsl::write_capture(language.exe, language.vertex.as_ref()?, through)?;
+        self.code.push_str(&written.declared);
+        self.code.push_str(&written.entry);
+        self.count = glsl::NUMBERS;
+        Some(())
+    }
+
+    /// The geometry stage's pass, which the language writes whole; its numbers are the first here.
+    fn language_geometry(&mut self, language: &Language) -> Option<()> {
+        let entry = language.geometry.as_ref()?.entry.as_ref()?;
+        self.code.push_str("fn gsGiven()->GsParams{let n=bitcast<vec4u>(u.a[0]);\
+            return GsParams(n.x,n.y,0u,0u);}\n");
+        self.code.push_str(&entry.replacen("fn geometryMain", "fn computeMain", 1));
+        self.code.push('\n');
+        self.count = 1;
+        Some(())
+    }
+
+    /// The vertex stage of the draw after it: a vertex out of the registers it was left in.
+    fn language_through(&mut self, language: &Language) -> Option<()> {
+        add!(self, "let base=corner*", 1 + language.fields.len(),
+            "u;o.position=bitcast<vec4f>(gsVertices[base]);");
+        for (k, one) in language.fields.iter().enumerate() {
+            let value = from_register(&format!("gsVertices[base+{}u]", k + 1), &one.ty);
+            add!(self, "o.i", k, "=", &*value, ";");
+        }
+        add!(self, "\n");
+        Some(())
+    }
+
     /// The vertex stage in its entry point: what it is given, `vmain`, what it gives.
     fn language_vertex(&mut self, language: &Language) -> Option<()> {
         let text = language.vertex.as_ref()?;
@@ -209,7 +264,7 @@ impl<'a> Shader<'a> {
         let program = &language.exe.linked;
         for one in &program.attributes {
             let to = format!("vg_{}", one.name);
-            self.attribute(&to, &one.ty, one.location as usize)?;
+            self.attribute(&to, &one.ty, one.location as usize, true)?;
         }
         for name in &program.builtin_attributes {
             let ty = match &**name {
@@ -217,7 +272,7 @@ impl<'a> Shader<'a> {
                 "gl_FogCoord" => crate::shader_language::types::FLOAT,
                 _ => crate::shader_language::types::VEC4,
             };
-            self.attribute(&format!("v{name}"), &ty, fixed_location(name) as usize)?;
+            self.attribute(&format!("v{name}"), &ty, fixed_location(name) as usize, false)?;
         }
         let points = self.state[PIPE + 7] & 8 != 0;
         if language.vertex_writes("gl_VertexID") {
@@ -255,8 +310,9 @@ impl<'a> Shader<'a> {
         Some(())
     }
 
-    /// An attribute of any type from the vec4s of its locations, a column each.
-    fn attribute(&mut self, to: &str, ty: &Type, at: usize) -> Option<()> {
+    /// An attribute of any type from the vec4s of its locations, a column each. The program's `own`
+    /// has without an array the value glVertexAttrib gave it, and no colour or normal.
+    fn attribute(&mut self, to: &str, ty: &Type, at: usize, own: bool) -> Option<()> {
         let (base, cols, rows) = match *ty {
             Type::Scalar(base) => (base, 1, 1),
             Type::Vector(base, rows) => (base, 1, rows as usize),
@@ -276,7 +332,12 @@ impl<'a> Shader<'a> {
                 add!(self, "[", c, "]");
             }
             add!(self, "=", &*cast);
-            self.attr(at + c * ty.column_slots())?;
+            let k = at + c * ty.column_slots();
+            if own && self.state[ATTR + k * 8 + 3] == 0 {
+                self.uniform(vao::CURRENT_BASE + k * 4, 1)?;
+            } else {
+                self.attr(k)?;
+            }
             add!(self, ["", ".x", ".xy", ".xyz", ""][rows]);
             if !cast.is_empty() {
                 add!(self, ")");
@@ -291,9 +352,11 @@ impl<'a> Shader<'a> {
         let text = language.fragment.as_ref()?;
         self.scene(text)?;
         let facing = if self.state[PIPE + 7] & polygon::BACK != 0 { "false" } else { "front" };
-        if language.vertex.is_some() {
+        if language.whole() {
             let mut fields = language.fields.iter().enumerate().peekable();
             while let Some((k, one)) = fields.next() {
+                // Where a vertex goes is the draw's, and not read.
+                if one.to.starts_with("route ") { continue; }
                 add!(self, &*one.to, "=");
                 match fields.next_if(|(_, next)| next.to.starts_with("back ")) {
                     Some((back, _)) => {

@@ -696,6 +696,11 @@ pub unsafe extern "C" fn read_buffer(s: &mut State, target: u32, offset: u32, le
     bytes_at(s, id, offset, len)
 }
 
+/// Whether what a buffer holds was written by the device and is not here.
+pub(crate) unsafe fn only_on_device(s: &State, id: usize) -> bool {
+    id < VERTICES && (s[PLAN] as *const Encoder).as_ref().is_some_and(|e| e.stores[id].flags & DEVICE_NEWER != 0)
+}
+
 pub(crate) unsafe fn read_store(s: &mut State, id: usize, offset: u32, len: u32) -> u32 {
     if id >= VERTICES {
         return 0;
@@ -1098,7 +1103,15 @@ pub(super) struct Feedback {
     replay: bool,
     table: u32,
     current: usize,
+    phase: Phase,
+    /// The bytes of each buffer its passes have, and a geometry shader's.
+    scratch: [u32; 7],
 }
+
+/// What a draw does while vertices are captured: both, or one of the two, where the order of its
+/// vertices is not the same for both.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Phase { #[default] Both, Captured, Drawn }
 
 impl Feedback {
     unsafe fn session_of(&self, id: usize) -> Session {
@@ -1143,15 +1156,13 @@ impl Encoder {
     }
 }
 
-// Session state is independent of device capture. Report a successful begin
-// to the bridge so it can signal the missing device writes to the caller.
 #[no_mangle]
-pub unsafe extern "C" fn begin_feedback(s: &mut State, primitive: u32) -> bool {
+pub unsafe extern "C" fn begin_feedback(s: &mut State, primitive: u32) {
     let layout = glsl::feedback_strides(s);
-    let Some(e) = access(s) else { return false };
+    let Some(e) = access(s) else { return };
     if !matches!(primitive, 0 | 1 | 4) {
         fail(s, 0x500);
-        return false;
+        return;
     }
     let row = FEEDBACK_TARGET;
     let points = &e.indexed_points[row.first..row.first + row.count];
@@ -1159,7 +1170,7 @@ pub unsafe extern "C" fn begin_feedback(s: &mut State, primitive: u32) -> bool {
         strides.iter().zip(points).all(|(&stride, point)| stride == 0 || point[0] != 0))
     else {
         fail(s, 0x502);
-        return false;
+        return;
     };
     // Strides are bytes. Stream output stops at the first full destination
     // and never splits a primitive, even with separate attributes.
@@ -1179,7 +1190,6 @@ pub unsafe extern "C" fn begin_feedback(s: &mut State, primitive: u32) -> bool {
         active: true, primitive: primitive as u8, capacity,
         completed: e.feedback.session.completed, ..Session::default()
     };
-    true
 }
 
 #[no_mangle]
@@ -1209,13 +1219,38 @@ fn primitive_width(mode: u32) -> u32 {
     match mode { 0 => 1, 1 => 2, _ => 3 }
 }
 
-// The live vertex stage emits one vertex per expanded list element. Count
-// before rasterizer discard and clipping, without reading the output bytes.
-pub(crate) unsafe fn count_feedback(s: &State, primitives: u64) {
+/// Takes room for a draw's vertices, whole primitives each: how many were there before, and how many
+/// of these there is room for. Before rasterizer discard and clipping.
+pub(crate) unsafe fn take_feedback(s: &State, vertices: u64) -> Option<(u32, u32)> {
     let session = &mut (*(s[PLAN] as *mut Encoder)).feedback.session;
+    if !session.running() { return None; }
     let width = primitive_width(session.primitive as u32);
-    let room = (session.capacity - session.vertices) / width;
-    session.vertices += primitives.min(room as u64) as u32 * width;
+    let before = session.vertices;
+    let room = (session.capacity - before) as u64;
+    session.vertices += (vertices.min(room) as u32) / width * width;
+    Some((before, session.vertices - before))
+}
+
+/// The primitives so many captured vertices make.
+pub(crate) fn feedback_primitives(s: &State, vertices: u32) -> u32 {
+    vertices / primitive_width(current_session(s).primitive as u32)
+}
+
+pub(crate) fn feedback_phase(s: &State) -> Phase {
+    unsafe { (s[PLAN] as *const Encoder).as_ref().map_or(Phase::Both, |e| e.feedback.phase) }
+}
+
+pub(crate) unsafe fn set_phase(s: &State, phase: Phase) {
+    (*(s[PLAN] as *mut Encoder)).feedback.phase = phase;
+}
+
+/// Has a buffer of the passes hold so much at the least, by its place among them.
+pub(crate) unsafe fn hold_scratch(s: &State, k: usize, bytes: u32) {
+    let held = &mut (*(s[PLAN] as *mut Encoder)).feedback.scratch[k];
+    if *held < bytes {
+        *held = bytes.next_power_of_two();
+        emit(30, [glsl::SCRATCH + k as u32, *held].as_ptr(), 2, 0);
+    }
 }
 
 pub(crate) unsafe fn replaying(s: &State) -> bool {

@@ -85,7 +85,7 @@ test('an address and a size past 4 GiB reach the child whole, and so does its an
     const args = [2 ** 33, 5 * 2 ** 30, 0x2000, 4];
     const answer = serveCall({ call: 'VirtualAlloc', args }, host);
     assert.deepEqual(child.made.at(-1), { name: 'VirtualAlloc', args });
-    assert.equal(takeAnswer(answer, [], { guest: host.guest, setLastError: ()=>{} }),
+    assert.equal(takeAnswer(answer, [], { guest: host.guest, failed: ()=>{} }),
         2 ** 33 + 0x10000);
 });
 
@@ -125,7 +125,7 @@ test('the parent writes the answer where its call asked, and sets the error it c
     /** @type {number[]} */
     const errors = [];
     const parent = { guest: guestOver(memory),
-        setLastError: (/** @type {number} */ code)=>errors.push(code) };
+        failed: (/** @type {number} */ code)=>errors.push(code) };
     assert.equal(takeAnswer({ result: 1, error: null, outs: [null, new Uint8Array([9, 8])] },
         [null, 0x10], parent), 1);
     assert.deepEqual([...memory.slice(0x10, 0x12)], [9, 8]);

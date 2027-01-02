@@ -5378,7 +5378,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
 
         diagnostics: ()=>({
             devices: created.length,
-            renderer: created.length > 0 ? created[created.length - 1].diagnostics() : null,
+            // The last the program has: one it made to see what there is draws nothing.
+            renderer: (created.filter(device=>!device.destroyed).at(-1) ?? created.at(-1))
+                ?.diagnostics() ?? null,
             // Each device's ring: how often and how long it was played, and why
             // a dynamic buffer's maps reached the host.
             rings: [...rings].map(ring=>ring.counters()),

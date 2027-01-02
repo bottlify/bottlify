@@ -770,11 +770,6 @@
    "guest -> host, string": 1,
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/win32/comctl32/comboex.js": {
-   "block into a JS array ([...])": 1,
-   "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 1
-  },
   "src/layers/win32/comctl32/functions.js": {
    "guest -> host, string": 1
   },

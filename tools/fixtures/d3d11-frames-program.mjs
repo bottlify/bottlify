@@ -56,6 +56,7 @@ const [VERTEX, INDEX, CONSTANT, RESOURCE, DEPTH] = [1, 2, 4, 8, 0x40];
 const CPU_WRITE = 0x10000;
 const WRITE_DISCARD = 4;
 const TRIANGLES = 4;
+const PATCHES_OF_THREE = 35;
 const [WIDTH, HEIGHT, STRIDE] = [64, 32, 32];
 /** D3D11_QUERY_OCCLUSION. */
 const OCCLUSION = 1;
@@ -92,12 +93,15 @@ const SAVES = [
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, saves?: number,
  *     bits?: 32 | 64, clipsDepth?: boolean, geometry?: boolean,
- *     makes?: boolean }} [shape]  `clipsDepth`, its DepthClipEnable; `geometry`, every draw
- *     through a geometry shader that passes it on; `makes`, of a buffer and a texture of its own
+ *     makes?: boolean, patches?: boolean, another?: boolean }} [shape]  `clipsDepth`, its
+ *     DepthClipEnable; `geometry`, every draw through a geometry shader that passes it on; `makes`,
+ *     of a buffer and a texture of its own; `patches`, of patches of three, with no stage that
+ *     takes them; `another`, beside a device made after its own and let go of
  * @returns {Uint8Array}
  */
 export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, saves = 1,
-    bits = 32, clipsDepth = true, geometry = false, makes = false } = {})
+    bits = 32, clipsDepth = true, geometry = false, makes = false,
+    patches = false, another = false } = {})
 {
     const width = bits / 8;
     const vertexCode = colouredVertexShader();
@@ -107,11 +111,11 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
     const element = bits === 64 ? 32 : 28;
     const swapWindow = bits === 64 ? 48 : 44;
     const imports = { 'USER32.dll': ['CreateWindowExA'], 'KERNEL32.dll': ['ExitProcess'],
-        'D3D11.dll': ['D3D11CreateDeviceAndSwapChain'] };
+        'D3D11.dll': ['D3D11CreateDeviceAndSwapChain', ...another ? ['D3D11CreateDevice'] : []] };
     const pointers = ['window', 'chain', 'device', 'context', 'back', 'target', 'depthTexture',
         'depthView', 'vertices', 'indices', 'mappedConstants', 'constants', 'texture', 'view',
         'sampler', 'raster', 'blend', 'depthState', 'vs', 'gs', 'ps', 'layout', 'query', 'got',
-        'got2', 'madeBuffer', 'madeTexture', 'madeView'];
+        'got2', 'madeBuffer', 'madeTexture', 'madeView', 'other'];
     return widthProgram(bits, {
         imports,
         text: { staticClass: 'STATIC', position: 'POSITION', color: 'COLOR' },
@@ -167,7 +171,8 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         /** @param {string} name @param {import('./width-program.mjs').Argument[]} args */
         const context = (name, ...args)=>
             w.method('context', slotIn(ID3D11DEVICECONTEXT_SLOTS, name), args);
-        /** A counter's body so many times. @param {string} name @param {number} count @param {() => void} body */
+        /** A counter's body so many times.
+         * @param {string} name @param {number} count @param {() => void} body */
         const times = (name, count, body)=>{
             if (count === 0)
             {
@@ -186,6 +191,12 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         w.call('D3D11CreateDeviceAndSwapChain', [0, 1, 0, 0, 0, 0, 7, at('swap'), at('chain'),
             at('device'), 0, at('context')]);
         checked();
+        if (another)
+        {
+            w.call('D3D11CreateDevice', [0, 1, 0, 0, 0, 0, 7, at('other'), 0, 0]);
+            checked();
+            w.method('other', RELEASE);
+        }
         w.method('chain', slotIn(IDXGISWAPCHAIN_SLOTS, 'GetBuffer'), [0, at('iidTexture'),
             at('back')]);
         checked();
@@ -237,7 +248,7 @@ export function d3d11FramesProgram({ frames = 600, draws = 300, queries = 1, sav
         context('OMSetBlendState', held('blend'), 0, -1);
         context('OMSetDepthStencilState', held('depthState'), 0);
         context('IASetInputLayout', held('layout'));
-        context('IASetPrimitiveTopology', TRIANGLES);
+        context('IASetPrimitiveTopology', patches ? PATCHES_OF_THREE : TRIANGLES);
         context('VSSetShader', held('vs'), 0, 0);
         context('PSSetShader', held('ps'), 0, 0);
         if (geometry)

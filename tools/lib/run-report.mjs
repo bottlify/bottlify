@@ -39,6 +39,17 @@ export function describeRelinked(cork){
 }
 
 /**
+ * What ran of code that is never translated, lying in no block of code of the translator's; no line
+ * where none did. @param {any} cork @returns {string[]}
+ */
+export function describeUntranslatable(cork){
+    const { ran = 0, at = 0 } = cork?.untranslatable ?? {};
+    return ran > 0 ? [`NEVER TRANSLATED: ${ran} instructions (${(100 * ran
+        / Math.max(1, cork.allRetired ?? 0)).toFixed(1)}% of all), last at 0x${at.toString(16)}:`
+        + ' in no block of code'] : [];
+}
+
+/**
  * How much of what an executor retired its translated code did. A part of more than there was,
  * or of nothing, is no share: it says what was counted instead.
  *
@@ -1672,4 +1683,28 @@ export function describeNoRoom(said, { memory, machine }){
         machine > 0 && machine < ram
             ? `--machine MB, all its processes and its cache together (now ${machine})`
             : `--memory MB, the RAM they all lie in (now ${ram})`}`;
+}
+
+/**
+ * How much of the memory each process held it used in each time (`app.debug.memoryUse`), and where
+ * the most of what it did not lies.
+ *
+ * @param {import('../../modules/core/src/process/memory-use.js').MemoryUse | null} use
+ */
+export function describeMemoryUse(use){
+    if (use === null)
+    {
+        return 'memory used: not measured: no answer before the run ended';
+    }
+    const mb = (/** @type {number} */ bytes)=>Math.round(bytes / 2 ** 20);
+    return [...use.spaces.map(one=>('why' in one
+        ? `memory used, space ${one.space}: not measured: ${one.why}`
+        : [`memory used, space ${one.space}, of ${mb(one.held)} MB held:`,
+            ...one.uses.map(({ seconds, used, unused, out, pinned })=>`  in ${seconds} s ${
+                mb(used)} MB used, ${mb(unused)} not, ${mb(out)} gone to the disk, ${
+                mb(pinned)} held by the engine, whose use nothing shows`),
+            `  not used lie, MB at: ${one.unusedAt.slice(0, 12).map(({ address, bytes })=>
+                `${mb(bytes)} at ${address.toString(16)}`).join(', ')}`].join('\n'))),
+    `memory used: of the cache (${mb(use.cache)} MB) and the run's places (${
+        mb(use.placed)}) not measured: no table leads there`].join('\n');
 }

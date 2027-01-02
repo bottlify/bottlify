@@ -135,6 +135,8 @@ export function processesBeside(deps){
                 /** @param {string | string[]} [wanted] */
                 figures: (wanted = '')=>figuresOf(wanted, facade),
                 accounts: ()=>own().accounts(),
+                /** @param {number[]} [seconds] */
+                memoryUse: seconds=>own().memoryUse(seconds),
                 /** @param {number} [limit] */
                 work: limit=>own().work(limit),
                 // `diagnostics` answers for this process alone, and an

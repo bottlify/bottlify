@@ -242,6 +242,11 @@ sequenceDiagram
   object, one method table per interface description, QueryInterface's answer and the way
   back from a pointer to its object are written there once, and the library gives only how its
   objects count.
+  An input device's GetDeviceData is answered in the guest while nothing waits in its buffer
+  (`dinput/inguest.js`), as a game reads its keyboard and mouse several times a frame: the host
+  keeps a word for the device in the program's memory (`dinput/device-rows.js`), which goes to 0
+  before anything is told of an input, and as the device is let go of or another window is
+  activated. A count that is not on the caller's own stack is the host's.
   A class that may be aggregated (DirectShow's filters and clocks) is made inside the program's
   controlling unknown when CoCreateInstance is given one: the program gets the object's own
   IUnknown, which counts the object alone, and every other interface it hands out answers
@@ -305,7 +310,7 @@ sequenceDiagram
   runs before the object is looked at. All of these run in 32-bit and
   64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
   keeps. user32 has words of its own there (`win32.userWords` says which calls they answer, all
-  below but PeekMessage by default). GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
+  below by default). GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
   changes its count there, and the host sees whether the cursor shows by it as its next turn begins, before
   the page goes on: a cursor hidden and shown again in between is told of to no one. GetForegroundWindow reads a word the run's thread keeps in every process's memory,

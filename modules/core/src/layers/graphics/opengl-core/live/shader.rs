@@ -151,7 +151,7 @@ impl Shader<'_> {
                 self.uniform(fog::PARAM, 1)?;
                 add!(self, ".w)");
             } else {
-                add!(self, "vec4f(v.a5.x,0.,0.,1.)");
+                add!(self, "vec4f(v.a5", if size == 1 { "" } else { ".x" }, ",0.,0.,1.)");
             }
             return Some(());
         }
@@ -159,6 +159,7 @@ impl Shader<'_> {
             4 => add!(self, "v.a", k),
             3 => add!(self, "vec4f(v.a", k, ",1.)"),
             2 => add!(self, "vec4f(v.a", k, ",0.,1.)"),
+            1 => add!(self, "vec4f(v.a", k, ",0.,0.,1.)"),
             0 if k == 4 => self.uniform(SECONDARY, 1)?,
             0 if k == 3 => self.uniform(COLOR, 1)?,
             0 if k == 2 => self.uniform(CURRENT_NORMAL, 1)?,
@@ -746,15 +747,33 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         if self.state[PIPE + 7] & raster::PIXELS != 0 {
             return self.pixels();
         }
+        if self.state[PIPE + 7] & raster::FIXED != 0 {
+            self.code = glsl::write_fixed(self.state);
+            self.count = 1;
+            self.slots[COUNT_AT] = 1;
+            return Some(());
+        }
         if second_source(self.state) { add!(self, "enable dual_source_blending;\n"); }
         add!(self, "diagnostic(off,derivative_uniformity);\n");
         let program = self.language()?;
         let program = program.as_ref();
+        if self.state[PIPE + 7] & raster::CAPTURES != 0 {
+            self.language_capture(program?)?;
+            return self.declare(program);
+        }
+        if self.state[PIPE + 7] & raster::GEOMETRY != 0 {
+            self.language_geometry(program?)?;
+            return self.declare(program);
+        }
         if program.is_some_and(|one| one.compute.is_some()) {
             self.language_compute(program?)?;
             return self.declare(program);
         }
-        let glsl_v = program.is_some_and(|one| one.vertex.is_some());
+        let through = program.is_some_and(|one| one.through);
+        if through {
+            add!(self, "@group(1) @binding(0) var<storage,read> gsVertices:array<vec4u>;\n");
+        }
+        let glsl_v = through || program.is_some_and(|one| one.vertex.is_some());
         let glsl_f = program.is_some_and(|one| one.fragment.is_some());
         let whole = program.filter(|one| one.whole());
         let asks = |name| program.is_some_and(|one| one.asks(name));
@@ -765,7 +784,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
         for i in 0..16 {
             let size = self.state[ATTR + i * 8 + 3] as usize;
             if size > 0 {
-                add!(self, "@location(", loc, ") a", i, ":vec", size, "f,");
+                add!(self, "@location(", loc, ") a", i, ":", ["f32", "vec2f", "vec3f", "vec4f"][size - 1], ",");
                 loc += 1;
             }
         }
@@ -865,7 +884,7 @@ fn shade(eye:vec3f,n:vec3f,a:vec4f,d:vec4f,spec:vec4f,em:vec4f,exponent:f32)->Il
                 let second = if written { "vgl_FrontSecondaryColor;" } else { "vec4f(0.);" };
                 add!(self, "o.extra=", second);
             }
-            self.language_vertex(one)?;
+            if through { self.language_through(one)?; } else { self.language_vertex(one)?; }
         } else if !vp.is_empty() {
             add!(self, "o.color=");
             self.uniform(COLOR, 1)?;
@@ -1445,11 +1464,14 @@ pub unsafe extern "C" fn link(state: *const State, slots: *mut u32) -> i32 {
     let size = code.len() as i32;
     // Pixels are drawn by a text of ours, whatever program is in use.
     if (*state)[PIPE + 7] & raster::PIXELS == 0 {
-        slots[LEAD_AT] = glsl::lead(&*state);
-        let kept = glsl::kept(&*state);
-        slots[KEPT_AT] = kept.len() as u32;
-        for (to, one) in slots[KEPT_AT + 1..].iter_mut().zip(kept) {
-            *to = one.word();
+        let kind = (*state)[PIPE + 7];
+        slots[LEAD_AT] = if kind & raster::FIXED == 0 { glsl::lead(&*state) } else { 0 };
+        let all: &[glsl::Kept] =
+            if kind & raster::COMPUTES != 0 && kind != raster::COMPUTES { &[] } else { glsl::kept(&*state) };
+        let ours = glsl::words(kind).iter().copied();
+        for (k, word) in all.iter().map(|one| one.word()).chain(ours).take(glsl::MOST).enumerate() {
+            slots[KEPT_AT] = k as u32 + 1;
+            slots[KEPT_AT + 1 + k] = word;
         }
     }
     slots[TEXT_AT] = code.as_ptr() as u32;

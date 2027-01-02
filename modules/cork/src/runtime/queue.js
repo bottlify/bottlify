@@ -139,19 +139,24 @@ export function createQueue(state){
      * cold code says whether the queue, the worker or the publishing held it.
      * @param {number} address @param {string} step @param {number} [value]
      */
-    const noteWay = (address, step, value = Math.round(performance.now() - bornAt))=>{
-        if (settings.timings === true && step === 'queued')
+    const noteWay = (address, step, value)=>{
+        // Told of every block published: with no timings kept the clock is not read.
+        if (settings.timings !== true)
+        {
+            return;
+        }
+        if (step === 'queued')
         {
             hotWaits.asked(address);
         }
-        else if (settings.timings === true && step === 'published')
+        else if (step === 'published')
         {
             hotWaits.ready(address);
         }
-        if (settings.timings === true && exitTargets.find(address, 0) >= 0)
+        if (exitTargets.find(address, 0) >= 0)
         {
             const way = exitWays.get(address) ?? {};
-            way[step] ??= value;
+            way[step] ??= value ?? Math.round(performance.now() - bornAt);
             exitWays.set(address, way);
         }
     };

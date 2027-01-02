@@ -51,12 +51,26 @@ const CASES = {
             w.keep('context', 8);
             w.call('CreateActCtxA', [at('context')]);
         } },
+    ...Object.fromEntries(/** @type {[string, any[]][]} */ ([['gethostbyname', [at('unknown')]],
+        ['getaddrinfo', [at('unknown'), 0, 0, at('out')]]]).map(([name, args])=>[
+        `a name nobody knows, asked by ${name}`, {
+            imports: { 'WS2_32.dll': ['WSAStartup', 'WSAGetLastError', name] },
+            run: (/** @type {Writer} */ w)=>{
+                w.call('WSAStartup', [0x202, at('winsock')]);
+                w.call(name, args);
+                w.fold();
+                w.call('WSAGetLastError');
+            } }])),
 };
+
+/** A resolver that takes its time and knows no name. */
+const network = { resolve: ()=>new Promise(resolve=>setTimeout(resolve, 20, [])) };
 
 /** @param {Uint8Array} executable @param {'beside' | undefined} placement */
 const codeOf = async(executable, placement)=>{
     const app = await createApp({ executable, exitNotice: false,
         files: [{ path: 'C:\\here.txt', bytes: new Uint8Array(321) }],
+        win32: { network },
         cpu: { cores: 2, eager: true, ...placement ? { placement } : {} } });
     try
     {
@@ -75,8 +89,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const executable = widthProgram(bits, {
             imports: { ...imports, 'KERNEL32.dll': [...new Set(['ExitProcess', 'GetLastError',
                 'SetLastError', ...imports['KERNEL32.dll'] ?? []])] },
-            data: { out: 8, at: 8, context: 64 },
-            text: { absent: 'C:\\absent.txt', present: 'C:\\here.txt' },
+            data: { out: 8, at: 8, context: 64, winsock: 512 },
+            text: { absent: 'C:\\absent.txt', present: 'C:\\here.txt',
+                unknown: 'nobody.example' },
             routines: { order: { args: 3, answers: 0, body: w=>w.call('GetLastError') } },
         }, w=>{
             w.call('SetLastError', [0x1234]);
@@ -88,6 +103,62 @@ for (const bits of /** @type {const} */ ([32, 64]))
         });
         test(`${what}: the same on either executor, ${bits} bits`, { timeout: 90_000 }, async()=>{
             assert.equal(await codeOf(executable, 'beside'), await codeOf(executable, undefined));
+        });
+    }
+}
+
+const [WSAHOST_NOT_FOUND, MINE] = [11001, 0x4321];
+
+/**
+ * One thread asks for a name nobody knows; the other sets a code of its own and goes round till
+ * that is over. Each then finds its own code, in this order: the asker's in the low word.
+ *
+ * @param {32 | 64} bits
+ */
+const twoThreads = bits=>widthProgram(bits, {
+    imports: { 'WS2_32.dll': ['WSAStartup', 'WSAGetLastError', 'gethostbyname'],
+        'KERNEL32.dll': ['CreateThread', 'SetLastError', 'GetLastError', 'Sleep', 'ExitProcess'] },
+    data: { winsock: 512, asked: 8, over: 8, mine: 8 },
+    text: { unknown: 'nobody.example' },
+    routines: { asks: { args: 1, body: w=>{
+        w.store('asked', 0, 1);
+        w.call('gethostbyname', [at('unknown')]);
+        w.call('WSAGetLastError');
+        w.keep('over');
+    } } },
+}, w=>{
+    w.call('WSAStartup', [0x202, at('winsock')]);
+    w.call('CreateThread', [0, 0, at('asks'), 0, 0, 0]);
+    w.label('not asked');
+    w.call('Sleep', [0]);
+    w.compare('asked', 0, 0);
+    w.jump('jz', 'not asked');
+    w.call('SetLastError', [MINE]);
+    w.label('goes on');
+    w.compare('over', 0, 0);
+    w.jump('jz', 'goes on');
+    w.call('GetLastError');
+    w.keep('mine');
+    w.load('mine');
+    w.put(0xc1, 0xe0, 16); //                            shl eax, 16
+    w.keep('mine');
+    w.load('over');
+    w.keep('asked');
+    w.load('mine');
+    w.put(0x89, 0xc1); //                                mov ecx, eax
+    w.load('asked');
+    w.put(0x09, 0xc8, 0x89, 0xc7); //                    or eax, ecx; mov edi, eax
+    w.exit();
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    for (const placement of [undefined, /** @type {const} */ ('beside')])
+    {
+        test(`a name asked for by one thread fails for it, and leaves another its own code, ${bits
+        } bits, ${placement ?? 'as they come'}`, { timeout: 90_000 }, async()=>{
+            const said = await codeOf(twoThreads(bits), placement);
+            assert.equal(said.toString(16), ((MINE << 16 | WSAHOST_NOT_FOUND) >>> 0).toString(16));
         });
     }
 }

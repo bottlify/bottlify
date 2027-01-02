@@ -33,6 +33,7 @@ import {
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
 import { readWaited } from '../../system/waited.js';
+import { pieceOf, readPieces } from './internal/store-writes.js';
 import { hostFailure, isStackSpent } from '../../system/host-stack.js';
 
 /**
@@ -914,6 +915,23 @@ export function createCpuModule(){
             };
 
             /**
+             * Whether executor `index` is open, or opens once asked for: not past the process's
+             * executors, where it failed to open, nor where there is no room for one.
+             *
+             * @param {number} index
+             */
+            const canOpen = index=>{
+                if (state.openExecutor === null || state.disposed
+                    || !(index >= 1 && index < settings.executors)
+                    || state.unopened.has(index) || performance.now() < settings.executorsFrom)
+                {
+                    return false;
+                }
+                // No room for one is none for another, until some is let go of.
+                return state.opening.has(index) || executorAt(state.remotes, index) !== null
+                    || performance.now() >= state.roomlessUntil;
+            };
+            /**
              * Opens executor `index` in a worker of its own: a few hundred
              * milliseconds later it is among `executors`. A process opens them as
              * its threads want them -- a program of one thread none, every child
@@ -921,27 +939,17 @@ export function createCpuModule(){
              * engine and its translator at the start.
              *
              * @param {number} index
-             * @returns {boolean} whether it is open or opening: false past the
-             *     process's executors, or where it failed to open
+             * @returns {boolean} whether it is open or opening (`canOpen`)
              */
-            const wantExecutor = (/** @type {number} */ index)=>{
+            const wantExecutor = index=>{
                 const open = state.openExecutor;
-                if (open === null || state.disposed || !(index >= 1 && index < settings.executors)
-                    || state.unopened.has(index) || performance.now() < settings.executorsFrom)
+                const can = canOpen(index);
+                if (can && open !== null && !state.opening.has(index)
+                    && !executorAt(state.remotes, index))
                 {
-                    return false;
+                    openNow(index, open);
                 }
-                if (state.opening.has(index) || executorAt(state.remotes, index))
-                {
-                    return true;
-                }
-                // No room for one is none for another, until some is let go of.
-                if (performance.now() < state.roomlessUntil)
-                {
-                    return false;
-                }
-                openNow(index, open);
-                return true;
+                return can;
             };
             /**
              * Apart from the question, asked at every turn: a function with callbacks in it
@@ -1298,22 +1306,26 @@ export function createCpuModule(){
                     const knownIn = `code/${hostConfig.cork?.bundleId}`;
                     const knownBodies = cache.space(knownIn, { disk: 'kept' });
                     const here = ()=>true;
+                    const knownOf = (/** @type {number} */ index)=>`${settings.knownAs}/${index}`;
                     /** Where an executor's worker reads its own, brought back here; null for none.
                      * @param {number} index */
-                    const knownAt = index=>(readWaited(knownBodies, `${settings.knownAs}/${index}`,
-                        here) === true
+                    const knownAt = index=>(readPieces(knownBodies, knownOf(index), here) > 0
                         // cold: once an executor
-                        ? { space: knownIn, key: `${settings.knownAs}/${index}` } : null);
-                    /** @param {number} index @param {Uint8Array} body */
-                    const keepKnown = (index, body)=>{
-                        if (knownBodies.put(`${settings.knownAs}/${index}`, body))
-                        {
-                            config?.kept?.();
-                        }
+                        ? { space: knownIn, name: knownOf(index) } : null);
+                    let knownRefused = false;
+                    /** @param {number} index @param {Uint8Array} body @param {number} n */
+                    const keepKnown = (index, body, n)=>{
+                        const kept = knownBodies.put(pieceOf(knownOf(index), n), body);
+                        kept && config?.kept?.();
+                        kept || knownRefused || departs('the cache has no room for what this run'
+                            + ' translated: some of it is not kept for the next');
+                        knownRefused ||= !kept;
+                        return kept;
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
                         // cold: once a process
-                        keepKnown: (/** @type {Uint8Array} */ body)=>keepKnown(0, body),
+                        keepKnown: (/** @type {Uint8Array} */ body, /** @type {number} */ n)=>
+                            keepKnown(0, body, n),
                         ...(trace ? { writer: ()=>trace.writer() } : {}),
                         startup: settings.startup,
                         // Cold bodies of the run's cache let go for a take that
@@ -1334,8 +1346,7 @@ export function createCpuModule(){
                             cache.space(name, options), warmBody,
                         bringBody, needBodies: cache.need });
                     // cold: once a process
-                    readWaited(knownBodies, `${settings.knownAs}/0`, body=>
-                        state.host.knownCode(body));
+                    readPieces(knownBodies, knownOf(0), state.host.knownCode);
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {
                         // What a bare host is made as to play it (`playStretch`).
@@ -1388,7 +1399,7 @@ export function createCpuModule(){
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
                             awaitedAnswers: state.awaitedAnswers?.placed,
-                            posts: state.posts?.placed,
+                            posts: state.posts?.placed, calls: state.posts?.rust() ?? null,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
@@ -1396,7 +1407,8 @@ export function createCpuModule(){
                                 thread: config?.outlived?.thread,
                                 known: knownAt(index),
                                 // cold: once an executor
-                                keepKnown: (/** @type {Uint8Array} */ body)=>keepKnown(index, body) },
+                                keepKnown: (/** @type {Uint8Array} */ body,
+                                    /** @type {number} */ n)=>keepKnown(index, body, n) },
                             storeFailed: loss,
                             config: { ...hostConfig, cork } }).then(remote=>{
                             if (lending === null)
@@ -2120,6 +2132,7 @@ export function createCpuModule(){
                 playProcessor: (/** @type {number | undefined} */ processor)=>{
                     state.host?.playProcessor?.(processor);
                 },
+                canOpen: (/** @type {number} */ index)=>canOpen(index),
                 wantExecutor: (/** @type {number} */ index)=>wantExecutor(index),
                 releaseExecutor: (/** @type {number} */ index)=>releaseExecutor(index),
                 /** Whether they open as they are needed, not all at the start. */
@@ -2790,6 +2803,8 @@ export function createCpuModule(){
                     executorsRefused: instance.executorsRefused,
                     /** Calls left by other executors and done here (`internal/posts.js`). */
                     posted: instance.posts?.done() ?? 0,
+                    /** Those an executor answered by itself (`calls.rs`), by what they are. */
+                    answeredByExecutors: instance.posts?.answered() ?? null,
                     executorsLost: instance.executorsLost,
                     executorsUnopened: instance.executorsUnopened,
                     // The pages of those open, and how often there were none for one.

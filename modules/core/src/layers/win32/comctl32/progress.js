@@ -28,7 +28,6 @@
  * into one shows all of it.
  */
 
-import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND,
     COLOR_3DFACE, COLOR_HIGHLIGHT,
@@ -36,6 +35,7 @@ import {
 import { mulDiv } from '../kernel32/system.js';
 import { PBRANGE, fieldsIn } from './structs.js';
 import { messageAddress } from '../common/pointers.js';
+import { afterWait } from '../after-wait.js';
 
 const WS_EX_WINDOWEDGE = 0x00000100;
 const WS_EX_CLIENTEDGE = 0x00000200;
@@ -90,6 +90,7 @@ const BLOCK_GAP = 2;
  *     => number | Promise<number>}
  */
 export function createProgressProcedure(host, tk){
+    const after = afterWait(host);
     const { put } = fieldsIn(host.guest);
     const RANGE = PBRANGE.at(host.guest.pointerSize);
     /** @param {any} record */

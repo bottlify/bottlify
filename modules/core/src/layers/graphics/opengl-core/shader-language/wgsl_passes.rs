@@ -21,10 +21,13 @@ pub struct GeometryPass<'a> {
     pub fields: &'a [Passed],
     /// Its primitives are the tessellator's, of which there may be fewer than invocations.
     pub limited: bool,
+    /// What its numbers are read through where the caller declares them, a value of `GsParams`;
+    /// else a uniform of its own.
+    pub params: Option<&'a str>,
 }
 
 /// The lanes of a type a register holds, as `vec3i` has three.
-fn width(ty: &str) -> usize {
+pub fn width(ty: &str) -> usize {
     ty.strip_prefix("vec").and_then(|rest| rest.get(..1)?.parse().ok()).unwrap_or(1)
 }
 
@@ -44,7 +47,7 @@ pub fn from_register(code: &str, ty: &str) -> String {
 }
 
 /// A value's parts, a register each: where it is, and its type.
-fn leaves(source: &str, ty: &Type) -> Vec<(String, String)> {
+pub fn leaves(source: &str, ty: &Type) -> Vec<(String, String)> {
     let mut all = Vec::new();
     pass(source, "", ty, "", &mut all);
     all.into_iter().map(|one| (one.from, one.ty)).collect()
@@ -103,6 +106,12 @@ impl Writer<'_> {
         }
         let outputs = 1 + stored.len();
         let strip = layout.output_vertices;
+        let params = asked.params.unwrap_or("gsParams");
+        let own = if asked.params.is_some() {
+            ""
+        } else {
+            "@group(1) @binding(4) var<uniform> gsParams: GsParams;\n"
+        };
         let stores: String = stored.iter().enumerate()
             .map(|(k, (code, ty))| {
                 let value = to_register(code, ty);
@@ -115,8 +124,7 @@ impl Writer<'_> {
              @group(1) @binding(1) var<storage, read_write> gsVertices: array<vec4u>;\n\
              @group(1) @binding(2) var<storage, read_write> gsStarts: array<u32>;\n\
              @group(1) @binding(3) var<storage, read_write> gsCounts: array<vec4u>;\n\
-             @group(1) @binding(4) var<uniform> gsParams: GsParams;\n\
-             var<private> gsInvocation: u32;\n\
+             {own}var<private> gsInvocation: u32;\n\
              var<private> gsEmitted: u32;\n\
              var<private> gsMade: u32;\n\
              var<private> gsStrip: u32;\n\
@@ -148,7 +156,7 @@ impl Writer<'_> {
             body.push("    }".into());
         }
         if linked.uses("gl_PrimitiveIDIn") {
-            let number = "i32(primitive % max(1u, gsParams.prims))";
+            let number = format!("i32(primitive % max(1u, {params}.prims))");
             body.push(format!("    {p}gl_PrimitiveIDIn = {number};"));
         }
         if linked.uses("gl_InvocationID") {
@@ -176,7 +184,7 @@ impl Writer<'_> {
         format!(
             "@compute @workgroup_size(64)\n\
              fn geometryMain(@builtin(global_invocation_id) id: vec3u) {{\n    \
-                 if (id.x >= gsParams.invocations) {{ return; }}\n    \
+                 if (id.x >= {params}.invocations) {{ return; }}\n    \
                  gsInvocation = id.x;\n    \
                  let primitive = id.x / {runs}u;\n\
              {}\n    \

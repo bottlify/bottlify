@@ -77,6 +77,12 @@ start: take two and subtract. The ones that answered most:
 | `readSwitches` | 1 once translated reads test their pages after a fault, which every read then pays for |
 | `runHomes`, `runLeft` | how the frames of a flat process lie: `strays` are out of their place; `runLeft` is null until its code left flat addressing, then says why and when; whose pages lie in the homes is the report's `homes:` line (`frames.away`) |
 
+**How much of the memory it holds a program uses** is not among the figures, as it takes a minute and
+marks every page: `/eval?js=window.__bottlify__.debug('memoryUse')`, or `webkit.mjs --memory-use S`. It
+tells, 10, 30 and 60 seconds after the mark, what was read or written since, and where the rest lies. A
+limit (`residentMemory`) costs nothing down to what a minute uses. Not measured where code reads memory
+by a constant (Chrome): `cork.config.flatSpace: false` there.
+
 ## 3. Work that should not be there
 
 The usual cause of a slideshow is not slow code but code that runs when it should not: something

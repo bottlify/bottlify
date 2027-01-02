@@ -24,6 +24,9 @@ const FIXED = ()=>glFramesProgram({ frames: 30, draws: 4 });
  * @param {32 | 64} bits @param {boolean} [geometry]  draws through a geometry shader too */
 const eleven = (bits, geometry = true)=>()=>
     d3d11FramesProgram({ frames: 10, draws: 4, bits, geometry });
+/** Its draws are of patches, which the core has no part for. */
+const patches = (another = false)=>d3d11FramesProgram({ frames: 10, draws: 4, patches: true,
+    another });
 /** A shader Rust leaves undrawn. */
 const READS_IMAGE = `#version 430 compatibility
 layout(rgba8) uniform readonly image1D kept;
@@ -42,6 +45,8 @@ const RUNS = [
     [eleven(32), undefined, 'JavaScript', 'd3d10'], [eleven(32), true, SHADERS, 'd3d10'],
     [eleven(32, false), 'direct3d10', 'Rust', 'd3d10'],
     [eleven(64, false), 'direct3d10', 'Rust', 'd3d10'],
+    [eleven(32), 'direct3d10', 'Rust', 'd3d10'],
+    [eleven(64), 'direct3d10', 'Rust', 'd3d10'],
     [eleven(64), true, SHADERS, 'd3d10']];
 
 /**
@@ -94,6 +99,8 @@ for (const [executable, rust, by, api = 'opengl'] of RUNS)
             assert.match(told.gpuWork,
                 /^\d+ frames shown, \d+ passes, .*frame's end: .*in Rust: none/);
             assert.match(told.gpuHeld, /^\d+ textures [\d.]+ MB, \d+ buffers .*held by: /);
+            // The core says what its own memory holds, and the JavaScript its resources.
+            assert.equal(told.d3d10Held?.memory > 0, api === 'd3d10' && by === 'Rust');
         }));
 }
 
@@ -121,7 +128,7 @@ test('what the core of Direct3D 10 and 11 has not stops the program by name', { 
         const { thread, openWorker } = graphicsThread({ frames: 'none' });
         try
         {
-            const app = await createApp({ executable: eleven(32)(),
+            const app = await createApp({ executable: patches(),
                 graphics: { rust: 'direct3d10' },
                 device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                     canvas: gpu.canvas, openWorker,
@@ -130,7 +137,7 @@ test('what the core of Direct3D 10 and 11 has not stops the program by name', { 
             {
                 const ended = await app.run({ timeoutMs: 60000 }).then(
                     (/** @type {number} */ code)=>`ended with ${code}`, String);
-                assert.match(ended, /cannot draw this yet: a draw through a geometry shader/);
+                assert.match(ended, /cannot draw this yet: a draw through the tessellator/);
             }
             finally
             {
@@ -151,7 +158,7 @@ test('what the core has not is counted in one run, drawn in JavaScript to its en
         const said = [];
         try
         {
-            const app = await createApp({ executable: eleven(32)(),
+            const app = await createApp({ executable: patches(true),
                 graphics: { rust: 'direct3d10-census' },
                 device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                     canvas: gpu.canvas, openWorker,
@@ -160,19 +167,20 @@ test('what the core has not is counted in one run, drawn in JavaScript to its en
             {
                 app.on('divergence', (/** @type {any} */ one)=>said.push(one.detail));
                 assert.equal(await app.run({ timeoutMs: 60000 }), 0);
+                const SILENT = 'not said yet by the device that draws: ask again';
                 const told = ()=>app.debug.tables().find((/** @type {any} */ one)=>
                     one.name === 'graphics').metrics;
-                for (let look = 0; look < 500 && !told().d3d10Lacks; look++)
+                for (let look = 0; look < 500 && told().d3d10Lacks === SILENT; look++)
                 {
                     await setTimeout(20);
                 }
                 assert.match(told().d3d10Lacks, new RegExp('^\\d{3,} calls asked of it; 50 times, '
-                    + 'frames 0 to 9, from [\\d.]+ s: a draw through a geometry shader$'));
+                    + 'frames 0 to 9, from [\\d.]+ s: a draw through the tessellator$'));
                 assert.match(told().drawnBy, /^d3d10 in JavaScript, .*counted beside it: 1$/);
                 const now = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'graphics');
                 assert.equal(now.metrics.d3d10Lacks, told().d3d10Lacks);
                 assert.deepEqual(said,
-                    ['the core has not, frame 0: a draw through a geometry shader']);
+                    ['the core has not, frame 0: a draw through the tessellator']);
             }
             finally
             {

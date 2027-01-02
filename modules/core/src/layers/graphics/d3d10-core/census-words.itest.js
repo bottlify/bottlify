@@ -22,8 +22,7 @@ import {
 import { D3D11CreateDevice } from '../d3d10/device.js';
 import {
     add, assemble, cb, colouredVertexShader, dclConstantBuffer, dclInput, dclOutput,
-    dclOutputSiv, dclUavTyped, lu, mov, o, ret, solidPixelShader, storeUavTyped,
-    triangleGeometryShader, v,
+    dclOutputSiv, dclUavTyped, lu, mov, o, ret, solidPixelShader, storeUavTyped, v,
 } from '../d3d10/shader-fixtures.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from '../d3d10/sm4.js';
@@ -41,7 +40,6 @@ const { R8G8B8A8_UNORM, R32_UINT, R32_FLOAT, R32_TYPELESS, R16_FLOAT, R16_UNORM,
 const ELEMENTS = ['POSITION', 'COLOR'].map((SemanticName, at)=>({ SemanticName, SemanticIndex: 0,
     Format: R32G32B32A32_FLOAT, InputSlot: 0, AlignedByteOffset: at * 16, InputSlotClass: 0,
     InstanceDataStepRate: 0 }));
-const BOX = { left: 0, top: 0, front: 0, right: 4, bottom: 4, back: 1 };
 
 /** Reads a constant where a vertex buffer may be bound. */
 const constantVertexShader = ()=>assemble({ kind: SHADER_KIND.VERTEX,
@@ -133,11 +131,6 @@ const GPU_HAS = { 'a volume of compressed blocks': ['texture-compression-bc'] };
 /** What stops the core, by its word, and a program that meets it.
  * @type {Record<string, (world: World) => void>} */
 const PROGRAMS = {
-    'a draw through a geometry shader': world=>{
-        bound(world);
-        world.device.GSSetShader(world.made('CreateGeometryShader', triangleGeometryShader()));
-        world.device.Draw(3, 0);
-    },
     'a draw through the tessellator': world=>{
         bound(world);
         world.device.IASetPrimitiveTopology(35);
@@ -165,15 +158,6 @@ const PROGRAMS = {
     'a volume of compressed blocks': world=>{
         world.texture(BC1_UNORM, SHADER_RESOURCE, { Depth: 4 });
     },
-    'a write into a buffer that begins inside a word': world=>world.device.UpdateSubresource(
-        world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, left: 2, right: 6, bottom: 1 },
-        new Uint8Array(4), 0, 0),
-    'a write into a buffer that ends inside a word': world=>world.device.UpdateSubresource(
-        world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, right: 3, bottom: 1 }, new Uint8Array(3), 0,
-        0),
-    'a copy between buffers that begins or ends inside a word': world=>
-        world.device.CopySubresourceRegion(world.buffer(64, VERTEX_BUFFER), 0, 2, 0, 0,
-            world.buffer(64, VERTEX_BUFFER), 0, { ...BOX, bottom: 1 }),
     'constants copied from what only the GPU has': world=>world.device.CopyResource(
         world.buffer(64, CONSTANT_BUFFER), world.buffer(64, VERTEX_BUFFER)),
     'constants copied from what is on its way back from the GPU': world=>
@@ -206,12 +190,6 @@ const PROGRAMS = {
     'a device context opened over a texture': world=>world.texture(DXGI_FORMAT.B8G8R8A8_UNORM,
         RENDER_TARGET, { MiscFlags: 0x20 }).OpenDC(false),
     'a compute shader': world=>world.device.Dispatch(1, 1, 1),
-    'a draw of what was streamed out': world=>{
-        bound(world);
-        world.device.DrawAuto();
-    },
-    'vertices streamed out': world=>world.device.SOSetTargets(
-        [world.buffer(64, D3D10_BIND.STREAM_OUTPUT)], [0]),
     'a draw that hangs on a predicate': world=>{
         bound(world);
         world.device.SetPredication(world.made('CreatePredicate', { Query: 5, MiscFlags: 0 }),

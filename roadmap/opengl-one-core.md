@@ -1,0 +1,119 @@
+# One OpenGL core in Rust, and what becomes of context-rust
+
+Status: plan, no code. 2027-01-01, of the tree at 7d811e49f3. It is step 3 of
+[opengl-rust-default.md](opengl-rust-default.md), written out now that a second core exists. A number
+without "not measured" beside it was read from the tree or a run that day, on one cloud machine.
+
+## The answer
+
+`opengl/context-rust` is not connected. The core that draws, `opengl-core/live`, answers the program
+too: the same module a second time on the engine's thread, as a model without a device. From
+context-rust come its gates and those of its parts the core lacks. It stays in the tree until the
+owner says otherwise, which is asked once its gates are carried over.
+
+Why not connect it: it would be a second owner of everything the core already owns - names, lists,
+matrices, textures, programs - and the two would have to be kept equal for ever by hand, as the
+JavaScript and the core are now. That is the state of things step 3 is there to end.
+
+## Who owns what
+
+With a graphics worker and OpenGL drawn in Rust. "Engine" is the thread that runs the program.
+
+| State | Now | After |
+| --- | --- | --- |
+| Capabilities, matrices, lights, current values, both stacks | JavaScript on the engine, the core on the graphics thread | the core, on both |
+| Errors and every `glGet` | JavaScript | the core on the engine |
+| Names and share groups of every kind | both | the core, on both |
+| Display lists | both, each with a list of its own | the core, on both |
+| GLSL: compiled, linked, reflected | twice: JavaScript's front end and the core's | the core's, still twice; once is a later step |
+| Texels | the device; the engine has sizes alone | the same |
+| Bytes of buffers | the core; the engine asks for them when read | the same |
+| Results of queries, pixels read | the graphics thread, over the link | the same |
+| The command ring and the guest's routines (`seam/`) | guest code over a block of words the context fills | the same, the words filled from the core's state |
+| WGL, the DLL's 1322 `gl*` calls, pointers of the program | `exports*.js` | the same glue, over the core; it shrinks in a step of its own |
+| Who draws, and the way without a worker | `drawnInRust`, JavaScript | step 2 of the other page |
+
+## The two beside each other
+
+| | `opengl-core/live` | `opengl/context-rust` |
+| --- | --- | --- |
+| Draws | yes, the product's default for programs without GLSL | no device call at all |
+| Called by | the DLL's calls as they are (`bridge.mjs`) | numbers and grants of memory; each DLL call needs an adapter that is not there |
+| Held to | the JavaScript, 458 tests, each call down both; the pixels of 583 programs and 332 formats | the JavaScript, 92 tests in 13 files, all green |
+| GLSL | compiles and links it itself | takes a compiler's answers from outside |
+| What it refuses | says a loss and goes on | answers -3 and stops: an unlisted rotation, a list's subimage of another format, a draw under a condition |
+| Lines, module | 26 724 and 14 323 of the language; 1.44 MB | 20 360; 0.72 MB, one for each width of memory |
+| Memory | 1.33 MB a context; 17.4 MB of arenas a device has | 9.87 MB for its directory, 0.17 MB a context |
+
+Counting names says little: 1145 of the DLL's 1322 calls have an entry of theirs in context-rust, and
+some of the others (`glDrawArrays`, feedback, pipelines) are there under another name.
+
+## How far the core is as a model
+
+Tried, not guessed: for one run the recorded root (`remote/opengl.js`) was given the core for its
+factory, with a made-up device, and the contract tests ran over it.
+
+| Tests over a graphics worker | Passed |
+| --- | --- |
+| `last-context.itest.js` | 3 of 3 |
+| `stores-away.itest.js` | 2 of 6 |
+| `far-memory.itest.js` | 1 of 3 |
+| `gl-threads-contract.itest.js`, the cases with a worker | 0 of 24, all at the first thing below |
+
+`gl-ring-contract*.itest.js` pass as well and say nothing: no recorded root is in them. The other
+page names them as this step's gate; `gl-threads-contract` is.
+
+What is missing, all of it found by those runs or by looking up every member the engine's side asks
+of a context:
+
+1. **A model with no device.** `model: true` still makes one; without it `createDevice` throws.
+2. **Nine members**: `drawSources`, `boundWords`, `pointerWords`, `parametersWritten`, `errorFlag`,
+   `debugHeard` (words the ring's block is filled from and checked by), `takeBound` (the reverse),
+   `storeVersion`, `takeStore` (a buffer's bytes brought back). context-rust has the last three of
+   the nine.
+3. **Arrays of the program's memory**: a draw has to say which ranges it read, to be lent
+   (`kept-ranges.js`). Now each such draw is a loss.
+4. **What the engine leaves out of a run** (`PASSED`, `proofs.js`): the model must be told and skip it.
+5. **Its memory in the run**, one place, without the device's arenas.
+6. **Losses said once**: the model repeats what the graphics thread says too.
+
+## What a call costs
+
+Ten calls through the DLL's table, nanoseconds each, the JavaScript context as a model | the core as
+one. Node 24.24, Xeon at 2.3 GHz, seven rounds of 200 000 after two to warm, the sides in turn, the
+median; the rounds of one call lay within 8 % but for `glColor4f` in JavaScript (136 to 162).
+
+| `glBindTexture` | `glEnable` | `glBlendFunc` | `glDepthFunc` | `glTexParameteri` |
+| --- | --- | --- | --- | --- |
+| 113, 155 | 193, 175 | 331, 196 | 133, 158 | 256, 154 |
+
+| `glColor4f` | `glTranslatef` | `glGetError` | `glGetIntegerv` | `glBindBuffer` |
+| --- | --- | --- | --- | --- |
+| 138, 185 | 148, 255 | 247, 222 | 831, 550 | 129, 182 |
+
+## Order
+
+Each piece is a change of its own with its gate, behind one word of `graphics.rust`, off until the last.
+With the word on there is no JavaScript context to fall back to: what the core lacks is a loss.
+
+1. The model without a device, its memory, its silence. *Gate:* the live tests' recorded model made so.
+   With it, measured: what the second copy takes in the run without the device's arenas, and its
+   garbage against the JavaScript's. They are what all this is for.
+2. The block's words and `takeBound`. *Gate:* `gl-threads-contract.itest.js`, all 36.
+3. Ranges lent, stores asked back. *Gate:* `far-memory`, `stores-away`; garbage of the four gl scenes.
+4. What the engine leaves out of runs. *Gate:* `left-out.itest.js`.
+5. context-rust's seeded programs (state, matrices, objects, pixels, programs) through the DLL's calls
+   at the core. Each difference is the core's fault or a decision. Then its parts worth having come
+   over: addresses of 64 bits, the debug log, WGL's windows - only where a gate shows the core wanting.
+6. The word on for all. *Gate:* the whole set, and the owner's games as step 4 of the other page has it.
+7. The JavaScript context leaves the package, and stays for the tests.
+
+GLSL of geometry and tessellation does not wait for this, nor this for it, but for step 6 both must be
+done: until then a program with them needs the JavaScript on both threads.
+
+## Not known
+
+- Speed in a program. A call by itself is no bar and no reason; the garbage of the context, which
+  would go, was not measured, nor a frame of a program.
+- What the JavaScript context takes of the heap, to set beside 1.33 MB.
+- Whether compiling GLSL twice in Rust costs more than JavaScript once and Rust once.

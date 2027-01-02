@@ -3842,7 +3842,7 @@ process's own executor; elsewhere a lock waits as ever. *2027-01-01.*
 
 **A376. OpenGL is drawn in Rust unless the program asked for GLSL before it drew. Temporary.** The
 renderer in Rust compiles every shader of our tests that JavaScript does, but leaves undrawn a
-program that reads storage in its vertex shader, has an image of one dimension, or makes geometry or tessellation
+program that has an image of one dimension, or makes tessellation or some geometry shaders
 (roadmap/opengl-rust-default.md); a program of the fixed pipeline or ARB programs wants none of
 them. So where a run does not say (`graphics.rust`), who draws hangs on what the program looked for
 with `wglGetProcAddress` by the time something of its has to reach the graphics worker: a draw, a
@@ -3931,3 +3931,16 @@ runs of one seed; and a protection or a loader that counts on low addresses find
 settled: the lowest fit for what `VirtualAlloc` places, the heap's own blocks staying by size, held
 against Wine's kernel32:virtual and against what a take costs once there are thousands of holes.
 *2027-01-01.*
+
+**A385. A run does not outlive the leaving of its page.** The page's `pagehide` destroys the run's
+GPU device whether or not the browser keeps the page to come back to (`persisted`): it tells of no
+end after that one, and a browser's graphics process may hold hundreds of megabytes for a game
+nobody sees. A page brought back is told `page-left` and its program is started again, where it went
+on before; what it had not saved is lost, as with a page closed. *2026-12-31.*
+
+**A386. An empty queue's PeekMessage is answered in the guest by default.** A word of the thread's says
+its queue is empty till something is posted, or till its timer is due, and PeekMessage reads it with
+no call into the host (`win32.userWords`, its last name to be given by default). Call of Duty 4, two
+pairs of runs: its second executor asks the host 1,500 times for 17,200 and waits 13.7 and 13.6 s for 17.7
+and 16.3, at the same frames a second (22.7 and 22.1, 21.3 and 22.6). Keys, mouse moves and clicks came
+in full and in order, by hand. *2027-01-02.*

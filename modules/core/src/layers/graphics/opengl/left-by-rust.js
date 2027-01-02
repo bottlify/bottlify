@@ -35,8 +35,7 @@ export const leftTooLate = what=>void late.set(what, (late.get(what) ?? 0) + 1);
 export const lateLine = ()=>[...late].map(([what, times])=>`${what} ${times}`).join(', ') || 'none';
 
 /** What a program has none of, or a list with nothing in it, to be drawn whole: in words. */
-const WHOLE = /** @type {const} */ ([['geometry', 'a geometry shader'], ['tessEvaluation', 'a tessellation shader'],
-    ['feedback', 'transform feedback']]);
+const WHOLE = /** @type {const} */ ([['tessEvaluation', 'a tessellation shader']]);
 
 /**
  * The first thing of a program Rust leaves undrawn, in words, or null for one it draws whole.
@@ -58,13 +57,10 @@ export function leftByRust(linked, spirv = false){
             return words;
         }
     }
-    for (const { stages } of linked.storageBlocks ?? [])
+    if (linked.geometry && (linked.feedback || !linked.fragment
+        || linked.geometry.uses.has('gl_Layer') || linked.geometry.uses.has('gl_ViewportIndex')))
     {
-        // Read in copies of a size known beforehand: only the fragment stage has the buffer.
-        if (stages.vertex)
-        {
-            return 'a storage block in a vertex shader';
-        }
+        return 'a geometry shader that is captured, or chooses a layer or a viewport';
     }
     for (const { type } of linked.images ?? [])
     {

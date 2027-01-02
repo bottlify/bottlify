@@ -25,6 +25,12 @@
 - **[`second-executor.md`](second-executor.md):** when a program gets a second executor (a plan).
 - **[`executor-loop.md`](executor-loop.md):** a slice, its end, the choice and the change of threads in Rust on every
   executor, with no JavaScript between: who calls whom, what still goes out, whose files (a plan).
+- **[`calls-in-rust.md`](calls-in-rust.md):** the table of calls an executor answers by itself with no wait for the process: its
+  rows, its rules, a thread's sleep where it stands, and which calls come first (agreed, no code).
+- **[`gdi-rust.md`](gdi-rust.md):** GDI's pixels drawn by the crate that is there: where they lie, what is missing, and how it
+  takes the JavaScript's place (a plan).
+- **[`files-in-rust.md`](files-in-rust.md):** how the files written in Rust are joined: who owns what, what the guest reads
+  by itself, what is missing first, and the parts, the path and whether a file is there being the first (a plan).
 - **[`scheduler-in-rust.md`](scheduler-in-rust.md):** the scheduler and the waits in Rust: what lies in words, what stays in
   JavaScript, and what it would and would not give (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.
@@ -33,6 +39,7 @@
 - **[`draw-parts.md`](draw-parts.md):** a draw makes again only its own part, by one mechanism for OpenGL and Direct3D, and what Direct3D needs of it (a plan).
 - **[`direct3d-rust-default.md`](direct3d-rust-default.md):** Direct3D 7 to 9 drawn in Rust by default, decided: what was measured of it, and what was not.
 - **[`opengl-rust-default.md`](opengl-rust-default.md):** what is wanted before OpenGL is drawn in Rust by default and JavaScript's leaves the package: GLSL first (a plan).
+- **[`opengl-one-core.md`](opengl-one-core.md):** the core that draws OpenGL answers the program too, and what becomes of the second one, `context-rust`: who owns what, what is missing, the order (a plan).
 - **[`gpu-buffers.md`](gpu-buffers.md):** a buffer's bytes from the program to the GPU, and one way for the Rust OpenGL and Direct3D 9: no mirror, one upload ring (a plan).
 - **[`one-transport.md`](one-transport.md):** the guest's ring read by the graphics worker, and the engine's own copy of a context let go (a plan).
 - **[`ready-pipelines.md`](ready-pipelines.md):** the pipelines a run of a bottle asked for made again as its next run loads, at the device and so for every renderer (from a second run on; the first is a plan).

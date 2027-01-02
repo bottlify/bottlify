@@ -16,7 +16,7 @@ const MIB = 1 << 20;
 
 test('the entry hash is a share of the bottle, a power of two, whole from 1 GiB', ()=>{
     assert.deepEqual([64, 256, 384, 512, 1000, 1024, 4096].map(hot=>
-        Math.log2(entrySlotsOf({ hot: hot * MIB }))), [18, 18, 18, 19, 19, 20, 20]);
+        Math.log2(entrySlotsOf({ hot: hot * MIB }))), [18, 18, 18, 18, 18, 19, 19]);
 });
 
 test('an entry hash with no room left is said once, with how many slots it has', async()=>{

@@ -14,6 +14,7 @@
 use core::arch::wasm32 as wasm;
 #[cfg(target_arch = "wasm64")]
 use core::arch::wasm64 as wasm;
+use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use core::ptr::{copy_nonoverlapping, read, read_unaligned, write, write_bytes, write_unaligned};
 
 #[panic_handler]
@@ -29,7 +30,7 @@ const WRONG_LAYOUT: u32 = u32::MAX;
 const NEED_BYTES: u32 = 0x4000_0000;
 
 // Word offsets in one placement. The header precedes the device rows and then the block rows.
-const LAYOUT: u32 = 0x4433_440b;
+const LAYOUT: u32 = 0x4433_440c;
 const DEVICES: u32 = 1;
 const BLOCKS: u32 = 2;
 const WORDS: u32 = 3;
@@ -40,23 +41,25 @@ const HEAD: u32 = 4;
 const NUMBER: u32 = 0;
 const REFS: u32 = 1;
 const ACTIVE: u32 = 2;
-const VERSION: u32 = 3;
-const RECORDING: u32 = 4;
-const MAX_PLANES: u32 = 5;
-const POINT: u32 = 6;
-const EX: u32 = 7;
-const MIXED: u32 = 8;
-const SOFTWARE: u32 = 9;
-const VS_LIMIT: u32 = 10;
-const STATUS: u32 = 11;
-const VS_VERSION: u32 = 12;
-const PS_VERSION: u32 = 13;
-const LIVE: u32 = 14;
+/// The word the program's AddRef and Release move, where a row's count is there and not in REFS.
+const COUNT: u32 = 3;
+const VERSION: u32 = 4;
+const RECORDING: u32 = 5;
+const MAX_PLANES: u32 = 6;
+const POINT: u32 = 7;
+const EX: u32 = 8;
+const MIXED: u32 = 9;
+const SOFTWARE: u32 = 10;
+const VS_LIMIT: u32 = 11;
+const STATUS: u32 = 12;
+const VS_VERSION: u32 = 13;
+const PS_VERSION: u32 = 14;
+const LIVE: u32 = 15;
 const LOST: u32 = 0x8876_0868;
 const NOT_RESET: u32 = 0x8876_0869;
 const REMOVED: u32 = 0x8876_0870;
-const OWNER: u32 = 3;
-const SAVED: u32 = 4;
+const OWNER: u32 = 4;
+const SAVED: u32 = 5;
 
 // Sparse D3DRS, eight D3DTSS rows and compact sampler rows (16 pixel, DMAP, four vertex).
 const STAGES: u32 = 210;
@@ -158,15 +161,15 @@ const BLOCK_WORDS: u32 = SAVED + RECORD;
 // contain declarations, shader tokens or resource metadata. Pages are arena-relative.
 const OBJECT_BIT: u32 = 1 << 31;
 const OBJECTS: u32 = 4096;
-const KIND: u32 = 4;
-const HELD: u32 = 5;
-const POOL: u32 = 6;
-const IMPLICIT: u32 = 7;
-const FORMAT: u32 = 8;
-const PAGE: u32 = 9;
-const LENGTH: u32 = 10;
+const KIND: u32 = 5;
+const HELD: u32 = 6;
+const POOL: u32 = 7;
+const IMPLICIT: u32 = 8;
+const FORMAT: u32 = 9;
+const PAGE: u32 = 10;
+const LENGTH: u32 = 11;
 // Inline implicit surface shape or query measurement. Neither spends shader pages.
-const DETAIL: u32 = 11;
+const DETAIL: u32 = 12;
 const REVISION: u32 = DETAIL + 4;
 const SENT: u32 = REVISION + 1;
 const CONTAINER: u32 = SENT + 1;
@@ -462,6 +465,7 @@ unsafe fn claim(head: u32, block: bool) -> Option<u32> {
             }
             put(row + NUMBER, id);
             put(row + REFS, 1);
+            put(row + COUNT, 0);
             put(row + ACTIVE, 1);
             return Some(row);
         }
@@ -476,19 +480,73 @@ pub unsafe extern "C" fn count_result(head: u32, slot: u32) -> u32 {
     u32::from(matches!(slot, 1 | 2) && valid(head))
 }
 
+/// A row's count, where it is kept: guest code may have moved it since.
+unsafe fn refs(row: u32) -> u32 {
+    match get(row + COUNT) {
+        0 => get(row + REFS),
+        at => AtomicU32::from_ptr(word(at)).load(SeqCst),
+    }
+}
+
+/// Moves it by one, answering what it was. The program's routines move a placed one meanwhile by
+/// compare and exchange (`bridge/internal/vtable.js`), and a store would lose theirs.
+unsafe fn step(row: u32, up: bool) -> u32 {
+    let at = get(row + COUNT);
+    loop {
+        let was = refs(row);
+        if was == 0 && !up {
+            return 0;
+        }
+        let now = if up { was.wrapping_add(1) } else { was - 1 };
+        if at == 0 {
+            put(row + REFS, now);
+            return was;
+        }
+        if AtomicU32::from_ptr(word(at)).compare_exchange(was, now, SeqCst, SeqCst).is_ok() {
+            return was;
+        }
+    }
+}
+
 unsafe fn add_ref(row: u32) -> u32 {
-    let refs = get(row + REFS).wrapping_add(1);
-    put(row + REFS, refs);
-    refs
+    step(row, true).wrapping_add(1)
 }
 
 unsafe fn release(row: u32) -> u32 {
-    let Some(refs) = get(row + REFS).checked_sub(1) else { return 0 };
-    put(row + REFS, refs);
-    if refs == 0 {
+    let was = step(row, false);
+    if was == 1 {
         put(row + ACTIVE, 0);
     }
-    refs
+    was.saturating_sub(1)
+}
+
+/// Keeps the count of a device, or of its object `number`, in the word of the program's at an
+/// address, which then has what it is; or here again, for none.
+///
+/// # Safety
+/// The word is the program's, held in memory until it is taken back.
+#[no_mangle]
+pub unsafe extern "C" fn count_at(head: u32, id: u32, number: u32, lo: u32, hi: u32) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(device) = find(head, id, false, false) else { return INVALID };
+    if number != 0 && !object_valid(head, device, number, false) {
+        return INVALID;
+    }
+    let row = if number == 0 { device } else { object_row(head, number) };
+    let (at, now) = (address(lo, hi), refs(row));
+    if at == 0 {
+        put(row + REFS, now);
+        put(row + COUNT, 0);
+        return OK;
+    }
+    if at & 3 != 0 || check(head, at, 4, 1) != OK {
+        return INVALID;
+    }
+    AtomicU32::from_ptr(at as usize as *mut u32).store(now, SeqCst);
+    put(row + COUNT, (at / 4) as u32);
+    OK
 }
 
 unsafe fn objects(head: u32) -> u32 {
@@ -518,7 +576,7 @@ unsafe fn object_valid(head: u32, row: u32, number: u32, releasing: bool) -> boo
         return false;
     }
     if get(entry + ACTIVE) != 1 {
-        return releasing && get(entry + ACTIVE) == 0 && get(entry + REFS) == 0;
+        return releasing && get(entry + ACTIVE) == 0 && refs(entry) == 0;
     }
     let len = get(entry + LENGTH);
     let implicit = get(entry + IMPLICIT);
@@ -526,7 +584,7 @@ unsafe fn object_valid(head: u32, row: u32, number: u32, releasing: bool) -> boo
     if kind <= INDEX_BUFFER {
         let handle = get(entry + SHARE);
         if get(entry + REVISION) == 0 || get(entry + SHARE_OPEN) > 1
-            || (get(entry + SHARE_OPEN) != 0 && (handle == 0 || get(entry + REFS) == 0))
+            || (get(entry + SHARE_OPEN) != 0 && (handle == 0 || refs(entry) == 0))
             || (handle != 0 && (get(row + VERSION) != 9 || get(entry + POOL) != 0
                 || handle < 0xc000_0100 || handle & 3 != 0 || implicit != 0 || len == 0)) {
             return false;
@@ -544,7 +602,7 @@ unsafe fn object_valid(head: u32, row: u32, number: u32, releasing: bool) -> boo
                 (1..=30).contains(&get(entry + DETAIL)) && len == 14 + get(entry + DETAIL)
             },
         SWAP_CHAIN => implicit == 1 && len == 0 && get(row + CHAIN) == number,
-        PRIVATE => implicit == 1 && get(entry + POOL) == 1 && get(entry + REFS) == 0
+        PRIVATE => implicit == 1 && get(entry + POOL) == 1 && refs(entry) == 0
             && get(entry + DETAIL + 3) <= PRIVATE_LIMIT
             && len == 4 + get(entry + DETAIL + 3).div_ceil(4),
         QUERY => implicit == 0 && len == 0 && matches!(get(entry + FORMAT), 8 | 9)
@@ -554,7 +612,7 @@ unsafe fn object_valid(head: u32, row: u32, number: u32, releasing: bool) -> boo
             || (META..=MAX_META).contains(&len))
             && (implicit == 0 || (implicit == 1 && kind == SURFACE))
             && valid_pool(kind, get(entry + POOL), get(row + EX)),
-        VS8 | PS8 => get(row + VERSION) == 8 && implicit == 1 && get(entry + REFS) == 0
+        VS8 | PS8 => get(row + VERSION) == 8 && implicit == 1 && refs(entry) == 0
             && get(entry + FORMAT) & 1 != 0 && len <= SHADER_LIMIT + 4096
             && get(entry + DETAIL) <= len && get(entry + DETAIL) <= 4096
             && (get(entry + DETAIL) != 0) == (kind == VS8)
@@ -628,6 +686,7 @@ unsafe fn reserve(
         put(entry + OWNER, if row == 0 { 0 } else { get(row + NUMBER) });
         put(entry + ACTIVE, 1);
         put(entry + REFS, u32::from(!implicit));
+        put(entry + COUNT, 0);
         put(entry + HELD, 0);
         put(entry + KIND, kind);
         put(entry + POOL, pool);
@@ -669,7 +728,7 @@ unsafe fn retire(head: u32, entry: u32) {
 }
 
 unsafe fn take(row: u32, entry: u32) -> u32 {
-    if get(entry + REFS) == 0 {
+    if refs(entry) == 0 {
         add_ref(row);
     }
     add_ref(entry)
@@ -713,7 +772,7 @@ unsafe fn rebind(head: u32, was: u32, next: u32) {
         if get(entry + IMPLICIT) == 0 {
             let held = get(entry + HELD) - 1;
             put(entry + HELD, held);
-            if held == 0 && get(entry + REFS) == 0 {
+            if held == 0 && refs(entry) == 0 {
                 retire(head, entry);
             }
         }
@@ -811,7 +870,7 @@ unsafe fn unbind_saved(head: u32, record: u32) {
 }
 
 unsafe fn device_release(head: u32, row: u32) -> u32 {
-    if get(row + REFS) == 1 {
+    if refs(row) == 1 {
         let root = root_entry(head, get(row + ROOT_ID));
         if root != 0 { put(root + 3, get(root + 3).saturating_sub(1)); }
         if get(row + VERSION) == 8 {
@@ -841,7 +900,7 @@ unsafe fn device_release(head: u32, row: u32) -> u32 {
 
 // Validate all references before a call that can release the last device reference.
 unsafe fn can_release(head: u32, row: u32, ending_block: u32) -> bool {
-    if get(row + REFS) != 1 {
+    if refs(row) != 1 {
         return true;
     }
     if !valid_surfaces(head, row) || !valid_live(head, row) || (get(row + RECORDING) != 0
@@ -1867,7 +1926,7 @@ unsafe fn reset9(
         for i in 0..OBJECTS {
             let entry = objects(head) + i * OBJECT_WORDS;
             if get(entry + OWNER) == get(row + NUMBER) && get(entry + ACTIVE) != 0
-                && get(entry + POOL) == 0 && get(entry + REFS) != 0 {
+                && get(entry + POOL) == 0 && refs(entry) != 0 {
                 put(row + STATUS, NOT_RESET);
                 return INVALID;
             }
@@ -2140,6 +2199,165 @@ pub unsafe extern "C" fn device(
     device_span(head, id, slot, a, b, c, lo, hi, u32::MAX)
 }
 
+/// A run's answer, by word: how many draws were passed over, how many calls were refused, and the
+/// last of those, its slot and its result.
+const PASSED: u32 = 0;
+const REFUSED: u32 = 1;
+const REFUSED_SLOT: u32 = 2;
+const REFUSED_BY: u32 = 3;
+const PLAYED: u32 = 4;
+/// The places of the program's pointers (`remote/walk-rust/lib.rs`, `names`), a power of two, and
+/// how many of them a pointer may be at.
+const POINTER_BITS: u32 = 13;
+const POINTER_PROBES: u32 = 8;
+
+/// The number of what a pointer names, from the table of pointers and the numbers beside it.
+#[inline(always)]
+unsafe fn numbered(pointers: u32, pointer: u32) -> Option<u32> {
+    if pointer == 0 {
+        return Some(0);
+    }
+    let from = pointer.wrapping_mul(0x9E37_79B1) >> (32 - POINTER_BITS);
+    for probe in 0..POINTER_PROBES {
+        let place = from + probe & ((1 << POINTER_BITS) - 1);
+        if get(pointers + place) == pointer {
+            return match get(pointers + (1 << POINTER_BITS) + place) {
+                0 => None,
+                number => Some(number),
+            };
+        }
+    }
+    None
+}
+
+/// Plays a run of a Direct3D 9 device's command ring, `words` of it from `run`: states, bindings,
+/// scenes and blocks. A draw changes nothing here but what one by pointer unbinds, and is the
+/// graphics thread's to make. Answers the place of the first record that is the host's - no whole
+/// one, one that names an object `pointers` has no number for, or one of another method - or the
+/// run's end. `told` is four words that take what was met on the way (`PASSED`).
+///
+/// # Safety
+/// The run, the 2 x 8192 words of pointers and numbers, and `told` are whole, held in memory, and
+/// outside the placement.
+#[no_mangle]
+pub unsafe extern "C" fn play(
+    head: u32, id: u32, pointers: u32, run: u32, words: u32, told: u32,
+) -> u32 {
+    if !valid(head) {
+        return WRONG_LAYOUT;
+    }
+    let Some(row) = find(head, id, false, false) else { return run };
+    let (Some(end), Some(names)) = (run.checked_add(words), pointers.checked_add(2 << POINTER_BITS))
+        else { return run };
+    if get(row + VERSION) != 9 || !fits(names, 0) || !fits(end, 0) || !fits(told, PLAYED) {
+        return run;
+    }
+    clear(told, PLAYED);
+    let mut at = run;
+    while at < end {
+        let slot = get(at);
+        let length = get(at + 1) >> 2;
+        if length < 2 || length > end - at {
+            break;
+        }
+        let args = at + 2;
+        // What a record names first, all of it in the record.
+        let need = match slot {
+            41 | 42 => 0,
+            77 | 87 | 89 | 92 | 104 | 107 | 119 | 120 => 1,
+            53 | 57 | 65 | 102 => 2,
+            67 | 69 | 81 | 94 | 96 | 98 | 109 | 111 | 113 => 3,
+            83 | 100 => 4,
+            47 => 7,
+            49 => 18,
+            75 => 5,
+            55 => 6,
+            43 | 82 => 6,
+            84 => 8,
+            44 => 18,
+            51 => 28,
+            _ => break,
+        };
+        if length - 2 < need {
+            break;
+        }
+        let inline = |from: u32| u64::from(args + from) * 4;
+        let call = |a: u32, b: u32, c: u32, data: u64, lo: u32| {
+            device_slots(head, row, slot, a, b, c, data, lo, u32::MAX, 4)
+        };
+        let status = match slot {
+            41 | 42 => {
+                let enter = u32::from(slot == 41);
+                if get(row + SCENE) == enter {
+                    INVALID
+                } else {
+                    put(row + SCENE, enter);
+                    OK
+                }
+            }
+            43 => OK,
+            81 | 82 => {
+                put(told + PASSED, get(told + PASSED) + 1);
+                OK
+            }
+            83 | 84 => {
+                put(told + PASSED, get(told + PASSED) + 1);
+                let live = row + LIVE;
+                rebind(head, get(live + SOURCES), 0);
+                put(live + SOURCES, 0);
+                put(live + OFFSETS, 0);
+                put(live + STRIDES, 0);
+                if slot == 84 {
+                    rebind(head, get(live + INDICES), 0);
+                    put(live + INDICES, 0);
+                }
+                OK
+            }
+            44 | 51 | 55 => call(get(args), 0, 0, inline(2), 0),
+            47 | 49 | 75 => call(0, 0, 0, inline(1), 0),
+            53 | 57 | 102 => call(get(args), get(args + 1), 0, 0, 0),
+            67 | 69 => call(get(args), get(args + 1), get(args + 2), 0, 0),
+            77 | 89 => call(get(args), 0, 0, 0, 0),
+            94 | 96 | 109 | 111 | 98 | 113 => {
+                let count = get(args + 2);
+                let each = if matches!(slot, 98 | 113) { 1 } else { 4 };
+                if count > (length - 2 - need) / each {
+                    break;
+                }
+                call(get(args), count, 0, inline(3), 0)
+            }
+            65 => {
+                let Some(number) = numbered(pointers, get(args + 1)) else { break };
+                call(get(args), number, 0, 0, 0)
+            }
+            87 | 92 | 104 | 107 => {
+                let Some(number) = numbered(pointers, get(args)) else { break };
+                call(number, 0, 0, 0, 0)
+            }
+            100 => {
+                let Some(number) = numbered(pointers, get(args + 1)) else { break };
+                call(get(args), number, get(args + 2), 0, get(args + 3))
+            }
+            _ => {
+                let Some(number) = numbered(pointers, get(args)) else { break };
+                let Some(block) = find(head, number, true, false) else { break };
+                if get(block + OWNER) != id || !valid_record(block + SAVED) {
+                    INVALID
+                } else {
+                    replay_block(head, row, block + SAVED, slot == 119)
+                }
+            }
+        };
+        if status != OK {
+            put(told + REFUSED, get(told + REFUSED) + 1);
+            put(told + REFUSED_SLOT, slot);
+            put(told + REFUSED_BY, status);
+        }
+        at += length;
+    }
+    at
+}
+
 /// # Safety
 /// As for device. The caller guarantees a resident prefix of ready bytes at the argument.
 #[no_mangle]
@@ -2166,7 +2384,15 @@ pub unsafe extern "C" fn device_args(
         2 => return if can_release(head, row, 0) { device_release(head, row) } else { INVALID },
         _ => {}
     }
-    let at = address(lo, hi);
+    device_slots(head, row, slot, a, b, c, address(lo, hi), lo, ready, out_ready)
+}
+
+/// A method of a Direct3D 9 device that was found.
+#[inline(always)]
+unsafe fn device_slots(
+    head: u32, row: u32, slot: u32, a: u32, b: u32, c: u32, at: u64, lo: u32,
+    ready: u32, out_ready: u32,
+) -> u32 {
     match slot {
         3 => if get(row + EX) != 0 { OK } else { get(row + STATUS) },
         4 => available_texture_mem(head, row),
@@ -2293,29 +2519,26 @@ pub unsafe extern "C" fn object(
     match slot {
         1 => take(row, entry),
         2 => {
-            let refs = get(entry + REFS);
-            if refs == 0 {
-                return 0;
-            }
-            if refs == 1 && !can_release(head, row, 0) {
+            let last = refs(entry) == 1;
+            if last && !can_release(head, row, 0) {
                 return INVALID;
             }
-            if chain && refs == 1 {
+            if chain && last {
                 for i in 0..get(entry + DETAIL) {
                     let child = get(chain_buffers(head, entry) + i);
                     put(object_row(head, child) + CONTAINER, 0);
                     rebind(head, child, 0);
                 }
             }
-            put(entry + REFS, refs - 1);
-            if refs == 1 {
+            let was = step(entry, false);
+            if was == 1 {
                 put(entry + SHARE_OPEN, 0);
                 if get(entry + HELD) == 0 && get(entry + IMPLICIT) == 0 {
                     retire(head, entry);
                 }
                 device_release(head, row);
             }
-            refs - 1
+            was.saturating_sub(1)
         }
         3 => {
             let result = check(head, at, ready, 1);
@@ -2374,7 +2597,7 @@ pub unsafe extern "C" fn counts(
     let at = address(lo, hi);
     let result = check(head, at, ready, 2);
     if result == OK {
-        write_unaligned(at as *mut u32, get(entry + REFS));
+        write_unaligned(at as *mut u32, refs(entry));
         write_unaligned((at as *mut u32).add(1), get(entry + HELD));
     }
     result
@@ -4180,7 +4403,7 @@ unsafe fn detach_surfaces(head: u32, row: u32) {
         let entry = object_row(head, number);
         // An Ex caller may keep an old back buffer across Reset. It is now independent.
         put(entry + IMPLICIT, 0);
-        if get(entry + REFS) == 0 {
+        if refs(entry) == 0 {
             retire(head, entry);
         }
         put(row + i, 0);
@@ -5006,7 +5229,7 @@ pub unsafe extern "C" fn inspect9(
     if status == OK {
         answer(at, row + CURSOR, 9);
         output(at, 9, get(row + STATUS));
-        output(at, 10, get(row + REFS));
+        output(at, 10, refs(row));
         output(at, 11, u32::from(get(row + GAMMA_SET) != 0 && get(row + FEATURES) & 2 != 0
             && get(row + PARAMETERS + 8) == 0));
     }
@@ -5817,7 +6040,7 @@ unsafe fn reset8(
                 || object_row(head, get(entry)) != entry {
                 return INVALID;
             }
-            held |= get(entry + POOL) == 0 && get(entry + REFS) != 0;
+            held |= get(entry + POOL) == 0 && refs(entry) != 0;
         }
     }
     if held {
@@ -7279,7 +7502,7 @@ unsafe fn image7(head: u32, number: u32) -> u32 {
     if number < OBJECT_BIT { return direct_draw::image(linked7(head), number); }
     let p = page7(head, 0, number, IMAGE7);
     if p == 0 || get(p) == 0 || get(p + 1) == 0 || get(p + 4) > 3
-        || get(object_row(head, number) + REFS) == 0 {
+        || refs(object_row(head, number)) == 0 {
         return 0;
     }
     p
@@ -7369,7 +7592,7 @@ pub unsafe extern "C" fn surface7(
             return direct_draw::dd_ref(linked7(head), number, slot, 7);
         }
         if slot == 2 {
-            if get(entry + REFS) <= get(entry + HELD) { return BAD7; }
+            if refs(entry) <= get(entry + HELD) { return BAD7; }
             return drop_image7(head, number);
         }
         return add_ref(entry);
@@ -7382,6 +7605,7 @@ pub unsafe extern "C" fn surface7(
     if entry == 0 { return OUT_OF_MEMORY; }
     put(entry + OWNER, 0);
     put(entry + REFS, 1);
+    put(entry + COUNT, 0);
     let p = body(head, entry);
     clear(p, PAGE_WORDS);
     put(p, width);
@@ -7421,7 +7645,7 @@ unsafe fn device7(head: u32, id: u32) -> u32 {
     let live = row + LIVE;
     if get(row) != id || get(row + VERSION) != 7 || get(row + ACTIVE) != 1
         || !matches!(get(row + BEHAVIOUR), 1..=3 | 7) || get(row + SCENE) > 1
-        || get(row + REFS) == 0 || get(row + CHAIN) > get(row + REFS)
+        || refs(row) == 0 || get(row + CHAIN) > refs(row)
         || get(row + CHAIN) > OBJECTS || get(live + BLEND7) > 1
         || get(live + BY_HANDLE7) > u32::from(get(row + BEHAVIOUR) != 7)
         || (get(live + BY_HANDLE7) == 0 && get(live + WEAK7) != 0)
@@ -7443,7 +7667,7 @@ unsafe fn device7(head: u32, id: u32) -> u32 {
         let holds = if n < OBJECT_BIT { direct_draw::pins(linked7(head), n) }
             else { get(entry + HELD) };
         if !valid_image7(head, n) || holds == 0
-            || (n >= OBJECT_BIT && holds > get(entry + REFS)) { return 0; }
+            || (n >= OBJECT_BIT && holds > refs(entry)) { return 0; }
         if i != 0 {
             let mut used = 1;
             for k in 0..i {
@@ -7484,7 +7708,7 @@ unsafe fn device7(head: u32, id: u32) -> u32 {
 }
 
 unsafe fn release7(head: u32, row: u32) -> u32 {
-    if get(row + REFS) == 1 {
+    if refs(row) == 1 {
         let builder = row + LIVE + BUILD7;
         if get(builder + SPAN) != 0 { release_ranges7(head, builder, built7(builder)); }
         let mut next = get(list7(head, row + LIVE, PORT7));
@@ -7970,7 +8194,7 @@ pub unsafe extern "C" fn state7(
     match slot {
         1 => return add_ref(row),
         2 => {
-            if get(row + REFS) <= get(row + CHAIN) { return BAD7; }
+            if refs(row) <= get(row + CHAIN) { return BAD7; }
             return release7(head, row);
         }
         5 | 6 => {
@@ -8000,7 +8224,7 @@ pub unsafe extern "C" fn state7(
                     if !direct_draw::borrow_depth(linked7(head), a) { return BAD7; }
                 } else {
                     let entry = object_row(head, a);
-                    if get(entry + REFS) <= get(entry + HELD) { return BAD7; }
+                    if refs(entry) <= get(entry + HELD) { return BAD7; }
                     put(entry + HELD, get(entry + HELD) + 1);
                 }
                 bind_image7(head, row + TARGETS, 0);
@@ -8376,7 +8600,7 @@ unsafe fn buffer_page7(head: u32, row: u32, number: u32, kind: u32) -> u32 {
     let entry = object_row(head, number);
     let owner = get(entry + OWNER);
     let p = page7(head, owner, number, kind);
-    if p == 0 || get(entry + REFS) == 0
+    if p == 0 || refs(entry) == 0
         || get(p + LOCK7) > 1 || get(p + CLIP7) > 1 { return 0; }
     if owner == 0 {
         let root = get(entry + DETAIL);
@@ -8480,7 +8704,7 @@ pub unsafe extern "C" fn buffer7(
     if p == 0 { return BAD7; }
     let at = address(lo, hi);
     if slot == 1 {
-        if get(entry + REFS) == u32::MAX { return BAD7; }
+        if refs(entry) == u32::MAX { return BAD7; }
         return add_ref(entry);
     }
     if slot == 2 {
@@ -9315,7 +9539,7 @@ unsafe fn run_execute7(
                         if !commit && old != 0 {
                             let refs = if old < OBJECT_BIT {
                                 direct_draw::dd_ref(linked7(head), old, 4, 0)
-                            } else { get(object_row(head, old) + REFS) };
+                            } else { refs(object_row(head, old)) };
                             if refs <= 1 { return BAD7; }
                         }
                     }
@@ -14069,6 +14293,7 @@ pub unsafe extern "C" fn old_root7(
     let entry = reserve(head, 0, kind, 0, PAGE_WORDS, true);
     if entry == 0 { return OUT_OF_MEMORY; }
     put(entry + REFS, 1);
+    put(entry + COUNT, 0);
     put(entry + FORMAT, kind);
     put(entry + REVISION, 0);
     let p = body(head, entry);

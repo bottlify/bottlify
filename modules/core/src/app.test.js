@@ -18,7 +18,7 @@ import { testPageFile } from './process/page-file.fixture.js';
 import {
     pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, napOn,
     PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, feedFilmSound,
-    createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
+    createFilmAudio, filmSoundOwed, heapBaseOf, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
     runProcessId, runMemoryOf, flatBytesOf, cacheFloorOf,
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
@@ -1471,6 +1471,21 @@ test('the first thread gets its whole reserve, in the pool when it does not fit 
     assert.deepEqual(placeMainStack(0x40000000, 0x08000000, 0x02000000),
         { initialStack: 0x09000000, poolBase: 0x09000000, poolSize: 0x01000000 },
         'an enormous reserve is capped at 16 MiB, however large the pool');
+});
+
+test('the heap begins past the last home where it is asked away, or where an address says', ()=>{
+    const MIB = 2 ** 20;
+    const least = 0x08000000;
+    assert.equal(heapBaseOf(undefined, least, 384 * MIB), least);
+    assert.equal(heapBaseOf('away', least, 384 * MIB), 384 * MIB);
+    assert.equal(heapBaseOf('away', 400 * MIB, 384 * MIB), 400 * MIB, 'past a large image too');
+    assert.equal(heapBaseOf(0x17800000, least, 384 * MIB), 0x17800000);
+    assert.throws(()=>heapBaseOf('away', least, 2048 * MIB), /a home for every address/);
+    assert.throws(()=>heapBaseOf('away', least, 0), /no home for any address/);
+    for (const wrong of [0x100, 0x04000000, 0x17800001, 0x7ffe0000, NaN])
+    {
+        assert.throws(()=>heapBaseOf(wrong, least, 384 * MIB), /heapBase: .* 64 KiB address/);
+    }
 });
 
 test('the heap reaches the end of RAM, short of the shared page, unless a size was asked for', ()=>{

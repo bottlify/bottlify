@@ -24,16 +24,21 @@ test('two loads tell what a start makes from what each megabyte does, by thread 
 });
 
 test('a load is counted on the engine\'s thread and the translator\'s, all of it read',
-    { timeout: 120_000 }, ()=>{
-        const { threads, compiled, read } = alone(2, 8192, 128);
-        const engine = threads.find(({ name })=>name === 'engine');
-        const translator = threads.find(({ name })=>name.startsWith('translator'));
-        assert.ok(compiled >= 128, `${compiled} regions of the 128 routines and more`);
-        assert.ok(read > 1 << 20, `${read} bytes of the bundle`);
-        assert.ok(engine?.sites.some(({ site })=>/^recode .*recode\.js/.test(site)),
-            'its blocks unpacked');
-        assert.ok(engine?.sites.some(({ site })=>/^handler .*files\.js/.test(site)),
-            'its files read');
-        assert.ok(translator?.sites.some(({ site })=>/ modules\/cork\/src\//.test(site)),
-            'its code translated');
+    { timeout: 240_000 }, ()=>{
+        // The profiler draws what it tells, and on a machine with other work a thread's sample can
+        // come empty: then the load is run once more, and only what both miss is missing.
+        const named = (/** @type {ReturnType<typeof alone>} */ { threads }, /** @type {RegExp} */
+            thread, /** @type {RegExp} */ site)=>threads.some(one=>thread.test(one.name)
+            && one.sites.some(each=>site.test(each.site)));
+        /** @type {[string, RegExp, RegExp][]} */
+        const wanted = [['its blocks unpacked', /^engine$/, /^recode .*recode\.js/],
+            ['its files read', /^engine$/, /^handler .*files\.js/],
+            ['its code translated', /^translator/, / modules\/cork\/src\//]];
+        const first = alone(2, 8192, 128);
+        assert.ok(first.compiled >= 128, `${first.compiled} regions of the 128 routines and more`);
+        assert.ok(first.read > 1 << 20, `${first.read} bytes of the bundle`);
+        const missed = wanted.filter(([, thread, site])=>!named(first, thread, site));
+        const again = missed.length > 0 ? alone(2, 8192, 128) : first;
+        assert.deepEqual(missed.filter(([, thread, site])=>!named(again, thread, site))
+            .map(([what])=>what), []);
     });

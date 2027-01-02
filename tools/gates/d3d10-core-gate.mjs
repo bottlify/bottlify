@@ -7,7 +7,9 @@
 /**
  * A triangle of Direct3D 10 drawn by the core in Rust alone (`graphics/d3d10-core/drawing.rs`) on a
  * real device: its shaders from bytecode, its vertices, indices, constants, texture and depth
- * test, and the pixels of the image it shows; and its depth texture read back, a word a texel.
+ * test, and the pixels of the image it shows; the same through a geometry shader, and streamed out
+ * and drawn again; and its depth texture read back, a word a texel. And bytes that are no whole
+ * words, written and copied between buffers.
  *
  *   node tools/gates/d3d10-core-gate.mjs [--headed] [--chrome-flag FLAG]...
  *
@@ -22,8 +24,8 @@ import { isMain } from '../lib/common.mjs';
 /** What runs in the page. */
 function pageRunner(){
     const page = /** @type {any} */ (globalThis);
-    /** @param {number} side */
-    page.drawTriangle = async side=>{
+    /** @param {number} side @param {'plain' | 'geometry' | 'streamed'} way */
+    page.drawTriangle = async(side, way)=>{
         const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter();
         if (!adapter)
         {
@@ -35,7 +37,7 @@ function pageRunner(){
         const { drawTriangle } = await import(`${at}triangle.fixture.js`);
         const module = await WebAssembly.compile(
             await (await fetch(`${at}drawing.wasm`)).arrayBuffer());
-        const { shown: texture, depths } = await drawTriangle(module, device, side);
+        const { shown: texture, depths } = await drawTriangle(module, device, side, way);
         const back = device.createBuffer({ size: 256 * side, usage: 0x9 });
         const encoder = device.createCommandEncoder();
         encoder.copyTextureToBuffer({ texture }, { buffer: back, bytesPerRow: 256 }, [side, side]);
@@ -45,6 +47,23 @@ function pageRunner(){
         const refused = await device.popErrorScope();
         device.destroy();
         return refused ? { error: refused.message } : { texels, depths: [...depths] };
+    };
+    /** @param {number} rounds */
+    page.copyBytes = async rounds=>{
+        const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter();
+        if (!adapter)
+        {
+            return { error: 'no adapter' };
+        }
+        const device = await adapter.requestDevice();
+        device.pushErrorScope('validation');
+        const at = '/src/layers/graphics/d3d10-core/';
+        const { copyBytes } = await import(`${at}bytes.fixture.js`);
+        const wrong = await copyBytes(await WebAssembly.compile(
+            await (await fetch(`${at}drawing.wasm`)).arrayBuffer()), device, rounds);
+        const refused = await device.popErrorScope();
+        device.destroy();
+        return refused ? { error: refused.message } : { wrong };
     };
 }
 
@@ -70,11 +89,29 @@ export function wrongDepths(depths){
 
 if (isMain(import.meta.url))
 {
-    const { texels, depths } = sound(await onGatePage([pageRunner], call=>
-        call('drawTriangle', SIDE)));
-    const wrong = [...wrongPixels(texels), ...wrongDepths(depths)];
-    console.log(wrong.length === 0 ? `d3d10 core: a triangle of ${SIDE} by ${SIDE} as asked,`
-        + ' and its depths'
-        : `d3d10 core: ${wrong.length} texels differ: ${wrong.slice(0, 5).join('; ')}`);
-    process.exitCode = wrong.length === 0 ? 0 : 1;
+    const ways = /** @type {const} */ (['plain', 'geometry', 'streamed']);
+    const ROUNDS = 40;
+    /** @type {string[]} */
+    let bytes = [];
+    const drawn = await onGatePage([pageRunner], async call=>{
+        /** @type {any[]} */
+        const all = [];
+        bytes = sound(await call('copyBytes', ROUNDS)).wrong;
+        for (const way of ways)
+        {
+            all.push(sound(await call('drawTriangle', SIDE, way)));
+        }
+        return all;
+    });
+    console.log(bytes.length === 0 ? `d3d10 core, bytes: ${ROUNDS} rounds of copies as asked`
+        : `d3d10 core, bytes: ${bytes.length} buffers differ: ${bytes.slice(0, 3).join('\n')}`);
+    process.exitCode = bytes.length === 0 ? 0 : 1;
+    drawn.forEach(({ texels, depths }, at)=>{
+        const wrong = [...wrongPixels(texels), ...wrongDepths(depths)];
+        console.log(wrong.length === 0 ? `d3d10 core, ${ways[at]}: a triangle of ${SIDE} by ${SIDE}`
+            + ' as asked, and its depths'
+            : `d3d10 core, ${ways[at]}: ${wrong.length} texels differ: ${
+                wrong.slice(0, 5).join('; ')}`);
+        process.exitCode ||= wrong.length === 0 ? 0 : 1;
+    });
 }

@@ -64,7 +64,7 @@ const EPOCH_1970 = 11644473600n;
  * @typedef {Object} MspatchaHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
- * @property {(thread: any, code: number) => void} [setLastErrorFor]
+ * @property {(thread: any, code: number) => void} setLastErrorFor
  *           The last error of the thread a call answers, once it has awaited.
  * @property {any} files  The volume, as `vfs.js` speaks it.
  * @property {{ file: (handle: number) => OpenFile | null }} handles  kernel32's file handles.
@@ -97,14 +97,7 @@ export function createMspatchaFunctions(host){
      * @param {any} thread @param {number} code
      */
     const answer = (thread, code)=>{
-        if (host.setLastErrorFor)
-        {
-            host.setLastErrorFor(thread, code);
-        }
-        else
-        {
-            host.setLastError(code);
-        }
+        host.setLastErrorFor(thread, code);
         return code === ERROR_SUCCESS ? 1 : 0;
     };
 
