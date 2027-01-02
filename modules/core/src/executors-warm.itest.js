@@ -49,9 +49,10 @@ const program = buildExe({
 
 test('an executor opened while a program runs keeps the code it took as a thread is put on it',
     { timeout: 120_000 }, async t=>{
-        const app = await createApp({ executable: program, cpu: { cores: 2, eager: false, takeCode: true,
+        const app = await createApp({ executable: program,
+            cpu: { cores: 2, eager: false, takeCode: true,
             // Late enough for both threads to have run all of it, translated, more than once.
-            executorNeed: { openAfter: 3, atOnceShare: 2 } } });
+                executorNeed: { openAfter: 3, atOnceShare: 2 } } });
         t.after(()=>app.dispose());
         app.run({ timeoutMs: 100_000 }).catch(()=>{});
         /** @type {any} */

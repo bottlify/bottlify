@@ -54,8 +54,10 @@ for (const [[which, parts], executors, timed] of Object.entries(KEPT).flatMap(qu
     test(`a queue ${which} answers as one walked, executors: ${executors}, quanta ${
         timed ? 'of host time' : 'of instructions'}`, ()=>{
         /** What the programs came to: a gate is of what they reached. @type {Record<string, number>} */
-        const reached = { ...executors > 1 && { elsewhere: 0, recalls: 0, asks: 0, hold: 0,
+        const reached = { ...executors > 1 && { elsewhere: 0, asks: 0, hold: 0,
             ...timed && { moves: 0 } },
+        // By host time two executors never have one idle long enough.
+        ...executors > (timed ? 2 : 1) && { recalls: 0 },
         stopped: 0, boosts: 0, late: 0, continued: 0,
         end: 0, mask: 0, resume: 0, host: 0, make: 0,
         ...timed && { used: 0, waited: 0, replaced: 0 } };
@@ -88,7 +90,7 @@ for (const [[which, parts], executors, timed] of Object.entries(KEPT).flatMap(qu
                 reached.elsewhere += kept.picks.filter(pick=>/^e[1-3]/.test(pick)).length;
                 reached.asks += kept.picks.filter(pick=>pick.startsWith('asks')).length;
                 reached.hold += kept.picks.filter(pick=>pick === 'hold').length;
-                reached.recalls += report.recalls === '{}' ? 0 : 1;
+                'recalls' in reached && (reached.recalls += report.recalls === '{}' ? 0 : 1);
                 timed && (reached.moves += report.fills.moves);
             }
             reached.stopped += kept.picks.filter(pick=>pick === 'stopped').length;
