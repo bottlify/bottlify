@@ -202,11 +202,9 @@ function partOf(args){
 const JOINED_MOST = 64 << 10;
 
 /**
- * What was last lent of a dynamic buffer a draw read, or of a buffer an unlock lent whole:
- * its address and length then, the engine's watch over its writes, the bytes written and not
- * lent since (`dirty`), those a move left the played side without (`stale`), the run its
- * watch was asked in of all of it, its number in that run, and its last piece in `drawn`
- * (`joinLast`).
+ * What was last lent of a dynamic buffer a draw read, or an unlock lent whole: where, the watch
+ * over its writes, what was written and not lent since (`dirty`), what a move left the played side
+ * without (`stale`), the run all of it was looked at in, its number there, its last piece.
  *
  * @typedef {{ base: number, length: number, dirty: Unsent,
  *     stale?: Unsent, watch: import('../webgpu/internal/changed.js').Watch,

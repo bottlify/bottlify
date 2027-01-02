@@ -83,6 +83,15 @@ impl core::fmt::Display for Shape {
     }
 }
 impl Shape {
+    /// About how many bytes the GPU has of it.
+    pub fn room(&self) -> u64 {
+        // Blocks kept as the texels they make are of texels.
+        let edge = if matches!(self.kept.made, Made::Blocks { .. }) { 1 } else { self.kept.edge as u64 };
+        let [width, height, deep] = self.size.map(u64::from);
+        let all = width.div_ceil(edge) * height.div_ceil(edge) * deep * self.samples as u64
+            * self.kept.held as u64;
+        if self.levels > 1 { all + all / 3 } else { all }
+    }
     /// Whether another device may have it too.
     pub fn is_shared(&self) -> bool {
         self.bind & BIND_SHARED != 0
@@ -326,8 +335,8 @@ fn kept(asked: u32, bind: u32, volume: bool, can: &Can) -> Option<Kept> {
         on_gpu = Format::Depth24Stencil8;
     }
     let compressed = Format::NAMES[on_gpu as usize].starts_with("bc");
-    // Blocks in a volume are a feature of their own, which is not asked for.
-    if compressed && (volume || !can.compressed) {
+    // Blocks in a volume are a feature of their own.
+    if compressed && !(can.compressed && (!volume || can.compressed_volumes)) {
         let (format, texel) = decoded(own);
         return Some(Kept { format, twin: twin(format), bytes, held: texel, edge: BLOCK,
             // One in sRGB is of the same blocks.
@@ -369,14 +378,24 @@ pub fn staged(request: &mut Request, can: &Can) -> Staged {
 
 /// A texture of its description, which goes on with its samples and what it is bound as.
 pub fn image(request: &mut Request, serial: u32, given: Option<Number>, can: &Can,
-    numbers: &mut Numbers, said: &mut Said) -> Image
+    numbers: &mut Numbers, said: &mut Said) -> Option<Image>
 {
     let shape = shape(request, |request| (request.word(), request.word()), can);
+    let [width, height, deep] = shape.size;
+    let (most, layers) = if shape.volume { (can.volume_side, can.volume_side) }
+        else { (can.side, can.layers) };
+    if width.max(height) > most || deep > layers {
+        // Asked of a GPU, it is refused with the frame it is in and every one after that uses it.
+        said.lose(&format!("a {} texture of {width}x{height}x{deep}, past its {most} texels a side \
+            and {layers} {} cannot be made", shape.kept.name(),
+            if shape.volume { "deep" } else { "layers" }));
+        return None;
+    }
     let (gpu, drawn) = match given {
         Some(gpu) => (gpu, drawn_by(&shape, can)),
         None => made(&shape, can, numbers, said),
     };
-    Image { gpu, serial, shape, drawn, touched: 0, kin: Kin::of(serial) }
+    Some(Image { gpu, serial, shape, drawn, touched: 0, kin: Kin::of(serial) })
 }
 
 /// Whether a texture of a shape is made to be drawn into.
@@ -556,8 +575,12 @@ pub fn target(number: u32, image: &Image, request: &mut Request, can: &Can, numb
         height: side(image.size[1]),
         samples: image.samples,
         slice: image.volume.then_some(layer),
-        // The byte of B8G8R8X8 no one uses stays as it is.
-        mask: if matches!(asked, 88 | 92 | 93) { 7 } else { 15 },
+        // The byte of B8G8R8X8 no one uses stays as it is, and A8 has an alpha alone.
+        mask: match asked {
+            65 => 8,
+            88 | 92 | 93 => 7,
+            _ => 15,
+        },
         of: Range { texture: image.serial, memory: image.kin.memory, volume: image.volume, levels: (level, 1),
             layers: (layer, layers) },
         read_only: flags & 3,

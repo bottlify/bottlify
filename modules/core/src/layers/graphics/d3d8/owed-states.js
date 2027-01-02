@@ -22,7 +22,7 @@ import { D3DRS } from './constants.js';
 import { D3DRS as D3DRS9 } from '../d3d9/constants.js';
 import { AREA, ENTRY, HOW, MARK, PLACE, RANGE, ROOM, TOLD, reachOf } from '../remote/ring-walk.js';
 import { vectorAt } from './commands.js';
-import { TURNED, indexKind, tellMoved } from './drawn.js';
+import { TURNED, indexKind, kindOf, movedTo } from './drawn.js';
 
 /** The matrices laid: the types under this many, and the four worlds after. */
 const TRANSFORMS = 32;
@@ -580,8 +580,8 @@ export function createOwedStates(set, device, constants, refused, besides = [], 
         },
         /** A buffer was moved onto another storage. @param {number} pointer @param {any} buffer */
         moved(pointer, buffer){
-            buffer && tellMoved(walked.storeOf, buffer, (store, kind)=>
-                knowBuffer(pointer, store, kind));
+            const store = movedTo(walked.storeOf, buffer);
+            store !== null && knowBuffer(pointer, store, kindOf(buffer));
         },
         /**
          * It was played.

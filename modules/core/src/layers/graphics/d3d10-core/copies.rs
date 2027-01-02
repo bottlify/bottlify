@@ -35,6 +35,9 @@ extern "C" {
 /// The bytes taken at a time: no more of what a program gives is ever held here.
 const PIECE: u32 = 1 << 20;
 
+/// The registers a constant buffer has at the most, in bytes.
+const MOST_CONSTANTS: u32 = 4096 * 16;
+
 impl Device {
     /// A buffer the program wrote into in its own memory, at `place`: what it wrote there since it
     /// was last asked.
@@ -116,7 +119,11 @@ impl Device {
         if count == 0 {
             return;
         }
-        if buffer.constant {
+        if buffer.constant && offset == 0 && count == buffer.size && buffer.gpu != NONE {
+            // All of it is the program's again.
+            self.frame.rest(core::mem::replace(&mut buffer.gpu, NONE), buffer.room);
+        }
+        if buffer.is_laid() {
             bytes.read(0, &mut buffer.kept[offset as usize..][..count as usize]);
             buffer.laid.frame = 0;
             return;
@@ -267,6 +274,22 @@ impl Device {
             frame.rest(buffer.gpu, buffer.room);
             buffer.gpu = other;
         }
+    }
+
+    /// Constants the GPU is to write have a buffer of theirs there, as large as a shader may declare:
+    /// what is past their end is zero.
+    fn lay_on_gpu(&mut self, number: u32) {
+        let Object::Buffer(buffer) = &mut self.objects[number as usize].object else { return };
+        if !buffer.is_laid() {
+            return;
+        }
+        buffer.room = MOST_CONSTANTS;
+        buffer.gpu = self.frame.buffer(MOST_CONSTANTS);
+        self.frame.clear_buffer(buffer.gpu, 0, MOST_CONSTANTS);
+        self.taken.clear();
+        self.taken.extend_from_slice(&buffer.kept);
+        self.taken.resize(buffer.kept.len().next_multiple_of(4), 0);
+        self.frame.write_after(buffer.gpu, 0, &self.taken);
     }
 
     /// The GPU alone knows what a buffer holds from here on.
@@ -430,7 +453,7 @@ impl Device {
                 self.put(to, offset, Bytes::Memory(lines.place), lines.row, false);
                 return;
             }
-            (Object::Buffer(source), Object::Staged(_)) if !source.constant => {
+            (Object::Buffer(source), Object::Staged(_)) if !source.is_laid() => {
                 // A copy is of whole words, and there are some past the buffer's end.
                 let skip = left % 4;
                 let gpu = source.gpu;
@@ -449,14 +472,9 @@ impl Device {
             (Object::Buffer(source), Object::Buffer(buffer)) => (source, buffer),
             _ => return,
         };
-        if source.constant {
+        if source.is_laid() {
             let held = source.kept[left as usize..][..bytes as usize].to_vec();
             self.update(to, offset, Bytes::Here(&held), bytes);
-            return;
-        }
-        if buffer.constant {
-            lacks(&format!("constants copied from what only the GPU has; {bytes} bytes at {left} of {} \
-                to {offset} of {}", source.size, buffer.size));
             return;
         }
         // Past a buffer's end there is nobody's byte.
@@ -465,6 +483,7 @@ impl Device {
         let source = (source.gpu, left);
         self.touch(from);
         self.rename_indices(to);
+        self.lay_on_gpu(to);
         let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
         buffer.write_unknown(self.frame.number);
         let into = (buffer.gpu, offset);
@@ -490,12 +509,8 @@ impl Device {
             return;
         }
         self.rename_indices(to);
+        self.lay_on_gpu(to);
         let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
-        if buffer.constant {
-            lacks(&format!("constants copied from what only the GPU has; {bytes} bytes at 0 of 4 to \
-                {offset} of {}", buffer.size));
-            return;
-        }
         let into = (buffer.gpu, offset);
         (buffer.touched, buffer.written) = (self.frame.number, self.frame.number);
         buffer.known = false;
@@ -665,12 +680,8 @@ impl Device {
     fn fill_bytes(&mut self, from: u32, lines: Lines, to: u32, offset: u32) {
         self.read_late(from);
         self.rename_indices(to);
+        self.lay_on_gpu(to);
         let Object::Buffer(buffer) = &mut self.objects[to as usize].object else { return };
-        if buffer.constant {
-            lacks(&format!("constants copied from what is on its way back from the GPU; {} bytes to \
-                {offset} of {}", lines.row, buffer.size));
-            return;
-        }
         let (into, ends) = ((buffer.gpu, offset), offset + lines.row == buffer.size);
         buffer.write_unknown(self.frame.number);
         let staged = self.frame.fill(lines);

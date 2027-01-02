@@ -3536,7 +3536,9 @@ pub unsafe extern "C" fn check_format(word: u32, f: u32, tier: u32, rg11: u32,
     let comparison = matches!(f, 21 | 41 | 46 | 56);
     let is_depth = depth(f) || (code == 0 && comparison);
     let block = compressed(f);
-    let mut support = 0x20000 | (!block && !depth(f)) as u32
+    // No buffer's elements are of an sRGB format, the extended range or a part of a depth's.
+    let unread = matches!(f, 21 | 22 | 29 | 46 | 47 | 89 | 91 | 93);
+    let mut support = 0x20000 | (!block && !depth(f) && !unread) as u32
         | 2 * (vertex_bytes(f) != 0) as u32 | 4 * (index_bytes(f) != 0) as u32;
     if code != 0 || is_depth {
         support |= 0x10a0 | 0x10 * (!block) as u32 | 0x40 * (!block && !is_depth) as u32;
@@ -3551,7 +3553,8 @@ pub unsafe extern "C" fn check_format(word: u32, f: u32, tier: u32, rg11: u32,
             let blend = filter && (channel_type(f) != SNORM || level >= LEVEL_10_1);
             support |= 0x4000 | 0x8000 * blend as u32;
         }
-        if !converted && gpu_filter(code) != 0 {
+        // Of whole numbers there is no mean.
+        if support & 0x4000 != 0 && channel_type(code) < UINT {
             support |= 0x2000;
         }
     }

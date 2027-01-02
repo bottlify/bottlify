@@ -173,19 +173,15 @@ export function tellKnown(storeOf, streams, indices, states, of){
     return true;
 }
 
-/**
- * What a buffer just moved onto another storage is known by, before any draw of it: nothing where
- * that is looked at draw by draw.
- *
- * @param {((buffer: any) => Store | null) | undefined} storeOf @param {any} buffer
- * @param {(store: Store, kind: number) => void} known  `kind`, of indices what one's size is and
- *     whether strips are drawn by them as they are
- */
-export const tellMoved = (storeOf, buffer, known)=>{
-    const store = mayBeWritten(buffer) ? storeOf?.(buffer) ?? null : null;
-    store !== null && known(store, buffer.type === D3DRTYPE.INDEXBUFFER
-        ? indexKind(indexBytes(buffer), !inGuestAlone(buffer)) : 0);
-};
+/** What a buffer just moved onto another storage is known by, before any draw of it: null where that
+ * is looked at draw by draw. @param {((buffer: any) => Store | null) | undefined} storeOf
+ * @param {any} buffer */
+export const movedTo = (storeOf, buffer)=>(buffer && mayBeWritten(buffer)
+    ? storeOf?.(buffer) ?? null : null);
+/** Of indices, what one's size is and whether strips are drawn by them as they are; 0 of vertices.
+ * @param {any} buffer */
+export const kindOf = buffer=>(buffer.type === D3DRTYPE.INDEXBUFFER
+    ? indexKind(indexBytes(buffer), !inGuestAlone(buffer)) : 0);
 /** @param {number} size @param {boolean} strips */
 export const indexKind = (size, strips)=>size << 1 | (strips ? 1 : 0);
 
