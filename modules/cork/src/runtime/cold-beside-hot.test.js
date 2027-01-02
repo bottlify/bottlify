@@ -56,8 +56,9 @@ async function played({ seed, running, windows, coldShare = 0.75, relinks = true
         some.forEach(i=>m.runtime.noteHot(at(i), 0, 9));
         await looks(()=>some.every(has));
     };
-    /** Windows gone by with only `some` run. @param {number[]} some @param {number} count */
-    const pass = async(some, count)=>{
+    /** Windows gone by with only `some` run, or as many as it takes till `done`.
+     * @param {number[]} some @param {number} count @param {() => boolean} [done] */
+    const pass = async(some, count, done = ()=>false)=>{
         for (let k = 0; k < count; k++)
         {
             now += WINDOW;
@@ -65,7 +66,12 @@ async function played({ seed, running, windows, coldShare = 0.75, relinks = true
             {
                 some.forEach(run);
                 await m.runtime.translatePending();
+                // A translator's answer is taken in here.
                 await turn();
+                if (done())
+                {
+                    return;
+                }
             }
         }
     };
@@ -121,6 +127,26 @@ test('what still runs of a cold module is gathered anew, and the rest of it let 
         }
     }
 });
+
+for (const running of [3, 6])
+{
+    test(`the most held while a module is gathered anew is told once the new one is in, ${running
+    } run`, async()=>{
+        const p = await played({ seed: 1, running, windows: 2 });
+        try
+        {
+            await p.pass(p.hot, 3, ()=>p.figures().heldFunctions === p.hot.length);
+            const { heldFunctions, heldBytes, thinned } = p.figures();
+            assert.deepEqual([heldFunctions, thinned.steps], [p.hot.length, 1]);
+            // The old modules, each of which its first region's move may end, and the new one.
+            assert.equal(thinned.most, heldBytes);
+        }
+        finally
+        {
+            await p.end();
+        }
+    });
+}
 
 test('it waits for three windows, for the share, and not at all where it is off or no relink'
     + ' gathers', async()=>{
