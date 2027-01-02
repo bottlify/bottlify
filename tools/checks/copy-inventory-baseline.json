@@ -2140,6 +2140,11 @@
   "src/layers/win32/windowscodecs/info.js": {
    "guest -> host, string": 1
   },
+  "src/layers/win32/windowscodecs/jpeg.js": {
+   "block copied (.slice)": 1,
+   "block into a JS array ([...])": 3,
+   "block into block (.set)": 2
+  },
   "src/layers/win32/windowscodecs/objects.js": {
    "guest -> host, string": 3,
    "host -> guest (writeMemory)": 3

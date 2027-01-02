@@ -16,6 +16,7 @@ import { VARIANT } from '../common/variant.js';
 import { wholeAddress } from '../common/pointers.js';
 import { guestFields } from '../../../system/port.js';
 import { bmpEncoding, encodeInto, pngEncoding } from './encode.js';
+import { jpegEncoding } from './jpeg.js';
 import { formatOf, rowBytes } from './formats.js';
 import { CodecError, WINCODEC } from './frames.js';
 import { E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, S_OK } from './kit.js';
@@ -23,6 +24,7 @@ import { GUID, INTERFACES } from './layout.js';
 import { checkedRect, convertedSource, withBlock } from './sources.js';
 
 /** @typedef {import('./encode.js').Encodable} Encodable */
+/** @typedef {import('../images-rust/commands.js').Run} Run */
 /** @typedef {import('./formats.js').PixelFormat} PixelFormat */
 /** @typedef {import('../ole32/objects.js').ComObject} ComObject */
 
@@ -30,8 +32,13 @@ const CLSID_FRAME = '{B7A73A04-9D07-4E54-8C4C-C3B8E1A6E90A}';
 const CLSID_OPTIONS = '{B7A73A04-9D07-4E54-8C4C-C3B8E1A6E90B}';
 const STG_E_MEDIUMFULL = 0x80030070 | 0;
 
-const [VT_EMPTY, VT_BOOL, VT_UI1, VT_ARRAY] = [0, 11, 17, 0x2000];
+const [VT_EMPTY, VT_I4, VT_R4, VT_BOOL, VT_UI1, VT_ARRAY] = [0, 3, 4, 11, 17, 0x2000];
 const PROPBAG2_TYPE_DATA = 1;
+
+/** WICJpegYCrCbSubsamplingOption's: unsaid, 4:2:0, 4:2:2, 4:4:4 and 4:4:0. */
+const SAMPLINGS = /** @type {const} */ ([undefined, [2, 2], [2, 1], [1, 1], [1, 2]]);
+/** The options kept and not done, but where they are as nobody set them. */
+const NOT_DONE = ['InterlaceOption', 'EnableV5Header32bppBGRA', 'BitmapTransform', 'SuppressApp0'];
 
 /** Where PNG's bytes of a 16-bit channel lie: the high one first. */
 const WORDS = Object.freeze([1, 0, 3, 2, 5, 4, 7, 6]);
@@ -41,7 +48,9 @@ const GREY = Object.freeze({ grey: true });
  * What each container is written from: its formats, each with what `encode.js` is told of it, and
  * the options of its frames, each with its type and what it is where nobody set it.
  *
- * @type {Readonly<Record<string, { file: (image: Encodable) => import('./encode.js').Encoding,
+ * @typedef {Map<string, number | null>} Options
+ * @type {Readonly<Record<string, { file: (image: Encodable, run: Run | undefined,
+ *         options: Options) => import('./encode.js').Encoding,
  *     formats: Readonly<Record<string, Partial<Encodable>>>,
  *     options: readonly [name: string, type: number, initial: number | null][] }>>}
  */
@@ -60,6 +69,15 @@ const WRITTEN = Object.freeze({
         formats: { '1bppIndexed': {}, '4bppIndexed': {}, '8bppIndexed': {}, '16bppBGR555': {},
             '16bppBGR565': { masks: [0xf800, 0x7e0, 0x1f] }, '24bppBGR': {}, '32bppBGR': {} },
         options: [['EnableV5Header32bppBGRA', VT_BOOL, 0]],
+    },
+    Jpeg: {
+        file: (image, run, options)=>jpegEncoding(image, run, {
+            quality: options.get('ImageQuality') ?? undefined,
+            sampling: SAMPLINGS[options.get('JpegYCrCbSubsampling') ?? 0] }),
+        formats: { '8bppGray': GREY, '24bppBGR': {} },
+        options: [['ImageQuality', VT_R4, null], ['BitmapTransform', VT_UI1, 0],
+            ['Luminance', VT_I4 | VT_ARRAY, null], ['Chrominance', VT_I4 | VT_ARRAY, null],
+            ['JpegYCrCbSubsampling', VT_UI1, 0], ['SuppressApp0', VT_BOOL, 0]],
     },
 });
 
@@ -82,12 +100,14 @@ const named = name=>/** @type {PixelFormat} */ (formatOf(
  */
 export function writtenAs(container, asked){
     const { formats } = WRITTEN[container];
+    const grey = asked.channels === 1 && !asked.indexed && '8bppGray' in formats;
     const nearest = asked.bpp <= 8 ? ['1bppIndexed', '2bppIndexed', '4bppIndexed', '8bppIndexed']
         .filter(name=>named(name).bpp >= asked.bpp)
         : asked.bpp === 32 && !asked.alpha && asked.channels === 3 ? ['32bppBGR', '24bppBGR']
             : [...asked.bpp > 32 ? [asked.alpha ? '64bppRGBA' : '48bppRGB'] : [],
                 ...asked.alpha ? ['32bppBGRA', '32bppBGR'] : [], '24bppBGR'];
-    const name = [asked.name, ...nearest].find(each=>each in formats);
+    const name = [asked.name, ...grey ? ['8bppGray'] : [], ...nearest, '24bppBGR']
+        .find(each=>each in formats);
     return named(/** @type {string} */ (name));
 }
 
@@ -153,7 +173,8 @@ export function createEncoders(tools){
                     const at = out + i * VARIANT_BYTES;
                     guest.fill(at, 0, VARIANT_BYTES);
                     guest.set16(at, value === null ? VT_EMPTY : type);
-                    guest.set32(at + 8, value ?? 0);
+                    type === VT_R4 ? guest.setF32(at + 8, value ?? 0)
+                        : guest.set32(at + 8, value ?? 0);
                 }
                 return S_OK;
             },
@@ -178,7 +199,8 @@ export function createEncoders(tools){
                         continue;
                     }
                     values.set(name, type === VT_UI1 ? guest.u8(at + 8)
-                        : type === VT_BOOL ? guest.u16(at + 8) : guest.u32(at + 8));
+                        : type === VT_BOOL ? guest.u16(at + 8)
+                            : type === VT_R4 ? guest.f32(at + 8) : guest.u32(at + 8));
                 }
                 return S_OK;
             },
@@ -238,6 +260,7 @@ export function createEncoders(tools){
         const state = { ready: false, committed: false, width: 0, height: 0, block: 0, stride: 0,
             lines: 0, format: /** @type {PixelFormat | null} */ (null),
             palette: /** @type {number[] | null} */ (null),
+            options: /** @type {Options} */ (new Map()),
             dpi: /** @type {[number, number]} */ ([0, 0]) };
         const free = ()=>{
             const at = state.block;
@@ -282,10 +305,11 @@ export function createEncoders(tools){
                     diverge('IWICBitmapFrameEncode::Initialize', 'options of the program\'s own '
                         + 'are not read');
                 }
-                if (given?.get('InterlaceOption') || given?.get('EnableV5Header32bppBGRA'))
+                for (const name of NOT_DONE.filter(each=>given?.get(each)))
                 {
-                    diverge(`${container.name} encoder`, 'neither interlaced nor with a V5 header');
+                    diverge(`${container.name} encoder`, `the option ${name} is not done`);
                 }
+                state.options = given ?? state.options;
                 state.ready = true;
                 return S_OK;
             },
@@ -405,7 +429,8 @@ export function createEncoders(tools){
                 }
                 const file = kind.file({ width, height, bpp: format.bpp, alpha: false,
                     palette: state.palette ?? [], dpi: state.dpi, ...kind.formats[format.name],
-                    rows: y=>guestFields(guest, state.block + y * stride, stride) });
+                    rows: y=>guestFields(guest, state.block + y * stride, stride) },
+                guest.run, state.options);
                 const hr = await writeTo(over.stream, file, thread());
                 if (hr >= 0)
                 {

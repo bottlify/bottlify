@@ -78,6 +78,7 @@ const DECODERS = [
 /** @type {Codec[]} */
 const ENCODERS = [
     { ...DECODERS[0], flags: Encoder | SupportBitmap | Builtin },
+    { ...DECODERS[1], flags: Encoder | SupportBitmap | Builtin },
     { ...DECODERS[4], flags: Encoder | SupportBitmap | Builtin },
 ];
 

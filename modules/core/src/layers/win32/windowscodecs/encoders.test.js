@@ -118,7 +118,6 @@ for (const pointerSize of /** @type {const} */ ([4, 8]))
                     t.guidAt(pixelFormat(asked)), row, row * height, pixels]);
                 assert.equal(await t.call(frame, 'Initialize', [0]), S_OK, label);
                 assert.equal(await t.call(frame, 'SetSize', [width, height]), S_OK);
-                t.guest.setF64(t.block(8), 0);
                 const guid = t.guidAt(pixelFormat(asked));
                 assert.equal(await t.call(frame, 'SetPixelFormat', [guid]), S_OK);
                 assert.equal(t.guest.guid(guid), pixelFormat(kept), `${label}: what it writes`);
@@ -291,4 +290,78 @@ test('a program makes a bag of its own options, each empty until it is set', asy
     const none = await t.made(f, 'CreateEncoderPropertyBag', [0, 0]);
     assert.equal(await t.call(none, 'CountProperties', [count]), S_OK);
     assert.equal(t.u32(count), 0);
+});
+
+test('a JPEG keeps a picture nearly, and nearer at a higher quality', async()=>{
+    const [width, height] = [40, 27];
+    const shade = (/** @type {number} */ step)=>
+        Uint8Array.from({ length: width * height * step }, (_, i)=>{
+            const at = Math.floor(i / step);
+            return 128 + 90 * Math.sin(at % width / 9 + i % step)
+                * Math.cos(Math.floor(at / width) / 8);
+        });
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const t = setupCodecs(pointerSize);
+        const f = await t.factory();
+        /** @param {string} asked @param {number | null} quality */
+        const error = async(asked, quality)=>{
+            const from = /** @type {import('./formats.js').PixelFormat} */ (
+                formatOf(pixelFormat(asked)));
+            const row = rowBytes(from, width);
+            const step = from.bpp / 8;
+            const bytes = shade(step);
+            const pixels = t.block(bytes.length);
+            t.guest.setBytes(pixels, bytes);
+            const bitmap = await t.made(f, 'CreateBitmapFromMemory', [width, height,
+                t.guidAt(pixelFormat(asked)), row, row * height, pixels]);
+            const { name, encoder, frame, options } = await started(t, f, 'Jpeg');
+            if (quality !== null)
+            {
+                const [bag, value, text] = [t.block(40), t.block(24), t.block(64)];
+                t.guest.writeWide(text, 'ImageQuality');
+                t.guest.setPtr(bag + (pointerSize === 8 ? 16 : 12), text);
+                t.guest.set16(value, 4);
+                t.guest.setF32(value + 8, quality);
+                assert.equal(await t.call(options, 'Write', [1, bag, value]), S_OK);
+                t.guest.fill(value, 0, 24);
+                assert.equal(await t.call(options, 'Read', [1, bag, 0, value, bag]), S_OK);
+                assert.deepEqual([t.guest.u16(value), t.guest.f32(value + 8)],
+                    [4, Math.fround(quality)]);
+            }
+            assert.equal(await t.call(frame, 'Initialize', [options]), S_OK);
+            const kept = t.guidAt(pixelFormat(asked));
+            assert.equal(await t.call(frame, 'SetPixelFormat', [kept]), S_OK);
+            assert.equal(await t.call(frame, 'WriteSource', [bitmap, 0]), S_OK);
+            assert.equal(await t.call(frame, 'Commit', []), S_OK);
+            assert.equal(await t.call(encoder, 'Commit', []), S_OK);
+            const read = await decoded(t, f, name);
+            assert.deepEqual([read.width, read.height, pixelFormat(read.format)],
+                [width, height, t.guest.guid(kept)]);
+            const channels = Math.min(3, step);
+            return read.bytes.reduce((sum, value, i)=>sum + Math.abs(value
+                - bytes[Math.floor(i / channels) * step + i % channels]), 0) / read.bytes.length;
+        };
+        for (const asked of ['8bppGray', '24bppBGR', '32bppBGR', '32bppBGRA'])
+        {
+            const [best, usual, worst] = [await error(asked, 1), await error(asked, null),
+                await error(asked, 0.05)];
+            assert.ok(best < usual && usual < 6 && usual * 1.5 < worst,
+                `${asked}: ${best}, ${usual}, ${worst}`);
+        }
+    }
+});
+
+test('a picture of a palette goes into a JPEG as its colours', async()=>{
+    const t = setupCodecs();
+    const f = await t.factory();
+    const { frame } = await started(t, f, 'Jpeg');
+    assert.equal(await t.call(frame, 'Initialize', [0]), S_OK);
+    for (const [asked, kept] of [['8bppIndexed', '24bppBGR'], ['BlackWhite', '8bppGray'],
+        ['64bppRGBA', '24bppBGR']])
+    {
+        const guid = t.guidAt(pixelFormat(asked));
+        assert.equal(await t.call(frame, 'SetPixelFormat', [guid]), S_OK);
+        assert.equal(t.guest.guid(guid), pixelFormat(kept));
+    }
 });
