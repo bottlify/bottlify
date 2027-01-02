@@ -5,9 +5,9 @@
  */
 
 import { vertexCountOf } from '../../d3d8/primitives.js';
-import { commandWord, indexedBytes, recordWords, wordBase } from '../../d3d8/commands.js';
+import { indexedBytes } from '../../d3d8/commands.js';
 import { putBytes, viewOf } from '../../internal/guest-span.js';
-import { COMMANDS, commandSlot, D3D9_COMMANDS } from '../../d3d9/commands.js';
+import { COMMANDS, commandSlot } from '../../d3d9/commands.js';
 
 /** Convert a direct device call to the same wire format that Rust consumes from a batch. */
 const simple = new Set(['DrawPrimitiveUP', 'DrawIndexedPrimitiveUP',
@@ -67,53 +67,6 @@ export function packets(probe, identify, legacy){
             putBytes(dst, 0, records, from, n);
         }
         return probe.replay(n, objects, identify, legacy?.api);
-    }
-    /** How many objects a record of each slot names. @type {number[] | null} */
-    let named = null;
-    /**
-     * Plays a run of a ring, which may be longer than the core's input (`createShadow`'s is twice
-     * it where a worker plays it in place): in parts of whole records then, each with the
-     * objects its own records name.
-     *
-     * @param {any} records @param {any} objects @param {number} from @param {number} to
-     * @param {(records: any, objects: any, from: number, to: number) => number} play
-     * @returns {number} the calls made
-     */
-    function inParts(records, objects, from, to, play){
-        const most = probe.input.byteLength;
-        if (to - from <= most)
-        {
-            return play(records, objects, from, to);
-        }
-        // cold: what is made here is made for a run of more than a MiB.
-        named ??= Array.from((legacy?.set ?? D3D9_COMMANDS).namedArguments(), bits=>{
-            let count = 0;
-            for (let left = bits; left !== 0; left &= left - 1)
-            {
-                count++;
-            }
-            return count;
-        });
-        const read = recordWords(records), base = wordBase(records);
-        let calls = 0, start = from, first = 0, next = 0;
-        for (let at = from; at < to;)
-        {
-            const word = base + at / 4;
-            const bytes = commandWord(read, word + 1);
-            if (bytes < 8 || bytes % 4 || bytes > to - at)
-            {
-                throw new RangeError('Rust D3D9 record of ' + bytes + ' bytes');
-            }
-            if (at + bytes - start > most && at > start)
-            {
-                calls += play(records, objects.slice(first, next), start, at);
-                start = at;
-                first = next;
-            }
-            next += named[commandWord(read, word)] ?? 0;
-            at += bytes;
-        }
-        return calls + play(records, objects.slice(first), start, to);
     }
     /** @param {any} name @param {any} a */
     function single(name, a){
@@ -300,5 +253,5 @@ export function packets(probe, identify, legacy){
         }
         return probe.replayDirect ? probe.replayDirect(count*4, refs) : probe.replay(count*4, refs);
     }
-    return { send, inParts, single, objects: direct };
+    return { send, single, objects: direct };
 }

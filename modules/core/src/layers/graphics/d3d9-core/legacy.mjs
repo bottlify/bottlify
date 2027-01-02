@@ -75,9 +75,13 @@ export function attach(services, create, device, p, seven){
     const counts = { records: 0, batches: 0, direct: 0, comUpdates: 0, presents: 0 };
     const status = ()=>({ ...counts, ...probe.stats });
     device.diagnostics = ()=>({ frames: counts.presents, ['rustD3D' + api]: status() });
-    const play = (/** @type {any} */ bytes, /** @type {readonly any[]} */ refs,
-        /** @type {number} */ from, /** @type {number} */ to)=>
+    device.commands = (/** @type {any} */ bytes, /** @type {readonly any[]} */ refs = empty,
+        from = 0, to = bytes.byteLength)=>
     {
+        if (from === to && !refs.length)
+        {
+            return 0;
+        }
         store.refresh?.();
         const n = pipe.send(bytes, refs, from, to);
         const updates = probe.syncBindings(apply, refs);
@@ -87,9 +91,6 @@ export function attach(services, create, device, p, seven){
         services.audit?.(n, to - from, false, updates);
         return n;
     };
-    device.commands = (/** @type {any} */ bytes, /** @type {readonly any[]} */ refs = empty,
-        from = 0, to = bytes.byteLength)=>
-        (from === to && !refs.length ? 0 : pipe.inParts(bytes, refs, from, to, play));
     // Individual COM calls enter the same instance and retain the state of
     // earlier packets, including base vertex, textures and transform matrices.
     for (const name of individual)
