@@ -3254,7 +3254,8 @@ export function createWin32Module(){
                 registerDxDiagClasses({
                     registry: com, vtables: comVtables, heap, guest,
                     windows, directx, screen: config?.screen, physicalMemory,
-                    card,
+                    card, processorName: config?.processorName,
+                    wallClock: ()=>kernel.clock.wallClock(),
                     divergence: config?.divergence,
                 });
             });

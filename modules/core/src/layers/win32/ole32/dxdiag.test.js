@@ -211,12 +211,13 @@ test('a container counts and names its children and properties, and refuses what
     assert.equal(host.call(root, 'GetNumberOfChildContainers', [0]), E_INVALIDARG);
     assert.equal(host.call(root, 'GetNumberOfChildContainers', [OUT]), S_OK);
     const children = host.view.getUint32(OUT, true);
-    assert.ok(children >= 1);
     const names = Array.from({ length: children }, (_, index)=>{
         assert.equal(host.call(root, 'EnumChildContainerNames', [index, NAME, 64]), S_OK);
         return host.wideAt(NAME);
     });
-    assert.ok(names.includes('DxDiag_SystemInfo'), names.join());
+    assert.deepEqual(names, ['SystemInfo', 'DisplayDevices', 'DirectSound', 'DirectMusic',
+        'DirectInput', 'DirectPlay', 'SystemDevices', 'DirectXFiles', 'DirectShowFilters',
+        'LogicalDisks'].map(name=>`DxDiag_${name}`));
 
     // A buffer too short for the name gets as much of it as fits.
     const at = names.indexOf('DxDiag_SystemInfo');
@@ -247,19 +248,45 @@ test('a container counts and names its children and properties, and refuses what
     assert.equal(host.call(system, 'GetProp', [host.wide('bDebug'), 0]), E_INVALIDARG);
 });
 
-test('a dotted name is a path: an empty part, or one not under the one before it, names none', ()=>{
+test('a dotted name is a path: one empty part may end it, and none begin it', ()=>{
     const host = setup();
     const call = provider(host);
     call('Initialize', [initParams(host, 16, DXDIAG_DX9_SDK_VERSION)]);
     call('GetRootContainer', [OUT]);
     const root = host.view.getUint32(OUT, true);
     assert.equal(host.call(root, 'GetChildContainer', [host.wide('DxDiag_SystemInfo.'), OUT]),
-        E_INVALIDARG, 'an empty part names nothing');
+        S_OK, 'the container before the dot');
+    assert.equal(host.call(root, 'GetChildContainer', [host.wide('DxDiag_SystemInfo..'), OUT]),
+        E_INVALIDARG);
+    assert.equal(host.view.getUint32(OUT, true), 0, 'and no pointer');
     assert.equal(host.call(root, 'GetChildContainer', [host.wide('.DxDiag_SystemInfo'), OUT]),
         E_INVALIDARG);
     assert.equal(host.call(root, 'GetChildContainer',
         [host.wide('DxDiag_SystemInfo.DxDiag_SystemInfo'), OUT]), E_INVALIDARG,
     'each part is looked for under the one before it');
+});
+
+test('an empty name is a container itself, and one with nothing in it says so', ()=>{
+    const host = setup();
+    const call = provider(host);
+    call('Initialize', [initParams(host, 16, DXDIAG_DX9_SDK_VERSION)]);
+    call('GetRootContainer', [OUT]);
+    const root = host.view.getUint32(OUT, true);
+    const open = (/** @type {number} */ from, /** @type {string} */ name)=>{
+        assert.equal(host.call(from, 'GetChildContainer', [host.wide(name), OUT]), S_OK, name);
+        return host.view.getUint32(OUT, true);
+    };
+    const sound = open(root, 'DxDiag_DirectSound.DxDiag_SoundDevices.0');
+    const same = open(sound, '');
+    assert.notEqual(same, sound);
+    for (const from of [sound, same])
+    {
+        assert.equal(host.call(from, 'GetProp', [host.wide('szGuidDeviceID'), VARIANT]), S_OK);
+        assert.equal(host.view.getUint16(VARIANT, true), VT_BSTR);
+    }
+    assert.deepEqual(host.reported, []);
+    open(root, 'DxDiag_LogicalDisks');
+    assert.equal(host.reported.length, 1);
 });
 
 test('the display device says how much video memory there is, and the mode Initialize found', ()=>{
