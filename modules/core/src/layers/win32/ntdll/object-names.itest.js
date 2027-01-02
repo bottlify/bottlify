@@ -122,3 +122,43 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.equal((await run(executable, /^$/)).code, 0);
     });
 }
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a window station and a desktop have names, ${bits}-bit`, async()=>{
+        const pointer = bits / 8;
+        const names = { station: '\\Sessions\\1\\Windows\\WindowStations\\WinSta0',
+            desktop: '\\Default' };
+        const executable = widthProgram(bits, {
+            imports: { 'ntdll.dll': ['NtQueryObject'], 'KERNEL32.dll': ['lstrcmpW',
+                'GetCurrentThreadId', 'ExitProcess'], 'USER32.dll': ['GetProcessWindowStation',
+                'GetThreadDesktop'] },
+            data: { ...Object.fromEntries(Object.entries(names).map(([name, text])=>
+                [name, [...Buffer.from(`${text}\0`, 'utf16le')]])), object: 8, place: 8,
+            told: 256 },
+        }, w=>{
+            for (const name of Object.keys(names))
+            {
+                if (name === 'station')
+                {
+                    w.call('GetProcessWindowStation', []);
+                }
+                else
+                {
+                    w.call('GetCurrentThreadId', []);
+                    w.keep('place');
+                    w.call('GetThreadDesktop', [held('place')]);
+                }
+                w.keep('object');
+                w.call('NtQueryObject', [held('object'), OBJECT_NAME_INFORMATION, at('told'), 256,
+                    0]);
+                w.fold();
+                w.copy('told', pointer, 'place');
+                w.call('lstrcmpW', [held('place'), at(name)]);
+                w.fold();
+            }
+            w.exit();
+        });
+        assert.equal((await run(executable, /^$/)).code, 0);
+    });
+}

@@ -7570,6 +7570,8 @@ export function createWin32Module(){
                 // The name the run's namespace keeps for the object a handle opens.
                 namedObjectName: (/** @type {number} */ handle)=>
                     runObjects.nameOf(kernel.handles.resolve(handle)),
+                userObjectName: (/** @type {number} */ handle)=>
+                    /** @type {any} */ (kernel.handles.resolve(handle)).name,
                 pipeName: (/** @type {number} */ handle)=>pipes.objectName(handle),
                 processOf: (/** @type {number} */ handle)=>
                     (kernel.handles.typeOf(handle) === 'process'

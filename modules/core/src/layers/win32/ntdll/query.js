@@ -224,6 +224,7 @@ const KERNEL_TYPE_OF = Object.freeze({
     'mailslot-client': 'File', device: 'File', directory: 'File', socket: 'File',
     mapping: 'Section', process: 'Process', thread: 'Thread', 'process-thread': 'Thread',
     token: 'Token', job: 'Job', iocp: 'IoCompletion', key: 'Key',
+    winstation: 'WindowStation', desktop: 'Desktop',
     [SHARED_RESOURCE_HANDLE]: 'DxgkSharedResource',
 });
 

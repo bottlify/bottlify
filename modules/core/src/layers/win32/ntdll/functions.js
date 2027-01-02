@@ -239,6 +239,7 @@ const NAMED_KINDS = new Set(['event', 'mutex', 'semaphore', 'timer', 'mapping', 
  *           SystemProcessorBrandString answers.
  * @property {(handle: number) => string | null} [namedObjectName]  The Win32 name
  *     a kernel object was made or opened by, null for one made with none.
+ * @property {(handle: number) => string} [userObjectName]  A window station's or a desktop's.
  * @property {(handle: number) => string | null | undefined} [pipeName]  A pipe end's
  *     name under the pipe device (`\Device\NamedPipe\name`), null for a pipe made
  *     with no name, undefined for a handle that is no pipe end.
@@ -650,6 +651,13 @@ export function createNtdllFunctions(host){
                 {
                     const name = host.namedObjectName(handle);
                     return name === null ? '' : nativeNameOf(name, INTERACTIVE_SESSION);
+                }
+                // A desktop's is under its station, and is all that is said of it.
+                if ((type === 'winstation' || type === 'desktop') && host.userObjectName)
+                {
+                    return (type === 'desktop' ? '\\'
+                        : `\\Sessions\\${INTERACTIVE_SESSION}\\Windows\\WindowStations\\`)
+                        + host.userObjectName(handle);
                 }
                 // A pipe's name is under its device; one made with none has
                 // no name to spell.
