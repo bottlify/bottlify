@@ -1824,7 +1824,7 @@ export function createThreadingFunctions(host){
                 }
                 if (id === ownId())
                 {
-                    return taken(loadedModules(host.modules?.() ?? []));
+                    return taken(loadedModules(host.modules?.() ?? [], guest));
                 }
                 const child = [...kernel.processes.all('walk'), ...kernel.processes.run('walk')]
                     .find(process=>(process.id >>> 0) === id);

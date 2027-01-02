@@ -361,6 +361,8 @@ const PSAPI_CALLS = Object.freeze([
     'DWORD GetProcessImageFileNameA(HANDLE hProcess, LPSTR lpImageFileName, DWORD nSize)',
     'DWORD GetProcessImageFileNameW(HANDLE hProcess, LPWSTR lpImageFileName, DWORD nSize)',
     'BOOL EnumProcessModules(HANDLE hProcess, HMODULE *lphModule, DWORD cb, LPDWORD lpcbNeeded)',
+    'BOOL EnumProcessModulesEx(HANDLE hProcess, HMODULE *lphModule, DWORD cb, LPDWORD lpcbNeeded, '
+        + 'DWORD dwFilterFlag)',
     'DWORD GetModuleFileNameExA(HANDLE hProcess, HMODULE hModule, LPSTR lpFilename, DWORD nSize)',
     'DWORD GetModuleFileNameExW(HANDLE hProcess, HMODULE hModule, LPWSTR lpFilename, DWORD nSize)',
     'DWORD GetModuleBaseNameA(HANDLE hProcess, HMODULE hModule, LPSTR lpBaseName, DWORD nSize)',
@@ -4819,6 +4821,8 @@ export function createWin32Module(){
                             const dos = path.replace(/^\\\\[.?]\\(?=[a-z]:\\)/i, '');
                             return volume.stat(dos)?.exists ? filesystem.resolve(dos).path : null;
                         },
+                        processTarget,
+                        askChild,
                         ...callers,
                         libraryHome,
                         list: ()=>modules.list?.() ?? [],
@@ -8222,7 +8226,7 @@ export function createWin32Module(){
                         [DEBUG_BREAK]: { handler: breakIn },
                         .../** @type {any} */ (libraries['KERNEL32.dll'])?.[VIRTUAL_MEMORY]
                             ?.served }),
-                    modules: ()=>loadedModules(modules.list?.() ?? []),
+                    modules: ()=>loadedModules(modules.list?.() ?? [], guest),
                     allocate: bytes=>allocator.allocate(bytes),
                     free: address=>{
                         allocator.free(address);
