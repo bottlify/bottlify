@@ -40,7 +40,7 @@ import { sharedGuest } from './lending.fixture.js';
 import { constantPixelShader, guestMemory } from './played-fixtures.js';
 import { refusingRooms } from './refused-rooms.fixture.js';
 import { placeRings } from './ring.js';
-import { createRenderer as createRenderer10 } from '../d3d10/render.js';
+import { drawnInJavaScript } from '../device-rooms.fixture.js';
 
 const FRAMES = 6;
 const STRIDE = 24;
@@ -78,7 +78,6 @@ async function direct3D(version, refuse, reserved){
         backend: createBackend({ scratches: rooms.backendScratches, device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
         divergence: losses(lost),
-        direct3d10Renderer: createRenderer10,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         allocate: (/** @type {number} */ bytes)=>{
             const at = heap;
@@ -198,9 +197,9 @@ async function direct3D10(eleven, refuse, reserved){
     const root = recordedDirect3D10(createDirect3D10, { ...own.services, guest: guest.storage,
         run: devicesRun, holdPages: guest.shared.holdPages },
     playedAtOnce(playedDirect3D10(createDirect3D10, { ...rooms.services,
+        ...drawnInJavaScript,
         backend: createBackend({ scratches: rooms.backendScratches, device: gpu.device,
             queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
-        direct3d10Renderer: createRenderer10,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: losses(lost), borrower: guest.shared.borrower,
         writeBack: guest.shared.raw.setBytes }), guest.shared));

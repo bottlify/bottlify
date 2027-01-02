@@ -5,8 +5,8 @@
  */
 
 /**
- * What a context has bound kept in Rust (`bound.js`) against `pipeline.js`: seeded runs of the
- * records a program's routines write, of every call there is, and of every other setter, over
+ * What a context has bound kept in Rust (`bound.js`) against `pipeline.fixture.js`: seeded runs of
+ * the records a program's routines write, of every call there is, and of every other setter, over
  * objects made, let go of and bound again, two contexts of a device, swaps and the copies command
  * lists start from. All a program can ask, every object's counts, what came loose, what is said and
  * what the draws are counted by.
@@ -17,11 +17,15 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { PARTS, sourceDigest } from '../../../../../scripts/build-rust-bytes.mjs';
 import { random } from '../../../../../../cork/src/testing/frame-programs.js';
+import { NoRoom } from '../../../cache/scratch.js';
+import { commandSet } from '../../d3d8/commands.js';
+import { lostCalls, playedCall } from '../../internal/lost-rooms.js';
 import { createBound } from '../bound.js';
 import { ComObject, attachCom } from '../com.js';
 import { D3D10_COMMANDS } from '../commands.js';
-import { createPipelineState } from '../pipeline.js';
+import { createPipelineState } from '../pipeline.fixture.js';
 import { createDrawStatistics } from '../queries.js';
+import { ID3D10DEVICE_SLOTS } from '../slots.js';
 import { SOURCE_SHA256 } from './bindings.bytes.js';
 
 const STAGES = /** @type {const} */ (['VS', 'HS', 'DS', 'GS', 'PS', 'CS']);
@@ -159,12 +163,65 @@ test('as many objects as there are slots are bound at once, and numbers come bac
             const now = several();
             now.slice(64).forEach(one=>one.release());
             call.PSSetShaderResources(0, now);
-            assert.ok(Math.max(...now.map(one=>one.drawnAs)) < most * 2, `round ${round}`);
+            assert.ok(Math.max(...now.map(one=>one.boundAs)) < most * 2, `round ${round}`);
             now.slice(0, 64).forEach(one=>one.release());
         }
         bound.dispose();
     }
 });
+
+test('what the walk has not the device makes in its turn, and a call with no room ends no run',
+    async t=>{
+        const run = await createMemory({ memory: { hot: 8 << 20 } });
+        t.after(()=>run.close());
+        /** @type {string[]} */
+        const said = [];
+        // A set with one call more than the walk has, over two objects.
+        const more = commandSet([...ID3D10DEVICE_SLOTS, ['Buffer.Unmap', 2],
+            ['Context.RSSetViewports', 2], ['CopiedWhole', 2]], { CopiedWhole: {
+            args: 2, objects: [0, 1], make: (d, c)=>{
+                d.CopiedWhole(c.object(), c.object());
+            } } });
+        const bound = createBound(run, detail=>said.push(detail), more);
+        const context = bound.context({ keepsBound: true });
+        const plain = { resource: null, range: null, dimensionName: 'TEXTURE2D', desc: {} };
+        const [one, two, three] = [1, 2, 3].map(number=>new One(number, plain, []));
+        /** @type {any[]} */
+        const made = [];
+        const layout = ()=>{
+            const out = /** @type {any} */ ({});
+            context.methods.IAGetInputLayout(out);
+            out.layout?.release();
+            return out.layout?.number;
+        };
+        const device = {
+            /** @param {One} to @param {One} from */
+            CopiedWhole: (to, from)=>made.push(['copied', to.number, from.number, layout()]),
+            /** @param {One} buffer */
+            UpdateSubresource(buffer){
+                made.push(['updated', buffer.number]);
+                throw new NoRoom('d3d10/resource', 16);
+            } };
+        const slot = (/** @type {string} */ name)=>D3D10_COMMANDS.commandSlot(name);
+        const records = Uint32Array.from([slot('IASetInputLayout'), 12, 1,
+            more.commandSlot('CopiedWhole'), 16, 2, 3, slot('UpdateSubresource'), 28, 2, 4, 0, 4, 9,
+            slot('IASetInputLayout'), 12, 3, slot('UpdateSubresource'), 28, 1, 4, 0, 4, 9,
+            slot('IASetPrimitiveTopology'), 12, 4]);
+        playedCall();
+        assert.equal(context.take(device, new Uint8Array(records.buffer),
+            [one, two, three, two, three, one]), 6);
+        assert.match(String(lostCalls()), /^2 calls not made: no room/);
+        assert.deepEqual(made, [['copied', 2, 3, 1], ['updated', 2], ['updated', 1]]);
+        assert.equal(layout(), 3);
+        // What no set has ends the run, and is said.
+        assert.deepEqual(said, []);
+        assert.equal(context.take(device, new Uint8Array(Uint32Array.of(120, 12, 1,
+            slot('IASetInputLayout'), 12, 1).buffer), [one]), 0);
+        assert.equal(said.length, 1);
+        assert.equal(layout(), 3);
+        context.dispose();
+        bound.dispose();
+    });
 
 for (const [name, limit] of /** @type {const} */ ([['a memory32', undefined],
     ['a memory64', 2 ** 33]]))
@@ -541,7 +598,7 @@ for (const [name, limit] of /** @type {const} */ ([['a memory32', undefined],
                 assert.ok(objects.every(([one, other])=>one.bound === 0 && other.bound === 0
                     && one.refCount === other.refCount), `seed ${seed}: all let go of`);
                 bound.dispose();
-                assert.ok(objects.every(([, other])=>other.drawnAs === 0 && !other.boundIn),
+                assert.ok(objects.every(([, other])=>other.boundAs === 0 && !other.boundIn),
                     `seed ${seed}: no object is numbered by a device gone`);
             }
             assert.equal(calls.size, 31 + 24 + 14, 'every call a record is of, and every setter');

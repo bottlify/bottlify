@@ -456,11 +456,11 @@ remains the reference used by the live tests.
   a fresh pipeline key. Deletion frees the source and local vectors even if a
   previous draw is waiting to be encoded. The adapter lends Cellar storage and
   copies guest program text on upload.
-  This is a per-context table. Cross-context object sharing, instruction count
-  queries and the full ARB grammar are still open. Headers are checked at
-  upload. The compiler checks supported instructions when the pipeline is
-  built, so a syntax error may still stop a draw instead of being reported
-  at upload. Both stages retain the compiler's 64 KiB source limit.
+  This is a per-context table. Cross-context object sharing and instruction count
+  queries are still open. `assembly_text.rs` reads a text as it is given, the two
+  languages whole, and says where it is wrong. `assembly_wgsl.rs` writes what it read.
+  `tools/gates/gl-assembly-gate.mjs` draws every instruction, state and target. A
+  pipeline no text could be made for loses its draws, each said, and stops nothing.
 * `fog.rs` keeps the query precision of the guest values and packs two
   vectors for the fixed shader. Fog is computed per vertex from eye depth
   or an explicit coordinate. Immediate vertices only grow when explicit

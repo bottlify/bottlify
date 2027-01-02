@@ -6,7 +6,7 @@
 
 /**
  * What a device's contexts hold bound where the device only records, kept in Rust by numbers
- * (`bindings-rust`): the state `pipeline.js` is for a device that draws, with the same methods,
+ * (`bindings-rust`), with the methods a device answers of it (`pipeline.fixture.js` the reference),
  * and the ring's records taken by one walk. An object has its number, and a row, from its first
  * binding until it is gone and bound nowhere.
  */
@@ -14,15 +14,15 @@
 import { commandWord, placedRecords, walkWords, wordBase } from '../d3d8/commands.js';
 import { ByteWindow } from '../internal/guest-span.js';
 import { SpanWords } from '../internal/span-words.js';
+import { loseToRoom } from '../internal/lost-rooms.js';
 import { reachOf } from '../remote/ring-walk.js';
-import { leftUnbound } from './binding.js';
+import { countsSet, leftUnbound } from './binding.js';
 import { KEEPS_ALL, KEEPS_RASTERIZER, createBindings } from './bindings-rust/bindings.js';
 import { D3D10_COMMANDS } from './commands.js';
 import {
     D3D10_DEFAULTS, D3D10_LIMITS, D3D11_DSV_FLAG, D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL,
     D3D11_KEEP_UNORDERED_ACCESS_VIEWS, D3D11_LIMITS, DXGI_FORMAT,
 } from './constants.js';
-import { countsSet } from './pipeline.js';
 import { isPast, pastSlots } from './slot-calls.js';
 import { levelExtent } from './validity.js';
 
@@ -44,6 +44,8 @@ const TARGET_SLOTS = D3D10_LIMITS.SIMULTANEOUS_RENDER_TARGETS;
 const AREAS = D3D10_LIMITS.VIEWPORT_AND_SCISSOR_SLOTS;
 const UNMAP = D3D10_COMMANDS.commandSlot('Buffer.Unmap');
 const NO_BYTES = new Uint8Array(0);
+/** What a record apart is refused to, and what its objects are where they are only counted. */
+const NONE = ()=>null;
 /** A record's words before its arguments. */
 const ARGS = 2;
 
@@ -98,8 +100,9 @@ const areWindows = (first, count)=>{
  *
  * @param {import('../../../system/slot-rows.js').Run} run
  * @param {(detail: string) => void} diverge
+ * @param {typeof D3D10_COMMANDS} [commands]  the ring's calls
  */
-export function createBound(run, diverge){
+export function createBound(run, diverge, commands = D3D10_COMMANDS){
     const bindings = createBindings(run);
     const { layout: l, calls, head, at: headAt } = bindings;
     /** Every block there is: the contexts', those of the states one was swapped from, and the
@@ -140,7 +143,8 @@ export function createBound(run, diverge){
         lie.words = new Int32Array(records.buffer); // cold: a ring that lies apart.
         lie.at = records.byteOffset / 4;
     };
-    /** An update's bytes, where the ring has them. */
+    /** An update's bytes, where the ring has them, and where in it the run begins. */
+    let laidFrom = 0;
     const part = new ByteWindow(NO_BYTES, 0, 0);
     /** By number. @type {any[]} */
     const objects = [null];
@@ -152,7 +156,6 @@ export function createBound(run, diverge){
     let most = 16;
 
     const holdsOf = (/** @type {number} */ number)=>bindings.rows[number * l.ROW + l.HOLDS];
-    const here = { holdsOf };
     /** Whether any block names it. @param {number} number */
     const named = number=>{
         for (let index = 0; index < blocks.length; index++)
@@ -174,8 +177,8 @@ export function createBound(run, diverge){
     const forget = number=>{
         const object = objects[number];
         object.boundHere = object.bound;
-        object.boundIn = object.drawnGone = object.drawnAgain = null;
-        object.drawnAs = 0;
+        object.boundIn = null;
+        object.boundAs = 0;
         objects[number] = null;
         gone.delete(number); // cold: an object's end.
         spare.push(number);
@@ -183,7 +186,7 @@ export function createBound(run, diverge){
     /** Nobody has a reference and nothing holds it: a slot of Direct3D 10's may name it yet, and
      * sees it again where a view hands it out. @param {any} object */
     const wentGone = object=>{
-        const number = object.drawnAs;
+        const number = object.boundAs;
         bindings.rows[number * l.ROW + l.LIVE] = 0;
         if (named(number))
         {
@@ -194,10 +197,11 @@ export function createBound(run, diverge){
     };
     /** @param {any} object */
     const cameBack = object=>{
-        bindings.rows[object.drawnAs * l.ROW + l.LIVE] = 1;
+        bindings.rows[object.boundAs * l.ROW + l.LIVE] = 1;
     };
     /** @param {number} number */
     const forgetUnnamed = number=>void (named(number) || forget(number));
+    const here = { holdsOf, gone: wentGone, again: cameBack };
     /** Those gone and named no more, before a call's objects are numbered and never among them. */
     const sweep = ()=>{
         if (spare.length > 0 || gone.size < most)
@@ -248,10 +252,8 @@ export function createBound(run, diverge){
         bindings.rows[at + l.LIVE] = object.refCount > 0 ? 1 : 0;
         object.resource && viewRow(object, at);
         objects[number] = object;
-        object.drawnAs = number;
+        object.boundAs = number;
         object.boundIn = here;
-        object.drawnGone = wentGone;
-        object.drawnAgain = cameBack;
         object.refCount > 0 || gone.add(number);
         return number;
     };
@@ -261,7 +263,7 @@ export function createBound(run, diverge){
         {
             return 0;
         }
-        const number = object.drawnAs;
+        const number = object.boundAs;
         if (number !== 0 && objects[number] === object)
         {
             return number;
@@ -300,7 +302,7 @@ export function createBound(run, diverge){
         {
             for (let bits = head[l.PAST + word]; bits !== 0; bits &= bits - 1)
             {
-                diverge(pastSlots(D3D10_COMMANDS.commandName(word * 32 + 31
+                diverge(pastSlots(commands.commandName(word * 32 + 31
                     - Math.clz32(bits & -bits))));
             }
             head[l.PAST + word] = 0;
@@ -378,7 +380,7 @@ export function createBound(run, diverge){
         };
         /** All of a kind's places given anew, the values from `start`. @param {number} place
          * @param {number} slots @param {ArrayLike<any>} values @param {number} start */
-        const bindAll = (place, slots, values, start)=>{
+        const bindWhole = (place, slots, values, start)=>{
             calls.bind(headAt, on() + place, slots, listed(values, values.length, start, slots));
             settle();
         };
@@ -658,7 +660,7 @@ export function createBound(run, diverge){
                 keepTargets || setTargets(targets ?? [], depth);
                 if (!keepViews)
                 {
-                    bindAll(l.PIXEL_VIEWS, UAV_SLOTS, views ?? [], start);
+                    bindWhole(l.PIXEL_VIEWS, UAV_SLOTS, views ?? [], start);
                     countsSet(views, counts);
                 }
             },
@@ -722,7 +724,7 @@ export function createBound(run, diverge){
                 {
                     return;
                 }
-                bindAll(l.STREAMED, D3D10_LIMITS.SO_BUFFER_SLOTS, buffers ?? [], 0);
+                bindWhole(l.STREAMED, D3D10_LIMITS.SO_BUFFER_SLOTS, buffers ?? [], 0);
             },
             /** Where a buffer's writing goes on from is the GPU's to know: ~0, and zero for none.
              * @param {number} count @param {{ buffers?: any[], offsets?: number[] }} out */
@@ -758,6 +760,60 @@ export function createBound(run, diverge){
             settle();
         };
 
+        /**
+         * A record that is the host's too, made: a buffer's unmap or its update.
+         *
+         * @param {any} device @param {number} word  where it lies @param {any} object
+         */
+        const hostMakes = (device, word, object)=>{
+            const { words } = lie;
+            const args = word - words.byteOffset / 4 + ARGS;
+            try
+            {
+                if (words[args - ARGS] === UNMAP)
+                {
+                    object?.UnmapStorage(words[args + 1] >>> 0, words[args + 2]);
+                    return;
+                }
+                part.from = (args + 4 - lie.at) * 4 + laidFrom;
+                part.length = words[args + 3] >>> 0;
+                device.UpdateSubresource(object, 0, null, part, words[args + 1] >>> 0,
+                    words[args + 2] >>> 0);
+            }
+            catch (e){
+                loseToRoom(e);
+            }
+        };
+        /**
+         * The one record a walk stands before, made by the command set where that has it.
+         *
+         * @param {any} device @param {import('../internal/guest-span.js').ByteSource} ring
+         * @param {readonly any[]} names @param {number} at @param {number} from
+         * @param {number} start @param {number} last
+         * @returns {number} its words, 0 for none
+         */
+        const apart = (device, ring, names, at, from, start, last)=>{
+            // cold: a call the walk has not.
+            const length = lie.words[at - lie.words.byteOffset / 4 + 1] >>> 2;
+            if (length < ARGS || length > last - at)
+            {
+                return 0;
+            }
+            const first = from + (at - start) * 4;
+            // cold: as above.
+            const record = ring.subarray(first, first + length * 4);
+            const count = commands.commandObjects(record, NONE).length;
+            const taken = head[l.TAKEN];
+            if (commands.runCommands(device, record, names.slice(taken, taken + count),
+                NONE) === 0)
+            {
+                return 0;
+            }
+            head[l.TAKEN] = taken + count;
+            head[l.MADE]++;
+            return length;
+        };
+
         // cold: a context made.
         return {
             methods,
@@ -772,6 +828,8 @@ export function createBound(run, diverge){
              */
             take(device, ring, names, from = 0, to = ring.byteLength){
                 lay(ring, from, to);
+                laidFrom = from;
+                part.source = ring;
                 const { words } = lie;
                 listed(names, names.length);
                 head[l.TAKEN] = head[l.MADE] = 0;
@@ -779,31 +837,27 @@ export function createBound(run, diverge){
                 const last = start + (to - from >>> 2);
                 for (let at = start; at < last;)
                 {
+                    const was = at;
                     const stood = calls.walk(headAt, on(), at, last) >>> 0;
                     const count = head[l.HOSTS];
                     head[l.HOSTS] = 0;
                     for (let index = 0; index < count; index++)
                     {
-                        const word = head[l.HOST_LIST + index * 2];
-                        const object = objects[head[l.HOST_LIST + index * 2 + 1]];
-                        const args = word - words.byteOffset / 4 + ARGS;
-                        if (words[args - ARGS] === UNMAP)
-                        {
-                            object?.UnmapStorage(words[args + 1] >>> 0, words[args + 2]);
-                            continue;
-                        }
-                        part.source = ring;
-                        part.from = from + (word + ARGS + 4 - start) * 4;
-                        part.length = words[args + 3] >>> 0;
-                        device.UpdateSubresource(object, 0, null, part, words[args + 1] >>> 0,
-                            words[args + 2] >>> 0);
+                        hostMakes(device, head[l.HOST_LIST + index * 2],
+                            objects[head[l.HOST_LIST + index * 2 + 1]]);
                     }
                     settle();
-                    if (stood === at)
-                    {
-                        break;
-                    }
                     at = stood;
+                    if (at < last)
+                    {
+                        // It stopped for want of room in its lists, or before what it has not.
+                        at += stood === was ? apart(device, ring, names, at, from, start, last) : 0;
+                        if (at === was)
+                        {
+                            diverge('a record of the ring no call is of ends its run');
+                            break;
+                        }
+                    }
                 }
                 part.source = NO_BYTES;
                 tellPast();
@@ -870,4 +924,61 @@ export function createBound(run, diverge){
             bindings.dispose();
         },
     };
+}
+
+/**
+ * All a context has bound, as its getters answer it, set on what keeps its bindings itself: a
+ * command list's start told to the core that draws.
+ *
+ * cold: a command list that began with bindings, where it is drawn.
+ *
+ * @param {Record<string, any>} from @param {any} to  the methods of each
+ */
+export function bindAll(from, to){
+    /** @type {any[]} */
+    const held = [];
+    /** What a getter hands out, a reference with it. @param {string} name
+     * @param {...number} args @returns {Record<string, any>} */
+    const asked = (name, ...args)=>{
+        const out = {};
+        from[name](...args, out);
+        // cold: as the whole is.
+        held.push(...Object.values(out).flat().filter(one=>typeof one?.release === 'function'));
+        return out;
+    };
+    for (const name of STAGES)
+    {
+        to[`${name}SetShader`](asked(`${name}GetShader`).shader);
+        to[`${name}SetConstantBuffers`](0, asked(`${name}GetConstantBuffers`, 0,
+            D3D10_LIMITS.CONSTANT_BUFFER_SLOTS).buffers);
+        to[`${name}SetSamplers`](0, asked(`${name}GetSamplers`, 0,
+            D3D10_LIMITS.SAMPLER_SLOTS).samplers);
+    }
+    to.IASetInputLayout(asked('IAGetInputLayout').layout);
+    const vertices = asked('IAGetVertexBuffers', 0, D3D11_LIMITS.VERTEX_INPUT_SLOTS);
+    to.IASetVertexBuffers(0, vertices.buffers, vertices.strides, vertices.offsets);
+    const indices = asked('IAGetIndexBuffer');
+    to.IASetIndexBuffer(indices.buffer, indices.format, indices.offset);
+    to.IASetPrimitiveTopology(asked('IAGetPrimitiveTopology').topology);
+    to.RSSetState(asked('RSGetState').state);
+    to.RSSetViewports(asked('RSGetViewports').viewports);
+    to.RSSetScissorRects(asked('RSGetScissorRects').rects);
+    const targets = asked('OMGetRenderTargets', D3D10_LIMITS.SIMULTANEOUS_RENDER_TARGETS);
+    to.OMSetRenderTargets(targets.views, targets.depthStencilView);
+    const blend = asked('OMGetBlendState');
+    to.OMSetBlendState(blend.state, blend.blendFactor, blend.sampleMask);
+    const depth = asked('OMGetDepthStencilState');
+    to.OMSetDepthStencilState(depth.state, depth.stencilRef);
+    to.SOSetTargets(asked('SOGetTargets', D3D10_LIMITS.SO_BUFFER_SLOTS).buffers);
+    to.CSSetUnorderedAccessViews(0, asked('CSGetUnorderedAccessViews', 0,
+        D3D11_LIMITS.UNORDERED_ACCESS_SLOTS_1).views);
+    to.OMSetRenderTargetsAndUnorderedAccessViews(-1, [], null, 0, 0,
+        asked('OMGetRenderTargetsAndUnorderedAccessViews', 0, 0,
+            D3D11_LIMITS.UNORDERED_ACCESS_SLOTS_1).unordered);
+    for (const name of STAGES)
+    {
+        to[`${name}SetShaderResources`](0, asked(`${name}GetShaderResources`, 0,
+            D3D10_LIMITS.SHADER_RESOURCE_SLOTS).views);
+    }
+    held.forEach(release);
 }

@@ -291,6 +291,20 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         wide: true,
     },
+    CopyResource: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    CopySubresourceRegion: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'u32', 'u32', 'u32', 'u32', 'u32', 'u32', 'ptr'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
+        wide: true,
+    },
     BufferMap: {
         convention: 'stdcall',
         params: ['ptr', 'u32', 'u32', 'ptr'],

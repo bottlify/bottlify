@@ -108,7 +108,11 @@ test('every call of the ring is one the core has', ()=>{
         const side = inRust(PLAIN);
         play(side, record(name, 0, 0, 0, 0, 0, 0, 0));
     }
-    assert.throws(()=>play(inRust(PLAIN), [97, 8]), /could not have written/);
+    const refusing = inRust(PLAIN);
+    assert.throws(()=>play(refusing, [97, 8]), /could not have written/);
+    assert.ok(refusing.said.some((/** @type {any} */ line)=>
+        String(line).includes('a record of slot 97 and 8 bytes, 8 on from it')),
+    JSON.stringify(refusing.said));
     assert.throws(()=>play(inRust(PLAIN), [D3D10_COMMANDS.commandSlot('Draw'), 400]),
         /could not have written/);
 });
