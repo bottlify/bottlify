@@ -516,6 +516,10 @@ test('a program says what Windows it knows through its manifest and its PE heade
         + '</application></compatibility></assembly>';
     const image = manifestProgram(new TextEncoder().encode(text), 6, 0);
     assert.deepEqual(compatibilityOf(fileBytes(image)), compatibilityOf(image));
+    // As a program a program starts is read: where it lies in the run's memory.
+    const lying = new Uint8Array(new SharedArrayBuffer(image.length));
+    lying.set(image);
+    assert.deepEqual(compatibilityOf(lying), compatibilityOf(image));
     assert.deepEqual(compatibilityOf(image),
         { supportedOS: [WINDOWS_7, WINDOWS_10], imageVersion: { major: 6, minor: 0 } });
 
