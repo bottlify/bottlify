@@ -4980,7 +4980,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     });
 
     const effects = createEffectSeam({
-        sync: syncRings,
+        onDevice: synced,
         publisher, fields, memory, allocate, free, report, constantString,
         readCString: guestName, handBack,
         writeObjects, readDwords: dwordList, deviceInterfaces: ()=>deviceInterfaces,

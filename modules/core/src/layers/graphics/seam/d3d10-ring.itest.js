@@ -18,7 +18,8 @@
  * made of: every call the ring carries, with arrays of every length a record
  * holds and past it, null objects and null arrays; buffers mapped and written
  * through the address a map hands out; getters that read what the ring set;
- * and presents. What is compared is every call's answer and every out-
+ * what binds past the device's own setters - an effect's pass, a state block, a command list,
+ * another context state; and presents. What is compared is every call's answer and every out-
  * parameter, and every draw the GPU is given, as it would read it
  * (`gpuReads`). The guest code must have carried the calls, or the gate
  * would compare nothing.
@@ -46,18 +47,25 @@ const IN_GUEST = COMPILED;
 import { gpuReads, idle } from './frames-contract.itest.js';
 import {
     CONTEXT_RING, ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS, ID3D10QUERY_SLOTS,
-    ID3D10VIEW_SLOTS, IDXGISWAPCHAIN_SLOTS,
+    ID3D10STATEBLOCK_SLOTS, ID3D10VIEW_SLOTS, IDXGISWAPCHAIN_SLOTS,
 } from './d3d10.js';
-import { ID3D11DEVICECONTEXT_SLOTS, ID3D11DEVICE_SLOTS, ID3D11RESOURCEDESC_SLOTS } from
-    './d3d11.js';
+import {
+    ID3D11DEVICE1_SLOTS, ID3D11DEVICECONTEXT1_SLOTS, ID3D11DEVICECONTEXT_SLOTS,
+    ID3D11DEVICE_SLOTS, ID3D11RESOURCEDESC_SLOTS,
+} from './d3d11.js';
+import { ID3D10EFFECTPASS_SLOTS, ID3D10EFFECTTECHNIQUE_SLOTS, ID3D10EFFECT_SLOTS } from
+    './d3d10-effect.js';
+import { CONSTANT_TYPE } from '../d3d10/effect.js';
+import { PASS_STATE } from '../d3d10/effect-object.js';
+import { FX_KIND, effectBinary } from '../d3d10/effect-fixtures.js';
 import {
     D3D10_BIND, D3D10_CPU_ACCESS, D3D10_MAP, D3D10_PRIMITIVE_TOPOLOGY, D3D10_SDK_VERSION,
-    D3D10_USAGE, DXGI_FORMAT,
+    D3D10_USAGE, DXGI_FORMAT, IID,
 } from '../d3d10/constants.js';
 import { SHADER_KIND, SYSTEM_VALUE } from '../d3d10/dxbc.js';
 import {
     assemble, cb, colouredPixelShader, colouredVertexShader, dclConstantBuffer, dclOutput, mov, o,
-    ret,
+    resourceDefinitions, ret, solidPixelShader, withChunks,
 } from '../d3d10/shader-fixtures.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
@@ -91,7 +99,18 @@ const SLOTS = /** @type {Record<string, readonly [string, number, string?][]>} *
     device11: ID3D11DEVICE_SLOTS,
     buffer11: ID3D11RESOURCEDESC_SLOTS,
     context: ID3D11DEVICECONTEXT_SLOTS,
+    effect: ID3D10EFFECT_SLOTS,
+    technique: ID3D10EFFECTTECHNIQUE_SLOTS,
+    pass: ID3D10EFFECTPASS_SLOTS,
+    block: ID3D10STATEBLOCK_SLOTS,
+    device1: ID3D11DEVICE1_SLOTS,
+    context1: ID3D11DEVICECONTEXT1_SLOTS,
+    // One of its own, whose calls are the host's whatever the guest code does.
+    deferred: ID3D11DEVICECONTEXT_SLOTS,
 });
+
+/** Whose tables have none of IUnknown's methods: an effect's parts live as long as it does. */
+const BARE = new Set(['technique', 'pass']);
 
 /** @param {number} seed */
 const random = seed=>{
@@ -340,12 +359,12 @@ function machineOn(space, guestCode, { eleven = false, bits = 32, live, ringByte
         }
         structs = STRUCTS;
         const given = call.args.map(argument);
-        // IUnknown's AddRef and Release come before every interface's own.
-        const unknown = ['AddRef', 'Release'].indexOf(call.method);
+        // IUnknown's three come before every interface's own.
+        const unknown = ['QueryInterface', 'AddRef', 'Release'].indexOf(call.method);
         const index = SLOTS[call.kind].findIndex(([entry])=>entry === call.method);
         assert.ok(unknown >= 0 || index >= 0, `${call.method} is a ${call.kind} slot`);
         const { eax, traps, threw } = callThrough(call.method, self,
-            unknown >= 0 ? 1 + unknown : 3 + index, given);
+            unknown >= 0 ? unknown : (BARE.has(call.kind) ? 0 : 3) + index, given);
         assert.equal(threw, null);
         const out = readU32(OUT);
         /**
@@ -386,7 +405,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32, live, ringByte
     }
     const strings = new TextEncoder().encode('POSITION\0COLOR\0');
     writeBytes(STRINGS, strings);
-    return { run, gpu, reads, unread, drawn,
+    return { run, name, place, gpu, reads, unread, drawn,
         writeBytes, readBytes, readU32, pointerOf, libraries, heap,
         /** The heap's bytes out before there was a device. */
         before };
@@ -435,6 +454,59 @@ const boundAt = (call, start, instances = [])=>{
         call(method, ['out', 0]);
         call(method, [{ words: [1] }, 'out']);
     }
+};
+
+/** An interface's identifier as the program has it in memory. @param {string} guid */
+const guidWords = guid=>{
+    const [first, second, third, fourth, last] = guid.slice(1, -1).split('-');
+    const tail = `${fourth}${last}`.match(/../g)?.map(one=>parseInt(one, 16)) ?? [];
+    return { words: [parseInt(first, 16), parseInt(`${third}${second}`, 16),
+        ...words(Uint8Array.from(tail))] };
+};
+
+/**
+ * An effect whose passes bind what a device has of each kind, and take it away: its own shaders
+ * with what they name - a buffer, a texture, a sampler -, and its own states.
+ */
+const passes = ()=>{
+    const named = withChunks(solidPixelShader([1, 0, 0, 1]), [{ name: 'RDEF',
+        bytes: resourceDefinitions({ target: 0xffff0400, flags: 0, bindings: [
+            { name: 's', type: 3, bindPoint: 1 },
+            { name: 'tex', type: 2, returnType: 5, dimension: 4, bindPoint: 2 },
+            { name: 'cb', type: 0, bindPoint: 3 },
+        ] }) }]);
+    const none = [[CONSTANT_TYPE.INT, 0]];
+    /** @param {string} name @param {number} object @param {any[]} [assignments] */
+    const state = (name, object, assignments = [])=>({ name, type: { name, object },
+        elements: [{ assignments }] });
+    return effectBinary(/** @type {any} */ ({
+        buffers: [{ name: 'cb', size: 16, variables: [{ name: 'colour', offset: 0,
+            type: { name: 'float4', numeric: { layout: 'vector', base: 'float', columns: 4 } },
+            defaultValue: [floatWord(1), 0, 0, floatWord(1)] }] }],
+        objects: [
+            { name: 'tex', type: { name: 'Texture2D', object: FX_KIND.TEXTURE2D } },
+            state('s', FX_KIND.SAMPLER), state('rast', FX_KIND.RASTERIZER,
+                [{ state: 0x0d, index: 0, constant: [[CONSTANT_TYPE.INT, 3]] }]),
+            state('depth', FX_KIND.DEPTHSTENCIL,
+                [{ state: 0x16, index: 0, constant: [[CONSTANT_TYPE.BOOL, 0]] }]),
+            state('blend', FX_KIND.BLEND),
+        ],
+        techniques: [{ name: 'Render', passes: [
+            { name: 'shaders', assignments: [
+                { state: PASS_STATE.VERTEX_SHADER, shader: colouredVertexShader() },
+                { state: PASS_STATE.PIXEL_SHADER, shader: named }] },
+            { name: 'states', assignments: [
+                { state: PASS_STATE.SAMPLE_MASK, constant: [[CONSTANT_TYPE.UINT, 0xffff]] },
+                { state: PASS_STATE.BLEND, variable: 'blend' },
+                { state: PASS_STATE.STENCIL_REF, constant: [[CONSTANT_TYPE.UINT, 7]] },
+                { state: PASS_STATE.DEPTH_STENCIL, variable: 'depth' },
+                { state: PASS_STATE.RASTERIZER, variable: 'rast' }] },
+            { name: 'none', assignments: [
+                { state: PASS_STATE.PIXEL_SHADER, constant: none },
+                { state: PASS_STATE.DEPTH_STENCIL, constant: none },
+                { state: PASS_STATE.BLEND, constant: none }] },
+        ] }],
+    }));
 };
 
 /** The draws the GPU makes of a program at least, or the gate compares little. */
@@ -564,6 +636,8 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
     const answers = [];
     /** How many of the device's calls reached the host, and which. */
     let trapped = 0;
+    /** Whether those are counted: a getter is the host's once after what binds behind the guest. */
+    let counted = true;
     /** Shader resources bound within the stage's 128 slots that reached the host. */
     let resourcesTrapped = 0;
     /** @type {Map<string, number>} */
@@ -588,7 +662,7 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
                 inGuest.add(routine);
             }
         }
-        if (ours && CARRIED.has(routine) && answer.traps.includes(method))
+        if (counted && ours && CARRIED.has(routine) && answer.traps.includes(method))
         {
             trapped++;
             trappedBy.set(method, (trappedBy.get(method) ?? 0) + 1);
@@ -684,8 +758,48 @@ async function play(seed, steps, guestCode, worker, bits, live, how = {}){
         0, 0, floatWord(1000)] }, 'out'])];
     const vertices = ()=>words(new Uint8Array(Float32Array.from({ length: VERTICES * STRIDE / 4 },
         ()=>pick.float()).buffer));
+    /** What an entry point of the library makes. @param {string} entry @param {number[]} args */
+    const from = (entry, args)=>{
+        assert.equal(m.libraries.libraries['D3D10.dll'][entry].handler([...args, OUT]) >>> 0, 0);
+        return /** @type {string} */ (m.name(m.readU32(OUT)));
+    };
+    const pointer = /** @type {number} */ (m.pointerOf.get('#0'));
+    const block = from('D3D10CreateStateBlock', [pointer, m.place(new Array(19).fill(~0))]);
+    const binary = passes();
+    const effect = from('D3D10CreateEffectFromMemory', [m.place(words(binary)), binary.length, 0,
+        pointer, 0]);
+    /** @param {string} on @param {string} kind @param {string} method @param {Given[]} args */
+    const part = (on, kind, method, args)=>/** @type {string} */ (
+        m.name(m.run({ on, kind, method, args }).eax));
+    const technique = part(effect, 'effect', 'GetTechniqueByIndex', [0]);
+    const applied = [0, 1, 2].map(k=>{
+        const pass = part(technique, 'technique', 'GetPassByIndex', [k]);
+        call(pass, 'pass', 'Apply', [0]);
+        // What is the effect's own is named as it is first handed out, on every machine alike.
+        for (const [method, ...args] of /** @type {[string, ...Given[]][]} */ ([
+            ['VSGetShader', 'out'], ['PSGetShader', 'out'], ['PSGetConstantBuffers', 3, 1, 'out'],
+            ['PSGetSamplers', 1, 1, 'out'], ['RSGetState', 'out'], ['OMGetBlendState', 'out', 0, 0],
+            ['OMGetDepthStencilState', 'out', 0]]))
+        {
+            const { out } = m.run({ on: '#0', kind: 'device', method, args }, true);
+            answers.push(`${method} ${out}`);
+        }
+        return pass;
+    });
 
     const actions = {
+        behind: ()=>{
+            // Known to the guest before, and asked of it after, with one of its own beside.
+            counted = false;
+            boundAt(device, 0);
+            const what = pick.below(6);
+            what < 3 ? call(applied[what], 'pass', 'Apply', [0])
+                : what < 5 ? call(block, 'block', what === 3 ? 'Capture' : 'Apply')
+                    : device('ClearState');
+            pick.below(2) === 0 && device('PSSetSamplers', [0, 1, { pointers: [samplers[1]] }]);
+            boundAt(device, pick.below(4));
+            counted = true;
+        },
         shaders: ()=>{
             device('VSSetShader', [pick.pick([vs, 0])]);
             device('PSSetShader', [pick.pick(pixel)]);
@@ -1153,6 +1267,8 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
     /** @type {string[]} */
     const answers = [];
     let trapped = 0;
+    /** Whether those are counted: a getter is the host's once after what binds behind the guest. */
+    let counted = true;
     /** @type {Map<string, number>} */
     const trappedBy = new Map();
     /** @type {Set<string>} */
@@ -1173,7 +1289,7 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
             {
                 inGuest.add(routine);
             }
-            if (answer.traps.includes(method))
+            if (counted && answer.traps.includes(method))
             {
                 trapped++;
                 trappedBy.set(method, (trappedBy.get(method) ?? 0) + 1);
@@ -1265,8 +1381,51 @@ async function play11(seed, steps, guestCode, worker, bits, live, how = {}){
         0, 0, floatWord(1000)] }, 'out'])];
     const vertices = ()=>words(new Uint8Array(Float32Array.from({ length: VERTICES * STRIDE / 4 },
         ()=>pick.float()).buffer));
+    /** @param {string} on @param {string} kind @param {string} guid @returns {string} */
+    const asked = (on, kind, guid)=>/** @type {string} */ (m.run({ on, kind,
+        method: 'QueryInterface', args: [guidWords(guid), 'out'] }, true).out);
+    const context1 = asked('#2', 'context', IID.ID3D11DeviceContext1);
+    const deferred = make('CreateDeferredContext', [0, 'out']);
+    /** The context's state that is not on it now. */
+    let other = /** @type {string} */ (call(asked('#0', 'device11', IID.ID3D11Device1), 'device1',
+        'CreateDeviceContextState', [0, { words: [0xb000] }, 1, D3D11_SDK_VERSION,
+            guidWords(IID.ID3D11Device), 0, 'out']).out);
+    const list = (/** @type {number} */ restore)=>{
+        call(deferred, 'deferred', 'PSSetShader', [pick.pick(pixel), 0, 0]);
+        call(deferred, 'deferred', 'PSSetConstantBuffers', [0, 1, { pointers: [updated] }]);
+        const made = /** @type {string} */ (m.run({ on: deferred, kind: 'deferred',
+            method: 'FinishCommandList', args: [pick.below(2), 'out'] }, true).out);
+        // The deferred context's calls were the host's: what is bound is known to the guest anew.
+        boundAt(context, 0, [0, 'out2']);
+        context('ExecuteCommandList', [made, restore]);
+        call(made, 'state', 'Release');
+    };
+    const behind = [
+        ()=>context('ClearState'),
+        ()=>list(0),
+        ()=>list(1),
+        ()=>{
+            const { out } = m.run({ on: context1, kind: 'context1',
+                method: 'SwapDeviceContextState', args: [other, 'out'] }, true);
+            assert.match(String(out), /^#/);
+            other = /** @type {string} */ (out);
+        },
+        ()=>call(context1, 'context1', 'PSSetConstantBuffers1', [0, 1, { pointers: [updated] }, 0,
+            0]),
+        ()=>context('OMSetRenderTargetsAndUnorderedAccessViews', [1, { pointers: [second] }, 0, 1,
+            0, 0, 0]),
+    ];
 
     const actions = {
+        behind: ()=>{
+            // Known to the guest before, and asked of it after, with one of its own beside.
+            counted = false;
+            boundAt(context, 0, [0, 'out2']);
+            pick.pick(behind)();
+            pick.below(2) === 0 && context('PSSetSamplers', [0, 1, { pointers: [samplers[1]] }]);
+            boundAt(context, pick.below(4), [0, 'out2']);
+            counted = true;
+        },
         shaders: ()=>{
             // A class instance named leaves the call to the host.
             const instances = pick.below(8) === 0 ? 1 : 0;
@@ -1446,8 +1605,12 @@ for (const [bits, seed] of WIDTHS.flatMap(width=>[1, 2, 3, 5].map(
         assert.deepEqual([...CARRIED11].filter(name=>!ring.inGuest.has(name)), [],
             'each is answered in the guest');
         assert.ok(traps.trapped > 200, 'every call trapped without guest code');
-        assert.ok(ring.trapped < traps.trapped / 4, `the ring carried the calls (${ring.trapped}`
-            + ` of ${traps.trapped} trapped: ${JSON.stringify([...ring.trappedBy])})`);
+        // Each getter is the host's once after what binds behind the guest, in whatever step.
+        const carriedLess = [...ring.trappedBy].reduce((sum, [name, count])=>
+            (/^[A-Z]+Get/.test(name) ? sum : sum + count), 0);
+        assert.ok(ring.trapped < traps.trapped / 3 && carriedLess < traps.trapped / 8,
+            `the ring carried the calls (${ring.trapped} of ${traps.trapped} trapped: ${
+                JSON.stringify([...ring.trappedBy])})`);
         assert.deepEqual(ring.answers, traps.answers, 'every answer, through the ring');
         assert.deepEqual(ring.reads, traps.reads, 'what every draw read, through the ring');
         assert.deepEqual(elsewhere.answers, apart.answers, 'every answer, drawn elsewhere');
