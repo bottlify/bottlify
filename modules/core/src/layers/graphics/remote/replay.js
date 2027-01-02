@@ -41,6 +41,7 @@ import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { GivenLocks } from './given-locks.js';
+import { createPromised } from './promised.js';
 import { LOCKED_TO } from '../seam/structs.js';
 import { createPort } from '../../../system/port.js';
 import { liesIn } from '../../../system/buffer-now.js';
@@ -60,6 +61,7 @@ const PACED = new Set(['Present']);
  * stays recorded, for the reference it takes on the played side too.
  */
 const PURE_GETTERS = new Set([
+    'GetStorageUnread',
     'GetRenderState', 'GetTransform', 'GetTextureStageState', 'GetSamplerState',
     'GetViewport', 'GetMaterial', 'GetLight', 'GetLightEnable', 'GetClipPlane',
     'GetClipStatus', 'GetScissorRect', 'GetNPatchMode', 'GetFVF',
@@ -673,6 +675,8 @@ const ORIGIN = performance.timeOrigin;
  *     redirtied: (texture: any, base: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => boolean,
  *     sentFrom: (buffer: any, at: number) => { low: number, high: number } | null,
+ *     readPromised: (of: object, address: number, length: number,
+ *         noOverwrite: boolean) => void,
  *     playedFirst: () => void, unplaced: (address: number) => void,
  *     moved: (buffer: any) => void,
  *     claimAtEnd: (address: number, length: number) => void,
@@ -879,6 +883,10 @@ export function createRecording(options){
     };
     const { writer } = transport;
     const lender = transport.lender;
+    const promised = createPromised({ lender, guest, checked: ()=>checking() !== null,
+        broken: detail=>transport.lost?.(detail) });
+    /** @param {number} address @param {number} length */
+    const lendUnpromised = (address, length)=>void lendRange(address, length, callLent, 'promised');
     /**
      * The answers asked for and not yet come: the played side writes what it
      * read back into guest memory ahead of each, at addresses the recorded
@@ -2936,6 +2944,11 @@ export function createRecording(options){
                 {
                     lendHeld(reads, lent, reading);
                 }
+                if (promised.any())
+                {
+                    const bytes = promised.lend(lent, lendUnpromised);
+                    transport.lent?.('promised', bytes);
+                }
                 if (placed.length)
                 {
                     lendHeld(placed, lent, 'arguments');
@@ -3853,6 +3866,25 @@ export function createRecording(options){
             {
                 pendBlock(namedKey(keyOf(texture)), base);
             }
+        },
+        /**
+         * The same of bytes the program promised not to write again (`promised.js`).
+         *
+         * @param {object} of @param {number} address @param {number} length
+         * @param {boolean} noOverwrite  into a storage that may have more unread
+         */
+        readPromised(of, address, length, noOverwrite){
+            if (noOverwrite && lender.reader.reads(address, length) >= 0)
+            {
+                // The watch may tell more than was written: a count, and no proof.
+                transport.lent?.('promised, where some is unread', length);
+            }
+            if (depth === 0 || !promised.read(of, address, length))
+            {
+                this.read(address, length);
+                return;
+            }
+            checking()?.sent(address, length);
         },
         read(address, length){
             // Written into the record when the call is finished, before the

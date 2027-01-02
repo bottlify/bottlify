@@ -2376,7 +2376,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         if (buffer)
         {
             countUnattached(resource);
-            ringOf(resource)?.hostMap(resource, mapType);
+            const storage = ringOf(resource)?.hostMap(resource, mapType) ?? 0;
+            if (storage !== 0)
+            {
+                countMap(resource, mapType, resource.desc.ByteWidth);
+                return answer(mappedAt(S_OK, storage, resource.desc.ByteWidth,
+                    resource.desc.ByteWidth), out, resource);
+            }
         }
         // Empty, and its own: a device drawn elsewhere is sent what it holds.
         /** @type {any} */
