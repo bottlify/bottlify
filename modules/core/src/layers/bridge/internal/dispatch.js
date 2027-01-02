@@ -552,6 +552,11 @@ function declare(fn){
     fn.spec = undefined;
 }
 
+/** Reads a clock of one's own into a cell. @param {() => number} now @param {Float64Array} into */
+const createReader = (now, into)=>()=>{
+    into[0] = now();
+};
+
 /**
  * The dispatcher of one machine: its state is the instance's, its code the
  * class's.
@@ -618,10 +623,7 @@ class Dispatcher {
         this.now = deps.now ?? hostNow;
         /** The same by a cell, for what calls in their thousands ask (`host-clock.js`). */
         this.nowMs = deps.now ? new Float64Array(1) : HOST_MS;
-        // cold: once a process.
-        this.readNow = deps.now ? ()=>{
-            this.nowMs[0] = this.now();
-        } : readHost;
+        this.readNow = deps.now ? createReader(deps.now, this.nowMs) : readHost;
         /** When the current rate window began. */
         this.windowStart = this.now();
         /**

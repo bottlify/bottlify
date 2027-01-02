@@ -20,7 +20,7 @@ import {
 import { regionMark } from '../emit/module.js';
 import { FrameFallback } from '../emit/module-options.js';
 import { keyOf } from './entries.js';
-import { flatAddressing, frameTableOf, framesHome } from './layout.js';
+import { NO_RUN, firstOffRun, frameTableOf, framesHome } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { PageRuns } from './page-runs.js';
 import { SharedSwitch } from './shared-code.js';
@@ -310,7 +310,7 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
 
     /**
      * Whether a host has written the frame table to more than flat addressing finds
-     * (`flatAddressing`): regions read each frame's entry from then on, and until then are
+     * (`firstOffRun`): regions read each frame's entry from then on, and until then are
      * made flat, with no table read. One-way: a run's table, once mapped, stays so. A layout
      * with no run (`inRun`) is read by its table from the start.
      */
@@ -352,6 +352,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             codeShared?.raise(SharedSwitch.PAST_RUN);
         }
     };
+    /** @type {Partial<import('./layout.js').FlatViews>} */
+    const flatViews = {};
     /**
      * A host wrote frames [from, to) (`Runtime.framesWritten`), as it tells page flags. Past
      * what flat addressing finds, the flat regions go as code written over does and regions
@@ -368,10 +370,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             runPassed();
         }
-        const { flat, at } = flatAddressing(memory, layout, from, to, settled);
-        if (!flat)
+        const at = firstOffRun(memory, layout, from, to, settled, flatViews);
+        if (at !== -1)
         {
-            framesMapped(at);
+            framesMapped(at === NO_RUN ? undefined : at);
         }
     };
     /** Everything mapped in the run has its memory, and will: the regions that test their
